@@ -11,7 +11,6 @@ import (
 	askroutes "github.com/sjawhar/envoy/internal/dispatch/asks/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/roleholder"
 )
 
@@ -31,15 +30,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"returns 409 ASK_EDITED. Read the new request before answering again. The trimmed text supplied with " +
 		"Request changes becomes changes_reason on the review and goes to the author. Dispatch keeps the full " +
 		"answer on the ask. The form check does not judge a request for changes. " +
-		"While an older build still needs answer words on the block, a replacement without " +
-		"text clears the old answer attribute. Dispatch omits words and selected labels if they would grow " +
-		fmt.Sprintf("the stored Markdown past %d MiB or %s weighted elements. The state, answerer and time remain and ",
-			pmdoc.MaxDocumentBytes>>20, core.RouteDescriptionNumbers.Sprintf("%d", pmdoc.MaxDocumentElements)) +
-		"do not count toward that check. A single-build fleet stores no answer words on the block. If a block " +
-		"returns, settlement can restore its answer. During the mixed-version rollout, settlement tests the " +
-		"returned answers in document order. It keeps words and labels only on the ask when adding them to " +
-		"the block would exceed a document limit and make the document bigger. The block still states who " +
-		"answered and when. Dispatch reads the answer’s party references in text order. named_targets lists " +
+		"An answer changes no word of a document, so it saves no version. Dispatch reads the answer’s party references in text order. named_targets lists " +
 		"each session:<id> or role:<token> once and is absent when none qualifies. Unroutable references are " +
 		"ignored. The route does not limit the number of named parties or refuse an answer because of them. " +
 		"The outbox sends the event to each named session’s topic and forwards role copies to the role " +

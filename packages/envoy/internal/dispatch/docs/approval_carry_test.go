@@ -809,6 +809,10 @@ func TestACarryOfACarriedApprovalNamesTheVersionThePersonApproved(t *testing.T) 
 	}
 }
 
+func attributeRemovalReason(from int) string {
+	return fmt.Sprintf("Carried forward from the approval of version %d: the server-owned attributes of its ask blocks, which hold no answer, were the whole change since it.", from)
+}
+
 func approvedReasonAt(t *testing.T, service *Service, artifactID string, number int) string {
 	t.Helper()
 	var reason string

@@ -967,7 +967,7 @@ chromium	broadcast.e2e.ts	opening a broadcast leaves unread the answers it does 
 chromium	broadcast.e2e.ts	the Broadcast notice on a short screen makes no unnamed Tab stop @firefox	3.82	passed	1
 iphone	broadcast.e2e.ts	a Broadcasts row keeps its sender above its link and fits the screen @phone @phone-only	1.666	passed	1
 firefox	broadcast.e2e.ts	the Broadcast notice on a short screen makes no unnamed Tab stop @firefox	7.534	passed	1
-chromium	close-withdraws-asks.e2e.ts	a person's Close withdraws the issue's asks and writes one version showing them resolved, and Reopen brings the asks back in one more @pr	6.631	passed	1
+chromium	close-withdraws-asks.e2e.ts	a person's Close withdraws the issue's asks and Reopen brings them back, and neither saves a version @pr	6.631	passed	1
 chromium	close-withdraws-asks.e2e.ts	an agent session's close names the session on the withdrawn decision	4.238	passed	1
 chromium	close-withdraws-asks.e2e.ts	the Legion daemon's close names the daemon whole on the withdrawn decision	4.065	passed	1
 chromium	close-withdraws-asks.e2e.ts	a closed issue's document names no unsent edit to a person who typed nothing	3.251	passed	1

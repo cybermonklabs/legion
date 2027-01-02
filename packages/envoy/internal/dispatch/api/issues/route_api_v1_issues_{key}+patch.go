@@ -56,13 +56,10 @@ var RoutePatchV1IssuesKey = core.DeclareRoute(core.RouteDecl{
 		"This route ignores the cascade and dry-run options of POST /api/v1/issues/{key}/status-change. "+
 		"The Legion daemon sends refuse_open_foreign_children on sign_off and close_root. The "+
 		"closer is the resolution actor. The reason is Withdrawn by the close of <KEY>. Dispatch emits one "+
-		"ask.resolved per withdrawn ask before issue.closed. The live document reflects the resolved state. "+
-		"During a mixed-version rollout, Dispatch writes state=\"resolved\" to the live ask block. The next "+
-		"settlement saves the live write and creates a version if the rendered text changes. Settlement can "+
-		"save a closed issue’s document. It does not open or change asks, send edit notices or carry "+
-		"approvals. Repair events use the settlement actor. Settlement records the author of a new ask block "+
-		"on a closed issue without creating an ask. While an older build still needs the stored attributes, "+
-		"it saves the block as resolved. Closing an issue leaves answered and resolved asks unchanged. It "+
+		"ask.resolved per withdrawn ask before issue.closed. The close changes no word of a document, so it saves no "+
+		"version, and an approval stays. Settlement can save a closed issue’s document. It does not open or "+
+		"change asks, send edit notices or carry approvals. Repair events use the settlement actor. Settlement "+
+		"records the author of a new ask block on a closed issue without creating an ask. Closing an issue leaves answered and resolved asks unchanged. It "+
 		"records no new answer or approval. Reopening to a status other than done restores the withdrawn asks "+
 		"to the Inbox, subject to the approval form check. Dispatch emits one ask.opened per restored ask "+
 		"before issue.updated. On reopen, Dispatch checks the versions the request will name after reopening. "+

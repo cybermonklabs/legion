@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `dispatch request-approval` says that an answer to an ask saves no new version of its document.
+time: 2027-01-02T10:21:00Z
+custom:
+  Issue: INFRA-10566

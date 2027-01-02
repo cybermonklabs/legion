@@ -32,8 +32,6 @@ const decisionBlock =
   ':::ask{#decision urgency="high" multiple="false" state="open"}\nShip now?\n\n- Ship: Release it\n- Hold: Wait for review\n:::\n';
 
 const storedDecision = ':::ask{#decision urgency="high" multiple="false"}\n';
-const storedResolvedDecision =
-  ':::ask{#decision urgency="high" multiple="false" state="resolved"}\n';
 
 async function decisionState(artifactId: string): Promise<string | undefined> {
   const text = await getArtifactText(artifactId);
@@ -144,7 +142,7 @@ async function expectWithdrawn(
 }
 
 // SLOW(>=2s): two pages of the issue, one of them the document editor with its own socket, then a
-test("a person's Close withdraws the issue's asks and writes one version showing them resolved, and Reopen brings the asks back in one more", async ({
+test("a person's Close withdraws the issue's asks and Reopen brings them back, and neither saves a version", async ({
   browser,
 }) => {
   const seeded = await seedIssue("CLOSE");
@@ -176,10 +174,7 @@ test("a person's Close withdraws the issue's asks and writes one version showing
     await expect(documentEditor(page)).toHaveAttribute("contenteditable", "false");
     await expect(page.getByText("Reload to edit.")).toHaveCount(0);
     await expect.poll(() => decisionState(seeded.artifactId), PROBE).toBe("resolved");
-    await expect.poll(() => newestVersion(seeded.artifactId), PROBE).toBe(before + 1);
-    expect((await getArtifactVersion(seeded.artifactId, before + 1)).markdown).toContain(
-      storedResolvedDecision
-    );
+    expect(await newestVersion(seeded.artifactId)).toBe(before);
     await page.getByRole("button", { name: "Reopen" }).click();
     await expect(page.getByRole("button", { name: "Close issue" })).toBeVisible();
     await expect(page.getByTestId("issue-whose-turn")).toHaveText("Waiting on you (3)");
@@ -200,10 +195,7 @@ test("a person's Close withdraws the issue's asks and writes one version showing
     await expect(connectedDot(page)).toHaveText("connected");
     await expectOpenDecision(decision);
     expect(await decisionState(seeded.artifactId)).toBe("open");
-    await expect.poll(() => newestVersion(seeded.artifactId), PROBE).toBe(before + 2);
-    expect((await getArtifactVersion(seeded.artifactId, before + 2)).markdown).toContain(
-      storedDecision
-    );
+    expect(await newestVersion(seeded.artifactId)).toBe(before);
   } finally {
     await page.context().close();
   }

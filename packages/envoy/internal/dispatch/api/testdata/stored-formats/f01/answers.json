@@ -263,8 +263,7 @@
       ],
       "Vary": [
         "Accept-Encoding",
-        "Dispatch-Trees",
-        "Dispatch-Asks"
+        "Dispatch-Trees"
       ],
       "X-Content-Type-Options": [
         "nosniff"

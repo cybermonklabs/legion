@@ -1,0 +1,16 @@
+kind: Removed
+body: |-
+  Dispatch no longer writes the state of an ask into the document's text. An answer, a resolve, a reopening
+  or the close of an issue changes no text, so it saves no new version, and an approval of the document
+  stays. An answer to an ask that was added after the approval carries the approval to the newest version,
+  without a version of its own. A version that holds the state keeps it.
+
+  The request header `Dispatch-Asks` is gone. The text routes give each reader the same text, with the
+  state of each ask in `asks`. A `dispatch` command from before 1 December 2026 does not read `asks`, so it
+  shows an answered ask without its answer. Update the plugin to see the answer again.
+
+  The columns `artifact_retirements.updates_through` and `versions_through` and the database function
+  `decisions_documents()` are gone.
+time: 2027-01-02T10:20:00Z
+custom:
+  Issue: INFRA-10566
