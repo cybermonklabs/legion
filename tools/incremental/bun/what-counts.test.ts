@@ -5,7 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, normalize } from "node:path";
 import { type ModuleFacts, readModule, withMarks } from "./module-facts";
-import { Project } from "./project";
+import { Project, Sources } from "./project";
 import { CONTROLS, copyPlugin } from "./proof/controls";
 import { MARKS_GLOBAL, type Places } from "./told";
 import { WhatCounts } from "./what-counts";
@@ -1058,7 +1058,7 @@ test.each(
     "export const h = (what: unknown) => what;\nexport const Frag = 1;\nexport const other = 1;\n"
   );
   const unknownFor = (path: string) => {
-    const project = new Project(at, [], null);
+    const project = new Project(at, [], new Sources(at, null));
     project.look([path]);
     return project.key(path, { ran: [[path, null]], places: [] }).unknown;
   };
@@ -1078,7 +1078,7 @@ test("what makes the elements counts where its name leads to a module of the pro
       join(at, "h.ts"),
       `export const jsxDEV = (what: unknown) => what;\nexport const Fragment = ${sign};\nexport const other = 1;\n`
     );
-    const project = new Project(at, [], null);
+    const project = new Project(at, [], new Sources(at, null));
     project.look(["main.tsx"]);
     return project.key("main.tsx", {
       ran: [

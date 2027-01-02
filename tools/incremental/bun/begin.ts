@@ -12,12 +12,13 @@ const {
   INCREMENTAL_BUN_ROOT: root,
   INCREMENTAL_BUN_SCRATCH: scratch,
   INCREMENTAL_BUN_UMASK: umask,
+  INCREMENTAL_BUN_SET: set = "",
 } = process.env;
 if (root && scratch) {
   // A file before this one in the process can have left these two: Bun sets everything else back.
   process.title = "bun";
   process.umask(Number(umask));
-  const unit = markName(unitOf(Bun.main, root));
+  const unit = markName(unitOf(root, set, Bun.main));
   if (mark) {
     existsSync(`${mark}/end/${BETWEEN}`);
     existsSync(`${mark}/begin/${unit}`);

@@ -66,6 +66,8 @@ class Project {
 
   /** Where `bun test` runs, from the root. */
   in = "app";
+  /** A file with the sets, from the root. It stands for all arguments of `bun test`. */
+  sets: string | null = null;
   /** Arguments for `bun test` beside the number of workers. */
   flags: string[] = [];
   /** A program and its arguments that start the engine. */
@@ -98,17 +100,9 @@ class Project {
     const at = (name: string) => join(this.#above, name);
     const given = ["HOME", "TMPDIR"].flatMap((name) => ["--give", name, "--plain", name]);
     for (const name of Object.keys(variables)) given.push("--give", name);
-    const plugin = [
-      "bun",
-      join(import.meta.dir, "bun-test-plugin.ts"),
-      "--in",
-      this.in,
-      "--memory",
-      at("memory"),
-      "--",
-      `--parallel=${this.workers}`,
-      ...this.flags,
-    ];
+    const plugin = ["bun", join(import.meta.dir, "bun-test-plugin.ts"), "--memory", at("memory")];
+    if (this.sets) plugin.push("--sets", this.sets);
+    else plugin.push("--in", this.in, "--", `--parallel=${this.workers}`, ...this.flags);
     const { stdout, stderr, exitCode } = Bun.spawnSync(
       [
         ...this.around,
@@ -130,8 +124,8 @@ class Project {
     );
     const said = `${stdout}\n${stderr}`;
     const named = (word: string) =>
-      [...said.matchAll(new RegExp(`^${word} +app/test/(\\S+)\\.test\\.ts:`, "gm"))]
-        .map(([, name]) => name!)
+      [...said.matchAll(new RegExp(`^${word} +(\\w+:)?app/test/(\\S+)\\.test\\.ts:`, "gm"))]
+        .map(([, set = "", name]) => set + name)
         .sort();
     return { said, exitCode, named };
   }
@@ -775,6 +769,113 @@ test("the slowest file is the second of its worker and tests stay shuffled where
   }
 }, 90_000);
 
+describe("several sets of one project", () => {
+  // `a` is in both sets, and ends as the preload of its set says.
+  const FILES: Record<string, string> = {
+    "package.json": "{}",
+    "app/package.json": "{}",
+    "app/src/a.ts": "export const a = () => 1;\n",
+    "app/test/one.ts": "globalThis.preloaded = 1;\nexport {};\n",
+    "app/test/two.ts": "globalThis.preloaded = 2;\nexport {};\n",
+    "app/test/a.test.ts": `${imports}import { a } from "../src/a";\ntest("a", () => { console.log("preload", globalThis.preloaded); expect(a() + globalThis.preloaded).toBeLessThan(4); });\n`,
+    "app/test/b.test.ts": `${imports}test("b", () => expect(process.cwd()).toEndWith("/app"));\n`,
+  };
+  const one = { name: "one", in: "app", args: ["--parallel=2", "--preload", "./test/one.ts"] };
+  const two = { name: "two", in: "app", args: ["--preload", "./test/two.ts", "test/a.test.ts"] };
+  const sets = (...given: unknown[]) => ({ "sets.json": JSON.stringify(given) });
+  const all = ["one:a", "one:b", "two:a"];
+  let project: Project;
+  beforeAll(() => {
+    project = new Project({ ...FILES, ...sets(one, two) });
+    project.sets = "sets.json";
+    const first = project.run();
+    expect(first, first.said).toMatchObject({ ran: all, failed: [], exitCode: 0 });
+    // What one set says stands together, below its name.
+    const shown = first.said.split(/^== (?=\w+: bun test in )/m).slice(1);
+    expect(
+      shown.map((text) => [text.slice(0, 3), [...text.matchAll(/^preload \d$/gm)].join()]).sort()
+    ).toEqual([
+      ["one", "preload 1"],
+      ["two", "preload 2"],
+    ]);
+  }, 60_000);
+  afterAll(() => project.remove());
+
+  const EDITS: Record<string, Pick<Edit, "to" | "runs" | "fails">> = {
+    nothing: { to: {}, runs: [] },
+    "a function that the file of both sets calls": {
+      to: { "app/src/a.ts": "export const a = () => 1 + 0;\n" },
+      runs: ["one:a", "two:a"],
+    },
+    "the preload of one set": {
+      to: { "app/test/two.ts": "globalThis.preloaded = 3;\nexport {};\n" },
+      runs: ["two:a"],
+      fails: ["two:a"],
+    },
+    "a flag of one set": {
+      to: sets({ ...one, args: ["--timeout=4000", ...one.args] }, two),
+      runs: ["one:a", "one:b"],
+    },
+    "the number of workers of one set": {
+      to: sets({ ...one, args: ["--parallel=1", ...one.args.slice(1)] }, two),
+      runs: [],
+    },
+    "the directory of one set": {
+      to: sets({ ...one, in: ".", args: ["--preload", "./app/test/one.ts"] }, two),
+      runs: ["one:a", "one:b"],
+      fails: ["one:b"],
+    },
+    "one more set": {
+      to: sets(one, two, { ...one, name: "three" }),
+      runs: ["three:a", "three:b"],
+    },
+    "the order of the sets": { to: sets(two, one), runs: [] },
+  };
+  test.each(Object.entries(EDITS))(
+    "%s",
+    (_, { to, runs, fails = [] }) => {
+      for (const [path, text] of Object.entries(to)) project.write(path, text);
+      try {
+        const { ran, failed, said } = project.run();
+        expect({ ran, failed }, said).toEqual({ ran: runs, failed: fails });
+      } finally {
+        for (const [path, text] of Object.entries({ ...FILES, ...sets(one, two) }))
+          if (path in to) project.write(path, text);
+      }
+      const again = project.run();
+      expect(again, again.said).toMatchObject({ ran: [], kept: all });
+    },
+    60_000
+  );
+
+  test("a set that is gone takes its results out of the run", () => {
+    project.write("sets.json", JSON.stringify([two]));
+    const { ran, kept, said } = project.run();
+    expect({ ran, kept }, said).toEqual({ ran: [], kept: ["two:a"] });
+    project.write("sets.json", JSON.stringify([one, two]));
+  }, 30_000);
+
+  test.each([
+    ["no list", '{"name": "one"}'],
+    ["no name", '[{"in": "app", "args": []}]'],
+    ["a name with a colon", '[{"name": "a:b", "in": "app", "args": []}]'],
+    ["a name twice", JSON.stringify([one, { ...two, name: "one" }])],
+    ["no arguments", '[{"name": "one", "in": "app"}]'],
+    ["no JSON", "["],
+  ])("a file with %s is refused", (_, text) => {
+    const plugin = join(import.meta.dir, "bun-test-plugin.ts");
+    project.write("bad.json", text);
+    const { stderr, exitCode } = Bun.spawnSync(["bun", plugin, "--sets", "bad.json"], {
+      cwd: project.root,
+    });
+    project.write("bad.json", null);
+    expect({ exitCode, said: stderr.toString() }).toEqual({
+      exitCode: 2,
+      said: expect.stringMatching(/^--sets bad\.json: /),
+    });
+  });
+});
+
 test("the engine can still write to the pipe that the plug-in wrote to", () => {
   const project = new Project(PROJECT);
   // Where a pipe doesn't block, a full one refuses the engine's lines, and the engine ends there.
@@ -801,7 +902,8 @@ test("the arguments of `bun test` stand after `--`, which Bun takes away where i
     later: isRefused("--in", "app", "--", "test"),
     missing: isRefused("--in", "app", "test"),
     misspelt: isRefused("--im", "app", "--", "test"),
-  }).toEqual({ first: false, later: false, missing: true, misspelt: true });
+    "beside sets": isRefused("--sets", "sets.json", "--", "test"),
+  }).toEqual({ first: false, later: false, missing: true, misspelt: true, "beside sets": true });
   project.remove();
 });
 

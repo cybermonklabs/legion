@@ -52,26 +52,17 @@ export function isModule(path: string): boolean {
   );
 }
 
-export class Project {
+/** The modules of a project as they were read last. All sets of test files of one process share them. */
+export class Sources {
   readonly #root: string;
   /** The facts of each text that was read before, by the text's digest: only a changed module is parsed again. */
   readonly #store: string | null;
-  readonly #preloads: string[];
   #known = new Map<string, ModuleFacts>();
   #isNew = false;
-  #modules = new Map<string, Module>();
-  #places = new Map<string, string | null>();
-  /** Names in imports that lead out of the project, and where to. */
-  #outside = new Map<string, string>();
-  #whole: WhatCounts | null = null;
-  /** For each directory the first setting above its modules that is not known here. */
-  #strange = new Map<string, string | null>();
-  /** What stands where imports can lead, at the first look and at the last one. Bun keeps what it found first as long as this process lives. */
-  #around: { first: string; last: string } | null = null;
+  readonly #last = new Map<string, Module>();
 
-  constructor(root: string, preloads: string[], store: string | null) {
+  constructor(root: string, store: string | null) {
     this.#root = root;
-    this.#preloads = preloads;
     this.#store = store;
     if (!store || !existsSync(store)) return;
     try {
@@ -82,35 +73,9 @@ export class Project {
     }
   }
 
-  /** Reads every module that these test files can load, where it is another one than at the last look. False where nobody can tell what
-   *  the project is now: something that says where imports lead changed since this process looked at it first. */
-  look(units: string[]): boolean {
-    const before = this.#modules;
-    this.#modules = new Map();
-    this.#strange.clear();
-    this.#places.clear();
-    this.#outside.clear();
-    this.#whole = null;
-    const open = [...this.#preloads, ...units];
-    while (open.length) {
-      const path = open.pop()!;
-      if (this.#modules.has(path) || !isModule(path)) continue;
-      const module = this.#read(path, before.get(path));
-      if (!module) continue;
-      this.#modules.set(path, module);
-      for (const name of namesIn(module.facts)) {
-        const to = this.leadsTo(path, name);
-        if (to !== null) open.push(to);
-      }
-    }
-    this.#save();
-    const last = this.#lookAround();
-    const first = this.#around?.first ?? last;
-    this.#around = { first, last };
-    return first === last;
-  }
-
-  #read(path: string, before: Module | undefined): Module | null {
+  /** A module as it is now, or null where it can't be read. */
+  read(path: string): Module | null {
+    const before = this.#last.get(path);
     let source: string;
     let stamp: string;
     try {
@@ -129,11 +94,79 @@ export class Project {
       this.#known.set(key, facts);
       this.#isNew = true;
     }
-    return {
-      digest: key,
-      facts: this.#strangeAbove(dirname(path)) === null ? facts : { ...facts, isForBun: true },
-      stamp,
-    };
+    const module = { digest: key, facts, stamp };
+    this.#last.set(path, module);
+    return module;
+  }
+
+  /** Keeps the facts for the next process, if this one parsed a module. */
+  save(): void {
+    if (!this.#isNew || !this.#store) return;
+    this.#isNew = false;
+    const facts: Kept["facts"] = {};
+    for (const { digest } of this.#last.values()) facts[digest] = this.#known.get(digest)!;
+    try {
+      mkdirSync(dirname(this.#store), { recursive: true });
+      const made = `${this.#store}.${process.pid}`;
+      writeFileSync(made, JSON.stringify({ version: FACTS_VERSION, facts } satisfies Kept));
+      renameSync(made, this.#store);
+    } catch {
+      // The next run parses again.
+    }
+  }
+}
+
+/** What one set of test files can load, and where its imports lead. */
+export class Project {
+  readonly #root: string;
+  readonly #preloads: string[];
+  readonly #sources: Sources;
+  #modules = new Map<string, Module>();
+  #places = new Map<string, string | null>();
+  /** Names in imports that lead out of the project, and where to. */
+  #outside = new Map<string, string>();
+  #whole: WhatCounts | null = null;
+  /** For each directory the first setting above its modules that is not known here. */
+  #strange = new Map<string, string | null>();
+  /** What stands where imports can lead, at the first look and at the last one. Bun keeps what it found first as long as this process lives. */
+  #around: { first: string; last: string } | null = null;
+
+  constructor(root: string, preloads: string[], sources: Sources) {
+    this.#root = root;
+    this.#preloads = preloads;
+    this.#sources = sources;
+  }
+
+  /** Reads every module that these test files can load, where it is another one than at the last look. False where nobody can tell what
+   *  the project is now: something that says where imports lead changed since this process looked at it first. */
+  look(units: string[]): boolean {
+    this.#modules = new Map();
+    this.#strange.clear();
+    this.#places.clear();
+    this.#outside.clear();
+    this.#whole = null;
+    const open = [...this.#preloads, ...units];
+    while (open.length) {
+      const path = open.pop()!;
+      if (this.#modules.has(path) || !isModule(path)) continue;
+      const module = this.#read(path);
+      if (!module) continue;
+      this.#modules.set(path, module);
+      for (const name of namesIn(module.facts)) {
+        const to = this.leadsTo(path, name);
+        if (to !== null) open.push(to);
+      }
+    }
+    const last = this.#lookAround();
+    const first = this.#around?.first ?? last;
+    this.#around = { first, last };
+    return first === last;
+  }
+
+  #read(path: string): Module | null {
+    const module = this.#sources.read(path);
+    if (!module || this.#strangeAbove(dirname(path)) === null) return module;
+    return { ...module, facts: { ...module.facts, isForBun: true } };
   }
 
   #strangeAbove(dir: string): string | null {
@@ -162,21 +195,6 @@ export class Project {
       hash.update(`${JSON.stringify(place)} ${found}\n`);
     }
     return hash.digest("hex");
-  }
-
-  #save(): void {
-    if (!this.#isNew || !this.#store) return;
-    this.#isNew = false;
-    const facts: Kept["facts"] = {};
-    for (const { digest } of this.#modules.values()) facts[digest] = this.#known.get(digest)!;
-    try {
-      mkdirSync(dirname(this.#store), { recursive: true });
-      const made = `${this.#store}.${process.pid}`;
-      writeFileSync(made, JSON.stringify({ version: FACTS_VERSION, facts } satisfies Kept));
-      renameSync(made, this.#store);
-    } catch {
-      // The next run parses again.
-    }
   }
 
   /** The own module that a name leads to from a module, by its path from the root; null where it leads out of the project or nowhere. */

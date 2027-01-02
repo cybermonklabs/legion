@@ -38,9 +38,14 @@ export type Told = {
 /** One module of the list that the plug-in writes for the preloads: where its text with marks begins and ends in the file of texts. */
 export type Marked = [path: string, functions: number, begin: number, end: number];
 
-/** The path of a test file from the root, as the engine names its unit. */
-export function unitOf(path: string, root: string): string {
+/** The path of a file from the root, where it is below it. */
+export function below(root: string, path: string): string {
   return path.startsWith(`${root}/`) ? path.slice(root.length + 1) : path;
+}
+
+/** How the engine names the unit of a test file: by its path from the root, behind the name of its set where that has one. */
+export function unitOf(root: string, set: string, path: string): string {
+  return `${set && `${set}:`}${below(root, path)}`;
 }
 
 /** A unit's name as it stands in the path of a mark. */

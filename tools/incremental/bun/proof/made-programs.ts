@@ -12,7 +12,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { hearTexts } from "../hear";
 import { type ModuleFacts, readModule, withMarks } from "../module-facts";
-import { Project } from "../project";
+import { Project, Sources } from "../project";
 import { MARKS_GLOBAL, type Places } from "../told";
 import { WhatCounts } from "../what-counts";
 
@@ -1056,7 +1056,7 @@ function keyOfFiles(
   { ran, places }: Ran
 ): { key: string; control: string } {
   const at = layOut(modules, files);
-  const project = new Project(at, entries.slice(0, -1), null);
+  const project = new Project(at, entries.slice(0, -1), new Sources(at, null));
   project.look(["m0.ts"]);
   const { answer, unknown } = project.key("m0.ts", {
     ran: [...ran].sort(([a], [b]) => (a < b ? -1 : 1)),
