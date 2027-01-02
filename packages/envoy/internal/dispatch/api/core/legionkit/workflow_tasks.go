@@ -158,16 +158,16 @@ func RequireUnstoppedTaskLaunch(ctx context.Context, tx pgx.Tx, target core.RunR
 			and (l.launch is null or (l.team_lifecycle_event_id is not null
 				and not exists (select 1 from lifecycle where stops_work and id > l.team_lifecycle_event_id)
 				and not exists (
-					select from events closed
-					where closed.issue_key = team.key and closed.id > l.team_lifecycle_event_id
-						and closed.type = 'issue.closed' and closed.payload #>> '{close,disposition}' = 'verified'
-						and exists (
-							select from events reopened
-							where reopened.issue_key = closed.issue_key and reopened.seq > closed.seq
-								and (reopened.type = 'issue.reopened' or reopened.type = 'issue.updated'
-									and reopened.payload->'changed' @> '["status", "closed_at"]'::jsonb
-									and reopened.payload->>'status' <> 'done')
-						)
+					select from (
+						select e.id, e.type, lag(case when e.type = 'issue.closed' then e.payload #>> '{close,disposition}' end)
+							over (order by e.seq) as previous_close
+						from events e
+						where e.issue_key = team.key
+							and (e.type in ('issue.closed', 'issue.reopened') or e.type = 'issue.updated'
+								and e.payload->'changed' @> '["status", "closed_at"]'::jsonb and e.payload->>'status' <> 'done')
+					) boundary
+					where boundary.type <> 'issue.closed' and boundary.previous_close = 'verified'
+						and boundary.id > l.team_lifecycle_event_id
 				)))
 		from issues team left join workflow_run_launches l on l.issue_key = $1 and l.run_id = $2 and l.launch = $3
 		where team.key = $4`,
