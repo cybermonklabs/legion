@@ -76,6 +76,71 @@ var recorded struct {
 	seen sync.Map
 }
 
+// recordedSettings holds, for each connection, the set lines it sent: those of its open transaction (set local,
+// set_config) and those of its session (set without local), so that each statement is written with the settings it ran under.
+var recordedSettings struct {
+	mu          sync.Mutex
+	transaction map[*pgx.Conn][]string
+	session     map[*pgx.Conn][]string
+}
+
+func recorderArgs(args []any) []string {
+	out := make([]string, 0, len(args))
+	for _, arg := range args {
+		var text string
+		switch value := arg.(type) {
+		case nil:
+			text = "NULL"
+		case json.RawMessage:
+			text = string(value)
+		case []byte:
+			text = string(value)
+		case fmt.Stringer:
+			text = value.String()
+		default:
+			text = fmt.Sprintf("%v", value)
+		}
+		if len(text) > 20000 {
+			text = text[:20000] + "..."
+		}
+		out = append(out, text)
+	}
+	return out
+}
+
+// recorderSettings notes a set line or the end of a transaction, and returns the settings in force before this statement.
+func recorderSettings(conn *pgx.Conn, sql string, args []any) (transaction, session []string) {
+	if conn == nil {
+		return nil, nil
+	}
+	word := strings.ToLower(strings.TrimSpace(sql))
+	recordedSettings.mu.Lock()
+	defer recordedSettings.mu.Unlock()
+	if recordedSettings.transaction == nil {
+		recordedSettings.transaction = map[*pgx.Conn][]string{}
+		recordedSettings.session = map[*pgx.Conn][]string{}
+	}
+	transaction = slices.Clone(recordedSettings.transaction[conn])
+	session = slices.Clone(recordedSettings.session[conn])
+	line := strings.TrimSpace(sql)
+	if len(args) > 0 {
+		line += " -- args: " + strings.Join(recorderArgs(args), " | ")
+	}
+	switch {
+	case strings.HasPrefix(word, "begin"), strings.HasPrefix(word, "start transaction"), strings.HasPrefix(word, "commit"),
+		strings.HasPrefix(word, "rollback"), strings.HasPrefix(word, "end"):
+		delete(recordedSettings.transaction, conn)
+	case strings.HasPrefix(word, "discard all"), strings.HasPrefix(word, "reset all"):
+		delete(recordedSettings.transaction, conn)
+		delete(recordedSettings.session, conn)
+	case strings.HasPrefix(word, "set local "), strings.Contains(word, "set_config("):
+		recordedSettings.transaction[conn] = append(slices.Clone(transaction), line)
+	case strings.HasPrefix(word, "set "):
+		recordedSettings.session[conn] = append(slices.Clone(session), line)
+	}
+	return transaction, session
+}
+
 func recorderFile() *os.File {
 	recorded.once.Do(func() {
 		dir := os.Getenv("TEST_UNDECLARED_OUTPUTS_DIR")
@@ -126,27 +191,43 @@ func recorderPlaces() (place, origin string) {
 	}
 }
 
-func recordStatement(ctx context.Context, conn *pgx.Conn, sql string, batch bool) {
+func recordStatement(ctx context.Context, conn *pgx.Conn, sql string, args []any, batch bool) {
+	transaction, session := recorderSettings(conn, sql, args)
 	file := recorderFile()
 	if file == nil {
 		return
 	}
 	pool := "owner"
+	startup := map[string]string{}
+	searchPath := ""
 	if conn != nil {
 		if role := conn.Config().RuntimeParams["role"]; role != "" {
 			pool = "request:" + role
 		}
+		for name, value := range conn.Config().RuntimeParams {
+			startup[name] = value
+		}
+		searchPath = conn.PgConn().ParameterStatus("search_path")
 	}
 	route := ""
 	if declared, _ := ctx.Value(ownerRulesKey{}).(*declaredRules); declared != nil {
 		route = declared.route
 	}
 	place, origin := recorderPlaces()
-	sum := sha1.Sum([]byte(pool + "\x00" + route + "\x00" + place + "\x00" + origin + "\x00" + sql))
+	settings := strings.Map(func(r rune) rune {
+		if r >= '0' && r <= '9' {
+			return -1
+		}
+		return r
+	}, strings.Join(transaction, "\n")+"\x00"+strings.Join(session, "\n"))
+	sum := sha1.Sum([]byte(pool + "\x00" + route + "\x00" + place + "\x00" + origin + "\x00" + sql + "\x00" + settings))
 	if _, held := recorded.seen.LoadOrStore(hex.EncodeToString(sum[:]), true); held {
 		return
 	}
-	line, err := json.Marshal(map[string]any{"sql": sql, "pool": pool, "route": route, "place": place, "origin": origin, "batch": batch, "target": os.Getenv("TEST_TARGET")})
+	line, err := json.Marshal(map[string]any{
+		"sql": sql, "pool": pool, "route": route, "place": place, "origin": origin, "batch": batch, "target": os.Getenv("TEST_TARGET"),
+		"args": recorderArgs(args), "set_local": transaction, "set_session": session, "runtime": startup, "search_path": searchPath,
+	})
 	if err != nil {
 		return
 	}
@@ -156,7 +237,7 @@ func recordStatement(ctx context.Context, conn *pgx.Conn, sql string, batch bool
 }
 
 func (statementRecorder) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	recordStatement(ctx, conn, data.SQL, false)
+	recordStatement(ctx, conn, data.SQL, data.Args, false)
 	return ctx
 }
 
@@ -165,7 +246,7 @@ func (statementRecorder) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQuer
 func (statementRecorder) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
 	if data.Batch != nil {
 		for _, query := range data.Batch.QueuedQueries {
-			recordStatement(ctx, conn, query.SQL, true)
+			recordStatement(ctx, conn, query.SQL, query.Arguments, true)
 		}
 	}
 	return ctx
