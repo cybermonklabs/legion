@@ -41,7 +41,11 @@ func (t *tokenTransport) RoundTrip(r *http.Request) (*http.Response, error) {
 		return resp, err
 	}
 	fresh, err := t.client.Token(r.Context())
-	if err != nil || fresh.AccessToken == token.AccessToken {
+	if err != nil {
+		t.client.logf(r.Context(), "no new token for a request whose token is not live, so the server's refusal is its answer", "error", err)
+		return resp, nil
+	}
+	if fresh.AccessToken == token.AccessToken {
 		return resp, nil
 	}
 	again := r.Clone(r.Context())
@@ -75,11 +79,6 @@ func refusedAsNotActive(resp *http.Response) bool {
 		io.Reader
 		io.Closer
 	}{io.MultiReader(bytes.NewReader(read), body), body}
-	var answer struct {
-		Code string `json:"code"`
-	}
-	if err != nil {
-		return false
-	}
-	return json.Unmarshal(read, &answer) == nil && answer.Code == oauthwire.TokenNotActiveCode
+	var answer map[string]any
+	return err == nil && json.Unmarshal(read, &answer) == nil && answer["code"] == oauthwire.TokenNotActiveCode
 }

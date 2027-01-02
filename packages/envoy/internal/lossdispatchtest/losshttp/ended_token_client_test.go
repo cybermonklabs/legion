@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -195,8 +196,8 @@ func TestTheClientOfWhoKeepsAccessIsNotRefusedOnceItsProjectIsPrivate(t *testing
 			t.Errorf("who keeps access: the %s was answered %v and refused with %q, want 401 for the ended token, then 200, and no refusal", call, kept.Answered, kept.Refusal)
 		}
 		lost := said[loses][call]
-		if lost.Refusal == "" || len(lost.Answered) == 0 || slices.ContainsFunc(lost.Answered, func(status int) bool { return status < http.StatusBadRequest }) {
-			t.Errorf("who lost access: the %s was answered %v and refused with %q, want a refusal and no answer below 400", call, lost.Answered, lost.Refusal)
+		if !slices.Equal(lost.Answered, []int{http.StatusUnauthorized}) || !strings.Contains(lost.Refusal, "cannot see: "+project) {
+			t.Errorf("who lost access: the %s was answered %v and refused with %q, want 401 for the ended token, then the broker's refusal to give another for %s", call, lost.Answered, lost.Refusal, project)
 		}
 	}
 }

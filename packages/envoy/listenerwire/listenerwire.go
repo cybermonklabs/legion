@@ -176,7 +176,8 @@ const CodeRefilling = "refilling"
 // The codes of the listener's refusals of a request's broker access token, in the upper-case form
 // the secrets broker writes its own refusals in.
 const (
-	// CodeBrokerTokenNotActive (401): the token is not live; the client trades for a new one.
+	// CodeBrokerTokenNotActive (401): the token is not live; the client trades for a new one and sends the same call
+	// once more, so a server answers this only before it has done anything for the call.
 	CodeBrokerTokenNotActive = "BROKER_TOKEN_NOT_ACTIVE"
 	// CodeMembershipHeld (401): Dispatch holds the credentials of the token's person until it
 	// confirms them again.
