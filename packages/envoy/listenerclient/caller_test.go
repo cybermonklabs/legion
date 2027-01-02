@@ -197,6 +197,38 @@ func TestFailedTradeSendsNothing(t *testing.T) {
 	}
 }
 
+func TestBrokerRouteWithNoIdentitySendsNothing(t *testing.T) {
+	broker := listenerclienttest.NewBroker(t)
+	f := listenerclienttest.New(t)
+	f.Script("POST", "/v1/messages/send", listenerclienttest.Answer{Body: `{"event_id":"e-1","recipient":"target","state":"connected"}`})
+	routeOnly := func(key string) string {
+		if key == cipherclient.BrokerURLVar {
+			return broker.Lookup(key)
+		}
+		return ""
+	}
+	if routeOnly(cipherclient.BrokerURLVar) == "" || routeOnly(cipherclient.IdentityVar) != "" {
+		t.Fatal("the lookup does not set the broker route alone")
+	}
+	_, err := listenerclient.NewCaller(t.Context(), listenerclient.Options{BaseURL: f.URL(), Lookup: routeOnly})
+	e := wantError(t, err, "NOT_SIGNED_IN", "no")
+	if len(broker.Sessions()) != 0 || len(f.Requests()) != 0 || !strings.Contains(e.Error(), cipherclient.IdentityVar) {
+		t.Fatalf("a broker route with no identity: %d trades, %d requests, %v; want a refusal naming %s before any request", len(broker.Sessions()), len(f.Requests()), e, cipherclient.IdentityVar)
+	}
+	for _, o := range []listenerclient.Options{{}, {Bearer: "fixture-bearer"}, {Lookup: routeOnly, Bearer: "fixture-bearer"}, {Lookup: broker.Lookup}} {
+		o.BaseURL = f.URL()
+		c := newCaller(t, o)
+		if _, err := c.Send(t.Context(), listenerwire.SendRequest{TargetSession: "target", MessageBody: listenerwire.MessageBody{Message: "one"}}); err != nil {
+			t.Fatalf("control %+v: %v; want the send to go", o, err)
+		}
+	}
+	requests := f.Requests()
+	if len(requests) != 4 || requests[0].Header.Get("Authorization") != "" || requests[1].Header.Get("Authorization") != "Bearer fixture-bearer" ||
+		requests[2].Header.Get("Authorization") != "Bearer fixture-bearer" || requests[3].Header.Get("Authorization") != "DPoP "+broker.Token || len(broker.Sessions()) != 1 {
+		t.Fatalf("controls: %d requests, %d trades; want no credential with no route, the bearer over the route, and one trade with an identity", len(requests), len(broker.Sessions()))
+	}
+}
+
 func TestCredentialsNeverReachAnError(t *testing.T) {
 	broker := listenerclienttest.NewBroker(t)
 	f := listenerclienttest.New(t)
