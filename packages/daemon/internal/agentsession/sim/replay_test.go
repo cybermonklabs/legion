@@ -46,9 +46,6 @@ type replayRun struct {
 	starts          []start
 	orphans         map[string]*heldRun
 	forgotten       map[string]bool
-	// alone holds the seqs of reaper-kind launch_reserved rows a comparison saw with no call row
-	// after them: a refused Run's opening (exRunOpensOnly), never folded into a later admission.
-	alone map[int64]bool
 }
 
 type heldRun struct {
@@ -62,7 +59,6 @@ func newReplayRun(t *testing.T, db *database) *replayRun {
 	r := &replayRun{
 		t: t, ctx: testwait.Context(t), db: db, tools: newTools(t), gw: newGate(), exg: newGate(),
 		atCommit: map[string][]<-chan submitted{}, atAck: map[string][]<-chan submitted{}, acked: map[string]bool{},
-		alone: map[int64]bool{},
 	}
 	r.m = newMachine(t, &execLog{log: db.exec, gate: r.exg}, r.tools)
 	r.front = newFront(t, r.ctx, &gatewayLog{Log: db.log, gate: r.gw}, "sim-executor")
@@ -124,6 +120,71 @@ func picksOf(st modelreplay.State) string {
 		}
 	}
 	return strings.Join(parts, " ")
+}
+
+func checkEarlyRunError(action string, prev, next modelState, cmd command, got error) error {
+	if got == nil {
+		return fmt.Errorf("Run of %s under epoch %d ended well without its fenced write", cmd.Call, cmd.Epoch)
+	}
+	if action == "exRunCrash" || next.BusyCall == cmd.Call {
+		return fmt.Errorf("Run of %s under epoch %d ended with %v before its fenced write", cmd.Call, cmd.Epoch, got)
+	}
+	stale := cmd.Epoch < prev.Newest
+	if stale != errors.Is(got, execcmd.ErrStale) {
+		return fmt.Errorf("Run under epoch %d, the model's newest %d, answered %v", cmd.Epoch, prev.Newest, got)
+	}
+	if stale {
+		return nil
+	}
+	want := expectedEarlyRunRefusal(action, prev, cmd)
+	if want == nil || !errors.Is(got, want) || (want == sessionlog.ErrCancelled && errors.Is(got, sessionlog.ErrStopping)) {
+		return fmt.Errorf("Run of %s under epoch %d ended before its fenced write with %v, model refusal %v", cmd.Call, cmd.Epoch, got, want)
+	}
+	return nil
+}
+
+func expectedEarlyRunRefusal(action string, prev modelState, cmd command) error {
+	if prev.Records[cmd.Call] != "none" || !prev.LeaseLive || prev.LeaseEpoch != cmd.Epoch || prev.StopPending {
+		return nil
+	}
+	var plannedTurn int64
+	var started, finished bool
+	for _, e := range prev.Log {
+		if e.Call != cmd.Call {
+			continue
+		}
+		switch e.Kind {
+		case "tool_planned":
+			plannedTurn = e.Turn
+		case "tool_started":
+			started = true
+		case "tool_result":
+			finished = true
+		}
+	}
+	if plannedTurn == 0 {
+		return nil
+	}
+	cancelled := slices.ContainsFunc(prev.Log, func(e entry) bool {
+		return e.Kind == "cancel_applied" && e.Turn == plannedTurn
+	})
+	if action != "exRunOpensOnly" && (action != "exRun" || !cancelled) {
+		return nil
+	}
+	switch {
+	case finished:
+		return sessionlog.ErrResultExists
+	case started:
+		return sessionlog.ErrStarted
+	case cancelled:
+		return sessionlog.ErrCancelled
+	case slices.ContainsFunc(prev.ReservedLaunch, func(t process) bool {
+		return t.Call == cmd.Call && !slices.Contains(prev.ClosedLaunch, t)
+	}):
+		return sessionlog.ErrAttemptOpen
+	default:
+		return nil
+	}
 }
 
 func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
@@ -252,13 +313,6 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		}
 		evs := make([]event.Event, 0, len(added))
 		for _, e := range added {
-			if e.Kind == string(event.KindCheckpoint) && e.Covers != 0 {
-				seqs := r.projectedSeqs(logged)
-				if e.Covers < 0 || e.Covers > int64(len(seqs)) {
-					return fmt.Errorf("checkpoint covers %d of %d projected rows", e.Covers, len(seqs))
-				}
-				e.Covers = seqs[e.Covers-1]
-			}
 			ev, err := driverEvent(e, slices.Concat(logged, evs))
 			if err != nil {
 				return err
@@ -293,12 +347,8 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 		}()
 		var runErr error
 		ended := false
-		// A Run that the log refuses before its reservation or consume never reaches its fenced
-		// write: the executor records the call not_started instead, through its result path. The
-		// model's refused exRun writes no row, and the log refuses that record when the call
-		// already has a result, so the replay lets it go and compares the log afterwards. It does
-		// so only when no other result of the call is held, so a held collection is never released
-		// by mistake.
+		// A reservation refusal can run the result path before Run returns. Let it go if no
+		// earlier collection is held, then compare the durable rows to the model.
 		resultHeldBefore := r.exg.count("result/"+cmd.Call) + r.exg.count("forget/"+cmd.Call)
 		if err := within(r.ctx, "the executor's Run of "+cmd.Call+" reaches its fenced write or ends", func() bool {
 			if r.exg.count("write/"+cmd.Call) > 0 {
@@ -319,17 +369,7 @@ func (r *replayRun) step(st modelreplay.State, prev, next modelState) error {
 			return err
 		}
 		if ended {
-			if runErr == nil {
-				return fmt.Errorf("Run of %s under epoch %d ended well without its fenced write", cmd.Call, cmd.Epoch)
-			}
-			stale := cmd.Epoch < prev.Newest
-			if stale != errors.Is(runErr, execcmd.ErrStale) {
-				return fmt.Errorf("Run under epoch %d, the model's newest %d, answered %v", cmd.Epoch, prev.Newest, runErr)
-			}
-			if !stale {
-				return fmt.Errorf("Run of %s under epoch %d ended with %v before its fenced write", cmd.Call, cmd.Epoch, runErr)
-			}
-			return nil
+			return checkEarlyRunError(st.Action, prev, next, cmd, runErr)
 		}
 		if st.Action == "exRunCrash" {
 			r.orphan(&heldRun{call: cmd.Call, epoch: cmd.Epoch, done: done})
@@ -602,22 +642,11 @@ func (r *replayRun) waitReached(g *gate, key string, n int) error {
 	return within(r.ctx, fmt.Sprintf("%d calls to reach %s", n, key), func() bool { return g.reached(key) >= n })
 }
 
-// waitLog waits until the log holds n rows the projection keeps. A raw count would include the
-// reaper row folded into each admission, so it would return before an asynchronous write such as
-// a cancel had committed.
+// waitLog waits until the log holds every row the model expects, including the reaper reservation.
 func (r *replayRun) waitLog(n int) error {
-	return within(r.ctx, fmt.Sprintf("the log to hold %d events the model counts", n), func() bool {
+	return within(r.ctx, fmt.Sprintf("the log to hold %d events", n), func() bool {
 		evs, err := r.db.events(r.ctx, r.sid)
-		if err != nil {
-			return false
-		}
-		kept := 0
-		for i := range evs {
-			if !r.folded(evs, i) {
-				kept++
-			}
-		}
-		return kept >= n
+		return err == nil && len(evs) >= n
 	})
 }
 
@@ -723,6 +752,45 @@ func turnInputs(evs []event.Event, turn int64) ([]int64, error) {
 	return waiting, nil
 }
 
+func TestReplayRejectsWrongEarlyRunRefusal(t *testing.T) {
+	cmd := command{Call: "c1", Epoch: 2}
+	cancelled := modelState{
+		LeaseLive: true, LeaseEpoch: 2, Records: map[string]string{"c1": "none"},
+		Log: []entry{{Kind: "tool_planned", Call: "c1", Turn: 1}, {Kind: "cancel_applied", Turn: 1}},
+	}
+	finished := cancelled
+	finished.Log = slices.Concat(cancelled.Log, []entry{{Kind: "tool_result", Call: "c1"}})
+	open := cancelled
+	open.Log = cancelled.Log[:1]
+	open.ReservedLaunch = []process{{Call: "c1", Inc: 1, Generation: 1, Instance: 1}}
+	for _, tc := range []struct {
+		name, action string
+		before       modelState
+		busyCall     string
+		got          error
+		reject       bool
+	}{
+		{"cancelled Run", "exRun", cancelled, "", fmt.Errorf("reserve: %w", sessionlog.ErrCancelled), false},
+		{"reaper opened before cancelled call", "exRunOpensOnly", cancelled, "", sessionlog.ErrCancelled, false},
+		{"wrong class after cancellation", "exRun", cancelled, "", sessionlog.ErrFenced, true},
+		{"wrong class after opening", "exRunOpensOnly", cancelled, "", sessionlog.ErrStarted, true},
+		{"stopping wraps cancellation", "exRun", cancelled, "", sessionlog.ErrStopping, true},
+		{"existing result precedes cancellation", "exRunOpensOnly", finished, "", sessionlog.ErrResultExists, false},
+		{"cancellation cannot replace result refusal", "exRunOpensOnly", finished, "", sessionlog.ErrCancelled, true},
+		{"earlier open attempt after opening", "exRunOpensOnly", open, "", sessionlog.ErrAttemptOpen, false},
+		{"uncancelled exRun before the barrier", "exRun", open, "", sessionlog.ErrAttemptOpen, true},
+		{"admitted Run expected to reach the barrier", "exRun", cancelled, "c1", sessionlog.ErrCancelled, true},
+		{"admitted crash expected to reach the barrier", "exRunCrash", cancelled, "", sessionlog.ErrCancelled, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			err := checkEarlyRunError(tc.action, tc.before, modelState{BusyCall: tc.busyCall}, cmd, tc.got)
+			if (err != nil) != tc.reject {
+				t.Fatalf("early Run error %v: got %v, want rejection %t", tc.got, err, tc.reject)
+			}
+		})
+	}
+}
+
 func TestReplayReplyConsumesOnlyInputsThroughItsRequest(t *testing.T) {
 	input := func(id string) event.Event {
 		return mustEvent(t, event.KindInput, event.AuthorGateway, event.Input{DeliveryID: id, Source: event.SourceACP, Wake: true, Items: []event.Item{}})
@@ -771,17 +839,13 @@ func TestReplayReplyConsumesOnlyInputsThroughItsRequest(t *testing.T) {
 		ev.Seq = int64(len(history) + 1)
 		history = append(history, ev)
 	}
-	run := replayRun{alone: map[int64]bool{}}
-	if got := run.projectedSeqs(history); !slices.Equal(got, []int64{1, 2, 3, 4, 6}) {
-		t.Fatalf("projected sequences %v", got)
-	}
 	after, err := driverEvent(entry{Kind: "model_reply", Turn: 1}, history)
 	if err != nil {
 		t.Fatal(err)
 	}
 	decoded, err := event.Decode[event.ModelReply](after.Body)
 	if err != nil || decoded.RequestSeq != 6 {
-		t.Fatalf("reply after folded row reads through %d, %v", decoded.RequestSeq, err)
+		t.Fatalf("reply after both launch reservations reads through %d, %v", decoded.RequestSeq, err)
 	}
 	history = history[:4]
 	late := input("late")
@@ -836,10 +900,6 @@ func (r *replayRun) compare(want modelState) error {
 	//   - turn_started takes the deliveries of its input_seqs;
 	//   - model_reply takes every committed input up to its request_seq that no earlier
 	//     turn_started or model_reply took;
-	//   - the reaper-kind launch_reserved committed in the same transaction as a call's admission
-	//     is folded into the model's exRun and dropped; any other reaper row is kept, so a
-	//     reservation the model does not make shows as a divergence (a refused Run that opens a
-	//     generation is the model's exRunOpensOnly, which writes that row itself);
 	//   - a launch row's inc is its executor incarnation's place in creation order, its instance
 	//     the cgroup's place in order of first appearance within that incarnation, and its epoch
 	//     the Run's.
@@ -847,7 +907,6 @@ func (r *replayRun) compare(want modelState) error {
 	delivery := map[int64]string{} // an input row's seq -> its delivery
 	taken := map[int64]bool{}      // input rows a turn_started or model_reply already took
 	var turnSeqs []int64
-	var keptSeqs []int64
 	instances := map[int64][]uint64{}
 	takeUpTo := func(e *entry, upTo int64) {
 		var seqs []int64
@@ -913,9 +972,6 @@ func (r *replayRun) compare(want modelState) error {
 			if err != nil {
 				return err
 			}
-			if r.folded(evs, i) {
-				continue
-			}
 			e.Call, e.Generation = b.CallID, b.Generation
 			e.Inc = r.m.incarnationIndex(b.Incarnation.Incarnation)
 			if e.Inc == 0 {
@@ -926,14 +982,6 @@ func (r *replayRun) compare(want modelState) error {
 			}
 			e.Instance = int64(slices.Index(instances[e.Inc], b.CgroupID) + 1)
 		}
-		if ev.Kind == event.KindCheckpoint && e.Covers != 0 {
-			pos, ok := slices.BinarySearch(keptSeqs, e.Covers)
-			if !ok {
-				return fmt.Errorf("checkpoint covers missing or folded row %d", e.Covers)
-			}
-			e.Covers = int64(pos + 1)
-		}
-		keptSeqs = append(keptSeqs, ev.Seq)
 		got = append(got, e)
 	}
 	started := map[string]bool{}
@@ -1024,46 +1072,13 @@ func (r *replayRun) recordState(call, busy string) string {
 	return fmt.Sprintf("%s(ended %q, exit %v)", rec.State, rec.Ended, rec.ExitCode)
 }
 
-// folded reports whether the harness row evs[i] is the reaper-kind launch_reserved committed with
-// a call's admission, which the model folds into exRun and the projection drops. A reaper row an
-// earlier comparison saw with no launch_reserved after it was committed by a Run of its own (the
-// model's exRunOpensOnly), and stays.
-func (r *replayRun) folded(evs []event.Event, i int) bool {
-	if evs[i].Kind != event.KindLaunchReserved || r.alone[evs[i].Seq] {
-		return false
-	}
-	b, err := event.Decode[event.LaunchReserved](evs[i].Body)
-	if err != nil || b.LaunchKind != "reaper" {
-		return false
-	}
-	if i+1 >= len(evs) || evs[i+1].Kind != event.KindLaunchReserved {
-		r.alone[evs[i].Seq] = true
-		return false
-	}
-	next, err := event.Decode[event.LaunchReserved](evs[i+1].Body)
-	return err == nil && next.LaunchKind == "call" && next.Incarnation == b.Incarnation && next.Generation == b.Generation
-}
-
-func (r *replayRun) projectedSeqs(before []event.Event) []int64 {
-	var seqOf []int64
-	for i, ev := range before {
-		if !r.folded(before, i) {
-			seqOf = append(seqOf, ev.Seq)
-		}
-	}
-	return seqOf
-}
-
 func (r *replayRun) probe(s modelState) error {
 	before, err := r.db.events(r.ctx, r.sid)
 	if err != nil {
 		return err
 	}
-	// The model's i-th row is the harness's i-th row the projection keeps; the probes expect the
-	// harness's own seqs, which also count the folded reaper rows.
-	seqOf := r.projectedSeqs(before)
-	if len(seqOf) != len(s.Log) {
-		return fmt.Errorf("the projected log holds %d rows, the model's %d", len(seqOf), len(s.Log))
+	if len(before) != len(s.Log) {
+		return fmt.Errorf("the log holds %d rows, the model's %d", len(before), len(s.Log))
 	}
 	note := mustEvent(r.t, event.KindDocRevision, event.AuthorDriver, event.DocRevision{Doc: event.DocNotes, Text: "probe"})
 	reply := mustEvent(r.t, event.KindModelReply, event.AuthorDriver, event.ModelReply{Turn: 1, Step: 1, Model: "probe"})
@@ -1092,8 +1107,8 @@ func (r *replayRun) probe(s modelState) error {
 		}
 		in := mustEvent(r.t, event.KindInput, event.AuthorGateway, event.Input{DeliveryID: e.Delivery, Source: event.SourceACP, Wake: true, Items: []event.Item{}})
 		seq, dup, err := r.db.log.AppendInput(r.ctx, r.sid, simOwner, in, sessionlog.AppendOpts{})
-		if err != nil || !dup || seq != seqOf[i] {
-			return fmt.Errorf("delivery %s again answered seq %d dup %t err %v, want seq %d dup", e.Delivery, seq, dup, err, seqOf[i])
+		if err != nil || !dup || seq != before[i].Seq {
+			return fmt.Errorf("delivery %s again answered seq %d dup %t err %v, want seq %d dup", e.Delivery, seq, dup, err, before[i].Seq)
 		}
 	}
 	for _, c := range modelCalls {
@@ -1106,7 +1121,7 @@ func (r *replayRun) probe(s modelState) error {
 			case e.Kind == "tool_started" && e.Call == c:
 				started = true
 			case e.Kind == "tool_result" && e.Call == c && resultSeq == 0:
-				resultSeq = seqOf[i]
+				resultSeq = before[i].Seq
 			}
 		}
 		for _, e := range s.Log {
