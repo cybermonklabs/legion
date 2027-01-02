@@ -119,6 +119,18 @@ People and agents can lack access to a project, and then it stays hidden from th
 
 - `SightDeployment`: the answer is about the deployment, and holds nothing of a project.
 
+- `SightOwner`: the query or the JSON body names the one thing that the operation works on, which can be of several kinds, as `?issue=`, `?project=` or `?agent=`.
+  `Owner` in the policy says which keys those are and what each names, and the server does the rest before your handler runs (`api/usecases/owner_gate.go`):
+
+  - It refuses a request that names none of them or two, with `400 INVALID_INPUT`. With `OrNone` a request may name none.
+  - It refuses a key that was sent and is empty, also with `OrNone`: a client that has no owner leaves the key out.
+  - It answers one `404` for a thing that is not there and for one that the caller may not see. A session is never missing, since Dispatch cannot tell one that never existed from one that has gone.
+  - With `Scope: routing.ScopeOwner` it holds a write to the project of that thing, or to the session.
+
+  Your handler takes what was decided from `in.Owner()`, a method of the `routing.Chain` that its input embeds: the key, the id and the project.
+  A key with `HandlerChecks` is counted as one of them, and your handler judges each row that it gives.
+  This works only for an operation whose request Huma reads, so for a new address of `/api/v2`.
+
 - `SightOpenOnly`: only full members get an answer, and a restricted member gets `403`.
   The handler still leaves out the rows of a project that the caller does not see.
 

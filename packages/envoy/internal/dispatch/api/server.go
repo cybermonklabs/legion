@@ -1004,6 +1004,11 @@ func routeLayerTable() []routeLayer {
 		{applies: core.ApiRoute.Decoded, wrap: (*server).refuseOwnerlessCommentAfterDecoder, judge: func(s *server, ctx apicontext.Context, q core.Queryer, arg2 core.RuleCaller, step *core.RuleStep, arg4 []byte) (requestkit.LayerJudgement, error) {
 			return requestkit.Of(s.Server).JudgeOwnerlessComment(ctx, q, arg2, step, arg4)
 		}},
+		{applies: usecases.StatesOwner, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
+			return usecases.Of(s.Server).GateOwner(route, next)
+		}, judge: func(s *server, ctx apicontext.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, body []byte) (requestkit.LayerJudgement, error) {
+			return usecases.Of(s.Server).JudgeOwner(ctx, q, caller, step, body)
+		}},
 		{applies: core.ApiRoute.Decoded, wrap: func(s *server, route core.ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 			return usecases.Of(s.Server).ReadV2Body(usecases.MustV2Decoder(route), next)
 		}, judge: func(s *server, arg0 apicontext.Context, arg1 core.Queryer, arg2 core.RuleCaller, step *core.RuleStep, body []byte) (requestkit.LayerJudgement, error) {

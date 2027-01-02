@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -36,6 +37,13 @@ var hookedRegistries = sync.OnceValue(func() core.RouteRegistriesForTest {
 func WithRows(rows ...func(*core.Server) core.RouteRow) (testserver.RegisterServer, []core.ApiRouteForTest) {
 	registries := testserver.RegistriesWithRows(slices.Concat(testserver.MadeUpCases(), rows)...)
 	return app.MountTableForTest(registries), tableOf(composedOf(app.ModulesForTest(registries), true))
+}
+
+// WithOperations mounts a server as RegisterModules does, with the test hooks and bindings as one more
+// module, and is that server's composed routes too.
+func WithOperations(bindings ...routing.Binding) (testserver.RegisterServer, []app.ComposedRoute) {
+	beside := Serving("scratch", bindings...)
+	return app.MountTableForTest(hookedRegistries(), beside), composedOf(append(app.ModulesForTest(hookedRegistries()), beside), true)
 }
 
 func modules(hooks bool) []app.Module {
