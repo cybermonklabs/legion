@@ -380,6 +380,7 @@ test("malformed decision with a blank option label disables the answer form", as
   }
 });
 
+// SLOW(>=2s): an issue with two decisions is written, and its page loads in two tabs.
 test("open decision navigation cycles through the available decisions, its link marks the decision's block, and Ctrl or Cmd with a press opens it in a new tab", async ({
   browser,
 }) => {
