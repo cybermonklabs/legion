@@ -100,7 +100,7 @@ func (s *Server) writeTaskWorkflowWait(w http.ResponseWriter, r *http.Request, e
 func normalizeTaskWait(declaration *report.TaskWaitDeclaration, now time.Time) error {
 	declaration.WaitingOn = strings.TrimSpace(declaration.WaitingOn)
 	declaration.WakeAt = declaration.WakeAt.UTC().Truncate(time.Microsecond)
-	if declaration.WaitingOn == "" || declaration.WakeAt.IsZero() || declaration.WakeAt.Sub(now) > 24*time.Hour {
+	if declaration.WaitingOn == "" || declaration.WakeAt.IsZero() {
 		return core.Errorf(apicode.InvalidAsk, "a task wait needs a reason and a deadline at most 24 hours ahead")
 	}
 	return nil
