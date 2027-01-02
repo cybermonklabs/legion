@@ -245,8 +245,6 @@ func lockParentApprover(ctx context.Context, tx pgx.Tx, key string, callerProjec
 	return *above, project, nil
 }
 
-// parentApprovalDocumentOf is the spec or the Verification document of issue, or none where it stands in another
-// project than the issue.
 func (s *Server) parentApprovalDocumentOf(ctx context.Context, tx pgx.Tx, issue, project, kind string) (document model.Artifact, err error) {
 	if kind == "check" {
 		document, _, err = checkkit.Of(s.Server).VerificationDocument(ctx, tx, issue, "")

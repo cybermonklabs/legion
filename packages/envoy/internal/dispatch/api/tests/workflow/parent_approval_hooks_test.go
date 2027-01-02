@@ -55,15 +55,14 @@ func TestAParentApprovalThatRecordsNothingSaysTheReasonAndTheNextStep(t *testing
 		t.Helper()
 		apitest.StoreDeclaredVersion(t, f.Rig.Database, id, 1, apitest.DeclaredVariant{Name: "a version from a newer build", Unknown: true})
 	}
-	type refused struct {
+	rows := []struct {
 		name   string
 		of     string
 		make   damage
 		code   apicode.Code
 		says   []string
 		absent bool
-	}
-	rows := []refused{
+	}{
 		{name: "it is deleted", of: "child", absent: true, make: seed("a removed document", `
 			insert into artifact_deletions (artifact_id, deleted_at, deleted_by, delete_count)
 			values ($1::uuid, now(), '{"kind":"user","id":"alice"}', 1)`)},
@@ -122,57 +121,43 @@ func TestAParentApprovalThatRecordsNothingSaysTheReasonAndTheNextStep(t *testing
 			if kind == "Verification" {
 				broken, beside = beside, broken
 			}
-			refuse := func(t *testing.T, row refused) {
-				t.Helper()
-				child := f.Child(t, f.ParentRequirementRef())
-				id, other := child.PrimaryArtifactID, f.Verification(t, child.Key, check).Artifact.ID
-				if kind == "Verification" {
-					id, other = other, id
-				}
-				testserver.AwaitSettled(t, f.Rig.Database, id, other)
-				damaged, version := id, 1
-				switch row.of {
-				case "parent":
-					damaged = broken.parent
-				case "approved child":
-					apitest.ReviewDocument(t, f.Rig.Handler, id, "alice", "approved", "")
-					version = apitest.UploadDocument(t, f.Rig.Handler, "/api/v1/issues/"+child.Key, broken.name, "# Title\n\n"+broken.text).Version.Number
-				}
-				row.make(t, f, child.Key, damaged, broken)
-				code, says := row.code, append([]string{damaged}, row.says...)
-				if row.absent {
-					code, says = broken.absent, broken.saysAbsent
-				}
-				input := map[string]any{broken.version: version, broken.links: broken.mapped}
-				requireUnrecordedParentApproval(t, f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, input), code, says...)
-				input[beside.version], input[beside.links] = 1, beside.mapped
-				requireUnrecordedParentApproval(t, f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, input), code,
-					append(says, fmt.Sprintf("%s (document %s) is at version 1, and Dispatch can read that version.", beside.name, other))...)
-				apitest.ReviewDocument(t, f.Rig.Handler, other, "alice", "changes_requested", "Keep this change for a person to review.")
-				sentBack := f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, input)
-				if code, reason := testserver.RefusalOf(t, sentBack); code != apicode.ParentApprovalNeedsPerson.Name() || !strings.Contains(reason, other) {
-					t.Errorf("beside a document that a person sent back, the approval answered %d %s, want %s for that document", sentBack.Code, sentBack.Body, apicode.ParentApprovalNeedsPerson.Name())
-				}
-				var recorded int
-				if err := f.Rig.Database.Pool.QueryRow(t.Context(), `
-					select count(*) from artifact_reviews where artifact_id in ($1::uuid, $2::uuid) and parent_issue_key is not null`, id, other).Scan(&recorded); err != nil || recorded != 0 {
-					t.Errorf("the refused approvals left %d reviews by the parent, %v", recorded, err)
-				}
-			}
-			t.Run("its own documents", func(t *testing.T) {
-				for _, row := range rows {
-					if row.of != "parent" {
-						t.Run(row.name, func(t *testing.T) {
-							t.Parallel()
-							refuse(t, row)
-						})
-					}
-				}
-			})
 			for _, row := range rows {
-				if row.of == "parent" {
-					t.Run(row.name, func(t *testing.T) { refuse(t, row) })
-				}
+				t.Run(row.name, func(t *testing.T) {
+					child := f.Child(t, f.ParentRequirementRef())
+					id, other := child.PrimaryArtifactID, f.Verification(t, child.Key, check).Artifact.ID
+					if kind == "Verification" {
+						id, other = other, id
+					}
+					testserver.AwaitSettled(t, f.Rig.Database, id, other)
+					damaged, version := id, 1
+					switch row.of {
+					case "parent":
+						damaged = broken.parent
+					case "approved child":
+						apitest.ReviewDocument(t, f.Rig.Handler, id, "alice", "approved", "")
+						version = apitest.UploadDocument(t, f.Rig.Handler, "/api/v1/issues/"+child.Key, broken.name, "# Title\n\n"+broken.text).Version.Number
+					}
+					row.make(t, f, child.Key, damaged, broken)
+					code, says := row.code, append([]string{damaged}, row.says...)
+					if row.absent {
+						code, says = broken.absent, broken.saysAbsent
+					}
+					input := map[string]any{broken.version: version, broken.links: broken.mapped}
+					requireUnrecordedParentApproval(t, f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, input), code, says...)
+					input[beside.version], input[beside.links] = 1, beside.mapped
+					requireUnrecordedParentApproval(t, f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, input), code,
+						append(says, fmt.Sprintf("%s (document %s) is at version 1, and Dispatch can read that version.", beside.name, other))...)
+					apitest.ReviewDocument(t, f.Rig.Handler, other, "alice", "changes_requested", "Keep this change for a person to review.")
+					sentBack := f.Approve(t, child.Key, apitest.ParentApprovalOwnerToken, input)
+					if code, reason := testserver.RefusalOf(t, sentBack); code != apicode.ParentApprovalNeedsPerson.Name() || !strings.Contains(reason, other) {
+						t.Errorf("beside a document that a person sent back, the approval answered %d %s, want %s for that document", sentBack.Code, sentBack.Body, apicode.ParentApprovalNeedsPerson.Name())
+					}
+					var recorded int
+					if err := f.Rig.Database.Pool.QueryRow(t.Context(), `
+						select count(*) from artifact_reviews where artifact_id in ($1::uuid, $2::uuid) and parent_issue_key is not null`, id, other).Scan(&recorded); err != nil || recorded != 0 {
+						t.Errorf("the refused approvals left %d reviews by the parent, %v", recorded, err)
+					}
+				})
 			}
 		})
 	}
