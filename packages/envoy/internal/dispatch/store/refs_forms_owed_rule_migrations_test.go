@@ -110,6 +110,7 @@ func TestTheFormsQueueTakesTheTextsThatWait(t *testing.T) {
 	database := openMigratedTestStore(t, refsScopesOweBothQueues)
 	seedQueueRows(t, database)
 	setup := []string{
+		`insert into comments (id, issue_key, author, body) values ('@c2', 'CORE-1', '@alice', 'A message before')`,
 		`update refs_one_source_seed_cursor set done_at = now()`,
 		`delete from refs_forms_owed`,
 		`insert into refs_forms_owed (kind, id, enqueued_at) values ('comment', '@c1', '2026-01-01T00:00:00Z')`,
@@ -123,10 +124,11 @@ func TestTheFormsQueueTakesTheTextsThatWait(t *testing.T) {
 		setup = append(setup, `delete from `+queue, `insert into `+queue+` (kind, id) values ('`+kind+`', '@`+id+`'), ('comment', '@c1')`)
 		want = append(want, kind+":"+id)
 	}
+	setup = append(setup, `insert into refs_one_source_seed_owed (kind, id) values ('message', '@c2'), ('message', '@e9')`)
 	for _, statement := range setup {
 		execFixture(t, t.Context(), database, "fill the queues", queueSQL(statement))
 	}
-	want = append(want, "comment:c1")
+	want = append(want, "comment:c1", "comment:c2", "message:c2", "message:e9")
 	slices.Sort(want)
 
 	migrateThrough(t, database, refsFormsOwedTakesWaitingRows)

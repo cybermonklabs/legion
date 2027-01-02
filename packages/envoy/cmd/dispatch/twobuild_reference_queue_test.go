@@ -35,9 +35,13 @@ func newLateQuestionWorld(t *testing.T, builds *twoBuilds, writer *dispatchProce
 	ref := func(kind string, answer []byte) string {
 		return "dispatch://" + w.issue + "/" + kind + "/" + seededID(t, "the "+kind, answer)
 	}
+	post := "message"
+	if writer == builds.b {
+		post = "comment"
+	}
 	w.texts = map[string]string{
 		"comment": ref("comment", seedAgentCall(t, writer, http.MethodPost, issue+"/comments", map[string]any{"body": body, "actor": actor}, http.StatusCreated)),
-		"message": ref("message", writer.call(t, http.MethodPost, issue+"/messages", jsonBody(t, map[string]any{"body": body}), http.StatusCreated)),
+		"message": ref(post, writer.call(t, http.MethodPost, issue+"/messages", jsonBody(t, map[string]any{"body": body}), http.StatusCreated)),
 		"ask":     ref("ask", seedAgentCall(t, writer, http.MethodPost, issue+"/asks", map[string]any{"question": body, "actor": actor}, http.StatusCreated)),
 	}
 	return w
