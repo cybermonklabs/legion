@@ -22,14 +22,19 @@ var quarantineWait = time.Minute
 
 var finalRefusals = []string{
 	legionacp.ErrSessionEnded, legionacp.ErrSessionNotFound, legionacp.ErrInvalidParams, legionacp.ErrPromptTooLarge,
-	legionacp.ErrForbidden, legionacp.ErrDeliveryTaken, legionacp.ErrUnsupportedEvent, legionacp.ErrMethodNotFound,
+	legionacp.ErrDeliveryTaken, legionacp.ErrUnsupportedEvent, legionacp.ErrMethodNotFound,
 }
 
 // Submitter puts messages into one conversation of Legion's harness, by the submit method of the harness's gateway.
 // It logs in with a token, as the relay service that the gateway names for it, and sends one submit for each message,
 // with the message's ID as its delivery ID. The gateway answers once the conversation's log has the input, and a
 // repeat of the same delivery ID adds nothing, so the answer settles the message. An input that may wake starts a
-// turn in an idle conversation, and joins the turn that runs.
+// turn in an idle conversation, and goes into the turn that runs while that turn still takes input.
+//
+// A message that the gateway does not take now waits and goes again, without holding up the later ones: a
+// conversation set aside, a refusal that the gateway does not call final, a call that gets no answer in time, and
+// forbidden, which the gateway also answers while the conversation's tree has no free slot for a waking input.
+// A message whose pictures the gateway refuses goes again once, with each picture replaced by a line of text.
 type Submitter struct {
 	dial    func(context.Context) (io.ReadWriteCloser, error)
 	token   string
@@ -43,10 +48,11 @@ type Submitter struct {
 
 type submission struct {
 	Message
-	settled []func(string)
-	sending bool
-	sent    bool
-	after   time.Time
+	settled     []func(string)
+	sending     bool
+	sent        bool
+	picturesOut bool
+	after       time.Time
 }
 
 // NewSubmitter returns a Submitter that dials the gateway with dial, logs in with token and submits to session.
@@ -184,12 +190,20 @@ func (s *Submitter) serve(ctx context.Context) (served bool, err error) {
 
 var gatewayCallWait = 30 * time.Second
 
+var errGatewayStalled = errors.New("the gateway did not answer in time")
+
+var stallWait = longestWait
+
 func bounded(ctx context.Context, rw io.Closer, call func(context.Context) error) error {
 	ctx, stop := context.WithTimeout(ctx, gatewayCallWait)
 	defer stop()
 	cut := context.AfterFunc(ctx, func() { _ = rw.Close() })
 	defer cut()
-	return call(ctx)
+	err := call(ctx)
+	if err != nil && errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		return fmt.Errorf("%w: %w", errGatewayStalled, err)
+	}
+	return err
 }
 
 func (s *Submitter) submit(ctx context.Context, conn *acpclient.Conn, rw io.Closer, one *submission) error {
@@ -207,6 +221,10 @@ func (s *Submitter) submit(ctx context.Context, conn *acpclient.Conn, rw io.Clos
 	if err != nil {
 		code, answered := refusalCode(err)
 		switch {
+		case code == legionacp.ErrInvalidParams && s.leavePicturesOut(one):
+			s.log.Warn("the harness refuses a message's pictures, and the message goes again without them", "session", s.session, "message", one.ID, "error", err)
+			s.later(one, 0)
+			return nil
 		case slices.Contains(finalRefusals, code):
 			s.log.Warn("the harness refuses a message for good", "session", s.session, "message", one.ID, "code", code, "error", err)
 			s.settle(one, code)
@@ -214,10 +232,17 @@ func (s *Submitter) submit(ctx context.Context, conn *acpclient.Conn, rw io.Clos
 				return fmt.Errorf("%w: the gateway says %s", ErrSessionEnded, code)
 			}
 			return nil
+		case code == legionacp.ErrForbidden:
+			s.later(one, quarantineWait)
+			s.log.Warn("the harness forbids a message now, and it waits", "session", s.session, "message", one.ID, "error", err)
+			return nil
 		case answered:
 			s.later(one, longestWait)
 			s.log.Warn("the harness does not take a message now", "session", s.session, "message", one.ID, "code", code, "error", err)
 			return nil
+		case errors.Is(err, errGatewayStalled):
+			s.later(one, stallWait)
+			return err
 		}
 		s.later(one, 0)
 		return err
@@ -235,6 +260,28 @@ func (s *Submitter) submit(ctx context.Context, conn *acpclient.Conn, rw io.Clos
 	s.log.Info("the conversation has a message", "session", s.session, "message", one.ID, "seq", result.Seq, "dup", result.Dup, "joinedTurn", result.JoinedTurn)
 	s.settle(one, "")
 	return nil
+}
+
+func (s *Submitter) leavePicturesOut(one *submission) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if one.picturesOut {
+		return false
+	}
+	blocks := make([]acp.ContentBlock, 0, len(one.Blocks))
+	changed := false
+	for _, block := range one.Blocks {
+		if block.Image == nil {
+			blocks = append(blocks, block)
+			continue
+		}
+		changed = true
+		blocks = append(blocks, acp.TextBlock("(The harness could not take a picture of this message. Its link is in the text.)"))
+	}
+	if changed {
+		one.Blocks, one.picturesOut = blocks, true
+	}
+	return changed
 }
 
 func refusalCode(err error) (string, bool) {

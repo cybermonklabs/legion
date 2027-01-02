@@ -6,11 +6,12 @@ body: |-
   (`service:envoy`) and submits each message to the conversation, with the ID it gives the message as
   the delivery ID. It settles a message only when the gateway answers with the input's place in the
   conversation's log, so a message that may wake starts a turn in an idle conversation and a message
-  sent again adds nothing. It keeps a message that the gateway cannot take now, or that goes to a
-  conversation the harness set aside, without holding up later ones; it gives up one that the gateway
-  refuses for good, and it ends when the gateway says the conversation has ended or does not exist.
-  A call to the gateway that gets no answer in 30 seconds closes the connection, and the message goes
-  again.
+  sent again adds nothing. It keeps a message that the gateway cannot take now without holding up
+  later ones: a conversation the harness set aside, `forbidden` (which the gateway also answers while
+  the conversation's tree has no free slot), and a call that gets no answer in 30 seconds. When the
+  gateway refuses a message's pictures, the message goes again once with a line of text for each
+  picture. It gives up a message that the gateway refuses for good, and it ends when the gateway says
+  the conversation has ended or does not exist.
 time: 2027-01-02T05:29:45Z
 custom:
     Issue: INFRA-9191

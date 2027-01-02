@@ -37,6 +37,8 @@ type gateway struct {
 	down       bool
 	dropAnswer map[string]bool
 	hold       map[string]bool
+	stall      map[string]bool
+	noPictures bool
 	empty      map[string]bool
 	bare       map[string]int
 	appends    int
@@ -45,7 +47,7 @@ type gateway struct {
 func startGateway(t testing.TB) *gateway {
 	return &gateway{
 		t: t, seqs: map[string]int64{}, refuse: map[string]string{}, quarantine: map[string]int{}, cut: map[string]bool{},
-		dropAnswer: map[string]bool{}, hold: map[string]bool{}, empty: map[string]bool{}, bare: map[string]int{},
+		dropAnswer: map[string]bool{}, hold: map[string]bool{}, stall: map[string]bool{}, empty: map[string]bool{}, bare: map[string]int{},
 	}
 }
 
@@ -137,6 +139,12 @@ func (g *gateway) submit(p legionacp.SubmitParams) (*legionacp.SubmitResult, *ac
 	if g.hold[p.DeliveryID] {
 		delete(g.hold, p.DeliveryID)
 		return nil, nil, false
+	}
+	if g.stall[p.DeliveryID] {
+		return nil, nil, false
+	}
+	if g.noPictures && slices.ContainsFunc(p.Prompt, func(b acp.ContentBlock) bool { return b.Image != nil }) {
+		return nil, acp.NewRequestError(-32602, "Invalid params", legionacp.ErrorData{Code: legionacp.ErrInvalidParams, Detail: "png image is 8001×100 pixels"}), false
 	}
 	if g.empty[p.DeliveryID] {
 		delete(g.empty, p.DeliveryID)
@@ -273,6 +281,21 @@ func TestASubmitterThatTheGatewayDoesNotLogInSubmitsNothing(t *testing.T) {
 
 func TestAFinalRefusalSettlesTheMessageWithItsCode(t *testing.T) {
 	g := startGateway(t)
+	g.refuse["m1"] = legionacp.ErrDeliveryTaken
+	s, o := runSubmitter(t, g, relayToken)
+	s.Put(Message{ID: "m1", Blocks: textBlocks("hello")}, o.record("m1"))
+	s.Put(Message{ID: "m2", Blocks: textBlocks("next")}, o.record("m2"))
+	waitFor(t, func() bool {
+		_, ok := o.get("m2")
+		return ok
+	})
+	if refused, _ := o.get("m1"); refused != legionacp.ErrDeliveryTaken {
+		t.Fatalf("m1 settled with %q, want %q", refused, legionacp.ErrDeliveryTaken)
+	}
+}
+
+func TestAForbiddenMessageWaitsAndGoesAgain(t *testing.T) {
+	g := startGateway(t)
 	g.refuse["m1"] = legionacp.ErrForbidden
 	s, o := runSubmitter(t, g, relayToken)
 	s.Put(Message{ID: "m1", Blocks: textBlocks("hello")}, o.record("m1"))
@@ -281,8 +304,74 @@ func TestAFinalRefusalSettlesTheMessageWithItsCode(t *testing.T) {
 		_, ok := o.get("m2")
 		return ok
 	})
-	if refused, _ := o.get("m1"); refused != legionacp.ErrForbidden {
-		t.Fatalf("m1 settled with %q, want %q", refused, legionacp.ErrForbidden)
+	if _, ok := o.get("m1"); ok {
+		t.Fatal("a forbidden message was settled")
+	}
+	g.mu.Lock()
+	delete(g.refuse, "m1")
+	g.mu.Unlock()
+	s.mu.Lock()
+	s.open[0].after = time.Time{}
+	s.change()
+	s.mu.Unlock()
+	waitFor(t, func() bool {
+		refused, ok := o.get("m1")
+		return ok && refused == ""
+	})
+}
+
+func TestAMessageThatStallsTheGatewayHoldsUpNoOther(t *testing.T) {
+	was := gatewayCallWait
+	gatewayCallWait = 200 * time.Millisecond
+	stalled := stallWait
+	stallWait = 300 * time.Millisecond
+	t.Cleanup(func() { gatewayCallWait, stallWait = was, stalled })
+	g := startGateway(t)
+	g.stall["m1"] = true
+	s, o := runSubmitter(t, g, relayToken)
+	s.Put(Message{ID: "m1", Blocks: textBlocks("first")}, o.record("m1"))
+	s.Put(Message{ID: "m2", Blocks: textBlocks("second")}, o.record("m2"))
+	waitFor(t, func() bool {
+		_, ok := o.get("m2")
+		return ok
+	})
+	if _, ok := o.get("m1"); ok {
+		t.Fatal("the message that stalls the gateway was settled")
+	}
+}
+
+func TestAMessageWhosePicturesTheGatewayRefusesGoesAsText(t *testing.T) {
+	g := startGateway(t)
+	g.noPictures = true
+	s, o := runSubmitter(t, g, relayToken)
+	picture := acp.ImageBlock("aGVsbG8=", "image/png")
+	s.Put(Message{ID: "m1", Blocks: append(textBlocks("look ![wide](dispatch://SMOKE-1/artifact/wide@v1)"), picture)}, o.record("m1"))
+	waitFor(t, func() bool {
+		_, ok := o.get("m1")
+		return ok
+	})
+	if refused, _ := o.get("m1"); refused != "" {
+		t.Fatalf("m1 was refused: %s", refused)
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	last := g.submits[len(g.submits)-1]
+	if len(g.submits) != 2 || last.DeliveryID != "m1" || len(last.Prompt) != 2 || last.Prompt[1].Text == nil || last.Prompt[0].Text.Text != "look ![wide](dispatch://SMOKE-1/artifact/wide@v1)" {
+		t.Fatalf("the gateway had submits %+v, want m1 again with its words and a line for the picture", g.submits)
+	}
+}
+
+func TestAMessageWithNoPicturesThatTheGatewayCallsInvalidIsFinal(t *testing.T) {
+	g := startGateway(t)
+	g.refuse["m1"] = legionacp.ErrInvalidParams
+	s, o := runSubmitter(t, g, relayToken)
+	s.Put(Message{ID: "m1", Blocks: textBlocks("hello")}, o.record("m1"))
+	waitFor(t, func() bool {
+		_, ok := o.get("m1")
+		return ok
+	})
+	if refused, _ := o.get("m1"); refused != legionacp.ErrInvalidParams {
+		t.Fatalf("m1 settled with %q, want %q", refused, legionacp.ErrInvalidParams)
 	}
 }
 
@@ -348,7 +437,9 @@ func TestAnAnswerThatNamesNoInputSettlesNothing(t *testing.T) {
 func TestAGatewayThatDoesNotAnswerIsLeftAndTheMessageGoesAgain(t *testing.T) {
 	was := gatewayCallWait
 	gatewayCallWait = 200 * time.Millisecond
-	t.Cleanup(func() { gatewayCallWait = was })
+	stalled := stallWait
+	stallWait = 300 * time.Millisecond
+	t.Cleanup(func() { gatewayCallWait, stallWait = was, stalled })
 	g := startGateway(t)
 	g.hold["m1"] = true
 	s, o := runSubmitter(t, g, relayToken)

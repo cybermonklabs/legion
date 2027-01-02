@@ -47,8 +47,10 @@ The task workflow uses current state from Dispatch and the daemon's runtime reco
 
 - A conversation of the harness has no launcher socket, so `envoy-agent` joins it at the harness's gateway instead (`-harness-gateway`, `-harness-token-file`, `-harness-session`): it registers the conversation's session ID at Envoy and submits each message with `_dev.theorem.legion/submit`, as the gateway's relay service `service:envoy`, which the gateway lets message a session and not read it.
   The ID that the program gives a message, the same for each copy that Envoy stores, is the submit's delivery ID, so a message that Envoy sends again adds nothing.
-  The program acknowledges a message only after the gateway answers with the input's place in the conversation's log and no quarantine reason, or refuses it for good; it keeps a message that the gateway cannot take now without holding up the later ones, and it ends when the gateway says the conversation has ended.
-  A message that may wake starts a turn in an idle conversation and joins a running one; a quiet one waits for the next turn.
+  The program acknowledges a message only after the gateway answers with the input's place in the conversation's log and no quarantine reason, or refuses it for good.
+  It keeps a message that the gateway cannot take now without holding up the later ones: a conversation set aside, `forbidden` (which the gateway also answers while the conversation's tree has no free slot), and a call with no answer in 30 seconds.
+  When the gateway refuses a message's pictures, the message goes again once with a line of text for each picture; the program ends when the gateway says the conversation has ended.
+  A message that may wake starts a turn in an idle conversation, and goes into a running turn while that turn still takes input, else into the next one; a quiet one waits for the next turn.
   An answer in Dispatch comes back to the conversation because the conversation wrote as its own session: where a tool's environment sets `DISPATCH_HOST`, the driver sets `DISPATCH_SESSION_ID` to the conversation's own ID, over any value of `--tool-env`, `--tool-secret-env` or the session's spec.
   That is the environment a tool starts with, not a credential bound to the session: a tool can still change its own environment.
 

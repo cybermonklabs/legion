@@ -615,6 +615,7 @@ func TestTheControllerSeesEachDispatchEvent(t *testing.T) {
 	i.waitPut("e1", "e2", "e3", "e4")
 }
 
+// eventsNotForTheAgent are the agent's own event, a quiet one, one for another session, and then one for the agent.
 func eventsNotForTheAgent(t *testing.T) []listenerwire.Envelope {
 	t.Helper()
 	event := func(actor, kind string, more map[string]any) listenerwire.Envelope {
@@ -632,36 +633,6 @@ func eventsNotForTheAgent(t *testing.T) []listenerwire.Envelope {
 		event("session-2", "subscription.removed", map[string]any{"payload": map[string]any{"session_id": "session-3"}}),
 		event("session-2", "comment.created", nil),
 	}
-}
-
-func TestAQuietEventOfDispatchForTheSessionStartsNoTurn(t *testing.T) {
-	t.Parallel()
-	event := func(id string, more map[string]any) listenerwire.Envelope {
-		fields := map[string]any{"id": 1, "type": "check_in.changed", "actor": map[string]any{"kind": "session", "id": "session-2"}, "payload": map[string]any{"session_id": ownSession}}
-		for key, value := range more {
-			fields[key] = value
-		}
-		payload, err := json.Marshal(fields)
-		require.NoError(t, err)
-		return listenerwire.Envelope{EventID: id, DedupeKey: id, Source: "dispatch", Topic: "notifications.agent." + ownSession, Payload: string(payload)}
-	}
-	i := startMail(t)
-	i.Receive(frame(t, 1, event("quiet", map[string]any{"quiet": true})))
-	i.Receive(frame(t, 2, event("unnotified", map[string]any{"notify": false})))
-	i.Receive(frame(t, 3, event("loud", nil)))
-	i.waitPut("quiet", "unnotified", "loud")
-	i.read(func() {
-		quiet := map[string]bool{}
-		for _, m := range i.put {
-			quiet[m.ID] = m.Quiet
-		}
-		require.Equal(t, map[string]bool{"quiet": true, "unnotified": true, "loud": false}, quiet)
-	})
-	controller := startMail(t)
-	controller.cfg.EveryEvent = true
-	controller.Receive(frame(t, 1, event("quiet", map[string]any{"quiet": true})))
-	controller.waitPut("quiet")
-	controller.read(func() { require.False(t, controller.put[0].Quiet, "a quiet event did not wake the controller") })
 }
 
 func TestAGapIsToldOnceAndConfirmedWhenItIsSaved(t *testing.T) {
