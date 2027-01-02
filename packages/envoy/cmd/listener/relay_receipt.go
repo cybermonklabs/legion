@@ -6,6 +6,7 @@ import (
 	"log/slog"
 	"time"
 
+	"github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -151,9 +152,11 @@ func (m *sessionRelays) ackFrame(frame *relayFrame) {
 // is logged and counted, and the frame is acknowledged as well: the session has the feed, and a
 // retry stores nothing until the store has room, so sending the feed again would only repeat it to
 // the holder and hold one of its consumer's unacknowledged messages. Dispatch's custody, which finds
-// no receipt, sends the feed again only once the holder's mailbox no longer holds a copy. Any other
-// failure gives the frame back with the nak ladder's delay, so the feed is sent again and the
-// receipt written at its next acceptance.
+// no receipt, sends the feed again only once the holder's mailbox no longer holds a copy. Where no
+// receipt store exists (nats.ErrStreamNotFound), as before ENVOY_CONTROLLER_FEED_RECEIPTS is
+// provisioned, the frame is acknowledged as a listener without receipts acknowledges it, and
+// nothing is logged. Any other failure gives the frame back with the nak ladder's delay, so the feed
+// is sent again and the receipt written at its next acceptance.
 func (m *sessionRelays) settleControllerFeedReceipt(parent context.Context, frame *relayFrame) time.Time {
 	ctx, cancel := clock.WithShownTimeout(m.clk(), parent, relayReceiptPublishBound)
 	defer cancel()
@@ -171,6 +174,9 @@ func (m *sessionRelays) settleControllerFeedReceipt(parent context.Context, fram
 		m.logger.Error(controllerFeedReceiptFullLine,
 			slog.String("role", frame.feed.Role), slog.Int64("event_id", frame.feed.EventID),
 			slog.String("holder", frame.run.sessionID), slog.Any("error", err))
+		err = nil
+	}
+	if errors.Is(err, nats.ErrStreamNotFound) {
 		err = nil
 	}
 	if err == nil {
