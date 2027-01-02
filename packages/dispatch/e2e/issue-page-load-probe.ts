@@ -44,6 +44,8 @@ export interface LoadReading {
   readonly words: readonly string[];
   readonly hiddenWords: readonly string[];
   readonly frames: readonly { readonly at: number; readonly signature: string }[];
+  readonly scrolls: readonly string[];
+  readonly reads: readonly string[];
 }
 
 export type ActCondition =
@@ -98,6 +100,8 @@ export function installLoadProbe(): void {
     "issue-body",
   ];
   const frames: { at: number; signature: string }[] = [];
+  const scrolls: string[] = [];
+  let lastMove: { at: number; what: string } | null = null;
   let watched: {
     condition: ActCondition;
     since: number;
@@ -113,13 +117,25 @@ export function installLoadProbe(): void {
     const classes = (element.getAttribute("class") ?? "").slice(0, 50);
     return `${element.tagName.toLowerCase()}${test === null ? "" : `[${test}]`}${marked === undefined ? "" : ` in [${marked}]`}${classes === "" ? "" : ` .${classes}`} "${words}"`;
   };
-  const boxOf = (element: Element): Box => {
-    const rect = element.getBoundingClientRect();
-    return { height: rect.height, width: rect.width, x: rect.x, y: rect.y };
+  const rectOf = (element: Element): Box => {
+    if (getComputedStyle(element).display !== "contents") {
+      const rect = element.getBoundingClientRect();
+      return { height: rect.height, width: rect.width, x: rect.x, y: rect.y };
+    }
+    const parts = [...element.children]
+      .map(rectOf)
+      .filter((box) => box.width > 0 || box.height > 0);
+    if (parts.length === 0) return { height: 0, width: 0, x: 0, y: 0 };
+    const left = Math.min(...parts.map((box) => box.x));
+    const top = Math.min(...parts.map((box) => box.y));
+    const right = Math.max(...parts.map((box) => box.x + box.width));
+    const bottom = Math.max(...parts.map((box) => box.y + box.height));
+    return { height: bottom - top, width: right - left, x: left, y: top };
   };
+  const boxOf = (element: Element): Box => rectOf(element);
   const pageBoxOf = (element: Element): Box => {
-    const rect = element.getBoundingClientRect();
-    return { height: rect.height, width: rect.width, x: rect.x + scrollX, y: rect.y + scrollY };
+    const box = rectOf(element);
+    return { ...box, x: box.x + scrollX, y: box.y + scrollY };
   };
   const inSight = (element: Element): boolean => {
     const rect = element.getBoundingClientRect();
@@ -264,6 +280,14 @@ export function installLoadProbe(): void {
     }
     const lcp = lcps.at(-1);
     const after = viewRowAt ?? Number.POSITIVE_INFINITY;
+    const reads = performance
+      .getEntriesByType("resource")
+      .filter((entry) => new URL(entry.name).pathname.startsWith("/api/"))
+      .filter((entry) => entry instanceof PerformanceResourceTiming)
+      .map((entry) => {
+        const url = new URL(entry.name);
+        return `${url.pathname}${url.search} ${Math.round(entry.startTime)}-${Math.round(entry.responseEnd)}`;
+      });
     return {
       cls,
       firstScreen,
@@ -279,7 +303,9 @@ export function installLoadProbe(): void {
       ),
       longestEvent: Math.max(0, ...events.map((event) => event.duration)),
       moved,
+      reads,
       rowsMoved,
+      scrolls,
       shifts: shifts.filter((shift) => !shift.input && shift.value >= 0.001),
       viewRowAt,
       words: [...found],
@@ -387,6 +413,37 @@ export function installLoadProbe(): void {
     },
     16
   );
+  const noteMove = (what: string) => {
+    lastMove = { at: performance.now(), what };
+  };
+  const intoView = Element.prototype.scrollIntoView;
+  Element.prototype.scrollIntoView = function (this: Element, ...options) {
+    noteMove(`scrollIntoView ${describe(this)}`);
+    return intoView.apply(this, options);
+  };
+  const focus = HTMLElement.prototype.focus;
+  HTMLElement.prototype.focus = function (this: HTMLElement, options?: FocusOptions) {
+    if (options?.preventScroll !== true) noteMove(`focus ${describe(this)}`);
+    return focus.call(this, options);
+  };
+  const scrollTo = window.scrollTo;
+  window.scrollTo = function (this: Window, ...options: unknown[]) {
+    noteMove("window.scrollTo");
+    return Reflect.apply(scrollTo, this, options);
+  } as typeof window.scrollTo;
+  window.addEventListener(
+    "scroll",
+    () => {
+      if (scrolls.length >= 8) return;
+      const now = performance.now();
+      const cause =
+        lastMove !== null && now - lastMove.at < 250
+          ? ` after ${lastMove.what} at ${Math.round(lastMove.at)}`
+          : "";
+      scrolls.push(`${Math.round(now)} y=${Math.round(scrollY)}${cause}`);
+    },
+    { capture: true, passive: true }
+  );
   for (const type of ["pointerdown", "keydown"]) {
     window.addEventListener(
       type,
@@ -400,9 +457,10 @@ export function installLoadProbe(): void {
     if (now < FRAMES_MS) {
       const signature = FRAMED.map((test) => {
         const element = document.querySelector(`[data-testid="${test}"]`);
-        if (element === null || !element.checkVisibility()) return `${test}:-`;
-        const rect = element.getBoundingClientRect();
-        return `${test}:${Math.round(rect.top)}+${Math.round(rect.height)}`;
+        if (element === null) return `${test}:-`;
+        const box = rectOf(element);
+        if (box.height === 0 || element.closest("[hidden]") !== null) return `${test}:-`;
+        return `${test}:${Math.round(box.y)}+${Math.round(box.height)}`;
       }).join(" ");
       if (frames.at(-1)?.signature !== signature) frames.push({ at: Math.round(now), signature });
     }
