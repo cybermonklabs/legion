@@ -22,9 +22,9 @@ python3 scripts/search-measure/score_set.py gate --issue ACME-2 --commit "$BUILD
 A gate run compares a change with today's search on the recorded searches before people get the change: by a request header in production, or by two Dispatch servers over one copy of production's database.
 `run --commit` takes the commit that the server's `/healthz` names.
 It saves the server's address and reads `/healthz` directly before its first search and directly after its last.
-Before that first `/healthz` read it reads the search coverage, which Dispatch answers only to a credential that sees every project, and it refuses the run if Dispatch refuses that read.
+Before that first `/healthz` read it reads the search coverage, which Dispatch answers only to a credential that sees every project and is no restricted member's, and it refuses the run if Dispatch refuses that read.
 Once any project is private, Dispatch lists the record of a search that names no project only to such a credential or to the session that made the search, so with another credential the run would be refused only after its last search.
-A restricted member's credential can read the coverage, but Dispatch lists that member no record of a search that names no project, so such a run is refused after its last search because an answered search has no search record.
+So a restricted member's credential is refused before the first search too, also where it sees every project.
 Dispatch stores each search's record after its answer and gives up after 30 s, so the run reads the records once, 30 s after its last search.
 Then it reads the search coverage again, and saves the two `/healthz` reads and this last coverage read with each answer's `search_id`.
 It refuses a run when either `/healthz` read names another commit, when an answered search has no search record (it names the query's row), when its searches carry more than one `pipeline_version`, when the coverage names no `total`, or when an item may have lacked a current vector since before its first search.
