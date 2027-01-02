@@ -1,6 +1,7 @@
 package graphstore
 
 import (
+	"io/fs"
 	"slices"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -104,6 +106,43 @@ func TestTheChangeSignalsEachIssueWrittenWithinTheLastMinute(t *testing.T) {
 	slices.Sort(heard)
 	if want := []string{"dispatch_workflow_plans CORE-1", "dispatch_workflow_runs CORE-1"}; !slices.Equal(heard, want) {
 		t.Errorf("the change signals %q, want %q", heard, want)
+	}
+}
+
+func TestTheSignalsOfTheChangeReadFewFacts(t *testing.T) {
+	t.Parallel()
+	database := storeWithProvedCopy(t)
+	ctx := testwait.Context(t)
+	storetest.PastTheTriggers(t, database, "store facts of steps in one range of numbers, and ten times as many others outside it",
+		`insert into graph_tuples (seq, from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
+			select case when n <= 3000 then 1500001000000 else 2000001000000 end + n, case when n <= 3000 then 'step' else 'comment' end,
+				'many ' || n, 'model', 'value', 'one', '2026-12-02Z', `+copyMaker+`, 0
+			from generate_series(1, 33000) n order by md5(n::text)`,
+		`analyze graph_tuples`)
+	if _, err := database.MigrateLoaded(ctx, store.EmbeddedMigrations, pgmigrate.Through(storetest.MigrationBefore(t, 20270102070500))); err != nil {
+		t.Fatal(err)
+	}
+	change, err := fs.ReadFile(store.Migrations(), "migrations/20270102070500_workflow_tuples_view.up.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runner, err := pgx.Connect(ctx, database.Pool.Config().ConnString())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = runner.Close(ctx) }()
+	var read int
+	if err := pgx.BeginFunc(ctx, runner, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx, string(change)); err != nil {
+			return err
+		}
+		return tx.QueryRow(ctx, `select sum(pg_stat_get_xact_tuples_returned(relation))::int from (
+			select 'graph_tuples'::regclass::oid union all select indexrelid from pg_index where indrelid = 'graph_tuples'::regclass) read(relation)`).Scan(&read)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if read < 100 || read > 300 {
+		t.Errorf("the change reads %d facts of graph_tuples or entries of its indexes, want the 100 newest and few more", read)
 	}
 }
 
