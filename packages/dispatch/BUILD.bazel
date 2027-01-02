@@ -1477,11 +1477,17 @@ _REAL_BROWSER_SPECS = [
     if not spec.endswith(".stub.e2e.ts") and spec not in BROWSER_SPLIT_SPECS
 ]
 
+_PERSON_DONE_AFTER_DEPLOY_SPEC = "e2e/person-done-after-deploy.e2e.ts"
+
 _REAL_BROWSER_GROUPS = BROWSER_REAL_GROUPS + [
     {
         "seconds": 30,
         "size": "small",
         "specs": ["e2e/block-state.e2e.ts"],
+    },
+    {
+        "seconds": 180,
+        "specs": [_PERSON_DONE_AFTER_DEPLOY_SPEC],
     },
 ]
 
@@ -1756,7 +1762,7 @@ bun_test(
         ) + (
             ["legacy-web-dist.tgz"] if "e2e/live-socket.e2e.ts" in group["specs"] else []
         ) + (
-            [_PERSONAL_DONE_DAEMON] if _PERSONAL_DONE_SPEC in group["specs"] else []
+            [_PERSONAL_DONE_DAEMON] if _PERSONAL_DONE_SPEC in group["specs"] or _PERSON_DONE_AFTER_DEPLOY_SPEC in group["specs"] else []
         ),
         env = _UTF8_LOCALE | _CHROMIUM_NETLINK_RUNFILE | {
             "BUN_RUNNER_RUNFILE_ONLY_WEB_DIST": "$(rlocationpath :web_dist)",
@@ -1768,6 +1774,12 @@ bun_test(
                 "BUN_RUNNER_RUNFILE_ONLY_PERSONAL_DONE_DAEMON": "$(rlocationpath %s)" % _PERSONAL_DONE_DAEMON,
                 "DISPATCH_PARENT_STATUS_RULE_PROJECTS": "FRESHDONE,LIVEDONE",
             } if _PERSONAL_DONE_SPEC in group["specs"] else {}
+        ) | (
+            {
+                "BUN_RUNNER_RUNFILE_ONLY_PERSONAL_DONE_DAEMON": "$(rlocationpath %s)" % _PERSONAL_DONE_DAEMON,
+                "DISPATCH_E2E_DEV_SIGNIN_SHARED_KEY": "person-done-after-deploy-shared-key",
+                "DISPATCH_PARENT_STATUS_RULE_PROJECTS": "PDTRY",
+            } if _PERSON_DONE_AFTER_DEPLOY_SPEC in group["specs"] else {}
         ),
         env_inherit = [
             "DISPATCH_E2E_FILE_STORE_ENDPOINT",
