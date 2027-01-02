@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The skill `using-dispatch` says when an agent adds `--note` to `dispatch comment`: for a note on an
+  issue that is for everyone there. To reach one person, it still adds `--mention-person`.
+time: 2027-01-02T12:00:00Z
+custom:
+  Issue: INFRA-10495
