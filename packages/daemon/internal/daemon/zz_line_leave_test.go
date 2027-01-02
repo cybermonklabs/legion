@@ -60,6 +60,7 @@ func TestLineLeave(t *testing.T) {
 		{name: "accepting", stands: "accepting"},
 		{name: "lostworker", stands: "lostworker", plan: owner},
 		{name: "icebox", stands: "icebox", plan: owner},
+		{name: "contradictreal", stands: "merge", plan: owner},
 		{name: "linger", stands: "linger", plan: owner},
 		{name: "stoppedbeside", stands: "stoppedbeside"},
 		{name: "returnwaits", stands: "returnwaits"},
@@ -351,6 +352,16 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 		r.runStep("tester", answerFail, phase.Implementing)
 		last = idle(claim.RoleImplementer)
 	default:
+		cut := false
+		contradict := func(when string) bool {
+			tester := r.worker(claim.RoleTester)
+			status, body := r.complete(tester, api.HandoffCompleteRequest{Summary: "the criteria read fail", Verdict: "fail", Commit: stepRecordsHead,
+				Report: handoffReport(r.key, tester.session, "test")})
+			time.Sleep(3 * time.Second)
+			fmt.Printf("OLD %s CONTRADICT %s: the tester's fail on its own claim after its accepted pass, through POST /legion/v1/handoff/complete = %d %.900s; the issue stands in %s\n",
+				name, when, status, body, r.d.state().Issues[r.key].Phase)
+			return status == http.StatusOK
+		}
 		for i, step := range steps {
 			next := r.lastStepInto()
 			if i+1 < len(steps) {
@@ -372,6 +383,13 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 			default:
 				r.runStep(step, answerPass, next)
 			}
+			if name == "contradictreal" && step == "tester" && contradict("while the reviewer's step runs") {
+				stands, cut, last = "contradicted", true, r.worker(claim.RoleTester)
+				break
+			}
+		}
+		if cut {
+			break
 		}
 		if stands == "retroopen" {
 			idle(claim.RoleImplementer)
@@ -382,6 +400,9 @@ func leaveTheLine(t *testing.T, name, stands, forget, pushed string, steps []str
 			last = r.worker(claim.RoleImplementer)
 		} else {
 			last = idle(claim.RoleMerger)
+		}
+		if name == "contradictreal" && contradict("at the merge, after the retro, with the merger idle") {
+			stands = "contradicted"
 		}
 	}
 	if stands == "verify" {
