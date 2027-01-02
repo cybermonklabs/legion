@@ -119,6 +119,14 @@ To find the comments that the baseline would lose, the cut takes each of its own
 
 It happened for 7 of 9 argument names that need quotes: `"from"`, `"order"`, `"user"`, `"timestamp"`, `"end"` (of a procedure), `"a b"` and `"a""b"`. `"Upper"` and `"in"` passed. Odd names of schemas, tables, columns, types, constraints and indexes pass too, and so do odd texts of a comment and comments on 14 rare kinds of object.
 
-`main` has one comment, on the column `comments.note`, so this stops no cut today. The argument names are not needed to name the function, so the statement can leave them out (not tried).
+`main` at `d4540a5d924a` has four comments, on a column, two tables and a view, and none on a function. So this stops no cut today. The argument names are not needed to name the function, so the statement can leave them out (not tried).
 
 Command: `TestZZOddArguments` in `zz_odd_test.go`, in the pod at `c919774930c7`.
+
+## 14. No test notices when a later run of a started cut goes on without the rows (new in `c919774930c7`)
+
+Where `main` moved a migration, a later run on the same branch must ask for `--recorded`. Break: in `goOn` (`next.go`), change `if needsRows != "" {` before `return c.needsOnly(c.sameRun(), needsRows)` to `if needsRows != "" && false {`. The run then goes on with no rows, so nothing judges whether a database recorded the moved file. In my set "no twin, not recorded, moved", the later run without the rows then ends with exit 0, where it ended with exit 2.
+
+`TestTheLaterRunsOfACutTakeTheRowsAsPrintedWhereMainMovedAMigration` still passes with this break. Its case "with no rows" looks for `--recorded <name>=<file>`, and the steps of the run that goes on hold that text too. The case can also ask that the output does not hold `mergeMain`, the first line of the run that goes on.
+
+Runs: break N7 in `mut5b` (at `c919774930c7`) and the same break in the pod.
