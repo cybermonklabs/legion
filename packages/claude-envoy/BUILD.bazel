@@ -1171,3 +1171,27 @@ filegroup(
 all_files()
 
 workspace_sources(name = "tree")
+
+[bun_test(
+    name = "measure_mail_row_%d" % copy,
+    size = "small",
+    srcs = _NATIVE_MAIL_TESTS,
+    bun_args = [
+        "-t",
+        "'where the process on the new path starts again before'",
+    ],
+    data = _TEST_MAIN_DATA,
+    script = "test:main",
+    tags = ["cpu:1"],
+    tmpdir_left_empty = True,
+) for copy in range(64)]
+
+[bun_test(
+    name = "measure_mail_whole_%d" % copy,
+    size = "medium",
+    srcs = ["tests/claude-native-roles.test.ts"] + _NATIVE_MAIL_TESTS,
+    data = _TEST_MAIN_DATA,
+    script = "test:main",
+    tags = ["cpu:4"],
+    tmpdir_left_empty = True,
+) for copy in range(16)]
