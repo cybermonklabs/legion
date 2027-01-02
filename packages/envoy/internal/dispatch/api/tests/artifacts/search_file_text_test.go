@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -108,8 +107,8 @@ func TestSearchReadsTheFirst64KiBOfAnUploadedFile(t *testing.T) {
 	database := storetest.Open(t)
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: database, Files: filestest.NewMemory()})
 	issue := testserver.FileIssue(t, handler)
-	const number = "41550012345678"
-	link := "See [the run](https://ci.example.test/runs/" + number + ") of the night.\n"
+	const number = "47011001522"
+	link := "See https://ci.example.org?run=" + number + " for the run of the night.\n"
 	padding := func(bytes int) string { return strings.Repeat("a line of padding\n", bytes/18) }
 	long, _ := testserver.UploadFileVersion(t, handler, issue, "wolframite-count.log", "text/plain",
 		[]byte("The quokkaline ledger opens.\n"+link+padding(90_000)+"The numbatite and wolframite count is "+number+".\n"+padding(10_000)))
@@ -152,13 +151,15 @@ func TestSearchReadsTheFirst64KiBOfAnUploadedFile(t *testing.T) {
 		t.Errorf("GET /api/v2/search-results: status %d, file_bytes_searched %d, want 200 and 65536", current.Code, answer.FileBytesSearched)
 	}
 
+	cut := apitest.DatabaseCut(t, database)
+	apitest.FillTextVersionsPast(t, database, cut)
 	later := storetest.SecondProcess(t, database)
 	later.FileSearch = store.FileSearchOff
 	off, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Store: later})
 	for what, answer := range map[string]displaymodel.SearchResponse{
 		"of comments alone":                  search(handler, "q=quokkaline&kind=comment"),
 		"for an issue key":                   search(handler, "q="+issue),
-		"at a past time":                     search(handler, "q=quokkaline&as_of="+url.QueryEscape(time.Now().UTC().Format(time.RFC3339Nano))),
+		"at a past time":                     search(handler, "q=quokkaline&as_of="+url.QueryEscape(cut.String())),
 		"of a server that searches no files": search(off, "q=quokkaline"),
 	} {
 		if answer.FileBytesSearched != 0 {
