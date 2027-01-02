@@ -58,9 +58,6 @@ func startControllerInboundRig(t *testing.T, script, project string, shared *con
 		opts.dispatch = true
 		opts.dispatchTokenFile = identity
 		opts.dispatchEnv = []string{"DISPATCH_IDENTITY=cookie", "DISPATCH_DEV_SIGNIN=1", "DISPATCH_INSECURE_COOKIE=1"}
-		if script == controllerFeedProof {
-			opts.dispatchEnv = append(opts.dispatchEnv, "DISPATCH_CONTROLLER_FEED_WRITES=on")
-		}
 		opts.listenerEnv = []string{
 			"ENVOY_OIDC_ISSUER=" + issuer, "ENVOY_OIDC_AUDIENCE=" + firstMessageAudience,
 			"ENVOY_OIDC_ACCOUNTS=" + firstMessageDispatchPrincipal, "ENVOY_DISPATCH_PRINCIPAL=" + firstMessageDispatchPrincipal,
