@@ -1345,16 +1345,15 @@ function accumulate(step: StepParts, chunk: TurnStepChunk): void {
   }
 }
 
-const link = createLink()
-
 function ofSubagent(e: { readonly agentId?: string }): boolean {
   return e.agentId !== undefined
 }
 
-const appended: SessionAppendHook = async (_, e, next) =>
-  ofSubagent(e) || !isWatchedDoor(e.door) ? await next(e) : await link.appended(e, e.door, next)
-
 export function register(on: On): void {
+  const link = createLink()
+  const appended: SessionAppendHook = async (_, e, next) =>
+    ofSubagent(e) || !isWatchedDoor(e.door) ? await next(e) : await link.appended(e, e.door, next)
+
   on("session.start", async ($, e, next) => {
     const result = await next(e)
     await link.begin(

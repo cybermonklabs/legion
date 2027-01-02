@@ -18,7 +18,7 @@ import type {
   TurnStepInput,
   TurnStepResult,
 } from "claude-code"
-import type { register } from "../hooks/mod"
+import { register } from "../hooks/mod"
 import {
   MOD_ANSWER_MS,
   MOD_PLUGIN_NAME,
@@ -40,9 +40,7 @@ import { modSocketScratch } from "./mod-socket-scratch"
 
 export const STARTED_SESSION = "mod-switch"
 
-const OWN_MOD = "../hooks/mod.ts?started-mod"
 const MODEL = "claude-opus-5-5"
-let mods = 0
 
 type Hook = ($: EngineInterface, e: unknown, next: (e: unknown) => Promise<unknown>) => unknown
 type StepHook = (
@@ -416,11 +414,10 @@ export async function startMod({
     hooks.set(pattern, rest.at(-1))
     return { catch: () => undefined }
   }
-  const loadsMod = async (): Promise<void> => {
-    const mod: { readonly register: typeof register } = await import(`${OWN_MOD}-${++mods}`)
-    mod.register(collect)
+  const registersMod = (): void => {
+    register(collect)
   }
-  await loadsMod()
+  registersMod()
   let current = engine
   const runsOn = (its: EngineInterface): void => {
     current = its
@@ -463,7 +460,7 @@ export async function startMod({
     events,
     handoffFile,
     hooks,
-    loadsMod,
+    registersMod,
     request,
     run,
     runsOn,

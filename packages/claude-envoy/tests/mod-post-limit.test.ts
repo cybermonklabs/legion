@@ -2,7 +2,7 @@ import { expect, onTestFinished, test } from "bun:test"
 import { rm } from "node:fs/promises"
 import { settled, until } from "@legion/test-fixtures/wait"
 import type { EngineInterface, HttpInit, On, TurnStepChunk } from "claude-code"
-import type { register } from "../hooks/mod"
+import { register } from "../hooks/mod"
 import {
   MOD_MIN_CLAUDE_VERSION,
   MOD_POLL_ANSWER_MS,
@@ -25,9 +25,6 @@ import {
 const SESSION_ID = "mod-post-limit"
 
 const CLAUDE_CODE_BODY_CHARS = 4_194_304
-
-const OWN_MOD = "../hooks/mod.ts?mod-post-limit"
-let mods = 0
 
 type Hook = ($: EngineInterface, e: unknown, next: (e: unknown) => Promise<unknown>) => unknown
 
@@ -114,8 +111,7 @@ async function startMod() {
     hooks.set(pattern, rest.at(-1))
     return { catch: () => undefined }
   }
-  const mod: { readonly register: typeof register } = await import(`${OWN_MOD}-${++mods}`)
-  mod.register(collect)
+  register(collect)
   const run = async (pattern: string, e: unknown) =>
     await (hooks.get(pattern) as Hook)(engine, e, async (passed) => passed)
   await run("session.start", { cwd: directory, isInteractive: true })
