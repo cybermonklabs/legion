@@ -105,6 +105,40 @@ func (s *Service) snapshotVersion(ctx context.Context, artifactID string, actor 
 	return VersionResult{Version: result.version, Wrote: true, Changes: result.changes, Blocks: result.blocks}, nil
 }
 
+type versionReading struct {
+	versions.Stored
+	digest string
+	tried  bool
+	parsed bool
+}
+
+func (r *versionReading) readsAs(markdown string) bool {
+	r.tried = true
+	if r.Admit() != nil {
+		return false
+	}
+	again, parsed, rendered := renderAgain(r.Text)
+	r.parsed = parsed
+	return rendered && pmdoc.SameRendering(again, markdown)
+}
+
+func (r *versionReading) holds(rendering string) bool {
+	return r.Text == rendering || pmdoc.OtherRenderer(r.RendererVersion) && pmdoc.MayHold(r.RendererVersion, r.Text, rendering) && r.readsAs(rendering)
+}
+
+func (r *versionReading) holdsUnder(schema pmdoc.Schema, rendering string) bool {
+	return r.holds(rendering) ||
+		!pmdoc.OtherRenderer(r.RendererVersion) && r.digest != schema.Digest() && r.readsAs(rendering)
+}
+
+func (r *versionReading) parses() bool {
+	if !r.tried {
+		_, err := r.Tree()
+		r.tried, r.parsed = true, err == nil
+	}
+	return r.parsed
+}
+
 func (s *Service) NamedVersion(ctx context.Context, artifactID, summary string, actor model.Actor) (VersionResult, error) {
 	tx, joined := txFromContext(ctx)
 	if !joined {

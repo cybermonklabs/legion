@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/claudelaunch"
 	"github.com/sjawhar/legion/daemon/internal/ompsessions"
+	"github.com/sjawhar/legion/daemon/internal/rolefile"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testpg/testdb"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -826,6 +827,7 @@ func TestAClaudeRestoreAndSaveRefuseAFifoAndReadNoFurtherThanTheRow(t *testing.T
 	transcript := func(t *testing.T, seeded bool) *keptFile {
 		t.Helper()
 		f := &keptFile{path: filepath.Join(realTempDir(t), claudeSession+".jsonl"), lines: true, keptState: keptState{saved: ompsessions.Absent}}
+		k.root = filepath.Dir(f.path)
 		if seeded {
 			if err := ompsessions.Replace(ctx, conn, f.path, ompsessions.Absent, []byte(row), time.Now()); err != nil {
 				t.Fatal(err)
@@ -2110,6 +2112,53 @@ func TestAnOrderedConversationIsOlderThanAWorkspaceThatWasMadeAfterItsLastLine(t
 	}
 }
 
+func TestAConversationOfOhMyPiIsOlderThanAWorkspaceThatWasMadeAfterItsLastLine(t *testing.T) {
+	t.Parallel()
+	const conversation = "01a2c60b-8715-702f-93ab-4bafffc372fb"
+	saved := time.Now().Add(-2 * time.Hour).Truncate(time.Millisecond)
+	made := saved.Add(time.Hour)
+	for name, tc := range map[string]struct {
+		workspace, conversation string
+		row                     bool
+		without                 string
+		want                    time.Time
+		refuses                 bool
+	}{
+		"a workspace from after its last line":    {workspaceMadeAt(t, made), conversation, true, "", made, false},
+		"a workspace from before its last line":   {workspaceMadeAt(t, saved.Add(-time.Hour)), conversation, true, "", time.Time{}, false},
+		"a conversation that is not in the store": {workspaceMadeAt(t, made), conversation, false, "", time.Time{}, false},
+		"a new conversation":                      {workspaceMadeAt(t, made), "", true, "", time.Time{}, false},
+		"conversations in files":                  {workspaceMadeAt(t, made), conversation, true, ompsessions.StorageVariable, time.Time{}, false},
+		"a store that cannot be reached":          {workspaceMadeAt(t, made), conversation, true, ompsessions.DSNFileVariable, time.Time{}, true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r := newRunKeeperRig(t)
+			if tc.row {
+				file := "/home/legion/.omp/agent/sessions/--work--/2026-12-30T05-36-54-907Z_" + conversation + ".jsonl"
+				line := `{"type":"session","version":3,"id":"` + conversation + `","timestamp":"2026-12-30T05:36:54.907Z","cwd":"/work"}` + "\n"
+				if err := ompsessions.Replace(t.Context(), r.conn, file, ompsessions.Absent, []byte(line), saved); err != nil {
+					t.Fatal(err)
+				}
+			}
+			command := r.order(tc.conversation)
+			command.Agent.Program = shimwire.AgentProgramOhMyPi
+			env := mergeEnv(r.env, []string{"LEGION_WORKSPACE=" + tc.workspace})
+			if tc.without != "" {
+				env = mergeEnv(env, []string{tc.without + "="})
+			}
+			keeper, err := agentKeeper(command, env, "", r.log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := newWorkspaceOf(t.Context(), command, env, "", shortResumeLookup, keeper, r.log)
+			if !got.Equal(tc.want) || (err != nil) != tc.refuses || err != nil && !errors.Is(err, shimwire.SessionStoreUnreachable) {
+				t.Errorf("the workspace is new since %s, %v; want %s", got, err, tc.want)
+			}
+		})
+	}
+}
+
 func TestARunKeepsThatItsWorkspaceIsNewerThanItsConversation(t *testing.T) {
 	t.Parallel()
 	s := newClaudeStarts(t, true)
@@ -2129,6 +2178,347 @@ func TestARunKeepsThatItsWorkspaceIsNewerThanItsConversation(t *testing.T) {
 	want := agentrun.NewWorkspaceNote + made.UTC().Format(time.RFC3339) + ". "
 	if len(kept.Held) != 1 || kept.Held[0].State != journal.HeldWorkspace || !strings.HasPrefix(kept.Held[0].Name, want) || !strings.HasSuffix(kept.Held[0].Name, " before you go on.") {
 		t.Errorf("the journal of the run holds %+v, want one note that begins with %q and is whole", kept.Held, want)
+	}
+}
+
+func directorySyncs(t *testing.T, file string) *[]string {
+	t.Helper()
+	var synced []string
+	fsync := syncDirectory
+	t.Cleanup(func() { syncDirectory = fsync })
+	syncDirectory = func(directory *os.File) error {
+		got, err := directory.Stat()
+		if err != nil {
+			return err
+		}
+		which := directory.Name()
+		if named, err := os.Stat(which); err != nil || !os.SameFile(got, named) {
+			which = "a directory that is not " + which
+		}
+		which += pathMark(directory.Name(), file)
+		body, err := os.ReadFile(file)
+		if errors.Is(err, os.ErrNotExist) {
+			body = []byte("no file")
+		} else if err != nil {
+			return err
+		}
+		synced = append(synced, fmt.Sprintf("%s, with %q", which, body))
+		return fsync(directory)
+	}
+	return &synced
+}
+
+func pathMark(directory, file string) string {
+	rel, err := filepath.Rel(directory, file)
+	if err != nil || !filepath.IsLocal(rel) {
+		return " off the path"
+	}
+	if _, err := os.Lstat(filepath.Join(directory, strings.Split(rel, string(filepath.Separator))[0])); err != nil {
+		return " before the next entry on the path existed"
+	}
+	return ""
+}
+
+func syncOf(dir, body string) string { return fmt.Sprintf("%s, with %q", dir, body) }
+
+//nolint:paralleltest // it replaces the package variable syncDirectory.
+func TestARestoreSyncsItsDirectoryOnceTheRestoredFileHasItsName(t *testing.T) {
+	root := realTempDir(t)
+	dir := filepath.Join(root, agentConfigDir)
+	path := filepath.Join(dir, "envoy-host-records-"+claudeSession+".ndjson")
+	write(t, path, "{\"older\":1}\n", time.Now())
+	synced := directorySyncs(t, path)
+	if err := writeRestored(path, []byte("{\"row\":1}\n"), []byte("{\"rest\":1}\n"), root); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{syncOf(root, "{\"older\":1}\n"), syncOf(dir, "{\"row\":1}\n{\"rest\":1}\n")}
+	if !slices.Equal(*synced, want) {
+		t.Errorf("the restore synced %q, want %q", *synced, want)
+	}
+}
+
+func TestARestoreThatCannotOpenItsDirectoryLeavesTheOlderFile(t *testing.T) {
+	t.Parallel()
+	if os.Geteuid() == 0 {
+		t.Skip("as root a directory without read permission still opens")
+	}
+	dir := realTempDir(t)
+	path := filepath.Join(dir, "envoy-host-records-"+claudeSession+".ndjson")
+	write(t, path, "{\"older\":1}\n", time.Now())
+	if err := os.Chmod(dir, 0o300); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	restored := writeRestored(path, []byte("{\"row\":1}\n"), nil, dir)
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := local(t, path); restored == nil || got != "{\"older\":1}\n" || len(entries) != 1 {
+		t.Errorf("the restore answered %v and left %q among %d entries, want a refusal and the older file alone", restored, got, len(entries))
+	}
+}
+
+//nolint:paralleltest // it replaces the package variable syncDirectory.
+func TestARestoreSyncsTheDirectoryAboveEachDirectoryItMakes(t *testing.T) {
+	root := realTempDir(t)
+	projects := filepath.Join(root, "projects")
+	project := filepath.Join(projects, "-legion-workspaces-legion-220")
+	path := filepath.Join(project, claudeSession+".jsonl")
+	synced := directorySyncs(t, path)
+	if err := writeRestored(path, []byte("{\"n\":1}\n"), nil, root); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{syncOf(projects, "no file"), syncOf(root, "no file"), syncOf(project, "{\"n\":1}\n")}
+	if !slices.Equal(*synced, want) {
+		t.Errorf("the restore synced %q, want %q", *synced, want)
+	}
+}
+
+//nolint:paralleltest // it replaces the package variable syncDirectory.
+func TestARestoreRetriedAfterAFailedSyncSyncsEachDirectoryAboveItsFile(t *testing.T) {
+	root := realTempDir(t)
+	projects := filepath.Join(root, "projects")
+	project := filepath.Join(projects, "-legion-workspaces-legion-220")
+	path := filepath.Join(project, claudeSession+".jsonl")
+	fsync := syncDirectory
+	t.Cleanup(func() { syncDirectory = fsync })
+	syncDirectory = func(*os.File) error { return errors.New("the disk refused the sync") }
+	if err := writeRestored(path, []byte("{\"n\":1}\n"), nil, root); err == nil {
+		t.Fatal("a restore whose sync failed went on")
+	}
+	if _, err := os.Stat(project); err != nil {
+		t.Fatalf("a restore whose sync failed left no %s: %v", project, err)
+	}
+	syncDirectory = fsync
+	synced := directorySyncs(t, path)
+	if err := writeRestored(path, []byte("{\"n\":1}\n"), nil, root); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{syncOf(projects, "no file"), syncOf(root, "no file"), syncOf(project, "{\"n\":1}\n")}
+	if !slices.Equal(*synced, want) {
+		t.Errorf("the second restore synced %q, want %q", *synced, want)
+	}
+}
+
+//nolint:paralleltest // it replaces the package variable syncDirectory.
+func TestARestoreRefusesAFileOutsideItsRootAndMakesOrSyncsNothing(t *testing.T) {
+	root := filepath.Join(realTempDir(t), "state")
+	outside := filepath.Join(realTempDir(t), agentConfigDir)
+	path := filepath.Join(outside, claudeSession+".jsonl")
+	synced := directorySyncs(t, path)
+	err := writeRestored(path, []byte("{\"n\":1}\n"), nil, root)
+	if _, there := os.Stat(outside); err == nil || len(*synced) != 0 || !errors.Is(there, os.ErrNotExist) {
+		t.Errorf("a restore of %s with the root %s answered %v, synced %q and left %s with %v, want a refusal, no sync and no directory made", path, root, err, *synced, outside, there)
+	}
+}
+
+//nolint:paralleltest // it replaces the package variable syncDirectory.
+func TestARestoreThatMakesItsRootSyncsTheDirectoryThatHoldsTheHighestDirectoryItMade(t *testing.T) {
+	base := realTempDir(t)
+	scratch := filepath.Join(base, "scratch")
+	root := filepath.Join(scratch, "state")
+	config := filepath.Join(root, agentConfigDir)
+	path := filepath.Join(config, "envoy-host-records-"+claudeSession+".ndjson")
+	synced := directorySyncs(t, path)
+	if err := writeRestored(path, []byte("{\"row\":1}\n"), nil, root); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{syncOf(scratch, "no file"), syncOf(base, "no file"), syncOf(root, "no file"), syncOf(config, "{\"row\":1}\n")}
+	if !slices.Equal(*synced, want) {
+		t.Errorf("the restore synced %q, want %q", *synced, want)
+	}
+}
+
+//nolint:paralleltest // it replaces the package variable syncDirectory.
+func TestARestoreThatCannotSyncTheDirectoryThatHoldsTheHighestDirectoryItMadeFails(t *testing.T) {
+	base := realTempDir(t)
+	scratch := filepath.Join(base, "scratch")
+	root := filepath.Join(scratch, "state")
+	path := filepath.Join(root, agentConfigDir, "envoy-host-records-"+claudeSession+".ndjson")
+	fsync := syncDirectory
+	t.Cleanup(func() { syncDirectory = fsync })
+	syncDirectory = func(directory *os.File) error {
+		if directory.Name() == base {
+			return errors.New("the disk refused the sync")
+		}
+		return fsync(directory)
+	}
+	err := writeRestored(path, []byte("{\"row\":1}\n"), nil, root)
+	if _, there := os.Stat(path); err == nil || !errors.Is(there, os.ErrNotExist) {
+		t.Errorf("a restore that could not sync %s answered %v and left %s with %v, want a refusal and no file", base, err, path, there)
+	}
+}
+
+func slashRootRefusal(t *testing.T) string {
+	t.Helper()
+	parent, _, err := rolefile.OpenParent("/")
+	if err == nil {
+		rolefile.CloseWalked(parent)
+		t.Fatal("rolefile opened the parent of /, want the refusal it gives for the filesystem root")
+	}
+	return err.Error()
+}
+
+func TestAStartWithAClaimAndSlashAsItsConfigDirectoryFailsToRestoreItsFiles(t *testing.T) {
+	t.Parallel()
+	c := newClaudeRig(t, Config{})
+	got := c.start(c.command(1, "exec sleep 600", false, "CLAUDE_CONFIG_DIR=/"))
+	if got.OK {
+		c.stopSaving(1)
+	}
+	refusal := slashRootRefusal(t)
+	if got.OK || !strings.HasSuffix(got.Error, ": "+refusal) || !strings.Contains(got.Error, claudeSession) {
+		t.Errorf("a start with a claim and CLAUDE_CONFIG_DIR=/ = %#v, want a failed restore that names the session and ends in %q, as on main", got, refusal)
+	}
+}
+
+func TestAStartWithoutAClaimRefusesSlashAsItsConfigDirectory(t *testing.T) {
+	t.Parallel()
+	c := newClaudeRig(t, Config{})
+	command := c.command(1, "exec sleep 600", false, "CLAUDE_CONFIG_DIR=/")
+	command.Claim = ""
+	got := c.start(command)
+	if got.OK {
+		c.stopSaving(1)
+	}
+	refusal := slashRootRefusal(t)
+	if got.OK || !strings.Contains(got.Error, "CLAUDE_CONFIG_DIR") || strings.HasSuffix(got.Error, ": "+refusal) {
+		t.Errorf("a start without a claim and with CLAUDE_CONFIG_DIR=/ = %#v, want a refusal that names CLAUDE_CONFIG_DIR and not the failure %q of a restore under /", got, refusal)
+	}
+}
+
+//nolint:paralleltest // it replaces the package variable syncDirectory.
+func TestARestoreWithoutAClaimTakesNoSlashStateHomeAsItsRoot(t *testing.T) {
+	_, dsnFile := testdb.DSNFile(t, "legion_keeper_slash_state_home")
+	c := keeperRigWithOwnership(t, dsnFile, false)
+	c.seed(c.transcript, "{\"n\":1}\n")
+	c.env = append(c.env, "XDG_STATE_HOME=/")
+	synced := directorySyncs(t, c.transcript)
+	c.open(c.resumed())
+	dir := filepath.Dir(c.transcript)
+	projects := filepath.Dir(dir)
+	want := []string{syncOf(projects, "no file"), syncOf(filepath.Dir(projects), "no file"), syncOf(dir, "{\"n\":1}\n")}
+	if !slices.Equal(*synced, want) {
+		t.Errorf("the start synced %q, want %q", *synced, want)
+	}
+}
+
+//nolint:paralleltest // it replaces the package variable syncDirectory.
+func TestARestoreWithoutAClaimSyncsTheStateHomeThatHoldsItsConfigDirectory(t *testing.T) {
+	r := newRunKeeperRig(t)
+	transcript := r.file(claudeSession)
+	r.seed(transcript, "{\"n\":1}\n")
+	synced := directorySyncs(t, transcript)
+	r.keeper(claudeSession)
+	config := filepath.Join(r.state, agentConfigDir)
+	projects := filepath.Join(config, "projects")
+	want := []string{syncOf(projects, "no file"), syncOf(config, "no file"), syncOf(r.state, "no file"), syncOf(filepath.Dir(transcript), "{\"n\":1}\n")}
+	if !slices.Equal(*synced, want) {
+		t.Errorf("the start synced %q, want %q", *synced, want)
+	}
+}
+
+//nolint:paralleltest // it replaces the package variable syncDirectory.
+func TestARestoreWithoutAClaimSyncsTheDirectoryOfAFileThatAlreadyHoldsItsRow(t *testing.T) {
+	_, dsnFile := testdb.DSNFile(t, "legion_keeper_unfenced_matching_sync")
+	c := keeperRigWithOwnership(t, dsnFile, false)
+	c.seed(c.transcript, "{\"n\":1}\n")
+	write(t, c.transcript, "{\"n\":1}\n", time.Now())
+	c.env = append(c.env, "XDG_STATE_HOME="+realTempDir(t))
+	synced := directorySyncs(t, c.transcript)
+	c.open(c.resumed())
+	dir := filepath.Dir(c.transcript)
+	projects := filepath.Dir(dir)
+	want := []string{syncOf(projects, "{\"n\":1}\n"), syncOf(filepath.Dir(projects), "{\"n\":1}\n"), syncOf(dir, "{\"n\":1}\n")}
+	if !slices.Equal(*synced, want) {
+		t.Errorf("the start synced %q, want %q", *synced, want)
+	}
+}
+
+//nolint:paralleltest // it replaces the package variable syncDirectory.
+func TestARestoreWithoutAClaimSyncsTheDirectoryOfALocalFileThatWins(t *testing.T) {
+	_, dsnFile := testdb.DSNFile(t, "legion_keeper_unfenced_local_winner_sync")
+	c := keeperRigWithOwnership(t, dsnFile, false)
+	if err := ompsessions.Replace(context.Background(), c.conn, c.transcript, ompsessions.Absent, []byte("{\"n\":1}\n"), time.Now().Add(-time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	write(t, c.transcript, "{\"n\":2}\n{\"torn", time.Now())
+	fsync := syncDirectory
+	t.Cleanup(func() { syncDirectory = fsync })
+	syncDirectory = func(directory *os.File) error {
+		if body, err := os.ReadFile(c.transcript); err == nil && string(body) == "{\"n\":2}\n" && directory.Name() == filepath.Dir(c.transcript) {
+			return errors.New("the disk refused the sync")
+		}
+		return fsync(directory)
+	}
+	first := c.resumed()
+	t.Cleanup(first.close)
+	if err := first.open(context.Background(), nil); err == nil {
+		t.Fatal("a start whose sync failed went on")
+	}
+	if got := local(t, c.transcript); got != "{\"n\":2}\n" {
+		t.Fatalf("a start whose sync failed left %q, want the local conversation without its torn end", got)
+	}
+	syncDirectory = fsync
+	synced := directorySyncs(t, c.transcript)
+	c.open(c.resumed())
+	dir := filepath.Dir(c.transcript)
+	projects := filepath.Dir(dir)
+	want := []string{syncOf(projects, "{\"n\":2}\n"), syncOf(filepath.Dir(projects), "{\"n\":2}\n"), syncOf(dir, "{\"n\":2}\n")}
+	if !slices.Equal(*synced, want) {
+		t.Errorf("the second start synced %q, want %q", *synced, want)
+	}
+}
+
+//nolint:paralleltest // it replaces the package variable syncDirectory.
+func TestARestoreWithoutAClaimThatKeepsItsLocalFileFailsWhenASyncFails(t *testing.T) {
+	for name, tc := range map[string]struct {
+		local   string
+		written time.Time
+	}{
+		"the file already holds its row": {local: "{\"n\":1}\n", written: time.Now()},
+		"a newer local file wins":        {local: "{\"n\":2}\n", written: time.Now().Add(-time.Hour)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, dsnFile := testdb.DSNFile(t, "legion_keeper_unfenced_kept_sync_fails")
+			c := keeperRigWithOwnership(t, dsnFile, false)
+			if err := ompsessions.Replace(context.Background(), c.conn, c.transcript, ompsessions.Absent, []byte("{\"n\":1}\n"), tc.written); err != nil {
+				t.Fatal(err)
+			}
+			write(t, c.transcript, tc.local, time.Now())
+			fsync := syncDirectory
+			t.Cleanup(func() { syncDirectory = fsync })
+			syncDirectory = func(*os.File) error { return errors.New("the disk refused the sync") }
+			k := c.resumed()
+			t.Cleanup(k.close)
+			if err := k.open(context.Background(), nil); err == nil {
+				t.Error("a start whose sync failed went on")
+			}
+			if got := local(t, c.transcript); got != tc.local {
+				t.Errorf("a start whose sync failed left %q, want %q", got, tc.local)
+			}
+		})
+	}
+}
+
+//nolint:paralleltest // it replaces the package variable syncDirectory.
+func TestARestoreWithAClaimSyncsNoDirectory(t *testing.T) {
+	_, dsnFile := testdb.DSNFile(t, "legion_keeper_claimed_restore_sync")
+	old := newKeeperRig(t, dsnFile)
+	write(t, old.transcript, "{\"n\":1}\n", time.Now())
+	old.save()
+	old.wantConversation("after the first save", `{"n":1}`)
+	if err := os.RemoveAll(filepath.Dir(filepath.Dir(old.transcript))); err != nil {
+		t.Fatal(err)
+	}
+	synced := directorySyncs(t, old.transcript)
+	keeperOnDisk(t, old, dsnFile, 2)
+	if got := local(t, old.transcript); got != "{\"n\":1}\n\n" || len(*synced) != 0 {
+		t.Errorf("a start with a claim restored %q and synced %q, want the saved row with the claim's blank line and no directory synced", got, *synced)
 	}
 }
 

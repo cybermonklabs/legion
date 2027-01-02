@@ -60,7 +60,7 @@ func TestAWriteRacingItsDocumentsRetirementIsRefusedUnderTheOwnersLock(t *testin
 			return testserver.UploadIssueDocument(t, handler, issue.Key, "notes.md", "Notes.\n")
 		},
 		write: func(document model.Artifact) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document.ID+"/edits", ops, "alice")
+			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/edits", ops, "alice")
 		},
 		code: "DOCUMENT_RETIRED",
 	}, {
