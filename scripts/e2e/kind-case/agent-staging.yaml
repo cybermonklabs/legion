@@ -1,0 +1,74 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: agent-staging, namespace: legion}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: agent-staging, namespace: legion}
+rules:
+  - {apiGroups: [""], resources: [pods], verbs: [get, list]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: agent-staging, namespace: legion}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: agent-staging}
+subjects:
+  - {kind: ServiceAccount, name: agent-staging, namespace: legion}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: agent-staging, namespace: legion}
+spec:
+  selector: {app: agent-staging}
+  ports:
+    - {name: dispatch, port: 8766}
+    - {name: envoy, port: 9020}
+    - {name: model, port: 8790}
+    - {name: store, port: 5432}
+    - {name: daemon-api, port: 13370}
+    - {name: daemon-stream, port: 13371}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: agent-staging, namespace: legion}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: agent-staging}
+  template:
+    metadata:
+      labels: {app: agent-staging}
+    spec:
+      serviceAccountName: agent-staging
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: agent-staging
+          image: ${LEGION_E2E_IMAGE}
+          command: [bun, /program/agent-staging.ts, serve]
+          env:
+            - {name: HOME, value: /tmp}
+            - {name: AGENT_STAGING_NAMESPACE, value: legion}
+            - name: AGENT_STAGING_DOORS
+              value: >-
+                dispatch=8766=http://${PODS_REACH}:8766
+                envoy=9020=http://${PODS_REACH}:9020
+                model=8790=http://${PODS_REACH}:8790
+                store=5432=http://${PODS_REACH}:5432
+                daemon=13370=http://legion-daemon.legion.svc.cluster.local:13370
+                daemon=13371=http://legion-daemon.legion.svc.cluster.local:13371
+          readinessProbe:
+            tcpSocket: {port: 8766}
+            periodSeconds: 2
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities: {drop: [ALL]}
+          volumeMounts:
+            - {name: program, mountPath: /program}
+      volumes:
+        - name: program
+          configMap: {name: agent-staging}

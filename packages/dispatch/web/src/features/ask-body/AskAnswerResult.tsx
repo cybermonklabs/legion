@@ -1,10 +1,9 @@
+import type { AskOptionWithTrees, AskWithTrees } from "@legion/contracts";
 import { actorActText } from "@legion/contracts/actor-label";
 import { Icon, PaletteScope, TextButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useContext, useLayoutEffect } from "react";
-
 import { whoAmIQuery } from "../../api/queries";
-import type { AskOptionWithTrees, AskWithTrees } from "../../api/types";
 import { Timestamp } from "../../components/list/age";
 import { useTurnFirstScreen } from "../../components/turn-first-screen";
 import { askAnswerBand } from "../../theme/classes";
