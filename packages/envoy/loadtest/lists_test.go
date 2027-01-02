@@ -393,7 +393,7 @@ func TestTheListSeedWritesTheSizesItIsAsked(t *testing.T) {
 			seedCount{login + "'s agents with a read time", count("read times", `select count(read_through) from user_agents where login = $1`, login), agents[index].read},
 			seedCount{login + "'s cleared agents", count("clears", `select count(cleared_before) from user_agents where login = $1`, login), agents[index].cleared},
 			seedCount{login + "'s pinned agents", count("pins", `select count(pinned_at) from user_agents where login = $1`, login), agents[index].pinned},
-			seedCount{login + "'s ask marks", count("ask marks", `select count(*) from user_ask_snooze where login = $1`, login), person.AskMarks},
+			seedCount{login + "'s ask marks", count("ask marks", `select count(*) from user_threads where login = $1 and snoozed_until is not null`, login), person.AskMarks},
 		)
 	}
 	for _, c := range checks {

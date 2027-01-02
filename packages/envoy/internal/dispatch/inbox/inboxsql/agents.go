@@ -49,12 +49,15 @@ func agentThreadCTE(root string) string {
 		)`
 }
 
-// MyAgentMarks is every session this person has a mark on. It is materialized and read once per
-// statement rather than per root - a person has a row here per session they have ever read, cleared
-// or pinned, a handful, where the roots are every direct post they ever sent.
+// MyAgentMarks is every session this person has read or cleared. It is materialized and read once per
+// statement rather than per root - a person has a row here per session they have ever read or cleared,
+// a handful, where the roots are every direct post they ever sent. It is walked once per root, so an
+// agent they only pinned stays out.
 const MyAgentMarks = `
 	with marks as materialized (
-		select session_id, greatest(read_through, cleared_before) as at from user_agents where login = $2
+		select session_id, greatest(read_through, cleared_before) as at
+		from user_agents
+		where login = $2 and num_nonnulls(read_through, cleared_before) > 0
 	),`
 
 // agentMarkOf is the later of the person's read mark and their Clear for one session, which a

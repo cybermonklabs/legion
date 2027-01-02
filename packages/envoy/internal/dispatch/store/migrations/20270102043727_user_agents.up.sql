@@ -154,4 +154,6 @@ create trigger user_agents_from_old_table after insert or delete or update of pi
   on public.user_agent_pin for each row execute function public.user_agents_from_old_table();
 
 -- Every row gets its keys with its first write, so there is no earlier row for the key fill.
-insert into public.key_fills (table_name, started_at, done_at) values ('user_agents', now(), now());
+insert into public.key_fills as fill (table_name, started_at, done_at, unsourced) values ('user_agents', now(), now(), 0)
+		on conflict (table_name) do update set started_at = coalesce(fill.started_at, now()), done_at = coalesce(fill.done_at, now()),
+			next_block = 0, stale = 0, unsourced = 0;

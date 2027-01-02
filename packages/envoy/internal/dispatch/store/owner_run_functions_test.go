@@ -94,6 +94,8 @@ var ownerRunFunctions = []string{
 	"search_upkeep_truncated",
 	"user_agents_from_old_table",
 	"user_agents_to_old_tables",
+	"user_ask_snooze_moves_to_threads",
+	"user_threads_snooze_states_old",
 }
 
 var (

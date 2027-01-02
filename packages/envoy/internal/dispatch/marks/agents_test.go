@@ -2,7 +2,6 @@ package marks
 
 import (
 	"fmt"
-	"os"
 	"slices"
 	"testing"
 	"time"
@@ -11,8 +10,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
-
-func TestMain(m *testing.M) { os.Exit(storetest.MainEager(m)) }
 
 var (
 	early = time.Date(2026, time.December, 1, 0, 0, 0, 0, time.UTC)
