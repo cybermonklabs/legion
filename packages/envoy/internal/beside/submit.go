@@ -113,8 +113,9 @@ func (s *Submitter) Forget(id string) bool {
 }
 
 // Run logs in at the gateway, and again after each lost connection, and submits the messages in the order of the
-// calls of Put, until ctx ends. It ends with ErrSessionEnded when the gateway says that the conversation has ended or
-// that it holds no such conversation.
+// calls of Put, until ctx ends; a message that waits or goes behind the others, as the Submitter's comment says, goes
+// after later ones. It ends with ErrSessionEnded when the gateway says that the conversation has ended or that it
+// holds no such conversation.
 func (s *Submitter) Run(ctx context.Context) error {
 	wait := firstWait
 	for {
