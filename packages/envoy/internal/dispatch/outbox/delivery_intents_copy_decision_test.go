@@ -130,7 +130,7 @@ func TestAKeptRouteCopyOfACommentWithIntentsFollowsItsMentions(t *testing.T) {
 					model.CommentMentionIdempotencyKey(comment, row.target, "steer", 2), "sent")
 			}
 			event := model.Event{
-				ID: eventID, IssueKey: new("T-1"), Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
+				ID: eventID, IssueKey: new("T-1"), Project: "TT", Type: "comment.created", Actor: model.Actor{Kind: "user", ID: "alice"},
 				Payload: model.CommentEventPayload{Comment: model.Comment{ID: comment, Mentions: []model.Mention{{Target: row.target, Delivery: "steer"}}}, SuppressRoute: row.target == roleTarget, SuppressedRoute: roleTarget},
 				Notify:  true, CreatedAt: fixtureTime,
 			}
@@ -436,6 +436,7 @@ func TestTheKeyOfASessionsCopyBesideARolesMention(t *testing.T) {
 		{name: "none: within the batch's read the intent pass makes a first try and undoes it", mentions: onItsWay, arrange: tryBegins, meanwhile: tryIsUndone},
 		{name: "none: the intent pass sends the first try", mentions: onItsWay, arrange: tryBegins, byTheIntentPass: true},
 		{name: "not decided: the intent pass sends a person's Retry", mentions: []mention{{other, next, "failed"}, {other, "", "pending"}}, arrange: tryBegins, byTheIntentPass: true, waits: true},
+		{name: "none: at listener the intent pass sends a person's Retry, and another session holds the role", mentions: []mention{{other, next, "failed"}, {other, "", "pending"}}, arrange: tryBegins, byTheIntentPass: true, atListener: true},
 		{name: "none: within the batch's read the intent pass delivers the mention", mentions: onItsWay, arrange: tryBegins, meanwhile: deliveredToNext},
 		{name: "none: within the batch's read the intent pass makes a try that takes nothing", mentions: onItsWay, arrange: tryBegins, meanwhile: tryTookNothing},
 		{name: "none: the mention reached another session at once", mentions: onItsWay, meanwhile: deliveredToNext},

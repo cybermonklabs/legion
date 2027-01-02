@@ -33,8 +33,7 @@ import (
 // the outcome's owedKnown, so an answer that owes nothing may be nil or empty alike.
 func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 	t.Parallel()
-	topic := "notifications.dispatch.issue.T-1.message.created"
-	projectTopic := contracts.DispatchIssueSubject("TT", "T-1", "message.created")
+	topic := "notifications.dispatch.issue.TT.T-1.message.created"
 	s1 := contracts.LegacyAgentSubject("s1")
 	noProjectForm, projectForm := dispatchForm(t, contracts.NoProject, "s1"), dispatchForm(t, "TT", "s1")
 	roleKey, rolePlanned := contracts.RoleTopicPrefix+"reviewer", subjectnamestest.RoleTopic("reviewer")
@@ -48,14 +47,14 @@ func TestOwedKeysRecordWhatEachDestinationStillOwes(t *testing.T) {
 	rows := []owedRow{
 		{
 			name:  "the topic family and a session's subject, neither reached",
-			event: batchEvent{destinationsOf: []destination{{subject: topic}, {subject: projectTopic}, {subject: s1}}},
+			event: batchEvent{destinationsOf: []destination{{subject: topic}, {subject: s1}}},
 			want:  []string{model.OwedTopicFamily, s1},
 		},
 		{
-			name: "the legacy subject reached but the project subject still owed",
+			name: "the issue's old subject reached by an older build, and its subject still owed",
 			event: batchEvent{
-				delivered:      recordedSetOf([]string{topic}),
-				destinationsOf: []destination{{subject: topic}, {subject: projectTopic}},
+				delivered:      recordedSetOf([]string{contracts.LegacyDispatchIssueSubject("T-1", "message.created")}),
+				destinationsOf: []destination{{subject: topic}},
 			},
 			want: []string{model.OwedTopicFamily},
 		},
@@ -326,7 +325,7 @@ func TestAnEventNotDueHasWhatItOwesWrittenAgain(t *testing.T) {
 		IssueKey: new("T-1"), Type: "message.created", Actor: alice,
 		Payload: model.MessageEventPayload{Message: model.Message{ID: "6b1b1c5e-0d3a-4c38-9b7e-0a5f8a0c0202", IssueKey: new("T-1"), Body: "earlier"}},
 	})
-	publisher := &recordingPublisher{failTopic: "notifications.dispatch.issue.T-1.message.created"}
+	publisher := &recordingPublisher{failTopic: "notifications.dispatch.issue.TT.T-1.message.created"}
 	deps := Deps{Store: database, Publisher: publisher, Broker: broker}
 	holding(t, deps).scan(ctx, unfenced{})
 	owed, next, attempts, _ := eventRecord(t, database, earlier.ID)

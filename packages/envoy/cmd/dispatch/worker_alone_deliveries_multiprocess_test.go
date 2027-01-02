@@ -236,7 +236,7 @@ func backDatePendingAttempts(t *testing.T, database *store.Store) {
 func (r *workerAloneRig) seedOutbox() {
 	for i, issue := range []string{"ACME-1", "ACME-2"} {
 		kind := []string{"issue.created", "issue.updated"}[i]
-		sub, err := r.conn.SubscribeSync(contracts.DispatchIssueTopicPrefix + issue + "." + kind)
+		sub, err := r.conn.SubscribeSync(contracts.DispatchIssueSubject("ACME", issue, kind))
 		if err != nil {
 			r.t.Fatal(err)
 		}

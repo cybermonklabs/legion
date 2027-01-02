@@ -948,7 +948,7 @@ func TestAnOutboxWhoseBatchGetsNoFirstAnswerGivesThePublisherToTheOther(t *testi
 
 	openBatch := func(issue string) (written []model.Event, waitEnd time.Time) {
 		t.Helper()
-		held := proxy.Withhold(contracts.LegacyDispatchIssueSubject(issue, "message.created"), "")
+		held := proxy.Withhold(contracts.DispatchIssueSubject("TT", issue, "message.created"), "")
 		t.Cleanup(held.Drop)
 		written = make([]model.Event, 2)
 		for i := range written {

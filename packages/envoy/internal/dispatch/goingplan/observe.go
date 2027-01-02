@@ -253,6 +253,34 @@ func (shown *Observation) FilterRelationships(ctx context.Context, visible func(
 	return nil
 }
 
+// WithholdAdvances empties the strategic priorities in the shown values, as a limited member reads them. Values that hold none keep their bytes.
+func (shown *Observation) WithholdAdvances() error {
+	if !slices.Contains(shown.Fields, "advances") && !slices.Contains(shown.Fields, "issue") {
+		return nil
+	}
+	for _, value := range [...]*json.RawMessage{&shown.Before, &shown.After} {
+		var body map[string]json.RawMessage
+		if err := json.Unmarshal(*value, &body); err != nil {
+			return err
+		}
+		held, named := body["advances"]
+		none := json.RawMessage(`{"ids":[],"revision":0}`)
+		if bytes.HasPrefix(held, []byte("[")) {
+			none = json.RawMessage(`[]`)
+		}
+		if !named || SameValue(held, none) {
+			continue
+		}
+		body["advances"] = none
+		emptied, err := json.Marshal(body)
+		if err != nil {
+			return err
+		}
+		*value = emptied
+	}
+	return nil
+}
+
 func observeResponse(lookups Lookups, row Row, class goingtools.WriteClass, args goingtools.Arguments, answer *Response) (Observation, error) {
 	shown := row.Observation
 	if shown.Item == "" {

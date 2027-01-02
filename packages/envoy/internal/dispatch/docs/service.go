@@ -1448,7 +1448,7 @@ func (s *Service) commitSettlement(ctx context.Context, tx pgx.Tx, ledger *Ledge
 	ledger.flushes = nil
 	s.serviceSeams.runBeforeSettleCommit(room)
 	s.safeDeleteHooks.AwaitSettlementCommit(ctx, room)
-	if err = s.commitConsuming(ctx, tx.Commit, captures, func(err error) []roomFailure {
+	if err = s.commitConsuming(ctx, ledger.stampingCommit(tx.Commit), captures, func(err error) []roomFailure {
 		if ended != nil {
 			ended(err)
 		}

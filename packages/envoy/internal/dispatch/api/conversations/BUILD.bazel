@@ -4,6 +4,7 @@ go_library(
     name = "conversations",
     srcs = [
         "agent_interrupts.go",
+        "agent_settings.go",
         "ask_as_of.go",
         "bridge_access_testhooks.go",
         "bridge_conversations_testhooks.go",
@@ -88,6 +89,7 @@ go_library(
         "route_api_v1_messages_{id}_history+get.go",
         "route_api_v1_messages_{id}_reply+post.go",
         "route_api_v1_messages_~test_queued+get.go",
+        "route_api_v2_agents_{session_id}+patch.go",
         "route_api_v2_agents_{session_id}_answers+get.go",
         "route_api_v2_agents_{session_id}_interrupts+post.go",
         "route_api_v2_agents_{session_id}_messages+get.go",

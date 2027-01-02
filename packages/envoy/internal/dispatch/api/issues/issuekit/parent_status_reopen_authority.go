@@ -18,7 +18,7 @@ func fieldsOnClosedIssue(call core.IssueWriteCall, before model.Issue, read core
 	}
 	if read.PriorityProvided || read.AssigneeProvided || read.ParentNamed || read.Waits.Provided ||
 		read.ChangesBlockers || read.RepoProvided || read.DueDateProvided ||
-		input.Title != nil || input.LabelsAdd != nil || input.Route != nil || input.Advances != nil ||
+		input.Title != nil || input.LabelsAdd != nil || input.Route != nil || read.AdvancesProvided ||
 		input.ExternalLinks != nil && !isExternalLinksSubset(*input.ExternalLinks, before.ExternalLinks) {
 		fields |= core.ClosedOther
 	}

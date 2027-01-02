@@ -24,7 +24,7 @@ import (
 // MergedAt nil where no write has carried the time, which a reader that orders two or more such
 // rows refreshes first (api's fillMergeTimes). AttributionRule is the rule that last judged the
 // row: the reconcile offers a row an older rule judged once more, and also, whatever its rule, one
-// that a write left unread (UpsertPullRequestHead, ListStalePullRequestHeads). RepositoryID is
+// that a write left unread (UpsertPullRequestHead, StalePullRequestHeads). RepositoryID is
 // GitHub's id of the pull request's own repository as the row carries it (pull_repository_id), with
 // a read-only request's answers laid on as a write of them would lay them (answeredHeadsRelation),
 // and 0 where none does: a rename keeps the id, so a reader tells by it whether a merge stored under

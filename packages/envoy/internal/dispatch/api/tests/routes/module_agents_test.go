@@ -14,6 +14,7 @@ import (
 var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itself, []string{
 	// A credential that holds no scope, and a session's own token, are held to what the request names.
 	"GET /api/v2/agents/{session_id}/answers",
+	"PATCH /api/v2/agents/{session_id}",
 })
 
 var _ = apitest.AddRows(postCalls, "postCalls", map[string]postCall{

@@ -577,7 +577,8 @@ func variantText(drawn *StepExperiment) string {
 // names an experiment, so each issue reads none. An issue still open, an issue done with no close,
 // an issue closed that is not done, an issue of another project, LEGX's among them though its key
 // starts with LEG, and a record of another issue are not read into it; a finished issue Legion
-// never ran is listed with no plan, no rating, no time and no failed step.
+// never ran is listed with no plan, no rating, no time and no failed step. A read by key answers the
+// issues it names, of any project and any status, each finished one as the read of its project does.
 func TestProjectPlansListsEachFinishedIssueInOneStatement(t *testing.T) {
 	pool := storetest.Open(t).Pool
 	closedFirst, closedSecond, closedThird := t0.Add(time.Hour), t0.Add(2*time.Hour), t0.Add(3*time.Hour)
@@ -607,9 +608,10 @@ func TestProjectPlansListsEachFinishedIssueInOneStatement(t *testing.T) {
 	retroTwo := ratedRetro(t, pool, "LEG-2", 1, minute(71), minute(72), 5, "The plan fit the work.")
 	stepRun(t, pool, "LEG-2", StepKindMerge, "merger", 0, 1, nil, new(minute(75)), ResultPassed)
 
-	putPlan(t, pool, defaultPlan(uuid.NewString(), "LEG-3", 1), minute(80))
+	planOpen, planOther := uuid.NewString(), uuid.NewString()
+	putPlan(t, pool, defaultPlan(planOpen, "LEG-3", 1), minute(80))
 	stepRun(t, pool, "LEG-3", StepKindStep, "planner", 1, 1, new(minute(80)), new(minute(85)), ResultFailed)
-	putPlan(t, pool, defaultPlan(uuid.NewString(), "OTH-1", 1), minute(80))
+	putPlan(t, pool, defaultPlan(planOther, "OTH-1", 1), minute(80))
 	stepRun(t, pool, "OTH-1", StepKindStep, "reviewer", 4, 1, new(minute(80)), new(minute(85)), ResultFailed)
 	putPlan(t, pool, defaultPlan(uuid.NewString(), "LEGX-1", 1), minute(90))
 	stepRun(t, pool, "LEGX-1", StepKindStep, "reviewer", 4, 1, new(minute(90)), new(minute(95)), ResultFailed)
@@ -651,6 +653,31 @@ func TestProjectPlansListsEachFinishedIssueInOneStatement(t *testing.T) {
 	}
 	if len(other.Issues) != 1 || other.Issues[0].Issue != "LEGX-1" || other.Issues[0].FailedSteps != 1 {
 		t.Fatalf("the read of LEGX lists %+v, want LEGX-1 alone with its failed step", other.Issues)
+	}
+
+	byKey, err := PlansOfIssues(context.Background(), storetest.Traced(t, pool, counter, nil), []string{"LEG-3", "LEG-4", "OTH-1", "LEG-1", "LEG-2"}, nil)
+	if err != nil {
+		t.Fatalf("read the plans of five issues by key: %v", err)
+	}
+	if sent := counter.Count(); sent != 2 {
+		t.Fatalf("the read by key sent %d statements, want one for every issue", sent-1)
+	}
+	got = got[:0]
+	for _, issue := range byKey {
+		got = append(got, issuePlanText(issue))
+		if at := slices.IndexFunc(read.Issues, func(listed IssuePlan) bool { return listed.Issue == issue.Issue }); at >= 0 && !reflect.DeepEqual(issue, read.Issues[at]) {
+			t.Errorf("the read by key answers %s as %+v, and the read of its project as %+v", issue.Issue, issue, read.Issues[at])
+		}
+	}
+	slices.Sort(got)
+	wanted = append(wanted,
+		issuePlanText(IssuePlan{Issue: "LEG-3", Title: "Title of LEG-3", Plan: new(defaultPlanRead(planOpen, "LEG-3", 1)),
+			StartedAt: new(minute(80)), EndedAt: new(minute(85)), FailedSteps: 1}),
+		issuePlanText(IssuePlan{Issue: "OTH-1", Title: "Title of OTH-1", ClosedAt: closedThird, Plan: new(defaultPlanRead(planOther, "OTH-1", 1)),
+			StartedAt: new(minute(80)), EndedAt: new(minute(85)), FailedSteps: 1}))
+	slices.Sort(wanted)
+	if !slices.Equal(got, wanted) {
+		t.Fatalf("the read by key answers\n%s\nwant each issue once, whatever its project and its status\n%s", strings.Join(got, "\n"), strings.Join(wanted, "\n"))
 	}
 }
 

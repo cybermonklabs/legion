@@ -71,9 +71,10 @@ const ownerTopicKey = "owner"
 // claimant's notice. Every other form of that subject (subjectnames.OldForm), Dispatch's form
 // included, is that session's family too, read before the owner's topic family, so it joins its
 // session's chain and holds back no owner's chain. Every other subject under
-// notifications.dispatch. belongs to that owner's topic family, including both forms of an
-// issue's subject, except a task dependency wake, which goes to an issue that does not own the
-// event and so is a family of its own. A role route's key is its holder's (destination.key). The
+// notifications.dispatch. belongs to that owner's topic family, including the form of an issue's
+// subject without its project, which an event an older build sent has recorded, except a task
+// dependency wake, which goes to an issue that does not own the event and so is a family of its
+// own. A role route's key is its holder's (destination.key). The
 // topic family is the one key that reaches sessions the outbox does not name, every session that
 // follows the owner, so a send to it that has not gone holds back the owner's later events on
 // every key, where a send to any other key holds back that key alone (planChains,
@@ -130,8 +131,9 @@ type batchEvent struct {
 	sends          []*chainSend
 	// held are the earlier events of the owner that held a destination of this one back without a
 	// send of this batch: one that is not due, or one whose list is incomplete (planChains).
-	held    []blocker
-	outcome outcome
+	held             []blocker
+	outcome          outcome
+	accountedIntents []string
 }
 
 func newBatchEvent(pending pendingEvent, copyForm subjectnames.SessionCopyForm) *batchEvent {
@@ -223,6 +225,8 @@ type chainSend struct {
 	event              *batchEvent
 	dest               destination
 	answer             <-chan error
+	busAnswer          <-chan error
+	relayedAt          time.Time
 	state              sendState
 	err                error
 	fenced, connection bool
@@ -455,7 +459,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 				return
 			}
 			send.turn = model.NewSendTurn(c.sends[k-1].turn)
-			send.answer = relayIntentDestination(ctx, deps, hold, holder, *send.dest.intent, send.turn)
+			send.answer = relayIntentDestination(ctx, deps, hold, holder, *send.dest.intent, send.turn, &send.relayedAt)
 			send.launchedAhead = true
 		}
 	}
@@ -479,7 +483,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 		}
 		if send.dest.intent != nil {
 			send.turn = model.NewSendTurn(nil)
-			send.answer = relayIntentDestination(ctx, deps, hold, holder, *send.dest.intent, send.turn)
+			send.answer = relayIntentDestination(ctx, deps, hold, holder, *send.dest.intent, send.turn, &send.relayedAt)
 			inflight = append(inflight, c)
 			launchAhead(c)
 			return
@@ -526,6 +530,7 @@ func sendChains(ctx context.Context, deps Deps, hold fence, holder uuid.UUID, se
 			send.answer = failedAnswer(send.dest.unjudged)
 		case forward == nil:
 			send.answer, send.published = publishCopy(sender, send.dest.subject, routed), plainSendKind(send.dest.subject)
+			send.busAnswer = send.answer
 		case forward.err != nil:
 			send.answer = failedAnswer(forward.err)
 		default:

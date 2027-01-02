@@ -90,6 +90,13 @@ func TestTheTextRoutesServeAReaderOfAsksNoAskAttributeAndEveryOtherReaderTheKept
 	if answered.Code != http.StatusOK {
 		t.Fatalf("answer ask: status=%d body=%s", answered.Code, answered.Body.String())
 	}
+	references := "/api/v2/reference-reads?read=/api/v2/asks/" + askID
+	for _, readsAsks := range []bool{true, false} {
+		response := apitest.TextRead(t, handler, references, readsAsks)
+		if vary := response.Header().Values("Vary"); response.Code != http.StatusOK || !slices.Contains(vary, contracts.DispatchAsksHeader) {
+			t.Errorf("GET %s (Dispatch-Asks %t): %d with Vary = %v, want 200 with %s named in it", references, readsAsks, response.Code, vary, contracts.DispatchAsksHeader)
+		}
+	}
 	type servedText struct {
 		Markdown string          `json:"markdown"`
 		Token    string          `json:"token"`

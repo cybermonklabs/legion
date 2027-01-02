@@ -48,68 +48,104 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 	if filter.Limit > 0 {
 		limit = &filter.Limit
 	}
-	partOf := `t.to_kind = '` + KindIssue + `' and t.kind = '` + RelationPartOf + `' and t.asserted`
-	standing := `r.issue_key = a.issue_key and r.run_id = a.id and r.state in ('accepted', 'applied')`
-	nativeVisible := `($7::text[] is null or a.team_project in ('', $1) or a.team_project = any($7))`
-	// Positional records name the writer, not a team_project column. Use the same
-	// provenance as DispatchWorkflowActor.HiddenFrom.
-	daemonProject := func(session string) string {
-		return `substring(` + session + ` from '^` + contracts.LegionDaemonSessionPrefix + `(.*)$')`
-	}
-	positionalVisible := `($7::text[] is null or n.made_by->>'kind' <> 'session' or not exists (
-		select from unnest(array[n.made_by->>'project', ` + daemonProject("n.made_by->>'id'") + `,
-			` + daemonProject("n.made_by#>>'{act,session}'") + `]) as named(project)
-		where named.project not in ('', $1) and named.project <> all($7)
-	))`
-	rows, err := q.Query(ctx, `
-		with finished as (
-			select i.key, i.title, i.closed_at
+	native, positional := plansRunsVisible("f.project_key", "$7")
+	read, err := readPlans(ctx, q, plansStatement(`finished as (
+			select i.key, i.project_key, i.title, i.closed_at
 			from issues i
 			where i.project_key = $1 and i.status = 'done' and i.closed_at is not null
 				and ($2::timestamptz is null or i.closed_at >= $2)
 				and ($3::timestamptz is null or i.closed_at < $3)
 		), kept as (
-			select f.key, f.title, f.closed_at
+			select f.key, f.project_key, f.title, f.closed_at
 			from finished f
 			where not $4::boolean or exists (
 				select 1
 				from workflow_tuples t join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
-				where `+partOf+` and t.to_id = f.key
+				where `+plansPartOf+` and t.to_id = f.key
 					and (t.from_kind = '`+KindPlan+`'
-						or (t.from_kind = '`+KindStep+`' and `+positionalVisible+` and (n.attributes->>'`+AttributeRating+`')::int <> 0))
+						or (t.from_kind = '`+KindStep+`' and `+positional+` and (n.attributes->>'`+AttributeRating+`')::int <> 0))
 			) or exists (
 				select 1
-				from workflow_task_attempts a join workflow_run_reports r on `+standing+`
+				from workflow_task_attempts a join workflow_run_reports r on `+plansStandingReport+`
 				where a.issue_key = f.key and a.task_key like '`+generatedTaskPrefix+generatedRetro+`/%' and r.rating is not null
-					and `+nativeVisible+`
+					and `+native+`
 			)
 		), listed as (
-			select k.key, k.title, k.closed_at
+			select k.key, k.project_key, k.title, k.closed_at
 			from kept k
 			order by k.closed_at desc, k.key
 			limit $5::int offset $6::bigint
-		), records as (
+		)`, `(select count(*) from kept), (select count(*) from finished)`, "$7"),
+		project, store.MicrosecondCeiling(window.Since), store.MicrosecondCeiling(window.Until), filter.PlannedOrRated, limit, filter.Offset,
+		filter.VisibleProjects)
+	if err != nil {
+		return PlansRead{}, fmt.Errorf("read the plans of %s: %w", project, err)
+	}
+	return read, nil
+}
+
+// PlansOfIssues answers of each issue keys names what ProjectPlans answers of a finished one, in no
+// order. An issue that is not done is answered with what its records hold so far, and with a zero
+// ClosedAt while it is open. A key that names no issue is not answered. It is one statement,
+// whatever the number of keys. A run that an agent of another project recorded is left out where
+// visibleProjects, as PlansFilter.VisibleProjects, does not list that project. A generic plan of the
+// statement expects ten keys and joins the records of more by a nested loop, so a transaction that
+// reads a page sets plan_cache_mode to force_custom_plan first.
+func PlansOfIssues(ctx context.Context, q store.Queryer, keys, visibleProjects []string) ([]IssuePlan, error) {
+	read, err := readPlans(ctx, q, plansStatement(`listed as (
+			select i.key, i.project_key, i.title, i.closed_at
+			from issues i
+			where i.key = any($1::text[])
+		)`, `0, 0`, "$2"), keys, visibleProjects)
+	if err != nil {
+		return nil, fmt.Errorf("read the plans of %d issues: %w", len(keys), err)
+	}
+	return read.Issues, nil
+}
+
+const (
+	plansPartOf         = `t.to_kind = '` + KindIssue + `' and t.kind = '` + RelationPartOf + `' and t.asserted`
+	plansStandingReport = `r.issue_key = a.issue_key and r.run_id = a.id and r.state in ('accepted', 'applied')`
+)
+
+func plansRunsVisible(project, visible string) (native, positional string) {
+	native = `(` + visible + `::text[] is null or a.team_project in ('', ` + project + `) or a.team_project = any(` + visible + `))`
+	daemonProject := func(session string) string {
+		return `substring(` + session + ` from '^` + contracts.LegionDaemonSessionPrefix + `(.*)$')`
+	}
+	positional = `(` + visible + `::text[] is null or n.made_by->>'kind' <> 'session' or not exists (
+		select from unnest(array[n.made_by->>'project', ` + daemonProject("n.made_by->>'id'") + `,
+			` + daemonProject("n.made_by#>>'{act,session}'") + `]) as named(project)
+		where named.project not in ('', ` + project + `) and named.project <> all(` + visible + `)
+	))`
+	return native, positional
+}
+
+func plansStatement(listed, counts, visible string) string {
+	native, positional := plansRunsVisible("l.project_key", visible)
+	return `
+		with ` + listed + `, records as (
 			select l.key as issue, n.kind, n.id, n.attributes, n.made_by, n.made_at,
-				case when n.kind = '`+KindPlan+`' then (
+				case when n.kind = '` + KindPlan + `' then (
 					select json_agg(json_build_object('kind', v.kind, 'value', v.to_id) order by v.seq)
 					from workflow_tuples v
-					where v.from_kind = n.kind and v.from_id = n.id and v.to_kind = '`+KindValue+`' and v.asserted
-						and v.kind in ('`+AttributeSource+`', '`+AttributeArtifactID+`', '`+AttributeVersion+`', '`+AttributePlanGroup+`',
-							'`+attributePlanTextEditReceipt+`', '`+AttributeTasks+`')
+					where v.from_kind = n.kind and v.from_id = n.id and v.to_kind = '` + KindValue + `' and v.asserted
+						and v.kind in ('` + AttributeSource + `', '` + AttributeArtifactID + `', '` + AttributeVersion + `', '` + AttributePlanGroup + `',
+							'` + attributePlanTextEditReceipt + `', '` + AttributeTasks + `')
 				) end as history,
 				null::text as task_key, null::timestamptz as ended_at, null::bigint as generation,
 				null::text as decision, null::bigint as rating, null::text as rating_reason, null::text as fix_check
 			from listed l
-			join workflow_tuples t on `+partOf+` and t.to_id = l.key and t.from_kind in ('`+KindStep+`', '`+KindPlan+`')
+			join workflow_tuples t on ` + plansPartOf + ` and t.to_id = l.key and t.from_kind in ('` + KindStep + `', '` + KindPlan + `')
 			join workflow_nodes n on n.kind = t.from_kind and n.id = t.from_id
-			where n.kind = '`+KindPlan+`' or `+positionalVisible+`
+			where n.kind = '` + KindPlan + `' or ` + positional + `
 			union all
-			select l.key, '`+projectPlansAttempt+`', a.id::text, null, null, a.started_at, null,
+			select l.key, '` + projectPlansAttempt + `', a.id::text, null, null, a.started_at, null,
 				a.task_key, case when r.id is null then latest.ended_at else coalesce(accepted.at, reported.ended_at) end,
-				(p.attributes->>'`+AttributeGeneration+`')::bigint, r.task_decision, r.rating, r.rating_reason, a.fix_check
+				(p.attributes->>'` + AttributeGeneration + `')::bigint, r.task_decision, r.rating, r.rating_reason, a.fix_check
 			from listed l
-			join workflow_task_attempts a on a.issue_key = l.key and `+nativeVisible+`
-			left join workflow_run_reports r on `+standing+`
+			join workflow_task_attempts a on a.issue_key = l.key and ` + native + `
+			left join workflow_run_reports r on ` + plansStandingReport + `
 			left join workflow_run_launches reported
 				on reported.issue_key = r.issue_key and reported.run_id = r.run_id and reported.launch = r.launch
 			left join lateral (
@@ -122,21 +158,24 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 			left join lateral (
 				select min(e.created_at) as at
 				from events e
-				where r.id is not null and e.issue_key = a.issue_key and e.type = '`+report.Event+`'
+				where r.id is not null and e.issue_key = a.issue_key and e.type = '` + report.Event + `'
 					and e.payload->>'receipt' = r.id::text and e.payload->>'run' = a.id::text
 			) accepted on true
-			left join workflow_nodes p on p.kind = '`+KindPlan+`' and p.id = a.plan_id
+			left join workflow_nodes p on p.kind = '` + KindPlan + `' and p.id = a.plan_id
 		)
-		select (select count(*) from kept), (select count(*) from finished),
+		select ` + counts + `,
 			l.key, l.title, l.closed_at, n.kind, n.id, n.attributes, n.made_by, n.made_at, n.history,
 			n.task_key, n.ended_at, n.generation, n.decision, n.rating, n.rating_reason, n.fix_check
 		from (values (1)) as answer (one)
 		left join (listed l left join records n on n.issue = l.key) on true
 		order by l.closed_at desc, l.key
-	`, project, store.MicrosecondCeiling(window.Since), store.MicrosecondCeiling(window.Until), filter.PlannedOrRated, limit, filter.Offset,
-		filter.VisibleProjects)
+	`
+}
+
+func readPlans(ctx context.Context, q store.Queryer, statement string, arguments ...any) (PlansRead, error) {
+	rows, err := q.Query(ctx, statement, arguments...)
 	if err != nil {
-		return PlansRead{}, fmt.Errorf("read the plans of %s: %w", project, err)
+		return PlansRead{}, err
 	}
 	defer rows.Close()
 
@@ -159,13 +198,17 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 		var generation, rating *int64
 		if err := rows.Scan(&read.Total, &read.FinishedTotal, &key, &title, &closed, &kind, &id, &attributes, &madeBy, &made,
 			&selectionTuples, &taskKey, &ended, &generation, &decision, &rating, &ratingReason, &fixCheck); err != nil {
-			return PlansRead{}, fmt.Errorf("read the plans of %s: %w", project, err)
+			return PlansRead{}, err
 		}
 		if key == nil {
 			continue
 		}
 		if len(issues) == 0 || issues[len(issues)-1].issue.Issue != *key {
-			issues = append(issues, gathering{issue: IssuePlan{Issue: *key, Title: *title, ClosedAt: closed.UTC()}})
+			issue := IssuePlan{Issue: *key, Title: *title}
+			if closed != nil {
+				issue.ClosedAt = closed.UTC()
+			}
+			issues = append(issues, gathering{issue: issue})
 		}
 		last := &issues[len(issues)-1]
 		switch {
@@ -192,7 +235,7 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 		}
 	}
 	if err := rows.Err(); err != nil {
-		return PlansRead{}, fmt.Errorf("read the plans of %s: %w", project, err)
+		return PlansRead{}, err
 	}
 
 	read.Issues = make([]IssuePlan, 0, len(issues))
@@ -265,13 +308,8 @@ func ProjectPlans(ctx context.Context, q store.Queryer, project string, window W
 	return read, nil
 }
 
-// projectPlansAttempt is the kind ProjectPlans' statement gives the row of an attempt, beside the
-// node kinds of its other rows.
 const projectPlansAttempt = "task_attempt"
 
-// projectRun is one run of a finished issue as ProjectPlans counts it: its id, its start and end
-// (nil where it holds none), whether it is of kind step and failed, and whether it names a
-// fix_check.
 type projectRun struct {
 	id          string
 	start, end  *time.Time
@@ -306,17 +344,12 @@ func (issue *IssuePlan) addRun(run projectRun) {
 	}
 }
 
-// projectAttempt is one attempt of the task path as ProjectPlans reads it: its run, its generation
-// (its plan node's, else the one its generated task names, else 0), and the rating of its standing
-// report where it is a retro (nil otherwise), without its end, which comes from the run.
 type projectAttempt struct {
 	run        projectRun
 	generation int64
 	rating     *Rating
 }
 
-// attemptFrom reads one attempt row of ProjectPlans' statement, as the Steps read reads the attempt
-// (projectNativeSteps): a generated merger or retro task is no step, so its failure is no failure.
 func attemptFrom(id, taskKey string, started, ended *time.Time, generation *int64, decision *string, rating *int64,
 	reason *string, fixCheck *string) projectAttempt {
 	duty, generated := generatedTaskOf(taskKey)

@@ -199,11 +199,9 @@ const intentPassCursorSQL = `($2, $3, coalesce($4::bigint, 0), $5, $6::uuid)`
 
 func intentPastBoundOf(row string) string {
 	retried := intervalOf(model.IntentMaxRetryAge)
-	return `(case when ` + row + `.target like 'role:%' and ` + row + `.first_tried_at is not null
-		then ` + row + `.first_tried_at <= now() - ` + intervalOf(model.RoleMaxTryAge) + `
-		else (` + intentPastWindowOf(row) + `
+	return `coalesce(` + model.RoleTriesEndSQL(row) + ` <= now(), ` + intentPastWindowOf(row) + `
 			or (coalesce(` + row + `.first_tried_at < ` + row + `.created_at + ` + retried + `, false)
-				and ` + row + `.created_at <= now() - ` + retried + `)) end)`
+				and ` + row + `.created_at <= now() - ` + retried + `))`
 }
 
 func intentPastWindowOf(row string) string {

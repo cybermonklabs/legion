@@ -195,12 +195,11 @@ func TestMain(m *testing.M) {
 
 // TestCountedWorkOfOneJudgment is the run of the counted build that the work table counts: it
 // builds the text of the row countedRowEnv names at the n countedSizeEnv names, judges it when
-// countedJudgeEnv is "1", and writes countedMark with what it answered. With no row named it
-// skips.
+// countedJudgeEnv is "1", and writes countedMark with what it answered.
 func TestCountedWorkOfOneJudgment(t *testing.T) {
 	name := os.Getenv(countedRowEnv)
 	if name == "" {
-		t.Skipf("%s is unset: the work table runs this test in its counted test binary", countedRowEnv)
+		t.Fatalf("%s is unset: the work table runs this test in its counted test binary", countedRowEnv)
 	}
 	rows := workTable()
 	index := slices.IndexFunc(rows, func(row workRow) bool { return row.name == name })
