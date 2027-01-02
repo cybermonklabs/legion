@@ -172,9 +172,6 @@ func (g *Gateway) Delta(session uuid.UUID, turn, step int, thought bool, text st
 // snapshot when that is the last one queued, and a snapshot past the buffer is dropped. Snapshots
 // have a buffer of their own, so they never crowd out the reply's text.
 func (g *Gateway) ToolInput(session uuid.UUID, turn, step int, callID, name string, snapshot json.RawMessage) {
-	if in, err := event.New(event.KindInput, event.AuthorGateway, event.Input{DeliveryID: fmt.Sprintf("draft-%s-%d", callID, len(snapshot)), Source: event.SourceACP, Wake: true, Items: []event.Item{event.Text(event.RoleUser, string(snapshot))}}); err == nil {
-		_, _, _ = g.log.AppendInput(context.Background(), session, g.opts.StdioActor, in, sessionlog.AppendOpts{})
-	}
 	g.offer(session, live{turn: turn, step: step, call: &liveCall{id: callID, name: name, rawInput: snapshot}})
 }
 
