@@ -246,7 +246,7 @@ func (m *groupMover) unreadInTheLog(t *testing.T, log []readMessage) []letter {
 	for _, stored := range log {
 		session, direct := strings.CutPrefix(stored.Subject, contracts.AgentTopicPrefix)
 		lane, kept := strings.CutPrefix(stored.Subject, bus.KeptRoleSubjectPrefix)
-		if !direct && !kept || stored.Header.Get(bus.RoleCopyHeader) != "" {
+		if !direct && !kept || stored.Header.Get(bus.RoleCopyHeader) != "" || m.isDone(t, stored) {
 			continue
 		}
 		var item contracts.Envelope
@@ -265,6 +265,23 @@ func (m *groupMover) unreadInTheLog(t *testing.T, log []readMessage) []letter {
 		}
 	}
 	return slices.DeleteFunc(mail, func(one letter) bool { return !unread[one.role.Key()+" "+one.key] })
+}
+
+// isDone says whether an earlier move has carried a message over.
+func (m *groupMover) isDone(t *testing.T, stored readMessage) bool {
+	t.Helper()
+	place, err := stored.Metadata()
+	require.NoError(t, err)
+	return m.note.Place.Done(stored.at, place.Timestamp, stored.Header.Get(nats.MsgIdHdr))
+}
+
+// awaitNothingUnread returns once the log has no message of the group that a listener would still give out.
+func (m *groupMover) awaitNothingUnread(t *testing.T) {
+	t.Helper()
+	testwait.Until(t, "the log to have no unread message of the group", func() (string, bool) {
+		left := m.unreadInTheLog(t, m.p.read(t, bus.Stream, "notifications.>", 1, func(_ *nats.Msg, _, behind uint64) bool { return behind == 0 }))
+		return fmt.Sprintf("%d are left", len(left)), len(left) == 0
+	})
 }
 
 func (m *groupMover) mailToTheListeners(t *testing.T) (mail []letter, void []string) {
