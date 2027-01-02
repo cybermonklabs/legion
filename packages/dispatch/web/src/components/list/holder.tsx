@@ -1,14 +1,14 @@
 import type { ClaimHolderLiveness, ClaimHolding, IssueClaim } from "@legion/contracts";
 import { claimHolds, claimTakeableAt, claimTakeableNow } from "@legion/contracts/claim-holds";
+import { ChipText } from "@legion/design/ui";
 import type { ReactNode } from "react";
 
 import { AGENT_LIST_REFILLING } from "../../api/client";
 import { AgentName, useAgentText } from "../../features/refs/AgentName";
 import { type AgentRegistry, useAgentRegistry } from "../../features/refs/agent-registry";
 import { pageInkText } from "../../theme/shell-classes";
-import { pillClassName, usePillWrapped } from "../Pill";
 import { TruncatedText } from "../TruncatedText";
-import { type PageWords, usePageWords, useTooltips } from "../tooltips";
+import { type PageWords, usePageWords } from "../tooltips";
 import { exactTimeLabel, Timestamp } from "./age";
 
 type ClaimRegistry = Pick<AgentRegistry, "lastSeen" | "state" | "titles">;
@@ -88,7 +88,6 @@ export function ClaimChip({
   const registry = useAgentRegistry({
     sessions: claim?.actor.kind === "session" ? [claim.actor.id] : [],
   });
-  const tooltips = useTooltips();
   const page = usePageWords();
   const text = useAgentText(claim?.actor, inRow, author);
   const inDetails = page !== null && inRow;
@@ -100,7 +99,6 @@ export function ClaimChip({
   const sinceGroup = wrapping
     ? undefined
     : "inline-flex min-w-0 max-w-full flex-wrap items-center gap-1";
-  const pill = usePillWrapped(claim !== null && !inDetails);
   if (claim === null) {
     return null;
   }
@@ -144,18 +142,7 @@ export function ClaimChip({
   };
   const space = inDetails ? " " : null;
   return (
-    <span
-      className={
-        inDetails
-          ? `block min-w-0 max-w-full py-1 text-sm [overflow-wrap:anywhere] xl:py-0 ${pageInkText}`
-          : `${pillClassName(takeable ? "label" : "selected-label", page !== null, true, pill.wrapped)} min-w-0 max-w-full gap-1`
-      }
-      data-list-part="holder"
-      data-list-form="chip"
-      data-testid="issue-claim"
-      ref={pill.ref}
-      title={tooltips ? claimTitle() : undefined}
-    >
+    <ClaimFrame inDetails={inDetails} takeable={takeable} title={claimTitle()}>
       <ChipGroup box={holderGroup}>
         {inDetails ? null : (
           <span className="shrink-0" {...page?.pageChrome}>
@@ -246,7 +233,38 @@ export function ClaimChip({
           </>
         ) : null}
       </ChipGroup>
+    </ClaimFrame>
+  );
+}
+
+const CLAIM_MARKS = {
+  "data-list-form": "chip",
+  "data-list-part": "holder",
+  "data-testid": "issue-claim",
+} as const;
+
+function ClaimFrame({
+  children,
+  inDetails,
+  takeable,
+  title,
+}: {
+  children: ReactNode;
+  inDetails: boolean;
+  takeable: boolean;
+  title: string;
+}): ReactNode {
+  return inDetails ? (
+    <span
+      {...CLAIM_MARKS}
+      className={`block min-w-0 max-w-full py-1 text-sm [overflow-wrap:anywhere] xl:py-0 ${pageInkText}`}
+    >
+      {children}
     </span>
+  ) : (
+    <ChipText marks={CLAIM_MARKS} title={title} tone={takeable ? "label" : "neutral"} wrap>
+      <span className="flex flex-wrap items-center gap-1">{children}</span>
+    </ChipText>
   );
 }
 

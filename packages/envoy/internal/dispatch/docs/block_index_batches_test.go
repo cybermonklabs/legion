@@ -781,8 +781,16 @@ func passBesideAWriter(t *testing.T, slug string, wrote func(d *batchedDocument,
 	service.blockBatchSize = 60
 	d.passing = service
 	ended := make(chan error, 1)
+	wroteOne := make(chan struct{})
 	// The writer is this test, and only it may look at the versions.
-	service.afterBlockBatch = nil
+	service.afterBlockBatch = func(string, bool) error {
+		select {
+		case <-wroteOne:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
 	go func() {
 		for {
 			indexed, _, err := service.runBlockPass(ctx, owedDocument{id: d.id, version: 1}, nil, time.Minute)
@@ -803,6 +811,10 @@ func passBesideAWriter(t *testing.T, slug string, wrote func(d *batchedDocument,
 		default:
 			wrote(d, random)
 			edits++
+			select {
+			case wroteOne <- struct{}{}:
+			default:
+			}
 		}
 	}
 	if edits < 4 {

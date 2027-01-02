@@ -193,7 +193,7 @@ test("a search box given a hint names it as the box's shortcut and draws it, hid
   const view = render(
     <SearchBox
       hint="f"
-      inBar
+      inRow
       label="Search asks"
       onChange={() => undefined}
       placeholder="Issue, title, question or author"
