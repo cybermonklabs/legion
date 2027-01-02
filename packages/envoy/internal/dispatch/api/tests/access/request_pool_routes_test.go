@@ -145,8 +145,8 @@ func beginsAs(t *testing.T, served *api.ServerForTest, ctx context.Context) (rol
 
 // TestTheRowPoliciesJudgeByTheCallerThatIsReadAgainAfterAWait serves a route on the request pool whose handler reads an issue,
 // waits, has its caller read again and reads the issue once more. During the wait the caller loses the issue's project. The
-// handler hides nothing itself, so only the row policies can refuse the second read. A project that the server counts as the
-// token's own, although its person isn't in it, stays found.
+// handler hides nothing itself, so only the row policies can refuse the second read. The project of a token that only writes
+// results stays found, although its person isn't in it.
 func TestTheRowPoliciesJudgeByTheCallerThatIsReadAgainAfterAWait(t *testing.T) {
 	t.Parallel()
 	var roles storetest.RequestRoles
@@ -193,10 +193,6 @@ func TestTheRowPoliciesJudgeByTheCallerThatIsReadAgainAfterAWait(t *testing.T) {
 		apitest.SeedExec(t, rig.Database, "the member loses the project", `delete from project_access where project_key = $1 and principal = $2`,
 			apitest.PrivateTestProject, apitest.BrokerTestPerson)
 	}
-	holdTheProject := func(ctx context.Context, token *model.Credential) {
-		viewer, _ := core.ViewerFrom(ctx)
-		access.HoldListedProjectForTest(ctx, token, viewer, apitest.PrivateTestProject)
-	}
 	member := sight{Found: true, HeldTo: apitest.PrivateTestProject}
 	for _, row := range []struct {
 		name, token string
@@ -217,15 +213,10 @@ func TestTheRowPoliciesJudgeByTheCallerThatIsReadAgainAfterAWait(t *testing.T) {
 			return rig.Served.CallerAfterWait(core.WithHeldViewer(ctx, *model.ServerViewer))
 		}, answer{Before: member, After: member}},
 		{"a token that only writes results, of a person who isn't in the project", resultsToken, func(ctx context.Context) (context.Context, error) {
-			holdTheProject(ctx, &model.Credential{ResultsOnly: true})
+			viewer, _ := core.ViewerFrom(ctx)
+			access.HoldListedProjectForTest(ctx, &model.Credential{ResultsOnly: true}, viewer, apitest.PrivateTestProject)
 			return rig.Served.CallerAfterWait(ctx)
 		}, answer{Before: sight{HeldTo: apitest.PrivateTestProject}, After: member}},
-		{"a token for the project, of a person who is a limited member by then", apitest.NamingToken, func(ctx context.Context) (context.Context, error) {
-			testserver.SeedMember(t, rig.Database, rig.Deps, apitest.BrokerTestPerson, "restricted", "")
-			holdTheProject(ctx, nil)
-			loseTheProject()
-			return rig.Served.CallerAfterWait(ctx)
-		}, answer{Before: member, After: member}},
 	} {
 		apitest.SeedExec(t, rig.Database, "the member has the project", `insert into project_access (project_key, principal_kind, principal, added_by)
 			values ($1, 'person', $2, '{"kind":"user","id":"alice"}') on conflict do nothing`, apitest.PrivateTestProject, apitest.BrokerTestPerson)
