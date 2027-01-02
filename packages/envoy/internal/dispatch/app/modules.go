@@ -30,6 +30,7 @@ type Built struct {
 var modules = []Module{
 	{Name: core.ModuleAPI, Build: rowsOf(api.Bindings)},
 	{Name: core.ModuleV1Legacy, Build: rowsOf(api.V1LegacyBindings)},
+	{Name: "artifacts", Build: artifacts},
 	{Name: "priorities", Build: priorities},
 }
 
