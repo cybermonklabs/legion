@@ -26,7 +26,7 @@ const usage = `agent-staging.ts: faults in the network of a staging deployment o
   agent-staging.ts do ISSUE say TEXT [ROLE]
   agent-staging.ts do ISSUE daemon stop|start|restart|pause|resume
   agent-staging.ts do ISSUE restart CLAIM N
-  agent-staging.ts read ISSUE work|pod|agents|conversation|saved|sent|published|log|setting [ROLE]
+  agent-staging.ts read ISSUE work|pod|programs|agents|conversation|saved|sent|published|log|setting [ROLE]
   agent-staging.ts read ISSUE starts|reports|daemon
   agent-staging.ts read ISSUE daemon-pods|pods|claims
   agent-staging.ts read ISSUE records CLAIM
@@ -988,11 +988,15 @@ function startedIn(processes: Process[]): Program[] {
   });
 }
 
-async function programsOf(pod: Pod): Promise<Program[]> {
+async function processesOf(pod: Pod): Promise<Process[]> {
   const processes = processesIn(await inPod(pod, "bun", "-e", listing));
   const hidden = processes.find((each) => each.hidden);
   if (hidden) throw new Error(`nobody can read whose process ${hidden.pid} (${hidden.name}) is`);
-  return startedIn(processes);
+  return processes;
+}
+
+async function programsOf(pod: Pod): Promise<Program[]> {
+  return startedIn(await processesOf(pod));
 }
 
 type Claim = {
@@ -1382,18 +1386,21 @@ function recordsIn(files: [string, string][]) {
     launcher: textOf("journal of the launcher", /\/agent\/journal\/state\.json$/),
   };
 }
-const savedLines = "claude/projects/*/*.jsonl";
+const savedLines = (session = "*") => `claude/projects/*/${session}.jsonl`;
+const placeName = /^place-[0-9]+$/;
 function findConversation(agents: string[], sessions: string[]): string {
   if (sessions.some((session) => !/^[A-Za-z0-9-]+$/.test(session)))
     throw new Error("a session has an id that is no name");
   const paths = [
-    ...agents.map((agent) => `./${agent}/${savedLines}`),
-    ...sessions.map((session) => `./*/claude/projects/*/${session}.jsonl`),
+    ...agents
+      .filter((agent) => !placeName.test(agent))
+      .map((agent) => `./${agent}/${savedLines()}`),
+    ...sessions.map((session) => `./*/${savedLines(session)}`),
   ].map((path) => `-path '${path}'`);
-  return `find . \\( ${paths.join(" -o ")} \\) -type f`;
+  return `find . \\( ${["-false", ...paths].join(" -o ")} \\) -type f`;
 }
 function findRecords(slot: string): string {
-  const named = [`-path '*/${savedLines}'`, "-name 'envoy-host-records-*.ndjson'"];
+  const named = [`-path '*/${savedLines()}'`, "-name 'envoy-host-records-*.ndjson'"];
   const where = `'./${slot}/claude' './${slot}/agent/journal'`;
   return `find ${where} -type f \\( ${named.join(" -o ")} -o -name state.json \\)`;
 }
@@ -1825,6 +1832,10 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
         return line === "" ? [] : [{ at: Number(at), start: Number(start), program }];
       });
     }
+    case "programs": {
+      const pod = await podOf(issue);
+      return pod ? programsIn(await processesOf(pod)) : [];
+    }
     case "agents": {
       const [pod, work, claims] = await Promise.all([
         podOf(issue),
@@ -1832,11 +1843,7 @@ async function readOf(issue: string, what: string, role: string): Promise<unknow
         claimsOf("--issue", issue).catch((error: Error) => error),
       ]);
       if (!pod) return [];
-      const processes = processesIn(await inPod(pod, "bun", "-e", listing));
-      const hidden = processes.find((each) => each.hidden);
-      if (hidden)
-        throw new Error(`nobody can read whose process ${hidden.pid} (${hidden.name}) is`);
-      return programsIn(processes).map((each) => ({
+      return programsIn(await processesOf(pod)).map((each) => ({
         ...each,
         conversation: conversationOf(work, claims, issue, each),
       }));
@@ -3058,7 +3065,7 @@ async function selfTest() {
   );
   const ended = launched({ agent_key: "a", session: "s1", ended_at: "x" }, { agent_key: "a" });
   same("no agent of a task runs", sessionsOf(ended, ["a"]), { all: ["s1"], runs: false });
-  const claimOf = (slot: string, role: string, session?: string) =>
+  const claimOf = (slot: string, role: string, session = "") =>
     ({ token: `legion-p-x-1-${slot}`, role, session, generation: 2 }) as Claim;
   same("a conversation", conversationIn(files), [
     { at: 9.5, id: "1", kind: "message", name: "", text: "do it" },
@@ -3252,8 +3259,13 @@ async function selfTest() {
   }
   same(
     "the files of a role: each of its agents' directories, and those of its sessions in any place",
-    found(findConversation(["implementer", "task-1f"], ["s1", "s6"])),
+    found(findConversation(["implementer", "task-1f", "place-2"], ["s1", "s6"])),
     [ofPlace, oldOfTask, ofTask]
+  );
+  same(
+    "the files of an agent in a free place, with a session and without one",
+    [["s6"], []].map((sessions) => found(findConversation(["place-2"], sessions))),
+    [[ofPlace], []]
   );
   same(
     "the records on the disk",

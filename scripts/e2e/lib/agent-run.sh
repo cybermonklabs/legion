@@ -19,7 +19,7 @@ agents_in() {
 }
 
 works_now() { staging read "$issue" work >"$dir/work.json" && agents=$(agents_in "$dir/work.json") && [ -n "$agents" ]; }
-program_now() { staging read "$issue" agents | program_in "$agents"; }
+program_now() { staging read "$issue" programs | program_in "$agents"; }
 # Before the agent program starts, other programs run in its name.
 runs() { read_program=$(program_now) && [ "$read_program" = "$program" ]; }
 talk() { staging read "$issue" conversation | with_late_results; }

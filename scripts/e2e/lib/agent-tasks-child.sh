@@ -95,7 +95,7 @@ launched_again() {
 # shellcheck disable=SC2016
 kill_program() {
   local top
-  top=$(staging read "$issue" agents | jq -er --arg agents "$agents" 'first(.[] | select(.agent | IN($agents / " " | .[]))) | .pids[0]') || return 1
+  top=$(staging read "$issue" programs | jq -er --arg agents "$agents" 'first(.[] | select(.agent | IN($agents / " " | .[]))) | .pids[0]') || return 1
   in_pod sh -c 'program=$1
     if tr "\0" " " <"/proc/$1/cmdline" | grep -q " role-init "; then
       program=$(sed -s -n "s/^\([0-9]*\) (.*) [A-Z] $1 \([-0-9]* \)\{17\}\([0-9]*\) .*/\3 \1/p" /proc/[0-9]*/stat 2>/dev/null | sort -n | sed -n "1s/.* //p"); fi

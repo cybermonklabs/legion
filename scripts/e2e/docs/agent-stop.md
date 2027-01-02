@@ -22,7 +22,7 @@
   runs on staging, as `scripts/e2e/agent-stop.runs` lists the runs, with the settings of [`staging-run.ts`](staging-run.md), which makes and cleans up the issue, and of `agent-staging.ts`, which reads it.
   `FILE` is `agent-stop-texts/work.md`: its two implementers start the two writers themselves, in the roots of their working copies.
   The plan has a third task, for a reviewer, which never starts: Dispatch refuses a plan with an implementer's task that no task checks.
-  `NAME` is what `agent-staging.ts read ISSUE agents` prints as the program: `omp` or `claude-code`.
+  `NAME` is what `agent-staging.ts read ISSUE programs` prints as the program: `omp` or `claude-code`.
   The script waits until two implementers run that program, and finds the two files by the processes that write them.
   The text starts the writers as `/bin/sh` and `/usr/bin/setsid`, because Oh My Pi runs a plain `sh -c` inside its own process, where no list of processes shows it.
   `agent-stop-texts/work.model.json` has the same work as a list of steps for each agent, for a run with a scripted model.

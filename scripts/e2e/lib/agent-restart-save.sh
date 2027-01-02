@@ -178,8 +178,8 @@ all_work() {
 
 # shellcheck disable=SC2016
 run_agents() {
-  staging read agents >"$dir/agents.json" && jq -e --argjson want "$1" --arg program "$program" '[.[] | select(.role == "implementer")] |
-    length == $want and all(.[]; if $program == "codex" then .program | IN("claude-code", "omp") | not else .program == $program end)' "$dir/agents.json" >/dev/null
+  staging read programs >"$dir/programs.json" && jq -e --argjson want "$1" --arg program "$program" '[.[] | select(.role == "implementer")] |
+    length == $want and all(.[]; if $program == "codex" then .program | IN("claude-code", "omp") | not else .program == $program end)' "$dir/programs.json" >/dev/null
 }
 
 keep_before() { cp -- "$dir/claims.json" "$dir/before.json"; }

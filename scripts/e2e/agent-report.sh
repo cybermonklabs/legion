@@ -921,7 +921,7 @@ watch() {
   : >"$dir/between.jsonl"
   while [ "$SECONDS" -lt "$until" ]; do
     work_now "$dir/now.json" || return 1
-    running=$(staging read "$issue" agents | jq length) || running=null
+    running=$(staging read "$issue" programs | jq length) || running=null
     jq -c --argjson agents "$running" '{work: ., $agents}' "$dir/now.json" >>"$dir/between.jsonl"
     sleep 10
   done

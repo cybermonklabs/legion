@@ -624,7 +624,7 @@ asked_alone() {
   staging read "$issue" conversation | task_starts | jq -e --argjson start "$1" '[.[] | select(.asked >= $start and .text != null)] | length >= 2' >/dev/null
 }
 look() {
-  keep agents agents-after && keep pod pod-after || return 1
+  keep programs agents-after && keep pod pod-after || return 1
   keep conversation last || { jq -e '. == null' "$dir/pod-after.json" >/dev/null && echo '[]' >"$dir/last.json"; }
 }
 settled() { look && wrong=$(judge_message "$case" "$dir" "$mark") && [ -z "$wrong" ]; }
@@ -862,7 +862,7 @@ if [[ $case = pause* ]]; then
   end_case "$program $case" "$wrong"
 fi
 
-{ keep agents agents-before && keep pod pod-before; } || unknown "nobody can read the pod"
+{ keep programs agents-before && keep pod pod-before; } || unknown "nobody can read the pod"
 staging "do" "$issue" say "Your task stays as it is. Write this word in your next answer: $mark" >/dev/null || unknown "the message was not written"
 case $case in
   killed-after) within 600 "the message is in the conversation" told || unknown "the message did not reach the agent before the kill" ;;

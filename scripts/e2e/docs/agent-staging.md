@@ -52,8 +52,9 @@ A fault with 0 `requests` shows nothing about the agents, so the result of such 
 
 ## The orders
 
-- `do ISSUE kill agent|envoy-agent|launcher [ROLE]` kills a process of the issue's pod, and prints its ID.
-  `agent` is the agent program of the role, `implementer` when none is named, without the processes that it started.
+- `do ISSUE kill agent|envoy-agent|launcher [ROLE]` kills processes of the issue's pod, and prints their IDs.
+  `agent` is the agent program of each agent of the role, `implementer` when none is named, without the processes that it started.
+  For the name of one agent it is the program of that agent alone.
   The launcher is the first process of its container and gets no SIGKILL from inside, so it gets SIGABRT, which ends it without an orderly end.
 
 - `do ISSUE end-pod` deletes the pod of the issue, and `do ISSUE lose-pod` does it without a grace period.
@@ -141,9 +142,13 @@ Times are in Unix seconds.
 
 - `barred`: each program that `bar` ended for the role, as the time `at`, the number `start` of its start and its name `program` (`claude`, `omp` or `codex`).
 
-- `agents`: for each agent that runs, `role`, `agent`, `program` (`claude-code`, `omp`, or the names of its processes), `pids`, `generation` of its claim, `conversation` and the number of its `processes`.
+- `programs`: for each agent that runs, `role`, `agent`, `program` (`claude-code`, `omp`, or the names of its processes), `pids`, `generation` of its claim and the number of its `processes`.
+  It reads the pod alone, so it also answers while Dispatch or the daemon does not.
+  The reading fails when the owner of one process is hidden from it.
+
+- `agents`: what `programs` prints, and the `conversation` of each agent.
   `conversation` is its session in Envoy as the workflow in Dispatch names it, else as the daemon's claim of the same start does, or null where that claim names none.
-  The reading fails when the owner of one process is hidden from it, and when an agent that the workflow does not name has no claim of its start that could be read.
+  The reading also fails when an agent whose session the workflow does not name has no claim of its start that could be read.
 
 - `conversation`: the saved conversation of the role, as `at`, `id`, `kind`, `name` and `text`.
   `kind` is `message`, `call`, `result` or `answer`.
@@ -152,7 +157,9 @@ Times are in Unix seconds.
   Claude Code's conversation is a file on the disk of the pod.
   Oh My Pi's is in the database of the project's sessions, which the program reads from inside the pod.
   The workflow names the sessions, and where no session that it names runs, the daemon's claims name more, such as the architect's.
+  When nobody can read the claims, the reading goes on with the sessions that the workflow names, and fails when it names none.
   The reading takes the files of these sessions from the directory of any agent, since an agent can work in a free place of the pod, and every file from the directories that are named after the role and its agents.
+  A free place (`place-N`) can hold the files of an agent that worked there before, so the reading takes only the files of these sessions from it.
   Where an agent had several sessions of Oh My Pi, their lines stand in the order of their times.
   Oh My Pi can write a row again as a copy of an earlier one, and each row counts once, also when only its copy is there.
   The `name` of a message is empty when it came from outside, and for Oh My Pi it says what else the message is: `agent`, `developer` or the type of an extension's message.

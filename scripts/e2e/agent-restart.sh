@@ -1228,7 +1228,7 @@ runner() { bun "$root/scripts/e2e/staging-run.ts" "$1" --run-dir "${place:-$dir}
 fault() { env "$AGENT_RESTART_FAULT" "$1" "$what" "$issue"; }
 works() {
   if [ "$role" = architect ]; then
-    staging read agents >"$dir/agents.json" && jq -e 'any(.[]; .role == "architect")' "$dir/agents.json" >/dev/null
+    staging read programs >"$dir/programs.json" && jq -e 'any(.[]; .role == "architect")' "$dir/programs.json" >/dev/null
     return
   fi
   if [ -n "$each" ]; then staging read work; else fault work; fi >"$dir/workflow.json" &&

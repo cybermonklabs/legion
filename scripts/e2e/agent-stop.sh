@@ -339,7 +339,7 @@ within() {
   echo "$(date -u +%FT%TZ) $what"
 }
 both_started() {
-  staging read "$issue" agents >"$evidence/agents-start" 2>>"$evidence/errors" && both_run "$program" <"$evidence/agents-start"
+  staging read "$issue" programs >"$evidence/agents-start" 2>>"$evidence/errors" && both_run "$program" <"$evidence/agents-start"
 }
 # home_of prints the line in the environment of the process that writes a file, which names the state
 # directory of its agent.
@@ -423,7 +423,7 @@ fi
 echo "before the stop: $(wc -l <"$evidence/processes-before") processes of $issue, and both files grow"
 
 if [ "$kind" = one-task ]; then
-  keep agents before
+  keep programs before
   keep work before
   stop_task || unknown "Dispatch did not show the task of the job as cancelled, so nothing ordered the stop; see $evidence/work and $evidence/errors"
   echo "the task of the job was cancelled after $stopped"
@@ -466,7 +466,7 @@ else
   while [ "$SECONDS" -lt "$until" ]; do
     started=$(processes)
     if [ -z "$started" ] && [ -n "$case" ]; then
-      { running=$(staging read "$issue" agents 2>>"$evidence/errors") && started=$(may_not_run "$stays" <<<"$running"); } ||
+      { running=$(staging read "$issue" programs 2>>"$evidence/errors") && started=$(may_not_run "$stays" <<<"$running"); } ||
         unknown "nobody can read which agents of $issue run; see $evidence/errors"
     fi
     if [ -n "$started" ]; then
@@ -480,11 +480,11 @@ fi
 
 if [ "$kind" = one-task ] && [ -n "$ended" ]; then
   following
-  keep agents after
+  keep programs after
   keep work after
   now=$(there 'date +%s.%N' 2>>"$evidence/errors") || unknown "the clock where the agents run could not be read; see $evidence/errors"
-  other=$(went_on turn "$(ran turn "$stays" "$evidence/agents-before" "$evidence/work-before")" \
-    "$(ran turn "$stays" "$evidence/agents-after" "$evidence/work-after")" "$(tail -n 1 "$evidence/turn")" "$now") ||
+  other=$(went_on turn "$(ran turn "$stays" "$evidence/programs-before" "$evidence/work-before")" \
+    "$(ran turn "$stays" "$evidence/programs-after" "$evidence/work-after")" "$(tail -n 1 "$evidence/turn")" "$now") ||
     unknown "nobody can read whether the other agent of $issue went on"
   case $other in
     '') ;;

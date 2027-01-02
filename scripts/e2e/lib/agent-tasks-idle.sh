@@ -127,7 +127,7 @@ test_idle() {
   same "only one has a message" "$(of_two "[$(sent_at 10 a)]")" waits
 }
 
-one_runs() { read_program=$(staging read "$issue" agents | program_in one) && [ "$read_program" = "$program" ]; }
+one_runs() { read_program=$(staging read "$issue" programs | program_in one) && [ "$read_program" = "$program" ]; }
 talk_of_one() {
   if staging read "$issue" conversation one >"$dir/reading.json" 2>"$dir/reading.txt"; then
     mv "$dir/reading.json" "$dir/last.json"
