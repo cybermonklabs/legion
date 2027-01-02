@@ -2456,11 +2456,10 @@ What most of the release passes leave, and how some of them fail:
 
   ```sql
   update search_text_versions set subject_project = subject_project where kind = 'message';
-  update key_fills set next_block = 0, stale = 0, done_at = null where table_name <> 'comment_thread_follows';
+  update key_fills set next_block = 0, stale = 0, done_at = null;
   ```
 
   The started server then walks every table again, unless `paused` is true or `watched_until` has passed in `key_fill_control`.
-  The statement leaves out `comment_thread_follows`, because no step of the fill walks that table: a row of it without `done_at` would keep the fill from ending.
 
 - Each receipt in `release_pass_receipts` is keyed by the pass and the build. The build is the
   name the build claims for itself: the stamped commit; in a build

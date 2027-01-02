@@ -83,6 +83,27 @@ func TestAThreadMovesAndTheKeyFillEndsWithNoTableOfFollows(t *testing.T) {
 	requireProjectsOfFollowedThread(t, db, "after the move and the key fill", map[string]string{threadFollows: "FLW", "comment_mentions": "FLX"})
 }
 
+func TestTheKeyFillEndsWhereverTheStepsOfItStand(t *testing.T) {
+	t.Parallel()
+	for name, statement := range map[string]string{
+		"every row is gone":                `delete from key_fills`,
+		"a restore opened every row again": `update key_fills set next_block = 0, stale = 0, done_at = null`,
+		"only thread follows were begun":   `update key_fills set started_at = now(), done_at = null where table_name = 'comment_thread_follows'`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			db := openTestStore(t)
+			seedFollowedThreadToMove(t, db)
+			fillRowSecurityKeys(t, db)
+			changeRow(t, db, statement)
+			fillRowSecurityKeys(t, db)
+			if left, err := keyFillsLeft(t.Context(), db.Pool); err != nil || len(left) != 0 {
+				t.Errorf("the key fill lacks %q (%v), want nothing", left, err)
+			}
+		})
+	}
+}
+
 type stepOfFill struct {
 	Next, Stale, Filled int64
 	Started, Done       string
