@@ -363,7 +363,6 @@ func TestAQueuedPauseWaveIsPacedOnlyAtAConfiguredRate(t *testing.T) {
 }
 
 func TestResumeReleasesHeldWorkAtThePace(t *testing.T) {
-	t.Parallel()
 	const (
 		roles      = 101
 		woken      = 90
