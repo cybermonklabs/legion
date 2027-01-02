@@ -606,6 +606,12 @@ func flankingNeutral(char rune) bool {
 	return util.IsPunctRune(char) || util.IsSpaceRune(char) || jsWhitespace(char)
 }
 
+const byteOrderMark = '\ufeff'
+
+func codedOutsideMark(char rune) bool {
+	return char == byteOrderMark || !flankingNeutral(char)
+}
+
 func firstRune(text string) rune {
 	char, _ := utf8.DecodeRuneInString(text)
 	return char
