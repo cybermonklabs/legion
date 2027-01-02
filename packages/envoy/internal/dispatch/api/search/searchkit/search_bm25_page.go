@@ -68,7 +68,7 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds Sear
          coalesce(i.updated_at, b.written_at),
          false, b.r, i.created_by
     from keyword_top b
-    join artifacts a on a.id = ` + store.CastableUUID("b.id") + `
+    cross join lateral ` + store.RowByKey("artifacts", "a", "id", store.CastableUUID("b.id")) + `
     left join issues i on i.key = a.issue_key
     join projects p on p.key = a.project_key
    where b.kind = 'document' and (a.kind = 'doc' or a.kind = 'file')`
@@ -79,7 +79,7 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds Sear
          coalesce(i.updated_at, c.created_at),
          false, b.r, i.created_by
     from keyword_top b
-    join comments c on c.id = ` + store.CastableUUID("b.id") + `
+    cross join lateral ` + store.RowByKey("comments", "c", "id", store.CastableUUID("b.id")) + `
     left join issues i on i.key = c.issue_key
     left join artifacts a on a.id = c.artifact_id
     left join projects p on p.key = a.project_key
@@ -93,9 +93,10 @@ func searchBM25Legs(projects searchProjectScope, window searchWindow, kinds Sear
          i.title, i.status, p.key, a.slug, a.name, coalesce(i.updated_at, k.created_at),
          false, b.r, i.created_by
     from keyword_top b
-    join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID, askrows.BlockID, askrows.Anchor, askrows.CreatedAt) + ` k on k.id = ` + store.CastableUUID("b.id") + `
+    cross join lateral ` + store.RowByKey(askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID, askrows.BlockID, askrows.Anchor, askrows.CreatedAt), "k", "id", store.CastableUUID("b.id")) + `
     left join issues i on i.key = k.issue_key
-    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
+    left join lateral (select coalesce(k.artifact_id, k.block_artifact_id) as id offset 0) a_key on true
+    left join artifacts a on a.id = a_key.id
     left join projects p on p.key = a.project_key
    where b.kind = 'ask'`
 	return joinKeywordSearchArms(kinds, [...]string{issue, "\n" + document, comment, ask}, "issue_author")

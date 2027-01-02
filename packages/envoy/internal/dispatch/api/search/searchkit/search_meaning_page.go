@@ -216,8 +216,8 @@ func searchOwnWindowLeg(own searchOwnWindowKind, credential, listed string, extr
 	visibleText := ""
 	if own.kind == SearchCommentKind {
 		visibleText = ` and not case when ` + refs.ViewerHidesProjectsSQL(searchViewer) + ` then exists (
-       select from comments comment_source where comment_source.id = ` + store.CanonicalUUID("l.id") + `
-         and ` + refs.StatusCommentAuthorSQL("comment_source.author") + `
+       select from ` + store.RowByKey("comments", "comment_source", "id", store.CanonicalUUID("l.id")) + `
+        where ` + refs.StatusCommentAuthorSQL("comment_source.author") + `
      ) else false end`
 	}
 	seen := func(alias string) string {
@@ -325,7 +325,7 @@ func searchMeaningCommentArmJoined(scope meaningProjectScope, window searchWindo
          coalesce(i.updated_at, c.created_at) as updated_at,
          e.embedding <=> $9::vector as distance
     from embeddings e
-    join lateral (select * from comments c where c.id = ` + windowItemUUID + ` limit 1) c on true
+    join lateral (select c.* from ` + store.RowByKey("comments", "c", "id", windowItemUUID) + ` limit 1) c on true
     left join issues i on i.key = c.issue_key
     left join artifacts a on a.id = c.artifact_id
     left join projects p on p.key = a.project_key, q
