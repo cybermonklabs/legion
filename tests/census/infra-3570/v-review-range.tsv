@@ -1,0 +1,5 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+a76eeaafc7686f706f3838e6fedc171af6b10be70dc0344ac6025463427d7c8d	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestAssignedReviewComparisonIsBoundToItsOriginalLaunch	-	treatment	-	-
+a76eeaafc7686f706f3838e6fedc171af6b10be70dc0344ac6025463427d7c8d	bazel	//packages/daemon/internal/daemon:daemon_test_shard_68	TestTaskLaunchDeliversTheImmediatelyPrecedingReview	-	treatment	-	-
+a76eeaafc7686f706f3838e6fedc171af6b10be70dc0344ac6025463427d7c8d	bazel	//packages/daemon/internal/daemon:daemon_test_shard_68	TestRepeatReviewBriefUsesTheConfirmedReceipt	-	treatment	-	-
+a76eeaafc7686f706f3838e6fedc171af6b10be70dc0344ac6025463427d7c8d	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskAcceptanceFailureReturnsTheNamedTestNotItsImplementer	-	treatment	-	-

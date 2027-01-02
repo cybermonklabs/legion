@@ -1,0 +1,9 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+739079d802bddac7ff3a2f8fdabe1e8771f35cb6c73fcf8f3f09f10e4ff2fb39	bazel	//packages/daemon/internal/daemon:daemon_test_shard_62	TestAStandaloneTesterStartsWithoutAnImplementer	-	treatment	-	-
+739079d802bddac7ff3a2f8fdabe1e8771f35cb6c73fcf8f3f09f10e4ff2fb39	bazel	//packages/daemon/internal/daemon:daemon_test_shard_62	TestAPrerequisiteTesterRetriesItselfBeforeItsImplementationStarts	-	treatment	-	-
+739079d802bddac7ff3a2f8fdabe1e8771f35cb6c73fcf8f3f09f10e4ff2fb39	bazel	//packages/daemon/internal/daemon:daemon_test_shard_62	TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead	-	treatment	-	-
+739079d802bddac7ff3a2f8fdabe1e8771f35cb6c73fcf8f3f09f10e4ff2fb39	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskAcceptanceFailureReturnsTheNamedTestNotItsImplementer	-	treatment	-	-
+739079d802bddac7ff3a2f8fdabe1e8771f35cb6c73fcf8f3f09f10e4ff2fb39	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskTesterReportReturnsOnlyItsNamedInputAfterFailure	-	treatment	-	-
+739079d802bddac7ff3a2f8fdabe1e8771f35cb6c73fcf8f3f09f10e4ff2fb39	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskFailureRoundCapturesOnlyConfirmedChecks	-	treatment	-	-
+739079d802bddac7ff3a2f8fdabe1e8771f35cb6c73fcf8f3f09f10e4ff2fb39	bazel	//packages/daemon/internal/daemon:daemon_test_shard_62	TestTaskLaunchDeliversSelectedBriefAndExactEvidence	-	treatment	-	-
+739079d802bddac7ff3a2f8fdabe1e8771f35cb6c73fcf8f3f09f10e4ff2fb39	bazel	//packages/daemon/internal/daemon:daemon_test_shard_62	TestTaskLaunchDeliversTheImmediatelyPrecedingReview	-	treatment	-	-

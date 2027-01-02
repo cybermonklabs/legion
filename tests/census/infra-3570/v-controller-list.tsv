@@ -1,0 +1,5 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+beb6228495664bcf4dbf4cb7096714c1c3d88f1d93c3f9cd80e3e0cde64ae93e	bazel	//packages/daemon/internal/daemon:daemon_test_shard_40	TestAnArchitectsDeclaredDeadlineReachesOnlyThatArchitect	-	treatment	-	-
+beb6228495664bcf4dbf4cb7096714c1c3d88f1d93c3f9cd80e3e0cde64ae93e	bazel	//packages/daemon/internal/daemon:daemon_test_shard_40	TestTheControllerTickQueuesNoTickNotice	-	treatment	-	-
+beb6228495664bcf4dbf4cb7096714c1c3d88f1d93c3f9cd80e3e0cde64ae93e	bazel	//packages/daemon/internal/daemon:daemon_test_shard_40	TestAMergedIssuesArchitectWaitsForItsCheckAndOnlyItsDeadlineWakesIt	-	treatment	-	-
+beb6228495664bcf4dbf4cb7096714c1c3d88f1d93c3f9cd80e3e0cde64ae93e	bazel	//packages/daemon/internal/daemon:daemon_test_shard_40	TestTwoQueueWaitsStandThroughACommentAndALabelAndWakeOnlyTheirArchitectsAtTheirDeadline	-	treatment	-	-

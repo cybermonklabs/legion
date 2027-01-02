@@ -1,0 +1,6 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+7c5864b90543d0c0f94e7c6b7510c90a9ea7569523c2222b0b556f0fdb08f7c6	bazel	//packages/daemon/internal/taskbranch:taskbranch_test	TestTwoTasksGetTheSameBranchesInEitherStartOrder	-	treatment	-	-
+7c5864b90543d0c0f94e7c6b7510c90a9ea7569523c2222b0b556f0fdb08f7c6	bazel	//packages/daemon/internal/taskbranch:taskbranch_test	TestATaskAddedLaterDoesNotMoveTheBranchOrPullRequestOfAnother	-	treatment	-	-
+7c5864b90543d0c0f94e7c6b7510c90a9ea7569523c2222b0b556f0fdb08f7c6	bazel	//packages/daemon/internal/daemon:daemon_test_shard_83	TestTaskLaunchBriefNamesTheBranchOfTheTasksId	-	treatment	-	-
+7c5864b90543d0c0f94e7c6b7510c90a9ea7569523c2222b0b556f0fdb08f7c6	bazel	//packages/daemon/internal/daemon:daemon_test_shard_83	TestScriptedAgentsPushToTheBranchesOfTheirTaskIds	-	treatment	-	-
+7c5864b90543d0c0f94e7c6b7510c90a9ea7569523c2222b0b556f0fdb08f7c6	bazel	//packages/daemon/internal/daemon:daemon_test_shard_83	TestScriptedAgentsPushToTheBranchesOfTheirTaskIds	b_starts_before_a	control_case	1	-

@@ -1,0 +1,2 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+cb5068770e8e5f531c10bf154597011b554ef75975bc2f204a7f6ad55a836d8d	bazel	//packages/daemon/internal/daemon:daemon_test_shard_4	TestNativeTaskLaunchUsesSeparateWorkingCopies	-	treatment	-	-

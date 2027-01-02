@@ -1,0 +1,8 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+7993d9ac4fcd347b5c868b10a0475052d018dfa9c3ac9051be93c20f5ad5e248	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestCheckedAdmissionStatusWriteRefusesAReopenedBlockerAndReplaysItsReceipt	-	treatment	-	-
+7993d9ac4fcd347b5c868b10a0475052d018dfa9c3ac9051be93c20f5ad5e248	bazel	//packages/daemon/internal/admit:admit_test_shard_8	TestAdmissionConsumesTheKeyedStatusAlreadyRecordedByTheMirror	-	treatment	-	-
+7993d9ac4fcd347b5c868b10a0475052d018dfa9c3ac9051be93c20f5ad5e248	bazel	//packages/daemon/internal/admit:admit_test_shard_2	TestTheStateNamesTheBlockersDispatchShowsAndAdmitsByItsAnswerAlone	-	treatment	-	-
+7993d9ac4fcd347b5c868b10a0475052d018dfa9c3ac9051be93c20f5ad5e248	bazel	//packages/daemon/internal/daemon:daemon_test_shard_66	TestThePeriodicTurnAdmitsARootWhoseBlockerClosedWithNoEvent	-	treatment	-	-
+7993d9ac4fcd347b5c868b10a0475052d018dfa9c3ac9051be93c20f5ad5e248	bazel	//packages/daemon/internal/intake:intake_test	TestVerifiedTaskChildClosureRequiresItsStoredStatusEvent	-	treatment	-	-
+7993d9ac4fcd347b5c868b10a0475052d018dfa9c3ac9051be93c20f5ad5e248	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test	TestPlanDependencyWaitsForEachProtectedMerge	-	treatment	-	-
+7993d9ac4fcd347b5c868b10a0475052d018dfa9c3ac9051be93c20f5ad5e248	bazel	//packages/daemon/internal/daemon:daemon_test_shard_66	TestALostVerifiedChildCloseIsTakenOnceFromTheCurrentWorkflowRead	-	treatment	-	-

@@ -1,0 +1,3 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+aebaa6f8fd3e60febafeda7a8ff173e0546833a701166c5e5df99fb85b221e4b	bazel	//packages/daemon/internal/daemon:daemon_test_shard_49	TestAReadmittedRootsArchitectStartsOnceDispatchHoldsTheRootOpen	-	treatment	-	-
+aebaa6f8fd3e60febafeda7a8ff173e0546833a701166c5e5df99fb85b221e4b	bazel	//packages/daemon/internal/daemon:daemon_test_shard_49	TestStoppedArchitectRetryRequiresOwnResume	-	treatment	-	-

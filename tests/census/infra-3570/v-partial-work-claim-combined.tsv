@@ -1,0 +1,11 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+6d030eb736d2ad6148cdcffb0870ba685f3851cd9b9b49308c9b37e1d4833994	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestOutsideTaskTakeBindsExecutingTeamAndReleasesOnlyItsAttempt	-	treatment	-	-
+6d030eb736d2ad6148cdcffb0870ba685f3851cd9b9b49308c9b37e1d4833994	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestOutsideTaskReportUsesOriginalAttemptAfterSourceParks	-	treatment	-	-
+6d030eb736d2ad6148cdcffb0870ba685f3851cd9b9b49308c9b37e1d4833994	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestSameProjectOutsideTakeRequiresTheExecutingIssue	-	treatment	-	-
+6d030eb736d2ad6148cdcffb0870ba685f3851cd9b9b49308c9b37e1d4833994	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestPlanSelectionRequiresTheHoldingTeamsCurrentArchitect	-	treatment	-	-
+6d030eb736d2ad6148cdcffb0870ba685f3851cd9b9b49308c9b37e1d4833994	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskTakeAndConfirmRequireCurrentSourceApproval	-	treatment	-	-
+6d030eb736d2ad6148cdcffb0870ba685f3851cd9b9b49308c9b37e1d4833994	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test_shard_2	TestQualifiedTaskDependencyUsesOriginalAttempt	-	treatment	-	-
+6d030eb736d2ad6148cdcffb0870ba685f3851cd9b9b49308c9b37e1d4833994	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskMergeRequiresIndependentPassForEveryContributor	-	treatment	-	-
+6d030eb736d2ad6148cdcffb0870ba685f3851cd9b9b49308c9b37e1d4833994	bazel	//packages/daemon/internal/daemon:daemon_test_shard_33	TestTakeTaskProvesSourceAccessBeforeThePersistedTake	-	treatment	-	-
+6d030eb736d2ad6148cdcffb0870ba685f3851cd9b9b49308c9b37e1d4833994	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestAContributorsTakeAndTheSourceTeamsOwnTakeOfOneTaskGrantOneTeam	-	treatment	-	-
+6d030eb736d2ad6148cdcffb0870ba685f3851cd9b9b49308c9b37e1d4833994	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestAnAdoptedImplementationNeedsAnIndependentPassAtItsRevision	-	treatment	-	-

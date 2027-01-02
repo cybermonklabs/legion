@@ -1,0 +1,4 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+d0e7c040d478ee52a3bc515c8f9391d4e25285c476fa9815d6b63b63dffe43d4	bazel	//packages/daemon/internal/daemon:daemon_test_shard_48	TestTwoQueueWaitsStandThroughACommentAndALabelAndWakeOnlyTheirArchitectsAtTheirDeadline	-	treatment	-	-
+d0e7c040d478ee52a3bc515c8f9391d4e25285c476fa9815d6b63b63dffe43d4	bazel	//packages/daemon/internal/daemon:daemon_test_shard_48	TestAnArchitectsDeclaredDeadlineReachesOnlyThatArchitect	-	treatment	-	-
+d0e7c040d478ee52a3bc515c8f9391d4e25285c476fa9815d6b63b63dffe43d4	bazel	//packages/daemon/internal/store:store_test	TestTheGitHubReadRowsAndTablesLeaveTheStore	-	treatment	-	-

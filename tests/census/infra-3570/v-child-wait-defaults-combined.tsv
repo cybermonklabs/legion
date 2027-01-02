@@ -1,0 +1,7 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+b676cd241ad5555f368ce304c714f561f6de4cf6ba05afb45b134bd5230dcd93	bazel	//packages/daemon/internal/daemon:composed_child_wait_defaults_test	TestComposedWorkflowsLive	child-wait-defaults	treatment	-	-
+b676cd241ad5555f368ce304c714f561f6de4cf6ba05afb45b134bd5230dcd93	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test_shard_2	TestDelegatedPlanTaskUsesExistingChild	-	treatment	-	-
+b676cd241ad5555f368ce304c714f561f6de4cf6ba05afb45b134bd5230dcd93	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test_shard_2	TestSameBlockPlanSelectionsKeepOriginalChildExecution	-	treatment	-	-
+b676cd241ad5555f368ce304c714f561f6de4cf6ba05afb45b134bd5230dcd93	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test	TestChildRunWithoutMergeReleasesParentOnVerifiedClose	-	treatment	-	-
+b676cd241ad5555f368ce304c714f561f6de4cf6ba05afb45b134bd5230dcd93	bazel	//packages/envoy/internal/dispatch/api/tests/closes:closes_test_shard_1	TestAVerifiedCloseRefusesEachChildNotDoneInIceboxParkedOrOfAnotherProject	-	treatment	-	-
+b676cd241ad5555f368ce304c714f561f6de4cf6ba05afb45b134bd5230dcd93	none	names no case; each case of this test runs in a target of its own	TestComposedWorkflowsLive	-	treatment	-	-

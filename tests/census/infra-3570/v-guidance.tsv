@@ -1,0 +1,5 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+faf4a18b5aab93cef20048f9da9c58ac0df67486e7df6a3d717731ba8fb7795b	bazel	//packages/daemon/internal/daemon:daemon_test_shard_107	TestOnlyAnOwnersPromptHoldsThePlanGuidance	-	treatment	-	-
+faf4a18b5aab93cef20048f9da9c58ac0df67486e7df6a3d717731ba8fb7795b	bazel	//packages/daemon/internal/daemon:daemon_test_shard_107	TestTheOwnersPromptListsLegionsBuiltinRoles	-	treatment	-	-
+faf4a18b5aab93cef20048f9da9c58ac0df67486e7df6a3d717731ba8fb7795b	bazel	//packages/daemon/internal/daemon:daemon_test_shard_107	TestEveryOwnersComposedPromptHoldsThePlantedRoleOfItsRepository	-	treatment	-	-
+faf4a18b5aab93cef20048f9da9c58ac0df67486e7df6a3d717731ba8fb7795b	bazel	//packages/daemon/internal/daemon:daemon_test_shard_107	TestAnEditedPlanGuidanceReachesTheNextOwnersLaunchWithNoRestart	-	treatment	-	-

@@ -1,0 +1,6 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+4a83082a752ad7ee2a51482e1a421b72b5e0b7495daf6b63d274768d4b0d0339	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestDefectsBesideARunHoldTheNextChangeUntilTheWaitingWorkIsDelivered	-	treatment	-	-
+4a83082a752ad7ee2a51482e1a421b72b5e0b7495daf6b63d274768d4b0d0339	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTheNextChangeDoesNotStartWhileACurrentTaskIsUnfinished	-	treatment	-	-
+4a83082a752ad7ee2a51482e1a421b72b5e0b7495daf6b63d274768d4b0d0339	bazel	//packages/daemon/internal/api:api_test_shard_9	TestTheReportOfARetroBesideTheMergeIsTaken	-	treatment	-	-
+4a83082a752ad7ee2a51482e1a421b72b5e0b7495daf6b63d274768d4b0d0339	none	case not found by name in the sources: early-while-running	TestDefectsBesideARunHoldTheNextChangeUntilTheWaitingWorkIsDelivered	-	control_case	1	-
+4a83082a752ad7ee2a51482e1a421b72b5e0b7495daf6b63d274768d4b0d0339	none	case not found by name in the sources: early-while-waiting	TestDefectsBesideARunHoldTheNextChangeUntilTheWaitingWorkIsDelivered	-	control_case	4	-

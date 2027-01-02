@@ -1,0 +1,4 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+e62bbc8a39e583184387b7bc393c2cda91ad9108e57805c0453d86ef481fbb57	bazel	//packages/daemon/internal/daemon:daemon_test_shard_5	TestStepRecordsWriterLive	-	treatment	-	-
+e62bbc8a39e583184387b7bc393c2cda91ad9108e57805c0453d86ef481fbb57	bazel	//packages/daemon/internal/daemon:daemon_test_shard_5	TestStepRecordsReadLive	-	treatment	-	-
+e62bbc8a39e583184387b7bc393c2cda91ad9108e57805c0453d86ef481fbb57	none	names no case; each case of this test runs in a target of its own	TestComposedWorkflowsLive	-	treatment	-	-

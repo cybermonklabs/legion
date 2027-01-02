@@ -1,0 +1,6 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+ef5703bffc8b93d0fdbcef708920a82c247fac5ede2bfc217d589edd1d37fc13	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskTesterFailureOfMergedAndUnmergedInputsReturnsOnlyTheUnmerged	-	treatment	-	-
+ef5703bffc8b93d0fdbcef708920a82c247fac5ede2bfc217d589edd1d37fc13	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskTesterFailureOfAnOutsideMergeLeavesItAndTheTestedWorkMerges	-	treatment	-	-
+ef5703bffc8b93d0fdbcef708920a82c247fac5ede2bfc217d589edd1d37fc13	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskTesterMergedFailureSurvivesReload	-	treatment	-	-
+ef5703bffc8b93d0fdbcef708920a82c247fac5ede2bfc217d589edd1d37fc13	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskTesterReportReturnsOnlyItsNamedInputAfterFailure	-	treatment	-	-
+ef5703bffc8b93d0fdbcef708920a82c247fac5ede2bfc217d589edd1d37fc13	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTheNextChangeDoesNotStartWhileACurrentTaskIsUnfinished	-	treatment	-	-

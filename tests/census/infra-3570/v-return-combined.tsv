@@ -1,0 +1,9 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+cac141ee9591237fa568429b2807329d05b300f5244e5e379e5015f964493647	bazel	//packages/daemon/internal/daemon:daemon_test_shard_63	TestAStandaloneTesterStartsWithoutAnImplementer	-	treatment	-	-
+cac141ee9591237fa568429b2807329d05b300f5244e5e379e5015f964493647	bazel	//packages/daemon/internal/daemon:daemon_test_shard_63	TestAPrerequisiteTesterRetriesItselfBeforeItsImplementationStarts	-	treatment	-	-
+cac141ee9591237fa568429b2807329d05b300f5244e5e379e5015f964493647	bazel	//packages/daemon/internal/daemon:daemon_test_shard_63	TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead	-	treatment	-	-
+cac141ee9591237fa568429b2807329d05b300f5244e5e379e5015f964493647	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskAcceptanceFailureReturnsTheNamedTestNotItsImplementer	-	treatment	-	-
+cac141ee9591237fa568429b2807329d05b300f5244e5e379e5015f964493647	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskTesterReportReturnsOnlyItsNamedInputAfterFailure	-	treatment	-	-
+cac141ee9591237fa568429b2807329d05b300f5244e5e379e5015f964493647	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskFailureRoundCapturesOnlyConfirmedChecks	-	treatment	-	-
+cac141ee9591237fa568429b2807329d05b300f5244e5e379e5015f964493647	bazel	//packages/daemon/internal/daemon:daemon_test_shard_63	TestTaskLaunchDeliversSelectedBriefAndExactEvidence	-	treatment	-	-
+cac141ee9591237fa568429b2807329d05b300f5244e5e379e5015f964493647	bazel	//packages/daemon/internal/daemon:daemon_test_shard_63	TestTaskLaunchDeliversTheImmediatelyPrecedingReview	-	treatment	-	-

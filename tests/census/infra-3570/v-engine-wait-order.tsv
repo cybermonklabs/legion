@@ -1,0 +1,3 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+6d3c0922c4e605aa3706e42242554d78d511740f659bc1e96ab937dd9557f1ef	bazel	//packages/daemon/internal/daemon:daemon_test_shard_86	TestArchitectPersonWait	-	treatment	-	-
+6d3c0922c4e605aa3706e42242554d78d511740f659bc1e96ab937dd9557f1ef	bazel	//packages/daemon/internal/daemon:daemon_test_shard_86	TestOnlyThisIssuesOpenAskDefersTheArchitect	-	treatment	-	-

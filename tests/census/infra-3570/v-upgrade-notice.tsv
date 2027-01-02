@@ -1,0 +1,6 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+778370349fbcf6a9685f62fefcf67dfdb7c9a1353f45176f9406907548ae7f63	bazel	//packages/daemon/internal/daemon:daemon_test_shard_97	TestAHeldStalePluginRefreshKeepsOneNoticeForItsIssueAcrossRestart	-	treatment	-	-
+778370349fbcf6a9685f62fefcf67dfdb7c9a1353f45176f9406907548ae7f63	bazel	//packages/daemon/internal/daemon:daemon_test_shard_97	TestAHeldRefreshNoticeWaitsForAnActiveRootWithoutAQueuedArchitectStart	-	treatment	-	-
+778370349fbcf6a9685f62fefcf67dfdb7c9a1353f45176f9406907548ae7f63	bazel	//packages/daemon/internal/daemon:daemon_test_shard_97	TestHeldRefreshNoticeDoesNotFallBackToTheParentArchitect	-	treatment	-	-
+778370349fbcf6a9685f62fefcf67dfdb7c9a1353f45176f9406907548ae7f63	bazel	//packages/daemon/internal/supervise:supervise_test	TestLaunchFailuresExhaustAWorkerWhileArchitectsContinueUntilStopped	-	treatment	-	-
+778370349fbcf6a9685f62fefcf67dfdb7c9a1353f45176f9406907548ae7f63	bazel	//packages/daemon/internal/record:record_test	TestNewOutboxRowRefusesInvalidPayloads	-	treatment	-	-

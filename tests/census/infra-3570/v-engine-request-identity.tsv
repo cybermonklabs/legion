@@ -1,0 +1,8 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+a39023aeebecb45c638f01e8304e877abc791fc71c9679f77ffcf85b6c6c9bfd	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestPlanSelectionRequiresTheHoldingTeamsCurrentArchitect	-	treatment	-	-
+a39023aeebecb45c638f01e8304e877abc791fc71c9679f77ffcf85b6c6c9bfd	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestDaemonPlanRelayRequiresTheCurrentArchitectSession	-	treatment	-	-
+a39023aeebecb45c638f01e8304e877abc791fc71c9679f77ffcf85b6c6c9bfd	bazel	//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_2	TestAProjectedReplacementRefusesTheOlderLaunchBeforeBinding	-	treatment	-	-
+a39023aeebecb45c638f01e8304e877abc791fc71c9679f77ffcf85b6c6c9bfd	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestARacingReplacedArchitectDecidesNothingAndTheCurrentDecisionCommitsOnce	-	treatment	-	-
+a39023aeebecb45c638f01e8304e877abc791fc71c9679f77ffcf85b6c6c9bfd	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestKeyedImportedPlanTextReplayChecksTheCurrentHolder	-	treatment	-	-
+a39023aeebecb45c638f01e8304e877abc791fc71c9679f77ffcf85b6c6c9bfd	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestOutsideTaskTakeChecksTheRelayedArchitectSession	-	treatment	-	-
+a39023aeebecb45c638f01e8304e877abc791fc71c9679f77ffcf85b6c6c9bfd	bazel	//packages/envoy/internal/dispatch/api/tests/requests:requests_test_shard_1	TestAKeyReusedForAnotherRequestIsRefused	-	treatment	-	-

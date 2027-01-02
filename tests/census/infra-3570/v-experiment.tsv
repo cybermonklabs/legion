@@ -1,0 +1,10 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+943bf7821aa9dcd15cc76d823c075cd7eb7fb9601e3fe6d78c45f935a8594c3c	bazel	//packages/daemon/internal/experiment:experiment_test	TestASeededDrawRecordsEachIssueInOneOfThreePlanGroupsByTheirWeights	-	treatment	-	-
+943bf7821aa9dcd15cc76d823c075cd7eb7fb9601e3fe6d78c45f935a8594c3c	bazel	//packages/envoy/internal/dispatch/api/tests/checks:checks_test_shard_2	TestEachFixedGroupDeliversItsAcceptedRevisionOnce	-	treatment	-	-
+943bf7821aa9dcd15cc76d823c075cd7eb7fb9601e3fe6d78c45f935a8594c3c	bazel	//packages/daemon/internal/config:config_test	TestAVariantNamesHowItsIssuesAreDone	-	treatment	-	-
+943bf7821aa9dcd15cc76d823c075cd7eb7fb9601e3fe6d78c45f935a8594c3c	bazel	//packages/daemon/internal/daemon:daemon_test_shard_93	TestTheExperimentSetsHowEachIssueIsDone	-	treatment	-	-
+943bf7821aa9dcd15cc76d823c075cd7eb7fb9601e3fe6d78c45f935a8594c3c	bazel	//packages/daemon/internal/daemon:daemon_test_shard_93	TestCarrierOwnerAloneReceivesImplementation	-	treatment	-	-
+943bf7821aa9dcd15cc76d823c075cd7eb7fb9601e3fe6d78c45f935a8594c3c	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestFixedPlanOnlyTheDefaultWorkTextCanChange	-	treatment	-	-
+943bf7821aa9dcd15cc76d823c075cd7eb7fb9601e3fe6d78c45f935a8594c3c	bazel	//packages/daemon/internal/core/taskgraph:taskgraph_test	TestAnOwnerAloneDefaultAssignsBothTasksToTheArchitect	-	treatment	-	-
+943bf7821aa9dcd15cc76d823c075cd7eb7fb9601e3fe6d78c45f935a8594c3c	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestFixedExperimentGroupsCloseAfterTheArchitectChecksTheDelivery	-	treatment	-	-
+943bf7821aa9dcd15cc76d823c075cd7eb7fb9601e3fe6d78c45f935a8594c3c	none	case not found by name in the sources: default/later_revision_merged=true	TestEachFixedGroupDeliversItsAcceptedRevisionOnce	-	control_case	5	-

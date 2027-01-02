@@ -1,0 +1,14 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+afb806d0540e12547a6b7f6f647297d49198f473864c412c96c1876d667157d6	bazel	//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_4	TestAProvenWorkerReportsTheCurrentLaunchWithoutTheDaemon	-	treatment	-	-
+afb806d0540e12547a6b7f6f647297d49198f473864c412c96c1876d667157d6	bazel	//packages/envoy/internal/dispatch/api/tests/legion:legion_test	TestDurableReportKeysKeepEachOwnerAnswerAndRequireLiveAuthority	-	treatment	-	-
+afb806d0540e12547a6b7f6f647297d49198f473864c412c96c1876d667157d6	bazel	//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_2	TestAProjectedReplacementRefusesTheOlderLaunchBeforeBinding	-	treatment	-	-
+afb806d0540e12547a6b7f6f647297d49198f473864c412c96c1876d667157d6	bazel	//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_2	TestRunReportReplaysFinalPullConflictAfterLostReply	-	treatment	-	-
+afb806d0540e12547a6b7f6f647297d49198f473864c412c96c1876d667157d6	bazel	//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_3	TestRunReportAcceptsTheRecordedPullOnce	-	treatment	-	-
+afb806d0540e12547a6b7f6f647297d49198f473864c412c96c1876d667157d6	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestAStopAfterALaunchIsBoundRefusesThatLaunchAfterTheIssueResumes	-	treatment	-	-
+afb806d0540e12547a6b7f6f647297d49198f473864c412c96c1876d667157d6	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestAReportedTaskLaunchCanNoLongerReceiveWork	-	treatment	-	-
+afb806d0540e12547a6b7f6f647297d49198f473864c412c96c1876d667157d6	bazel	//packages/daemon/internal/daemon:daemon_test_shard_95	TestTaskCustodyResumesOnlyTheIssueExplicitlyResumed	-	treatment	-	-
+afb806d0540e12547a6b7f6f647297d49198f473864c412c96c1876d667157d6	bazel	//packages/pi-shared:bun_test	only the work whose report waits for Dispatch counts as reported	-	treatment	-	-
+afb806d0540e12547a6b7f6f647297d49198f473864c412c96c1876d667157d6	bazel	//packages/pi-shared:bun_test	a restart sends a saved report through the same sender: the call answers at once and a refusal reaches the agent	-	treatment	-	-
+afb806d0540e12547a6b7f6f647297d49198f473864c412c96c1876d667157d6	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestAStopOfTheExecutingTeamEndsItsLaunchesReportAuthorityAtOnce	-	treatment	-	-
+afb806d0540e12547a6b7f6f647297d49198f473864c412c96c1876d667157d6	bazel	//packages/daemon/internal/daemon:daemon_session_park_stop_test	TestAReceivedStopCutsEachTurnItReachesFromItsCommitNotFromTheOutboxSweep	-	treatment	-	-
+afb806d0540e12547a6b7f6f647297d49198f473864c412c96c1876d667157d6	none	names no case; each case of this test runs in a target of its own	TestComposedWorkflowsLive	-	treatment	-	-

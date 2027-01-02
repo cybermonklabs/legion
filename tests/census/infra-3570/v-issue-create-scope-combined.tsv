@@ -1,0 +1,8 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+3b1f4d71f0eb91a091fc45c9de3a44a89e6f027a6551414883435bfd058c3e78	bazel	//packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_3	TestEveryIssueCreatorRequiresItsAuthorizedScope	-	treatment	-	-
+3b1f4d71f0eb91a091fc45c9de3a44a89e6f027a6551414883435bfd058c3e78	bazel	//packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_2	TestProjectScopedIssueCreateTokenIsBoundStrictlyToItsOneProject	-	treatment	-	-
+3b1f4d71f0eb91a091fc45c9de3a44a89e6f027a6551414883435bfd058c3e78	bazel	//packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_4	TestPersonalTokenAPIsMintIssueCreateOnlyWhenNamed	-	treatment	-	-
+3b1f4d71f0eb91a091fc45c9de3a44a89e6f027a6551414883435bfd058c3e78	bazel	//packages/envoy/internal/cipher/oauth:oauth_test_shard_3	TestTheNamedPodGrantsIssueCreateAcrossDynamicSessionsAndDropsItOnRead	-	treatment	-	-
+3b1f4d71f0eb91a091fc45c9de3a44a89e6f027a6551414883435bfd058c3e78	bazel	//packages/envoy/internal/cipher/oauth:oauth_test	TestOnlyTheRegisteredNamedPodOfASharedAccountHoldsIssueCreate	-	treatment	-	-
+3b1f4d71f0eb91a091fc45c9de3a44a89e6f027a6551414883435bfd058c3e78	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test	TestAnArchitectWithoutIssueCreateBindsOnlyAnExistingChild	-	treatment	-	-
+3b1f4d71f0eb91a091fc45c9de3a44a89e6f027a6551414883435bfd058c3e78	none	case not found by name in the sources: controller_A_refused_in_public_project_B_/api/v1/issues_external=false	TestProjectScopedIssueCreateTokenIsBoundStrictlyToItsOneProject	-	control_case	4	-

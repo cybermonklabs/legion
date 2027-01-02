@@ -1,0 +1,12 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+5362c9b8519df62a05680fcf5d5e5bc90fb025f72601dded176ee82c53a12c14	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskTakeGrantsOnlyOneTeam	-	treatment	-	-
+5362c9b8519df62a05680fcf5d5e5bc90fb025f72601dded176ee82c53a12c14	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskConfirmationRefusesReadinessLostAfterTake	-	treatment	-	-
+5362c9b8519df62a05680fcf5d5e5bc90fb025f72601dded176ee82c53a12c14	bazel	//packages/daemon/internal/daemon:daemon_test_shard_85	TestTaskLaunchDoesNotSpawnUntilDispatchConfirms	-	treatment	-	-
+5362c9b8519df62a05680fcf5d5e5bc90fb025f72601dded176ee82c53a12c14	bazel	//packages/daemon/internal/daemon:daemon_test_shard_85	TestTaskLaunchRecoversCommittedTakeWhenTheReplyIsLost	-	treatment	-	-
+5362c9b8519df62a05680fcf5d5e5bc90fb025f72601dded176ee82c53a12c14	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestOutsideTaskTakeBindsExecutingTeamAndReleasesOnlyItsAttempt	-	treatment	-	-
+5362c9b8519df62a05680fcf5d5e5bc90fb025f72601dded176ee82c53a12c14	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskReleaseRequiresExactPostCloseLaunchProof	-	treatment	-	-
+5362c9b8519df62a05680fcf5d5e5bc90fb025f72601dded176ee82c53a12c14	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskRetakeRefusesStaleActionsButKeepsLateEvidence	-	treatment	-	-
+5362c9b8519df62a05680fcf5d5e5bc90fb025f72601dded176ee82c53a12c14	bazel	//packages/daemon/internal/daemon:daemon_test_shard_85	TestALaunchThatLostItsCustodyIsNotAskedAgain	-	treatment	-	-
+5362c9b8519df62a05680fcf5d5e5bc90fb025f72601dded176ee82c53a12c14	bazel	//packages/daemon/internal/daemon:daemon_test_shard_85	TestARefusalRightBeforeTheProcessStartsBindsNoneAndChargesNoLaunch	-	treatment	-	-
+5362c9b8519df62a05680fcf5d5e5bc90fb025f72601dded176ee82c53a12c14	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskTakeOnAnotherIssueCommitsWhileOneIssueWaits	-	treatment	-	-
+5362c9b8519df62a05680fcf5d5e5bc90fb025f72601dded176ee82c53a12c14	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestOutsideTaskOpenRequiresRecordedEndAfterOrdinaryRetirement	-	treatment	-	-

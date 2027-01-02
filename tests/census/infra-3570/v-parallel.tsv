@@ -1,0 +1,5 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+9dbc211686df0be589e46ecd3eed977db12cd73caa23a72fbbbc549387e40250	bazel	//packages/daemon/internal/daemon:daemon_test_shard_27	TestNativeTaskLaunchUsesSeparateWorkingCopies	-	treatment	-	-
+9dbc211686df0be589e46ecd3eed977db12cd73caa23a72fbbbc549387e40250	bazel	//packages/daemon/internal/daemon:daemon_test_shard_27	TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead	-	treatment	-	-
+9dbc211686df0be589e46ecd3eed977db12cd73caa23a72fbbbc549387e40250	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskMutationWakesDependentIssues	-	treatment	-	-
+9dbc211686df0be589e46ecd3eed977db12cd73caa23a72fbbbc549387e40250	bazel	//packages/envoy/internal/dispatch/api/tests/legion:legion_test_shard_2	TestAJoinedMergeDeliversOnlyInputsItsHeadContains	-	treatment	-	-

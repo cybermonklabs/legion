@@ -1,0 +1,76 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: daemon-dispatch-skew.test.sh	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: scripts/e2e/host-records-pod-kind.sh --case conformance (both hosts, pi and claude): image preflight	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	bazel	//packages/daemon/internal/daemon:daemon_test_shard_40	TestTheDaemonReadsNoVersionThatStoresNoMarkdownAsEmptyAgainstScratchDispatch	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: the skew PostgreSQL container's effective configuration, observed with docker inspect while it ran (kdp-skew-8555-bda05da6)	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:daemon_dispatch_skew_docker_test	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:first_message_pod_kind_test_part_1	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:first_message_pod_kind_test_part_10	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:first_message_pod_kind_test_part_11	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:first_message_pod_kind_test_part_12	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:first_message_pod_kind_test_part_13	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:first_message_pod_kind_test_part_14	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:first_message_pod_kind_test_part_15	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:first_message_pod_kind_test_part_16	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:first_message_pod_kind_test_part_17	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:first_message_pod_kind_test_part_18	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:first_message_pod_kind_test_part_19	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:first_message_pod_kind_test_part_2	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:first_message_pod_kind_test_part_20	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:first_message_pod_kind_test_part_21	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:first_message_pod_kind_test_part_22	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:first_message_pod_kind_test_part_23	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:first_message_pod_kind_test_part_24	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:first_message_pod_kind_test_part_25	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:first_message_pod_kind_test_part_26	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:first_message_pod_kind_test_part_27	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:first_message_pod_kind_test_part_28	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:first_message_pod_kind_test_part_29	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:first_message_pod_kind_test_part_3	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:first_message_pod_kind_test_part_30	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:first_message_pod_kind_test_part_31	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:first_message_pod_kind_test_part_32	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:first_message_pod_kind_test_part_33	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:first_message_pod_kind_test_part_34	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:first_message_pod_kind_test_part_4	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:first_message_pod_kind_test_part_5	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:first_message_pod_kind_test_part_6	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:first_message_pod_kind_test_part_7	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:first_message_pod_kind_test_part_8	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:first_message_pod_kind_test_part_9	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:host_records_pod_kind_test_part_1	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:host_records_pod_kind_test_part_10	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:host_records_pod_kind_test_part_11	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:host_records_pod_kind_test_part_12	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:host_records_pod_kind_test_part_13	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:host_records_pod_kind_test_part_14	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:host_records_pod_kind_test_part_15	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:host_records_pod_kind_test_part_16	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:host_records_pod_kind_test_part_17	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:host_records_pod_kind_test_part_18	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:host_records_pod_kind_test_part_19	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:host_records_pod_kind_test_part_2	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:host_records_pod_kind_test_part_20	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:host_records_pod_kind_test_part_21	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:host_records_pod_kind_test_part_22	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:host_records_pod_kind_test_part_23	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:host_records_pod_kind_test_part_24	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:host_records_pod_kind_test_part_25	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:host_records_pod_kind_test_part_26	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:host_records_pod_kind_test_part_27	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:host_records_pod_kind_test_part_28	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:host_records_pod_kind_test_part_29	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:host_records_pod_kind_test_part_3	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:host_records_pod_kind_test_part_30	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:host_records_pod_kind_test_part_31	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:host_records_pod_kind_test_part_32	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:host_records_pod_kind_test_part_33	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:host_records_pod_kind_test_part_4	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:host_records_pod_kind_test_part_5	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:host_records_pod_kind_test_part_6	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:host_records_pod_kind_test_part_7	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:host_records_pod_kind_test_part_8	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:host_records_pod_kind_test_part_9	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: //scripts:daemon_dispatch_skew_test	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: scripts/e2e/first-message-pod-kind.sh (TestFirstMessageInIssuePod and actual cleanup on kind)	-	-	treatment	-	-
+d27827b6e67617bc6898cbddb89e5cfc7a08a2f64fc846fe09b6ad4292548e6a	none	dev box, kind, e2e or a person runs it: negative control: daemon-dispatch-skew.sh local mode with an empty selection (--run '^TestNoTestHasThisName$')	-	-	treatment	-	-

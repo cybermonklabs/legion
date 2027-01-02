@@ -1,0 +1,9 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+7c00dfe47506fe177ce28344860852bd4dbafbd1a25c07b7055bdc08f5dabacf	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestArchitectSelectedTaskPlanWakesItsOwnIssueOnce	-	treatment	-	-
+7c00dfe47506fe177ce28344860852bd4dbafbd1a25c07b7055bdc08f5dabacf	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestReplayingAnAuthoredTaskPlanLeavesItsAttemptAndEventUnchanged	-	treatment	-	-
+7c00dfe47506fe177ce28344860852bd4dbafbd1a25c07b7055bdc08f5dabacf	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestPlanSelectionRequiresTheHoldingTeamsCurrentArchitect	-	treatment	-	-
+7c00dfe47506fe177ce28344860852bd4dbafbd1a25c07b7055bdc08f5dabacf	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestDaemonPlanRelayRequiresTheCurrentArchitectSession	-	treatment	-	-
+7c00dfe47506fe177ce28344860852bd4dbafbd1a25c07b7055bdc08f5dabacf	bazel	//packages/daemon/internal/api:api_test_shard_8	TestALaterPlanKeepsACompletedLegacyPullRequestReader	-	treatment	-	-
+7c00dfe47506fe177ce28344860852bd4dbafbd1a25c07b7055bdc08f5dabacf	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskTesterHistoricalReportTakesOnlyItsBoundRevisionOnce	-	treatment	-	-
+7c00dfe47506fe177ce28344860852bd4dbafbd1a25c07b7055bdc08f5dabacf	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskTesterHistoricalReportDoesNotSettleAnotherReportAtTheSameHead	-	treatment	-	-
+7c00dfe47506fe177ce28344860852bd4dbafbd1a25c07b7055bdc08f5dabacf	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskRetakeRefusesStaleActionsButKeepsLateEvidence	-	treatment	-	-

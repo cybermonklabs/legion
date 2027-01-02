@@ -1,0 +1,12 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+57f6522644d147c994eb7e497fd2404c936594b405f6228c164443aa87c8d323	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test	TestSiblingChildTaskNeedStartsOnTheOtherRepositorysRevision	-	treatment	-	-
+57f6522644d147c994eb7e497fd2404c936594b405f6228c164443aa87c8d323	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test_shard_2	TestQualifiedTaskDependencyUsesOriginalAttempt	-	treatment	-	-
+57f6522644d147c994eb7e497fd2404c936594b405f6228c164443aa87c8d323	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test_shard_2	TestDelegatedPlanTaskUsesExistingChild	-	treatment	-	-
+57f6522644d147c994eb7e497fd2404c936594b405f6228c164443aa87c8d323	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test	TestPlanDependencyConcurrentSelections	-	treatment	-	-
+57f6522644d147c994eb7e497fd2404c936594b405f6228c164443aa87c8d323	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test	TestPlanDependencyMergeChangesWholeIssueMilestone	-	treatment	-	-
+57f6522644d147c994eb7e497fd2404c936594b405f6228c164443aa87c8d323	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test	TestPlanDependencyRefusesMergeThatItsAttesterWaitsOn	-	treatment	-	-
+57f6522644d147c994eb7e497fd2404c936594b405f6228c164443aa87c8d323	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test_shard_2	TestPlanDependencyCyclesWithParentWrites	-	treatment	-	-
+57f6522644d147c994eb7e497fd2404c936594b405f6228c164443aa87c8d323	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test	TestPlanDependencyRefusesUnavailableTaskEndpoints	-	treatment	-	-
+57f6522644d147c994eb7e497fd2404c936594b405f6228c164443aa87c8d323	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test_shard_2	TestPlanDependencyTargetRemovalAndRegistration	-	treatment	-	-
+57f6522644d147c994eb7e497fd2404c936594b405f6228c164443aa87c8d323	bazel	//packages/envoy/internal/dispatch/api/tests/closes:closes_test_shard_1	TestAVerifiedCloseRefusesAnOpenChildAndReplaysTheRefusal	-	treatment	-	-
+57f6522644d147c994eb7e497fd2404c936594b405f6228c164443aa87c8d323	bazel	//packages/envoy/internal/dispatch/api/tests/closes:closes_test_shard_1	TestAVerifiedCloseRefusesACheckWithNoStandingPass	-	treatment	-	-

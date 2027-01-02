@@ -1,0 +1,5 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+757cf18189d30b8c42e8a74dd112bd7c9357c2345cce19d292d3283b7b13a02d	bazel	//packages/daemon/internal/api:api_test_shard_3	TestRegisterPlanNamesTheIssueBindingOfAPositionalTask	-	treatment	-	-
+757cf18189d30b8c42e8a74dd112bd7c9357c2345cce19d292d3283b7b13a02d	bazel	//packages/daemon/internal/api:api_test_shard_2	TestRegisterPlanReadsTheImportedVersionWithoutSelectingPositionalWork	-	treatment	-	-
+757cf18189d30b8c42e8a74dd112bd7c9357c2345cce19d292d3283b7b13a02d	bazel	//packages/daemon/internal/api:api_test_shard_5	TestRegisterTaskPlanRelaysDocumentReferences	-	treatment	-	-
+757cf18189d30b8c42e8a74dd112bd7c9357c2345cce19d292d3283b7b13a02d	none	no Bazel target found for packages/daemon/internal/daemon	TestComposedWorkflowsLive	readers	treatment	-	-

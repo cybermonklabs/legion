@@ -1,0 +1,6 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+00d6b10705e8de232119c4b59048918e2ae21a2928a609c66e5344e39f0b37fb	bazel	//packages/daemon/internal/daemon:daemon_test_shard_39	TestProjectReleaseDeletesEligiblePodsWithoutWorkspaceInspection	-	treatment	-	-
+00d6b10705e8de232119c4b59048918e2ae21a2928a609c66e5344e39f0b37fb	bazel	//packages/daemon/internal/daemon:daemon_test_shard_39	TestProjectReleaseTakesEachPodOfTheProject	-	treatment	-	-
+00d6b10705e8de232119c4b59048918e2ae21a2928a609c66e5344e39f0b37fb	bazel	//packages/daemon/internal/daemon:daemon_test_shard_39	TestInstalledProjectReleaseAuthority	-	treatment	-	-
+00d6b10705e8de232119c4b59048918e2ae21a2928a609c66e5344e39f0b37fb	bazel	//packages/daemon/internal/daemon:daemon_test_shard_39	TestProjectReleaseKeepsAnUnfinishedTaskPastTheBoundAndTakesItsPodOnceItsHoldClears	-	treatment	-	-
+00d6b10705e8de232119c4b59048918e2ae21a2928a609c66e5344e39f0b37fb	bazel	//packages/daemon/internal/daemon:daemon_test_shard_39	TestProjectReleaseTakesThePodOfATaskAgentWhoseProcessEnded	-	treatment	-	-

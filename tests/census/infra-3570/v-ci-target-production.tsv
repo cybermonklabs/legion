@@ -1,0 +1,6 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+02c5c85537e2a22822d80643baa97e3a2a125284df2f36cf54eec0a3df414c90	bazel	//packages/envoy/internal/dispatch/api/tests/closes:closes_test_shard_1	TestACloseIsRefusedWhileACheckHasNoPass	-	treatment	-	-
+02c5c85537e2a22822d80643baa97e3a2a125284df2f36cf54eec0a3df414c90	bazel	//packages/envoy/internal/dispatch/api/tests/closes:closes_test_shard_1	TestACloseIsRefusedWhileACheckFailsOnAnIssueWithAMergedPullRequest	-	treatment	-	-
+02c5c85537e2a22822d80643baa97e3a2a125284df2f36cf54eec0a3df414c90	bazel	//packages/envoy/internal/dispatch/api/tests/closes:closes_test_shard_1	TestACloseIsTakenOnceEveryCheckPasses	-	treatment	-	-
+02c5c85537e2a22822d80643baa97e3a2a125284df2f36cf54eec0a3df414c90	bazel	//packages/envoy/internal/dispatch/api/tests/issues:issues_test	TestAnIssueClosesOnlyAfterItsNextChangeMergesAndItsChecksPassAtThatMerge	-	treatment	-	-
+02c5c85537e2a22822d80643baa97e3a2a125284df2f36cf54eec0a3df414c90	bazel	//packages/envoy/internal/dispatch/api/tests/closes:closes_test_shard_1	TestAPassRetractedAfterTheCloseReadItRecordsNoVerifiedClose	-	treatment	-	-

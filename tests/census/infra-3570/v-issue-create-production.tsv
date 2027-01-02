@@ -1,0 +1,3 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+3bef829f7a9919cff0c98e3067efd5564d6757d1e517131533a2cf3cc964ad93	bazel	//packages/daemon/internal/daemon:daemon_test_shard_112	TestIssueCreateProductionKind	-	treatment	-	-
+3bef829f7a9919cff0c98e3067efd5564d6757d1e517131533a2cf3cc964ad93	none	dev box, kind, e2e or a person runs it: issue-create-production-kind.sh (without --scope)	-	-	treatment	-	-

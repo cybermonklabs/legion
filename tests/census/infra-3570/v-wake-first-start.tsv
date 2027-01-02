@@ -1,0 +1,6 @@
+check_sha256	runner	target	test	subtests	role	fault_id	patch
+aeb8390b6860794d0a7c93c1586b4a3f211a1e1abe148b6eae3557309c2a477a	bazel	//packages/daemon/internal/daemon:daemon_test_shard_100	TestTaskLaunchDoesNotSpawnUntilDispatchConfirms	-	treatment	-	-
+aeb8390b6860794d0a7c93c1586b4a3f211a1e1abe148b6eae3557309c2a477a	bazel	//packages/daemon/internal/daemon:daemon_test_shard_100	TestAnImportedStartGetsItsTaskOnceItsLaunchRecordsItsSession	-	treatment	-	-
+aeb8390b6860794d0a7c93c1586b4a3f211a1e1abe148b6eae3557309c2a477a	bazel	//packages/daemon/internal/daemon:daemon_test_shard_100	TestAReadyWorkerKeepsItsTaskWhileDispatchRefusesItsSession	-	treatment	-	-
+aeb8390b6860794d0a7c93c1586b4a3f211a1e1abe148b6eae3557309c2a477a	bazel	//packages/daemon/internal/wakepace:wakepace_test	TestNoMinuteHoldsMoreThanRatePlusBurst	-	treatment	-	-
+aeb8390b6860794d0a7c93c1586b4a3f211a1e1abe148b6eae3557309c2a477a	bazel	//packages/daemon/internal/wakepace:wakepace_test	TestBurstLetsItsFirstWakesGoAtOnce	-	treatment	-	-
