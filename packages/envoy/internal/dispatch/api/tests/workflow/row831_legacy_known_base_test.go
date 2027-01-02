@@ -412,7 +412,7 @@ func checkLegacyKnownBaseRestoration(t *testing.T, failure string) {
 		t.Fatalf("legacy observation unexpectedly proves its repository: %+v", h)
 	}
 
-	if _, err := rig.Database.Pool.Exec(ctx, `insert into repository_identity_cursor (repository) values (\'~\')`); err != nil {
+	if _, err := rig.Database.Pool.Exec(ctx, `insert into repository_identity_cursor (repository) values ('~')`); err != nil {
 		t.Fatalf("leave the first pass no repository name to ask GitHub for: %v", err)
 	}
 	stage.Store(1)
