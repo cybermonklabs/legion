@@ -3,7 +3,8 @@ command:
   - -c
   - >-
     mkdir -p "$GOOSE_PATH_ROOT/config/custom_providers" &&
-    printf '%s\n' "$GOOSE_GATEWAY" >"$GOOSE_PATH_ROOT/config/custom_providers/gateway.json" &&
+    printf '{"name": "gateway", "engine": "anthropic", "display_name": "Model gateway", "base_url": "%s", "dynamic_models": false, "models": [{"name": "claude-sonnet-5-6", "context_limit": 200000}], "supports_streaming": true, "auth": {"command": "/bin/sh", "args": ["%s"], "refresh_interval": 300}}\n'
+    "${ANTHROPIC_BASE_URL:?}" "${LEGION_CLAUDE_MODEL_KEY_COMMAND_FILE:?}" >"$GOOSE_PATH_ROOT/config/custom_providers/gateway.json" &&
     exec /usr/local/bin/goose-acp
 environment:
   GOOSE_PATH_ROOT: $XDG_STATE_HOME/goose
@@ -12,7 +13,6 @@ environment:
   GOOSE_MODEL: claude-sonnet-5-6
   GOOSE_DISABLE_KEYRING: "1"
   GOOSE_TELEMETRY_OFF: "1"
-  GOOSE_GATEWAY: '{"name": "gateway", "engine": "anthropic", "display_name": "Model gateway", "base_url": "$ANTHROPIC_BASE_URL", "dynamic_models": false, "models": [{"name": "claude-sonnet-5-6", "context_limit": 200000}], "supports_streaming": true, "auth": {"command": "/bin/sh", "args": ["$LEGION_CLAUDE_MODEL_KEY_COMMAND_FILE"], "refresh_interval": 300}}'
 capabilities:
   session/load: true
   role-text: GOOSE_MOIM_MESSAGE_FILE
