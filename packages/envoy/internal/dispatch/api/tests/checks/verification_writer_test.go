@@ -127,12 +127,14 @@ func (w *apiWriter) revision(number int) int64 {
 	return revision
 }
 
-// nodes lists the issue's workflow nodes of the kinds given, each with the event that last wrote
-// it, so two reads differ where a write added or changed one.
+// nodes lists the issue's workflow nodes of the kinds given, each with a digest of its attributes,
+// so two reads differ where a write added a node or changed one in place. The workflow store
+// writes every node with the same source_event and updates a node's attributes alone, so the
+// attributes are what a change moves.
 func (w *apiWriter) nodes(issue string, kinds ...string) string {
 	w.t.Helper()
 	var listed string
-	if err := w.pool.QueryRow(w.t.Context(), `select coalesce(string_agg(kind || ' ' || id || ' ' || source_event, E'\n' order by kind, id), '')
+	if err := w.pool.QueryRow(w.t.Context(), `select coalesce(string_agg(kind || ' ' || id || ' ' || md5(attributes::text), E'\n' order by kind, id), '')
 		from workflow_nodes where attributes->>'issue' = $1 and kind = any($2::text[])`, issue, kinds).Scan(&listed); err != nil {
 		w.t.Fatal(err)
 	}
