@@ -519,15 +519,22 @@ func documentHit(body []byte, s deletedSubject) bool {
 }
 
 func decisionsListed(body []byte, s deletedSubject) bool {
-	type held struct {
-		Ref string `json:"ref"`
+	type place struct {
+		Ref     string `json:"ref"`
+		BlockID string `json:"block_id"`
 	}
 	var answer struct {
-		Entries []held `json:"entries"`
-		Items   []held `json:"items"`
+		Entries []struct {
+			Document place `json:"document"`
+		} `json:"entries"`
 	}
 	_ = json.Unmarshal(body, &answer)
-	return slices.Contains(append(answer.Entries, answer.Items...), held{s.ref + "#b-" + s.decision})
+	for _, entry := range answer.Entries {
+		if entry.Document == (place{Ref: s.ref, BlockID: s.decision}) {
+			return true
+		}
+	}
+	return false
 }
 
 type deletedListing struct {

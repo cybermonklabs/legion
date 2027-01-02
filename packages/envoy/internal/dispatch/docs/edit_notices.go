@@ -329,6 +329,9 @@ func (s *Service) sendEditNoticeTx(ctx context.Context, tx pgx.Tx, artifactID st
 }
 
 func serverStateOnly(before, after versions.Stored) bool {
+	if pmdoc.WithoutAskState(before.Text) == pmdoc.WithoutAskState(after.Text) {
+		return true
+	}
 	beforeTree, err := before.Tree()
 	if err != nil {
 		return false

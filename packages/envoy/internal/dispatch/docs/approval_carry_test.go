@@ -1008,9 +1008,9 @@ func TestACarriedReasonAPersonWroteNamesNoVersionTheyDidNotApprove(t *testing.T)
 			if named != approved+1 {
 				t.Fatalf("the latest version is %d after the named version, want %d", named, approved+1)
 			}
-			if reason := approvedReasonAt(t, service, artifactID, named); reason != attributeRemovalReason(approved) {
+			if reason, want := approvedReasonAt(t, service, artifactID, named), fmt.Sprintf(restoreReason, approved); reason != want {
 				t.Fatalf("the review carried to version %d over alice's approval of version %d, whose reason reads %q, reads %q; want %q",
-					named, approved, test.reason, reason, attributeRemovalReason(approved))
+					named, approved, test.reason, reason, want)
 			}
 		})
 	}
@@ -1021,8 +1021,8 @@ func TestARestoreOfACarriedVersionNamesTheVersionWhoseTextItHolds(t *testing.T) 
 	t.Parallel()
 	service, artifactID, approved := approvedBeforeOneBuild(t, "")
 	dropped := namedVersionByTheAgent(t, service, artifactID, "The state dropped")
-	if reason := approvedReasonAt(t, service, artifactID, dropped); reason != attributeRemovalReason(approved) {
-		t.Fatalf("the review carried to version %d reads %q, want %q", dropped, reason, attributeRemovalReason(approved))
+	if reason, want := approvedReasonAt(t, service, artifactID, dropped), fmt.Sprintf(restoreReason, approved); reason != want {
+		t.Fatalf("the review carried to version %d reads %q, want %q", dropped, reason, want)
 	}
 	droppedText := latestVersionMarkdown(t, service, artifactID)
 	agent := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}

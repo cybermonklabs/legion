@@ -512,8 +512,8 @@ func requireReservedLinkedBlock(t *testing.T, rig *testserver.LiveSocketRig, f *
 			}
 		}
 	}
-	if judged != 4 {
-		t.Fatalf("the inventory lists %d of the 4 places that link a decision's blocks", judged)
+	if judged != 3 {
+		t.Fatalf("the inventory lists %d of the 3 places that link a decision's blocks", judged)
 	}
 }
 

@@ -46,7 +46,7 @@
 ["TestACarriedApprovalTellsNoNamedParty"]	300
 ["TestACarriedReasonAPersonWroteNamesNoVersionTheyDidNotApprove"]	300
 ["TestACarryOfACarriedApprovalNamesTheVersionThePersonApproved"]	300
-["TestACarryOverReadingsThatStandUnchangedNamesTheAttributeRemovalAlone"]	300
+["TestACarryOverAnAskThatRepeatsItsAnswerSaysTheTextStandsUnchanged"]	300
 ["TestACatchUpDivertsAGuardedPartThatAnotherProcessStored"]	300
 ["TestACatchUpForADocumentWithNoRoomHereDoesNothing"]	300
 ["TestACatchUpInsideARepairingSettlementsCommitWindowClosesNothing"]	300
