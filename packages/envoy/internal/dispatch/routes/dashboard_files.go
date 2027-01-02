@@ -43,7 +43,7 @@ func (r *router) staticHandler(w http.ResponseWriter, req *http.Request) {
 	requestedPath := req.URL.Path
 	normalized := filepath.Clean("/" + requestedPath)
 	if underAPIV1(req) || routing.UnderV2(routing.CleanedPath(req)) || isReservedPath(normalized, serverRoots) {
-		accesslog.Unserved(unmatchedRoute, addressWords(), r.writeNoRoute, r.ctx.apiDeps.Shares)(w, req)
+		accesslog.Unserved(unmatchedRoute, r.addressWords(), r.writeNoRoute, r.ctx.apiDeps.Shares)(w, req)
 		return
 	}
 	if platform.NamesSourceMap(req) {

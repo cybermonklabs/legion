@@ -6,7 +6,6 @@ go_test(
     srcs = [
         "delivery_test.go",
         "main_test.go",
-        "mcpbridge_dedupe_test.go",
         "webhook_redelivery_test.go",
     ],
     deadline = 60,  # keep
@@ -16,7 +15,6 @@ go_test(
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/contracts",
-        "//packages/envoy/internal/mcpbridge",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/internal/webhook",

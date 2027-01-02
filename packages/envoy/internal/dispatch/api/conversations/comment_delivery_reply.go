@@ -696,10 +696,5 @@ func queueAnsweredDelivery(
 	if answered.itemID == "" || model.DeliveryTaken(answered.was) || !graphstore.AddressFits(session) {
 		return nil
 	}
-	graphstore.QueueWrite(b, nil, []graphstore.Tuple{{
-		FromKind: answered.itemKind, FromID: answered.itemID, Kind: graphstore.LinkDeliveredTo,
-		ToKind: graphstore.KindSession, ToID: session,
-		At: at, Who: actor, SourceEvent: event, Asserted: true,
-	}})
-	return nil
+	return graphstore.QueueDeliveredTo(b, answered.itemKind, answered.itemID, session, actor, at, event)
 }

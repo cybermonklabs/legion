@@ -67,7 +67,7 @@ func Follow(ctx context.Context, u *Unsent, lock store.OwnerLock, id, session st
 	following.Changed = !row.held
 	return following, u.queue(ctx, func(b *store.WriteBatch) error {
 		var err error
-		*following.facts, err = plan.queue(b)
+		*following.facts, err = plan.queue(ctx, b)
 		return err
 	})
 }
@@ -154,7 +154,7 @@ func planFollowNewAsk(askID string, author model.Actor, at time.Time) plannedFol
 	}
 }
 
-func (p plannedFollow) queue(b *store.WriteBatch) (graphstore.Uncaused, error) {
+func (p plannedFollow) queue(ctx context.Context, b *store.WriteBatch) (graphstore.Uncaused, error) {
 	if p.sessionID == "" {
 		return graphstore.Uncaused{}, nil
 	}
@@ -162,7 +162,7 @@ func (p plannedFollow) queue(b *store.WriteBatch) (graphstore.Uncaused, error) {
 	fits := graphstore.AddressFits(p.sessionID)
 	if fits {
 		session := []graphstore.Node{graphstore.SessionNode(p.sessionID, p.who, p.at, graphstore.NoEvent)}
-		arms, params, stated, err := graphstore.WriteArmsUncaused(1, session)
+		arms, params, stated, err := graphstore.WriteArmsUncaused(ctx, 1, session)
 		if err != nil {
 			return graphstore.Uncaused{}, fmt.Errorf("follow ask %q: %w", p.askID, err)
 		}
@@ -209,11 +209,7 @@ func (p plannedFollow) queue(b *store.WriteBatch) (graphstore.Uncaused, error) {
 }
 
 func FollowedBy(askID, sessionID string, asserted bool, who model.Actor, at time.Time, event int64) graphstore.Tuple {
-	return graphstore.Tuple{
-		FromKind: graphstore.KindAsk, FromID: askID, Kind: graphstore.LinkFollowedBy,
-		ToKind: graphstore.KindSession, ToID: sessionID,
-		At: at, Who: who, SourceEvent: event, Asserted: asserted,
-	}
+	return graphstore.FollowedBy(graphstore.KindAsk, askID, sessionID, asserted, who, at, event)
 }
 
 func followChange(askID, sessionID string, asserted bool, who model.Actor, at time.Time, event int64) graphstore.Tuple {
@@ -245,15 +241,6 @@ func collectFollowers(found pgx.Rows) ([]model.AskFollower, error) {
 // FollowersUnchecked is the function of that name on what the reads run on.
 func (r *Reads) FollowersUnchecked(ctx context.Context, askID string) ([]model.AskFollower, error) {
 	return FollowersUnchecked(ctx, r.db, askID)
-}
-
-// FollowersOfHeldUnchecked is FollowersUnchecked for an ask that may not be there. It fails with
-// ErrNone then.
-func (r *Reads) FollowersOfHeldUnchecked(ctx context.Context, askID string) ([]model.AskFollower, error) {
-	if _, err := FactsUnchecked(ctx, r.db, askID); err != nil {
-		return nil, err
-	}
-	return r.FollowersUnchecked(ctx, askID)
 }
 
 // QueueFollowersUnchecked is FollowersUnchecked in a batch.

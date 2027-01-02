@@ -50,7 +50,6 @@ var entries = map[string]entry{
 	"dispatch_github_authority":       {},
 	"dispatch_item_claim_marks":       {},
 	"dispatch_legion_settings":        {},
-	"dispatch_merge_group_cancel":     {},
 	"dispatch_merge_window":           {},
 	"dispatch_merge_window_refresh":   {},
 	"dispatch_rank_orders":            {},
@@ -290,7 +289,10 @@ func TestEachChannelCarriesOnlyWhatItsEntryAllows(t *testing.T) {
 		{"an exemption that nothing needs", "cievents/serving.go", "pg_notify(channel, '') from unnest($1::text[]) channel", "pg_notify($1, '')",
 			"cievents/serving.go no longer sends as wakesOfTheLane says"},
 	} {
-		name := path.Join("packages/envoy/internal/dispatch", plant.file)
+		name := path.Join("dispatch/internal", plant.file)
+		if _, moved := source.files[name]; !moved {
+			name = path.Join("packages/envoy/internal/dispatch", plant.file)
+		}
 		before := string(source.files[name])
 		after := strings.Replace(before, plant.old, plant.new, 1)
 		if after == before {

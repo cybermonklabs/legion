@@ -12,6 +12,8 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
+var itemClaimTablesOfTheCatalog = []string{"pull_request_heads", "pull_request_items"}
+
 func openOldCatalog(t *testing.T) oldCatalog {
 	t.Helper()
 	catalog := oldCatalog{database: openTestStore(t), unkey: map[string]string{}}
@@ -21,11 +23,18 @@ func openOldCatalog(t *testing.T) oldCatalog {
 	changeRow(t, catalog.database, `update request_key_steps set entry = '{"key":"KEYCASE-1"}'`)
 	changeRow(t, catalog.database, `update delivery_intents set post_kind = 'comment', post_id = (select id from comments order by id limit 1)`)
 	changeRow(t, catalog.database, `update word_questions set person = 'carol'`)
+	changeRow(t, catalog.database, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+		select 'comment', id::text, 'comment', 'project', 'live', created_at, author, 0 from comments`)
+	changeRow(t, catalog.database, `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
+		select distinct on (from_kind, from_id) from_kind, from_id, from_kind, 'project', 'live', at, who, 0
+		from (select from_kind, from_id, at, who from priority_tuples union all select from_kind, from_id, at, who from workflow_tuples) copied
+		where from_kind <> 'issue' on conflict (kind, id) do nothing`)
+	storedByAnEarlierRelease(t, catalog.database, itemClaimsRead(true))
 	if err := catalog.database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
 	}
 	for _, fill := range rowSecurityKeyFills() {
-		if !slices.Contains(stamped, fill.table) || slices.Contains(catalog.tables, fill.table) {
+		if !slices.Contains(stamped, fill.table) || slices.Contains(catalog.tables, fill.table) || RowSecurityClasses[fill.table].Class == RowSecurityServer {
 			continue
 		}
 		catalog.tables = append(catalog.tables, fill.table)
@@ -37,7 +46,20 @@ func openOldCatalog(t *testing.T) oldCatalog {
 			changeRow(t, catalog.database, `alter table public.`+fill.table+` disable trigger `+guard)
 		}
 	}
+	// A question and its node refuse a write of the one while the other is missing.
+	changeRow(t, catalog.database, `alter table going_requests disable trigger item_guard_insert, disable trigger item_guard_update`)
+	changeRow(t, catalog.database, `alter table going_runs disable trigger item_guard_insert, disable trigger item_guard_update`)
+	changeRow(t, catalog.database, `alter table graph_nodes disable trigger interaction_guard_update, disable trigger interaction_guard_delete`)
+	changeRow(t, catalog.database, `alter table graph_tuples disable trigger interaction_guard_insert, disable trigger interaction_guard_update, disable trigger interaction_guard_delete`)
 	return catalog
+}
+
+func itemClaimsRead(read bool) string {
+	var updates strings.Builder
+	for _, table := range itemClaimTablesOfTheCatalog {
+		fmt.Fprintf(&updates, `update public.%s set item_claim_issue_keys = '{}', item_own_claimed = false, item_claims_unread = %t, item_words_unread = %[2]t; `, table, !read)
+	}
+	return updates.String()
 }
 
 func (c oldCatalog) names(t *testing.T, name string, edge RowSecurityParent) (found bool) {
@@ -55,9 +77,9 @@ func (c oldCatalog) read(t *testing.T, q Queryer, name string) (rows catalogRows
 	for _, column := range metadata.Columns {
 		columns = append(columns, "t."+column.Name)
 	}
-	if err := q.QueryRow(t.Context(), `select coalesce(jsonb_agg(keys order by t.ctid)::text, ''),
+	if err := q.QueryRow(t.Context(), `select coalesce(jsonb_agg(keys order by (to_jsonb(t) - $1::text[])::text, keys)::text, ''),
 		coalesce(bool_and((`+metadata.Complete+`) is true), false), coalesce(bool_or(keys::text like '%"`+NobodyTarget+`"%'), false)
-		from public.`+name+` t, lateral jsonb_build_array(`+strings.Join(columns, ", ")+`) keys`).
+		from public.`+name+` t, lateral jsonb_build_array(`+strings.Join(columns, ", ")+`) keys`, RowSecurityClasses.protectionColumns(name)).
 		Scan(&rows.keys, &rows.complete, &rows.closed); err != nil {
 		t.Fatalf("read the keys of %s: %v", name, err)
 	}
@@ -74,7 +96,8 @@ func (c oldCatalog) takeEveryKey() (statements []string) {
 }
 
 // TestNoRowIsClosedWhileItsSourceIsThere takes every key from the catalog, as every row was stored before the release, and
-// then fills or saves the rows of one table before their sources have a key.
+// then fills or saves the rows of one table before their sources have a key. The pull request of the catalog has its claims
+// read. While they are unread its rows ask for every project, and the fill counts them.
 func TestNoRowIsClosedWhileItsSourceIsThere(t *testing.T) {
 	t.Parallel()
 	catalog := openOldCatalog(t)
@@ -134,16 +157,35 @@ func TestTheWholeFillFindsTheSourceOfEveryOldRow(t *testing.T) {
 	if counted, err := catalog.database.UnsourcedRows(t.Context()); err != nil || len(counted) != 0 {
 		t.Errorf("the fill counts %q without their source (%v), want none", counted, err)
 	}
+
+	unread := itemClaimsRead(false) + `delete from public.key_fills; `
+	var want []string
+	for _, table := range itemClaimTablesOfTheCatalog {
+		unread += catalog.unkey[table] + `; `
+		want = append(want, "1 rows of "+table)
+	}
+	storedByAnEarlierRelease(t, catalog.database, unread)
+	if err := catalog.database.FillKeys(t.Context(), discardLog); err != nil {
+		t.Fatal(err)
+	}
+	if counted, err := catalog.database.UnsourcedRows(t.Context()); err != nil || !slices.Equal(counted, want) {
+		t.Errorf("with a pull request whose claims are unread the fill counts %q without their source (%v), want %q", counted, err, want)
+	}
 }
 
 // TestARowWithoutItsSourceIsClosedUntilTheSourceComes loses each table's sources in turn. Required sources close the row;
 // a row with an independent home keeps that home. A source's insert reaches only its Late and Changes dependencies, and of
-// a table with rows of several kinds those whose own kind is Late.
+// a table with rows of several kinds those whose own kind is Late. A link or a tuple without its source is closed to each
+// reader who does not see every project, and keeps that mark until its next write
+// (TestAMarkedRowTakesItsSourcesKeysOnceTheSourceIsThere).
 func TestARowWithoutItsSourceIsClosedUntilTheSourceComes(t *testing.T) {
 	t.Parallel()
 	catalog := openOldCatalog(t)
 	changeRow(t, catalog.database, messageBridgeOffForTest)
 	changeRow(t, catalog.database, `create schema kept`)
+	isClosed := func(rows catalogRows) bool {
+		return rows.closed || strings.Contains(rows.keys, `"`+EveryProjectTarget+`"`)
+	}
 	closed := map[string]int{}
 	var kept []string
 	for _, name := range catalog.tables {
@@ -161,6 +203,7 @@ func TestARowWithoutItsSourceIsClosedUntilTheSourceComes(t *testing.T) {
 				return edge.Table == name && RowSecurityClasses[source].passesAtInsert(edge)
 			})
 		}
+		_, marked := lostSources[name]
 		own := map[string]catalogRows{
 			"going_requests":         {keys: `[["SEEDA", null, null, [], false, []]]`, complete: true},
 			"request_keys":           {keys: `[[null, "deployment", [], [], false, []]]`, complete: true},
@@ -191,22 +234,29 @@ func TestARowWithoutItsSourceIsClosedUntilTheSourceComes(t *testing.T) {
 				if rows != want {
 					t.Errorf("%s of %s without its sources %v gives %+v, want %+v", way, name, sources, rows, want)
 				}
-			} else if !rows.complete || !rows.closed && rows.keys != before.keys {
+			} else if !rows.complete || !isClosed(rows) && rows.keys != before.keys {
 				t.Errorf("%s of %s without its sources %v gives complete=%t closed=%t %s, want it complete and closed, or as it was: %s",
-					way, name, sources, rows.complete, rows.closed, rows.keys, before.keys)
+					way, name, sources, rows.complete, isClosed(rows), rows.keys, before.keys)
 			}
 			missing = rows
-			if rows.closed {
+			if isClosed(rows) {
 				closed[way]++
 			}
 		}
 		requireAsBefore := func(way string, q Queryer) {
 			t.Helper()
 			rows := catalog.read(t, q, name)
+			if marked {
+				if !rows.complete || !isClosed(rows) {
+					t.Errorf("%s of %s once its sources %v are saved gives complete=%t %s, want a row that stays closed until another write", way, name, sources, rows.complete, rows.keys)
+				}
+				kept = append(kept, name)
+				return
+			}
 			want := before
 			if !afterInsert {
 				want = missing
-				if rows.closed {
+				if isClosed(rows) {
 					kept = append(kept, name)
 				}
 			}
@@ -306,16 +356,16 @@ func TestTheKeyFillEndsBesideAVectorOfAKindThatNobodyWrites(t *testing.T) {
 	}
 }
 
-// TestTheKeyFillCountsTheRowsWithoutTheirSourceAndNoneThatTookTheirMark: a delivery takes the mark of its message, whose
+// TestTheKeyFillCountsTheRowsWithoutTheirSourceAndNoneThatTookTheirMark: a delivery takes the mark of its post, whose
 // question is not there, and one missing question is one row to look at.
 func TestTheKeyFillCountsTheRowsWithoutTheirSourceAndNoneThatTookTheirMark(t *testing.T) {
 	t.Parallel()
 	database, classes := openLateLinkStore(t)
 	changeRow(t, database, `insert into priority_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-		values ('list', 'standing', 'list', 'project', 'live', now(), '{"kind":"user","id":"carol"}', 0)`)
+		values ('invented_list', 'standing', 'invented_list', 'project', 'live', now(), '{"kind":"user","id":"carol"}', 0)`)
 	keyRows(t, database, classes, "graph_nodes", "priority_nodes")
 	const reviewed = "6e000000-0000-4000-8000-00000000000e"
-	want := map[string]int64{"messages": 1, "message_deliveries": 0}
+	want := map[string]int64{"comments": 1, "comment_deliveries": 0}
 	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(t.Context(), `set local session_replication_role = replica`); err != nil {
 			return err
@@ -330,11 +380,11 @@ func TestTheKeyFillCountsTheRowsWithoutTheirSourceAndNoneThatTookTheirMark(t *te
 				}
 			}
 		}
-		if _, err := tx.Exec(t.Context(), `insert into messages (id, issue_key, author, body)
-			values ($1, 'OPEN-1', '{"kind":"system","id":"dispatch-reviewer"}', 'Write question `+lostItem+` again, so that a reader understands it.')`, reviewed); err != nil {
+		if _, err := tx.Exec(t.Context(), `insert into comments (id, direct_session_id, author, body)
+			values ($1, 'ses-reader', '{"kind":"system","id":"dispatch-reviewer"}', 'Write question `+lostItem+` again, so that a reader understands it.')`, reviewed); err != nil {
 			return err
 		}
-		_, err := tx.Exec(t.Context(), `insert into message_deliveries (message_id, attempt, delivery, session_id, state) values ($1, 1, 'btw', 'ses-reader', 'sent')`, reviewed)
+		_, err := tx.Exec(t.Context(), `insert into comment_deliveries (comment_id, target, attempt, delivery, session_id, state) values ($1, 'session:ses-reader', 1, 'btw', 'ses-reader', 'sent')`, reviewed)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -366,7 +416,7 @@ func TestTheKeyFillCountsTheRowsWithoutTheirSourceAndNoneThatTookTheirMark(t *te
 		t.Errorf("the fill names %q (%v), want %q", counted, err, named)
 	}
 	var took bool
-	if err := database.Pool.QueryRow(t.Context(), `select $2 = any(target_project_keys) from message_deliveries where message_id = $1`, reviewed, NobodyTarget).Scan(&took); err != nil || !took {
-		t.Errorf("the delivery took the mark of its message: %t (%v), want true, or the count of 0 says nothing", took, err)
+	if err := database.Pool.QueryRow(t.Context(), `select $2 = any(target_project_keys) from comment_deliveries where comment_id = $1`, reviewed, NobodyTarget).Scan(&took); err != nil || !took {
+		t.Errorf("the delivery took the mark of its post: %t (%v), want true, or the count of 0 says nothing", took, err)
 	}
 }

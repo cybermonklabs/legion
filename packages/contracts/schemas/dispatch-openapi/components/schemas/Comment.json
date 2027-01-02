@@ -46,6 +46,9 @@
         "string"
       ]
     },
+    "check_in_report": {
+      "$ref": "#/components/schemas/CheckInReportMark"
+    },
     "created_at": {
       "format": "date-time",
       "type": "string"

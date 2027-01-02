@@ -39,14 +39,14 @@ func beforeDirectPosts(classes RowSecurityList) RowSecurityList {
 	earlier := beforeClosedRows(classes)
 	for name, table := range entriesBeforeDirectPosts {
 		now := earlier[name]
-		table.Surface, table.Activated, table.Unkeyed, table.TargetOnly, table.onePlan, table.primaryKeyRead = now.Surface, now.Activated, now.Unkeyed, now.TargetOnly, now.onePlan, now.primaryKeyRead
+		table.Surface, table.Activated, table.Unkeyed, table.TargetOnly, table.onePlan, table.primaryKeyRead, table.Leaving = now.Surface, now.Activated, now.Unkeyed, now.TargetOnly, now.onePlan, now.primaryKeyRead, now.Leaving
 		earlier[name] = table
 	}
 	return beforeEventTypes(earlier, milestoneRecordType)
 }
 
 func contentBeforeDirectPosts() RowSecurityList {
-	return beforeAgreements(contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeDirectPosts(RowSecurityClasses)))))
+	return beforeAgreements(contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeDirectPosts(releasedRegistry)))))
 }
 
 // stampsByWriterSQL renders two stamps for a table of which only some rows are placed by their writer: PostgreSQL then
@@ -265,7 +265,7 @@ func RowSecurityDirectPostStampsSQL() (string, error) {
 		return "", err
 	}
 	return triggersAtOnce(directPostStampsHead + "set local lock_timeout = '500ms';\n" + changed +
-		RowSecurityClasses.commentSideTableWatermarkSQL(commentSideTables, map[string][]string{"comment_deliveries": {"error_author"}})), nil
+		releasedRegistry.commentSideTableWatermarkSQL(commentSideTables, map[string][]string{"comment_deliveries": {"error_author"}})), nil
 }
 
 const directPostLookupsHead = `-- 20270101140050_direct_post_lookups.up.sql: the functions that find rows of comments for a request apply the rule that
@@ -281,11 +281,11 @@ func RowSecurityDirectPostLookupsSQL() (string, error) {
 	for _, render := range []func(RowSecurityList) (string, error){
 		RowSecurityBlockAnchorSQL, RowSecurityEventKeySQL, RowSecurityKeyLookupSQL, RowSecurityStatusCommentsSQL, RowSecurityTextSearchSQL,
 	} {
-		held, err := render(beforeDirectPosts(RowSecurityClasses))
+		held, err := render(beforeDirectPosts(releasedRegistry))
 		if err != nil {
 			return "", err
 		}
-		now, err := render(beforeClosedRows(RowSecurityClasses))
+		now, err := render(beforeClosedRows(releasedRegistry))
 		if err != nil {
 			return "", err
 		}

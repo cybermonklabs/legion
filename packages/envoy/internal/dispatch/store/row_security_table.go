@@ -65,10 +65,8 @@ const (
 //
 // Value is the SQL text over row t by which the row finds its parent, where nothing else joins the two and another
 // transaction can be storing the parent. The stamp takes a shared lock on it before it looks, and the insert of the
-// parent takes the lock alone, so the later of the two sees the row of the other.
-//
-// Awaited is the SQL condition over row t under which it copies one row of Table. While that row is missing, the words
-// of its pull requests count as not read, so the edge is Late too.
+// parent takes the lock alone, so the later of the two sees the row of the other. A row that names an issue, a document, a
+// component or a project by its text takes the lock only where none is stored under that name.
 type RowSecurityParent struct {
 	Table    string
 	On       string
@@ -79,7 +77,6 @@ type RowSecurityParent struct {
 	LateWhen string
 	Lookup   string
 	Value    string
-	Awaited  string
 }
 
 // RowSecurityTable is one relation's entry in RowSecurityClasses.
@@ -234,7 +231,8 @@ type RowSecurityParent struct {
 //
 // Upserted is the primary key, and the only unique key, of a table whose stored rows the server writes with an insert
 // that turns into an update. PostgreSQL stamps the new row before it finds the stored one, so the stamp takes the keys
-// of the stored row (storedKeysSQL).
+// of the stored row (storedKeysSQL), which it holds for key share. No writer of such a table may write a row and ask for
+// it for update afterwards: it would wait for an insert that waits for it.
 //
 // JudgedTriggers names each trigger, not one of the row security, that runs before an update of the keys alone, with the
 // reason why it changes no other column. A propagation compares the rows that such a trigger saw.
@@ -269,7 +267,13 @@ type RowSecurityParent struct {
 // GeneratorMarks is what only the generator of the migrations reads, so a build with no tag holds nothing in it.
 //
 // LockOrder is the table's place in the order in which one write takes the rows of several tables. The tables without
-// one come after the rest, by name.
+// one come after the rest, by name. The outbox's record alone takes graph_nodes before events: one call locks both the
+// sessions and the nodes that its graph write names, and a use of a session holds the session while it writes the events
+// that mark its agent.
+//
+// Leaving names the migration from which on the key fill and the propagations pass the table by, because a later release
+// drops it. Its own triggers, rights and policies stay until then, because a server of the release before still writes rows
+// into it.
 type RowSecurityTable struct {
 	GeneratorMarks
 
@@ -337,6 +341,7 @@ type RowSecurityTable struct {
 	OrdersRestamp                   bool
 	MeetsInOneRow                   string
 	LockOrder                       int
+	Leaving                         string
 }
 
 // Keyed says whether the table's class requires a project or owner key on each row.

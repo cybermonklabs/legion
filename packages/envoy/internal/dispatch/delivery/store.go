@@ -306,6 +306,8 @@ func queuePullRequestRowLocks(batch *store.LockBatch, pulls ...PullRequestKey) {
 	for i, pull := range pulls {
 		repos[i], numbers[i] = pull.Repo, pull.Number
 	}
+	store.QueueLockWait(batch, "lock the heads of the deliveries", headsAheadOfDeliveries, repos, numbers)
+	batch.QueueExec("lock the numbers of the deliveries", numbersAheadOfDeliveries, repos, numbers)
 	store.QueueLockWait(batch, "lock the head, item and run rows", `
 	with moved as materialized (
 		select d.repo, d.number from unnest($1::text[], $2::int[]) given(repo, number)
@@ -342,6 +344,7 @@ func upsertPullRequestRow(ctx context.Context, tx pgx.Tx, pr DeliveryPullRequest
 		return err
 	}
 	var forgotten bool
+	// arch: sends id=dispatch-pg-delivery in="Dispatch server" to="Postgres" via="Postgres wire protocol" crosses="Pull requests, check results and merge reconciliation state" direction="two-way"
 	err := tx.QueryRow(ctx, `
 		insert into delivery_pull_requests (
 			repo, number, title, url, author, created_at, merged_at, first_commit_at,

@@ -23,6 +23,8 @@ type WriteBatch struct {
 	ownerRules []ownerrule.Rule
 	switches   []ownerSwitches
 	asOwner    bool
+
+	graphSourceLocksOmitted bool
 }
 
 type lastStatement struct {
@@ -57,7 +59,7 @@ func RunOf(ctx context.Context) string {
 }
 
 func NewWriteBatch(ctx context.Context) WriteBatch {
-	return WriteBatch{run: RunOf(ctx)}
+	return WriteBatch{run: RunOf(ctx), graphSourceLocksOmitted: GraphSourceLocksOmitted(ctx)}
 }
 
 func (b *WriteBatch) Run() string { return b.run }
@@ -231,6 +233,9 @@ func (b *WriteBatch) send(ctx context.Context, tx pgx.Tx) error {
 		end, nextLifted, buildErr := partEnd(queued, start, sendBound, size, lifted)
 		if end > start {
 			batch := pgx.Batch{QueuedQueries: queued[start:end]}
+			// arch: sends id=dispatch-pg-issues in="Dispatch server" to="Postgres" via="Postgres wire protocol" crosses="Projects, issues, graph relations and workflow records" direction="two-way"
+			// arch: sends id=dispatch-pg-docs in="Dispatch server" to="Postgres" via="Postgres wire protocol" crosses="Document versions and blocks, comments, messages and asks" direction="two-way"
+			// arch: sends id=dispatch-pg-events in="Dispatch server" to="Postgres" via="Postgres wire protocol" crosses="Event records, notification progress and delivery retry state" direction="two-way"
 			if err := tx.SendBatch(ctx, &batch).Close(); err != nil {
 				if len(switches) > 0 {
 					RollbackDetached(ctx, tx)

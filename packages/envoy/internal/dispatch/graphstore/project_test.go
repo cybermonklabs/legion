@@ -29,7 +29,7 @@ func TestAnUncausedWriteStatesEachAttributesOwnValue(t *testing.T) {
 			})
 		},
 		"WriteArmsUncaused": func(ctx context.Context, tx pgx.Tx, node Node, _ []Tuple) (Uncaused, error) {
-			arms, params, held, err := WriteArmsUncaused(1, []Node{node})
+			arms, params, held, err := WriteArmsUncaused(ctx, 1, []Node{node})
 			if err != nil {
 				return Uncaused{}, err
 			}
@@ -191,7 +191,7 @@ func TestANodeStatesItsProjectOnce(t *testing.T) {
 			t.Fatalf("begin: %v", err)
 		}
 		defer tx.Rollback(ctx)
-		arms, params, err := WriteArms(1, []Node{node}, nil, nil)
+		arms, params, err := WriteArms(ctx, 1, []Node{node}, nil, nil)
 		if err != nil {
 			t.Fatalf("build the arms: %v", err)
 		}

@@ -370,7 +370,11 @@ func (s dispatchSettings) secretClassName(volume string) string {
 	return s.hostname + "-" + volume
 }
 
-type dispatchAccountUIDs struct{ app, listener pulumi.StringOutput }
+type dispatchAccountUIDs struct {
+	app, listener                                  pulumi.StringOutput
+	signInFrontendService, signInFrontendClusterIP pulumi.StringOutput
+	signInFrontendPort                             pulumi.IntOutput
+}
 
 func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, args *DispatchArgs, s dispatchSettings, cloud *dispatchCluster, database *dispatchDatabase) (dispatchAccountUIDs, error) {
 	dispatch := dispatchType + " " + name
@@ -445,6 +449,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.signInOn && args.SignInClientSecret != nil {
 		dispatchData["DISPATCH_SIGNIN_CLIENT_SECRET"] = refuseDispatchSeedInSecret(args.SignInClientSecret, dispatch, "signInClientSecret")
 	}
+	if s.signInFrontend != nil && args.SignInFrontend.ClientSecret != nil {
+		dispatchData[dispatchSignInFrontendSecretKey] = refuseDispatchSeedInSecret(args.SignInFrontend.ClientSecret, dispatch, "signInFrontend.clientSecret")
+	}
 	if s.eventStore {
 		maps.Copy(dispatchData, dispatchEventStoreSecretData(args.EventStore, dispatch))
 	}
@@ -474,7 +481,11 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if err != nil {
 		return dispatchAccountUIDs{}, err
 	}
-	uids := dispatchAccountUIDs{app: appUID, listener: nats.listenerUID}
+	noFrontend := pulumi.String("").ToStringOutput()
+	uids := dispatchAccountUIDs{
+		app: appUID, listener: nats.listenerUID,
+		signInFrontendService: noFrontend, signInFrontendClusterIP: noFrontend, signInFrontendPort: pulumi.Int(0).ToIntOutput(),
+	}
 	migratePrerequisites := []pulumi.Resource{appAccount}
 
 	for _, mounted := range secrets {
@@ -611,9 +622,12 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 			appPodNames[i] = entry.name
 		}
 	}
-	appPeers := make(networkingv1.NetworkPolicyPeerArray, len(appPodNames), len(appPodNames)+1)
+	appPeers := make(networkingv1.NetworkPolicyPeerArray, len(appPodNames), len(appPodNames)+2)
 	for i, app := range appPodNames {
 		appPeers[i] = podPeer(app)
+	}
+	if f := s.signInFrontend; f != nil {
+		appPeers = append(appPeers, podPeer(f.name))
 	}
 
 	natsMount := natsCredentialMount(nats.volume)
@@ -729,9 +743,6 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if len(args.MergeWindowQueueCaps) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_WINDOW_QUEUE_CAPS", dispatchMergeWindowQueueCaps(args.MergeWindowQueueCaps)))
 	}
-	if len(args.MergeWindowRunningHolderLimits) > 0 {
-		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_WINDOW_RUNNING_HOLDER_LIMITS", dispatchMergeWindowRunningHolderLimits(args.MergeWindowRunningHolderLimits)))
-	}
 	if len(args.MergeBotModes) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_BOT_MODES", dispatchMergeBotModes(args.MergeBotModes)))
 	}
@@ -747,6 +758,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if len(args.MergeWindowCIGateRepos) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_WINDOW_CI_GATE", dispatchRepositoryList(args.MergeWindowCIGateRepos)))
 	}
+	signInFrom := len(appEnv)
 	if s.signInOn {
 		appEnv = append(appEnv, secretEnv("DISPATCH_SIGNIN_CLIENT_SECRET", s.signInClientSecret.name, s.signInClientSecret.key),
 			valueEnv("DISPATCH_SIGNIN_ISSUER", "https://accounts.google.com"), valueEnv("DISPATCH_SIGNIN_CLIENT_ID", s.signIn.clientID), valueEnv("DISPATCH_SIGNIN_DOMAIN", s.signIn.domain))
@@ -759,10 +771,13 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 			corev1.EnvVarArgs{Name: pulumi.String("DISPATCH_IAP_AUDIENCE"), Value: dispatchIAPAudience(args.IapAudience, dispatch)},
 			valueEnv("DISPATCH_SIGNIN_DOMAIN", s.signIn.domain))
 	}
+	signInTo := len(appEnv)
 	appEnv = append(appEnv, valueEnv(core.EnvDispatchServerURL, s.serverURL()))
+	servedFrom := len(appEnv)
 	if len(s.servedOrigins) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_SERVED_ORIGINS", strings.Join(s.servedOrigins, ",")))
 	}
+	servedTo := len(appEnv)
 	if len(s.formerOrigins) > 0 {
 		appEnv = append(appEnv, valueEnv("DISPATCH_FORMER_ORIGINS", strings.Join(s.formerOrigins, ",")))
 	}
@@ -826,6 +841,9 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 	if s.roleService {
 		appEnv = append(appEnv, valueEnv("DISPATCH_ROLE_DELIVERY", "service"))
 	}
+	if s.sessionsOverEnvoy {
+		appEnv = append(appEnv, valueEnv("DISPATCH_SESSION_DELIVERY", "envoy"))
+	}
 	if socks5Proxy != "" {
 		appEnv = append(appEnv, valueEnv("ENVOY_NATS_SOCKS5_PROXY", socks5Proxy))
 	}
@@ -883,13 +901,6 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		appEnv = append(appEnv,
 			secretEnv("DISPATCH_GITHUB_LINK_CLIENT_SECRET", s.githubLinkClientSecretName, s.githubLinkClientSecretKey),
 			valueEnv("DISPATCH_GITHUB_LINK_CALLBACK_URL", s.serverURL()+"/auth/github/callback"))
-	}
-	if cancel := s.mergeGroupCancel; cancel.appClientID != "" {
-		if len(cancel.workflows) > 0 {
-			appEnv = append(appEnv, valueEnv("DISPATCH_MERGE_GROUP_CANCELS", strings.Join(cancel.workflows, ",")))
-		}
-		appEnv = append(appEnv, valueEnv("DISPATCH_CANCEL_APP_CLIENT_ID", cancel.appClientID), valueEnv("DISPATCH_CANCEL_APP_ID", cancel.appID),
-			secretEnv("DISPATCH_CANCEL_APP_PEM_B64", cancel.keySecretName, cancel.keySecretKey))
 	}
 	if s.azure.embedder {
 		appEnv = append(appEnv, valueEnv("DISPATCH_EMBEDDER", "azure"),
@@ -1131,6 +1142,41 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 				return dispatchAccountUIDs{}, err
 			}
 		}
+	}
+	if f := s.signInFrontend; f != nil {
+		api := s.roles[slices.IndexFunc(s.roles, dispatchRole.hasAPI)]
+		env, err := f.env(withEventStore(appEnv, true, false), [2]int{signInFrom, signInTo}, [2]int{servedFrom, servedTo}, s.connectionBudgets[f.name])
+		if err != nil {
+			return dispatchAccountUIDs{}, err
+		}
+		pod := servingPod(appContainer(api.cpu, api.memory, env))
+		tls, tlsVolume := f.tls()
+		pod.Containers = append(slices.Clone(pod.Containers.(corev1.ContainerArray)), tls)
+		pod.Volumes = append(slices.Clone(pod.Volumes.(corev1.VolumeArray)), tlsVolume)
+		if _, err := deployment(f.name, f.replicas, dispatchDefaultMaxSurge, false, 0, dispatchPodAnnotations(0, appSecrets), pod, true,
+			append(slices.Clip(appOpts), pulumi.DependsOn(others))...); err != nil {
+			return dispatchAccountUIDs{}, err
+		}
+		frontend, err := corev1.NewService(ctx, f.name, &corev1.ServiceArgs{
+			Metadata: metadata(f.name),
+			Spec: &corev1.ServiceSpecArgs{
+				Selector: pulumi.StringMap{"app": pulumi.String(f.name)},
+				Ports: corev1.ServicePortArray{corev1.ServicePortArgs{
+					Name: pulumi.String("https"), Port: pulumi.Int(dispatchSignInFrontendPort), TargetPort: pulumi.Int(dispatchSignInFrontendTLSPort),
+				}},
+			},
+		}, child...)
+		if err != nil {
+			return dispatchAccountUIDs{}, err
+		}
+		if err := policy(f.name, networkingv1.NetworkPolicyIngressRuleArray{
+			ingressFrom(dispatchSignInFrontendTLSPort, namespacePeers(f.allowNamespaces)),
+		}); err != nil {
+			return dispatchAccountUIDs{}, err
+		}
+		uids.signInFrontendService = pulumi.String(f.name).ToStringOutput()
+		uids.signInFrontendPort = pulumi.Int(dispatchSignInFrontendPort).ToIntOutput()
+		uids.signInFrontendClusterIP = frontend.Spec.ClusterIP().Elem()
 	}
 	var appAnnotations pulumi.StringMap
 	if args.NetworkEndpointGroupName != "" {

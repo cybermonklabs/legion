@@ -120,6 +120,7 @@ insert into ask_block_refs (ask_id, block_id, from_node, to_kind, to_id, kind)
   from generate_series(1, {citers} / 60) n;
 insert into refs (from_kind, from_id, to_kind, to_id, kind)
   select 'ask', md5('{key}-citing-ask-' || n)::uuid::text, 'issue', '{key}', 'mentions' from generate_series(1, {citers} / 60) n;
+set local session_replication_role = replica;
 insert into comments (id, issue_key, author, body)
   select md5('{key}-background-comment-' || n)::uuid, 'NEAR-' || (n % {near} + 1), '{"kind":"user","id":"bob"}', 'Background comment ' || n
   from generate_series(1, 5000) n;
@@ -138,6 +139,7 @@ insert into asks (id, issue_key, author, question)
 insert into ask_blocks (ask_id, block_id, node_id, position, type, text_sha256, excerpt, changed_revision, changed_at)
   select md5('{key}-background-ask-' || n)::uuid, 'p' || b, 'ask/' || md5('{key}-background-ask-' || n)::uuid || '#p' || b, b, 'question', 'sha', 'Background part', 1, now()
   from generate_series(1, 2500) n cross join generate_series(0, 3) b;
+set local session_replication_role = origin;
 insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)
   select md5('{key}-citing-doc-' || n)::uuid, 'NEAR-' || (n % {near} + 1), 'NEAR', '{key}-cite' || n, 'Citing document ' || n, 'doc', '{"kind":"user","id":"bob"}'
   from generate_series(1, {citedocs}) n;

@@ -25,7 +25,6 @@ type askCountCapture struct {
 	mu       sync.Mutex
 	armed    bool
 	follow   bool
-	bound    int
 	sql      string
 	args     []any
 	restored bool
@@ -53,10 +52,7 @@ func (c *askCountCapture) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data p
 		return
 	}
 	switch {
-	case c.follow && data.SQL == store.SaveStatementTimeout:
-		c.bound = 1
-	case c.follow && c.bound > 0:
-		c.bound--
+	case c.follow && apitest.StatementBoundName(data.SQL) != "":
 	case c.follow:
 		c.sql, c.args = data.SQL, data.Args
 	default:

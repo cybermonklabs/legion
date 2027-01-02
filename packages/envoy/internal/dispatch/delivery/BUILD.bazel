@@ -67,7 +67,6 @@ go_library(
         "held_durable_takeover.go",
         "intake.go",
         "intake_delivery.go",
-        "intake_merge_group_cancel.go",
         "intake_nohooks.go",
         "intake_testhooks.go",
         "intake_tuning.go",
@@ -77,6 +76,7 @@ go_library(
         "item_claim_marks_triggers.go",
         "item_claim_query.go",
         "item_claims_sql.go",
+        "item_locks.go",
         "item_protection.go",
         "item_protection_answers.go",
         "job_consumer_gone.go",
@@ -146,11 +146,15 @@ go_library(
         "windowed.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/delivery",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/attributiontext",
         "//packages/envoy/checknames",
         "//packages/envoy/cievidence",
+        "//packages/envoy/cirecord",
         "//packages/envoy/clock",
         "//packages/envoy/commitid",
         "//packages/envoy/consumernames",
@@ -162,7 +166,6 @@ go_library(
         "//packages/envoy/githubrate",
         "//packages/envoy/httpoutage",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/apirefusal",
         "//packages/envoy/internal/dispatch/cievents",
@@ -176,7 +179,6 @@ go_library(
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/githubsend",
         "//packages/envoy/internal/dispatch/mergewindow",
-        "//packages/envoy/internal/dispatch/mergewindow/cancel",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/processes",
@@ -329,7 +331,6 @@ go_test(
         "intake_keyed_test.go",
         "intake_lapse_timer_test.go",
         "intake_lost_durable_test.go",
-        "intake_merge_group_cancel_test.go",
         "intake_push_test.go",
         "intake_reconnect_test.go",
         "intake_retired_workflow_test.go",
@@ -356,6 +357,7 @@ go_test(
         "item_claim_marks_test.go",
         "item_claim_marks_unread_test.go",
         "item_claims_sql_test.go",
+        "item_locks_test.go",
         "item_protection_test.go",
         "item_search_test.go",
         "item_words_owed_test.go",
@@ -367,6 +369,7 @@ go_test(
         "link_write_beside_head_test.go",
         "lock_waits_test.go",
         "main_test.go",
+        "marked_pull_request_stamps_test.go",
         "merges_read_only_test.go",
         "merges_test.go",
         "nohooks_test.go",
@@ -409,6 +412,7 @@ go_test(
         "reconcile_stored_jobs_test.go",
         "reconcile_test.go",
         "reconcile_volume_test.go",
+        "rekey_source_locks_test.go",
         "replay_cost_lost_writes_r3_test.go",
         "replay_cost_lost_writes_test.go",
         "replay_cost_ordinary_path_test.go",
@@ -536,7 +540,7 @@ go_test(
     env = {"DUCKDB": "$(rlocationpath //bazel/tools:duckdb)"},  # keep
     race = "on",  # keep
     services = ["postgres_dispatch"],  # keep
-    shards = 32,  # keep
+    shards = 44,  # keep
     tags = [
         "cpu:3",
         "resources:memory:1600",
@@ -557,7 +561,6 @@ go_test(
         "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/githubrate",
         "//packages/envoy/internal/bus",
-        "//packages/envoy/internal/cistore",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/contracts/contractstest",
         "//packages/envoy/internal/dispatch/auth",
@@ -579,7 +582,6 @@ go_test(
         "//packages/envoy/internal/dispatch/mergebot",
         "//packages/envoy/internal/dispatch/mergebot/mergebotstore",
         "//packages/envoy/internal/dispatch/mergewindow",
-        "//packages/envoy/internal/dispatch/mergewindow/cancel",
         "//packages/envoy/internal/dispatch/mergewindow/conflicts",
         "//packages/envoy/internal/dispatch/mergewindow/mergewindowtest",
         "//packages/envoy/internal/dispatch/model",
@@ -729,6 +731,7 @@ exports_files(
         "testdata/dev-only-run-jobs.json",
     ],
     visibility = [
+        "//dispatch/internal/api:__subpackages__",
         "//packages/envoy/internal/dispatch/api:__subpackages__",
     ],
 )

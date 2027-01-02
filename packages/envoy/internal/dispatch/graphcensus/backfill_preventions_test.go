@@ -188,8 +188,10 @@ func requireTheEndedPreventionsLockOrder(t *testing.T) {
 		{refs.BlockNodeKind, seed.goneCheck}, {refs.BlockNodeKind, seed.retiredCheck},
 		{graphstore.KindRisk, goneCheckRisk}, {graphstore.KindRisk, retiredCheckRisk},
 	} {
-		holds = append(holds, lockstep.HoldRow(t, database, &lockstep.Hold{Name: "the node row of " + held.kind + " " + held.id, Step: lockstep.StepNode},
-			`select 1 from graph_nodes where kind = $1 and id = $2 for update`, held.kind, held.id))
+		holds = append(holds, lockstep.HoldRow(t, database, &lockstep.Hold{
+			Name: "the node row of " + held.kind + " " + held.id, Step: lockstep.StepNode, Taken: true, Kind: held.kind, ID: held.id,
+			Statement: "select public.dispatch_lock_graph_inputs(",
+		}, `select 1 from graph_nodes where kind = $1 and id = $2 for update`, held.kind, held.id))
 	}
 	holds = append(holds, lockstep.HoldRow(t, database, &lockstep.Hold{Name: "project PREV's row", Step: lockstep.StepEvent},
 		`select 1 from projects where key = $1 for update`, "PREV"))

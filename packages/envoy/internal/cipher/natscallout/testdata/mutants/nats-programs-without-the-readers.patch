@@ -1,0 +1,15 @@
+# nats-programs-without-the-readers: the service starts and lets programs in though it cannot read which pods have ended, or has no key for the labels.
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheServiceStartsWithProgramsOnlyWhereNoAgentCanBeOne/nobody_knows_which_pods_have_ended
+# must fail: TestTheServiceStartsWithProgramsOnlyWhereNoAgentCanBeOne/nobody_has_the_key_of_the_labels
+--- a/packages/envoy/internal/cipher/natscallout/programs.go
++++ b/packages/envoy/internal/cipher/natscallout/programs.go
+@@ -48,7 +48,7 @@
+ 			return fmt.Errorf("natscallout: programs may sign in from the Google Cloud project %q, which is no project id", project)
+ 		}
+ 	}
+-	if deps.Ended == nil || deps.Label == nil {
++	if false && (deps.Ended == nil || deps.Label == nil) {
+ 		return errors.New("natscallout: programs may sign in, and the service cannot read both which pods have ended and the key of the labels: a program whose pod has ended could sign in, and nobody could end its connection")
+ 	}
+ 	return nil

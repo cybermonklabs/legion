@@ -44,7 +44,6 @@ var rowSecurityClosed = map[string]string{
 	"merge_bot_target_report_chunks":         mergeBotWork,
 	"merge_bot_tells":                        mergeBotWork,
 	"merge_bot_tree_checks":                  mergeBotWork,
-	"merge_window_code_owners":               mergeWindowWork,
 	"merge_window_current_file_lists":        mergeWindowWork,
 	"merge_window_events":                    mergeWindowWork,
 	"merge_window_label_writes":              mergeWindowWork,
