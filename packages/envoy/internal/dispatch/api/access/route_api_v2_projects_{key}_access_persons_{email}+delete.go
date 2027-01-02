@@ -13,8 +13,8 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodDelete, Pattern: "/projects/{key}/access/persons/{email}", Caller: routing.Caller{Kind: routing.CallerPersonApprove}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath, AdminsReach: true,
-		OwnerRules: []ownerrule.Rule{store.OwnerRecordsReachedProjects},
+		Sight: routing.SightPath, AdminsReach: true, OnRequestPool: true,
+		OwnerRules: []ownerrule.Rule{store.OwnerManagesProjectAccess, store.OwnerRecordsReachedProjects},
 		Description: "Take the person {email} off the project's list, as its owner or an administrator (DISPATCH_ADMINS), " +
 			"each a full member; an administrator's agent credential writes only a project its own list names. " +
 			"A person the list does not name leaves it as it was. Taking off a restricted member owes the revocation of " +

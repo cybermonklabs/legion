@@ -18,7 +18,8 @@ import (
 // TestAllPublicDeploymentUnchanged sends each read that runs on the request pool, as its drive does, to a server without such
 // a pool and to one beside it, over one seeded database where every project is public. Both answer the same, with row
 // security off and with it on, and each read has asked the request pool, but for one whose drive says that it reads no database
-// (FromMemory). A read that moves is in it as soon as its declaration sets OnRequestPool.
+// (FromMemory). One whose drive says that it reads under owner rules alone (AsOwner) has asked it as the tables' owner. A read
+// that moves is in it as soon as its declaration sets OnRequestPool.
 func TestAllPublicDeploymentUnchanged(t *testing.T) {
 	t.Parallel()
 	world := newDriveWorld(t)
@@ -27,6 +28,7 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 	mux := http.NewServeMux()
 	beside := testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, apptest.RegisterModules)(mux, t.Context(), world.Rig.Deps)
 	t.Cleanup(func() { testserver.WaitBackgroundOf(t, beside) })
+	tablesOwner := storetest.Login(t, world.Raw)
 	senders := []apitest.DriveSend{
 		world.BrokerSend("the machine login's token", world.Writer),
 		testserver.PersonalSend("a person's token", world.PersonalWriter),
@@ -64,10 +66,16 @@ func TestAllPublicDeploymentUnchanged(t *testing.T) {
 					}
 				}
 			}
-			if drive.FromMemory == "" {
-				state.RequireRole(t, name, send)
-			} else {
+			switch {
+			case drive.FromMemory != "":
 				send()
+			case drive.AsOwner != "":
+				asOwner := &storetest.RequestRoles{}
+				roles.Store(asOwner)
+				send()
+				asOwner.Require(t, name+" while "+state.Name, tablesOwner)
+			default:
+				state.RequireRole(t, name, send)
 			}
 			visits.Add(route)
 		}
