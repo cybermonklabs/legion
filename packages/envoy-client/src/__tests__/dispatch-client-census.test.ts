@@ -19,7 +19,7 @@ const UNKEYED: Readonly<Partial<Record<ClientMethod, string>>> = {
   deliveryRank: NO_REQUEST_KEY_REASON,
   compareAsk: "it opens nothing, and the command sends no second one",
   sendRoute:
-    "dispatch api's write of the route its caller names, sent through one #send as written, so the caller decides whether to send it again",
+    "the write of the route its caller names, sent through one #send as written, so the caller decides whether to send it again",
   closeIssue:
     "its route declares NoRequestKey and replays a repeat of the body's request_id, so the body carries the key and the header none",
 };
