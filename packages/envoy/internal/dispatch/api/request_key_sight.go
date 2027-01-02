@@ -35,6 +35,9 @@ func (s *server) rowRulesNotStated() (statingWhatNoneCan, leavingOut []string) {
 		if row.KeyedFor != nil && operation.Hooks.KeyedFor == nil {
 			leavingOut = append(leavingOut, name+" (KeyedFor)")
 		}
+		if row.Reread != nil && operation.Hooks.Reread == nil {
+			leavingOut = append(leavingOut, name+" (Reread)")
+		}
 		if row.Keyed().Resumes && !operation.Resumes {
 			leavingOut = append(leavingOut, name+" (Resumes)")
 		}
@@ -44,7 +47,6 @@ func (s *server) rowRulesNotStated() (statingWhatNoneCan, leavingOut []string) {
 		}{
 			{"Recovery", row.Recovery.Handler != nil},
 			{"BeforeClaim", row.Recovery.Keyed.ReplayBeforeClaim != nil},
-			{"Reread", row.Reread != nil},
 			{"AuthorizeBeforeRun", row.AuthorizeBeforeRun != nil},
 			{"KeepsDecision", row.KeepsDecision != nil},
 		} {
@@ -54,6 +56,16 @@ func (s *server) rowRulesNotStated() (statingWhatNoneCan, leavingOut []string) {
 		}
 	}
 	return statingWhatNoneCan, leavingOut
+}
+
+func rereadPastJudge(routes []core.ApiRoute) []string {
+	var refused []string
+	for _, route := range routes {
+		if route.Hooks.Reread != nil && (route.Hooks.AuthorizeStoredSuccess != nil || route.Hooks.WithholdsStoredSuccess != nil) {
+			refused = append(refused, route.Method+" "+route.Pattern)
+		}
+	}
+	return refused
 }
 
 // A lost answer of a write that names an issue or a project passes the rule, since it has no words. A write that answers
