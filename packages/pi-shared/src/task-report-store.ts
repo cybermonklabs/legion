@@ -3,11 +3,11 @@ import { randomUUID } from "node:crypto";
 import { closeSync, mkdirSync, openSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
+import { IDEMPOTENCY_KEY_IN_FLIGHT } from "@legion/contracts/dispatch-api-constants";
 import type {
   WorkflowRunReportInput,
   WorkflowRunReportReceipt,
 } from "@legion/contracts/dispatch-api-v2";
-import { IDEMPOTENCY_KEY_IN_FLIGHT } from "@legion/contracts/dispatch-api-constants";
 import { lazySchema } from "@legion/contracts/lazy-schema";
 import {
   type DispatchClient,

@@ -3773,9 +3773,7 @@ test("an architect declares and acknowledges an exact ask through Dispatch witho
       deadline: wake_at,
       declared: { event_id: 19 },
       answered: { event_id: 17 },
-      ...(path.endsWith("/end")
-        ? { acknowledged_event_id: 20, disposition: "received" }
-        : {}),
+      ...(path.endsWith("/end") ? { acknowledged_event_id: 20, disposition: "received" } : {}),
     });
   }) as typeof fetch;
   const dispatch = new DispatchClient("http://dispatch.test", bearerCredential("test"), answer);
