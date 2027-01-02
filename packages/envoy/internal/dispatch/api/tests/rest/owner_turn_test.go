@@ -215,8 +215,6 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 				}),
 			}
 		}},
-		{"the fields of an issue", turnsOnFields},
-		{"the blockers of a project's issues", turnsOnBlockers},
 		{"a repository's deploys", func(t *testing.T, process *turnProcess) turnScene {
 			handler := process.handler
 			apitest.Created(t, "create the issue that names the repository", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues",
@@ -229,6 +227,8 @@ func TestWritersThatWaitForABusyOwnerHoldNoConnection(t *testing.T) {
 				wait:  turnRequests(turnWriters, func(i int) turnRequest { return deploy(fmt.Sprintf("program-%d", i)) }),
 			}
 		}},
+		{"the fields of an issue", turnsOnFields},
+		{"the blockers of a project's issues", turnsOnBlockers},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
