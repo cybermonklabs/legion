@@ -166,7 +166,7 @@ func (n *nativeSide) take(g *given) {
 	case item.Copy != nil:
 		d := &delivery{key: item.Copy.ID, topic: contracts.AgentTopicPrefix + n.l.session, envelope: item.Copy.Envelope, role: contracts.RoleClaimKey(item.Role.Project, item.Role.Name)}
 		mode, err := native.DeliveryMode(item.Copy.Envelope.Payload)
-		n.show(g, d, 0, item.RecordOnly || err != nil || mode != "" && !slices.Contains(abilities, mode), func(m *Message) {
+		n.show(g, d, 0, item.RecordOnly || err != nil || mode != "" && !slices.Contains(n.l.capabilities(), mode), func(m *Message) {
 			if item.Copy.Repeat {
 				m.add(mayBeARepeat)
 			}
@@ -236,8 +236,6 @@ func (n *nativeSide) show(g *given, d *delivery, givenAt uint64, recordOnly bool
 		return
 	}
 	mail.unfollows(d)
-	message := mail.message(d, id)
-	edit(&message)
 	d.done = func(err error) {
 		if err != nil {
 			n.says(g, nativeclient.NotNow)
@@ -245,6 +243,12 @@ func (n *nativeSide) show(g *given, d *delivery, givenAt uint64, recordOnly bool
 		}
 		n.says(g, nativeclient.Handled)
 	}
+	if errand, is := mail.errandOf(d); is {
+		mail.run(d, id, errand)
+		return
+	}
+	message := mail.message(d, id)
+	edit(&message)
 	n.mu.Lock()
 	defer n.mu.Unlock()
 	if n.isPutOff(g) {

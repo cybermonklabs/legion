@@ -33,7 +33,9 @@ const gapText = "The notification stream no longer holds some messages published
 // MailConfig is what Mail needs of the program. Put takes a message for the conversation, and calls settled once
 // the conversation has it for good, or with the reason why it never goes in. Refused tells the agent that sent a
 // message why it never goes in, and answers false when the program ends before that. Reply answers a frame with one
-// of the bus.RelayReply words. Names is the file in which the names of the messages stay, or empty.
+// of the bus.RelayReply words. Run does what a sender asks beside the conversation, and answers false when the
+// program ends before the sender has the result; without it, each message goes into the conversation. Shell reports
+// whether the launcher runs a person's command. Names is the file in which the names of the messages stay, or empty.
 type MailConfig struct {
 	Session    string
 	Names      string
@@ -43,6 +45,8 @@ type MailConfig struct {
 	Pictures   func(text string) []acp.ContentBlock
 	Unfollowed func(topics []string)
 	EveryEvent bool
+	Run        func(Errand) bool
+	Shell      func() bool
 	Log        *slog.Logger
 	handled    *handled
 }
@@ -220,6 +224,10 @@ func (m *Mail) take(d *delivery, data []byte) {
 		}
 	}
 	m.unfollows(d)
+	if errand, is := m.errandOf(d); is {
+		m.run(d, id, errand)
+		return
+	}
 	if d.event.personsMessage() {
 		m.fromPerson(d)
 		return
@@ -232,7 +240,36 @@ func (m *Mail) wants(d *delivery) bool {
 		return true
 	}
 	d.event = readDispatchEvent(d.envelope.Payload)
-	return m.cfg.EveryEvent || !d.event.notFor(m.cfg.Session, d.topic)
+	return d.event.Type != "check_in.changed" && (m.cfg.EveryEvent || !d.event.notFor(m.cfg.Session, d.topic))
+}
+
+// errandOf is what the sender asks beside the conversation, if anything.
+func (m *Mail) errandOf(d *delivery) (Errand, bool) {
+	if m.cfg.Run == nil {
+		return Errand{}, false
+	}
+	if d.event.sideQuestion() {
+		return d.event.errand(), true
+	}
+	command := commandOf(d.event.Payload.Body)
+	if command == "" || !m.byPerson(d) || d.event.cut() || !m.cfg.Shell() {
+		return Errand{}, false
+	}
+	errand := d.event.errand()
+	errand.Command, errand.ID, errand.Writer = command, d.event.version(), "person:"+d.event.Payload.Author.ID
+	return errand, true
+}
+
+func (m *Mail) byPerson(d *delivery) bool {
+	return d.event.personsMessage() && d.event.byPersonFor(m.cfg.Session, d.inherits || handedOver(d.envelope))
+}
+
+func (m *Mail) run(d *delivery, id string, errand Errand) {
+	go func() {
+		if m.cfg.Run(errand) {
+			m.finish(d, id)
+		}
+	}()
 }
 
 func (m *Mail) unfollows(d *delivery) {
@@ -253,7 +290,7 @@ func (m *Mail) message(d *delivery, id string) Message {
 	message := Message{ID: id, Blocks: textBlocks(cardText(e, d.topic)), Quiet: d.event.Type == "subscription.removed"}
 	switch {
 	case d.event.personsMessage():
-		if d.event.byPersonFor(m.cfg.Session, d.inherits || handedOver(e)) {
+		if m.byPerson(d) {
 			message.Writer = "person:" + d.event.Payload.Author.ID
 			message.Blocks = append(textBlocks(d.event.text()), m.cfg.Pictures(d.event.Payload.Body)...)
 		}

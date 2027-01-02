@@ -1030,6 +1030,7 @@ func TestTaskCutoverContinuationRequiresTheExactImplementation(t *testing.T) {
 	for mode, tester := range map[string]testserver.EarlierTester{
 		"live": testserver.TesterRunning, "earlier pass": testserver.TesterPassed,
 		"native winner": testserver.TesterRunning, "empty plan": testserver.TesterWithEmptyPlan,
+		"an empty list of dependency inputs": testserver.TesterWithEmptyInputs,
 	} {
 		t.Run(mode, func(t *testing.T) {
 			t.Parallel()

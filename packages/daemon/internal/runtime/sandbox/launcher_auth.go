@@ -280,7 +280,7 @@ func (r *Runtime) bindCurrentPod(name string, sandboxUID, podUID types.UID, role
 	if len(unbound) == 0 {
 		return nil
 	}
-	if err := r.bindLauncherSecrets(ctx, v.sandbox, unbound, string(podUID)); err != nil {
+	if err := r.bindLauncherSecrets(ctx, v.sandbox, unbound, nil, string(podUID)); err != nil {
 		return failed(err)
 	}
 	r.log.Info("sandbox runtime: bound the role launchers of a pod made outside a launch to that pod",

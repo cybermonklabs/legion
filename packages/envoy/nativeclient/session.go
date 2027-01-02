@@ -399,7 +399,13 @@ func (s *Session) stayConnected() {
 				default:
 				}
 			},
-			Failed: func(err error) { l.warnOnce("NATS reports an error", err) },
+			Failed: func(err error) {
+				if errors.Is(err, nats.ErrAuthExpired) {
+					s.log.Info("the session's sign-in has ended, so the session signs in again")
+					return
+				}
+				l.warnOnce("NATS reports an error", err)
+			},
 		}
 		if s.mail != nil {
 			events.Live = func(header nats.Header, body []byte) {

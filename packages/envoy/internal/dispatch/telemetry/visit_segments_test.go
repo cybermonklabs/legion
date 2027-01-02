@@ -317,7 +317,10 @@ VALUES ('acme/open','8888888888888888888888888888888888888888',8801,8801,1,4,'co
 // repository's CI, its private count read from the timeline row's older credits.
 func TestPublicSegmentsHideAPrivateCreditWhicheverRefreshRunsFirst(t *testing.T) {
 	store := migratedStoreNoReader(t)
-	holdTimelineRefreshes(t, store)
+	if !store.HoldsViews() {
+		holdTimelineRefreshes(t, store)
+	}
+	needViews(t, store, timelineRefresh, ciRefresh, segmentsRefresh)
 	if err := telemetry.StoreSnapshot(t.Context(), store.Client(telemetrytest.Schema), []telemetry.Visibility{
 		{Project: "PUB", EventID: 100, Visibility: model.ProjectPublic, Repositories: []string{"acme/widgets"}},
 		{Project: "SECRET", EventID: 100, Visibility: model.ProjectPrivate, Repositories: []string{"secret/repo"}}}); err != nil {
