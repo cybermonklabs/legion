@@ -8,9 +8,8 @@ import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { loopbackHost } from "@legion/test-fixtures/loopback-host";
 import { killProcess, processesWhere } from "@legion/test-fixtures/process-end";
 import { readStandinBody } from "@legion/test-fixtures/standin-body";
-import { LONGEST_TIMER_MS, settled, span, timeLeft, until } from "@legion/test-fixtures/wait";
+import { LONGEST_TIMER_MS, settled, span, until } from "@legion/test-fixtures/wait";
 import { Terminal } from "@xterm/headless";
-import { z } from "zod";
 import { linkOmpNatives } from "./omp-natives";
 import { keepParseCache, keptParseCache, seedParseCache } from "./omp-parse-cache";
 import {

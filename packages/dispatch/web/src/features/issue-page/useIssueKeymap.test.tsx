@@ -4,7 +4,7 @@ import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
 
-import { KeymapProvider } from "../shell/KeymapProvider";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { presetPath } from "./issue-address";
 import { framesByHand } from "./outline-fixtures";
 import { CONTROL_LABELS } from "./page-words";

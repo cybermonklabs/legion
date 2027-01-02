@@ -7,3 +7,5 @@ import (
 func ProjectOwner(key string) core.Owner {
 	return core.Owner{ProjectKey: new(key)}
 }
+
+const IssueKeyQuery = `select key from issues where key = $1`

@@ -42,7 +42,6 @@ const NEXT = "ses_store_next"
 const LATER = "ses_store_later"
 const HEARTBEAT_MS = 10_000
 const FOLLOWED = "notifications.dispatch.issue.DSP-1"
-const FOLLOWED_LATER = "notifications.dispatch.issue.DSP-2"
 
 class SavingStore {
   readonly saved: HostRecord[] = []

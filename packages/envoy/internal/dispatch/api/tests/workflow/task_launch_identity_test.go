@@ -17,6 +17,28 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 )
 
+func TestAKeyRequiredConfirmationCannotBindAnUnkeyedTaskSession(t *testing.T) {
+	t.Parallel()
+	f := testserver.NewTaskSettlementFixture(t, map[string]any{"id": "source", "role": "implementer", "merges": true})
+	attempt := f.Take(t, "source", f.Team)
+	worker := f.Worker(t, "session-key-required")
+	path := fmt.Sprintf("/runs/%s/launches/1", attempt)
+	input := report.Binding{Session: worker.Token, TeamRun: f.Team, BindingID: uuid.NewString(), ReadinessRevision: f.LaunchRevision(t, attempt)}
+	keyed := path + "?report_write_route=reports-worker-key"
+	apitest.RequireRefused(t, f.Call(t, http.MethodPut, keyed, f.Daemon, input), http.StatusBadRequest, "RUN_REPORT_INPUT")
+	if rows := apitest.CountRows(t, f.Database, `select count(*) from workflow_run_launches where issue_key = $1 and run_id = $2`, f.Issue.Key, attempt); rows != 0 {
+		t.Fatalf("an unkeyed request bound %d launches on the key-required route", rows)
+	}
+	apitest.WantStatus(t, "old daemon confirms the same launch without a key", f.Call(t, http.MethodPut,
+		path+"?report_write_route=reports", f.Daemon, input), http.StatusOK)
+	input.WorkerKey = &worker.Broker.Jkt
+	apitest.RequireRefused(t, f.Call(t, http.MethodPut, keyed, f.Daemon, input), http.StatusConflict, "RUN_REPORT_CONFLICT")
+	if rows := apitest.CountRows(t, f.Database, `select count(*) from workflow_run_launches where issue_key = $1 and run_id = $2 and worker_key_thumbprint is null`,
+		f.Issue.Key, attempt); rows != 1 {
+		t.Fatalf("a key-required retry changed the already confirmed legacy launch, got %d unkeyed rows", rows)
+	}
+}
+
 func TestReportPullRequestLegacyLaunchAcceptsProjectIdentityAfterRename(t *testing.T) {
 	t.Parallel()
 	const renamedRepo = "acme/widgets-renamed"

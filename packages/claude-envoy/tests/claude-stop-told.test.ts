@@ -538,19 +538,6 @@ describe("a message whose person was told of a Stop does not come back", () => {
   )
 })
 
-function cutMail(): string {
-  const frame = JSON.parse(personMail()) as { readonly payload: string }
-  const payload = JSON.parse(frame.payload) as { readonly event: { readonly payload: object } }
-  const { event } = payload
-  return JSON.stringify({
-    ...frame,
-    payload: JSON.stringify({
-      ...payload,
-      event: { ...event, payload: { ...event.payload, body_truncated: true } },
-    }),
-  })
-}
-
 const PLACES = [
   {
     where: "waits in Envoy",

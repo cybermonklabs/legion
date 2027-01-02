@@ -439,9 +439,9 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
       replaced = { way: leaving, roles, left }
     },
     markStop() {
-      const current = standing()
-      const ending = current?.way ?? way
+      const ending = way
       if (ending === undefined) return { finish: () => [] }
+      const current = standing()
       const marked: NativeStop = { runtime: ending.runtime, named: Promise.withResolvers() }
       stop = marked
       return {

@@ -5,7 +5,7 @@ import { dirname, join } from "node:path"
 import type { SessionAnswer } from "@legion/contracts"
 import { sessionDirectory } from "@legion/envoy-client/dispatch-session-directory"
 import type { HandledIdentity } from "@legion/envoy-client/host/identity"
-import type { CompletionPayload } from "@legion/envoy-client/host/records"
+import type { ConfirmedOutcome, ImportedOutcome } from "@legion/envoy-client/host/records"
 import {
   renderSessionAnswers,
   sessionAnswersAfterTakes,
@@ -257,7 +257,7 @@ test("recorded takes are the messages the agent got and the commands with a fina
     confirmedAt: 100,
     ...(commandOutcome === undefined ? {} : { commandOutcome }),
   })
-  const imported = (kind: "take" | "command"): CompletionPayload["outcome"] => ({
+  const imported = (kind: "take" | "command"): ImportedOutcome => ({
     kind: "legacy-unknown",
     shown: "unknown",
     evidence: { kind, source: "turns", fingerprint: "retained" },
@@ -275,7 +275,7 @@ test("recorded takes are the messages the agent got and the commands with a fina
     )
     const effect = await runtime.find(person("shown"))
     if (effect === undefined) throw new Error("the shown message's row was not found")
-    const outcomes: Readonly<Record<string, CompletionPayload["outcome"]>> = {
+    const outcomes: Readonly<Record<string, ConfirmedOutcome | ImportedOutcome>> = {
       shown: { kind: "conversation", shown: true, effect },
       "side-question": {
         kind: "answered-side-question",

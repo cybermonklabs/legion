@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, spyOn, test } from "bun:test"
+import { afterEach, describe, expect, test } from "bun:test"
 import type { ChildProcess } from "node:child_process"
 import { once } from "node:events"
 import { chmodSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
@@ -892,7 +892,7 @@ describe("a shared owner's standby startup failures", () => {
         "the original loaded thread's runtime before shutdown",
         () => run.stderr(),
       )
-      const [first] = run.opened()
+      const [first = ""] = run.opened()
       const stopped = await run.shutdown(inFlight)
       expect(stopped.stopped).toBe(true)
       expect(stopped.attempts).toEqual([0, 250])
@@ -916,7 +916,7 @@ describe("a shared owner's standby startup failures", () => {
           run.whoami(),
         ),
       ).toMatchObject({ session_id: run.thread })
-      const [, successor] = run.opened()
+      const [, successor = ""] = run.opened()
       expect(successor).not.toBe(first)
       expect(run.closed()).toEqual([first])
       expect(

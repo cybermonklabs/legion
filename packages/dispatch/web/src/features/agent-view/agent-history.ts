@@ -1,5 +1,6 @@
 import type { AgentStreamMessage } from "@legion/contracts";
 
+import type { PageFailure } from "../../api/continued-read";
 import {
   type AgentConversation,
   compareMessages,
@@ -25,7 +26,7 @@ interface HistoryCursor extends CursorTurn {
   readonly before: string;
 }
 
-type GapError = boolean | "refused";
+type GapError = false | PageFailure;
 
 export interface PageableGap extends GapBounds, HistoryCursor {
   readonly kind: "gap";
@@ -799,7 +800,7 @@ function fillGaps(
   olderThroughResults: string | undefined,
   ownRead: boolean
 ): readonly HistoryGap[] {
-  const error = ownRead && next === undefined;
+  const error: GapError = ownRead && next === undefined ? "failed" : false;
   return gaps.flatMap<HistoryGap>((gap) => {
     const requested = gap.kind === "gap" && gap.before === before;
     const { older, newer } = gap;
@@ -837,11 +838,9 @@ function fillGaps(
           replayBefore,
           requested
             ? error
-            : next === undefined ||
-                (sameUnrequestedEdge &&
-                  gap.kind === "gap" &&
-                  next.before === gap.before &&
-                  gap.error)
+            : next === undefined
+              ? "failed"
+              : sameUnrequestedEdge && gap.kind === "gap" && next.before === gap.before && gap.error
         ),
       ];
     }
@@ -897,7 +896,7 @@ export function acceptHistoryPage(
   const firstHeld = conversation.messages[0];
   const reachesFirst =
     firstHeld !== undefined && coverage !== undefined && reachesOlder(coverage, firstHeld);
-  const failed = next === undefined;
+  const failed: GapError = next === undefined ? "failed" : false;
   let remaining = pendingGap;
   if (pendingGap?.before === before) {
     remaining =
@@ -989,7 +988,7 @@ export function rejectHistoryPage(
   read: HistoryPageRead,
   noAnswer: boolean,
   replay: number,
-  error: true | "refused" = true
+  error: PageFailure = "failed"
 ): { history: AgentHistory; resubscribe: boolean } {
   const { before } = read.cursor;
   const { run: _stopped, ...settled } = history;

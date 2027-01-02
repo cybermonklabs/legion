@@ -33,7 +33,6 @@ import { ISSUE_MESSAGE_TOPIC } from "./dispatch-frames"
 const openConversation = codexConversations()
 const FIRST = "01a2b5d3-56bd-7681-b489-339810d0ce49"
 const NEXT = "01a2b5d3-56bd-7681-b489-339810d0ce50"
-const LAST = "01a2b5d3-56bd-7681-b489-339810d0ce51"
 const SEND = "019c0000-0000-7000-8000-000000000001"
 
 type Conversation = ReturnType<typeof openConversation>

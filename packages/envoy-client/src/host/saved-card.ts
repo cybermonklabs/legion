@@ -10,6 +10,7 @@ export interface SavedCard {
   readonly subject: string;
   readonly project: string;
   readonly from: string | undefined;
+  readonly wasNamed: boolean;
   readonly envelope: Envelope;
   readonly elsewhere: "no" | "yes";
 }
@@ -23,11 +24,11 @@ export function savedCardOf({ debt, identity, messageId }: OwedPayload): SavedCa
     const id = messageId ?? eventId;
     if (id === undefined) throw new Error("the record of a saved card names no message");
     const unknown = { project: "", from: undefined, storedAt: 0, digest: digest ?? "" };
-    return { ...card, ...unknown, id, elsewhere: "no" };
+    return { ...card, ...unknown, id, wasNamed: false, elsewhere: "no" };
   }
-  const { from, messageId: id, project, storedAt } = debt.handledElsewhere;
+  const { from, messageId: id, project, storedAt, wasNamed = false } = debt.handledElsewhere;
   if (digest === undefined) throw new Error(`the record of message ${id} has no digest`);
-  return { ...card, id, storedAt, digest, project, from, elsewhere: "yes" };
+  return { ...card, id, storedAt, digest, project, from, wasNamed, elsewhere: "yes" };
 }
 
 export const inConversation = (effect: DurableEffect): ConfirmedOutcome => ({

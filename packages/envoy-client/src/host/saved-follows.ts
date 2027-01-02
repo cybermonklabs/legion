@@ -246,6 +246,9 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
   };
 }
 
+export const relayHadNoTopic = ({ asked, position }: SavedFollows): boolean =>
+  asked.length === 0 && position !== undefined && Object.keys(position.follows).length === 0;
+
 function stateOf({
   topics,
   asked,

@@ -182,5 +182,5 @@ Each item below names a function, then what it does.
   One `bun -e` prints the release (`Bun.version`, which `packages/claude-envoy/scripts/build.ts` holds to the pin too) and the path on stdout, and only stdout is read, so a warning on stderr is part of neither.
   It refuses a `$root` that holds no `.bun-version` file, and a `PATH` with no `bun` on it, the second naming the release the file pins.
   It also refuses a bun that cannot run with that run's own stderr, which it keeps in a scratch file under `$work`, another release naming REASON, what the caller runs on the pinned one, and a path that is no absolute executable.
-  The Claude Code backend proof, [`lib/tmux-proof.sh`](./tmux-proof.md#libtmux-proofsh)'s `proof_prerequisites`, [`single-node-acceptance.sh`](../single-node-acceptance.md#single-node-acceptancesh) and pi-legion's skill-scenario rig each call it once, before the first Bun they start.
+  The Claude Code backend proof, [`single-node-acceptance.sh`](../single-node-acceptance.md#single-node-acceptancesh), `proof_prerequisites` of [`lib/tmux-proof.sh`](./tmux-proof.md#libtmux-proofsh) and pi-legion's skill-scenario rig each call it once, before the first Bun they start.
   A test that runs the skill-scenario rig's functions without its top sets `bun_bin` with `bunBinLine` (`packages/pi-legion/scripts/skill-scenarios/rig-test-fixtures.ts`).

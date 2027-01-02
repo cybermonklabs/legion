@@ -395,7 +395,10 @@ export function useAnsweringSessions() {
         dispatch,
         hostRecords,
         native: {
-          ...envoy.options({ ...harness, post: post(harness, standIn) }),
+          ...envoy.options((host) => {
+            const opened = harness(host)
+            return { ...opened, post: post(opened, standIn) }
+          }),
           clock: TIMER_CLOCK,
         },
         notifier:

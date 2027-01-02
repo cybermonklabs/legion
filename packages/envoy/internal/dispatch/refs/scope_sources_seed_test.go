@@ -48,8 +48,6 @@ var scopeSourcesOneSeedQuery = `
 		select 'ask', id from scoped_asks
 		union all
 		select 'comment', id from scoped_comments
-		union all
-		select 'message', m.id from messages m where m.issue_key in (select issue_key from spec)
 	) sources
 	order by kind, id`
 

@@ -24,6 +24,7 @@ import {
   codexDispatchClient,
 } from "../src/codex/codex-server"
 import {
+  CLAUDE_ENVOY_USER_AGENT,
   postDispatchReply,
   sessionCapabilities,
   startChannelSession,
@@ -277,6 +278,60 @@ test("the Codex server names itself to Dispatch as codex-envoy and its release",
     ])
   } finally {
     server?.stop(true)
+  }
+})
+
+test("a replacement Claude session keeps the command outcome in the original session's reply", async () => {
+  const sent: { readonly url: string; readonly body: unknown }[] = []
+  const server = Bun.serve({
+    port: 0,
+    hostname: loopbackHost(),
+    fetch: keyedLayer(async (request: Request) => {
+      const { body, refusal } = await readStandinBody(request)
+      if (refusal !== undefined) return refusal
+      const { pathname, search } = new URL(request.url)
+      sent.push({ url: pathname + search, body })
+      return Response.json({})
+    }),
+  })
+  try {
+    process.env["DISPATCH_URL"] = server.url.origin
+    process.env["DISPATCH_TOKEN"] = DISPATCH_TOKEN
+    const identity = new SessionIdentity("ses_claude", process.cwd())
+    const acceptingSessionId = identity.id
+    identity.set("ses_after_clear")
+    const id = "66666666-6666-4666-8666-666666666666"
+
+    await postDispatchReply(
+      identity,
+      sessionConfigFile("claude", process.env),
+      {
+        resource: "message",
+        id,
+        attempt: 1,
+        mode: "steer",
+        replyFields: {},
+        issueKey: null,
+        body: "/context",
+      },
+      { body: "Original output.", command_outcome: "ran", followUp: true },
+      CLAUDE_ENVOY_USER_AGENT,
+      acceptingSessionId,
+    )
+
+    expect(sent).toEqual([
+      {
+        url: `/api/v1/messages/${id}/reply?follow_up=true`,
+        body: {
+          actor: { kind: "session", id: "ses_claude" },
+          attempt: 1,
+          body: "Original output.",
+          command_outcome: "ran",
+        },
+      },
+    ])
+  } finally {
+    server.stop(true)
   }
 })
 

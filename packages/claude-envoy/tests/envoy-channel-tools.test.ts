@@ -33,10 +33,7 @@ const UNASKED: SessionRegistry = {
 
 function sessionWith(followed: string[], stopping = false): ChannelSession {
   return {
-    delivery: {
-      enqueue: async () => true,
-      inbox: () => [],
-    },
+    delivery: { inbox: () => [] },
     topics: () => ["notifications.agent.ses_claude", ...followed],
     role: () => "none",
     follow: async (topics) => {
@@ -172,7 +169,7 @@ test("envoy_send offers three expects_reply values and also reads the spellings 
   expect(sent).toEqual(received)
 })
 
-test("a send or a publish whose key another sender's message holds is not delivered, and says so", async () => {
+test("a send or a publish whose key another message holds is not delivered, and says so", async () => {
   const taken = {
     event_id: "evt-alice",
     source: "",
@@ -198,7 +195,7 @@ test("a send or a publish whose key another sender's message holds is not delive
     session: sessionWith([]),
   }
   const notDelivered = (again: string) => ({
-    message: `not delivered: another sender's message (evt-alice) already holds this idempotency_key, so Envoy stored nothing for you; ${again}`,
+    message: `not delivered: another message (evt-alice) already holds this idempotency_key, so Envoy stored nothing for you; ${again}`,
     event_id: "evt-alice",
     topic: "notifications.agent.ses_receiver",
     delivered: false,
@@ -496,7 +493,7 @@ test("replies in a Slack thread with slack_post, with the token the broker grant
 })
 
 test("envoy_list reports the union of the topics that the session follows and those on Envoy's list", async () => {
-  const client = createEnvoyClient({ baseUrl: "http://envoy.test" })
+  const client = createEnvoyClient({ baseUrl: "http://envoy.test", fetch })
   const runtime: ChannelToolRuntime = {
     identity,
     client,

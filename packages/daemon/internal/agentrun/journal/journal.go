@@ -262,9 +262,16 @@ func short(title string) string {
 	return title
 }
 
+// Choice is a setting that a client chose. The program forgets it at its end. Request is what the program got.
+// Without a Setting it is the mode of session/set_mode.
+type Choice struct {
+	Setting string          `json:"setting,omitempty"`
+	Request json.RawMessage `json:"request"`
+}
+
 // Held is a background job of the agent whose end the conversation does not show yet. The journal keeps no
 // result of it: after a restart, the launcher can only say that the result may be lost. Name is cut at 200
-// characters. HeldWorkspace is no job: its Name is what the agent still has to hear of its new workspace.
+// characters. HeldWorkspace is no job: its Name is what the agent still has to hear, such as of its new workspace.
 type Held struct {
 	ID    string    `json:"id"`
 	Name  string    `json:"name"`
@@ -285,9 +292,26 @@ const (
 	HeldUntold HeldState = "untold"
 	// HeldStopped is a job that a person's stop ended, so that it has no result.
 	HeldStopped HeldState = "stopped"
-	// HeldWorkspace is a workspace that was made anew after the last line of the conversation.
+	// HeldWorkspace is a workspace that was made anew after the last line of the conversation, or what a take-back left
+	// unsaid of a job.
 	HeldWorkspace HeldState = "workspace"
 )
+
+// Told is what a message of the launcher's own said, which the agent does not know any more when the message is taken
+// back. Prompt is the message that it went in with, if any: after a new start the clients know only one of two that went
+// in with the same prompt. The journal keeps the last 100 of them.
+type Told struct {
+	Message string `json:"message"`
+	Prompt  string `json:"prompt,omitempty"`
+	Jobs    []Held `json:"jobs"`
+}
+
+// In is whether it is taken back with these messages.
+func (t Told) In(messages []string) bool {
+	return slices.Contains(messages, t.Message) || slices.Contains(messages, t.Prompt)
+}
+
+const mostTold = 100
 
 // End is the recorded end of a turn. Conversation and Run are the ones of the turn, also when the
 // agent has another conversation or run now. Number counts the ends of that conversation from 1. Saved
@@ -351,7 +375,7 @@ const (
 // Unread says of a started message that it went into a turn that ran, and that the model answered no request yet
 // that had it. The other fields are only of messages of clients. Alone says that a turn ended without a
 // proof of the message that went into it, so it goes in again only as a prompt. Lost is how many turns of
-// its own the program or the launcher did not survive.
+// its own the program or the launcher did not survive. TakenBack is a started message that TakeBack got.
 type Message struct {
 	State        MessageState
 	Turn         string
@@ -364,6 +388,7 @@ type Message struct {
 	Alone        bool
 	Lost         int
 	Went         time.Time
+	TakenBack    bool
 }
 
 // Journal is the journal of one agent. Its methods are safe for goroutines, and each one checks and
@@ -453,12 +478,12 @@ func (j *Journal) Conversation() (Conversation, bool) {
 }
 
 // SetConversation records the conversation that the agent is in now. An open turn keeps the
-// conversation that it started in. Another conversation drops what Hold recorded. A message about a cancelled
+// conversation that it started in. Another conversation drops what Hold and Choose recorded. A message about a cancelled
 // call stays as it is, for the time when its conversation is back.
 func (j *Journal) SetConversation(conversation Conversation) error {
 	return j.change(func(s *state, _ time.Time) error {
 		if conversation.ID != s.Conversation.ID {
-			s.Held, s.Halted = nil, false
+			s.Held, s.Told, s.Choices, s.Halted = nil, nil, nil, false
 			for id, m := range s.Messages {
 				m.Inside, m.Words = m.Inside && m.Cancelled != nil, nil
 				s.Messages[id] = m
@@ -467,6 +492,22 @@ func (j *Journal) SetConversation(conversation Conversation) error {
 		s.Conversation = conversation
 		return nil
 	})
+}
+
+// Choose records a setting that a client chose, in the place of an earlier choice of the same setting.
+func (j *Journal) Choose(choice Choice) error {
+	return j.change(func(s *state, _ time.Time) error {
+		earlier := func(c Choice) bool { return c.Setting == choice.Setting }
+		s.Choices = append(slices.DeleteFunc(s.Choices, earlier), choice)
+		return nil
+	})
+}
+
+// Choices gives what Choose recorded in this conversation, the last one last.
+func (j *Journal) Choices() []Choice {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return slices.Clone(j.state.Choices)
 }
 
 // Hold records these jobs, each in the place of one with the same ID.
@@ -511,6 +552,27 @@ func (j *Journal) Release(ids ...string) error {
 		s.Held = slices.DeleteFunc(s.Held, func(held Held) bool { return slices.Contains(ids, held.ID) })
 		return nil
 	})
+}
+
+// Tell is Release for the jobs that the agent was told of. Told then gives them until the message is taken back.
+func (j *Journal) Tell(told Told) error {
+	told.Jobs = slices.Clone(told.Jobs)
+	for i := range told.Jobs {
+		told.Jobs[i].Name = short(told.Jobs[i].Name)
+	}
+	return j.change(func(s *state, _ time.Time) error {
+		s.Held = slices.DeleteFunc(s.Held, func(held Held) bool { return slices.ContainsFunc(told.Jobs, held.is) })
+		s.Told = append(slices.DeleteFunc(s.Told, func(other Told) bool { return other.Message == told.Message }), told)
+		s.Told = s.Told[max(0, len(s.Told)-mostTold):]
+		return nil
+	})
+}
+
+// Told gives what the messages of the launcher's own said.
+func (j *Journal) Told() []Told {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return slices.Clone(j.state.Told)
 }
 
 // Held gives the jobs that Hold and Runs recorded and Release did not drop, the oldest first.
@@ -857,6 +919,45 @@ func (j *Journal) Read(turn, message string) error {
 		s.prove(message, launcherwire.ProofRead, turn, now)
 		return nil
 	})
+}
+
+// TakeBack records that these messages, the last ones of the conversation, are out of it again and never
+// come in again. Each one counts as started, also one that the journal does not know. The launcher then
+// owes nothing for a turn, because the last one went with them, and of the jobs that ended it holds only
+// unsaid and each one whose message stays in the conversation.
+func (j *Journal) TakeBack(messages []string, unsaid ...Held) error {
+	return j.change(func(s *state, now time.Time) error {
+		for _, message := range messages {
+			s.prove(message, launcherwire.ProofTurn, cmp.Or(s.Messages[message].Turn, message), now)
+			m := s.Messages[message]
+			m.TakenBack, m.Inside, m.At = true, false, now
+			s.Messages[message] = m
+		}
+		s.Held = slices.DeleteFunc(s.Held, func(held Held) bool {
+			m := s.Messages[held.ID]
+			return held.State != HeldRuns && (m.Proof == "" || m.TakenBack)
+		})
+		s.hold(unsaid)
+		s.Told = slices.DeleteFunc(s.Told, func(told Told) bool { return told.In(messages) })
+		s.Owed, s.Retry, s.Taking = nil, Retry{}, nil
+		return nil
+	})
+}
+
+// Take records that the launcher now asks the program to take these messages back, before it knows
+// whether the program does. TakeBack ends that, and so does Take without messages.
+func (j *Journal) Take(messages ...string) error {
+	return j.change(func(s *state, _ time.Time) error {
+		s.Taking = messages
+		return nil
+	})
+}
+
+// Taking gives the messages of the last Take that nothing ended.
+func (j *Journal) Taking() []string {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return slices.Clone(j.state.Taking)
 }
 
 // WaitsSince gives the start of the turn that was open, or that was started for the message, when the
@@ -1231,7 +1332,7 @@ func (j *Journal) Message(id string) Message {
 	case !known:
 		return Message{}
 	case m.Proof != "":
-		message.State, message.Turn, message.Proof, message.Unread = MessageStarted, m.ProofTurn, m.Proof, m.Inside
+		message.State, message.Turn, message.Proof, message.Unread, message.TakenBack = MessageStarted, m.ProofTurn, m.Proof, m.Inside, m.TakenBack
 		return message
 	case m.into() && m.Went.IsZero():
 		message.State, message.Went = MessageUnknown, m.At

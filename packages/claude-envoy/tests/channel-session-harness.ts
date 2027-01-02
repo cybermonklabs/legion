@@ -1,4 +1,4 @@
-import { afterEach, jest, test } from "bun:test"
+import { afterEach, jest } from "bun:test"
 import { randomBytes } from "node:crypto"
 import { appendFile, mkdir } from "node:fs/promises"
 import { join } from "node:path"

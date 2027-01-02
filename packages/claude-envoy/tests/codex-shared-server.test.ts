@@ -5,10 +5,12 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   writeFileSync,
 } from "node:fs"
 import { join, resolve } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
+import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch"
 import { commandLine } from "@legion/test-fixtures/process-end"
 import { span } from "@legion/test-fixtures/wait"
 import { codexHostRecordsFile } from "../src/codex/codex-host-records"
@@ -38,6 +40,15 @@ function isSeparateStandby(pid: number): boolean {
 function writeInput(transcript: string, queued: readonly string[] | undefined): void {
   codexWrites(transcript, ...inputRows((queued?.[3] ?? "").slice("--message=".length)))
 }
+
+const answeredBy =
+  (dispatch: RecordedDispatch) =>
+  async (request: Request): Promise<Response> =>
+    (await dispatch.answer(new URL(request.url), {
+      method: request.method,
+      headers: request.headers,
+      body: await request.text(),
+    })) ?? Response.json({ error: "not found" }, { status: 404 })
 
 const registrationFiles = (run: {
   readonly root: string
@@ -539,4 +550,92 @@ describe("under Codex's shared app server", () => {
     )
     expect(registrationFiles(run)).toEqual(files)
   })
+
+  // If this test fails because it is brittle, delete it.
+  test("a dispatch turn's shell command runs through the production scope, stops on thread end, and runs once", async () => {
+    const dispatch = new RecordedDispatch()
+    const run = await startSharedAppServer(1, { dispatch: answeredBy(dispatch) })
+    await run.record(A, "alpha")
+    await run.record(B, "beta")
+    await run.until("both threads to take mail", () => run.live(A) && run.live(B))
+    const repliesTo = (id: string) => dispatch.replies.filter(({ path }) => path.includes(id))
+    const typed = (session: string, body: string) => {
+      const messageId = crypto.randomUUID()
+      const payload = personSendFrame({
+        session,
+        eventId: `evt-${messageId}`,
+        messageId,
+        body,
+        issuedAt: Date.now(),
+      })
+      dispatch.stores(payload)
+      return { messageId, give: () => run.give(session, payload) }
+    }
+
+    const counterA = join(run.root, "a-counter")
+    const long = typed(A, `!printf x >> ${counterA} && sleep 999`)
+    const held = long.give()
+    await run.until("thread A's command to run", () => existsSync(counterA))
+    expect(held.word()).toBeUndefined()
+    expect(repliesTo(long.messageId)).toEqual([])
+
+    const counterB = join(run.root, "b-counter")
+    const short = typed(B, `!printf '%s' confirmed- && echo b-thread && printf x >> ${counterB}`)
+    const ran = short.give()
+    await run.until("thread B's command to be handled", () => ran.isHandled())
+    expect(repliesTo(short.messageId)).toMatchObject([
+      { body: { command_outcome: "ran", body: expect.stringContaining("confirmed-b-thread") } },
+    ])
+    expect(held.word()).toBeUndefined()
+
+    await run.end(A)
+    await run.until("the answer to thread A's command", () => repliesTo(long.messageId).length > 0)
+    await run.until("the end of thread A's mail", () => !run.live(A))
+    await run.load(A, "alpha")
+    await run.until("thread A to take mail again", () => run.live(A))
+    const again = [long.give(), short.give()]
+    await run.until("each repeat to be handled", () => again.every((copy) => copy.isHandled()))
+    expect(repliesTo(long.messageId)).toMatchObject([{ body: { command_outcome: "ran" } }])
+    expect(repliesTo(short.messageId)).toHaveLength(1)
+    expect([counterA, counterB].map((file) => readFileSync(file, "utf8"))).toEqual(["x", "x"])
+  })
+
+  for (const standby of [false, true]) {
+    const server = standby ? "an independent standby" : "the original server"
+    test(`a shell line addressed to the registered pod runs in each thread directory on ${server}`, async () => {
+      const dispatch = new RecordedDispatch()
+      const run = await startSharedAppServer(standby ? 0 : 1, {
+        dispatch: answeredBy(dispatch),
+        podSession: POD_SESSION,
+        keepAppRunning: standby,
+      })
+      if (standby) run.spawnStandby()
+      for (const [thread, directory] of [
+        [A, "alpha"],
+        [B, "beta"],
+      ] as const) {
+        await run.record(thread, directory)
+        await run.until("the pod's session to take mail", () => run.live(POD_SESSION))
+        const messageId = crypto.randomUUID()
+        const payload = personSendFrame({
+          session: POD_SESSION,
+          eventId: `evt-${messageId}`,
+          messageId,
+          body: '!printf x >> marker && pwd && echo "$SHELL_APP_SOURCE"',
+          issuedAt: Date.now(),
+        })
+        dispatch.stores(payload)
+        run.give(POD_SESSION, payload)
+        const reply = () => dispatch.replies.find(({ path }) => path.includes(messageId))?.body
+        await run.until("the shell reply", () => reply() !== undefined)
+        expect(reply()?.["command_outcome"]).toBe("ran")
+        const lines = String(reply()?.["body"]).split("\n")
+        expect(lines).toContain(join(realpathSync(run.root), directory))
+        expect(lines).toContain("active-codex")
+        expect(readFileSync(join(run.root, directory, "marker"), "utf8")).toBe("x")
+        await run.end(thread)
+        await run.until("the end of the thread's mail", () => !run.live(POD_SESSION))
+      }
+    })
+  }
 })

@@ -5,17 +5,20 @@ import (
 	"fmt"
 )
 
-// Arm carries out the steps of some of the model's actions on real code and compares what the code then holds with the model.
-type Arm interface {
+// ArmOf carries out the steps of some actions of a model with the state S on real code and compares what the code then holds with the model.
+type ArmOf[S any] interface {
 	Name() string
 	Actions() []string
-	Carry(ctx context.Context, step Step) error
+	Carry(ctx context.Context, step StepOf[S]) error
 }
+
+// Arm is an arm of module wayA.
+type Arm = ArmOf[State]
 
 // Replay gives each step of the trace, in order, to the arm that names its action.
 // It carries out nothing when two arms name one action, or when no arm names the action of a step.
-func Replay(ctx context.Context, trace Trace, arms ...Arm) error {
-	carriers := make(map[string]Arm)
+func Replay[S any](ctx context.Context, trace TraceOf[S], arms ...ArmOf[S]) error {
+	carriers := make(map[string]ArmOf[S])
 	for _, arm := range arms {
 		for _, action := range arm.Actions() {
 			if other, taken := carriers[action]; taken {

@@ -108,7 +108,7 @@ test("an empty topic in a subscribe is refused by name, and the other one is fol
   const { start } = await followingSession()
   const { identity, session } = await start()
   try {
-    const client = createEnvoyClient({ baseUrl: "http://envoy.test" })
+    const client = createEnvoyClient({ baseUrl: "http://envoy.test", fetch })
     const runtime = { identity, client, session }
     expect(await executeEnvoyTool(runtime, "envoy_subscribe", { topics: ["", TEAM] })).toEqual({
       added: [TEAM],
@@ -125,7 +125,7 @@ test("an empty topic in a subscribe is refused by name, and the other one is fol
 test("the tools take a short topic by its full name, and an empty list of topics unsubscribes from nothing", async () => {
   const { start } = await followingSession()
   const { identity, session } = await start()
-  const client = createEnvoyClient({ baseUrl: "http://envoy.test" })
+  const client = createEnvoyClient({ baseUrl: "http://envoy.test", fetch })
   const call = (tool: string, topics: readonly string[]) =>
     executeEnvoyTool({ identity, client, session }, tool, { topics })
   const full = "notifications.github.acme.widgets.pr.7.>"

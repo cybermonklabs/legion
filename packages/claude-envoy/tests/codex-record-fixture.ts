@@ -337,6 +337,7 @@ export interface PersonOptions {
   readonly attempt?: number
   readonly post?: boolean
   readonly mode?: "steer" | "aside" | "btw"
+  readonly stored?: string
   readonly editedAt?: string
   readonly issuedAt?: number
 }
@@ -629,6 +630,7 @@ exit "$(cat "$call/exit")"
       transcript: Rollout,
       isFork = false,
       source: "fork" | "resume" | "startup" = "startup",
+      cwd = root,
     ): Promise<void> => {
       const started = processStarted(codexPid)
       if (started === undefined) throw new Error("this process's start cannot be read")
@@ -637,7 +639,7 @@ exit "$(cat "$call/exit")"
         codex_executable: codex,
         codex_home: home,
         codex_started: started,
-        cwd: root,
+        cwd,
         session_id: transcript.thread,
         source,
         transcript_path: transcript.path,
@@ -956,7 +958,7 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
     const runHook = async (
       argv: readonly string[],
       input: Readonly<Record<string, unknown>>,
-    ): Promise<void> => {
+    ): Promise<string> => {
       const hook = Bun.spawn([process.execPath, ...argv], {
         env: {
           HOME: root,
@@ -965,22 +967,36 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
           ...NO_TRANSPILER_CACHE,
         },
         stdin: new TextEncoder().encode(JSON.stringify(input)),
-        stdout: "ignore",
+        stdout: "pipe",
         stderr: "inherit",
       })
+      const printed = await new Response(hook.stdout).text()
       if ((await hook.exited) !== 0) throw new Error(`the hook ${argv.join(" ")} failed`)
+      return printed
     }
 
-    const unload = (unloaded: string): Promise<void> =>
-      runHook([sessionHookEntry, "session-end"], { session_id: unloaded })
+    const unload = async (unloaded: string): Promise<void> => {
+      await runHook([sessionHookEntry, "session-end"], { session_id: unloaded })
+    }
 
-    const sessionStart = (transcript: Rollout): Promise<void> =>
-      runHook([sessionHookEntry, "session-start"], {
+    const sessionStart = async (transcript: Rollout): Promise<void> => {
+      await runHook([sessionHookEntry, "session-start"], {
         cwd: root,
         session_id: transcript.thread,
         source: "resume",
         transcript_path: transcript.path,
       })
+    }
+
+    const promptContext = async (transcript: Rollout): Promise<string> => {
+      const printed = await runHook([promptHookEntry], {
+        session_id: transcript.thread,
+        turn_id: TURN,
+        cwd: root,
+        transcript_path: transcript.path,
+      })
+      return printed === "" ? "" : JSON.parse(printed).hookSpecificOutput.additionalContext
+    }
 
     const prompt = async (
       transcript: Rollout,
@@ -988,12 +1004,7 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
     ): Promise<string | undefined> => {
       const words = "Go on in this thread."
       transcript.append(turnStartedBy(trigger))
-      await runHook([promptHookEntry], {
-        session_id: transcript.thread,
-        turn_id: TURN,
-        cwd: root,
-        transcript_path: transcript.path,
-      })
+      await promptContext(transcript)
       transcript.append(...(trigger === "queue" ? inputRows(words) : typedRows(words)), turnEnded)
       const served = await readCodexSessionRecord(codexSessionRecordFile(state, codexPid))
       if (served?.session_id === transcript.thread) running = transcript
@@ -1101,6 +1112,7 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
       waitingEntries,
       postToolUse,
       prompt,
+      promptContext,
       askServer,
       callTool,
       startWaiting,
@@ -1136,15 +1148,22 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
         payload: issueMessageFrame({ eventId, messageId: crypto.randomUUID(), body: words }),
       }),
       person: (messageId: string, words: string, options: PersonOptions = {}): RelayedFrame => {
-        const { attempt = 1, post = false, mode = "steer", editedAt, issuedAt } = options
-        const payload = (body: string): string => {
+        const {
+          attempt = 1,
+          post = false,
+          mode = "steer",
+          stored = words,
+          editedAt,
+          issuedAt,
+        } = options
+        const payload = (body: string, isCut: boolean): string => {
           const copy = attempt === 1 ? messageId : `${messageId}-${attempt}`
           const eventId = `event-${copy}${editedAt === undefined ? "" : "-edited"}`
           const frame = {
             session: session(),
             eventId,
             body,
-            isCut: body !== words,
+            isCut,
             attempt,
             mode,
             ...(issuedAt === undefined ? {} : { issuedAt }),
@@ -1157,8 +1176,11 @@ spyOn(timers, "setTimeout").mockImplementation(async (ms, value, options) => {
               })
             : personSendFrame({ ...frame, messageId })
         }
-        dispatch.stores(payload(words))
-        return { subject: legacyAgentSubject(session()), payload: payload(words.slice(0, 4_000)) }
+        dispatch.stores(payload(stored, false))
+        return {
+          subject: legacyAgentSubject(session()),
+          payload: payload(words.slice(0, 4_000), words.length > 4_000),
+        }
       },
       card: ({ payload, subject }: RelayedFrame): string =>
         renderInbound(payload, session(), subject).content,
