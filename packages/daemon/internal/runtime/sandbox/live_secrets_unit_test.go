@@ -2,61 +2,93 @@ package sandbox
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"testing"
 )
 
 const (
-	keyDirBase    = "/dev/shm"
-	keyDirPattern = "legion-live-keydir-*"
+	keyDirBase   = "/dev/shm"
+	keyDirPrefix = "legion-live-keydir-"
 )
 
 func withKeyDir(base string, use func(dir string) error) (err error) {
-	dir, err := os.MkdirTemp(base, keyDirPattern)
+	dir, err := os.MkdirTemp(base, keyDirPrefix)
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, os.RemoveAll(dir)) }()
-	lock, err := lockKeyDir(dir)
+	folder, err := openKeyDir(dir)
 	if err != nil {
 		return err
 	}
-	defer lock.Close()
+	if err := lockKeyDir(folder); err != nil {
+		return errors.Join(err, folder.Close())
+	}
+	defer func() { err = errors.Join(err, os.RemoveAll(dir), folder.Close()) }()
 	return use(dir)
 }
 
-func lockKeyDir(dir string) (*os.File, error) {
-	lock, err := os.Open(dir)
+func openKeyDir(dir string) (*os.File, error) {
+	return os.OpenFile(dir, os.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW, 0)
+}
+
+func lockKeyDir(folder *os.File) error {
+	if err := syscall.Flock(int(folder.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		return &fs.PathError{Op: "flock", Path: folder.Name(), Err: err}
+	}
+	locked, err := folder.Stat()
 	if err != nil {
-		return nil, err
+		return err
 	}
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
-		return nil, errors.Join(&fs.PathError{Op: "flock", Path: dir, Err: err}, lock.Close())
+	named, err := os.Lstat(folder.Name())
+	if err != nil {
+		return err
 	}
-	return lock, nil
+	if !os.SameFile(locked, named) {
+		return fmt.Errorf("%s names another folder than the locked one: %w", folder.Name(), fs.ErrNotExist)
+	}
+	return nil
 }
 
 func deleteKeyDirsOfKilledRuns(base string) error {
-	dirs, err := filepath.Glob(filepath.Join(base, keyDirPattern))
+	entries, err := os.ReadDir(base)
 	if err != nil {
 		return err
 	}
 	var failed []error
-	for _, dir := range dirs {
-		lock, err := lockKeyDir(dir)
-		if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, fs.ErrNotExist) || errors.Is(err, fs.ErrPermission) {
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), keyDirPrefix) {
 			continue
 		}
-		if err != nil {
+		err := deleteUnlockedKeyDir(filepath.Join(base, entry.Name()))
+		if !errors.Is(err, syscall.EWOULDBLOCK) && !errors.Is(err, fs.ErrNotExist) {
 			failed = append(failed, err)
-			continue
 		}
-		failed = append(failed, os.RemoveAll(dir), lock.Close())
 	}
 	return errors.Join(failed...)
+}
+
+func deleteUnlockedKeyDir(dir string) error {
+	info, err := os.Lstat(dir)
+	if err != nil {
+		return err
+	}
+	if owner, ok := info.Sys().(*syscall.Stat_t); !ok || int(owner.Uid) != os.Geteuid() {
+		return nil
+	}
+	folder, err := openKeyDir(dir)
+	if err != nil {
+		return err
+	}
+	defer folder.Close()
+	if err := lockKeyDir(folder); err != nil {
+		return err
+	}
+	return os.RemoveAll(dir)
 }
 
 func TestACopiedKeyIsGoneOnEveryReturn(t *testing.T) {
@@ -76,6 +108,9 @@ func TestACopiedKeyIsGoneOnEveryReturn(t *testing.T) {
 			if !errors.Is(err, want) {
 				t.Errorf("withKeyDir returned %v, want %v", err, want)
 			}
+			if copied == "" {
+				t.Fatal("withKeyDir never ran the checks")
+			}
 			if _, err := os.Stat(copied); !errors.Is(err, fs.ErrNotExist) {
 				t.Errorf("%s is still there after the return (%v)", copied, err)
 			}
@@ -88,12 +123,14 @@ func TestACopiedKeyIsGoneOnEveryReturn(t *testing.T) {
 func TestTheNextRunDeletesTheCopiedKeyOfAKilledRunOnly(t *testing.T) {
 	t.Parallel()
 	base := t.TempDir()
-	killed, err := os.MkdirTemp(base, keyDirPattern)
-	if err != nil {
+	pipe, killed := filepath.Join(base, keyDirPrefix+"0"), filepath.Join(base, keyDirPrefix+"1")
+	if err := errors.Join(syscall.Mkfifo(pipe, 0o600), os.Mkdir(killed, 0o700)); err != nil {
 		t.Fatal(err)
 	}
 	writeMadeUpKey(t, killed)
-	err = withKeyDir(base, func(running string) error {
+	ran := false
+	err := withKeyDir(base, func(running string) error {
+		ran = true
 		writeMadeUpKey(t, running)
 		if err := deleteKeyDirsOfKilledRuns(base); err != nil {
 			return err
@@ -104,8 +141,45 @@ func TestTheNextRunDeletesTheCopiedKeyOfAKilledRunOnly(t *testing.T) {
 		_, err := os.Stat(filepath.Join(running, "key.pem"))
 		return err
 	})
-	if err != nil {
-		t.Errorf("the run beside it lost its copied key: %v", err)
+	if err != nil || !ran {
+		t.Errorf("the run beside it ran: %t, and lost its copied key: %v", ran, err)
+	}
+}
+
+func TestALockOnAFolderThatLostItsNameIsRefused(t *testing.T) {
+	t.Parallel()
+	for name, another := range map[string]bool{"no folder has the name": false, "another folder has the name": true} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			base := t.TempDir()
+			dir := filepath.Join(base, keyDirPrefix+"0")
+			if err := os.Mkdir(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			folder, err := openKeyDir(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer folder.Close()
+			if err := deleteKeyDirsOfKilledRuns(base); err != nil {
+				t.Fatal(err)
+			}
+			if another {
+				if err := os.Mkdir(dir, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := lockKeyDir(folder); !errors.Is(err, fs.ErrNotExist) {
+				t.Errorf("the lock on the deleted folder returned %v, want %v", err, fs.ErrNotExist)
+			}
+		})
+	}
+}
+
+func TestABaseThatCannotBeListedIsAnError(t *testing.T) {
+	t.Parallel()
+	if err := deleteKeyDirsOfKilledRuns(filepath.Join(t.TempDir(), "missing")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("the search for old folders returned %v, want %v", err, fs.ErrNotExist)
 	}
 }
 
