@@ -3,6 +3,7 @@ package activityopen
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"slices"
 	"testing"
@@ -288,25 +289,39 @@ func TestAnAskWhoseTurnIsTheAgentsWaitsForNoPerson(t *testing.T) {
 // TestAnAskHandedToAPersonAfterTheCutIsTheAgentsTurnAtTheCut reads an ask at the turn it had at
 // the cut: a person's question in a conversation, asked of nobody, is the agent's turn until it is
 // handed to a person, so a hand-on after the cut leaves the issue out of the person group, and a
-// read after the hand-on is the control.
+// read after the hand-on is the control. A hand-on to the issue's assignee leaves the ask asked of
+// nobody, and is a hand-on all the same.
 func TestAnAskHandedToAPersonAfterTheCutIsTheAgentsTurnAtTheCut(t *testing.T) {
 	t.Parallel()
 	w := newIssueWorld(t)
 	old := w.now.Add(-5 * 24 * anHour)
 	key := w.open("STK-1", "todo", old, nil)
-	const id = "00000000-0000-4000-8000-000000000031"
+	assigned := w.open("STK-2", "todo", old, map[string]any{"assignee": "kim@example.test"})
+	w.exec("the assignee of STK-2", `update issues set assignee = 'kim@example.test' where key = $1`, assigned)
 	opened := w.now.Add(-5 * anHour)
-	w.exec("the ask handed on after the cut", `insert into asks (id, issue_key, author, question, state, created_at, asked_of, turn)
-		values ($1::uuid, $2, '{"kind":"user","id":"writer@example.test"}'::jsonb, 'Which way?', 'open', $3, 'lee@example.test', null)`,
-		id, key, opened)
-	w.askEvent(key, "ask.opened", id, map[string]any{"id": id, "issue_key": key, "state": "open", "asked_of": nil,
-		"question": "Which way?", "under": "dispatch://comment/00000000-0000-4000-8000-000000000032"}, opened)
 	handed := w.now.Add(time.Hour)
-	w.askEvent(key, "ask.asked_of", id, map[string]any{"id": id, "issue_key": key, "state": "open",
-		"asked_of": "lee@example.test", "question": "Which way?"}, handed)
-	requireRow(t, w.board([]string{key}), key, activity.GroupNotStarted, "todo")
+	for _, ask := range []struct {
+		id, issue, comment string
+		askedOf            *string
+	}{
+		{"00000000-0000-4000-8000-000000000031", key, "00000000-0000-4000-8000-000000000032", new("lee@example.test")},
+		{"00000000-0000-4000-8000-000000000033", assigned, "00000000-0000-4000-8000-000000000034", nil},
+	} {
+		w.exec("the ask handed on after the cut", `insert into asks (id, issue_key, author, question, state, created_at, asked_of, turn)
+			values ($1::uuid, $2, '{"kind":"user","id":"writer@example.test"}'::jsonb, 'Which way?', 'open', $3, $4, null)`,
+			ask.id, ask.issue, opened, ask.askedOf)
+		w.askEvent(ask.issue, "ask.opened", ask.id, map[string]any{"id": ask.id, "issue_key": ask.issue, "state": "open",
+			"asked_of": nil, "question": "Which way?", "under": "dispatch://comment/" + ask.comment}, opened)
+		w.askEvent(ask.issue, "ask.asked_of", ask.id, map[string]any{"id": ask.id, "issue_key": ask.issue, "state": "open",
+			"asked_of": ask.askedOf, "question": "Which way?"}, handed)
+	}
+	page := w.board([]string{key, assigned})
+	requireRow(t, page, key, activity.GroupNotStarted, "todo")
+	requireRow(t, page, assigned, activity.GroupNotStarted, "todo")
 	w.now = handed.Add(time.Minute)
-	requireRow(t, w.board([]string{key}), key, activity.GroupPerson, "1 question for lee · 6 h")
+	page = w.board([]string{key, assigned})
+	requireRow(t, page, key, activity.GroupPerson, "1 question for lee · 6 h")
+	requireRow(t, page, assigned, activity.GroupPerson, "1 question for kim · 6 h")
 }
 
 // TestABlockerCountsWhileItIsNotDoneAndTheViewerReadsItsProject holds the blocked group to
@@ -638,6 +653,31 @@ func TestTheRolesAtWorkNameAMovingIssue(t *testing.T) {
 		t.Errorf("the page counts %d agents at work, want the three sessions of the busy issue", page.Open.Counts.AgentsAtWork)
 	}
 	requirePlainWords(t, page)
+}
+
+// TestTheRoleHoldersAtTheCutAreThoseBeforeTheFirstChangeAfterIt reads the role holders of an
+// issue at the cut from the first change of its holders after the cut, since the holder table
+// keeps only the present set: the architect replaced after the cut still names the moving row at
+// the cut, and a read after the change is the control.
+func TestTheRoleHoldersAtTheCutAreThoseBeforeTheFirstChangeAfterIt(t *testing.T) {
+	t.Parallel()
+	w := newIssueWorld(t)
+	old := w.now.Add(-5 * 24 * anHour)
+	key := w.open("STK-1", "in_progress", old, nil)
+	changed := w.now.Add(30 * time.Minute)
+	w.holdsRole(key, "architect", "arch-new", changed)
+	w.event(key, "comment.created", "session", "arch-old", `{"id":"c-1"}`, w.now.Add(-time.Hour))
+	w.event(key, "issue.role_holders_changed", "user", "seed@example.test", fmt.Sprintf(
+		`{"key":%q,"holders":[{"role":"architect","session":"arch-new","recorded_at":%q}],`+
+			`"previous_holders":[{"role":"architect","session":"arch-old","recorded_at":%q}]}`,
+		key, changed.Format(time.RFC3339Nano), old.Format(time.RFC3339Nano)), changed)
+	page := w.board([]string{key})
+	requireRow(t, page, key, activity.GroupMoving, "architect")
+	if page.Open.Counts.AgentsAtWork != 1 {
+		t.Errorf("the page counts %d agents at work at the cut, want arch-old", page.Open.Counts.AgentsAtWork)
+	}
+	w.now = changed.Add(time.Minute)
+	requireRow(t, w.board([]string{key}), key, activity.GroupMoving, "comment 2 h ago · no agent")
 }
 
 // TestAQuestionThatReachesNoPersonSaysHowManyAndHowOld gives an ask with no recipient, on an issue

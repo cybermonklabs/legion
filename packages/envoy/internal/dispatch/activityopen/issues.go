@@ -77,10 +77,24 @@ left join lateral (
 		array_agg(w.at) as ats
 	from (
 		select h.session, h.role, s.project_key, max(e.created_at) as at
-		from issue_role_session_holders h
+		from (
+			select held->>'session' as session, held->>'role' as role
+			from (
+				select later.payload from public.events later
+				where later.issue_key = i.key and later.type = 'issue.role_holders_changed' and later.created_at > $4
+				order by later.created_at, later.id limit 1
+			) first_later
+			cross join jsonb_array_elements(first_later.payload->'previous_holders') held
+			where (held->>'recorded_at')::timestamptz <= $4
+			union all
+			select r.session, r.role from issue_role_session_holders r
+			where r.issue_key = i.key and r.recorded_at <= $4 and not exists (
+				select from public.events later
+				where later.issue_key = i.key and later.type = 'issue.role_holders_changed' and later.created_at > $4)
+		) h
 		join events e on e.actor->>'kind' = 'session' and e.actor->>'id' = h.session and e.created_at > $3
 		join issues s on s.key = e.issue_key
-		where h.issue_key = i.key and h.recorded_at <= $4 and ` + access.ProjectClause("s.project_key", "$2") + `
+		where ` + access.ProjectClause("s.project_key", "$2") + `
 		group by h.session, h.role, s.project_key
 	) w
 ) workers on true

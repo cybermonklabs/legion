@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { screen } from "@testing-library/react";
+import { screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { http } from "msw";
 import { MemoryRouter, useLocation } from "react-router-dom";
@@ -113,4 +113,27 @@ test("the issue tree picker offers the open issues and those finished in the win
   const closed = asked.find((query) => query.has("closed_since"));
   expect(closed?.get("closed_since")).toBe("2027-01-01T05:00:00.000Z");
   expect(closed?.getAll("status")).toEqual(["done"]);
+});
+
+test("the issue tree picker reads the recent window the page reads when the window starts later", async () => {
+  const asked: URLSearchParams[] = [];
+  answerRequests(
+    http.get("/api/v1/projects", () =>
+      Response.json([{ key: "ACT", name: "Accounts", status: "active" }])
+    ),
+    http.get("/api/v1/issues", ({ request }) => {
+      asked.push(new URL(request.url).searchParams);
+      return Response.json([]);
+    })
+  );
+  mountShell(
+    "/activity?project=ACT&from=2099-01-01T00%3A00%3A00.000Z&to=2099-01-02T00%3A00%3A00.000Z"
+  );
+  await userEvent
+    .setup()
+    .click(await screen.findByRole("button", { name: /^Choose an issue tree/ }));
+  const weekAgo = Date.now() - 7 * 24 * 60 * 60 * 1000;
+  await waitFor(() => expect(asked.some((query) => query.has("closed_since"))).toBe(true));
+  const since = asked.find((query) => query.has("closed_since"))?.get("closed_since") ?? "";
+  expect(Math.abs(Date.parse(since) - weekAgo)).toBeLessThan(60_000);
 });

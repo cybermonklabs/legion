@@ -2,14 +2,14 @@ import { queryOptions } from "@tanstack/react-query";
 
 import { api } from "../../api/client";
 import { sameRead } from "../../api/read-purpose";
-import { type ActivityWindow, recentWindow } from "./activity-address";
+import { type ActivityWindow, windowReadAt } from "./activity-address";
 
 export function scopeIssuesQuery(project: string, window: ActivityWindow | null) {
   return queryOptions({
     enabled: project !== "",
     queryFn: async () => {
       const same = sameRead();
-      const since = (window ?? recentWindow(Date.now())).from;
+      const since = windowReadAt(window, Date.now()).from;
       const [open, closed] = await Promise.all([
         same(() => api.listIssues({ open: true, project })),
         same(() => api.listIssues({ closed_since: since, project, status: ["done"] })),

@@ -7,7 +7,7 @@ import { compareTimestamps } from "../../lib/timestamps";
 import {
   type ActivityScope,
   type ActivityWindow,
-  recentWindow,
+  windowReadAt,
 } from "../activity-shell/activity-address";
 
 const ACTIVITY_ROUTE = "/api/v2/activity";
@@ -22,11 +22,7 @@ export async function readOpenPage(
   scope: ActivityScope,
   signal?: AbortSignal
 ): Promise<OpenAnswer> {
-  const readAt = Date.now();
-  const window: ActivityWindow =
-    scope.window !== null && Date.parse(scope.window.from) <= readAt
-      ? scope.window
-      : recentWindow(readAt);
+  const window: ActivityWindow = windowReadAt(scope.window, Date.now());
   const inContext = sameRead();
   const read = (offset: number, to: string) => {
     signal?.throwIfAborted();

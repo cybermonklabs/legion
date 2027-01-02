@@ -36,6 +36,10 @@ export function recentWindow(readAt: number): ActivityWindow {
   };
 }
 
+export function windowReadAt(window: ActivityWindow | null, readAt: number): ActivityWindow {
+  return window !== null && Date.parse(window.from) <= readAt ? window : recentWindow(readAt);
+}
+
 export function activityWindowOf(from: string, to: string): ActivityWindow | null {
   const start = instantOf(from);
   const end = instantOf(to);

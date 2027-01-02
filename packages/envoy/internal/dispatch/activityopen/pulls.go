@@ -113,11 +113,17 @@ const creditedPulls = `
 	order by c.issue_key, lower(c.repo), c.number`
 
 const creditedReviews = `
-	select lower(r.repo), r.number, r.state, r.commit_sha, r.submitted_at
+	select lower(r.repo), r.number, r.state, r.commit_sha, r.submitted_at,
+		r.submitted_at > $3 or exists (
+			select from merge_window_events d
+			where lower(d.repo) = lower(r.repo) and d.number = r.number and d.kind = 'review_dismissed'
+				and d.source_id = r.review_id::text and d.event_at > $3
+		)
 	from unnest($1::text[], $2::int[]) as asked(repo, number)
 	join pull_request_reviews r on lower(r.repo) = asked.repo and r.number = asked.number
-	where r.submitted_at <= $3
 	order by lower(r.repo), r.number, r.submitted_at desc, r.review_id desc`
+
+const reviewsReplaced = "reviews before the cut not kept"
 
 const checkReceipts = `select r.check_run_id, r.first_stored_at from ci_check_runs r
 	where r.check_run_id = any($1::bigint[])`
@@ -205,7 +211,7 @@ func readPulls(ctx context.Context, read activity.Read, cut time.Time, facts *pa
 	if len(open) == 0 {
 		return answer, nil
 	}
-	reviews, err := readReviews(ctx, read, open, cut)
+	reviews, err := readReviews(ctx, read, open, cut, facts)
 	if err != nil {
 		return PullReads{}, err
 	}
@@ -336,7 +342,7 @@ func listed(pulls []pullFacts, cut time.Time, facts *pageFacts) []pullFacts {
 	return open
 }
 
-func readReviews(ctx context.Context, read activity.Read, pulls []pullFacts, cut time.Time) (map[string][]review, error) {
+func readReviews(ctx context.Context, read activity.Read, pulls []pullFacts, cut time.Time, facts *pageFacts) (map[string][]review, error) {
 	repos, numbers := askedPulls(pulls)
 	rows, err := read.DB.Query(ctx, creditedReviews, repos, numbers, cut)
 	if err != nil {
@@ -348,8 +354,13 @@ func readReviews(ctx context.Context, read activity.Read, pulls []pullFacts, cut
 		var repo string
 		var number int
 		var held review
-		if err := rows.Scan(&repo, &number, &held.State, &held.CommitSHA, &held.At); err != nil {
+		var later bool
+		if err := rows.Scan(&repo, &number, &held.State, &held.CommitSHA, &held.At, &later); err != nil {
 			return nil, fmt.Errorf("activityopen: read a review of a credited pull request: %w", err)
+		}
+		if later {
+			facts.note(reviewsReplaced)
+			continue
 		}
 		key := pullKey(repo, number)
 		reviews[key] = append(reviews[key], held)

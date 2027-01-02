@@ -555,6 +555,40 @@ func TestAnApprovalHoldsForAMergeOnlyWhileItNamesTheCurrentHead(t *testing.T) {
 	requireSince(t, pull.Hold, moved)
 }
 
+// TestAReviewReplacedAfterTheCutIsNotReadAsTheStateAtTheCut: the review table keeps each
+// reviewer's newest review alone, so a review submitted or dismissed after the cut hides what that
+// reviewer's review was at the cut. The page reads no state from it and says that reviews before
+// the cut are not kept; a review the cut already held is the control.
+func TestAReviewReplacedAfterTheCutIsNotReadAsTheStateAtTheCut(t *testing.T) {
+	seed := openSeeded(t)
+	key := seed.scope("PUL-13")
+	seed.windowRepo(pullRepo)
+	seed.pull(pullSeed{Number: 91, Issue: key, Author: "author@example.test"})
+	seed.review(pullRepo, 91, "sample-reviewer", "APPROVED", headOne, before(5), 95)
+	answer, facts := seed.holds(key)
+	requireHold(t, seed.one(answer, key).Hold, holdMerge)
+	if slices.Contains(facts.notes(), reviewsReplaced) {
+		t.Fatalf("the page notes %q with no review after the cut", reviewsReplaced)
+	}
+
+	seed.review(pullRepo, 91, "sample-reviewer", "CHANGES_REQUESTED", headOne, cut.Add(time.Hour), 96)
+	answer, facts = seed.holds(key)
+	requireHold(t, seed.one(answer, key).Hold, holdReview)
+	if !slices.Contains(facts.notes(), reviewsReplaced) {
+		t.Fatalf("a change request after the cut leaves the notes %v, want %q", facts.notes(), reviewsReplaced)
+	}
+
+	seed.review(pullRepo, 91, "sample-reviewer", "DISMISSED", headOne, before(5), 97)
+	seed.exec("the dismissal after the cut", `
+		insert into merge_window_events (repo, number, head, kind, source, source_id, event_at, recorded_at)
+		values ($1, 91, $2, 'review_dismissed', 'github', '97', $3, $3)`, pullRepo, headOne, cut.Add(time.Hour))
+	answer, facts = seed.holds(key)
+	requireHold(t, seed.one(answer, key).Hold, holdReview)
+	if !slices.Contains(facts.notes(), reviewsReplaced) {
+		t.Fatalf("a dismissal after the cut leaves the notes %v, want %q", facts.notes(), reviewsReplaced)
+	}
+}
+
 // TestAPullRequestWithNoSavedHeadMovementHoldsForReviewFromNoKnownTime: no record gives when the
 // current head commit first appeared, so the review hold has no start.
 func TestAPullRequestWithNoSavedHeadMovementHoldsForReviewFromNoKnownTime(t *testing.T) {

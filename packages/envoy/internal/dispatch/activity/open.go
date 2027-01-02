@@ -83,11 +83,12 @@ type OpenStatusCount struct {
 
 // OpenCounts are exact figures of the scope from Dispatch's database at the cut. Open counts its
 // open issues and Dated those of them with a due date. Questions counts the open asks of its open
-// issues whose turn is a person's. AgentsAtWork counts the agent sessions that hold the claim on
-// an open issue of the scope and wrote a Dispatch record, in a project the viewer reads, within
-// MovingWithin before the cut. Finished counts the issues below the root whose status changed to
-// done in the window, and Earlier the other issues below the root that are done. Each group
-// member counts the open issues of that group, before paging.
+// issues whose turn is a person's. AgentsAtWork counts, once each, the agent sessions that hold the
+// claim or a role on an open issue of the scope at the cut and wrote a Dispatch record, in a project
+// the viewer reads, within MovingWithin before the cut.
+// Finished counts the issues below the root whose status changed to done in the window, and
+// Earlier the other issues below the root that are done. Each group member counts the open issues
+// of that group, before paging.
 type OpenCounts struct {
 	Open         int `json:"open"`
 	Dated        int `json:"dated"`
