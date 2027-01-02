@@ -320,26 +320,52 @@ func TestIncompleteAttemptCannotPassByOmittingAStaleDeclaration(t *testing.T) {
 	})
 }
 
-// A failure at an older check revision, in a run of the pull request head whose merge tree held
-// the declaring file at another blob, does not veto the pass of a later run; a failure at the
-// current revision does.
+// A failure bound at an older check revision stays in the check's history and vetoes nothing. At
+// one merge commit, a group failure of k1 at revision 17 and a main pass at revision 18, the current
+// one, answer pass for the main basis, with the group failure among the observations; a group
+// failure of another attempt at revision 18 there makes it unknown. The two lists name different
+// blobs of the declaring file: lists of one blob that bind the test at two revisions conflict. At a
+// pull request head, a failure at an older revision, in a run whose merge tree held the declaring
+// file at another blob, does not veto the pass of a later run; a failure at the current revision
+// does.
 func TestAnOldRevisionFailureDoesNotVetoACurrentPass(t *testing.T) {
 	t.Parallel()
-	db := storetest.Open(t)
-	basis := PullRequestHead(repo, pullRequest, head)
-	insert(t, db, atBlob(report(head, "pull_request", 10, 1), "tree-1", "blob-1", testB), binding(testB, "fail", revision-1))
-	answer := wantState(t, db, basis, "fail")
-	oldFailure := Test{TestID: testB, Outcome: "fail", Revision: 17, Freshness: "stale"}
-	if !slices.Equal(answer.Tests, []Test{oldFailure}) {
-		t.Fatalf("stale failure tests = %+v; want %+v", answer.Tests, oldFailure)
-	}
-	insert(t, db, atBlob(report(head, "pull_request", 20, 1), "tree-2", "blob-2", testA, testB), binding(testA, "pass", revision), binding(testB, "pass", revision))
-	answer = wantState(t, db, basis, "pass")
-	if len(answer.Observations) != 2 || !slices.Equal(answer.Observations[1].Tests, []Test{oldFailure}) {
-		t.Fatalf("observations = %+v; want the older failure retained", answer.Observations)
-	}
-	insert(t, db, atBlob(report(head, "pull_request", 30, 1), "tree-2", "blob-2", testA, testB), binding(testA, "fail", revision), binding(testB, "pass", revision))
-	wantState(t, db, basis, "unknown")
+	t.Run("a group failure at revision 17 beside a main pass at revision 18", func(t *testing.T) {
+		t.Parallel()
+		db := storetest.Open(t)
+		basis := MainAt(repo, merge)
+		insert(t, db, atBlob(report(merge, "group", 10, 1), "tree-1", "blob-1", testA), binding(testA, "fail", revision-1))
+		insert(t, db, atBlob(report(merge, "main", 20, 1), "tree-2", "blob-2", testA), binding(testA, "pass", revision))
+		answer := wantState(t, db, basis, "pass")
+		groupFailure := Test{TestID: testA, Outcome: "fail", Revision: 17, Freshness: "stale"}
+		if answer.RunID != 20 || !slices.ContainsFunc(answer.Observations, func(o Observation) bool {
+			return o.RunKind == "group" && o.RunID == 10 && slices.Equal(o.Tests, []Test{groupFailure})
+		}) {
+			t.Fatalf("answer = run %d, observations %+v; want run 20's pass, with the group failure at revision 17 retained", answer.RunID, answer.Observations)
+		}
+		insert(t, db, atBlob(report(merge, "group", 10, 2), "tree-2", "blob-2", testA), binding(testA, "fail", revision))
+		if answer := wantState(t, db, basis, "unknown"); answer.Reason == "" {
+			t.Fatalf("the group failure at revision 18 gives no reason: %+v", answer)
+		}
+	})
+	t.Run("a pull request head's failure at an older revision", func(t *testing.T) {
+		t.Parallel()
+		db := storetest.Open(t)
+		basis := PullRequestHead(repo, pullRequest, head)
+		insert(t, db, atBlob(report(head, "pull_request", 10, 1), "tree-1", "blob-1", testB), binding(testB, "fail", revision-1))
+		answer := wantState(t, db, basis, "fail")
+		oldFailure := Test{TestID: testB, Outcome: "fail", Revision: 17, Freshness: "stale"}
+		if !slices.Equal(answer.Tests, []Test{oldFailure}) {
+			t.Fatalf("stale failure tests = %+v; want %+v", answer.Tests, oldFailure)
+		}
+		insert(t, db, atBlob(report(head, "pull_request", 20, 1), "tree-2", "blob-2", testA, testB), binding(testA, "pass", revision), binding(testB, "pass", revision))
+		answer = wantState(t, db, basis, "pass")
+		if len(answer.Observations) != 2 || !slices.Equal(answer.Observations[1].Tests, []Test{oldFailure}) {
+			t.Fatalf("observations = %+v; want the older failure retained", answer.Observations)
+		}
+		insert(t, db, atBlob(report(head, "pull_request", 30, 1), "tree-2", "blob-2", testA, testB), binding(testA, "fail", revision), binding(testB, "pass", revision))
+		wantState(t, db, basis, "unknown")
+	})
 }
 
 func TestAnOutOfScopeFailureDoesNotVetoACurrentPass(t *testing.T) {
