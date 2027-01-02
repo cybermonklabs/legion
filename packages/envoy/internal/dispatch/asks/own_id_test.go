@@ -78,7 +78,7 @@ func TestAFactNamesAPostByTheIDOfItsRow(t *testing.T) {
 			}
 			defer tx.Rollback(ctx)
 			address := func(kind, id string) string { return conversationnodes.PostAddress("FLOCK-1", kind, respell(id)) }
-			if _, err := conversationnodes.Apply(ctx, tx, model.BrowserActor("alice"), "FLOCK-1", []conversationnodes.NodeOperation{op(address, ask, comment, message)}); err != nil {
+			if _, err := conversationnodes.Apply(ctx, tx, model.BrowserActor("alice"), "FLOCK-1", []conversationnodes.NodeOperation{op(address, ask, comment, message)}, nil); err != nil {
 				t.Fatalf("a node operation that names a post in another spelling: %v", err)
 			}
 			if err := tx.Commit(ctx); err != nil {
