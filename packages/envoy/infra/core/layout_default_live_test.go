@@ -42,20 +42,6 @@ func completesFirstRequest(t *testing.T, store, conn *natsgo.Conn, kind string) 
 	requireSucceeded(t, conn, first)
 }
 
-func handsASendToAListener(t *testing.T, url string, roles *rigClient) {
-	t.Helper()
-	listener, err := service(t, url, natsgrant.KindListener, "", "")
-	require.NoError(t, err)
-	_, err = listener.QueueSubscribe(native.RolePassSubject, native.RolePassQueue, func(m *natsgo.Msg) {
-		_ = m.Respond([]byte("stored " + string(m.Data)))
-	})
-	require.NoError(t, err)
-	require.NoError(t, listener.Flush())
-	answer, err := roles.RequestWithContext(rigContext(t), native.RolePassSubject, []byte("a send"))
-	require.NoError(t, err, "no listener answered the role service")
-	require.Equal(t, "stored a send", string(answer.Data))
-}
-
 func answersFollowers(t *testing.T, url string, fanout *rigClient) {
 	t.Helper()
 	dispatch, err := service(t, url, natsgrant.KindDispatch, "", "")
@@ -129,7 +115,9 @@ func TestTheDefaultPlacesEveryUserAsOnMain(t *testing.T) {
 			case natsgrant.KindConnectionCut:
 				answered(t, c.Conn, "$SYS.REQ.SERVER.PING.CONNZ", []byte("{}"))
 			case natsgrant.KindRoleService:
-				handsASendToAListener(t, s.url, c)
+				answer, err := answersARoleSend(t, s.url, callout, c)
+				require.NoError(t, err, "the role service did not answer a session's send")
+				require.Equal(t, "stored a send", string(answer.Data))
 			case natsgrant.KindBrokerWake:
 				stream := createIn(t, store, "BROKER_WAKE_FIXTURE", "notifications.envoy.brokerwake.*")
 				requireStored(t, c.Conn, stream, "notifications.envoy.brokerwake.s1")

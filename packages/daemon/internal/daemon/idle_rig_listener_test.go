@@ -33,8 +33,6 @@ import (
 
 const readServiceRecordPeriod = 30 * time.Second
 
-const roleServiceReady = testwait.Span(30 * time.Second)
-
 type idleRigListener struct {
 	t      *testing.T
 	url    string
@@ -142,7 +140,7 @@ func startRoleService(t *testing.T, natsURL, tokenPath string, env ...string) {
 		}
 	})
 	client := &http.Client{Timeout: 5 * time.Second}
-	testwait.Eventually(t, "the role service to be ready", func() bool {
+	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "the role service to be ready", func() bool {
 		select {
 		case <-ended:
 			t.Fatalf("the role service ended before it was ready: %v", service.ProcessState)
@@ -154,7 +152,7 @@ func startRoleService(t *testing.T, natsURL, tokenPath string, env ...string) {
 		}
 		_ = response.Body.Close()
 		return response.StatusCode == http.StatusOK
-	}, roleServiceReady)
+	})
 }
 
 func startProvisionedListener(t *testing.T, natsURL, machine string, socket *os.File, port int, env ...string) *idleRigListener {
