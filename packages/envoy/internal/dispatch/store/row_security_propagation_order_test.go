@@ -104,8 +104,8 @@ func orderedItemClasses(shared string) RowSecurityList {
 			Targets: from{rowOf("order_roots", "p.id = t.second_root")}},
 		shared: {Class: RowSecurityLink, Key: "subject_project", Parties: "subject_parties", EachTarget: true,
 			KeyOrder: []string{"kind", "id"}, LockOrder: 300,
-			Parents: from{rowOf("order_items", "t.kind = 'order_item' and p.id = t.id")},
-			Targets: from{rowOf("order_roots", "t.kind = 'order_item' and p.id = t.attributes ->> 'root'")}},
+			Parents: from{rowOf("order_items", "t.kind = 'invented_order_item' and p.id = t.id")},
+			Targets: from{rowOf("order_roots", "t.kind = 'invented_order_item' and p.id = t.attributes ->> 'root'")}},
 	}
 }
 
@@ -132,9 +132,9 @@ func TestAPropagationTakesAnItemBeforeTheRowThatTheItemPassesItsKeysTo(t *testin
 				insert into order_items (id, first_root, second_root) values ('item', 'first', 'second')`)
 			if shared == "graph_nodes" {
 				changeRow(t, database, `insert into graph_nodes (kind, id, attributes, supertag, visibility, state, made_at, made_by, source_event)
-					values ('order_item', 'item', '{"root":"first"}', 'order_item', 'project', 'live', now(), '{"kind":"user","id":"carol"}', 0)`)
+					values ('invented_order_item', 'item', '{"root":"first"}', 'invented_order_item', 'project', 'live', now(), '{"kind":"user","id":"carol"}', 0)`)
 			} else {
-				changeRow(t, database, `insert into order_facts (kind, id, attributes) values ('order_item', 'item', '{"root":"first"}')`)
+				changeRow(t, database, `insert into order_facts (kind, id, attributes) values ('invented_order_item', 'item', '{"root":"first"}')`)
 			}
 			changeRow(t, database, `create function order_gate() returns trigger language plpgsql as $$
 				begin
