@@ -651,8 +651,6 @@ func crossProjectRequest(t *testing.T, handler http.Handler, table []core.ApiRou
 		return send(apitest.SessionRequest, apitest.AttestationBody(apitest.DaemonSessionOf(owned.otherKey), uuid.NewString(), "fail"))
 	case "PUT /issues/{key}/plans/{id}":
 		return send(apitest.SessionRequest, apitest.DefaultPlanBody(apitest.DaemonSessionOf(owned.otherKey), 1))
-	case "POST /issues/{key}/artifacts/{slug}/versions", "POST /projects/{key}/artifacts/{slug}/versions":
-		return send(asAlice, map[string]any{"summary": "A version under another project's key."})
 	}
 	return send(asAlice, testserver.RouteProbeBodyValue(route))
 }

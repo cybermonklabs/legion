@@ -16,7 +16,7 @@ import (
 )
 
 var (
-	guardedEdits = []string{"POST /artifacts/{id}/edits", "POST /issues/{key}/artifacts/{slug}/edits", "POST /projects/{key}/artifacts/{slug}/edits"}
+	guardedEdits = []string{"POST /artifacts/{id}/edits"}
 	guardedAsks  = []string{"POST /asks/{id}/answer", "PUT /asks/{id}/state"}
 )
 

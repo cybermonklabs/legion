@@ -99,7 +99,7 @@ func (w *AtCommitWorld) Claim(t *testing.T, key, session string) {
 
 func (w *AtCommitWorld) Credit(t *testing.T, key, session string) {
 	t.Helper()
-	w.Must(t, http.MethodPost, "/api/v1/issues/"+key+"/artifacts/spec/edits", map[string]any{
+	w.Must(t, http.MethodPost, "/api/v2/artifacts/"+apitest.IssueDocumentID(t, w.Handler, key, "spec")+"/edits", map[string]any{
 		"ops":     []map[string]string{{"op": "insert", "after": "end", "markdown": "A line " + session + " wrote."}},
 		"summary": session + "'s line",
 	}, session)

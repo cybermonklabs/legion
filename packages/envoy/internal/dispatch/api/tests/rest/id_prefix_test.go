@@ -248,7 +248,7 @@ func TestAnAmbiguousPrefixCutsNoCandidateReferenceInHalf(t *testing.T) {
 	for _, route := range []struct{ kind, path string }{
 		{"comment", "/api/v1/comments/c0000003"},
 		{"artifact", "/api/v1/artifacts/f0000003"},
-		{"block", "/api/v1/artifacts/f0000001/blocks/cd34ab12"},
+		{"block", "/api/v2/artifacts/f0000001/blocks/cd34ab12"},
 	} {
 		shared := apitest.DispatchRequest(t, fixture.handler, http.MethodGet, route.path, nil, "alice")
 		if shared.Code != http.StatusConflict {
@@ -359,7 +359,6 @@ func TestAnAmbiguousPrefixListsEachFirstLineTreeOnlyUnderTheHeader(t *testing.T)
 			ids:        [2]string{"cd34ab12e1", "cd34ab12e2"},
 			firstLines: [2]string{"Ship the **block** 1.", "Ship the **block** 2."},
 			paths: []string{
-				"/api/v1/artifacts/f0000001/blocks/cd34ab12",
 				"/api/v2/artifacts/f0000001/blocks/cd34ab12",
 				"/api/v1/references?to=" + url.QueryEscape("dispatch://"+fixture.issue+"/artifact/notes-0-md#b-cd34ab12"),
 				"/api/v2/references?to=" + url.QueryEscape("dispatch://"+fixture.issue+"/artifact/notes-0-md#b-cd34ab12"),
@@ -373,7 +372,6 @@ func TestAnAmbiguousPrefixListsEachFirstLineTreeOnlyUnderTheHeader(t *testing.T)
 			paths: []string{
 				"/api/v1/artifacts/f0000002",
 				"/api/v2/artifacts/f0000002",
-				"/api/v1/artifacts/f0000002/blocks/cd34ab12",
 				"/api/v2/artifacts/f0000002/blocks/cd34ab12",
 				"/api/v1/references/questions?kind=artifact&id=f0000002",
 				"/api/v2/asks?source=artifact:f0000002",
@@ -434,7 +432,7 @@ func TestAnAskIsAnsweredByAnIDPrefix(t *testing.T) {
 }
 
 // TestABlockIDPrefixIsMatchedWithinTheDocumentItsRouteNames: the {block_id} of
-// /api/v1/artifacts/{id}/blocks/{block_id} is resolved among the blocks of the document its
+// /api/v2/artifacts/{id}/blocks/{block_id} is resolved among the blocks of the document its
 // {id} names, which is itself resolved from a prefix first — so a block prefix two of that
 // document's blocks carry is 409 ID_AMBIGUOUS, the same prefix under another document names
 // nothing, and a block id that is no id written short is matched exactly, as it always was.
@@ -454,7 +452,7 @@ func TestABlockIDPrefixIsMatchedWithinTheDocumentItsRouteNames(t *testing.T) {
 	}
 
 	path := func(document, block string) string {
-		return "/api/v1/artifacts/" + document + "/blocks/" + block
+		return "/api/v2/artifacts/" + document + "/blocks/" + block
 	}
 	shared := apitest.DispatchRequest(t, fixture.handler, http.MethodGet, path("f0000001", "ab12cd34"), nil, "alice")
 	if shared.Code != http.StatusConflict {
@@ -483,7 +481,7 @@ func TestABlockIDPrefixIsMatchedWithinTheDocumentItsRouteNames(t *testing.T) {
 }
 
 // TestABlockPrefixUnderAUUIDSpellingTheRouteReadsIsResolvedToo: the {id} of
-// /api/v1/artifacts/{id}/blocks/{block_id} is read with uuid.Parse (ParseArtifactID), which
+// /api/v2/artifacts/{id}/blocks/{block_id} is read with uuid.Parse (ParseArtifactID), which
 // reads `urn:uuid:<uuid>` as the document it names, so the document a block prefix is matched
 // within is read the same way: that spelling answers exactly what the plain id answers - the 409
 // of a prefix two of its blocks carry and the route's own 404 for the one block the live
@@ -500,7 +498,7 @@ func TestABlockPrefixUnderAUUIDSpellingTheRouteReadsIsResolvedToo(t *testing.T) 
 	}
 
 	path := func(document, block string) string {
-		return "/api/v1/artifacts/" + document + "/blocks/" + block
+		return "/api/v2/artifacts/" + document + "/blocks/" + block
 	}
 	for _, prefix := range []string{"ab12cd34", "ab12cd34e"} {
 		plain := apitest.DispatchRequest(t, fixture.handler, http.MethodGet, path(document, prefix), nil, "alice")
