@@ -4,10 +4,12 @@ package store
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgerrcode"
 
+	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/lockwaittest"
 )
@@ -72,44 +74,81 @@ func TestAFollowStoredInTheTableAloneOutlivesIt(t *testing.T) {
 	}
 }
 
-func TestARowWrittenPastTheTriggerGetsItsLinkBeforeTheTableGoes(t *testing.T) {
+func TestEachRowWrittenPastTheTriggerGetsItsLinkBeforeTheTableGoes(t *testing.T) {
 	t.Parallel()
+	const thread = "7c000000-0000-4000-8000-000000000001"
+	rows := []struct {
+		session       string
+		follows       bool
+		event         string
+		linked, wrote string
+		before, after string
+		newest        string
+	}{
+		{session: "followed", follows: true, event: "added", before: "", after: "explicit", newest: "follows 2026-12-01 carol"},
+		{session: "left", event: "removed", before: "", after: "", newest: "left 2026-12-01 carol"},
+		{session: "left since", follows: true, event: "added", linked: "left 2026-12-02", before: "", after: "", newest: "left 2026-12-02 dave"},
+		{session: "turned", event: "removed", linked: "follows 2026-12-01", before: "explicit", after: "", newest: "left 2026-12-01 carol"},
+		{session: "followed again", follows: true, event: "added", linked: "left 2026-11-30", before: "", after: "explicit", newest: "follows 2026-12-01 carol"},
+		{session: "its event is linked", follows: true, event: "added", linked: "follows 2026-11-30", before: "explicit", after: "explicit", newest: "follows 2026-12-01 dispatch-thread-follows"},
+		{session: "its event says left", follows: true, event: "removed", before: "", after: "explicit", newest: "follows 2026-12-01 dispatch-thread-follows"},
+		{session: "no event", follows: true, before: "", after: "explicit", newest: "follows 2026-12-01 dispatch-thread-follows"},
+		{session: "follows and wrote", follows: true, wrote: "2026-12-03", before: "writer", after: "explicit", newest: "follows 2026-12-01 dispatch-thread-follows"},
+		{session: "left and wrote", wrote: "2026-12-03", before: "writer", after: "writer", newest: "left 2026-12-01 dispatch-thread-follows"},
+		{session: "wrote and left", wrote: "2026-11-30", before: "writer", after: "", newest: "left 2026-12-01 dispatch-thread-follows"},
+		{session: strings.Repeat("a", 1025), wrote: "2026-11-30", before: "writer", after: "", newest: "left 2026-12-01 dispatch-thread-follows"},
+	}
 	db := openMigratedTestStore(t, migrationBefore(t, threadFollowsLastLinksVersion))
 	seedFollowedComment(t, db)
-	for _, statement := range []string{
-		`insert into events (issue_key, seq, type, actor, payload, notify, created_at)
-			select 'FLW-1', place, case when follows then 'thread.follower_added' else 'thread.follower_removed' end, '{"kind":"user","id":"carol"}',
-			       jsonb_build_object('comment_id', '7c000000-0000-4000-8000-000000000001', 'session_id', session), false, '2026-12-01Z'
-			from (values (1, 'followed', true), (2, 'left', false), (3, 'left since', true), (4, 'turned', false), (5, 'followed again', true), (6, 'of another time', true)) as told (place, session, follows)`,
-		`insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
-			select 'comment', '7c000000-0000-4000-8000-000000000001', 'followed_by', 'session', session, at::timestamptz, '{"kind":"user","id":"dave"}',
-			       (select id from events where issue_key = 'FLW-1' and seq = place), follows
-			from (values ('left since', '2026-12-02Z', false, 1), ('turned', '2026-12-01Z', true, 1), ('followed again', '2026-11-30Z', false, 1),
-			             ('of another time', '2026-11-30Z', true, 6)) as told (session, at, follows, place)`,
-		`set session_replication_role = replica;
-			insert into comment_thread_follows (comment_id, session_id, follows, since) select id, session, follows, '2026-12-01Z'
-				from comments, (values ('followed', true), ('left', false), ('left since', true), ('turned', false), ('followed again', true), ('of another time', true), ('unexplained', true)) as told (session, follows);
-			reset session_replication_role`,
-	} {
-		changeRow(t, db, statement)
+	changeRow(t, db, `alter table comment_thread_follows disable trigger comment_thread_follows_link`)
+	for index, row := range rows {
+		if row.event != "" {
+			changeRow(t, db, `insert into events (issue_key, seq, type, actor, payload, notify, created_at)
+				values ('FLW-1', $1, 'thread.follower_' || $2, '{"kind":"user","id":"carol"}', jsonb_build_object('comment_id', $3::text, 'session_id', $4::text), false, '2026-12-01Z')`,
+				index+1, row.event, thread, row.session)
+		}
+		if state, at, found := strings.Cut(row.linked, " "); found {
+			changeRow(t, db, `insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event, asserted)
+				select 'comment', $1, 'followed_by', 'session', $2, ($3 || 'Z')::timestamptz, '{"kind":"user","id":"dave"}', case when $4 = 'follows' then id else 0 end, $4 = 'follows' from events where issue_key = 'FLW-1' and seq = $5`,
+				thread, row.session, at, state, index+1)
+		}
+		if row.wrote != "" {
+			changeRow(t, db, `insert into comments (issue_key, author, body, reply_to, created_at)
+				values ('FLW-1', jsonb_build_object('kind', 'session', 'id', $1::text), 'Friday.', $2, ($3 || 'Z')::timestamptz)`, row.session, thread, row.wrote)
+		}
+		changeRow(t, db, `insert into comment_thread_follows (comment_id, session_id, follows, since) values ($1, $2, $3, '2026-12-01Z')`, thread, row.session, row.follows)
 	}
-	const newestLinks = `select string_agg(concat_ws(' ', to_id, case when asserted then 'follows' else 'left' end, who->>'id'), ', ' order by to_id) from (
-		select distinct on (to_id) to_id, asserted, who from graph_tuples where from_kind = 'comment' and kind = 'followed_by' order by to_id, seq desc) newest`
-	before := readText(t, db, newestLinks)
-
-	err := db.MigrateThrough(t.Context(), threadFollowsDroppedVersion)
-	requireRefused(t, err, pgerrcode.ObjectNotInPrerequisiteState, "cannot get one: 2. Nothing changed", "the last links of a table with two rows that cannot get theirs")
-	if rows, links := readText(t, db, `select count(*)::text from comment_thread_follows`), readText(t, db, newestLinks); rows != "7" || links != before {
-		t.Errorf("the migration that stopped left %s rows and the links %q, want all 7 and %q", rows, links, before)
+	const posts = "'{" + thread + "}'::uuid[]"
+	requireListed := func(when, session, want string) {
+		t.Helper()
+		var how string
+		if err := db.Pool.QueryRow(t.Context(), `select coalesce((select reached.how from (`+recipients.Recipients(posts)+`) reached (post, session_id, how)
+			where reached.session_id = $1 and reached.session_id not in (select session_id from (`+recipients.Leaves(posts)+`) gone (post, session_id))), '')`, session).Scan(&how); err != nil {
+			t.Fatal(err)
+		}
+		if how != want {
+			t.Errorf("%s a server lists the session %.20q as %q, want %q", when, session, how, want)
+		}
 	}
-
-	changeRow(t, db, `delete from comment_thread_follows where session_id in ('of another time', 'unexplained')`)
+	for _, row := range rows {
+		requireListed("before the upgrade", row.session, row.before)
+	}
 	if err := db.MigrateThrough(t.Context(), threadFollowsDroppedVersion); err != nil {
 		t.Fatal(err)
 	}
-	const want = "followed follows carol, followed again follows carol, left left carol, left since left dave, of another time follows dave, turned left carol"
-	if got := readText(t, db, newestLinks); got != want {
-		t.Errorf("once the table is gone the newest links say %q, want %q", got, want)
+	for _, row := range rows {
+		requireListed("after the upgrade", row.session, row.after)
+		var newest string
+		var node bool
+		if err := db.Pool.QueryRow(t.Context(), `
+			select concat_ws(' ', case when asserted then 'follows' else 'left' end, (at at time zone 'UTC')::date, who->>'id'),
+			       exists (select from graph_nodes where kind = 'session' and id = $1)
+			  from graph_tuples where from_kind = 'comment' and kind = 'followed_by' and to_id = $1 order by seq desc limit 1`, row.session).Scan(&newest, &node); err != nil {
+			t.Fatalf("read the newest link of the session %.20q: %v", row.session, err)
+		}
+		if made := strings.HasSuffix(newest, "carol") || strings.HasSuffix(newest, "dispatch-thread-follows"); newest != row.newest || node != (made && len(row.session) <= 1024) {
+			t.Errorf("the newest link of the session %.20q says %q, and it has a node: %t; want %q and a node where its id fits one", row.session, newest, node, row.newest)
+		}
 	}
 }
 
@@ -182,7 +221,11 @@ func TestTheTableOfThreadFollowsGoesWhileTheKeyFillRuns(t *testing.T) {
 	db := openMigratedTestStore(t, before)
 	seedContentProjects(t, db)
 	fill := holdKeyFillOf(t, db, RowSecurityClasses, rowSecurityKeyFills())
+	changeRow(t, db, `update key_fill_control set waits_for = E'a migration\na row of comment_thread_follows, (4,5) {}, a reason\na row of comments, (1,2) {}, a reason'`)
 	migrateAbove(t, db, before, threadFollowsDroppedVersion)
+	if got, want := readText(t, db, `select waits_for from key_fill_control`), "a migration\na row of comments, (1,2) {}, a reason"; got != want {
+		t.Errorf("once the table is gone the key fill waits for %q, want %q", got, want)
+	}
 	fill.release()
 	if err := testwait.Receive(t, "the key fill", fill.ended); err != nil {
 		t.Errorf("the key fill beside the drop ends with %v", err)

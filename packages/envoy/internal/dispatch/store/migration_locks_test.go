@@ -114,7 +114,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"events": {"AccessExclusiveLock"},
 		},
 		"20270102035540_comment_thread_follows_last_links": {
-			"key_fills": {"RowExclusiveLock"},
+			"key_fill_control": {"RowExclusiveLock"},
+			"key_fills":        {"RowExclusiveLock"},
 		},
 		"20270102035541_drop_comment_thread_follows": {
 			"comments":               {"AccessExclusiveLock"},

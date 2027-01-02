@@ -280,7 +280,7 @@ func requireDirectStampProject(t *testing.T, name, migrationStamp, lookup, value
 }
 
 func stampsADroppedTable(statement string) bool {
-	return strings.Contains(statement, "answer_agreements_row_security_stamp") || strings.Contains(statement, "comment_thread_follows_row_security_stamp")
+	return slices.ContainsFunc(stampsOfDroppedTables, func(stamp string) bool { return strings.Contains(statement, stamp) })
 }
 
 func generatedStatements(t *testing.T) []string {

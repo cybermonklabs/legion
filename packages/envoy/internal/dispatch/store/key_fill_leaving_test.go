@@ -63,6 +63,7 @@ func TestTheGeneratorRefusesALeaveThatItCannotRender(t *testing.T) {
 			}
 		}},
 		{"message_deliveries", "more steps than one", func(RowSecurityList) {}},
+		{"session_titles", "more steps than one", func(RowSecurityList) {}},
 	} {
 		earlier := cloneRowSecurityClasses(RowSecurityClasses)
 		leave.change(earlier)

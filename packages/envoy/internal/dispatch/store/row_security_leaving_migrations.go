@@ -3,6 +3,7 @@
 package store
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"slices"
@@ -18,7 +19,10 @@ var droppedAfterLeaving = map[string]struct{ like, left string }{
 func withDroppedAfterLeaving(source RowSecurityList) RowSecurityList {
 	classes := cloneRowSecurityClasses(source)
 	for name, dropped := range droppedAfterLeaving {
-		table := classes[dropped.like]
+		table, found := classes[dropped.like]
+		if !found {
+			continue
+		}
 		table.Leaving = dropped.left
 		classes[name] = table
 	}
@@ -53,7 +57,10 @@ func contentLeftThrough(migration string) RowSecurityList {
 
 func refuseLeave(earlier, later RowSecurityList, leaving []string) error {
 	stay := stepsOf(later.keyFills())
-	if steps := slices.DeleteFunc(stepsOf(earlier.keyFills()), func(step string) bool { return slices.Contains(stay, step) }); len(steps) != len(leaving) {
+	fills := slices.DeleteFunc(earlier.keyFills(), func(fill keyFill) bool {
+		return !slices.Contains(leaving, fill.table) && slices.Contains(stay, cmp.Or(fill.progress, fill.table))
+	})
+	if steps := stepsOf(fills); len(steps) != len(leaving) {
 		return fmt.Errorf("row security: %q leave the key fill with more steps than one for each: %q", leaving, steps)
 	}
 	installed := activePropagationTables(earlier)
