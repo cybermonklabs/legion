@@ -87,46 +87,108 @@ func (w *workflowRuntime) readPrimaryReviewAt(ctx context.Context, shown dispatc
 		Actor: current.By.Name(), At: current.At, Seq: seq, Artifact: artifact, Version: *current.Version}, nil
 }
 
-func (w *workflowRuntime) taskGrantPrimaryReview(ctx context.Context, reservation record.SlotReservation, revision int64) (*record.ParkedDecision, error) {
+func (w *workflowRuntime) taskGrantPrimaryReview(ctx context.Context, reservation record.SlotReservation, revision, personResume int64) (*record.ParkedDecision, error) {
 	key := reservation.Issue
 	ref := dispatch.DocumentRef(key, true, "")
-	earlier, err := store.ReadOnly(ctx, w.pool, "read the review a reserved root still owes", func(ctx context.Context, tx pgx.Tx) (*record.ParkedDecision, error) {
+	type owedReview struct {
+		artifact string
+		after    int64
+	}
+	owed, err := store.ReadOnly(ctx, w.pool, "read the review a reserved root still owes", func(ctx context.Context, tx pgx.Tx) (owedReview, error) {
 		root, err := w.records.Issue(ctx, tx, key)
 		if err != nil || root == nil || root.Tree != key || root.Project != reservation.Project || root.StoppedBy != "" ||
 			root.LastDispatchSeq > revision || (root.Status != "todo" && root.Status != "in_progress") {
-			return nil, err
+			return owedReview{}, err
 		}
 		decisions, err := w.records.ParkedDecisions(ctx, tx, key)
 		if err != nil {
-			return nil, err
+			return owedReview{}, err
 		}
 		for _, kept := range decisions {
-			if kept.Issue == key && kept.Ref == ref && kept.Artifact != "" && kept.Seq > 0 && kept.Seq < reservation.Revision &&
+			if kept.Issue != key || kept.Ref != ref {
+				continue
+			}
+			if kept.Artifact != "" && kept.Seq > 0 && kept.Seq < reservation.Revision &&
 				kept.ClaimedBy == 0 && kept.HeldBy.Claim == "" &&
 				(kept.Decision == record.DecisionDesignApproved || kept.Decision == record.DecisionDesignChangesRequested) {
-				return &kept, nil
+				return owedReview{artifact: kept.Artifact, after: kept.Seq}, nil
 			}
+			return owedReview{}, nil
 		}
-		return nil, nil
+		if resumed := root.Readmitted(); personResume <= 0 || resumed == nil || resumed.Seq != personResume {
+			return owedReview{}, nil
+		}
+		gates, err := w.records.GatesOf(ctx, tx, key)
+		if err != nil || len(gates) != 0 {
+			return owedReview{}, err
+		}
+		return owedReview{after: personResume}, nil
 	})
-	if err != nil || earlier == nil {
+	if err != nil || owed.after == 0 {
 		return nil, err
 	}
 	shown, err := w.taskRootIssueAt(ctx, key, reservation.Project, "in_progress", revision)
 	if err != nil {
 		return nil, err
 	}
-	if !shown.HandedOver || shown.PrimaryArtifactID != earlier.Artifact {
+	if !shown.HandedOver || owed.artifact != "" && shown.PrimaryArtifactID != owed.artifact {
 		return nil, nil
 	}
 	review, err := w.readPrimaryReviewAt(ctx, shown)
-	if err != nil || review == nil || review.Seq <= earlier.Seq {
+	if err != nil || review == nil || review.Seq <= owed.after {
 		return nil, err
 	}
 	if review.Seq > reservation.Revision {
 		return nil, fmt.Errorf("the primary review of %s at %d follows the reserved admission revision %d", key, review.Seq, reservation.Revision)
 	}
 	return review, nil
+}
+
+func (w *workflowRuntime) prepareLabelStoppedReview(ctx context.Context, fact intake.DispatchArtifact) (intake.DispatchArtifact, error) {
+	decision := fact.DirectReviewDecision()
+	reader, ok := w.dispatch.(dispatch.WorkflowSnapshotReader)
+	if !ok || w.pool == nil || w.records == nil || decision == "" {
+		return fact, nil
+	}
+	root, err := w.recordOf(ctx, fact.Key)
+	if err != nil || root == nil || root.Key != root.Tree || root.StoppedBy != root.Key ||
+		root.StopSeq <= 0 || root.StopSeq >= fact.Mark.Seq {
+		return fact, err
+	}
+	snapshot, err := reader.WorkflowSnapshot(ctx, root.Key)
+	if dispatch.NoRouteAtV2(err) {
+		return fact, nil
+	}
+	if err != nil {
+		return fact, fmt.Errorf("read the workflow holding %s at review %d: %w", root.Key, fact.Mark.Seq, err)
+	}
+	if snapshot.Issue != root.Key || snapshot.Project != root.Project || snapshot.Revision < fact.Mark.Seq {
+		return fact, fmt.Errorf("the workflow of %s does not confirm %s in %s at review %d", snapshot.Issue, root.Key, root.Project, fact.Mark.Seq)
+	}
+	lifecycle := snapshot.Lifecycle
+	if !snapshot.Open || lifecycle == nil || lifecycle.Holding == nil || lifecycle.Holding.By != root.Key ||
+		lifecycle.HoldSeq != root.StopSeq || lifecycle.Last == nil || lifecycle.Last.Seq != root.StopSeq ||
+		lifecycle.Last.By != root.Key || lifecycle.Last.Cause != "label_removed" {
+		return fact, nil
+	}
+	shown, err := w.taskRootIssueAt(ctx, root.Key, root.Project, snapshot.Status, snapshot.Revision)
+	if err != nil {
+		return fact, err
+	}
+	if shown.HandedOver != snapshot.Labeled {
+		return fact, fmt.Errorf("the workflow and issue reads disagree about the Legion label of %s at revision %d", root.Key, snapshot.Revision)
+	}
+	if shown.PrimaryArtifactID != fact.ArtifactID {
+		return fact, nil
+	}
+	current, err := w.readPrimaryReviewAt(ctx, shown)
+	if err != nil {
+		return fact, err
+	}
+	if primaryReviewMatches(current, fact, decision) {
+		fact.LabelStopSeq = root.StopSeq
+	}
+	return fact, nil
 }
 
 func (w *workflowRuntime) waitingPrimaryReviewIssue(ctx context.Context, fact intake.DispatchArtifact) (*dispatch.Issue, error) {
@@ -161,14 +223,15 @@ func (w *workflowRuntime) waitingPrimaryReviewIssue(ctx context.Context, fact in
 		return nil, nil
 	}
 	current, err := w.readPrimaryReviewAt(ctx, shown)
-	if err != nil || current == nil {
+	if err != nil || !primaryReviewMatches(current, fact, decision) {
 		return nil, err
 	}
-	if current.Decision != decision || current.Seq != fact.Mark.Seq || current.Actor != fact.Actor.Name() ||
-		!current.At.Equal(fact.Mark.At) || current.Version != fact.Version {
-		return nil, nil
-	}
 	return &shown, nil
+}
+
+func primaryReviewMatches(current *record.ParkedDecision, fact intake.DispatchArtifact, decision record.DecisionKind) bool {
+	return current != nil && current.Decision == decision && current.Seq == fact.Mark.Seq && current.Actor == fact.Actor.Name() &&
+		current.At.Equal(fact.Mark.At) && current.Version == fact.Version
 }
 
 func keptJSON(kept *record.KeptDecisions) ([]byte, error) {

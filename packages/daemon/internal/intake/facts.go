@@ -393,6 +393,7 @@ type DispatchArtifact struct {
 
 	StatusChangedSeq int64
 	HandoverStopSeq  int64
+	LabelStopSeq     int64
 
 	DigestOwed     *bool
 	Verdict        *bool
@@ -538,7 +539,7 @@ func (a DispatchArtifact) DirectReviewDecision() record.DecisionKind {
 }
 
 func (a DispatchArtifact) MayQueueHandover() bool {
-	if a.Issue == nil || a.HandoverStopSeq > 0 || !a.PersonApproval() {
+	if a.Issue == nil || a.HandoverStopSeq > 0 || a.LabelStopSeq > 0 || !a.PersonApproval() {
 		return false
 	}
 	view := a.Issue

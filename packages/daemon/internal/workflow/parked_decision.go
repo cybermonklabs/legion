@@ -15,11 +15,21 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 )
 
-func (e *Engine) replaceWaitingPrimaryReview(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact) error {
-	view := fact.Issue
+func (e *Engine) keepUngatedPrimaryReview(ctx context.Context, tx pgx.Tx, fact intake.DispatchArtifact) error {
 	decision := fact.DirectReviewDecision()
+	if decision == "" {
+		return nil
+	}
+	review := record.ParkedDecision{
+		Issue: fact.Key, Ref: dispatch.DocumentRef(fact.Key, true, ""), Decision: decision,
+		Actor: fact.Actor.Name(), At: fact.Mark.At, Seq: fact.Mark.Seq, Artifact: fact.ArtifactID, Version: fact.Version,
+	}
+	if fact.LabelStopSeq > 0 {
+		return e.keepLabelStoppedPrimaryReview(ctx, tx, fact.LabelStopSeq, review)
+	}
+	view := fact.Issue
 	if view == nil || view.Key != fact.Key || view.Status != "todo" || !view.HandedOver ||
-		view.PrimaryArtifactID != fact.ArtifactID || view.LastSeq < fact.Mark.Seq || decision == "" {
+		view.PrimaryArtifactID != fact.ArtifactID || view.LastSeq < fact.Mark.Seq {
 		return nil
 	}
 	root, err := e.recordedRoot(ctx, tx, fact.Key)
@@ -33,31 +43,30 @@ func (e *Engine) replaceWaitingPrimaryReview(ctx context.Context, tx pgx.Tx, fac
 	if err != nil || !waiting {
 		return err
 	}
-	return e.ReplaceUnclaimedPrimaryReview(ctx, tx, record.ParkedDecision{
-		Issue: root.Key, Ref: dispatch.DocumentRef(root.Key, true, ""), Decision: decision,
-		Actor: fact.Actor.Name(), At: fact.Mark.At, Seq: fact.Mark.Seq, Artifact: fact.ArtifactID, Version: fact.Version,
-	})
+	return e.ReplaceUnclaimedPrimaryReview(ctx, tx, review)
+}
+
+func (e *Engine) keepLabelStoppedPrimaryReview(ctx context.Context, tx pgx.Tx, stopSeq int64, review record.ParkedDecision) error {
+	if review.Seq <= stopSeq {
+		return nil
+	}
+	root, err := e.recordedRoot(ctx, tx, review.Issue)
+	if err != nil || root == nil || root.StoppedBy != root.Key || root.StopSeq != stopSeq {
+		return err
+	}
+	if err := e.store.KeepIssue(ctx, tx, *root); err != nil {
+		return err
+	}
+	root, err = e.recordedRoot(ctx, tx, review.Issue)
+	if err != nil || root == nil || root.StoppedBy != review.Issue || root.StopSeq != stopSeq {
+		return err
+	}
+	return e.store.KeepPrimaryReview(ctx, tx, review, true)
 }
 
 // ReplaceUnclaimedPrimaryReview updates a retained review while its root is locked.
 func (e *Engine) ReplaceUnclaimedPrimaryReview(ctx context.Context, tx pgx.Tx, review record.ParkedDecision) error {
-	decisions, _, err := e.store.UnclaimedKept(ctx, tx, review.Issue)
-	if err != nil {
-		return err
-	}
-	for _, kept := range decisions {
-		if kept.Issue != review.Issue || kept.Ref != review.Ref || kept.Artifact != review.Artifact ||
-			kept.Seq <= 0 || kept.Seq >= review.Seq || kept.ClaimedBy != 0 || kept.HeldBy.Claim != "" ||
-			(kept.Decision != record.DecisionDesignApproved && kept.Decision != record.DecisionDesignChangesRequested) {
-			continue
-		}
-		forgotten, err := e.store.ForgetKeptDecisions(ctx, tx, review.Issue, record.KeptDecisions{Decisions: []record.DecisionMark{kept.Mark()}}, 0)
-		if err != nil || len(forgotten.Decisions) != 1 {
-			return err
-		}
-		return e.store.AddParkedDecision(ctx, tx, review)
-	}
-	return nil
+	return e.store.KeepPrimaryReview(ctx, tx, review, false)
 }
 
 func (e *Engine) relayParkedDecision(ctx context.Context, tx pgx.Tx, key, ask string, decision record.ParkedDecision) error {

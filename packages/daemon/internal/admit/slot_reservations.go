@@ -56,7 +56,7 @@ func (a *Admission) ReadTaskGrantChecks(ctx context.Context, reservations []reco
 				read.parent = read.boundParent
 				readings[key] = read
 				if a.taskGrantReview != nil {
-					review, err := a.taskGrantReview(ctx, reservation, grant.revision)
+					review, err := a.taskGrantReview(ctx, reservation, grant.revision, read.personResume)
 					if err != nil {
 						if ctx.Err() != nil {
 							return ctx, ctx.Err()

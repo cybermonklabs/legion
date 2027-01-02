@@ -3,7 +3,9 @@ package daemon
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -21,37 +23,59 @@ import (
 
 func TestCheckedPromotionKeepsACommittedReviewWithoutItsHint(t *testing.T) {
 	t.Parallel()
+	testCheckedPromotionKeepsCommittedReview(t, true)
+}
+
+func TestCheckedPromotionKeepsTheFirstReviewWithoutItsHint(t *testing.T) {
+	t.Parallel()
+	testCheckedPromotionKeepsCommittedReview(t, false)
+}
+
+func testCheckedPromotionKeepsCommittedReview(t *testing.T, priorApproval bool) {
+	t.Helper()
 	r := newEarlierRelease(t)
 	dispatchCallAs(t, r.board.base, http.MethodPatch, "/api/v2/projects/LEGION",
 		map[string]any{"default_repository": "acme/widgets"}, nil, asPerson)
 	root := r.issue(t, "File the audit report", "todo")
 	path := "/api/v2/issues/" + root.Key
 	dispatchCallAs(t, r.board.base, http.MethodPatch, path, map[string]any{"status": "backlog"}, nil, asPerson)
-	approvedSeq := r.approve(t, r.row(t, root.Key))
-	old, err := r.client.Approval(t.Context(), root.PrimaryArtifactID)
-	if err != nil || old.Version == nil || old.At.IsZero() {
-		t.Fatalf("read the person's original approval: %+v, %v", old, err)
+	if priorApproval {
+		r.approve(t, r.row(t, root.Key))
 	}
 	dispatchCallAs(t, r.board.base, http.MethodPatch, path, map[string]any{"status": "todo"}, nil, asPerson)
 	before := r.row(t, root.Key)
+	snapshot, err := r.client.WorkflowSnapshot(t.Context(), root.Key)
+	if err != nil || snapshot.Lifecycle == nil || snapshot.Lifecycle.Resumed == nil || snapshot.Lifecycle.Resumed.Seq != before.LastSeq {
+		t.Fatalf("premise: Dispatch must confirm the person's readmission at %d: %+v, %v", before.LastSeq, snapshot.Lifecycle, err)
+	}
 	pool, records := isolatedOutboxPool(t), record.NewStore()
 	recordOutboxWrites(t, pool)
 	putOutboxIssue(t, pool, records, record.Issue{Key: root.Key, Tree: root.Key, Project: root.Project, Repo: root.ResolvedRepo,
 		Title: root.Title, DefaultBranch: "main", GitHubRepo: root.ResolvedRepo, Phase: phase.Admitted,
 		OwnState: record.IssueAdmitted, Generation: 2, Status: "todo", DispatchStatus: "todo", Rank: root.Rank,
-		LastDispatchSeq: before.LastSeq, HandedOver: true})
+		LastDispatchSeq: before.LastSeq, HandedOver: true, ReadmittedGeneration: 2, ReadmittedSeq: before.LastSeq})
 	ref := dispatch.DocumentRef(root.Key, true, "")
-	if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
-		return records.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: root.Key, Ref: ref, Decision: record.DecisionDesignApproved,
-			Actor: old.By.Name(), At: old.At, Seq: approvedSeq, Artifact: root.PrimaryArtifactID, Version: *old.Version})
-	}); err != nil {
-		t.Fatalf("keep the standing approval while the root waits: %v", err)
+	state, decision := "approved", record.DecisionDesignApproved
+	if priorApproval {
+		old, err := r.client.Approval(t.Context(), root.PrimaryArtifactID)
+		if err != nil || old.Version == nil || old.At.IsZero() {
+			t.Fatalf("read the person's original approval: %+v, %v", old, err)
+		}
+		if err := store.Transact(t.Context(), pool, func(ctx context.Context, tx pgx.Tx) error {
+			return records.AddParkedDecision(ctx, tx, record.ParkedDecision{Issue: root.Key, Ref: ref, Decision: record.DecisionDesignApproved,
+				Actor: old.By.Name(), At: old.At, Seq: old.Seq, Artifact: root.PrimaryArtifactID, Version: *old.Version})
+		}); err != nil {
+			t.Fatalf("keep the standing approval while the root waits: %v", err)
+		}
+		state, decision = "changes_requested", record.DecisionDesignChangesRequested
+		dispatchCallAs(t, r.board.base, http.MethodPost, "/api/v2/artifacts/"+root.PrimaryArtifactID+"/reviews",
+			map[string]any{"state": state, "reason": "Identify who checked the records."}, nil, asPerson)
+	} else {
+		r.approve(t, r.row(t, root.Key))
 	}
-	dispatchCallAs(t, r.board.base, http.MethodPost, "/api/v2/artifacts/"+root.PrimaryArtifactID+"/reviews",
-		map[string]any{"state": "changes_requested", "reason": "Identify who checked the records."}, nil, asPerson)
 	shown := r.row(t, root.Key)
 	current, err := r.client.Approval(t.Context(), root.PrimaryArtifactID)
-	if err != nil || current.State != "changes_requested" || current.Version == nil || current.Seq <= approvedSeq || current.Seq > shown.LastSeq {
+	if err != nil || current.State != state || current.Version == nil || current.Seq <= before.LastSeq || current.Seq > shown.LastSeq {
 		t.Fatalf("premise: the new review must commit through the checked revision %d: %+v, %v", shown.LastSeq, current, err)
 	}
 	if local := readIssue(t, pool, root.Key); local.LastDispatchSeq >= current.Seq {
@@ -99,13 +123,17 @@ func TestCheckedPromotionKeepsACommittedReviewWithoutItsHint(t *testing.T) {
 	if err := json.Unmarshal([]byte(starts[0]), &start); err != nil {
 		t.Fatal(err)
 	}
-	if start.Generation != 2 || start.Kept == nil || len(start.Kept.Decisions) != 1 {
+	if start.Generation != 2 || start.Kept == nil || len(start.Kept.Decisions) != 1 || priorApproval && start.Kept.Approved != 0 {
 		t.Fatalf("the readmitted root's first architect must get the one standing review: %+v", start)
 	}
 	got := start.Kept.Decisions[0]
-	if got.Issue != root.Key || got.Decision != record.DecisionDesignChangesRequested || got.Seq != current.Seq ||
+	if got.Issue != root.Key || got.Decision != decision || got.Seq != current.Seq ||
 		!got.At.Equal(current.At) || got.Actor != current.By.Name() || got.Version != *current.Version ||
 		got.Ref != ref || got.Artifact != root.PrimaryArtifactID {
-		t.Fatalf("the first architect got %+v, want the committed changes request at %d", got, current.Seq)
+		t.Fatalf("the first architect got %+v, want the committed %s at %d", got, state, current.Seq)
+	}
+	named := fmt.Sprintf("%s (%s by %s)", ref, decision, current.By.Name())
+	if !strings.Contains(start.Task, named) {
+		t.Fatalf("the architect's task did not name the committed review: %q", start.Task)
 	}
 }

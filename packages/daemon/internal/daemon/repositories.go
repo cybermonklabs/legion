@@ -1748,7 +1748,7 @@ func (w *workflowRuntime) prepareArtifact(ctx context.Context, fact intake.Dispa
 		return fact, nil
 	}
 	if !fact.PersonApproval() {
-		return fact, nil
+		return w.prepareLabelStoppedReview(ctx, fact)
 	}
 	project, _, _ := strings.Cut(fact.Key, "-")
 	parked, err := w.dispatch.ParkedLabelled(ctx, project)
@@ -1759,6 +1759,8 @@ func (w *workflowRuntime) prepareArtifact(ctx context.Context, fact intake.Dispa
 	if listed := slices.IndexFunc(parked, func(issue dispatch.IssueSummary) bool { return issue.Key == fact.Key }); listed >= 0 {
 		issue := parked[listed].Issue()
 		fact.Issue = &issue
+	} else {
+		return w.prepareLabelStoppedReview(ctx, fact)
 	}
 	if !fact.NeedsEventLog() {
 		return fact, nil

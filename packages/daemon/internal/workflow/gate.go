@@ -552,7 +552,7 @@ func (e *Engine) dispatchArtifact(ctx context.Context, tx pgx.Tx, fact intake.Di
 		return intake.Result{}, err
 	}
 	if !slices.ContainsFunc(gates, func(gate record.DesignGate) bool { return gate.Issue == fact.Key }) {
-		if err := e.replaceWaitingPrimaryReview(ctx, tx, fact); err != nil {
+		if err := e.keepUngatedPrimaryReview(ctx, tx, fact); err != nil {
 			return intake.Result{}, err
 		}
 	}
