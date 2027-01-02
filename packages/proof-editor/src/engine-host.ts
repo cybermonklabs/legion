@@ -20,7 +20,7 @@ export type EngineRequest =
   | { readonly op: "read"; readonly markdown: string }
   | { readonly op: "write"; readonly doc: DocumentJSON }
   | { readonly op: "upload"; readonly parts: readonly UploadPart[] }
-  | { readonly op: "edit"; readonly part: EditPart };
+  | { readonly op: "edit"; readonly parts: readonly EditPart[] };
 
 export interface WrittenPart {
   readonly markdown: string;
@@ -269,7 +269,7 @@ export class EngineHost {
       case "upload":
         return { parts: request.parts.map((part) => this.upload(part, step)), steps };
       case "edit":
-        return { parts: [this.edit(request.part, step)], steps };
+        return { parts: request.parts.map((part) => this.edit(part, step)), steps };
     }
   }
 }

@@ -14,7 +14,7 @@ import (
 )
 
 func main() {
-	mode := flag.String("mode", "paragraph", "paragraph, pieces")
+	mode := flag.String("mode", "paragraph", "paragraph, batches, pieces")
 	sizes := flag.String("sizes", "2000,10000,27000,50000,100000,640000", "paragraph sizes in bytes")
 	around := flag.Int("document", 1<<20, "document size in bytes")
 	count := flag.Int("n", 200, "changes for each case")
@@ -35,6 +35,17 @@ func main() {
 				bytes, err := strconv.Atoi(size)
 				check(err)
 				measureParagraph(engine, plan, bytes, *around, *count)
+			}
+		}
+	case "batches":
+		engine.Close()
+		one := newEngine(mdengine.Config{Instances: 1, HeapLimit: 512 << 20, Clock: true})
+		defer one.Close()
+		four := newEngine(mdengine.Config{Instances: 4, HeapLimit: 512 << 20, Clock: true})
+		defer four.Close()
+		for _, plan := range []bool{false, true} {
+			for _, changes := range []int{20, 60} {
+				measureBatches(one, four, plan, changes, *around, *count)
 			}
 		}
 	case "pieces":

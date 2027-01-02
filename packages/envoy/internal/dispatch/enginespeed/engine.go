@@ -23,7 +23,6 @@ type request struct {
 	Op       string          `json:"op"`
 	Markdown string          `json:"markdown,omitempty"`
 	Doc      json.RawMessage `json:"doc,omitempty"`
-	Part     *part           `json:"part,omitempty"`
 	Parts    []part          `json:"parts,omitempty"`
 }
 
