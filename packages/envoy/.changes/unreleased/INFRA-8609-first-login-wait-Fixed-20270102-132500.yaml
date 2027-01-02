@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Where a pod asks the secrets broker for its session's login just before the daemon has registered the session, it asks again after 1, 2, 4 and 8 seconds, and no longer only after 15 seconds. Until that login, an agent on Envoy's native path gets no mail, and a message to its session is refused.
+time: 2027-01-02T13:18:29Z
+custom:
+  Issue: INFRA-8609
