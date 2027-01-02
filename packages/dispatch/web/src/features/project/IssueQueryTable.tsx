@@ -13,7 +13,6 @@ import {
   useDataTable,
 } from "../../components/DataTable";
 import { IssueRow } from "../../components/list/IssueRow";
-import { issuePriority } from "../../components/list/issue-priority";
 import { StatusGlyph } from "../../components/list/status";
 import { Pill } from "../../components/Pill";
 import { QueryError } from "../../components/QueryError";
