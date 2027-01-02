@@ -106,7 +106,6 @@ func (s *Server) refuseGatedStepsWriter(r *http.Request, actor model.Actor, proj
 	if writer.ProvesProjectDaemon(project) {
 		return nil
 	}
-	core.DropKeyedAnswer(r.Context())
 	return core.Errorf(apicode.StepWriter,
 		"only the Legion daemon of project %s writes its gated steps: session %s, on its own broker token that names the project and holds %s",
 		project, core.LegionDaemonSessionPrefix+project, model.ScopeLegionStatus)
