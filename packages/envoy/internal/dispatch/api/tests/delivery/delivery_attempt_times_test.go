@@ -800,7 +800,7 @@ func TestAFailedAttemptServesItsTwoTimes(t *testing.T) {
 		requireTimes(t, "the message", world.ReadNow(t, messageAt+takenMessage), takenMessage, takes, 1, attemptTimesLeftOut)
 	})
 	t.Run("an attempt with no intent", func(t *testing.T) {
-		exec(t, `delete from delivery_intents where post_id = any($1::uuid[])`, refused)
+		exec(t, storetest.LeaveTheQueueSQL+`where comment_id = any($1::uuid[])`, refused)
 		requireTimes(t, "the comment", world.ReadNow(t, commentAt+comment), comment, refuses, 1, attemptTimesLeftOut)
 		for _, message := range []string{refusedMessage, refusedCopy} {
 			requireTimes(t, "the message", world.ReadNow(t, messageAt+message), message, refuses, 1, attemptTimesLeftOut)
@@ -858,9 +858,9 @@ func TestAnOvertakenMentionSaysWhetherItMayHaveBeenDelivered(t *testing.T) {
 				t.Fatalf("retry the mention: status=%d body=%s", retried.Code, retried.Body.String())
 			}
 			exec(t, `update comment_deliveries set state = 'sent', envelope_id = 'envelope-later' where comment_id = $1 and attempt = 2`, comment)
-			exec(t, `delete from delivery_intents where post_id = $1 and attempt = 2`, comment)
+			exec(t, storetest.LeaveTheQueueSQL+`where comment_id = $1 and attempt = 2`, comment)
 			if row.noIntent {
-				exec(t, `delete from delivery_intents where post_id = $1`, comment)
+				exec(t, storetest.LeaveTheQueueSQL+`where comment_id = $1`, comment)
 			}
 			if row.swept {
 				exec(t, `update comment_deliveries set claimed_at = null where comment_id = $1 and attempt = 1`, comment)

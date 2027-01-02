@@ -1861,13 +1861,15 @@ The post comes before the attempt because a Stop of a session locks its posts fi
 
 - A write of an attempt takes its lock in a statement of its own.
   A statement that waits for a row reads that row anew and every other row as it was before the wait, so a lock inside the write would judge what the holder left by the old rows.
+  Only the renewal of a claim locks by its own update (`attempts.Renew`): what must still hold after a wait, the attempt's state and its claim, stands on the attempt's own row.
   In the opening of a write that takes its turn, `LockRows` only tries the lock and the opening runs again, so the end of a kept copy holds no issue while it waits for an attempt.
 
 - The key fill writes an attempt without its lock.
   It writes the access keys and, for an error from before `error_author`, the author of the error, and a write of `attempts` decides none of them (`TestTheKeyFillWritesOnlyTheKeysOfAnAttempt`).
   The triggers pass none of these columns on, so the fill of an attempt writes neither `delivery_intents` nor `kept_delivery_expiries` (`TestTheKeysOfAnAttemptWriteNoOldTable`).
 
-- A write that takes several attempts locks them all first, and then writes each in a statement of its own.
+- A write that takes several attempts locks them all first.
+  It then writes the attempts of one post in one statement, and attempts of several posts each in a statement of its own.
   At the commit, each change of a column that a list of comments can show writes the issue's row of `comment_watermarks` (`comment_deliveries_watermark`), in an order that the order of the attempts does not decide.
   So a write that changes such columns of attempts of several issues also holds the lock of each issue, or it writes one attempt for each commit, as the renewal of claims does (`attempts.Renew`).
   A write of the `send_*` columns alone writes no such row.
@@ -1878,7 +1880,7 @@ The post comes before the attempt because a Stop of a session locks its posts fi
 ## The sending on the attempt's row
 
 The `send_*` columns of `comment_deliveries` hold what an attempt's row in `delivery_intents` holds, and `send_ended_envelopes` holds what `kept_delivery_expiries` says of its copies.
-The release that added them keeps both tables for the build before it, and triggers pass each write of one side on to the other in the same transaction (`20270102071000_attempt_in_one_row_functions`).
+The first release that reads and writes them keeps both tables for the build before it, and triggers pass each write of one side on to the other in the same transaction (`20270102102000_attempt_in_one_row_functions`).
 Both tables have left the key fill (`Leaving` in `RowSecurityClasses`), so the release that drops them also deletes their two rows of `key_fills`.
 The attempt and its rows in both tables keep the keys that the post had when they were written, also after the post's document has moved to another project.
 

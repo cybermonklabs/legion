@@ -15,7 +15,7 @@ const (
 	waitingPost, waitingMessage = "7c000000-0000-4000-8000-0000000000e1", "7c000000-0000-4000-8000-0000000000e2"
 	waitingDocument             = "7c000000-0000-4000-8000-0000000000e3"
 
-	oldQueueLeavesVersion = 20270102071300
+	oldQueueLeavesVersion = 20270102102300
 )
 
 var oldQueueTables = []string{"delivery_intents", "kept_delivery_expiries"}

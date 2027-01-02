@@ -90,4 +90,5 @@
 20270102034108_person_nodes_from_records.up.sql
 20270102034109_person_nodes_note_tie_no_delivery.up.sql
 20270102040756_search_write_tables_closed.up.sql
-20270102071010_attempt_in_one_row.up.sql
+20270102101000_attempt_send_columns.up.sql
+20270102102010_attempt_in_one_row.up.sql

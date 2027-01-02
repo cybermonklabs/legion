@@ -53,7 +53,9 @@ const (
 	// that then record its owners one by one (settleAndRecord). It bounds the one read a turn
 	// starts with too (readPriorSends): a holder that waits longer sends nothing meanwhile, so it
 	// gives the turn up. The ends of a batch's refused copies (endUntakenSends) have it once
-	// together, before the batch's record has it.
+	// together, before the batch's record has it. The cursor of a reader of answers waits a minute
+	// for a copy's row that lands after its event was sent (sessionanswers.lateRowWait), which holds
+	// while this bound stays well below that.
 	recordTimeout = 5 * time.Second
 	// claimTimeout bounds the expiry pass's claim (claimExpiredCopies), which runs outside the
 	// pass's own context so that one ending mid-statement cannot leave its rows claimed for the
@@ -2162,12 +2164,10 @@ func targetedMessage(event model.Event) bool {
 }
 
 func intentCommentOf(intents []eventIntent) string {
-	for _, one := range intents {
-		if one.intent.PostKind == model.IntentPostComment {
-			return one.intent.PostID
-		}
+	if len(intents) == 0 {
+		return ""
 	}
-	return ""
+	return intents[0].intent.PostID
 }
 
 func intentTargetsOf(intents []eventIntent) []string {

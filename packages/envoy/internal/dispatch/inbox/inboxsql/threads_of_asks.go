@@ -1,5 +1,7 @@
 package inboxsql
 
+import "github.com/sjawhar/envoy/internal/dispatch/attempts"
+
 // CommentColumns is the comments select list scanComment reads, in scan order.
 const CommentColumns = `id::text, issue_key, artifact_id::text, author, body, anchor, reply_to::text, ask_id::text, turn, resolved, resolved_by, resolved_at, edited_at, suggestion, created_at, replies_to_block, answers::text, deleted_at, deleted_by, direct_session_id, broadcast_id::text, moved, note`
 
@@ -32,16 +34,9 @@ const AskReplyChains = `
 		from replies
 		order by thread_id, created_at, id`
 
-// CommentDeliveryColumns is the comment_deliveries select list scanCommentDelivery reads, in
-// scan order. Keep CommentMentionColumns and the scope arm in scopedCommentSideTablesQuery
-// aligned with it.
-const CommentDeliveryColumns = `comment_id::text, target, attempt, delivery, session_id, envelope_id, duplicate, state, error, ` +
-	`resolve_error, reply_id::text, created_at, requested_by, accepted_at, accepted_as, withdrawn_at, urgency, ` +
-	`connected_only is not null, command_outcome, queues_unknown_session`
-
 // CommentMentionColumns is the comment_mentions select list that CommentSideTables unions
-// with CommentDeliveryColumns. It must list the same columns in the same order and types as
-// CommentDeliveryColumns, a typed null where a mention has no value: a column it lacks fails the
+// with attempts.Columns. It must list the same columns in the same order and types as
+// attempts.Columns, a typed null where a mention has no value: a column it lacks fails the
 // union, and a column out of place is read as another. scanCommentSideTables reads a mention's
 // comment id, target, delivery, resolved session id and the time an edit added it by their places in
 // this list.
@@ -60,13 +55,13 @@ const CommentSideTablesAtCut = commentSideTables + ` and ` + CommentMentionAtCut
 // CommentSideTables reads the mentions and the delivery attempts of the comments $1 names, in
 // one statement. Both tables can have rows without a match in the other. Keep them separate so an
 // attempt neither duplicates a mention nor needs one to be returned: an attempt's row selects
-// CommentDeliveryColumns and a mention's CommentMentionColumns, and each ends with its kind, the
+// attempts.Columns and a mention's CommentMentionColumns, and each ends with its kind, the
 // column named mention, false for an attempt and true for a mention, which scanCommentSideTables
 // finds by that name.
 const CommentSideTables = commentSideTables + commentSideTablesOrder
 
 const commentSideTables = `
-	select ` + CommentDeliveryColumns + `, false as mention
+	select ` + attempts.Columns + `, false as mention
 	from comment_deliveries
 	where comment_id = any($1::uuid[])
 	union all

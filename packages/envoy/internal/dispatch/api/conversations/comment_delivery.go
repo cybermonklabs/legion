@@ -72,7 +72,7 @@ func (s *Server) claimCommentDeliveryAttempt(
 	`, stored.ID, target.Target).Scan(&claimed.mentionMode); err != nil {
 		return claimedCommentDelivery{}, err
 	}
-	if claimed.attempt, _, err = attempts.OpenNext(ctx, tx, attempts.Next{
+	if claimed.attempt, err = attempts.OpenNext(ctx, tx, attempts.Next{
 		PostID: stored.ID, Target: target.Target, Delivery: target.Delivery, RequestedBy: actor,
 		QueuesUnknownSession: comment.AnswerTarget != nil && *comment.AnswerTarget == target.Target,
 	}); err != nil {

@@ -205,8 +205,8 @@ func TestReleaseOneSendsAtOnceWhatAnOlderProcessOpened(t *testing.T) {
 	if _, err := rig.database.Pool.Exec(ctx, `update event_delivery_state set published_at = now() where id = $1`, *intent.EventID); err != nil {
 		t.Fatalf("publish the message's event: %v", err)
 	}
-	if _, failed, fenced := box.relayDueIntents(ctx, unfenced{}); failed || fenced {
-		t.Fatalf("the pass failed=%v fenced=%v", failed, fenced)
+	if pass := box.relayDueIntents(ctx, unfenced{}); pass.failed || pass.fenced {
+		t.Fatalf("the pass failed=%v fenced=%v", pass.failed, pass.fenced)
 	}
 	if sends := listener.sendsUnder(intent.DedupeID); len(sends) != 1 || sends[0].answered != sendStored {
 		t.Errorf("the pass sent %v under the message's key %s, want one stored send", sends, intent.DedupeID)
@@ -261,8 +261,8 @@ func TestAnAttemptWithTwoRowsInTheOldQueueIsSentOnce(t *testing.T) {
 			}
 			seedExec(t, rig.database, "the message's event as published", `update event_delivery_state set published_at = now() where id = $1`, *first.EventID)
 			for range 2 {
-				if _, failed, fenced := box.relayDueIntents(ctx, unfenced{}); failed || fenced {
-					t.Fatalf("the intent pass failed=%v fenced=%v", failed, fenced)
+				if pass := box.relayDueIntents(ctx, unfenced{}); pass.failed || pass.fenced {
+					t.Fatalf("the intent pass failed=%v fenced=%v", pass.failed, pass.fenced)
 				}
 			}
 			if settled := intentByID(t, rig.database, first.ID); settled.State != model.IntentSent {

@@ -115,6 +115,9 @@ func TestTheRenewalLeavesAClaimThatIsNotItsOwnAnyMore(t *testing.T) {
 		{"another process took the publisher's hold", func(t *testing.T, database *store.Store, _ string) {
 			holdRow(t, database, uuid.New())
 		}},
+		{"the publisher's hold ended", func(t *testing.T, database *store.Store, _ string) {
+			seedExec(t, database, "the end of the hold", `update duty_holds set expires_at = now() where name = $1`, publisherHold)
+		}},
 		{"another relay claimed the attempt", func(t *testing.T, database *store.Store, post string) {
 			seedExec(t, database, "the claim of another relay", `update comment_deliveries set claimed_at = now() where comment_id = $1`, post)
 		}},

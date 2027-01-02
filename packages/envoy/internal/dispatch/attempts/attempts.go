@@ -11,8 +11,9 @@
 //  4. the right to send (duty_holds)
 //
 // The caller takes the first two before it calls this package, and the last one right before its commit. Each write
-// locks its attempts first, in a statement of its own, so that it reads what the holder before it left. A write of
-// several attempts is one statement for each, since at the commit an attempt's write also writes its issue's row of
+// locks its attempts first, in a statement of its own, so that it reads what the holder before it left. Only Renew locks
+// by its own update. A write of several attempts locks them all and then writes those of one post in one statement, and
+// those of several posts each in its own: at the commit an attempt's write also writes its issue's row of
 // comment_watermarks, and one statement over two issues can wait in a circle with another.
 //
 // The columns whose names start with send_ are the queue's. An attempt is in the queue once send_key is set, and waits
@@ -34,20 +35,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// Columns is the select list of an attempt, in the order in which Scan reads it.
+// Columns is the select list of an attempt, in the order in which Scan reads it. inboxsql.CommentMentionColumns and the scope
+// arm of conversationkit's scopedCommentSideTablesQuery stand in one union with it, so they list the same columns.
 const Columns = `comment_id::text, target, attempt, delivery, session_id, envelope_id, duplicate, state, error, ` +
 	`resolve_error, reply_id::text, created_at, requested_by, accepted_at, accepted_as, withdrawn_at, urgency, ` +
 	`connected_only is not null, command_outcome, queues_unknown_session`
-
-// ColumnsOf is Columns over the attempt that a statement names row, for a statement whose other tables share a column
-// name with it.
-func ColumnsOf(row string) string {
-	return row + `.comment_id::text, ` + row + `.target, ` + row + `.attempt, ` + row + `.delivery, ` + row + `.session_id, ` +
-		row + `.envelope_id, ` + row + `.duplicate, ` + row + `.state, ` + row + `.error, ` + row + `.resolve_error, ` +
-		row + `.reply_id::text, ` + row + `.created_at, ` + row + `.requested_by, ` + row + `.accepted_at, ` +
-		row + `.accepted_as, ` + row + `.withdrawn_at, ` + row + `.urgency, ` + row + `.connected_only is not null, ` +
-		row + `.command_outcome, ` + row + `.queues_unknown_session`
-}
 
 // Scan reads an attempt that a statement selected by Columns, and after it the columns that extra points at.
 func Scan(row pgx.Row, extra ...any) (model.CommentDelivery, error) {
@@ -77,10 +69,20 @@ func KeyOf(intent model.DeliveryIntent) Key {
 	return Key{PostID: intent.PostID, Target: intent.Target, Number: intent.Attempt}
 }
 
-// Wait names the end of the attempt's sending in the notice that the relay sends with it, which a request waits for. The
-// function delivery_attempt_wait_key of the database gives the same text.
+// Wait is the attempt in one text, for the requests that wait for the end of its sending and for the log. The function
+// delivery_attempt_wait_key of the database gives the same.
 func (k Key) Wait() string {
-	return k.PostID + ":" + strconv.Itoa(k.Number) + ":" + fmt.Sprintf("%x", md5.Sum([]byte(k.Target)))
+	return k.PostID + ":" + strconv.Itoa(k.Number) + ":" + hash(k.Target)
+}
+
+// Notice is what model.DeliverySettledChannel says of the attempt that wait names. Every login of the database can listen
+// there, so it is a hash, which names neither the post nor how often it was sent.
+func Notice(wait string) string {
+	return hash(wait)
+}
+
+func hash(text string) string {
+	return fmt.Sprintf("%x", md5.Sum([]byte(text)))
 }
 
 // Hold is the right to send: the row of duty_holds called Name, while Holder holds it.

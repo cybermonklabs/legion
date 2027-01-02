@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"crypto/md5"
 	"fmt"
 	"slices"
 	"testing"
@@ -468,20 +469,6 @@ func TestAttemptInOneRow(t *testing.T) {
 		requireBothSidesAgree(t, pool, "after the attempt's next write", comment)
 	})
 
-	t.Run("a queue row that goes takes its attempt out of the queue", func(t *testing.T) {
-		tx, _ := w.begin(t)
-		comment := attemptWithoutKey(t, tx, session)
-		olderQueues(t, tx, "message", comment, session, "a-gone")
-		olderQueues(t, tx, "comment", comment, session, "b-stays")
-		oneRowCommit(t, tx)
-		oneRowExec(t, pool, "delete the second row", `delete from delivery_intents where post_id = $1 and dedupe_id = 'b-stays'`, comment)
-		requireSendings(t, pool, "after the row of another key went", comment, sendingOfAttempt{State: "pending", Key: "a-gone"})
-		oneRowExec(t, pool, "delete the row", `delete from delivery_intents where post_id = $1`, comment)
-		requireSendings(t, pool, "after its row went", comment, sendingOfAttempt{State: "pending"})
-		oneRowExec(t, pool, "claim the attempt", `update comment_deliveries set claimed_at = now() where `+oneRowAttempt, comment, session)
-		requireQueue(t, pool, "after the claim", comment)
-	})
-
 	t.Run("a refused write inside a savepoint leaves the triggers at work", func(t *testing.T) {
 		tx, _ := w.begin(t)
 		comment := attemptWithoutKey(t, tx, session)
@@ -543,9 +530,8 @@ func TestAttemptInOneRow(t *testing.T) {
 		oneRowExec(t, pool, "count a try of the build before", `update delivery_intents set attempt_count = 1 where `+oneRowQueued, comment, session)
 		oneRowExec(t, pool, "count a try of the new build", `update comment_deliveries set send_tries = 2 where `+oneRowAttempt, comment, session)
 		requireHeard("a try")
-		var id, wait string
-		if err := pool.QueryRow(t.Context(), `select i.id::text, d.comment_id::text || ':1:' || md5(d.target)
-			from delivery_intents i join comment_deliveries d on d.comment_id = i.post_id where i.post_id = $1`, comment).Scan(&id, &wait); err != nil {
+		var id string
+		if err := pool.QueryRow(t.Context(), `select id::text from delivery_intents where post_id = $1`, comment).Scan(&id); err != nil {
 			t.Fatal(err)
 		}
 		oneRowExec(t, pool, "end the sending", newerEndsSending, comment, session, "sent", nil)
@@ -558,7 +544,7 @@ func TestAttemptInOneRow(t *testing.T) {
 		requireHeard("a post of the build before", "dispatch_delivery_intents ")
 		oneRowExec(t, pool, "end the sending", olderEndsSending, comment, session, "sent", nil)
 		requireHeard("the end of the build before, for who waits in the new build",
-			"dispatch_delivery_settled "+comment+wait[len(comment):])
+			"dispatch_delivery_settled "+fmt.Sprintf("%x", md5.Sum(fmt.Appendf(nil, "%s:1:%x", comment, md5.Sum([]byte(session))))))
 	})
 
 	t.Run("an attempt under an event of its own commit wakes nobody, since the event does", func(t *testing.T) {

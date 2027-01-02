@@ -23,7 +23,7 @@ const BEFORE_THE_RELEASE = [
 const OF_THE_RELEASE = [
   "20261230200003_comment_deliveries_acts.up.sql",
   "20261230200016_comments_moved.up.sql",
-  "20270102071010_attempt_in_one_row.up.sql",
+  "20270102101000_attempt_send_columns.up.sql",
 ];
 
 export const RELEASE_AT = "2026-12-28T10:00:00.000Z";

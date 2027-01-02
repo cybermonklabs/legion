@@ -50,8 +50,8 @@ func TestAnAttemptThatIsNotInTheQueueIsNotSent(t *testing.T) {
 			} else {
 				seedExec(t, rig.database, "the events as published", `update event_delivery_state set published_at = now() where id = any($1::bigint[])`,
 					[]int64{event.ID, *control.EventID})
-				if _, failed, fenced := box.relayDueIntents(t.Context(), unfenced{}); failed || fenced {
-					t.Fatalf("the intent pass failed=%v fenced=%v", failed, fenced)
+				if pass := box.relayDueIntents(t.Context(), unfenced{}); pass.failed || pass.fenced {
+					t.Fatalf("the intent pass failed=%v fenced=%v", pass.failed, pass.fenced)
 				}
 			}
 			if sends := listener.sendsUnder(control.DedupeID); len(sends) != 1 || sends[0].answered != sendStored {
@@ -89,8 +89,8 @@ func TestTheClaimOfAStoppedSenderHoldsNoPostBack(t *testing.T) {
 				update comment_deliveries set claimed_at = now() where comment_id = $1 and attempt = 1`, post)
 			box := holding(t, rig.deps(t))
 			for range 2 {
-				if _, failed, fenced := box.relayDueIntents(t.Context(), unfenced{}); failed || fenced {
-					t.Fatalf("the intent pass failed=%v fenced=%v", failed, fenced)
+				if pass := box.relayDueIntents(t.Context(), unfenced{}); pass.failed || pass.fenced {
+					t.Fatalf("the intent pass failed=%v fenced=%v", pass.failed, pass.fenced)
 				}
 				if sends := listener.sendsUnder(intent.DedupeID); len(sends) != 1 || sends[0].answered != sendStored {
 					t.Fatalf("the relay's sends = %v, want one stored send", sends)
@@ -135,9 +135,8 @@ func TestAnAttemptThatTheBatchAndThePassReachAtOnceIsSentOnce(t *testing.T) {
 			pass := func() <-chan error {
 				done := make(chan error, 1)
 				go func() {
-					_, failed, fenced := box.relayDueIntents(t.Context(), unfenced{})
-					if failed || fenced {
-						done <- fmt.Errorf("the intent pass failed=%v fenced=%v", failed, fenced)
+					if pass := box.relayDueIntents(t.Context(), unfenced{}); pass.failed || pass.fenced {
+						done <- fmt.Errorf("the intent pass failed=%v fenced=%v", pass.failed, pass.fenced)
 						return
 					}
 					done <- nil

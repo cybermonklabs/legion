@@ -327,8 +327,8 @@ func TestAnEventIsNotTimedWhenItsRetryIsSentBeforeItsRecord(t *testing.T) {
 	if attempt := createdAttempt(t, "the mention's Retry", answer); attempt != 2 {
 		t.Fatalf("the Retry opened attempt %d, want 2", attempt)
 	}
-	if _, failed, fenced := outbox.relayDueIntents(ctx, unfenced{}); failed || fenced {
-		t.Fatalf("the intent pass failed (%t) or was fenced (%t)", failed, fenced)
+	if pass := outbox.relayDueIntents(ctx, unfenced{}); pass.failed || pass.fenced {
+		t.Fatalf("the intent pass failed (%t) or was fenced (%t)", pass.failed, pass.fenced)
 	}
 	created := eventOfPost(t, rig.database, "comment.created", comment)
 	retry := intentsOfPost(t, rig.database, comment)[1]

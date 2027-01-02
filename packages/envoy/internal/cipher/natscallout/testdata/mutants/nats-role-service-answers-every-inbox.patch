@@ -12,7 +12,7 @@
 # must fail: TestTheRoleServiceAnswersOnNoOtherInboxOfACaller/as-answered/operator-inbox
 --- a/packages/envoy/natsgrant/role.go
 +++ b/packages/envoy/natsgrant/role.go
-@@ -46,11 +46,11 @@
+@@ -48,11 +48,11 @@
  		Publish: []string{
  			native.RolePassSubject,
  			native.RolePassReadSubject,
@@ -26,6 +26,6 @@
 +			ReplyRoot + "." + native.RoleCallerDispatch + ".*.>",
 +			ReplyRoot + "." + native.RoleCallerDaemon + ".*.>",
 +			ReplyRoot + "." + native.RoleCallerOperator + ".*.>",
+ 			native.SessionLivePrefix + "*.*",
  			LoginSubject,
  		},
- 		Subscribe: subscribe,

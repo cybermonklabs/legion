@@ -91,17 +91,17 @@ type Resolution struct {
 
 // Resolve claims the attempt again and stores to on it. The attempt is not held, and nothing is stored, where it has an
 // outcome, its sending ended or its post is deleted.
-func Resolve(ctx context.Context, tx pgx.Tx, attempt Key, to Resolution) (resolved model.CommentDelivery, claimedAt time.Time, held bool, err error) {
-	resolved, err = writeAttempt(ctx, tx, attempt, []any{&claimedAt}, `
+func Resolve(ctx context.Context, tx pgx.Tx, attempt Key, to Resolution) (resolved model.CommentDelivery, held bool, err error) {
+	resolved, err = writeAttempt(ctx, tx, attempt, nil, `
 		update comment_deliveries
 		set claimed_at = now(), delivery = $4, session_id = case when $7 then $5 else coalesce(session_id, $5) end, resolve_error = $6
 		where `+openHere+`
 		  and exists (select 1 from comments post where post.id = $1 and post.deleted_at is null)
-		returning `+Columns+`, claimed_at`, to.Delivery, to.SessionID, to.ResolveError, to.NamesExactly)
+		returning `+Columns, to.Delivery, to.SessionID, to.ResolveError, to.NamesExactly)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return model.CommentDelivery{}, time.Time{}, false, nil
+		return model.CommentDelivery{}, false, nil
 	}
-	return resolved, claimedAt, err == nil, err
+	return resolved, err == nil, err
 }
 
 // UndoResolution puts back the resolution that the attempt had in before, where it still has the one of resolved and no
@@ -126,14 +126,15 @@ type Try struct {
 
 // BeginTry marks the attempt right before a send, so that a relay after this one knows that the send may have begun.
 // before is what the attempt kept when the relay claimed it. The mark has its cause, its holder and its holder's epoch
-// from during, whose time is the database's. ok is false, and the relay sends nothing, where the attempt has an outcome,
+// from during, whose time is the database's at this write, so a wait for the attempt is not part of the time in which a
+// failed send is tried again. ok is false, and the relay sends nothing, where the attempt has an outcome,
 // its sending ended, or another relay tried it first since.
 func BeginTry(ctx context.Context, tx pgx.Tx, attempt Key, before, during Tried) (try Try, ok bool, err error) {
 	try = Try{before: before, Changed: before.FirstTriedAt == nil || !same(before.LastError, during.LastError) ||
 		!same(before.Holder, during.Holder) || !same(before.HolderEpoch, during.HolderEpoch)}
 	err = writeRow(ctx, tx, attempt, func(row pgx.Row) error { return row.Scan(&try.FirstTriedAt) }, `
 		update comment_deliveries
-		set send_first_tried_at = coalesce(send_first_tried_at, now()), send_last_error = $5, send_holder = $6, send_holder_epoch = $7
+		set send_first_tried_at = coalesce(send_first_tried_at, statement_timestamp()), send_last_error = $5, send_holder = $6, send_holder_epoch = $7
 		where `+openHere+` and send_first_tried_at is not distinct from $4::timestamptz
 		returning send_first_tried_at`,
 		before.FirstTriedAt, during.LastError, during.Holder, during.HolderEpoch)
@@ -258,32 +259,27 @@ type Ending struct {
 	EndedBefore bool
 }
 
-// QueueEnd ends the attempt's sending, tells the requests that wait for it, and has ended say whether this end was the
-// one. An attempt that is not in the queue, or whose sending ended before, keeps what it has.
-func QueueEnd(b *store.WriteBatch, attempt Key, end Ending, ended *bool) {
-	queueWrite(b, attempt, "end the sending of the attempt", `
-		update comment_deliveries
-		set send_ended_at = now(), send_outcome = $4, send_last_error = $5, send_next_try_at = null,
-		    send_receipt_event_id = coalesce($6, send_receipt_event_id)
-		where `+waitsHere, end.Outcome, end.LastError, end.ReceiptID,
-	).Exec(func(tag pgconn.CommandTag) error {
-		*ended = tag.RowsAffected() > 0
-		return nil
-	})
-	b.Queue("tell the requests that wait for the attempt's sending", `select pg_notify($1, $2)`, model.DeliverySettledChannel, attempt.Wait())
-	if end.EndedBefore && end.Outcome == model.IntentFailed {
-		b.Queue("mark the post whose attempt failed before its sending ended", `
-			select comment_list_mark(post.issue_key, post.artifact_id, post.id) from comments post
-			where post.id = $1 and exists (
-			    select 1 from comment_deliveries where `+thisAttempt+` and send_ended_at = now())`,
-			attempt.PostID, attempt.Target, attempt.Number)
-	}
-}
-
-// End is QueueEnd in a trip of its own.
+// End ends the attempt's sending, tells the requests that wait for it, and answers whether this end was the one. An
+// attempt that is not in the queue, or whose sending ended before, keeps what it has.
 func End(ctx context.Context, tx pgx.Tx, attempt Key, end Ending) (ended bool, err error) {
 	err = store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		QueueEnd(b, attempt, end, &ended)
+		queueWrite(b, attempt, "end the sending of the attempt", `
+			update comment_deliveries
+			set send_ended_at = now(), send_outcome = $4, send_last_error = $5, send_next_try_at = null,
+			    send_receipt_event_id = coalesce($6, send_receipt_event_id)
+			where `+waitsHere, end.Outcome, end.LastError, end.ReceiptID,
+		).Exec(func(tag pgconn.CommandTag) error {
+			ended = tag.RowsAffected() > 0
+			return nil
+		})
+		b.Queue("tell the requests that wait for the attempt's sending", `select pg_notify($1, $2)`, model.DeliverySettledChannel, Notice(attempt.Wait()))
+		if end.EndedBefore && end.Outcome == model.IntentFailed {
+			b.Queue("mark the post whose attempt failed before its sending ended", `
+				select comment_list_mark(post.issue_key, post.artifact_id, post.id) from comments post
+				where post.id = $1 and exists (
+				    select 1 from comment_deliveries where `+thisAttempt+` and send_ended_at = now())`,
+				attempt.PostID, attempt.Target, attempt.Number)
+		}
 		return nil
 	})
 	return ended, err

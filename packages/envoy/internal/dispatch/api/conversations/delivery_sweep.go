@@ -17,7 +17,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph"
 	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -139,7 +138,7 @@ func (s *Server) SettleSupersededMentions(ctx context.Context) error {
 			return core.ErrSweepCutoff
 		}
 		rows, err := s.Deps.Store.Pool.Query(ctx, `
-			select `+inboxsql.CommentDeliveryColumns+`
+			select `+attempts.Columns+`
 			from comment_deliveries d
 			where `+supersededCommentAttempt+`
 			order by d.created_at
@@ -149,7 +148,7 @@ func (s *Server) SettleSupersededMentions(ctx context.Context) error {
 			return fmt.Errorf("read the superseded comment mention attempts: %w", err)
 		}
 		overtaken, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (model.CommentDelivery, error) {
-			return conversationkit.ScanCommentDelivery(row)
+			return attempts.Scan(row)
 		})
 		if err != nil {
 			return fmt.Errorf("read the superseded comment mention attempts: %w", err)

@@ -103,13 +103,16 @@ func matchesExactly(t *testing.T, what string, listed []string, matches func(nam
 	}
 }
 
-// programFiles are the Go files of packages/envoy that the server or one of its commands is built from.
+// programFiles are the Go files of packages/envoy that the server or one of its commands is built from, and the SQL that
+// those embed. The migrations are not among them: they make the tables and the triggers between them.
 func programFiles(t *testing.T) map[string][]byte {
 	t.Helper()
 	const root = "../../.."
 	files := map[string][]byte{}
 	if err := filepath.WalkDir(root, func(at string, found fs.DirEntry, err error) error {
-		if err != nil || found.IsDir() || !strings.HasSuffix(at, ".go") || strings.HasSuffix(at, "_test.go") {
+		program := strings.HasSuffix(at, ".go") && !strings.HasSuffix(at, "_test.go") ||
+			strings.HasSuffix(at, ".sql") && path.Base(path.Dir(filepath.ToSlash(at))) != "migrations"
+		if err != nil || found.IsDir() || !program {
 			return err
 		}
 		name, err := filepath.Rel(root, at)
@@ -130,6 +133,6 @@ func programFiles(t *testing.T) map[string][]byte {
 
 func servesTests(name string) bool {
 	return slices.ContainsFunc(strings.Split(path.Dir(name), "/"), func(directory string) bool {
-		return directory == "apitest" || directory == "storetest"
+		return directory == "apitest" || directory == "storetest" || directory == "refstest" || directory == "testdata"
 	})
 }

@@ -3,7 +3,8 @@
 # or of the release that <commit> pins as the previous one, where that is newer.
 #
 # Production skips releases, so the newest one can be a build that it never runs.
-# A change that can only stand beside a newer release pins that release, once production runs it.
+# A change that can only stand beside a newer release pins that release, and merges once the pull request that moves
+# production to it has merged, because the rollback floor keeps production from skipping it.
 #
 # Usage: bash .github/actions/setup-bazel/day-old-release.sh <commit>, in the checkout that holds it
 set -euo pipefail

@@ -47,15 +47,14 @@ func TestAPassReadsOnBehindAFullBatchThatWaits(t *testing.T) {
 	seedQueuedBeside(t, rig.database, held, "s-held-", batchSize)
 
 	outbox := holding(t, rig.deps(t))
-	again, failed, fenced := outbox.relayDueIntents(ctx, unfenced{})
-	if !again || failed || fenced {
-		t.Errorf("the pass that sent T-2's mention answered again=%t failed=%t fenced=%t, want it due again alone", again, failed, fenced)
+	if pass := outbox.relayDueIntents(ctx, unfenced{}); pass != (intentPassEnd{settled: true}) {
+		t.Errorf("the pass that sent T-2's mention ended as %+v, want it settled alone", pass)
 	}
 	if sends := listener.allSends(); len(sends) != 1 || sends[0].session != free {
 		t.Errorf("the listener took %v, want T-2's mention alone, from behind the %d that wait", sends, batchSize+1)
 	}
-	if again, failed, fenced = outbox.relayDueIntents(ctx, unfenced{}); again || failed || fenced {
-		t.Errorf("the pass that can settle nothing answered again=%t failed=%t fenced=%t, want none", again, failed, fenced)
+	if pass := outbox.relayDueIntents(ctx, unfenced{}); pass != (intentPassEnd{}) {
+		t.Errorf("the pass that can settle nothing ended as %+v, want nothing to have happened", pass)
 	}
 	var waiting int
 	if err := rig.database.Pool.QueryRow(ctx, `
@@ -143,8 +142,8 @@ func TestAPassThatReadsOnKeepsASessionsOrder(t *testing.T) {
 				return relay(ctx, intent, turn, fence)
 			}
 			outbox := holding(t, deps)
-			if _, failed, fenced := outbox.relayDueIntents(ctx, unfenced{}); failed != row.relayFails || fenced {
-				t.Fatalf("the pass that read on answered failed=%t fenced=%t, want failed=%t", failed, fenced, row.relayFails)
+			if pass := outbox.relayDueIntents(ctx, unfenced{}); pass.failed != row.relayFails || pass.fenced {
+				t.Fatalf("the pass that read on answered failed=%t fenced=%t, want failed=%t", pass.failed, pass.fenced, row.relayFails)
 			}
 			if !passed {
 				t.Fatal("the pass did not read on behind its full first read")
@@ -152,9 +151,9 @@ func TestAPassThatReadsOnKeepsASessionsOrder(t *testing.T) {
 			if sends := listener.allSends(); len(sends) != 0 {
 				t.Errorf("the listener took %v from the pass that read on, want none: s-both's first mention goes before its second", sends)
 			}
-			seedExec(t, rig.database, "the end of the batch that waited", `delete from delivery_intents where event_id = $1`, *waiting.EventID)
-			if _, failed, fenced := outbox.relayDueIntents(ctx, unfenced{}); failed || fenced {
-				t.Fatalf("the next pass answered failed=%t fenced=%t", failed, fenced)
+			seedExec(t, rig.database, "the end of the batch that waited", storetest.LeaveTheQueueSQL+`where send_event_id = $1`, *waiting.EventID)
+			if pass := outbox.relayDueIntents(ctx, unfenced{}); pass.failed || pass.fenced {
+				t.Fatalf("the next pass answered failed=%t fenced=%t", pass.failed, pass.fenced)
 			}
 			rig.requireSentInOrder(t, both, []model.DeliveryIntent{first, second})
 		})
