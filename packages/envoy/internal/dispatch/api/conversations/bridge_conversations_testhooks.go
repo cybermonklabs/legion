@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 
 	"github.com/sjawhar/envoy/listenerwire"
 )
@@ -17,7 +18,7 @@ var AgentCommentRootsForTest = agentCommentRoots
 
 type AgentConversationMessageForTest = agentConversationMessage
 
-type AgentInterruptNoAnswerResponseForTest = agentInterruptNoAnswerResponse
+type AgentInterruptNoAnswerResponseForTest = model.AgentInterruptNoAnswerResponse
 
 func AgentMessageV2AgentConversationMessageForTest(v *agentMessageV2) agentConversationMessage {
 	return v.agentConversationMessage

@@ -18,9 +18,9 @@ var AcceptedVersionNameForTest = acceptedVersionName
 
 type AgentConversationReadForTest = agentConversationRead
 
-type AgentInterruptInputForTest = agentInterruptInput
+type AgentInterruptInputForTest = agents.AgentInterruptInput
 
-type AgentInterruptResponseForTest = agentInterruptResponse
+type AgentInterruptResponseForTest = agents.AgentInterruptResponse
 
 type AgentMessageV2ForTest = agentMessageV2
 

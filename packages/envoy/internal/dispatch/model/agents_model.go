@@ -12,6 +12,13 @@ const HeldRecordUnsaved = "record_unsaved"
 // of PATCH /api/v2/agents/{session_id}), and that the lists of agents and their states show.
 var HeldMessageReasons = []string{HeldRecordUnsaved}
 
+// AgentInterruptNoAnswerResponse is the refusal of a stop that its session did not answer.
+type AgentInterruptNoAnswerResponse struct {
+	Code  string `json:"code" enum:"AGENT_NO_ANSWER"`
+	Error string `json:"error"`
+	Cause string `json:"cause,omitempty" enum:"no_responder,timeout,unreadable"`
+}
+
 // HeldMessages is what a session reported it holds because its own message records do not answer
 // (PATCH /api/v2/agents/{session_id}): how many, and why. A count of 0 holds nothing and has no
 // reason.

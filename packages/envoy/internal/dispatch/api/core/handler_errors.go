@@ -265,6 +265,13 @@ func (s *Server) WriteHandlerError(w http.ResponseWriter, r *http.Request, err e
 		})
 		return
 	}
+	var noAnswer AgentNoAnswerError
+	if errors.As(err, &noAnswer) {
+		WriteBody(w, r, apicode.AgentNoAnswer, 0, func(name string) any {
+			return model.AgentInterruptNoAnswerResponse{Code: name, Error: noAnswer.Message, Cause: noAnswer.Cause}
+		})
+		return
+	}
 	if docs.IsTransactionSchemaChanged(err) {
 		WriteError(w, r, apicode.DocServiceUnavailable, docs.ErrServiceUnavailable.Error())
 		return

@@ -19,5 +19,5 @@ agents.AgentChangeInput actor.proven none
 agents.AgentChangeInput actor.service none
 agents.AgentChangeInput held_messages.count none
 agents.AgentChangeInput held_messages.reason none
-conversations.agentInterruptInput turn_id none
+agents.AgentInterruptInput turn_id none
 path agents/{session_id} none

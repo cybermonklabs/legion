@@ -29,6 +29,7 @@ var ListCheckIns = routing.Declare(Operations, routing.Operation[CheckInsInput, 
 			"is 400 INVALID_SESSION_ID.",
 	},
 	Policy: routing.Policy{
+		Versions:  routing.OnlyV2,
 		Resource:  "check-ins",
 		Kind:      routing.KindReport,
 		Caller:    routing.Caller{Kind: routing.CallerNamedSession, NativeSessionID: true},

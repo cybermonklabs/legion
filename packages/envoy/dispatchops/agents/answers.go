@@ -70,6 +70,7 @@ var ListAnswers = routing.Declare(Operations, routing.Operation[AnswersInput, An
 			"This route returns full pages and takes no after cursor. " + AnswersReadAccess,
 	},
 	Policy: routing.Policy{
+		Versions:     routing.OnlyV2,
 		Resource:     "answers",
 		Kind:         routing.KindCollection,
 		TimeFields:   []string{"at"},

@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/dispatchops/agents"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/agentstream"
 	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
@@ -25,23 +26,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/poolguard"
 )
-
-type agentInterruptInput struct {
-	TurnID string `json:"turn_id" required:"true"`
-}
-
-type agentInterruptResponse struct {
-	TurnID    string                  `json:"turn_id"`
-	Outcome   agentstream.StopOutcome `json:"outcome" enum:"stopped,nothing_to_stop,cannot_stop"`
-	Withdrawn *[]string               `json:"withdrawn,omitempty"`
-	Reason    string                  `json:"reason,omitempty"`
-}
-
-type agentInterruptNoAnswerResponse struct {
-	Code  string `json:"code" enum:"AGENT_NO_ANSWER"`
-	Error string `json:"error"`
-	Cause string `json:"cause,omitempty" enum:"no_responder,timeout,unreadable"`
-}
 
 const stopAnswerWait = time.Duration(contracts.AgentStreamInterruptAnswerMS) * time.Millisecond
 
@@ -84,27 +68,23 @@ func (p *PressTime) wait(ctx context.Context) (time.Time, error) {
 	return p.at, nil
 }
 
-func (s *Server) replayAgentInterrupt(w http.ResponseWriter, r *http.Request, point core.InterruptRecovery, _ []byte) {
-	if _, ok := s.ActingPerson(w, r); !ok {
-		return
+func (s *Server) replayAgentInterrupt(ctx context.Context, request *routing.Request, point core.InterruptRecovery) (*agents.InterruptAnswer, error) {
+	if _, err := request.Callers.Person(); err != nil {
+		return nil, err
 	}
-	conversationkit.PartialWriteRecipients(r.Context())
+	conversationkit.PartialWriteRecipients(ctx)
 	press := &PressTime{done: make(chan struct{}), at: point.PressedAt}
 	close(press.done)
-	ctx := core.OutlivingTheClient(r)
+	ctx = core.OutlivingTheClientIn(ctx)
 	write, cancelWrite := s.Clock().WithTimeout(store.WithoutTurnRequest(ctx), (&apiaccess.Server{Server: s.Server}).KeyedRunLimit())
 	defer cancelWrite()
 	withdrawn, _, err := s.recordWithdrawals(write, point.Actor, point.SessionID, point.TurnID, point.Withdrawn, press, true)
-	s.answerStop(ctx, w, r, point.SessionID, func() {
-		if err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		routing.WriteJSON(w, http.StatusOK, agentInterruptResponse{TurnID: point.TurnID, Outcome: agentstream.Stopped, Withdrawn: &withdrawn})
-	})
+	return s.answerStop(ctx, request.Writer(), point.SessionID, agents.AgentInterruptResponse{
+		TurnID: point.TurnID, Outcome: agentstream.Stopped, Withdrawn: &withdrawn,
+	}, err)
 }
 
-func (s *Server) keepWithdrawals(ctx context.Context, recovery core.RecoveryHandle[core.InterruptRecovery], stop core.InterruptRecovery, press *PressTime) error {
+func (s *Server) keepWithdrawals(ctx context.Context, stop core.InterruptRecovery, press *PressTime) error {
 	if _, keyed := ctx.Value(core.RequestKeyClaimKey{}).(core.RequestKeyClaim); !keyed || len(stop.Withdrawn) == 0 {
 		return nil
 	}
@@ -112,65 +92,59 @@ func (s *Server) keepWithdrawals(ctx context.Context, recovery core.RecoveryHand
 	if stop.PressedAt, err = press.wait(ctx); err != nil {
 		return err
 	}
-	return core.InterruptPoint{RecoveryHandle: recovery}.Keep(ctx, s.Server, stop)
+	return core.InterruptPoint{}.Keep(ctx, s.Server, stop)
 }
 
-func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request, recovery core.RecoveryHandle[core.InterruptRecovery]) {
+func (s *Server) interruptAgent(ctx context.Context, in *agents.InterruptInput) (*agents.InterruptAnswer, error) {
 	clock := s.Clock()
 	started := clock.Now()
-	actor, ok := s.ActingPerson(w, r)
-	if !ok {
-		return
+	person, err := in.Callers().Person()
+	if err != nil {
+		return nil, err
 	}
-	ctx := core.OutlivingTheClient(r)
-	sessionID, problem := core.AgentStreamSessionID(r.PathValue("session_id"))
+	actor := person.(model.Actor)
+	sessionID, problem := core.AgentStreamSessionID(in.SessionID)
 	if problem == "" && len(sessionID) != 36 {
 		problem = "session_id must be a session uuid"
 	}
 	if problem != "" {
-		core.WriteError(w, r, apicode.SessionIDInput, problem)
-		return
+		return nil, core.Errorf(apicode.SessionIDInput, "%s", problem)
 	}
-	input := core.V2Body[agentInterruptInput](r)
-	if !agentstream.ValidTurnID(input.TurnID) {
-		core.WriteError(w, r, apicode.InterruptInput, fmt.Sprintf("turn_id must contain 1 to %d characters", contracts.AgentStreamTurnIDChars))
-		return
+	turnID := in.Body.TurnID
+	if !agentstream.ValidTurnID(turnID) {
+		return nil, core.Errorf(apicode.InterruptInput, "turn_id must contain 1 to %d characters", contracts.AgentStreamTurnIDChars)
 	}
-	apiform.WarnLoneCR(r.Context(), "turn_id", input.TurnID)
+	apiform.WarnLoneCR(ctx, "turn_id", turnID)
 	if s.Deps.AgentStream == nil {
-		core.WriteError(w, r, apicode.StreamUnavailable, "no agent stream relay is configured")
-		return
+		return nil, core.Errorf(apicode.StreamUnavailable, "no agent stream relay is configured")
 	}
-	_, seen, err := s.SeesAgent(r.Context(), w, sessionID)
+	request, _ := routing.RequestOf(ctx)
+	w := request.Writer()
+	_, seen, err := s.SeesAgent(ctx, w, sessionID)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
 	if !seen {
-		writeAgentInterruptNoAnswer(w, r, noStopResponder, "no_responder")
-		return
+		return nil, errNoStopResponder
 	}
 
 	logged, admitted := s.Detached.Reserve()
 	if !admitted {
-		s.WriteHandlerError(w, r, core.ErrShuttingDown)
-		return
+		return nil, core.ErrShuttingDown
 	}
 	defer logged.Release()
-	if err := s.BeforeOutsideWrite(ctx); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+	outliving := core.OutlivingTheClientIn(ctx)
+	if err := s.BeforeOutsideWrite(outliving); err != nil {
+		return nil, err
 	}
 	deadline := clock.Now().Add(stopAnswerWait)
-	press, admitted := s.ReadPressTime(ctx, deadline)
+	press, admitted := s.ReadPressTime(outliving, deadline)
 	if !admitted {
-		s.WriteHandlerError(w, r, core.ErrShuttingDown)
-		return
+		return nil, core.ErrShuttingDown
 	}
-	frame, err := s.WaitForAgentStop(ctx, actor, sessionID, input.TurnID, started, deadline, press)
+	frame, err := s.WaitForAgentStop(outliving, actor, sessionID, turnID, started, deadline, press)
 	if errors.Is(err, core.ErrShuttingDown) {
-		s.WriteHandlerError(w, r, err)
-		return
+		return nil, err
 	}
 	elapsed := clock.Now().Sub(started)
 
@@ -178,64 +152,58 @@ func (s *Server) createAgentInterrupt(w http.ResponseWriter, r *http.Request, re
 	var counts withdrawalCounts
 	var recordError bool
 	defer func() {
-		logCtx := core.DetachedFrom(ctx)
-		core.GoReserved(ctx, logged, func() {
-			s.logAgentStop(logCtx, "dispatch: agent stop", actor, sessionID, input.TurnID, outcome, cause, elapsed, counts, recordError)
+		logCtx := core.DetachedFrom(outliving)
+		core.GoReserved(outliving, logged, func() {
+			s.logAgentStop(logCtx, "dispatch: agent stop", actor, sessionID, turnID, outcome, cause, elapsed, counts, recordError)
 		})
 	}()
+	response := agents.AgentInterruptResponse{TurnID: turnID}
 	switch {
 	case errors.Is(err, agentstream.ErrNoResponder):
-		cause = "no_responder"
-		s.answerStop(ctx, w, r, sessionID, func() { writeAgentInterruptNoAnswer(w, r, noStopResponder, cause) })
-		return
+		cause = errNoStopResponder.Cause
+		return s.answerStop(outliving, w, sessionID, response, errNoStopResponder)
 	case errors.Is(err, agentstream.ErrNoAnswer), errors.Is(err, context.DeadlineExceeded):
 		cause = "timeout"
-		core.OutsideWriteMayStand(ctx)
-		s.answerStop(ctx, w, r, sessionID, func() {
-			writeAgentInterruptNoAnswer(w, r, "the session did not answer the stop request in time. The turn may still stop.", cause)
+		core.OutsideWriteMayStand(outliving)
+		return s.answerStop(outliving, w, sessionID, response, core.AgentNoAnswerError{
+			Message: "the session did not answer the stop request in time. The turn may still stop.", Cause: cause,
 		})
-		return
 	case err != nil:
 		cause = "transport"
-		s.answerStop(ctx, w, r, sessionID, func() {
-			core.WriteError(w, r, apicode.StreamUnavailable, "the agent stream relay could not request a stop")
-		})
-		return
+		return s.answerStop(outliving, w, sessionID, response, core.Errorf(apicode.StreamUnavailable, "the agent stream relay could not request a stop"))
 	}
 	answer, valid := agentstream.ParseInterruptAnswer(frame)
 	if !valid {
 		cause = "unreadable"
-		core.OutsideWriteMayStand(ctx)
-		s.answerStop(ctx, w, r, sessionID, func() {
-			writeAgentInterruptNoAnswer(w, r, "the session returned an invalid stop answer", cause)
-		})
-		return
+		core.OutsideWriteMayStand(outliving)
+		return s.answerStop(outliving, w, sessionID, response, core.AgentNoAnswerError{Message: "the session returned an invalid stop answer", Cause: cause})
 	}
-	conversationkit.PartialWriteRecipients(r.Context())
+	conversationkit.PartialWriteRecipients(ctx)
 	outcome = string(answer.Outcome)
-	response := agentInterruptResponse{TurnID: input.TurnID, Outcome: answer.Outcome, Reason: answer.Reason}
+	response.Outcome, response.Reason = answer.Outcome, answer.Reason
 	if answer.Outcome == agentstream.Stopped {
-		core.OutsideWriteMayStand(ctx)
+		core.OutsideWriteMayStand(outliving)
 		ids := validWithdrawalIDs(answer.Withdrawn)
-		write, cancelWrite := clock.WithTimeout(store.WithoutTurnRequest(ctx), (&apiaccess.Server{Server: s.Server}).KeyedRunLimit())
+		write, cancelWrite := clock.WithTimeout(store.WithoutTurnRequest(outliving), (&apiaccess.Server{Server: s.Server}).KeyedRunLimit())
 		defer cancelWrite()
-		if err := s.keepWithdrawals(write, recovery, core.InterruptRecovery{Actor: actor, SessionID: sessionID, TurnID: input.TurnID, Withdrawn: ids}, press); err != nil {
+		if err := s.keepWithdrawals(write, core.InterruptRecovery{Actor: actor, SessionID: sessionID, TurnID: turnID, Withdrawn: ids}, press); err != nil {
 			s.Log().Warn("dispatch: a stop's withdrawals were not kept for a retry", "session", sessionID, "error", docs.LoggedFault(err))
 		}
 		var withdrawn []string
-		withdrawn, counts, err = s.recordWithdrawals(write, actor, sessionID, input.TurnID, ids, press, false)
+		withdrawn, counts, err = s.recordWithdrawals(write, actor, sessionID, turnID, ids, press, false)
 		if err != nil {
 			recordError = true
-			s.answerStop(ctx, w, r, sessionID, func() { s.WriteHandlerError(w, r, err) })
-			return
+			return s.answerStop(outliving, w, sessionID, response, err)
 		}
 		counts.skipped += len(answer.Withdrawn) - len(ids)
 		response.Withdrawn = &withdrawn
 	}
-	s.answerStop(ctx, w, r, sessionID, func() { routing.WriteJSON(w, http.StatusOK, response) })
+	return s.answerStop(outliving, w, sessionID, response, nil)
 }
 
-func (s *Server) answerStop(ctx context.Context, w http.ResponseWriter, r *http.Request, sessionID string, answer func()) {
+// answerStop answers response, or refusal where there is one, to a caller who may still see the session
+// after the wait for its answer.
+func (s *Server) answerStop(ctx context.Context, w http.ResponseWriter, sessionID string, response agents.AgentInterruptResponse, refusal error) (*agents.InterruptAnswer, error) {
 	ctx, _, err := s.ViewerAfterWait(ctx)
 	var seen bool
 	if err == nil {
@@ -243,21 +211,16 @@ func (s *Server) answerStop(ctx context.Context, w http.ResponseWriter, r *http.
 	}
 	switch {
 	case err != nil:
-		s.WriteHandlerError(w, r, err)
+		return nil, err
 	case !seen:
-		writeAgentInterruptNoAnswer(w, r, noStopResponder, "no_responder")
-	default:
-		answer()
+		return nil, errNoStopResponder
+	case refusal != nil:
+		return nil, refusal
 	}
+	return &agents.InterruptAnswer{Body: response}, nil
 }
 
-const noStopResponder = "no session is listening for the stop request"
-
-func writeAgentInterruptNoAnswer(w http.ResponseWriter, r *http.Request, message, cause string) {
-	core.WriteBody(w, r, apicode.AgentNoAnswer, 0, func(name string) any {
-		return agentInterruptNoAnswerResponse{Code: name, Error: message, Cause: cause}
-	})
-}
+var errNoStopResponder = core.AgentNoAnswerError{Message: "no session is listening for the stop request", Cause: "no_responder"}
 
 func agentWriter(actor model.Actor) string {
 	if actor.Act != nil {

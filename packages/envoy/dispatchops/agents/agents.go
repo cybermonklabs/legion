@@ -1,5 +1,6 @@
 // Package agents declares the operations of one agent's session: the change of what its own program
-// reports, and the reads of what people wrote to it and of the check-ins that name it. Packages
+// reports, the stop of its turn, and the reads of what people wrote to it and of the check-ins that name
+// it. Packages
 // conversations and checkins of internal/dispatch/api hold the handlers (AgentOperations of each) and the
 // statements.
 package agents
@@ -19,7 +20,7 @@ import (
 )
 
 // Operations is the module's set.
-var Operations = routing.NewSet("agents", routing.Policy{Versions: routing.OnlyV2})
+var Operations = routing.NewSet("agents", routing.Policy{})
 
 var (
 	sessionIDMalformed    = apicode.Refusal{Condition: apicode.SessionIDMalformed, Code: apicode.InvalidSessionID}
@@ -47,6 +48,7 @@ var Change = routing.Declare(Operations, routing.Operation[ChangeInput, ChangeAn
 			"session's use and which this change never makes: send it again.",
 	},
 	Policy: routing.Policy{
+		Versions:    routing.OnlyV2,
 		Resource:    "agents",
 		Kind:        routing.KindItem,
 		Key:         "{session_id}",

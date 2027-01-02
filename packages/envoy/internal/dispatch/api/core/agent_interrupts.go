@@ -9,6 +9,14 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
+// AgentNoAnswerError refuses a stop that its session did not answer, with the cause that the refusal names.
+type AgentNoAnswerError struct {
+	Message string `json:"-" dispatch:"private"`
+	Cause   string `json:"-" dispatch:"private"`
+}
+
+func (refusal AgentNoAnswerError) Error() string { return refusal.Message }
+
 // InterruptRecovery is a stop that its session answered: what it withdrew, and whose press it was.
 type InterruptRecovery struct {
 	Actor     model.Actor `json:"actor"`

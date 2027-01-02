@@ -14,12 +14,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/texttrees"
 )
 
-// AgentOperations binds the change of an agent's session and the read of what people wrote to it to
-// handlers that run on the server that server answers.
+// AgentOperations binds the change of an agent's session, the stop of its turn and the read of what
+// people wrote to it to handlers that run on the server that server answers.
 func AgentOperations(server func() *core.Server) []routing.Binding {
 	handle := agentHandlers{server}
 	return []routing.Binding{
 		routing.Bind(agents.Change, handle.change, routing.Hooks{}),
+		routing.Bind(agents.Interrupt, handle.interrupt, routing.Hooks{
+			Recovery: routing.Recover(handle.repeatedInterrupt, routing.ReplaysLost),
+		}),
 		routing.Bind(agents.ListAnswers, handle.answers, routing.Hooks{}),
 	}
 }
@@ -36,6 +39,14 @@ func (h agentHandlers) change(ctx context.Context, in *agents.ChangeInput) (*age
 		return nil, err
 	}
 	return &agents.ChangeAnswer{Body: agents.AgentSettingResponse{Outcome: "set", HeldMessages: &held}}, nil
+}
+
+func (h agentHandlers) interrupt(ctx context.Context, in *agents.InterruptInput) (*agents.InterruptAnswer, error) {
+	return (&Server{Server: h.server()}).interruptAgent(ctx, in)
+}
+
+func (h agentHandlers) repeatedInterrupt(ctx context.Context, request *routing.Request, point core.InterruptRecovery) (*agents.InterruptAnswer, error) {
+	return (&Server{Server: h.server()}).replayAgentInterrupt(ctx, request, point)
 }
 
 func (h agentHandlers) answers(ctx context.Context, in *agents.AnswersInput) (*agents.AnswersAnswer, error) {
