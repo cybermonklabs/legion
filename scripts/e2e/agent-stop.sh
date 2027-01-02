@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+root=$(cd "$(dirname "$0")/../.." && pwd)
+# shellcheck source=scripts/e2e/lib/agent-target.sh
+. "$root/scripts/e2e/lib/agent-target.sh"
+
 usage() {
   cat <<'EOF'
 agent-stop.sh: a person stops an issue, and its agents and their background work end (INFRA-8609)
@@ -365,14 +369,15 @@ if [ -n "$case" ]; then
   esac
   [ -n "$program" ] && [ -n "$dir" ] && [ -r "$spec" ] || unknown "--program, --spec-file and --run-dir are needed"
   [ -x "${AGENT_STAGING:-}" ] || unknown "AGENT_STAGING names no executable"
-  [[ ${STAGING_RUN_STOP_COMMAND:-} == /* && -x $STAGING_RUN_STOP_COMMAND ]] || unknown "STAGING_RUN_STOP_COMMAND names no executable by its absolute path"
+  can_stop || unknown "STAGING_RUN_STOP_COMMAND names no executable by its absolute path"
   case $kind in
     backlog | back-while-down | late-stop)
-      [[ ${STAGING_RUN_BACK_COMMAND:-} == /* && -x $STAGING_RUN_BACK_COMMAND ]] || unknown "STAGING_RUN_BACK_COMMAND names no executable by its absolute path"
+      can_move_back || unknown "STAGING_RUN_BACK_COMMAND names no executable by its absolute path"
       ;;
   esac
-  [ -x "${STAGING_RUN_DISPATCH_BIN:-}" ] && [ -n "${STAGING_RUN_DISPATCH_URL:-}" ] && [ -n "${STAGING_RUN_BROKER_URL:-}" ] ||
-    unknown "STAGING_RUN_DISPATCH_BIN, STAGING_RUN_DISPATCH_URL and STAGING_RUN_BROKER_URL are needed to read the issue"
+  on_copy || [ -n "${STAGING_RUN_BROKER_URL:-}" ] || unknown "STAGING_RUN_BROKER_URL is needed to read the issue"
+  [ -x "${STAGING_RUN_DISPATCH_BIN:-}" ] && [ -n "${STAGING_RUN_DISPATCH_URL:-}" ] ||
+    unknown "STAGING_RUN_DISPATCH_BIN and STAGING_RUN_DISPATCH_URL are needed to read the issue"
   namespace=${AGENT_STAGING_NAMESPACE:-}
   context=${AGENT_STAGING_CONTEXT:-}
   [ -n "$namespace" ] || unknown "AGENT_STAGING_NAMESPACE names no namespace"
@@ -386,9 +391,7 @@ else
   }
   [ -z "$pod" ] || { [ -n "$namespace" ] && [ -n "$context" ]; } || unknown "--pod also needs --namespace and --context"
 fi
-kube=(--kubeconfig /dev/null)
-[ -z "$context" ] || kube=(--context "$context")
-root=$(cd "$(dirname "$0")/../.." && pwd)
+cluster_of "$context"
 
 evidence=''
 followers=()
@@ -410,12 +413,12 @@ finish() {
 }
 trap finish EXIT
 
-cluster() { kubectl "${kube[@]}" --namespace "$namespace" "$@"; }
+cluster() { kubectl "${reach[@]}" --namespace "$namespace" "$@"; }
 
 # there runs a shell command where the agents run. It takes the place of its subshell, so that the end of
 # a follower ends what it runs.
 there() {
-  [ -z "$pod" ] || exec kubectl "${kube[@]}" --namespace "$namespace" exec "$pod" -c roles -- sh -c "$1" sh "${@:2}"
+  [ -z "$pod" ] || exec kubectl "${reach[@]}" --namespace "$namespace" exec "$pod" -c roles -- sh -c "$1" sh "${@:2}"
   exec sh -c "$1" sh "${@:2}"
 }
 
@@ -527,22 +530,18 @@ writers_found() {
 }
 
 dispatch_reads() {
-  env -u DISPATCH_TOKEN DISPATCH_URL="$STAGING_RUN_DISPATCH_URL" AGENT_SECRETS_URL="$STAGING_RUN_BROKER_URL" \
-    "$STAGING_RUN_DISPATCH_BIN" api --path "/api/v2/issues/$issue$1" 2>>"$evidence/errors"
+  dispatch_as_run api --path "/api/v2/issues/$issue$1" 2>>"$evidence/errors"
 }
-sequence_now() { dispatch_reads '' | jq -er .last_seq; }
 stop_issue() {
-  local sequence
   if [ -z "$case" ]; then
     dispatch issue-update --issue "$issue" --status backlog || return 1
   else
-    sequence=$(sequence_now) && "$STAGING_RUN_STOP_COMMAND" --issue "$issue" --expected-sequence "$sequence" || return 1
+    stop_as_person "$issue" 2>>"$evidence/errors" || return 1
   fi
   echo "the person moved $issue to Backlog at $stopped"
 }
 move_back() {
-  local sequence
-  sequence=$(sequence_now) && "$STAGING_RUN_BACK_COMMAND" --issue "$issue" --expected-sequence "$sequence" || return 1
+  back_as_person "$issue" 2>>"$evidence/errors" || return 1
   moved=$(date +%s.%N)
   echo "the person moved $issue back to Todo"
 }

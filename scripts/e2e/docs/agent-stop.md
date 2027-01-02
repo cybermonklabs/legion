@@ -28,6 +28,7 @@
   `agent-stop-texts/work.model.json` has the same work as a list of steps for each agent, for a run with a scripted model.
   `STAGING_RUN_STOP_COMMAND` moves the issue to Backlog as the person, and `STAGING_RUN_BACK_COMMAND` moves it to Todo.
   Each is the absolute path of a program that takes `--issue KEY --expected-sequence N`.
+  On a copy of the system, which `STAGING_RUN_TARGET=scratch` names, the script does that itself and needs neither command.
   The evidence is in `DIR/stop`.
 
 - `--case backlog`, `--case one-task` and `--case one-task-control`
