@@ -63,12 +63,9 @@ func (s *Server) getMergeBotShadow(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) mergeBotShadowOfDay(ctx context.Context, caller model.Actor, rawRepo, rawDay string) (mergeBotShadowV2, error) {
-	if s.Deps.MergeBot == nil {
-		return mergeBotShadowV2{}, apicode.Refuse(apicode.FeatureOff, "this Dispatch holds no merge bot records")
-	}
-	repo, day, refused := mergeBotDayOf(rawRepo, rawDay)
-	if refused != nil {
-		return mergeBotShadowV2{}, refused
+	repo, day, err := s.mergeBotRecordDay(rawRepo, rawDay)
+	if err != nil {
+		return mergeBotShadowV2{}, err
 	}
 	if !slices.Contains(s.Deps.MergeWindowRepos, repo) {
 		return mergeBotShadowV2{}, apicode.Refuse(apicode.NotFound, "%s is not a repository the merge window serves in this process", repo)

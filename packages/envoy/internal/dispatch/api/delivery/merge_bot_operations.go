@@ -49,7 +49,7 @@ func (h mergeBotHandlers) stagings(ctx context.Context, in *mergebotops.Stagings
 	if err != nil {
 		return nil, err
 	}
-	if core.LegionPublisher(caller) && (in.Repo != LegionPublisherStagingRepo || in.By != LegionPublisherStagingBy) {
+	if publisherReadsOtherStagings(caller, in.Repo, in.By) {
 		return nil, apicode.Refuse(apicode.ReadOnlyToken, "%s", s.PublisherRefusal)
 	}
 	repo, day, err := s.mergeBotRecordDay(in.Repo, in.Day)

@@ -534,8 +534,8 @@ func TestTheShadowReportNeedsAnIdentityAndIsNoV1Route(t *testing.T) {
 }
 
 // TestTheShadowReportForTheCommandRefusesEachFaultByItsOwnCode reads the address of the dispatch
-// command, where Huma reads the request: a repository or a day that is missing, empty or given twice is a
-// fault of the request's form there, and one that is no repository or no date has the code of before.
+// command, where Huma reads the request: a request without a repository is a fault of its form there, and
+// a repository or a day that is none has the code of before.
 func TestTheShadowReportForTheCommandRefusesEachFaultByItsOwnCode(t *testing.T) {
 	t.Parallel()
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{MergeWindowRepos: []string{shadowRepo}, Register: apptest.RegisterModules})
@@ -554,9 +554,6 @@ func TestTheShadowReportForTheCommandRefusesEachFaultByItsOwnCode(t *testing.T) 
 		{handler, "alice", "repo=" + shadowRepo + "&day=" + today, "GITHUB_APP_UNCONFIGURED", http.StatusServiceUnavailable},
 		{withoutRecords, "alice", "repo=" + shadowRepo + "&day=" + today, "FEATURE_OFF", http.StatusNotFound},
 		{handler, "alice", "day=" + today, "INVALID_INPUT", http.StatusBadRequest},
-		{handler, "alice", "repo=" + shadowRepo, "INVALID_INPUT", http.StatusBadRequest},
-		{handler, "alice", "repo=" + shadowRepo + "&day=", "INVALID_INPUT", http.StatusBadRequest},
-		{handler, "alice", "repo=" + shadowRepo + "&day=" + today + "&day=" + today, "INVALID_INPUT", http.StatusBadRequest},
 		{handler, "alice", "repo=" + shadowRepo + "&day=" + today + "&nope=1", "QUERY_KEY_UNKNOWN", http.StatusBadRequest},
 	} {
 		t.Run(refused.login+"?"+refused.query, func(t *testing.T) {
