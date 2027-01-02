@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/slice"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testnats"
+	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/topology"
 )
@@ -138,14 +139,17 @@ func newRecoveryArm(t *testing.T, start recoveryState) *recoveryArm {
 		}
 	}
 	for seq := start.First; seq <= start.Last; seq++ {
+		if seq == keptThrough {
+			testwait.Pause(replayMargin + 100*time.Millisecond)
+		}
 		require.NoError(t, a.publish(seq, entryOf(seq, start.Log[seq])))
 		switch seq {
 		case resumePoint:
 			a.nextMillisecond(seq)
 			copyUntil(seq)
 		case keptThrough:
-			// A store's loss begins at the entry before the last one that the recovery kept. A copy of another slice is
-			// that last one here, so the loss begins at the copies through the resume point.
+			// A store's loss begins at the last entry that is the margin older than the last one kept. A copy of another
+			// slice is the last one kept here, so the loss begins at the copies through the resume point.
 			a.copies(a.elsewhere(), resumePoint+1)
 			for _, stream := range []string{bus.Stream, native.MailboxStream} {
 				kept, err := testnats.SnapshotStream(a.ctx, a.conn, stream)

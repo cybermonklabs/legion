@@ -416,10 +416,12 @@ type replica struct {
 	stop  func()
 }
 
-// replayConfig has no margin below the time of a loss. The margin is there for servers whose clocks differ, and is
-// longer than a test's whole log.
+// replayMargin is how long before its first lost entry a store counts as whole here. A slice whose newest copy was stored
+// later than that after its message counts as behind, so it has to be longer than a slow machine needs for a copy.
+const replayMargin = 2 * time.Second
+
 var replayConfig = slice.Config{
-	Slice: replayedSlice, RecordsID: fanouttest.FixtureRecordsID, PlaceEvery: soon, RetryEvery: soon, LossMargin: time.Nanosecond,
+	Slice: replayedSlice, RecordsID: fanouttest.FixtureRecordsID, PlaceEvery: soon, RetryEvery: soon, LossMargin: replayMargin,
 }
 
 func (r *fanoutRig) take(process string) (slice.Start, error) {
