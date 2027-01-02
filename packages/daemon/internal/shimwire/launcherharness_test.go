@@ -159,11 +159,11 @@ func TestAPodsHelloThatOffersAHarnessLineIsMalformed(t *testing.T) {
 		t.Fatalf("a pod's hello: %v", err)
 	}
 	for name, change := range map[string]func(*LauncherHello){
-		"a claim":            func(h *LauncherHello) { h.Claim = harnessTestClaim },
-		"harnessRegister":    func(h *LauncherHello) { h.HarnessRegister = true },
-		"harnessState":       func(h *LauncherHello) { h.HarnessState = true },
-		"workspaceRelease":   func(h *LauncherHello) { h.WorkspaceRelease = true },
-		"executorRetire":     func(h *LauncherHello) { h.ExecutorRetire = true },
+		"a claim":             func(h *LauncherHello) { h.Claim = harnessTestClaim },
+		"harnessRegister":     func(h *LauncherHello) { h.HarnessRegister = true },
+		"harnessState":        func(h *LauncherHello) { h.HarnessState = true },
+		"workspaceRelease":    func(h *LauncherHello) { h.WorkspaceRelease = true },
+		"executorRetire":      func(h *LauncherHello) { h.ExecutorRetire = true },
 		"the harness program": func(h *LauncherHello) { h.AgentPrograms = append(h.AgentPrograms, AgentProgramGoHarness) },
 	} {
 		if err := pod(change); !errors.Is(err, ErrMalformedFrame) || !strings.Contains(err.Error(), "ValidateEnrolled") {
@@ -267,13 +267,13 @@ func TestTheLargestProofFitsTheLineBeforeTheAcknowledgement(t *testing.T) {
 		t.Fatalf("the largest proof's line has %d bytes, and a line before the acknowledgement has at most %d", len(line)+1, MaxHelloBytes)
 	}
 	for name, proof := range map[string]string{
-		"no proof":               "",
+		"no proof":                 "",
 		"a proof that is too long": strings.Repeat("a", MaxHarnessProofBytes-3) + ".b.c",
-		"two parts":              "a.b",
-		"four parts":             "a.b.c.d",
-		"an empty part":          "a..c",
-		"padding":                "a.b.c=",
-		"a line break":           "a.b\n.c",
+		"two parts":                "a.b",
+		"four parts":               "a.b.c.d",
+		"an empty part":            "a..c",
+		"padding":                  "a.b.c=",
+		"a line break":             "a.b\n.c",
 	} {
 		if err := (LauncherHarnessProof{Proof: proof}).Validate(); !errors.Is(err, ErrMalformedFrame) || !strings.Contains(err.Error(), "compact JWS") {
 			t.Errorf("%s: Validate = %v, want ErrMalformedFrame that names a compact JWS", name, err)
@@ -335,9 +335,9 @@ func TestAHarnessStateRefusesWhatTheDaemonCanKnowIsWrong(t *testing.T) {
 		})
 	}
 	for name, err := range map[string]error{
-		"an empty state":                   (LauncherHarnessState{ID: "st-1", Generation: 9, Revision: 1}).Validate(),
-		"a session without a workspace":    state(func(f *LauncherHarnessState) { f.Sessions[1].Workspace = nil }),
-		"a parent that the state omits":    state(func(f *LauncherHarnessState) { f.Sessions[1].Parent = harnessTestOther }),
+		"an empty state":                      (LauncherHarnessState{ID: "st-1", Generation: 9, Revision: 1}).Validate(),
+		"a session without a workspace":       state(func(f *LauncherHarnessState) { f.Sessions[1].Workspace = nil }),
+		"a parent that the state omits":       state(func(f *LauncherHarnessState) { f.Sessions[1].Parent = harnessTestOther }),
 		"a child with a workspace of its own": workspace(func(w *LauncherHarnessWorkspace) { w.Revision = 7 }),
 		"a second executor on another host": workspace(func(w *LauncherHarnessWorkspace) {
 			w.ExecutorID, w.ExecutorIncarnation, w.HostRef = "other/1", harnessTestOther, "host:box-2"
@@ -383,8 +383,8 @@ func TestAHarnessStateRefusesWhatTheDaemonCanKnowIsWrong(t *testing.T) {
 		}
 	}
 	for name, err := range map[string]error{
-		"an answer without an id":               (LauncherHarnessStateAnswer{Revision: 4}).Validate(),
-		"an answer that says nothing":           (LauncherHarnessStateAnswer{ID: "st-1"}).Validate(),
+		"an answer without an id":                (LauncherHarnessStateAnswer{Revision: 4}).Validate(),
+		"an answer that says nothing":            (LauncherHarnessStateAnswer{ID: "st-1"}).Validate(),
 		"an answer with a revision and an error": (LauncherHarnessStateAnswer{ID: "st-1", Revision: 4, Error: "refused"}).Validate(),
 	} {
 		if !errors.Is(err, ErrMalformedFrame) {
@@ -470,12 +470,12 @@ func TestTheAnswersToAReleaseAndARetirementRefuseTheirMalformedForms(t *testing.
 	op := ReleaseOpID(harnessTestRun, 3)
 	end := RetireOpID(harnessTestIncarn)
 	for name, err := range map[string]error{
-		"a pending release":            (LauncherWorkspaceReleaseAnswer{ID: "rel-1", OpID: op, State: LifecyclePending}).Validate(),
-		"a stale release":              (LauncherWorkspaceReleaseAnswer{ID: "rel-1", OpID: op, State: LifecycleStale, Reason: "revision 5"}).Validate(),
-		"a refused release":            (LauncherWorkspaceReleaseAnswer{ID: "rel-1", OpID: op, State: LifecycleRefused, Reason: "another host"}).Validate(),
-		"a retired executor":           (LauncherExecutorRetireAnswer{ID: "ret-1", OpID: end, State: LifecycleRetired}).Validate(),
-		"a pending retirement":         (LauncherExecutorRetireAnswer{ID: "ret-1", OpID: end, State: LifecyclePending}).Validate(),
-		"a stale retirement":           (LauncherExecutorRetireAnswer{ID: "ret-1", OpID: end, State: LifecycleStale}).Validate(),
+		"a pending release":    (LauncherWorkspaceReleaseAnswer{ID: "rel-1", OpID: op, State: LifecyclePending}).Validate(),
+		"a stale release":      (LauncherWorkspaceReleaseAnswer{ID: "rel-1", OpID: op, State: LifecycleStale, Reason: "revision 5"}).Validate(),
+		"a refused release":    (LauncherWorkspaceReleaseAnswer{ID: "rel-1", OpID: op, State: LifecycleRefused, Reason: "another host"}).Validate(),
+		"a retired executor":   (LauncherExecutorRetireAnswer{ID: "ret-1", OpID: end, State: LifecycleRetired}).Validate(),
+		"a pending retirement": (LauncherExecutorRetireAnswer{ID: "ret-1", OpID: end, State: LifecyclePending}).Validate(),
+		"a stale retirement":   (LauncherExecutorRetireAnswer{ID: "ret-1", OpID: end, State: LifecycleStale}).Validate(),
 	} {
 		if err != nil {
 			t.Errorf("%s: %v", name, err)
