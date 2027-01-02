@@ -1,5 +1,6 @@
 import { defaultHandlers, type Handle } from "mdast-util-to-markdown";
 import type { Options as RemarkStringifyOptions } from "remark-stringify";
+import { bareWords } from "./bare-words.js";
 import { everyEscapeHandlers, type markdownWriterSettings } from "./markdown-writer.js";
 import { tableHandler } from "./table-writer.js";
 import { BlockTrace } from "./written-blocks.js";
@@ -54,9 +55,16 @@ const blankLineUnderTable: Join = (left, right) => {
   if (opensEmpty(first) && !opensWithItsSecondBlock(first)) return 1;
 };
 
+type Sibling = NonNullable<Parameters<Handle>[1]>["children"][number];
+
+function blockBefore(node: Sibling, parent: Parameters<Handle>[1]): Sibling | undefined {
+  const siblings: readonly Sibling[] = parent?.children ?? [];
+  return siblings[siblings.indexOf(node) - 1];
+}
+
 function listUnderTable(write: Handle): Handle {
   return (node: List, parent, state, info) => {
-    const before = parent?.children[parent.children.indexOf(node) - 1];
+    const before = blockBefore(node, parent);
     const [first] = node.children;
     const isTight = parent?.type === "listItem" && !parent.spread;
     if (!isTight || before?.type !== "table" || !opensWithItsSecondBlock(first)) {
@@ -71,6 +79,13 @@ function listUnderTable(write: Handle): Handle {
     }
   };
 }
+
+const writeRule: Handle = (node, parent) => {
+  const before = blockBefore(node, parent);
+  const opensItem = parent?.type === "listItem" && before === undefined;
+  const isTight = parent !== undefined && "spread" in parent && parent.spread === false;
+  return opensItem || (isTight && before?.type === "paragraph") ? "***" : "---";
+};
 
 export class ServerWriting {
   readonly trace = new BlockTrace();
@@ -97,10 +112,11 @@ export class ServerWriting {
       handlers: {
         ...editor.handlers,
         root: this.trace.root(root),
-        paragraph: escaped(everyEscapeHandlers.paragraph, paragraph),
-        heading: escaped(everyEscapeHandlers.heading, heading),
+        paragraph: escaped(everyEscapeHandlers.paragraph, bareWords(paragraph)),
+        heading: escaped(everyEscapeHandlers.heading, bareWords(heading)),
         list: listUnderTable(defaultHandlers.list),
         table: tableHandler(writeTable),
+        thematicBreak: writeRule,
       },
     };
   }

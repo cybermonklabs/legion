@@ -16,6 +16,9 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/editorengine/bundle"
 )
 
+// Linked says whether this build holds the editor's code.
+const Linked = true
+
 const startRounds = 40
 
 type exchange struct {

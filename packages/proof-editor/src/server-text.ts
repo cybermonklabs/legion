@@ -70,6 +70,15 @@ function isEmptyParagraph(block: ProseMirrorNode): boolean {
   return block.type.name === "paragraph" && block.childCount === 0;
 }
 
+function couldOpenFrontMatter(
+  [first]: readonly ProseMirrorNode[],
+  place: Place,
+  written: string
+): boolean {
+  if (first.type.name !== "hr" || place === "inside") return false;
+  return place === "opening" || /\n---[ \t]*(?:\n|$)/.test(written);
+}
+
 function checkContext(
   { place, footnotes = [] }: TextContext,
   before: readonly unknown[] = []
@@ -152,7 +161,8 @@ class ServerTextEditor implements ServerText {
     );
     const around = this.#documentOf([...lead, ...blocks, ...definitions]);
     const write = () => this.editor.serializeMarkdown(around);
-    const text = run.everyEscape ? this.#writing.withEveryEscape(write) : write();
+    const written = run.everyEscape ? this.#writing.withEveryEscape(write) : write();
+    const text = couldOpenFrontMatter(blocks, place, written) ? `***${written.slice(3)}` : written;
     const traced = this.#writing.trace.blocksIn(text);
     const tops = traced
       .filter(({ atTop }) => atTop)
@@ -167,13 +177,13 @@ class ServerTextEditor implements ServerText {
       const type = written.block.type.name;
       return [{ id, type, from: bytes(written.from - from), to: bytes(written.to - from) }];
     });
-    const written = {
-      kind: "written" as const,
+    return {
+      kind: "written",
       markdown,
       starts: tops.map((top) => bytes(top.from - from)),
       offsets,
+      ...this.#readBack(run, blocks, markdown),
     };
-    return { ...written, ...this.#readBack(run, blocks, markdown) };
   }
 
   #readBack(run: Run, blocks: readonly ProseMirrorNode[], markdown: string) {

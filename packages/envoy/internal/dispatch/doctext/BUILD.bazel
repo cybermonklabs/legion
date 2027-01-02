@@ -4,6 +4,7 @@ go_library(
     name = "doctext",
     srcs = [
         "doctext.go",
+        "editor_block.go",
         "gocopy.go",
         "parts.go",
         "places.go",
@@ -48,6 +49,12 @@ go_test(
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/text/smalltextcases",
     ],
+)
+
+# keep
+exports_files(
+    ["testdata/server-text.json"],
+    visibility = ["//packages/envoy/internal/dispatch/doctext/editorcode:__pkg__"],
 )
 
 # keep

@@ -697,6 +697,9 @@ The six share one module, which pins their dependency versions, and one image; t
   An error is no answer for any text: the caller stores nothing, and no caller asks the other copy instead.
   A build without the editor's code refuses to start with the setting on.
   The codec decides what a text holds, and `pmdoc` keeps the schema, the ids and the checks that need the live document.
+  `doctext/editorcode` is the codec of the editor's code: it puts a question to the code, checks each part of the answer, and applies the rules of the block schema with `pmdoc`'s own functions, so a refusal has the same error value from both codecs.
+  An answer that it cannot check whole is no answer: one with an unknown field, a position inside a letter, or an attribute that `pmdoc` would leave out.
+  Each call runs under one block schema, in the editor's code and in `pmdoc`, and runs again where another one was installed meanwhile.
   `internal/dispatch/text` stands below it and imports no codec: a function there that needs the places of a document's blocks is given them.
 
 - `internal/dispatch/docupload` reads an upload through the document editor's own code, and hands it only the parts of the text that differ from the stored text, so the time of an upload follows its change and not its document.
