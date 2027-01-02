@@ -197,8 +197,8 @@ func TestARoundAtItsEndIsWithdrawnWhileAPodWaitsForRoom(t *testing.T) {
 		name, route string
 		answered    bool
 	}{
-		{name: "answers before grace on the sweep", route: "sweep", answered: true},
-		{name: "grace elapsed without an answer at launch", route: "launch"},
+		{name: "sweep with legacy answers before the old grace", route: "sweep", answered: true},
+		{name: "launch without answers after the old grace", route: "launch"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			member := readyWorker(worker)
@@ -414,9 +414,9 @@ func TestAPodsUpdateHoldEndsAfterThreeHours(t *testing.T) {
 			if err != nil || !answer.Opened {
 				t.Fatalf("controller request of %s at its deadline: %+v, %v; want a fresh round", issue, answer, err)
 			}
-			c := rig.awaitRound(issue, role)
-			if c.UpdateRound == "" || c.UpdateRound != answer.Round || c.UpdateOpenedAt == nil || !c.UpdateOpenedAt.Equal(at) {
-				t.Fatalf("%s records round %q opened at %v; want requested round %q at %v", issue, c.UpdateRound, c.UpdateOpenedAt, answer.Round, at)
+			c, _, err := rig.sup.store.ReadClaim(rig.ctx, rig.token(issue, role))
+			if err != nil || c.UpdateRound == "" || c.UpdateRound != answer.Round || c.UpdateOpenedAt == nil || !c.UpdateOpenedAt.Equal(at) {
+				t.Fatalf("%s records round %q opened at %v (%v); want requested round %q at %v", issue, c.UpdateRound, c.UpdateOpenedAt, err, answer.Round, at)
 			}
 			return c
 		}
@@ -609,6 +609,15 @@ func TestAPodsUpdateHoldEndsAfterThreeHours(t *testing.T) {
 		wantNoCapacityPodAction(t, rig.podUpdateRig)
 		if c := rig.claimOf(worker); c.UpdateRound != opened.UpdateRound || c.Pending == nil || c.Pending.ID != launch.BindingID || podOf(c.Locator) != podUpdatePod {
 			t.Fatalf("the expired capacity hold changed the unfinished task or its round or pod: round=%q task=%+v pod=%s", c.UpdateRound, c.Pending, podOf(c.Locator))
+		}
+		rig.answersWithoutReport(worker, "a1b2c3d")
+		rig.clockAt(opened.UpdateOpenedAt.Add(podUpdateGrace + time.Second))
+		sweepCapacityRound(rig.podUpdateRig)
+		wantNoCapacityPodAction(t, rig.podUpdateRig)
+		if c := rig.claimOf(worker); c.UpdateRound != opened.UpdateRound || c.Pending == nil ||
+			c.Pending.ID != launch.BindingID || podOf(c.Locator) != podUpdatePod {
+			t.Fatalf("a legacy answer and expired grace bypassed the unfinished task: round=%q task=%+v pod=%s",
+				c.UpdateRound, c.Pending, podOf(c.Locator))
 		}
 		lines := loggedLines(t, rig.logs.String(), backgroundWaitLine)
 		if len(lines) == 0 {
