@@ -2,6 +2,7 @@ package going
 
 import (
 	"net/http"
+	"slices"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -17,7 +18,12 @@ func RegisterGoingRunEvents(s *core.Server, deps core.Deps) {
 }
 
 func RegisterGoingState(s *core.Server, routes []core.ApiRoute) {
-	going, err := BuildGoingCatalogueWith(routes, goingtools.WritesV2())
+	writes := goingtools.WritesV2()
+	if s.Deps.Routes == nil {
+		// A table that no composition mounts lacks each route that a module's operation serves.
+		writes = servedWrites(writes, routes)
+	}
+	going, err := BuildGoingCatalogueWith(routes, writes)
 	if err != nil {
 		// A catalogue entry naming a row this table does not hold at /api/v2 or does not class as a
 		// write, a placeholder no argument of the tool fills, or a relation named in neither edge
@@ -25,6 +31,23 @@ func RegisterGoingState(s *core.Server, routes []core.ApiRoute) {
 		panic("api.Register: the route table holds a row the going catalogue cannot hold: " + err.Error())
 	}
 	s.GoingV2 = going
+}
+
+func servedWrites(writes map[string][]goingtools.Route, routes []core.ApiRoute) map[string][]goingtools.Route {
+	served := make(map[string]bool, len(routes))
+	for _, route := range routes {
+		if route.Version == core.ApiV2 {
+			served[route.Method+" "+route.Pattern] = true
+		}
+	}
+	kept := make(map[string][]goingtools.Route, len(writes))
+	for tool, rows := range writes {
+		rows = slices.DeleteFunc(slices.Clone(rows), func(row goingtools.Route) bool { return !served[row.Method+" "+row.Pattern] })
+		if len(rows) > 0 {
+			kept[tool] = rows
+		}
+	}
+	return kept
 }
 
 func RegisterGoingAgentReads(s *apicore.Server) *http.ServeMux {

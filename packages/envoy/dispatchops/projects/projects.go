@@ -405,8 +405,12 @@ type AccessAnswer struct{ Body model.ProjectAccess }
 
 type ArchitectureAnswer struct{ Body ArchitectureTreeRead }
 
-type SyncedArchitecture struct {
-	Body dispatchwire.Page[model.ArchitectureSource]
+type SyncedArchitecture struct{ Body SyncedSources }
+
+// SyncedSources has a name of its own, since the list of the sources has the same page and is no write, whose answer can hold
+// write_recipients.
+type SyncedSources struct {
+	dispatchwire.Page[model.ArchitectureSource]
 }
 
 // ArchitectureTreeRead is a project's component tree, with the display tree of each text beside the text.

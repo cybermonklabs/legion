@@ -53,7 +53,7 @@ func (h projectHandlers) syncArchitecture(ctx context.Context, in *projects.Sync
 	if err != nil {
 		return nil, err
 	}
-	return &projects.SyncedArchitecture{Body: core.PageOf(sources, core.PageQuery{})}, nil
+	return &projects.SyncedArchitecture{Body: projects.SyncedSources{Page: core.PageOf(sources, core.PageQuery{})}}, nil
 }
 
 func (h projectHandlers) setSource(ctx context.Context, in *projects.SetSourceInput) (*projects.SourceAnswer, error) {
