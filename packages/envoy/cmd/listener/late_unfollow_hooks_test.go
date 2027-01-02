@@ -318,7 +318,11 @@ func TestAStopThatOutlivesItsCallerKeepsItsTime(t *testing.T) {
 			return err != nil
 		})
 	})
-	t.Run("an unfollow within its limit", func(t *testing.T) {
+}
+
+func TestAnUnfollowWithinItsLimitIsCarriedOut(t *testing.T) {
+	t.Parallel()
+	t.Run("its first write lands", func(t *testing.T) {
 		t.Parallel()
 		rig := newLateStopRig(t)
 		rig.start(t, http.MethodPost, unsubscribeRoute, unfollowOf(t, lateTopic))
@@ -327,7 +331,7 @@ func TestAStopThatOutlivesItsCallerKeepsItsTime(t *testing.T) {
 		rig.requireAnswer(t, "the unfollow", http.StatusOK)
 		rig.requireFollows(t, "after the unfollow", lateKept)
 	})
-	t.Run("an unfollow within its limit whose first write lost to another", func(t *testing.T) {
+	t.Run("its first write lost to another", func(t *testing.T) {
 		t.Parallel()
 		const other = "notifications.team.late-unfollow-other"
 		rig := newLateStopRig(t)

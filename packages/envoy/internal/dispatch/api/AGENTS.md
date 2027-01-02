@@ -68,6 +68,10 @@ If the route that takes its place does not exist yet, your feature is its first 
 
    The file declares the route as one `core.RouteRow`, called its row in this page.
    It says who may call (`Caller`), what a caller gets to see (`Sight`, see below), what goes in (`Query`, `Body`) and out (`Shape`), and each way the handler can refuse (`Refusals`).
+   Unless its `Sight` is `SightOpenOnly` or `SightDeployment`, set `OnRequestPool` too, and ask `s.StoreOf(r.Context())` for the store in the handler.
+   The row policies of the database then hold what the handler reads and writes.
+   Many routes that you may copy still ask `s.Deps.Store`, which gets around those policies without an error.
+   Only a route that takes an `Idempotency-Key` leaves the field out for now, and gets an empty file in `api/testdata/owner-pool-routes/`.
    For a page, put `core.PageQuery` into the type of the query and answer `core.NewPage`.
    Callers act on the code of a refusal, so a shared one such as `core.ProjectMissingRefusal` is worth more to them than a new one.
    For a token that may do one thing and nothing else, look at `DeploysScope` in `api/delivery/route_api_v2_deploys+post.go`.
@@ -132,7 +136,7 @@ In a list over several projects, the handler reads what the caller may see in th
 
 ```go
 query := core.V2Query[votesQuery](r)
-err := s.Deps.Store.Pool.InSnapshot(r.Context(), func(tx pgx.Tx) error {
+err := s.StoreOf(r.Context()).Pool.InSnapshot(r.Context(), func(tx pgx.Tx) error {
 	ctx, viewer, err := core.SnapshotViewerOf(r.Context(), tx)
 	if err != nil {
 		return err
