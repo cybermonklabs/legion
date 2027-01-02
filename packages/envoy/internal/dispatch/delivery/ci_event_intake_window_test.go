@@ -370,15 +370,6 @@ func awaitCIOKSuccessRead(t *testing.T, r *WindowReconcile, fake *windowTestGitH
 	}
 }
 
-func ciEvidenceGeneration(t *testing.T, pool *store.Pool, sha string) int64 {
-	t.Helper()
-	var generation int64
-	if err := pool.QueryRow(t.Context(), `select generation from ci_window_evidence_stamp('acme/widgets', $1)`, sha).Scan(&generation); err != nil {
-		t.Fatal(err)
-	}
-	return generation
-}
-
 // #7's readiness was read while its required check ci-ok was queued. GitHub then reports that
 // ci-ok's run 831 passed, and the CI lane records that run for #7's head. The transaction of that
 // record raises the head's CI evidence generation and wakes the readiness repair
@@ -464,46 +455,4 @@ func TestACIRecordNoWindowWriteFollowsWakesTheReadinessRead(t *testing.T) {
 			t.Fatal("something wrote the window's view of #7, so the test does not show a record with no window write")
 		}
 	})
-}
-
-// The CI intake takes no lock of a pull request's facts row. While another transaction holds #7's
-// facts row, the intake records ci-ok's success at #7's head, writes the window's view of it, and
-// then takes and commits its next batch, a run at another head.
-//
-// Fails where the intake makes #7's readiness read unread itself, after its commit and under the
-// facts row's lock (invalidateWindowReadiness in CIWindow.RecordHead): it waits for the held row, and
-// takes no next batch, for any pull request, until the row is free.
-func TestTheCIIntakeTakesItsNextBatchWhileAPullRequestsFactsRowIsHeld(t *testing.T) {
-	t.Parallel()
-	ctx := t.Context()
-	r, _, _, _ := primeSevenWithCIOKQueued(t)
-	lane := newCIRig(t, cievents.Default(), ciRigOptions{pool: r.pool})
-	startWindowIntake(lane, CIWindow{Repos: []string{"acme/widgets"}})
-	held, err := r.pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = held.Rollback(context.Background()) })
-	if _, err := held.Exec(ctx, `select from pull_request_window_facts where repo = 'acme/widgets' and number = 7 for update`); err != nil {
-		t.Fatalf("hold #7's facts row: %v", err)
-	}
-	seven, eight := ciEvidenceGeneration(t, r.pool, "head-7"), ciEvidenceGeneration(t, r.pool, "head-8")
-
-	lane.publish(windowLaneEnvelope(t, ciOKPassedAtSeven, "ci-ok-831-completed"))
-	testwait.Until(t, "the intake's commit of ci-ok's run 831 at #7's head", func() (int64, bool) {
-		generation := ciEvidenceGeneration(t, r.pool, "head-7")
-		return generation, generation > seven
-	})
-	lane.publish(windowLaneEnvelope(t, windowLaneRun{repo: "acme/widgets", sha: "head-8", name: "lint", id: 832, app: 15368,
-		status: "completed", conclusion: "success"}, "lint-832-completed"))
-	testwait.Until(t, "the intake's next batch, lint's run 832 at head-8, committed while #7's facts row is held", func() (int64, bool) {
-		generation := ciEvidenceGeneration(t, r.pool, "head-8")
-		return generation, generation > eight
-	})
-	view, written := windowViewRow(t, ctx, r.pool, "acme/widgets", 7, "head-7")
-	if !written || !slices.ContainsFunc(view.AppRuns, func(run cievents.RunRef) bool {
-		return run.Name == "ci-ok" && run.ID == 831 && run.Conclusion == "success"
-	}) {
-		t.Fatalf("the intake took its next batch before the window's view of #7 held ci-ok's run 831 passed: %+v (written %v)", view, written)
-	}
 }

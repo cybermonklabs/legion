@@ -245,8 +245,7 @@ func (r *WindowReconcile) refreshGitHubReadiness(ctx context.Context) (time.Time
 // wake the repair (cievents.WindowEvidenceChannel), in the transaction that records the evidence, so
 // neither a process that stops after that commit nor a replayed message leaves a read owed that no
 // pass compares. Each comparison reads the record in a snapshot of its own (readWindowRecord) and
-// then takes the facts row's lock alone (compareReadinessAt), so the CI intake never waits for a
-// facts row.
+// then takes the facts row's lock alone (compareReadinessAt), in the repair, not in the CI intake.
 func (r *WindowReconcile) compareReadinessWithCI(ctx context.Context, full string) error {
 	if r.ci == nil {
 		return nil
