@@ -213,8 +213,7 @@ func requireAPointerReadsItsTargetsTypeAtEachRead(t *testing.T, ctx context.Cont
 	requirePointersListed(t, ctx, pool, "the target a requirement again", requirement, both(true))
 
 	setPointerTargets(t, ctx, pool, []string{"callout"})
-	requirePointersListed(t, ctx, pool, "plan_task/serves pointing at callouts alone", requirement,
-		map[blockPointer]bool{stamped: false, unstamped: true})
+	requirePointersListed(t, ctx, pool, "plan_task/serves pointing at callouts alone", requirement, both(false))
 	setPointerTargets(t, ctx, pool, targets)
 	requirePointersListed(t, ctx, pool, "plan_task/serves pointing at its own targets again", requirement, both(true))
 
