@@ -1,5 +1,6 @@
 import { describe, expect, setSystemTime, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
+import { rmSync } from "node:fs";
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { PATH_ASK_EVERY_MS } from "@legion/cipher-client/token-client";
@@ -2172,6 +2173,50 @@ test.each([
     const { envoy: later } = await startAgain("went-back-again", host, undefined, undefined, {
       sessionDirectory: configDirectory,
     });
+    expect(later.requests.map((request) => request.replaces)).toEqual([replaces]);
+  })()
+);
+
+test.each([
+  ["with files on disk", true],
+  ["with its conversations in a database, so with no file", false],
+])("PROOF a person went back to the older conversation, on Oh My Pi %s", (store, hasFiles) =>
+  inRow(async () => {
+    const { host, envoy } = await start("went-back", new StandInEnvoy(), {
+      sessionDirectory: configDirectory,
+    });
+    let older = host.journal();
+    const hasReturned = true;
+    const keepOnDisk = (): void => {
+      if (!hasFiles) return rmSync(join(configDirectory, `${RECORDED_SESSION}.jsonl`), { force: true });
+      const lines = older.rows.map((row) => JSON.stringify(row));
+      writeFileSync(join(configDirectory, `${RECORDED_SESSION}.jsonl`), lines.join("\n"));
+    };
+    const go = async (journal: ConfirmedJournal, reason: "new" | "resume"): Promise<void> => {
+      const asked = envoy.requests.length + 1;
+      keepOnDisk();
+      await host.switchTo(journal, reason);
+      await until(
+        "the conversation to ask for its path",
+        rowProbe(() => envoy.requests.length === asked)
+      );
+      await settle();
+    };
+    const next = new ConfirmedJournal([], NEXT_SESSION);
+    await go(next, "new");
+    expect(envoy.requests.at(-1)?.replaces).toEqual([RECORDED_SESSION]);
+    const replaces = hasReturned ? undefined : [RECORDED_SESSION];
+    if (hasReturned) {
+      older = older.reopened("all");
+      await go(older, "resume");
+      await go(next.reopened("all"), "resume");
+      console.log(`PROOF ${store}: in the same program the newer one names ${JSON.stringify(envoy.requests.at(-1)?.replaces)}`);
+    }
+    keepOnDisk();
+    const { envoy: later } = await startAgain("went-back-again", host, undefined, undefined, {
+      sessionDirectory: configDirectory,
+    });
+    console.log(`PROOF ${store}: in a new program it names ${JSON.stringify(later.requests.map((request) => request.replaces))}`);
     expect(later.requests.map((request) => request.replaces)).toEqual([replaces]);
   })()
 );
