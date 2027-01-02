@@ -1,10 +1,9 @@
 import type { Artifact, IssueDetails, UserState } from "@legion/contracts";
 import { PersonAvatar, Sign } from "@legion/design/forms";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, type RefCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { apiErrorMessage, isAgentListRefilling } from "../../api/client";
-import { keptUntilFailed } from "../../api/page-error";
 import { issueQuery, type ReferenceTargetsAnswer, referenceTargetsQuery } from "../../api/queries";
 import { PriorityDetails } from "../../components/list/priority";
 import { StatusDetails } from "../../components/list/status";
@@ -34,6 +33,7 @@ import { buildIssuePath } from "../refs/page-routes";
 import { EVENT_FRESH, referencesOfKindQuery } from "../refs/reference-queries";
 import { standsFailed } from "../refs/reference-target";
 import { buildDispatchReference } from "../refs/routes";
+import { useReferenceTargets } from "../refs/useReferenceTargets";
 import { focusOnDocument } from "../shell/roving";
 import { doubtedNote } from "../writes/keyed-write";
 import { BlockedByControl } from "./BlockedByControl";
@@ -195,17 +195,14 @@ export function IssueMarginPanel({
   const reading = useMarginDrawer()?.open === true;
   const readingDevelopment = reading && sections.isOpen("development");
   const blockers = neededIssues(issue);
-  const queryClient = useQueryClient();
   const blockerRead = referenceTargetsQuery(
     blockers.map((key) => buildDispatchReference({ key, kind: "issue" }))
   );
-  const blockerTitles = useQuery({
+  const { data: blockerNames, read: blockerTitles } = useReferenceTargets({
     ...blockerRead,
-    ...EVENT_FRESH,
     enabled: readingDevelopment && blockers.length > 0,
-    placeholderData: keptUntilFailed(queryClient, blockerRead.queryKey),
   });
-  const titleOf = (key: string) => issueTitleIn(blockerTitles.data, key);
+  const titleOf = (key: string) => issueTitleIn(blockerNames, key);
   const blocking = useQuery({
     ...referencesOfKindQuery(issueReference, "blocked_by"),
     ...EVENT_FRESH,
@@ -217,13 +214,11 @@ export function IssueMarginPanel({
   const waitingRead = referenceTargetsQuery(
     waiting.map((key) => buildDispatchReference({ key, kind: "issue" }))
   );
-  const waitingTitles = useQuery({
+  const { data: waitingNames, read: waitingTitles } = useReferenceTargets({
     ...waitingRead,
-    ...EVENT_FRESH,
     enabled: readingDevelopment && waiting.length > 0,
-    placeholderData: keptUntilFailed(queryClient, waitingRead.queryKey),
   });
-  const blocks = waiting.map((key) => ({ key, title: issueTitleIn(waitingTitles.data, key) }));
+  const blocks = waiting.map((key) => ({ key, title: issueTitleIn(waitingNames, key) }));
   const blockedByValue = useRef<HTMLDivElement>(null);
   const titlesRetry = useTitlesRetry(blockerTitles, blockerRead.queryKey, () =>
     firstUsable(

@@ -325,7 +325,7 @@ Each concern goes through one module (paths under `web/src/`):
   So does an opened, paged list of an issue's references in Artifacts; the counts above it keep what they have without a line.
   The default assignees in Settings keep what they have under the line of the projects, and have a line of their own where Dispatch refuses the read or a listed project has none in it.
   The Legion daemons in Settings give each project's row to that project's own read, and the form to the list of projects, so a project added while the page is open takes nothing away.
-  A part that reads the names of a list of references keeps those it drew while that list grows, until the read of the longer list has answered or is refused (`useReferenceTargets` in `features/refs/`); the titles of blocking issues in Details go at its failure, under their own line.
+  A part that reads the names of a list of references keeps those it drew while that list grows, until the read of the longer list has answered or is refused (`useReferenceTargets` in `features/refs/`).
   The old issue page's Threads tab draws its rows from several lists under one line: a refused list loses its rows, the open one too, and the other lists keep theirs.
   A refusal of the reader's unread replies, or of their Inbox, takes only the rows of "Waiting on me", whose count stays.
 
