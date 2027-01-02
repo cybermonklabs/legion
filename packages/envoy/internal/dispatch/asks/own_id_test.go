@@ -4,7 +4,6 @@ package asks
 
 import (
 	"context"
-	"slices"
 	"strings"
 	"testing"
 
@@ -62,19 +61,12 @@ func respelledPosts(t *testing.T, database *store.Store) []string {
 func TestAFactNamesAPostByTheIDOfItsRow(t *testing.T) {
 	ctx := context.Background()
 	reader := model.Actor{Kind: "session", ID: "reader"}
-	follows := func(left []string, change func(context.Context, transaction, string) (Following, error)) func(*testing.T, *store.Store, func(string) string, string) {
+	follows := func(change func(context.Context, transaction, string) (Following, error)) func(*testing.T, *store.Store, func(string) string, string) {
 		return func(t *testing.T, database *store.Store, respell func(string) string, ask string) {
 			changeFollow(t, database, "a change of who follows", func(ctx context.Context, x transaction) (Following, error) {
 				return change(ctx, x, respell(ask))
 			})
-			var sessions []string
-			for _, follow := range followsIn(t, database.Pool, "ask_follows") {
-				session, _, _ := strings.Cut(follow, " follows "+ask+" since ")
-				sessions = append(sessions, session)
-			}
-			if !slices.Equal(sessions, left) {
-				t.Errorf("after a change that names the question in another spelling it is followed by %q, want %q", sessions, left)
-			}
+			requireFollowsOfGraph(t, database, "a change that names the question in another spelling")
 		}
 	}
 	operates := func(op func(address func(kind, id string) string, ask, comment, message string) conversationnodes.NodeOperation) func(*testing.T, *store.Store, func(string) string, string) {
@@ -98,13 +90,13 @@ func TestAFactNamesAPostByTheIDOfItsRow(t *testing.T) {
 		name string
 		make func(t *testing.T, database *store.Store, respell func(string) string, ask string)
 	}{
-		{"a follow", follows([]string{reader.ID, worker.ID}, func(ctx context.Context, x transaction, ask string) (Following, error) {
+		{"a follow", follows(func(ctx context.Context, x transaction, ask string) (Following, error) {
 			return Follow(ctx, x.unsent, x.lock, ask, reader.ID, alice, followLockAt)
 		})},
-		{"an unfollow", follows(nil, func(ctx context.Context, x transaction, ask string) (Following, error) {
+		{"an unfollow", follows(func(ctx context.Context, x transaction, ask string) (Following, error) {
 			return Unfollow(ctx, x.unsent, x.lock, ask, worker.ID, alice, followLockAt)
 		})},
-		{"a follow by a reply", follows([]string{reader.ID, worker.ID}, func(ctx context.Context, x transaction, ask string) (Following, error) {
+		{"a follow by a reply", follows(func(ctx context.Context, x transaction, ask string) (Following, error) {
 			return FollowAuthor(ctx, x.unsent, x.lock, ask, reader, followLockAt)
 		})},
 		{"a requirement under a comment", operates(func(address func(kind, id string) string, _, comment, _ string) conversationnodes.NodeOperation {

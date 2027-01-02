@@ -20,7 +20,8 @@ func TestTheCensusHoldsEachNodesVisibilityAndStateToItsNewestTuples(t *testing.T
 	database := storetest.Open(t)
 	ctx := context.Background()
 	alice := model.Actor{Kind: "user", ID: "alice"}
-	run := storedRun(t, database, alice, "who answers this?")
+	run := olderPodRun(t, database, alice, "", "who answers this?", "Half an ")
+	giveRunItsNode(t, database, run)
 	const (
 		lens       = "00000000-0000-4000-8000-0000000002a1"
 		risk       = "00000000-0000-4000-8000-0000000002a2"

@@ -63,13 +63,16 @@ func tuplesOutOfRun(t *testing.T, database *store.Store, run, kind string) int {
 	return count
 }
 
-func runRows(t *testing.T, database *store.Store, run string) int {
+func runRows(t *testing.T, database *store.Store, run string) (int, int) {
 	t.Helper()
-	var requests int
-	if err := database.Pool.QueryRow(context.Background(), `select count(*) from going_requests where id = $1::uuid`, run).Scan(&requests); err != nil {
+	var requests, events int
+	if err := database.Pool.QueryRow(context.Background(), `
+		select (select count(*) from going_requests where id = $1::uuid),
+		       (select count(*) from going_events where request_id = $1::uuid)
+	`, run).Scan(&requests, &events); err != nil {
 		t.Fatalf("count the rows of run %s: %v", run, err)
 	}
-	return requests
+	return requests, events
 }
 
 func TestARunIsGoneAfterOneHour(t *testing.T) {
@@ -173,8 +176,8 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 	if !namesRun(commentRef, author, gone.ID) {
 		t.Fatalf("before the sweep, the author's references of the comment %s name no run %s", comment, gone.ID)
 	}
-	if requests := runRows(t, rig.Database, gone.ID); requests != 1 {
-		t.Fatalf("before the sweep, run %s holds %d going_requests rows, want one", gone.ID, requests)
+	if requests, events := runRows(t, rig.Database, gone.ID); requests != 1 || events != 1 {
+		t.Fatalf("before the sweep, run %s holds %d going_requests and %d going_events rows, want one of each", gone.ID, requests, events)
 	}
 	ownFrame := apitest.RunFrameValues(t, rig.Database, gone.ID)
 	if len(ownFrame) != 1 {
@@ -196,8 +199,9 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 	if namesRun(commentRef, author, gone.ID) {
 		t.Errorf("after the sweep, the author's references of the comment %s still name run %s, which is gone", comment, gone.ID)
 	}
-	if requests := runRows(t, rig.Database, gone.ID); requests != 0 {
-		t.Errorf("run %s, asked an hour and a minute ago, holds %d going_requests rows after the sweep, want none", gone.ID, requests)
+	if requests, events := runRows(t, rig.Database, gone.ID); requests != 0 || events != 0 {
+		t.Errorf("run %s, asked an hour and a minute ago, holds %d going_requests and %d going_events rows after the sweep, want none",
+			gone.ID, requests, events)
 	}
 	var words []string
 	if err := pool.QueryRow(ctx, `
@@ -226,11 +230,9 @@ func TestARunIsGoneAfterOneHour(t *testing.T) {
 		t.Errorf("run %s, asked fifty-nine minutes ago, reads its node held %t at state %q (%v) after the sweep, want it live",
 			live.ID, held, node.State, err)
 	}
-	if requests := runRows(t, rig.Database, live.ID); requests != 1 {
-		t.Errorf("run %s, asked fifty-nine minutes ago, holds %d going_requests rows after the sweep, want its row", live.ID, requests)
-	}
-	if count := tuplesOutOfRun(t, rig.Database, live.ID, graphstore.AttributeFrame); count != 2 {
-		t.Errorf("run %s, asked fifty-nine minutes ago, holds %d frame tuples after the sweep, want its frame and the deadline's ending", live.ID, count)
+	if requests, events := runRows(t, rig.Database, live.ID); requests != 1 || events != 2 {
+		t.Errorf("run %s, asked fifty-nine minutes ago, holds %d going_requests and %d going_events rows after the sweep, want its row, its frame and the deadline's ending",
+			live.ID, requests, events)
 	}
 	if address := apitest.ReferencesAt(t, routes.Handler, "from", interactionRef(live.ID), author).Code; address != http.StatusOK {
 		t.Errorf("run %s, asked fifty-nine minutes ago, answers its author %d at its address after the sweep, want it read", live.ID, address)
