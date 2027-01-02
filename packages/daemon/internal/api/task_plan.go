@@ -240,9 +240,6 @@ func keepFixedTaskShapes(held *dispatch.WorkflowPlan, tasks []dispatch.WorkflowT
 				continue
 			}
 			tasks[i].Type = kept.Type
-			if len(kept.Needs) == 0 && len(tasks[i].Needs) == 0 {
-				tasks[i].Needs = kept.Needs
-			}
 		}
 	}
 }
