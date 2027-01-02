@@ -416,6 +416,27 @@ for (const discardedBy of ["this page", "another tab"] as const) {
   });
 }
 
+test("the panel asks for no document's name while it lists no edit of it", async () => {
+  const artifactId = documentId();
+  await save(artifactId, { document: undefined, login: "alice" }, [" on its way"], 1);
+  const getArtifact = spyOn(api, "getArtifact").mockRejectedValue(
+    new ApiError(404, { error: "not found" })
+  );
+  const getArtifactText = spyOn(api, "getArtifactText").mockResolvedValue(live(1));
+  try {
+    const { queryClient } = renderSignedIn("alice", <KeptEditsPanel artifactId={artifactId} />);
+    await waitFor(() => {
+      expect(getArtifactText).toHaveBeenCalledTimes(1);
+      expect(queryClient.isFetching({ queryKey: ["kept-edits"] })).toBe(0);
+    });
+    expect(screen.queryByTestId("kept-edits")).toBeNull();
+    expect(getArtifact).not.toHaveBeenCalled();
+  } finally {
+    getArtifactText.mockRestore();
+    getArtifact.mockRestore();
+  }
+});
+
 test("a document the panel cannot open leaves the rows, their text and Discard, and says so", async () => {
   const artifactId = documentId();
   const server = serverWith("shared", 100);
@@ -982,9 +1003,6 @@ test("Apply hands the focus to Discard, and on when the rows are read again more
   const applyKeptRows = spyOn(pendingStore, "applyKeptRows").mockImplementation((keys) =>
     discardPendingEdits(keys)
   );
-  const getArtifact = spyOn(api, "getArtifact").mockRejectedValue(
-    new ApiError(404, { error: "not found" })
-  );
   const stopFixup = emulateChromiumFocusFixup();
   const { queryClient, view } = renderSignedIn(
     "alice",
@@ -1022,7 +1040,6 @@ test("Apply hands the focus to Discard, and on when the rows are read again more
     stopFixup();
     applyKeptRows.mockRestore();
     getArtifactText.mockRestore();
-    getArtifact.mockRestore();
   }
 });
 

@@ -107,7 +107,7 @@ export function awaitsAcknowledgement(
 
 export function readOnlyNotice(pending: PendingState | undefined): string | undefined {
   return pending?.readOnly && pending.count > 0
-    ? `${savedEdits(pending.count)} saved in this browser can't be sent: this document is read-only.`
+    ? `${savedEdits(pending.count)} ${pending.stored ? "saved in this browser" : "kept only in this tab"} can't be sent: this document is read-only.`
     : undefined;
 }
 
