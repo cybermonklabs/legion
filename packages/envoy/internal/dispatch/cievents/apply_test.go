@@ -57,7 +57,7 @@ func applyCommitted(t *testing.T, pool *store.Pool, registry *Registry, raws ...
 		t.Fatal(err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	results, _, err := ApplyBatch(ctx, pool, tx, registry, raws)
+	results, err := ApplyBatch(ctx, tx, registry, raws)
 	if err != nil {
 		t.Fatalf("apply the batch: %v", err)
 	}

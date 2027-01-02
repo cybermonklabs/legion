@@ -76,9 +76,8 @@ func insertPrefixAsk(t *testing.T, tx pgx.Tx, id string, issueKey, artifactID *s
 func insertPrefixMessage(t *testing.T, tx pgx.Tx, id string, issueKey *string, author, body string, target *string, inReplyTo *string) {
 	t.Helper()
 	if _, err := tx.Exec(context.Background(), `
-		insert into comments (id, issue_key, author, body, direct_session_id, answers, reply_to, answer_target, moved)
-		values ($1::uuid, $2, $3::jsonb, $4, substr($5::text, 9), $6::uuid, $6::uuid,
-		        case when $6::uuid is not null and $3::jsonb->>'kind' = 'session' then $5::text end, true)
+		insert into messages (id, issue_key, author, body, target, in_reply_to)
+		values ($1::uuid, $2, $3::jsonb, $4, $5, $6::uuid)
 	`, id, issueKey, author, body, target, inReplyTo); err != nil {
 		t.Fatalf("insert message %s: %v", id, err)
 	}
@@ -111,7 +110,7 @@ func insertPrefixBlockText(t *testing.T, tx pgx.Tx, artifactID, blockID string, 
 	t.Helper()
 	ctx := context.Background()
 	if _, err := tx.Exec(ctx, `
-		insert into document_block_texts (artifact_id, block_id, version, kept_text) values ($1::uuid, $2, $3, $4)
+		insert into document_block_texts (artifact_id, block_id, version, text) values ($1::uuid, $2, $3, $4)
 	`, artifactID, blockID, version, body); err != nil {
 		t.Fatalf("record block %s at version %d: %v", blockID, version, err)
 	}
@@ -449,18 +448,18 @@ func TestResolvePrefixNamesADocument(t *testing.T) {
 	requireNoPrefixMatch(t, tx, "artifact", Scope{IssueKey: "CORE-2"}, "8a000000", Viewer{Human: true, Projects: everyProject})
 }
 
-func markPrefixPost(t *testing.T, tx pgx.Tx, id string, edited, deleted *time.Time) {
+func markPrefixPost(t *testing.T, tx pgx.Tx, table, id string, edited, deleted *time.Time) {
 	t.Helper()
 	if edited != nil {
-		if _, err := tx.Exec(context.Background(), `update comments set edited_at = $2 where id = $1::uuid`, id, edited); err != nil {
-			t.Fatalf("mark comment %s edited: %v", id, err)
+		if _, err := tx.Exec(context.Background(), `update `+table+` set edited_at = $2 where id = $1::uuid`, id, edited); err != nil {
+			t.Fatalf("mark %s %s edited: %v", table, id, err)
 		}
 	}
 	if deleted != nil {
 		if _, err := tx.Exec(context.Background(), `
-			update comments set body = '', deleted_at = $2, deleted_by = '{"kind":"user","id":"alice"}' where id = $1::uuid
+			update `+table+` set body = '', deleted_at = $2, deleted_by = '{"kind":"user","id":"alice"}' where id = $1::uuid
 		`, id, deleted); err != nil {
-			t.Fatalf("mark comment %s deleted: %v", id, err)
+			t.Fatalf("mark %s %s deleted: %v", table, id, err)
 		}
 	}
 }
@@ -484,24 +483,22 @@ func TestResolvePrefixCarriesAPostsEditAndDeleteMarks(t *testing.T) {
 		before.Candidates[1].FirstLine != "Withdrawn later." {
 		t.Fatalf("the two comments under one prefix before the marks = %v, want the second's first line", err)
 	}
-	requireShortIDAmbiguous(t, tx, "comment", Scope{}, "7a110000")
-	if got := resolvedPrefix(t, tx, "message", Scope{IssueKey: issueKey}, "7c330000", Viewer{Human: true, Projects: everyProject}); got.FirstLine != "Status?" {
+	if got := resolvedPrefix(t, tx, "message", Scope{}, "7c330000", Viewer{Human: true, Projects: everyProject}); got.FirstLine != "Status?" {
 		t.Fatalf("the message before the marks = %#v, want its first line", got)
 	}
 
 	editedAt := time.Date(2026, 11, 1, 9, 30, 0, 0, time.UTC)
 	withdrawnEditedAt := time.Date(2026, 11, 2, 8, 15, 0, 0, time.UTC)
 	deletedAt := time.Date(2026, 11, 2, 10, 45, 0, 0, time.UTC)
-	markPrefixPost(t, tx, edited, &editedAt, nil)
-	markPrefixPost(t, tx, deleted, &withdrawnEditedAt, &deletedAt)
-	markPrefixPost(t, tx, message, &editedAt, &deletedAt)
+	markPrefixPost(t, tx, "comments", edited, &editedAt, nil)
+	markPrefixPost(t, tx, "comments", deleted, &withdrawnEditedAt, &deletedAt)
+	markPrefixPost(t, tx, "messages", message, &editedAt, &deletedAt)
 
 	_, err = ResolvePrefix(context.Background(), tx, prefixReader, "comment", Scope{}, "7a110000", Viewer{Human: true, Projects: everyProject})
 	var ambiguous *ErrPrefixAmbiguous
 	if !errors.As(err, &ambiguous) || len(ambiguous.Candidates) != 2 {
 		t.Fatalf("two comments under one prefix = %v, want both listed", err)
 	}
-	requireShortIDAmbiguous(t, tx, "comment", Scope{}, "7a110000")
 	if got := ambiguous.Candidates[0]; got.ID != edited || got.FirstLine != "The first wording." ||
 		got.EditedAt == nil || !got.EditedAt.Equal(editedAt) || got.DeletedAt != nil || got.DeletedBy != nil {
 		t.Fatalf("the edited comment = %#v, want its first line and the edit at %s alone", got, editedAt)
@@ -517,7 +514,7 @@ func TestResolvePrefixCarriesAPostsEditAndDeleteMarks(t *testing.T) {
 	if got := resolvedPrefix(t, tx, "comment", Scope{}, "7b220000", Viewer{Human: true, Projects: everyProject}); got.EditedAt != nil || got.DeletedAt != nil || got.DeletedBy != nil {
 		t.Fatalf("the standing comment = %#v, want no mark", got)
 	}
-	got := resolvedPrefix(t, tx, "message", Scope{IssueKey: issueKey}, "7c330000", Viewer{Human: true, Projects: everyProject})
+	got := resolvedPrefix(t, tx, "message", Scope{}, "7c330000", Viewer{Human: true, Projects: everyProject})
 	if got.ID != message || got.EditedAt == nil || !got.EditedAt.Equal(editedAt) ||
 		got.DeletedAt == nil || !got.DeletedAt.Equal(deletedAt) || !byAlice(got.DeletedBy) {
 		t.Fatalf("the edited and deleted message = %#v, want both marks", got)

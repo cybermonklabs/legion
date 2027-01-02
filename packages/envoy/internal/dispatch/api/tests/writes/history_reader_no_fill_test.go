@@ -55,6 +55,9 @@ func noFillCheckIdentity(t *testing.T, handler http.Handler, trace *testserver.R
 		if text := noFillHistorySQL(statements); len(statements) == 0 || text != wantTextRead {
 			t.Errorf("%s: text history read=%t, expected %t: %v", path, text, wantTextRead, statements)
 		}
+		if slices.ContainsFunc(statements, func(sql string) bool { return strings.Contains(sql, "task_run_starts_fill_unreadable") }) {
+			t.Errorf("%s called the global completion predicate", path)
+		}
 		t.Logf("%s returned %s, text history read=%t", path, want, wantTextRead)
 	}
 }
@@ -536,7 +539,7 @@ func TestBothVersionAPIsReadARestartBoundaryWhoseSavedStartsDoNotRuleOutTheTask(
 			update artifact_version_forms f set task_run_starts = case when v.number = 3 then '{"review":3}' else $2::jsonb end
 			from artifact_versions v where v.id = f.version_id and v.artifact_id = $1 and v.number > 1`, plan.ID, fixture.boundary)
 		apitest.SeedExec(t, database, "index version 2 with no blocks", `
-			update document_block_text_store set kept_text = null where artifact_id = $1 and block_id = 'review' and version = 2`, plan.ID)
+			update document_block_texts set text = null where artifact_id = $1 and block_id = 'review' and version = 2`, plan.ID)
 		noFillHoldReads(t, handler, trace, plan, 3, map[string]int{"review": 1}, []int{2}, true)
 	}
 }

@@ -3,7 +3,6 @@ package github
 import (
 	"fmt"
 	"path"
-	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
@@ -77,33 +76,9 @@ func deployRun(token map[string]any, key workflowKey, entry DeployEntry, jobRef,
 		}
 		return exchange.Claims{}, fmt.Errorf("%w: the subject token's repository_id does not match the deploy entry", exchange.ErrNoEntry)
 	}
-	wanted := entry.Recorder
-	if wanted == TopLevelRecorder {
-		wanted = key.workflow
-	}
-	if recorder, ok := oauthwire.WorkflowPath(jobRef, key.repository, key.ref); !ok || recorder != wanted {
+	if recorder, ok := oauthwire.WorkflowPath(jobRef, key.repository, key.ref); !ok || recorder != entry.Recorder {
 		return exchange.Claims{}, fmt.Errorf("%w: the deploy entry of %s requires job_workflow_ref %s",
-			exchange.ErrNoEntry, key.address(), key.repository+"/"+wanted+"@"+key.ref)
-	}
-	if len(entry.Environments) > 0 {
-		environment, err := exchange.ClaimString(token, "environment")
-		if err != nil {
-			return exchange.Claims{}, err
-		}
-		if !slices.Contains(entry.Environments, environment) {
-			return exchange.Claims{}, fmt.Errorf("%w: the deploy entry of %s takes a run in the environment %s, not %q",
-				exchange.ErrNoEntry, key.address(), strings.Join(entry.Environments, " or "), environment)
-		}
-	}
-	if len(entry.Events) > 0 {
-		event, err := exchange.ClaimString(token, "event_name")
-		if err != nil {
-			return exchange.Claims{}, err
-		}
-		if !slices.Contains(entry.Events, event) {
-			return exchange.Claims{}, fmt.Errorf("%w: the deploy entry of %s takes a run started by %s, not %q",
-				exchange.ErrNoEntry, key.address(), strings.Join(entry.Events, " or "), event)
-		}
+			exchange.ErrNoEntry, key.address(), key.repository+"/"+entry.Recorder+"@"+key.ref)
 	}
 	name, err := exchange.ResolveSession(entry.Session, session, key.repository+"/"+key.workflow)
 	if err != nil {

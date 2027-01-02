@@ -29,18 +29,21 @@ func TestColumnSourcesReadTheShippedSet(t *testing.T) {
 		{Table: "search_items_bm25_terms_fill", Column: "completed_at"}: &transactionTime,
 		{Table: "meaning_vectors_fill", Column: "progress_at"}:          &clockTime,
 	}
-	sources, err := pgmigrate.ColumnSources(set, slices.Collect(maps.Keys(want)))
-	if err != nil {
-		t.Fatalf("ColumnSources refuses the shipped set: %v", err)
-	}
-	for c, wantKind := range want {
-		got, err := kindOf(column{Schema: "public", Table: c.Table, Column: c.Column}, sources[c])
+	columns := slices.Collect(maps.Keys(want))
+	for name, migrations := range map[string][]pgmigrate.Migration{"the shipped set": set, "the shipped set without its covered files": withoutCoveredFiles(set)} {
+		sources, err := pgmigrate.ColumnSources(migrations, columns)
 		if err != nil {
-			t.Errorf("%s.%s: %v", c.Table, c.Column, err)
-			continue
+			t.Fatalf("ColumnSources refuses %s: %v", name, err)
 		}
-		if got != wantKind {
-			t.Errorf("%s.%s is of the kind %s; want %s", c.Table, c.Column, got.name, wantKind.name)
+		for c, wantKind := range want {
+			got, err := kindOf(column{Schema: "public", Table: c.Table, Column: c.Column}, sources[c])
+			if err != nil {
+				t.Errorf("%s: %s.%s: %v", name, c.Table, c.Column, err)
+				continue
+			}
+			if got != wantKind {
+				t.Errorf("%s: %s.%s is of the kind %s; want %s", name, c.Table, c.Column, got.name, wantKind.name)
+			}
 		}
 	}
 }

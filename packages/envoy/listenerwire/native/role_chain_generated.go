@@ -11,12 +11,11 @@ const RoleChainProtocol = 1
 
 // The kinds of a request on the chain endpoint. Generated from ROLE_CHAIN_KINDS.
 const (
-	RoleChainKindChain      = "chain"
-	RoleChainKindReplacedBy = "replaced_by"
+	RoleChainKindChain = "chain"
 )
 
 // roleChainKinds is every kind, in ROLE_CHAIN_KINDS's order.
-var roleChainKinds = []string{RoleChainKindChain, RoleChainKindReplacedBy}
+var roleChainKinds = []string{RoleChainKindChain}
 
 // The outcomes of an answer. Generated from ROLE_CHAIN_OUTCOMES.
 const (
@@ -40,7 +39,7 @@ const (
 // roleChainRefusalReasons is every reason, in ROLE_CHAIN_REFUSAL_REASONS's order.
 var roleChainRefusalReasons = []string{RoleChainRefusalMalformed, RoleChainRefusalUnknownProtocol, RoleChainRefusalUnknownKind}
 
-// The states of the session that a row names. Generated from ROLE_CHAIN_STATES.
+// The states of a link's predecessor. Generated from ROLE_CHAIN_STATES.
 const (
 	RoleChainStateLive         = "live"
 	RoleChainStateUnresponsive = "unresponsive"

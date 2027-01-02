@@ -148,7 +148,6 @@ type HeadVerdict struct {
 	Head, Conclusion, Title, Summary string
 	Kept                             bool
 	waitsFor                         []string
-	waitedBound                      bool
 	PullRequests                     []PullRequestVerdict
 	Rank                             DeliveryRank
 }

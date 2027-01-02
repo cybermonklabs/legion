@@ -105,9 +105,9 @@ func TestAnOperatorSeesTheMailOfASessionThatIsAway(t *testing.T) {
 	h.session(session).comesToStand(h.service)
 	h.leaves(session)
 	h.forgetsThePresenceOf(session)
-	said := []string{"text " + newRequestID()}
-	first := h.logs(eventOf("ALPHA", h.issues[session], `{"title":"`+said[0]+`"}`))
-	for range 9 {
+	first := h.lastNumber() + 1
+	var said []string
+	for range 10 {
 		said = append(said, h.tells(h.issues[session]))
 	}
 	h.passesAll()

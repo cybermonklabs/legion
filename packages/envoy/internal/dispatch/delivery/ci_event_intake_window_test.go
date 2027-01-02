@@ -65,11 +65,10 @@ func startWindowIntake(r *ciRig, window CIWindow) {
 	r.t.Helper()
 	client := r.connectIntake()
 	intake := newCIIntake(r.tuning, client, r.pool, storetest.RawLeases(r.t, r.pool), r.registry, r.metrics)
-	intake.projections = window.Projections
-	r.runViews(intake, window, r.metrics)
+	intake.window = window
 	r.run(intake, client)
 	repairs, repairsClient := r.openLane(cievidence.NotificationsDurable)
-	repairs.projections, repairs.views = window.Projections, intake.views
+	repairs.window = window
 	r.run(repairs, repairsClient)
 	r.awaitRepairDurable()
 }

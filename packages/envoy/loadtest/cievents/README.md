@@ -4,7 +4,7 @@
 deliveries to the listener, counts the CI copies the listener stores on `ENVOY_CI_COPIES` (the
 fields of each body that Dispatch reads, `githubbody.ProjectCICopy`), and checks each sent CI
 delivery against those copies and Dispatch's record. The Go command it
-runs is `loadtest/cmd/ci-webhook-replay` (`replay`, `observe`, `verify`, `answers`, `window`, `heads`, `relay`, `trip`, `readings`, `report`).
+runs is `loadtest/cmd/ci-webhook-replay` (`replay`, `observe`, `verify`, `answers`).
 
 ## The listener build
 
@@ -62,29 +62,6 @@ files. NATS listens on loopback ports 14222–14224, 16222–16224 and 18222–1
 The script exits 0 when every check passed, 1 when a check failed (a line starting `FAIL:`), and
 2 when it could not read what a check needs (`UNKNOWN:`) or on a usage error.
 
-## The database's round trip and the merge window
-
-Production's Dispatch waits for its database at each round trip, and the Job's PostgreSQL is beside it.
-So the script puts a relay between Dispatch and the database (`ci-webhook-replay relay`), which adds `--round-trip` to each round trip, 700 microseconds by default.
-A wait under 2 ms is a busy wait, because a timer can be late by more than the 700 microseconds.
-It measures a round trip to the database and one through the relay at the start, in the 10x phase and at the end (`round-trips.jsonl`).
-It exits 2 if the relay adds more than 100 microseconds less or 200 microseconds more than it was asked for, because such a run says nothing about the intake.
-The listener uses no database in this rig, so nothing of it goes through the relay.
-Port 19432 of the loopback is the relay's.
-
-Dispatch writes the merge window's view of a head only where the head has an open pull request in one of the window's repositories.
-So the script sets a merge window for the repositories whose check runs it sends, and stores an open pull request for each head (`ci-webhook-replay window`), with its rows in `merge_window_repositories` and `pull_request_window_facts`.
-The recorded body of a waiting job names another repository, which gets nothing else.
-The record does not know a head by its jobs alone, so such a head never has a view, and its repository is left out of the window.
-The intake ends the wait of such a head without a view, so with one in the window the ended waits would be more than the views.
-The script counts these heads from what it sent (`heads-with-only-a-job.json`), and exits 2 where one of them is in the window, because then the load was wrong.
-Dispatch has a merge window only with a GitHub App key.
-So the script makes a key for the run, and gives Dispatch an address for GitHub where nobody answers.
-Each run of the sender has heads and objects of its own (`heads.tsv` in the data directory: its first head, its heads, and those with a pull request).
-Objects that an earlier run sent change nothing in the record, so no head of theirs asks for a view.
-After the one-minute run and again at the end, all heads sent until then must have CI evidence and a current view (`views.txt`), or the script exits 1.
-With `--smoke` the intake must also have counted a wait for a view for each of them. Without it, the report judges the waits of each phase.
-
 ## The one-minute run and its control
 
 Every run starts with these.
@@ -118,44 +95,19 @@ holds:
   `envoy_dispatch_ci_intake_apply_seconds`);
 - the lag curve: each sample's `envoy_dispatch_ci_intake_lag_messages`, oldest pending age,
   `dispatch-ci` counts, stream bytes and live snapshot, and the largest stream fill;
-- `peak_catchup_seconds`, from the end of the 10x phase to the first of three samples in a row in
-  which the intake holds `dispatch-ci` (`envoy_dispatch_ci_intake_bound` 1), has acknowledged every
-  event of the 10x phase, and at most one second of the 1x phase's events (76) is pending or awaits
-  an acknowledgement. An intake that loses its hold writes a lag of 0 with work still pending, so
-  that sample does not count. While events arrive one or two nearly always wait, so a sample with
-  nothing waiting comes only by chance;
-- `most_waiting`, for each phase, and `most_waiting_after_catchup`, for the rest of the 1x phase after
-  the 10x phase: the most events that a sample saw waiting;
-- `round_trips`: the measured round trips;
-- `noted_heads`: how many heads waited for their merge window view, and for how long the oldest did, at the most and in the last sample, and for each phase `view_waits`: how many waits began (`noted`), how many ended (`counted`), and how many of them took more than 10 seconds;
-  an intake without these metrics reads none;
-- for each phase `heads_sent`, the heads that it sends with an open pull request, `least_views`, 70% of them, and `views_written`, those whose view was last written before the phase ended; `live` has those of the offline hour too, because their views are written in it;
+- `peak_catchup_seconds`, from the end of the 10x phase to the first sample whose lag reads 0
+  while the intake holds `dispatch-ci` (`envoy_dispatch_ci_intake_bound` 1) and `dispatch-ci`
+  reads nothing pending and nothing awaiting an acknowledgement: an intake that loses its hold
+  writes a lag of 0 with work still pending, so that sample does not count;
 - `rebind`: the offline hour's CI messages by kind, the time from Dispatch's restart until
   `dispatch-ci`'s acknowledgement floor passes the last of them, and the largest sampled live age
   until then.
 
-The run passes when the three samples come within 10 minutes of the 10x phase, the rebind's backlog is
-drained within an hour, and the sampled live age stays under 10 minutes until then. Each phase must
-also have written at least `least_views` merge window views, and counted as many ended waits. A missing
+The run passes when such a sample comes within 10 minutes of the 10x phase, the rebind's backlog is
+drained within an hour, and the sampled live age stays under 10 minutes until then. A missing
 sample, metric or snapshot gives UNKNOWN, never a zero. `ci-webhook-replay report`
 (`loadtest/cmd/ci-webhook-replay/report.go`) reduces the samples into the report and its verdicts;
 its tests judge sample files without the rig, so a verdict can fail in `go test`.
-
-The 10x phase sends 768 CI events a second for 30 minutes, and the intake may catch up for 10 minutes more.
-So the run also passes an intake that writes only about 600 events a second.
-Such an intake writes about 75% of the phase's events before the phase ends, and so the last view of about 75% of its heads.
-The samples at a phase's two ends miss up to 3% of the ended waits.
-So fewer views than 70% of the heads say that the phase did not measure them.
-
-The sender keeps up to 4,096 requests open (`concurrency` in the rates file).
-With 512, a pause of the listener of about one second at 768 events a second filled them all, and the sender missed 402 of its 1,384,185 sends.
-
-## Readings that judge nothing
-
-The script also takes two readings (`readings.json`). It makes them when it ends, after everything that it judges, and also where the run failed after its last send. Neither can fail the run: one that cannot be made says `not_read` with the reason.
-
-- `receipts`: the delivery ids sent of each kind that the listener stores with a receipt, against those stored in `ENVOY_CI_RECEIPTS`. Both should be the same set, with each id stored once. It lists the ids that were sent and not stored, stored and not sent, and stored more than once, up to 50 of each with the whole number. A count alone would miss a receipt that is lost while another is stored twice.
-- `nats_memory`: the memory (`mem` of `/varz`) of each of the three NATS servers, read once a minute, with the highest value of each phase. Beside it stands the limit for steady load in production, 70% of the 48 GiB that each server's container has. The three servers share one container here, so the values are recorded and not judged.
 
 ## The answers of recovery passes
 
@@ -183,6 +135,6 @@ answered are not settled. It also fails where an ordinary event is not applied 6
 last send, and where one waits over 10 seconds, beside the answers or without them. So no ordinary
 event waits more than 10 seconds longer than it would without the passes.
 
-PostgreSQL waits for no disk where the Job runs it without fsync.
-Dispatch has no GitHub App key in this run, because its own recovery would read the receipts that the passes answer.
-So its merge window is off, and the intake writes no window view.
+The run has no round trip to a database on another machine, and PostgreSQL waits for no disk where
+the Job runs it without fsync. Dispatch names no repository of a merge window, so the intake writes
+no window view.

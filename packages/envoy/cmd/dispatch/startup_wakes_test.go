@@ -214,15 +214,12 @@ func TestALockedSearchQueueKeepsNoReaderOfTheEventLogAsleep(t *testing.T) {
 	if _, err := lock.Exec(ctx, `lock table search_items_queue in access exclusive mode`); err != nil {
 		t.Fatalf("lock the search queue: %v", err)
 	}
-	last, kept := awaitQueueReadsAtALock(t, database, 1)[0], false
-	followed := func(next queueRead) bool {
-		kept = kept || next.connection == last.connection && next.began != last.began
-		last = next
-		return kept
-	}
+	first := awaitQueueReadsAtALock(t, database, 1)[0].connection
 	for during := 0; during < 5; {
 		reads := awaitQueueReadsAtALock(t, database, 1)
-		followed(reads[0])
+		if connection := reads[0].connection; connection != first {
+			t.Errorf("the read of the locked search queue runs on connection %d, want %d: a read that ran out of time ended its connection", connection, first)
+		}
 		for _, wake := range readers {
 			select {
 			case <-wake:
@@ -238,16 +235,6 @@ func TestALockedSearchQueueKeepsNoReaderOfTheEventLogAsleep(t *testing.T) {
 			testwait.EndsByItsDeadline(t, meter, "the wake of "+reader+" after a commit, while another session locks the search queue", committed, time.Second, wake)
 		}
 	}
-	testwait.Until(t, "a read of the locked search queue on the connection of the read before it, which ran out of time", func() (string, bool) {
-		if kept {
-			return "", true
-		}
-		reads, err := queueReadsAtALock(ctx, database)
-		if err != nil || len(reads) != 1 {
-			return fmt.Sprintf("%d reads at the lock, %v", len(reads), err), false
-		}
-		return fmt.Sprintf("a read on connection %d, the one before it on %d", reads[0].connection, last.connection), followed(reads[0])
-	})
 }
 
 func TestTheNotificationOfACommitWakesNoReaderASecondTime(t *testing.T) {

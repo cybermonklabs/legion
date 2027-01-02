@@ -363,7 +363,7 @@ func (rig *budgetRig) receive(kind, guid string, raw int64) {
 		RawEpoch: rig.epoch,
 	}}
 	if err := pgx.BeginFunc(ctx, rig.pool, func(tx pgx.Tx) error {
-		_, err := applyReceipts(ctx, tx, []Message{msg})
+		_, err := applyReceipt(ctx, tx, msg)
 		return err
 	}); err != nil {
 		t.Fatalf("apply the receipt %s: %v", guid, err)

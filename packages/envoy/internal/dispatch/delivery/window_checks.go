@@ -631,28 +631,23 @@ func decodeLegacyWindowSettlement(fields map[string]json.RawMessage) (cistore.Su
 }
 
 func commitWindowObservation(ctx context.Context, tx pgx.Tx, then func(pgx.Tx) error) error {
-	thenErr, err := afterWindowObservation(ctx, tx, then)
-	if err != nil {
-		return err
-	}
-	return errors.Join(thenErr, tx.Commit(ctx))
-}
-
-func afterWindowObservation(ctx context.Context, tx pgx.Tx, then func(pgx.Tx) error) (thenErr, err error) {
 	if then == nil {
-		return nil, nil
+		return tx.Commit(ctx)
 	}
 	savepoint, err := tx.Begin(ctx)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	if thenErr := then(savepoint); thenErr != nil {
 		if err := savepoint.Rollback(ctx); err != nil {
-			return nil, errors.Join(thenErr, err)
+			return errors.Join(thenErr, err)
 		}
-		return thenErr, nil
+		return errors.Join(thenErr, tx.Commit(ctx))
 	}
-	return nil, savepoint.Commit(ctx)
+	if err := savepoint.Commit(ctx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func windowViewsEqual(a, b windowSettlement) bool {

@@ -799,7 +799,7 @@ func TestAnotherProcessCommitsAtTheVersionAFailedCommitLeft(t *testing.T) {
 		parked := make(chan error, 1)
 		go func() {
 			ctx := withRoomCursor(context.Background(), &instance.cursor)
-			_, err := service.persistence.AppendParkedUpdate(ctx, artifactID, BrowserUpdate{Update: parkedUpdate(433)})
+			_, err := service.persistence.AppendParkedUpdate(ctx, artifactID, parkedUpdate(433))
 			parked <- err
 		}()
 		failure.failTheWaitingCommit(t)

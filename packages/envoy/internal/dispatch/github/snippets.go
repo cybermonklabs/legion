@@ -11,7 +11,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
 const (
@@ -239,7 +238,7 @@ func Publish(ctx context.Context, pool *store.Pool, c ReadClaim, result Publicat
 			}
 		}
 		if len(result.Files) > 0 {
-			if _, err := advisorystore.LockGitHubSnippetCache().Exec(ctx, tx); err != nil {
+			if err := lockSnippetCachePublication(ctx, tx); err != nil {
 				return err
 			}
 			for _, f := range result.Files {
@@ -297,7 +296,7 @@ func storeVisibility(ctx context.Context, tx pgx.Tx, c ReadClaim, result Publica
 		return false, err
 	}
 	if passed {
-		if _, err := advisorystore.LockGitHubSnippetCache().Exec(ctx, tx); err != nil {
+		if err := lockSnippetCachePublication(ctx, tx); err != nil {
 			return false, err
 		}
 		if _, err := tx.Exec(ctx, `with refs as (delete from github_snippet_refs where repository = $1)
@@ -324,4 +323,8 @@ func storeVisibility(ctx context.Context, tx pgx.Tx, c ReadClaim, result Publica
 		set repository_id = case when $3 or repository_id = $2 then nullif($2::bigint, 0) end where repository = $1`,
 		c.Repository, result.RepositoryID, stands)
 	return stands, err
+}
+
+func lockSnippetCachePublication(ctx context.Context, tx pgx.Tx) error {
+	return store.ExecLockWait(ctx, tx, `select pg_advisory_xact_lock(hashtext('dispatch-github-snippet-cache'), 0)`)
 }

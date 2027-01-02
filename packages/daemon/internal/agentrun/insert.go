@@ -46,14 +46,6 @@ func quietItem(job journal.Held) *item {
 	return &item{id: job.ID, jobs: []journal.Held{job}, blocks: []acp.ContentBlock{acp.TextBlock(text)}, quiet: true}
 }
 
-func (r *runner) cutTurn() error {
-	opens := journal.Conversation{ID: r.settings.Conversation, Directory: r.settings.Directory}
-	if known, _ := r.journal.Conversation(); !r.settings.CutTurn || opens.ID == "" || known.ID == opens.ID {
-		return nil
-	}
-	return r.failure(r.journal.CutOff(opens))
-}
-
 func (r *runner) newWorkspace() error {
 	made := r.settings.NewWorkspace.UTC().Format(time.RFC3339)
 	note := journal.Held{ID: "workspace:" + made, State: journal.HeldWorkspace, Name: NewWorkspaceNote + made +
@@ -398,7 +390,6 @@ func (r *runner) steer(it *item, t *turn, session *acpclient.Session) {
 	}
 	r.mu.Lock()
 	r.gave[sent] = t
-	r.sends(sent, nil, it.blocks)
 	r.mu.Unlock()
 	err = session.Steer(r.life, it.blocks, map[string]any{legionacp.KeyMessageID: sent})
 	r.mu.Lock()

@@ -59,7 +59,7 @@ func (rig *looksRig) intake(msgs ...Message) {
 		raws[i].PublishedAt = rig.now
 	}
 	if err := pgx.BeginFunc(ctx, rig.pool, func(tx pgx.Tx) error {
-		results, _, err := ApplyBatch(ctx, rig.pool, tx, Default(), raws)
+		results, err := ApplyBatch(ctx, tx, Default(), raws)
 		if err != nil {
 			return err
 		}

@@ -133,7 +133,7 @@ func dualRecordTargets(t *testing.T, ctx context.Context, conn *natsgo.Conn) {
 			return recorded, recorded
 		})
 	}
-	agents, err := legionagents.Open(ctx, conn, legionagents.WithReplicas(1), legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t)))
+	agents, err := legionagents.Open(ctx, conn, legionagents.WithReplicas(1))
 	if err != nil {
 		t.Fatalf("open the Legion agent registry: %v", err)
 	}

@@ -1,7 +1,7 @@
 {
   "name": "e1-intake",
   "about": "W2-E1 Step 3b: every kind dispatch-ci reads at the busiest hour, 2026-12-18T20Z, as plan-ci-on-github-lane.md part 2 counts it (workflow_job 134,395, check_run 121,212, workflow_run 14,877, check_suite 6,042 deliveries an hour), in deliveries a second: 5 minutes at 1x, 30 minutes at 10x, 10 minutes at 1x. Each class sends the recorded bodies of scripts/fixtures/github/recorded. The action weights are those of rates-w1c.json at commit 930a3e5275fe82efecd776c4914811339826c0d9: check_run and check_suite by that hour's deliveries of each action, workflow_job by mix-w1b's; workflow_run has no measured split and sends its two recorded actions in turn. heads_every gives check runs a new head every 112, as rates-w1c.json does. The corpus is that hour's other GitHub deliveries at their own rate (3,110 an hour) throughout, so the stream is shared as in production.",
-  "concurrency": 4096,
+  "concurrency": 512,
   "heads_every": 112,
   "corpus": {
     "seed": 1,

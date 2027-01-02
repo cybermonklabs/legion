@@ -9,8 +9,6 @@ import (
 // What the tests of rest alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-var BoundSettlementLocksForTest = boundSettlementLocks
-
 type BroadcastSummaryForTest = broadcastSummary
 
 type DefinitionAnswerReadForTest = definitionAnswerRead
@@ -22,8 +20,6 @@ const ListenerNotConfiguredTextForTest = listenerNotConfiguredText
 var LockCommentAttemptTxForTest = lockCommentAttemptTx
 
 var LockCommentMentionForTest = lockCommentMention
-
-var LockWithdrawnAttemptsForTest = lockWithdrawnAttempts
 
 var LockWithdrawnPostsForTest = lockWithdrawnPosts
 
@@ -54,12 +50,6 @@ type SendOutcomeFieldsForTest struct {
 	Queued     bool
 }
 
-var SettleCommentReceiptForTest = (*Server).settleCommentReceipt
-
-var SettleCommentReceiptsForTest = (*Server).settleCommentReceipts
-
 var SettlementBoundHitForTest = settlementBoundHit
 
 var SettlementTxBeforeForTest = (*settlementTx).before
-
-var WriteReceiptSettleActorForTest = writeReceiptSettleActor

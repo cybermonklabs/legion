@@ -52,7 +52,7 @@ func DirectPostState(t *testing.T, rig *DirectPostRig, post string) string {
 			(select string_agg(row(d.target, d.attempt, d.state, d.session_id, d.accepted_at)::text, ',' order by d.target, d.attempt) from comment_deliveries d where d.comment_id = $1),
 			(select string_agg(m.target, ',' order by m.target) from comment_mentions m where m.comment_id = $1),
 			(select count(*)::text from comments r where r.reply_to = $1 or r.answers = $1),
-			(select count(*)::text from graph_tuples f where f.from_kind = 'comment' and f.from_id = $1::text and f.kind = 'followed_by'))`, post).Scan(&state); err != nil {
+			(select count(*)::text from comment_thread_follows f where f.comment_id = $1))`, post).Scan(&state); err != nil {
 		t.Fatalf("read what the writes of %s could change: %v", post, err)
 	}
 	return state

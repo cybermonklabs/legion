@@ -54,14 +54,10 @@ type Applied struct {
 func (a Applied) EvidenceChanged() bool { return a.Changed || a.evidenceChanged }
 
 // Handler applies one kind; several may register on a kind, each under its own effect name, the
-// claim of a message's apply in applied_deliveries (delivery_id, effect). Plan is a message as the
-// statements that read its rows and, from their answers, the statements that write them, which
-// ApplyBatch sends in groups; Apply does the same with that message alone. A message that Plan
-// answers with an error, or whose handler has no Plan, stands alone in its batch.
+// claim of a message's apply in applied_deliveries (delivery_id, effect).
 type Handler struct {
 	Kind, Effect string
 	Version      int
-	Plan         func(msg Message) (step, error)
 	Apply        func(ctx context.Context, tx pgx.Tx, msg Message) (Applied, error)
 	Lock         func(ctx context.Context, tx pgx.Tx, msgs []Message) error
 }
@@ -83,7 +79,7 @@ func lockBatch(ctx context.Context, tx pgx.Tx, registry *Registry, batch []decod
 			}
 		}
 	}
-	return lockPartedReceipts(ctx, tx, batch)
+	return nil
 }
 
 // ErrPoison is a handler's answer for a message no retry can apply: the intake parks it as poison
@@ -237,13 +233,12 @@ func (r *Replayer) Attempts() map[string]int {
 }
 
 // ReplayOutcome is what one replay batch did: the rows it took, the rows applied and deleted by
-// kind, the rows left to wait and parked poison, and what the applied rows changed.
+// kind, and the rows left to wait and parked poison.
 type ReplayOutcome struct {
 	Rows     int
 	Applied  map[string]int
 	Retried  int
 	Poisoned int
-	Changed  []Applied
 }
 
 type parkedRow struct {
@@ -285,7 +280,6 @@ func (r *Replayer) Batch(ctx context.Context, pool *store.Pool, now time.Time) (
 	if err := MarkOwed(ctx, tx, applied); err != nil {
 		return outcome, err
 	}
-	outcome.Changed = applied
 	return outcome, tx.Commit(ctx)
 }
 

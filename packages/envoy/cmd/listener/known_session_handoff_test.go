@@ -43,7 +43,7 @@ func stateAnswering(t *testing.T, agents *legionagents.Store, project string, an
 
 func withLegionAgent(t *testing.T, d *listenerDeps, entry legionagents.Entry, opts ...legionagents.Option) *legionagents.Store {
 	t.Helper()
-	agents, err := legionagents.Open(t.Context(), d.client.Conn, append([]legionagents.Option{legionagents.WithReplicas(1), legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t))}, opts...)...)
+	agents, err := legionagents.Open(t.Context(), d.client.Conn, append([]legionagents.Option{legionagents.WithReplicas(1)}, opts...)...)
 	if err != nil {
 		t.Fatalf("open the legion agent registry: %v", err)
 	}

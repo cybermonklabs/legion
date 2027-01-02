@@ -23,6 +23,8 @@ type IssueDesignGatesForTest = issueDesignGates
 
 type IssueProposedForTest = issueProposed
 
+type IssueRoleHoldersForTest = issueRoleHolders
+
 type PriorityReadAnswerForTest = priorityReadAnswer
 
 var PriorityReadBatchForTest = priorityReadBatch

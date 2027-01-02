@@ -103,7 +103,7 @@ select t.total, t.reachable, r.kind, case when r.owner_artifact_id is null then 
       from unnest(r.covers) with ordinality as covered(block_id, ord)
       cross join lateral (
         select case r.kind
-          when 'document' then (select x.text from document_block_history x
+          when 'document' then (select x.text from document_block_texts x
                                  where x.artifact_id = r.artifact_id and x.block_id = covered.block_id
                                  order by x.version desc limit 1)
           when 'comment' then (select x.text from comment_block_texts x
@@ -204,7 +204,7 @@ func searchResultsEmbedder() *apitest.FakeEmbedder {
 
 func searchResultsFilled(t testing.TB) storetest.Filled {
 	t.Helper()
-	testserver.RequireEagerUser(t, searchResultsUsers)
+	requireEagerUser(t, searchResultsUsers)
 	return storetest.Filled{Key: "R3's corpus (writeSearchResultsCorpus)", Fill: func(_ context.Context, database *store.Store) error {
 		writeSearchResultsCorpus(t, database, searchResultsEmbedder())
 		return nil

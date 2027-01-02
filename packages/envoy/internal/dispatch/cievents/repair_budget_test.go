@@ -2002,7 +2002,7 @@ func TestAReleasedClaimIsNotKeptByAReceiptArrivingAcrossTheRelease(t *testing.T)
 			Kind: contracts.GithubCheckRun, ObjectID: 70000, DeliveryGUID: "late-1", RawStream: cievidence.CopiesStream,
 			RawSequence: 2, RawEpoch: rig.epoch,
 		}}
-		if _, err := applyReceipts(t.Context(), tx, []Message{late}); err != nil {
+		if _, err := applyReceipt(t.Context(), tx, late); err != nil {
 			_ = tx.Rollback(t.Context())
 			committed <- err
 			return

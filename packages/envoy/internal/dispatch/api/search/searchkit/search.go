@@ -135,9 +135,6 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 	step := trace.start(searchStepKeys)
 	keys, _ := searchKeyForms(parameters.Text)
 	named, answered, err := s.searchIssueKey(ctx, parameters, keys)
-	if key := parameters.onlyKey(keys); key != "" {
-		named, answered, err = s.searchReferences(ctx, parameters, key, &step)
-	}
 	step.endWith(ctx, err)
 	if answered || err != nil {
 		return named, err
@@ -150,7 +147,7 @@ func (s *Server) runSearchStages(ctx context.Context, trace *SearchTrace, parame
 		}
 		parameters.builtin, parameters.missingIndexes = read.Builtin, read.Missing
 		parameters.lists, parameters.wideRows, parameters.lookedRows = s.searchKeywordLists(ctx, read), s.KeywordListWideRows, s.KeywordListLookedRows
-		parameters.liveMean, parameters.conditionStops = s.Deps.SearchLiveMean, s.Deps.SearchConditionStops
+		parameters.liveMean = s.Deps.SearchLiveMean
 		if read.Missing.LeavesOut() {
 			indexStep.end(contracts.SearchDegradedIndexesBuilding)
 		}
@@ -445,10 +442,7 @@ func (s *Server) RunMeaningSearch(ctx context.Context, parameters SearchParamete
 		fills := searchReads{pool: s.Deps.Store.Pool, deadline: deadline, clock: boundClock}.within(core.FillRecordReadBound)
 		fill = s.meaningVectorArmsFill(ctx, fills, parameters.VectorArms)
 	}
-	var queueArms []*meaningVectorArmKind
-	if fill != core.FillNotDone {
-		queueArms = meaningQueueArms(parameters, s.meaningVectorArms(parameters.VectorArms))
-	}
+	queueArms := meaningQueueArms(parameters, fill != core.FillNotDone)
 	var marks []context.Context
 	if len(queueArms) > 0 {
 		marks = s.meaningHelperMarks(ctx, parameters)

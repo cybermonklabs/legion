@@ -182,16 +182,18 @@ func (r *reading) partStart(lines []json.RawMessage) (start int64) {
 			continue
 		}
 		l, _ := readLine(raw)
-		if before, _ := readLine(lines[i-1]); l.session == r.want.session && r.client.log.loaded(min(l.came, before.came)) && l.beginsMessage(before.update) {
+		if before, _ := readLine(lines[i-1]); l.session == r.want.session && l.savedAfter(before.came) && l.beginsMessage(before.update) {
 			start = l.number
 		}
 	}
 	return start
 }
 
+func (l line) savedAfter(before int64) bool { return l.came == 0 || before == 0 }
+
 func (l line) beginsMessage(before update) bool {
 	u := l.update
-	return u.Kind == "user_message_chunk" && (before.Kind != u.Kind || u.MessageID == "" || before.sending() != u.sending())
+	return u.Kind == "user_message_chunk" && (before.Kind != u.Kind || before.MessageID != u.MessageID || u.MessageID == "")
 }
 
 func turnEnd(raw json.RawMessage, session string) int64 {

@@ -168,11 +168,11 @@ func (a testAttempt) delivery(t *testing.T, seq uint64) Message {
 func runDelivery(t *testing.T, id, suite int64, sha, name string, started, completed time.Time, seq uint64) Message {
 	t.Helper()
 	run := testRun{id: id, suite: suite, sha: sha, repo: testRepo}
-	action, status := "completed", "completed"
+	status := "completed"
 	if completed.IsZero() {
-		action, status = "created", "in_progress"
+		status = "in_progress"
 	}
-	return delivery(t, recorded(t, action, run, func(_, checkRun map[string]any) {
+	return delivery(t, recorded(t, status, run, func(_, checkRun map[string]any) {
 		checkRun["name"], checkRun["status"], checkRun["started_at"] = name, status, githubTime(started)
 		checkRun["completed_at"] = githubTime(completed)
 		if status == "completed" {

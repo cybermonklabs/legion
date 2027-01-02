@@ -174,38 +174,31 @@ func openDocumentOn(t *testing.T, process *dispatchProcess, artifactID string, h
 	return socket
 }
 
-func firstRefusal(t *testing.T, process *dispatchProcess, header func() http.Header) (lastAdmitted, refused time.Time, code string) {
+func firstRefusal(t *testing.T, process *dispatchProcess, header func() http.Header) (time.Time, string) {
 	t.Helper()
 	type refusal struct {
 		at     time.Time
 		answer httpAnswer
 	}
 	got := testwait.Until(t, "B to refuse the revoked credential", func() (refusal, bool) {
-		credential := header()
-		sent := time.Now()
-		answer, err := revokeSend(process, http.MethodGet, "/api/v1/whoami", "", credential)
+		answer, err := revokeSend(process, http.MethodGet, "/api/v1/whoami", "", header())
 		if err != nil {
 			t.Fatalf("GET /api/v1/whoami on B: %v", err)
 		}
-		if answer.status == http.StatusUnauthorized {
-			return refusal{at: time.Now(), answer: answer}, true
-		}
-		lastAdmitted = sent
-		return refusal{at: time.Now(), answer: answer}, false
+		return refusal{at: time.Now(), answer: answer}, answer.status == http.StatusUnauthorized
 	})
-	return lastAdmitted, got.at, got.answer.code()
+	return got.at, got.answer.code()
 }
 
 type revokeRow struct {
-	name         string
-	began        time.Time
-	revoked      time.Time
-	sockets      map[string]*revokeSocket
-	lastAdmitted time.Time
-	refused      time.Time
-	code         string
-	bound        time.Duration
-	hold         time.Duration
+	name    string
+	began   time.Time
+	revoked time.Time
+	sockets map[string]*revokeSocket
+	refused time.Time
+	code    string
+	bound   time.Duration
+	hold    time.Duration
 }
 
 func revokeAtTheBroker(t *testing.T, rig *brokerRig, token string) time.Time {
@@ -310,8 +303,8 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 				}
 			}
 		}
-		if took := row.lastAdmitted.Sub(row.revoked); took > row.bound {
-			t.Errorf("%s: B did not refuse a request sent with the credential %s after the revocation, want every request refused that is sent later than %s (%s)", row.name, took, row.bound, row.code)
+		if took := row.refused.Sub(row.revoked); took > row.bound {
+			t.Errorf("%s: B first refused the credential %s after the revocation, want within %s (%s)", row.name, took, row.bound, row.code)
 		}
 	}
 	await := func(t *testing.T, row *revokeRow) {
@@ -330,7 +323,7 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 		row.began = time.Now()
 		revokeCall(t, a, http.MethodPost, "/auth/logout", "", person, http.StatusOK)
 		row.revoked = time.Now()
-		row.lastAdmitted, row.refused, row.code = firstRefusal(t, b, func() http.Header { return person })
+		row.refused, row.code = firstRefusal(t, b, func() http.Header { return person })
 		await(t, row)
 		check(t, row, true)
 	})
@@ -355,7 +348,7 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 		}
 		row.revoked = time.Now()
 		t.Logf("a sign-in Membership ends: EndJudged answered %s after the live socket opened", row.revoked.Sub(row.sockets["live socket"].opened))
-		row.lastAdmitted, row.refused, row.code = firstRefusal(t, b, func() http.Header { return person })
+		row.refused, row.code = firstRefusal(t, b, func() http.Header { return person })
 		await(t, row)
 		check(t, row, false)
 	})
@@ -372,7 +365,7 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 		row.began = time.Now()
 		revokeCall(t, a, http.MethodDelete, "/api/v2/tokens/"+minted.ID, "", person, http.StatusNoContent)
 		row.revoked = time.Now()
-		row.lastAdmitted, row.refused, row.code = firstRefusal(t, b, func() http.Header { return bearer })
+		row.refused, row.code = firstRefusal(t, b, func() http.Header { return bearer })
 		await(t, row)
 		check(t, row, true)
 		if row.code != "TOKEN_REVOKED" {
@@ -395,7 +388,7 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 			return now, now.After(expiry)
 		})
 		row.revoked = expiry
-		row.lastAdmitted, row.refused, row.code = firstRefusal(t, b, func() http.Header { return bearer })
+		row.refused, row.code = firstRefusal(t, b, func() http.Header { return bearer })
 		await(t, row)
 		check(t, row, false)
 		if row.code != "TOKEN_EXPIRED" {
@@ -445,7 +438,7 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 				still, err := revokeSend(b, http.MethodGet, "/api/v1/whoami", "", bearer)
 				t.Fatalf("the administrator's revoke on A: %s, want 204; the token's next request on B: %s (%v)", answer, still, err)
 			}
-			row.lastAdmitted, row.refused, row.code = firstRefusal(t, b, func() http.Header { return bearer })
+			row.refused, row.code = firstRefusal(t, b, func() http.Header { return bearer })
 			await(t, row)
 			check(t, row, true)
 			if row.code != "TOKEN_REVOKED" {
@@ -508,7 +501,7 @@ func TestARevokedCredentialClosesItsSocketsOnTheOtherProcessWithinTenSeconds(t *
 		row.bound = row.hold + time.Second
 		row.began = time.Now()
 		row.revoked = revokeAtTheBroker(t, rig, token)
-		row.lastAdmitted, row.refused, row.code = firstRefusal(t, b, func() http.Header { return brokerHeaders(t, key, token, http.MethodGet, "/api/v1/whoami") })
+		row.refused, row.code = firstRefusal(t, b, func() http.Header { return brokerHeaders(t, key, token, http.MethodGet, "/api/v1/whoami") })
 		await(t, row)
 		check(t, row, true)
 		if row.code != "BROKER_TOKEN_NOT_ACTIVE" {

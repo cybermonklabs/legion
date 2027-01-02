@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -64,26 +63,20 @@ func startDedicatedCIIntake(ctx context.Context, tuning func() *ciIntakeTuning, 
 		met = metrics.New()
 	}
 	registry := cievents.Default()
-	views := newWindowViews(window, pool, slog.Default(), met)
 	var intakes []*CIIntake
 	for _, lane := range dedicatedCILanes {
 		intake := newCILane(tuning(), client, pool, leases, registry, lane.stream, lane.durable, lane.positionKey)
-		if len(window.Repos) > 0 {
-			intake.views = views
-		}
 		if lane.stream != cievidence.ReceiptsStream {
-			intake.projections = window.Projections
+			intake.window = window
 		}
 		intakes = append(intakes, intake)
 	}
 	copies := intakes[0]
 	meters := registerCIIntakeMetrics(met, copies.replayer.Attempts)
+	windowFailures := ciIntakeWindowFailures(met)
 	var running sync.WaitGroup
-	if len(window.Repos) > 0 {
-		running.Go(func() { views.run(ctx) })
-	}
 	for _, intake := range intakes {
-		intake.metrics = meters
+		intake.metrics, intake.windowFailures = meters, windowFailures
 		running.Go(func() { intake.Run(ctx) })
 	}
 	return sync.OnceFunc(func() {
@@ -100,20 +93,19 @@ var dedicatedCILanes = [...]struct{ stream, durable, positionKey string }{
 
 // CIIntake is one process's CI-lane intake.
 type CIIntake struct {
-	tuning      *ciIntakeTuning
-	nats        *bus.Client
-	pool        *store.Pool
-	leases      DurableLeases
-	registry    *cievents.Registry
-	replayer    *cievents.Replayer
-	metrics     *ciIntakeMetrics
-	holder      uuid.UUID
-	stream      string
-	durable     string
-	positionKey string
-	views       *windowViews
-	finding     sync.WaitGroup
-	projections *ProjectionTimer
+	tuning         *ciIntakeTuning
+	nats           *bus.Client
+	pool           *store.Pool
+	leases         DurableLeases
+	registry       *cievents.Registry
+	replayer       *cievents.Replayer
+	metrics        *ciIntakeMetrics
+	holder         uuid.UUID
+	stream         string
+	durable        string
+	positionKey    string
+	window         CIWindow
+	windowFailures *metrics.Counter
 
 	epoch     atomic.Int64
 	gone      atomic.Bool
@@ -139,13 +131,17 @@ func newCILane(tuning *ciIntakeTuning, client *bus.Client, pool *store.Pool, lea
 	return intake
 }
 
+func ciIntakeWindowFailures(met *metrics.Registry) *metrics.Counter {
+	return met.NewCounter("envoy_dispatch_ci_intake_window_failures_total",
+		"Heads whose merge window view the CI intake could not record after a committed batch; the window's reconcile reads each again")
+}
+
 // Run binds the durable and delivers from it while this process holds its hold, until ctx ends: it
 // tries every bindEvery, waiting for a durable the hub does not hold yet, and stands by while
 // another process holds the hold. It returns once the marking its bind started has ended
 // (openHeadMarks), so no marking outlives the caller's pool.
 func (c *CIIntake) Run(ctx context.Context) {
 	defer c.openHeads.running.Wait()
-	defer c.finding.Wait()
 	for {
 		hold := c.bind(ctx)
 		if hold == nil {
@@ -202,13 +198,6 @@ func (c *CIIntake) tryBind(ctx context.Context) *duty.Hold {
 		c.tuning.log.Error("dispatch ci intake: the bind's watch", "error", err)
 		c.releaseNow(hold)
 		return nil
-	}
-	if c.views != nil {
-		finding, cancel := untilLost(ctx, hold)
-		c.finding.Go(func() {
-			defer cancel()
-			c.views.findBehind(finding, c.tuning.log.With("durable", c.durable))
-		})
 	}
 	if c.replayer == nil {
 		return hold
@@ -501,7 +490,6 @@ func (c *CIIntake) replayBatch(ctx context.Context) {
 		return
 	}
 	c.replayAfter = time.Time{}
-	c.views.noteChanged(outcome.Changed)
 	if outcome.Rows < cievents.ReplayBatchSize {
 		c.replaying = false
 		c.checkParked(ctx, true)
@@ -586,9 +574,7 @@ func (c *CIIntake) apply(ctx context.Context, epoch int64, messages []bus.CIMess
 	for i, result := range results {
 		c.settle(messages[i], result, epoch)
 	}
-	for _, result := range results {
-		c.views.noteChanged(result.Applied)
-	}
+	c.recordWindow(ctx, results)
 }
 
 func (c *CIIntake) commit(ctx context.Context, epoch int64, raws []cievents.Raw, alone bool, newestSeq uint64, newest time.Time) ([]cievents.Result, error) {
@@ -604,15 +590,8 @@ func (c *CIIntake) commit(ctx context.Context, epoch int64, raws []cievents.Raw,
 			return nil, err
 		}
 		results = []cievents.Result{result}
-	} else {
-		var back string
-		results, back, err = cievents.ApplyBatch(ctx, c.pool, tx, c.registry, raws)
-		if back != "" {
-			c.metrics.oneByOne.Inc([2]string{"reason", back})
-		}
-		if err != nil {
-			return nil, err
-		}
+	} else if results, err = cievents.ApplyBatch(ctx, tx, c.registry, raws); err != nil {
+		return nil, err
 	}
 	var applied []cievents.Applied
 	for _, result := range results {
@@ -633,7 +612,7 @@ func (c *CIIntake) commit(ctx context.Context, epoch int64, raws []cievents.Raw,
 	if err := tx.Commit(ctx); err != nil {
 		return nil, err
 	}
-	c.projections.committed(ciProjectionEvent, projectionCheckStatesOwed, oldestOwing(raws, results), time.Now())
+	c.window.Projections.committed(ciProjectionEvent, projectionCheckStatesOwed, oldestOwing(raws, results), time.Now())
 	return results, nil
 }
 

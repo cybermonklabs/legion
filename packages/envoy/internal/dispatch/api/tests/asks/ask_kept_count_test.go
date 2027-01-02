@@ -411,7 +411,7 @@ func TestTwoServersAnswerAnAsksKeptCountAsALiveReadAfterEachWrite(t *testing.T) 
 	k.requireAsLive([]string{ask}, lists, "before the workers count a document citing the ask")
 	k.Settle()
 	k.requireAsLive([]string{ask}, lists, "after the workers count a document citing the ask")
-	write("the document's citation edited away", http.MethodPost, "/api/v2/artifacts/"+document.ID+"/edits", map[string]any{
+	write("the document's citation edited away", http.MethodPost, "/api/v1/artifacts/"+document.ID+"/edits", map[string]any{
 		"ops": []map[string]string{{"op": "replace", "find": "Waiting on " + cited + ".", "with": "Waiting on nothing."}},
 	})
 	write("the comment deleted", http.MethodDelete, "/api/v1/comments/"+comment.ID, nil)
@@ -454,7 +454,7 @@ func TestTheInboxAnswersEachAsksStoredCountWhereItIsExact(t *testing.T) {
 	reserve := func(comment string) {
 		t.Helper()
 		apitest.SeedExec(t, k.database, "a comment's block reserved for its author", `insert into graph_nodes (kind, id, supertag, visibility, state, made_at, made_by, source_event)
-			values ('comment_block', 'comment/' || $1 || '#b1', 'comment_block', 'author', 'live', now(), '{"kind":"user","id":"alice"}', 0)`, comment)
+			values ('comment_block', 'comment/' || $1 || '#b1', 'paragraph', 'author', 'live', now(), '{"kind":"user","id":"alice"}', 0)`, comment)
 	}
 	k.cite(many, asks...)
 	reserve(k.cite(many, asks...))

@@ -52,25 +52,14 @@ func RefusesAnotherPerson(err error) bool {
 }
 
 func MissedRecordReason(err error) string {
+	state := store.ReadSQLState(err)
 	switch {
-	case stoppedByLock(err):
+	case state.Is(pgerrcode.LockNotAvailable, pgerrcode.DeadlockDetected):
 		return "lock"
-	case stoppedByTime(err):
+	case state.Is(pgerrcode.QueryCanceled, store.TransactionTimeout), errors.Is(err, context.DeadlineExceeded):
 		return "time"
 	}
 	return "error"
-}
-
-// RecordHeldUp is whether a lock or the time limit stopped the record that failed with err, so that the same
-// record can succeed when it is sent again.
-func RecordHeldUp(err error) bool { return stoppedByLock(err) || stoppedByTime(err) }
-
-func stoppedByLock(err error) bool {
-	return store.ReadSQLState(err).Is(pgerrcode.LockNotAvailable, pgerrcode.DeadlockDetected)
-}
-
-func stoppedByTime(err error) bool {
-	return store.ReadSQLState(err).Is(pgerrcode.QueryCanceled, store.TransactionTimeout) || errors.Is(err, context.DeadlineExceeded)
 }
 
 func WriteSessionTie(ctx context.Context, pool *store.Pool, settings, session, person string, proof access.SessionProof) (bool, error) {

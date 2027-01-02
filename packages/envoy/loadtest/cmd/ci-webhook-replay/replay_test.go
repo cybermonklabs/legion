@@ -348,19 +348,9 @@ func TestVaryGivesCheckRunsPairsAndHeads(t *testing.T) {
 	if id != "80000000001" || head != shas[4] {
 		t.Errorf("the suite varied to id %s on head %s, want id 80000000001 on head %s", id, head, shas[4])
 	}
-	for n, want := range []string{"70000000000", "70000000000", "70000000001"} {
-		job, err := h.vary(delivery{Event: "workflow_job", Body: []byte(`{"workflow_job":{"id":1,"run_id":2,"head_sha":"old"}}`)})
-		if err != nil {
-			t.Fatal(err)
-		}
-		id, run, head := jsonField(t, job.Body, "workflow_job", "id"), jsonField(t, job.Body, "workflow_job", "run_id"), jsonField(t, job.Body, "workflow_job", "head_sha")
-		if id != want || run != "75000000001" || head != shas[4] {
-			t.Errorf("job event %d varied to id %s of run %s on head %s, want id %s of run 75000000001 on the newest head %s", n, id, run, head, want, shas[4])
-		}
-	}
-	attempt := delivery{Event: "workflow_run", Body: []byte(`{"workflow_run":{"id":1}}`)}
-	if d, err := h.vary(attempt); err != nil || string(d.Body) != string(attempt.Body) {
-		t.Errorf("a workflow_run body varied to %s, %v; want it as it was", d.Body, err)
+	job := delivery{Event: "workflow_job", Body: []byte(`{"workflow_job":{"id":1}}`)}
+	if d, err := h.vary(job); err != nil || string(d.Body) != string(job.Body) {
+		t.Errorf("a workflow_job body varied to %s, %v; want it as it was", d.Body, err)
 	}
 }
 

@@ -6291,8 +6291,3 @@ func TestAWriteBesideATypedAddressAndABlankIsTaken(t *testing.T) {
 		})
 	}
 }
-
-func (s *Service) indexedRead(ctx context.Context, artifactID string) (markdown string, blocks []pmdoc.BlockOffset, hasState bool, err error) {
-	rendered, hasState, err := s.indexedDocument(ctx, artifactID)
-	return rendered.markdown, rendered.offsets, hasState, err
-}

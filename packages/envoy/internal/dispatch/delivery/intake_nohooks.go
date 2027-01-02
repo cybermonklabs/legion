@@ -49,10 +49,6 @@ func (*ciIntakeHooks) runAfterWatch() {}
 
 func (*ciIntakeHooks) aroundCreate(create func() error) func() error { return create }
 
-type ciWindowHooks struct{}
-
-func (ciWindowHooks) runAfterViewsRead() {}
-
 type deliveryHooks struct{}
 
 func (*deliveryHooks) runBeforeHandBackPublish() {}

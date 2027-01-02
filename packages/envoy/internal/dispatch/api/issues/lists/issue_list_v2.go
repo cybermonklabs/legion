@@ -109,7 +109,10 @@ func issueListSnapshotViewer(r *http.Request, tx pgx.Tx) (context.Context, model
 	return ctx, viewer, nil
 }
 
-func listedIssueSnapshotViewer(r *http.Request, tx pgx.Tx, common []any, argument *[]byte) (context.Context, model.Viewer, error) {
+func listedIssueSnapshotViewer(r *http.Request, tx pgx.Tx, include apiissues.IssueListIncludes, common []any, argument *[]byte) (context.Context, model.Viewer, error) {
+	if !include.InSnapshot() {
+		return r.Context(), model.Viewer{}, nil
+	}
 	ctx, viewer, err := issueListSnapshotViewer(r, tx)
 	if err != nil {
 		return ctx, model.Viewer{}, err

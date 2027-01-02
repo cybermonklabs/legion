@@ -271,14 +271,15 @@ func stateWithGuarded(ctx context.Context, state, guarded []byte, maxPending int
 // each client with the first clock of its refused suffix, sorted by client, which the append cut
 // out (cutRefusedGuards): a version of 0 with suffixes is an update the cut left nothing of. The
 // caller learns from them the refusals another process committed, which no message tells this one.
-func (p *PgVersioned) AppendGuardedUpdate(ctx context.Context, room string, update BrowserUpdate) (persistence.Version, [][2]uint64, error) {
-	ranges, err := insertedRanges(update.Update)
+func (p *PgVersioned) AppendGuardedUpdate(ctx context.Context, room string, update []byte) (persistence.Version, [][2]uint64, error) {
+	ranges, err := insertedRanges(update)
 	if err != nil {
 		return 0, nil, err
 	}
 	var cut [][2]uint64
-	update.guarded, update.refusedCut = ranges, &cut
-	version, err := p.appendUpdates(ctx, room, []BrowserUpdate{update}, false)
+	guarded := unplacedUpdate(ctx, update)
+	guarded.guarded, guarded.refusedCut = ranges, &cut
+	version, err := p.appendUpdates(ctx, room, []BrowserUpdate{guarded}, false)
 	return version, cut, err
 }
 

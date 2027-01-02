@@ -749,12 +749,11 @@ func (m *sessionDelivery) register(ctx context.Context, d *listenerDeps, body li
 	if m != nil && m.beforeRegister != nil {
 		m.beforeRegister()
 	}
-	outcome, refused, unlock := m.consumerFor(ctx, d, body, plan, told, asked)
-	if refused == nil && m != nil && m.afterRegisterFilter != nil {
+	outcome, refusal, unlock := m.consumerFor(ctx, d, body, plan, told, asked)
+	if refusal == nil && m != nil && m.afterRegisterFilter != nil {
 		m.afterRegisterFilter()
 	}
-	m.countRefusedPath(body.SessionID, refused)
-	return outcome, refused, unlock
+	return outcome, refusal, unlock
 }
 
 func noUnlock() {}

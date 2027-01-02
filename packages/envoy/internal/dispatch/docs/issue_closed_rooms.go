@@ -65,7 +65,9 @@ func (s *Service) recordIssueChangeLocked(state *roomState, read issueRead) issu
 		}
 	}
 	if change.changed && !change.open {
-		change.owes = s.supersedeSettlementLocked(state)
+		state.roomGeneration = s.nextRoomGeneration()
+		state.settleFailures = 0
+		change.owes = s.takeOverSettlementLocked(state)
 	}
 	return change
 }

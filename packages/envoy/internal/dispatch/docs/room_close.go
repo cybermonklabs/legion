@@ -112,11 +112,13 @@ func (s *Service) reserveRoomCloseLocked(room string, state *roomState, live *cr
 	}
 	state.reloading = true
 	state.reservedFor = live
+	state.roomGeneration = s.nextRoomGeneration()
+	state.settleFailures = 0
 	return roomCloseReservation{
 		room:           room,
 		state:          state,
 		live:           live,
-		owesSettlement: s.supersedeSettlementLocked(state),
+		owesSettlement: s.takeOverSettlementLocked(state),
 	}, true
 }
 
@@ -390,7 +392,9 @@ func (s *Service) evictFailed(room string, state *roomState) error {
 func (s *Service) invalidateForEviction(room string) *roomState {
 	state := s.lockExistingState(room)
 	if state != nil {
-		s.supersedeSettlementLocked(state)
+		state.roomGeneration = s.nextRoomGeneration()
+		state.settleFailures = 0
+		s.stopSettleTimer(state.settle)
 		s.unlockState(room, state)
 	}
 	return state

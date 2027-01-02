@@ -11,40 +11,12 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 )
 
-// The classes of a create, in the order its installation's check writes are spent on them. A hold
-// that revokes a pass standing at its head goes first, so GitHub does not show passing both a pull
-// request that a change holds and one that it frees. A merge group's run follows: its entry is in
-// the queue already, and its check holds the queue. Then the first run at a head where none is
-// recorded, and last a run that changes the conclusion recorded at its head: one event can change
-// the verdicts of hundreds of heads that have a run, and those must not keep a head with no run
-// waiting for many passes.
-const (
-	revokeClass = iota
-	groupClass
-	firstRunClass
-	changeClass
-)
-
-func (c change) spendClass() int {
-	switch {
-	case c.revokes:
-		return revokeClass
-	case c.grouped():
-		return groupClass
-	case c.firstRun():
-		return firstRunClass
-	}
-	return changeClass
-}
-
-// comparePosts orders two creates by their class, and in a class successes before the other
-// verdicts. Merge groups then go by queue position, the placed ones first; other heads by delivery
-// rank, where a success that clears a failure or an action_required recorded at its head goes first.
 func comparePosts(a, b change) int {
-	if order := cmp.Or(cmp.Compare(a.spendClass(), b.spendClass()), falseFirst(a.holds(), b.holds())); order != 0 {
+	aGroup, bGroup := a.verdict.mergeGroup(), b.verdict.mergeGroup()
+	if order := falseFirst(!aGroup, !bGroup); order != 0 {
 		return order
 	}
-	if a.grouped() && b.grouped() {
+	if aGroup && bGroup {
 		return cmp.Or(falseFirst(a.queuePosition == 0, b.queuePosition == 0), cmp.Compare(a.queuePosition, b.queuePosition))
 	}
 	return cmp.Or(falseFirst(!a.clears(), !b.clears()), postOrder(a.verdict.Rank, b.verdict.Rank))
@@ -56,7 +28,7 @@ type publicationPost struct {
 }
 
 func installationOrder(pubs []*publication) []publicationPost {
-	var order []publicationPost
+	var frees, holds []publicationPost
 	for _, p := range pubs {
 		for _, c := range p.creates {
 			if c.unreadRelabel() {
@@ -65,13 +37,37 @@ func installationOrder(pubs []*publication) []publicationPost {
 			if c.verdict.mergeGroup() {
 				c.queuePosition = p.groupPosition(c.verdict.Head)
 			}
-			order = append(order, publicationPost{publication: p, create: c})
+			if c.holds() {
+				holds = append(holds, publicationPost{publication: p, create: c})
+			} else {
+				frees = append(frees, publicationPost{publication: p, create: c})
+			}
 		}
 	}
-	slices.SortFunc(order, func(a, b publicationPost) int {
+	byOrder := func(a, b publicationPost) int {
 		return cmp.Or(comparePosts(a.create, b.create), strings.Compare(a.publication.repo, b.publication.repo),
 			strings.Compare(a.create.verdict.Head, b.create.verdict.Head))
-	})
+	}
+	slices.SortFunc(frees, byOrder)
+	slices.SortFunc(holds, byOrder)
+	order := make([]publicationPost, 0, len(frees)+len(holds))
+	freeing := make(map[*publication]bool, len(pubs))
+	for _, f := range frees {
+		if !freeing[f.publication] {
+			freeing[f.publication] = true
+			for _, h := range holds {
+				if h.publication == f.publication && h.create.revokes {
+					order = append(order, h)
+				}
+			}
+		}
+		order = append(order, f)
+	}
+	for _, h := range holds {
+		if !h.create.revokes || !freeing[h.publication] {
+			order = append(order, h)
+		}
+	}
 	return order
 }
 
@@ -153,7 +149,7 @@ func (e *Evaluator) renew(p *publication) {
 func (e *Evaluator) post(p *publication, c change) {
 	ctx, lease, log, repo := p.ctx, p.lease, p.log, p.repo
 	j := p.journal
-	group := c.grouped()
+	group := c.group || c.verdict.mergeGroup()
 	log = log.With("head", c.verdict.Head, "create", c.create, "conclusion", c.verdict.Conclusion,
 		"title", c.verdict.Title, "group", group)
 	if group && !j.named() {

@@ -85,7 +85,7 @@ func JournalVerdicts(s Snapshot, e Evaluation) map[int]string {
 	return verdicts
 }
 
-var StoreStackLending = (*Evaluator).storeStackLending
+var StoreStackLending = storeStackLending
 
 const (
 	PostSendBy  = postSendBy

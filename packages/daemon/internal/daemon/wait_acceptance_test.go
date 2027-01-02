@@ -346,9 +346,10 @@ func TestAWaitWhoseTimeHadPassedIsTakenAndIsDueAtOnce(t *testing.T) {
 
 func TestADelayedTaskWaitCommitIsInterruptedBeforeItsDeadline(t *testing.T) {
 	t.Parallel()
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Second)
+	defer cancel()
 	clock := new(hourClock)
 	w := newAcceptedTaskWaitsWithClock(t, clock.Now, "ci")
-	ctx := testwait.Context(t)
 	launch := w.workers["ci"].launch
 	dispatchDB := openGuardedPool(t, w.dispatchDB)
 	lock, err := dispatchDB.BeginTx(ctx, pgx.TxOptions{})
@@ -377,7 +378,7 @@ func TestADelayedTaskWaitCommitIsInterruptedBeforeItsDeadline(t *testing.T) {
 		wait, err := w.client.DeclareTaskWait(ctx, w.issue, id, declaration)
 		answered <- answer{wait, err}
 	}()
-	testwait.Eventually(t, "the declaration to reach the Dispatch write barrier", func() bool {
+	testwait.WithinPolling(t, 5*time.Second, testwait.Poll, "the declaration to reach the Dispatch write barrier", func() bool {
 		var blocked bool
 		if err := dispatchDB.QueryRow(ctx, `select exists (select 1 from pg_stat_activity
 			where datname = current_database() and $1 = any(pg_blocking_pids(pid))
@@ -408,15 +409,18 @@ func TestADelayedTaskWaitCommitIsInterruptedBeforeItsDeadline(t *testing.T) {
 	if err := lock.Commit(ctx); err != nil {
 		t.Fatal(err)
 	}
-	committed := testwait.Receive(t, "the declaration's response once the Dispatch lock is released", answered)
+	committed := testwait.ReceiveWithin(t, 5*time.Second, "the declaration's response", "the Dispatch lock was released", answered)
 	if committed.err != nil || committed.wait.ID != id || !committed.wait.Current {
 		t.Fatalf("the delayed declaration = %+v, want Dispatch to accept the exact wait", committed)
 	}
-	testwait.Until(t, "Dispatch to show the late wait ended as interrupted by the next turn", func() (report.TaskWait, bool) {
-		observed := w.read(id)
-		return observed, !observed.Current && observed.EndedAt != nil && observed.EndReason == report.WaitEndInterrupted &&
+	var observed report.TaskWait
+	if !testwait.Holds(8*time.Second, testwait.Poll, func() bool {
+		observed = w.read(id)
+		return !observed.Current && observed.EndedAt != nil && observed.EndReason == report.WaitEndInterrupted &&
 			observed.Session == launch.Session && observed.Attempt == launch.Attempt && observed.Launch == launch.Launch && observed.WakeAt.Equal(deadline)
-	})
+	}) {
+		t.Fatalf("after the late commit Dispatch shows wait %+v, want it ended as interrupted by the next turn", observed)
+	}
 	clock.pass(time.Hour)
 	w.held.release(w.issue)
 	w.timerFinished(committed.wait)

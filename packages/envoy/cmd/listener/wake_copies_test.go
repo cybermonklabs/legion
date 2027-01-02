@@ -798,7 +798,7 @@ func TestAListenerStartedWithTheHostRoleStoresARouteWakeOnTheSharedSubjectAlone(
 	sendToAgent := func(t *testing.T, listener *listenerProcess, reader *bus.Client) (kind, field, name string) {
 		t.Helper()
 		const target = "ses_private_wake_target"
-		agents, err := legionagents.Open(testwait.Context(t), reader.Conn, legionagents.WithReplicas(1), legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t)))
+		agents, err := legionagents.Open(testwait.Context(t), reader.Conn, legionagents.WithReplicas(1))
 		if err != nil {
 			t.Fatalf("open the legion agent registry: %v", err)
 		}
@@ -871,7 +871,7 @@ func TestAListenerStartedWithTheHostRoleAcknowledgesAnAgentWakeUnderAProjectPubl
 			seed, public := testnats.User(t)
 			uri := testnats.StartNkeyDenied(t, public, "notifications.legion.*.wake", bus.PrivateLegionWakeSubjects())
 			reader := setupPublishTestClientOn(t, uri)
-			agents, err := legionagents.Open(ctx, reader.Conn, legionagents.WithReplicas(1), legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t)))
+			agents, err := legionagents.Open(ctx, reader.Conn, legionagents.WithReplicas(1))
 			if err != nil {
 				t.Fatalf("open the legion agent registry: %v", err)
 			}

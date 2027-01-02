@@ -46,6 +46,7 @@ go_test(
         "batch_timers_test.go",
         "keys_test.go",
         "lockwait_test.go",
+        "order_note_test.go",
         "order_test.go",
         "recorder_test.go",
         "rows_contract_test.go",
@@ -62,7 +63,9 @@ go_test(
         "writeclock_arguments_test.go",
         "writeclock_test.go",
     ],
-    data = glob(["testdata/**"]),
+    data = glob(["testdata/**"]) + [
+        "README.md",  # keep
+    ],
     embed = [":advisorystore"],
     services = ["postgres_dispatch"],
     shards = 8,  # keep

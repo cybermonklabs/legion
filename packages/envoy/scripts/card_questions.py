@@ -131,7 +131,7 @@ def search_path(words, project, keywords_only):
     query = {"q": words, "limit": "20", "keywords_only": "true" if keywords_only else "false"}
     if project:
         query["project"] = project
-    return "/api/v2/search-results?" + urllib.parse.urlencode(query)
+    return "/api/v1/search/results?" + urllib.parse.urlencode(query)
 
 
 def where_items(where):
@@ -140,13 +140,6 @@ def where_items(where):
     if not match:
         return []
     return [("issue", match.group(1), match.group(2))]
-
-
-def frozen_answer(answer, project):
-    """A search's answer in the form that LoadGoingFrozenSearch reads: its hits are `results`, and its
-    filters name the one project that was asked."""
-    kept = {name: value for name, value in answer.items() if name not in ("items", "filters")}
-    return {**kept, "results": answer["items"], "filters": {"project": project} if project else {}}
 
 
 def read_corpus(args):
@@ -176,8 +169,8 @@ def read_corpus(args):
                     problems.append("read %d of %r stayed degraded (%s) over %d tries"
                                     % (number, question["words"], answer["degraded"], SEARCH_TRIES))
                     continue
-                reads.append({"read_at": read_at, "answer": frozen_answer(answer, question["project"])})
-                wanted += [(hit.get("kind"), hit.get("id")) for hit in answer.get("items", [])]
+                reads.append({"read_at": read_at, "answer": answer})
+                wanted += [(hit.get("kind"), hit.get("id")) for hit in answer.get("results", [])]
             for item in where_items(question["where"]):
                 wanted.append(item[:2])
                 if item[2]:
@@ -231,7 +224,7 @@ def meaning_control(reader, args):
         answer, error = reader.get(search_path(args.meaning_query, args.meaning_project, keywords_only))
         if answer is None:
             return {"passed": False, "why": "its search failed: %s" % error}
-        found[keywords_only] = bare(args.meaning_hit) in [bare(hit.get("href")) for hit in answer.get("items", [])]
+        found[keywords_only] = bare(args.meaning_hit) in [bare(hit.get("href")) for hit in answer.get("results", [])]
     control = {"query": args.meaning_query, "project": args.meaning_project, "hit": args.meaning_hit,
                "read_at": now(), "found_with_meaning": found[False], "found_by_keywords": found[True]}
     control["passed"] = found[False] and not found[True]
@@ -313,11 +306,7 @@ def load_plan(args):
     re-index deletes their blocks. A delete from refs_forms_owed relays its row into
     refs_one_source_owed, so that queue is cleared after it. The seed's artifact cursor is ended,
     or the next server would seed the loaded documents. --one-source-tables names those tables the
-    database has, since an older build migrates none. A block's text goes to
-    document_block_text_store, or to the table under it, document_block_texts, in a database from
-    before that view."""
-    block_texts = ("document_block_text_store (artifact_id, block_id, version, kept_text)" if args.text_store == "true"
-                   else "document_block_texts (artifact_id, block_id, version, text)")
+    database has, since an older build migrates none."""
     items = jsonl(os.path.join(args.corpus, "items.jsonl"))
     by_kind = {}
     for item in items:
@@ -384,8 +373,8 @@ def load_plan(args):
                        "values (%s, %s, %s, %s, %s, %s, %d, %s::timestamptz) on conflict do nothing;"
                        % (lit(ident), lit(block["id"]), lit(node), lit(block.get("type") or "paragraph"),
                           lit(hashlib.sha256(piece).hexdigest()), lit(body[:200]), version, lit(item["read_at"])))
-            out.append("insert into %s values (%s, %s, %d, %s) on conflict do nothing;"
-                       % (block_texts, lit(ident), lit(block["id"]), version, lit(body)))
+            out.append("insert into document_block_texts (artifact_id, block_id, version, text) values (%s, %s, %d, %s) on conflict do nothing;"
+                       % (lit(ident), lit(block["id"]), version, lit(body)))
         stated.append("insert into document_block_versions (artifact_id, version, store_version) values (%s, %d, %d) "
                       "on conflict (artifact_id) do update set version = excluded.version, store_version = excluded.store_version, "
                       "windows_owed_at = null, store_owed_at = null;" % (lit(ident), version, version))
@@ -881,7 +870,6 @@ def main():
     reading.add_argument("--out", default=None)
     loading = commands.add_parser("load-plan")
     loading.add_argument("--corpus", required=True)
-    loading.add_argument("--text-store", required=True, choices=("true", "false"))
     loading.add_argument("--one-source-tables", nargs="*", default=[])
     planning = commands.add_parser("plan-sql")
     planning.add_argument("--plan", required=True)

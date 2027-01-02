@@ -64,42 +64,35 @@ type commentWrite struct {
 	tx                pgx.Tx
 	lock              store.OwnerLock
 	status            *string
-	place             commentPlace
-	marksAgentRead    string
 	CommentResolution `dispatch:"private"`
 }
 
 //carry:part comment_delivery_route.go
 
 func (s *Server) beginCommentWrite(
-	ctx context.Context, owner core.Owner, resolved CommentResolution, write core.ClosedWrite, validated ValidatedComment,
+	ctx context.Context, owner core.Owner, resolved CommentResolution, write core.ClosedWrite, marks, place func(context.Context, pgx.Tx) error,
 ) (commentWrite, error) {
-	begun := commentWrite{CommentResolution: resolved}
-	placed := func(ctx context.Context, tx pgx.Tx) (err error) {
-		begun.place, err = s.commentPlaceOf(ctx, tx, validated.Actor, validated.Reader, owner, validated.Input)
-		return err
-	}
+	var lock store.OwnerLock
+	var status *string
 	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) (err error) {
-		if begun.lock, begun.status, err = s.lockCommentOwner(ctx, tx, owner, resolved.route, write); err != nil {
+		if lock, status, err = s.lockCommentOwner(ctx, tx, owner, resolved.route, write); err != nil {
 			return err
 		}
-		if owner.SessionID == nil {
-			return placed(ctx, tx)
+		if owner.SessionID != nil {
+			return marks(ctx, tx)
 		}
-		begun.marksAgentRead, err = lockOwnAgentReplyMarks(ctx, tx, validated.Actor, validated.Input.ReplyTo)
-		return err
+		return place(ctx, tx)
 	})
 	if err != nil {
 		return commentWrite{}, err
 	}
 	if owner.SessionID != nil {
-		if err := placed(ctx, tx); err != nil {
+		if err := place(ctx, tx); err != nil {
 			_ = tx.Rollback(ctx)
 			return commentWrite{}, err
 		}
 	}
-	begun.tx = tx
-	return begun, nil
+	return commentWrite{tx: tx, lock: lock, status: status, CommentResolution: resolved}, nil
 }
 
 type commentPlace struct {
@@ -273,12 +266,20 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 			return
 		}
 	}
+	var place commentPlace
+	var marksAgentRead string
 	start, err := core.ResolveThenLock(r.Context(),
 		func(ctx context.Context) (CommentResolution, error) {
 			return s.resolveCommentDeliveries(ctx, owner, input, mentionTargets, delivery)
 		},
 		func(ctx context.Context, resolved CommentResolution) (commentWrite, error) {
-			return s.beginCommentWrite(ctx, owner, resolved, write, validated)
+			return s.beginCommentWrite(ctx, owner, resolved, write, func(ctx context.Context, tx pgx.Tx) (err error) {
+				marksAgentRead, err = lockOwnAgentReplyMarks(ctx, tx, direct, actor, input.ReplyTo)
+				return err
+			}, func(ctx context.Context, tx pgx.Tx) (err error) {
+				place, err = s.commentPlaceOf(ctx, tx, actor, validated.Reader, owner, input)
+				return err
+			})
 		},
 		core.Errorf(apicode.RouteChanged,
 			"the issue's delivery route changed while this comment was being written; post it again"),
@@ -298,7 +299,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 	if !isSuggestion {
 		documentCtx = docs.WithCommentMarks(documentCtx)
 	}
-	responds, threadTarget, repair := start.place.responds, start.place.thread, start.place.repair
+	responds, threadTarget, repair := place.responds, place.thread, place.repair
 	if repair.Owed() {
 		if err := ledger.Queue(func(b *store.WriteBatch) error {
 			repair.Queue(b)
@@ -316,7 +317,7 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 	input.AskID = threadTarget.AskID
 	replyRoot := threadTarget.ReplyRoot
 	turn := threadTarget.ReplyTurn(actor, input.Turn)
-	if start.marksAgentRead != "" {
+	if marksAgentRead != "" {
 		if err := ledger.Queue(func(b *store.WriteBatch) error {
 			queueOwnAgentReplyRootLock(b, replyRoot.ID)
 			return nil
@@ -439,8 +440,8 @@ func (s *Server) WriteComment(w http.ResponseWriter, r *http.Request, owner core
 		if err != nil {
 			return err
 		}
-		if start.marksAgentRead != "" {
-			statement, args := core.HeldStatement(r.Context(), ownAgentReplyMarksRead, seenOwnAgentReplyMarksRead, start.marksAgentRead, actor.ID, nil, replyRoot.ID)
+		if marksAgentRead != "" {
+			statement, args := core.HeldStatement(r.Context(), ownAgentReplyMarksRead, seenOwnAgentReplyMarksRead, marksAgentRead, actor.ID, nil, replyRoot.ID)
 			b.Queue("mark the writer's Agent thread read", statement, args...)
 		}
 		if keepsMessageMark {

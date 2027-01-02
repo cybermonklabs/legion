@@ -83,19 +83,28 @@ func VersionBlocks(artifactID string, stored versions.Stored) (string, []model.A
 }
 
 func readsAs(stored string, declared int, markdown string) bool {
-	return (&versionReading{Stored: versions.Stored{Text: stored, SchemaVersion: declared}}).readsAs(markdown)
+	if pmdoc.AdmitDeclared(declared, stored) != nil {
+		return false
+	}
+	again, rendered := renderAgain(stored)
+	return rendered && pmdoc.SameRendering(again, markdown)
 }
 
-func renderAgain(stored string) (again string, parsed, rendered bool) {
-	again, parsed, err := pmdoc.RenderingOf(stored)
-	if parsed {
+func renderAgain(stored string) (string, bool) {
+	again, read, err := pmdoc.RenderingOf(stored)
+	if read {
 		countDocumentRender(again)
 	}
-	return again, parsed, err == nil
+	return again, err == nil
 }
 
 func holdsRendering(stored string, stamp *int, declared int, rendering string) bool {
-	return (&versionReading{Stored: versions.Stored{Text: stored, RendererVersion: stamp, SchemaVersion: declared}}).holds(rendering)
+	return stored == rendering || pmdoc.OtherRenderer(stamp) && pmdoc.MayHold(stamp, stored, rendering) && readsAs(stored, declared, rendering)
+}
+
+func holdsRenderingUnder(schema pmdoc.Schema, stored string, stamp *int, declared int, digest, rendering string) bool {
+	return holdsRendering(stored, stamp, declared, rendering) ||
+		!pmdoc.OtherRenderer(stamp) && digest != schema.Digest() && readsAs(stored, declared, rendering)
 }
 
 var versionTextRead = `

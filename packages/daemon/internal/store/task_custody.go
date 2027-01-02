@@ -152,22 +152,17 @@ func (s *Store) RememberOutsideTaskGrants(ctx context.Context, grants []OutsideT
 
 func (s *Store) RecordOutsideTaskRelease(ctx context.Context, grant OutsideTaskGrant, releaseID string) error {
 	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return RecordOutsideTaskReleaseIn(ctx, tx, grant, releaseID)
+		tag, err := tx.Exec(ctx, `insert into task_outside_grants as g (team_run, issue, task_key, attempt, release_id)
+			select c.team_run, $1, $2, $3::uuid, $4::uuid from task_issue_custody c
+			where c.issue = $5 and c.team_run = $6::uuid and c.issue <> $1
+			on conflict (team_run, issue, task_key, attempt) do update set release_id = excluded.release_id
+			where g.release_id is null or g.release_id = excluded.release_id`,
+			grant.Issue, grant.Task, grant.Attempt, releaseID, grant.Team, grant.TeamRun)
+		if err == nil && tag.RowsAffected() != 1 {
+			return ErrTaskCustodyChanged
+		}
+		return err
 	})
-}
-
-// RecordOutsideTaskReleaseIn is RecordOutsideTaskRelease inside the caller's transaction.
-func RecordOutsideTaskReleaseIn(ctx context.Context, tx pgx.Tx, grant OutsideTaskGrant, releaseID string) error {
-	tag, err := tx.Exec(ctx, `insert into task_outside_grants as g (team_run, issue, task_key, attempt, release_id)
-		select c.team_run, $1, $2, $3::uuid, $4::uuid from task_issue_custody c
-		where c.issue = $5 and c.team_run = $6::uuid and c.issue <> $1
-		on conflict (team_run, issue, task_key, attempt) do update set release_id = excluded.release_id
-		where g.release_id is null or g.release_id = excluded.release_id`,
-		grant.Issue, grant.Task, grant.Attempt, releaseID, grant.Team, grant.TeamRun)
-	if err == nil && tag.RowsAffected() != 1 {
-		return ErrTaskCustodyChanged
-	}
-	return err
 }
 
 // OutsideTaskReleased reports whether the team recorded the release of the outside grant under releaseID.
@@ -198,48 +193,6 @@ func (s *Store) UnreleasedOutsideTaskSources(ctx context.Context, team, run stri
 		}
 		return pgx.CollectRows(rows, pgx.RowTo[string])
 	})
-}
-
-// OutsideTaskReceived reports whether the daemon knows the take of the grant: it sent that take itself,
-// it recorded the take that the team's architect made in Dispatch, or it has started the task.
-func (s *Store) OutsideTaskReceived(ctx context.Context, grant OutsideTaskGrant) (bool, error) {
-	return ReadOnly(ctx, s.pool, "read whether an outside take is recorded", func(ctx context.Context, tx pgx.Tx) (bool, error) {
-		var received bool
-		err := tx.QueryRow(ctx, `select exists (select 1 from task_take_requests
-				where issue = $1 and task_key = $2 and team_run = $3::uuid and not refused and (attempt is null or attempt = $4::uuid))
-			or exists (select 1 from task_agent_launches
-				where issue = $1 and task_key = $2 and team_run = $3::uuid and attempt = $4::uuid)`,
-			grant.Issue, grant.Task, grant.TeamRun, grant.Attempt).Scan(&received)
-		return received, err
-	})
-}
-
-// ReceiveOutsideTask records a take that the team's architect made in Dispatch like one the daemon
-// made, so that the team keeps its slot until the task's first launch. A second call for the same
-// attempt records nothing more.
-func (s *Store) ReceiveOutsideTask(ctx context.Context, grant OutsideTaskGrant, revision int64) error {
-	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		return ReceiveOutsideTaskIn(ctx, tx, grant, revision)
-	})
-}
-
-// ReceiveOutsideTaskIn is ReceiveOutsideTask in the caller's transaction.
-func ReceiveOutsideTaskIn(ctx context.Context, tx pgx.Tx, grant OutsideTaskGrant, revision int64) error {
-	err := tx.QueryRow(ctx, `select team_run::text from task_issue_custody
-		where issue = $1 and team_run = $2::uuid and issue <> $3 for update`, grant.Team, grant.TeamRun, grant.Issue).Scan(new(string))
-	if errors.Is(err, pgx.ErrNoRows) {
-		return ErrTaskCustodyChanged
-	}
-	if err != nil {
-		return err
-	}
-	_, err = tx.Exec(ctx, `insert into task_take_requests
-		(issue, task_key, team_run, readiness_revision, attempt, reserved_outbox_row)
-		select $1, $2, $3::uuid, greatest($4::bigint, 1), $5::uuid, nextval(pg_get_serial_sequence('outbox', 'id')::regclass)
-		where not exists (select 1 from task_take_requests
-			where issue = $1 and task_key = $2 and team_run = $3::uuid and attempt = $5::uuid and not refused)`,
-		grant.Issue, grant.Task, grant.TeamRun, revision, grant.Attempt)
-	return err
 }
 
 const beforeFirstTaskReservation = `not exists (
@@ -571,12 +524,6 @@ func (s *Store) TaskLaunches(ctx context.Context, issue, task string) ([]SavedTa
 	return taskLaunchList(ctx, s.pool, `where l.issue = $1 and l.task_key = $2`, issue, task)
 }
 
-// OwedTurnLaunches reads the launches of the issue's tasks that name the process of a turn that their agent still owes.
-func (s *Store) OwedTurnLaunches(ctx context.Context, issue string, tasks []string) ([]SavedTaskLaunch, error) {
-	return taskLaunchList(ctx, s.pool, `where l.issue = $1 and l.task_key = any($2) and exists (select 1 from claims c
-		where c.token = l.claim_token and (c.session_run->>'owedTurnGeneration')::bigint = l.process_generation)`, issue, tasks)
-}
-
 // PodPlaceLaunches reads the issue's launches whose claim has the name of a free place of its pod (claim.PodPlace),
 // the newest launch of each claim first.
 func (s *Store) PodPlaceLaunches(ctx context.Context, issue string) ([]SavedTaskLaunch, error) {
@@ -586,36 +533,6 @@ func (s *Store) PodPlaceLaunches(ctx context.Context, issue string) ([]SavedTask
 
 func (s *Store) ActiveTaskLaunches(ctx context.Context, issue string) ([]SavedTaskLaunch, error) {
 	return taskLaunchList(ctx, s.pool, `where l.issue = $1 and l.ended_at is null`, issue)
-}
-
-// EndedSessionlessTaskLaunches reads the launches of issue's own team that ended here before any session
-// registered and whose end this daemon has not sent to Dispatch.
-func (s *Store) EndedSessionlessTaskLaunches(ctx context.Context, issue string) ([]SavedTaskLaunch, error) {
-	return taskLaunchList(ctx, s.pool, `join task_issue_custody t on t.team_run = l.team_run and t.issue = l.issue
-		where l.issue = $1 and l.session = '' and l.ended_at is not null and l.execution_ended_at is null
-		order by l.attempt, l.launch`, issue)
-}
-
-// RecordSessionlessTaskExecutionEnd sends Dispatch, once, the local end of a launch of issue's own team that
-// ended before any session registered.
-func (s *Store) RecordSessionlessTaskExecutionEnd(ctx context.Context, saved SavedTaskLaunch) error {
-	return Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
-		var ended time.Time
-		err := tx.QueryRow(ctx, `update task_agent_launches l set execution_ended_at = l.ended_at
-			from task_issue_custody t where t.team_run = l.team_run and t.issue = l.issue
-			  and l.issue = $1 and l.attempt = $2::uuid and l.launch = $3 and l.binding_id = $4::uuid and l.team_run = $5::uuid
-			  and l.task_key = $6 and l.claim_token = $7 and l.session = '' and l.ended_at is not null and l.execution_ended_at is null
-			returning l.ended_at`, saved.Issue, saved.Attempt, saved.Launch, saved.BindingID, saved.TeamRun, saved.Task, saved.Claim).Scan(&ended)
-		if errors.Is(err, pgx.ErrNoRows) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		ended = ended.UTC().Truncate(time.Microsecond)
-		return queueTaskLaunchExecution(ctx, tx, saved.Issue, workerevent.TaskLaunchExecution{SourceIssue: saved.Issue, Attempt: saved.Attempt,
-			Launch: saved.Launch, Execution: report.LaunchExecution{BindingID: saved.BindingID, TeamRun: saved.TeamRun, EndedAt: &ended}})
-	})
 }
 
 type NativeTaskScope struct {
@@ -862,8 +779,7 @@ func (s *Store) ClearUnstartedTaskProcess(ctx context.Context, saved SavedTaskLa
 // FollowTaskSession moves a launch that has no recorded process to the generation and process its
 // claim now holds the launch's session at, and returns the launch as stored. An import leaves a
 // launch at generation 0 where the previous daemon recorded no process for it, and the process that
-// resumes its session has a generation of its own. A launch at generation 0 stays there while its claim has no
-// process: bound to a generation without a process, it would wait for an end that nothing can prove.
+// resumes its session has a generation of its own.
 func (s *Store) FollowTaskSession(ctx context.Context, saved SavedTaskLaunch) (SavedTaskLaunch, error) {
 	var followed SavedTaskLaunch
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
@@ -872,7 +788,6 @@ func (s *Store) FollowTaskSession(ctx context.Context, saved SavedTaskLaunch) (S
 			) update task_agent_launches l set process_generation = c.generation, process_locator = c.locator, prepared_pod = null
 			from worker c where c.token = l.claim_token and c.issue = l.issue and c.session = l.session and l.session <> ''
 			and l.process_generation < c.generation and l.process_locator is null and l.ended_at is null
-			and (l.process_generation > 0 or c.locator is not null)
 			and l.issue = $1 and l.attempt = $2::uuid and l.launch = $3 and l.binding_id = $4::uuid`,
 			saved.Issue, saved.Attempt, saved.Launch, saved.BindingID, saved.Claim); err != nil {
 			return err

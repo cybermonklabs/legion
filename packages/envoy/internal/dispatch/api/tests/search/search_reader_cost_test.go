@@ -35,7 +35,7 @@ const (
 
 func readerCostFilled(t testing.TB) storetest.Filled {
 	t.Helper()
-	testserver.RequireEagerUser(t, readerCostUsers)
+	requireEagerUser(t, readerCostUsers)
 	return storetest.Filled{
 		Key: "OPEN and VAULT, ten times its size, each item holding the word routine (seedReaderCostCorpus)",
 		Fill: func(ctx context.Context, database *store.Store) error {

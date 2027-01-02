@@ -364,11 +364,8 @@ func TestAProcessThatWaitedOutAnOldEndKeepsItsConsumerAtTheNextOne(t *testing.T)
 	}
 	q.copies.NameTrueEnd()
 	q.process.intake.attempt(ctx)
-	if q.process.delivers() == "" {
-		t.Fatalf("the take-over on the true end delivers nothing: %s: %v", consumerState(q.publisher), logs())
-	}
-	after := awaitPushBound(t, q.publisher, kept.Config.DeliverSubject, "the take-over's consumer has no subscriber")
-	if !after.Created.Equal(kept.Created) {
+	after := deliveryDurable(t, q.publisher)
+	if q.process.delivers() == "" || after == nil || !after.PushBound || !after.Created.Equal(kept.Created) {
 		t.Fatalf("the take-over left the consumer %+v, want the one created at %s kept: %v", after, kept.Created, logs())
 	}
 	if again := after.Delivered.Consumer - kept.Delivered.Consumer; again > 1 {
@@ -421,6 +418,7 @@ func (r *ciRig) newLane(durable string) (*CIIntake, *envoybustest.Client) {
 	intake := newCILane(r.tuning, client, r.pool, deliveryTestLeases(r.t, r.pool), r.registry, testnatsstream.NotificationsStream, durable, durable)
 	met := metrics.New()
 	intake.metrics = registerCIIntakeMetrics(met, func() map[string]int { return nil })
+	intake.windowFailures = ciIntakeWindowFailures(met)
 	return intake, client
 }
 

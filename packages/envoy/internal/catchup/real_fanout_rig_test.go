@@ -9,7 +9,6 @@ import (
 	"maps"
 	"regexp"
 	"slices"
-	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -363,16 +362,12 @@ func (h *fullHub) follows(sessions ...string) {
 
 func (h *fullHub) startsAnew(session string) (none, stored native.SessionListResult) {
 	h.t.Helper()
-	return h.startsAs(h.session(session))
-}
-
-func (h *fullHub) startsAs(program *mailSession) (none, stored native.SessionListResult) {
-	h.t.Helper()
+	program := h.session(session)
 	none = program.insists(native.SessionListStatusNoList, startsNew(), h.service)
-	request := wholeAfter(none, nil, h.topicOf(program.id))
+	request := wholeAfter(none, nil, h.topicOf(session))
 	request.NewSession = true
 	stored = program.insists(native.SessionListStatusStored, request, h.service)
-	h.bases[program.id] = baseOf(stored.List)
+	h.bases[session] = baseOf(stored.List)
 	return none, stored
 }
 
@@ -545,8 +540,7 @@ func (h *fullHub) writes(session string) (text string) {
 func (h *fullHub) tells(issue string) (text string) {
 	h.t.Helper()
 	text = "text " + newRequestID()
-	project, _, _ := strings.Cut(issue, "-")
-	h.logs(eventOf(project, issue, `{"title":"`+text+`"}`))
+	h.logs(eventOf("ALPHA", issue, `{"title":"`+text+`"}`))
 	return text
 }
 

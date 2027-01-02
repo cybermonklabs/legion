@@ -171,8 +171,8 @@ func factWriters() []factWriter {
 	for _, writer := range storeWriters {
 		writers = append(writers, factWriter{
 			name: writer.name,
-			stated: named("invented_ef", Tuple{
-				FromKind: "invented_ab", FromID: "cd", ToKind: "invented_gh", ToID: "ij",
+			stated: named("ef", Tuple{
+				FromKind: "ab", FromID: "cd", ToKind: "gh", ToID: "ij",
 				At: at, Who: model.Actor{Kind: "user", ID: "alice"}, Asserted: true,
 			}),
 			states: func(Tuple) bool { return true },
@@ -196,15 +196,15 @@ func TestARepeatedFactIsStoredOnceBesideEachFactThatDiffersInOneColumn(t *testin
 				stated.SourceEvent = event
 				facts := []Tuple{stated}
 				for _, change := range []func(*statedFact){
-					func(fact *statedFact) { fact.FromKind = "invented_xy" },
+					func(fact *statedFact) { fact.FromKind = "xy" },
 					func(fact *statedFact) { fact.FromID = "xy" },
-					func(fact *statedFact) { fact.Kind = "invented_xy" },
-					func(fact *statedFact) { fact.ToKind = "invented_xy" },
+					func(fact *statedFact) { fact.Kind = "xy" },
+					func(fact *statedFact) { fact.ToKind = "xy" },
 					func(fact *statedFact) { fact.ToID = "xy" },
 					func(fact *statedFact) { fact.SourceEvent = event + 1 },
 					func(fact *statedFact) { fact.Asserted = false },
 					func(fact *statedFact) { fact.ToKind, fact.ToID = KindValue, "a value" },
-					func(fact *statedFact) { fact.ToKind, fact.ToID = "invented_gh", "a value" },
+					func(fact *statedFact) { fact.ToKind, fact.ToID = "gh", "a value" },
 					func(fact *statedFact) { fact.ToKind, fact.ToID = KindValue, long+"a" },
 					func(fact *statedFact) { fact.ToKind, fact.ToID = KindValue, long+"b" },
 				} {
@@ -246,12 +246,11 @@ func factsApartInOneBoundary(stated Tuple) []Tuple {
 			facts = append(facts, fact.tuple(stated))
 		}
 		for _, separator := range []string{"", " ", "|", "/", "\n", "\x1f"} {
-			apart("invented_a"+separator+"invented_bc", "invented_d")
-			apart("invented_a", "invented_bc"+separator+"invented_d")
+			apart("a"+separator+"bc", "d")
+			apart("a", "bc"+separator+"d")
 		}
-		const word = "invented_mm"
-		apart(word, strings.Repeat(word, 101))
-		apart(strings.Repeat(word, 101), word)
+		apart("m", strings.Repeat("m", 11))
+		apart(strings.Repeat("m", 11), "m")
 	}
 	return facts
 }
@@ -387,13 +386,13 @@ func racedClaim(event int64) Claim { return heldBy(racedRole(event), "after", ev
 
 func racedTuples(event int64) (relation, conditional, value Tuple) {
 	claim := racedClaim(event)
-	relation = named("invented_ef", Tuple{
-		FromKind: "invented_ab", FromID: claim.FromID, ToKind: "invented_gh", ToID: "ij",
+	relation = named("ef", Tuple{
+		FromKind: "ab", FromID: claim.FromID, ToKind: "gh", ToID: "ij",
 		At: claim.At, Who: claim.Who, SourceEvent: event, Asserted: true,
 	})
 	value = relation
 	value.ToKind = KindValue
-	return relation, named("invented_conditional", relation), named("invented_ef", value)
+	return relation, named("conditional", relation), named("ef", value)
 }
 
 func racedTuplesAndClaim(event int64) []Tuple {

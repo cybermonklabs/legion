@@ -322,7 +322,6 @@ func (t *taskwayRuns) AgentStateTold(token claim.Token, podUID string, connectio
 		state.Session, state.Conversation, state.Turn = child.Agent.Session, child.Agent.Conversation, child.Agent.Turn
 		state.EndsUnsent = child.Agent.EndsUnsent
 		state.Compacting, state.Unasked, state.LastUnasked = child.Agent.Compacting, child.Agent.Unasked, child.Agent.LastUnasked
-		state.Stopped = child.Agent.Stopped
 	}
 	if child.AgentSecrets != nil {
 		state.Thumbprint, state.PodToken = child.AgentSecrets.Thumbprint, child.AgentSecrets.PodToken
@@ -517,9 +516,6 @@ func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID s
 		if asks && !ended.End.Unasked && !ended.End.Compaction {
 			t.works(token)
 		}
-	}
-	if _, _, post := t.held(); post != nil && ended.End.Settles() {
-		post(token, supervise.StreamTurnEnd{Claim: token, Generation: ended.Generation, Saved: ended.End.Turn})
 	}
 	if !ordered {
 		t.toldEndAfterExit(token, podUID)
@@ -907,13 +903,6 @@ func decideAgentRuns(ctx context.Context, p plan, sup *supervisor, w *workflowRu
 	notices := newTaskwayNotices(registry, st, authority, w.taskWorkHold, w.declaredWaitStands, send,
 		w.dispatchProject, time.Now, w.log)
 	notices.refusals = &w.custodyRefusals
-	if launcher, ok := sup.deps.Runtime.(taskWaitsLauncher); ok {
-		notices.launcher = func(ctx context.Context, token claim.Token, run taskway.Run, session string, launch shimwire.LauncherTaskLaunch) error {
-			ctx, cancel := context.WithTimeout(ctx, taskNoticePace)
-			defer cancel()
-			return launcher.AgentTaskWaits(ctx, token, run.PodUID, run.Generation, session, launch)
-		}
-	}
 	unsaved := w.unsavedConversations(st)
 	p.agentRuns.tellsUnsaved(unsaved.tell, unsaved.recovered)
 	p.agentRuns.tellsCancelledCalls(w.cancelledCalls(st))

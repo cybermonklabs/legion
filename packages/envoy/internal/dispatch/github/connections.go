@@ -76,10 +76,8 @@ func scanConnection(row pgx.Row, principal auth.Principal, extra ...any) (Connec
 	return c, err
 }
 
-// Unlink ends the connection of principal in a transaction of pool, which a request gives for its own principal. It reads its
-// answer there too, and no row after it asked GitHub: the row policies judge a request by its caller as they were when it began.
-func (s *Connections) Unlink(ctx context.Context, pool *store.Pool, principal auth.Principal, provider Provider) (Connection, error) {
-	tx, err := pool.Begin(ctx)
+func (s *Connections) Unlink(ctx context.Context, principal auth.Principal, provider Provider) (Connection, error) {
+	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		return Connection{}, fmt.Errorf("begin GitHub disconnect: %w", err)
 	}
@@ -89,18 +87,13 @@ func (s *Connections) Unlink(ctx context.Context, pool *store.Pool, principal au
 	}
 	var sealed *string
 	var githubUserID *int64
-	if err := store.AsOwner(ctx, tx, OwnerEndsOwnConnection, func(tx pgx.Tx) error {
-		err := tx.QueryRow(ctx, `select access_token, github_user_id from github_connections
-			where issuer = $1 and subject = $2 and state <> 'unlinked' for update`, principal.Issuer, principal.Subject).Scan(&sealed, &githubUserID)
-		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-			return fmt.Errorf("read the GitHub connection of the principal: %w", err)
-		}
-		if _, err := endConnections(ctx, tx, unlinkedByItsPrincipal, principal.Issuer, principal.Subject); err != nil {
-			return fmt.Errorf("end the GitHub connection of the principal: %w", err)
-		}
-		return nil
-	}); err != nil {
-		return Connection{}, err
+	err = tx.QueryRow(ctx, `select access_token, github_user_id from github_connections
+		where issuer = $1 and subject = $2 and state <> 'unlinked' for update`, principal.Issuer, principal.Subject).Scan(&sealed, &githubUserID)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return Connection{}, fmt.Errorf("read the GitHub connection of the principal: %w", err)
+	}
+	if _, err := endConnections(ctx, tx, unlinkedByItsPrincipal, principal.Issuer, principal.Subject); err != nil {
+		return Connection{}, fmt.Errorf("end the GitHub connection of the principal: %w", err)
 	}
 	if err := store.AsOwner(ctx, tx, OwnerEndsReaderProofs, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, `delete from github_reader_proofs where issuer = $1 and subject = $2`, principal.Issuer, principal.Subject)
@@ -108,15 +101,11 @@ func (s *Connections) Unlink(ctx context.Context, pool *store.Pool, principal au
 	}); err != nil {
 		return Connection{}, fmt.Errorf("delete the principal's GitHub reader proofs: %w", err)
 	}
-	ended, err := s.AccountOn(ctx, tx, principal)
-	if err != nil {
-		return Connection{}, fmt.Errorf("read the ended GitHub connection of the principal: %w", err)
-	}
 	if err := tx.Commit(ctx); err != nil {
 		return Connection{}, fmt.Errorf("commit GitHub disconnect: %w", err)
 	}
 	s.revoke(ctx, provider, principal, githubUserID, sealed, "an unlinked GitHub account's token")
-	return ended, nil
+	return s.Account(ctx, principal)
 }
 
 func (s *Connections) revoke(ctx context.Context, provider Provider, principal auth.Principal, githubUserID *int64, sealed *string, what string) {

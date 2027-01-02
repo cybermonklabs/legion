@@ -587,14 +587,6 @@ func failingOrUnanswered(unanswered bool, key string) *unansweredInstallations {
 	return u
 }
 
-const recoveryEndedBeforeReadLine = "workflow: the recovery's deadline ended before it read GitHub for the repositories these unrecorded issues name"
-
-func recoveryRunsCutShort(t *testing.T, logs *syncBuffer) int {
-	t.Helper()
-	text := logs.String()
-	return len(loggedMessages(t, text, notRecovered)) + len(loggedMessages(t, text, recoveryEndedBeforeReadLine))
-}
-
 func TestAnUnreadRepositoryWhoseReadsFailOrGoUnansweredParksOnTheRecovery(t *testing.T) {
 	t.Parallel()
 	for _, unanswered := range []bool{false, true} {
@@ -603,31 +595,21 @@ func TestAnUnreadRepositoryWhoseReadsFailOrGoUnansweredParksOnTheRecovery(t *tes
 			const gadgets = "implement orbit/gadgets"
 			installs := failingOrUnanswered(unanswered, gadgets)
 			calls := productionAppCalls()
-			logs := &syncBuffer{}
+			calls.attempt = 300 * time.Millisecond
 			refresher := newRefresherFake()
 			w, client, _, _ := repositoryRigWith(t, installs.installations, withReads(func(reads *repositoryReadBounds) {
 				reads.retry = bootprobe.Retry{Initial: 10 * time.Millisecond, Max: 80 * time.Millisecond}
-				reads.attempt = 2 * time.Second
-			}), refresher.install, func(w *workflowRuntime) {
-				w.installs, w.appCalls, w.log = installs, &calls, slog.New(slog.NewJSONHandler(logs, nil))
-			})
+				reads.parkedRetry = time.Second
+				reads.attempt = 300 * time.Millisecond
+			}), refresher.install, func(w *workflowRuntime) { w.installs, w.appCalls = installs, &calls })
 			rigHandlers(w)
-			refresher.settle(t)
-			calls.attempt = 300 * time.Millisecond
 			deliver(t, w, client, issue("LEGION-3699", "orbit/gadgets", "todo", true, "", 1))
-			refresher.settle(t)
-			rereads, cutBeforeRead := w.reads().rereads, 0
-			testwait.Eventually(t, "the runs of the recovery that come to orbit/gadgets before their time bound cuts them", func() bool {
-				reads, cut := installs.called(gadgets), recoveryRunsCutShort(t, logs)
+			rereads := w.reads().rereads
+			for range rereads + 5 {
 				refresher.tick(t)
-				if cut = recoveryRunsCutShort(t, logs) - cut; cut != 0 && installs.called(gadgets) == reads {
-					cutBeforeRead += cut
-					calls.attempt *= 2
-				}
-				return len(recoveryRuns(t, logs))-cutBeforeRead >= rereads+5
-			})
+			}
 			if got := installs.called(gadgets); got != rereads+1 {
-				t.Fatalf("%d reads of orbit/gadgets after %d runs of the recovery that came to it, want %d: the event's and the ladder's, then it parks", got, rereads+5, rereads+1)
+				t.Fatalf("%d reads of orbit/gadgets after %d runs of the recovery, want %d: the event's and the ladder's, then it parks", got, rereads+5, rereads+1)
 			}
 		})
 	}

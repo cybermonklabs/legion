@@ -14,7 +14,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Pattern:     "/api/v1/asks/{id}/followers",
 	Caller:      routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:       routing.SightPath,
-	Description: "List the sessions that follow an ask, which its answer and replies reach. A session that the caller may not see is left out, and they reach it all the same.",
+	Description: "List the sessions an ask's answer and replies reach.",
 	Handler:     askRoute((*askroutes.Routes).ListFollowers),
 	Successor:   core.DeletedFor(http.MethodGet, "/asks/{id}?include=thread"),
 	ID:          &routing.IDRoute{Kind: "ask", NotFound: apicode.NotFound},

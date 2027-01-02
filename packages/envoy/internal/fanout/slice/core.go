@@ -327,7 +327,7 @@ func (c *core) makeRoom() {
 	half := from + uint64(c.cfg.Window+1)/2
 	for _, s := range c.sessions {
 		if s.holdsUpTo(half) {
-			c.fallBehind(s, windowFull)
+			c.fallBehind(s, native.FanoutBehindCopiesInLine)
 		}
 	}
 }
@@ -582,7 +582,7 @@ func (c *core) message(m route.Message) error {
 		s := c.session(name)
 		c.takeLive(s, work, []*openCopy{{m: m, unjudged: true}})
 		if s.behind == nil || s.behind.joined {
-			c.fallBehind(s, rightsUnreadable)
+			c.fallBehind(s, native.FanoutBehindRightsNotReadable)
 		}
 	}
 	c.front.complete(work)
@@ -611,7 +611,7 @@ func (c *core) outdate() {
 // message gives now. Mail of the old log is asked of its pass again.
 func (c *core) judgeAgain(s *session, o *openCopy) error {
 	if o.owed != nil {
-		c.fallBehind(s, connectionsChanged)
+		c.fallBehind(s, native.FanoutBehindCopiesInLine)
 		return nil
 	}
 	verdict, err := c.verdictAgain(s, o)
@@ -624,7 +624,7 @@ func (c *core) judgeAgain(s *session, o *openCopy) error {
 		return nil
 	case len(verdict.Behind) > 0:
 		o.unjudged = true
-		c.fallBehind(s, rightsUnreadable)
+		c.fallBehind(s, native.FanoutBehindRightsNotReadable)
 		return nil
 	}
 	if len(verdict.Dropped) > 0 && verdict.Dropped[0].Reason == route.DropUnreadable {

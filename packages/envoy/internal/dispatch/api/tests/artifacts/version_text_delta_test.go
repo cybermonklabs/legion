@@ -836,7 +836,7 @@ func TestADeltaRowReadsAsItsWholeRow(t *testing.T) {
 	})
 
 	t.Run("the cut falls strictly inside the chain", func(t *testing.T) {
-		target := testserver.WithAsOf(t, "/api/v2/artifacts/"+world.chain.id+"?include=text", world.cut)
+		target := testserver.WithAsOf(t, "/api/v1/artifacts/"+world.chain.id+"/text", world.cut)
 		answer := rig.get(t, target, false)
 		markdown, ok := deltaVersionMarkdown(answer)
 		if !ok || markdown != *world.chain.version(t, deltaChainAtTheCut).text || strings.Contains(markdown, deltaLaterWord) {
@@ -985,7 +985,7 @@ func deltaDocumentSearchRows(t *testing.T, database *store.Store, ids []string) 
 func deltaNewestBlock(t *testing.T, database *store.Store, artifact *deltaArtifact) string {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
-		select distinct on (block_id) block_id, coalesce(text, '') from document_block_history
+		select distinct on (block_id) block_id, coalesce(text, '') from document_block_texts
 		 where artifact_id = $1::uuid order by block_id, version desc`, artifact.id)
 	if err != nil {
 		t.Fatalf("read the block texts of %s: %v", artifact.row, err)

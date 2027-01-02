@@ -316,27 +316,14 @@ func windowMainPush(ctx context.Context, db windowDB, e windowEnvelope) ([]windo
 }
 
 func journalWindowCheckRuns(ctx context.Context, pool *store.Pool, repo string, number int, head string, record cievents.Head) error {
-	events, err := windowCheckRunEvents(pool.QueryRow(ctx, legacyWindowCheckRunQuery, repo, number, head), number, head, record)
-	if err != nil {
-		return err
-	}
-	for _, event := range events {
-		if err := writeWindowEvent(ctx, pool, repo, event); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func windowCheckRunEvents(rules pgx.Row, number int, head string, record cievents.Head) ([]windowEvent, error) {
 	var required []string
 	var apps map[string][]int64
-	err := rules.Scan(&required, &apps)
+	err := pool.QueryRow(ctx, legacyWindowCheckRunQuery, repo, number, head).Scan(&required, &apps)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, nil
+		return nil
 	}
 	if err != nil {
-		return nil, err
+		return err
 	}
 	type appRun struct {
 		name string
@@ -352,7 +339,6 @@ func windowCheckRunEvents(rules pgx.Row, number int, head string, record cievent
 	keys := slices.SortedFunc(maps.Keys(newest), func(a, b appRun) int {
 		return cmp.Or(cmp.Compare(a.name, b.name), cmp.Compare(a.app, b.app))
 	})
-	var events []windowEvent
 	for _, k := range keys {
 		run := newest[k]
 		if run.Status != cievidence.RunCompleted || run.Conclusion == "" || !slices.Contains(required, run.Name) || mergewindow.IsMergeOutputRun(run.Name, run.AppID, apps[run.Name]) {
@@ -363,26 +349,23 @@ func windowCheckRunEvents(rules pgx.Row, number int, head string, record cievent
 			at := run.CompletedAt
 			event.at = &at
 		}
-		events = append(events, event)
+		if err := writeWindowEvent(ctx, pool, repo, event); err != nil {
+			return err
+		}
 	}
-	return events, nil
-}
-
-const insertWindowEvent = `
-	with stamp as materialized (select clock_timestamp() as at)
-	insert into merge_window_events (repo, number, head, kind, source, source_id, event_at, recorded_at)
-	select $1::text, $2::integer, $3::text, $4::text, 'github', $5::text, coalesce($6::timestamptz, stamp.at), stamp.at
-	from stamp
-	where not ($7::boolean and exists (select from merge_window_events e
-		where e.repo = $1 and e.source = 'github' and e.kind = $4 and e.number = $2 and e.head = $3 and e.source_id = $5))
-	on conflict do nothing`
-
-func windowEventRow(repo string, event windowEvent) []any {
-	oncePerHead := event.kind == "check_run" || event.at == nil && event.id != ""
-	return []any{repo, event.number, event.head, event.kind, event.id, event.at, oncePerHead}
+	return nil
 }
 
 func writeWindowEvent(ctx context.Context, db windowDB, repo string, event windowEvent) error {
-	_, err := db.Exec(ctx, insertWindowEvent, windowEventRow(repo, event)...)
+	oncePerHead := event.kind == "check_run" || event.at == nil && event.id != ""
+	_, err := db.Exec(ctx, `
+		with stamp as materialized (select clock_timestamp() as at)
+		insert into merge_window_events (repo, number, head, kind, source, source_id, event_at, recorded_at)
+		select $1::text, $2::integer, $3::text, $4::text, 'github', $5::text, coalesce($6::timestamptz, stamp.at), stamp.at
+		from stamp
+		where not ($7::boolean and exists (select from merge_window_events e
+			where e.repo = $1 and e.source = 'github' and e.kind = $4 and e.number = $2 and e.head = $3 and e.source_id = $5))
+		on conflict do nothing`,
+		repo, event.number, event.head, event.kind, event.id, event.at, oncePerHead)
 	return err
 }

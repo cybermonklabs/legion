@@ -168,10 +168,6 @@ func (s *Server) VerifyRefusal(r *http.Request, err error) error {
 }
 
 func (s *Server) recordSessionToken(r *http.Request, caller ciphertoken.Caller) error {
-	return s.recordSessionPerson(caller, func() (bool, error) { return s.tieSessionToken(r, caller) })
-}
-
-func (s *Server) recordSessionPerson(caller ciphertoken.Caller, tie func() (newest bool, err error)) error {
 	if s.Deps.Store == nil || caller.Person == "" || caller.ResultsOnly {
 		return nil
 	}
@@ -188,7 +184,7 @@ func (s *Server) recordSessionPerson(caller ciphertoken.Caller, tie func() (newe
 	if tied == person {
 		return nil
 	}
-	newest, err := tie()
+	newest, err := s.tieSessionToken(r, caller)
 	if err != nil || !newest {
 		return err
 	}

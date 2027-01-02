@@ -248,7 +248,6 @@ go_library(
         "//packages/envoy/internal/nettimeout",
         "//packages/envoy/listenerclient",
         "//packages/envoy/listenerwire",
-        "//packages/envoy/loadtest/exactwait",
         "//packages/envoy/natsconn",
         "//packages/envoy/relaywire",
         "//packages/envoy/roleresolution",

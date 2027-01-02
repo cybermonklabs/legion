@@ -4,7 +4,6 @@ package daemon
 
 import (
 	"bytes"
-	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -436,14 +435,6 @@ func (f *composedOutside) workerFor(r *personHandoverRig, issue string, role cla
 
 func (f *composedOutside) workerForTask(r *personHandoverRig, issue string, role claim.Role, task string, worktree bool, excluding ...claim.Token) composedWorker {
 	f.t.Helper()
-	launch, bound := f.awaitLaunch(r, issue, "the daemon's "+string(role)+" process start for "+issue, func(candidate composedLaunch) bool {
-		return candidate.spec.Role == role && (task == "" || task == candidate.task) && !slices.Contains(excluding, candidate.spec.Claim)
-	})
-	return f.connectWorker(r, launch.spec, bound, "composed-"+uuid.NewString(), worktree)
-}
-
-func (f *composedOutside) awaitLaunch(r *personHandoverRig, issue, what string, wanted func(composedLaunch) bool) (composedLaunch, store.SavedTaskLaunch) {
-	f.t.Helper()
 	ctx := f.t.Context()
 	built := f.streams[r]
 	built.mu.Lock()
@@ -451,9 +442,10 @@ func (f *composedOutside) awaitLaunch(r *personHandoverRig, issue, what string, 
 	built.mu.Unlock()
 	var launch composedLaunch
 	var bound store.SavedTaskLaunch
-	testwait.WithinPolling(f.t, 30*time.Second, testwait.Poll, what, func() bool {
+	testwait.WithinPolling(f.t, 30*time.Second, testwait.Poll, "the daemon's "+string(role)+" process start for "+issue, func() bool {
 		for _, candidate := range f.workerRuntimes[r].launchesFor(issue) {
-			if !wanted(candidate) || candidate.locator.Incarnation == "" || candidate.task == "" || candidate.attempt == "" {
+			if candidate.spec.Role != role || (task != "" && task != candidate.task) || slices.Contains(excluding, candidate.spec.Claim) ||
+				candidate.locator.Incarnation == "" || candidate.task == "" || candidate.attempt == "" {
 				continue
 			}
 			saved, found, err := launchStore.LatestTaskLaunch(ctx, issue, candidate.task, candidate.attempt)
@@ -474,7 +466,7 @@ func (f *composedOutside) awaitLaunch(r *personHandoverRig, issue, what string, 
 		f.t.Fatalf("the launch for %s/%s has claim %s in %s, want the executing issue %s in %s",
 			issue, launch.task, launch.spec.Claim, launch.spec.Issue, launch.teamIssue, r.cfg.Project)
 	}
-	return launch, bound
+	return f.connectWorker(r, launch.spec, bound, worktree)
 }
 
 func (f *composedOutside) registerRole(r *personHandoverRig, session string, generation uint64) *rigRole {
@@ -495,12 +487,9 @@ func (f *composedOutside) registerRole(r *personHandoverRig, session string, gen
 	return role
 }
 
-func (f *composedOutside) connectWorker(r *personHandoverRig, launch runtime.SpawnSpec, bound store.SavedTaskLaunch, session string, worktree bool) composedWorker {
+func (f *composedOutside) connectWorker(r *personHandoverRig, launch runtime.SpawnSpec, bound store.SavedTaskLaunch, worktree bool) composedWorker {
 	f.t.Helper()
-	label, sessionFile := session, ""
-	if session == launch.ResumeSessionID {
-		label, sessionFile = fmt.Sprintf("%s-%d", session, launch.Generation), launch.ResumeSessionFile
-	}
+	session := "composed-" + uuid.NewString()
 	role := f.registerRole(r, session, launch.Generation)
 	binary, err := os.Executable()
 	if err != nil {
@@ -527,10 +516,10 @@ func (f *composedOutside) connectWorker(r *personHandoverRig, launch runtime.Spa
 	command.Env = append(os.Environ(), "LEGION_E2E_COMPOSED_WORKER=1", "HOME="+role.home,
 		cipherclient.BrokerURLVar+"="+f.broker.URL, cipherclient.IdentityVar+"="+cipherclient.IdentityKubernetes,
 		cipherclient.MachineTokenFileVar+"="+role.subject, cipherclient.KeyDirVar+"="+role.keyDir)
-	logPath := filepath.Join(composedEvidence(f.t), f.name+"-worker-"+label+".log")
+	logPath := filepath.Join(composedEvidence(f.t), f.name+"-worker-"+session+".log")
 	log := evidenceFile(f.t, logPath)
 	command.Stdout, command.Stderr = log, log
-	observationsPath := filepath.Join(composedEvidence(f.t), f.name+"-worker-"+label+".observations")
+	observationsPath := filepath.Join(composedEvidence(f.t), f.name+"-worker-"+session+".observations")
 	rawObservations := evidenceFile(f.t, observationsPath)
 	stdin, err := command.StdinPipe()
 	if err != nil {
@@ -579,7 +568,7 @@ func (f *composedOutside) connectWorker(r *personHandoverRig, launch runtime.Spa
 	worker := composedWorker{input: json.NewEncoder(stdin), output: json.NewDecoder(output), logPath: logPath}
 	if err := worker.input.Encode(composedWorkerInput{
 		Stream: stream, Daemon: r.d.base, Dispatch: f.origin, Broker: f.broker.URL, Boot: launch.BootToken,
-		Session: session, SessionFile: cmp.Or(sessionFile, filepath.Join(role.home, session+".jsonl")), Claim: launch.Claim, Generation: launch.Generation,
+		Session: session, SessionFile: filepath.Join(role.home, session+".jsonl"), Claim: launch.Claim, Generation: launch.Generation,
 		ReadCheckout: worktree, CaptureBrief: f.workerRuntimes[r].taskCopiesPod != nil,
 	}); err != nil {
 		f.t.Fatal(err)
@@ -603,7 +592,7 @@ func (f *composedOutside) connectWorker(r *personHandoverRig, launch runtime.Spa
 		f.t.Fatalf("UNKNOWN: worker PID %d disappeared before its process observation: %v", command.Process.Pid, err)
 	}
 	worker.start.StartTicks = ticks
-	composedCapture(f.t, f.name+"-start-"+label+".json", worker.start)
+	composedCapture(f.t, f.name+"-start-"+session+".json", worker.start)
 	return worker
 }
 
@@ -730,24 +719,6 @@ func (f *composedOutside) nextWorkerDelivery(worker composedWorker) composedWork
 	start.StartTicks = old.StartTicks
 	worker.start, worker.reused = *start, true
 	composedCapture(f.t, f.name+"-reused-start-"+start.Attempt+".json", start)
-	return worker
-}
-
-func (f *composedOutside) restartedWorker(r *personHandoverRig, prior composedWorker, head string) composedWorker {
-	f.t.Helper()
-	old := prior.start
-	launch, bound := f.awaitLaunch(r, old.Issue, "another process of "+string(old.Claim), func(candidate composedLaunch) bool {
-		return candidate.spec.Claim == old.Claim && candidate.spec.Generation > old.Generation
-	})
-	if launch.spec.ResumeSessionID != old.Session || launch.spec.ReviewHead != head {
-		f.t.Fatalf("process %d of %s goes on with session %q at review head %q, want %s and %s",
-			launch.spec.Generation, old.Claim, launch.spec.ResumeSessionID, launch.spec.ReviewHead, old.Session, head)
-	}
-	worker := f.connectWorker(r, launch.spec, bound, old.Session, false)
-	if start := worker.start; start.PID == old.PID || start.Task != old.Task || start.Attempt == old.Attempt || start.Delivery == old.Delivery {
-		f.t.Fatalf("the restarted worker did not get a new delivery for its returned task: previous %+v, next %+v", old, start)
-	}
-	worker.reused = true
 	return worker
 }
 

@@ -104,11 +104,8 @@ func lostReplyAfterTheCancel(t *testing.T, eventID string, hold time.Duration) {
 	testdb.Met(t, fired)
 	testwait.Eventually(t, "the fact's write to be visible to the observer", func() bool { return writeCount(t, rig.direct) == 1 })
 	got := cancelWhileCommitting(t, done, cancel)
-	switch {
-	case errors.Is(got.err, pg.ErrCommitOutcomeUnknown) && errors.Is(got.err, context.DeadlineExceeded):
-		testwait.Eventually(t, "the hook of the fact whose outcome read ran out of time to run once the store says it committed", func() bool { return ran.Load() == 1 })
-	case got.err != nil:
-		t.Errorf("the fact whose commit landed = %v, want nil or an outcome read that ran out of time", got.err)
+	if got.err != nil {
+		t.Errorf("the fact whose commit landed = %v, want nil", got.err)
 	}
 	if n := ran.Load(); n != 1 {
 		t.Errorf("the fact's hook ran %d times, want once: its commit landed", n)
