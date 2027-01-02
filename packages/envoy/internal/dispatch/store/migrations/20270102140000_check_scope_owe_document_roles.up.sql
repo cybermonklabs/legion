@@ -51,7 +51,6 @@ revoke all on function check_scope_owe_document_role() from public;
 create function check_scope_owe_document_retirement() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
-  perform 1 from artifacts a where a.id = coalesce(new.artifact_id, old.artifact_id) for share;
   perform check_scope_owe_issue(a.issue_key)
   from artifacts a
   where a.id = coalesce(new.artifact_id, old.artifact_id)
