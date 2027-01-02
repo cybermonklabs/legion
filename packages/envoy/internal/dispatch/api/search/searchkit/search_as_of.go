@@ -598,7 +598,7 @@ func searchAsOfVisibleItem(kind, id string, seen int) string {
                       and not ` + refs.VisibleKindRow(kind, "item_node", searchParam(seen)) + `)`
 }
 
-const searchAsOfEntryIssue = `entry.issue_key`
+const searchAsOfEntryIssue = `(entry.kept->>'issue_key')`
 
 func searchAsOfEntryIssueAtCut(cut string) string {
 	return asof.IssueAtCut(searchAsOfEntryIssue, cut)
@@ -611,8 +611,7 @@ func searchAsOfAskWindowProject(cut string, scope meaningProjectScope) string {
 	}
 	return `(case when ` + searchAsOfEntryIssue + ` is null or $2 = '' then true
                        when ` + searchAsOfEntryIssueAtCut(cut) + ` then ` + issueProject + `
-                       else (select ` + searchAsOfAskDocumentProject + ` = $2 from ` + store.KeyOf("k", store.Key{Column: "id", Value: windowItemUUID}) + `
-                              join ` + askrows.Now(askrows.Judged(askrows.ID, askrows.ArtifactID)) + ` k on k.id = k_key.id)
+                       else (select ` + searchAsOfAskDocumentProject + ` = $2 from ` + askrows.Now(askrows.Judged(askrows.ID, askrows.ArtifactID)) + ` k where k.id = ` + windowItemUUID + `)
                   end)`
 }
 
