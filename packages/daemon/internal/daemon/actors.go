@@ -278,7 +278,7 @@ func (a actorOwners) MarkDeleted(ctx context.Context, uid string, reason actors.
 // names of its volumes and the WorkerPool of its last worker.
 func (a actorOwners) RecordActor(ctx context.Context, uid string, revision int64, answer actors.Answer) (actors.Owner, error) {
 	changed, err := a.st.ChangeActorOwner(ctx, a.project, uid, revision, func(state store.ActorOwnerState) (store.ActorOwnerState, error) {
-		state.ActivationUID, state.Volumes, state.WorkerPool = answer.Activation, slices.Clone(answer.Volumes), answer.WorkerPool
+		state.ActivationUID, state.Volumes = answer.Activation, slices.Clone(answer.Volumes)
 		return state, nil
 	})
 	if err != nil {
