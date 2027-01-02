@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"maps"
 	"math/rand/v2"
 	"net/http/httptest"
 	"os"
@@ -330,6 +331,88 @@ func TestStepOfAnotherHourTakesEditedDocumentsOfItsOwn(t *testing.T) {
 		if size, err := cfg.carriedSize(flag, own); err != nil || size >= info.Size() {
 			t.Errorf("%s counts %d bytes of a Job's Secret (%v), want its %d bytes compressed", flag, size, err, info.Size())
 		}
+	}
+}
+
+// TestCampaignGivesAStepOfAnotherHourTheItemsOfItsOwn: the file goes to the runs with that step, as the campaign's own
+// copy beside the measured hour's list, each in a Secret that no other file fills, and the record names it by its SHA-256.
+func TestCampaignGivesAStepOfAnotherHourTheItemsOfItsOwn(t *testing.T) {
+	t.Parallel()
+	measured := testAgentsLoad(10).Agents.Hour
+	earlier := testAgentsLoad(10)
+	earlier.Agents.Hour = measured.Add(-time.Hour)
+	earlier.Agents.HourSHA256, earlier.Agents.ScheduleSHA256 = "another hour", "another schedule"
+	perHour := &earlier.Routes[0].RequestsPerHour
+	perHour[21], perHour[22] = perHour[22], 0
+	b, err := json.Marshal(earlier)
+	if err != nil {
+		t.Fatal(err)
+	}
+	load := filepath.Join(t.TempDir(), "mix-21.json")
+	if err := os.WriteFile(load, b, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const large = 600 << 10
+	own := testMixItems(t, earlier.Agents.Hour, large)
+	unfinished := filepath.Join(t.TempDir(), "items.json")
+	if err := os.WriteFile(unfinished, []byte(`{"schema": 1, "hour": "`+stampUTC(earlier.Agents.Hour)+`", "complete": false}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct{ given, refused string }{
+		"its hour's items":               {given: "1-21=" + own},
+		"the measured hour's items":      {given: "1-21=" + testMixItems(t, measured, 0), refused: "is of the hour " + stampUTC(measured)},
+		"items of a part of its hour":    {given: "1-21=" + unfinished, refused: "it is not complete"},
+		"items for the measured hour":    {given: "1.2=" + own, refused: "is for a step of another hour"},
+		"items for a step not asked":     {given: "1-07=" + own, refused: "names no factor of -headroom"},
+		"items larger than one Secret's": {given: "1-21=" + testMixItems(t, earlier.Agents.Hour, 1100<<10), refused: "the Secret of its own holds"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			c := newTestCampaign(t, nil)
+			start := withCampaignArgsOf(t, c.start, "-replay-args", func(args []string) []string {
+				kept, mixes := splitHeadroomMixes(args)
+				if i := slices.IndexFunc(mixes, func(arg string) bool { return strings.HasPrefix(arg, "1.2=") }); i > 0 {
+					kept = append(kept, headroomMixFlag, mixes[i])
+				}
+				return append(kept, headroomMixFlag, "1-21="+load, "--"+mixItemsFlag, testMixItems(t, measured, large), "--headroom-mix-items", tc.given)
+			})
+			err := c.run(append(start, "-headroom", "1.2,1-21")...)
+			if tc.refused != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.refused) || len(c.cluster.creates) != 0 {
+					t.Errorf("the campaign ended with %v and made %v, want a refusal that names %q before any create", err, c.cluster.creates, tc.refused)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("the campaign ended with %v; it printed:\n%s", err, &c.out)
+			}
+			given, err := os.ReadFile(own)
+			if err != nil {
+				t.Fatal(err)
+			}
+			with := 0
+			for _, name := range c.cluster.creates {
+				j := c.cluster.jobs[name]
+				taken := argAfter(j.args, "--headroom-mix-items")
+				if slices.Contains(j.args, "--headroom") != (taken != "") {
+					t.Errorf("the %s Job %s has the headroom steps %q and takes the step's items %q", j.role, name, argAfter(j.args, "--headroom"), taken)
+				}
+				if taken == "" {
+					continue
+				}
+				with++
+				path, ok := strings.CutPrefix(taken, "1-21=")
+				if b, err := os.ReadFile(path); !ok || err != nil || !bytes.Equal(b, given) || !strings.HasPrefix(path, filepath.Join(c.state, "inputs")+string(filepath.Separator)) {
+					t.Errorf("the run %s takes %s (%v), want the campaign's own copy of %s for the step of 21:00Z", name, taken, err, own)
+				}
+			}
+			if with == 0 {
+				t.Error("no run takes the step's items")
+			}
+			if st := c.stateNow(); st.Config.Loads == nil || !maps.Equal(st.Config.Loads.HeadroomItemsSHA256, map[string]string{"1-21": sha256Hex(given)}) {
+				t.Errorf("the campaign's record names the loads %+v, want the SHA-256 of the step's items", st.Config.Loads)
+			}
+		})
 	}
 }
 

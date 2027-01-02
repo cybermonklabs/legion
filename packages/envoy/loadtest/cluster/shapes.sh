@@ -232,10 +232,10 @@ shape_own_late() {
 }
 
 headroom_mix_split() {
-  REST_ARGS=() HEADROOM_MIX=() HEADROOM_EDITS=()
+  REST_ARGS=() HEADROOM_MIX=() HEADROOM_EDITS=() HEADROOM_ITEMS=()
   local f
   while [ $# -gt 0 ]; do
-    if [[ $1 != --headroom-mix && $1 != --headroom-edit-documents ]]; then
+    if [[ $1 != --headroom-mix && $1 != --headroom-edit-documents && $1 != --headroom-mix-items ]]; then
       REST_ARGS+=("$1")
       shift
       continue
@@ -243,11 +243,12 @@ headroom_mix_split() {
     [ $# -ge 2 ] && [[ $2 =~ ^[0-9]+(\.[0-9]+)?(-[0-2][0-9])?=. ]] ||
       die "shape: $1 '${2:-}' is not F=FILE: a factor of --headroom and the file that its step takes"
     local -n files=HEADROOM_MIX
-    [ "$1" = --headroom-mix ] || local -n files=HEADROOM_EDITS
+    [ "$1" != --headroom-edit-documents ] || local -n files=HEADROOM_EDITS
+    [ "$1" != --headroom-mix-items ] || local -n files=HEADROOM_ITEMS
     f=${2%%=*}
     [ -z "${files[$f]+set}" ] || die "shape: $1 names the factor $f twice"
     files[$f]=${2#*=}
-    [[ ${2#*=} != *.gz ]] || files[$f]=$(load_file_unpack "${1#--}" "${2#*=}") || exit 1
+    [[ $1 == --headroom-mix-items || ${2#*=} != *.gz ]] || files[$f]=$(load_file_unpack "${1#--}" "${2#*=}") || exit 1
     shift 2
   done
 }
@@ -263,6 +264,10 @@ shape_headroom_mixes() {
   for f in "${!HEADROOM_EDITS[@]}"; do
     [[ $f == *-* && -n "${HEADROOM_MIX[$f]:-}" ]] || die "shape: --headroom-edit-documents $f='${HEADROOM_EDITS[$f]}' names no step of another hour in --headroom '${OPT[headroom]:-}'"
     [ -f "${HEADROOM_EDITS[$f]}" ] || die "shape: --headroom-edit-documents $f='${HEADROOM_EDITS[$f]}' is not a file"
+  done
+  for f in "${!HEADROOM_ITEMS[@]}"; do
+    [[ $f == *-* && -n "${HEADROOM_MIX[$f]:-}" ]] || die "shape: --headroom-mix-items $f='${HEADROOM_ITEMS[$f]}' names no step of another hour in --headroom '${OPT[headroom]:-}'"
+    [ -f "${HEADROOM_ITEMS[$f]}" ] || die "shape: --headroom-mix-items $f='${HEADROOM_ITEMS[$f]}' is not a file"
   done
   [ -f "${OPT[mix]:-}" ] || return 0
   if [ "$(mix_schema "${OPT[mix]}")" != 2 ]; then
@@ -297,19 +302,28 @@ headroom_hour() { [[ $1 != *-* ]] || printf '%s' "${1#*-}"; }
 headroom_target() { jq -r --argjson f "${1%-*}" '.agents.target * $f | round' "${OPT[mix]}"; }
 
 shape_load_json() {
-  local f loads sha phase=null
+  local f loads items phase=null
   loads=$(shape_load_one "${OPT[mix]}") || return 1
   [ -z "${OPT[phase-mix]:-}" ] || phase=$(shape_load_one "${OPT[phase-mix]}") || return 1
   loads=$(jq -c --argjson share "${OPT[share]:-null}" --argjson mix "$loads" --argjson phase "$phase" -n '{mix: $mix} + (if $share == null then {} else {share: $share} end)
     + (if $phase == null then {} else {phase_mix: $phase} end)') || return 1
   if [ -n "${OPT[mix-items]:-}" ]; then
-    sha=$(gzip -dcf -- "${OPT[mix-items]}" | sha256sum) || return 1
-    loads=$(jq -c --arg file "${OPT[mix-items]##*/}" --arg sha "${sha%% *}" '.mix_items = {file: ($file | rtrimstr(".gz")), sha256: $sha}' <<<"$loads") || return 1
+    items=$(shape_items_one "${OPT[mix-items]}") || return 1
+    loads=$(jq -c --argjson items "$items" '.mix_items = $items' <<<"$loads") || return 1
   fi
   for f in "${!HEADROOM_MIX[@]}"; do
     loads=$(jq -c --arg f "$f" --argjson one "$(shape_load_one "${HEADROOM_MIX[$f]}")" '.headroom[$f] = $one' <<<"$loads") || return 1
+    [ -n "${HEADROOM_ITEMS[$f]:-}" ] || continue
+    items=$(shape_items_one "${HEADROOM_ITEMS[$f]}") || return 1
+    loads=$(jq -c --arg f "$f" --argjson items "$items" '.headroom[$f].mix_items = $items' <<<"$loads") || return 1
   done
   printf '%s\n' "$loads"
+}
+
+shape_items_one() {
+  local sha
+  sha=$(gzip -dcf -- "$1" | sha256sum) || return 1
+  jq -nc --arg file "${1##*/}" --arg sha "${sha%% *}" '{file: ($file | rtrimstr(".gz")), sha256: $sha}'
 }
 
 shape_load_one() {
@@ -331,12 +345,13 @@ shape_later_plans_check() (
 )
 
 # headroom_mix_take FACTOR EDITS ITEMS sets the options of one step: its load, and the edited documents of its own hour or,
-# where it has none, those of EDITS, the measured step's. ITEMS, the items that production read in the measured hour, are for a step of that hour alone.
+# where it has none, those of EDITS, the measured step's. ITEMS, the items that production read in the measured hour, are
+# for a step of that hour alone: a step of another hour takes the items of its own, or none.
 headroom_mix_take() {
   OPT[edit-documents]=${HEADROOM_EDITS[$1]:-$2} EDIT_ANY_HOUR=""
   [ -n "${HEADROOM_EDITS[$1]:-}" ] || EDIT_ANY_HOUR=$(headroom_hour "$1")
   OPT[mix-items]=$3
-  [ -z "$(headroom_hour "$1")" ] || OPT[mix-items]=""
+  [ -z "$(headroom_hour "$1")" ] || OPT[mix-items]=${HEADROOM_ITEMS[$1]:-}
   OPT[mix]=${HEADROOM_MIX[$1]}
   OPT[rate-multiple]=$(jq -er '.agents.multiple' "${OPT[mix]}") || die "shape: reading the multiple of --headroom-mix $1='${OPT[mix]}' failed"
   OPT[session-multiple]=${OPT[rate-multiple]}
@@ -349,6 +364,7 @@ shape_headroom_opts() {
     if [ -z "${OPT[connection-memory-split]:-}" ]; then
       ((${#HEADROOM_MIX[@]} == 0)) || die "shape: --headroom-mix belongs to --headroom: the load of a headroom step"
       ((${#HEADROOM_EDITS[@]} == 0)) || die "shape: --headroom-edit-documents belongs to --headroom: the edited documents of a headroom step"
+      ((${#HEADROOM_ITEMS[@]} == 0)) || die "shape: --headroom-mix-items belongs to --headroom: the items that a headroom step's requests name"
       [ -z "${OPT[headroom-duration]:-}" ] || die "shape: --headroom-duration belongs to --headroom: the headroom steps after the measured replay"
       return 0
     fi
