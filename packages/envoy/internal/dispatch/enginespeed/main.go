@@ -37,7 +37,7 @@ func main() {
 	table := flag.String("table", "", "the file of uploads for the mode table")
 	shapes := flag.String("shapes", "", "the changes of the mode twin: bytes of the block/of the paragraph/from the first change to the last/changed/places/growth/1 if the number of blocks changed, with commas between them")
 	flag.IntVar(&near, "near", near, "how many bytes may stand between two changed places that are cut as one piece")
-	setting := flag.String("v8", strings.Join(mdengine.V8Flags, ","), "the flags of V8: none, --no-turboshaft-loop-unrolling, --no-turbofan")
+	setting := flag.String("v8", strings.Join(mdengine.V8Flags, ","), "the flags of V8 with a comma between them, or none")
 	flag.Parse()
 	if *mode == "verdict" {
 		tellVerdicts(os.Stdin)
@@ -49,7 +49,9 @@ func main() {
 		mdengine.V8Flags = strings.Split(*setting, ",")
 	}
 	if *mode != "spell" && *mode != "choose" {
-		fmt.Printf("SETTING start=%d v8=%s\n", *start, strings.ReplaceAll(strings.TrimLeft(*setting, "-"), "-", "_"))
+		for one := range strings.SplitSeq(*setting, ",") {
+			fmt.Printf("SETTING start=%d v8=%s\n", *start, strings.ReplaceAll(strings.TrimLeft(one, "-"), "-", "_"))
+		}
 	}
 	defer guarded()
 	if *raw != "" {
