@@ -67,7 +67,8 @@ func legionStateNaming(legionProject string) string {
 // (roleReach, writerSeesProject), whether or not the role's no-holder answer would say that its
 // project answers: a writer reaches a role of the project of the post it writes, and a role of any
 // other project only where it sees that project. A role's project is its issue's, and a
-// controller's the project whose daemon reports its token. A role of a private project the post's
+// controller's the project whose daemon reports its token, or where no daemon does, the project
+// that names no daemon and whose key its token spells. A role of a private project the post's
 // writer does not see gets the no-holder text (listenerwire.NoRoleHolderError), and nothing is read
 // of the role or published, even where its no-holder answer would say that its project answers; so
 // does that project's controller, whose daemon reports its token. A writer who sees the project is
@@ -90,11 +91,12 @@ func legionStateNaming(legionProject string) string {
 // its Dispatch project's key. A role and a controller whose token is that daemon's are kept. A
 // workflow role whose project part is another fails, and so does every project part, its project's
 // key among them, while the daemon has reported no token, since no other spelling stands in for the
-// token; a controller's token names no project where the project its key spells names no daemon, or
-// where that project's daemon reports another token, one that starts with the controller's among
-// them. A project that names no daemon gets no project-part check, so a workflow role whose project
-// part is not its project's is kept there. A connected-only send asks for a running session, which
-// no keep gives, so it fails with the listener's no-holder answer and publishes nothing.
+// token; a controller's token names no project where the project its key spells has a daemon that
+// reports another token, one that starts with the controller's among them. A project that names no
+// daemon gets no project-part check, so a workflow role whose project part is not its project's is
+// kept there, and so is a controller whose token spells the key of such a project. A connected-only
+// send asks for a running session, which no keep gives, so it fails with the listener's no-holder
+// answer and publishes nothing.
 //
 // The stand-in listener (stoppedAgentListener) hands a publish for legion-test-test-1-planner to
 // the daemon of that role's newest stopped agent while the role's project answers, and keeps every
@@ -261,7 +263,7 @@ func TestARoleMentionWithNoHolderIsKeptAndHandedToLegion(t *testing.T) {
 		},
 		{
 			cause: "a controller whose token spells the key of a project that names no daemon", role: controllerRole,
-			want: failedAtTheRole, failure: "no holder for role " + controllerRole,
+			want: keptForTheRole,
 		},
 	}
 	for _, r := range rows {
