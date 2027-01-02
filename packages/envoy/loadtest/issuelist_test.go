@@ -1660,8 +1660,8 @@ func TestTheLoadClientSendsEachFormsHeadersAndReadsItsBody(t *testing.T) {
 	if res := results["v1-gone"]; res.cut || res.err == nil || res.status != 0 {
 		t.Errorf("a refused dial read as status %d, cut %t, %v; want a transport error", res.status, res.cut, res.err)
 	}
-	if res := results["pod"]; res.err != nil || !bytes.Equal(res.body, listing) || res.bytes != 0 || res.cut {
-		t.Errorf("a route that is no form kept %d of the %d decoded bytes (%d counted, %v), want its answer decoded and kept as always", len(res.body), len(listing), res.bytes, res.err)
+	if res := results["pod"]; res.err != nil || !bytes.Equal(res.body, listing) || res.bytes != int64(zipped.Len()) || res.cut {
+		t.Errorf("a route that is no form kept %d of the %d decoded bytes and counted %d of the %d gzipped (%v), want its answer decoded and kept, and counted as it came", len(res.body), len(listing), res.bytes, zipped.Len(), res.err)
 	}
 
 	summary := summarizeRequests(recs, 0, nil, 0, 0)
