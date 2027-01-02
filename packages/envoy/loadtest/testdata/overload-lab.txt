@@ -36,3 +36,4 @@ look series-head # 022c5d2a3
 o report # 022c5d2a3
 for r in series-head series-head-cdd3f42d series-base; do python3 -I "$here/job/overload_lab.py" pods "$OV/pods-events.jsonl" "$RUNS/$r" || true; done
 for r in series-head series-head-cdd3f42d series-base; do [ ! -s "$RUNS/$r/verdict.json" ] || jq -r --arg r "$r" '.lines[] | select(.limits) | "margin \($r) (\(.line)) \(.step): " + (.limits | map("\(.of) \(.p95_ms)/\(.p99_ms)") | join(", "))' "$RUNS/$r/verdict.json"; done
+echo "issue events of the last series:"; pg dispatch -At -F ' ' -c "select type, count(*) from public.events where created_at > now() - interval '45 minutes' and type like 'issue%' group by 1 order by 2 desc"; echo "GitHub settings of the servers: $(grep -ciE 'github' "$OV"/server-[012].env | tr '\n' ' ')"
