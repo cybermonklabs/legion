@@ -3,7 +3,6 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { newDpopKey } from "@legion/cipher-client/dpop";
 import {
-  type AskRead as AskReadV1,
   DISPATCH_AS_OF_ABSENT_HEADER,
   type OpenAsksResponse,
   parseAsOfAbsent,
@@ -22,6 +21,7 @@ import {
   dispatchStackEnabled,
   startDispatchStack,
 } from "../../test/dispatch-stack";
+import type { AskRead, OpenAsk } from "../ask-reads";
 import { bearerCredential, type RequestCredential } from "../bearer";
 import { ReadCut } from "../dispatch-commands/as-of";
 import { askSummary, formatOpenAsksSummary } from "../dispatch-commands/render-item";
@@ -203,6 +203,12 @@ describe.skipIf(!dispatchStackEnabled)("the asks of a real Dispatch by both addr
     await broker?.stop(true);
   }, 60_000);
 
+  const lastReplies = (rows: readonly Pick<OpenAsk, "last_reply">[]) =>
+    rows.map(
+      ({ last_reply: last }) =>
+        last && { author: last.author, created_at: new Date(last.created_at).toISOString() }
+    );
+
   const withoutAges = (printed: string): string => printed.replace(/^- .*? · /gm, "- ");
 
   describe.each(
@@ -236,13 +242,17 @@ describe.skipIf(!dispatchStackEnabled)("the asks of a real Dispatch by both addr
       expect(withoutAges(printed(read))).toBe(withoutAges(printed(old)));
       expect(newCut?.line()).toBe(oldCut?.line());
       const shared = (old.asks ?? []).map(
-        ({ human_replied: _replied, age_seconds: _age, owner: _owner, ...row }) => row
+        ({
+          human_replied: _replied,
+          age_seconds: _age,
+          owner: _owner,
+          last_reply: _last,
+          waiting_on_person: person,
+          ...row
+        }) => (person === "" ? row : { ...row, waiting_on_person: person })
       );
-      expect(read.asks).toMatchObject(
-        shared.map(({ waiting_on_person: person, ...row }) =>
-          person === "" ? row : { ...row, waiting_on_person: person }
-        )
-      );
+      expect(read.asks).toMatchObject(shared);
+      expect(lastReplies(read.asks)).toEqual(lastReplies(old.asks ?? []));
       expect(read.asks.map(({ owner }) => owner)).toMatchObject(
         (old.asks ?? []).map(({ owner }) => owner)
       );
@@ -253,7 +263,7 @@ describe.skipIf(!dispatchStackEnabled)("the asks of a real Dispatch by both addr
       for (const id of asks) {
         const [oldCut, newCut] = cuts();
 
-        const old = await oldRead<AskReadV1>(caller, `/api/v1/asks/${id}`, oldCut);
+        const old = await oldRead<AskRead>(caller, `/api/v1/asks/${id}`, oldCut);
         const read = await clientOf(caller).getAsk(id, newCut);
 
         const { ask: oldAsk, ...oldThread } = old;

@@ -11,6 +11,10 @@ body: |-
   `open-asks --project` and `next-issue` stop with "The list kept changing while it was read. Run the
   command again." and print no part of the list.
 
+  In the session's `results.jsonl`, the entry of `open-asks --project` no longer carries `session_id`,
+  `opened_since`, `waiting_on_human` and `waiting_on_agent`, and its asks no longer carry `human_replied`
+  and `question_tree`.
+
   At a past time, `open-asks --project` prints "left out at" and the time in the place of a question
   that Dispatch cannot give as it stood then.
 
