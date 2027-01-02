@@ -1012,6 +1012,22 @@ func TestAListOfUnresponsiveSessionsJudgesARecordedOneByItsAgentEntryAsTheLookup
 	h.deps.handoff.agents = h.deps.legionAgents
 	h.rebuildRoutes()
 	compare("with the agent registry not open", http.StatusServiceUnavailable, http.StatusServiceUnavailable)
+	h.requireHiddenListedAsMissing(t, "with the agent registry not open")
+}
+
+func (h *hiddenTargetRig) requireHiddenListedAsMissing(t *testing.T, when string) {
+	t.Helper()
+	list := func(id string) *httptest.ResponseRecorder {
+		return h.call(t, http.MethodGet, h.outsider, "/v1/sessions?include=unresponsive&ids="+id, "")
+	}
+	missing := list(noTarget)
+	requireStatus(t, missing, http.StatusServiceUnavailable, "the list of a missing session "+when)
+	for _, id := range []string{hiddenRunning, hiddenUnresponsive, shownHiddenAgent} {
+		requireAnsweredAs(t, "the list "+when, id, list(id), missing, noTarget)
+	}
+	if rows := listed(t, list(privIntruder)); len(rows) != 1 {
+		t.Errorf("control: the list %s answers %+v for %s, want its one row, since the caller may see it and it runs", when, rows, privIntruder)
+	}
 }
 
 func TestAListOfNamedSessionsIsRefusedWhereTheConnectionWasCutWhileItReadTheirAgents(t *testing.T) {
@@ -1033,11 +1049,8 @@ func TestAListOfNamedSessionsIsRefusedWhereTheConnectionWasCutWhileItReadTheirAg
 	}
 	proxy.Cut()
 	testwait.Eventually(t, "the listener to lose its connection", func() bool { return !client.Connected() })
-	missing := list(noTarget)
-	requireStatus(t, missing, http.StatusServiceUnavailable, "the list of a missing session during a cut")
-	for _, id := range []string{running, shownHiddenAgent} {
-		requireAnsweredAs(t, "the list during a cut", id, list(id), missing, noTarget)
-	}
+	h.requireHiddenListedAsMissing(t, "during a cut")
+	requireAnsweredAs(t, "the list during a cut", running, list(running), list(noTarget), noTarget)
 	if n := probed[running].Load(); n != 0 {
 		t.Errorf("the relay subject of %s was probed %d times, want never while its agent entry is unread", running, n)
 	}

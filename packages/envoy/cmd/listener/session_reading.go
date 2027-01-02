@@ -239,7 +239,8 @@ func (c listCandidate) row(hold *privateHold, held map[string][]string) (listene
 }
 
 func listedWithoutEntry(ctx context.Context, d *listenerDeps, arrived time.Time, records session.KnownLook, hold *privateHold, held map[string][]string, query listenerwire.SessionsQuery, gone []session.ListEntry, listed []listenerwire.SessionInfo) ([]listenerwire.SessionInfo, error) {
-	agentsDecide, cut := len(gone) > 0 && query.Dir == "" && hold.mayHide(), func() bool { return false }
+	withoutRow := len(gone) > 0 || len(listed) < len(query.IDs)
+	agentsDecide, cut := withoutRow && query.Dir == "" && hold.mayHide(), func() bool { return false }
 	if agentsDecide {
 		if err := d.handoff.registryUnread(); err != nil {
 			return nil, agentUnread(err)
