@@ -126,6 +126,42 @@ func TestStoredHoursAreNoPassWithoutANumberAndKeepTheirOwnLimits(t *testing.T) {
 	}
 }
 
+func TestAnotherPlanCountsByWhatItReadsWithOneSetOfStatistics(t *testing.T) {
+	t.Parallel()
+	item := func(index string, seven, eight float64) []onesource.Item {
+		one := onesource.Item{Subject: "a write", Item: "#1", Write: true, Runs: 30, Pages: 400, Median: 10, Takes: &onesource.Taken{}, Sets: map[int]onesource.Item{}}
+		of := func(index string) onesource.Plan {
+			return onesource.Plan{Node: onesource.Node{Kind: "Index Scan", Index: index}}
+		}
+		for n := range 3 {
+			one.Sets[n+1] = onesource.Item{Runs: 10, Pages: 400, Median: 10, Takes: &onesource.Taken{}}
+		}
+		set := onesource.Item{Runs: 10, Pages: seven + eight, Median: 10, Plans: map[string]onesource.Plan{"7": of("by_one")},
+			Takes: &onesource.Taken{Calls: map[string]float64{"7": 1, "8": 1}, Alone: map[string]onesource.Cost{"7": {Pages: seven}, "8": {Pages: eight}}}}
+		if index != "" {
+			set.Plans["8"] = of(index)
+		}
+		one.Sets[2] = set
+		return []onesource.Item{one}
+	}
+	for _, c := range []struct {
+		name          string
+		before, after []onesource.Item
+		why           onesource.Word
+	}{
+		{"another plan reads two pages more, and the same plan the rest", item("by_one", 380, 20), item("by_other", 460, 22), onesource.OfOneSet},
+		{"another plan reads over the limit, and the same plan a little more", item("by_one", 380, 20), item("by_other", 410, 62), onesource.OfOnePlan},
+		{"nobody sees the plan that reads two pages more, and the same plan the rest", item("", 380, 20), item("", 460, 22), onesource.OfOneSet},
+		{"nobody sees the plan that reads over the limit", item("", 380, 20), item("", 380, 62), onesource.OfUnseen},
+	} {
+		found := onesource.Compare(c.before, c.after)
+		all := map[onesource.Word][]onesource.Loss{onesource.OfOnePlan: found.Losses, onesource.OfUnseen: found.Open, onesource.OfOneSet: found.Once}[c.why]
+		if len(all) != 1 || len(found.Losses)+len(found.Open)+len(found.Once) != 1 || all[0].Why != c.why || all[0].Set != 2 {
+			t.Errorf("%s: it fails by %+v, is open by %+v and is over the limit once by %+v; want %q with set 2", c.name, found.Losses, found.Open, found.Once, c.why)
+		}
+	}
+}
+
 func TestAnItemThatReadsMoreWithOneSetOfStatisticsIsALoss(t *testing.T) {
 	t.Parallel()
 	item := func(write bool, pages ...float64) []onesource.Item {

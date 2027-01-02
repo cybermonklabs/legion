@@ -223,7 +223,7 @@ func (b *Beside) locks(ctx context.Context, db *pgx.Conn, seen *samples) error {
 		seen.mu.Lock()
 		for _, one := range waits {
 			if one.Statement != "" {
-				seen.locks[one.Statement] += max(one.Ms, 0)
+				seen.locks[one.Statement] += one.Ms
 			}
 			last = &one.At
 		}

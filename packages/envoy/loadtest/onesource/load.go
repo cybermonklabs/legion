@@ -72,6 +72,7 @@ const (
 
 const (
 	sentOfAll    = "load.sent_over_offered"
+	shareOfAll   = "load.share"
 	liveSessions = "load.live_sessions"
 	ofThePlan    = "load.plan"
 	onlyReported = "load.socket_opens."
@@ -91,7 +92,7 @@ var (
 	plainMeasure     = regexp.MustCompile(`\A[a-z0-9_]+(\.[a-z0-9_]+)*`)
 	processorMeasure = map[string]string{"db.cpu.p95_1m": "p95", "db.cpu.max_1m": "max"}
 	passes           = []string{passedByName, "pass, not yet explained: lighter than production", "accepted_exception"}
-	ofTheLoad        = []string{sentOfAll, "load.share", "load.one_project"}
+	ofTheLoad        = []string{sentOfAll, "load.one_project"}
 	unmeasuredByName = "unmeasured"
 	gaveAVerdict     = []int{1, 2}
 )
@@ -247,6 +248,8 @@ func ReadJudged(raw []byte) (Judged, error) {
 		}
 		name, ofLoad := plainMeasure.FindString(m.ID), strings.HasPrefix(m.ID, "load.")
 		switch {
+		case m.ID == shareOfAll:
+			judged.Light = append(judged.Light, name)
 		case ofLoad && (m.Gated || slices.Contains(ofTheLoad, m.ID)):
 			judged.Unlike = append(judged.Unlike, name)
 		case ofLoad && !strings.HasPrefix(m.ID, onlyReported):

@@ -1086,8 +1086,8 @@ An open item runs again on a fresh clone, where `-only` names it and `-rounds 12
 Then the numbers decide, and the result says that it holds for these items alone.
 
 An item can be within the limit over all rounds and over it with one set of statistics.
-It fails where the same statement then runs another plan in the later build, and is open where the program sees no plan of the statement that reads more.
-With the same plans, or after 12 rounds, it passes, and the result names it.
+It fails where the statements that run another plan in the later build are over the limit by themselves, and is open where they are so only together with statements whose plan the program does not see.
+Otherwise it passes, as it does after 12 rounds, and the result names it.
 
 A statement that not every request sends counts on average as often as each build sent it.
 The result names each of them with the number of requests that sent it.

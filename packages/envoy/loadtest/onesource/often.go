@@ -231,24 +231,31 @@ func withOneSet(before, after Item, pages func(Sends) float64) (worst Loss, foun
 	return worst, found
 }
 
-func byItsPlan(before, after Item) (why Word, how reading) {
-	why, how = ofOneSet, overOnce
+func byItsPlan(before, after Item) (Word, reading) {
+	var other, unseen [2]float64
 	earlier := before.each()
 	for id, now := range after.each() {
 		then := earlier[id]
 		was, _ := then.takes()
 		is, _ := now.takes()
+		kind := &other
 		switch {
 		case is <= was:
+			continue
 		case len(then.Plans) == 0 || len(now.Plans) == 0:
-			if overPages(was, is) && how < untold {
-				why, how = ofOneUnseen, untold
-			}
-		case !samePlans(then.Plans, now.Plans):
-			return ofOnePlan, overLimit
+			kind = &unseen
+		case samePlans(then.Plans, now.Plans):
+			continue
 		}
+		kind[0], kind[1] = kind[0]+was, kind[1]+is
 	}
-	return why, how
+	switch {
+	case overPages(other[0], other[1]):
+		return ofOnePlan, overLimit
+	case overPages(other[0]+unseen[0], other[1]+unseen[1]):
+		return ofOneUnseen, untold
+	}
+	return ofOneSet, overOnce
 }
 
 func pagesOf(item Item) []float64 {

@@ -85,6 +85,9 @@ func TestNoItemPassesWhileItReadsOverTheLimit(t *testing.T) {
 		{"a statement comes half as often", seldom(false, 5, 5, 5, 5, 5, 5), seldom(false, 3, 2, 3, 2, 3, 2), "", "", 0, "2 30/60 15/60 false true"},
 		{"only the later build sends it", plain(flat...), seldom(false, 2, 1, 2, 1, 2, 1), "fails", onesource.OnAverage, 0, "2 0/60 9/60 true true"},
 		{"what the server sends aside comes twice as often", seldom(true, 3, 2, 3, 2, 3, 2), seldom(true, 5, 5, 5, 5, 5, 5), "", "", 0, "2 15/60 30/60 true false"},
+		{"what the server sends aside comes twice as often beside an item that nobody judges", item([]float64{100, 100, 100, 100, 100, 100}, true, []int{3, 2, 3, 2, 3, 2}, 1000, true), item([]float64{900, 900, 100, 100, 100, 100}, true, []int{5, 5, 5, 5, 5, 5}, 1000, true), "open", onesource.NotTold, 1, "2 15/60 30/60 true false"},
+		{"what one build sends aside is as frequent where the other one needs it", seldom(true, 5, 5, 5, 5, 5, 5), seldom(false, 5, 5, 5, 5, 5, 5), "", "", 0, "2 30/60 30/60 false true"},
+		{"a statement comes twice as often, and only in every other round", seldom(false, 3, 2, 3, 2, 3, 2), seldom(false, 10, 0, 10, 0, 10, 0), "fails", onesource.OnAverage, 0, "2 15/60 30/60 true true"},
 		{"what one build sends aside counts where the other one needs it", seldom(true, 3, 2, 3, 2, 3, 2), seldom(false, 5, 5, 5, 5, 5, 5), "fails", onesource.OnAverage, 0, "2 15/60 30/60 true true"},
 	} {
 		found := onesource.Compare(c.before, c.after)

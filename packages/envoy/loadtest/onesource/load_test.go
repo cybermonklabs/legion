@@ -129,7 +129,7 @@ func TestALoadOfAnotherKindThanTheOneThatWasOrderedBreaksItsHour(t *testing.T) {
 		"as it was ordered":              {judgeReport, ""},
 		"half of it was sent":            {strings.Replace(judgeReport, `"gated": false, "state": "pass"}]}`, `"gated": false, "state": "fail"}]}`, 1), "load.sent_over_offered"},
 		"nobody says what was sent":      {strings.Replace(judgeReport, `"load.sent_over_offered"`, `"load.another"`, 1), "load.sent_over_offered"},
-		"a share of the load":            {more(`{"id": "load.share", "value": 0.5, "gated": false, "state": "unmeasured"}`), "load.share"},
+		"a share of the load":            {more(`{"id": "load.share", "value": 0.5, "gated": true, "state": "unmeasured"}`), ""},
 		"the whole share of the load":    {more(`{"id": "load.share", "value": 1, "gated": false, "state": "pass"}`), ""},
 		"one project gets more":          {more(`{"id": "load.one_project", "value": null, "gated": true, "state": "unmeasured"}`), "load.one_project"},
 		"a route far from its plan":      {more(`{"id": "load.route.GET /a-planted-word/{key}", "value": 1, "gated": true, "state": "fail"}`), "load.route"},
@@ -148,6 +148,9 @@ func TestALoadOfAnotherKindThanTheOneThatWasOrderedBreaksItsHour(t *testing.T) {
 		}
 		if (hour.Broken != "") != (c.unlike != "") || c.unlike != "" && !strings.Contains(log.String(), said) || strings.Contains(log.String(), "planted") {
 			t.Errorf("%s: broken by %q:\n%s", name, hour.Broken, log.String())
+		}
+		if part := name == "a share of the load"; part != slices.Contains(hour.Light, "load.share") {
+			t.Errorf("%s: the load is less than that of R1 by %q", name, hour.Light)
 		}
 	}
 }
