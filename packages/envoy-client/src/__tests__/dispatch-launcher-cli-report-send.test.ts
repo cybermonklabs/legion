@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { readdirSync } from "node:fs";
-import { runReportCommand } from "../dispatch-launcher-cli";
+import { join } from "node:path";
+import { runDeclareWaitCommand, runReportCommand } from "../dispatch-launcher-cli";
+import { readSavedRequest } from "../dispatch-saved-request";
 import {
   cleanupAll,
   collectIo,
@@ -12,6 +14,55 @@ import {
 } from "./launcher-test-support";
 
 afterEach(() => cleanupAll());
+
+describe("the saved file keeps the form that every command reads, and the send goes to /api/internal", () => {
+  const run = "INFRA-100/runs/attempt-abc/reports";
+  const wait = ["--waiting-on", "CI", "--wake-at", "2027-01-01T00:00:00Z", "--no-own-job"];
+  test.each([
+    {
+      kind: "report" as const,
+      command: runReportCommand,
+      args: ["--body", JSON.stringify({ summary: "completed" })],
+      saved: () => `PUT /api/v2/issues/${run}`,
+      sent: () => `POST /api/internal/issues/${run}`,
+    },
+    {
+      kind: "wait" as const,
+      command: runDeclareWaitCommand,
+      args: wait,
+      saved: (key: string) => `PUT /api/v2/issues/INFRA-100/workflow/waits/${key}`,
+      sent: (key: string) => `PUT /api/internal/issues/INFRA-100/waits/${key}`,
+    },
+  ])("$kind", async ({ kind, command, args, saved, sent }) => {
+    const dir = tempDir();
+    const { socketPath } = mockLauncherSocket(dir);
+    writeStartedTask(dir);
+    const calls: string[] = [];
+    const { io } = collectIo();
+    io.fetchImpl = async (input, init) => {
+      calls.push(`${init?.method} ${new URL(String(input)).pathname}`);
+      return echoKeyResponse(init, "{}", 503);
+    };
+
+    const code = await command(
+      args,
+      {
+        [LAUNCHER_SOCKET_VARIABLE]: socketPath,
+        DISPATCH_URL: "http://localhost:9999",
+        DISPATCH_TOKEN: "tok",
+      },
+      io
+    );
+
+    expect(code).toBe(0);
+    const files = readdirSync(dir).filter((file) => /^[0-9a-f-]{36}\.json$/.test(file));
+    expect(files).toHaveLength(1);
+    const request = readSavedRequest(join(dir, files[0] as string));
+    expect(request.kind).toBe(kind);
+    expect(`${request.method} ${request.path}`).toBe(saved(request.key));
+    expect(calls).toEqual([sent(request.key)]);
+  });
+});
 
 describe("report sends once, launcher files after", () => {
   const HISTORICAL_NOTICE =
