@@ -1,5 +1,4 @@
-import { defaultHandlers, type Handle, type Options, type State } from "mdast-util-to-markdown";
-import type { Processor } from "unified";
+import { defaultHandlers, type Handle, type State } from "mdast-util-to-markdown";
 import { unsupportedDirectiveReason } from "./block-schema.js";
 
 function readsAsDirective(read: string): boolean {
@@ -75,15 +74,7 @@ function escapingRefusedLines(
   };
 }
 
-const toMarkdownExtension: Options = {
-  handlers: {
-    heading: escapingRefusedLines(defaultHandlers.heading, refusedHeadingLines),
-    paragraph: escapingRefusedLines(defaultHandlers.paragraph, refusedParagraphLines),
-  },
+export const directiveLikeLineHandlers = {
+  heading: escapingRefusedLines(defaultHandlers.heading, refusedHeadingLines),
+  paragraph: escapingRefusedLines(defaultHandlers.paragraph, refusedParagraphLines),
 };
-
-export function remarkEscapeDirectiveLikeLines(this: Processor): void {
-  const data = this.data();
-  if (!data.toMarkdownExtensions) data.toMarkdownExtensions = [];
-  data.toMarkdownExtensions.push(toMarkdownExtension);
-}

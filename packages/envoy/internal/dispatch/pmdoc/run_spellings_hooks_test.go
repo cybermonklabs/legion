@@ -41,7 +41,20 @@ func TestRenderReadsEachWritingBackUnderAReaderOnce(t *testing.T) {
 
 //nolint:paralleltest // it replaces the process-wide inline readBackObserver.
 func TestALargeRunNoOneSpellingReadsBackIsReadBackAFewTimesItsLength(t *testing.T) {
-	markdown := "p &#126;\\\\&#97;*&#126;* mail a@b.cc or see www.example.com " + strings.Repeat("plain words ", 25000) + "a*a*~*~*~\n"
+	const unreadable = "p &#126;\\\\&#97;*&#126;* mail a@b.cc or see www.example.com "
+	for name, ends := range map[string][2]string{
+		"no spelling reads back":             {unreadable, "a*a*~*~*~\n"},
+		"with U+FEFF before a mark":          {unreadable + "a&#65279;**!b** ", "a*a*~*~*~\n"},
+		"only U+FEFF before a mark is wrong": {"xhttp: xwww. @ \\~ ", "a&#65279;**!b**\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			rendersALargeRunInAFewReadings(t, ends[0]+strings.Repeat("plain words ", 25000)+ends[1])
+		})
+	}
+}
+
+func rendersALargeRunInAFewReadings(t *testing.T, markdown string) {
+	t.Helper()
 	doc, err := Parse(markdown)
 	if err != nil {
 		t.Fatal(err)

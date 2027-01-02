@@ -72,7 +72,6 @@ import * as Y from "yjs";
 import { relaxAskContentCheck } from "./ask-content";
 import { brokenAskInputGuards, keepUnselectedAskBlocks } from "./ask-content-plugin";
 import { authoredTrackerPlugin } from "./authored-tracker";
-import { autolinkHandlers } from "./autolink-address";
 import { findBlock } from "./block-pointers";
 import {
   assertCreatable,
@@ -111,7 +110,6 @@ import {
 } from "./dispatch-link-open";
 import { dispatchMarkEventsPlugin } from "./dispatch-mark-events";
 import type { MarkAction, RecordMarkPlacement, SelectionBarActionKind } from "./dispatch-marks";
-import { dispatchMarkHandler } from "./dispatch-marks";
 import type { BlockMark, ChangeDecorations } from "./display-decorations";
 import { type DocumentJSON, documentFromJSON } from "./document-json";
 import { type DocumentLoadOptions, loadDocument } from "./document-load";
@@ -131,7 +129,6 @@ import {
   setActiveHighlights,
 } from "./editor-highlights";
 import { menuKeyDown } from "./editor-menu";
-import { nonInterruptingSublistJoin } from "./empty-list-paragraph";
 import {
   type EditorInsertHost,
   fileIntakePlugin,
@@ -145,18 +142,20 @@ import {
 import { firstTextTimingPlugin } from "./first-text-timing";
 import { saveInputBeforeTeardown } from "./flush-input";
 import { foldAnchor, openSourceAround, scrollAnchorIntoView } from "./fold-anchor";
-import { hardBreakHandlers } from "./hard-break-before-html";
 import { insertMenuPlugin } from "./insert-menu";
+import { lineFeedText } from "./line-feeds";
 import { type EditorLineHosts, lineHostsPlugin, setLineHosts } from "./line-hosts";
 import { closeLinkBox, linkBoxPlugin } from "./link-box";
 import { type LinkPreviewDrawer, linkPreviewsPlugin } from "./link-previews";
 import { configureListTab, listTabPlugin } from "./list-tab";
+import { markdownWriterSettings } from "./markdown-writer";
 import { mermaidCodeBlockPlugin } from "./mermaid-code-block-view";
 import type { MermaidDrawer } from "./mermaid-svg";
 import {
   blockSchemaPlugins,
   codeBlockSchemaExt,
   configureDispatchLinks,
+  coveredCellsWrittenSchema,
   dispatchMarkPlugins,
   frontmatterSchema,
   linkedImagePastePlugin,
@@ -176,7 +175,6 @@ import {
   type ProsemirrorMapping,
   readThePage,
 } from "./progressive-build";
-import { proofMarkHandler } from "./proof-mark-writer";
 import { quotePosition } from "./quote-anchor";
 import { copiedText, recordMarkCopiesPlugin } from "./record-mark-copies";
 import { recordMarkHistoryPlugin } from "./record-mark-history";
@@ -473,7 +471,7 @@ function installSelfHealingParser(ctx: Ctx): void {
   ctx.set(parserCtx, (markdown) => {
     let parsed: ProseMirrorNode;
     try {
-      parsed = parse(markdown);
+      parsed = parse(lineFeedText(markdown).text);
     } catch (error) {
       parse = ParserState.create(schema, remark);
       throw error;
@@ -620,6 +618,7 @@ async function theConstruction(
     .use(transfersPlugin)
     .use(blockIdPlugins)
     .use(sublistOnMarkerLineSchema)
+    .use(coveredCellsWrittenSchema)
     .use(liveTableCellSchemas)
     .use(noneInHeaderCells)
     .use(history)
@@ -699,17 +698,7 @@ async function theConstruction(
     .use(fileIntakePlugin)
     .use(sharedUndo ? sharedUndoBatchPlugin : [])
     .config((ctx) => {
-      ctx.update(remarkStringifyOptionsCtx, (prev) => ({
-        ...prev,
-        handlers: {
-          ...(prev.handlers ?? {}),
-          proofMark: proofMarkHandler,
-          dispatchMark: dispatchMarkHandler,
-          ...hardBreakHandlers,
-          ...autolinkHandlers,
-        },
-        join: [...(prev.join ?? []), nonInterruptingSublistJoin],
-      }));
+      ctx.set(remarkStringifyOptionsCtx, markdownWriterSettings);
       ctx.set(heatmapCtx.key, { mode: heatMapMode });
       // The view's own, read before Milkdown's clipboard plugin's: a copy's plain text writes the
       // id each typed block of the copy holds and no record mark (./record-mark-copies.ts).
@@ -811,7 +800,9 @@ async function theConstruction(
       // This parser is its own, so the shared parserCtx's rules are applied here too: no inline
       // leaf of an imported document carries a mark (./editor/schema/leaf-marks.ts), and it holds
       // no mark Go's reader refuses (./editor/schema/refused-marks.ts).
-      const parsed = withoutLeafMarks(withoutRefusedMarks(importParser(markdown)));
+      const parsed = withoutLeafMarks(
+        withoutRefusedMarks(importParser(lineFeedText(markdown).text))
+      );
       if (opts.blockSchema && currentAccess === "edit")
         assertCreatable(opts.blockSchema, parsed.content);
       loadDocument(editor.ctx, view, parsed.content, options);
