@@ -304,7 +304,7 @@ export const PRIORITY_ISSUE_WORDS = {
   members_more: (count: number) => `and ${count} more`,
   no_members: "No issue does this yet",
   title: "Priority issues",
-  trial: "A trial. The list of priorities stays as it is.",
+  /** The drag handle's tooltip: what a new order changes. */
   steers: "The order steers the agents only for the issues that block a priority.",
   holder_since: (at: string) => `Has it since ${at}`,
   not_offered:

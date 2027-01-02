@@ -51,7 +51,7 @@ function useRowActions(): PriorityIssueRowActions {
   return actions;
 }
 
-function OrderCell({ item }: { item: PriorityIssueItem }): ReactNode {
+export function OrderCell({ item }: { item: PriorityIssueItem }): ReactNode {
   const actions = useRowActions();
   const open = actions.openKey === item.issue.key;
   const name = `${item.order} ${item.issue.key} ${item.issue.title}`;
@@ -60,6 +60,7 @@ function OrderCell({ item }: { item: PriorityIssueItem }): ReactNode {
       {actions.canWrite && actions.canReorder ? (
         <DragHandle
           label={`Move ${name}: drag it, or press the up and down arrows`}
+          title={PRIORITY_ISSUE_WORDS.steers}
           onDragEnd={actions.onDragEnd}
           onDragStart={(event) => {
             event.dataTransfer.setData("text/plain", item.issue.key);

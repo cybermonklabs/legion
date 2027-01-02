@@ -23,7 +23,6 @@ import { QueryError } from "../../components/QueryError";
 import { useTableLayout } from "../../components/table-layout";
 import { useIsHuman } from "../../hooks/useIsHuman";
 import { useTableAddress } from "../../lib/page-address";
-import { textMutedOnCanvas } from "../../theme/classes";
 import { textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { useMinute, useReader, wallClock } from "../issue-page/timeline/milestone-entry";
 import { rankMove } from "../priorities/priorities-model";
@@ -353,10 +352,8 @@ export function PriorityIssuesPage(): ReactNode {
   const list = useQuery(priorityIssuesQuery());
   return (
     <div className="space-y-3">
-      <header className="space-y-1">
+      <header>
         <PageTitle>{PRIORITY_ISSUE_WORDS.title}</PageTitle>
-        <p className={`text-sm ${textMutedOnCanvas}`}>{PRIORITY_ISSUE_WORDS.trial}</p>
-        <p className={`text-sm ${textMutedOnCanvas}`}>{PRIORITY_ISSUE_WORDS.steers}</p>
       </header>
       {list.isPending ? (
         <LoadingSkeleton label="Loading the priority issues" />
