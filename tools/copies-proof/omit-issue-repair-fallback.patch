@@ -1,0 +1,12 @@
+diff --git a/packages/daemon/internal/workspace/provision.go b/packages/daemon/internal/workspace/provision.go
+--- a/packages/daemon/internal/workspace/provision.go
++++ b/packages/daemon/internal/workspace/provision.go
+@@ -156,7 +156,7 @@
+ 	if !repairFailed || ctx.Err() != nil || errors.Is(problem, ErrAgentMaintenanceMigration) {
+ 		return problem
+ 	}
+-	if err := reopenIssueCopyAfterRepair(ctx, run, request, workspace, problem); err != nil || refetched {
++	if err := problem; err != nil || refetched {
+ 		return err
+ 	}
+ 	problem = updateClone(ctx, run, request, workspace, steps, false)

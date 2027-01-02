@@ -1,0 +1,14 @@
+diff --git a/packages/daemon/internal/workspace/provision.go b/packages/daemon/internal/workspace/provision.go
+--- a/packages/daemon/internal/workspace/provision.go
++++ b/packages/daemon/internal/workspace/provision.go
+@@ -159,9 +159,7 @@
+ 	if err := reopenIssueCopyAfterRepair(ctx, run, request, workspace, problem); err != nil || refetched {
+ 		return err
+ 	}
+-	problem = updateClone(ctx, run, request, workspace, steps, false)
+-	_, err = refetchCloneAfterMissingObject(ctx, run, request, workspace, steps, problem)
+-	return err
++	return nil
+ }
+ 
+ func refetchCloneAfterMissingObject(ctx context.Context, run Runner, request Request, workspace Workspace, steps Steps, problem error) (bool, error) {
