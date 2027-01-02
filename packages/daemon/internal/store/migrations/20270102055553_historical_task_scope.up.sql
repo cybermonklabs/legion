@@ -4,7 +4,7 @@
 -- begin
 --   if exists (select from execution_scopes s join task_agent_launches l
 --       on l.claim_token = s.claim_token and l.process_generation = s.generation
---       where s.ended_at is null and s.start_binding = '' and s.issued_at is null and s.locator is null
+--       where s.ended_at is null and s.start_binding = '' and s.locator is null
 --         and l.process_locator is null and l.prepared_pod is null and l.ended_at is null) then
 --     raise exception using errcode = 'LGW05', message = 'resolve the open historical task scopes with the current daemon before rollback';
 --   end if;
@@ -17,7 +17,7 @@ create function legion_hold_historical_task_generation() returns trigger languag
 begin
   if exists (select from execution_scopes s
       where s.claim_token = old.claim_token and s.generation = old.process_generation
-        and s.start_binding = '' and s.issued_at is null and s.locator is null and s.ended_at is null)
+        and s.start_binding = '' and s.locator is null and s.ended_at is null)
     and not coalesce(old.scope_end->>'generation' = old.process_generation::text, false)
     and not exists (select from processed_events e where e.source = 'task-start-refusal'
       and e.event_id = old.binding_id::text || ':' || old.process_generation::text) then

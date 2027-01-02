@@ -9,12 +9,14 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/store/migrations"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
@@ -189,6 +191,100 @@ func TestTaskLaunchDoesNotAdvanceUntilItsExactProcessEnds(t *testing.T) {
 	}
 }
 
+func TestLocatorlessTmuxClaimNeedsItsLaunchesExactWriterScopeEnd(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"exact stop", "process exit only", "older generation", "other pane", "foreign launch"} {
+		t.Run(name, func(t *testing.T) {
+			ctx, st := t.Context(), migratedStore(t)
+			seedTaskCustodyIssue(t, st)
+			worker := tmuxClaim("legion-LEGION-209-implementer")
+			if _, err := st.PutClaim(ctx, worker); err != nil {
+				t.Fatal(err)
+			}
+			proof := runtime.ExecutionScopeEnd{Claim: worker.Token, Generation: worker.Generation,
+				Locator: worker.Locator, Kind: runtime.ScopeLocalEnded, At: at(6)}
+			reserve := func() SavedTaskLaunch {
+				t.Helper()
+				task, source := "work", worker.Issue
+				if name == "foreign launch" {
+					task, source = "@plan", "SOURCE-11"
+					if _, err := st.Pool().Exec(ctx, `insert into slots (issue, index, admitted_at) values ($1, 0, now())`, worker.Issue); err != nil {
+						t.Fatal(err)
+					}
+				}
+				take, err := st.ReserveTaskTake(ctx, worker.Issue, task, 1)
+				if err != nil {
+					t.Fatal(err)
+				}
+				attempt := uuid.NewString()
+				if err := st.RecordTaskTake(ctx, take, attempt); err != nil {
+					t.Fatal(err)
+				}
+				saved, err := st.ReserveTaskLaunch(ctx,
+					claim.TaskLaunch{Issue: source, Task: "work", Attempt: attempt, Launch: 1}, take.TeamRun, worker.Token)
+				if err != nil {
+					t.Fatal(err)
+				}
+				loc := *worker.Locator
+				if name == "other pane" {
+					loc.Tmux = &runtime.TmuxLocator{Window: loc.Tmux.Window, Pane: "%42"}
+				}
+				if err := st.BindTaskProcessSeen(ctx, saved, worker.Generation, &loc); err != nil {
+					t.Fatal(err)
+				}
+				if err := st.RecordTaskSession(ctx, saved, worker.Session); err != nil {
+					t.Fatal(err)
+				}
+				saved, err = st.ReadTaskLaunch(ctx, saved.TaskLaunch, saved.TeamRun)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return saved
+			}
+			if name == "foreign launch" {
+				if err := st.ResolveExecutionScope(ctx, proof); err != nil {
+					t.Fatal(err)
+				}
+			}
+			saved := reserve()
+			switch name {
+			case "process exit only":
+				if err := st.RecordObservedTaskExit(ctx, saved, runtime.Observation{
+					Kind: runtime.Gone, Locator: *saved.ProcessLocator, At: proof.At,
+				}); err != nil {
+					t.Fatal(err)
+				}
+			case "older generation":
+				proof.Generation--
+				scope := runtime.ExecutionScope{Claim: worker.Token, Generation: proof.Generation,
+					Project: worker.Project, Issue: worker.Issue, Tree: worker.Tree, Locator: worker.Locator}
+				if err := st.OpenExecutionScope(ctx, scope); err != nil {
+					t.Fatal(err)
+				}
+				fallthrough
+			case "exact stop", "other pane":
+				if err := st.ResolveExecutionScope(ctx, proof); err != nil {
+					t.Fatal(err)
+				}
+			}
+			worker.State, worker.Locator = supervise.StateQueued, nil
+			if _, err := st.PutClaim(ctx, worker); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 {
+				settled, err := st.SettleUnlocatedTaskLaunches(ctx, worker.Token, worker.Generation, false, true, nil)
+				if name == "exact stop" {
+					if !settled || err != nil {
+						t.Fatalf("the exact same-issue stop must settle the launch, got %t, %v", settled, err)
+					}
+				} else if settled || err == nil || !strings.Contains(err.Error(), saved.BindingID) {
+					t.Fatalf("the launch must still wait for its writer, got %t, %v", settled, err)
+				}
+			}
+		})
+	}
+}
+
 func TestLocatorlessTaskScopeRequiresExactPreStartRefusals(t *testing.T) {
 	t.Parallel()
 	ctx, st := t.Context(), migratedStore(t)
@@ -230,7 +326,7 @@ func TestLocatorlessTaskScopeRequiresExactPreStartRefusals(t *testing.T) {
 		t.Helper()
 		scope, found, err := st.ReadExecutionScope(ctx, worker.Token, worker.Generation)
 		if err != nil || !found || scope.Project != worker.Project || scope.Issue != worker.Issue || scope.Tree != worker.Tree ||
-			scope.StartBinding != "" || scope.Locator != nil || !scope.IssuedAt.IsZero() || !scope.StopRequestedAt.IsZero() {
+			scope.StartBinding != "" || scope.Locator != nil || !scope.StopRequestedAt.IsZero() {
 			t.Fatalf("read the unknown historical scope = %+v, found=%t, %v", scope, found, err)
 		}
 		return scope
@@ -248,6 +344,20 @@ func TestLocatorlessTaskScopeRequiresExactPreStartRefusals(t *testing.T) {
 		}
 	}
 	requireOpen()
+	_, err := st.Pool().Exec(ctx, `update task_agent_launches set process_generation = 0, checkout_refusal_generation = null
+		where binding_id = $1`, first.BindingID)
+	var pgErr *pgconn.PgError
+	if !errors.As(err, &pgErr) || pgErr.Code != "LGW05" {
+		t.Fatalf("the historical trigger must hold the unproved binding against an older daemon, got %v", err)
+	}
+	back, err := migrations.WayBack(20270102055553)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rollback := openWayBackConn(t, st)
+	if _, err := rollback.run(t, back, ""); !errors.As(err, &pgErr) || pgErr.Code != "LGW05" {
+		t.Fatalf("rollback must wait for proof of the historical scope, got %v", err)
+	}
 	refuse(first.BindingID, worker.Generation-1)
 	refuse(uuid.NewString(), worker.Generation)
 	requireOpen()
@@ -263,6 +373,9 @@ func TestLocatorlessTaskScopeRequiresExactPreStartRefusals(t *testing.T) {
 	}
 	if ended, err := st.SealUnlocatedTaskScope(ctx, worker); !ended || err != nil || read() != scope {
 		t.Fatalf("replaying exact refusals changed the settled scope, got ended=%t, %v", ended, err)
+	}
+	if _, err := rollback.run(t, back, ""); err != nil {
+		t.Fatalf("rollback after exact refusals: %v", err)
 	}
 }
 
@@ -740,7 +853,7 @@ func TestObservedUnregisteredOutsideProcessEndPublishesItsExactBinding(t *testin
 	}
 }
 
-func TestASealedUnlocatedLaunchPublishesItsExactBinding(t *testing.T) {
+func TestARefusedUnlocatedLaunchPublishesItsExactBinding(t *testing.T) {
 	t.Parallel()
 	st, ctx := migratedStore(t), t.Context()
 	seedTaskCustodyIssue(t, st)
@@ -771,7 +884,7 @@ func TestASealedUnlocatedLaunchPublishesItsExactBinding(t *testing.T) {
 		t.Fatal(err)
 	}
 	proof := runtime.ExecutionScopeEnd{Claim: scope.Claim, Generation: scope.Generation,
-		StartBinding: scope.StartBinding, Kind: runtime.ScopeSealedNoStart, At: at(6)}
+		StartBinding: scope.StartBinding, Kind: runtime.ScopeStartRefused, At: at(6)}
 	for range 2 {
 		if err := st.ResolveExecutionScope(ctx, proof); err != nil {
 			t.Fatal(err)
@@ -788,14 +901,14 @@ func TestASealedUnlocatedLaunchPublishesItsExactBinding(t *testing.T) {
 		return event, err
 	})
 	if err != nil || len(events) != 1 {
-		t.Fatalf("Dispatch execution ends for the sealed launch = %+v, %v, want one", events, err)
+		t.Fatalf("Dispatch execution ends for the refused launch = %+v, %v, want one", events, err)
 	}
 	event := events[0]
 	end := event.Execution.ScopeEnd
 	if event.SourceIssue != launch.Issue || event.Attempt != launch.Attempt || event.Launch != launch.Launch ||
 		event.Execution.TeamRun != team.TeamRun || event.Execution.BindingID != saved.BindingID ||
 		end == nil || end.Kind != "not_started" || !end.Valid() || !end.At.Equal(proof.At) {
-		t.Fatalf("Dispatch execution end does not match the sealed launch: %+v, end %+v", event, end)
+		t.Fatalf("Dispatch execution end does not match the refused launch: %+v, end %+v", event, end)
 	}
 }
 
@@ -861,7 +974,7 @@ func TestAnUnlocatedScopeDoesNotDuplicateAPublishedPreparedExit(t *testing.T) {
 	scope := runtime.ExecutionScope{Claim: worker.Token, Generation: worker.Generation,
 		Project: worker.Project, Issue: worker.Issue, Tree: worker.Tree, StartBinding: saved.BindingID}
 	proof := runtime.ExecutionScopeEnd{Claim: scope.Claim, Generation: scope.Generation,
-		StartBinding: scope.StartBinding, Kind: runtime.ScopeSealedNoStart, At: at(7)}
+		StartBinding: scope.StartBinding, Kind: runtime.ScopeStartRefused, At: at(7)}
 	if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
 		return recordScopedTaskEnds(ctx, tx, scope, proof)
 	}); err != nil {
@@ -1234,7 +1347,7 @@ func TestAPreparedTaskBindsAndClosesItsExactPodScope(t *testing.T) {
 		t.Fatal(err)
 	}
 	scope, found, err := st.ReadExecutionScope(ctx, c.Token, c.Generation)
-	if err != nil || !found || !sameScopeLocator(scope.Locator, &loc) || !scope.EndedAt.IsZero() || !scope.IssuedAt.IsZero() {
+	if err != nil || !found || !sameScopeLocator(scope.Locator, &loc) || !scope.EndedAt.IsZero() {
 		t.Fatalf("the prepared pod did not bind the live, unknown scope: %+v, %t, %v", scope, found, err)
 	}
 	c.State = supervise.StateQueued

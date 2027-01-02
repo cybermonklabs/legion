@@ -37,7 +37,7 @@ func TestAnUnresolvedExecutionScopeOutlastsItsClaimGeneration(t *testing.T) {
 	c := tmuxClaim("legion-LEGION-209-implementer")
 	scope := runtime.ExecutionScope{
 		Claim: c.Token, Generation: c.Generation, Project: c.Project, Issue: c.Issue, Tree: c.Tree,
-		Locator: c.Locator, StartBinding: "exact-permit",
+		Locator: c.Locator, StartBinding: "exact-binding",
 	}
 	if err := st.OpenExecutionScope(ctx, scope); err != nil {
 		t.Fatal(err)
@@ -69,10 +69,10 @@ func TestAnUnresolvedExecutionScopeOutlastsItsClaimGeneration(t *testing.T) {
 	}
 	proof := runtime.ExecutionScopeEnd{
 		Claim: c.Token, Generation: scope.Generation, Locator: scope.Locator, Kind: runtime.ScopeLocalEnded,
-		StartBinding: "another-permit", At: at(1),
+		StartBinding: "another-binding", At: at(1),
 	}
 	if err := st.ResolveExecutionScope(ctx, proof); !errors.Is(err, ErrExecutionScopeChanged) {
-		t.Fatalf("settlement with a different permit got %v, want identity refusal", err)
+		t.Fatalf("settlement with a different binding got %v, want identity refusal", err)
 	}
 	proof.StartBinding = scope.StartBinding
 	wrong := *proof.Locator
@@ -93,69 +93,53 @@ func TestAnUnresolvedExecutionScopeOutlastsItsClaimGeneration(t *testing.T) {
 	}
 }
 
-func TestOnlyARecordedUnissuedPermitCanBeSealed(t *testing.T) {
+func TestAnExecutionScopeRefusalRequiresItsRecordedStartIdentity(t *testing.T) {
 	t.Parallel()
 	ctx, st := t.Context(), migratedStore(t)
 	c := tmuxClaim("legion-LEGION-209-implementer")
 	legacy := runtime.ExecutionScope{
 		Claim: c.Token, Generation: 4, Project: c.Project, Issue: c.Issue, Tree: c.Tree,
 	}
-	issued, unissued := legacy, legacy
-	issued.Generation, issued.StartBinding = 5, "issued-permit"
-	unissued.Generation, unissued.StartBinding = 6, "unissued-permit"
-	for _, scope := range []runtime.ExecutionScope{legacy, issued, unissued} {
+	located, refused := legacy, legacy
+	located.Generation, located.StartBinding, located.Locator = 5, "located-start", c.Locator
+	refused.Generation, refused.StartBinding = 6, "refused-start"
+	for _, scope := range []runtime.ExecutionScope{legacy, located, refused} {
 		if err := st.OpenExecutionScope(ctx, scope); err != nil {
 			t.Fatal(err)
 		}
 	}
 	retrofitted := legacy
-	retrofitted.StartBinding = "never-minted"
+	retrofitted.StartBinding = "different-start"
 	if err := st.RequestExecutionScopeStop(ctx, retrofitted); !errors.Is(err, ErrExecutionScopeChanged) {
-		t.Fatalf("the legacy scope cannot gain an unissued permit after capture: got %v", err)
+		t.Fatalf("a stop cannot attach a binding to a historical scope: %v", err)
 	}
-	issue := func(scope runtime.ExecutionScope) bool {
-		t.Helper()
-		var permitted bool
-		if err := Transact(ctx, st.pool, func(ctx context.Context, tx pgx.Tx) error {
-			var err error
-			permitted, err = MarkExecutionScopeIssued(ctx, tx, scope.Claim, scope.Generation, scope.StartBinding)
-			return err
-		}); err != nil {
-			t.Fatal(err)
-		}
-		return permitted
-	}
-	if !issue(issued) || issue(issued) {
-		t.Fatal("the issued permit must be consumed exactly once")
-	}
-	for _, scope := range []runtime.ExecutionScope{legacy, issued, unissued} {
+	for _, scope := range []runtime.ExecutionScope{legacy, located, refused} {
 		if err := st.RequestExecutionScopeStop(ctx, scope); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if issue(unissued) {
-		t.Fatal("an outstanding stop must bar issuance")
-	}
-	seal := func(scope runtime.ExecutionScope) error {
+	refuse := func(scope runtime.ExecutionScope) error {
 		return st.ResolveExecutionScope(ctx, runtime.ExecutionScopeEnd{
 			Claim: scope.Claim, Generation: scope.Generation, StartBinding: scope.StartBinding,
-			Kind: runtime.ScopeSealedNoStart, At: at(2),
+			Kind: runtime.ScopeStartRefused, At: at(2),
 		})
 	}
-	for _, scope := range []runtime.ExecutionScope{legacy, issued} {
-		if err := seal(scope); !errors.Is(err, ErrExecutionScopeChanged) {
-			t.Fatalf("sealing generation %d got %v, want refusal", scope.Generation, err)
+	wrong := refused
+	wrong.StartBinding = "another-start"
+	for _, scope := range []runtime.ExecutionScope{legacy, located, wrong} {
+		if err := refuse(scope); !errors.Is(err, ErrExecutionScopeChanged) {
+			t.Fatalf("refusal of generation %d with binding %q got %v, want identity refusal", scope.Generation, scope.StartBinding, err)
 		}
 	}
-	if err := seal(unissued); err != nil {
-		t.Fatalf("seal the exact unissued permit: %v", err)
+	if err := refuse(refused); err != nil {
+		t.Fatalf("record the exact pre-start refusal: %v", err)
 	}
-	if err := st.OpenExecutionScope(ctx, unissued); err != nil {
+	if err := st.OpenExecutionScope(ctx, refused); err != nil {
 		t.Fatalf("replay scope reservation: %v", err)
 	}
 	scopes, err := st.UnresolvedProjectScopes(ctx, c.Project)
-	if err != nil || len(scopes) != 2 || scopes[0].Generation != legacy.Generation || scopes[1].Generation != issued.Generation {
-		t.Fatalf("expected only the legacy and issued scopes to remain open: %+v, %v", scopes, err)
+	if err != nil || len(scopes) != 2 || scopes[0].Generation != legacy.Generation || scopes[1].Generation != located.Generation {
+		t.Fatalf("the historical and located scopes still require proof, got %+v, %v", scopes, err)
 	}
 }
 

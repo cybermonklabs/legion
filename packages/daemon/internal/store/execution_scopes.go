@@ -17,18 +17,18 @@ import (
 var ErrExecutionScopeChanged = errors.New("execution scope identity changed or is no longer open")
 
 const executionScopeColumns = `claim_token, generation, project, issue, tree, start_binding, locator,
-	issued_at, stop_requested_at, ended_at, end_kind`
+	stop_requested_at, ended_at, end_kind`
 
 // OpenExecutionScope records the scope under the same transaction that reserves or recovers it.
 func OpenExecutionScope(ctx context.Context, tx pgx.Tx, scope runtime.ExecutionScope) error {
 	return openExecutionScope(ctx, tx, scope, true)
 }
 
-func openExecutionScope(ctx context.Context, tx pgx.Tx, scope runtime.ExecutionScope, allowNewPermit bool) error {
+func openExecutionScope(ctx context.Context, tx pgx.Tx, scope runtime.ExecutionScope, allowNewBinding bool) error {
 	if scope.Project == "" || !validScopeIdentity(scope.Claim, scope.Generation, scope.Locator) {
 		return ErrExecutionScopeChanged
 	}
-	if scope.StartBinding == "" || allowNewPermit {
+	if scope.StartBinding == "" || allowNewBinding {
 		inserted, err := tx.Exec(ctx, `insert into execution_scopes
 			(claim_token, generation, project, issue, tree, start_binding, locator)
 			values ($1, $2, $3, $4, $5, $6, $7::jsonb) on conflict (claim_token, generation) do nothing`,
@@ -65,17 +65,6 @@ func (s *Store) OpenExecutionScope(ctx context.Context, scope runtime.ExecutionS
 	})
 }
 
-// MarkExecutionScopeIssued consumes a permit once while the caller holds the issue and claim locks.
-func MarkExecutionScopeIssued(ctx context.Context, tx pgx.Tx, token claim.Token, generation uint64, binding string) (bool, error) {
-	if binding == "" || !validScopeIdentity(token, generation, nil) {
-		return false, ErrExecutionScopeChanged
-	}
-	tag, err := tx.Exec(ctx, `update execution_scopes set issued_at = now()
-		where claim_token = $1 and generation = $2 and start_binding = $3
-		and issued_at is null and stop_requested_at is null and ended_at is null`, token, generation, binding)
-	return tag.RowsAffected() == 1, err
-}
-
 // RequestExecutionScopeStop makes the obligation durable before a stop or a write that loses its locator.
 func RequestExecutionScopeStop(ctx context.Context, tx pgx.Tx, scope runtime.ExecutionScope) error {
 	if err := openExecutionScope(ctx, tx, scope, false); err != nil {
@@ -93,7 +82,7 @@ func (s *Store) RequestExecutionScopeStop(ctx context.Context, scope runtime.Exe
 	})
 }
 
-// ResolveExecutionScope settles the record after the caller verifies exact runtime evidence or seals an unissued permit.
+// ResolveExecutionScope settles the record after the caller verifies the end or the refusal of that exact start.
 func ResolveExecutionScope(ctx context.Context, tx pgx.Tx, proof runtime.ExecutionScopeEnd) error {
 	if proof.At.IsZero() || !validScopeIdentity(proof.Claim, proof.Generation, proof.Locator) {
 		return ErrExecutionScopeChanged
@@ -127,10 +116,6 @@ func (s *Store) ResolveExecutionScope(ctx context.Context, proof runtime.Executi
 }
 
 func matchesScopeEnd(scope runtime.ExecutionScope, proof runtime.ExecutionScopeEnd) bool {
-	if proof.Kind == runtime.ScopeSealedNoStart {
-		return scope.StartBinding != "" && scope.IssuedAt.IsZero() &&
-			(proof.Locator == nil || sameScopeLocator(scope.Locator, proof.Locator))
-	}
 	if !sameScopeLocator(scope.Locator, proof.Locator) {
 		return false
 	}
@@ -182,14 +167,14 @@ func lockExecutionScope(ctx context.Context, tx pgx.Tx, token claim.Token, gener
 
 func scanExecutionScope(row pgx.Row) (runtime.ExecutionScope, error) {
 	var scope runtime.ExecutionScope
-	var issued, stopped, ended *time.Time
+	var stopped, ended *time.Time
 	var endKind *runtime.ExecutionScopeEndKind
 	err := row.Scan(&scope.Claim, &scope.Generation, &scope.Project, &scope.Issue, &scope.Tree, &scope.StartBinding,
-		&scope.Locator, &issued, &stopped, &ended, &endKind)
+		&scope.Locator, &stopped, &ended, &endKind)
 	if endKind != nil {
 		scope.EndKind = *endKind
 	}
-	scope.IssuedAt, scope.StopRequestedAt, scope.EndedAt = orZero(issued), orZero(stopped), orZero(ended)
+	scope.StopRequestedAt, scope.EndedAt = orZero(stopped), orZero(ended)
 	return scope, err
 }
 
@@ -234,7 +219,7 @@ func readUnresolvedScopes(ctx context.Context, tx pgx.Tx, predicate string, args
 		select `+executionScopeColumns+` from execution_scopes where ended_at is null
 		union all
 		select c.token, identity.generation, c.project, c.issue, c.tree, '', legacy.locator,
-			null::timestamptz, case when legacy.stopping then c.updated_at end, null::timestamptz, null::text
+			case when legacy.stopping then c.updated_at end, null::timestamptz, null::text
 		from claims c
 		cross join lateral (values
 			(c.locator, false),

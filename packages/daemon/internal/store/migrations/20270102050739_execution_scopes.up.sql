@@ -10,13 +10,12 @@ create table execution_scopes (
     tree text not null,
     start_binding text not null,
     locator jsonb,
-    issued_at timestamptz,
     stop_requested_at timestamptz,
     ended_at timestamptz,
     end_kind text,
     primary key (claim_token, generation),
     check ((ended_at is null) = (end_kind is null)),
-    check (end_kind in ('scope-ended', 'pod-lost', 'local-ended', 'start-refused', 'sealed-no-start'))
+    check (end_kind in ('scope-ended', 'pod-lost', 'local-ended', 'start-refused'))
 );
 
 create index execution_scopes_project_issue on execution_scopes (project, issue);

@@ -16,7 +16,6 @@ type ExecutionScope struct {
 	Tree            string
 	StartBinding    string
 	Locator         *Locator
-	IssuedAt        time.Time
 	StopRequestedAt time.Time
 	EndedAt         time.Time
 	EndKind         ExecutionScopeEndKind
@@ -26,11 +25,10 @@ type ExecutionScope struct {
 type ExecutionScopeEndKind string
 
 const (
-	ScopeEnded         ExecutionScopeEndKind = "scope-ended"
-	ScopePodLost       ExecutionScopeEndKind = "pod-lost"
-	ScopeLocalEnded    ExecutionScopeEndKind = "local-ended"
-	ScopeStartRefused  ExecutionScopeEndKind = "start-refused"
-	ScopeSealedNoStart ExecutionScopeEndKind = "sealed-no-start"
+	ScopeEnded        ExecutionScopeEndKind = "scope-ended"
+	ScopePodLost      ExecutionScopeEndKind = "pod-lost"
+	ScopeLocalEnded   ExecutionScopeEndKind = "local-ended"
+	ScopeStartRefused ExecutionScopeEndKind = "start-refused"
 )
 
 // ExecutionScopeEnd binds positive evidence to the exact scope it settles.
