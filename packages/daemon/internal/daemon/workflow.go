@@ -86,7 +86,7 @@ type workflowRuntime struct {
 	projectID                                               string
 	dispatchProject                                         string
 	agentRuns                                               *taskwayRuns
-	agentProgramRole                                        func(claim.Role) bool
+	agentProgramOf                                          func(claim.Role) string
 	custodyRefusals                                         taskCustodyRefusals
 	taskEnds                                                *taskEnds
 	unprovedEnds                                            sync.Map

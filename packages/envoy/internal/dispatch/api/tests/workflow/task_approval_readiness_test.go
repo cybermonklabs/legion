@@ -27,7 +27,7 @@ func TestTaskApprovalChangesInvalidateReadiness(t *testing.T) {
 	rig := testserver.NewTaskWorkflowRig(t)
 	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer"}, map[string]any{"id": "planning", "role": "planner"})
 	apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{model.GatedStepSpec})
-	apitest.WantStatus(t, "publish the source's spec gate", rig.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"), map[string]any{
+	apitest.WantStatus(t, "publish the source's spec gate", rig.Call(t, http.MethodPatch, "", rig.Daemon, map[string]any{
 		"design_gates": []map[string]any{{"step": model.GatedStepSpec, "artifact_id": rig.Issue.Document, "holds": true}},
 	}), http.StatusOK)
 	apitest.ApproveAdviceDocument(t, rig.Handler, rig.Issue.Document)
@@ -79,7 +79,7 @@ func TestADesignGateWriteThatMovesTaskReadinessAppendsATaskChange(t *testing.T) 
 			return rig.Serve(rig.Request(t, route, testserver.TourRequest{As: rig.Daemon, Body: map[string]any{"gates": gate(document)}}, ""))
 		}, false},
 		{"a PATCH of the gates alone", func(t *testing.T, rig testserver.TaskWorkflowRig, document string) *httptest.ResponseRecorder {
-			return rig.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"), map[string]any{"design_gates": gate(document)})
+			return rig.Call(t, http.MethodPatch, "", rig.Daemon, map[string]any{"design_gates": gate(document)})
 		}, true},
 	} {
 		t.Run(route.name, func(t *testing.T) {
@@ -218,7 +218,7 @@ func TestThePlannerRunsBeforeApprovalAndImplementationWaitsOnlyWhereApprovalIsOn
 			rig := testserver.NewTaskWorkflowRig(t)
 			if approvalOn {
 				apitest.PublishGatedSteps(t, rig.Handler, core.LegionProjectOfForTest(rig.Issue.Key), []string{model.GatedStepSpec})
-				apitest.WantStatus(t, "hold implementation on the spec's approval", rig.Call(t, http.MethodPatch, "", testserver.TourPerson("alice"), map[string]any{
+				apitest.WantStatus(t, "hold implementation on the spec's approval", rig.Call(t, http.MethodPatch, "", rig.Daemon, map[string]any{
 					"design_gates": []map[string]any{{"step": model.GatedStepSpec, "artifact_id": rig.Issue.Document, "holds": true}},
 				}), http.StatusOK)
 			}
