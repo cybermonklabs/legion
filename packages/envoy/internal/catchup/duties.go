@@ -109,17 +109,21 @@ func presenceFacts(heard presence.Seen, absenceKnown bool, now time.Time) mailru
 func (s *Service) heard(ctx context.Context, sid string) (heard presence.Seen, absenceKnown bool, err error) {
 	p, release := s.hold()
 	defer release()
+	return s.heardBy(ctx, p, sid, stores.Duties, stores.Readiness)
+}
+
+func (s *Service) heardBy(ctx context.Context, p *logins, sid string, ofPresence, ofRecord stores.Kind) (heard presence.Seen, absenceKnown bool, err error) {
 	ctx, cancel := clock.WithShownTimeout(s.clock, ctx, storeTimeout)
 	defer cancel()
 	js, err := jetstream.New(p.store.Conn)
 	if err != nil {
 		return heard, false, err
 	}
-	service, err := s.lastServiceRecord(ctx, p.store.Conn)
+	service, err := s.lastServiceRecord(ctx, p.store.Conn, ofRecord)
 	if err != nil {
 		return heard, false, err
 	}
-	heard, err = stores.Request(ctx, p.store.Conn, s.requestPlaces, stores.Duties, func() (presence.Seen, error) {
+	heard, err = stores.Request(ctx, p.store.Conn, s.requestPlaces, ofPresence, func() (presence.Seen, error) {
 		return presence.ReadSeen(ctx, js, sid)
 	})
 	return heard, err == nil && service.AbsenceKnown(s.clock.Now()), err

@@ -56,7 +56,7 @@ func TestTheReadServicesGrantsAreExactly(t *testing.T) {
 		PublishDeny: []string{"$KV.envoy_presence.hold.barrier", "$KV.envoy_session_records.hold.barrier"},
 	}, natsgrant.CatchupStore())
 	require.Equal(t, natsgrant.Permissions{
-		Publish: []string{"_INBOX_envoy.session.*.*.catchup.>", "_INBOX_envoy._operator.catchup.>", "_INBOX_envoy._session_move.catchup.>", "$SYS.REQ.USER.INFO", "envoy.catchup.v1.old_mail.service.*.*", "_INBOX_envoy._catchup_answer.>"},
+		Publish: []string{"_INBOX_envoy.session.*.*.catchup.>", "_INBOX_envoy._operator.catchup.>", "_INBOX_envoy._session_move.catchup.>", "_INBOX_envoy.daemon.*.catchup.>", "$SYS.REQ.USER.INFO", "envoy.catchup.v1.old_mail.service.*.*", "_INBOX_envoy._catchup_answer.>"},
 		Subscribe: []string{
 			"envoy.catchup.v1.heartbeat.session.*.*",
 			"envoy.catchup.v1.heartbeat.session.*.* envoy-catchup",
@@ -70,6 +70,8 @@ func TestTheReadServicesGrantsAreExactly(t *testing.T) {
 			"envoy.catchup.v1.give_again.operator envoy-catchup",
 			"envoy.catchup.v1.set_place.operator envoy-catchup",
 			"envoy.catchup.v1.move_end.tool.* envoy-catchup",
+			"envoy.catchup.v1.session_state.daemon.* envoy-catchup",
+			"envoy.catchup.v1.session_stop.daemon.* envoy-catchup",
 			"_INBOX_envoy._catchup_answer.>",
 		},
 	}, natsgrant.CatchupAnswer())
@@ -154,6 +156,16 @@ func TestOnlyTheOperatorAsksTheReadService(t *testing.T) {
 			asks := slices.ContainsFunc(grant.Publish, func(entry string) bool { return natsgrant.SubjectsOverlap(entry, call) })
 			require.Equal(t, strings.HasPrefix(name, "Operator(") || name == "HeldClientsOperator()", asks, "%s publishes %s", name, call)
 		}
+	}
+}
+
+func TestOnlyADaemonOfNamedProjectsAsksTheReadServiceAboutASession(t *testing.T) {
+	t.Parallel()
+	for name, grant := range grantTable(t) {
+		asks := slices.ContainsFunc(grant.Publish, func(entry string) bool {
+			return natsgrant.SubjectsOverlap(entry, "envoy.catchup.v1.session_state.daemon.*") || natsgrant.SubjectsOverlap(entry, "envoy.catchup.v1.session_stop.daemon.*")
+		})
+		require.Equal(t, strings.HasPrefix(name, "WithinProjects(Daemon(), "), asks, "%s asks the read service as a daemon", name)
 	}
 }
 

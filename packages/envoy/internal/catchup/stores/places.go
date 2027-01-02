@@ -25,10 +25,11 @@ const (
 	Tool
 	Backlog
 	Readiness
+	Daemon
 	kindCount
 )
 
-var readLimits = [...]int{300, 300, 120, 30, 80, 50, 40, 20, 20, 20, 20}
+var readLimits = [...]int{300, 290, 120, 30, 80, 50, 40, 20, 20, 20, 20, 10}
 
 const writePlaces = 512
 
