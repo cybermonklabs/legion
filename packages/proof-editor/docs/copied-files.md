@@ -418,6 +418,11 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
      With `reveal`, `focusMark` and `focusBlock` call `revealTableRowsAt` from `./table-rows` on their element, which shows every row of a table whose first page hides that row, and then scroll to `shownTableAnchor` of the element, which is the table's frame while a sort, a search, a filter or a page the reader chose still hides the row.
      `@legion/proof-editor/table-rows` exports those DOM-only helpers, the page size and the first page's attribute directly from `src/table-rows.ts`, without loading the editor modules.
      `src/dispatch-action-bar.ts` reads `frozenTableSelection` from `./table-frame-protection` before drawing or acting on a table selection, and refreshes its controls when a table freezes or thaws.
+106. Biome's warnings in a copied file, fixed as Biome asks: a checked read in place of each non-null assertion, and an optional chain where Biome asks for one; a failed read still fails its test.
+     A read is checked by an assertion that narrows its value: an `assert` whose signature is `asserts condition`, or an `if` that throws that assertion's message.
+     A read through an optional chain or call is checked by the case's own assertion on its result, which a missing value fails.
+     `src/tests/dispatch-links.test.ts` takes the link's `toDOM` from the mark the case found to be a link, in place of the schema's `link` mark.
+     `src/tests/block-schema.test.ts` reads a typed block's parse rule through `parseRuleOf`, which asserts that the spec has one; its `assert` takes an `unknown` condition, so an optional chain stands as a condition unchanged.
 
 ## The two micromark copies
 

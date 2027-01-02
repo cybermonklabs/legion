@@ -1,5 +1,5 @@
 import { Button, type DialogWidth, Field, Input } from "@legion/design/ui";
-import { type FormEvent, type ReactNode, useEffect, useId, useRef, useState } from "react";
+import { type ReactNode, type SubmitEvent, useEffect, useId, useRef, useState } from "react";
 import { useCloseOnNavigation } from "../../hooks/useDialog";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import { dangerText, textMutedOnSurface } from "../../theme/shell-classes";
@@ -48,7 +48,7 @@ export function EarlyDialog({
       waiting = false;
     };
   }, [say]);
-  const submit = (event: FormEvent) => {
+  const submit = (event: SubmitEvent) => {
     event.preventDefault();
     if (!failed) onEnter?.();
   };

@@ -707,6 +707,7 @@ function PreviewContent({ route }: { route: DispatchReferenceRoute }): ReactNode
     case "issue":
       return <IssuePreview route={route} />;
   }
+  return undefined;
 }
 
 const VIEWPORT_MARGIN_PX = 8;

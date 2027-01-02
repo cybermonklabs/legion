@@ -5,7 +5,7 @@ import { allMet, seededLine, standInSummary } from "../preview-links-seed";
 import { parseReferencesAnswer } from "../referenced-by-reading";
 import { compareCounts, PRIVATE_STAND_IN, withPrivateDocument } from "./plan";
 import { type LinkCounts, type LinkSource, linkCounts } from "./production";
-import { held, made, seen, stand, useStubPreview } from "./stub-preview";
+import { held, made, seen, serveStubPreview, stand } from "./stub-preview";
 import {
   documentCounts,
   privateExcerptMentions,
@@ -15,7 +15,7 @@ import {
   topUpSpec,
 } from "./writes";
 
-useStubPreview();
+serveStubPreview();
 
 const RERUN_SOURCES: LinkSource[] = [
   {

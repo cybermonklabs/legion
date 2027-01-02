@@ -102,6 +102,7 @@ export function firstVisibleTarget(
   for (const element of root.querySelectorAll(selector)) {
     if (visible(element, allowPendingMarkdown)) return element;
   }
+  return undefined;
 }
 
 function twoFrameBound(since: number) {
@@ -120,6 +121,7 @@ function twoFrameBound(since: number) {
     target = element;
     lower = at;
     queue();
+    return undefined;
   };
 }
 

@@ -89,6 +89,7 @@ const liveTimings = createLiveTimings(draws, (sessionId) => {
   ) {
     return route;
   }
+  return undefined;
 });
 export const { recordSendPress, trackLiveDisplay } = liveTimings;
 
@@ -464,6 +465,7 @@ function namedWriteFor(key: string, route: WritePressRoute): NamedWritePress | u
   if (press === undefined || TIMED_WRITE_ROUTES[press.name] !== route) return;
   if (recent(press)) return press;
   dropNamedPress(press);
+  return undefined;
 }
 
 function finishNamedRequest(
@@ -499,6 +501,7 @@ function answeredFields(
   }
   if (ms > 0 && replayed) return { request_ms: ms, request_replayed: true, request_route: route };
   if (press.attempts > 1 && !replayed) return { request_route: route };
+  return undefined;
 }
 
 export function drawInboxOpenResult(
@@ -730,6 +733,7 @@ function savedRowTargets(press: NamedWritePress): NamedDrawTargets | undefined {
       }
       const row = element.closest(target.rows);
       if (row !== null && root.contains(row)) return target.rowKey(row);
+      return undefined;
     },
     narrow: (key) => {
       if (target.narrowedResults !== undefined) scanSelector = target.narrowedResults(key);
@@ -801,6 +805,7 @@ function startWatchingNamedWrite(press: NamedWritePress): void {
     ) {
       return key;
     }
+    return undefined;
   };
   const surfaceIsCurrent = () => root.isConnected && targets.current?.() !== false;
   const drawn = (entry: ElementPaint) => {
@@ -975,6 +980,7 @@ export function timeInboxRead(
   if (press?.name === TIMING_MARK.inboxOpen && !press.marked && recent(press)) {
     return timeRequest(route, press);
   }
+  return undefined;
 }
 
 export function timeNamedWrite(

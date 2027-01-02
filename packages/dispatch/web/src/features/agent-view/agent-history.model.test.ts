@@ -394,6 +394,7 @@ function controls({
     if (top.kind === "unsupported" || (top.kind === "probe" && top.previous === "unsupported")) {
       return { kind: "unavailable" as const };
     }
+    return undefined;
   }
   const top =
     reducer.historyTopControl === undefined
@@ -525,6 +526,7 @@ function oracle({ host, mount }: State, view: Controls): string | undefined {
   if (shown.length !== size) return "extra or duplicate turn";
   if (Object.keys(results).length !== shownResults) return "extra or duplicate result";
   if (matchedMarks !== view.gaps.length) return "inline line not attached to a delivered turn";
+  return undefined;
 }
 
 function deliver(

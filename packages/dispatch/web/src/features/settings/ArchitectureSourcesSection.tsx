@@ -8,7 +8,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query";
-import { type FormEvent, type ReactNode, useState } from "react";
+import { type ReactNode, type SubmitEvent, useState } from "react";
 import {
   api,
   apiErrorMessage,
@@ -134,7 +134,7 @@ export function ArchitectureSourcesSection(): ReactNode {
     refreshSource.isPending &&
     refreshSource.variables.project === source.project &&
     refreshSource.variables.repo === source.repo;
-  const submit = (event: FormEvent<HTMLFormElement>) => {
+  const submit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (formHeld) return;
     if (project === "") {

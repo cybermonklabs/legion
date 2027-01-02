@@ -1129,6 +1129,13 @@ export function agentsStrip(
   };
 }
 
+const COLUMN_STEPS: Readonly<Record<string, (index: number, last: number) => number>> = {
+  ArrowLeft: (index) => index - 1,
+  ArrowRight: (index) => index + 1,
+  End: (_index, last) => last,
+  Home: () => 0,
+};
+
 function OutputColumns({
   columns,
   frame,
@@ -1139,20 +1146,15 @@ function OutputColumns({
   const [stop, setStop] = useState(0);
   const most = Math.max(1, ...columns.map((column) => column.merged));
   const move = (event: KeyboardEvent<HTMLFieldSetElement>) => {
-    const steps: Record<string, (index: number) => number> = {
-      ArrowLeft: (index) => index - 1,
-      ArrowRight: (index) => index + 1,
-      End: () => columns.length - 1,
-      Home: () => 0,
-    };
-    const step = steps[event.key];
+    const last = columns.length - 1;
+    const step = COLUMN_STEPS[event.key];
     if (step === undefined) return;
     event.preventDefault();
     event.stopPropagation();
     const marks = [...event.currentTarget.querySelectorAll<HTMLElement>("[data-timeline-column]")];
     const next = Math.max(
       0,
-      Math.min(columns.length - 1, step(marks.indexOf(event.target as HTMLElement)))
+      Math.min(last, step(marks.indexOf(event.target as HTMLElement), last))
     );
     setStop(next);
     marks[next]?.focus();

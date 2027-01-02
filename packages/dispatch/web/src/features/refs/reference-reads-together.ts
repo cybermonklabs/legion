@@ -331,6 +331,7 @@ export function usePageReadsPending(pending: boolean): void {
   const together = useContext(PageReadsTogetherContext);
   useLayoutEffect(() => {
     if (pending) return together?.pause();
+    return undefined;
   }, [pending, together]);
 }
 

@@ -184,6 +184,7 @@ export function IssueHeader({
           )
         );
       }
+      return undefined;
     },
   });
   const attention = useRef<HTMLDivElement>(null);
@@ -219,6 +220,7 @@ export function IssueHeader({
       drafts.onIssueSuccess(next ?? issue, input);
       void queryClient.invalidateQueries({ queryKey: ["issues"] });
       if (reread !== undefined && input.status !== undefined) return readWithinBound(reread);
+      return undefined;
     },
   });
   const removeLabelsOnly = isClosed && issue.status === "done";

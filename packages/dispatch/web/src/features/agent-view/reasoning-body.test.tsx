@@ -97,6 +97,10 @@ function Turn(): ReactNode {
   );
 }
 
+function NoUserMessage(): null {
+  return null;
+}
+
 function Thread({
   cards,
   column = null,
@@ -126,7 +130,7 @@ function Thread({
         <NewestRunning.Provider value={running}>
           <ReasoningThread.Provider value={thread}>
             <ThreadPrimitive.Messages
-              components={{ AssistantMessage: Turn, UserMessage: () => null }}
+              components={{ AssistantMessage: Turn, UserMessage: NoUserMessage }}
             />
           </ReasoningThread.Provider>
         </NewestRunning.Provider>

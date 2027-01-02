@@ -1,5 +1,5 @@
 import type { IssueDetails } from "@legion/contracts";
-import { type FormEvent, type ReactNode, type RefObject, useEffect, useRef } from "react";
+import { type ReactNode, type RefObject, type SubmitEvent, useEffect, useRef } from "react";
 import { Link } from "react-router-dom";
 import { heldField } from "../../components/held-press";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
@@ -69,7 +69,7 @@ export function BlockedByControl({
   const close = () => {
     if (!write.pending) onEditing(false);
   };
-  const save = (event: FormEvent<HTMLFormElement>) => {
+  const save = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     write.save(issueKeysIn(draft));
   };

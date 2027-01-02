@@ -44,7 +44,7 @@ export interface ShotFixture {
   shot(route: string, expects?: readonly string[]): Promise<Shot>;
 }
 
-export function useShotFixture(): ShotFixture {
+export function serveShotFixture(): ShotFixture {
   const stuckMs = LIMITS.stuckMs;
   let browser: Browser | undefined;
   let pages: Pages | undefined;

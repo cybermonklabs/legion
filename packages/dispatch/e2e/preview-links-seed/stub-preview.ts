@@ -25,7 +25,7 @@ export const held: {
 
 export const stand = (): Preview => new Preview(new URL(preview.url.origin), "dsession=seeder");
 
-export function useStubPreview(): void {
+export function serveStubPreview(): void {
   beforeAll(start);
   afterAll(stop);
   beforeEach(forget);

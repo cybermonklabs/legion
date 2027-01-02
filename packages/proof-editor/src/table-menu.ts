@@ -53,6 +53,7 @@ function caretTable(view: EditorView): TableAnchor | undefined {
       return;
     }
   }
+  return undefined;
 }
 
 interface OpenTable {

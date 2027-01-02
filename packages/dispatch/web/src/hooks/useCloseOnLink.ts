@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useRef } from "react";
+import { type RefObject, useEffect, useEffectEvent } from "react";
 
 export const KEEPS_DETAILS_ATTRIBUTE = "data-keeps-details";
 
@@ -7,8 +7,7 @@ export function useCloseOnLink(
   active: boolean,
   close: () => void
 ): void {
-  const closeNow = useRef(close);
-  closeNow.current = close;
+  const closeNow = useEffectEvent(close);
   useEffect(() => {
     const root = box.current;
     if (root === null || !active) return;
@@ -21,7 +20,7 @@ export function useCloseOnLink(
         link.getAttribute("target") === null &&
         link.closest(`[${KEEPS_DETAILS_ATTRIBUTE}]`) === null
       ) {
-        closeNow.current();
+        closeNow();
       }
     };
     root.addEventListener("click", closeOnLink, true);

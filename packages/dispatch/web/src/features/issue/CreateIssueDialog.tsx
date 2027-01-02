@@ -4,8 +4,8 @@ import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { Button, FIELD_LABEL, Field, Input } from "@legion/design/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  type FormEvent,
   type ReactNode,
+  type SubmitEvent,
   useEffect,
   useEffectEvent,
   useId,
@@ -135,7 +135,7 @@ export function CreateIssueDialog({
   useEffect(() => {
     if (owed && projectsRead) sendOwed();
   }, [owed, projectsRead]);
-  const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
+  const handleSubmit = (event: SubmitEvent<HTMLFormElement>) => {
     event.preventDefault();
     submit(false);
   };

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { request } from "@playwright/test";
 
 import { failures } from "./shot";
-import { COVERED_FAILURE, eachSize, STATIC_FAILURE, useShotFixture } from "./shot-fixture";
+import { COVERED_FAILURE, eachSize, STATIC_FAILURE, serveShotFixture } from "./shot-fixture";
 import {
   type Answer,
   answerChecks,
@@ -13,7 +13,7 @@ import {
   shoot,
 } from "./shot-page";
 
-const fixture = useShotFixture();
+const fixture = serveShotFixture();
 
 test("a request under /api or /auth the fake does not answer fails at each size, and again on the next run", async () => {
   const refused =
