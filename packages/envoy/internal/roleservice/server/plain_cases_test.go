@@ -67,6 +67,7 @@ const (
 	secondAccount        = "system:serviceaccount:example-ns:example-second-listener"
 	dispatchAccount      = "system:serviceaccount:example-ns:example-dispatch"
 	operatorAccount      = "system:serviceaccount:example-ns:example-operator"
+	roleMoveAccount      = "system:serviceaccount:example-ns:example-role-move"
 	besideAccount        = "system:serviceaccount:example-ns:example-dispatch-listener"
 	daemonAccount        = "system:serviceaccount:example-ns:example-daemon"
 
@@ -115,6 +116,12 @@ func startPrograms(t *testing.T) *programs {
 func startProgramsOn(t *testing.T, copies int, hub func(servers []string) string) *programs {
 	t.Helper()
 	p := startHubOn(t, roles.GroupListener, copies, hub)
+	p.startAll(t)
+	return p
+}
+
+func (p *programs) startAll(t *testing.T) {
+	t.Helper()
 	p.startAuthService(t, testpg.URL(t))
 	p.open = p.newSession(t, "ses_open", openWorkerAccount, daemonAccount)
 	p.private = p.newSession(t, "ses_private", privateWorkerAccount, launcherAccount)
@@ -124,7 +131,6 @@ func startProgramsOn(t *testing.T, copies int, hub func(servers []string) string
 	p.listPrivateProjects(t, privateProject)
 	p.startRoleService(t, p.tokenFile(t, roleServiceAccount, hubAudience, ""))
 	p.startListener(t)
-	return p
 }
 
 func firstServer(servers []string) string { return servers[0] }
@@ -216,6 +222,7 @@ func (p *programs) startAuthService(t *testing.T, database string, settings ...s
 		"BROKER_NATS_SERVICES=" + strings.Join([]string{
 			"role-service/-/*=" + roleServiceAccount,
 			"role-storage/-/*=" + roleServiceAccount,
+			"role-move/-/*=" + roleMoveAccount,
 			"listener/" + listenerMachine + "/*=" + listenerAccount,
 			"listener/" + secondMachine + "/*=" + secondAccount,
 			"dispatch/" + dispatchIdentity + "/*=" + dispatchAccount,
