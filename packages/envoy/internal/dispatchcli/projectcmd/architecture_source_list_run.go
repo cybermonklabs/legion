@@ -6,6 +6,8 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/clikit"
+	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/dispatchwire/projects"
 	"github.com/sjawhar/envoy/internal/dispatchcli"
 )
 
@@ -15,7 +17,7 @@ func runArchitectureSourceList(ctx context.Context, x dispatchcli.Exec, _ []stri
 	if err != nil {
 		return err
 	}
-	query, err := projectPageQuery(x)
+	pageQuery, err := projectPageQuery(x)
 	if err != nil {
 		return err
 	}
@@ -23,17 +25,14 @@ func runArchitectureSourceList(ctx context.Context, x dispatchcli.Exec, _ []stri
 		return projectArgsPreview(x, projectGivenArgs(x, "project", "limit", "offset", "all")...)
 	}
 	if all {
-		raw, body, err := projectReadAll(ctx, x, "list-architecture-source", map[string]string{"key": project}, "repo")
+		rows, body, err := projectReadAll(ctx, x, "list-architecture-source", map[string]string{"key": project}, func(source projects.ArchitectureSource) string { return source.Repo })
 		if err != nil {
 			return err
 		}
-		rows, err := projectRowsOf[architectureSource](raw)
-		if err != nil {
-			return err
-		}
-		return x.Print(clikit.List, body, architectureSourceText(project, projectPage[architectureSource]{Items: rows, Total: len(rows)}))
+		return x.Print(clikit.List, body, architectureSourceText(project, dispatchwire.Page[projects.ArchitectureSource]{Items: rows, Total: len(rows)}))
 	}
-	var page projectPage[architectureSource]
+	var page dispatchwire.Page[projects.ArchitectureSource]
+	query := projects.ArchitectureSourceListQuery{PageQuery: pageQuery}.Values()
 	answer, err := x.Step(ctx, "list-architecture-source", dispatchcli.StepInput{Path: map[string]string{"key": project}, Query: query}, &page)
 	if err != nil {
 		return err
@@ -41,7 +40,7 @@ func runArchitectureSourceList(ctx context.Context, x dispatchcli.Exec, _ []stri
 	return x.Print(clikit.List, answer.Body, architectureSourceText(project, page))
 }
 
-func architectureSourceText(project string, page projectPage[architectureSource]) string {
+func architectureSourceText(project string, page dispatchwire.Page[projects.ArchitectureSource]) string {
 	if len(page.Items) == 0 {
 		if page.Total > 0 {
 			return fmt.Sprintf("No architecture sources of %s on this page.\n", project)
@@ -55,7 +54,7 @@ func architectureSourceText(project string, page projectPage[architectureSource]
 	return strings.Join(lines, "\n") + projectNextPage(page.Offset, len(page.Items), page.Total) + "\n"
 }
 
-func architectureSourceLine(source architectureSource) string {
+func architectureSourceLine(source projects.ArchitectureSource) string {
 	commit := "no commit imported"
 	if source.LastCommit != nil {
 		commit = "commit " + *source.LastCommit

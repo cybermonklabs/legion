@@ -6,30 +6,31 @@ import (
 	"strings"
 
 	"github.com/sjawhar/envoy/clikit"
+	"github.com/sjawhar/envoy/dispatchwire"
+	"github.com/sjawhar/envoy/dispatchwire/projects"
 	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/sjawhar/envoy/internal/dispatchcli/recipients"
 )
-
-type architectureSyncBody struct {
-	Repos []string `json:"repos"`
-}
 
 func runArchitectureSync(ctx context.Context, x dispatchcli.Exec, _ []string) error {
 	flags := x.Command().Flags()
 	project, _ := flags.GetString("project")
 	repo, hasRepo := projectFlag(x, "repo")
-	var body any
+	in := dispatchcli.StepInput{Path: map[string]string{"key": project}}
 	if hasRepo {
 		if err := architectureRepoProblem(repo); err != nil {
 			return err
 		}
-		body = architectureSyncBody{Repos: []string{repo}}
+		in.Body = projects.ArchitectureSyncInput{Repos: []string{repo}}
+	}
+	if _, err := x.Session(ctx); err != nil {
+		return err
 	}
 	if x.DryRun() {
 		return projectArgsPreview(x, projectGivenArgs(x, "project", "repo")...)
 	}
-	var page projectPage[architectureSource]
-	answer, err := x.Step(ctx, "sync-architecture-source", dispatchcli.StepInput{Path: map[string]string{"key": project}, Body: body}, &page)
+	var page dispatchwire.Page[projects.ArchitectureSource]
+	answer, err := x.Step(ctx, "sync-architecture-source", in, &page)
 	if err != nil {
 		return err
 	}
@@ -62,7 +63,7 @@ func runArchitectureSync(ctx context.Context, x dispatchcli.Exec, _ []string) er
 	return x.Print(clikit.List, answer.Body, text+"\n")
 }
 
-func architectureSyncLines(project string, source architectureSource) []string {
+func architectureSyncLines(project string, source projects.ArchitectureSource) []string {
 	if source.LastError == nil {
 		return []string{fmt.Sprintf("Synced %s architecture from %s@%s: commit %s (%s).", project, source.Repo, source.Branch, projectValueOr(source.LastCommit, "unknown"), projectValueOr(source.LastSyncAt, "unknown time"))}
 	}
