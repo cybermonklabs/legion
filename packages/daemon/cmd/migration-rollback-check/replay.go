@@ -773,8 +773,7 @@ func rollbackReplayWaysBack(t testing.TB, projects []string, exec func(string) e
 		unrecorded := fmt.Sprintf("rollback replay: version %d is not recorded", wayBack.Version)
 		ran := fmt.Sprintf("rollback replay: the way back of version %d ran on this database", wayBack.Version)
 		probe := fmt.Sprintf("do $rollback_replay$ begin if not exists (select from schema_version where version = %d) then "+
-			"raise exception '%s'; end if; if position(' %s ' in ' ' || coalesce(%s, '') || ' ') > 0 then "+
-			"raise exception '%s'; end if; end $rollback_replay$;", wayBack.Version, unrecorded, ranMark, rollbackReplayComment, ran)
+			"raise exception '%s'; end if; end $rollback_replay$;", wayBack.Version, unrecorded)
 		if err := exec(probe); err != nil {
 			if strings.Contains(err.Error(), unrecorded) || strings.Contains(err.Error(), ran) {
 				continue
