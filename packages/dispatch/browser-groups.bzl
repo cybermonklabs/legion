@@ -1052,6 +1052,17 @@ BROWSER_SPLIT_SPECS = {
             2190,
         ],
     },
+    "e2e/rebuild-once.e2e.ts": {
+        "seconds": 150,
+        "size": "small",
+        "shards": [
+            2209,
+            2210,
+            2211,
+            2212,
+            2213,
+        ],
+    },
     "e2e/scroll-box-names.e2e.ts": {
         "seconds": 110,
         "size": "small",
