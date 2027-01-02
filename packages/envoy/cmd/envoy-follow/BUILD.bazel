@@ -1,4 +1,4 @@
-load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_test")
+load("//bazel/go:defs.bzl", "go_binary", "go_library", "go_tagged_test", "go_test")
 
 # gazelle:build_tags natslive
 
@@ -31,30 +31,12 @@ go_test(
     name = "envoy-follow_test",
     size = "small",
     srcs = [
+        "envoy_live_test.go",
+        "follow_live_test.go",
         "main_test.go",
         "token_test.go",
     ],
     embed = [":envoy-follow_lib"],
-    deps = [
-        "//packages/envoy/listenerwire/native",
-        "//packages/envoy/natscred",
-    ],
-)
-
-# keep
-go_test(
-    name = "follow_live_test",
-    size = "small",
-    timeout = "short",
-    srcs = [
-        "envoy_live_test.go",
-        "follow_live_test.go",
-        "token_test.go",
-    ],
-    deadline = 60,
-    embed = [":envoy-follow_lib"],
-    gotags = ["natslive"],
-    target_compatible_with = ["@platforms//os:linux"],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/internal/bus",
@@ -81,4 +63,14 @@ go_test(
         "@com_github_google_uuid//:uuid",
         "@com_github_nats_io_nats_go//:nats_go",
     ],
+)
+
+# keep
+go_tagged_test(
+    name = "follow_live_test",
+    size = "small",
+    of = "envoy-follow_test",
+    args = ["-test.parallel=8"],
+    deadline = 60,
+    tag = "natslive",
 )
