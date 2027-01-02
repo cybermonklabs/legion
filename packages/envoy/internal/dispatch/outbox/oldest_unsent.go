@@ -13,8 +13,7 @@ import (
 // OldestUnsentMetric is the gauge of the age, in whole seconds, of the oldest thing the outbox
 // still owes: a committed event it has not published, a pending delivery intent, or a role's
 // expired copy it has yet to keep again. The last two can outlast their event, so each counts from
-// its own row. It is the age when the gauge last read it, which it does every 5 seconds: between two
-// reads the value stands still, since what was owed at a read can be sent right after it.
+// its own row.
 // Each process that runs the outbox with NATS serves it, whether or not it holds the publisher hold:
 // while NATS is down no process holds it.
 const OldestUnsentMetric = "envoy_dispatch_outbox_oldest_unsent_seconds"
@@ -84,11 +83,12 @@ func (u *oldestUnsent) readEvery(ctx context.Context, pool *store.Pool) {
 func (u *oldestUnsent) value() (int64, bool) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	if u.failed || u.read.IsZero() || u.clock.Now().Sub(u.read) > oldestUnsentStale {
+	now := u.clock.Now()
+	if u.failed || u.read.IsZero() || now.Sub(u.read) > oldestUnsentStale {
 		return 0, false
 	}
 	if u.oldest == nil {
 		return 0, true
 	}
-	return int64(max(u.read.Sub(*u.oldest), 0) / time.Second), true
+	return int64(max(now.Sub(*u.oldest), 0) / time.Second), true
 }
