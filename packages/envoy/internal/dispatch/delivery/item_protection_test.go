@@ -1174,7 +1174,7 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 	} {
 		exec(statement)
 	}
-	pulls := []struct {
+	stored := []struct {
 		repo   string
 		number int
 		issue  string
@@ -1191,7 +1191,7 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 		{"acme/opened", 12, "PUB-1", true},
 		{"acme/opened", 14, "", false},
 	}
-	for _, pull := range pulls {
+	for _, pull := range stored {
 		sha, url := fmt.Sprintf("%040x", pull.number), fmt.Sprintf("https://github.com/%s/pull/%d", pull.repo, pull.number)
 		exec(fmt.Sprintf(`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source, title, url)
 			values ('%s', %d, '%s', 'work-%[2]d', 'main', 'merged', nullif('%[4]s', ''), '%[5]s', 'Work', '%[6]s')`,
@@ -1200,7 +1200,7 @@ func TestAnItemIsJudgedUnderEveryStoredNameOfItsRepository(t *testing.T) {
 	if err := database.SettleItemClaimMarks(ctx, ""); err != nil {
 		t.Fatalf("settle the claims of the fixture: %v", err)
 	}
-	for _, pull := range pulls {
+	for _, pull := range stored {
 		if pull.read {
 			storetest.StoreWholeRead(t, database.Pool, pull.repo, pull.number, storetest.ItemWords{BranchKeys: []string{pull.issue}})
 		}

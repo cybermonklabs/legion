@@ -343,7 +343,6 @@ func (r *Reconcile) readObservedItemClaims(ctx context.Context, pull PullRequest
 	facts.CommitMessages = nonNil(list.Messages)
 	inputs := attributionInputsFrom(facts)
 	headRepo := headRepositoryOf(payload, pull.Repo)
-	inputs.HeadRepo = &headRepo
 	inputs.TitleOnlyKeys = nonNil(inputs.TitleOnlyKeys)
 	inputs.TitleKeys = nonNil(inputs.TitleKeys)
 	inputs.CitedIssues = nonNil(inputs.CitedIssues)

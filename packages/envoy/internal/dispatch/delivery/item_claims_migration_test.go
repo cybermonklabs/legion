@@ -89,7 +89,7 @@ func TestTheClaimsOfTheOldDeliveryRecordStayWithTheItem(t *testing.T) {
 			held := claims()
 			rig.requireSpelledAdmission(t, "before the migration", repo, number, tc.before.outsider, tc.before.member)
 
-			if err := database.MigrateThrough(rig.ctx, claimsWithoutTheRecord); err != nil {
+			if err := storetest.MigrateThrough(rig.ctx, database, claimsWithoutTheRecord); err != nil {
 				t.Fatal(err)
 			}
 			if marks := claimMarkCount(t, rig.pool); marks != 1 {
