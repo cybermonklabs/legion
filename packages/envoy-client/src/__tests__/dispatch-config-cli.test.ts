@@ -49,7 +49,13 @@ beforeEach(() => {
         return page([{ key: "CORE", gated_steps: [], proven_sessions: false }]);
       if (path === "/api/v2/projects/CORE/architecture-sources") return page([]);
       if (path === "/api/v2/projects/CORE/spec-sources") return page([]);
-      if (path === "/api/v2/settings/new-issue") return Response.json({ label: "", session: "" });
+      if (path === "/api/v2/settings") {
+        return Response.json({
+          new_issue: { label: "", session: "" },
+          text_model: { model_configured: true },
+          left_out: ["credential_broker", "push"],
+        });
+      }
       if (path !== "/api/v2/projects/CORE/legion/daemon") {
         return Response.json({ code: "NOT_FOUND", error: path }, { status: 404 });
       }
@@ -293,7 +299,7 @@ describe("dispatch config through the CLI", () => {
     ]);
     expect(result.stderr).toContain("--project KEY");
     expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
-      "GET /api/v2/settings/new-issue",
+      "GET /api/v2/settings",
     ]);
   });
 

@@ -4,9 +4,12 @@ import { resolve } from "node:path";
 import { DISPATCH_SETTINGS, dispatchSettingWriteMethods } from "./dispatch-api-core";
 
 const OMITTED: Record<string, string> = {
-  "GET /api/v2/settings":
-    "Answers every setting at once; dispatch config reads new-issue at an address of its own.",
-  "PATCH /api/v2/settings": "Writes new_issue; dispatch config writes it at an address of its own.",
+  "GET /api/v2/settings/new-issue":
+    "The address of an earlier release; dispatch config reads new_issue of /api/v2/settings.",
+  "PUT /api/v2/settings/new-issue":
+    "The address of an earlier release; dispatch config writes new_issue of /api/v2/settings.",
+  "DELETE /api/v2/settings/new-issue":
+    "The address of an earlier release; dispatch config writes new_issue of /api/v2/settings.",
   "GET /api/v2/settings/delivery":
     "No command and no page reads these settings; the route answers those of an earlier release.",
   "PUT /api/v2/settings/delivery":
@@ -151,24 +154,13 @@ test("every declared operation is present in the server catalogue", () => {
   ]);
 });
 
-test("new-issue write schema requires non-null label and session strings", () => {
-  const doc = readOpenAPI("dispatch-openapi-v2.json") as {
-    components: {
-      schemas: Record<
-        string,
-        { properties: Record<string, { type?: unknown }>; required?: string[] }
-      >;
-    };
-  };
-  const schema = doc.components.schemas["PutNewIssueSettingsInput"];
-  expect(schema).toBeDefined();
-  expect(schema?.required).toContain("label");
-  expect(schema?.required).toContain("session");
-  expect(schema?.properties["label"]?.type).toBe("string");
-  expect(schema?.properties["session"]?.type).toBe("string");
-});
-
-type SchemaRef = { $ref?: string; anyOf?: SchemaRef[]; properties?: Record<string, unknown> };
+type SchemaRef = {
+  $ref?: string;
+  anyOf?: SchemaRef[];
+  properties?: Record<string, SchemaRef>;
+  required?: string[];
+  type?: unknown;
+};
 type SettingsOpenApi = {
   paths: Record<
     string,
@@ -183,12 +175,24 @@ type SettingsOpenApi = {
   components: { schemas: Record<string, SchemaRef> };
 };
 
-function schemaMembers(doc: SettingsOpenApi, schema: SchemaRef | undefined, label: string) {
+function schemaProperties(
+  doc: SettingsOpenApi,
+  schema: SchemaRef | undefined,
+  label: string
+): Record<string, SchemaRef> {
+  return resolvedSchema(doc, schema, label).properties ?? {};
+}
+
+function resolvedSchema(
+  doc: SettingsOpenApi,
+  schema: SchemaRef | undefined,
+  label: string
+): SchemaRef {
   const ref = schema?.$ref ?? schema?.anyOf?.find((part) => part.$ref)?.$ref;
   expect(ref, `${label}: schema reference`).toBeDefined();
   const resolved = doc.components.schemas[(ref ?? "").replace("#/components/schemas/", "")];
   expect(resolved?.properties, `${label}: schema properties`).toBeDefined();
-  return Object.keys(resolved?.properties ?? {});
+  return resolved ?? {};
 }
 
 test("object settings declare the members their routes write and read", () => {
@@ -197,19 +201,27 @@ test("object settings declare the members their routes write and read", () => {
     if (entry.shape !== "object") continue;
     const read =
       doc.paths[entry.read]?.get?.responses?.["200"]?.content?.["application/json"]?.schema;
-    const write = doc.paths[entry.write]?.put?.requestBody?.content["application/json"]?.schema;
+    const write = doc.paths[entry.write]?.patch?.requestBody?.content["application/json"]?.schema;
     for (const [label, schema] of [
       [`${name} write`, write],
       [`${name} read`, read],
     ] as const) {
-      expect(
-        schemaMembers(doc, schema, label)
-          .filter((member) => member !== "actor" && member !== "write_recipients")
-          .sort(),
-        label
-      ).toEqual([...entry.fields].sort());
+      const part = schemaProperties(doc, schema, label)[entry.field];
+      expect(Object.keys(schemaProperties(doc, part, `${label} ${entry.field}`)).sort()).toEqual(
+        [...entry.fields].sort()
+      );
     }
   }
+});
+
+test("the write schema of an object setting requires non-null strings", () => {
+  const doc = readOpenAPI("dispatch-openapi-v2.json") as SettingsOpenApi;
+  const entry = DISPATCH_SETTINGS["new-issue"];
+  const body = doc.paths[entry.write]?.patch?.requestBody?.content["application/json"]?.schema;
+  const change = schemaProperties(doc, body, "write")[entry.field];
+  const { properties = {}, required } = resolvedSchema(doc, change, "change");
+  expect(required?.sort()).toEqual([...entry.requiredStringFields].sort());
+  for (const field of entry.requiredStringFields) expect(properties[field]?.type).toBe("string");
 });
 
 interface ScopedOperation {
@@ -328,8 +340,8 @@ test("every write of a declared setting needs the settings scope, and gated step
 
 test("the new-issue write route declares INVALID_BODY", () => {
   const doc = readOpenAPI("dispatch-openapi-v2.json") as {
-    paths: Record<string, { put?: { "x-refusal-codes"?: Record<string, number> } }>;
+    paths: Record<string, { patch?: { "x-refusal-codes"?: Record<string, number> } }>;
   };
-  const put = doc.paths["/api/v2/settings/new-issue"]?.put;
-  expect(put?.["x-refusal-codes"]?.["INVALID_BODY"]).toBe(400);
+  const patch = doc.paths["/api/v2/settings"]?.patch;
+  expect(patch?.["x-refusal-codes"]?.["INVALID_BODY"]).toBe(400);
 });

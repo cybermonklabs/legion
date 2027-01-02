@@ -4206,7 +4206,10 @@ export class DispatchClient {
     read: CutlessRead = {}
   ): Promise<RouteAnswer> {
     const { writes } = UNKEYED_REQUESTS[method];
-    const keyed = (method === "PUT" || method === "DELETE") && putOrDeleteReadsKey(path);
+    const keyed =
+      method === "PATCH"
+        ? path.startsWith("/api/v2/")
+        : (method === "PUT" || method === "DELETE") && putOrDeleteReadsKey(path);
     const target = new URL(path.slice(1), `${this.#baseUrl}/`);
     const url = target.toString();
     const encoded = body === undefined ? undefined : { content: body, type: "application/json" };
