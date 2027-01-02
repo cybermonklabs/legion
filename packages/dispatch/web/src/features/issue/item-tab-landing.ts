@@ -15,7 +15,7 @@ export type ItemTabLanding =
 export function useItemTabLanding(
   route: IssueRoute,
   landing: ItemLanding | undefined,
-  page: Pick<ConversationPage, "threads" | "tree">,
+  page: Pick<ConversationPage, "tree">,
   {
     historyInDetails = false,
     search,
@@ -25,7 +25,7 @@ export function useItemTabLanding(
   const { to: thread, waits } = useThreadsLanding(
     route,
     landing,
-    page.threads === true,
+    true,
     search,
     asksForDocument(state),
     historyInDetails
@@ -38,8 +38,7 @@ export function useItemTabLanding(
     refetchOnWindowFocus: false,
     select: (read) => treeRowHolding(read, item?.kind === "message" ? "comment" : item?.kind, id),
   });
-  const inThreads = item !== undefined || route.kind === "threads" || route.kind === "handoff";
-  if ((inThreads && page.threads === undefined) || waits) return { kind: "waits" };
+  if (waits) return { kind: "waits" };
   if (thread === undefined) return undefined;
   if (item === undefined || page.tree === false) return { kind: "opens", to: thread };
   if (tree.data !== undefined) {

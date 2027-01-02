@@ -61,7 +61,6 @@ import {
   type IssueRoute,
   type IssueTab,
   parseIssuePath,
-  THREADS_TAB,
   treeRowOf,
   treeRowPath,
 } from "../refs/page-routes";
@@ -74,11 +73,7 @@ import { useDocumentTitle } from "../shell/useDocumentTitle";
 import { VerificationTab } from "../verification/VerificationTab";
 import { ChildrenTab } from "./ChildrenTab";
 import { CollaboratorsTab } from "./CollaboratorsTab";
-import {
-  keptConversationSwitch,
-  useConversationPage,
-  useThreadsRuledOut,
-} from "./conversation-switch";
+import { keptConversationSwitch, useConversationPage } from "./conversation-switch";
 import { DecisionsPanel } from "./DecisionsPanel";
 import { useDocumentsDrawn } from "./documents-drawn";
 import { ItemMatchList } from "./ItemMatchList";
@@ -115,28 +110,10 @@ function hasNothingToShow(
   return standsFailed(read) || (read.isError && isReadRefusal(read.error));
 }
 
-function useThreadsDrawnAt(pathname: string, drawn: boolean): boolean {
-  const [drawnAt, setDrawnAt] = useState(drawn ? pathname : undefined);
-  if (drawn && drawnAt !== pathname) setDrawnAt(pathname);
-  return drawnAt === pathname;
-}
-
-function withThreadsTab(search: string): string {
-  const query = new URLSearchParams(search);
-  query.set(THREADS_TAB.name, THREADS_TAB.value);
-  return `?${query}`;
-}
-
 export function IssuePage({ opened, ...frame }: PageFrame): ReactNode {
   const { hash, pathname, search } = useLocation();
-  const threadsRuledOut = useThreadsRuledOut(search);
   const route = parseIssuePath(pathname, search);
-  const threadsHere = route?.kind === "threads";
-  const threadsKept = useThreadsDrawnAt(pathname, threadsHere && !threadsRuledOut);
-  if (threadsHere && threadsRuledOut && threadsKept) {
-    return <Navigate replace to={{ hash, pathname, search: withThreadsTab(search) }} />;
-  }
-  if (route === undefined || (threadsHere && threadsRuledOut)) {
+  if (route === undefined) {
     return (
       <section {...frame.root}>
         <div className={frame.inset}>
@@ -453,17 +430,10 @@ function IssueDetail({
     search,
     state: queried === undefined ? navigation : DOCUMENT_FIRST,
   });
-  const waitsOnThreads =
-    queried === undefined
-      ? itemTab?.kind === "waits"
-      : conversationPage.threads === undefined &&
-        (route.kind === "threads" || route.kind === "handoff");
+  const waitsOnThreads = queried === undefined && itemTab?.kind === "waits";
   const queriedInView = useQueriedInView(route, queried);
   const queriedSettles =
-    queried !== undefined &&
-    itemTab?.kind !== "waits" &&
-    conversationPage.threads !== undefined &&
-    queriedInView !== undefined;
+    queried !== undefined && itemTab?.kind !== "waits" && queriedInView !== undefined;
   const bodyShown = useShownOnce(
     whole &&
       issue.data !== undefined &&
@@ -600,7 +570,7 @@ function IssueDetail({
         <FocusedNodeProvider>
           <TreeReplyProvider
             show={() => showTab("conversation")}
-            threads={conversationPage.threads === true}
+            threads
             writes={conversationTree === true && issue.data?.closed_at === null}
           >
             <div className="contents" ref={holdOver} />
@@ -661,7 +631,6 @@ function IssueDetail({
       </p>
     );
   }
-  if (route.kind === "threads" && !conversationPage.threads) return framed(<NotFoundPage />);
   if (landing?.kind === "redirect" && landing.owner !== undefined) {
     return framed(<ContinuedRedirect to={landing.to} />);
   }

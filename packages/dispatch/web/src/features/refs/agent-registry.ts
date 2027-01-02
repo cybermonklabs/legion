@@ -17,7 +17,6 @@ import {
   useSyncExternalStore,
 } from "react";
 import { useLocation } from "react-router-dom";
-import { useThreadsHere } from "../conversation-tree/tree-here";
 import {
   type AgentRegistry,
   type AgentRow,
@@ -403,17 +402,16 @@ export function useAgentTitles(...sources: readonly [unknown, ...unknown[]]): {
   return useMemo(() => ({ name, registry }), [name, registry]);
 }
 
-function namingPage(pathname: string, inThreads: boolean): string {
-  const route = inThreads ? parseIssuePath(pathname) : undefined;
+function namingPage(pathname: string): string {
+  const route = parseIssuePath(pathname);
   return route?.kind === "threads" ? buildIssuePath({ key: route.key, kind: "threads" }) : pathname;
 }
 
 export function AgentRegistryPoller(): null {
   const client = useQueryClient();
   const { page } = registryOf(client);
-  const { pathname, search } = useLocation();
-  const here = useThreadsHere(pathname, search);
-  const naming = namingPage(pathname, here.threads || here.undecided);
+  const { pathname } = useLocation();
+  const naming = namingPage(pathname);
   const restarting = useRef<(() => void) | undefined>(undefined);
   // biome-ignore lint/correctness/useExhaustiveDependencies: `naming` is the trigger: each change of page holds the page's set until the restart below, and the hold reads nothing of it
   useLayoutEffect(() => {

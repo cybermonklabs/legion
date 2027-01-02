@@ -6,7 +6,6 @@ import {
   textMutedOnSurface,
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
-import { useThreadsHere } from "../conversation-tree/tree-here";
 import { useProjectArtifact } from "../document/useProjectArtifact";
 import { documentRouteOf } from "../refs/page-routes";
 import { KeyHints } from "../shell/KeyHints";
@@ -31,21 +30,14 @@ export interface BarScope {
 export function useBarScope(query: string, openedAt: Opening): BarScope {
   const { pathname } = usePageAddress();
   const { address: opened, block: cursor, selectedIssues } = openedAt;
-  const { unknownToShell } = useThreadsHere(opened.pathname, opened.search);
-  const pageProject = projectOfPage(opened.pathname, unknownToShell);
+  const pageProject = projectOfPage(opened.pathname);
   const blockScope = cursor?.label;
-  const projectScope = scopeOfProject(opened.pathname, unknownToShell);
+  const projectScope = scopeOfProject(opened.pathname);
   const [scopeLevel, setScopeLevel] = useState<BarScopeLevel>("page");
   const [documentRoute] = useState(() => documentRouteOf(opened.pathname, opened.search));
-  const pageIssue = issueOfPage(opened.pathname, opened.search, unknownToShell);
+  const pageIssue = issueOfPage(opened.pathname, opened.search);
   const documentName = useProjectArtifact(documentRoute).data?.name;
-  const pageScope = scopeOfPage(
-    opened.pathname,
-    opened.search,
-    documentName,
-    selectedIssues,
-    unknownToShell
-  );
+  const pageScope = scopeOfPage(opened.pathname, opened.search, documentName, selectedIssues);
   const scope =
     scopeLevel === "block" ? blockScope : scopeLevel === "project" ? projectScope : pageScope;
   const canNarrow = blockScope !== undefined && scopeLevel !== "block";

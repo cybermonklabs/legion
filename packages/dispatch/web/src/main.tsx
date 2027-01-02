@@ -12,7 +12,7 @@ import { exposeQueryActivity, TEST_HOOKS } from "./api/query-activity";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "./api/query-client";
 import { limitBackgroundReads } from "./api/read-purpose";
 import { App } from "./app";
-import { KeepIssueParameter, KeepNewIssuePage } from "./features/issue-page/new-page-parameter";
+import { KeepIssueParameter } from "./features/issue-page/new-page-parameter";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 import { CONVERSATION_TODAY, THREADS_TAB } from "./features/refs/page-routes";
 import {
@@ -61,13 +61,11 @@ createRoot(root).render(
       <BrowserRouter>
         <DeploymentResilience />
         <ErrorBoundary region="Dispatch">
-          <KeepNewIssuePage>
-            <KeepIssueParameter {...THREADS_TAB}>
-              <KeepIssueParameter {...CONVERSATION_TODAY}>
-                <App />
-              </KeepIssueParameter>
+          <KeepIssueParameter {...THREADS_TAB}>
+            <KeepIssueParameter {...CONVERSATION_TODAY}>
+              <App />
             </KeepIssueParameter>
-          </KeepNewIssuePage>
+          </KeepIssueParameter>
         </ErrorBoundary>
       </BrowserRouter>
     </QueryClientProvider>

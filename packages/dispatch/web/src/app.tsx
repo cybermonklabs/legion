@@ -54,9 +54,6 @@ import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
 import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
 import { LazyInboxDrawer, preloadInboxDrawer } from "./features/inbox/inbox-drawer-loader";
 import { useInboxCount, useInboxCountReads } from "./features/inbox/useInboxCount";
-import { useThreadsRuledOut } from "./features/issue/conversation-switch";
-import { ChoiceSwapRange } from "./features/issue-page/ChoiceSwapRange";
-import { useIssuePageChoice } from "./features/issue-page/choice";
 import { PageDrawings } from "./features/issue-page/drawing";
 import { IconRail } from "./features/issue-page/IconRail";
 import { IssueLoadingStatus } from "./features/issue-page/IssuePageFrame";
@@ -86,7 +83,6 @@ import {
   routeHasMargin,
   routeIsInbox,
   routeProjectOf,
-  threadsTabRoute,
 } from "./features/refs/page-routes";
 import { RefPreviewHost } from "./features/refs/RefPreview";
 import { ReferenceNamesProvider } from "./features/refs/reference-names";
@@ -355,13 +351,8 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
   const agentSheetTrigger = useRef<HTMLButtonElement>(null);
   if (agentSheetOpen && (!workspace.shown || !isCompactViewport)) setAgentSheetOpen(false);
   const location = useLocation();
-  const [issuePageChoice] = useIssuePageChoice();
   const issueRoute = parseIssuePath(location.pathname, location.search);
-  const threadsRuledOut = useThreadsRuledOut(location.search);
-  const issueFrame =
-    issuePageChoice === "outline" &&
-    issueRoute !== undefined &&
-    !(issueRoute.kind === "threads" && threadsRuledOut);
+  const issueFrame = issueRoute !== undefined;
   const railFits = useMediaQuery(MD_VIEWPORT_QUERY);
   const iconRailShown = issueFrame && railFits;
   const detailsIssue = parseIssuePath(location.pathname)?.key;
@@ -394,7 +385,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
             : "";
   const inboxFillsViewport = useInboxFillsViewport();
   const phoneViewport = useMediaQuery(INBOX_PHONE_VIEWPORT_QUERY);
-  const threadsTab = threadsTabRoute(location.pathname, conversationHere.threads);
+  const threadsTab = issueRoute?.kind === "threads";
   const fillsViewport =
     routeFillsViewport(location.pathname) ||
     (threadsTab && !phoneViewport) ||
@@ -508,8 +499,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
   const [helpSnapshot, setHelpSnapshot] = useState<readonly KeyBindingDescription[] | null>(null);
   const openHelp = useCallback(() => setHelpSnapshot(appKeymap.describe()), []);
   const [createOpen, setCreateOpen] = useState(false);
-  const unknownRoute = conversationHere.unknownToShell;
-  const routeProject = unknownRoute ? undefined : routeProjectOf(location.pathname);
+  const routeProject = routeProjectOf(location.pathname);
   useKeymap("global", [
     {
       effect: "moves the reader",
@@ -653,7 +643,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
   const signOutRefused = useRefusalOfSubject(signOut, (signingOut) => signingOut === login);
   const [askingTabs, setAskingTabs] = useState(false);
   const pageIdentity =
-    (unknownRoute ? undefined : parseIssuePath(location.pathname)?.key) ??
+    parseIssuePath(location.pathname)?.key ??
     parseProjectPath(location.pathname)?.project ??
     (workspace.shown ? AGENT_WORKSPACE_PATH : location.pathname);
   const continuesExpired = replaced && continuesExpiredFollowing(location);
@@ -894,7 +884,6 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
             ref={mainRef}
             tabIndex={-1}
           >
-            <ChoiceSwapRange entry={location.key} frame={issueFrame} main={mainRef} />
             {issueFrame ? <IssueLoadingStatus /> : null}
             <ErrorBoundary region="this page" resetKey={location.pathname}>
               <Suspense

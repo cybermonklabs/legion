@@ -25,15 +25,12 @@ import { agentThreadOf, type ReplyTarget } from "../conversation/composer-model"
 import { KeptReplyToDeleted } from "../conversation/KeptDraftOffers";
 import { MentionComposer } from "../conversation/MentionComposer";
 import { AskReplyComposer, takesReply } from "../inbox/AskThread";
-import { threadPath, useDrawsThreads } from "../issue/conversation-switch";
-import type { ItemRoute } from "../issue/useItemLanding";
-import { useIssuePageChoice } from "../issue-page/choice";
+import { threadPath } from "../issue/conversation-switch";
 import { authorText, pageChrome } from "../issue-page/page-structure";
 import { DASHBOARD_WORDS } from "../issue-page/page-words";
 import { RowText } from "../issue-page/RowText";
 import { useAgentText } from "../refs/AgentName";
 import { CachedNaming } from "../refs/agent-registry";
-import { buildIssuePath } from "../refs/page-routes";
 import { postDeletion } from "../refs/post-marks";
 import { EVENT_FRESH } from "../refs/reference-queries";
 import { commentQuery } from "../refs/reference-target";
@@ -107,22 +104,9 @@ function EntryView({ entry, source }: { entry: Entry; source: TextSource | undef
   );
 }
 
-function ThreadLink({
-  id,
-  issueKey,
-  kind,
-}: {
-  readonly id: string;
-  readonly issueKey: string;
-  readonly kind: ItemRoute["kind"];
-}): ReactNode {
-  const [page] = useIssuePageChoice();
-  const { pathname, search } = useLocation();
-  const threads = useDrawsThreads(pathname, search);
-  const to =
-    page === "outline" || threads
-      ? threadPath(issueKey, id, search)
-      : buildIssuePath({ id, key: issueKey, kind });
+function ThreadLink({ id, issueKey }: { readonly id: string; readonly issueKey: string }): ReactNode {
+  const { search } = useLocation();
+  const to = threadPath(issueKey, id, search);
   return (
     <Link className={`text-xs font-medium underline ${pageMutedText}`} to={to} {...pageChrome}>
       {DASHBOARD_WORDS.thread_link}
@@ -219,7 +203,7 @@ function ReplyThread({
           />
         </ReplyBox>
       )}
-      <ThreadLink id={root.id} issueKey={issueKey} kind="comment" />
+      <ThreadLink id={root.id} issueKey={issueKey} />
     </ReplyRowBody>
   );
 }
@@ -326,7 +310,7 @@ function AskThreadItem({
           />
         </ReplyBox>
       ) : null}
-      <ThreadLink id={ask.id} issueKey={issueKey} kind="ask" />
+      <ThreadLink id={ask.id} issueKey={issueKey} />
     </ReplyRowBody>
   );
 }

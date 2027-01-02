@@ -16,7 +16,6 @@ import { AGENT_WORKSPACE_PATH } from "../../lib/app-route-paths";
 import { useLiveViews } from "../agent-view/live-views";
 import { useAgentPinWrite, usePinnedAgents } from "../agents/pins";
 import { unreadRepliesLabel } from "../agents/unread";
-import { useThreadsHere } from "../conversation-tree/tree-here";
 import { preloadInboxDrawer } from "../inbox/inbox-drawer-loader";
 import { useDrawnInboxCount } from "../inbox/useInboxCount";
 import { PRIORITIES_PATH } from "../priorities/priority-routes";
@@ -108,7 +107,7 @@ export function Sidebar({
   onOpenInboxDrawer?: () => void;
   user: SignedInUser;
 }): ReactNode {
-  const { pathname, search } = useLocation();
+  const { pathname } = useLocation();
   const pinned = useQuery({
     queryKey: ["issues", "pinned"],
     queryFn: () => api.listIssues({ pinned: true }),
@@ -132,9 +131,7 @@ export function Sidebar({
     () => views.opened(user.login).length > 0
   );
   const current = workspace?.activeSession;
-  const issueKey = useThreadsHere(pathname, search).unknownToShell
-    ? undefined
-    : parseIssuePath(pathname)?.key;
+  const issueKey = parseIssuePath(pathname)?.key;
   const projectKey = parseProjectPath(pathname)?.project;
   const { count, pending } = useDrawnInboxCount();
   const peek = routeIsInbox(pathname) ? undefined : onOpenInboxDrawer;

@@ -15,10 +15,6 @@ import { downloadsFile } from "../refs/file-address";
 import { parseIssuePath } from "../refs/page-routes";
 import { DETAILS_ATTRIBUTE } from "./details-attribute";
 
-const PARAMETER = "issue_page";
-
-const NEW_PAGE = "new";
-
 const MODAL_DIALOG = `[aria-modal="true"]:not([${DETAILS_ATTRIBUTE}]), [role="dialog"]:not([${DETAILS_ATTRIBUTE}])`;
 
 interface IssueParameter {
@@ -35,10 +31,6 @@ function parameterIssue(
   return parseIssuePath(pathname, search)?.key;
 }
 
-export function newPageIssue(pathname: string, search: string): string | undefined {
-  return parameterIssue({ name: PARAMETER, value: NEW_PAGE }, pathname, search);
-}
-
 function keeps(name: string, key: string, pathname: string, search: string): boolean {
   return parseIssuePath(pathname)?.key === key && !new URLSearchParams(search).has(name);
 }
@@ -50,14 +42,6 @@ function keepParameter({ name, value }: IssueParameter, key: string, to: To): Pa
   const query = new URLSearchParams(search);
   query.set(name, value);
   return { ...path, search: `?${query}` };
-}
-
-export function KeepNewIssuePage({ children }: { children: ReactNode }): ReactNode {
-  return (
-    <KeepIssueParameter name={PARAMETER} value={NEW_PAGE}>
-      {children}
-    </KeepIssueParameter>
-  );
 }
 
 export function KeepIssueParameter({

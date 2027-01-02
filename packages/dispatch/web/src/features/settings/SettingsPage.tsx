@@ -9,7 +9,6 @@ import { settingsSectionGap } from "../../theme/settings-classes";
 import { textPrimaryOnCanvas, textSecondaryOnCanvas } from "../../theme/shell-classes";
 import { GrantsSection } from "../credentials/GrantsSection";
 import { SignInsSection } from "../credentials/SignInsSection";
-import { IssuePagePreference } from "../issue-page/IssuePagePreference";
 import { importWhenOnline } from "../shell/DeploymentResilience";
 import { ErrorBoundary } from "../shell/ErrorBoundary";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
@@ -113,7 +112,6 @@ export function SettingsPage(): ReactNode {
           <h2 className={`text-xl font-semibold ${textPrimaryOnCanvas}`} id="preview-heading">
             Preview
           </h2>
-          <IssuePagePreference />
           <AnswerCardPreference />
         </section>
         <LegionDaemonsSection />
