@@ -251,13 +251,21 @@ func TestConcurrentTakesKeepOneMergerAfterLegacyRelease(t *testing.T) {
 	const generated = "generated/merger/1/default/work"
 	legacy := tasks[len(tasks)-1]["id"].(string)
 	legacyKey := "default/" + legacy
+	state, err := workflowstore.ReadTaskWorkflow(t.Context(), f.Database.Pool, f.Issue.Key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	generatedSlot := state.Slot(generated)
+	if generatedSlot == nil || generatedSlot.ReadinessRevision <= 0 {
+		t.Fatalf("no persisted readiness revision for %s", generated)
+	}
 	requests := []*http.Request{
 		f.RequestFor(t, http.MethodPost, "/tasks/"+url.PathEscape(legacyKey)+"/take", f.Daemon,
 			apitest.TakeTaskBody(f.Team, uuid.NewString(), f.Revision(t, legacy))),
 		f.RequestFor(t, http.MethodPost, "/tasks/"+url.PathEscape(legacyKey)+"/take", f.Daemon,
 			apitest.TakeTaskBody(f.Team, uuid.NewString(), f.Revision(t, legacy))),
 		f.RequestFor(t, http.MethodPost, "/tasks/"+url.PathEscape(generated)+"/take", f.Daemon,
-			apitest.TakeTaskBody(f.Team, uuid.NewString(), f.Revision(t, generated))),
+			apitest.TakeTaskBody(f.Team, uuid.NewString(), generatedSlot.ReadinessRevision)),
 	}
 	start := make(chan struct{})
 	replies := make([]chan *httptest.ResponseRecorder, len(requests))
@@ -281,8 +289,10 @@ func TestConcurrentTakesKeepOneMergerAfterLegacyRelease(t *testing.T) {
 	if next := apitest.TaskAttemptIn(t, w, id); next.Previous != m.merger || !next.Current {
 		t.Fatalf("successor %s is current=%t after %q, want one current successor of %s", id, next.Current, next.Previous, m.merger)
 	}
-	if slot := apitest.TaskSlotIn(t, w, generated); slot.Attempt != "" || slot.Ready || slot.LaunchReady {
-		t.Fatalf("generated slot acquired or can launch another merger: %+v", slot)
+	for _, slot := range w.Tasks {
+		if slot.Key == generated {
+			t.Fatalf("workflow shows another merger for the same pull: %+v", slot)
+		}
 	}
 }
 
