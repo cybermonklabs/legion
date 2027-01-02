@@ -126,6 +126,15 @@ func TestURLPrintsOnlyAPlainHTTPURL(t *testing.T) {
 	}
 }
 
+func brokerAnswered(t *testing.T, status int) string {
+	t.Helper()
+	text := Error(&oauth2.RetrieveError{Response: &http.Response{StatusCode: status}}, "").Error()
+	if !strings.Contains(text, strconv.Itoa(status)) || text == Answered(status, nil) || strings.ContainsAny(text, "\r\n") {
+		t.Fatalf("the class of a bare %d from the broker is %q; want one line naming the status, unlike another server's %q", status, text, Answered(status, nil))
+	}
+	return text
+}
+
 type leakyTimeout struct{}
 
 func (leakyTimeout) Error() string   { return "dial tokuser9f3:hunter2pw@127.0.0.1:1: i/o timeout" }
@@ -148,20 +157,20 @@ func TestErrorPrintsOnlyTheClassForAURLItWillNotPrint(t *testing.T) {
 		want      string
 		is        error
 	}{
-		{"name resolution", raw, urlErr(dns), want("name resolution failed"), nil},
-		{"a refused connection", raw, urlErr(refusedErr), want("connection refused"), syscall.ECONNREFUSED},
-		{"a timeout", raw, urlErr(leakyTimeout{}), want("timed out"), nil},
-		{"a read timeout wrapped by the transport's read loop", raw, urlErr(fmt.Errorf("readLoopPeekFailLocked: %w", readTimeout)), want("timed out"), nil},
-		{"a deadline", raw, urlErr(context.DeadlineExceeded), want("timed out"), context.DeadlineExceeded},
-		{"TLS", raw, urlErr(tls.RecordHeaderError{Msg: "tokuser9f3"}), want("TLS failed"), nil},
-		{"an HTTP status", raw, urlErr(retrieve), want("the broker answered HTTP 429"), nil},
-		{"anything else", raw, urlErr(refused), want("the request failed"), nil},
-		{"a URL that did not parse", raw + "%zz", parseErr, `parse "` + NotPrinted + `": not a valid URL`, nil},
-		{"no *url.Error", raw, errors.New("dial tokuser9f3: refused"), "the request failed", nil},
+		{"name resolution", raw, urlErr(dns), want(ClassNameResolution), nil},
+		{"a refused connection", raw, urlErr(refusedErr), want(ClassRefused), syscall.ECONNREFUSED},
+		{"a timeout", raw, urlErr(leakyTimeout{}), want(ClassTimedOut), nil},
+		{"a read timeout wrapped by the transport's read loop", raw, urlErr(fmt.Errorf("readLoopPeekFailLocked: %w", readTimeout)), want(ClassTimedOut), nil},
+		{"a deadline", raw, urlErr(context.DeadlineExceeded), want(ClassTimedOut), context.DeadlineExceeded},
+		{"TLS", raw, urlErr(tls.RecordHeaderError{Msg: "tokuser9f3"}), want(ClassTLS), nil},
+		{"an HTTP status", raw, urlErr(retrieve), want(brokerAnswered(t, http.StatusTooManyRequests)), nil},
+		{"anything else", raw, urlErr(refused), want(ClassRequestFailed), nil},
+		{"a URL that did not parse", raw + "%zz", parseErr, `parse "` + NotPrinted + `": ` + ClassNotAURL, nil},
+		{"no *url.Error", raw, errors.New("dial tokuser9f3: refused"), ClassRequestFailed, nil},
 		{"a one-letter user name", "http://u:p@127.0.0.1:1", &url.Error{Op: "Get", URL: "http://u:p@127.0.0.1:1/v1", Err: refusedErr},
-			want("connection refused"), syscall.ECONNREFUSED},
+			want(ClassRefused), syscall.ECONNREFUSED},
 		{"a forged line", "http://127.0.0.1:1%0Aagent-secrets: GRANT_ME from", &url.Error{Op: "Get", URL: "http://127.0.0.1:1\nagent-secrets: GRANT_ME from/v1", Err: refusedErr},
-			want("connection refused"), syscall.ECONNREFUSED},
+			want(ClassRefused), syscall.ECONNREFUSED},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if row.err == nil {
@@ -284,10 +293,10 @@ func TestErrorPrintsOnlyTheClassAfterARedirect(t *testing.T) {
 		name, location, wantError, wantCause string
 		is                                   error
 	}{
-		{"a query on another port", "http://127.0.0.1:1/signin?state=qtok77SECRET", `Get "` + NotPrinted + `": connection refused`, "connection refused", syscall.ECONNREFUSED},
-		{"a path on another port", "http://127.0.0.1:1/magic/AbCtok9f3SECRET", `Get "` + NotPrinted + `": connection refused`, "connection refused", syscall.ECONNREFUSED},
-		{"another path on the same broker", "/magic/AbCtok9f3SECRET", `Get "` + NotPrinted + `": the request failed`, "the request failed", nil},
-		{"a malformed Location", "http://127.0.0.1:1/signin%zz?state=qtok77SECRET", "", "the request failed", nil},
+		{"a query on another port", "http://127.0.0.1:1/signin?state=qtok77SECRET", `Get "` + NotPrinted + `": ` + ClassRefused, ClassRefused, syscall.ECONNREFUSED},
+		{"a path on another port", "http://127.0.0.1:1/magic/AbCtok9f3SECRET", `Get "` + NotPrinted + `": ` + ClassRefused, ClassRefused, syscall.ECONNREFUSED},
+		{"another path on the same broker", "/magic/AbCtok9f3SECRET", `Get "` + NotPrinted + `": ` + ClassRequestFailed, ClassRequestFailed, nil},
+		{"a malformed Location", "http://127.0.0.1:1/signin%zz?state=qtok77SECRET", "", ClassRequestFailed, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			base := redirectingTo(t, row.location)
@@ -297,7 +306,7 @@ func TestErrorPrintsOnlyTheClassAfterARedirect(t *testing.T) {
 			}
 			wantError := row.wantError
 			if wantError == "" {
-				wantError = `Get "` + base + `/v1/enrollments/self": the request failed`
+				wantError = `Get "` + base + `/v1/enrollments/self": ` + ClassRequestFailed
 			}
 			if got := Error(err, base); got.Error() != wantError || !errors.Is(got, err) || (row.is != nil && !errors.Is(got, row.is)) {
 				t.Fatalf("Error = %q, want %q, still unwrapping to the cause", got, wantError)
@@ -539,8 +548,8 @@ func TestErrorPrintsAnOAuthAnswerWholeOnlyWhenItIsTheBrokersOwnWords(t *testing.
 		clean     = "http://127.0.0.1:1"
 		dirty     = "http://demouser7q:demopass9z-not-a-secret@127.0.0.1:1"
 		tokenPath = "/v1/oauth/token"
-		class     = "the broker answered HTTP 400"
 	)
+	class := brokerAnswered(t, http.StatusBadRequest)
 	answers := []struct {
 		name, contentType, body string
 		whole                   string
@@ -618,15 +627,16 @@ func TestErrorPrintsADescriptionOnlyWhenEachWordIsPlain(t *testing.T) {
 		user     = "demouser7q"
 		password = "demopass9z-not-a-secret"
 		token    = "demotoken4k-not-a-secret"
-		withheld = " (description not printed: it may hold a credential)"
+		withheld = " " + descriptionNotPrinted
 	)
+	class := brokerAnswered(t, http.StatusBadRequest)
 	type answer struct{ code, description, want string }
 	answers := map[string]answer{
 		"a code of the server's own":    {"example_refusal", "no answer from https://" + user + ":" + password + "@issuer.example.test", `oauth2: "example_refusal"` + withheld},
-		"a code that holds a URL":       {"https://" + user + ":" + password + "@issuer.example.test", "no answer", "the broker answered HTTP 400"},
-		"a code that is a token":        {token, "no answer", "the broker answered HTTP 400"},
-		"a code of 65 letters":          {strings.Repeat("a", 65), "no answer", "the broker answered HTTP 400"},
-		"a code with a digit":           {"DEMO1", "no answer", "the broker answered HTTP 400"},
+		"a code that holds a URL":       {"https://" + user + ":" + password + "@issuer.example.test", "no answer", class},
+		"a code that is a token":        {token, "no answer", class},
+		"a code of 65 letters":          {strings.Repeat("a", 65), "no answer", class},
+		"a code with a digit":           {"DEMO1", "no answer", class},
 		"ordinary words, a longer code": {strings.Repeat("a", 64), "no answer", `oauth2: "` + strings.Repeat("a", 64) + `" "no answer"`},
 	}
 	for name, description := range map[string]string{
@@ -776,9 +786,9 @@ func TestErrorPrintsOnlyTheStatusOfAnAnswerCutAtTheReadLimit(t *testing.T) {
 		body, want, class string
 	}{
 		"cut inside a password": {sized(limit, "https%3A%2F%2Falice%3A1234") + "%40id.example.test",
-			"the broker answered HTTP 400", "the server answered HTTP 400"},
+			brokerAnswered(t, http.StatusBadRequest), Answered(http.StatusBadRequest, nil)},
 		"one byte short of the limit": {sized(limit-1, "refused"),
-			`oauth2: "invalid_grant" "refused"`, "the server answered HTTP 400 invalid_grant"},
+			`oauth2: "invalid_grant" "refused"`, Answered(http.StatusBadRequest, nil) + " invalid_grant"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			refusal := oauthAnswer(t, "application/x-www-form-urlencoded", row.body)
@@ -892,7 +902,7 @@ func TestErrorPrintsAPrintablesTextOnlyDirectlyOverATrustedAnswer(t *testing.T) 
 		call     = raw + "/v1/oauth/token"
 		id       = grantID("grant-2b8e41-demo-not-a-secret")
 		text     = "the stand-in broker refused the grant"
-		withheld = `oauth2: "invalid_grant" (description not printed: it may hold a credential)`
+		withheld = `oauth2: "invalid_grant" ` + descriptionNotPrinted
 	)
 	status := &http.Response{StatusCode: http.StatusBadRequest}
 	trusted := &oauth2.RetrieveError{Response: status, ErrorCode: "invalid_grant", ErrorDescription: "the grant has ended"}
@@ -909,7 +919,7 @@ func TestErrorPrintsAPrintablesTextOnlyDirectlyOverATrustedAnswer(t *testing.T) 
 		{"directly over a trusted answer", &vouched{id, trusted}, text, text},
 		{"in a call", inCall(&vouched{id, trusted}), prefix + text, text},
 		{"under a caller's %w in a call", inCall(fmt.Errorf("grant %s: %w", id, &vouched{id, trusted})), prefix + text, text},
-		{"over an answer with an error_uri", &vouched{id, withURI}, "the broker answered HTTP 400", "the broker answered HTTP 400"},
+		{"over an answer with an error_uri", &vouched{id, withURI}, brokerAnswered(t, http.StatusBadRequest), brokerAnswered(t, http.StatusBadRequest)},
 		{"over a trusted answer under a wrapper of its own", &vouched{id, fmt.Errorf("grant %s: %w", id, trusted)}, trusted.Error(), trusted.Error()},
 		{"with a line break from the answer", &vouched{id, forging}, withheld, withheld},
 		{"with an escape sequence from the answer, in a call", inCall(&vouched{id, escaping}), prefix + withheld, withheld},
@@ -967,7 +977,7 @@ func TestARedactedErrorRedactedAgainBesideACleanAddressPrintsNoTextTheFirstWithh
 				if strings.Contains(got.Error(), echoed) {
 					t.Errorf("%s beside a clean address = %q, which holds the credential the first redaction withheld", what, got)
 				}
-				if !strings.HasSuffix(got.Error(), "the broker answered HTTP 400") {
+				if !strings.HasSuffix(got.Error(), brokerAnswered(t, http.StatusBadRequest)) {
 					t.Errorf("%s beside a clean address = %q, want it to end with the answer's class", what, got)
 				}
 				if !errors.Is(got, first) {

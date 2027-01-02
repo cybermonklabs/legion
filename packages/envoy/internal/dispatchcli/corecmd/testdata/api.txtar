@@ -1,0 +1,49 @@
+env DISPATCH_TOKEN=fixture-token
+fake-start dispatch DISPATCH_URL loopback
+fake-route dispatch GET /api/v2/openapi answer.route
+fake-route dispatch POST /api/v1/issues/EX-1/comments answer.route
+
+# leaf: api output
+exec $CLI_BINARY api --path /api/v2/openapi
+cmp stdout answer.json
+fake-fed dispatch stdout
+
+# leaf: api json,whole
+exec $CLI_BINARY api --path /api/v2/openapi --json
+cmp stdout answer.json
+fake-fed dispatch stdout
+
+stdin body.json
+exec $CLI_BINARY api --method POST --path /api/v1/issues/EX-1/comments --body-file - --idempotency-key caller-key
+cmp stdout answer.json
+fake-field dispatch POST /api/v1/issues/EX-1/comments /text 1 'body from stdin'
+
+# leaf: api fields,refused-field
+fake-mark dispatch
+exits 2 $CLI_BINARY api --path /api/v2/openapi --fields unknown --json
+! stdout .
+stderr '"code":"USAGE"'
+fake-idle dispatch
+
+fake-mark dispatch
+exits 2 $CLI_BINARY api --path /api/v2/openapi --method POST --body /dev/stdin --json
+! stdout .
+stderr '--body-file -'
+fake-idle dispatch
+
+# leaf: api stderr
+fake-route dispatch GET /api/v2/openapi refused.route
+exits 1 $CLI_BINARY api --path /api/v2/openapi --json
+! stdout .
+stderr '"code":"NO_ROUTE"'
+
+-- answer.route --
+[{"body_file":"answer.json","headers":{"Content-Type":["application/json"]}}]
+-- answer.json --
+{ "value": "raw answer" }
+-- body.json --
+{ "text": "body from stdin" }
+-- refused.route --
+[{"status":404,"body_file":"refused.json","headers":{"Content-Type":["application/problem+json"]}}]
+-- refused.json --
+{"status":404,"code":"NO_ROUTE","detail":"No route at that path."}

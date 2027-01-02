@@ -1,0 +1,32 @@
+fixture-mode daemon nonce
+dispatch-exit 0 task take build --issue DSP-2 --json
+stdout 'attempt-7'
+fixture-counts 0 0 0 2 1
+fixture-mode daemon nonce-twice
+dispatch-exit 1 issue close DSP-3 --reason done
+! stdout .
+fixture-counts 0 0 0 4 1
+fixture-mode daemon refuse
+dispatch-exit 1 issue close DSP-3 --reason done
+stderr 'ISSUE_NOT_OWNED.*The architect does not own this issue\.'
+fixture-counts 0 0 0 5 1
+fixture-mode daemon drop
+dispatch-exit 75 issue close DSP-3 --reason done
+stderr 'dispatch read DSP-3'
+stderr 'Applied: unknown'
+! stdout .
+dispatch-exit 75 task take build --issue DSP-2
+stderr 'dispatch read DSP-2'
+dispatch-exit 75 plan register DSP-1/plan@v3
+stderr 'dispatch read DSP-1/plan@v3'
+fixture-counts 0 0 1 8 4
+env LEGION_PROCESS_KEY_FILE=$WORK/absent
+dispatch-exit 1 issue close DSP-3 --reason done
+stderr 'process key'
+env LEGION_DAEMON_URL=ftp://example.invalid
+dispatch-exit 1 issue close DSP-3 --reason done
+stderr 'HTTP or HTTPS'
+env LEGION_DAEMON_URL=
+dispatch-exit 1 issue close DSP-3 --reason done
+stderr 'LEGION_DAEMON_URL'
+fixture-counts 0 0 1 8 4

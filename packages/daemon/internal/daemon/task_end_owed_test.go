@@ -371,6 +371,7 @@ func TestATaskEndWhoseCloseWasFreedKeepsItFreedAcrossTheWayBackAndTheRollForward
 	t.Parallel()
 	ctx := t.Context()
 	rig := newTaskFinishedBoundRig(t)
+	servesProjectOf(rig.pool, taskFinishedBoundIssue)
 	first := rig.clock
 	rig.run("while the architect's holder is unresponsive")
 	rig.clock = first.Add(taskFinishedUndeliveredAge)

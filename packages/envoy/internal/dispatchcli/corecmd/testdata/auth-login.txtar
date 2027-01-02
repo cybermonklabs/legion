@@ -1,0 +1,62 @@
+env AGENT_SECRETS_PERSON=ada@example.test
+env AGENT_SECRETS_MACHINE_IDENTITY=device-login
+env AGENT_SECRETS_DEVICE_LOGIN_FILE=$WORK/login/device-login.json
+env DISPATCH_STATE_DIR=$WORK/dispatch-state
+fake-start broker AGENT_SECRETS_URL loopback
+fake-route broker POST /v1/oauth/device_authorization authorization.route
+fake-route broker POST /v1/oauth/token approved.route
+
+# leaf: auth login output
+exec $CLI_BINARY auth login --device --scope settings
+stdout 'Approved. Saved device credential login-example'
+stdout 'Approved Dispatch scopes: settings'
+stderr 'Open https://example.test/approve and enter code E5F6'
+fake-fed broker stdout POST /v1/oauth/device_authorization
+
+# leaf: auth login json,whole
+exec $CLI_BINARY auth login --device --scope settings --json
+cmp stdout approved.json
+stderr 'Open https://example.test/approve and enter code E5F6'
+! stdout '(E5F6|fixture-private)'
+! stderr 'fixture-private'
+fake-fed broker stdout POST /v1/oauth/device_authorization
+
+# leaf: auth login fields
+exec $CLI_BINARY auth login --device --scope settings --fields credential_id
+stdout '^login-example$'
+
+# leaf: auth login refused-field
+fake-mark broker
+exits 2 $CLI_BINARY auth login --device --scope settings --fields unknown --json
+! stdout .
+stderr '"code":"USAGE"'
+fake-idle broker
+
+# leaf: auth login stderr
+fake-route broker POST /v1/oauth/token denied.route
+exits 1 $CLI_BINARY auth login --device --scope settings --json
+! stdout .
+stderr 'the device login was denied'
+! stderr 'fixture-private'
+
+# leaf: auth login old-forms
+fake-mark broker
+exits 2 $CLI_BINARY login --device --scope settings
+! stdout .
+stderr 'dispatch auth login'
+fake-idle broker
+
+-- authorization.route --
+[{"body_file":"authorization.json","headers":{"Content-Type":["application/json"]}}]
+-- authorization.json --
+{"device_code":"fixture-private-device-code","user_code":"E5F6","verification_uri":"https://example.test/approve","expires_in":90,"interval":1}
+-- approved.route --
+[{"body_file":"token.json","headers":{"Content-Type":["application/json"]}}]
+-- token.json --
+{"token_type":"DPoP","credential_id":"login-example","credential_expires_at":"2028-01-02T10:48:53Z","expires_in":120,"scope":"dispatch","dispatch_scopes":["settings"],"access_token":"fixture-private-access","refresh_token":"fixture-private-refresh"}
+-- approved.json --
+{"credential_id":"login-example","expires_at":"2028-01-02T10:48:53Z","scopes":["settings"]}
+-- denied.route --
+[{"status":400,"body_file":"denied.json","headers":{"Content-Type":["application/json"]}}]
+-- denied.json --
+{"error":"access_denied","error_description":"fixture-private-device-code"}

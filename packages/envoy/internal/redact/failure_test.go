@@ -32,23 +32,15 @@ func TestClassPrintsTheFailuresKindAlone(t *testing.T) {
 		t.Fatal(err)
 	}
 	_, refusedErr := http.DefaultClient.Do(req)
-	answer := &oauth2.RetrieveError{
-		Response: &http.Response{StatusCode: http.StatusBadRequest},
-		Body:     []byte("echo of " + failureSecret), ErrorCode: "invalid_grant", ErrorDescription: failureSecret,
-	}
 	for _, c := range []struct {
 		name string
 		err  error
 		want string
 	}{
-		{"a value that does not parse", parseErr, "not a valid URL"},
-		{"a refused connection, through net/http", refusedErr, "connection refused"},
-		{"an OAuth answer with a registered code", answer, "the server answered HTTP 400 invalid_grant"},
-		{"an OAuth answer with a code of its own", &oauth2.RetrieveError{
-			Response: &http.Response{StatusCode: http.StatusUnauthorized}, ErrorCode: failureSecret,
-		}, "the server answered HTTP 401"},
-		{"a deadline", fmt.Errorf("call %s: %w", failureSecret, context.DeadlineExceeded), "timed out"},
-		{"anything else", errors.New("refused " + failureSecret), "the request failed"},
+		{"a value that does not parse", parseErr, ClassNotAURL},
+		{"a refused connection, through net/http", refusedErr, ClassRefused},
+		{"a deadline", fmt.Errorf("call %s: %w", failureSecret, context.DeadlineExceeded), ClassTimedOut},
+		{"anything else", errors.New("refused " + failureSecret), ClassRequestFailed},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if c.err == nil {
@@ -63,21 +55,49 @@ func TestClassPrintsTheFailuresKindAlone(t *testing.T) {
 			}
 		})
 	}
+	answered := func(status int, code, description string) string {
+		return Class(&oauth2.RetrieveError{
+			Response: &http.Response{StatusCode: status},
+			Body:     []byte("echo of " + failureSecret), ErrorCode: code, ErrorDescription: description,
+		}).Error()
+	}
+	status := answered(http.StatusBadRequest, "", failureSecret)
+	if !strings.Contains(status, "400") || strings.Contains(status, failureSecret) || strings.ContainsAny(status, "\r\n") {
+		t.Errorf("Class of an answer with no code = %q, want one line naming its status and none of its body", status)
+	}
+	if got := answered(http.StatusBadRequest, "invalid_grant", failureSecret); got != status+" invalid_grant" {
+		t.Errorf("Class of an answer with a registered code = %q, want %q, its status and then the code", got, status+" invalid_grant")
+	}
+	if got := answered(http.StatusBadRequest, "invalid_grant", "other words"); got != status+" invalid_grant" {
+		t.Errorf("Class of an answer with another description = %q, want %q, whatever the description says", got, status+" invalid_grant")
+	}
+	if got, want := answered(http.StatusUnauthorized, failureSecret, ""), strings.Replace(status, "400", "401", 1); got != want {
+		t.Errorf("Class of a 401 with a code of its own = %q, want %q, its status alone", got, want)
+	}
 	if Class(nil) != nil {
 		t.Error("Class(nil) is not nil")
 	}
 }
 
 func TestAnsweredNamesTheStatusAndARegisteredCodeAlone(t *testing.T) {
+	status := Answered(http.StatusBadRequest, nil)
+	if !strings.Contains(status, "400") || strings.ContainsAny(status, "\r\n") {
+		t.Fatalf("Answered with no body = %q, want one line naming its status", status)
+	}
+	if got, want := Answered(http.StatusUnauthorized, nil), strings.Replace(status, "400", "401", 1); got != want {
+		t.Errorf("Answered 401 with no body = %q, want %q", got, want)
+	}
+	if got := Class(&oauth2.RetrieveError{Response: &http.Response{StatusCode: http.StatusBadRequest}}).Error(); got != status {
+		t.Errorf("Class of a 400 = %q, want Answered's %q", got, status)
+	}
 	for _, c := range []struct {
 		name, body, want string
 	}{
-		{"an OAuth refusal", `{"error":"invalid_grant","error_description":"` + failureSecret + `"}`, "the server answered HTTP 400 invalid_grant"},
-		{"a Google API refusal", `{"error":{"code":400,"message":"` + failureSecret + `","status":"PERMISSION_DENIED"}}`, "the server answered HTTP 400 PERMISSION_DENIED"},
-		{"a code of the server's own", `{"error":"` + failureSecret + `"}`, "the server answered HTTP 400"},
-		{"a body that is not JSON", "echo of " + failureSecret, "the server answered HTTP 400"},
-		{"no body", "", "the server answered HTTP 400"},
-		{"a body that reached the read limit", `{"error":"invalid_grant"}` + strings.Repeat(" ", AnswerLimit), "the server answered HTTP 400"},
+		{"an OAuth refusal", `{"error":"invalid_grant","error_description":"` + failureSecret + `"}`, status + " invalid_grant"},
+		{"a Google API refusal", `{"error":{"code":400,"message":"` + failureSecret + `","status":"PERMISSION_DENIED"}}`, status + " PERMISSION_DENIED"},
+		{"a code of the server's own", `{"error":"` + failureSecret + `"}`, status},
+		{"a body that is not JSON", "echo of " + failureSecret, status},
+		{"a body that reached the read limit", `{"error":"invalid_grant"}` + strings.Repeat(" ", AnswerLimit), status},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if got := Answered(http.StatusBadRequest, []byte(c.body)); got != c.want {
@@ -99,8 +119,8 @@ func TestFilePrintsTheOperationAndTheSystemsReasonAlone(t *testing.T) {
 		{"a missing file", missing, "open: no such file or directory"},
 		{"a directory", isDir, "read: is a directory"},
 		{"a rename", renamed, "rename: no such file or directory"},
-		{"a path error holding no errno", &fs.PathError{Op: "open", Path: failureSecret, Err: errors.New(failureSecret)}, "open failed"},
-		{"no file error at all", errors.New("open " + failureSecret), "the call failed"},
+		{"a path error holding no errno", &fs.PathError{Op: "open", Path: failureSecret, Err: errors.New(failureSecret)}, File(&fs.PathError{Op: "open", Err: errors.New("other")}).Error()},
+		{"no file error at all", errors.New("open " + failureSecret), File(errors.New("other")).Error()},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			if c.err == nil {
@@ -123,6 +143,13 @@ func TestFilePrintsTheOperationAndTheSystemsReasonAlone(t *testing.T) {
 	}
 	if File(nil) != nil {
 		t.Error("File(nil) is not nil")
+	}
+	noErrno := File(&fs.PathError{Op: "open", Err: errors.New("other")}).Error()
+	if !strings.HasPrefix(noErrno, "open ") || noErrno == File(errors.New("other")).Error() {
+		t.Errorf("File of a path error holding no errno = %q, want it to name the operation", noErrno)
+	}
+	if got, want := File(&fs.PathError{Op: "stat", Err: errors.New("other")}).Error(), "stat"+strings.TrimPrefix(noErrno, "open"); got != want {
+		t.Errorf("File of a stat holding no errno = %q, want %q", got, want)
 	}
 }
 

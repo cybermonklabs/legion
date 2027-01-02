@@ -1,0 +1,69 @@
+env DISPATCH_STATE_DIR=$WORK/dispatch-state
+env DISPATCH_TOKEN=script-fixture
+fake-start dispatch DISPATCH_URL
+fake-route dispatch GET /api/v2/openapi schema.route
+fake-route dispatch GET /api/v2/issues/DSP-5 reply.route
+
+# leaf: read help,completion,unknown-flag
+fake-mark dispatch
+dispatch-exit 0 read --help
+stdout 'read'
+dispatch-exit 0 __complete read --as-of
+stdout --as-of
+dispatch-exit 2 read DSP-5 --as-ofz
+! stdout .
+stderr 'unknown flag|did you mean'
+fake-idle dispatch
+
+# leaf: read output
+dispatch-exit 0 read DSP-5
+stdout 'Build pool busy'
+fake-fed dispatch stdout GET /api/v2/openapi
+fake-expect dispatch cold.json
+
+# leaf: read json
+dispatch-exit 0 read DSP-5 --json
+stdout 'DSP-5'
+
+# leaf: read fields
+dispatch-exit 0 read DSP-5 --fields key
+stdout 'DSP-5'
+
+# leaf: read refused-field
+fake-mark dispatch
+dispatch-exit 2 read DSP-5 --fields nonexistent
+! stdout .
+stderr 'nonexistent|--fields'
+fake-idle dispatch
+
+# leaf: read stderr
+fake-route dispatch GET /api/v2/issues/DSP-5 refused.route
+dispatch-exit 1 read DSP-5 --json
+! stdout .
+stderr 'FORBIDDEN'
+fake-fed dispatch stderr
+fake-expect dispatch requests.json
+
+-- schema.route --
+[{"body_file": "schema.json"}]
+
+-- schema.json --
+{"openapi": "3.1.0", "paths": {"/api/v2/issues/{key}": {"get": {"parameters": [{"in": "query", "name": "include"}, {"in": "query", "name": "exclude"}, {"in": "query", "name": "as_of"}]}}}}
+
+-- reply.route --
+[{"body_file": "reply.json"}]
+
+-- reply.json --
+{"key": "DSP-5", "title": "Ready after verification", "status": "todo", "parent": "DSP-1", "start_wait": "held", "start_hold_reason": "Build pool busy"}
+
+-- refused.route --
+[{"status": 403, "body_file": "refused.json"}]
+
+-- refused.json --
+{"type": "about:blank", "status": 403, "title": "Forbidden", "code": "FORBIDDEN", "detail": "This caller cannot read this record"}
+
+-- cold.json --
+[{"method": "GET", "path": "/api/v2/openapi"}, {"method": "GET", "path": "/api/v2/issues/DSP-5", "query": {"include": ["legion"]}}]
+
+-- requests.json --
+[{"method": "GET", "path": "/api/v2/openapi"}, {"method": "GET", "path": "/api/v2/issues/DSP-5", "query": {"include": ["legion"]}}, {"method": "GET", "path": "/api/v2/issues/DSP-5", "query": {"include": ["legion"]}}, {"method": "GET", "path": "/api/v2/issues/DSP-5", "query": {"include": ["legion"]}}, {"method": "GET", "path": "/api/v2/issues/DSP-5", "query": {"include": ["legion"]}}]

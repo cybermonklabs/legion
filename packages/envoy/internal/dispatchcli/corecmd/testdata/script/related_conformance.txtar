@@ -1,0 +1,69 @@
+env DISPATCH_STATE_DIR=$WORK/dispatch-state
+env DISPATCH_TOKEN=script-fixture
+fake-start dispatch DISPATCH_URL
+fake-route dispatch GET /api/v2/openapi schema.route
+fake-route dispatch POST /api/v2/projects/DSP/related-searches reply.route
+
+# leaf: related help,completion,unknown-flag
+fake-mark dispatch
+dispatch-exit 0 related --help
+stdout 'related'
+dispatch-exit 0 __complete related --title
+stdout --title
+dispatch-exit 2 related --project DSP --title 'Cache miss' --titlez
+! stdout .
+stderr 'unknown flag|did you mean'
+fake-idle dispatch
+
+# leaf: related output
+dispatch-exit 0 related --project DSP --title 'Cache miss'
+stdout 'A draft match'
+fake-fed dispatch stdout GET /api/v2/openapi
+fake-expect dispatch cold.json
+
+# leaf: related json
+dispatch-exit 0 related --project DSP --title 'Cache miss' --json
+stdout 'DSP-2'
+
+# leaf: related fields
+dispatch-exit 0 related --project DSP --title 'Cache miss' --fields suggestions
+stdout 'DSP-2'
+
+# leaf: related refused-field
+fake-mark dispatch
+dispatch-exit 2 related --project DSP --title 'Cache miss' --fields nonexistent
+! stdout .
+stderr 'nonexistent|--fields'
+fake-idle dispatch
+
+# leaf: related stderr
+fake-route dispatch POST /api/v2/projects/DSP/related-searches refused.route
+dispatch-exit 1 related --project DSP --title 'Cache miss' --json
+! stdout .
+stderr 'FORBIDDEN'
+fake-fed dispatch stderr
+fake-expect dispatch requests.json
+
+-- schema.route --
+[{"body_file": "schema.json"}]
+
+-- schema.json --
+{"openapi": "3.1.0", "paths": {"/api/v2/projects/{key}/related-searches": {"post": {"parameters": [{"in": "query", "name": "include"}], "requestBody": {"content": {"application/json": {"schema": {"type": "object", "properties": {"title": {"type": "string"}}}}}}}}}}
+
+-- reply.route --
+[{"body_file": "reply.json"}]
+
+-- reply.json --
+{"outcome": "found", "search": "keyword", "related": [{"kind": "issue", "id": "DSP-2", "owner": {"kind": "issue", "key": "DSP-2", "title": "Cache miss"}, "snippet": "A draft match", "href": "/issues/DSP-2"}]}
+
+-- refused.route --
+[{"status": 403, "body_file": "refused.json"}]
+
+-- refused.json --
+{"type": "about:blank", "status": 403, "title": "Forbidden", "code": "FORBIDDEN", "detail": "This caller cannot read this record"}
+
+-- cold.json --
+[{"method": "GET", "path": "/api/v2/openapi"}, {"method": "POST", "path": "/api/v2/projects/DSP/related-searches", "query": {"include": ["other_projects"]}, "body": {"title": "Cache miss"}}]
+
+-- requests.json --
+[{"method": "GET", "path": "/api/v2/openapi"}, {"method": "POST", "path": "/api/v2/projects/DSP/related-searches", "query": {"include": ["other_projects"]}, "body": {"title": "Cache miss"}}, {"method": "POST", "path": "/api/v2/projects/DSP/related-searches", "query": {"include": ["other_projects"]}, "body": {"title": "Cache miss"}}, {"method": "POST", "path": "/api/v2/projects/DSP/related-searches", "query": {"include": ["other_projects"]}, "body": {"title": "Cache miss"}}, {"method": "POST", "path": "/api/v2/projects/DSP/related-searches", "query": {"include": ["other_projects"]}, "body": {"title": "Cache miss"}}]

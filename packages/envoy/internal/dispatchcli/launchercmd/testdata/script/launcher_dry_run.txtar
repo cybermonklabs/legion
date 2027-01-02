@@ -1,0 +1,14 @@
+dispatch-exit 0 task report --dry-run
+stdout 'dry run'
+dispatch-exit 0 task wait --dry-run
+stdout 'dry run'
+dispatch-exit 0 plan register DSP-1/plan@v3 --dry-run --json
+stdout '/legion/v1/plans/register'
+dispatch-exit 0 task take build --issue DSP-2 --dry-run --json
+stdout '/legion/v1/tasks/take'
+dispatch-exit 0 issue close DSP-3 --reason done --dry-run --json
+stdout '/legion/v1/roots/close'
+fixture-counts 0 0 0 0 0
+fixture-saved 0
+! exists saved/task.json
+! exists operations.log

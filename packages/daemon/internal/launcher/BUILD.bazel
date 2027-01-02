@@ -113,6 +113,8 @@ go_library(
         "//packages/envoy/cipheraddr",
         "//packages/envoy/cipherclient",
         "//packages/envoy/clock",
+        "//packages/envoy/dispatchlauncher",
+        "//packages/envoy/dispatchwire",
         "//packages/envoy/launcherwire",
         "//packages/envoy/legionacp",
         "//packages/envoy/tlstimeout",

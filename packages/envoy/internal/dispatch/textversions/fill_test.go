@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
+	issuewire "github.com/sjawhar/envoy/dispatchwire/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -799,7 +800,7 @@ func TestOnlyAnIDTheFillCastsMustBeAUUID(t *testing.T) {
 	issueEvent := func(eventType string) func(primary string) model.Event {
 		return func(primary string) model.Event {
 			return model.Event{IssueKey: &key, Type: eventType, Actor: actor,
-				Payload: model.IssueEventPayload{Issue: model.Issue{Key: key, Title: "Audit the verifiers", PrimaryArtifactID: primary}}}
+				Payload: model.IssueEventPayload{Issue: model.Issue{Key: key, Title: "Audit the verifiers", PrimaryArtifact: issuewire.PrimaryArtifact{PrimaryArtifactID: primary}}}}
 		}
 	}
 	artifactVersion := func(artifactID string) model.Event {

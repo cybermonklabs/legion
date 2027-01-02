@@ -85,6 +85,7 @@ paths:
   - packages/envoy/commitid
   - packages/envoy/consumernames
   - packages/envoy/contractshape
+  - packages/envoy/dispatchlauncher
   - packages/envoy/dispatchlog
   - packages/envoy/emptydisk
   - packages/envoy/envoybus
@@ -116,6 +117,8 @@ paths:
   - packages/envoy/internal/cputest
   - packages/envoy/internal/ctxlock
   - packages/envoy/internal/dispatch
+  - packages/envoy/internal/dispatchcli/launchercmd
+  - packages/envoy/internal/dispatchdaemon
   - packages/envoy/internal/dockercanary
   - packages/envoy/internal/dpopproof
   - packages/envoy/internal/envconf

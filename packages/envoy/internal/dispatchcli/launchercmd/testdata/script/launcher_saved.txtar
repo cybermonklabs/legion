@@ -1,0 +1,51 @@
+dispatch-exit 0 task start
+fixture-counts 1 0 1 0 0
+fixture-mode dispatch temporary
+dispatch-exit 0 task report --body '{"summary":"shipped"}' --json
+stderr 'Request [0-9a-f-]+ is unconfirmed:.*You can end the turn\.'
+! stdout .
+fixture-counts 2 0 2 0 0
+fixture-saved 1
+fixture-mode dispatch missing-key
+dispatch-exit 0 task report --body '{"summary":"missing echo"}'
+stderr 'is unconfirmed'
+fixture-mode dispatch wrong-key
+dispatch-exit 0 task report --body '{"summary":"wrong echo"}'
+stderr 'is unconfirmed'
+fixture-mode dispatch historical
+dispatch-exit 0 task report --body '{"summary":"earlier launch"}'
+stderr 'is unconfirmed'
+fixture-counts 5 0 5 0 0
+fixture-mode dispatch refuse
+dispatch-exit 1 task report --body '{"summary":"later"}'
+stderr 'RUN_REPORT_CONFLICT.*The assignment has closed\.'
+! stdout .
+fixture-counts 6 0 6 0 0
+fixture-mode dispatch temporary
+fixture-mode launcher drop
+dispatch-exit 0 task wait --waiting-on build --wake-at 2030-01-01T00:00:00Z --own-job
+stderr 'Request [0-9a-f-]+ is unconfirmed:.*You can end the turn\.'
+fixture-counts 7 1 7 0 0
+fixture-saved 6
+fixture-requests dispatch dispatch.json
+grep 'own_job.*true' dispatch.json
+grep 'team_run.*eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee' dispatch.json
+grep 'waiting_on.*build' dispatch.json
+fixture-mode launcher malformed
+dispatch-exit 1 task wait --body '{"waiting_on":"test","wake_at":"2030-01-01T00:00:00Z","own_job":false}'
+stderr 'LAUNCHER_MALFORMED_ANSWER'
+! stdout .
+fixture-counts 8 2 7 0 0
+fixture-mode launcher refuse
+dispatch-exit 1 task wait --waiting-on test --wake-at 2030-01-01T00:00:00Z --no-own-job
+stderr 'LAUNCHER_WAIT_REFUSED'
+fixture-counts 9 3 7 0 0
+fixture-mode launcher ok
+fixture-mode dispatch ok
+dispatch-exit 0 task wait --body-file wait.json --json --fields id
+stdout '^\{"id":"fixture-receipt"\}$'
+fixture-counts 10 4 8 0 0
+fixture-saved 9
+
+-- wait.json --
+{"waiting_on":"test","wake_at":"2030-01-01T00:00:00Z","own_job":false}

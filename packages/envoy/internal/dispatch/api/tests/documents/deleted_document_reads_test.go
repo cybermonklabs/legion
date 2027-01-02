@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -138,7 +139,7 @@ func newDeletedFixture(t *testing.T, key string) *deletedFixture {
 	apitest.SettleIssue(t, documents, issue.Key)
 	f.decisions = deletedSubject{kind: deletedDecisionsDocument, name: "decisions.md",
 		ref: "dispatch://" + issue.Key + "/artifact/" + refs.RetiredDecisionsSlug, decision: deletedDecisionsBlock,
-		artifact: model.Artifact{ID: decisions, Slug: refs.RetiredDecisionsSlug, Name: "decisions.md"}}
+		artifact: model.Artifact{ArtifactLookup: documentwire.ArtifactLookup{ID: decisions, Slug: refs.RetiredDecisionsSlug, Name: "decisions.md"}}}
 	testserver.AwaitSettled(t, database, f.issueDoc.artifact.ID, f.projDoc.artifact.ID, decisions)
 
 	f.issueDoc.ask = askOfBlock(t, handler, issueOwner+"/asks", f.issueDoc.artifact.ID, f.issueDoc.block)

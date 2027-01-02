@@ -24,9 +24,14 @@ func foreignAnswer() *oauth2.RetrieveError {
 func TestAnAnswerUnderClassIsNotTheBrokersOwn(t *testing.T) {
 	addr := cipheraddr.New("https://broker.example")
 	issuer := "https://" + "tokuser9f3" + ":" + answerSecret + "@issuer.example"
+	serverAnswered := redact.Answered(http.StatusBadRequest, nil)
+	brokerAnswered := addr.Error(&oauth2.RetrieveError{Response: &http.Response{StatusCode: http.StatusBadRequest}}).Error()
+	if !strings.Contains(serverAnswered, "400") || !strings.Contains(brokerAnswered, "400") || serverAnswered == brokerAnswered {
+		t.Fatalf("a 400's class is %q beside another server and %q beside the broker; want each to name the status, and the two to differ", serverAnswered, brokerAnswered)
+	}
 	for name, held := range map[string]error{
 		"Class":  redact.Class(foreignAnswer()),
-		"Masked": redact.Masked(foreignAnswer(), "the server answered HTTP 400"),
+		"Masked": redact.Masked(foreignAnswer(), serverAnswered),
 	} {
 		t.Run(name, func(t *testing.T) {
 			err := fmt.Errorf("renew the sign-in at %s: %w", issuer, held)
@@ -38,7 +43,7 @@ func TestAnAnswerUnderClassIsNotTheBrokersOwn(t *testing.T) {
 				if strings.Contains(text, answerSecret) || strings.Contains(text, "tokuser9f3") {
 					t.Errorf("%s = %q, which holds the credential", what, text)
 				}
-				if strings.Contains(text, "the broker answered") || !strings.Contains(text, "the server answered HTTP 400") {
+				if strings.Contains(text, brokerAnswered) || !strings.Contains(text, serverAnswered) {
 					t.Errorf("%s = %q, want the class %s already gave it, naming the server", what, text, name)
 				}
 			}

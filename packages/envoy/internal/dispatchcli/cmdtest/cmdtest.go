@@ -4,7 +4,6 @@
 package cmdtest
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -166,14 +165,7 @@ func (x *Exec) ReadFile(flag, path string, limit int64) ([]byte, error) {
 
 // ReadText returns inline, or the bytes of file through ReadFile with the 1,048,576-byte limit.
 func (x *Exec) ReadText(flag, inline, file string) (string, error) {
-	if file == "" {
-		return inline, nil
-	}
-	b, err := x.ReadFile(flag+"-file", file, 1<<20)
-	if err != nil {
-		return "", err
-	}
-	return string(bytes.Clone(b)), nil
+	return dispatchcli.ReadTextValue(flag, inline, file, x.ReadFile)
 }
 
 // Print records a success.

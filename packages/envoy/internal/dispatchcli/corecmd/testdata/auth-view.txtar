@@ -1,0 +1,53 @@
+env DISPATCH_TOKEN=fixture-token
+env DISPATCH_STATE_DIR=$TMPDIR/dispatch-state
+fake-start dispatch DISPATCH_URL loopback
+fake-route dispatch GET /api/v2/openapi openapi.route
+fake-route dispatch GET /api/v2/me me.route
+
+# leaf: auth view output
+exec $CLI_BINARY auth view
+stdout 'broker-fixture-session'
+stdout 'person, settings'
+fake-fed dispatch stdout GET /api/v2/openapi
+
+# leaf: auth view json,whole
+exec $CLI_BINARY auth view --json
+cmp stdout me.json
+fake-fed dispatch stdout GET /api/v2/openapi
+
+# leaf: auth view fields
+exec $CLI_BINARY auth view --fields session
+stdout '^broker-fixture-session$'
+
+# leaf: auth view fields,refused-field
+fake-mark dispatch
+exits 2 $CLI_BINARY auth view --fields unknown --json
+! stdout .
+stderr '"code":"USAGE"'
+fake-idle dispatch
+
+# leaf: auth view stderr
+fake-route dispatch GET /api/v2/me refused.route
+exits 1 $CLI_BINARY auth view --json
+! stdout .
+stderr '"code":"NO_CREDENTIAL"'
+
+# leaf: auth view old-forms
+fake-mark dispatch
+exits 2 $CLI_BINARY whoami
+! stdout .
+stderr 'dispatch auth view'
+fake-idle dispatch
+
+-- openapi.route --
+[{"body_file":"openapi.json","headers":{"Content-Type":["application/json"]}}]
+-- openapi.json --
+{"openapi":"3.1.0","info":{"title":"Dispatch fixture","version":"fixture"},"paths":{"/api/v2/me":{"get":{"responses":{"200":{"description":"OK"}}}}}}
+-- me.route --
+[{"body_file":"me.json","headers":{"Content-Type":["application/json"]}}]
+-- me.json --
+{"kind":"agent","person":"ada@example.test","session":"broker-fixture-session","service":null,"project":null,"project_scope":null,"scopes":["person","settings"],"cut":null,"member_kind":"full","sign_in_required":false,"admin":false}
+-- refused.route --
+[{"status":401,"body_file":"refused.json","headers":{"Content-Type":["application/problem+json"]}}]
+-- refused.json --
+{"status":401,"code":"NO_CREDENTIAL","detail":"A credential is required."}

@@ -1,8 +1,16 @@
 import type { Dirent } from "node:fs";
-import { readdir, readFile } from "node:fs/promises";
+import { readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { isHttpUrl } from "@legion/contracts/log-text";
 import { withoutTrailingSlashes } from "@legion/contracts/trailing-slash";
+import {
+  FILE_MOST_BYTES,
+  FileTooLargeError,
+  fileReadCause,
+  fileReadReason,
+  NotARegularFileError,
+  readBoundedFile,
+} from "./bounded-file";
 import { messageOf, readErrorCode, SettingError } from "./error-text";
 import { PERSON_ADDRESS } from "./refusal-text";
 import { readSettingsFile, SETTINGS_FILE_SHOWN } from "./settings-file";
@@ -13,6 +21,7 @@ export const PERSON_TRADE_VAR = "PERSON_SIGNIN_TRADE";
 export const SIGNIN_ISSUER_VAR = "AGENT_SECRETS_SIGNIN_ISSUER";
 export const SIGNIN_CLIENT_ID_VAR = "AGENT_SECRETS_SIGNIN_CLIENT_ID";
 export const SIGNIN_CLIENT_SECRET_FILE_VAR = "AGENT_SECRETS_SIGNIN_CLIENT_SECRET_FILE";
+const SIGNIN_STORE_NAMED = `the sign-in store (${SIGNIN_DIR_VAR}, or $XDG_STATE_HOME/agent-secrets/signins where it is unset)`;
 export const DEFAULT_SIGNIN_ISSUER = "https://accounts.google.com";
 export const SIGNIN_COMMAND = "agent-secrets login";
 
@@ -62,8 +71,20 @@ export function signInDirectory(env: Environment): string {
 async function readSignIn(path: string): Promise<SignInRecord> {
   let text: string;
   try {
-    text = await readFile(path, "utf8");
+    text = (await readBoundedFile(path)).toString("utf8");
   } catch (error) {
+    if (error instanceof NotARegularFileError || readErrorCode(error) === "EISDIR") {
+      throw new Error(
+        `a sign-in in ${SIGNIN_STORE_NAMED} is not a regular file`,
+        fileReadCause(error)
+      );
+    }
+    if (error instanceof FileTooLargeError) {
+      throw new Error(
+        `a sign-in in ${SIGNIN_STORE_NAMED} is over ${FILE_MOST_BYTES} bytes, many times a sign-in's size`,
+        { cause: error }
+      );
+    }
     throw new Error(`read the sign-in at ${path}: ${messageOf(error)}`, { cause: error });
   }
   let parsed: unknown;
@@ -193,8 +214,8 @@ async function signInSettings(
 }
 
 export class SignInClientError extends SettingError {
-  constructor(message: string) {
-    super(message);
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
     this.name = "SignInClientError";
   }
 }
@@ -209,10 +230,11 @@ export async function signInFlow(env: Environment): Promise<SignInFlow | undefin
   }
   let secret: string;
   try {
-    secret = await readFile(secretFile, "utf8");
+    secret = (await readBoundedFile(secretFile)).toString("utf8");
   } catch (error) {
     throw new SignInClientError(
-      `read the sign-in client's secret: ${SIGNIN_CLIENT_SECRET_FILE_VAR} names a file that could not be read (${readErrorCode(error)})`
+      `read the sign-in client's secret: ${SIGNIN_CLIENT_SECRET_FILE_VAR} names a file that could not be read (${fileReadReason(error)})`,
+      fileReadCause(error)
     );
   }
   if (issuer !== "" && !isHttpUrl(issuer))

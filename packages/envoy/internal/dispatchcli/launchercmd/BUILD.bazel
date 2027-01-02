@@ -1,0 +1,57 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "launchercmd",
+    srcs = [
+        "add.go",
+        "agent_view.go",
+        "agent_view_run.go",
+        "frame.go",
+        "issue_close.go",
+        "issue_close_run.go",
+        "migration.go",
+        "plan_register.go",
+        "plan_register_run.go",
+        "report.go",
+        "report_run.go",
+        "run.go",
+        "task_report.go",
+        "task_report_run.go",
+        "task_start.go",
+        "task_start_run.go",
+        "task_take.go",
+        "task_take_run.go",
+        "task_wait.go",
+        "task_wait_run.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatchcli/launchercmd",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clikit",
+        "//packages/envoy/dispatchlauncher",
+        "//packages/envoy/internal/dispatchdaemon",
+        "//packages/envoy/launcherwire",
+        "@com_github_spf13_cobra//:cobra",
+    ],
+)
+
+go_test(
+    name = "launchercmd_test",
+    srcs = [
+        "fixtures_test.go",
+        "migration_test.go",
+        "script_test.go",
+    ],
+    data = glob(["testdata/**"]),
+    embed = [":launchercmd"],
+    deps = [
+        "//packages/envoy/clikit",
+        "//packages/envoy/clitest",
+        "//packages/envoy/dispatchlauncher",
+        "//packages/envoy/launcherwire",
+        "//packages/envoy/requestproof",
+        "@com_github_google_uuid//:uuid",
+        "@com_github_rogpeppe_go_internal//testscript",
+        "@com_github_spf13_cobra//:cobra",
+    ],
+)

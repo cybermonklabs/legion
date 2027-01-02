@@ -1,9 +1,11 @@
 package model
 
 import (
+	wiredoc "github.com/sjawhar/envoy/dispatchwire/documents"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 )
 
@@ -11,19 +13,15 @@ import (
 // file an agent's conversation owns (SessionID set; IssueKey nil and Project empty, its RefKey
 // `agent/<session id>/<slug>`).
 type Artifact struct {
-	ID        string            `json:"id"`
+	documents.ArtifactLookup
 	IssueKey  *string           `json:"issue_key"`
 	Project   string            `json:"project"`
 	SessionID *string           `json:"session_id"`
 	RefKey    string            `json:"ref_key"`
-	Slug      string            `json:"slug"`
-	Name      string            `json:"name"`
 	Kind      string            `json:"kind"`
-	Primary   bool              `json:"primary"`
 	Role      string            `json:"role,omitempty"`
 	CreatedBy Actor             `json:"created_by"`
 	CreatedAt time.Time         `json:"created_at"`
-	DeletedAt *time.Time        `json:"deleted_at,omitempty"`
 	DeletedBy *Actor            `json:"deleted_by,omitempty"`
 	Retired   bool              `json:"-"`
 	Versions  []Version         `json:"versions"`
@@ -106,32 +104,10 @@ const DocumentRetiredEventType = "document.retired"
 // them; a block of no declared type carries none. Embedding is where meaning search stands on
 // the block (BlockEmbedded, BlockEmbeddingPending, BlockNotEmbedded), which the blocks route
 // sets and nothing that only indexes blocks does.
-type ArtifactBlock struct {
-	ID            string                          `json:"id"`
-	BlockID       string                          `json:"block_id,omitempty"`
-	Type          string                          `json:"type"`
-	From          int                             `json:"from"`
-	To            int                             `json:"to"`
-	Token         string                          `json:"token"`
-	References    BlockReferences                 `json:"references"`
-	Attributes    []blockwire.BlockAttributeValue `json:"attributes,omitempty"`
-	Table         *BlockTable                     `json:"table,omitempty"`
-	Embedding     string                          `json:"embedding,omitempty"`
-	DescendantIDs []string                        `json:"-"`
-}
+type ArtifactBlock = wiredoc.ArtifactBlock[BlockReferences, blockwire.BlockAttributeValue, BlockTable]
 
 // Version is an immutable artifact version.
-type Version struct {
-	Number    int       `json:"number"`
-	Named     bool      `json:"named"`
-	Summary   *string   `json:"summary"`
-	Authors   []Actor   `json:"authors"`
-	CreatedAt time.Time `json:"created_at"`
-	Size      *int      `json:"size,omitempty"`
-	MIME      *string   `json:"mime,omitempty"`
-	SHA256    *string   `json:"sha256,omitempty"`
-	Token     *string   `json:"token,omitempty"`
-}
+type Version = wiredoc.Version[Actor]
 
 // StateFileTokens sets each version's Token from its SHA256 where kind, the artifact's, is a
 // file or an image, for versions read from their rows. A document's versions get none whatever

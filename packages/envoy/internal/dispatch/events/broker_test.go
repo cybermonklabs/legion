@@ -16,6 +16,7 @@ import (
 	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 
+	documentwire "github.com/sjawhar/envoy/dispatchwire/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -1347,7 +1348,7 @@ func TestOwnerRunsWriteWhatOneAppendAtATimeWrites(t *testing.T) {
 			model.HandoffRecorded.New(carrier, carrier.Actor, model.HandoffRecordedEventPayload{Phase: "second"}),
 			model.StepRecorded.New(carrier, carrier.Actor, model.StepRecordedEventPayload{Changed: []string{"third"}}),
 			model.ArtifactRenamed.New(artifact, artifact.Actor, model.ArtifactRenamedEventPayload{PreviousName: "fourth"}),
-			model.ArtifactRemoved.New(artifact, artifact.Actor, model.ArtifactRemovalEventPayload{Artifact: model.Artifact{Name: "fifth"}}),
+			model.ArtifactRemoved.New(artifact, artifact.Actor, model.ArtifactRemovalEventPayload{Artifact: model.Artifact{ArtifactLookup: documentwire.ArtifactLookup{Name: "fifth"}}}),
 			carrier, model.IssueDeployed.New(carrier, carrier.Actor, model.IssueDeployedEventPayload{Repo: "sixth"}),
 			withdrawn, model.HandoffRecorded.New(withdrawn, withdrawn.Actor, model.HandoffRecordedEventPayload{Phase: "seventh"}), withdrawn,
 			model.SpecSourceUpdated.New(project, project.Actor, model.SpecSourceEventPayload{Deleted: true}),

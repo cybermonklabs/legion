@@ -47,6 +47,7 @@ const (
 const (
 	leaseLength    = 15 * time.Minute
 	credentialLife = time.Hour
+	brokerRefusal  = "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. The subject token was refused: exchange: "
 )
 
 type Request struct {
@@ -427,10 +428,10 @@ func (r *Rig) serveTrade(w http.ResponseWriter, req *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": "not a Google identity token for the exchange audience"})
 		return
 	case !listed:
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_grant", "error_description": "no entry lists the Google account " + account})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": brokerRefusal + "no entry lists this identity: no entry lists the Google account " + account + "."})
 		return
 	case req.PostForm.Get("session") == "":
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": account + " is listed with no session of its own, so the request names one"})
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid_request", "error_description": brokerRefusal + "the request names no session and the entry fixes none: " + account + " is listed with no session of its own, so the request names one."})
 		return
 	}
 	r.mu.Lock()

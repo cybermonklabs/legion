@@ -1,0 +1,35 @@
+env TEST_NO_FRAME_READS=1
+dispatch-exit 0 help --all --json
+stdout '"report"'
+stdout '"take"'
+stdout '"wait"'
+dispatch-exit 0 agent view --help
+stdout 'agent view'
+dispatch-exit 0 task start --help
+stdout 'task start'
+dispatch-exit 0 task wait --help
+stdout 'task wait'
+dispatch-exit 0 task report --help
+stdout 'task report'
+dispatch-exit 0 report --help
+stdout 'report'
+dispatch-exit 0 task take --help
+stdout 'task take'
+dispatch-exit 0 plan register --help
+stdout 'plan register'
+dispatch-exit 0 issue close --help
+stdout 'issue close'
+dispatch-exit 2 task star
+stderr 'Did you mean'
+stderr 'start'
+dispatch-exit 2 agent view --missing
+stderr 'Unknown flag --missing'
+dispatch-exit 2 agent view --fields invalid
+stderr 'not in the output schema'
+! stdout .
+dispatch-exit 0 completion bash
+stdout '__start_dispatch'
+dispatch-exit 0 __complete task 'st'
+stdout '^start'
+fixture-counts 0 0 0 0 0
+! exists operations.log
