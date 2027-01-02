@@ -415,8 +415,12 @@ func TestTheKeyCountSaysWhatRepairsAWrongKey(t *testing.T) {
 				"key-fill count: 3 of 3 tables read, 5 rows\nkey-fill count: wrong or unfinished keys in 1 of 3 tables, comment_deliveries: somebody has to look at them\n"},
 		{[]store.KeyCount{{Table: "events", Expected: 1000000}, {Table: "messages", Rows: 499, Expected: 1000}, {Table: "asks", Rows: 500, Expected: 1000}, {Table: "comments", Rows: 2002, Expected: 1000}}, nil, 1, "key-fill count: 5 of 5 tables read, 3006 rows\n" +
 			"key-fill count: the count is not complete: it read less than half of the rows that PostgreSQL expects in events, messages. Either it has missed rows, or the estimate is old: count again once PostgreSQL has analyzed them\n"},
-		{[]store.KeyCount{{Table: "messages", Unjudged: 7}}, nil, 0, "key-fill count: nobody knows who wrote it, so it stands in no project: 7 in table messages\n" +
-			"key-fill count: 2 of 2 tables read, 5 rows\nkey-fill count: no wrong key in 2 tables\n"},
+		{[]store.KeyCount{{Table: "messages", Unjudged: 7, SomeUnjudged: []string{"id = 'c'"}}}, nil, 0, "key-fill count: nobody knows who wrote it, so it stands in no project: 7 in table messages\n" +
+			"key-fill count: some of the rows of messages that nothing can judge: id = 'c'\n" +
+			"key-fill count: 2 of 2 tables read, 5 rows\nkey-fill count: no key that is known to be wrong in 2 tables, and 7 rows that somebody has to look at\n"},
+		{[]store.KeyCount{{Table: "search_records", Rows: 2, Unsure: 2, SomeUnjudged: []string{"id = 'a'", "id = 'b'"}}}, nil, 0, "key-fill count: a search of an agent without a project that has one now, and nothing tells whether it had it then: somebody has to look at them: 2 in table search_records\n" +
+			"key-fill count: some of the rows of search_records that nothing can judge: id = 'a'; id = 'b'\n" +
+			"key-fill count: 2 of 2 tables read, 7 rows\nkey-fill count: no key that is known to be wrong in 2 tables, and 2 rows that somebody has to look at\n"},
 		{[]store.KeyCount{{Table: "comments", Elsewhere: 1}, {Table: "messages", Differs: 1}}, nil, 1, "key-fill count: 3 of 3 tables read, 5 rows\n" +
 			"key-fill count: wrong or unfinished keys in 2 of 3 tables, comments, messages: somebody has to look at them\n"},
 		{nil, []string{"graph_nodes", "graph_tuples"}, 1, "key-fill count: 1 of 3 tables read, 5 rows\n" + notComplete},

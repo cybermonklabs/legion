@@ -19,25 +19,28 @@ import (
 )
 
 // KeyCount says how many rows of a table hold a wrong key or no complete one. Each of the numbers has to be 0 but Unjudged,
-// Strict and Follows, which are for a person to read (Wrong). Astray, Open, Strict and Follows compare a row with those that it
-// was made from (keyCountSources). Some holds the conditions that find a few wrong rows again, for KeyRepair: of the rows of
-// Behind only those of a step that the repair does too (keyFill.restamps).
+// Strict, Unsure and Follows, which are for a person to read (Wrong). Astray, Open, Strict, Unsure and Follows compare a row
+// with those that it was made from (keyCountSources). Some holds the conditions that find a few wrong rows again, for
+// KeyRepair: of the rows of Behind only those of a step that the repair does too (keyFill.restamps). SomeUnjudged does so for
+// the rows that nothing can judge, those of Unjudged and Unsure.
 type KeyCount struct {
-	Table      string
-	Rows       int64
-	Expected   int64
-	Unfinished int64
-	Differs    int64
-	Elsewhere  int64
-	Unjudged   int64
-	Astray     int64
-	Open       int64
-	Strict     int64
-	Follows    int64
-	Some       []string
-	Behind     int64
-	Repeated   int
-	Took       time.Duration
+	Table        string
+	Rows         int64
+	Expected     int64
+	Unfinished   int64
+	Differs      int64
+	Elsewhere    int64
+	Unjudged     int64
+	Astray       int64
+	Open         int64
+	Strict       int64
+	Unsure       int64
+	Follows      int64
+	Some         []string
+	SomeUnjudged []string
+	Behind       int64
+	Repeated     int
+	Took         time.Duration
 }
 
 // Wrong says whether the table holds a wrong key or an unfinished row. A row whose writer nobody knows is neither while it stands in
@@ -164,18 +167,20 @@ func keyCountSQL(name, relation, finds, also string) (string, error) {
 	count(*) filter (where judged.astray and not judged.follows),
 	count(*) filter (where judged.open),
 	count(*) filter (where judged.strict and (not judged.astray or judged.follows)),
+	count(*) filter (where judged.unsure),
 	count(*) filter (where judged.follows),
-	(array_agg(%s) filter (where judged.unfinished or source.owed or judged.elsewhere or judged.astray and not judged.follows or judged.open))[1:%d]%s
+	(array_agg(%[1]s) filter (where judged.unfinished or source.owed or judged.elsewhere or judged.astray and not judged.follows or judged.open))[1:%[2]d],
+	(array_agg(%[1]s) filter (where judged.unsure or source.writer_decides and source.writer_origin = 'unknown' and source.row_project is null))[1:%[2]d]%[3]s
 from %s t
 cross join lateral (select (%s) is true as complete, (%s) is true as owed, (%s)::boolean as writer_decides, (%s)::text as writer_project, (%s)::text as row_project,
 	(%s)::text as writer_origin, (%s)::text as recipient_project, (%s)::text as recipient_now, (%s)::text as agent_project offset 0) source%s
 cross join lateral (select compared.*, compared.astray and (%s) is true as follows,
 	(not source.complete or source.writer_decides is null) and not source.owed as unfinished,
 	source.writer_decides and (`+keyCountElsewhere+` or source.row_project is null and (source.recipient_now is not null or compared.another_owner)) or compared.baseless as elsewhere from (select source.complete and not source.owed and (%s) is true as astray, source.complete and not source.owed and (%s) is true as open,
-	source.complete and not source.owed and (%s) is true as strict, source.complete and (%s) is true as baseless,
+	source.complete and not source.owed and (%s) is true as strict, source.complete and not source.owed and (%s) is true as unsure, source.complete and (%s) is true as baseless,
 	source.writer_decides and source.row_project is null and (%s) is true as another_owner offset 0) compared offset 0) judged`,
 		finds, keyCountShown, also, relation, keys.Complete, owed, placement.WriterDecides, placement.WriterProject, placement.RowProject, placement.WriterOrigin, placement.RecipientProject, recipient, keyCountAgentProject(name),
-		sources.From, sources.Follows, sources.Astray, sources.Open, sources.Strict, sources.Baseless, RowSecurityClasses.ownerOfWriter(name)), nil
+		sources.From, sources.Follows, sources.Astray, sources.Open, sources.Strict, sources.Unsure, sources.Baseless, RowSecurityClasses.ownerOfWriter(name)), nil
 }
 
 func keyCountAgentProject(name string) string {
@@ -546,13 +551,14 @@ func (count *KeyCount) add(ctx context.Context, conn *pgx.Conn, limit time.Durat
 	if err := limitStatement(ctx, conn, limit); err != nil {
 		return err
 	}
-	var rows, unfinished, differs, elsewhere, unjudged, astray, open, strict, follows int64
-	var some []string
-	if err := conn.QueryRow(ctx, statement, args...).Scan(append([]any{&rows, &unfinished, &differs, &elsewhere, &unjudged, &astray, &open, &strict, &follows, &some}, also...)...); err != nil {
+	var rows, unfinished, differs, elsewhere, unjudged, astray, open, strict, unsure, follows int64
+	var some, someUnjudged []string
+	if err := conn.QueryRow(ctx, statement, args...).Scan(append([]any{&rows, &unfinished, &differs, &elsewhere, &unjudged, &astray, &open, &strict, &unsure, &follows, &some, &someUnjudged}, also...)...); err != nil {
 		return err
 	}
 	count.Astray, count.Open, count.Strict, count.Follows = count.Astray+astray, count.Open+open, count.Strict+strict, count.Follows+follows
 	count.show(some)
+	count.Unsure, count.SomeUnjudged = count.Unsure+unsure, append(count.SomeUnjudged, someUnjudged[:min(len(someUnjudged), keyCountShown-len(count.SomeUnjudged))]...)
 	count.Rows, count.Unfinished = count.Rows+rows, count.Unfinished+unfinished
 	count.Differs, count.Elsewhere, count.Unjudged = count.Differs+differs, count.Elsewhere+elsewhere, count.Unjudged+unjudged
 	return nil

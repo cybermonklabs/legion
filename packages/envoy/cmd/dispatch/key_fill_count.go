@@ -214,10 +214,10 @@ func expectedRows(count store.KeyCount) string {
 }
 
 func reportKeyCounts(counts []store.KeyCount, uncounted []string, stdout io.Writer) int {
-	var rows int64
+	var rows, unjudged int64
 	var wrong, behind, few []string
 	for _, count := range counts {
-		rows += count.Rows
+		rows, unjudged = rows+count.Rows, unjudged+count.Unjudged+count.Unsure
 		if count.Unfinished != 0 {
 			fmt.Fprintf(stdout, "key-fill count: left unfinished by the fill: %d in table %s\n", count.Unfinished, count.Table)
 		}
@@ -231,11 +231,15 @@ func reportKeyCounts(counts []store.KeyCount, uncounted []string, stdout io.Writ
 			{count.Astray, "in another project, or with another owner or reader, than the row that it was made from"},
 			{count.Open, "without a second project or owner of the row that it was made from, so more people read it"},
 			{count.Strict, "with a second project too many, or without a reader of the row that it was made from, so fewer people read it, and that is not wrong"},
+			{count.Unsure, "a search of an agent without a project that has one now, and nothing tells whether it had it then: somebody has to look at them"},
 			{count.Follows, "made from an older version of a file in an agent's conversation, and in the project that the file had then, which is right"},
 		} {
 			if kind.rows != 0 {
 				fmt.Fprintf(stdout, "key-fill count: %s: %d in table %s\n", kind.says, kind.rows, count.Table)
 			}
+		}
+		if len(count.SomeUnjudged) != 0 {
+			fmt.Fprintf(stdout, "key-fill count: some of the rows of %s that nothing can judge: %s\n", count.Table, strings.Join(count.SomeUnjudged, "; "))
 		}
 		if len(count.Some) != 0 {
 			fmt.Fprintf(stdout, "key-fill count: some of the wrong rows of %s: %s\n", count.Table, strings.Join(count.Some, "; "))
@@ -268,6 +272,10 @@ func reportKeyCounts(counts []store.KeyCount, uncounted []string, stdout io.Writ
 	}
 	if len(wrong)+len(uncounted)+len(few) != 0 {
 		return 1
+	}
+	if unjudged != 0 {
+		fmt.Fprintf(stdout, "key-fill count: no key that is known to be wrong in %d tables, and %d rows that somebody has to look at\n", len(counts), unjudged)
+		return 0
 	}
 	fmt.Fprintf(stdout, "key-fill count: no wrong key in %d tables\n", len(counts))
 	return 0

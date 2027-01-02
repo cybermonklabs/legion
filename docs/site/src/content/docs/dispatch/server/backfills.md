@@ -168,6 +168,7 @@ Six numbers of each table have to be 0:
 - The rows in another project than the row that they were made from, or with another owner or reader: an event, a delivery, an older text or a document's update keeps the keys of its source as a copy.
   No statement of the server moves a source to another project, except that a file in an agent's conversation follows its newest version, so a difference is wrong, also where somebody moved an item by hand.
   An issue has to stand in the project that its key begins with.
+  A row that only names an issue, such as a check for near copies, has to stand in the project of that issue.
 
 - The rows that lack a second project or owner of their source, such as the project of a quoted message.
   More people can read them than their source.
@@ -181,21 +182,32 @@ Below them it prints a statement that gives these rows the keys of their sources
 To put such rows right:
 
 1. Look at why they differ, and correct the source where that is the wrong one.
+   A message that went to its recipient's project because nobody knew its writer then goes to its writer's project by the repair, as a new message would.
 
 2. Run the printed statement as the tables' owner.
-   It is one `do` block for all tables but those of an issue, where it is an `update`.
+   It is one `do` block, or one `update` for `issues` and for a table whose rows take their project from no other row.
    Run it whole and never its parts one by one: it switches the trigger that keeps the stored keys off and on again, and its lock keeps every other save waiting until it has ended.
    A part of its own would switch the trigger off for everybody.
 
 3. Count again, because the count shows no more than five rows of each table, and a copy can only be right once its source is.
 
-A table without a printed statement says by itself which project its rows belong to, so nothing in the database can tell what is right there.
+Some wrong rows come without a printed statement:
 
-Three numbers do not change how the count ends:
+- Those that only `envoy-dispatch key-fill begin-again` repairs, such as an agent's session in `agent_sessions` whose project an older server did not store.
+  The count says so in a line of its own.
+
+- Those of a table whose rows say by themselves which project they belong to, so nothing in the database can tell what is right there.
+
+Four numbers do not change how the count ends.
+Nothing can judge the rows of the first two, so the count shows up to five of each table for you to look at, and the last line says how many there are:
 
 - The rows that stand in no project and whose writer nobody knows, such as the title of a session without its entry in `events`.
   Expect 0 there, or a few old rows.
   If there are more, something writes rows without naming their writer: find out what, before the first private project.
+
+- The searches of an agent without a project that has one now (`search_records`).
+  Such a search is right if the agent got its project only later, and nothing stored tells when that was, so look at each.
+  If the agent had its project at `searched_at`, set `maker_project_key` to it.
 
 - The rows that fewer people can read than their source, because they have a second project too many or lack a reader that the source got later.
   In three tables this is how it should be, so expect many there: a run keeps each project that it was told of (`going_runs`), and a failed delivery also carries the project of the agent that wrote its reason (`comment_deliveries` and `message_deliveries`).
@@ -208,8 +220,8 @@ The last lines say how the count ended, and `N of M tables read` has to name the
 
 | Exit code | Meaning |
 | --- | --- |
-| 0 | No key is wrong. This is one of the conditions for `envoy-dispatch row-security on`, which `envoy-dispatch row-security status` lists for a person to check. |
-| 1 | A key is wrong, a row is not complete, or the count is not: a table could not be read, it had less than half of the rows that PostgreSQL expects (asked only where that is 1,000 or more), or the program does not judge one that has a column for a key yet. The count names it. |
+| 0 | No key is known to be wrong, which is not always nothing to look at: rows that nothing can judge end with 0 too. The last line gives their number, and the lines above show up to five of each table. 0 is one of the conditions for `envoy-dispatch row-security on`, which `envoy-dispatch row-security status` lists for a person to check. |
+| 1 | A key is wrong, a row is not complete, or the count is not: a table could not be read, it had less than half of the rows that PostgreSQL expects (asked only where that is 1,000 or more), or the program does not judge one that has a column for a key yet. Also a replica that is still behind after 15 minutes, and a database in which no server is registered. The count names it. |
 | 4 | Something is in the way: a server of another build, a migration, a lock, a step of the fill that is left, or a pause. |
 
 What to do next:
@@ -226,7 +238,8 @@ What to do next:
   A pause does not pass by itself: set `paused = false` in `key_fill_control` first.
 
 Every count ends with 1 until a release judges the last tables, the graph's among them.
-The key fill leaves `search_items` out, so the count names its rows as unfinished until a release takes the key columns of that table away, and such a line is no fault.
+In production the step of `search_items` is closed by hand before the fill begins, so the count names that table's rows as unfinished there until a release takes its key columns away, and such a line is no fault.
+Everywhere else the fill walks that table like the others.
 A table that the database no longer has is passed over, and a line says so.
 A table whose keys come from one that is gone ends the count with 1, because nobody can judge its rows.
 
