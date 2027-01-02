@@ -227,6 +227,7 @@
 ["TestAWriterGenerationIsRefusedUnlessYamaForbidsTracingTheAgent"]	300
 ["TestAZombieOfThePodIsNoRefusal"]	300
 ["TestAdminSignerHelper"]	300
+["TestAnActorLauncherRunWithDockerServesADockerd"]	300
 ["TestAnAgeAMinutePastTheGreatestIsRefusedAndSweepsNothing"]	300
 ["TestAnAgeThatCannotBeReadIsLoggedAtASizeItsDepthDoesNotSet"]	300
 ["TestAnAgeThatCannotBeReadIsLoggedWithTheRoleChosenNameQuoted"]	300
@@ -280,7 +281,9 @@
 ["TestControllerPodMemoryGuardTurnsOffOnAnAcknowledgementWithNoSettings"]	300
 ["TestControllerPodMemoryGuardTurnsOffWhereItCannotReadThePod"]	300
 ["TestDirectoriesReadInPartAreBoundedInTheReportAndTheLog"]	300
+["TestDockerdRunsWithNoneOfTheLaunchersRootlesskitSettings"]	300
 ["TestDockerdSeesNothingThatEveryRolesCoverHides"]	300
+["TestDockerdsInitStopsWhenWhatStartedItHasEnded"]	300
 ["TestEachRecoveryStartsAChainThatCanRiseAgain"]	300
 ["TestEachSizeCarriesItsTwoAgeSplits"]	300
 ["TestEveryGenerationIsToldTheDSNItsOwnLauncherServes"]	300
@@ -343,6 +346,7 @@
 ["TestMicroVMRoleStageHelper"]	300
 ["TestMountOptionsReadsTheTypeAndSuperOptionsOfTheMountAtAPath"]	300
 ["TestNoDockerdStartsUntilWhatTheLastOneLeftIsEnded"]	300
+["TestNoSecondDockerdStartsWhileAProcessOfTheLastOneLives"]	300
 ["TestNoSecondWalkIsMadeInsideTheHour"]	300
 ["TestNoSweepStartsWhileOneRunsAndTheNextReadingIsAnIntervalAfterItEnds"]	300
 ["TestNoTrimmerRunsWithoutSettingsOrInTheControllersPod"]	300
@@ -472,6 +476,7 @@
 ["TestTheLauncherReadsTheWorkspaceItRunsIn"]	300
 ["TestTheLauncherServesTheTestDatabaseBeforeAnyRoleAndKeepsAsking"]	300
 ["TestTheLauncherStartsNoDockerdWhileWhatAnEarlierOneLeftCannotBeCleared"]	300
+["TestTheLauncherTakesNoLinkOrPipeForRootlesskitsChild"]	300
 ["TestTheLauncherTakesTheWorkspaceFromItsWorkingDirectory"]	300
 ["TestTheLaunchersFirstPassKeepsEveryLockWhileAGitItCannotReadRuns"]	300
 ["TestTheLaunchersMetadataExchangeRecordsATLSHandshakeTimeout"]	300

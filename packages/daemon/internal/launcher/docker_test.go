@@ -92,7 +92,16 @@ func fakeDockerd() {
 	if _, err := os.Stat(record + ".foreign"); err == nil {
 		child = os.Getppid()
 	}
-	if err := os.WriteFile(filepath.Join(state, "child_pid"), []byte(strconv.Itoa(child)), 0o644); err != nil {
+	childFile := filepath.Join(state, "child_pid")
+	var made error
+	if target, err := os.ReadFile(record + ".link"); err == nil {
+		made = os.Symlink(string(target), childFile)
+	} else if _, err := os.Stat(record + ".fifo"); err == nil {
+		made = unix.Mkfifo(childFile, 0o600)
+	} else {
+		made = os.WriteFile(childFile, []byte(strconv.Itoa(child)), 0o644)
+	}
+	if made != nil {
 		os.Exit(4)
 	}
 	if os.Remove(record+".mute") == nil {
@@ -210,6 +219,23 @@ func (r *dockerRig) served(t *testing.T, count int) {
 	}
 }
 
+func (r *dockerRig) answers(t *testing.T) {
+	t.Helper()
+	sock := filepath.Join(r.dir, dockerSocketName)
+	client := &http.Client{Timeout: time.Second, Transport: &http.Transport{
+		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", sock)
+		},
+	}}
+	defer client.CloseIdleConnections()
+	if !testwait.Holds(waitBound(t), 10*time.Millisecond, func() bool {
+		answer, err := dockerPing(context.Background(), client)
+		return err == nil && answer == "OK"
+	}) {
+		t.Fatalf("no dockerd answers GET /_ping at %s; it started %d times; the log:\n%s", sock, r.startCount(), r.log.String())
+	}
+}
+
 func touch(t *testing.T, path string) {
 	t.Helper()
 	if err := os.WriteFile(path, nil, 0o600); err != nil {
@@ -219,9 +245,9 @@ func touch(t *testing.T, path string) {
 
 // dockerd starts only once the issue volume is mounted, and then through dockerd-rootless.sh, whose
 // child runs this binary's dockerd subcommand (DOCKERD) over the cover every role's namespace is
-// built over, then dockerd with its data root on that volume and the image's daemon.json; HOME is
-// the image's home, XDG_RUNTIME_DIR the docker directory, and rootlesskit's state is there too.
-// The control is the wait itself: while the volume is not mounted no dockerd starts.
+// built over and the issue volume's reviews directory, then dockerd with its data root on that volume
+// and the image's daemon.json; HOME is the image's home, XDG_RUNTIME_DIR the docker directory, and
+// rootlesskit's state is there too. The control is the wait itself: no dockerd starts before it.
 func TestTheActorsDockerdStartsWithItsDataRootOnTheIssueVolumeOnceItIsMounted(t *testing.T) {
 	t.Parallel()
 	self, err := os.Executable()
@@ -229,6 +255,7 @@ func TestTheActorsDockerdStartsWithItsDataRootOnTheIssueVolumeOnceItIsMounted(t 
 		t.Fatal(err)
 	}
 	r := newDockerRig(t)
+	r.cfg.Workspace = filepath.Join(r.root, "state", "workspaces", "acme", "widgets", "acme-1")
 	r.mounted.Store(false)
 	r.serve(t)
 	r.said(t, "launcher: docker: dockerd waits until the issue volume is mounted at "+VolumeRoot)
@@ -250,11 +277,15 @@ func TestTheActorsDockerdStartsWithItsDataRootOnTheIssueVolumeOnceItIsMounted(t 
 	flags := flag.NewFlagSet("launcher "+DockerdSubcommand, flag.ContinueOnError)
 	flags.SetOutput(io.Discard)
 	read := RoleCoverFlags(flags)
+	reviews := flags.String(DockerdReviewsFlag, "", "")
 	if err := flags.Parse(start.Args[2 : len(start.Args)-len(dockerd)]); err != nil || flags.NArg() != 0 {
 		t.Fatalf("the cover's flags %q are refused or leave %q: %v", start.Args[2:len(start.Args)-len(dockerd)], flags.Args(), err)
 	}
 	if got, roles := read(), r.cfg.cover(); got != roles {
 		t.Errorf("dockerd's start covers %+v, want the cover every role's namespace is built over, %+v", got, roles)
+	}
+	if want := filepath.Join(r.root, "state", "reviews"); *reviews != want {
+		t.Errorf("dockerd's start covers the reviews directory %q, want the issue volume's %q, which every role's start covers", *reviews, want)
 	}
 	if start.Dockerd != self || start.Child != "" {
 		t.Errorf("dockerd-rootless.sh ran with DOCKERD=%q and %s=%q, want DOCKERD this binary %s and no child marker", start.Dockerd, dockerChildVariable, start.Child, self)
@@ -366,6 +397,41 @@ func TestTheLauncherHoldsNoNamespaceOfAProcessThatIsNoChildOfRootlesskit(t *test
 	r.served(t, 1)
 	starts := r.starts(t)
 	r.said(t, fmt.Sprintf("rootlesskit's child %d is no child of rootlesskit %d", os.Getpid(), starts[0].PID))
+}
+
+// rootlesskit's child_pid lies where a role, or a container it runs, can put a link to a file that
+// only the launcher reads, or a pipe. The launcher takes neither as rootlesskit's child, quotes
+// nothing it read, and still serves dockerd: a read that followed the link would log the file, and
+// one that opened the pipe would wait until the actor stopped.
+func TestTheLauncherTakesNoLinkOrPipeForRootlesskitsChild(t *testing.T) {
+	t.Parallel()
+	secret := "a sibling role's token " + strconv.FormatInt(time.Now().UnixNano(), 10)
+	for _, tc := range []struct{ name, marker, says string }{
+		{"a link", ".link", "too many levels of symbolic links"},
+		{"a pipe", ".fifo", "rootlesskit's child file is no regular file"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			r := newDockerRig(t)
+			target := filepath.Join(t.TempDir(), "token")
+			if err := os.WriteFile(target, []byte(secret), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var body []byte
+			if tc.marker == ".link" {
+				body = []byte(target)
+			}
+			if err := os.WriteFile(r.record+tc.marker, body, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			r.serve(t)
+			r.served(t, 1)
+			r.said(t, tc.says)
+			if strings.Contains(r.log.String(), secret) {
+				t.Errorf("the launcher's log quotes the file rootlesskit's child_pid links to; the log:\n%s", r.log.String())
+			}
+		})
+	}
 }
 
 // The launcher holds rootlesskit's user namespace while dockerd still lives, even one that never
@@ -487,6 +553,56 @@ func TestEveryRoleIsToldTheActorsDockerSocket(t *testing.T) {
 	}
 }
 
+// The launcher's own environment may name rootlesskit's settings, which dockerd-rootless.sh takes
+// over the launcher's state directory and network, and this binary's init marker, which would skip
+// dockerd's own PID namespace. dockerd's environment carries none of them, only the launcher's own.
+func TestDockerdRunsWithNoneOfTheLaunchersRootlesskitSettings(t *testing.T) {
+	t.Parallel()
+	carried := []string{"PATH=/usr/bin", "LANG=C.UTF-8", dockerdInitVariable + "=1", "DOCKERD_ROOTLESS_ROOTLESSKIT_FLAGS=--version",
+		dockerStateVariable + "=/elsewhere", dockerChildVariable + "=1", "_DOCKERD_ROOTLESS_SELINUX=1", "ROOTLESSKIT_STATE_DIR=/elsewhere", dockerdVariable + "=/bin/false"}
+	env := dockerdEnv(carried, "/run/docker", "/usr/bin/legion")
+	for name, want := range map[string]string{"PATH": "/usr/bin:/usr/sbin:/sbin", "LANG": "C.UTF-8", "HOME": Home, "XDG_RUNTIME_DIR": "/run/docker",
+		dockerStateVariable: "/run/docker/" + dockerStateDirName, dockerdVariable: "/usr/bin/legion"} {
+		if got := shimwire.EnvValue(env, name); got != want {
+			t.Errorf("dockerd runs with %s=%q, want %q", name, got, want)
+		}
+	}
+	for _, name := range []string{dockerdInitVariable, "DOCKERD_ROOTLESS_ROOTLESSKIT_FLAGS", dockerChildVariable, "_DOCKERD_ROOTLESS_SELINUX", "ROOTLESSKIT_STATE_DIR"} {
+		if slices.ContainsFunc(env, func(entry string) bool { return strings.HasPrefix(entry, name+"=") }) {
+			t.Errorf("dockerd runs with %s from the launcher's environment: %q", name, env)
+		}
+	}
+}
+
+// An actor's launcher run with --docker serves its dockerd once the adoption names the issue's
+// workspace. The control is the same actor launcher run without the flag, which starts no dockerd.
+func TestAnActorLauncherRunWithDockerServesADockerd(t *testing.T) {
+	t.Parallel()
+	for _, docker := range []bool{false, true} {
+		r := newDockerRig(t)
+		ctx, cancel := context.WithCancel(testwait.Context(t))
+		a := startActorLauncher(t, ctx, shimwire.LauncherHelloAck{ActorFrames: true}, func(c *Config) {
+			c.Docker, c.roleFixedRoot, c.dockerProgram = docker, r.root, r.cfg.dockerProgram
+			c.dockerRestartDelay, c.volumeMounted = r.cfg.dockerRestartDelay, r.cfg.volumeMounted
+			c.Stdout, c.Stderr = r.log, r.log
+		})
+		received(ctx, t, a.daemon.hellos, a.done, "the actor hello")
+		received(ctx, t, a.daemon.hellos, a.done, "the controller's hello")
+		if docker {
+			r.answers(t)
+		} else {
+			time.Sleep(2 * dockerVolumePoll)
+			if n := r.startCount(); n != 0 {
+				t.Errorf("an actor launcher run without --docker started dockerd %d times; the log:\n%s", n, r.log.String())
+			}
+		}
+		cancel()
+		if err := <-a.done; err != nil && !errors.Is(err, context.Canceled) {
+			t.Errorf("Run (docker %t) = %v", docker, err)
+		}
+	}
+}
+
 type dockerdCoverPlan struct {
 	Cover     RoleCover
 	System    string
@@ -497,18 +613,22 @@ type dockerdCoverPlan struct {
 	Scratch   string
 	Bind      string
 	Covered   []string
+	Reviews   string
+	RunDir    string
+	Init      string
 	Control   bool
 }
 
 type dockerdCoverReport struct {
-	Args      []string `json:"args"`
-	Read      []string `json:"read"`
-	Workspace string   `json:"workspace"`
-	Revealed  []string `json:"revealed"`
-	Uncovered []string `json:"uncovered"`
-	BindErr   string   `json:"bindErr"`
-	Processes int      `json:"processes"`
-	Reached   []string `json:"reached"`
+	Args          []string `json:"args"`
+	Read          []string `json:"read"`
+	Workspace     string   `json:"workspace"`
+	Revealed      []string `json:"revealed"`
+	Uncovered     []string `json:"uncovered"`
+	BindErr       string   `json:"bindErr"`
+	Processes     int      `json:"processes"`
+	Reached       []string `json:"reached"`
+	RuntimeLocked bool     `json:"runtimeLocked"`
 }
 
 func readDockerdCoverPlan(variable string) dockerdCoverPlan {
@@ -545,6 +665,19 @@ func dockerdRootlesskitChild() {
 	}
 	child := exec.Command(self)
 	child.Env = append(shimwire.WithoutEnv(os.Environ(), dockerdRootlesskitEnv), dockerdCoverEnv+"="+os.Getenv(dockerdRootlesskitEnv))
+	if plan.Init != "" {
+		child.Env = append(child.Env, dockerdInitVariable+"=1")
+		child.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWPID | syscall.CLONE_NEWNS}
+	}
+	if plan.Init == "ended" {
+		read, write, err := os.Pipe()
+		if err != nil {
+			fmt.Println("rootlesskit's child:", err)
+			os.Exit(1)
+		}
+		_ = write.Close()
+		child.ExtraFiles = []*os.File{read}
+	}
 	child.Stdout, child.Stderr = os.Stdout, os.Stderr
 	if err := child.Run(); err != nil {
 		fmt.Println("rootlesskit's child:", err)
@@ -554,7 +687,7 @@ func dockerdRootlesskitChild() {
 
 func dockerdCover() {
 	plan := readDockerdCoverPlan(dockerdCoverEnv)
-	code, err := Dockerd(plan.Cover, plan.Argv)
+	code, err := Dockerd(plan.Cover, plan.Reviews, plan.Argv)
 	if err != nil {
 		fmt.Println(err)
 		os.Exit(1)
@@ -592,6 +725,10 @@ func probeDockerdView(plan dockerdCoverPlan) dockerdCoverReport {
 		if unix.Unmount(path, 0) == nil {
 			report.Uncovered = append(report.Uncovered, path)
 		}
+	}
+	if fd, err := unix.Open(plan.RunDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0); err == nil {
+		report.RuntimeLocked = errors.Is(unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB), unix.EWOULDBLOCK)
+		_ = unix.Close(fd)
 	}
 	proc := filepath.Join(plan.System, "proc")
 	var fs unix.Statfs_t
@@ -669,12 +806,22 @@ func newDockerdViewRig(t *testing.T) *dockerdViewRig {
 		Workspace: filepath.Join(dir, "workspaces", "acme", "widgets", "marker"),
 		Scratch:   dir,
 		Bind:      t.TempDir(),
+		Reviews:   filepath.Join(dir, "state", "reviews"),
+		RunDir:    t.TempDir(),
 	}}
 	for _, replaced := range cover.replaced() {
 		if replaced.kind != roleProc {
 			r.plan.Covered = append(r.plan.Covered, replaced.path)
 		}
 	}
+	r.plan.Covered = append(r.plan.Covered, r.plan.Reviews)
+	review := filepath.Join(r.plan.Reviews, "acme", "widgets", "acme-1", "marker")
+	mkdirFixture(t, filepath.Dir(review))
+	if err := os.WriteFile(review, []byte("a reviewer's clone"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r.plan.Baits = append(r.plan.Baits, review)
+	r.seen++
 	for what, baits := range plantReplacedBait(t, cover, system, time.Now()) {
 		for _, bait := range baits {
 			if body, err := os.ReadFile(bait.path); err != nil || string(body) != bait.content {
@@ -695,7 +842,18 @@ func newDockerdViewRig(t *testing.T) *dockerdViewRig {
 
 func (r *dockerdViewRig) run(t *testing.T, control bool) dockerdCoverReport {
 	t.Helper()
-	plan := r.plan
+	report, out, err := r.start(t, r.plan, control)
+	if err != nil {
+		t.Fatalf("rootlesskit's stand-in child (control %t): %v: %s", control, err, out)
+	}
+	if report == nil {
+		t.Fatalf("the probe (control %t) wrote no report: %s", control, out)
+	}
+	return *report
+}
+
+func (r *dockerdViewRig) start(t *testing.T, plan dockerdCoverPlan, control bool) (*dockerdCoverReport, []byte, error) {
+	t.Helper()
 	plan.Control = control
 	plan.Report = filepath.Join(t.TempDir(), "report.json")
 	encoded, err := json.Marshal(plan)
@@ -708,24 +866,25 @@ func (r *dockerdViewRig) run(t *testing.T, control bool) dockerdCoverReport {
 		t.Fatal(err)
 	}
 	helper := exec.CommandContext(testwait.Context(t), r.self)
-	helper.Env = append(os.Environ(), dockerdRootlesskitEnv+"="+string(encoded), dockerChildVariable+"=1", "PATH="+bin+":"+os.Getenv("PATH"))
+	helper.Env = append(os.Environ(), dockerdRootlesskitEnv+"="+string(encoded), dockerChildVariable+"=1", "PATH="+bin+":"+os.Getenv("PATH"), "XDG_RUNTIME_DIR="+plan.RunDir)
 	helper.SysProcAttr = &syscall.SysProcAttr{
 		Cloneflags:  syscall.CLONE_NEWUSER | syscall.CLONE_NEWNS,
 		UidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getuid(), Size: 1}},
 		GidMappings: []syscall.SysProcIDMap{{ContainerID: 0, HostID: os.Getgid(), Size: 1}},
 	}
-	if out, err := helper.CombinedOutput(); err != nil {
-		t.Fatalf("rootlesskit's stand-in child (control %t): %v: %s", control, err, out)
+	out, err := helper.CombinedOutput()
+	body, readErr := os.ReadFile(plan.Report)
+	if errors.Is(readErr, os.ErrNotExist) {
+		return nil, out, err
 	}
-	body, err := os.ReadFile(plan.Report)
-	if err != nil {
-		t.Fatalf("the probe (control %t) wrote no report: %v", control, err)
+	if readErr != nil {
+		t.Fatal(readErr)
 	}
 	var report dockerdCoverReport
 	if err := json.Unmarshal(body, &report); err != nil {
 		t.Fatal(err)
 	}
-	return report
+	return &report, out, err
 }
 
 func (r *dockerdViewRig) withoutProc(found []string) []string {
@@ -776,5 +935,52 @@ func TestAPrivilegedContainerOfTheActorsDockerdReachesNoRolesFiles(t *testing.T)
 	}
 	if reached := r.withoutProc(report.Reached); len(reached) != 0 {
 		t.Errorf("a privileged container reaches %d baits under every role's cover (%d planted) through the %d processes dockerd's /proc shows: %q", len(reached), r.seen, report.Processes, reached)
+	}
+}
+
+// dockerd and every process it starts hold the lock of dockerd's runtime directory, and the init
+// that would start the next dockerd finds it taken while one of them lives: no second dockerd runs
+// on the data root, whether or not the launcher held the last one's namespace. The control is the
+// probe run as rootlesskit's child, which finds the lock free.
+func TestNoSecondDockerdStartsWhileAProcessOfTheLastOneLives(t *testing.T) {
+	t.Parallel()
+	r := newDockerdViewRig(t)
+	if control := r.run(t, true); control.RuntimeLocked {
+		t.Fatal("control: the probe run as rootlesskit's child finds dockerd's runtime directory locked before any dockerd ran")
+	}
+	if report := r.run(t, false); !report.RuntimeLocked {
+		t.Errorf("dockerd runs without holding the lock of its runtime directory %s", r.plan.RunDir)
+	}
+	survivor, err := unix.Open(r.plan.RunDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = unix.Close(survivor) }()
+	if err := unix.Flock(survivor, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		t.Fatal(err)
+	}
+	report, out, err := r.start(t, r.plan, false)
+	if err == nil || report != nil || !strings.Contains(string(out), "a process of the last dockerd still holds "+r.plan.RunDir) {
+		t.Errorf("with the runtime directory's lock held, dockerd's start exits %v, ran dockerd %t, and says %q; want it refused before dockerd runs", err, report != nil, out)
+	}
+}
+
+// The init that execs dockerd goes on only while the process that started it lives: it sets its
+// parent-death signal and then reads the pipe that process holds open. A pipe whose writer has
+// ended, or none, as when the init marker comes from the launcher's own environment, stops it before
+// dockerd runs. The control is every other run of this rig, whose init gets a live pipe.
+func TestDockerdsInitStopsWhenWhatStartedItHasEnded(t *testing.T) {
+	t.Parallel()
+	r := newDockerdViewRig(t)
+	for _, tc := range []struct{ init, says string }{
+		{"ended", "dockerd: the process that started it has ended"},
+		{"none", "dockerd: end with the process that started it: no pipe from it on descriptor 3"},
+	} {
+		plan := r.plan
+		plan.Init = tc.init
+		report, out, err := r.start(t, plan, false)
+		if err == nil || report != nil || !strings.Contains(string(out), tc.says) {
+			t.Errorf("an init whose pipe is %s exits %v, ran dockerd %t, and says %q; want %q before dockerd runs", tc.init, err, report != nil, out, tc.says)
+		}
 	}
 }

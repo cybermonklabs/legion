@@ -1164,14 +1164,70 @@ func containEveryRoleCover(cover RoleCover, reviews string, microVM bool) error 
 	return nil
 }
 
-func containDockerd(cover RoleCover) error {
+func containDockerd(cover RoleCover, reviews, runDir string) error {
 	if err := unix.Prctl(unix.PR_SET_PDEATHSIG, uintptr(unix.SIGKILL), 0, 0, 0); err != nil {
 		return fmt.Errorf("end with the process that started it: %w", err)
 	}
-	if err := containCovered(cover, procOwn, false); err != nil {
+	if err := starterLives(dockerdStarterFD); err != nil {
 		return err
 	}
+	if err := lockDockerRuntime(runDir); err != nil {
+		return err
+	}
+	if err := containCovered(cover, procOwn, false); err != nil {
+		return fmt.Errorf("cover what every role's cover hides: %w", err)
+	}
+	if reviews != "" {
+		if err := coverReviews(reviews); err != nil {
+			return fmt.Errorf("cover what every role's cover hides: %w", err)
+		}
+	}
 	return enterLockedMounts()
+}
+
+const dockerdStarterFD = 3
+
+// starterLives checks, after PR_SET_PDEATHSIG, that the process that started this one still holds
+// the write end of the pipe on fd: a parent that died before the call sent no signal.
+func starterLives(fd int) error {
+	var stat unix.Stat_t
+	if err := unix.Fstat(fd, &stat); err != nil || stat.Mode&unix.S_IFMT != unix.S_IFIFO {
+		return fmt.Errorf("end with the process that started it: no pipe from it on descriptor %d", fd)
+	}
+	defer func() { _ = unix.Close(fd) }()
+	if err := unix.SetNonblock(fd, true); err != nil {
+		return fmt.Errorf("end with the process that started it: %w", err)
+	}
+	for {
+		n, err := unix.Read(fd, make([]byte, 1))
+		switch {
+		case errors.Is(err, unix.EINTR):
+			continue
+		case errors.Is(err, unix.EAGAIN):
+			return nil
+		case err != nil:
+			return fmt.Errorf("end with the process that started it: %w", err)
+		case n == 0:
+			return errors.New("the process that started it has ended")
+		}
+	}
+}
+
+// lockDockerRuntime takes runDir's lock and leaves its descriptor open across the exec, so that
+// dockerd and every process it starts hold it: the next dockerd starts only once all have ended.
+func lockDockerRuntime(runDir string) error {
+	fd, err := unix.Open(runDir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW, 0)
+	if err != nil {
+		return fmt.Errorf("lock dockerd's runtime directory %s: %w", runDir, err)
+	}
+	if err := unix.Flock(fd, unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		_ = unix.Close(fd)
+		if errors.Is(err, unix.EWOULDBLOCK) {
+			return fmt.Errorf("a process of the last dockerd still holds %s", runDir)
+		}
+		return fmt.Errorf("lock dockerd's runtime directory %s: %w", runDir, err)
+	}
+	return nil
 }
 
 func enterLockedMounts() error {
@@ -1213,15 +1269,23 @@ func startDockerdInit(marker string) (int, error) {
 	if err != nil {
 		return 1, fmt.Errorf("%s: find this binary: %w", DockerdSubcommand, err)
 	}
+	alive, held, err := os.Pipe()
+	if err != nil {
+		return 1, fmt.Errorf("%s: make the pipe that tells dockerd this process lives: %w", DockerdSubcommand, err)
+	}
+	defer func() { _ = held.Close() }()
 	runtime.LockOSThread()
 	init := exec.Command(self, os.Args[1:]...)
 	init.Env = append(os.Environ(), marker+"=1")
 	init.Stdin, init.Stdout, init.Stderr = os.Stdin, os.Stdout, os.Stderr
+	init.ExtraFiles = []*os.File{alive}
 	init.SysProcAttr = &syscall.SysProcAttr{Cloneflags: syscall.CLONE_NEWPID | syscall.CLONE_NEWNS}
 	signals := make(chan os.Signal, 4)
 	signal.Notify(signals, syscall.SIGTERM, syscall.SIGINT, syscall.SIGHUP, syscall.SIGQUIT)
 	defer signal.Stop(signals)
-	if err := init.Start(); err != nil {
+	err = init.Start()
+	_ = alive.Close()
+	if err != nil {
 		return 1, fmt.Errorf("%s: start dockerd in a PID namespace of its own: %w", DockerdSubcommand, err)
 	}
 	waited := make(chan error, 1)

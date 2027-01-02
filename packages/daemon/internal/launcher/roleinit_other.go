@@ -45,7 +45,7 @@ func containDeletions(RoleCover, bool) error { return errRoleNamespacesNeedLinux
 
 func containEveryRoleCover(RoleCover, string, bool) error { return errRoleNamespacesNeedLinux }
 
-func containDockerd(RoleCover) error { return errRoleNamespacesNeedLinux }
+func containDockerd(RoleCover, string, string) error { return errRoleNamespacesNeedLinux }
 
 func startDockerdInit(string) (int, error) { return 1, errRoleNamespacesNeedLinux }
 

@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/procgroup"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
+	"github.com/sjawhar/legion/daemon/internal/workspace"
 )
 
 // An issue actor's launcher run with --docker serves every role of the issue one rootless dockerd:
@@ -34,6 +35,9 @@ const (
 	// DOCKERD: it covers what every role's cover hides, so that no bind mount shows a container what
 	// no role sees, and then execs dockerd.
 	DockerdSubcommand = "dockerd"
+	// DockerdReviewsFlag names the volume's reviews directory, which dockerd's start covers as every
+	// role's start does.
+	DockerdReviewsFlag = "reviews-dir"
 	// DockerDir is dockerd's XDG_RUNTIME_DIR, which holds the socket every role reaches. The
 	// worker image makes it, the launcher's user's alone.
 	DockerDir = FixedRoot + "/" + dockerDirName
@@ -80,18 +84,26 @@ func dockerEnv(env []string, serves bool, fixedRoot string) []string {
 }
 
 // DockerdArgv is what the launcher gives dockerd-rootless.sh, which rootlesskit's child passes on to
-// this binary (DOCKERD): the launcher's dockerd subcommand over cover, then dockerd's own arguments.
-func DockerdArgv(cover RoleCover) []string {
-	return slices.Concat([]string{"launcher", DockerdSubcommand}, cover.flags(), []string{"--", "--config-file", DockerConfigFile, "--data-root", DockerDataRoot})
+// this binary (DOCKERD): the launcher's dockerd subcommand over cover and reviews, then dockerd's own
+// arguments.
+func DockerdArgv(cover RoleCover, reviews string) []string {
+	argv := slices.Concat([]string{"launcher", DockerdSubcommand}, cover.flags())
+	if reviews != "" {
+		argv = append(argv, "--"+DockerdReviewsFlag, reviews)
+	}
+	return slices.Concat(argv, []string{"--", "--config-file", DockerConfigFile, "--data-root", DockerDataRoot})
 }
 
-// Dockerd runs in rootlesskit's child. It starts itself again as the first process of a PID namespace
-// of its own, which covers what every role's cover hides, mounts that namespace's /proc, locks both
-// in a copy owned by a user namespace of its own, and execs dockerd with argv: no container sees a
-// process outside it. It returns dockerd's exit code, or an error when it cannot start it.
-func Dockerd(cover RoleCover, argv []string) (int, error) {
+// Dockerd runs in rootlesskit's child and execs dockerd with argv as the first process of a PID
+// namespace of its own, over locked mounts that cover what every role's cover hides: a privileged
+// container then sees no process whose mounts lack the covers. It returns dockerd's exit code, or an
+// error when it cannot start it.
+func Dockerd(cover RoleCover, reviews string, argv []string) (int, error) {
 	if err := cover.validate(DockerdSubcommand); err != nil {
 		return 1, err
+	}
+	if reviews != "" && !filepath.IsAbs(reviews) {
+		return 1, fmt.Errorf("%s: the reviews directory %q is no absolute path", DockerdSubcommand, reviews)
 	}
 	if os.Getenv(dockerChildVariable) != "1" {
 		return 1, fmt.Errorf("%s: runs only in rootlesskit's child, which dockerd-rootless.sh starts for the launcher with %s=1", DockerdSubcommand, dockerChildVariable)
@@ -100,11 +112,15 @@ func Dockerd(cover RoleCover, argv []string) (int, error) {
 	if err != nil {
 		return 1, fmt.Errorf("%s: no dockerd on PATH (%s)", DockerdSubcommand, os.Getenv("PATH"))
 	}
+	runDir := os.Getenv("XDG_RUNTIME_DIR")
+	if !filepath.IsAbs(runDir) {
+		return 1, fmt.Errorf("%s: dockerd's runtime directory XDG_RUNTIME_DIR=%q is no absolute path", DockerdSubcommand, runDir)
+	}
 	if os.Getenv(dockerdInitVariable) != "1" {
 		return startDockerdInit(dockerdInitVariable)
 	}
-	if err := containDockerd(cover); err != nil {
-		return 1, fmt.Errorf("%s: cover what every role's cover hides: %w", DockerdSubcommand, err)
+	if err := containDockerd(cover, reviews, runDir); err != nil {
+		return 1, fmt.Errorf("%s: %w", DockerdSubcommand, err)
 	}
 	return 1, syscall.Exec(program, append([]string{program}, argv...), shimwire.WithoutEnv(os.Environ(), dockerdInitVariable))
 }
@@ -208,9 +224,12 @@ func runDockerd(ctx context.Context, cfg Config, program, dir string, delay time
 	if err != nil {
 		return fmt.Sprintf("did not start: find this binary, which covers dockerd's view: %v", err)
 	}
-	cmd := exec.CommandContext(ctx, program, DockerdArgv(cfg.cover())...)
-	cmd.Env = mergeEnv(shimwire.WithoutEnv(os.Environ(), dockerChildVariable), []string{"HOME=" + Home, "XDG_RUNTIME_DIR=" + dir,
-		dockerStateVariable + "=" + filepath.Join(dir, dockerStateDirName), dockerdVariable + "=" + self, "PATH=" + os.Getenv("PATH") + ":/usr/sbin:/sbin"})
+	var reviews string
+	if cfg.Workspace != "" {
+		reviews, _ = workspace.ReviewRootOf(cfg.Workspace)
+	}
+	cmd := exec.CommandContext(ctx, program, DockerdArgv(cfg.cover(), reviews)...)
+	cmd.Env = dockerdEnv(os.Environ(), dir, self)
 	_, output := log.writers("dockerd")
 	cmd.Stdout, cmd.Stderr = output, output
 	procgroup.Configure(cmd)
@@ -337,17 +356,52 @@ func dockerPing(ctx context.Context, client *http.Client) (string, error) {
 	return strings.TrimSpace(string(body[:n])), nil
 }
 
-func holdDockerNamespace(dir string, parent int, hold func(pid int) (*os.File, error)) (*os.File, error) {
-	body, err := os.ReadFile(filepath.Join(dir, dockerChildPID))
-	if errors.Is(err, os.ErrNotExist) || err == nil && strings.TrimSpace(string(body)) == "" {
-		return nil, errDockerChildUnknown
+func dockerdEnv(environ []string, dir, self string) []string {
+	environ = slices.DeleteFunc(slices.Clone(environ), func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		return strings.HasPrefix(name, "DOCKERD_ROOTLESS_") || strings.HasPrefix(name, "_DOCKERD_ROOTLESS_") ||
+			name == "ROOTLESSKIT_STATE_DIR" || name == dockerdInitVariable
+	})
+	return mergeEnv(environ, []string{"HOME=" + Home, "XDG_RUNTIME_DIR=" + dir, dockerStateVariable + "=" + filepath.Join(dir, dockerStateDirName),
+		dockerdVariable + "=" + self, "PATH=" + shimwire.EnvValue(environ, "PATH") + ":/usr/sbin:/sbin"})
+}
+
+func readDockerChild(path string) (int, error) {
+	file, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, errDockerChildUnknown
 	}
 	if err != nil {
-		return nil, fmt.Errorf("read rootlesskit's child: %w", err)
+		return 0, fmt.Errorf("open rootlesskit's child file: %w", err)
 	}
-	pid, err := strconv.Atoi(strings.TrimSpace(string(body)))
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return 0, fmt.Errorf("rootlesskit's child file: %w", err)
+	}
+	if !info.Mode().IsRegular() {
+		return 0, fmt.Errorf("rootlesskit's child file is no regular file (%s)", info.Mode().Type())
+	}
+	body := make([]byte, 24)
+	n, err := file.Read(body)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return 0, fmt.Errorf("read rootlesskit's child file: %w", err)
+	}
+	text := strings.TrimSpace(string(body[:n]))
+	if text == "" {
+		return 0, errDockerChildUnknown
+	}
+	pid, err := strconv.Atoi(text)
 	if err != nil || pid <= 1 {
-		return nil, fmt.Errorf("rootlesskit names its child %q", body)
+		return 0, errors.New("rootlesskit's child file names no process")
+	}
+	return pid, nil
+}
+
+func holdDockerNamespace(dir string, parent int, hold func(pid int) (*os.File, error)) (*os.File, error) {
+	pid, err := readDockerChild(filepath.Join(dir, dockerChildPID))
+	if err != nil {
+		return nil, err
 	}
 	user, err := hold(pid)
 	if err != nil {

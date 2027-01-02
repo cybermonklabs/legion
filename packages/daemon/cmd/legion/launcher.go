@@ -414,7 +414,7 @@ func newWatchmanCommand(stdout, stderr io.Writer) *cobra.Command {
 	return cmd
 }
 
-const dockerdUsage = "usage: legion launcher dockerd --roles-dir <dir> --home-layers <dir> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--temp-dir <dir>] [--admin-dir <dir>] -- <dockerd argv…> (dockerd's start in rootlesskit's child, which dockerd-rootless.sh runs for an actor's launcher run with --docker: run by hand, it refuses unless _DOCKERD_ROOTLESS_CHILD=1)"
+const dockerdUsage = "usage: legion launcher dockerd --roles-dir <dir> --home-layers <dir> [--home <dir>] [--home-mounts <dir>] [--fixed-root <dir>] [--temp-dir <dir>] [--admin-dir <dir>] [--reviews-dir <dir>] -- <dockerd argv…> (dockerd's start in rootlesskit's child, which dockerd-rootless.sh runs for an actor's launcher run with --docker: run by hand, it refuses unless _DOCKERD_ROOTLESS_CHILD=1)"
 
 func newDockerdCommand(stderr io.Writer) *cobra.Command {
 	own := redact.Writer(stderr)
@@ -424,6 +424,7 @@ func newDockerdCommand(stderr io.Writer) *cobra.Command {
 		Hidden: true,
 	}
 	cover := launcher.RoleCoverFlags(cmd.Flags())
+	reviews := cmd.Flags().String(launcher.DockerdReviewsFlag, "", "the volume's reviews directory to cover, an absolute path")
 	cmd.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
 		fmt.Fprintf(own, "legion launcher dockerd: %v\n%s\n", err, dockerdUsage)
 		return clicmd.ExitCode(1)
@@ -434,7 +435,7 @@ func newDockerdCommand(stderr io.Writer) *cobra.Command {
 			fmt.Fprintf(own, "legion launcher dockerd: %v\n%s\n", err, dockerdUsage)
 			return 1
 		}
-		code, err := launcher.Dockerd(cover(), argv)
+		code, err := launcher.Dockerd(cover(), *reviews, argv)
 		if err != nil {
 			fmt.Fprintln(own, err)
 			return 1

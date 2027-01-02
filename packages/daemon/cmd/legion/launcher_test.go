@@ -412,7 +412,7 @@ func TestTheLaunchersDockerFlagIsAnActorsAlone(t *testing.T) {
 // The launcher's command line for dockerd-rootless.sh, which rootlesskit's child hands on to this
 // binary, is one that legion launcher dockerd reads: every flag of the cover and dockerd's own
 // arguments after --. Read by hand, it is refused, since it runs only in rootlesskit's child; a
-// cover with a relative path is refused first.
+// cover or reviews directory with a relative path is refused first.
 func TestTheLaunchersCommandLineForItsDockerdIsOneDockerdReads(t *testing.T) {
 	t.Parallel()
 	cover := launcher.RoleCover{
@@ -422,16 +422,21 @@ func TestTheLaunchersCommandLineForItsDockerdIsOneDockerdReads(t *testing.T) {
 	relative := cover
 	relative.RolesDir = "roles"
 	for _, tc := range []struct {
-		name, says string
-		cover      launcher.RoleCover
+		name, reviews, says string
+		cover               launcher.RoleCover
 	}{
-		{"the launcher's own command line", "dockerd: runs only in rootlesskit's child", cover},
-		{"a relative roles directory", `dockerd: roles directory "roles" is not absolute`, relative},
+		{"the launcher's own command line", "/legion/reviews", "dockerd: runs only in rootlesskit's child", cover},
+		{"no reviews directory", "", "dockerd: runs only in rootlesskit's child", cover},
+		{"a relative roles directory", "/legion/reviews", `dockerd: roles directory "roles" is not absolute`, relative},
+		{"a relative reviews directory", "reviews", `dockerd: the reviews directory "reviews" is no absolute path`, cover},
 	} {
-		argv := launcher.DockerdArgv(tc.cover)
+		argv := launcher.DockerdArgv(tc.cover, tc.reviews)
 		dockerd := []string{"--", "--config-file", launcher.DockerConfigFile, "--data-root", launcher.DockerDataRoot}
 		if len(argv) < 2+len(dockerd) || argv[0] != "launcher" || argv[1] != launcher.DockerdSubcommand || !slices.Equal(argv[len(argv)-len(dockerd):], dockerd) {
 			t.Fatalf("the launcher runs dockerd-rootless.sh with %q, want this binary's launcher %s, the cover and then %q", argv, launcher.DockerdSubcommand, dockerd)
+		}
+		if named := slices.Contains(argv, "--"+launcher.DockerdReviewsFlag); named != (tc.reviews != "") {
+			t.Errorf("%s: the command line %q names --%s %t, want %t", tc.name, argv, launcher.DockerdReviewsFlag, named, tc.reviews != "")
 		}
 		var stdout, stderr bytes.Buffer
 		code := run(context.Background(), append([]string{"legion"}, argv...), &stdout, &stderr)

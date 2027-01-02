@@ -742,7 +742,7 @@ The image also carries rootless Docker (`dockerd-rootless.sh`, the `docker` CLI,
 `newuidmap` and `newgidmap`). An Agent Substrate actor's launcher run with `--docker` starts one dockerd for every role of
 the issue, at `DOCKER_HOST=unix:///var/run/legion/docker/docker.sock`, with its data root on the issue volume at
 `/legion/.docker`. dockerd does not see what every role's namespace hides: a container can bind-mount the workspace, but
-not a role's home, its own `/tmp` or `/var/tmp`, or any role's credentials.
+not a role's home, its own `/tmp` or `/var/tmp`, the issue volume's review clones, or any role's credentials.
 `legion.yaml` accepts the image only by digest (`ghcr.io/cybermonklabs/legion-worker@sha256:…`).
 The body of each `legion-v<version>` GitHub release gives the digest of its worker image.
 The run that publishes a test image gives the digest in its summary, and a production run's summary links to the attestation it makes.
