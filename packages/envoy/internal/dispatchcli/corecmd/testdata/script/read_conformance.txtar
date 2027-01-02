@@ -19,7 +19,7 @@ stderr 'Did you mean this\?'
 stderr 'read'
 fake-idle dispatch
 
-# leaf: read output
+# leaf: read output,whole
 dispatch-exit 0 read DSP-5
 stdout 'Build pool busy'
 fake-fed dispatch stdout GET /api/v2/openapi
