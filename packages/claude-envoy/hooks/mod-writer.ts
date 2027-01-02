@@ -1283,39 +1283,48 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
   ): Promise<ModWithdrawal> => {
     const rows: [string, WatchedRow][] = []
     const inDoubt: WatchedRow[] = []
+    const beingSaved: WatchedRow[] = []
     const withdrawn = new Set<string>()
     const saving = new Set([...appendedRows].map(({ id }) => id))
+    const mayRun = new Set(saving)
+    const answered = (): ModWithdrawal => ({
+      token: armed.token,
+      withdrawn: [...withdrawn].filter((id) => !mayRun.has(id)),
+    })
     for (const entry of watched) {
       const [uuid, row] = entry
       if (!row.isOpen || row.turnId !== turnId || row.message.kind !== "person") continue
       if (row.isRequested === true) {
         inDoubt.push(row)
+        mayRun.add(row.message.messageId)
         watched.delete(uuid)
         continue
       }
       if (row.isHeld && saving.has(row.message.messageId)) {
         row.isStopped = true
+        beingSaved.push(row)
         continue
       }
       rows.push(entry)
       withdrawn.add(row.message.messageId)
     }
     settleRows(inDoubt, "let go")
-    for (const id of armed.waiting) if (!saving.has(id)) withdrawn.add(id)
+    for (const { message } of enteredPrompts.values())
+      if (message.kind === "person") mayRun.add(message.messageId)
+    for (const id of armed.waiting) withdrawn.add(id)
     for (const waiting of unwritten) {
       if (waiting.personMessageId === undefined) continue
       withdrawWaiting(waiting)
       withdrawn.add(waiting.personMessageId)
     }
     const prompts = [...turnPrompts].filter((prompt) => prompt.turnId === turnId)
-    if (rows.length === 0 && prompts.length === 0) {
-      return { token: armed.token, withdrawn: [...withdrawn] }
-    }
+    const noted = [...beingSaved, ...rows.map(([, row]) => row)]
+    if (noted.length === 0 && prompts.length === 0) return answered()
 
     const note = Promise.withResolvers<void>()
     noting = note
-    const them = rows.length === 1 ? "it" : "them"
-    const quoted = rows.map(([, row]) => {
+    const them = noted.length === 1 ? "it" : "them"
+    const quoted = noted.map((row) => {
       const time = new Date(row.arrival.at).toISOString().slice(11, 19)
       const excerpt = row.message.text.trim().split(/\s+/u).slice(0, 12).join(" ")
       return `${time}Z ${JSON.stringify(excerpt)}`
@@ -1327,9 +1336,10 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
         if (prompt.name?.isRecorded === true) turnPrompts.delete(prompt)
         else void endPrompt(engine, prompt)
       }
-      return { token: armed.token, withdrawn: [...withdrawn] }
+      return answered()
     }
-    const failed = (error: string): ModWithdrawal => {
+    const unnoted = (error: string): ModWithdrawal => {
+      if (rows.length === 0) return finished()
       for (const prompt of dropped) {
         leaveStop(prompt)
         void keepDropped(engine, prompt)
@@ -1338,14 +1348,16 @@ export function createMessageWriter(options: MessageWriterOptions): MessageWrite
     }
     try {
       dropped = await droppedPrompts(prompts, armed.deadline)
-      if (rows.length === 0) return finished()
-      const text = `The person withdrew ${rows.length} ${rows.length === 1 ? "message" : "messages"} before you acted on ${them}: ${quoted.join("; ")}. Do not act on ${them} unless the person sends ${them} again.`
+      for (const prompt of prompts)
+        if (!dropped.includes(prompt)) mayRun.add(prompt.message.messageId)
+      if (noted.length === 0) return finished()
+      const text = `The person withdrew ${noted.length} ${noted.length === 1 ? "message" : "messages"} before you acted on ${them}: ${quoted.join("; ")}. Do not act on ${them} unless the person sends ${them} again.`
       const answer = await appendRow(engine, [{ type: "text", text }], (stored) => stored)
-      if (answer?.deny !== undefined) return failed(answer.deny)
+      if (answer?.deny !== undefined) return unnoted(answer.deny)
       for (const [uuid] of rows) watched.delete(uuid)
       return finished()
     } catch {
-      return failed("Claude Code did not append the withdrawal note")
+      return unnoted("Claude Code did not append the withdrawal note")
     } finally {
       noting = undefined
       note.resolve()
