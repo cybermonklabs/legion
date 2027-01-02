@@ -101,7 +101,7 @@ func TestARecipientWithinItsBoundGetsItsRowAndCopyAndOnePastItHoldsNothingBack(t
 
 	follower := apitest.RandText(graphstore.MaxAddressBytes)
 	ask := apitest.CreateChangeableAsk(t, handler, issue.Key)
-	apitest.SeedExec(t, database, "a follower at the bound of a fact's id", `insert into ask_followers (ask_id, session_id) values ($1, $2)`, ask.ID, follower)
+	apitest.SeedExec(t, database, "a follower at the bound of a fact's id", `select by_hand.follow($1, $2)`, ask.ID, follower)
 	routeTo("session:" + apitest.RandText(32))
 	reply := comment(map[string]any{"body": "Which pool size do you need?", "ask_id": ask.ID})
 	replied := boundEventOf(t, database, "comment.created", reply)

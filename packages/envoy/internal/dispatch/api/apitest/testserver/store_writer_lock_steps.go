@@ -280,14 +280,6 @@ func (r *StoreWriterRig) GoingRunGone() apitest.StoreWriter {
 				At:    apitest.GoingRunDeleteStatement,
 				Takes: []apitest.TableLock{{Table: "going_requests", Mode: apitest.RowExclusiveMode}},
 			},
-			{
-				Name: "the run's frame's row", Order: apitest.ProjectionStep,
-				Hold: func(t *testing.T, ctx context.Context, holder pgx.Tx, run apitest.StoreWriterRun) {
-					apitest.HoldRow(t, ctx, holder, `select 1 from going_events where request_id = $1::uuid and sequence = 1 for update`, run.Made.ID)
-				},
-				At:    apitest.GoingRunDeleteStatement,
-				Takes: []apitest.TableLock{{Table: "going_events", Mode: apitest.RowExclusiveMode}},
-			},
 		},
 		Ready: func(t *testing.T, ctx context.Context) apitest.StoreWriterRun {
 			run, err := api.ServerRecordGoingRequestForTest(r.Direct, ctx, model.Actor{Kind: "user", ID: r.fresh("lock-steps-swept-asker")}, "LOCK",
@@ -295,14 +287,8 @@ func (r *StoreWriterRig) GoingRunGone() apitest.StoreWriter {
 			if err != nil {
 				t.Fatalf("record the run the sweep states gone: %v", err)
 			}
-			facts.Exec(t, r.Database.Pool, `
-				insert into going_events (request_id, sequence, name, data)
-				values ($1::uuid, 1, 'text', '{"text":"A row of the release before, which the sweep''s cascade takes."}')
-			`, run.ID)
-			facts.Exec(t, r.Database.Pool, `
-				update going_requests set created_at = now() - interval '61 minutes', ends_at = now() - interval '60 minutes'
-				where id = $1::uuid
-			`, run.ID)
+			facts.BeginRequest(t, r.Database.Pool, run.ID, time.Now().Add(-61*time.Minute))
+			facts.EndRequest(t, r.Database.Pool, run.ID, time.Now().Add(-time.Hour))
 			return apitest.StoreWriterRun{
 				Made: graphstore.Node{Type: graphstore.TypeInteraction, ID: run.ID},
 				Write: func() error {

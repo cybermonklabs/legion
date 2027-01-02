@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/recipients"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 )
 
 func onEachFollowVersion(t *testing.T, check func(t *testing.T, version string)) {
@@ -426,10 +427,7 @@ func TestFollowerWritesRequireALiteralSubjectToken(t *testing.T) {
 			t.Errorf("PUT %sTT.victim: %d %s, want 400 FOLLOWER_INPUT", tc.path, refused.Code, refused.Body.String())
 		}
 	}
-	if _, err := f.Database.Pool.Exec(t.Context(),
-		`insert into ask_followers (ask_id, session_id) values ($1, 'TT.victim')`, ask); err != nil {
-		t.Fatal(err)
-	}
+	facts.FollowAsk(t, f.Database.Pool, ask, "TT.victim")
 	removed := apitest.KeyedRequest(t, f.Handler, http.MethodDelete, "/api/v2/asks/"+ask+"/followers/TT.victim", nil, "alice", "remove-legacy-follow")
 	if removed.Code != http.StatusNoContent {
 		t.Errorf("DELETE of the stored follower: %d %s, want 204", removed.Code, removed.Body.String())

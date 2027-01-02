@@ -145,26 +145,3 @@ const DeliveredPosts = `
 		returning id, created_at
 	)
 	insert into event_delivery_state (id, published_at) select id, created_at from written`
-
-const AskedQuestions = `
-	with ask as (
-		select gen_random_uuid() as id, g, $3::timestamptz + g * interval '1 millisecond' as at,
-			jsonb_build_object('kind', 'session', 'id', $4::text) as author
-		from generate_series(1, $2::int) g
-	), answered as (
-		select id, jsonb_build_object('user', 'alice', 'selected', '[]'::jsonb, 'text', 'Yes.', 'at', at) as answer from ask where $5
-	), opened as (
-		insert into asks (id, issue_key, author, question, created_at, state, answer)
-		select id, $1, author, 'A question?', at, case when $5 then 'answered' else 'open' end, answer from ask left join answered using (id)
-	), written as (
-		insert into events (issue_key, seq, type, actor, payload, notify, created_at)
-		select $1, coalesce((select max(seq) from events where issue_key = $1), 0) + row_number() over (order by g, e.n), e.type, author,
-			jsonb_build_object('id', id, 'issue_key', $1, 'author', author, 'question', 'A question?', 'options', '[]'::jsonb, 'created_at', at) || e.state,
-			false, at
-		from ask left join answered using (id) cross join lateral (values
-			(1, 'ask.opened', jsonb_build_object('state', 'open')),
-			(2, 'ask.answered', jsonb_build_object('state', 'answered', 'answer', answer))) e(n, type, state)
-		where $5 or e.n = 1
-		returning id, created_at
-	)
-	insert into event_delivery_state (id, published_at) select id, created_at from written`
