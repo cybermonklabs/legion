@@ -234,6 +234,14 @@ func callerShared(j *judge) {
 	}
 }
 
+func (j *judge) heardByAnother(o natslayout.Occupant, subject string) bool {
+	return slices.ContainsFunc(j.occupants(), func(other occupant) bool {
+		return other.Occupant != o && slices.ContainsFunc(other.grant.Subscribe, func(heard string) bool {
+			return natsgrant.SubjectsOverlap(strings.Fields(heard)[0], subject)
+		})
+	})
+}
+
 func writesAndAnswers(j *judge) {
 	if !j.onNewServers() {
 		return
@@ -249,7 +257,7 @@ func writesAndAnswers(j *judge) {
 			continue
 		}
 		for _, entry := range o.grant.Publish {
-			if slices.Contains(o.grant.Subscribe, entry) {
+			if slices.Contains(o.grant.Subscribe, entry) && !j.heardByAnother(o.Occupant, entry) {
 				continue
 			}
 			if first, _, _ := strings.Cut(entry, "."); strings.HasPrefix(first, "_INBOX") || first == "*" || first == ">" {

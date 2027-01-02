@@ -3132,11 +3132,16 @@ The six share one module, which pins their dependency versions, and one image; t
 ### The NATS account layout
 
 - `natslayout` declares each step of the hub's move out of NATS's global account: the step's accounts, where each identity sits, the imports and exports between them, and the server tag that names the step.
-  `native` is the layout of servers that start with it and hold the mail, the role stores, fan-out's state and the session records, without the notification stream.
+  `native` is the layout of servers that start with it and hold each store that stays once every session has left the old way, the notification stream among them.
   Such servers hold no stream yet, so they can start with sessions, programs and stores in accounts of their own, which a server with streams reaches only in steps.
   Programs that follow topics under their own name stand at `native` in `PROGRAMS`, apart from the sessions, so a right to send that they get later brings no crossing to a session.
   The two steps of the move have no place for them.
+  At `native` the notification stream stands alone in `JETSTREAM`, so nobody can have a copy of another store delivered onto a subject that it keeps.
+  Dispatch, the listeners and the small readers watch their buckets at plain `_INBOX` addresses, and a login's answers can come from one account only: each bucket that a login of `CLIENTS` watches stands in `CISTATE`, which alone delivers there.
+  The notification stream delivers to Dispatch at addresses of its own (`bus.LogInboxes`), and every other reader of it pulls.
+  A program has an account of its own there only where a rule keeps it from `CLIENTS`: the daemon, whose answers no other program may hear, ClickHouse, the reader of the wake advisories and the audit's drill.
   What this document says of a layout step, of the first hold or of the containment cut is about the two steps of that move, `first-hold` and `containment`, unless it names `native`.
+  At `native` Dispatch and the listeners have only what `natslayout.AtNative` leaves of their right, in Cipher's answer as in the declaration: what the old way of delivery needs is cut there, so no crossing carries it.
   Its crossings follow from the rights in `natsgrant`: each entry that reaches a store there becomes an import from that store's account, and an entry that no store of any server takes stops the declaration with the entry's name.
   It is the one source of the layout: Cipher's callout places a client by the step its server's tags name, `infra/core` renders a step's accounts from it, and the writer hold's command reads the same declaration.
   Its one NATS configuration scanner, `PrepareConf`, which the broker also links through `internal/cipher/config`, accepts only the forms the renders and the bundled chart write and refuses everything else, and resolves in memory only the includes and variables its caller allows, so nats-server's parser reads no file and no environment variable.
@@ -5490,7 +5495,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - Each store has one row in `natslayout`'s table, which decides its account and whether `CLIENTS` keeps today's calls of it at the containment cut.
   Every other crossing of a store into `CLIENTS` is the declaration's own, such as the listeners' and Dispatch's two reads of the records of moves and the listeners' reads of the role service's stores.
   `topology`'s table adds only the stores that have no row of their own.
-  `native` gives its stores the accounts of these rows, and names one by hand only for the four numbered streams of role mail, which no other server holds.
+  `native` has a list of its own, since the notification stream and the watched buckets need accounts there that they do not have at the cut, and a store that gets a row and no account there stops the declaration.
   A bucket's keys cross into `CLIENTS` by a wildcard and never by one literal key, since an answer that a client aims at that key would cross too.
 
 - The grants of a listener, a webhook listener, the listener beside Dispatch and Dispatch subscribe `_INBOX_envoy.listener.<machine id>.<word>.>` for the word of each store account that `natslayout` declares, and no grant holds that machine's prefix whole.

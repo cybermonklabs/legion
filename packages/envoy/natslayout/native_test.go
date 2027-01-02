@@ -161,13 +161,20 @@ func TestAnUnknownStoreStopsTheNativeLayout(t *testing.T) {
 func TestTheJobReachesEachNewStoreThatHasARow(t *testing.T) {
 	t.Parallel()
 	rowComesWith := map[string]string{
-		"ENVOY_ROLE_MAILBOXES_0":   "dispatch://INFRA-8535",
-		"ENVOY_ROLE_MAILBOXES_1":   "dispatch://INFRA-8535",
-		"ENVOY_ROLE_MAILBOXES_2":   "dispatch://INFRA-8535",
-		"ENVOY_ROLE_MAILBOXES_3":   "dispatch://INFRA-8535",
-		"KV_envoy_role_leases":     "dispatch://INFRA-8535",
-		"KV_envoy_role_succession": "dispatch://INFRA-8535",
-		"KV_envoy_role_outcomes":   "dispatch://INFRA-8535",
+		"ENVOY_ROLE_MAILBOXES_0":    "dispatch://INFRA-8535",
+		"ENVOY_ROLE_MAILBOXES_1":    "dispatch://INFRA-8535",
+		"ENVOY_ROLE_MAILBOXES_2":    "dispatch://INFRA-8535",
+		"ENVOY_ROLE_MAILBOXES_3":    "dispatch://INFRA-8535",
+		"KV_envoy_role_leases":      "dispatch://INFRA-8535",
+		"KV_envoy_role_succession":  "dispatch://INFRA-8535",
+		"KV_envoy_role_outcomes":    "dispatch://INFRA-8535",
+		"KV_envoy_role_groups":      "dispatch://INFRA-8535",
+		"KV_envoy_role_groups_copy": "dispatch://INFRA-8535",
+		bus.Stream:                  "dispatch://INFRA-7055/comment/9bf7b71b-d63f-45a6-a809-826afbe1eac2",
+		"KV_envoy_ci_state":         "dispatch://INFRA-7055/comment/9bf7b71b-d63f-45a6-a809-826afbe1eac2",
+		"KV_envoy_dpop_proofs":      "dispatch://INFRA-7055/comment/9bf7b71b-d63f-45a6-a809-826afbe1eac2",
+		"KV_envoy_transfers":        "dispatch://INFRA-7055/comment/9bf7b71b-d63f-45a6-a809-826afbe1eac2",
+		"KV_legion_agents":          "dispatch://INFRA-7055/comment/9bf7b71b-d63f-45a6-a809-826afbe1eac2",
 	}
 	job := mustAccount(t, declared(t, StepNative, Inputs{}), TopologyAccount)
 	for _, a := range reviewed.Native().Accounts {

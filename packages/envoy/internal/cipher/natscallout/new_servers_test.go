@@ -141,7 +141,37 @@ func TestASessionsCallIsItsServicesAlone(t *testing.T) {
 			require.Empty(t, answers, "%+v sends to the address of a session's answer", occupant)
 		}
 	}
-	require.Equal(t, map[string]bool{"role-service": true, "catchup-answer": true, "fanout-answer": true, "dispatch": true, "operator": true, "audit-read": true}, stood)
+	require.Equal(t, map[string]bool{
+		"role-service": true, "catchup-answer": true, "fanout-answer": true, "dispatch": true, "operator": true, "audit-read": true,
+		"listener": true, "webhook-listener": true, "session-watch": true, "capture-read": true, "consumer-age": true, "consumer-drill": true,
+	}, stood)
+}
+
+// TestTheNewServersGiveNothingOfTheOldWay holds Dispatch and the listeners to the right that the layout is made
+// from: what only the old way of delivery needs reaches nothing on the new servers.
+func TestTheNewServersGiveNothingOfTheOldWay(t *testing.T) {
+	t.Parallel()
+	r := newPlacementRig(t, config.NATSServiceKinds()...)
+	r.deps.Hold = nil
+	for _, kind := range []string{natsgrant.KindDispatch, natsgrant.KindListener, natsgrant.KindWebhookListener} {
+		t.Run(kind, func(t *testing.T) {
+			t.Parallel()
+			occupant := natslayout.Occupant{Kind: kind, User: natscred.ServiceUser}
+			_, today, refused := r.placed(t, occupant)
+			require.Nil(t, refused)
+			_, there, refused := r.placed(t, occupant, nativeTag)
+			require.Nil(t, refused)
+			for _, old := range []string{
+				"$KV.envoy_sessions.>", "$JS.API.STREAM.CREATE.KV_envoy_sessions", "$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS",
+				"notifications.envoy.kept.role.>", "notifications.envoy.resume.>", "notifications.envoy.takeover.>",
+			} {
+				require.NotEmpty(t, rightsOn(today.Pub.Allow, today.Pub.Deny, old), "nobody loses %s", old)
+				require.Empty(t, rightsOn(there.Pub.Allow, there.Pub.Deny, old))
+			}
+			require.NotEmpty(t, rightsOn(there.Pub.Allow, there.Pub.Deny, "notifications.github.>"))
+			require.NotEmpty(t, rightsOn(there.Pub.Allow, there.Pub.Deny, "$KV.envoy_ci_state.>"))
+		})
+	}
 }
 
 // TestTheOperatorInAStoresAccount holds the login of each store account on the new servers to a right that is
@@ -161,8 +191,15 @@ func TestTheOperatorInAStoresAccount(t *testing.T) {
 			[]string{"ENVOY_ROLE_MAILBOXES_0", "ENVOY_ROLE_MAILBOXES_1", "ENVOY_ROLE_MAILBOXES_2", "ENVOY_ROLE_MAILBOXES_3"}},
 		{"operator-roleleases", "ROLELEASES", []string{"KV_envoy_role_leases"}, []string{"KV_envoy_role_leases"}},
 		{"operator-rolesuccession", "ROLESUCCESSION", []string{"KV_envoy_role_succession"}, []string{"KV_envoy_role_succession"}},
-		{"operator-store", "STORE",
-			[]string{"KV_envoy_fanout", "KV_envoy_fanout_liveness", "KV_envoy_session_records", "KV_envoy_role_outcomes"}, []string{"KV_envoy_role_outcomes"}},
+		{"operator-notifications", "JETSTREAM", []string{"ENVOY_NOTIFICATIONS"}, nil},
+		{"operator-cistate", "CISTATE", []string{
+			"KV_envoy_ci_state", "KV_envoy_merge_state", "KV_envoy_private_projects", "KV_envoy_webhook_redelivery", "KV_legion_agents", "KV_envoy_dpop_proofs",
+		}, nil},
+		{"operator-store", "STORE", []string{
+			"KV_envoy_fanout", "KV_envoy_fanout_liveness", "KV_envoy_session_records", "KV_envoy_role_outcomes", "KV_envoy_presence", "KV_envoy_transfers",
+			"KV_envoy_role_groups", "KV_envoy_role_groups_copy", "KV_envoy_listener", "KV_envoy_webhook_handled",
+			"ENVOY_CI_COPIES", "ENVOY_CI_RECEIPTS", "ENVOY_CI_EVENTS",
+		}, []string{"KV_envoy_role_outcomes", "KV_envoy_role_groups", "KV_envoy_role_groups_copy"}},
 	} {
 		t.Run(row.user, func(t *testing.T) {
 			t.Parallel()

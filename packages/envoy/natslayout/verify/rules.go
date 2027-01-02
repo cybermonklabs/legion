@@ -134,9 +134,6 @@ func userInGlobal(j *judge) {
 }
 
 func notificationsAccount(j *judge) {
-	if j.onNewServers() {
-		return
-	}
 	if h := j.holder(bus.Stream); h != natslayout.JetStreamAccount {
 		j.refuse(RuleNotificationsAccount, h, bus.Stream, "the notification stream sits in %q; only %s holds it", h, natslayout.JetStreamAccount)
 	}
@@ -233,7 +230,7 @@ func operatorImport(j *judge) {
 }
 
 func closedCrossing(j *judge) {
-	if j.l.Step != natslayout.StepFirstHold {
+	if j.l.Step != natslayout.StepFirstHold && !j.onNewServers() {
 		return
 	}
 	notifications := j.holder(bus.Stream)
@@ -1132,9 +1129,6 @@ func (j *judge) closedListAccount(pattern string) string {
 }
 
 func closedListCaptured(j *judge) {
-	if j.onNewServers() {
-		return
-	}
 	for _, family := range slices.Concat(j.rows.closed, j.rows.lanes) {
 		account := j.closedListAccount(family)
 		captures := j.captures(account)

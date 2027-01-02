@@ -62,14 +62,8 @@ func ruleName(rule func(*judge)) string {
 }
 
 var silentAtNative = map[string]string{
-	"notificationsAccount":  "it places the notification stream, which the new servers do not have",
-	"closedCrossing":        "it judges the first hold alone, whose clients write into the notification stream",
-	"legionLane":            "it judges what crosses into the notification stream",
-	"wakeCrossing":          "it judges what crosses into the notification stream",
-	"clickHouseAccount":     "ClickHouse's reader has no place there",
 	"readerReset":           "it judges fan-out's readers, and a layout of the new servers names none",
-	"closedListCaptured":    "its list is of what the notification stream captures",
-	"closedListCrossed":     "its list is of what crosses into the notification stream at the first hold",
+	"closedListCrossed":     "its list is of what CLIENTS sends at the first hold, and at native the rights of its logins say what has to cross",
 	"catchupSessionPublish": "it judges the fixed users in CLIENTS, and the only fixed user is the auth service's in the global account",
 }
 
@@ -114,6 +108,9 @@ func nativeHoles() []nativeHole {
 		oldMailNext                          = "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.catchup-old-mail"
 		everyReadersNext                     = "$JS.API.CONSUMER.MSG.NEXT.ENVOY_MAILBOXES.*"
 		daemonsAnswers                       = "_INBOX_envoy.daemon.example.role.>"
+		log                                  = natslayout.JetStreamAccount
+		sessionsLists                        = "notifications.envoy.list.*"
+		rateLimits                           = "notifications.envoy.github_rate.>"
 	)
 	catchupStore := natslayout.Occupant{Kind: natsgrant.KindCatchupStore, User: natscred.CatchupStoreUser}
 	catchupAnswer := natslayout.Occupant{Kind: natsgrant.KindCatchupAnswer, User: natscred.CatchupAnswerUser}
@@ -156,9 +153,17 @@ func nativeHoles() []nativeHole {
 		}, RuleStorePlaced, bus.Stream},
 		{"a-store-of-today", storePlaced, func(t *testing.T, in *Input) {
 			streams := mustAccount(t, &in.Layout, store).JetStream
-			streams.Streams = append(streams.Streams, "KV_envoy_presence")
-		}, RuleStorePlaced, "KV_envoy_presence"},
+			streams.Streams = append(streams.Streams, "KV_envoy_sessions")
+		}, RuleStorePlaced, "KV_envoy_sessions"},
 		{"a-store-in-another-account", storePlaced, func(t *testing.T, in *Input) { moveStream(t, &in.Layout, "KV_envoy_role_leases", store) }, RuleStorePlaced, "KV_envoy_role_leases"},
+		{"the-log-in-another-account", notificationsAccount, func(t *testing.T, in *Input) { moveStream(t, &in.Layout, bus.Stream, store) }, RuleNotificationsAccount, bus.Stream},
+		{"the-log-keeps-less-than-the-closed-list", closedListCaptured, func(_ *testing.T, in *Input) {
+			in.Captures[bus.Stream] = slices.DeleteFunc(slices.Clone(in.Captures[bus.Stream]), func(kept string) bool { return natsgrant.SubjectsOverlap(kept, rateLimits) })
+		}, RuleClosedListCaptured, rateLimits},
+		{"clients-write-a-sessions-list", closedCrossing, service(clients, log, sessionsLists), RuleClosedCrossing, sessionsLists},
+		{"clients-write-another-of-legions-lanes", legionLane, service(clients, log, "notifications.legion.*.zz"), RuleLegionLane, "notifications.legion.*.zz"},
+		{"the-read-service-wakes-a-daemon", wakeCrossing, service(readService, log, bus.LegionWakeTopic), RuleWakeCrossing, bus.LegionWakeTopic},
+		{"a-login-beside-clickhouse", clickHouseAccount, places(auditRead, natslayout.ClickHouseAccount), RuleClickHouseAccount, "clickhouse/clickhouse"},
 		{"an-export-to-everybody", exportDestination, func(t *testing.T, in *Input) { serviceExport(t, &in.Layout, mailboxes, sessionsMail).To = nil }, RuleExportDestination, sessionsMail},
 		{"an-account-passes-a-call-on", serviceRelay, service(fanout, clients, natslayout.LiveSubjects), RuleServiceRelay, natslayout.LiveSubjects},
 		{"a-store-account-calls-another", operatorImport, service(store, mailboxes, mailboxesDelete), RuleOperatorImport, mailboxesDelete},

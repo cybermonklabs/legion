@@ -34,6 +34,29 @@ func nativeLogin(l natslayout.Layout, kind, user string, grant natsgrant.Permiss
 	return &rigStatic{name: kind + "/" + user, account: l.Place(natslayout.Occupant{Kind: kind, User: user}), grant: grant}
 }
 
+func loginsOfTheLogAtNative(t *testing.T, l natslayout.Layout) []*rigStatic {
+	t.Helper()
+	var logins []*rigStatic
+	for _, row := range []struct {
+		kind     string
+		families natsgrant.FamilyGrant
+	}{
+		{natsgrant.KindDispatch, natsgrant.FamilyGrantDispatch},
+		{natsgrant.KindListener, natsgrant.FamilyGrantListener},
+		{natsgrant.KindWebhookListener, natsgrant.FamilyGrantListener},
+	} {
+		grant, err := natsgrant.ListenerEntry(row.kind, rigDispatch, natslayout.StoreAccountWords(), true, nil)
+		require.NoError(t, err)
+		logins = append(logins, nativeLogin(l, row.kind, natscred.ServiceUser, natsgrant.FamilyDeny(natslayout.AtNative(row.kind, grant), row.families)))
+	}
+	return append(logins,
+		nativeLogin(l, natsgrant.KindSessionWatch, natscred.ServiceUser, natsgrant.SessionWatch()),
+		nativeLogin(l, natsgrant.KindCaptureRead, natscred.CaptureReadUser, natsgrant.CaptureRead()),
+		nativeLogin(l, natsgrant.KindConsumerAge, natscred.ServiceUser, natsgrant.ConsumerAge()),
+		nativeLogin(l, natsgrant.KindConsumerDrill, natscred.ServiceUser, natsgrant.ConsumerDrill()),
+	)
+}
+
 func (u *rigStatic) connect(t *testing.T, url string) *rigClient {
 	t.Helper()
 	var inboxes []string
@@ -159,7 +182,10 @@ func TestEachProgramReachesItsStoresAtNative(t *testing.T) {
 		nativeLogin(l, natsgrant.KindOperator, natscred.ServiceUser, natslayout.OperatorAtNative()),
 		nativeLogin(l, natsgrant.KindStepDown, natscred.StepDownUser, natsgrant.StepDown()),
 		nativeLogin(l, natsgrant.KindSessionMove, natscred.ServiceUser, natsgrant.SessionMove()),
+		nativeLogin(l, natsgrant.KindDaemon, natscred.ServiceUser, natsgrant.Daemon()),
+		nativeLogin(l, natsgrant.KindClickHouse, natscred.ClickHouseUser, natsgrant.ClickHouse()),
 	}
+	programs = append(programs, loginsOfTheLogAtNative(t, l)...)
 	admins := map[string]*rigStatic{}
 	users := slices.Clone(programs)
 	for _, account := range reviewed.Native().Accounts {
@@ -185,7 +211,7 @@ func TestEachProgramReachesItsStoresAtNative(t *testing.T) {
 			stores[store.Stream] = nativeStoreOnServer{c, account.Name, instance(store.Subjects[0]), createIn(t, admin.Conn, store.Stream, store.Subjects...), admin, on(1)}
 		}
 	}
-	require.Len(t, stores, 11)
+	require.Len(t, stores, 30)
 
 	for _, program := range programs {
 		t.Run(strings.ReplaceAll(program.name, "/", "-"), func(t *testing.T) {
@@ -316,6 +342,83 @@ func TestEachProgramReachesItsStoresAtNative(t *testing.T) {
 	}
 }
 
+// What a store delivers by itself has to cross into CLIENTS: the log's copies for Dispatch on addresses of their
+// own, and each change of a bucket that a login there watches on a plain one.
+func TestWhatTheStoresDeliverReachesTheClientsAtNative(t *testing.T) {
+	t.Parallel()
+	h := newNativeHub(t)
+	l := h.layout(t, nil)
+	logins := loginsOfTheLogAtNative(t, l)
+	users := slices.Clone(logins)
+	admins := map[string]*rigStatic{}
+	for _, account := range []string{natslayout.JetStreamAccount, natslayout.CIStateAccount} {
+		admins[account] = everythingIn(account)
+		users = append(users, admins[account])
+	}
+	c := startRigCluster(t, withStatic(t, h.text(t, l), users...))
+	c.awaitMetaLeader(t)
+	stores := map[string]*rigClient{}
+	for _, account := range reviewed.Native().Accounts {
+		for _, store := range account.Stores {
+			if admin, placed := admins[account.Name]; placed {
+				stores[store.Stream] = static(t, c.servers[0].url, admin.name+"/"+store.Stream, admin.seed)
+				createIn(t, stores[store.Stream].Conn, store.Stream, store.Subjects...)
+			}
+		}
+	}
+	c.awaitWhatIsDecided(t)
+
+	watched := map[string]bool{bus.Stream: false}
+	for stream := range stores {
+		watched[stream] = false
+	}
+	for i, login := range logins {
+		conn := login.connect(t, c.servers[1+i%2].url)
+		if login.name == natsgrant.KindDispatch+"/"+natscred.ServiceUser {
+			const durable, subject = bus.DispatchPullRequestDurable, "notifications.github.example.repository.pr.1"
+			js, err := conn.JetStream()
+			require.NoError(t, err)
+			address := bus.NewLogInbox()
+			copies, err := conn.SubscribeSync(address)
+			require.NoError(t, err)
+			_, err = js.AddConsumer(bus.Stream, &natsgo.ConsumerConfig{Durable: durable, DeliverSubject: address, FilterSubject: "notifications.github.*.*.pr.*", AckPolicy: natsgo.AckExplicitPolicy})
+			require.NoError(t, err)
+			storeOn(t, stores[bus.Stream].Conn, subject, "a copy")
+			got, err := copies.NextMsgWithContext(rigContext(t))
+			require.NoError(t, err)
+			require.Equal(t, subject, got.Subject)
+			require.NoError(t, got.AckSync(natsgo.Context(rigContext(t))))
+			watched[bus.Stream] = true
+		}
+		js := rigJetStream(t, conn.Conn)
+		for stream, admin := range stores {
+			bucket, isBucket := strings.CutPrefix(stream, "KV_")
+			create := "$JS.API.CONSUMER.CREATE." + stream + "."
+			if !isBucket || !slices.ContainsFunc(login.grant.Publish, func(entry string) bool { return strings.HasPrefix(entry, create) }) {
+				continue
+			}
+			kv, err := js.KeyValue(rigContext(t), bucket)
+			require.NoError(t, err)
+			watch, err := kv.WatchAll(rigContext(t), jetstream.UpdatesOnly())
+			require.NoError(t, err, "%s watches %s", login.name, bucket)
+			storeOn(t, admin.Conn, "$KV."+bucket+".key", login.name)
+			select {
+			case change := <-watch.Updates():
+				require.NotNil(t, change)
+				require.Equal(t, login.name, string(change.Value()))
+			case <-rigContext(t).Done():
+				t.Fatalf("%s heard no change of %s", login.name, bucket)
+			}
+			require.NoError(t, watch.Stop())
+			watched[stream] = true
+		}
+		require.Empty(t, conn.errs.String(), "the server refused %s", login.name)
+	}
+	for stream, heard := range watched {
+		require.True(t, heard, "no login of CLIENTS hears what %s delivers", stream)
+	}
+}
+
 func TestTheReadServiceAnswersTheMoveToolAtNative(t *testing.T) {
 	t.Parallel()
 	h := newNativeHub(t)
@@ -370,13 +473,12 @@ func TestASessionHearsOnlyItsMailAtNative(t *testing.T) {
 	sends := natsgrant.RoleService()
 	sends.Publish = append(slices.Clone(sends.Publish), native.SessionLivePrefix+">")
 	roles := nativeLogin(l, natsgrant.KindRoleService, natscred.RoleServiceUser, sends)
-	others := []*rigStatic{
+	others := append(loginsOfTheLogAtNative(t, l),
 		nativeLogin(l, natsgrant.KindOperator, natscred.ServiceUser, natslayout.OperatorAtNative()),
-		nativeLogin(l, natsgrant.KindDispatch, natscred.ServiceUser, natsgrant.FamilyDeny(natsgrant.Dispatch(rigDispatch, natslayout.StoreAccountWords()), natsgrant.FamilyGrantDispatch)),
 		nativeLogin(l, natsgrant.KindAuditRead, natscred.ServiceUser, natsgrant.AuditRead()),
 		nativeLogin(l, natsgrant.KindFanoutAnswer, natscred.FanoutAnswerUser, natsgrant.FanoutAnswer()),
 		nativeLogin(l, natsgrant.KindCatchupAnswer, natscred.CatchupAnswerUser, natsgrant.CatchupAnswer()),
-	}
+	)
 	reads := others[len(others)-1]
 	placed := 0
 	for _, p := range l.Placements {

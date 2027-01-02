@@ -943,7 +943,7 @@ func TestTheOperatorEntryAdmitsOneUserPerStoreAccount(t *testing.T) {
 		entry := NATSService{Kind: other}
 		users := []string{entry.User()}
 		if other == NATSJSRead {
-			users = []string{"service", "jsread-mailboxes", "jsread-roleleases", "jsread-rolesuccession", "jsread-store"}
+			users = []string{"service", "jsread-notifications", "jsread-mailboxes", "jsread-roleleases", "jsread-rolesuccession", "jsread-cistate", "jsread-store"}
 		}
 		require.Equal(t, users, entry.Users(), "the CONNECT users of a %s entry", other)
 		for _, user := range append(slices.Clone(candidates), "jsread-store", "jsread-unknown") {

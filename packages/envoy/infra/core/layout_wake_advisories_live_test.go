@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 )
@@ -27,9 +28,13 @@ type wakeAdvisoriesRig struct {
 
 // startWakeAdvisoriesRig starts the hub at step: with no step, as today's hubs run, every client and
 // the stream sit in $G; at a layout step the stream sits in JETSTREAM and the subscriber and the
-// sender in CLIENTS.
+// sender in CLIENTS. At native the subscriber has an account of its own, and the sender stands where a
+// daemon does.
 func startWakeAdvisoriesRig(t *testing.T, step natslayout.Step) wakeAdvisoriesRig {
 	t.Helper()
+	if step == natslayout.StepNative {
+		return startNativeWakeAdvisoriesRig(t)
+	}
 	sender := &rigStatic{name: "fixture-wake-ack-sender", grant: natsgrant.Permissions{
 		Publish: []string{"$JS.ACK." + bus.Stream + ".>"}, Subscribe: []string{"_INBOX_wake_ack_sender.>"},
 	}}
@@ -55,13 +60,32 @@ func startWakeAdvisoriesRig(t *testing.T, step natslayout.Step) wakeAdvisoriesRi
 	require.Equal(t, clients, s.account(t, subscriber.Conn), "the wake-advisories subscriber's account")
 	acks := connectStatic(t, s.url, sender)
 	require.Equal(t, clients, s.account(t, acks.Conn), "the acknowledgement sender's account")
+	return wakeAdvisoriesRig{side: side, subscriber: subscriber, sender: acks, stream: wakeStream(t, side)}
+}
+
+func wakeStream(t *testing.T, side *rigClient) jetstream.Stream {
+	t.Helper()
 	var filters []string
 	for _, consumer := range natsgrant.WakeAdvisoriesPool() {
 		if !slices.Contains(filters, consumer.Filter) {
 			filters = append(filters, consumer.Filter)
 		}
 	}
-	return wakeAdvisoriesRig{side: side, subscriber: subscriber, sender: acks, stream: createIn(t, side.Conn, bus.Stream, filters...)}
+	return createIn(t, side.Conn, bus.Stream, filters...)
+}
+
+func startNativeWakeAdvisoriesRig(t *testing.T) wakeAdvisoriesRig {
+	t.Helper()
+	h := newNativeHub(t)
+	l := h.layout(t, nil)
+	grant, err := natsgrant.WakeAdvisories(natslayout.AccountWord(natslayout.JetStreamAccount), rigWakeReaders)
+	require.NoError(t, err)
+	admin := everythingIn(natslayout.JetStreamAccount)
+	reader := nativeLogin(l, natsgrant.KindWakeAdvisories, natscred.ServiceUser, grant)
+	daemon := nativeLogin(l, natsgrant.KindDaemon, natscred.ServiceUser, natsgrant.Daemon())
+	s := startRigServer(t, "layout-native", "", withStatic(t, h.text(t, l), admin, reader, daemon))
+	side := static(t, s.url, admin.name, admin.seed)
+	return wakeAdvisoriesRig{side: side, subscriber: reader.connect(t, s.url), sender: daemon.connect(t, s.url), stream: wakeStream(t, side)}
 }
 
 // wakeCreate is the request by which the agent-infra subscriber makes consumer, delivering to
@@ -104,7 +128,7 @@ func TestTheWakeAdvisoriesSubscriberReadsWakesAndHearsItsReaders(t *testing.T) {
 		require.NoError(t, err)
 		wakeOf[form] = subject
 	}
-	for _, step := range append([]natslayout.Step{natslayout.StepNone}, layoutSteps...) {
+	for _, step := range append([]natslayout.Step{natslayout.StepNone, natslayout.StepNative}, layoutSteps...) {
 		name := string(step)
 		if step == natslayout.StepNone {
 			name = "default"
