@@ -353,7 +353,7 @@ func (r *runner) taken(blocks []acp.ContentBlock) []acp.ContentBlock {
 func (r *runner) stop(ctx context.Context, q launcherwire.StopRequest, wait time.Duration) launcherwire.StopOutcome {
 	r.mu.Lock()
 	t := r.turn
-	if t == nil || t.id != q.Turn || r.conversation != q.Conversation {
+	if t == nil {
 		r.mu.Unlock()
 		return launcherwire.StopOutcomeNothing
 	}
