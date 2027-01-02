@@ -13,11 +13,7 @@ func TestWithClickHouseMigrationKeyRunsOnlyWhileItHoldsItsOwnKey(t *testing.T) {
 	t.Parallel()
 	store := openTestStore(t)
 	ctx := context.Background()
-	holder, err := pgx.ConnectConfig(ctx, store.Pool.Config().ConnConfig)
-	if err != nil {
-		t.Fatalf("connect the session that holds the key first: %v", err)
-	}
-	t.Cleanup(func() { _ = holder.Close(context.WithoutCancel(ctx)) })
+	holder, beside := connectForTest(t, ctx, store), connectForTest(t, ctx, store)
 	if _, err := holder.Exec(ctx, "select pg_advisory_lock($1)", clickHouseMigrationLockKey); err != nil {
 		t.Fatalf("take the ClickHouse migration key on the test's own session: %v", err)
 	}
@@ -28,7 +24,7 @@ func TestWithClickHouseMigrationKeyRunsOnlyWhileItHoldsItsOwnKey(t *testing.T) {
 	go func() {
 		done <- store.WithClickHouseMigrationKey(ctx, func(context.Context, func(context.Context) error) error {
 			close(ran)
-			held <- inside{clickHouseFree: keyFree(t, holder, clickHouseMigrationLockKey), migrationFree: keyFree(t, holder, migrationLockKey)}
+			held <- inside{clickHouseFree: keyFree(t, beside, clickHouseMigrationLockKey), migrationFree: keyFree(t, beside, migrationLockKey)}
 			return nil
 		})
 	}()

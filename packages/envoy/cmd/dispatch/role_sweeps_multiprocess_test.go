@@ -802,7 +802,6 @@ func proveRoleSweepEachInterval(t *testing.T, ctx context.Context, database *sto
 			}
 			read := time.Now()
 			gone, err := roleSweepProbesGone(ctx, database, keys)
-			now := time.Now()
 			kept := open[:0]
 			for _, probe := range open {
 				if gone[probe.key] {
@@ -814,7 +813,7 @@ func proveRoleSweepEachInterval(t *testing.T, ctx context.Context, database *sto
 				case err != nil:
 					probe.err = err
 					decided <- probe
-				case probe.err != nil || probe.by != "" || now.After(probe.deadline):
+				case probe.err != nil || probe.by != "" || read.After(probe.deadline):
 					decided <- probe
 				default:
 					kept = append(kept, probe)
