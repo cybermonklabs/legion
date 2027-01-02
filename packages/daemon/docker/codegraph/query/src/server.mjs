@@ -26,6 +26,9 @@ const BUILD_ATTEMPTS = 2; // a commit whose build failed this often is refused f
 const FAILED_HOLD_MS = 3_600_000;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const REFUSED_BUILD = { state: "refused", reason: "only the build's pod, with its token, may use this endpoint" };
+// The log's reason word for each refusal of the access check and of the commit's fetch, by HTTP status.
+const ACCESS_REFUSALS = { 400: "bad-ref", 403: "no-access", 404: "no-ref", 502: "access-unchecked" };
+const PREPARE_REFUSALS = { 403: "no-fetch-access", 404: "no-commit", 500: "build-failed", 502: "fetch-failed" };
 
 function readJson(file) {
   try {
@@ -490,25 +493,31 @@ export function createService(settings, deps = {}) {
 
   async function handleQuery(req, res) {
     const started = now();
+    // A refusal is logged with its status, a reason word, the repository's ID once known and its times: never the
+    // token, the argv, a path or the reply's text (c-r18).
+    const refuse = (status, reason, reply, fields = {}) => {
+      log({ event: "query", status, reason, ms: now() - started, ...fields });
+      return send(res, status, reply);
+    };
     let body;
     try {
       body = JSON.parse((await readBody(req, MAX_BODY)).toString("utf8"));
     } catch {
-      return send(res, 400, { state: "error", reason: "the body must be JSON of at most 64 KiB" });
+      return refuse(400, "bad-body", { state: "error", reason: "the body must be JSON of at most 64 KiB" });
     }
     const token = bearer(req);
-    if (!token) return send(res, 401, { state: "refused", reason: "no credential" });
     const info = repos.get(normalizeRepo(body?.repo));
-    if (!info) return send(res, 404, { state: "error", reason: "the repository is not served here" });
-    const id = info.repositoryId;
+    const id = info?.repositoryId;
+    if (!token) return refuse(401, "no-credential", { state: "refused", reason: "no credential" }, { repositoryId: id });
+    if (!info) return refuse(404, "not-served", { state: "error", reason: "the repository is not served here" });
     const argv = validateArgv(body.argv);
-    if (!argv.ok) return send(res, 400, { state: "error", reason: argv.reason });
+    if (!argv.ok) return refuse(400, "bad-argv", { state: "error", reason: argv.reason }, { repositoryId: id });
     const ref = body.ref ?? "";
     const checked = await access.check({ repo: info.repo, token, ref });
     const authMs = now() - started;
     if (!checked.ok) {
-      log({ event: "query", repositoryId: id, action: argv.action, status: checked.status });
-      return send(res, checked.status, { state: checked.status === 403 ? "refused" : "error", reason: checked.reason });
+      const reply = { state: checked.status === 403 ? "refused" : "error", reason: checked.reason };
+      return refuse(checked.status, ACCESS_REFUSALS[checked.status] ?? "access-failed", reply, { repositoryId: id, action: argv.action, authMs });
     }
     const requested = checked.commit;
     if (checked.refKind === "default") noteDefault(id, requested);
@@ -530,15 +539,14 @@ export function createService(settings, deps = {}) {
         // pull request head and a commit answer only at the head.
         else if (checked.refKind === "default" && (prepared.ok || prepared.status === 500)) {
           commit = await trees.newestReadyAncestor(id, requested, store.listReady(id).map((r) => r.commit));
-          // Eviction may have removed it during the search.
-          if (commit && !store.readReady(id, commit)) commit = null;
+          // Eviction may remove it during or after the search: the check after the marks read below sees that.
           if (commit && checked.refKind === "default" && !withinBound(id, commit)) {
             commit = null;
             reason ??= "ancestor-outside-bound";
           }
         }
         if (!commit && !prepared.ok) {
-          log({ event: "query", repositoryId: id, requestedCommit: requested, action: argv.action, status: prepared.status, refKind: checked.refKind, reason });
+          log({ event: "query", repositoryId: id, requestedCommit: requested, action: argv.action, status: prepared.status, refKind: checked.refKind, reason: reason ?? PREPARE_REFUSALS[prepared.status], ms: now() - started });
           return send(res, prepared.status, { state: "error", reason: prepared.reason });
         }
         if (!commit) {

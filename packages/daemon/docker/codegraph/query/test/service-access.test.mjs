@@ -2,7 +2,11 @@
 // back when it may not. No commit is built here.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
-import { AGENT_INFRA, LEGION, NARROW, assertCleanLogs, startService } from "./service-setup.mjs";
+import { call } from "./helpers.mjs";
+import { AGENT_INFRA, ID, LEGION, NARROW, TOKEN, assertCleanLogs, startService } from "./service-setup.mjs";
+
+// Token-like strings the refusal tests plant in a body, a header or a ref; none may reach a log line.
+const PLANTED = ["ghs_planted_in_argv_9c3e", "ghs_planted_in_header_41d0", "ghs_planted_in_body_7e2a", "ghs_planted_in_ref_b5f8"];
 
 let s;
 before(async () => {
@@ -50,6 +54,44 @@ test("a right to one repository never answers for another: a token for agent-inf
   assert.deepEqual(refused.body, { state: "refused", reason: "the caller's GitHub credential cannot clone github.com/cybermonklabs/legion" });
 });
 
+test("each refusal is logged with its status, a reason word, the repository's ID and its times, and nothing else", async () => {
+  const refusals = () => s.logs.map((l) => JSON.parse(l)).filter((r) => r.event === "query" && r.status >= 400);
+  const earlier = refusals().length;
+  const [inArgv, inHeader, inBody, inRef] = PLANTED;
+  await s.query({ repo: LEGION, argv: ["query", inArgv] }, null);
+  const header = await call(`${s.base}/v1/query`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `token ${inHeader}` },
+    body: JSON.stringify({ repo: LEGION, argv: ["files"] }),
+  });
+  assert.equal(header.status, 401);
+  await s.query({ repo: LEGION, argv: ["query", "beta", "--path", `/${inArgv}`] });
+  await s.query(`{"repo":"${inBody}"`);
+  await s.query({ repo: LEGION, argv: ["query", inArgv] }, NARROW);
+  await s.query({ repo: LEGION, ref: `a..${inRef}`, argv: ["files"] });
+  await s.query({ repo: "github.com/someone/else", argv: ["files"] });
+  const rows = refusals().slice(earlier);
+  assert.deepEqual(
+    rows.map((r) => [r.status, r.reason, r.repositoryId]),
+    [
+      [401, "no-credential", ID],
+      [401, "no-credential", ID],
+      [400, "bad-argv", ID],
+      [400, "bad-body", undefined],
+      [403, "no-access", ID],
+      [400, "bad-ref", ID],
+      [404, "not-served", undefined],
+    ],
+  );
+  for (const row of rows) {
+    assert.ok(Number.isSafeInteger(row.ms) && row.ms >= 0, JSON.stringify(row));
+    const allowed = ["t", "event", "status", "reason", "repositoryId", "ms", "authMs", "action"];
+    assert.deepEqual(Object.keys(row).filter((k) => !allowed.includes(k)), [], JSON.stringify(row));
+  }
+  const checked = rows.filter((r) => r.status === 403 || r.reason === "bad-ref");
+  for (const row of checked) assert.ok(Number.isSafeInteger(row.authMs), `the access check's time: ${JSON.stringify(row)}`);
+});
+
 test("no token, query text, symbol, path or source appears in the service's logs", () => {
-  assertCleanLogs(s, ["ghs_not_a_token"]);
+  assertCleanLogs(s, ["ghs_not_a_token", TOKEN, ...PLANTED]);
 });

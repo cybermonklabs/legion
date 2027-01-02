@@ -23,6 +23,7 @@ const FIELDS = {
   bytes: COUNT,
   count: COUNT,
   ms: COUNT,
+  authMs: COUNT,
   port: COUNT,
   compressedBytes: COUNT,
   initMs: COUNT,
