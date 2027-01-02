@@ -77,6 +77,7 @@ func dispatchAnswerWithClient(t *testing.T, client *http.Client, baseURL, method
 		t.Fatalf("build %s %s: %v", method, path, err)
 	}
 	request.Header.Set("Content-Type", "application/json")
+	request.Header.Set("X-Dispatch-Test-Call", "1")
 	credential(request)
 	response, err := client.Do(request)
 	if err != nil {
