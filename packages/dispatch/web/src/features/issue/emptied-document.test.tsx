@@ -1,5 +1,6 @@
 import { afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
-import type { Artifact, IssueCheckResults, IssueDetails } from "@legion/contracts";
+import type { Artifact, IssueDetails } from "@legion/contracts";
+import type { IssueChecksV2 } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { http } from "msw";
@@ -72,12 +73,15 @@ beforeEach(() => {
       await tree.promise;
       return Response.json(conversationPage([]));
     }),
-    http.get("/api/v1/issues/:key/results", () =>
+    http.get("/api/v2/issues/:key/checks", () =>
       Response.json({
-        checks: [],
         issue: issue.key,
+        items: [],
+        limit: 200,
+        offset: 0,
+        total: 0,
         verification_artifact_id: VERIFICATION.id,
-      } satisfies IssueCheckResults)
+      } satisfies IssueChecksV2)
     )
   );
   const spies = [

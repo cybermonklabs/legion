@@ -5,14 +5,12 @@ import type {
   Ask,
   AskResolution,
   BlockAttributeValue,
-  CheckBlock,
   CheckResult,
   Comment,
   Decision,
   DecisionEntry,
   DecisionLink,
   DisplayTree,
-  IssueCheckResults,
   IssueChild,
   IssueCoverage,
   IssueDecisions,
@@ -22,9 +20,11 @@ import type {
   ReferenceTarget,
   RequirementCoverage,
 } from "@legion/contracts";
+import type { CheckV2 } from "@legion/contracts/dispatch-api-v2";
 import { render, renderHook, waitFor } from "@testing-library/react";
 import { createElement } from "react";
 import { movedThreads } from "../../__tests__/comment-fixture";
+import type { IssueChecks } from "../../api/read-shapes";
 import { storedReading } from "../decision-card/stored-reading";
 import { askResolutionBadge } from "../refs/actor";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
@@ -217,11 +217,11 @@ function recorded(
 function checkedResults(
   blocks: readonly {
     blockId: string;
-    payload?: Partial<CheckBlock>;
+    payload?: Partial<CheckV2>;
     results: readonly CheckResult[];
   }[]
-): IssueCheckResults {
-  const checks: CheckBlock[] = blocks.map((one) => ({
+): IssueChecks {
+  const checks: CheckV2[] = blocks.map((one) => ({
     artifact_id: "artifact-verification",
     block_id: one.blockId,
     compared_with: [{ commit: RESULT_COMMIT, kind: "pull_request", pull_request: 7 }],
@@ -2895,7 +2895,7 @@ test("a check whose serves is empty, or names a block of this issue's spec that 
       readonly artifactId: string;
       readonly blocks: readonly ArtifactBlock[];
     }[],
-    results?: IssueCheckResults
+    results?: IssueChecks
   ): TreeNode =>
     buildIssueTree({
       coverage: coverage([requirement("r1", "The first.")]),
@@ -3052,7 +3052,7 @@ test("a check block outside the Verification document draws no state and is coun
 });
 
 function stateOfOneCheck(
-  payload: Partial<CheckBlock>,
+  payload: Partial<CheckV2>,
   results: readonly CheckResult[]
 ): string | undefined {
   const spec = artifact("artifact-spec", SPEC, "spec.md", true);

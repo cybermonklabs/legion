@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
-import type { CheckBlock, Decision } from "@legion/contracts";
+import type { Decision } from "@legion/contracts";
+import type { CheckV2 } from "@legion/contracts/dispatch-api-v2";
 import { renderHook } from "@testing-library/react";
 import { KEY } from "../../decision-card/decision-fixture";
 import { issueTree, node, READER, READER_ACTOR } from "../decisions-filter/decisions-fixtures";
@@ -37,7 +38,7 @@ function bodyOf(
   tree: TreeNode,
   made: readonly Decision[] = [],
   reader: string | undefined = READER,
-  checks: readonly CheckBlock[] = [],
+  checks: readonly CheckV2[] = [],
   lineNames: LineNames = NO_NAMES
 ): readonly SpecGroup[] {
   return specDecidedBy({

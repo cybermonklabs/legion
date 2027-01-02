@@ -112,7 +112,12 @@ import {
 } from "./paths";
 import { reachable, routeOf, unreachable } from "./reachability";
 import { type ReadContext, readContext, sameRead, waitForStart } from "./read-purpose";
-import type { AgentCommentRow, DispatchUser, ProjectDefaultAssignee } from "./read-shapes";
+import type {
+  AgentCommentRow,
+  DispatchUser,
+  IssueChecks,
+  ProjectDefaultAssignee,
+} from "./read-shapes";
 import { webRequestHeaders } from "./request-context";
 
 type IssueReferenceRoute = "/api/v1/issues/{key}/references";
@@ -1934,8 +1939,30 @@ export class DispatchApiClient {
     });
   }
 
-  getIssueResults(key: string, query?: Query<"/api/v1/issues/{key}/results", "get">, trees = true) {
-    return this.get("/api/v1/issues/{key}/results", { key }, query, { trees });
+  async getIssueResults(
+    key: string,
+    query: Pick<
+      NonNullable<Query<"/api/v2/issues/{key}/checks", "get">>,
+      "check" | "comparisons" | "results"
+    > = {},
+    trees = true
+  ): Promise<IssueChecks> {
+    let around = { issue: key, verification_artifact_id: "" };
+    const checks = await everyListRow(
+      async (page) => {
+        const answer = await this.get(
+          "/api/v2/issues/{key}/checks",
+          { key },
+          { ...query, ...page },
+          { trees }
+        );
+        around = answer;
+        return answer;
+      },
+      (check) => check.block_id
+    );
+    const { issue, verification_artifact_id } = around;
+    return { checks, issue, verification_artifact_id };
   }
 
   getIssueCoverage(key: string, trees = true) {
