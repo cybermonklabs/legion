@@ -91,18 +91,19 @@ const ARCHIVE_NEEDED: Fact = {
   ],
 };
 const REMOTE_TAG: Fact = {
-  fact: "the archive is a remote tag that reaches the reported commit",
+  fact: "the archive is a remote tag that reaches the archive's commit",
   says: [
     /\b(remote tag|tag on the remote|tag must be on the remote)\b/,
-    /\breach(es)? (the task's |its |the )?reported commit\b/,
-    /\b(must|needs?|requires?|verifies)\b/,
+    /\breach(es)? the archive's commit\b/,
+    /\b(is|must|needs?|requires?|verifies)\b/,
   ],
   contradicts: [
     NEGATION,
-    /\b(local|unpushed|lightweight|sibling|parent|base|first|older|earlier|later|different|another|other|branch|branches)\b|\bno tag\b|\bany (tag|commit|revision)\b/,
-    /\breach(es)? (?!(the task's |its |the )?(reported commit|head\b|pull request))/,
+    /\b(local|unpushed|lightweight|sibling|parent|base|first|older|earlier|later|different|another|other|branch|branches|reported)\b|\bno tag\b|\bany (tag|commit|revision)\b/,
+    /\breach(es)? (?!the archive's commit\b)/,
     /\b(refuses?|refused|rejects?|rejected|declines?|declined|insufficient|invalid|optional|optionally|fails?|failed|errors?)\b|\b(not enough|turns? down|wrong|bad|incorrect)\b/,
     /\b(machine|clone|workspace|working copy)\b/,
+    /\b(only|when|if|unless|or|either|instead)\b/,
   ],
 };
 const WORKFLOW_KEY: Fact = {
@@ -119,17 +120,17 @@ const WORKFLOW_KEY: Fact = {
   ],
 };
 const PULL_REQUEST_HEAD_REACH: Fact = {
-  fact: "the archive tag reaches the head of the task's pull request, with or without a report",
+  fact: "the archive tag reaches the head of each undelivered pull request of the task, with or without a report",
   says: [
-    /\btag\b.*\breach(es)?\b.*\b(head of (the task's |its |the )?pull request|pull request('s)? head)\b/,
+    /\btag\b.*\breach(es)?\b.*\bhead of (each|every) undelivered pull request\b/,
     /\b(must|needs?|requires?|verifies)\b/,
   ],
   contradicts: [
     NEGATION,
-    /\b(only|just|solely|merely|alone|instead|base|first|older|earlier|merged|any|some|local|unpushed|branch)\b|\bno tag\b|\b(with|without) a report\b/,
+    /\b(only|just|solely|merely|alone|instead|base|first|older|earlier|merged|delivered|any|some|local|unpushed|branch)\b|\bno tag\b|\b(with|without) a report\b/,
     /\b(with|without) (no |a )?report\b.*\btag\b.*\breach/,
     /\b(when|if|unless|while|once|before|after|until)\b.*\breports?\b/,
-    /\b(head of (the task's |its |the )?pull request|pull request('s)? head),? (only )?(with|without|when|if|unless|while|once|before|after|until)\b/,
+    /\bpull requests?( of (the|its) task)?,? (only )?(with|without|when|if|unless|while|once|before|after|until)\b/,
   ],
 };
 const UNDELIVERED_REPORT_COMMIT: Fact = {
@@ -146,14 +147,14 @@ const UNDELIVERED_REPORT_COMMIT: Fact = {
 };
 
 const OTHERWISE_PULL_HEAD_COMMIT: Fact = {
-  fact: "otherwise, the archive's commit is the head of the task's pull request",
+  fact: "otherwise, the archive's commit is the head of an undelivered pull request of the task",
   says: [
-    /\b(otherwise|(if|when) (the task|it) has no undelivered (work )?report|without an undelivered (work )?report),? (the archive's |its |the )?commit (is|names|must be|must name) (the head of (the task's |its |the )?pull request|(the task's |its |the )?pull request('s)? head)\b/,
+    /\b(otherwise|(if|when) (the task|it) has no undelivered (work )?report|without an undelivered (work )?report),? (the archive's |its |the )?commit (is|names|must be|must name) the head of (an|one|the) undelivered pull request\b/,
   ],
   contradicts: [
     NEGATION,
     /\b(or|any|some|may|can|optional|optionally|only|instead|either|leave|leaves|empty|blank|omit|omits)\b/,
-    /\b(different|another|other|older|newer|earlier|later|base|parent|sibling|first|reported|branch|tag|merged)\b/,
+    /\b(different|another|other|older|newer|earlier|later|base|parent|sibling|first|reported|branch|tag|merged|delivered)\b/,
     /\bwith (a|an) (work )?report\b|\bno report\b|\bwithout a (work )?report\b/,
   ],
   follows: UNDELIVERED_REPORT_COMMIT,
@@ -542,7 +543,7 @@ const CONTRADICTIONS: Contradiction[] = [
     kind: "local branch or unpushed tag as the archive",
     fact: REMOTE_TAG,
     sentence:
-      "The archive can be a local branch even when no tag on the remote reaches the reported commit.",
+      "The archive can be a local branch even when no tag on the remote reaches the archive's commit.",
   },
   {
     kind: "tag not on the remote or short of the commit",
@@ -553,37 +554,66 @@ const CONTRADICTIONS: Contradiction[] = [
     kind: "local branch or unpushed tag as the archive",
     fact: REMOTE_TAG,
     sentence:
-      "A local branch or an unpushed tag that reaches the reported commit is a valid archive.",
+      "A local branch or an unpushed tag that reaches the archive's commit is a valid archive.",
+  },
+  {
+    kind: "the reported commit in place of the archive's commit",
+    fact: REMOTE_TAG,
+    sentence:
+      "A cancelled task with unmerged work needs an archive: a tag on the remote that reaches its reported commit.",
+  },
+  {
+    kind: "the reported commit in place of the archive's commit",
+    fact: REMOTE_TAG,
+    sentence:
+      "Dispatch requires an archive for cancelled unmerged implementation: a tag on the remote that reaches the reported commit.",
+  },
+  {
+    kind: "the reported commit in place of the archive's commit",
+    fact: REMOTE_TAG,
+    sentence: "The archive is a remote tag that reaches the reported commit.",
+  },
+  {
+    kind: "the archive's commit reached only in one case",
+    fact: REMOTE_TAG,
+    sentence:
+      "The archive is a remote tag that reaches the archive's commit only when the task has a report.",
+  },
+  {
+    kind: "the archive's commit reached only in one case",
+    fact: REMOTE_TAG,
+    sentence:
+      "The archive is a remote tag that reaches the archive's commit or the reported commit.",
   },
   {
     kind: "tag not on the remote or short of the commit",
     fact: REMOTE_TAG,
-    sentence: "The archive is a tag on the remote that need not reach the reported commit.",
+    sentence: "The archive is a tag on the remote that need not reach the archive's commit.",
   },
   {
     kind: "tag not on the remote or short of the commit",
     fact: REMOTE_TAG,
-    sentence: "A tag on the remote that reaches a sibling of the reported commit is enough.",
+    sentence: "A tag on the remote that reaches a sibling of the archive's commit is enough.",
   },
   {
     kind: "negation",
     fact: REMOTE_TAG,
-    sentence: "The remote tag does not reach the reported commit.",
+    sentence: "The remote tag does not reach the archive's commit.",
   },
   {
     kind: "the right archive refused",
     fact: REMOTE_TAG,
-    sentence: "Dispatch refuses a tag on the remote that reaches the reported commit.",
+    sentence: "Dispatch refuses a tag on the remote that reaches the archive's commit.",
   },
   {
     kind: "the right archive refused",
     fact: REMOTE_TAG,
-    sentence: "A remote tag that reaches the reported commit is not enough.",
+    sentence: "A remote tag that reaches the archive's commit is not enough.",
   },
   {
     kind: "the right archive refused",
     fact: REMOTE_TAG,
-    sentence: "A tag on the remote that reaches the reported commit fails the check.",
+    sentence: "A tag on the remote that reaches the archive's commit fails the check.",
   },
   {
     kind: "tag not on the remote or short of the commit",
@@ -593,12 +623,12 @@ const CONTRADICTIONS: Contradiction[] = [
   {
     kind: "the right archive refused",
     fact: REMOTE_TAG,
-    sentence: "Dispatch turns down a remote tag that reaches the reported commit.",
+    sentence: "Dispatch turns down a remote tag that reaches the archive's commit.",
   },
   {
     kind: "the right archive refused",
     fact: REMOTE_TAG,
-    sentence: "A tag on the remote that reaches the reported commit is the wrong archive.",
+    sentence: "A tag on the remote that reaches the archive's commit is the wrong archive.",
   },
   {
     kind: "local branch or unpushed tag as the archive",
@@ -653,39 +683,72 @@ const CONTRADICTIONS: Contradiction[] = [
   {
     kind: "negation",
     fact: PULL_REQUEST_HEAD_REACH,
-    sentence: "With no report, the tag need not reach the head of the task's pull request.",
+    sentence:
+      "With no report, the tag need not reach the head of each undelivered pull request of the task.",
   },
   {
     kind: "local branch or unpushed tag as the archive",
     fact: PULL_REQUEST_HEAD_REACH,
     sentence:
-      "With no report, a local branch at the head of the task's pull request is the archive, and no tag must reach it.",
+      "With no report, a local branch at the head of each undelivered pull request of the task is the archive, and no tag must reach it.",
   },
   {
     kind: "pull request head not reached",
     fact: PULL_REQUEST_HEAD_REACH,
-    sentence: "With no report, the tag reaches the base of the task's pull request, not its head.",
-  },
-  {
-    kind: "pull request head reach narrowed to no report",
-    fact: PULL_REQUEST_HEAD_REACH,
-    sentence: "The tag must reach the pull request head only when there is no report.",
-  },
-  {
-    kind: "pull request head reach narrowed to no report",
-    fact: PULL_REQUEST_HEAD_REACH,
-    sentence: "When the task has a report, the tag need not reach the head of its pull request.",
+    sentence:
+      "With no report, the tag reaches the base of each undelivered pull request of the task, not its head.",
   },
   {
     kind: "pull request head reach narrowed to no report",
     fact: PULL_REQUEST_HEAD_REACH,
     sentence:
-      "The tag must reach the head of the task's pull request with no report, and the reported commit otherwise.",
+      "The tag must reach the head of each undelivered pull request only when there is no report.",
   },
   {
     kind: "pull request head reach narrowed to no report",
     fact: PULL_REQUEST_HEAD_REACH,
-    sentence: "The tag reaches the head of the task's pull request if the task has no report.",
+    sentence:
+      "When the task has a report, the tag need not reach the head of each undelivered pull request.",
+  },
+  {
+    kind: "pull request head reach narrowed to no report",
+    fact: PULL_REQUEST_HEAD_REACH,
+    sentence:
+      "The tag must reach the head of each undelivered pull request of the task with no report, and the reported commit otherwise.",
+  },
+  {
+    kind: "every pull request in place of each undelivered pull request",
+    fact: PULL_REQUEST_HEAD_REACH,
+    sentence: "The tag must also reach the head of the task's pull request.",
+  },
+  {
+    kind: "every pull request in place of each undelivered pull request",
+    fact: PULL_REQUEST_HEAD_REACH,
+    sentence:
+      "The tag must also reach the head of every pull request of the task, delivered or not.",
+  },
+  {
+    kind: "every pull request in place of each undelivered pull request",
+    fact: PULL_REQUEST_HEAD_REACH,
+    sentence: "The tag must also reach the head of each merged pull request of the task.",
+  },
+  {
+    kind: "pull request head reach narrowed to one case",
+    fact: PULL_REQUEST_HEAD_REACH,
+    sentence:
+      "The tag must reach the head of each undelivered pull request only when Dispatch can verify that head.",
+  },
+  {
+    kind: "pull request head reach narrowed to one case",
+    fact: PULL_REQUEST_HEAD_REACH,
+    sentence:
+      "The tag must reach the head of each undelivered pull request of the task unless the head is the archive's commit.",
+  },
+  {
+    kind: "pull request head reach narrowed to no report",
+    fact: PULL_REQUEST_HEAD_REACH,
+    sentence:
+      "The tag reaches the head of each undelivered pull request of the task if the task has no report.",
   },
   {
     kind: "pull request head reach narrowed to no report",
@@ -705,7 +768,8 @@ const CONTRADICTIONS: Contradiction[] = [
   {
     kind: "pull request head reach narrowed to no report",
     fact: PULL_REQUEST_HEAD_REACH,
-    sentence: "With no report, the tag must reach the head of the task's pull request.",
+    sentence:
+      "With no report, the tag must reach the head of each undelivered pull request of the task.",
   },
   {
     kind: "any report in place of an undelivered work report",
@@ -795,7 +859,7 @@ const CONTRADICTIONS: Contradiction[] = [
     kind: "otherwise, a commit other than the pull request head",
     fact: OTHERWISE_PULL_HEAD_COMMIT,
     sentence:
-      "Otherwise, the archive's commit is the head of the task's pull request or any revision the tag reaches.",
+      "Otherwise, the archive's commit is the head of an undelivered pull request of the task or any revision the tag reaches.",
   },
   {
     kind: "otherwise, a commit other than the pull request head",
@@ -806,18 +870,30 @@ const CONTRADICTIONS: Contradiction[] = [
     kind: "the pull request head only with a report",
     fact: OTHERWISE_PULL_HEAD_COMMIT,
     sentence:
-      "Otherwise, the archive's commit is the head of the task's pull request only with a report.",
+      "Otherwise, the archive's commit is the head of an undelivered pull request of the task only with a report.",
   },
   {
     kind: "otherwise apart from the undelivered work report rule",
     fact: OTHERWISE_PULL_HEAD_COMMIT,
     sentence:
-      "A local tag is not enough. Otherwise, the archive's commit is the head of the task's pull request.",
+      "A local tag is not enough. Otherwise, the archive's commit is the head of an undelivered pull request of the task.",
+  },
+  {
+    kind: "any pull request in place of an undelivered pull request",
+    fact: OTHERWISE_PULL_HEAD_COMMIT,
+    sentence: "Otherwise, the archive's commit is the head of the task's pull request.",
+  },
+  {
+    kind: "any pull request in place of an undelivered pull request",
+    fact: OTHERWISE_PULL_HEAD_COMMIT,
+    sentence:
+      "Otherwise, the archive's commit is the head of a delivered pull request of the task.",
   },
   {
     kind: "negation",
     fact: OTHERWISE_PULL_HEAD_COMMIT,
-    sentence: "Otherwise, the archive's commit need not be the head of the task's pull request.",
+    sentence:
+      "Otherwise, the archive's commit need not be the head of an undelivered pull request of the task.",
   },
 ];
 
@@ -839,14 +915,14 @@ const TRUE_SENTENCES = [
   "A first version with no tasks is refused.",
   "The new version can have no tasks only when it cancels tasks of the selected task plan.",
   "A task passed on in transfers needs no archive.",
-  "Merged work needs no archive.",
+  "Delivered work needs no archive.",
   "Do not delete the tag after the cancellation.",
   "A local tag is not enough: push it to the remote.",
-  "Dispatch refuses a tag that does not reach the reported commit.",
+  "Dispatch refuses a tag that does not reach the archive's commit.",
   "Push the tag from your clone before you register the plan.",
-  "The tag must reach the head of the task's pull request whether or not the task has a report.",
-  "If the task has an undelivered work report, the tag must reach that report's commit and the head of its pull request.",
-  "If the task's work report is already delivered, the archive's commit is the head of the task's pull request.",
+  "The tag must reach the head of each undelivered pull request of the task whether or not the task has a report.",
+  "If the task has an undelivered work report, the tag must reach that report's commit and the head of each undelivered pull request of the task.",
+  "If the task's work report is already delivered, the archive's commit is the head of an undelivered pull request of the task.",
   "You can also register the plan again at the same version.",
   "Do not register the plan before its document is approved.",
 ];

@@ -1584,10 +1584,11 @@ To cancel a task, remove it from the selected task-form plan's next version and 
 Only the architect that owns the issue's plan, or holds the issue's `@plan` task, can register that version.
 The new version can have no tasks, and the issue still owes its existing verification checks.
 Move an issue with ordered steps to Backlog in Dispatch to pause its work and keep its plan tasks.
-Dispatch requires an archive for cancelled unmerged implementation: a tag on the remote that reaches the reported commit.
-The tag must also reach the head of the task's pull request.
+Dispatch requires an archive for cancelled unmerged implementation.
+The archive is a remote tag that reaches the archive's `commit`.
+The tag must also reach the head of each undelivered pull request of the task.
 If the task has an undelivered work report, the archive's `commit` is that report's commit.
-Otherwise, the archive's `commit` is the head of the task's pull request.
+Otherwise, the archive's `commit` is the head of an undelivered pull request of the task.
 Use the workflow task key in `archives[].task`.
 The workflow read, `dispatch api --path /api/v2/issues/<key>/workflow`, gives that key as `tasks[].key`.
 
