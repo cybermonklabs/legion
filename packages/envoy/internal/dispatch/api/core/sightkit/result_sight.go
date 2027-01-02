@@ -108,19 +108,14 @@ func (sight resultSight) ofCopiedWords(result *displaymodel.CheckResult) bool {
 	if result.CarriedFrom == nil {
 		return true
 	}
-	hidden := false
 	for index := range sight.results {
 		source := &sight.results[index]
-		if source.Verdict != "pass" || source.CommitSHA != *result.CarriedFrom || !recordedBefore(source, result) {
-			continue
-		}
-		if !sight.of(source) {
-			hidden = true
-		} else if source.Run == result.Run && source.Surface == result.Surface && source.NegativeControl == result.NegativeControl {
+		if source.Verdict == "pass" && source.CommitSHA == *result.CarriedFrom && recordedBefore(source, result) &&
+			source.Run == result.Run && source.Surface == result.Surface && source.NegativeControl == result.NegativeControl && sight.of(source) {
 			return true
 		}
 	}
-	return !hidden
+	return false
 }
 
 func recordedBefore(earlier, later *displaymodel.CheckResult) bool {
