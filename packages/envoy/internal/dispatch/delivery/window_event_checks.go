@@ -248,6 +248,32 @@ func writeWindowObservation(ctx context.Context, pool *store.Pool, repo string, 
 	}
 	defer rollbackOnItsOwnContext(ctx, tx)
 	stamp := mergewindow.CheckReads{}.Add(windowPullRequestCheckRuns(in), windowEventStatuses(in), windowObservedAt(ctx))
+	probe, _ := ctx.Value(windowSettlementEffectKey{}).(*windowSettlementEffect)
+	lockObserved := func() (lockedWindowObservation, error) {
+		started := time.Now()
+		held, err := lockWindowObservation(ctx, tx, repo, number, head, encoded)
+		if probe != nil {
+			probe.lock += time.Since(started)
+		}
+		return held, err
+	}
+	recordFirstRead := func() (bool, error) {
+		started := time.Now()
+		advanced, err := recordWindowFirstCheckRead(ctx, tx, repo, number, head, stamp)
+		if probe != nil {
+			probe.firstRead += time.Since(started)
+			probe.firstChanged = probe.firstChanged || (advanced && err == nil)
+		}
+		return advanced, err
+	}
+	commitObserved := func() error {
+		started := time.Now()
+		err := commitWindowObservation(ctx, tx, then)
+		if probe != nil {
+			probe.commit += time.Since(started)
+		}
+		return err
+	}
 	keepDelayedRead := func() (bool, error) {
 		if !mode.keepDelayed {
 			return false, errWindowPageEvidenceStale
@@ -255,7 +281,7 @@ func writeWindowObservation(ctx context.Context, pool *store.Pool, repo string, 
 		if _, observed := ctx.Value(windowReadAtKey{}).(time.Time); !observed {
 			return false, nil
 		}
-		advanced, err := recordWindowFirstCheckRead(ctx, tx, repo, number, head, stamp)
+		advanced, err := recordFirstRead()
 		if err != nil {
 			return false, err
 		}
@@ -263,7 +289,7 @@ func writeWindowObservation(ctx context.Context, pool *store.Pool, repo string, 
 	}
 	var held lockedWindowObservation
 	if mode.existing {
-		held, err = lockWindowObservation(ctx, tx, repo, number, head, encoded)
+		held, err = lockObserved()
 		if err != nil {
 			return false, err
 		}
@@ -277,12 +303,12 @@ func writeWindowObservation(ctx context.Context, pool *store.Pool, repo string, 
 			return false, err
 		}
 		if tag.RowsAffected() == 1 {
-			if _, err := recordWindowFirstCheckRead(ctx, tx, repo, number, head, stamp); err != nil {
+			if _, err := recordFirstRead(); err != nil {
 				return false, err
 			}
-			return true, commitWindowObservation(ctx, tx, then)
+			return true, commitObserved()
 		}
-		held, err = lockWindowObservation(ctx, tx, repo, number, head, encoded)
+		held, err = lockObserved()
 		if err != nil {
 			return false, err
 		}
@@ -290,7 +316,7 @@ func writeWindowObservation(ctx context.Context, pool *store.Pool, repo string, 
 	if !held.found || !held.current {
 		return keepDelayedRead()
 	}
-	advanced, err := recordWindowFirstCheckRead(ctx, tx, repo, number, head, stamp)
+	advanced, err := recordFirstRead()
 	if err != nil {
 		return false, err
 	}
@@ -307,5 +333,5 @@ func writeWindowObservation(ctx context.Context, pool *store.Pool, repo string, 
 	if err != nil {
 		return false, err
 	}
-	return held.replace || held.unread || advanced, commitWindowObservation(ctx, tx, then)
+	return held.replace || held.unread || advanced, commitObserved()
 }

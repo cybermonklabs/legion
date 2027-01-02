@@ -174,7 +174,24 @@ func (repo windowRepo) spelledAs(nameWithOwner string) (windowRepo, error) {
 	return windowRepo{full: repo.full, owner: owner, name: name}, nil
 }
 
+type windowSettlementEffectKey struct{}
+
+type windowSettlementEffect struct {
+	lock, firstRead, commit, cleanup time.Duration
+	firstChanged                     bool
+	cleanupRows                      int64
+}
+
+type windowOpenWallProbe struct {
+	pages, nodes, pulls, writes, heads, checks                                       int
+	query, pageChecks, readPull, write, head, check                                  time.Duration
+	pageAttempts, pageSuccess, fallbacks, noChange, observationChanges, firstChanges int
+	cleanupRows                                                                      int64
+	version, pageWall, noChangeWall, lock, firstRead, commit, cleanup                time.Duration
+}
+
 type windowPassCost struct {
+	openWallProbe                                  *windowOpenWallProbe
 	lane                                           githubapp.GraphQLLane
 	passEnd                                        time.Time
 	queries, checksUnread, queueEntriesUnread      int
@@ -1308,6 +1325,26 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, recover
 		query = start + `defaultBranchRef{name target{oid}} ` + pullsSelection + r.selection + windowFileRecoverySelection + end
 	}
 	seen = map[int]bool{}
+	openStarted := time.Now()
+	probe := windowOpenWallProbe{}
+	cost.openWallProbe = &probe
+	defer func() {
+		cost.openWallProbe = nil
+		if probe.nodes != 700 {
+			return
+		}
+		r.logger.Info("verdict open page wall", "repo", repo.full, "wall_ns", time.Since(openStarted).Nanoseconds(),
+			"pages", probe.pages, "nodes", probe.nodes, "read_pull_calls", probe.pulls,
+			"write_calls", probe.writes, "head_calls", probe.heads, "check_calls", probe.checks,
+			"query_ns", probe.query.Nanoseconds(), "page_checks_ns", probe.pageChecks.Nanoseconds(),
+			"read_pull_ns", probe.readPull.Nanoseconds(), "write_ns", probe.write.Nanoseconds(),
+			"head_ns", probe.head.Nanoseconds(), "check_ns", probe.check.Nanoseconds(), "error", err)
+		r.logger.Info("verdict page settlement effects", "repo", repo.full, "page_attempts", probe.pageAttempts, "page_success", probe.pageSuccess,
+			"fallbacks", probe.fallbacks, "no_change", probe.noChange, "observation_changes", probe.observationChanges,
+			"first_changes", probe.firstChanges, "cleanup_rows", probe.cleanupRows, "version_ns", probe.version.Nanoseconds(),
+			"page_wall_ns", probe.pageWall.Nanoseconds(), "no_change_ns", probe.noChangeWall.Nanoseconds(), "lock_ns", probe.lock.Nanoseconds(),
+			"first_read_ns", probe.firstRead.Nanoseconds(), "commit_ns", probe.commit.Nanoseconds(), "cleanup_ns", probe.cleanup.Nanoseconds())
+	}()
 	every := slices.Contains(r.every, repo.full)
 	var failed []error
 	defer func() {
@@ -1318,8 +1355,10 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, recover
 	var cursor *string
 	for {
 		var data windowOpenRead
+		queryStarted := time.Now()
 		started, err := r.query(ctx, repo, query,
 			windowPageVariables{Owner: repo.owner, Name: repo.name, Cursor: cursor}, &data, cost)
+		probe.query += time.Since(queryStarted)
 		if err != nil {
 			if _, limited := githubapp.AsRateLimit(err); recovery != nil && !limited && ctx.Err() == nil {
 				r.logger.Warn("dispatch: merge window file-list recovery query failed", "repo", repo.full, "error", err)
@@ -1337,7 +1376,11 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, recover
 			return nil, err
 		}
 		pulls := data.Repository.PullRequests
+		probe.pages++
+		probe.nodes += len(pulls.Nodes)
+		checksStarted := time.Now()
 		pageChecks := r.readOpenPageChecks(ctx, answered, pulls.Nodes, every)
+		probe.pageChecks += time.Since(checksStarted)
 		if recovery != nil {
 			tip := data.Repository.DefaultBranch
 			if tip == nil || tip.Name != recovery.branch || tip.Target.OID != recovery.base {
@@ -1390,7 +1433,10 @@ func (r *WindowReconcile) readOpen(ctx context.Context, repo windowRepo, recover
 					continue
 				}
 			}
+			pullStarted := time.Now()
 			wrote, err := r.readPull(ctx, answered, pull, started, cost, pageChecks[pull.Head])
+			probe.pulls++
+			probe.readPull += time.Since(pullStarted)
 			if !wrote && err == nil {
 				var marked bool
 				err = r.pool.QueryRow(ctx, `select coalesce(bool_or($3 = any(unread)), false) from pull_request_window_facts where repo = $1 and number = $2`,
@@ -1663,7 +1709,13 @@ func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windo
 		writeCtx, cancel = r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
 		defer cancel()
 	}
+	probe := cost.openWallProbe
+	writeStarted := time.Now()
 	wrote, err := r.writePull(writeCtx, repo, p, open, started, checkRun, checkAnswered)
+	if probe != nil {
+		probe.writes++
+		probe.write += time.Since(writeStarted)
+	}
 	if open && wrote {
 		if p.Mergeable == windowUncomputed && !p.Draft {
 			cost.uncomputed = append(cost.uncomputed, windowMergeableTarget{repo: repo.full, number: p.Number, head: p.Head, base: p.BaseRef})
@@ -1685,11 +1737,23 @@ func (r *WindowReconcile) readPull(ctx context.Context, repo windowRepo, p windo
 		}
 		return wrote, err
 	}
-	if err := r.headRow(ctx, repo, p, open, wrote, cost); err != nil || !open {
-		return wrote, err
+	headStarted := time.Now()
+	headErr := r.headRow(ctx, repo, p, open, wrote, cost)
+	if probe != nil {
+		probe.heads++
+		probe.head += time.Since(headStarted)
+	}
+	if headErr != nil || !open {
+		return wrote, headErr
 	}
 	if wrote && (checkRun != nil || p.approved()) {
-		return true, r.readChecksWithPage(ctx, repo, p.Number, p.Head, cost, fromPage)
+		checkStarted := time.Now()
+		checkErr := r.readChecksWithPage(ctx, repo, p.Number, p.Head, cost, fromPage)
+		if probe != nil {
+			probe.checks++
+			probe.check += time.Since(checkStarted)
+		}
+		return true, checkErr
 	}
 	return wrote, nil
 }
@@ -2174,7 +2238,12 @@ func (r *WindowReconcile) readChecksWithPage(ctx context.Context, repo windowRep
 			return err
 		}
 	}
+	probe := cost.openWallProbe
+	versionStarted := time.Now()
 	held, usePage, err := r.windowChecksVersion(ctx, repo, number, head, event, fromPage)
+	if probe != nil {
+		probe.version += time.Since(versionStarted)
+	}
 	if err != nil {
 		return err
 	}
@@ -2199,13 +2268,52 @@ func (r *WindowReconcile) readChecksWithPage(ctx context.Context, repo windowRep
 		cost.leftUnread(repo.full, number, cause, mergewindow.UnreadChecks)
 		return r.keepChecksFailure(ctx, repo, number, head, held, windowStoredCause(cause))
 	}
-	clear := func(tx pgx.Tx) error { return clearChecksReasons(ctx, tx, repo, number, false) }
+	var sample *windowSettlementEffect
+	clear := func(tx pgx.Tx) error {
+		if sample != nil {
+			return clearChecksReasons(context.WithValue(ctx, windowSettlementEffectKey{}, sample), tx, repo, number, false)
+		}
+		return clearChecksReasons(ctx, tx, repo, number, false)
+	}
 	if usePage {
 		mode := windowObservationMode{existing: held.found}
-		_, err := writeWindowObservation(withWindowReadAt(ctx, r.clock.Now()), r.pool, repo.full, number, head, fromPage.view, mode, clear)
+		writeAt := withWindowReadAt(ctx, r.clock.Now())
+		if probe != nil {
+			sample = new(windowSettlementEffect)
+			writeAt = context.WithValue(writeAt, windowSettlementEffectKey{}, sample)
+		}
+		started := time.Now()
+		changed, err := writeWindowObservation(writeAt, r.pool, repo.full, number, head, fromPage.view, mode, clear)
+		if probe != nil {
+			elapsed := time.Since(started)
+			probe.pageAttempts++
+			probe.pageWall += elapsed
+			probe.lock += sample.lock
+			probe.firstRead += sample.firstRead
+			probe.commit += sample.commit
+			probe.cleanup += sample.cleanup
+			if err == nil {
+				probe.pageSuccess++
+				probe.cleanupRows += sample.cleanupRows
+				if changed {
+					probe.observationChanges++
+				}
+				if sample.firstChanged {
+					probe.firstChanges++
+				}
+				if !changed && sample.cleanupRows == 0 {
+					probe.noChange++
+					probe.noChangeWall += elapsed
+				}
+			}
+			sample = nil
+		}
 		if !errors.Is(err, errWindowPageEvidenceStale) {
 			return err
 		}
+	}
+	if probe != nil {
+		probe.fallbacks++
 	}
 	record, view, err := readWindowRecord(ctx, r.pool, r.ci, repo.full, head, r.verdictAppID)
 	if err == nil && record.Known {
@@ -2332,7 +2440,14 @@ func (r *WindowReconcile) keepChecksFailure(ctx context.Context, repo windowRepo
 }
 
 func clearChecksReasons(ctx context.Context, tx pgx.Tx, repo windowRepo, number int, legacy bool) error {
-	_, err := tx.Exec(ctx, windowChecksCausesSet, repo.full, number, "", windowChecksSourceCauseKey("", legacy), nil)
+	started := time.Now()
+	tag, err := tx.Exec(ctx, windowChecksCausesSet, repo.full, number, "", windowChecksSourceCauseKey("", legacy), nil)
+	if probe, ok := ctx.Value(windowSettlementEffectKey{}).(*windowSettlementEffect); ok {
+		probe.cleanup += time.Since(started)
+		if err == nil {
+			probe.cleanupRows += tag.RowsAffected()
+		}
+	}
 	return err
 }
 
