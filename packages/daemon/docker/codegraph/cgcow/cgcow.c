@@ -675,7 +675,7 @@ static int wrapped_sync(sqlite3_file *file, int flags) {
     /* FULL sync may split a WAL frame at a sector boundary and write
      * the tail just after xSync. Refresh again after that write. */
     f->mirror_after_sync = true;
-    return mirror_size(f, true);
+    return mirror_size(f, false);
 }
 
 static const sqlite3_io_methods main_methods = {
