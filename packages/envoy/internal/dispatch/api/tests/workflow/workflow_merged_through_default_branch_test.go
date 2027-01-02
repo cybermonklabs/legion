@@ -248,3 +248,43 @@ func TestAttestedCommitWithoutAMergeTaskStaysOffTheDefaultBranch(t *testing.T) {
 		t.Fatalf("adding a checker replaced the producer's receipt %s: %+v", written.ID, work)
 	}
 }
+
+func TestCloseNamesTheUnverifiedInputOfAJoinedDelivery(t *testing.T) {
+	t.Parallel()
+	const included, missing = "included-work", "missing-work"
+	const head = apitest.TaskWorkflowHead
+	f := testserver.NewTaskSettlementFixture(t,
+		map[string]any{"id": included, "role": "implementer", "merges": false},
+		map[string]any{"id": missing, "role": "implementer", "merges": false},
+		map[string]any{"id": "join", "role": "joiner", "needs": []string{included, missing}, "merges": true})
+	apitest.SeedExec(t, f.Database, "record the protected default branch", `
+		insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
+		values ($1, 'main', $2, '{}', now())`, apitest.SettlementRepo, strings.Repeat("b", 40))
+	for _, input := range []struct{ name, commit string }{
+		{included, head},
+		{missing, apitest.LifecycleNextHead},
+	} {
+		attempt := f.Take(t, input.name, f.Team)
+		worker := f.Worker(t, "session-"+input.name)
+		binding := f.ConfirmRevision(t, attempt, worker, input.commit)
+		f.ReportFor(t, attempt, binding, worker, report.Facts{Summary: "Input ready", Commit: input.commit, Body: "{}"})
+	}
+	join, pass := f.StartOn(t, "join", apitest.SettlementRepo, apitest.SettlementPull, head)
+	pass()
+	apitest.WriteKnownMergeOnBase(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull, head, f.Issue.Key, "main", strings.Repeat("c", 40))
+	apitest.VerifyFixturePullRepository(t, f.Database, apitest.SettlementRepo, apitest.SettlementPull)
+
+	snapshot := f.Workflow(t)
+	if pull := snapshot.Pull(apitest.SettlementRepo, apitest.SettlementPull); pull == nil || !pull.Protected {
+		t.Fatalf("the join has no protected merge in the test: %+v", pull)
+	}
+	if result := apitest.TaskAttemptIn(t, snapshot, join); result.Delivered {
+		t.Fatal("the join delivered work with an unverified input")
+	}
+	close := testserver.CloseRig{RouteTour: f.RouteTour, Project: core.LegionProjectOfForTest(f.Issue.Key), Issue: f.Issue.Key, Daemon: f.Daemon}
+	refused := testserver.WantCloseRefused(t, close.Close(t, close.Daemon, uuid.NewString(), close.Revision(t)),
+		apicode.CloseDeliveryMissing, "join", missing)
+	if strings.Contains(refused.Reason, included) {
+		t.Fatalf("the refusal names the input already in the join: %s", refused.Reason)
+	}
+}

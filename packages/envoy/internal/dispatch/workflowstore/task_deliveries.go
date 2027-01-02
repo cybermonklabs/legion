@@ -212,6 +212,31 @@ func (w *TaskWorkflow) pullHoldsJoinedInput(pull *TaskPull, receipt *report.Rece
 		(pull.Head == receipt.Commit || pull.State != "merged" || slices.Contains(w.pullFacts(pull).provedReceipts, receipt.ID))
 }
 
+func (w *TaskWorkflow) protectedMergeHoldsSource(source *TaskAttempt, pull *TaskPull) bool {
+	return source != nil && source.Report != nil && pull != nil && pull.Protected && w.DeliveryMerge(pull) != "" &&
+		(w.pullHoldsReport(pull, source.Report) || w.mergeInclusions[w.mergeInclusionOf(source, pull)])
+}
+
+// UnverifiedJoinedInputNames gives the plan IDs of inputs whose work the protected merge has not verified.
+func (w *TaskWorkflow) UnverifiedJoinedInputNames(source *TaskAttempt, pull *TaskPull) []string {
+	if !w.protectedMergeHoldsSource(source, pull) {
+		return nil
+	}
+	var names []string
+	for key, input := range w.MergeContributors(source) {
+		if input == source || w.pullHoldsJoinedInput(pull, input.Report) {
+			continue
+		}
+		name := input.Task
+		if task := w.Plan.TaskByKey(key); task != nil {
+			name = task.ID
+		}
+		names = append(names, name)
+	}
+	slices.Sort(names)
+	return slices.Compact(names)
+}
+
 // JoinedInputProof is one joined input whose passed commit a post-merge read must find inside the
 // protected merge commit: its receipt, that commit, and the review base its launch read the commit
 // from.
@@ -230,9 +255,7 @@ type JoinedInputProof struct {
 // but not the inputs': the read here proves them. It also returns nil when an input has no standing
 // pass, or no launch review base to read from: that input stays unknown, so the delivery stays held.
 func (w *TaskWorkflow) UnheldJoinedInputs(source *TaskAttempt, pull *TaskPull) []JoinedInputProof {
-	if source == nil || source.Delivered || source.Report == nil || pull == nil || !pull.Protected ||
-		w.DeliveryMerge(pull) == "" || !w.pullHoldsReport(pull, source.Report) && !w.mergeInclusions[w.mergeInclusionOf(source, pull)] ||
-		w.HasJoinedApproval(pull, source.Report.ID) {
+	if !w.protectedMergeHoldsSource(source, pull) || source.Delivered || w.HasJoinedApproval(pull, source.Report.ID) {
 		return nil
 	}
 	var proofs []JoinedInputProof

@@ -1,0 +1,5 @@
+kind: Fixed
+body: >-
+  When joined work holds up verified closure, Dispatch names the input tasks whose delivery it has not verified.
+custom:
+  Issue: INFRA-3570
