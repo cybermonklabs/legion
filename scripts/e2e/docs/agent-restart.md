@@ -63,8 +63,7 @@ The agent must go on with the same task in the same conversation on a new pod, a
 The case does not show the other groups of the check `c-daemon-restart`: a daemon that is down for an hour, a lost acknowledgement, a lost disk, a process that is killed after each write, and a suspended pod.
 
 Every case but `save-failure` needs `--program omp` or `--program claude-code`, because only their conversations can be read.
-On a copy whose model is a stand-in, `agent-restart-steps/RUN-omp.json` has the tool calls of each role in that run: `tool`, `input` and, where it repeats, `times`.
-`{{ISSUE}}` stands there for the key of the issue.
+On a copy whose model is `scripts/e2e/lib/scripted-model.ts`, `agent-restart-steps/RUN-omp.json` has the steps of each role in that run.
 `AGENT_STAGING` is the absolute path of their staging side, `scripts/e2e/agent-staging.ts`, or of a stand-in.
 The runs `daemon-down`, `daemon-stops`, `daemon-rollout`, `no-daemon` and `cannot-start` end the daemon of the whole project, and `cannot-start` and `no-controller` hold its controller, so run them alone.
 On a copy of the whole system (`STAGING_RUN_TARGET=scratch`) the issue also gets the plan `agent-restart-texts/plan.md` when it is made, so its architect only registers it.
