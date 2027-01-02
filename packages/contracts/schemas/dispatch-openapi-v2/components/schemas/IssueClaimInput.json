@@ -1,0 +1,9 @@
+{
+  "properties": {
+    "force": {
+      "description": "Takes the claim of a holder that keeps it, with a credential that holds the person scope.",
+      "type": "boolean"
+    }
+  },
+  "type": "object"
+}

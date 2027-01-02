@@ -59,6 +59,16 @@
         }
       ]
     },
+    "claim": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/IssueClaimInput"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "components": {
       "anyOf": [
         {
