@@ -225,6 +225,7 @@ func (walk *ownerlessWalk) refuseEach(t *testing.T, private bool) {
 		session  bool
 	}
 	testserver.AwaitBackgroundWrites(t, tour.Served)
+	testserver.AwaitRelayAndOutboxIdle(t, tour.Database)
 	before := apitest.DatabaseFingerprint(t, tour.Database)
 	var keys []string
 	inactiveOn := map[string]bool{}
