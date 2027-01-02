@@ -1,6 +1,6 @@
 // The reader refresh after a move (codegraph-base reader), PRCReview at 23523518: it keeps the base a gc pass may run
 // beside it. That it registers the container against the base its header names, not the receipt's, at every kill
-// point of prepare, is cow-kill-points. And a prepare that commits in the same checkout while the refresh runs
+// point of prepare, is kill-points.mjs. And a prepare that commits in the same checkout while the refresh runs
 // (PRCReview): the refresh leaves no record of the container the prepare replaced, and does not remove the base-reader
 // file the prepare wrote.
 import assert from "node:assert/strict";

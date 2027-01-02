@@ -1,9 +1,10 @@
-// Every rename point of a path-mode prepare, in turn (PagesLead; PRCReview at 23523518, 7225c75f and 7a317207): the
-// prepare is killed right after its Nth rename, the checkout moves, a read runs through the image's launcher, the
-// reader records age past the grace period, every base that is read has a newer one beside it, and gc runs. The
-// checkout's index still answers each time; where the prepare replaced an index, it also answers right after the kill,
-// before the launcher could install one. Three publishes: a checkout's first (PRCReview at 7225c75f); one that
-// replaces a path-mode index of REPO with REPO's newer base (at 23523518); and one that replaces it after the
+// The kill-point test of cow-kill-points-<scenario>.test.mjs, one file per publish so each stays well inside the 60 s
+// limit of its Bazel target. Every rename point of a path-mode prepare, in turn (PagesLead; PRCReview at 23523518,
+// 7225c75f and 7a317207): the prepare is killed right after its Nth rename, the checkout moves, a read runs through the
+// image's launcher, the reader records age past the grace period, every base that is read has a newer one beside it,
+// and gc runs. The checkout's index still answers each time; where the prepare replaced an index, it also answers right
+// after the kill, before the launcher could install one. Three publishes: a checkout's first (PRCReview at 7225c75f);
+// one that replaces a path-mode index of REPO with REPO's newer base (at 23523518); and one that replaces it after the
 // checkout's origin changed to MIRROR, another listed repository (at 7a317207). A refresh that joined the receipt, the
 // base-reader file and the pointer chose another base or repository at some of these points.
 import assert from "node:assert/strict";
@@ -175,7 +176,8 @@ function pressure(e) {
   }
 }
 
-for (const scenario of ["first", "replace", "switch"])
+// The test of scenario ("first", "replace" or "switch").
+export function killPointsTest(scenario) {
   test(`a prepare killed after each of its renames (${scenario} publish) leaves an index that a moved checkout keeps through gc`, async (t) => {
     const w = world();
     const counted = checkout(w, scenario);
@@ -226,3 +228,4 @@ for (const scenario of ["first", "replace", "switch"])
     }
     assert.deepEqual(failures, [], `of ${renames} kill points`);
   });
+}
