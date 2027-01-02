@@ -98,6 +98,40 @@ func TestTheTmuxServerRefusalProvesNoProcessStarted(t *testing.T) {
 	}
 }
 
+func TestTaskStartPermitRefusalDoesNotCreateAPane(t *testing.T) {
+	t.Parallel()
+	for _, name := range []string{"direct", "ordered"} {
+		t.Run(name, func(t *testing.T) {
+			rt := &Runtime{run: func(_ context.Context, argv []string) (result, error) {
+				switch {
+				case verb(argv) == "set-option":
+					return result{}, nil
+				case verb(argv) == "if-shell" && strings.Contains(strings.Join(argv, " "), "display-message -p revoked"):
+					return result{stdout: "revoked"}, nil
+				default:
+					t.Fatalf("the expired task start permit let tmux run %s", verb(argv))
+					return result{}, nil
+				}
+			}}
+			spec := runtime.SpawnSpec{
+				Issue: "TEST-1",
+				IssueProcessStart: func(context.Context) error {
+					return runtime.ErrProcessStartStopped
+				},
+			}
+			if name == "ordered" {
+				spec.OrderProcessStart = func(context.Context, string, func(context.Context) (bool, error)) (runtime.FinishProcessStart, error) {
+					return func(func(context.Context) error) {}, nil
+				}
+			}
+			_, err := rt.createPane(t.Context(), spec, tmuxArgv(rt.socket, "split-window"), false)
+			if !errors.Is(err, runtime.ErrNoProcessStarted) || !errors.Is(err, runtime.ErrProcessStartStopped) {
+				t.Fatalf("the refused start permit returned %v, want a witnessed refusal", err)
+			}
+		})
+	}
+}
+
 func TestArchitectStopAtTmuxCreation(t *testing.T) {
 	t.Parallel()
 	for _, name := range []string{"new-window", "split-window", "recreated session"} {

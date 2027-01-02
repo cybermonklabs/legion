@@ -49,6 +49,11 @@ type TaskProcessAbsenceVerifier interface {
 	TaskProcessMissProvesAbsence() bool
 }
 
+// TaskProcessStartFencer identifies a runtime that consumes the claim's start permit before create.
+type TaskProcessStartFencer interface {
+	FencesTaskProcessStart()
+}
+
 type PreparedTaskPodReader interface {
 	ReadPreparedTaskStart(context.Context, Locator) (found, absent bool, err error)
 	ReadLegacyTaskStart(context.Context, claim.Token) (absent bool, err error)
@@ -806,6 +811,7 @@ type SpawnSpec struct {
 	PrepareTaskPodStart      func(context.Context, Locator) error `json:"-"`
 	CheckProcessStart        func(context.Context) error          `json:"-"`
 	OrderProcessStart        OrderProcessStart                    `json:"-"`
+	IssueProcessStart        func(context.Context) error          `json:"-"`
 	WaitForPodRound          bool
 
 	TaskScope       bool

@@ -78,6 +78,7 @@ type Claim struct {
 	Role                         claim.Role
 	Generation                   uint64
 	NativeTaskStartBinding       string `json:"-"`
+	UnissuedProcessStart         uint64 `json:"-"`
 	OperatorTree                 bool
 	WakePlace                    *wakepace.SavedPlace `json:"-"`
 	Session                      string
@@ -307,6 +308,11 @@ func (c Claim) ProcessEndedAt() time.Time {
 	return c.ProcessEnded.At
 }
 
+// ProcessStartUnissued reports whether this exact generation still has its start permit.
+func (c Claim) ProcessStartUnissued() bool {
+	return c.Generation != 0 && c.UnissuedProcessStart == c.Generation
+}
+
 func (c Claim) OwedStartSince() time.Time {
 	if IsGone(c.State) || c.StartOwedGeneration != c.Generation {
 		return time.Time{}
@@ -464,6 +470,7 @@ type Deps struct {
 	ReportTaskText          func(context.Context, Claim, Delivery) string
 	TaskClaim               func(context.Context, claim.Token) (bool, error)
 	TaskProcessHeld         func(context.Context, Claim) (bool, error)
+	SealUnlocatedTaskScope  func(context.Context, Claim) (bool, error)
 	TaskSessionOwed         func(context.Context, Delivery) (bool, error)
 	// TaskStartDue asks the daemon's task roster to run the claim's task launch again: the wake pacing held
 	// the claim's task process start (ErrTaskStartPaced) and its turn has come, or the pod update round that the
@@ -1389,6 +1396,9 @@ func (m *Machine) startTaskProcess(ctx context.Context, binding string, nativePo
 	if m.claim.Locator != nil && m.claim.ProcessEndedAt().IsZero() {
 		return nil
 	}
+	if _, err := m.checkUnlocatedTmuxTaskScope(ctx); err != nil {
+		return err
+	}
 	if !m.claim.ProcessEndedAt().IsZero() && m.owedWrite != nil {
 		if err := m.persist(ctx); err != nil {
 			return err
@@ -1457,11 +1467,17 @@ func (m *Machine) startTaskProcess(ctx context.Context, binding string, nativePo
 	}
 	m.awaitRecord(m.letGo(ctx, noEnd))
 	m.awaitsPod = awaited
-	boot, err := m.writeTry(starting, launchTry{charged: charged, nativeTaskStartBinding: startBinding}, waited)
+	_, fencesStart := m.deps.Runtime.(runtime.TaskProcessStartFencer)
+	fencedStart := fencesStart && binding != "" && prepare != nil
+	boot, err := m.writeTry(starting, launchTry{charged: charged, nativeTaskStartBinding: startBinding, fencedTaskStart: fencedStart}, waited)
 	if err != nil {
 		return err
 	}
+	starting = context.WithValue(starting, processStartBinding{}, binding)
 	loc, _, repository, err := m.start(context.WithValue(starting, taskProcessPreparation{}, prepare), boot, prebuilt)
+	if err != nil && fencedStart && !m.claim.ProcessStartUnissued() && !errors.Is(err, runtime.ErrNoProcessStarted) {
+		return errors.Join(ErrLaunchWaits, err)
+	}
 	freshPodWait := m.recordAwaitedPod(err)
 	if err == nil {
 		m.previous = nil
@@ -1795,6 +1811,9 @@ func (m *Machine) releaseUnfinishedLaunch(ctx context.Context, check func(contex
 	}
 	if until, waits := m.writesWait(); waits {
 		return false, writesHeldUntil(until)
+	}
+	if _, err := m.checkUnlocatedTmuxTaskScope(ctx); err != nil {
+		return false, err
 	}
 	if requeued && m.rowState == StateQueued {
 		return true, nil
@@ -2821,6 +2840,9 @@ func (m *Machine) startLeft(ctx context.Context, err error) error {
 }
 
 func (m *Machine) launchNow(ctx context.Context, charged, exempt, requested bool, cause string) error {
+	if _, err := m.checkUnlocatedTmuxTaskScope(ctx); err != nil {
+		return err
+	}
 	if pause, holds := m.pauseHolds(); holds && m.claim.Locator != nil {
 		run := func(ctx context.Context) error {
 			return m.launchNow(ctx, charged, exempt, requested, cause)
@@ -2844,6 +2866,7 @@ type launchTry struct {
 	credentialWaits                                        int
 	sessionKept                                            bool
 	nativeTaskStartBinding                                 string
+	fencedTaskStart                                        bool
 }
 
 var ErrLaunchWaits = wait.New("the launch waits for what its spec reads to catch up")
@@ -3136,6 +3159,10 @@ func (m *Machine) writeTry(starting context.Context, l launchTry, waited bool) (
 	}
 	m.claim.StartOwedSince = m.claim.OwedStartSince()
 	m.claim.Generation++
+	m.claim.UnissuedProcessStart = 0
+	if l.fencedTaskStart {
+		m.claim.UnissuedProcessStart = m.claim.Generation
+	}
 	m.nameStart()
 	m.claim.NativeTaskStartBinding = l.nativeTaskStartBinding
 	m.claim.CapabilityHash = nil
@@ -3816,6 +3843,32 @@ func (m *Machine) resumeProcess(ctx context.Context, spec runtime.SpawnSpec) (ru
 	return loc, err
 }
 
+type processStartIssue struct{}
+type processStartBinding struct{}
+
+// IssuingProcessStart returns the exact task binding whose tmux start permit the write consumes.
+func IssuingProcessStart(ctx context.Context) string {
+	issuing, _ := ctx.Value(processStartIssue{}).(string)
+	return issuing
+}
+
+func (m *Machine) issueProcessStart(ctx context.Context) error {
+	binding, _ := ctx.Value(processStartBinding{}).(string)
+	if binding == "" {
+		return runtime.ErrProcessStartStopped
+	}
+	if !m.claim.ProcessStartUnissued() {
+		return fmt.Errorf("the start permit for %s generation %d was already consumed: %w", m.claim.Token, m.claim.Generation, runtime.ErrProcessStartStopped)
+	}
+	gen := m.claim.UnissuedProcessStart
+	m.claim.UnissuedProcessStart = 0
+	if err := m.persist(context.WithValue(ctx, processStartIssue{}, binding)); err != nil {
+		m.claim.UnissuedProcessStart = gen
+		return err
+	}
+	return nil
+}
+
 func (m *Machine) prepareProcessStart(ctx context.Context, spec *runtime.SpawnSpec) error {
 	if err := m.checkProcessStart(ctx); err != nil {
 		return err
@@ -3830,6 +3883,9 @@ func (m *Machine) prepareProcessStart(ctx context.Context, spec *runtime.SpawnSp
 		spec.CheckProcessStart = func(ctx context.Context) error {
 			return check(ctx, standing)
 		}
+	}
+	if m.claim.ProcessStartUnissued() {
+		spec.IssueProcessStart = m.issueProcessStart
 	}
 	return prepareTaskProcess(ctx, *spec)
 }
@@ -4191,7 +4247,30 @@ func (m *Machine) logFarSideError(ctx context.Context, level slog.Level, msg str
 	return kept
 }
 
+func (m *Machine) checkUnlocatedTmuxTaskScope(ctx context.Context) (bool, error) {
+	c := m.claim
+	_, tmux := m.deps.Runtime.(runtime.TaskProcessStartFencer)
+	if !tmux || c.Generation == 0 || c.Locator != nil || m.deps.TaskClaim == nil {
+		return false, nil
+	}
+	task, err := m.deps.TaskClaim(ctx, c.Token)
+	if err != nil || !task {
+		return false, err
+	}
+	if seal := m.deps.SealUnlocatedTaskScope; seal != nil {
+		if ended, err := seal(ctx, c); ended {
+			return true, nil
+		} else if err != nil {
+			return true, errors.Join(ErrLaunchWaits, err)
+		}
+	}
+	return true, fmt.Errorf("%w: claim %s generation %d has no proof that it did not start or that its tmux writer scope ended", ErrLaunchWaits, c.Token, c.Generation)
+}
+
 func (m *Machine) release(ctx context.Context) error {
+	if checked, err := m.checkUnlocatedTmuxTaskScope(ctx); checked || err != nil {
+		return err
+	}
 	defer m.stoppingProcess()()
 	if err := m.deps.Runtime.Release(ctx, runtime.Known{Claim: m.claim.Token, Locator: m.claim.Locator}); err != nil {
 		return fmt.Errorf("release %s: %w", m.claim.Token, m.stopInfrastructureFailure(ctx, err))
