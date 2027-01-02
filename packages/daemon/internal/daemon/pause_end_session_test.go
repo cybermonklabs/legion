@@ -367,4 +367,8 @@ func checkPauseAndBacklog(t *testing.T, mode string) {
 		t.Errorf("the ended pause still has %d held starts for %s, want none", n, queued)
 	}
 	t.Logf("resume released pause %d and left Backlog issue %s stopped with no new starts", held.ID, parked)
+	r.settled(waiting)
+	if starts := launchesFor(queued, waiting); len(starts) != 1 {
+		t.Fatalf("the eligible task had %d process starts at the end of Resume, want exactly one", len(starts))
+	}
 }
