@@ -128,7 +128,7 @@ func (l *Login) start(ctx context.Context, settings natscallout.Settings, deps n
 
 func (l *Login) startDeciding(ctx context.Context, settings natscallout.Settings, deps natscallout.Deps, decide natscallout.DecideFunc) (*natscallout.Service, error) {
 	if l.judges {
-		return natscallout.StartJudge(ctx, settings, deps, decide)
+		return natscallout.StartJudge(ctx, settings, deps, natscallout.Decide)
 	}
 	return natscallout.StartDeciding(ctx, settings, deps, decide)
 }
