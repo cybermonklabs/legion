@@ -767,7 +767,7 @@ const patched: Issue = {
 function renderMoves(
   queryClient: QueryClient,
   labels: readonly string[] = [],
-  isVisible?: (candidate: IssueSummary) => boolean
+  isVisible?: Parameters<typeof useBoardMoves>[2]
 ) {
   return renderHook(
     () => useBoardMoves("CORE", testBoardMoveView(queryClient, "CORE", labels), isVisible),

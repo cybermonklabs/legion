@@ -17,7 +17,6 @@ import type {
   IssueAskRow,
   IssueAskThreadRow,
   IssueReferencesAnswer,
-  IssueSummaryPage,
   MessageRead,
   NewIssueSettings,
   ParentStatusConflictIssue,
@@ -115,6 +114,7 @@ import { reachable, routeOf, unreachable } from "./reachability";
 import { type ReadContext, readContext, sameRead, waitForStart } from "./read-purpose";
 import type { DispatchUser, ProjectDefaultAssignee } from "./read-shapes";
 import { webRequestHeaders } from "./request-context";
+import type { IssueSummaryPage } from "./types";
 
 type IssueReferenceRoute = "/api/v1/issues/{key}/references";
 export type IssueReferenceShape = Omit<Query<IssueReferenceRoute, "get">, "versions">;

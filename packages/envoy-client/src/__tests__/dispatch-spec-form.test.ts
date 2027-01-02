@@ -131,7 +131,7 @@ function issueBody(issue: StubIssue) {
     assignee: PERSON,
     route: null,
     parent: issue.parent,
-    blocked_by: [],
+    needs: [],
     components: [],
     repo: null,
     resolved_repo: null,
