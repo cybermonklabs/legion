@@ -23,11 +23,11 @@
 #                 for each entry of RESTARTS below, each with an issue of its own in DIR/RUN. --run RUN does that run
 #                 alone
 #
-# On pods, for each case but save-failure FILE is scripts/e2e/agent-restart-texts/RUN.md, also when --spec-file is
-# missing. They need Claude Code, whose conversation alone can be read, and AGENT_STAGING: the absolute path of
-# scripts/e2e/agent-staging.ts on staging, or of a stand-in, which causes each fault and reads what happened. Its head
-# has its calls. The runs daemon-down, daemon-stops, daemon-rollout and no-daemon end the daemon of the whole project,
-# so no other run may go on beside them.
+# On pods, for each case but save-failure FILE is scripts/e2e/agent-restart-texts/RUN.md, or RUN-omp.md where NAME is
+# omp, also when --spec-file is missing. They need claude-code or omp as NAME, since no other conversation can be read,
+# and AGENT_STAGING: the absolute path of scripts/e2e/agent-staging.ts on staging or on a copy, or of a stand-in, which
+# causes each fault and reads what happened. Its head has its calls. The runs daemon-down, daemon-stops, daemon-rollout
+# and no-daemon end the daemon of the whole project, so no other run may go on beside them.
 #
 # The issue is made, started, read and cleaned up by staging-run.ts, with its STAGING_RUN_* settings.
 # For save-failure and with --runtime tmux, AGENT_RESTART_FAULT is an absolute executable of the staging environment.
@@ -595,35 +595,42 @@ frozen_judge='
     [
       (if any($r.before.pod, $r.before.task, $r.before.conversation; . == null) then "UNKNOWN the agent before the fault is missing" else empty end),
       (if $r.from == null then "UNKNOWN the fault did not begin"
-        elif $r.call.began == null or $r.call.began > $r.from or ($r.call.answered // $r.from) < $r.from then "UNKNOWN no call of the agent ran when the fault began" else empty end),
+        elif $r.call.began == null or $r.call.began > $r.from or ($r.call.answered // $r.from) < $r.from then "UNKNOWN no call of the agent ran when the fault began" else empty end)
+    ] as $missing |
+    if $missing != [] then $missing[] elif $run != "paused" and $r.replaced then "the pod was replaced" else
+    [
       (if ($r.unseen // 61) > 60 then "UNKNOWN nobody looked at the pod for \($r.unseen // "any") seconds" else empty end),
       (if $r.came_back then "UNKNOWN the daemon ran again before the run started it" else empty end),
       (if $run == "paused" and $r.from != null and $r.unready != null and $r.unready < $r.from - 10 then "UNKNOWN the container was not ready before the pause" else empty end),
       (if $r.messages == 0 then "UNKNOWN nobody saw a message about the issue" else empty end),
       (if [$r.told, $r.wrote | type] != ["array", "array"] then "UNKNOWN who was told is missing" else empty end)
-    ] as $missing |
-    if $missing != [] then $missing[] elif $run != "paused" and $r.replaced then "the pod was replaced"
-    elif ($r.held // 0) < $least then "UNKNOWN the fault held \($r.held // 0) seconds, want at least \($least)" else
-    (if $r.probe == null then "the pod has no readiness probe"
-      elif $r.probe != {period: 10, failures: 30} then "the probe asks every \($r.probe.period) seconds and gives up after \($r.probe.failures) failures, want 10 and 30" else empty end),
-    ((if $run == "paused" then "task", "conversation" else "pod", "launch", "task", "conversation" end) |
-      select($r.after[.] != $r.before[.]) | "the \(.) of the agent was \($r.before[.]) and is \($r.after[.])"),
-    (if $run != "paused" and ($r.before.process // []) - ($r.after.process // []) == ($r.before.process // [])
-      then "the process of the agent was \($r.before.process) and is \($r.after.process)" else empty end),
-    (if $r.wrote != [] then "somebody wrote to the agent: \($r.wrote[0])" else empty end),
-    (if $r.told != [] then "somebody was told: \($r.told[0])" else empty end),
-    if $run == "paused" then
-      (if $r.unready == null then "Kubernetes did not mark the container as not ready"
-        else (if $r.unready > $r.from + 360 then "Kubernetes marked the container \($r.unready - $r.from) seconds after the pause, want at most 360" else empty end),
-          (if $r.ending == null then "the daemon did not end the pod"
-            elif $r.ending < $r.unready - 10 then "the daemon ended the pod \($r.unready - $r.ending) seconds before the mark"
-            elif $r.ending > $r.unready + 90 then "the daemon ended the pod \($r.ending - $r.unready) seconds after the mark, want at most 90" else empty end) end),
-      (if $r.both then "a new pod was there before the old one was gone" else empty end),
-      (if $r.died // "" | contains("did not answer") | not then "the record of the agent does not say that the launcher did not answer: \($r.died)" else empty end),
-      (if $r.after.pod == null or $r.after.pod == $r.before.pod then "the agent runs in no new pod" else empty end),
-      ($r | resumed)
-    elif $run == "no-daemon" and $r.call.answered == null then "the command that ran when the daemon stopped got no result" else empty end
-    end;'
+    ] as $unseen |
+    if $unseen != [] then $unseen[] else
+    [
+      (if $r.probe == null then "the pod has no readiness probe"
+        elif $r.probe != {period: 10, failures: 30} then "the probe asks every \($r.probe.period) seconds and gives up after \($r.probe.failures) failures, want 10 and 30" else empty end),
+      ((if $run == "paused" then "task", "conversation" else "pod", "launch", "task", "conversation" end) |
+        select($r.after[.] != $r.before[.]) | "the \(.) of the agent was \($r.before[.]) and is \($r.after[.])"),
+      (if $run != "paused" and ($r.before.process // []) - ($r.after.process // []) == ($r.before.process // [])
+        then "the process of the agent was \($r.before.process) and is \($r.after.process)" else empty end),
+      (if $r.wrote != [] then "somebody wrote to the agent: \($r.wrote[0])" else empty end),
+      (if $r.told != [] then "somebody was told: \($r.told[0])" else empty end),
+      if $run == "paused" then
+        (if $r.unready == null then "Kubernetes did not mark the container as not ready"
+          else (if $r.unready > $r.from + 360 then "Kubernetes marked the container \($r.unready - $r.from) seconds after the pause, want at most 360" else empty end),
+            (if $r.ending == null then "the daemon did not end the pod"
+              elif $r.ending < $r.unready - 10 then "the daemon ended the pod \($r.unready - $r.ending) seconds before the mark"
+              elif $r.ending > $r.unready + 90 then "the daemon ended the pod \($r.ending - $r.unready) seconds after the mark, want at most 90" else empty end) end),
+        (if $r.both then "a new pod was there before the old one was gone" else empty end),
+        (if $r.died // "" | contains("did not answer") | not then "the record of the agent does not say that the launcher did not answer: \($r.died)" else empty end),
+        (if $r.after.pod == null or $r.after.pod == $r.before.pod then "the agent runs in no new pod" else empty end),
+        ($r | resumed)
+      elif $r.call.cancelled != null then "the call of the agent was cancelled"
+      elif $run == "no-daemon" and $r.call.answered == null then "the command that ran when the daemon stopped got no result" else empty end
+    ] as $wrong |
+    if $wrong != [] then $wrong[]
+    elif ($r.held // 0) < $least then "UNKNOWN the fault held \($r.held // 0) seconds, want at least \($least)" else empty end
+    end end;'
 
 judge_frozen() { jq -r --arg run "$1" "$resumed$frozen_judge"' wrong($run)' "$2"; }
 
@@ -661,6 +668,9 @@ self_test_frozen() {
     ($runs / " " | .[1:][] |
       says("the pod was replaced"; .; .replaced = true),
       says("the pod was replaced"; .; .replaced = true | .held = null | .to = null | .call.answered = null),
+      says("the pod was replaced"; .; .replaced = true | .unseen = 90 | .messages = 0),
+      says("the call of the agent was cancelled"; .; .held = null | .to = null | .call.answered = null | .call.cancelled = 1200),
+      says("the launch of the agent was 1 and is 2"; .; .after.launch = 2 | .held = null | .to = null | .call.answered = null),
       says(""; .; .before.process = [7, 8] | .after.process = [7]),
       says("the pod of the agent was P and is Q"; .; .after.pod = "Q"),
       says("the process of the agent was [7] and is [8]"; .; .after.process = [8])),
@@ -725,7 +735,7 @@ hung_judge='
         then "the call was cancelled after \(.call.cancelled - .call.began) seconds, want \($limit) to \($limit + 60)" else empty end),
       (if .prompts | length != 1 then "\(.prompts | length) new turns began after the call, want one: \(.prompts)" else empty end),
       (.prompts[0] // empty | if contains("was cancelled") | not then "the new turn does not say that a turn was cancelled"
-        elif contains($name) | not then "the new turn does not name the call \($name)" else empty end),
+        elif contains($name) or contains("agent-restart-call") or contains("AgentRestartCall") | not then "the new turn does not name the call \($name)" else empty end),
       (if .prompts != [] and (.goes_on | not) then "the agent did nothing after the cancel" else empty end),
       (if $run == "architect-hangs" then
         (if .architect != [] then "the architect was told of its own call: \(.architect[0])" else empty end)
@@ -793,25 +803,30 @@ self_test_hung() {
     says("UNKNOWN the work of the agent"; "tool-call-hangs"; .before.task = null)'
 }
 
-# What the readings of AGENT_STAGING say about the call of a run and about its agent. Claude Code writes a result for a
+# What the readings of AGENT_STAGING say about the call of a run and about its agent. Both programs write a result for a
 # call that was cancelled too, and that one is no answer. Nor is an answer that Claude Code writes by itself, when it
-# loads a conversation or when a request failed.
+# loads a conversation or when a request failed. A message that Oh My Pi wrote by itself has a name. Oh My Pi answers the
+# start of a subagent at once, so the answer of that call is what tells its end.
 # shellcheck disable=SC2016
 talk='
-  def tool($run): {"cannot-start": "Bash", "no-controller": "Bash", "paused": "Bash", "no-daemon": "Bash", "tool-call": "Read", "tool-call-hangs": "Read", "daemon-down": "Read", "architect-hangs": "Read", "subagent-hangs": "Agent",
-    "slow-subagent": "Agent", "own-deadline": "Bash"}[$run];
-  def cut_off: . // "" | test("^The user doesn.t want to proceed with this tool use|^\\[Request interrupted by user");
-  def said: .kind == "message" and (.text | cut_off | not);
+  def tools($run): {"tool-call-hangs": ["Read", "bash"], "daemon-down": ["Read", "bash"], "architect-hangs": ["Read", "bash"],
+    "subagent-hangs": ["Agent", "task"], "slow-subagent": ["Agent", "task"], "own-deadline": ["Bash", "bash"],
+    "paused": ["Bash", "bash"], "tool-call": ["Read", "bash"], "no-daemon": ["Bash", "bash"], "cannot-start": ["Bash", "bash"],
+    "no-controller": ["Bash", "bash"]}[$run];
+  def cut_off: . // "" | test("^The user doesn.t want to proceed with this tool use|^\\[Request interrupted by user|^\\[Command cancelled\\]");
+  def said: .kind == "message" and (.name // "") == "" and (.text | cut_off | not);
+  def commands: [.[] | select(.kind == "call" and (.name | IN("Bash", "bash")) and (.text | contains(": agent-restart-call;")))];
   def acts: .kind == "call" or .kind == "answer" and (.text // "" | test("^(No response requested[.]$|API Error)") | not);
   def cancels: said and (.text | contains("was cancelled, because one call in it did not end"));
   # The place of the call in the conversation. A call of the model begins with the result that its request carries.
-  def place($run): tool($run) as $tool | [to_entries[] | select(.value |
-    if $tool == null then .kind == "result" and (.text | contains("agent-restart-ready-42"))
-    else .kind == "call" and .name == $tool and (.text | contains("agent-restart-call")) end) | .key] | first;
+  def place($run): tools($run) as $tools | [to_entries[] | select(.value |
+    if $tools == null then .kind == "result" and (.text | contains("agent-restart-ready-42"))
+    else .kind == "call" and (.name | IN($tools[])) and (.text | contains("agent-restart-call")) end) | .key] | first;
   def call($run): place($run) as $at | if $at == null then {name: null, began: null, answered: null, cancelled: null} else
-    .[$at] as $call | .[$at + 1:] as $later | tool($run) as $tool |
-    {name: ($tool // "model"), began: $call.at, cancelled: ([$later[] | select(cancels or (.text | cut_off)) | .at] | first),
-      answered: ([$later[] | select(if $tool == null then acts
+    .[$at] as $call | .[$at + 1:] as $later | (if tools($run) then $call.name else "model" end) as $tool |
+    {name: $tool, began: $call.at, cancelled: ([$later[] | select(cancels or (.text | cut_off)) | .at] | first),
+      answered: ([$later[] | select(if $tool == "model" then acts
+        elif $tool == "task" then .kind != "call" and (.text | contains("<task-result id=\"AgentRestartCall\""))
         else .kind == "result" and .id == $call.id and (.text | cut_off | not) end) | .at] | first)} end;
   def task($work; $role; $issue): if $role != "implementer" then $issue else
     [$work.attempts[] | select(.definition.role == $role and (.launches | length) > 0 and .report == null) | .id] | first end;
@@ -820,8 +835,9 @@ talk='
     else [$agents[] | select(.conversation == $to) | .role] | first // $to end;
   # Envoy took a notice when it answered with a 2xx, and a notice that the daemon sends again keeps its key.
   def told($published; $agents; $from):
-    [[$published[] | select($from != null and .at >= $from and .status != null and .status >= 200 and .status < 300)] |
-      group_by([.to, .key // .at])[] | first | {at, to: (.to | receiver($agents)), kind: .payload.kind?, text}];'
+    [[$published[] | select($from != null and .at >= $from and .status != null and .status >= 200 and .status < 300 and
+        (.to | startswith("notifications.role.") or (startswith("notifications.") | not)))] |
+      group_by([.to, .key // .at])[] | first | {at, to: (.to | receiver($agents)), kind: (.payload.kind? // null), text}];'
 
 # hung_reading RUN ROLE ISSUE DIR makes run.json of the readings of a run of hung-call.
 hung_reading() {
@@ -854,7 +870,7 @@ restart_reading() {
     --slurpfile pod "$1/pod.json" --slurpfile before "$1/before.json" "$talk$state"'
     $talk[0] as $talk | ([$talk | to_entries[] | select(.value | .at > $from and acts) | .key] | first) as $next |
     {from: $from, to: $to, heard: $heard, met: $met, before: $before[0], after: state($work[0]; $agents[0]; $pod[0]),
-      calls: [$talk[] | select(.kind == "call" and .name == "Bash" and (.text | contains("agent-restart-call"))) | . as $call |
+      calls: [$talk | commands[] | . as $call |
         ([$talk[] | select(.kind == "result" and .id == $call.id)] | first) as $result |
         {began: .at, ended: $result.at, broken: ($result.text // "" | cut_off),
           ticks: [$result.text // "" | split("\n")[] | select(test("^[0-9]+$")) | tonumber]}],
@@ -1008,7 +1024,7 @@ self_test_readings() {
   looks 1050 1380 1355
   jq -c '.[3].at = 1400 | .[4].at = 1401 | .[5].at = 1402' "$work/conversation.json" >"$work/later.json" && mv "$work/later.json" "$work/conversation.json"
   printf '[{"role":"architect","died":null},{"role":"implementer","died":"the launcher of pod x did not answer, so the daemon ended the pod"}]' >"$work/claims.json"
-  printf '[{"at":900,"to":"A","key":"K","status":200,"text":"the plan"},{"at":1410,"to":"C","key":"W","status":200,"text":"a task waits","payload":{"kind":"task-waiting"}},{"at":1500,"to":"A","key":"L","status":null,"text":"lost"}]' >"$work/published.json"
+  printf '[{"at":900,"to":"A","key":"K","status":200,"text":"the plan"},{"at":1410,"to":"C","key":"W","status":200,"text":"a task waits","payload":{"kind":"task-waiting"}},{"at":1411,"to":"notifications.legion.x.worker","key":"E","status":200,"text":"x worker event","payload":{"kind":"end"}},{"at":1500,"to":"A","key":"L","status":null,"text":"lost"}]' >"$work/published.json"
   cp "$work/published.json" "$work/quiet.json"
   frozen_reading paused "$work" >"$work/run.json" && judge_frozen paused "$work/run.json"
   jq -c '. + [{at: 1400, to: "notifications.role.legion-x-controller", key: "M", status: 200, text: "the pod"}]' "$work/published.json" >"$work/later.json" && mv "$work/later.json" "$work/published.json"
@@ -1017,6 +1033,9 @@ self_test_readings() {
   printf '[]' >"$work/published.json"
   frozen_reading paused "$work" >"$work/run.json"
   says "UNKNOWN nobody saw a message about the issue" "$(judge_frozen paused "$work/run.json")"
+  jq -c '. + [{at: 1400, to: "C", key: "N", status: 200, text: "go on", payload: "go on"}]' "$work/quiet.json" >"$work/published.json"
+  frozen_reading paused "$work" >"$work/run.json"
+  says "somebody wrote to the agent: go on" "$(judge_frozen paused "$work/run.json")"
   cp "$work/quiet.json" "$work/published.json"
   jq -c 'select(.at < 1200 or .at > 1300)' "$work/looks.jsonl" >"$work/later.json" && mv "$work/later.json" "$work/looks.jsonl"
   frozen_reading paused "$work" >"$work/run.json"
@@ -1033,6 +1052,13 @@ self_test_readings() {
   down_at=1002.5 up_at=1905
   looks 1003 1940 null && sed -i 's/"O"/"P"/' "$work/looks.jsonl"
   frozen_reading tool-call "$work" >"$work/run.json" && judge_frozen tool-call "$work/run.json"
+  cp "$work/conversation.json" "$work/claude.json"
+  jq -cn '[{at: 1002.5, kind: "call", id: "2", name: "bash", text: ": agent-restart-call; sleep 930"}, {at: 1905, kind: "result", id: "2", name: "bash", text: "done"}]' >"$work/conversation.json"
+  frozen_reading tool-call "$work" >"$work/run.json" && judge_frozen tool-call "$work/run.json"
+  jq -c '.[1].text = "[Command cancelled]\n"' "$work/conversation.json" >"$work/cut.json" && mv "$work/cut.json" "$work/conversation.json"
+  frozen_reading tool-call "$work" >"$work/run.json"
+  says "the call of the agent was cancelled" "$(judge_frozen tool-call "$work/run.json")"
+  mv "$work/claude.json" "$work/conversation.json"
   up_at=1890
   frozen_reading tool-call "$work" >"$work/run.json"
   says "UNKNOWN the fault held 887 seconds" "$(judge_frozen tool-call "$work/run.json")"
@@ -1041,6 +1067,26 @@ self_test_readings() {
   printf '{"pod":"P","process":[7],"launch":1,"task":"T","conversation":"C"}' >"$work/before.json"
   down_at=1150 up_at=1300 heard_at=1250 met=2
   restart_reading "$work" >"$work/run.json" && judge_pod_restart daemon-cut "$work/run.json"
+  jq -c 'map(.name |= (strings | ascii_downcase))' "$work/conversation.json" >"$work/omp.json" && mv "$work/omp.json" "$work/conversation.json"
+  restart_reading "$work" >"$work/run.json" && judge_pod_restart daemon-cut "$work/run.json"
+  printf '{"task":"T","conversation":"C"}' >"$work/before.json"
+  down_at=1020 up_at=1200 met=''
+  jq -c 'map(.text |= sub("Read$"; "bash"))' "$work/sent.json" >"$work/published.json"
+  jq -cn '[{at: 1000, kind: "call", id: "2", name: "bash", text: ": agent-restart-call; sleep 3600"}, {at: 1124, kind: "result", id: "2", name: "bash", text: "[Command cancelled]\n"},
+    {at: 1124, kind: "message", name: "developer", text: "its own"},
+    {at: 1125, kind: "message", name: "", text: "A turn of yours was cancelled, because one call in it did not end: the tool call `$ : agent-restart-call; sleep 3600` (a tool)"},
+    {at: 1130, kind: "call", id: "3", name: "bash", text: "for"}]' >"$work/conversation.json"
+  hung_reading daemon-down implementer X-1 "$work" >"$work/run.json" && judge_hung daemon-down "$work/run.json"
+  jq -c 'map(.text |= sub("bash$"; "a tool"))' "$work/published.json" >"$work/unnamed.json" && mv "$work/unnamed.json" "$work/published.json"
+  hung_reading daemon-down implementer X-1 "$work" >"$work/run.json"
+  says "the notice to the architect does not name bash" "$(judge_hung daemon-down "$work/run.json")"
+  printf '[]' >"$work/published.json"
+  jq -cn '[{at: 1000, kind: "call", id: "1", name: "task", text: "AgentRestartCall: agent-restart-call; for"}, {at: 1001, kind: "result", id: "1", name: "task", text: "Spawned agent `AgentRestartCall`"},
+    {at: 1002, kind: "call", id: "2", name: "wait", text: "{}"}, {at: 1310, kind: "result", id: "2", name: "wait", text: "## Completed (1)\n<task-result id=\"AgentRestartCall\" agent=\"task\""}]' >"$work/conversation.json"
+  hung_reading slow-subagent implementer X-1 "$work" >"$work/run.json" && judge_hung slow-subagent "$work/run.json"
+  jq -c '.[3] |= {at: 1121, kind: "message", text: "A turn of yours was cancelled, because one call in it did not end: the tool call `AgentRestartCall`"}' "$work/conversation.json" >"$work/cut.json" && mv "$work/cut.json" "$work/conversation.json"
+  hung_reading slow-subagent implementer X-1 "$work" >"$work/run.json"
+  says "a call that only took long was cancelled" "$(judge_hung slow-subagent "$work/run.json")"
 }
 
 self_test() {
@@ -1152,10 +1198,16 @@ case $runtime:$case in
 esac
 [ -n "$program" ] && [ -n "$dir" ] || unknown "--program and --run-dir are needed"
 if [ -n "$on_staging" ]; then
-  [ "$program" = claude-code ] || unknown "the conversation of $program cannot be read, only that of claude-code"
+  case $program in
+    omp | claude-code) ;;
+    *) unknown "the conversation of $program cannot be read, only those of omp and claude-code" ;;
+  esac
   [ -x "${AGENT_STAGING:-}" ] || unknown "AGENT_STAGING names no executable"
-  [ -n "$spec" ] || [ -z "$only" ] || spec=$root/scripts/e2e/agent-restart-texts/$only.md
-  [[ " $stops " != *" $only "* || -e $spec ]] || spec=$root/scripts/e2e/agent-restart-texts/paused.md
+  if [ -z "$spec" ] && [ -n "$only" ]; then
+    spec=$root/scripts/e2e/agent-restart-texts/$only.md
+    [[ " $stops " != *" $only "* ]] || spec=${spec%/*}/paused.md
+    [ "$program" != omp ] || spec=${spec%.md}-omp.md
+  fi
 else
   [ -x "${AGENT_RESTART_FAULT:-}" ] || unknown "AGENT_RESTART_FAULT names no executable"
 fi
@@ -1343,7 +1395,10 @@ freezes() {
       watches 420 false || true
       ! staging read daemon >/dev/null 2>&1 || came_back=true
       up_at=$(date +%s)
-      order_daemon start
+      staging "do" daemon start &
+      while kill -0 $! 2>/dev/null; do watches 5 false || true; done
+      wait $! || unknown "the daemon did not start"
+      down=''
       watches 180 false || true
       ;;
   esac
@@ -1351,13 +1406,13 @@ freezes() {
   frozen_reading "$what" "$dir" >"$dir/run.json" || unknown "the readings cannot be joined"
 }
 
-# restarts_daemon does the run of $what. Each command of the agent runs for 4 minutes. The fault begins when the first
-# one has run for two and a half, so that the message reaches the agent at its end, and the next one runs at the end of
-# the fault.
+# restarts_daemon does the run of $what. Each command of Claude Code runs for 4 minutes, and each one of Oh My Pi for 100
+# seconds, which is below the limit for a tool call. The fault begins 150 seconds after the first one, so that a command
+# runs then, the message reaches the agent at its end, and the next one runs at the end of the fault.
 # shellcheck disable=SC2016
 restarts_daemon() {
-  local commands='[.[] | select(.kind == "call" and .name == "Bash" and (.text | contains("agent-restart-call")))]' end
-  talks 1800 "$commands != []" || unknown "the agent did not begin its command"
+  local end
+  talks 1800 'commands != []' || unknown "the agent did not begin its command"
   take_before
   if [ "$what" = pod-ends ]; then
     sleep 60
@@ -1381,7 +1436,7 @@ restarts_daemon() {
   end=$((SECONDS + 120))
   if talks 420 'any(.[]; .kind == "message" and (.text | contains($word)))'; then
     heard_at=$(date +%s)
-    talks 120 "$commands | length > 1" || true
+    talks 120 'any(commands[]; .at > $from)' || true
   fi
   [ "$SECONDS" -ge "$end" ] || sleep $((end - SECONDS))
   case $what in
@@ -1396,7 +1451,7 @@ restarts_daemon() {
       down='' up_at=$(date +%s)
       ;;
   esac
-  talks 600 '[.[] | select(.kind == "result") | .id] as $done | '"$commands"' | all(.[] | select(.at <= $to); .id | IN($done[]))' || true
+  talks 600 '[.[] | select(.kind == "result") | .id] as $done | commands | all(.[] | select(.at <= $to); .id | IN($done[]))' || true
   [ -n "$heard_at" ] || ! talks 5 'any(.[]; .kind == "message" and (.text | contains($word)))' || heard_at=$(date +%s)
   sleep 60
   take conversation work agents pod
@@ -1456,7 +1511,9 @@ trap finish EXIT
 trap 'exit 130' INT
 [ "$runtime" != tmux ] || restart_on_tmux
 
-runner create --case "agent-restart-$program-$what" --spec-file "$spec" || unknown "the issue was not made"
+planned=()
+[ "${STAGING_RUN_TARGET:-}" != scratch ] || planned=(--plan-file "$root/scripts/e2e/agent-restart-texts/plan.md")
+runner create --case "agent-restart-$program-$what" --spec-file "$spec" "${planned[@]}" || unknown "the issue was not made"
 issue=$(jq -er .issue "$dir/manifest.json") || unknown "the issue was not made"
 if [ -n "$on_staging" ]; then
   take setting

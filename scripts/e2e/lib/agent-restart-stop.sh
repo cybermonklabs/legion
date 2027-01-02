@@ -34,7 +34,11 @@ stop_judge='
   def wrong($run; $issue):
     . as $r | ($r.paused | last) as $last | ($r.told[0].text // "") as $text |
     [
-      (if any($r.before.task, $r.before.conversation; . == null) then "UNKNOWN the agent before the fault is missing" else empty end),
+      (if any($r.before.pod, $r.before.task, $r.before.conversation; . == null) then "UNKNOWN the agent before the fault is missing" else empty end)
+    ] as $missing |
+    if $missing != [] then $missing[]
+    elif $r.tried > $r.limit then "the daemon started \($r.tried) pods that froze, want at most \($r.limit)" else
+    [
       (if $r.unseen > 60 then "UNKNOWN nobody looked at the pods for \($r.unseen) seconds" else empty end),
       (if $r.messages == 0 then "UNKNOWN nobody saw a message about the issue" else empty end),
       (if $r.stop == null and ($r.paused | length) < $r.limit then "UNKNOWN only \($r.paused | length) new pods froze, want \($r.limit)" else empty end),
@@ -42,9 +46,8 @@ stop_judge='
         then "UNKNOWN a controller was there when the daemon stopped" else empty end),
       (if $r.late != null and $r.told != [] and $r.late > $r.told[0].at and $r.late < ($r.held // $r.late) + 10
         then "UNKNOWN the controller itself can have let the tries go on" else empty end)
-    ] as $missing |
-    if $missing != [] then $missing[] else
-    (if $r.tried > $r.limit then "the daemon started \($r.tried) pods that froze, want at most \($r.limit)" else empty end),
+    ] as $unseen |
+    if $unseen != [] then $unseen[] else
     (if $r.told == [] then "the controller was not told"
       elif ($r.told | length) > 1 then "the controller was told \($r.told | length) times" else
         ({issue: $issue, pod: $last.name, UID: $last.uid, node: $last.node} | to_entries[] | .value as $value |
@@ -55,7 +58,7 @@ stop_judge='
       (if $r.ran != $r.word then "the command of the controller in the new pod did not run: \($r.ran)" else empty end),
       (("task", "conversation") | select($r.after[.] != $r.before[.]) | "the \(.) of the agent was \($r.before[.]) and is \($r.after[.])"),
       (if $r.goes_on then empty else "the agent did nothing after the order of the controller" end) end)
-    end;'
+    end end;'
 
 judge_stop() { jq -r --arg run "$1" --arg issue "$2" "$stop_judge"' wrong($run; $issue)' "$3"; }
 
@@ -78,6 +81,7 @@ self_test_stop() {
       says("UNKNOWN nobody looked at the pods for 61 seconds"; .; .unseen = 61),
       says("UNKNOWN only 2 new pods froze, want 3"; .; .stop = null | .told = [] | .paused |= .[:2]),
       says("the daemon started 4 pods that froze, want at most 3"; .; .tried = 4),
+      says("the daemon started 9 pods that froze, want at most 3"; .; .tried = 9 | .messages = 0 | .told = []),
       says("the controller was not told"; .; .told = []),
       says("UNKNOWN nobody saw a message about the issue"; .; .messages = 0 | .told = []),
       says("the controller was told 2 times"; .; .told += [.told[0]]),
@@ -172,9 +176,10 @@ stops_starting() {
     if [ "$what" = cannot-start ]; then
       down=yes
       staging "do" daemon restart &
-      watches 180 false || true
+      while kill -0 $! 2>/dev/null; do watches 5 false || true; done
       wait $! || unknown "the daemon did not restart"
       down=''
+      watches 180 false || true
     fi
     order_at=$(date +%s)
     if [ "$what" = cannot-start ]; then staging "do" controller delete-pod; else staging "do" controller retry; fi >"$dir/order.json" ||
