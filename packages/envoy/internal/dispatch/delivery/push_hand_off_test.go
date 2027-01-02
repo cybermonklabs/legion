@@ -47,7 +47,7 @@ func (m *markingPushes) Pushed(ctx context.Context, tx pgx.Tx, repo, branch stri
 	}, nil
 }
 
-// seedPushedSource stores an enabled architecture source on acme/widgets' main whose latest sync
+// seedPushedSource stores an architecture source on acme/widgets' main whose latest sync
 // succeeded, so it is not due until a push of main marks it.
 func seedPushedSource(t *testing.T, ctx context.Context, pool *store.Pool) {
 	t.Helper()

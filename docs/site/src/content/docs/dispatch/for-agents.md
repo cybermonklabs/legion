@@ -179,7 +179,9 @@ A refused read remains in the list as a row with its error.
 `gated-steps` is read-only: the daemon publishes its configured steps at every boot.
 `dispatch config set legion-daemon https://daemon.internal.example --project CORE` sets a daemon address, and `dispatch config unset legion-daemon --project CORE` removes it.
 For an architecture source, use `architecture-sources/<owner>/<repo>` as the setting and the branch as the value.
-Adding an architecture source does not import it immediately; the server's schedule or `dispatch architecture-sync` imports it.
+An architecture source save can keep a completed import when the default branch is still at the imported commit and the CI checks map and dependency types are current.
+A save that schedules an import usually makes it due about 5 minutes later. Saves during that wait share the import.
+`dispatch architecture-sync` reads the source at once when no read holds it. Otherwise it waits for that read, answers with it when the read looked up the branch head after the command's mark, and reads the source again if it needs a newer answer.
 Every `dispatch config set` and `unset` needs the `settings` scope, which the shared token and a pod's token do not hold.
 Where the project's daemon runs under `dispatch_token_broker` with `controller_p0` on (Dispatch binds a controller for P0 and settings only from that daemon's publication), the project's registered Legion controller, on a broker credential that proves its session, sets and unsets its own project's three project settings, `default-assignee`, `proven-sessions` and `architecture-sources`, without it.
 It writes no other setting without it, and no setting of the whole deployment.

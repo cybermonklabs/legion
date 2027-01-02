@@ -30,6 +30,7 @@ type ArchitectureGitHub struct {
 	heads       map[string]string
 	commits     map[string]map[string]string
 	holdBlobsOf string
+	served      []string
 }
 
 func ServeArchitecture(t *testing.T, head string, commits map[string]map[string]string) *ArchitectureGitHub {
@@ -113,7 +114,7 @@ func ServeArchitecture(t *testing.T, head string, commits map[string]map[string]
 	mux.HandleFunc("/", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "[]")
 	})
-	fake.URL = Server(t, Spec{Handle: mux.ServeHTTP})
+	fake.URL = Server(t, Spec{Record: fake.record, Handle: mux.ServeHTTP})
 	t.Cleanup(fake.ReleaseBlobs)
 	return fake
 }
@@ -139,3 +140,22 @@ func (f *ArchitectureGitHub) MoveHeadOf(repo, commit string) {
 func (f *ArchitectureGitHub) BlobsHeld() <-chan struct{} { return f.held }
 
 func (f *ArchitectureGitHub) ReleaseBlobs() { f.releaseOnce.Do(func() { close(f.release) }) }
+
+func (f *ArchitectureGitHub) record(r *http.Request) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.served = append(f.served, r.URL.Path)
+}
+
+// ReadsOf counts the requests served about repo, such as GET /repos/acme/arch/commits/main.
+func (f *ArchitectureGitHub) ReadsOf(repo string) int {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	reads := 0
+	for _, path := range f.served {
+		if strings.HasPrefix(path, "/repos/"+repo+"/") || path == "/repos/"+repo {
+			reads++
+		}
+	}
+	return reads
+}

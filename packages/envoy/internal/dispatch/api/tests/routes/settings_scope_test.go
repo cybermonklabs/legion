@@ -189,6 +189,7 @@ func TestTheControllerWritesItsOwnProjectsSettingsAndP0Only(t *testing.T) {
 	for _, write := range controllerSettingsWrites(apitest.OtherControllerProject) {
 		t.Run("other/"+write.name, func(t *testing.T) {
 			write.setup(t, rig)
+			testserver.AwaitArchitectureImports(t, rig.Served)
 			before := settingsEvents(t, rig, apitest.OtherControllerProject)
 			requireSettingsRefusal(t, "the controller on another project", rig.Send(t, "controller", write.method, write.path, write.body))
 			if after := settingsEvents(t, rig, apitest.OtherControllerProject); after != before {
@@ -275,6 +276,7 @@ func TestASettingsWriteRefusesAControllerReplacedAfterAdmission(t *testing.T) {
 			apitest.RequireTaken(t, "the same write with the binding left alone", rig.Send(t, "controller", write.method, write.path, write.body), write.status)
 
 			write.setup(t, rig)
+			testserver.AwaitArchitectureImports(t, rig.Served)
 			before := settingsEvents(t, rig, apitest.BrokerTestProject)
 			defer func() {
 				revision++

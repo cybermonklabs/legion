@@ -19,13 +19,11 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/redeliver"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -257,17 +255,9 @@ func TestTwoProcessesSyncingOneProjectNeverWriteTheOlderCommit(t *testing.T) {
 	pair := startPair(t, githubAppEnv(t, github.URL))
 	project := uniqueProjectKey(t, "ARC")
 	pair.a.createProject(t, project, "Architecture")
-	scheduled, err := pgx.Connect(t.Context(), databaseURLOf(t, pair.database))
-	if err != nil {
-		t.Fatalf("connect to hold the scheduled imports' lease: %v", err)
-	}
-	t.Cleanup(func() { _ = scheduled.Close(context.Background()) })
-	if _, err := scheduled.Exec(t.Context(), `select pg_advisory_lock($1, hashtext($2))`, advisorystore.LeaseNamespace, "architecture-import"); err != nil {
-		t.Fatalf("hold the scheduled imports' lease: %v", err)
-	}
 	if _, err := pair.database.Pool.Exec(context.Background(), `
-		insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
-		values ($1, 'acme/arch', 'main', 77, '{"kind":"user","id":"alice"}')
+		insert into architecture_sources (project_key, repo, branch, installation_id, created_by, succeeded_at, answered_at)
+		values ($1, 'acme/arch', 'main', 77, '{"kind":"user","id":"alice"}', now(), now())
 	`, project); err != nil {
 		t.Fatalf("seed the architecture source: %v", err)
 	}
@@ -293,6 +283,13 @@ func TestTwoProcessesSyncingOneProjectNeverWriteTheOlderCommit(t *testing.T) {
 		t.Fatalf("A's sync never fetched the files of %s:\n%s", older, pair.a.Output.String())
 	}
 	github.MoveHead(newer)
+	expired, err := pair.database.Pool.Exec(testwait.Context(t), `
+		update architecture_sources set read_claim_until = clock_timestamp()
+		where project_key = $1 and repo = 'acme/arch' and read_claim_until > clock_timestamp()
+	`, project)
+	if err != nil || expired.RowsAffected() != 1 {
+		t.Fatalf("expire A's held claim before B refreshes: %v, %d rows", err, expired.RowsAffected())
+	}
 	pair.b.call(t, http.MethodPost, path, "", http.StatusOK)
 	github.ReleaseBlobs()
 
