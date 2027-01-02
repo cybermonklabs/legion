@@ -1,0 +1,4 @@
+-- replaces: 0141_drop_broadcast_idempotency_keys.up.sql sha256:caeccf57078e949495858a1a58b83f6bf1d924a411fe93b49b13f96de9e0f54b
+-- replaces: 0141_drop_broadcast_idempotency_keys.up.sql sha256:50046add49aac8b12426baef8563dafe657f8fb31c3d29c60213aca382ba1265
+-- replaces: 0141_drop_broadcast_idempotency_keys.up.sql sha256:90992e2fb517b51de5478432c7ef739e0bb602a4fdc627c392bac6594799d612
+drop table broadcast_idempotency_keys;

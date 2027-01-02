@@ -27,7 +27,8 @@ func comparisonSet(t *testing.T) crafted {
 			"insert into stamp_t (id) values (1);\n" +
 			"create table fill_t (id integer primary key, migration_xid xid8 not null);\n" +
 			"insert into fill_t (id, migration_xid) values (1, pg_current_xact_id());\n",
-		"0004_reads.up.sql": "create function reads_a() returns bigint language sql stable as $$ select count(*) from a_t $$;\n",
+		"0004_reads.up.sql": "create function reads_a() returns bigint language sql stable as $$ select count(*) from a_t $$;\n" +
+			"comment on column a_t.v is 'a value';\n",
 	})
 }
 
@@ -39,7 +40,7 @@ func TestTheComparisonFindsEachControl(t *testing.T) {
 	repo := newScratchRepo(t)
 	commit := repo.commit(set)
 	repo.setMain(commit)
-	text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: commit, release: commit, cut: 4, version: cutVersion, lists: shipped})
+	text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{noWait: true, server: server, repo: repo.dir, from: commit, release: commit, cut: 4, version: cutVersion, lists: shipped})
 	if err != nil {
 		t.Fatalf("cut: %v", err)
 	}
@@ -160,6 +161,7 @@ func TestTheComparisonFindsEachControl(t *testing.T) {
 		{"a baseline without the seed row", "INSERT INTO public.seed_t (id, label) VALUES (1, 'seed');\n", "rows", []string{"seed_t"}},
 		{"a baseline without the sequence's setval", "SELECT pg_catalog.setval('public.b_seq', 1, true);\n", "sequences", []string{"b_seq"}},
 		{"a baseline without the UPDATE", "UPDATE public.stamp_t SET at = now() WHERE id IN ('1'::integer);\n", "assertion", []string{"stamp_t.at"}},
+		{"a baseline without the comment", "COMMENT ON COLUMN public.a_t.v IS 'a value';\n", "schema", []string{"comments", "-COMMENT ON COLUMN public.a_t.v IS 'a value'"}},
 		{"a baseline without one manifest line", pgmigrate.CoveredRecord(migration(t, source, "0002_seed.up.sql")).Line() + "\n", "coverage", []string{"0002_seed.up.sql"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
@@ -259,7 +261,7 @@ func TestTheComparisonFindsEachControl(t *testing.T) {
 }
 
 const graphFacts = "create table graph_tuples (seq bigserial primary key, from_kind text not null, from_id text not null, kind text not null, " +
-	"to_kind text not null, to_id text not null, source_event bigint not null default 0, at timestamptz not null default '2026-01-01');\n" +
+	"to_kind text not null, to_id text not null, source_event bigint not null default 0, at timestamptz not null default '2026-01-01 00:00:00+00');\n" +
 	"insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id) values "
 
 func TestTheProofComparesASchemaFactByItsPlaceInItsHistory(t *testing.T) {
@@ -320,7 +322,7 @@ func TestTheProofReadsAVaryingFactAtItsPlaceInItsHistory(t *testing.T) {
 		execOn(t, fresh.URL(), versions+graphFacts+stamped+", "+dated+stamp)
 	}
 	execOn(t, c.URL(), versions+graphFacts+dated+", "+stamped+stamp)
-	varying, problem, err := varyingColumns(ctx, first.URL(), second.URL(), atPlace)
+	varying, problem, err := varyingColumns(ctx, first.URL(), second.URL())
 	if err != nil || problem != "" {
 		t.Fatalf("read the varying cells of the fresh databases: %v %s", err, problem)
 	}
@@ -330,7 +332,7 @@ func TestTheProofReadsAVaryingFactAtItsPlaceInItsHistory(t *testing.T) {
 	}
 	check := func() []finding {
 		t.Helper()
-		findings, err := checkKind(ctx, c.URL(), "C", at, varyingKind{&transactionTime, []int{1}}, varying[at])
+		findings, err := checkKind(ctx, c.URL(), "C", atTheCheck, at, varyingKind{kind: &transactionTime, versions: []int{1}}, varying[at])
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -339,13 +341,38 @@ func TestTheProofReadsAVaryingFactAtItsPlaceInItsHistory(t *testing.T) {
 	if findings := check(); len(findings) > 0 {
 		t.Errorf("the stamped fact fails its assertion where another number holds it:%s", findingsOf(findings))
 	}
-	execOn(t, c.URL(), "update graph_tuples set at = '2026-01-01' where from_id = 'stamped'")
+	execOn(t, c.URL(), "update graph_tuples set at = '2026-01-01 00:00:00+00' where from_id = 'stamped'")
 	if findings := check(); !hasFinding(findings, "assertion", "graph_tuples.at in C") {
 		t.Errorf("a stamped fact at a fixed time passes its assertion; findings:%s", findingsOf(findings))
 	}
 	execOn(t, c.URL(), "delete from graph_tuples where from_id = 'stamped'")
 	if findings := check(); !hasFinding(findings, "assertion", "C holds no row", "stamped") {
 		t.Errorf("no finding names the stamped fact that C lacks; findings:%s", findingsOf(findings))
+	}
+}
+
+func TestTheProofComparesEachCellThatHoldsAFixedTimeInAColumnWithAClock(t *testing.T) {
+	t.Parallel()
+	server := testServer(t)
+	ctx := context.Background()
+	rows := func() string {
+		database := testDatabase(t, server)
+		execOn(t, database.URL(), "create table stamps (id integer primary key, at timestamptz not null);\ninsert into stamps values (1, now()), (2, '2026-01-01 00:00:00+00');\n")
+		return database.URL()
+	}
+	first, second, c := rows(), rows(), rows()
+	varying, problem, err := varyingColumns(ctx, first, second)
+	if err != nil || problem != "" {
+		t.Fatalf("read the varying cells of the fresh databases: %v %s", err, problem)
+	}
+	findings, err := compareRows(ctx, "the fresh database", first, "C", c, varying)
+	if err != nil || len(findings) > 0 {
+		t.Fatalf("compareRows answers the error %v and finds:%s; want only the clock to differ", err, findingsOf(findings))
+	}
+	execOn(t, c, "update stamps set at = '2026-02-02 00:00:00+00' where id = 2")
+	findings, err = compareRows(ctx, "the fresh database", first, "C", c, varying)
+	if err != nil || !hasFinding(findings, "rows", "stamps", `["2"]`) {
+		t.Errorf("compareRows answers the error %v and finds:%s; want the fixed time of row 2", err, findingsOf(findings))
 	}
 }
 
@@ -360,7 +387,7 @@ func TestAReadThatFailsLeavesTheProofWithNoAnswer(t *testing.T) {
 		repo := newScratchRepo(t)
 		commit := repo.commit(set)
 		repo.setMain(commit)
-		text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: commit, release: commit, cut: 4, version: cutVersion, lists: shipped})
+		text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{noWait: true, server: server, repo: repo.dir, from: commit, release: commit, cut: 4, version: cutVersion, lists: shipped})
 		if err != nil {
 			t.Fatalf("cut: %v", err)
 		}
@@ -399,7 +426,7 @@ func TestAReadThatFailsLeavesTheProofWithNoAnswer(t *testing.T) {
 			t.Errorf("report prints %q; want %q", got, want)
 		}
 
-		varying, _, err := varyingColumns(ctx, a1.URL(), a2.URL(), atPlace)
+		varying, _, err := varyingColumns(ctx, a1.URL(), a2.URL())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -409,7 +436,9 @@ func TestAReadThatFailsLeavesTheProofWithNoAnswer(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, read := range []step{
-			{"checkKinds", func() ([]finding, error) { return checkKinds(ctx, [][2]string{{"B", b.URL()}}, varying, kinds) }},
+			{"checkKinds", func() ([]finding, error) {
+				return checkKinds(ctx, [][2]string{{"B", b.URL()}}, atTheCheck, varying, kinds)
+			}},
 			{"compareRows", func() ([]finding, error) { return compareRows(ctx, "A1", a1.URL(), "B", b.URL(), varying) }},
 			{"compareSchemas", func() ([]finding, error) { return compareSchemas(ctx, log, "A1", a1.URL(), "B", b.URL()) }},
 			{"compareCatalogs", func() ([]finding, error) { return compareCatalogs(ctx, log, "A1", a1.URL(), "B", b.URL(), inOIDOrder) }},
@@ -433,7 +462,7 @@ func TestAReadThatFailsLeavesTheProofWithNoAnswer(t *testing.T) {
 		repo := newScratchRepo(t)
 		commit := repo.commit(set)
 		repo.setMain(commit)
-		text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{server: server, repo: repo.dir, from: commit, release: commit, cut: 1, version: cutVersion})
+		text, err := cutBaseline(ctx, &testLog{t: t}, cutInputs{noWait: true, server: server, repo: repo.dir, from: commit, release: commit, cut: 1, version: cutVersion})
 		if err != nil {
 			t.Fatalf("cut: %v", err)
 		}
@@ -452,7 +481,7 @@ func TestAReadThatFailsLeavesTheProofWithNoAnswer(t *testing.T) {
 			}}, nil
 		}
 		var stdout, stderr bytes.Buffer
-		code := runProve([]string{"--database-url", server, "--repo", repo.dir}, &stdout, &stderr, unreadable)
+		code := runProve(t.Context(), []string{"--database-url", server, "--repo", repo.dir}, &stdout, &stderr, unreadable)
 		t.Logf("baseline prove exited %d\nstdout:\n%sstderr:\n%s", code, stdout.String(), stderr.String())
 		if code != exitNoAnswer {
 			t.Errorf("prove exited %d; want %d", code, exitNoAnswer)

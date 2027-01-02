@@ -120,7 +120,14 @@ func lostMigrations(ctx context.Context, repo string, main *trunk) ([]string, er
 		if err != nil {
 			return nil, err
 		}
-		if !pgmigrate.IsBaselineText(text) {
+		if pgmigrate.IsBaselineText(text) {
+			continue
+		}
+		beside, err := alwaysBesideAnother(ctx, repo, main, version, file)
+		if err != nil {
+			return nil, err
+		}
+		if !beside {
 			lost = append(lost, file)
 		}
 	}
@@ -128,10 +135,37 @@ func lostMigrations(ctx context.Context, repo string, main *trunk) ([]string, er
 	return slices.Compact(lost), nil
 }
 
+func alwaysBesideAnother(ctx context.Context, repo string, main *trunk, version int, file string) (bool, error) {
+	at := slices.IndexFunc(main.set, func(m pgmigrate.Migration) bool { return m.Version == version })
+	if at < 0 {
+		return false, nil
+	}
+	from, keeper := main.newest.Baseline.From, migrationsPath+"/"+main.set[at].Name
+	touched, err := gitLines(ctx, repo, "log", "--first-parent", "--no-renames", "--format=%H", from+".."+main.commit, "--", file, keeper)
+	if err != nil {
+		return false, err
+	}
+	stood := false
+	for _, commit := range append(touched, from) {
+		held, err := gitLines(ctx, repo, "ls-tree", "--name-only", commit, "--", file, keeper)
+		if err != nil {
+			return false, err
+		}
+		if !slices.Contains(held, file) {
+			continue
+		}
+		if commit == from || !slices.Contains(held, keeper) {
+			return false, nil
+		}
+		stood = true
+	}
+	return stood, nil
+}
+
 func (c *nextCut) refuseLostMigrations(ctx context.Context, main *trunk) error {
 	lost, err := lostMigrations(ctx, c.repo, main)
 	if err != nil || len(lost) == 0 {
 		return err
 	}
-	return fmt.Errorf("main deleted these migrations, and its newest baseline %s does not name them:\n     %s\nA new baseline would lose their work, so main must get each of them back first, with the same name and the same text. If another file of main has the number of one of them, main cannot hold both. If it is the same migration under a new name, give it a `-- replaces:` line that names the deleted file. If it is another migration, it needs a number of its own", main.newest.Name, strings.Join(lost, "\n     "))
+	return fmt.Errorf("main deleted these migrations, and its newest baseline %s does not name them:\n     %s\nA new baseline would lose their work, so main must get each of them back first, with the same name and the same text. That holds also for a migration that came back under another number, because a `-- replaces:` line can only name a file with the number of its own file.\nMain cannot hold two files with one number. So if a file of main has the number of a deleted one, read that file:\n  - If it is the same migration under a new name, do not bring the deleted file back. Give the file of main a `-- replaces:` line that names the deleted one.\n  - If it is another migration, give neither file a new number, because this command then stops for the old name of that file. A person must decide which work main keeps", main.newest.Name, strings.Join(lost, "\n     "))
 }
