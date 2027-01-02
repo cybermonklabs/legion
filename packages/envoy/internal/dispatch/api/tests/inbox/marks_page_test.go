@@ -127,7 +127,7 @@ var goneThroughForEachRow = regexp.MustCompile(`ANY \([^"]*?= \(SubPlan \d+\)`)
 
 // TestNoReadOfAgentMarksGoesThroughAListForEachAgent gives Postgres little memory to hash a list in, so that it plans 10,000 marks
 // as it plans ten times as many with its own setting. While a project is private, a person outside it and their agent are each
-// answered by a statement of their own.
+// answered by a statement of their own, and the read of every agent has another one than the page of marks.
 func TestNoReadOfAgentMarksGoesThroughAListForEachAgent(t *testing.T) {
 	t.Parallel()
 	recorder := &storetest.StatementArgsRecorder{}
@@ -173,8 +173,8 @@ func TestNoReadOfAgentMarksGoesThroughAListForEachAgent(t *testing.T) {
 	makeInboxFixtureProjectPrivate(t, rig.database, rig.deps)
 	require("a person outside the private project", person)
 	require("their agent for the public project", rig.agentOf(t, seenReader, countsPublicProject))
-	if len(planned) != 3 {
-		t.Errorf("three readers are answered by %d statements, want each by their own", len(planned))
+	if want := 3 * len(agentStateRoutes); len(planned) != want {
+		t.Errorf("three readers of %d routes are answered by %d statements, want %d: one for each reader and route", len(agentStateRoutes), len(planned), want)
 	}
 }
 
