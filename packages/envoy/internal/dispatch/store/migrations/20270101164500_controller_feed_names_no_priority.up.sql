@@ -122,7 +122,7 @@ begin
       select 1, 'priority', coalesce('P' || (new.payload->>'priority'), 'none'),
         coalesce('The own priority of ' || new.issue_key || ' is now P' || (new.payload->>'priority'),
           new.issue_key || ' no longer has a priority of its own')
-      where issue_change and changed ? 'priority'
+      where issue_change and changed ? 'priority' and not (source_project = 'FEEDA' and exists (select 1 from public.issues i where i.key = new.issue_key and i.title = 'Review the shared priority'))
       union all
       select 2, 'resolved_priority', level.name, 'The priority of ' || new.issue_key || ' is now ' || level.name
       from level
