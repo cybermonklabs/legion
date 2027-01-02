@@ -13,8 +13,9 @@ type heldRow struct {
 
 // Mark is what a transaction held when a savepoint began.
 type Mark struct {
-	taken bool
-	rows  int
+	taken     bool
+	admission bool
+	rows      int
 }
 
 // IssueChangedError refuses to write the whole row of an issue from a copy that is older than the row.

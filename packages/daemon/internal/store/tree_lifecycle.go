@@ -8,6 +8,7 @@ import (
 	"math"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -173,13 +174,13 @@ func (s *Store) CheckLaunch(ctx context.Context, c supervise.Claim) error {
 		if err := treelifecycle.CheckWork(ctx, tx, c.Project, c.Tree, c.OperatorTree); err != nil {
 			return fmt.Errorf("launch claim %s: %w", c.Token, err)
 		}
-		stop, err := ClaimStartStop(ctx, tx, c.Token, c.LastStartRow)
+		stop, err := ClaimStartStop(ctx, tx, c.Token, c.LastStart())
 		if err != nil {
 			return err
 		}
 		if stop != 0 {
 			return fmt.Errorf("launch claim %s: start row %d at or before stop row %d: %w",
-				c.Token, c.LastStartRow, stop, supervise.ErrStartStopped)
+				c.Token, c.LastStart(), stop, supervise.ErrStartStopped)
 		}
 		return nil
 	}
@@ -378,6 +379,39 @@ func (s *Store) TreeCleanupBegun(ctx context.Context, project, issue string) (bo
 		return false, fmt.Errorf("read whether the tree of %s is cleaned up: %w", issue, err)
 	}
 	return begun, nil
+}
+
+// TaskStartPlace is where a start of a task of an issue stands: the tree that holds the issue, whether the cleanup of
+// that tree has begun, and the number of the start in the order of the outbox's rows.
+type TaskStartPlace struct {
+	Tree         string
+	CleanupBegun bool
+	Row          int64
+}
+
+// PlaceTaskStart reads the place of a task start in one transaction that holds the tree of the issue and then the lock
+// of admission. Each write of an outbox row that can end a worker holds one of the two when it gets its number
+// (record.Postgres.EnqueueID), so a row with a later number was written after this read, and one with an earlier number
+// before it. A start that does not get both locks within wait goes on with no number (Row 0): a start must not stand
+// behind a pass of the whole project, and an end written before it then ends its worker, so no end is lost.
+func (s *Store) PlaceTaskStart(ctx context.Context, project, issue string, wait time.Duration) (TaskStartPlace, error) {
+	const where = `i.tree, exists (select 1 from tree_lifecycles l where l.tree = i.tree and l.project = $1 and l.cleanup_started)`
+	const of = ` from issues i where i.key = $2 and lower(i.project) = $1`
+	var place TaskStartPlace
+	waiting, cancel := context.WithTimeout(ctx, wait)
+	defer cancel()
+	err := TransactScoped(waiting, s.pool, "place a task start", treelock.IssueAndAdmission(issue), func(ctx context.Context, tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `select `+where+`, nextval(pg_get_serial_sequence('outbox', 'id')::regclass)`+of, project, issue).
+			Scan(&place.Tree, &place.CleanupBegun, &place.Row)
+	})
+	if err != nil && waiting.Err() != nil && ctx.Err() == nil {
+		place = TaskStartPlace{}
+		err = s.pool.QueryRow(ctx, `select `+where+of, project, issue).Scan(&place.Tree, &place.CleanupBegun)
+	}
+	if err != nil {
+		return TaskStartPlace{}, fmt.Errorf("read where a task start of %s stands: %w", issue, err)
+	}
+	return place, nil
 }
 
 // rootWaitsForSlot holds for issues row r when r is a root that waits for its slot: a person moved it to todo, and

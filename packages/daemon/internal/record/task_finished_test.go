@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	. "github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 func TestTheOrderingRuleHoldsOnlyTheArchitectsSuspension(t *testing.T) {
@@ -19,7 +20,7 @@ func TestTheOrderingRuleHoldsOnlyTheArchitectsSuspension(t *testing.T) {
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	const issue = "LEGION-208"
 	const taskFinished = `"kind":"task-finished","role":"architect","taskFinished":{"task":"a","generation":1,"ended":"done"}`
-	must(t, store.Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	must(t, store.TransactScoped(t.Context(), st.Pool(), "queue the rows", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		write := func(row OutboxRow) int64 {
 			t.Helper()
 			id, err := records.EnqueueID(ctx, tx, row)
@@ -103,7 +104,7 @@ func TestATaskFinishedNoticeQueuedAfterTheCloseHoldsNoneOfItsTeardown(t *testing
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	const issue = "LEGION-209"
 	const taskFinished = `"kind":"task-finished","role":"architect","taskFinished":{"task":"a","generation":1,"ended":"done"}`
-	must(t, store.Transact(t.Context(), st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
+	must(t, store.TransactScoped(t.Context(), st.Pool(), "queue the rows", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		write := func(row OutboxRow) int64 {
 			t.Helper()
 			id, err := records.EnqueueID(ctx, tx, row)

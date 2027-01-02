@@ -41,6 +41,11 @@ func Exclusive() Scope { return Scope{Kind: KindExclusive} }
 // WithAdmission is the exclusive barrier, and after it the lock of admission.
 func WithAdmission() Scope { return Scope{Kind: KindExclusive, Admission: true} }
 
+// IssueAndAdmission is the lock of the tree that holds issue, and after it the lock of admission.
+func IssueAndAdmission(issue string) Scope {
+	return Scope{Kind: KindTrees, Issues: []string{issue}, Admission: true}
+}
+
 func None() Scope { return Scope{Kind: KindNone} }
 
 func ForIssues(issues ...string) Scope { return Scope{Kind: KindTrees, Issues: issues} }
@@ -62,6 +67,11 @@ var (
 	ErrNotFacts         = errors.New("tree lock: transaction's connection does not count in facts")
 	ErrNotRunner        = errors.New("tree lock: the barrier is taken only in a transaction store.TransactScoped opened")
 )
+
+// TakesNone says whether err means that the transaction can take no barrier at all, whatever its scope.
+func TakesNone(err error) bool {
+	return errors.Is(err, ErrNotRunner) || errors.Is(err, ErrNoHeld) || errors.Is(err, ErrNotReadCommitted) || errors.Is(err, ErrNotFacts)
+}
 
 type factsCounted interface{ CountsInFacts() bool }
 
@@ -101,13 +111,14 @@ func (h *hold) covers(roots []string) bool {
 }
 
 type Held struct {
-	project string
-	iso     pgx.TxIsoLevel
-	runner  bool
-	waived  bool
-	taken   *hold
-	rows    []heldRow
-	ended   bool
+	project   string
+	iso       pgx.TxIsoLevel
+	runner    bool
+	waived    bool
+	taken     *hold
+	admission bool
+	rows      []heldRow
+	ended     bool
 }
 
 func WithHeld(ctx context.Context, project string, iso pgx.TxIsoLevel) context.Context {
@@ -130,13 +141,29 @@ func (h *Held) WaiveForTests() {
 
 func (h *Held) Project() string { return h.project }
 
-func (h *Held) Mark() Mark { return Mark{taken: h.taken != nil, rows: len(h.rows)} }
+func (h *Held) Mark() Mark {
+	return Mark{taken: h.taken != nil, admission: h.admission, rows: len(h.rows)}
+}
+
+// TookAdmission notes that the transaction of ctx holds the lock of admission.
+func TookAdmission(ctx context.Context) {
+	if h := HeldOf(ctx); h != nil {
+		h.admission = true
+	}
+}
+
+// HoldsAdmission says whether the transaction of ctx holds the lock of admission.
+func HoldsAdmission(ctx context.Context) bool {
+	h := HeldOf(ctx)
+	return h != nil && h.admission
+}
 
 // Taken says whether the transaction holds a barrier.
 func (h *Held) Taken() bool { return h.taken != nil }
 
 func (h *Held) Rewind(mark Mark) {
 	h.rows = h.rows[:mark.rows]
+	h.admission = mark.admission
 	if !mark.taken && h.taken != nil {
 		endFlight(h.taken.kind)
 		h.taken = nil
@@ -319,10 +346,13 @@ type Fallback string
 const MaxAttempts = 3
 
 // Next answers the scope in which a transaction that ended with err runs again, and whether it does. A transaction whose copy
-// of an issue was old runs once more under both locks, so that no fact and no pass of admission runs beside it.
+// of an issue was old runs once more under both locks, so that no fact and no pass of admission runs beside it. A
+// transaction that asked for the lock of admission keeps it in each scope in which it runs again.
 func Next(scope Scope, err error, attempt int) (Scope, Fallback, bool) {
+	exclusive := Exclusive()
+	exclusive.Admission = scope.Admission
 	var changed *IssueChangedError
-	if errors.As(err, &changed) && !scope.Admission {
+	if errors.As(err, &changed) && !(scope.Kind == KindExclusive && scope.Admission) {
 		return WithAdmission(), "issue changed", true
 	}
 	var hookErr afterTakeError
@@ -330,7 +360,7 @@ func Next(scope Scope, err error, attempt int) (Scope, Fallback, bool) {
 		return Scope{}, "", false
 	}
 	if errors.Is(err, ErrNeedsExclusive) {
-		return Exclusive(), "needs exclusive", true
+		return exclusive, "needs exclusive", true
 	}
 	sorted := fault.Postgres(fault.TreeLockFallback, err)
 	if sorted == nil {
@@ -339,5 +369,5 @@ func Next(scope Scope, err error, attempt int) (Scope, Fallback, bool) {
 	if sorted.Class == fault.Transient && attempt < 2 {
 		return scope, Fallback(sorted.Code), true
 	}
-	return Exclusive(), Fallback(sorted.Code), true
+	return exclusive, Fallback(sorted.Code), true
 }

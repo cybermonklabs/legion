@@ -39,6 +39,23 @@ func TestTreeLockFallbacksKeepOrEscalateScope(t *testing.T) {
 	if _, _, ok := treelock.Next(treelock.Exclusive(), &pgconn.PgError{Code: "LGT01"}, 1); ok {
 		t.Error("an exclusive scope refused LGT01 was retried, want no retry")
 	}
+	start := treelock.IssueAndAdmission("TEST-1")
+	for _, tc := range []struct {
+		err     error
+		attempt int
+		want    treelock.Kind
+	}{
+		{&pgconn.PgError{Code: "LGT02"}, 1, treelock.KindTrees},
+		{&pgconn.PgError{Code: "LGT02"}, 2, treelock.KindExclusive},
+		{&pgconn.PgError{Code: "LGT01"}, 1, treelock.KindExclusive},
+		{treelock.ErrNeedsExclusive, 1, treelock.KindExclusive},
+		{fmt.Errorf("write issue TEST-1: %w", &treelock.IssueChangedError{Issue: "TEST-1"}), 1, treelock.KindExclusive},
+	} {
+		again, reason, ok := treelock.Next(start, tc.err, tc.attempt)
+		if !ok || again.Kind != tc.want || !again.Admission {
+			t.Errorf("a start refused with %v at attempt %d: scope %+v, reason %q, retry %v; want kind %v with the lock of admission kept", tc.err, tc.attempt, again, reason, ok, tc.want)
+		}
+	}
 	changed := fmt.Errorf("write issue TEST-1: %w", &treelock.IssueChangedError{Issue: "TEST-1"})
 	for _, first := range []treelock.Scope{treelock.ForTrees("A"), treelock.Exclusive()} {
 		again, reason, ok := treelock.Next(first, changed, treelock.MaxAttempts)
