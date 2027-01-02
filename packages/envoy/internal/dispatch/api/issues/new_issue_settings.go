@@ -20,29 +20,19 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
-func NewIssueSettingsFrom(label, session string) (core.NewIssueSettings, string) {
-	set := core.NewIssueSettings{Label: strings.TrimSpace(label), Session: strings.TrimSpace(session)}
+// NewIssueSettingsFrom is the pair that label and session write, without the blanks around them. Where
+// one of them is refused, field names it.
+func NewIssueSettingsFrom(label, session string) (set core.NewIssueSettings, field string, err error) {
+	set = core.NewIssueSettings{Label: strings.TrimSpace(label), Session: strings.TrimSpace(session)}
 	if text.Units16(set.Label) > contracts.IssueLabelMax {
-		return set, "label"
+		return set, "label", core.Errorf(apicode.InvalidBody, "label must be a label an issue may carry, or empty for none")
 	}
 	if set.Session != "" {
-		if _, err := model.ParseRoute("session:" + set.Session); err != nil {
-			return set, "session"
+		if _, err := core.WrittenRoute("session:"+set.Session, apicode.InvalidBody, "session must be a session id, or empty for no conversation"); err != nil {
+			return set, "session", err
 		}
 	}
-	return set, ""
-}
-
-// CheckedNewIssue is the pair that label and session store, or the refusal of a value that neither setting takes.
-func CheckedNewIssue(label, session string) (core.NewIssueSettings, error) {
-	set, problem := NewIssueSettingsFrom(label, session)
-	switch problem {
-	case "label":
-		return set, core.Errorf(apicode.InvalidBody, "label must be a label an issue may carry, or empty for none")
-	case "session":
-		return set, core.Errorf(apicode.InvalidBody, "session must be a session id, or empty for no conversation")
-	}
-	return set, nil
+	return set, "", nil
 }
 
 // SeenNewIssue is the new-issue settings as the request's caller is shown them. One snapshot holds the settings and the
@@ -178,7 +168,7 @@ func (s *Server) PutNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidBody, "label and session are required; send an empty string to clear either")
 		return
 	}
-	set, err := CheckedNewIssue(input.Label, input.Session)
+	set, _, err := NewIssueSettingsFrom(input.Label, input.Session)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

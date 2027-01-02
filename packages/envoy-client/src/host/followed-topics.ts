@@ -29,6 +29,7 @@ interface AddedFollows {
 
 export class FollowedTopics extends Set<string> {
   readonly #asked = new Map<string, number>();
+  readonly #leftAt = new Map<string, number>();
   readonly #isAskedElsewhere: (topic: string) => boolean;
 
   constructor(
@@ -51,6 +52,12 @@ export class FollowedTopics extends Set<string> {
     return [...this.#asked.keys()];
   }
 
+  askedAmong(named: readonly string[]): readonly string[] {
+    return [...new Set(named.map(normalizeSubscriptionTopic))].filter((topic) =>
+      this.#asked.has(topic)
+    );
+  }
+
   ask(named: Iterable<string>, turn = 0): boolean {
     const before = this.#asked.size;
     for (const topic of named) {
@@ -68,13 +75,20 @@ export class FollowedTopics extends Set<string> {
     return (this.#asked.get(topic) ?? before) < before && this.#asked.delete(topic);
   }
 
+  leaves(): ReadonlyMap<string, number> {
+    return new Map(this.#leftAt);
+  }
+
   override delete(topic: string): boolean {
     this.#asked.delete(topic);
-    return super.delete(topic);
+    const isGone = super.delete(topic);
+    if (isGone) this.#leftAt.set(topic, Date.now());
+    return isGone;
   }
 
   override clear(): void {
     this.#asked.clear();
+    this.#leftAt.clear();
     super.clear();
   }
 }

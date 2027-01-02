@@ -5,7 +5,7 @@ package store
 import (
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/dispatchsettings/roles"
 )
 
 func TestStatsNamesEveryPoolOfTheStore(t *testing.T) {

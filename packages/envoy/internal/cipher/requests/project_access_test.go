@@ -990,7 +990,7 @@ func TestADispatchOutageLeavesOutOnlyTheRowsItCannotAnswerFor(t *testing.T) {
 			t.Errorf("the log names %s %d times after two readings of its list; want once:\n%s", id, n, logged)
 		}
 	}
-	if !strings.Contains(logged, "dispatch answered /api/v2/projects/INFRA/membership 503") {
+	if !strings.Contains(logged, "dispatch answered /api/internal/projects/INFRA/membership 503") {
 		t.Errorf("the log does not carry Dispatch's error:\n%s", logged)
 	}
 

@@ -33,6 +33,7 @@ type OwedResponse struct {
 
 func (s *server) claimOwed(w http.ResponseWriter, r *http.Request) {
 	var req OwedRequest
+	// arch: receives id=agent-daemon-tasks at="Legion daemon"
 	if !s.readBody(w, r, &req, s.claimSecretCheck) || !s.requireFields(w, r,
 		field{"claimToken", string(req.ClaimToken)}, field{"sessionId", req.SessionID}, field{"secret", req.Secret},
 	) {
@@ -291,7 +292,7 @@ func (s *server) nativeTaskOwed(ctx context.Context, c supervise.Claim) (OwedRes
 	for _, launch := range launches {
 		eligible, err := client.TaskLaunchEligible(ctx, launch.TaskLaunch, c.Session, launch.TaskLaunchProof)
 		var refusal *dispatch.Error
-		if errors.As(err, &refusal) && (refusal.Status == http.StatusConflict || refusal.Status == http.StatusNotFound) {
+		if dispatch.Missing(err) || errors.As(err, &refusal) && refusal.Status == http.StatusConflict {
 			continue
 		}
 		if err != nil {

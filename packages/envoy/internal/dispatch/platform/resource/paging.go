@@ -1,6 +1,3 @@
-// Package resource holds what the operations of Dispatch's lists share: how a list names its next page. An
-// input embeds a TokenPage, the handler opens it with the list's Paging, and the answer embeds a
-// dispatchwire.List. The operation is registered with Huma as any other.
 package resource
 
 import (
@@ -14,9 +11,6 @@ import (
 
 // Bounds is how many things a page of a list holds, for its policy.
 var Bounds = routing.ListBounds{Default: routing.DefaultListLimit, Max: routing.MaxListLimit, Counts: true}
-
-// ListRefusals are those of every list, for its policy.
-var ListRefusals = []apicode.Refusal{{Condition: apicode.QueryKeyUndeclared, Code: apicode.QueryKeyUnknown}}
 
 // Paging finds the pages of a list by the place of a row in the list's one order. PagedBy makes it.
 type Paging struct{ order keyset.Order }
@@ -38,10 +32,10 @@ func PagedBy(order keyset.Order) Paging {
 // Orders is the order of the list, for its policy.
 func (paging Paging) Orders() []keyset.Order { return []keyset.Order{paging.order} }
 
-// Refusals are those of a TokenPage, for the policy of a list beside ListRefusals.
+// Refusals are those of a TokenPage, for the policy of a list.
 func (Paging) Refusals() []apicode.Refusal {
 	return []apicode.Refusal{
-		{Condition: apicode.LimitOutOfBounds, Code: apicode.InvalidInput},
+		{Condition: apicode.ValueInvalid, Code: apicode.InvalidInput},
 		{Condition: apicode.PageTokenUnreadable, Code: apicode.PageTokenInvalid},
 		{Condition: apicode.ContinuationOfOtherFilters, Code: apicode.PageTokenFilters},
 	}

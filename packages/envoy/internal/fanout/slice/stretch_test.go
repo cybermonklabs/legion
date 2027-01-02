@@ -5,7 +5,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/fanout/look"
+	"github.com/sjawhar/envoy/internal/fanout/notice"
 	"github.com/sjawhar/envoy/internal/fanout/route"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -19,7 +21,7 @@ func (c countedFrom) At(context.Context, string, native.FanoutBehind) ([]route.L
 // The first list of a session that left its old path at message 50 stands at 52, and message 51 is somebody else's.
 func TestAListIsNotLookedForAtTheNumberFromWhichItCounts(t *testing.T) {
 	log, write := look.Identity{Stream: "log"}, strings.Repeat("e", 32)
-	takeover := Takeover{History: countedFrom{{Session: "moved", Seq: 51, FirstSeq: 52, OwnSeq: 52, StoredAt: 52, WriteID: write}}}
+	takeover := Takeover{History: countedFrom{{Session: "moved", Kind: route.EntryList, Seq: 51, FirstSeq: 52, OwnSeq: 52, StoredAt: 52, WriteID: write}}}
 	for name, read := range map[string]func(*Start) error{
 		"the list that a row names": func(s *Start) error { return s.readEarlierLists(t.Context(), Config{}, takeover) },
 		"the list to which a handover leads": func(s *Start) error {
@@ -38,8 +40,13 @@ func TestAListIsNotLookedForAtTheNumberFromWhichItCounts(t *testing.T) {
 				t.Errorf("%s: the start looks for a list at message %d, want it looked for at 52 alone, where it stands", name, m.Seq)
 			}
 		}
-		if named := new(core).accepted(start.Lists[0]); named.LogSeq != 52 {
-			t.Errorf("%s: the session's row names a list at message %d, want 52, or the next start looks for it there", name, named.LogSeq)
+		c, moved, read := new(core), &session{name: "moved"}, readEntries{of: &start}
+		if named := c.accepted(start.Lists[0]); named.LogSeq != 52 || !read.holds("moved", named) {
+			t.Errorf("%s: the session's row names a list at message %d, and the start takes that one as read: %t; want 52, or the next start looks for it there, and true", name, named.LogSeq, read.holds("moved", named))
+		}
+		w := &wakes{c: c, notices: notice.New(nil, notice.Config{Clock: clock.Real()})}
+		if w.oweReady(moved, start.Lists[0]); moved.row.ReadyOwed == nil || moved.row.ReadyOwed.LogSeq != 52 {
+			t.Errorf("%s: the session is owed the word that it is ready for %+v, want it for the list at message 52", name, moved.row.ReadyOwed)
 		}
 	}
 }

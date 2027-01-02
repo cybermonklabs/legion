@@ -26,7 +26,7 @@ func personServer(t *testing.T, answer func(person string, call int) (int, strin
 	calls := map[string]int{}
 	total := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/api/v2/access/person" {
+		if r.URL.Path != "/api/internal/access/person" {
 			t.Errorf("the client asked %s, want only the person route", r.URL.Path)
 		}
 		person := r.URL.Query().Get("person")

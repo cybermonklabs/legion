@@ -1,5 +1,5 @@
 export function apiPath(pathname: string): string | undefined {
-  return /^\/api\/v[12]\/(.+)$/.exec(pathname)?.[1];
+  return /^\/api\/(?:v[12]|internal)\/(.+)$/.exec(pathname)?.[1];
 }
 
 export function issueKeyOf(request: string): string | undefined {

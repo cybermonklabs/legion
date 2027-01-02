@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A staged member whose head merges clean on its base in the merge bot's own merge is judged on its
+  other facts first, as a `MERGEABLE` member is. Before, a member that GitHub answered `CONFLICTING`
+  ended a landing as "no current window admission" where a fact of it was not read for a moment,
+  such as head checks that a new check event cleared, and a member with a failed required check
+  whose conflict result GitHub had not given made a landing wait, or left as
+  `fact_not_read: mergeable`, not as the check that failed.
+time: 2027-01-02T07:30:53Z
+custom:
+    Issue: INFRA-7964

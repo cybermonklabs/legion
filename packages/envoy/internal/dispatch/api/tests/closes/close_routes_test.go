@@ -41,7 +41,7 @@ func insertAtTheEnd(t *testing.T, handler http.Handler, document, markdown strin
 
 func edit(t *testing.T, handler http.Handler, document string, op map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
-	return apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document+"/edits", map[string]any{
+	return apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document+"/edits", map[string]any{
 		"actor": apitest.SessionActor(), "ops": []map[string]string{op},
 	})
 }

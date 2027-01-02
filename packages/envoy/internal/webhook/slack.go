@@ -38,6 +38,7 @@ func SlackHandler(secret string, publisher Publisher, bodies *bodybudget.BodyBud
 		}
 		ctx, cancel := waits.slackAnswerClock.WithTimeout(r.Context(), waits.slackAnswer)
 		defer cancel()
+		// arch: receives id=slack-listener at="Envoy listener" from="Slack" via="HTTPS to the public endpoint, HTTP at the listener" crosses="signed Slack callbacks and HTTP acknowledgements" direction="two-way" when="ENVOY_WEBHOOKS includes slack"
 		body, release, err := bodies.ReadBody(ctx, w, r, r.Body, slackMaxBody, waits.slackRoom)
 		defer release()
 		if err != nil {

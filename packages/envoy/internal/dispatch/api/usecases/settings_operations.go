@@ -50,7 +50,7 @@ func (h settingsHandlers) changeNewIssue(ctx context.Context, sent *settings.New
 	var set core.NewIssueSettings
 	if sent != nil {
 		var err error
-		if set, err = apiissues.CheckedNewIssue(sent.Label, sent.Session); err != nil {
+		if set, _, err = apiissues.NewIssueSettingsFrom(sent.Label, sent.Session); err != nil {
 			return apicode.RefuseInput("new_issue", apicode.InvalidInput, "%s", err)
 		}
 	}

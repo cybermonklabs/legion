@@ -27,7 +27,7 @@ func (s *Server) setNewIssueSettings(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	set, err := CheckedNewIssue(input.Label, input.Session)
+	set, _, err := NewIssueSettingsFrom(input.Label, input.Session)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return

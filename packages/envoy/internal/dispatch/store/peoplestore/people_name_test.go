@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
@@ -102,8 +103,8 @@ func TestSafePersonNameDropsInvisibleFormatCharacters(t *testing.T) {
 			t.Errorf("%s: safePersonName(%q) = %q, want %q", tc.name, tc.in, got, tc.want)
 		}
 	}
-	long := strings.Repeat("界", MaxPersonNameRunes+10)
-	if got := safePersonName("\u200b" + long); got != strings.Repeat("界", MaxPersonNameRunes) {
-		t.Errorf("long name kept %d code points, want %d", len([]rune(got)), MaxPersonNameRunes)
+	long := strings.Repeat("界", model.MaxPersonNameRunes+10)
+	if got := safePersonName("\u200b" + long); got != strings.Repeat("界", model.MaxPersonNameRunes) {
+		t.Errorf("long name kept %d code points, want %d", len([]rune(got)), model.MaxPersonNameRunes)
 	}
 }

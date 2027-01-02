@@ -20,6 +20,7 @@ go_library(
         "members.go",
         "notice_origins.go",
         "own_sign_in.go",
+        "people.go",
         "privacy.go",
         "projects.go",
         "protected_projects.go",
@@ -34,11 +35,16 @@ go_library(
         "writer_mark.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/access",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
+        "//packages/envoy/dispatchwire/projects",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/events",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/dispatch/platform/resource",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/store/accessrule",
         "//packages/envoy/internal/dispatch/store/advisorystore",
@@ -101,6 +107,8 @@ go_test(
     # Its tests use the Postgres server its services start (DISPATCH_TEST_DATABASE_URL).
     services = ["postgres_dispatch"],
     deps = [
+        "//packages/envoy/dispatchwire/projects",
+        "//packages/envoy/frameprojects",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/asof",
         "//packages/envoy/internal/dispatch/events",
@@ -113,7 +121,6 @@ go_test(
         "//packages/envoy/internal/dispatch/store/advisorystore",
         "//packages/envoy/internal/dispatch/store/storetest",
         "//packages/envoy/internal/explaintest",
-        "//packages/envoy/internal/frameprojects",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
         "@com_github_jackc_pgerrcode//:pgerrcode",

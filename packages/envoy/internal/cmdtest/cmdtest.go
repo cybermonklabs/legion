@@ -214,6 +214,23 @@ func BuildCommand(t testing.TB, c Command) string {
 	return binary.path
 }
 
+// NextReleaseVariable names the packages/envoy directory of a checkout of a later release. A test that
+// upgrades its programs in place, over the same database and servers, starts the later release's
+// programs from that checkout (NextRelease), and this checkout's again where it is unset.
+const NextReleaseVariable = "ENVOY_TEST_NEXT_RELEASE"
+
+// NextRelease is the program that replaces current in an upgrade: c built in the directory pkg of the
+// checkout NextReleaseVariable names, or current where it names none.
+func NextRelease(t testing.TB, current string, c Command, pkg string) string {
+	t.Helper()
+	root := os.Getenv(NextReleaseVariable)
+	if root == "" {
+		return current
+	}
+	c.Name, c.Dir, c.Target = c.Name+"-next-release", filepath.Join(root, pkg), ""
+	return BuildCommand(t, c)
+}
+
 func StartBuild(c Command) func() {
 	if _, configured, _ := prebuiltCommand(c); configured {
 		return func() {}

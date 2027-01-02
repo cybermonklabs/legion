@@ -56,7 +56,7 @@ var commandWords = []commandWord{
 	same(" Report an unmet requirement as a defect with the legion tool's report_defect to start this issue's next change.",
 		" Send an unmet requirement, with the affected task and revision, to the architect's role with Envoy."),
 	same(" Report the retro with the legion tool's handoff_complete, with plan_rating and plan_reason, and no verdict.",
-		" Report the retro as the end of your task's text says."),
+		" No Dispatch task holds this retro, so do not send it with `dispatch report`: send your rating of the plan and its reason to the architect's role with Envoy, then end your turn."),
 	same(" In `handoff_complete`, give `report` as JSON text with `head` set to the commit you checked.",
 		" In your report, give the commit you checked as `commit`."),
 	same("refresh the issue with `read_record`.", "refresh the issue with `dispatch read --issue`."),

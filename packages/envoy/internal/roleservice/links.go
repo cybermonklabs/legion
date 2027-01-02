@@ -11,16 +11,17 @@ import (
 	"github.com/sjawhar/envoy/rolelease"
 )
 
-// Chain names every session that a session replaced, directly or through another. A page goes on after
-// the row whose replaced session the continuation names. If that row is gone, the caller starts again.
+// Chain names every session that a session replaced, directly or through another, or with
+// native.RoleChainKindReplacedBy every one that replaced it. A page goes on after the row that names the
+// session of the continuation. If that row is gone, the caller starts again.
 func (e *Engine) Chain(ctx context.Context, ask native.RoleChainRequest) native.RoleChainAnswer {
-	rows, sizes, err := e.chain(ctx, ask.Session)
+	rows, sizes, err := e.chain(ctx, ask)
 	if err != nil {
 		return native.RoleChainAnswer{Outcome: native.RoleChainOutcomeUnavailable, RetryAfterMs: e.later(ctx, "successors", "", err)}
 	}
 	first := 0
 	if ask.Continuation != "" {
-		first = 1 + slices.IndexFunc(rows, func(row native.RoleChainRow) bool { return rowName(row) == ask.Continuation })
+		first = 1 + slices.IndexFunc(rows, func(row native.RoleChainRow) bool { return rowName(row, ask.Kind) == ask.Continuation })
 		if first == 0 {
 			return native.RoleChainAnswer{Outcome: native.RoleChainOutcomeRestart}
 		}
@@ -28,18 +29,23 @@ func (e *Engine) Chain(ctx context.Context, ask native.RoleChainRequest) native.
 	end := first + native.RoleChainPageTake(sizes[first:])
 	answer := native.RoleChainAnswer{Outcome: native.RoleChainOutcomePage, Rows: rows[first:end]}
 	if end < len(rows) {
-		answer.Continuation = rowName(rows[end-1])
+		answer.Continuation = rowName(rows[end-1], ask.Kind)
 	}
 	return answer
 }
 
-func rowName(row native.RoleChainRow) string {
-	sum := sha256.Sum256([]byte(row.Predecessor))
+func rowName(row native.RoleChainRow, kind string) string {
+	_, named := row.Ends(kind)
+	sum := sha256.Sum256([]byte(named))
 	return hex.EncodeToString(sum[:])
 }
 
-func (e *Engine) chain(ctx context.Context, session string) (rows []native.RoleChainRow, sizes []int, err error) {
-	links, err := rolelease.Chain(session, e.now(), func(session string) ([]rolelease.Link, error) { return e.linksOf(ctx, session) })
+func (e *Engine) chain(ctx context.Context, ask native.RoleChainRequest) (rows []native.RoleChainRow, sizes []int, err error) {
+	walk, filter := rolelease.Chain, rolelease.LinksOf
+	if ask.Kind == native.RoleChainKindReplacedBy {
+		walk, filter = rolelease.ReplacedBy, rolelease.LinksTo
+	}
+	links, err := walk(ask.Session, e.now(), func(session string) ([]rolelease.Link, error) { return e.links(ctx, filter(session)) })
 	if err != nil || len(links) == 0 {
 		return nil, nil, err
 	}
@@ -52,11 +58,13 @@ func (e *Engine) chain(ctx context.Context, session string) (rows []native.RoleC
 		processes[process.Session] = append(processes[process.Session], process.ID)
 	}
 	for _, link := range links {
-		state, err := e.stateOf(ctx, link.Replaced, processes[link.Replaced])
+		row := native.RoleChainRow{Successor: link.Session, Predecessor: link.Replaced}
+		_, named := row.Ends(ask.Kind)
+		state, err := e.stateOf(ctx, named, processes[named])
 		if err != nil {
 			return nil, nil, err
 		}
-		row := native.RoleChainRow{Successor: link.Session, Predecessor: link.Replaced, State: string(state)}
+		row.State = string(state)
 		size, err := native.RoleChainRowBytes(row)
 		if err != nil {
 			return nil, nil, err
@@ -66,8 +74,8 @@ func (e *Engine) chain(ctx context.Context, session string) (rows []native.RoleC
 	return rows, sizes, nil
 }
 
-func (e *Engine) linksOf(ctx context.Context, session string) ([]rolelease.Link, error) {
-	keys, err := e.stores.Links.Keys(ctx, rolelease.LinksOf(session))
+func (e *Engine) links(ctx context.Context, filter string) ([]rolelease.Link, error) {
+	keys, err := e.stores.Links.Keys(ctx, filter)
 	if err != nil {
 		return nil, err
 	}
