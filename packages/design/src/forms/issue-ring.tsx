@@ -18,7 +18,11 @@ const ring: Part = {
 };
 const dashed: Part = {
   tag: "circle",
-  attributes: { ...ring.attributes, "stroke-dasharray": "2.45 1.83" },
+  attributes: {
+    ...ring.attributes,
+    "stroke-dasharray": "2.45 1.83",
+    "stroke-linecap": "butt",
+  },
 };
 
 function disc(radius: string): Part {
