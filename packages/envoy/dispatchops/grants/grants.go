@@ -94,14 +94,11 @@ var (
 	EndSignIn         = ending(brokercall.RevokeSignIn)
 )
 
-// ending has one refusal for a grant that the broker doesn't have, whatever kind its id names.
 func ending(call brokercall.Call) brokercall.Call {
 	call.Missing = brokercall.RevokeGrant.Missing
 	return relayed(call)
 }
 
-// relayed is call without the refusals of what Dispatch alone puts into it: the person, the body, and the
-// id, which goes to the broker only as a UUID. No next request of the caller's can answer one of them.
 func relayed(call brokercall.Call) brokercall.Call {
 	for _, own := range []apicode.Code{
 		apicode.ApproverIsGroup, apicode.ApproverRequired, apicode.PersonRequired, apicode.InvalidRevoke, apicode.RequestTooLarge,

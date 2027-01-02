@@ -92,7 +92,6 @@ func (h grantHandlers) end(ctx context.Context, in *grants.EndInput) (*grants.En
 	return &grants.EndAnswer{}, nil
 }
 
-// brokerPerson is the login that the broker knows the acting person by, and the client that asks it.
 func brokerPerson(s *core.Server, callers routing.Callers) (string, *ciphercontrol.Approver, error) {
 	person, err := callers.Person()
 	if err != nil {
@@ -106,8 +105,6 @@ func brokerPerson(s *core.Server, callers routing.Callers) (string, *ciphercontr
 
 func grantID(kind, id string) string { return kind + "." + id }
 
-// brokerGrant is the kind and the broker's id that an id of the list names: no kind where none stands in front,
-// and no id where the rest is none of the broker's. Those are UUIDs, and no other text goes to it.
 func brokerGrant(grant string) (kind, id string) {
 	kind, id, _ = strings.Cut(grant, ".")
 	switch {
@@ -122,7 +119,6 @@ func brokerGrant(grant string) (kind, id string) {
 	return kind, id
 }
 
-// grantsOf is the grants of kind that the broker lists for login, or those of every kind where it is empty.
 func grantsOf(ctx context.Context, client *ciphercontrol.Approver, login, kind string) ([]grants.Grant, error) {
 	var all []grants.Grant
 	for _, list := range []struct {
