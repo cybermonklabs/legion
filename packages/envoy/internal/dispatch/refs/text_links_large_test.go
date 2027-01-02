@@ -200,13 +200,15 @@ func TestTheJobCopiesALargeTextInParts(t *testing.T) {
 		return added, removed
 	}
 	added := 0
-	for range 3 {
-		part, _ := step()
-		added += part
+	for steps := 0; added == 0; steps++ {
+		if steps > 4 {
+			t.Fatalf("after %d steps the job has added no row, and table_copy_open holds %q", steps, w.open(t))
+		}
+		added, _ = step()
 	}
 	mark := "artifact " + document.ID + " to_build "
 	if open := w.open(t); added != 2000 || len(open) != 1 || !strings.HasPrefix(open[0], mark+"walk {") {
-		t.Fatalf("after three steps the job added %d rows, and table_copy_open holds %q, want 2,000 rows and the place of the walk", added, open)
+		t.Fatalf("the first step that adds rows added %d, and table_copy_open holds %q, want 2,000 rows and the place of the walk", added, open)
 	}
 	const passed = `(select to_id from text_links where from_id = $1::uuid and to_id like 'NEW-%' order by to_id limit 10)`
 	w.save(t, `update refs set created_at = '2026-10-01Z' where from_id = $1::text and to_id in `+passed, document.ID)

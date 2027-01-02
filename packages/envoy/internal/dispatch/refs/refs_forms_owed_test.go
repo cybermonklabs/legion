@@ -529,15 +529,10 @@ func TestThisBuildsAskWritesSettleAfterTheirParts(t *testing.T) {
 		t.Fatalf("the queue holds %v after this build's answer, want it empty", owed)
 	}
 
-	for _, statement := range []string{
+	execAsTheReleaseBefore(t, tx, []any{ask.ID},
 		`delete from refs where from_kind = 'ask' and from_id = $1`,
 		`delete from ask_block_refs where ask_id = $1::uuid`,
-		`update ask_block_state set owed_at = now() where ask_id = $1::uuid`,
-	} {
-		if _, err := tx.Exec(ctx, statement, ask.ID); err != nil {
-			t.Fatalf("leave the ask as an older build's re-index does: %v", err)
-		}
-	}
+		`update ask_block_state set owed_at = now() where ask_id = $1::uuid`)
 	if indexed, err := IndexOwedItemBlocks(ctx, tx.Begin, OwedItemBlock{Kind: ItemAsk, ID: ask.ID}, testOrigins); err != nil || !indexed {
 		t.Fatalf("block-index the owed ask = %v (%v), want it indexed", indexed, err)
 	}

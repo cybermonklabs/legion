@@ -193,20 +193,16 @@ func TestDroppedLinksAreDeletedThroughTheirKey(t *testing.T) {
 	if blockLinks, references := stored(); blockLinks != links+1 || references != 0 {
 		t.Fatalf("version 1 stored %d links of blocks and %d of the whole text, want %d and none", blockLinks, references, links+1)
 	}
-	if _, err := database.Pool.Exec(ctx, `
+	storeLinksAsACopy(t, database, `
 		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_at)
 		select 'comment', gen_random_uuid(), '', 'mentions', 'issue', 'CORE-' || n, now() from generate_series(1, $1::int) n
-	`, 4*links); err != nil {
-		t.Fatalf("store the links of other texts: %v", err)
-	}
+	`, 4*links)
 	other := newParentDocument(t, database, "DROPTWO", "spec")
-	if _, err := database.Pool.Exec(ctx, `
+	storeLinksAsACopy(t, database, `
 		insert into text_links (from_kind, from_id, block_id, kind, to_kind, to_id, created_version, created_at)
 		select 'artifact', $1::uuid, 'b' || n || '-' || k, 'mentions', 'issue', 'CORE-' || n, 1, now()
 		from generate_series(1, $2::int) n cross join generate_series(1, 4) k
-	`, other.artifact, links); err != nil {
-		t.Fatalf("store the links of another document to the same targets: %v", err)
-	}
+	`, other.artifact, links)
 	if _, err := database.Pool.Exec(ctx, "vacuum analyze text_links"); err != nil {
 		t.Fatalf("analyze text_links: %v", err)
 	}

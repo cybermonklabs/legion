@@ -126,6 +126,19 @@ func (w *linkWorld) save(t *testing.T, statement string, args ...any) {
 
 const writesAsACopy = `select set_config('dispatch.copy_mirrors', 'on', true)`
 
+func storeLinksAsACopy(t *testing.T, database *store.Store, statement string, args ...any) {
+	t.Helper()
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(t.Context(), writesAsACopy); err != nil {
+			return err
+		}
+		_, err := tx.Exec(t.Context(), statement, args...)
+		return err
+	}); err != nil {
+		t.Fatalf("store links as a copy does: %v\n%s", err, statement)
+	}
+}
+
 func (w *linkWorld) spoil(t *testing.T, statement string, args ...any) {
 	t.Helper()
 	tx := w.begin(t)
