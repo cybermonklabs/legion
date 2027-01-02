@@ -151,7 +151,7 @@ func uploadAskBlockCopy(t *testing.T, title string) askBlockCopy {
 	issue, askID := apitest.SeedBlockAsk(t, handler, title, "q1",
 		":::ask{#q1 urgency=\"med\" multiple=\"false\"}\n"+question+"\n\n- Ship: Now.\n- Hold: Later.\n:::\n", question)
 	record, _ := testserver.DocumentTexts(t, handler, issue.PrimaryArtifactID)
-	uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 		"actor": apitest.SessionActor(), "name": "spec-record.md", "content": record,
 	})
 	if uploaded.Code != http.StatusCreated {

@@ -19,27 +19,34 @@ import (
 
 type nameBoundTarget struct {
 	name, base, owner string
-	upload            func(t *testing.T, handler http.Handler, base, name string) *httptest.ResponseRecorder
+	upload            func(t *testing.T, handler http.Handler, base, name string, standing *string) *httptest.ResponseRecorder
 }
 
 func nameBoundTargets(issueKey, session string) []nameBoundTarget {
-	document := func(t *testing.T, handler http.Handler, base, name string) *httptest.ResponseRecorder {
+	document := func(t *testing.T, handler http.Handler, base, name string, _ *string) *httptest.ResponseRecorder {
 		return apitest.DispatchRequest(t, handler, http.MethodPost, base, map[string]any{
 			"name": name, "content": "# Notes\n", "precondition": apitest.UploadBaseNamed(t, handler, base, name),
 		}, "alice")
 	}
-	file := func(t *testing.T, handler http.Handler, base, name string) *httptest.ResponseRecorder {
-		return apitest.MultipartRequest(t, handler, base, map[string]string{"name": name}, "notes.bin", "application/octet-stream", []byte("bytes"), "alice")
+	form := func(t *testing.T, name string, standing *string) map[string]string {
+		fields := map[string]string{"name": name}
+		if standing != nil {
+			fields["precondition"] = apitest.EncodeUploadBase(t, map[string]string{"document": *standing})
+		}
+		return fields
 	}
-	picture := func(t *testing.T, handler http.Handler, base, name string) *httptest.ResponseRecorder {
-		return apitest.MultipartRequest(t, handler, base, map[string]string{"name": name}, "photo.png", "image/png", apitest.PngBytes("photo"), "alice")
+	file := func(t *testing.T, handler http.Handler, base, name string, standing *string) *httptest.ResponseRecorder {
+		return apitest.MultipartRequest(t, handler, base, form(t, name, standing), "notes.bin", "application/octet-stream", []byte("bytes"), "alice")
+	}
+	picture := func(t *testing.T, handler http.Handler, base, name string, standing *string) *httptest.ResponseRecorder {
+		return apitest.MultipartRequest(t, handler, base, form(t, name, standing), "photo.png", "image/png", apitest.PngBytes("photo"), "alice")
 	}
 	return []nameBoundTarget{
-		{"an issue's document, JSON", "/api/v1/issues/" + issueKey + "/artifacts", issueKey, document},
-		{"an issue's file, multipart", "/api/v1/issues/" + issueKey + "/artifacts", issueKey, file},
-		{"a project's document, JSON", "/api/v1/projects/CORE/artifacts", "CORE", document},
-		{"a project's file, multipart", "/api/v1/projects/CORE/artifacts", "CORE", file},
-		{"an agent's conversation's picture, multipart", "/api/v1/agents/" + session + "/artifacts", "agent/" + session, picture},
+		{"an issue's document, JSON", "/api/v2/artifacts?issue=" + issueKey, issueKey, document},
+		{"an issue's file, multipart", "/api/v2/artifacts?issue=" + issueKey, issueKey, file},
+		{"a project's document, JSON", "/api/v2/artifacts?project=CORE", "CORE", document},
+		{"a project's file, multipart", "/api/v2/artifacts?project=CORE", "CORE", file},
+		{"an agent's conversation's picture, multipart", "/api/v2/artifacts?agent=" + session, "agent/" + session, picture},
 	}
 }
 
@@ -65,26 +72,25 @@ func TestANewArtifactNamePastTheBoundIsRefused(t *testing.T) {
 		t.Run(target.name, func(t *testing.T) {
 			atBound := apitest.RandomBlockID(t, documentkit.MaxNewArtifactKeyBytesForTest-len(target.owner+"/"))
 			before := stored(t)
-			refused(t, "a name of 3000 characters", target.upload(t, handler, target.base, apitest.RandomBlockID(t, 3000)), core.MaxNewArtifactNameBytesForTest)
-			refused(t, "a name one byte past the bound", target.upload(t, handler, target.base, apitest.RandomBlockID(t, core.MaxNewArtifactNameBytesForTest+1)), core.MaxNewArtifactNameBytesForTest)
-			refused(t, "a name at its bound, whose key is past the key's", target.upload(t, handler, target.base, apitest.RandomBlockID(t, core.MaxNewArtifactNameBytesForTest)), documentkit.MaxNewArtifactKeyBytesForTest)
-			refused(t, "a name whose key is one byte past the bound", target.upload(t, handler, target.base, atBound+"a"), documentkit.MaxNewArtifactKeyBytesForTest)
+			refused(t, "a name of 3000 characters", target.upload(t, handler, target.base, apitest.RandomBlockID(t, 3000), nil), core.MaxNewArtifactNameBytesForTest)
+			refused(t, "a name one byte past the bound", target.upload(t, handler, target.base, apitest.RandomBlockID(t, core.MaxNewArtifactNameBytesForTest+1), nil), core.MaxNewArtifactNameBytesForTest)
+			refused(t, "a name at its bound, whose key is past the key's", target.upload(t, handler, target.base, apitest.RandomBlockID(t, core.MaxNewArtifactNameBytesForTest), nil), documentkit.MaxNewArtifactKeyBytesForTest)
+			refused(t, "a name whose key is one byte past the bound", target.upload(t, handler, target.base, atBound+"a", nil), documentkit.MaxNewArtifactKeyBytesForTest)
 			apitest.AssertUnchanged(t, "a refused name", before, stored(t))
 
-			created := target.upload(t, handler, target.base, atBound)
+			created := target.upload(t, handler, target.base, atBound, nil)
 			if created.Code != http.StatusCreated {
 				t.Fatalf("a name whose key is the bound: status=%d body=%.400s, want 201", created.Code, created.Body.String())
 			}
-			artifact := apitest.DecodeBody[struct {
-				Artifact model.Artifact `json:"artifact"`
-			}](t, created).Artifact
+			made := apitest.DecodeBody[apitest.UploadedArtifact](t, created)
+			artifact := made.Artifact
 			if len(artifact.RefKey) != documentkit.MaxNewArtifactKeyBytesForTest {
 				t.Fatalf("the reference key is %d bytes, want the bound %d", len(artifact.RefKey), documentkit.MaxNewArtifactKeyBytesForTest)
 			}
-			if read := apitest.DispatchRequest(t, handler, http.MethodGet, target.base+"/"+artifact.Slug, nil, "alice"); read.Code != http.StatusOK || apitest.DecodeBody[model.Artifact](t, read).ID != artifact.ID {
-				t.Fatalf("read the artifact at the bound by its slug: status=%d body=%.400s", read.Code, read.Body.String())
+			if listed := apitest.ReadDecoded[core.PageForTest[model.Artifact]](t, handler, target.base+"&slug="+artifact.Slug).Items; len(listed) != 1 || listed[0].ID != artifact.ID {
+				t.Fatalf("the artifacts at the slug of the artifact at the bound = %.400v, want %s alone", listed, artifact.ID)
 			}
-			again := target.upload(t, handler, target.base, atBound)
+			again := target.upload(t, handler, target.base, atBound, made.Version.Token)
 			if again.Code != http.StatusCreated {
 				t.Fatalf("upload the name at the bound again: status=%d body=%.400s", again.Code, again.Body.String())
 			}
@@ -96,7 +102,7 @@ func TestANewArtifactNamePastTheBoundIsRefused(t *testing.T) {
 			}
 
 			before = stored(t)
-			refused(t, "a name whose slug, suffixed, puts the key past the bound", target.upload(t, handler, target.base, atBound+"!"), documentkit.MaxNewArtifactKeyBytesForTest)
+			refused(t, "a name whose slug, suffixed, puts the key past the bound", target.upload(t, handler, target.base, atBound+"!", nil), documentkit.MaxNewArtifactKeyBytesForTest)
 			apitest.AssertUnchanged(t, "a refused suffixed slug", before, stored(t))
 		})
 	}
@@ -128,7 +134,7 @@ func TestAnArtifactStoredPastTheNameBoundTakesVersionsAndEdits(t *testing.T) {
 		t.Fatalf("store its first version: %v", err)
 	}
 
-	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
+	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 		"name": name, "content": "Uploaded after the bound.\n",
 	}, "alice")
 	if uploaded.Code != http.StatusCreated {

@@ -133,7 +133,7 @@ func TestIssueProgressFollowsSpecUpload(t *testing.T) {
 	handler, _ := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Uploaded", "- [ ] one\n")
 	apitest.WantCount(t, "tasks before", apitest.ProgressOf(t, handler, issue.Key).Tasks, 0, 1)
-	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 		"name": "spec.md", "content": "- [x] one\n- [x] two\n- [ ] three\n",
 		"precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID),
 	}, "alice")
@@ -142,7 +142,7 @@ func TestIssueProgressFollowsSpecUpload(t *testing.T) {
 	}
 	apitest.WantCount(t, "tasks after the upload", apitest.ProgressOf(t, handler, issue.Key).Tasks, 2, 3)
 
-	cleared := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	cleared := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 		"name": "spec.md", "content": "No more tasks.\n",
 		"precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID),
 	}, "alice")
@@ -407,7 +407,7 @@ func TestIssueProgressAtAnEarlierCutCountsItsVersionWhateverALaterStampSays(t *t
 	}
 	cut := apitest.DatabaseCut(t, database)
 	apitest.AwaitDatabasePast(t, database, cut.Time())
-	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 		"name": "spec.md", "content": "- [x] one\n- [x] two\n- [x] three\n- [ ] four\n",
 		"precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID),
 	}, "alice")

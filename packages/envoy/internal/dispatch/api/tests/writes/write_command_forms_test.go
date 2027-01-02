@@ -262,7 +262,7 @@ func TestADelegatedTokenCommentsOnAnIssuesDocumentThroughItsIssue(t *testing.T) 
 	t.Parallel()
 	rig := testserver.NewWriteRig(t, testserver.TestServerOptions{})
 	const quoted = "Words that a delegated token quotes."
-	response := rig.Serve(rig.Class(t, "browser").Request(t, http.MethodPost, "/api/v1/issues/"+apitest.WriteIssueTitled+"/artifacts",
+	response := rig.Serve(rig.Class(t, "browser").Request(t, http.MethodPost, "/api/v2/artifacts?issue="+apitest.WriteIssueTitled,
 		map[string]any{"name": "delegated.md", "content": "# Delegated\n\n" + quoted + "\n"}))
 	apitest.RequireTaken(t, "write the issue's document", response, http.StatusCreated)
 	document := apitest.DecodeBody[apitest.UploadedArtifact](t, response).Artifact.ID

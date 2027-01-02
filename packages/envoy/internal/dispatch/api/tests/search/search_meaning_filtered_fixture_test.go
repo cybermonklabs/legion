@@ -270,7 +270,7 @@ func writeFilteredBase(t testing.TB, handler http.Handler, database *store.Store
 
 func filteredUpload(t testing.TB, handler http.Handler, issue, login, name, markdown string) string {
 	t.Helper()
-	response := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue+"/artifacts", map[string]string{"name": name}, name,
+	response := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue, map[string]string{"name": name}, name,
 		"text/markdown", []byte(markdown), login)
 	if response.Code != http.StatusCreated {
 		t.Fatalf("upload %s as %s: status=%d body=%s", name, login, response.Code, response.Body.String())

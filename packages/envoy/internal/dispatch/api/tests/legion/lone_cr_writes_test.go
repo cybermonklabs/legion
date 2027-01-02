@@ -43,7 +43,7 @@ func TestDocumentEntityWritesDoNotStoreLoneCR(t *testing.T) {
 	}
 	upload := func(t *testing.T, key, content string) string {
 		t.Helper()
-		path := "/api/v1/issues/" + key + "/artifacts"
+		path := "/api/v2/artifacts?issue=" + key
 		response := apitest.DispatchRequest(t, handler, http.MethodPost, path, map[string]any{
 			"name": "notes.md", "content": content, "precondition": apitest.UploadBaseNamed(t, handler, path, "notes.md"),
 		}, "alice")

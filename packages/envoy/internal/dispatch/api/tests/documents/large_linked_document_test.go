@@ -22,7 +22,7 @@ func TestALargeDocumentThatKeepsItsLinksIsStoredAsTheBaseStoresIt(t *testing.T) 
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Logger: logger})
 	issue := apitest.CreateArtifactIssue(t, handler)
 	upload := func(t *testing.T, name, markdown string) *httptest.ResponseRecorder {
-		uploads, fields := "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": name}
+		uploads, fields := "/api/v2/artifacts?issue="+issue.Key, map[string]string{"name": name}
 		if base := apitest.UploadBaseNamed(t, handler, uploads, name); base != nil {
 			fields["precondition"] = apitest.EncodeUploadBase(t, base)
 		}
@@ -113,9 +113,9 @@ func TestALargeDocumentThatKeepsItsLinksIsStoredAsTheBaseStoresIt(t *testing.T) 
 
 	t.Run("past the bound either way", func(t *testing.T) {
 		heading := "# " + strings.Repeat("a", 62) + "\n"
-		if response := upload(t, "past.md", strings.Repeat(heading, 16_000)+"\n[![](i)](v)\n"); !apitest.RefusedTooLarge(t, response) ||
+		if response := upload(t, "past.md", strings.Repeat(heading, 16_000)+"\n[![](i)](v)\n"); !apitest.RefusedTooLarge(t, response, "REQUEST_TOO_LARGE") ||
 			!strings.Contains(response.Body.String(), "this change would make the document's markdown 1056007 bytes") {
-			t.Fatalf("status=%d body=%.400s, want 413 CAP_EXCEEDED naming the base's 1,056,007 bytes", response.Code, response.Body.String())
+			t.Fatalf("status=%d body=%.400s, want 413 REQUEST_TOO_LARGE naming the base's 1,056,007 bytes", response.Code, response.Body.String())
 		}
 	})
 

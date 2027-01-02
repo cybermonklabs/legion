@@ -51,9 +51,9 @@ func keyedRebuildEdit(_, text string, _ map[string]string) any {
 func keyedRebuildWrites() []keyedRebuildWrite {
 	return []keyedRebuildWrite{
 		{"/api/v1/issues/{key}/artifacts", http.StatusCreated, keyedRebuildUpload},
-		{"/api/v2/issues/{key}/artifacts", http.StatusCreated, keyedRebuildUpload},
+		{"/api/v2/artifacts?issue={key}", http.StatusCreated, keyedRebuildUpload},
 		{"/api/v1/projects/{key}/artifacts", http.StatusCreated, keyedRebuildUpload},
-		{"/api/v2/projects/{key}/artifacts", http.StatusCreated, keyedRebuildUpload},
+		{"/api/v2/artifacts?project={key}", http.StatusCreated, keyedRebuildUpload},
 		{"/api/v1/artifacts/{id}/edits", http.StatusOK, keyedRebuildEdit},
 		{"/api/v2/artifacts/{id}/edits", http.StatusOK, keyedRebuildEdit},
 		{"/api/v1/issues/{key}/artifacts/{slug}/edits", http.StatusOK, keyedRebuildEdit},
@@ -122,7 +122,7 @@ func rebuildKeyedPart(t *testing.T) {
 		t.Run("POST "+write.route, func(t *testing.T) {
 			key, name, request := issue.Key, fmt.Sprintf("notes-%d.md", index), fmt.Sprintf("keyed-rebuild-%d", index)
 			var document model.Artifact
-			if strings.Contains(write.route, "/projects/") {
+			if strings.Contains(write.route, "project") {
 				key, document = "TEST", testserver.CreateProjectDocument(t, handler, "TEST", name, "Seed paragraph.\n")
 			} else {
 				document = testserver.UploadIssueDocument(t, handler, issue.Key, name, "Seed paragraph.\n")
@@ -134,7 +134,7 @@ func rebuildKeyedPart(t *testing.T) {
 				t.Fatalf("close the document's room: %v", err)
 			}
 			var base map[string]string
-			if strings.HasSuffix(write.route, "/artifacts") {
+			if !strings.HasSuffix(write.route, "/edits") {
 				base = apitest.UploadBase(t, handler, document.ID)
 			}
 			target := strings.NewReplacer("{key}", key, "{id}", document.ID, "{slug}", document.Slug).Replace(write.route)

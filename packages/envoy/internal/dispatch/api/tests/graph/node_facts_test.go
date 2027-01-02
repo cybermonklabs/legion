@@ -95,7 +95,7 @@ func TestEveryNodeKindCarriesItsFacts(t *testing.T) {
 	upload := func(name, mime string, content []byte) model.Artifact {
 		return apitest.DecodeBody[struct {
 			Artifact model.Artifact `json:"artifact"`
-		}](t, apitest.Created(t, "upload "+name, apitest.MultipartRequest(t, handler, "/api/v1/issues/"+child.Key+"/artifacts", map[string]string{"name": name}, name, mime, content, "alice"))).Artifact
+		}](t, apitest.Created(t, "upload "+name, apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+child.Key, map[string]string{"name": name}, name, mime, content, "alice"))).Artifact
 	}
 	file, image := upload("notes.txt", "text/plain", []byte("plain notes\n")), upload("shot.png", "image/png", apitest.PngBytes("pixels"))
 
@@ -107,7 +107,7 @@ func TestEveryNodeKindCarriesItsFacts(t *testing.T) {
 	}))).Ask
 
 	design := testserver.CreateProjectDocument(t, handler, "CORE", "Design notes", "# Design\n")
-	apitest.Created(t, "write version 2 of the project document", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/CORE/artifacts", map[string]any{
+	apitest.Created(t, "write version 2 of the project document", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?project=CORE", map[string]any{
 		"name": "Design notes", "content": "# Design\n\nRevised.\n",
 		"precondition": apitest.UploadBase(t, handler, design.ID),
 	}, "alice"))

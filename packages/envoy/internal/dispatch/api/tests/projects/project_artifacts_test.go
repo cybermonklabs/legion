@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/issuestest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -34,7 +35,7 @@ func TestCreateProjectDocumentJSONAndMultipart(t *testing.T) {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
 	}
 
-	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/CORE/artifacts", map[string]string{
+	created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?project=CORE", map[string]string{
 		"name": "Design notes", "content": "# Design notes\n",
 	}, "alice")
 	if created.Code != http.StatusCreated {
@@ -48,7 +49,7 @@ func TestCreateProjectDocumentJSONAndMultipart(t *testing.T) {
 		t.Fatalf("project document = %#v version=%#v", first.Artifact, first.Version)
 	}
 
-	image := apitest.MultipartRequest(t, handler, "/api/v1/projects/CORE/artifacts", map[string]string{"name": "diagram.png"}, "diagram.png", "image/png", apitest.PngBytes("diagram"), "alice")
+	image := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?project=CORE", map[string]string{"name": "diagram.png"}, "diagram.png", "image/png", apitest.PngBytes("diagram"), "alice")
 	if image.Code != http.StatusCreated {
 		t.Fatalf("create project image: status=%d body=%s", image.Code, image.Body.String())
 	}
@@ -59,7 +60,7 @@ func TestCreateProjectDocumentJSONAndMultipart(t *testing.T) {
 		t.Fatalf("project image = %#v", imageUpload.Artifact)
 	}
 
-	updated := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/CORE/artifacts", map[string]any{
+	updated := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?project=CORE", map[string]any{
 		"name": "Design notes", "content": "# Revised notes\n",
 		"precondition": apitest.UploadBase(t, handler, first.Artifact.ID),
 	}, "alice")
@@ -87,31 +88,23 @@ func TestListProjectArtifactsIncludesIssueArtifactsExceptPrimaries(t *testing.T)
 	issue := apitest.DecodeBody[model.Issue](t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues", map[string]string{
 		"project": "CORE", "title": "Issue",
 	}, "alice"))
-	if uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{
+	if uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]string{
 		"name": "notes.md", "content": "# Notes\n",
 	}, "alice"); uploaded.Code != http.StatusCreated {
 		t.Fatalf("upload issue artifact: status=%d body=%s", uploaded.Code, uploaded.Body.String())
 	}
 	projectDocument := testserver.CreateProjectDocument(t, handler, "CORE", "Design notes", "# Design notes\n")
 
-	listed := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/CORE/artifacts", nil, "alice")
-	if listed.Code != http.StatusOK {
-		t.Fatalf("list project artifacts: status=%d body=%s", listed.Code, listed.Body.String())
-	}
-	artifacts := apitest.DecodeBody[[]model.Artifact](t, listed)
+	artifacts := apitest.ReadDecoded[core.PageForTest[model.Artifact]](t, handler, "/api/v2/artifacts?project=CORE").Items
 	if len(artifacts) != 2 || artifacts[0].Slug != "notes-md" || artifacts[0].IssueKey == nil || *artifacts[0].IssueKey != issue.Key || artifacts[1].ID != projectDocument.ID || artifacts[1].IssueKey != nil {
 		t.Fatalf("project artifacts = %#v", artifacts)
 	}
 
-	unlinked := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/CORE/artifacts?unlinked=true", nil, "alice")
-	if unlinked.Code != http.StatusOK {
-		t.Fatalf("list unlinked project artifacts: status=%d body=%s", unlinked.Code, unlinked.Body.String())
-	}
-	if values := apitest.DecodeBody[[]model.Artifact](t, unlinked); len(values) != 1 || values[0].ID != projectDocument.ID {
+	if values := apitest.ReadDecoded[core.PageForTest[model.Artifact]](t, handler, "/api/v2/artifacts?project=CORE&issue=none").Items; len(values) != 1 || values[0].ID != projectDocument.ID {
 		t.Fatalf("unlinked project artifacts = %#v", values)
 	}
 
-	missing := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/projects/NOPE/artifacts", nil, "alice")
+	missing := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts?project=NOPE", nil, "alice")
 	if missing.Code != http.StatusNotFound || !strings.Contains(missing.Body.String(), `"code":"PROJECT_NOT_FOUND"`) {
 		t.Fatalf("list unknown project artifacts: status=%d body=%s", missing.Code, missing.Body.String())
 	}
@@ -165,7 +158,7 @@ func TestProjectArtifactSlugRoutesMirrorIssueRoutes(t *testing.T) {
 func TestProjectUploadRejectsUnknownProjectAndPrimary(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
-	unknown := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/NOPE/artifacts", map[string]string{
+	unknown := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?project=NOPE", map[string]string{
 		"name": "Design notes", "content": "# Design notes\n",
 	}, "alice")
 	if unknown.Code != http.StatusNotFound || !strings.Contains(unknown.Body.String(), `"code":"PROJECT_NOT_FOUND"`) {
@@ -176,7 +169,7 @@ func TestProjectUploadRejectsUnknownProjectAndPrimary(t *testing.T) {
 	}, "alice"); response.Code != http.StatusCreated {
 		t.Fatalf("create project: status=%d body=%s", response.Code, response.Body.String())
 	}
-	primary := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/CORE/artifacts", map[string]any{
+	primary := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?project=CORE", map[string]any{
 		"name": "Design notes", "content": "# Design notes\n", "primary": true,
 	}, "alice")
 	if primary.Code != http.StatusBadRequest || !strings.Contains(primary.Body.String(), `"code":"ARTIFACT_INPUT"`) {
@@ -191,7 +184,7 @@ func TestTheProjectArtifactListKeepsASecondaryDocumentsApproval(t *testing.T) {
 		"project": "ACME", "title": "List the secondary approval", "spec": "# Spec\n\nReview both documents.\n",
 	})
 	owner := "/api/v1/issues/" + issue.Key
-	first := apitest.UploadDocument(t, world.Handler, owner, "verification.md", "# Verification\n\nOne.\n")
+	apitest.UploadDocument(t, world.Handler, owner, "verification.md", "# Verification\n\nOne.\n")
 	second := apitest.UploadDocument(t, world.Handler, owner, "verification.md", "# Verification\n\nTwo.\n")
 	request := apitest.DecodeBody[struct {
 		Ask model.Ask `json:"ask"`
@@ -209,40 +202,29 @@ func TestTheProjectArtifactListKeepsASecondaryDocumentsApproval(t *testing.T) {
 		State: "awaiting", LatestVersion: second.Version.Number, AskID: &request.ID,
 		RequestedBy: &request.Author, WaitingOn: "human", Documents: request.Approval.Documents,
 	}
-	for _, target := range []string{
-		"/api/v1/artifacts/" + second.Artifact.ID,
-		"/api/v1/projects/ACME/artifacts",
-		"/api/v1/projects/ACME/artifacts?unlinked=false",
-	} {
-		response := apitest.DispatchRequest(t, world.Handler, http.MethodGet, target, nil, "alice")
-		if response.Code != http.StatusOK {
-			t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
-		}
-		var verification model.Artifact
-		if target == "/api/v1/artifacts/"+second.Artifact.ID {
-			verification = apitest.DecodeBody[model.Artifact](t, response)
-		} else {
-			artifacts := apitest.DecodeBody[[]model.Artifact](t, response)
-			if len(artifacts) != 2 || artifacts[0].ID != second.Artifact.ID || artifacts[1].ID != projectDocument.ID {
-				t.Fatalf("GET %s: artifacts = %#v, want the secondary then the unlinked document without the primary", target, artifacts)
-			}
-			verification = artifacts[0]
-		}
+	type row struct {
+		ID            string                  `json:"id"`
+		LatestVersion int                     `json:"latest_version"`
+		VersionCount  int                     `json:"version_count"`
+		Approval      *model.ArtifactApproval `json:"approval"`
+	}
+	const list = "/api/v2/artifacts?project=ACME"
+	artifacts := apitest.ReadDecoded[core.PageForTest[row]](t, world.Handler, list).Items
+	if len(artifacts) != 2 || artifacts[0].ID != second.Artifact.ID || artifacts[1].ID != projectDocument.ID {
+		t.Fatalf("GET %s: artifacts = %#v, want the secondary then the unlinked document without the primary", list, artifacts)
+	}
+	byID := "/api/v2/artifacts/" + second.Artifact.ID
+	for target, verification := range map[string]row{list: artifacts[0], byID: apitest.ReadDecoded[row](t, world.Handler, byID)} {
 		if !reflect.DeepEqual(verification.Approval, wantApproval) {
 			t.Errorf("GET %s: approval = %#v, want %#v", target, verification.Approval, wantApproval)
 		}
-		if len(verification.Versions) != 2 || verification.Versions[0].Number != first.Version.Number ||
-			verification.Versions[1].Number != second.Version.Number {
-			t.Errorf("GET %s: versions = %#v, want both versions in order", target, verification.Versions)
+		if verification.VersionCount != 2 || verification.LatestVersion != second.Version.Number {
+			t.Errorf("GET %s: %d versions up to %d, want both versions", target, verification.VersionCount, verification.LatestVersion)
 		}
 	}
-	unlinked := apitest.DispatchRequest(t, world.Handler, http.MethodGet, "/api/v1/projects/ACME/artifacts?unlinked=true", nil, "alice")
-	if unlinked.Code != http.StatusOK {
-		t.Fatalf("list unlinked project artifacts: status=%d body=%s", unlinked.Code, unlinked.Body.String())
-	}
-	if artifacts := apitest.DecodeBody[[]model.Artifact](t, unlinked); len(artifacts) != 1 || artifacts[0].ID != projectDocument.ID ||
-		artifacts[0].Approval == nil || artifacts[0].Approval.State != "draft" || len(artifacts[0].Versions) != 1 {
-		t.Fatalf("unlinked artifacts = %#v, want only the draft project document with its version", artifacts)
+	if unlinked := apitest.ReadDecoded[core.PageForTest[row]](t, world.Handler, list+"&issue=none").Items; len(unlinked) != 1 || unlinked[0].ID != projectDocument.ID ||
+		unlinked[0].Approval == nil || unlinked[0].Approval.State != "draft" || unlinked[0].VersionCount != 1 {
+		t.Fatalf("unlinked artifacts = %#v, want only the draft project document with its version", unlinked)
 	}
 }
 

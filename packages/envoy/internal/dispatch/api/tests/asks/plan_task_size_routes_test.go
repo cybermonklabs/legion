@@ -34,7 +34,7 @@ func TestEveryWriteRouteSetsASizeAsTheReleaseBeforeDoes(t *testing.T) {
 	testcleanup.Add(t, restore)
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "SIZEW", "Sizes every write route sets", sizeRoutesPlan("", "")+"\nIvory kettles hum.\n")
-	owner := "/api/v1/issues/" + issue.Key + "/artifacts"
+	owner := "/api/v2/artifacts?issue=" + issue.Key
 	stored := func(what, artifactID string, want ...string) {
 		t.Helper()
 		live, version := testserver.DocumentTexts(t, handler, artifactID)

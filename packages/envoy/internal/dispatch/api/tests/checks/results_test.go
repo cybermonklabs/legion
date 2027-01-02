@@ -600,7 +600,7 @@ func TestClosedIssueTakesAnAfterMergeResultAndStillRefusesADocumentWrite(t *test
 	if code, _ := testserver.RefusalOf(t, before); before.Code != http.StatusConflict || code != "ISSUE_CLOSED" {
 		t.Fatalf("a pre-merge result on a closed issue: status=%d body=%s", before.Code, before.Body.String())
 	}
-	write := apitest.DispatchRequest(t, handler, http.MethodPost, owner+"/artifacts",
+	write := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key,
 		map[string]string{"name": "notes.md", "content": "# Notes\n"}, "alice")
 	if code, _ := testserver.RefusalOf(t, write); write.Code != http.StatusConflict || code != "ISSUE_CLOSED" {
 		t.Fatalf("a document write on a closed issue: status=%d body=%s", write.Code, write.Body.String())
@@ -3114,7 +3114,7 @@ func TestACICheckNamePaddedWithSpacesIsRefusedOrReadAsTheRunItNames(t *testing.T
 		}
 		issue := model.Issue{Key: keys[index]}
 		attributes := `negative_control="` + apitest.CiCheckNegativeControl + `" ci_check="` + padded + `"`
-		written := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+		written := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 			"name": "verification.md", "content": apitest.CiCheckBlock("c1", attributes),
 		}, "alice")
 		if written.Code == http.StatusBadRequest && strings.Contains(written.Body.String(), "INVALID_CI_CHECK") {

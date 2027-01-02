@@ -29,7 +29,7 @@ func AskDirective(t *testing.T, markdown, blockID string) string {
 	return ""
 }
 
-func RefusedTooLarge(t *testing.T, response *httptest.ResponseRecorder) bool {
+func RefusedTooLarge(t *testing.T, response *httptest.ResponseRecorder, code string) bool {
 	t.Helper()
 	if response.Code != http.StatusRequestEntityTooLarge {
 		return false
@@ -38,5 +38,5 @@ func RefusedTooLarge(t *testing.T, response *httptest.ResponseRecorder) bool {
 	if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil {
 		t.Fatalf("decode the refusal %.300s: %v", response.Body.String(), err)
 	}
-	return body.Code == "CAP_EXCEEDED" && strings.HasPrefix(body.Error, "document too large to store: ")
+	return body.Code == code && strings.HasPrefix(body.Error, "document too large to store: ")
 }

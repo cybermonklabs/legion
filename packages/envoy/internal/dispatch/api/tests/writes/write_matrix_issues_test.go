@@ -364,7 +364,7 @@ func TestACloseRedactsUnreadableDerivedChildren(t *testing.T) {
 				Repo: matrixCloseChecksRepo, Number: 901, State: "merged", Issue: child, MergedAt: &apitest.MergedHeadsAt,
 			})
 			if row.document {
-				uploaded := rig.Serve(browser.Request(t, http.MethodPost, "/api/v1/issues/"+child+"/artifacts",
+				uploaded := rig.Serve(browser.Request(t, http.MethodPost, "/api/v2/artifacts?issue="+child,
 					map[string]any{"name": "verification.md", "content": matrixCloseCheck}))
 				apitest.RequireTaken(t, "upload the private child's Verification", uploaded, http.StatusCreated)
 				document := apitest.DecodeBody[apitest.UploadedArtifact](t, uploaded)
@@ -415,7 +415,7 @@ func TestApprovedEmptyChecksContinueToLaterRules(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			rig := newWriteMatrixRig(t, writeMatrixFamilies["issues"], "browser")
-			uploaded := rig.Serve(rig.class.Request(t, http.MethodPost, "/api/v1/issues/"+row.issue+"/artifacts",
+			uploaded := rig.Serve(rig.class.Request(t, http.MethodPost, "/api/v2/artifacts?issue="+row.issue,
 				map[string]any{"name": "verification.md", "content": "# Verification\n\nNo automated checks apply.\n"}))
 			apitest.RequireTaken(t, "upload prose-only Verification", uploaded, http.StatusCreated)
 			document := apitest.DecodeBody[apitest.UploadedArtifact](t, uploaded)

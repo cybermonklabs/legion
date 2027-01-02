@@ -413,7 +413,7 @@ func TestSpecFormReadNamesEachFinding(t *testing.T) {
 			t.Errorf("GET /api/v1%s%s links %q, want %q", path, query, link, want)
 		}
 	}
-	attachment := apitest.MultipartRequest(t, tree.Handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "log.txt"},
+	attachment := apitest.MultipartRequest(t, tree.Handler, "/api/v2/artifacts?issue="+issue.Key, map[string]string{"name": "log.txt"},
 		"log.txt", "text/plain", []byte("A log line.\n"), "alice")
 	if attachment.Code != http.StatusCreated {
 		t.Fatalf("upload a file: status=%d body=%s", attachment.Code, attachment.Body.String())

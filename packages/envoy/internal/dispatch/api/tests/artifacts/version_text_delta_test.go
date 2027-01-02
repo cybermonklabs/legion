@@ -279,12 +279,12 @@ func seedDeltaWorld(t *testing.T, rig *deltaRig) *deltaWorld {
 	named := func(id, summary string) {
 		apitest.AsOfWrite(t, handler, http.MethodPost, "/api/v2/artifacts/"+id+"/versions", map[string]any{"summary": summary}, "alice")
 	}
-	upload := func(target, name, contentType string, content []byte) model.Artifact {
-		response := apitest.MultipartRequest(t, handler, target, map[string]string{"name": name}, name, contentType, content, "alice")
+	upload := func(target string, fields map[string]string, content string) apitest.UploadedArtifact {
+		response := apitest.MultipartRequest(t, handler, target, fields, fields["name"], "text/plain", []byte(content), "alice")
 		if response.Code != http.StatusCreated {
-			t.Fatalf("upload %s to %s: status=%d body=%s", name, target, response.Code, response.Body.String())
+			t.Fatalf("upload %s to %s: status=%d body=%s", fields["name"], target, response.Code, response.Body.String())
 		}
-		return apitest.DecodeBody[apitest.UploadedArtifact](t, response).Artifact
+		return apitest.DecodeBody[apitest.UploadedArtifact](t, response)
 	}
 
 	handbook := apitest.AsOfUpload(t, handler, "/api/v1/projects/"+deltaProject, "handbook.md", "# Handbook\n\nThe handbook of the delta reads.\n")
@@ -327,7 +327,7 @@ func seedDeltaWorld(t *testing.T, rig *deltaRig) *deltaWorld {
 
 	plan := apitest.SeedRoleDocumentAsFile(t, database.Pool, w.issue, "plan.md", "file", "text/plain; charset=utf-8",
 		[]byte("The plan, typed in an editor and saved as plan.txt.\n"))
-	if converted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+w.issue+"/artifacts", map[string]string{
+	if converted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+w.issue, map[string]string{
 		"name": "plan.md", "content": "# Plan\n\nThe plan as Markdown.\n",
 	}, "alice"); converted.Code != http.StatusCreated {
 		t.Fatalf("a Markdown upload under plan.md onto the plan stored as a file: status=%d body=%s", converted.Code, converted.Body.String())
@@ -335,11 +335,14 @@ func seedDeltaWorld(t *testing.T, rig *deltaRig) *deltaWorld {
 	apitest.AsOfUpload(t, handler, owner, "plan.md", "# Plan\n\nThe plan as Markdown, then revised.\n")
 	add("a former file version of a document artifact", read(plan), issueArtifacts, 2)
 
-	upload("/api/v2/issues/"+w.issue+"/artifacts", "diagram.txt", "text/plain", []byte("The diagram as first drawn."))
-	diagram := upload("/api/v2/issues/"+w.issue+"/artifacts", "diagram.txt", "text/plain", []byte("The diagram as drawn again."))
-	add("a real file", diagram, issueArtifacts)
+	drawn := upload("/api/v2/artifacts?issue="+w.issue, map[string]string{"name": "diagram.txt"}, "The diagram as first drawn.")
+	diagram := upload("/api/v2/artifacts?issue="+w.issue, map[string]string{
+		"name": "diagram.txt", "precondition": apitest.EncodeUploadBase(t, map[string]string{"document": *drawn.Version.Token}),
+	}, "The diagram as drawn again.")
+	add("a real file", diagram.Artifact, issueArtifacts)
 	agentArtifacts := "/api/v1/agents/" + w.session + "/artifacts"
-	w.brief = add("a file in an agent session's conversation", upload("/api/v2/agents/"+w.session+"/artifacts", "brief.txt", "text/plain", []byte("The brief as first sent.")), agentArtifacts)
+	brief := upload("/api/v2/artifacts?agent="+w.session, map[string]string{"name": "brief.txt"}, "The brief as first sent.")
+	w.brief = add("a file in an agent session's conversation", brief.Artifact, agentArtifacts)
 
 	var chain model.Artifact
 	for k := 1; k <= deltaChainAtTheCut; k++ {
@@ -393,7 +396,7 @@ type deltaRead struct {
 	want    int
 }
 
-const deltaListText = "/artifacts?include=text"
+const deltaListText = "&include=text"
 
 func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 	t.Helper()
@@ -428,12 +431,12 @@ func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 	add("the issue's documents", issue+"/artifacts", false, "")
 	add("the project's documents", project+"/artifacts", false, "")
 	add("the agent session's files", "/api/v1/agents/"+w.session+"/artifacts", false, "")
-	add("the agent session's files", "/api/v2/agents/"+w.session+"/artifacts", false, "")
+	add("the agent session's files", "/api/v2/artifacts?agent="+w.session, false, "")
 	add("the issue", "/api/v2/issues/"+w.issue, false, "")
-	add("the issue's documents with their text", "/api/v2/issues/"+w.issue+deltaListText, false, "")
-	add("the project's documents with their text", "/api/v2/projects/"+deltaProject+deltaListText, false, "")
-	add("the issue's documents with their blocks", "/api/v2/issues/"+w.issue+"/artifacts?include=blocks", false, "")
-	add("the project's documents with their blocks", "/api/v2/projects/"+deltaProject+"/artifacts?include=blocks", false, "")
+	add("the issue's documents with their text", "/api/v2/artifacts?issue="+w.issue+deltaListText, false, "")
+	add("the project's documents with their text", "/api/v2/artifacts?project="+deltaProject+deltaListText, false, "")
+	add("the issue's documents with their blocks", "/api/v2/artifacts?issue="+w.issue+"&include=blocks", false, "")
+	add("the project's documents with their blocks", "/api/v2/artifacts?project="+deltaProject+"&include=blocks", false, "")
 	add(chain.row, "/api/v2/artifacts/"+chain.id+"?include=text,blocks", false, "")
 	add(chain.row, "/api/v1/artifacts/"+chain.id+"/text", false, "")
 	add(chain.row, "/api/v1/artifacts/"+chain.id+"/text?blocks=true", false, "")

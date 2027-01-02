@@ -69,13 +69,13 @@ func TestDecisionNodeCarriesItsTuplesAndItsCertainty(t *testing.T) {
 		t.Fatalf("the new ask's shaped has %d block_refs rows marked ('ask', %s), want one", marked, askID)
 	}
 	apitest.AnswerDecisionBlock(t, handler, askID, "alice", []string{"REST"}, "", nil)
-	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 		"name": "asks.md", "content": ":::ask{#a1 urgency=\"med\" multiple=\"false\" uncertainty=\"low\"}\nWhich transport?\n\n- REST: Plain HTTP\n- gRPC: Streaming\n:::\n",
-		"precondition": apitest.UploadBaseNamed(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", "asks.md"),
+		"precondition": apitest.UploadBaseNamed(t, handler, "/api/v2/artifacts?issue="+issue.Key, "asks.md"),
 	}, "alice"), http.StatusBadRequest, "INVALID_MARKDOWN", `attribute "uncertainty"`)
-	refusal := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	refusal := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 		"name": "asks.md", "content": ":::ask{#a1 urgency=\"med\" multiple=\"false\" uncertainty=\"low\"}\nWhich transport?\n\n- REST: Plain HTTP\n- gRPC: Streaming\n:::\n",
-		"precondition": apitest.UploadBaseNamed(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", "asks.md"),
+		"precondition": apitest.UploadBaseNamed(t, handler, "/api/v2/artifacts?issue="+issue.Key, "asks.md"),
 	}, "alice")
 	for _, never := range []string{"alice", "answer", "content", "paragraph"} {
 		if strings.Contains(refusal.Body.String(), never) {
@@ -129,7 +129,7 @@ func TestDecisionNodeCarriesItsTuplesAndItsCertainty(t *testing.T) {
 	apitest.RequireValue(t, database, decisions.Address("u1"), refs.ValueUncertainty, "")
 	apitest.RequireValue(t, database, decisions.Address("u1"), refs.ValueUncertaintyReason, "")
 
-	apitest.RequireAgentWrite(t, "an agent's upload", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	apitest.RequireAgentWrite(t, "an agent's upload", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 		"name": "agent.md", "content": ":::decision{#s1 decided_by=\"alice\"}\nThe agent decides.\n:::\n", "actor": apitest.SessionActor(),
 	}), http.StatusCreated)
 	agent := apitest.ReadDecisionDocument(t, database, issue.Key, "agent-md")
@@ -219,7 +219,7 @@ func TestDecisionNodeCarriesItsTuplesAndItsCertainty(t *testing.T) {
 	}
 	requireDecidedBy(t, database, "another writer's edit of the decision's words", editor.Address(paragraph), "alice")
 
-	apitest.RequireAgentWrite(t, "an agent's editor operation", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts/editor-md/edits", map[string]any{
+	apitest.RequireAgentWrite(t, "an agent's editor operation", apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+editor.Id+"/edits", map[string]any{
 		"ops":   []map[string]any{{"op": "insert", "after": "end", "markdown": ":::decision{#s2 decided_by=\"alice\"}\nThe agent's edit decides.\n:::\n"}},
 		"actor": apitest.SessionActor(),
 	}), http.StatusOK)

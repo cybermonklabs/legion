@@ -37,7 +37,7 @@ func TestALaterVersionMovesNoUnanchoredItemsVersion(t *testing.T) {
 	}, "alice")))
 
 	later := testserver.EditSpec(t, handler, issue.Key, []map[string]any{{"op": "insert", "after": "end", "markdown": "Later paragraph."}})
-	apitest.Created(t, "write version 2 of the project document", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/CORE/artifacts", map[string]any{
+	apitest.Created(t, "write version 2 of the project document", apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?project=CORE", map[string]any{
 		"name": "Design notes", "content": "# Design\n\nRevised.\n",
 		"precondition": apitest.UploadBase(t, handler, design.ID),
 	}, "alice"))

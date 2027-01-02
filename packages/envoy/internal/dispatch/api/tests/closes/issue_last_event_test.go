@@ -414,7 +414,7 @@ func TestTheIssuesLastEventIDIsTheNewestEventOfEachWriter(t *testing.T) {
 			act: func(t *testing.T) {
 				prev := *readLastEventIDs(t)[issueA.Key]
 
-				docResp := apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issueA.Key+"/artifacts",
+				docResp := apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issueA.Key,
 					map[string]string{"name": "notes.md"}, "notes.md", "text/markdown", []byte("# Notes"), "alice")
 				if docResp.Code != http.StatusCreated {
 					t.Fatalf("upload document: status=%d body=%s", docResp.Code, docResp.Body.String())

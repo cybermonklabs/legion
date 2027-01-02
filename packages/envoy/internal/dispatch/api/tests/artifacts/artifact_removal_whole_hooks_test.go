@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -101,7 +100,7 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 	for _, version := range []string{"v1", "v2"} {
 		t.Run("the document goes whole at /api/"+version+" and the issue keeps its record of it", func(t *testing.T) {
 			issue := apitest.TitleIssue(t, handler, "A document made by mistake at "+version)
-			owner := "/api/v1/issues/" + issue.Key
+			list := "/api/v2/artifacts?issue=" + issue.Key
 			document := apitest.EmptyDocument(t, handler, issue.Key, "Lauch notes")
 			reference := "dispatch://" + issue.Key + "/artifact/" + document.Slug
 
@@ -114,26 +113,17 @@ func TestAnUntouchedDocumentIsRemovedWholeAndATouchedOneIsRefused(t *testing.T) 
 				contract.Hold(t, removeV2, removed)
 			}
 
-			for _, path := range []string{owner + "/artifacts", owner + "/artifacts?include_deleted=true"} {
-				list := apitest.DispatchRequest(t, handler, http.MethodGet, path, nil, "alice")
-				if list.Code != http.StatusOK {
-					t.Fatalf("list the issue's documents (%s): status=%d body=%s", path, list.Code, list.Body.String())
-				}
-				for _, listed := range apitest.DecodeBody[[]documentkit.ArtifactRead](t, list) {
+			for _, path := range []string{list, list + "&include_deleted=true", list + "&slug=" + document.Slug} {
+				for _, listed := range apitest.ReadDecoded[core.PageForTest[model.Artifact]](t, handler, path).Items {
 					if listed.ID == document.ID {
-						t.Fatalf("%s still holds %s: %s", path, document.ID, list.Body.String())
+						t.Fatalf("%s still holds %s: %+v", path, document.ID, listed)
 					}
 				}
 			}
-			for _, gone := range []struct{ what, path string }{
-				{what: "the read by id", path: "/api/v2/artifacts/" + document.ID},
-				{what: "the read by slug", path: owner + "/artifacts/" + document.Slug},
-			} {
-				response := apitest.DispatchRequest(t, handler, http.MethodGet, gone.path, nil, "alice")
-				if refusal := apitest.DecodeBody[core.ErrorBody](t, response); response.Code != http.StatusNotFound || refusal.Code != "ARTIFACT_NOT_FOUND" {
-					t.Fatalf("%s of the removed document: status=%d body=%s, want 404 ARTIFACT_NOT_FOUND",
-						gone.what, response.Code, response.Body.String())
-				}
+			response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+document.ID, nil, "alice")
+			if refusal := apitest.DecodeBody[core.ErrorBody](t, response); response.Code != http.StatusNotFound || refusal.Code != "ARTIFACT_NOT_FOUND" {
+				t.Fatalf("the read by id of the removed document: status=%d body=%s, want 404 ARTIFACT_NOT_FOUND",
+					response.Code, response.Body.String())
 			}
 			if node := apitest.GraphRequest(t, handler, url.Values{"to": {reference}}); node.Code == http.StatusOK {
 				t.Fatalf("%s still answers a node: %s", reference, node.Body.String())

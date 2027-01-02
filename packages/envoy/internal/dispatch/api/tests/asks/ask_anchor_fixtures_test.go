@@ -16,7 +16,7 @@ import (
 
 func secondDocument(t *testing.T, handler http.Handler, issueKey string) (string, string) {
 	t.Helper()
-	upload := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/artifacts", map[string]any{
+	upload := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issueKey, map[string]any{
 		"content": "Block document.\n", "name": "blocks.md",
 	}, "alice")
 	if upload.Code != http.StatusCreated {

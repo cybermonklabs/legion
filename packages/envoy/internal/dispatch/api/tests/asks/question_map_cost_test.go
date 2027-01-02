@@ -66,7 +66,7 @@ func TestAQuestionMapAnswersOnlyAsksItsReaderMaySee(t *testing.T) {
 		PrimaryArtifactID string `json:"primary_artifact_id"`
 	}](t, created).PrimaryArtifactID
 
-	uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 		"actor": apitest.SessionActor(), "name": "rollout-record.md", "content": apitest.QuestionBlockText("q2", threeQuestionBlocks[1].question),
 	})
 	if uploaded.Code != http.StatusCreated {
@@ -266,7 +266,7 @@ func TestAQuestionMapReadForACommentSendsTheSameStatementsAtEveryDepth(t *testin
 		apitest.AwaitIndexedAskBlock(t, server.handler, issue.PrimaryArtifactID, block.id, block.question)
 		asks[block.id] = apitest.BlockAskID(t, server.handler, issue.Key, block.id)
 	}
-	uploaded := apitest.SessionRequest(t, server.handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]any{
+	uploaded := apitest.SessionRequest(t, server.handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 		"actor": apitest.SessionActor(), "name": "rollout-record.md", "content": apitest.QuestionBlockText("q2", threeQuestionBlocks[1].question),
 	})
 	if uploaded.Code != http.StatusCreated {

@@ -129,7 +129,7 @@ func TestOnlyASettlementsVersionKeepsAnApprovalRequestWithThePerson(t *testing.T
 				if text == "" {
 					t.Fatal("the spec's latest version reads no text to upload again")
 				}
-				if uploaded := apitest.SessionRequest(t, c.handler, http.MethodPost, "/api/v1/issues/"+c.issue+"/artifacts", map[string]any{
+				if uploaded := apitest.SessionRequest(t, c.handler, http.MethodPost, "/api/v2/artifacts?issue="+c.issue, map[string]any{
 					"actor": apitest.SessionActor(), "name": "spec.md", "content": text,
 					"precondition": apitest.UploadBase(t, c.handler, c.spec),
 				}); uploaded.Code != http.StatusCreated {

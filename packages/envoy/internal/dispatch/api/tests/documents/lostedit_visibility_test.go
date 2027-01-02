@@ -20,7 +20,7 @@ import (
 func TestLostEditOnlyNamesVisibleParticipantsToLimitedEditors(t *testing.T) {
 	t.Parallel()
 	f := testserver.NewNamedPersonFixture(t)
-	created := f.Send(t, http.MethodPost, "/api/v2/issues/"+f.Issue+"/artifacts",
+	created := f.Send(t, http.MethodPost, "/api/v2/artifacts?issue="+f.Issue,
 		map[string]string{"name": "draft.md", "content": "# Draft"}, apitest.AccessOwner)
 	apitest.NamedPersonStatus(t, "create readable draft", created, http.StatusCreated)
 	id := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, created).Artifact.ID

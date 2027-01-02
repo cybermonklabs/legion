@@ -134,13 +134,13 @@ func TestAProjectsUnlinkedListReadsOnlyItsOwnArtifacts(t *testing.T) {
 	} {
 		t.Run(list.name, func(t *testing.T) {
 			ctx := t.Context()
-			target := "/api/v1/projects/P7/artifacts?unlinked=true" + list.query
+			target := "/api/v2/artifacts?project=P7&issue=none&limit=200" + list.query
 			response := <-rig.Send(ctx, target, http.MethodGet, target, nil)
 			if response.Code != http.StatusOK {
 				t.Fatalf("GET %s: status=%d body=%s", target, response.Code, response.Body.String())
 			}
 			var listed []string
-			for _, artifact := range apitest.DecodeBody[[]model.Artifact](t, response) {
+			for _, artifact := range apitest.DecodeBody[core.PageForTest[model.Artifact]](t, response).Items {
 				listed = append(listed, artifact.ID)
 			}
 			rows, err := rig.Db.Pool.Query(ctx, `

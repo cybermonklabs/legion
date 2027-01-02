@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -253,7 +254,7 @@ func TestAnEarlyAnswerToAnUploadReachesAClientThatSendsItsWholeBodyFirst(t *test
 		if early.key != "" {
 			header.Set(contracts.IdempotencyKeyHeader, early.key)
 		}
-		target := "/api/v2/issues/" + early.issue + "/artifacts"
+		target := "/api/v2/artifacts?issue=" + early.issue
 		assertAnswer := func(t *testing.T, status int, answer []byte) {
 			t.Helper()
 			var refusal struct {
@@ -393,11 +394,11 @@ func TestAnEarlyAnswerDrainsTheBodyUpToTheRoutesLimit(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: filestest.NewMemory()})
 	open := apitest.CreateArtifactIssue(t, handler)
 	closed := createClosedIssue(t, handler)
-	const uploadPattern = "/api/v1/issues/{key}/artifacts"
-	repeated := httptest.NewRequest(http.MethodPost, "/api/v1/issues/"+open.Key+"/artifacts", apitest.EndlessBody(core.KeyedBodyMaxForTest))
+	toOpen := "/api/v2/artifacts?issue=" + open.Key
+	repeated := httptest.NewRequest(http.MethodPost, toOpen, apitest.EndlessBody(core.KeyedBodyMaxForTest))
 	repeated.Header.Set("Content-Type", "multipart/form-data; boundary=x")
-	repeated.SetPathValue("key", open.Key)
-	apitest.HoldKeyInFlight(t, database, "alice", "held", repeated.URL.Path, testserver.RequestDigestOf(t, repeated, uploadPattern))
+	apitest.HoldKeyInFlight(t, database, "alice", "held", repeated.URL.Path,
+		testserver.RequestDigestAt(t, repeated, apptest.TableRoute(t, "POST /api/v2/artifacts")))
 
 	multipartBody := map[string]string{"Content-Type": "multipart/form-data; boundary=x"}
 	keyed := func(key string, header map[string]string) map[string]string {
@@ -407,8 +408,7 @@ func TestAnEarlyAnswerDrainsTheBodyUpToTheRoutesLimit(t *testing.T) {
 		}
 		return with
 	}
-	toOpen := "/api/v1/issues/" + open.Key + "/artifacts"
-	toClosed := "/api/v2/issues/" + closed.Key + "/artifacts"
+	toClosed := "/api/v2/artifacts?issue=" + closed.Key
 	message := "/api/v1/issues/" + open.Key + "/messages"
 	otherLogin := map[string]string{"Content-Type": "application/json", contracts.DispatchLoginHeader: "bob"}
 	jsonBody := map[string]string{"Content-Type": "application/json"}
@@ -424,7 +424,7 @@ func TestAnEarlyAnswerDrainsTheBodyUpToTheRoutesLimit(t *testing.T) {
 	}{
 		{
 			name: "a repeat while its first upload runs, past the upload limit", target: toOpen, header: keyed("held", multipartBody),
-			size: core.KeyedBodyMaxForTest + 1<<20, status: http.StatusRequestEntityTooLarge, code: "CAP_EXCEEDED", wantRead: core.KeyedBodyMaxForTest + 1,
+			size: core.KeyedBodyMaxForTest + 1<<20, status: http.StatusRequestEntityTooLarge, code: "REQUEST_TOO_LARGE", wantRead: core.KeyedBodyMaxForTest + 1,
 		},
 		{
 			name: "a repeat while its first upload runs, inside the upload limit", target: toOpen, header: keyed("held", multipartBody),
@@ -668,10 +668,10 @@ func TestADrainStopsWaitingForABodyThatStalls(t *testing.T) {
 	testcleanup.Add(t, server.Close)
 	open := apitest.CreateArtifactIssue(t, handler)
 	closed := createClosedIssue(t, handler)
-	toOpen := "/api/v2/issues/" + open.Key + "/artifacts"
-	toClosed := "/api/v2/issues/" + closed.Key + "/artifacts"
+	toOpen := "/api/v2/artifacts?issue=" + open.Key
+	toClosed := "/api/v2/artifacts?issue=" + closed.Key
 	message := "/api/v1/issues/" + open.Key + "/messages"
-	apitest.HoldKeyInFlight(t, database, "alice", "held", toOpen, "digest")
+	apitest.HoldKeyInFlight(t, database, "alice", "held", "/api/v2/artifacts", "digest")
 	apitest.HoldKeyInFlight(t, database, "alice", "held-message", message, "digest")
 	const multipart, jsonBody = "multipart/form-data; boundary=x", "application/json"
 	const jsonLimit = int(core.MaxJSONRequestBytesForTest)
@@ -755,13 +755,13 @@ func TestAnEarlyAnswerToAClientWaitingToContinueAsksForNoBody(t *testing.T) {
 	testcleanup.Add(t, server.Close)
 	open := apitest.CreateArtifactIssue(t, handler)
 	closed := createClosedIssue(t, handler)
-	toOpen := "/api/v2/issues/" + open.Key + "/artifacts"
-	apitest.HoldKeyInFlight(t, database, "alice", "held", toOpen, "digest")
+	toOpen := "/api/v2/artifacts?issue=" + open.Key
+	apitest.HoldKeyInFlight(t, database, "alice", "held", "/api/v2/artifacts", "digest")
 	for _, early := range []struct {
 		name, target, key, contentType, login, code string
 	}{
 		{
-			name: "an upload to a closed issue", target: "/api/v2/issues/" + closed.Key + "/artifacts",
+			name: "an upload to a closed issue", target: "/api/v2/artifacts?issue=" + closed.Key,
 			contentType: "multipart/form-data; boundary=x", code: "ISSUE_CLOSED",
 		},
 		{

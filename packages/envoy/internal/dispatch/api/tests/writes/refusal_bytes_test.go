@@ -810,16 +810,16 @@ func apiUploadPreconditionRefusalRows(t *testing.T, rows apiRefusalRows, databas
 	}), http.StatusCreated)
 	for _, version := range []string{"v1", "v2"} {
 		rows.Record(t, version+"/upload-precondition", "PRECONDITION_FAILED", http.StatusConflict,
-			apitest.DispatchRequest(t, handler, http.MethodPost, "/api/"+version+"/issues/"+issue.Key+"/artifacts", map[string]any{
+			apitest.DispatchRequest(t, handler, http.MethodPost, apitest.UploadsAt("/api/"+version, "issues/"+issue.Key), map[string]any{
 				"name": "notes.md", "content": "# Notes\n\nsecond\n", "precondition": stale,
 			}, "alice"))
 	}
 
-	requireRefusalSetup(t, apitest.MultipartRequest(t, handler, "/api/v1/issues/"+issue.Key+"/artifacts", map[string]string{"name": "diagram.png"},
+	requireRefusalSetup(t, apitest.MultipartRequest(t, handler, "/api/v2/artifacts?issue="+issue.Key, map[string]string{"name": "diagram.png"},
 		"diagram.png", "image/png", []byte("\x89PNG\r\n\x1a\nfirst"), "alice"), http.StatusCreated)
 	for _, version := range []string{"v1", "v2"} {
 		rows.Record(t, version+"/file-upload-precondition", "PRECONDITION_FAILED", http.StatusConflict,
-			apitest.MultipartRequest(t, handler, "/api/"+version+"/issues/"+issue.Key+"/artifacts",
+			apitest.MultipartRequest(t, handler, apitest.UploadsAt("/api/"+version, "issues/"+issue.Key),
 				map[string]string{"name": "diagram.png", "precondition": `{"document":"sha256:` + strings.Repeat("0", 64) + `"}`},
 				"diagram.png", "image/png", []byte("\x89PNG\r\n\x1a\nsecond"), "alice"))
 	}
@@ -827,7 +827,7 @@ func apiUploadPreconditionRefusalRows(t *testing.T, rows apiRefusalRows, databas
 	apitest.CloseArtifactIssue(t, handler, issue.Key)
 	for _, version := range []string{"v1", "v2"} {
 		rows.Record(t, version+"/upload-issue-closed", "ISSUE_CLOSED", http.StatusConflict,
-			apitest.DispatchRequest(t, handler, http.MethodPost, "/api/"+version+"/issues/"+issue.Key+"/artifacts",
+			apitest.DispatchRequest(t, handler, http.MethodPost, apitest.UploadsAt("/api/"+version, "issues/"+issue.Key),
 				map[string]any{"name": "late.md", "content": "# Late\n"}, "alice"))
 	}
 }

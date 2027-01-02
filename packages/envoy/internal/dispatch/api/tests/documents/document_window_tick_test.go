@@ -28,7 +28,7 @@ func TestADocumentWriteWritesNoWindowUnderTheIssueRow(t *testing.T) {
 	issue := apitest.CreateInteractionIssue(t, handler, "DWLK", "Hold the issue row", "A spec")
 
 	document := countedRequest[apitest.UploadedArtifact](t, handler, "upload notes.md to "+issue.Key,
-		"/api/v2/issues/"+issue.Key+"/artifacts",
+		"/api/v2/artifacts?issue="+issue.Key,
 		map[string]string{"name": "notes.md", "content": "# Notes\n\nThe stored paragraph.\n"})
 	if windows := documentWindowTexts(t, database, document.Artifact.ID); len(windows) != 0 {
 		t.Fatalf("the write of document %s left the windows %v, want none", document.Artifact.ID, windows)

@@ -450,7 +450,7 @@ func TestCreateAskOnProjectDocumentSuggests(t *testing.T) {
 	match := apitest.CreateSuggestionIssue(t, handler, map[string]any{
 		"project": "PDOC", "title": "Pick a transport for the billing service public API",
 	})
-	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/projects/PDOC/artifacts", map[string]any{
+	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?project=PDOC", map[string]any{
 		"name": "roadmap.md", "content": "# Roadmap\n\nPlanning notes.\n",
 	}, "alice")
 	if uploaded.Code != http.StatusCreated && uploaded.Code != http.StatusOK {

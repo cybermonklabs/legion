@@ -160,13 +160,24 @@ func UnionProbe(route core.ApiRouteForTest, extra map[string]any) (body, member,
 
 func RequestDigestOf(t *testing.T, request *http.Request, pattern string) string {
 	t.Helper()
-	digest := sha256.New()
 	limit := core.JsonBodyLimitForTest.Bytes
 	for _, route := range api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}}) {
 		if route.Method == request.Method && route.Pattern == pattern {
 			limit = route.BodyLimit.Bytes
 		}
 	}
+	return requestDigest(t, request, pattern, limit)
+}
+
+// RequestDigestAt is RequestDigestOf at a module's operation, which package api's own table does not hold.
+func RequestDigestAt(t *testing.T, request *http.Request, route core.ApiRouteForTest) string {
+	t.Helper()
+	return requestDigest(t, request, route.Pattern, route.BodyLimit.Bytes)
+}
+
+func requestDigest(t *testing.T, request *http.Request, pattern string, limit int64) string {
+	t.Helper()
+	digest := sha256.New()
 	requestkit.WriteRequestFieldsForTest(digest, request, request.Method, pattern, core.PatternWildcards(pattern))
 	body, err := requestkit.ReadKeyedBodyForTest(request.Body, digest, request.Header.Get("Content-Type"), limit)
 	defer core.KeyedBodyCloseForTest(body)

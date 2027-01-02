@@ -411,11 +411,11 @@ func declaredApprovedCarry(t *testing.T) {
 			})
 			requireDeclaredOutcome(t, "POST /api/v2/artifacts/{id}/edits (approvedVersion)", v, edited, http.StatusOK)
 			live := testserver.DocumentMarkdown(t, handler, document.artifactID)
-			uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+document.issueKey+"/artifacts", map[string]any{
+			uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+document.issueKey, map[string]any{
 				"actor": apitest.SessionActor(), "name": "spec.md", "content": strings.Replace(live, "The service ships", "The service now ships", 1),
 				"precondition": apitest.UploadBase(t, handler, document.artifactID),
 			})
-			requireDeclaredOutcome(t, "POST /api/v2/issues/{key}/artifacts (approvedVersion)", v, uploaded, http.StatusCreated)
+			requireDeclaredOutcome(t, "POST /api/v2/artifacts (approvedVersion)", v, uploaded, http.StatusCreated)
 		})
 	}
 }
@@ -578,7 +578,7 @@ func declaredBatchStoredText(t *testing.T) {
 		t.Run(v.Name, func(t *testing.T) {
 			t.Parallel()
 			handler, broken, issueKey, document := unloadableStoredText(t, v)
-			target := "/api/v2/issues/" + issueKey + "/artifacts?include=text"
+			target := "/api/v2/artifacts?issue=" + issueKey + "&include=text"
 			broken.FailNextLoad(document.ID)
 			response := apitest.TextRead(t, handler, target, true)
 			requireDeclaredOutcome(t, "GET "+target+" over a history that does not load (documentTexts, askedTexts, storedAskedText)", v, response, http.StatusOK)
@@ -661,7 +661,7 @@ func declaredRebuild(t *testing.T) {
 			{"POST /api/v1/artifacts/{id}/rebuild with markdown", "/api/v1/artifacts/%s/rebuild", map[string]any{"markdown": "Rebuilt.\n"}},
 			{"POST /api/v2/artifacts/{id}/rebuilds with markdown", "/api/v2/artifacts/%s/rebuilds", map[string]any{"markdown": "Rebuilt.\n"}},
 		} {
-			created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{
+			created := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]string{
 				"name": fmt.Sprintf("rebuild-%d-%d.md", index, at), "content": "Before.\n",
 			}, "alice")
 			if created.Code != http.StatusCreated {

@@ -64,13 +64,13 @@ func TestAWriteRacingItsDocumentsRetirementIsRefusedUnderTheOwnersLock(t *testin
 		},
 		code: "DOCUMENT_RETIRED",
 	}, {
-		what: "an edit of the issue's decisions document by its slug",
+		what: "an edit of the issue's decisions document by its id",
 		document: func(t *testing.T) model.Artifact {
 			id := apitest.SeedDecisionsDocument(t, database, deps.Docs.(*docs.Service), issue.Key, "# Decisions\n\n## Transport\n\nHTTP it is.\n")
 			return model.Artifact{ID: id, Name: "decisions.md", Slug: "decisions-md"}
 		},
 		write: func(document model.Artifact) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts/"+document.Slug+"/edits", ops, "alice")
+			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+document.ID+"/edits", ops, "alice")
 		},
 		code: apicode.DecisionsAreNodes.V1Name(),
 	}, {
@@ -79,7 +79,7 @@ func TestAWriteRacingItsDocumentsRetirementIsRefusedUnderTheOwnersLock(t *testin
 			return testserver.CreateProjectDocument(t, handler, "RACE", "Roadmap", "# Roadmap\n")
 		},
 		write: func(document model.Artifact) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/RACE/artifacts",
+			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?project=RACE",
 				map[string]string{"name": document.Name, "content": "# Roadmap\n\nNew text.\n"}, "alice")
 		},
 		code: "DOCUMENT_RETIRED",
@@ -89,7 +89,7 @@ func TestAWriteRacingItsDocumentsRetirementIsRefusedUnderTheOwnersLock(t *testin
 			return testserver.UploadIssueDocument(t, handler, issue.Key, "log.md", "Log.\n")
 		},
 		write: func(document model.Artifact) *httptest.ResponseRecorder {
-			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",
+			return apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key,
 				map[string]string{"name": document.Name, "content": "Log, rewritten.\n"}, "alice")
 		},
 		code: "DOCUMENT_RETIRED",

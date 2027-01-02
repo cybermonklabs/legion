@@ -705,7 +705,7 @@ func TestAKeyedDocumentRenameRepeatedAfterTheDeleteGivesNoVersionNamedAfterTheBo
 	_, handler, _ := testserver.BrowserDocumentService(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Rename a document an accepted suggestion named", "The quick brown fox")
 	const phrase = "zarquonrenamedversion"
-	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issue.Key+"/artifacts",
+	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key,
 		map[string]any{"name": "notes.md", "content": "alpha bravo charlie"}, "alice")
 	if uploaded.Code != http.StatusCreated {
 		t.Fatalf("upload notes.md: status=%d body=%s", uploaded.Code, uploaded.Body.String())

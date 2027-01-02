@@ -405,7 +405,7 @@ func TestAnUploadOfTheShapedPointersOfAnAnsweredAskAloneSupersedesTheApproval(t 
 		t.Fatalf("the approved spec reads\n%s\nwant its ask opening %q", markdown, opener)
 	}
 	pointers := ` shaped="dispatch://` + issue.Key + `/spec#b-r1 dispatch://` + issue.Key + `/spec#b-r2"`
-	written := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
+	written := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 		"actor": apitest.SessionActor(), "name": "spec.md",
 		"content":      strings.Replace(markdown, opener, opener+pointers, 1),
 		"precondition": apitest.UploadBase(t, handler, issue.PrimaryArtifactID),
@@ -531,7 +531,7 @@ func TestAnAnswerThroughACopysSourceWritesOneStateVersionOfEachDocumentAndCarrie
 	handler, database, _ := testserver.SettlingCarryDocuments(t, 20*time.Millisecond)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Copied block", "Context\n\n"+apitest.WaveAsk)
 	asks := apitest.IndexedDecisionBlocks(t, handler, issue.Key, issue.PrimaryArtifactID, map[string]string{"wave": "How many regions take the first wave?"})
-	uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
+	uploaded := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 		"actor": apitest.SessionActor(), "name": "spec-record.md", "content": testserver.DocumentMarkdown(t, handler, issue.PrimaryArtifactID),
 	})
 	if uploaded.Code != http.StatusCreated {

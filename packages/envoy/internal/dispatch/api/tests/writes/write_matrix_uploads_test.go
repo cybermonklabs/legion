@@ -85,7 +85,7 @@ func fillWriteMatrixUploads(t *testing.T, fill writeMatrixFill) error {
 	}))
 	document := func(number int, name string) string {
 		t.Helper()
-		response := fill.AsPerson(t, http.MethodPost, "/api/v1/issues/"+matrixUpload(number)+"/artifacts", map[string]any{"name": name, "content": "# Standing notes\n\nThe text an upload replaces.\n"})
+		response := fill.AsPerson(t, http.MethodPost, "/api/v2/artifacts?issue="+matrixUpload(number), map[string]any{"name": name, "content": "# Standing notes\n\nThe text an upload replaces.\n"})
 		apitest.RequireTaken(t, "upload "+name+" to "+matrixUpload(number), response, http.StatusCreated)
 		return apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, response).Artifact.ID
 	}
@@ -94,7 +94,7 @@ func fillWriteMatrixUploads(t *testing.T, fill writeMatrixFill) error {
 	}
 	apitest.MarkDeleted(t, fill.database, document(matrixUploadDeleted, matrixDeletedDocument), 1)
 	apitest.RetireTestDocument(t, fill.database, document(matrixUploadRetired, matrixRetiredDocument))
-	apitest.RequireTaken(t, "upload "+matrixUploadedFile, apitest.MultipartRequest(t, fill.handler, "/api/v1/issues/"+matrixUpload(matrixUploadOverAFile)+"/artifacts",
+	apitest.RequireTaken(t, "upload "+matrixUploadedFile, apitest.MultipartRequest(t, fill.handler, "/api/v2/artifacts?issue="+matrixUpload(matrixUploadOverAFile),
 		map[string]string{"name": matrixUploadedFile}, matrixUploadedFile, "text/plain", []byte("A text file a markdown upload names.\n"), apitest.BrokerTestPerson), http.StatusCreated)
 	apitest.RequireTaken(t, "close "+matrixUpload(matrixUploadClosed), fill.AsPerson(t, http.MethodPatch, "/api/v1/issues/"+matrixUpload(matrixUploadClosed), map[string]any{"status": "done"}), http.StatusOK)
 	apitest.AccessWrite(t, fill.database, "make "+matrixUploadsPrivate+" private", func(tx pgx.Tx) error {

@@ -144,13 +144,13 @@ func TestGoingCandidateDocumentReadTakesTheDocumentItsOwnerNames(t *testing.T) {
 	handler, database, _, server := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	issue := testserver.CreateTestIssue(t, handler, "PIER", "Inspect the ferry manifest")
 	for _, owner := range []struct{ argument, key, path string }{
-		{"issue", issue, "/api/v2/issues/" + issue},
-		{"project", "PIER", "/api/v2/projects/PIER"},
+		{"issue", issue, "/api/v2/artifacts?issue=" + issue},
+		{"project", "PIER", "/api/v2/artifacts?project=PIER"},
 	} {
 		t.Run(owner.argument, func(t *testing.T) {
 			upload := func(name string) string {
 				t.Helper()
-				made := apitest.DispatchRequest(t, handler, http.MethodPost, owner.path+"/artifacts",
+				made := apitest.DispatchRequest(t, handler, http.MethodPost, owner.path,
 					map[string]string{"name": name, "content": "The text of " + name + " of the " + owner.argument + "."}, "alice")
 				if made.Code != http.StatusCreated {
 					t.Fatalf("store %s: %d %s", name, made.Code, made.Body)

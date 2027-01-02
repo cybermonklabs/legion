@@ -188,7 +188,7 @@ func TestCarriedPersonApprovalDoesNotSettleACombinedRequestWithParentApproval(t 
 			approvedText := testserver.VersionMarkdown(t, handler, specID, 1)
 			uploadSpec := func(version int, text string) {
 				t.Helper()
-				response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/issues/"+child.Key+"/artifacts", map[string]any{
+				response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+child.Key, map[string]any{
 					"actor": apitest.SessionActor(), "name": "spec.md", "content": text, "precondition": apitest.UploadBase(t, handler, specID),
 				})
 				apitest.RequireTaken(t, "upload a new spec version", response, http.StatusCreated)

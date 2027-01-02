@@ -282,7 +282,7 @@ func checkReferenceLatestVersionsAnswerIsTheFullAnswerCutToEachLatestVersion(t *
 	if lastNumber != fixture.versions[forty.ID] {
 		t.Fatalf("latest version of %q = %d; want %d", forty.Name, lastNumber, fixture.versions[forty.ID])
 	}
-	updated := apitest.DispatchRequest(t, fixture.handler, http.MethodPost, "/api/v1/projects/OPS/artifacts", map[string]any{
+	updated := apitest.DispatchRequest(t, fixture.handler, http.MethodPost, "/api/v2/artifacts?project=OPS", map[string]any{
 		"name": forty.Name, "content": "# " + forty.Name + "\nA new version\n",
 		"precondition": apitest.UploadBase(t, fixture.handler, forty.ID),
 	}, "alice")

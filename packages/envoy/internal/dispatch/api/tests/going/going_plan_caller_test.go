@@ -33,7 +33,7 @@ func TestCommandBarClosesAnIssueOnceTheNewerElementOfItsDocumentIsGone(t *testin
 	t.Parallel()
 	w := testserver.NewCommandWitness(t)
 	issue := testserver.CreateTestIssue(t, w.Alice, apitest.CommandWitnessProject, "Original ferry work")
-	created := apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]string{"name": "newer.md", "content": apitest.AskSpec}, "")
+	created := apitest.DispatchRequest(t, w.Alice, http.MethodPost, "/api/v2/artifacts?issue="+issue, map[string]string{"name": "newer.md", "content": apitest.AskSpec}, "")
 	apitest.RequireCommandStatus(t, "attach a document", created, http.StatusCreated)
 	document := apitest.DecodeBody[struct {
 		Artifact model.Artifact `json:"artifact"`

@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -75,7 +76,7 @@ Which transport?
 		t.Fatal("human issue-create your_open_asks decoded as nil, want []")
 	}
 
-	projectUpload := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/ADVICE/artifacts", map[string]string{
+	projectUpload := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?project=ADVICE", map[string]string{
 		"name": "project-spec.md", "content": withBlocks,
 	}, "alice")
 	if projectUpload.Code != http.StatusCreated {
@@ -96,10 +97,10 @@ Which transport?
 	if _, added := projectAdvice["decision_blocks_added"]; added {
 		t.Fatalf("project upload included decision_blocks_added: %s", projectUpload.Body.String())
 	}
-	contract := testserver.NewTourContractOf(t, core.ApiV1ForTest)
-	contract.Hold(t, testserver.TableRoute(t, "POST /api/v1/projects/{key}/artifacts"), projectUpload)
+	contract, upload := testserver.NewTourContract(t), apptest.TableRoute(t, "POST /api/v2/artifacts")
+	contract.Hold(t, upload, projectUpload)
 
-	issueUpload := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+with.Key+"/artifacts", map[string]string{
+	issueUpload := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+with.Key, map[string]string{
 		"name": "questions.md", "content": withBlocks,
 	}, "alice")
 	issueUploadAdvice := testserver.AdviceFromResponse(t, issueUpload.Code, issueUpload.Body.String())
@@ -112,7 +113,7 @@ Which transport?
 	if issueUploadAdvice.DecisionBlocksAdded != nil {
 		t.Fatalf("issue upload included decision_blocks_added: %s", issueUpload.Body.String())
 	}
-	contract.Hold(t, testserver.TableRoute(t, "POST /api/v1/issues/{key}/artifacts"), issueUpload)
+	contract.Hold(t, upload, issueUpload)
 }
 
 func TestWriteAdviceOmitsDecisionBlocksWhenMarkdownCannotBeParsed(t *testing.T) {
@@ -207,7 +208,7 @@ func TestWriteAdviceReportsTypedBlockOpeningsStoredAsText(t *testing.T) {
 		t.Fatalf("advice = %#v, want one ask block and no unparsed_openers", parsed.Advice)
 	}
 
-	projectUpload := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/OPENERS/artifacts", map[string]string{
+	projectUpload := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?project=OPENERS", map[string]string{
 		"name": "notes.md", "content": asText,
 	}, "alice")
 	if projectAdvice := testserver.AdviceFromResponse(t, projectUpload.Code, projectUpload.Body.String()); projectAdvice.UnparsedOpeners == nil || projectAdvice.UnparsedOpeners.Count != 2 {
@@ -720,7 +721,7 @@ func TestDocumentEditAdviceCountsTheAskBlocksTheEditAdded(t *testing.T) {
 		}
 	}
 
-	upload := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/projects/ADDED/artifacts", map[string]string{
+	upload := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?project=ADDED", map[string]string{
 		"name": "project-notes.md", "content": "# Notes\n\nBody.\n",
 	}, "alice")
 	if upload.Code != http.StatusCreated {

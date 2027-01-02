@@ -92,7 +92,7 @@ func TestMarkdownRoundTripAnswersWhatTheStoreWouldHold(t *testing.T) {
 			stored, storeErr := replacementRendering(database, documentService, seed, source, alice, precondition)
 			answered := apitest.RoundTripOf(t, handler, "inline", source, true)
 			if answered.Code != http.StatusOK {
-				upload := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]any{
+				upload := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]any{
 					"name": fmt.Sprintf("refused-%d.md", index), "content": source, "actor": apitest.SessionActor(),
 				}, "alice")
 				if upload.Code < http.StatusBadRequest {
@@ -206,7 +206,7 @@ func TestMarkdownRoundTripTakesTheLargestTextAnInlineUploadStores(t *testing.T) 
 	}
 
 	issue := apitest.CreateArtifactIssue(t, handler)
-	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/issues/"+issue.Key+"/artifacts", map[string]string{
+	uploaded := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/artifacts?issue="+issue.Key, map[string]string{
 		"name": "largest.md", "content": largest,
 	}, "alice")
 	if uploaded.Code != http.StatusCreated {
@@ -257,7 +257,7 @@ func TestMarkdownRoundTripRefusesWhatAnUploadRefusesForItsText(t *testing.T) {
 	t.Parallel()
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateArtifactIssue(t, handler)
-	uploads := "/api/v1/issues/" + issue.Key + "/artifacts"
+	uploads := "/api/v2/artifacts?issue=" + issue.Key
 	for index, test := range testserver.RoundTripRefusals(t) {
 		t.Run(test.Name, func(t *testing.T) {
 			stored := sync.OnceValue(func() string { return graphkit.StoredMarkdownForTest(test.Text) })

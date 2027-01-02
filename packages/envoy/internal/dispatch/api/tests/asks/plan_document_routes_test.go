@@ -54,7 +54,7 @@ func TestPlanDocumentPublishAndSuggestionUsePlanCustody(t *testing.T) {
 	apitest.WantStatus(t, "the plan holder can apply the same pending suggestion",
 		rig.Serve(write(http.MethodPut, accept, architect, state)), http.StatusOK)
 	const changed = "The plan holder uploaded revised text."
-	upload := "/api/v1/issues/" + rig.Issue.Key + "/artifacts"
+	upload := "/api/v2/artifacts?issue=" + rig.Issue.Key
 	apitest.WantStatus(t, "a person cannot replace the official plan by uploading it",
 		apitest.IssueDocumentUpload(t, rig.Handler, rig.Issue.Key, "plan.md", changed), http.StatusForbidden)
 	apitest.WantStatus(t, "the plan holder can replace the official plan by uploading it",

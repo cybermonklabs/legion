@@ -605,6 +605,7 @@ go_library(
         "unsubscribe_issue.go",
         "upload_lock.go",
         "upload_precondition.go",
+        "uploads_at.go",
         "v1_successor.go",
         "v2_broker_refusals.go",
         "v2_cut_root_chains.go",

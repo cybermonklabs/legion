@@ -197,7 +197,7 @@ func TestAVersionsBlocksCarryTheParentOfATaskBlock(t *testing.T) {
 
 	const notesText = ":::plan_task{#n1}\nNote it.\n:::\n"
 	notes := testserver.CreateIssueDocument(t, current, issue.Key, "notes.md", notesText)
-	artifacts := "/api/v1/issues/" + issue.Key + "/artifacts"
+	artifacts := "/api/v2/artifacts?issue=" + issue.Key
 	refused := apitest.DispatchRequest(t, current, http.MethodPost, artifacts, map[string]any{
 		"name":         "notes.md",
 		"content":      notesText + "\n:::plan_task{#n2 parent=\"dispatch://ACME-1/artifact/notes-md#b-n1\"}\nUnder it.\n:::\n",
@@ -297,7 +297,7 @@ func TestAVersionsBlocksCarryTheOwnerOfATaskBlock(t *testing.T) {
 
 	const notesText = ":::plan_task{#n1}\nNote it.\n:::\n"
 	notes := testserver.CreateIssueDocument(t, current, issue, "notes.md", notesText)
-	artifacts := "/api/v1/issues/" + issue + "/artifacts"
+	artifacts := "/api/v2/artifacts?issue=" + issue
 	refused := apitest.DispatchRequest(t, current, http.MethodPost, artifacts, map[string]any{
 		"name":         "notes.md",
 		"content":      ":::plan_task{#n1 owner=\"architect\"}\nNote it.\n:::\n",
@@ -965,7 +965,7 @@ func TestSavingAReadPlanKeepsANeedItsReaderMayNotSee(t *testing.T) {
 			if strings.Count(live.Markdown, oldLine) != 1 {
 				t.Fatalf("the live plan holds %q other than once: %s", oldLine, live.Markdown)
 			}
-			saved := rig.Send(t, caller.token, http.MethodPost, "/api/v2/issues/"+consumers[i]+"/artifacts", map[string]any{
+			saved := rig.Send(t, caller.token, http.MethodPost, "/api/v2/artifacts?issue="+consumers[i], map[string]any{
 				"name": "plan.md", "content": strings.Replace(live.Markdown, oldLine, newLine, 1),
 				"precondition": map[string]any{"document": live.Token},
 			})
@@ -1003,7 +1003,7 @@ func TestSavingAReadPlanKeepsANeedItsReaderMayNotSee(t *testing.T) {
 				t.Errorf("the saved task needs %q and names issue %q, want %q and the producer %s",
 					attributes["needs"], attributes["issue"], needs, producer)
 			}
-			refused := rig.Send(t, caller.token, http.MethodPost, "/api/v2/issues/"+consumers[i]+"/artifacts", map[string]any{
+			refused := rig.Send(t, caller.token, http.MethodPost, "/api/v2/artifacts?issue="+consumers[i], map[string]any{
 				"name": "plan.md", "content": strings.Replace(live.Markdown, oldLine, "A stale writer changes the date.", 1),
 				"precondition": map[string]any{"document": live.Token},
 			})
@@ -1054,7 +1054,7 @@ func TestCurrentDocumentReadsPreserveANowPrivatePlanBinding(t *testing.T) {
 	}
 	v1 := "/api/v1/artifacts/" + plan.ID
 	v2 := "/api/v2/artifacts/" + plan.ID
-	bulk := "/api/v2/issues/" + consumer + "/artifacts"
+	bulk := "/api/v2/artifacts?issue=" + consumer
 	reads := []struct {
 		name, target                                      string
 		markdown, blocks, asks, list, standaloneBlockList bool
@@ -1063,9 +1063,9 @@ func TestCurrentDocumentReadsPreserveANowPrivatePlanBinding(t *testing.T) {
 		{name: "single-text-with-blocks", target: v1 + "/text?blocks=true", markdown: true, blocks: true, asks: true},
 		{name: "single-blocks", target: v1 + "/blocks", blocks: true, standaloneBlockList: true},
 		{name: "single-v2-text-with-blocks", target: v2 + "?include=text,blocks", markdown: true, blocks: true},
-		{name: "bulk-text", target: bulk + "?include=text", markdown: true, list: true},
-		{name: "bulk-text-with-blocks", target: bulk + "?include=text,blocks", markdown: true, blocks: true, asks: true, list: true},
-		{name: "bulk-blocks", target: bulk + "?include=blocks", blocks: true, list: true},
+		{name: "bulk-text", target: bulk + "&include=text", markdown: true, list: true},
+		{name: "bulk-text-with-blocks", target: bulk + "&include=text,blocks", markdown: true, blocks: true, asks: true, list: true},
+		{name: "bulk-blocks", target: bulk + "&include=blocks", blocks: true, list: true},
 	}
 	var documentToken, taskToken string
 	checkReads := func(t *testing.T, token string, seesPrivate bool) {
