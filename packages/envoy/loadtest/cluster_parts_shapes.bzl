@@ -43,6 +43,7 @@ CLUSTER_TEST_PARTS_SHAPES = [
     "embed-query-delays",
     "run-job-shape",
     "own-names",
+    "named-incluster",
     "named-prepare",
     "named-derive",
     "named-shape",

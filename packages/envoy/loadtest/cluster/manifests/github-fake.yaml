@@ -77,7 +77,7 @@ spec:
               readOnly: true
           # @end
           env:
-            # The run's database by address and login: the copy's Postgres pod (postgres-credentials)
+            # The run's database by address and login: the copy's Postgres pod (__P__postgres-credentials)
             # or a database outside the pod, named by the run, whose login is the Secret it names.
             - name: DSN_HOST
               value: "__DSN_HOST__"
