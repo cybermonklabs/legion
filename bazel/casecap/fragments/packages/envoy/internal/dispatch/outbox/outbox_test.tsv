@@ -35,7 +35,6 @@
 ["TestAKeptRoleRouteIsPublishedOnTheRolesKeptLaneUnderTheKeptMsgID"]	300
 ["TestAKeptRoleRouteRetriedAfterALostAcknowledgementIsKeptOnce"]	300
 ["TestAKeptRoleRouteWhoseKeepFailedStaysPendingAndIsKeptOnTheRetry"]	300
-["TestALateMentionOfASessionThatClaimedARoleGivesItNoPageOfItsOwn"]	300
 ["TestALaterEventReachesNoSessionTheFailedRecipientReadOfAnEarlierOneMissedBeforeIt"]	300
 ["TestALaterResolutionRecordedUnderAnOlderEventMovesTheRole"]	300
 ["TestAMentionThatSettlesAfterItsCommentsBatchIsRecordedWhenItSettles"]	300
@@ -69,7 +68,6 @@
 ["TestARetriedEventLeavesARoleANewerEventUnclaimedUnheld"]	300
 ["TestARetriedEventLeavesTheHolderANewerEventStated"]	300
 ["TestARetryReachesTheClaimantTheScanReads"]	300
-["TestARoleAnEventNamesGetsANodeAndAPageWithoutARoute"]	300
 ["TestARoleCopyToTheHolderWhoseOwnMentionFailedCarriesTheMentionsKey"]	300
 ["TestARoleForwardAFullStreamRefusesIsCountedFailedAndRetried"]	300
 ["TestARoleForwardAnotherStreamWouldStoreStaysPending"]	300
@@ -85,7 +83,6 @@
 ["TestARoleRouteWhoseHolderIsGoneKeepsTheClaimAndIsPublished"]	300
 ["TestARoleRouteWhoseHolderIsTheActorIsPublishedWithoutAForward"]	300
 ["TestARoleRouteWhoseHolderSessionKeyExpiredKeepsTheClaimAndStaysPending"]	300
-["TestARoleTargetedMessageGivesItsRoleANodeAndAPage"]	300
 ["TestARoleTokenNoClaimCanNameIsSkippedWithNothingKept"]	300
 ["TestARouteSuppressedByAnUnansweredMentionsTargetFollowsThatMention"]	300
 ["TestAScanDefersAClaimantCopyWhileItsMentionIsBeingSent"]	300

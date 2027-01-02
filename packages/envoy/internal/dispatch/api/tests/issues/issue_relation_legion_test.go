@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 )
 
-func TestLegionIssueAndBoardKeepEqualDependencySpellings(t *testing.T) {
+func TestLegionIssueAndBoardHoldBlockedByAlone(t *testing.T) {
 	t.Parallel()
 	for _, targets := range [][]string{nil, {}, {"CORE-3", "CORE-2"}} {
 		const key = "CORE-1"
@@ -34,7 +34,7 @@ func TestLegionIssueAndBoardKeepEqualDependencySpellings(t *testing.T) {
 			if err := json.Unmarshal(encoded, &fields); err != nil {
 				t.Fatal(err)
 			}
-			requireIssueWaits(t, name, fields, targets)
+			requireBlockedByAlone(t, name, fields, targets)
 		}
 	}
 }

@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  `dispatch read` asks for the links set on purpose to an issue by the names that stay, `needs` and `part_of`, and prints them as before, as `blocks` and `parent of`.
+  Under `Links:`, an issue's own links read `needs` and `part_of` where they read `blocked_by` and `child_of`.
+time: 2027-01-02T04:00:01Z
+custom:
+  Issue: INFRA-10503

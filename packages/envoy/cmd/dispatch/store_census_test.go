@@ -32,7 +32,7 @@ import (
 
 const censusSigningKey = "store-census-signing-key"
 
-var censusKinds = []string{"comment", "block", "block_ref", "person", "session", "role", "page"}
+var censusKinds = []string{"comment", "block", "block_ref", "person", "session", "role"}
 
 var addedCensusKinds = []string{
 	"interaction", "frame", "interaction_visibility_state", "lens_visibility_state",
@@ -503,7 +503,7 @@ func waitForTheRouteToPublish(t *testing.T, server *dispatchProcess, databaseURL
 	reading := testwait.ReadingContext(t)
 	conn := censusConnect(t, reading, databaseURL)
 	reads := 0
-	testwait.Until(t, fmt.Sprintf("this build's outbox to publish the issue.updated event that routes %s to %s, and with it the role and its page", issue, route), func() (withOutput[string], bool) {
+	testwait.Until(t, fmt.Sprintf("this build's outbox to publish the issue.updated event that routes %s to %s, and with it the role", issue, route), func() (withOutput[string], bool) {
 		reads++
 		var published bool
 		if err := conn.QueryRow(reading, `
@@ -1011,35 +1011,25 @@ func requireEveryKindCarriesAPopulation(t *testing.T, report []kindCensus) {
 
 func requireTheLongRoleIsCountedPastTheBound(t *testing.T, report []kindCensus) {
 	t.Helper()
-	for _, want := range []string{"role", "page"} {
-		for _, kind := range report {
-			if kind.kind != want {
-				continue
-			}
-			if kind.addressesPastBound < 1 {
-				t.Errorf("the census counted %d %s address(es) past the bound, want at least the one addressALongRole addressed",
-					kind.addressesPastBound, want)
-			}
+	for _, kind := range report {
+		if kind.kind == graphstore.KindRole && kind.addressesPastBound < 1 {
+			t.Errorf("the census counted %d role address(es) past the bound, want at least the one addressALongRole addressed",
+				kind.addressesPastBound)
 		}
 	}
 }
 
 func requireTheOlderAndThisBuildsRoles(t *testing.T, report []kindCensus) {
 	t.Helper()
-	for _, want := range []struct{ kind, older, current string }{
-		{"role", censusRole, censusWriterRole},
-		{"page", graphstore.RolePageID(censusRole), graphstore.RolePageID(censusWriterRole)},
-	} {
-		var rows, nodes int64
-		for _, kind := range report {
-			if kind.kind == want.kind {
-				rows, nodes = rows+kind.rows, nodes+kind.nodes
-			}
+	var rows, nodes int64
+	for _, kind := range report {
+		if kind.kind == graphstore.KindRole {
+			rows, nodes = rows+kind.rows, nodes+kind.nodes
 		}
-		if rows != 2 || nodes != 2 {
-			t.Errorf("the final census compared %d %s row(s) and %d node(s), want 2 of each: %s from the older build and %s from this build",
-				rows, want.kind, nodes, want.older, want.current)
-		}
+	}
+	if rows != 2 || nodes != 2 {
+		t.Errorf("the final census compared %d role row(s) and %d node(s), want 2 of each: %s from the older build and %s from this build",
+			rows, nodes, censusRole, censusWriterRole)
 	}
 }
 
@@ -1047,13 +1037,12 @@ func requireTheOlderBuildsRoleNodes(t *testing.T, ctx context.Context, conn *pgx
 	t.Helper()
 	var nodes int
 	if err := conn.QueryRow(ctx, `
-		select count(*) from graph_nodes where state = $1 and
-			((kind = $2 and id = $3) or (kind = $4 and id = $5))
-	`, graphstore.StateLive, graphstore.KindRole, censusRole, graphstore.KindPage, graphstore.RolePageID(censusRole)).Scan(&nodes); err != nil {
-		t.Fatalf("read the older build's role and page nodes: %v", err)
+		select count(*) from graph_nodes where state = $1 and kind = $2 and id = $3
+	`, graphstore.StateLive, graphstore.KindRole, censusRole).Scan(&nodes); err != nil {
+		t.Fatalf("read the older build's role node: %v", err)
 	}
-	if nodes != 2 {
-		t.Errorf("the older build wrote %d live nodes for role %s and its page, want 2", nodes, censusRole)
+	if nodes != 1 {
+		t.Errorf("the older build wrote %d live nodes for role %s, want 1", nodes, censusRole)
 	}
 }
 

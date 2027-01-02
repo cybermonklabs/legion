@@ -261,7 +261,7 @@ export async function issueCommand(context: CommandContext): Promise<DispatchToo
       project,
       title,
       ...(parent === undefined ? {} : { parent }),
-      ...(blockedBy === undefined ? {} : { needs: blockedBy, blocked_by: blockedBy }),
+      ...(blockedBy === undefined ? {} : { needs: blockedBy }),
       ...(advances === undefined ? {} : { advances }),
       ...(external === undefined ? {} : { external }),
       ...(force === undefined ? {} : { force }),

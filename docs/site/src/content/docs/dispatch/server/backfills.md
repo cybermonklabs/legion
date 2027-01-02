@@ -173,7 +173,7 @@ A block-reference row must stay unmarked while its source node is missing or gon
 The command can be rerun after an interruption or rollback because its markers commit with its writes.
 Run it after a roll that crossed its release, then `envoy-dispatch census --store`: no tick does all of this work.
 The outbox writes a role's node only when it settles an event that names the role or that it routes to the role.
-Run the backfill before you judge a census difference of `kind=role` or `kind=page`.
+Run the backfill before you judge a census difference of `kind=role`.
 It exits 1 when a kind prints `skipped=` or `remaining=` above 0.
 
 Raise `refs.BlockIndexMarkingRule` when what a pass or its tick owes changes (which documents a build marks, which comments its tick writes), so a build with an older rule cannot clear newer work.

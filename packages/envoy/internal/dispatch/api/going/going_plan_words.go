@@ -65,7 +65,7 @@ func (b *PlanBackend) TellForAPI(ctx context.Context, plan *goingplan.Plan) erro
 			}
 			for field, value := range fields {
 				switch goingplan.IssueField(field) {
-				case "parent", "before", "after", "blocked_by":
+				case "parent", "before", "after", "needs":
 					name(goingtools.ArgumentText(value))
 					several, _ := goingtools.ArgumentList[json.RawMessage](value)
 					for _, one := range several {

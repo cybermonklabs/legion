@@ -9,7 +9,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
 )
 
@@ -83,24 +82,17 @@ type resolvedRole struct {
 // delivered nothing, and its receipt states nothing here. A delivery to a role ends at the role
 // node: the session it was forwarded to is what the role's held_by tuple names.
 //
-// A session's own page, and that page's part_of the session, are written only for a session that
-// claimed no role (R14): a session that claimed one is part_of that role, and the role's page is
-// its page. Whether it claimed one is what this batch resolved (held, below) or, for a role an
-// earlier batch resolved, what the store already holds (graphReads.inARole, which sessionsInARole
-// reads before the record), since a receipt is commonly recorded in a batch that resolves no role at
-// all. The session's node is written either way: the attempt's row names it.
-//
-// The roles and their pages are written whatever a row says of their holders, because their own
-// row side is there: `comment_deliveries.target`, `messages.target` and `issues.route` each hold
-// the role something was addressed to now, and the event log holds every role an event ever
-// addressed (graphcensus's addressedRoles). A node is history and never goes, so each event's
+// The roles are written whatever a row says of their holders, because their own row side is
+// there: `comment_deliveries.target`, `messages.target` and `issues.route` each hold the role
+// something was addressed to now, and the event log holds every role an event ever addressed
+// (graphcensus's addressedRoles). A node is history and never goes, so each event's
 // own roles are written beside the routes the batch resolved (addressedRoles): the route an
 // issue event records, which an agent's write wakes nobody for and a re-route read in the same
 // batch would leave unrouted, the target of a targeted message, which no route reaches, the
 // role a comment's mention names on an issue routed elsewhere, and each role an answer's text
-// names, which the answer's own batch routes to. Nothing read the claim of a
-// role no destination names, so it is written with its page and the page's part_of and no
-// held_by; a role a destination of the batch resolved keeps that resolution.
+// names, which the answer's own batch routes to. Nothing read the claim of a role no destination
+// names, so it is written with no held_by; a role a destination of the batch resolved keeps that
+// resolution.
 //
 // at dates every row the record states but two: a role's held_by and its holder's part_of the
 // role are dated by when the batch resolved the role's holder (resolvedRole.resolvedAt), because
@@ -181,7 +173,7 @@ func deliveredGraph(events []*batchEvent, reads *graphReads, at time.Time) graph
 	held := map[string]struct{}{}
 	for _, role := range roleOrder {
 		claim := roles[role]
-		write.nodes, write.claims = graphstore.RoleFacts(write.nodes, write.claims, role, graphWriter, at, claim.event)
+		write.nodes = append(write.nodes, graphstore.RoleNode(role, graphWriter, at, claim.event))
 		if !claim.resolved {
 			continue
 		}
@@ -211,25 +203,14 @@ func deliveredGraph(events []*batchEvent, reads *graphReads, at time.Time) graph
 	for _, session := range sessionOrder {
 		cause := sessions[session]
 		write.nodes = append(write.nodes, graphstore.SessionNode(session, graphWriter, at, cause))
-		_, holds := held[session]
-		if holds || reads.inRole(session) {
-			continue
-		}
-		page := graphstore.SessionPageID(session)
-		write.nodes = append(write.nodes, graphstore.PageNode(page, graphWriter, at, cause))
-		write.claims = append(write.claims,
-			partOf(graphstore.KindPage, page, graphstore.KindSession, session, at, cause))
 	}
 	// A role name carries no length bound (model's roleRoutePattern), and the shared agent bearer
 	// can route an issue to one: a name past what an index row of graph_tuples holds fails the write
 	// with "index row size ... exceeds ... 2704", and the issue's outbox never drains. The record
-	// goes on without it. Every node, page and tuple whose address is past the store's bound is
+	// goes on without it. Every node and tuple whose address is past the store's bound is
 	// left out, so the record still commits and the stream drains; the role's row keeps answering
 	// from the old arm, and the census counts the address as a class of its own rather than a
-	// difference (graphcensus). A role's own node, page and part_of are held to the bound where
-	// they are stated (graphstore.RoleFacts): a role whose name fits but whose page (role/<name>)
-	// does not keeps its node and loses its page, each address held to the bound on its own. The
-	// rest - a role's held_by, a session and its page, a delivered_to - are left out here.
+	// difference (graphcensus).
 	write.nodes = slices.DeleteFunc(write.nodes, func(n graphstore.Node) bool {
 		return !graphstore.AddressFits(n.ID)
 	})
@@ -306,8 +287,8 @@ func deliveredTo(fromKind, fromID, toKind, toID string, at time.Time, event int6
 	}
 }
 
-// partOf hangs one node under another, as the claim it is: a page under whose page it is, and a
-// session under the role it claimed, each ending when the store is told a different one.
+// partOf hangs a session under the role it claimed, as the claim it is, which ends when the store is
+// told a different one.
 func partOf(fromKind, fromID, toKind, toID string, at time.Time, event int64) graphstore.Claim {
 	return graphstore.Claim{
 		FromKind: fromKind, FromID: fromID, Kind: graphstore.LinkPartOf,
@@ -367,13 +348,7 @@ type deliveredMention struct {
 }
 
 type graphReads struct {
-	inARole map[string]struct{}
-	stated  map[int64]struct{}
-}
-
-func (r *graphReads) inRole(session string) bool {
-	_, held := r.inARole[session]
-	return held
+	stated map[int64]struct{}
 }
 
 func (r *graphReads) statesDeliveryOf(receipt int64) bool {
@@ -382,15 +357,11 @@ func (r *graphReads) statesDeliveryOf(receipt int64) bool {
 }
 
 func readGraphFacts(ctx context.Context, deps Deps, events []*batchEvent) (*graphReads, error) {
-	inARole, err := sessionsInARole(ctx, deps, events)
-	if err != nil {
-		return nil, err
-	}
 	stated, err := statedMentionDeliveries(ctx, deps, events)
 	if err != nil {
 		return nil, err
 	}
-	return &graphReads{inARole: inARole, stated: stated}, nil
+	return &graphReads{stated: stated}, nil
 }
 
 const statedMentionDeliverySQL = `
@@ -440,61 +411,4 @@ func statedMentionDeliveries(ctx context.Context, deps Deps, events []*batchEven
 		return nil, fmt.Errorf("read which mention deliveries the store already states: %w", err)
 	}
 	return stated, nil
-}
-
-// sessionsInARole are the sessions the mention receipts among events reached, the attempts the
-// listener took (mentionReached), that the store
-// already holds in a role: a role's current held_by into the session, or the session's current
-// part_of a role, each read as every current read reads a relation (graphstore.CurrentIn,
-// graphstore.CurrentOut). A session that claimed a role carries no page of its own
-// (deliveredGraph), and the batch that records a receipt commonly resolves no role, so its own
-// resolution cannot say. The part_of outlives the claim - a session is part_of the role it
-// claimed while it ran - so a session whose claim has since ended still reads as one that
-// claimed a role. The reads run under the statement gate the batch's other statements take
-// (lanes.statement), and a read that fails fails the record: a page written or left out on a
-// guess would stand for good, while a record that fails leaves its events to be read and
-// recorded again.
-func sessionsInARole(ctx context.Context, deps Deps, events []*batchEvent) (map[string]struct{}, error) {
-	var sessions []string
-	for _, event := range events {
-		if reached, sent := mentionReached(event.event); sent && !slices.Contains(sessions, reached.session) {
-			sessions = append(sessions, reached.session)
-		}
-	}
-	if len(sessions) == 0 {
-		return nil, nil
-	}
-	inARole := map[string]struct{}{}
-	if err := deps.lanes.statement(func() error {
-		for _, session := range sessions {
-			claimed, err := claimedARole(ctx, deps.Store.Pool, session)
-			if err != nil {
-				return err
-			}
-			if claimed {
-				inARole[session] = struct{}{}
-			}
-		}
-		return nil
-	}); err != nil {
-		return nil, fmt.Errorf("read whether the sessions a mention reached claimed a role: %w", err)
-	}
-	return inARole, nil
-}
-
-// claimedARole reports whether the store holds session in a role now: a role's held_by into it,
-// or its part_of a role.
-func claimedARole(ctx context.Context, q store.Queryer, session string) (bool, error) {
-	held, err := graphstore.CurrentIn(ctx, q, graphstore.KindSession, session, []string{graphstore.TupleHeldBy})
-	if err != nil {
-		return false, err
-	}
-	if slices.ContainsFunc(held, func(claim graphstore.Tuple) bool { return claim.FromKind == graphstore.KindRole }) {
-		return true, nil
-	}
-	parts, err := graphstore.CurrentOut(ctx, q, graphstore.KindSession, session, []string{graphstore.TuplePartOf})
-	if err != nil {
-		return false, err
-	}
-	return slices.ContainsFunc(parts, func(part graphstore.Tuple) bool { return part.ToKind == graphstore.KindRole }), nil
 }

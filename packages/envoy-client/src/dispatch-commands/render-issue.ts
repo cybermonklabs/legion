@@ -317,14 +317,11 @@ export function olderServerWarnings(issue: {
   return warnings.length === 0 ? {} : { warnings };
 }
 
-const STRUCTURAL_EDGES_IN: readonly GraphEdgeKind[] = ["child_of", "blocked_by"];
-
 const SET_ON_PURPOSE_EDGES_IN: readonly GraphEdgeKind[] = [
-  ...STRUCTURAL_EDGES_IN,
   "part_of",
+  "needs",
   "followed_by",
   "affects",
-  "depends_on",
   ...POINTER_KINDS,
 ];
 
@@ -434,7 +431,9 @@ function referenceSections(
     typeof incoming === "string"
       ? []
       : (incoming.edges ?? []).filter((edge) => SET_ON_PURPOSE_EDGES_IN.includes(edge.kind));
-  const structuralIn = edgesIn.filter((edge) => STRUCTURAL_EDGES_IN.includes(edge.kind));
+  const structuralIn = edgesIn.filter(
+    ({ kind, node }) => node.kind === "issue" && (kind === "part_of" || kind === "needs")
+  );
   const outgoingEdges = typeof outgoing === "string" ? [] : (outgoing.edges ?? []);
   const elsewhere = [...outgoingEdges, ...structuralIn];
   const saidElsewhere = ({ node, kinds }: ReferenceRow) => {

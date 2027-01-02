@@ -6,7 +6,7 @@ import "slices"
 type EdgeEnds struct{ From, To string }
 
 // RenamedEdge is an edge between two nodes of the kinds Ends that is named Old and New: the same
-// edge, which one version of graph_edges holds under either.
+// edge, which graph_edges holds under New, and a comment's reply under either.
 type RenamedEdge struct {
 	Old, New string
 	Ends     EdgeEnds

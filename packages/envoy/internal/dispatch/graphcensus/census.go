@@ -63,8 +63,7 @@ type projection struct {
 	// names is a select of one text column, the kind's row side, which the census reads once for
 	// the run (readNames) and which rows and pastBound read as $1, rather than reading it again in
 	// every statement that reads the rows: a row side that reads the event log scans it, and no
-	// index narrows that scan. Two kinds with one names read it once between them, as a role and
-	// its page do. It is empty for a kind whose rows read their own table.
+	// index narrows that scan. It is empty for a kind whose rows read their own table.
 	names string
 	// authored says names reads as $1, $2 and $3 the kinds, ids and times of storedAuthors
 	// (censusAuthors), which the census reads once for the run (readStoredAuthors), as it reads
@@ -509,31 +508,25 @@ func readStoreOnly(ctx context.Context, tx pgx.Tx) ([]StoreOnlyReport, error) {
 
 func censusOfKinds(ctx context.Context, tx pgx.Tx) ([]KindReport, error) {
 	var kinds []KindReport
-	// A kind's names are read before the first kind that binds them and kept for every kind after
-	// it that binds the same ones, as the page kind binds the role kind's. The stored authors are
-	// read before the first kind whose names read them and kept for every kind after it.
-	read := map[string][]string{}
+	// The stored authors are read before the first kind whose names read them and kept for every
+	// kind after it.
 	var authors *storedWriters
 	for _, held := range projections {
 		var args []any
 		if held.names != "" {
-			names, done := read[held.names]
-			if !done {
-				var bound []any
-				if held.authored {
-					if authors == nil {
-						var err error
-						if authors, err = readStoredAuthors(ctx, tx); err != nil {
-							return nil, err
-						}
+			var bound []any
+			if held.authored {
+				if authors == nil {
+					var err error
+					if authors, err = readStoredAuthors(ctx, tx); err != nil {
+						return nil, err
 					}
-					bound = []any{authors.kinds, authors.ids, authors.ats}
 				}
-				var err error
-				if names, err = readNames(ctx, tx, held.name, held.names, bound); err != nil {
-					return nil, err
-				}
-				read[held.names] = names
+				bound = []any{authors.kinds, authors.ids, authors.ats}
+			}
+			names, err := readNames(ctx, tx, held.name, held.names, bound)
+			if err != nil {
+				return nil, err
 			}
 			args = []any{names}
 		}

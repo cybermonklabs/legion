@@ -103,7 +103,7 @@ func storeCensusOf(t *testing.T, database *store.Store) *StoreReport {
 }
 
 var seededKinds = []string{"comment", "block", "block_ref", graphstore.KindPerson, graphstore.KindSession,
-	graphstore.KindRole, graphstore.KindPage}
+	graphstore.KindRole}
 
 func requireTheCensusAgrees(t *testing.T, what string, report *StoreReport) {
 	t.Helper()

@@ -129,7 +129,7 @@ func projectFrames(t *testing.T) map[string]string {
 		payload := model.IssueEventPayload{
 			Issue: model.Issue{
 				Key: "ALPHA-1", Project: "ALPHA", Number: 1, Title: "Public child", Status: "done", Rank: "U",
-				Labels: []string{}, Parent: new("PRIV-2"), BlockedBy: []string{}, Needs: []string{},
+				Labels: []string{}, Parent: new("PRIV-2"), BlockedBy: []string{},
 				IssueEligibility: model.NewIssueEligibility(nil), Advances: []model.IssueAdvance{}, Assignee: &signedIn.ID,
 				Components: model.IssueComponents{Mode: "inherit", IDs: []string{}, Unknown: []string{}}, ExternalLinks: []model.ExternalLink{},
 				CreatedBy: &signedIn, CreatedAt: frameCreated, UpdatedAt: frameCreated, ClosedAt: &frameCreated,

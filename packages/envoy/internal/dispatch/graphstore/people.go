@@ -43,10 +43,6 @@ func RoleNode(role string, who model.Actor, at time.Time, event int64) Node {
 	return agentNode(TypeRole, role, who, at, event)
 }
 
-func PageNode(id string, who model.Actor, at time.Time, event int64) Node {
-	return agentNode(TypePage, id, who, at, event)
-}
-
 func agentNode(nodeType NodeType, id string, who model.Actor, at time.Time, event int64) Node {
 	return Node{
 		Type:        nodeType,
@@ -57,22 +53,6 @@ func agentNode(nodeType NodeType, id string, who model.Actor, at time.Time, even
 		MadeBy:      who,
 		SourceEvent: event,
 	}
-}
-
-func RoleFacts(nodes []Node, claims []Claim, role string, who model.Actor, at time.Time, event int64) ([]Node, []Claim) {
-	if AddressFits(role) {
-		nodes = append(nodes, RoleNode(role, who, at, event))
-	}
-	page := RolePageID(role)
-	if !AddressFits(page) {
-		return nodes, claims
-	}
-	nodes = append(nodes, PageNode(page, who, at, event))
-	return nodes, append(claims, Claim{
-		FromKind: KindPage, FromID: page, Kind: LinkPartOf,
-		ToKind: KindRole, ToID: role,
-		At: at, Who: who, SourceEvent: event,
-	})
 }
 
 func AuthorOf(actor model.Actor) (kind, id string, ok bool) {

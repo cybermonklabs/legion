@@ -26,13 +26,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"out: the answer is then the issue's own fields and the members include= names, read with no " +
 			"statement on the issue's documents unless include= names approval_gate or milestones. It carries " + issuekit.IssuePriorityFields +
 			". include= adds, each as a member of its " +
-			"name: blocks, the keys of the issues whose blocked_by names it and that the caller can see, sorted, [] when none, and beside it " +
+			"name: blocks, the keys of the issues whose needs names it and that the caller can see, sorted, [] when none, and beside it " +
 			"plan_needed_by, the stored qualified plan needs of other issues into it: each a task of another issue's " +
 			"selected task-form plan that needs this issue or a task of it, as {issue, task, reference}, the waiting " +
 			"issue, the waiting task's key and the need as that plan stores it, sorted by issue then task, [] when none; " +
 			"plan_needs, the stored qualified plan needs of this issue's selected task-form plan into other issues, as " +
 			"{issue, task, reference}, the issue needed, the waiting task's key and the need as stored, sorted by issue " +
-			"then task, [] when none. blocked_by holds issue links alone: a plan need is in neither blocked_by nor " +
+			"then task, [] when none. The issue's own needs is every issue that it needs, done ones included, and its " +
+			"blocked_by is the same list under an older name. Both hold issue links alone: a plan need is in neither of them nor in " +
 			"blocks. plan_needs and plan_needed_by leave out a need whose other issue the caller cannot see; " +
 			"comment_count, how many comments GET /api/v2/issues/{key}/comments lists with no " +
 			"artifact=, 0 when it holds none; progress, {tasks, children}: its spec's task-list items (`- [ ]` and " +
@@ -70,13 +71,13 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the first that Dispatch stored for the issue; roles has one entry for each role with a claim, [] when none " +
 			"has one; slot is the index of the slot the issue holds, or null; waiting_line is {place, length}, place " +
 			"counted from 1 and length the number of issues in the daemon's waiting line, or null where that line does " +
-			"not name the issue; blocked_by lists the issues that block it in the daemon's order, [] when none, and needs " +
-			"is the same list: for a parent in awaiting_children they are the daemon's open child issues, not blocker " +
+			"not name the issue; blocked_by lists only the issues that still hold its work, in the daemon's order, [] when " +
+			"none: for a parent in awaiting_children they are the daemon's open child issues, which are no " +
 			"links; and waiting_on is what the issue waits on from a person, {kind, ask, artifact_id, gate_version, " +
 			"since, answered_at, answered_by}, each member but kind absent where the daemon wrote none. waiting_on is " +
 			"null when there is no wait, and also when what the daemon stored does not decode or names no kind, which " +
-			"Dispatch logs with the issue key. For a caller who does not see every project, blocked_by and needs " +
-			"leave out each issue that they cannot see; place and length in waiting_line count only the issues that " +
+			"Dispatch logs with the issue key. For a caller who does not see every project, blocked_by " +
+			"leaves out each issue that they cannot see; place and length in waiting_line count only the issues that " +
 			"they can see; waiting_on is null when the question or the document that it names is one that they " +
 			"cannot see; and the error of a read that failed is one fixed sentence, which does not give the " +
 			"daemon's error. A project that names no daemon is not refused: its issue answers " +
@@ -98,7 +99,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"started merge steps with pull requests, and current dependents with their link times. " +
 			"A dependent whose selected task-form plan needs the issue, or a task of it, carries via plan_needs, its waiting " +
 			"task's key in task, the need as stored in reference, and as linked_at when the newest version of that plan " +
-			"was written. A dependent whose blocked_by names the issue carries no via. A dependent the caller cannot see " +
+			"was written. A dependent whose needs names the issue carries no via. A dependent the caller cannot see " +
 			"is left out, whichever way it waits. " +
 			"It lists every attributed pull request in any state and each linked GitHub pull request, even without a cached head. " +
 			"Each list is empty when it has no entries." +

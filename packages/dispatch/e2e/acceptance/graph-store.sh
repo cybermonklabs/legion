@@ -362,13 +362,8 @@ comment G5 "a comment mentioning a session that claimed no role" agent \
 readonly mention_comment="$comment"
 settles G5 "the mention's attempt settles sent" "sent" \
   "select coalesce(max(state), 'none') from comment_deliveries where comment_id = '$mention_comment'"
-settles G5 "the session that claimed no role carries its own page" 1 \
-  "select count(*) from graph_nodes where kind = 'page' and id = 'session/$mentioned_session' and state = 'live'"
-want_value G5 "the mentioned session is a node" 1 \
+settles G5 "the mentioned session is a node" 1 \
   "select count(*) from graph_nodes where kind = 'session' and id = '$mentioned_session' and state = 'live'"
-want_value G5 "its page hangs under the session" 1 \
-  "select count(*) from graph_tuples where from_kind = 'page' and from_id = 'session/$mentioned_session'
-     and kind = 'part_of' and to_kind = 'session' and to_id = '$mentioned_session' and asserted"
 want_value G5 "a session that claimed no role is part_of no role" 0 \
   "select count(*) from graph_tuples where from_kind = 'session' and from_id = '$mentioned_session'
      and kind = 'part_of'"
@@ -521,15 +516,10 @@ want_value G9 "the holder is part_of the role it claimed, from that same write" 
   "select string_agg(asserted || '|' || source_event, ' ' order by seq) from graph_tuples
    where from_kind = 'session' and from_id = '$holder_session' and kind = 'part_of'
      and to_kind = 'role' and to_id = '$role'"
-want_value G9 "a session holding a role is no node and carries no page of its own" 0 \
-  "select count(*) from graph_nodes
-   where (kind = 'session' and id = '$holder_session') or (kind = 'page' and id = 'session/$holder_session')"
-want_value G9 "the role's page hangs under the role" 1 \
-  "select count(*) from graph_tuples where from_kind = 'page' and from_id = 'role/$role'
-     and kind = 'part_of' and to_kind = 'role' and to_id = '$role' and asserted"
-want_value G9 "the role and its page are nodes" 2 \
-  "select count(*) from graph_nodes
-   where (kind = 'role' and id = '$role') or (kind = 'page' and id = 'role/$role')"
+want_value G9 "a session holding a role is no node" 0 \
+  "select count(*) from graph_nodes where kind = 'session' and id = '$holder_session'"
+want_value G9 "the role is a node" 1 \
+  "select count(*) from graph_nodes where kind = 'role' and id = '$role'"
 request "person:$person" GET "/api/v2/nodes?person=$(q "$person")"
 want_status 200 G9 "read $person's page after the role delivery"
 expect G9 "a delivery to a role is on no person's page as received" '["authored_by"]' \
@@ -599,14 +589,9 @@ settles G10 "the outbox delivered the message to the role" "true" \
   "select coalesce((select (published_at is not null
                             and $(role_reached published_destinations "'$message_role'"))::text
                      from event_delivery where id = $message_event), 'none')"
-want_value G10 "the role and its page are nodes, made by the write that routed the issue" 2 \
+want_value G10 "the role is a node, made by the write that routed the issue" 1 \
   "select count(*) from graph_nodes
-   where ((kind = 'role' and id = '$message_role') or (kind = 'page' and id = 'role/$message_role'))
-     and state = 'live' and source_event = $route_event"
-want_value G10 "the role's page hangs under the role" 1 \
-  "select count(*) from graph_tuples where from_kind = 'page' and from_id = 'role/$message_role'
-     and kind = 'part_of' and to_kind = 'role' and to_id = '$message_role' and asserted
-     and source_event = $route_event"
+   where kind = 'role' and id = '$message_role' and state = 'live' and source_event = $route_event"
 query G10 "count the tuples the route's event caused" \
   "select count(*) from graph_tuples where source_event = $route_event"
 [[ "$answer" -gt 0 ]] ||
@@ -741,16 +726,13 @@ sessions_sql="$(printf "'%s'," "${run_sessions[@]}")"
 readonly sessions_sql="${sessions_sql%,}"
 roles_sql="$(printf "'%s'," "$role" "$message_role")"
 readonly roles_sql="${roles_sql%,}"
-pages_sql="$(printf "'session/%s'," "${run_sessions[@]}")$(printf "'role/%s'," "$role" "$message_role")"
-readonly pages_sql="${pages_sql%,}"
 readonly persons_sql="'$person', '$twin'"
 readonly issues_sql="'$key', '$message_key'"
 readonly run_nodes="((t.from_kind = 'comment'
       and t.from_id in (select id::text from comments where issue_key in ($issues_sql)))
    or (t.from_kind = 'person' and t.from_id in ($persons_sql))
    or (t.from_kind = 'session' and t.from_id in ($sessions_sql))
-   or (t.from_kind = 'role' and t.from_id in ($roles_sql))
-   or (t.from_kind = 'page' and t.from_id in ($pages_sql)))"
+   or (t.from_kind = 'role' and t.from_id in ($roles_sql)))"
 
 first_naming() {
   printf '%s' "(select min(n.id) from event_delivery n
@@ -814,20 +796,12 @@ tuples_carry G14 "every delivered_to tuple of this run carries the outbox's writ
                                        and r.payload->>'state' in ('sent', 'queued')))
        as answer) pair
    where t.kind = 'delivered_to' and $run_nodes"
-tuples_carry G14 "every part_of tuple of this run's sessions and pages carries the outbox's writer and the event that recorded it" \
+tuples_carry G14 "every part_of tuple of this run's sessions carries the outbox's writer and the event that recorded it" \
   "select format('%s:%s part_of %s:%s%s', t.from_kind, t.from_id, t.to_kind, t.to_id,
                  case when t.asserted then '' else ' (retracted)' end) as tuple,
           t.who, t.source_event, t.at, '$outbox_writer'::jsonb as want_who,
-          coalesce(case
-            when t.from_kind = 'page' and t.to_kind = 'session' and t.from_id = 'session/' || t.to_id
-              then $(taken_receipt e t.to_id)
-            when t.from_kind = 'page' and t.to_kind = 'role' and t.from_id = 'role/' || t.to_id
-              then e.id = $(first_naming t.to_id)
-            when t.from_kind = 'session' and t.to_kind = 'role' then $(first_routed e t.to_id)
-          end, false) as caused,
-          case when t.from_kind = 'session' then 'the first event of its record published to the role'
-               when t.to_kind = 'role' then 'the event that first named the role'
-               else 'the receipt of an attempt the listener took against the session' end as cause,
+          coalesce(t.from_kind = 'session' and t.to_kind = 'role' and $(first_routed e t.to_id), false) as caused,
+          'the first event of its record published to the role' as cause,
           t.at >= e.created_at as timely,
           'no earlier than ' || coalesce(e.created_at::text, 'its event') as when_want
    from graph_tuples t
@@ -911,14 +885,10 @@ for attribute in visibility state project; do
              then 'copy'
          end
        when t.from_kind = 'role' then case when e.id = $(first_naming t.from_id) then 'outbox' end
-       when t.from_kind = 'page' and t.from_id like 'role/%' then
-         case when e.id = $(first_naming "substr(t.from_id, 6)") then 'outbox' end
-       when t.from_kind = 'page' then
-         case when $(taken_receipt e "substr(t.from_id, 9)") then 'outbox' end
      end as write) w
      where t.kind = '$attribute' and t.to_kind = 'value' and $run_nodes"
 done
-want_value G14 "no tuple of a kind this driver holds no rule for stands on this run's comments, sessions, roles and pages" 0 \
+want_value G14 "no tuple of a kind this driver holds no rule for stands on this run's comments, sessions and roles" 0 \
   "select count(*) || coalesce(': ' || string_agg(distinct t.from_kind || ' ' || t.kind, ', '), '')
    from graph_tuples t
    where $run_nodes and t.from_kind <> 'person'

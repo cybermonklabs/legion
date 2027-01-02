@@ -72,8 +72,10 @@ func WriteAgentNodes(t *testing.T, database *store.Store, person, role, session 
 	defer tx.Rollback(ctx)
 	at := time.Now().UTC()
 	who := model.Actor{Kind: "system", ID: "store-tuples-test"}
+	page := graphstore.RoleNode(role, who, at, graphstore.NoEvent)
+	page.Type, page.ID = graphstore.TypePage, graphstore.RolePageID(role)
 	nodes := []graphstore.Node{
-		graphstore.PageNode(graphstore.RolePageID(role), who, at, graphstore.NoEvent),
+		page,
 		graphstore.PersonNode(person, who, at, graphstore.NoEvent),
 		graphstore.RoleNode(role, who, at, graphstore.NoEvent),
 		graphstore.SessionNode(session, who, at, graphstore.NoEvent),

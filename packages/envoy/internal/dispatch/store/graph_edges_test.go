@@ -73,9 +73,9 @@ func TestGraphEdgesUnionsMentionsWithEveryStructuralRelation(t *testing.T) {
 	}
 	want := []graphEdgeRow{
 		{"message", ids.Message, "mentions", "issue", "CORE-2", true},
-		{"issue", "CORE-2", "child_of", "issue", "CORE-1", false},
-		{"issue", "CORE-2", "blocked_by", "issue", "CORE-1", false},
-		{"artifact", ids.Spec, "attached_to", "issue", "CORE-1", false},
+		{"issue", "CORE-2", "part_of", "issue", "CORE-1", false},
+		{"issue", "CORE-2", "needs", "issue", "CORE-1", false},
+		{"artifact", ids.Spec, "part_of", "issue", "CORE-1", false},
 		{"ask", ids.BlockAsk, "anchored_to", "artifact", "CORE-1/spec", false},
 		{"ask", ids.AnchoredAsk, "anchored_to", "artifact", "CORE-1/spec", false},
 		{"comment", ids.AnchoredComment, "anchored_to", "artifact", "CORE-1/spec", false},

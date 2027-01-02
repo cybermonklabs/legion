@@ -94,7 +94,6 @@ type legionBoardCard struct {
 	WaitingPlace     *int                `json:"waiting_place"`
 	Roles            []string            `json:"roles"`
 	BlockedBy        []string            `json:"blocked_by"`
-	Needs            []string            `json:"needs"`
 	WaitingOn        *legionBoardWait    `json:"waiting_on"`
 	SlotUse          *string             `json:"slot_use"`
 	Waiting          *legionBoardWaiting `json:"waiting"`
@@ -112,7 +111,6 @@ type legionBoardWaiting struct {
 	Reason    string     `json:"reason"`
 	Since     *time.Time `json:"since"`
 	BlockedBy []string   `json:"blocked_by"`
-	Needs     []string   `json:"needs"`
 }
 
 type legionBoardPopulation struct {
@@ -824,7 +822,9 @@ func (p *legionBoardPopulation) card(issue *legionBoardIssue, blockedBy []string
 	if wait, read := legion.ParseWait(issue.state.WaitingOn); read {
 		card.WaitingOn = boardWaitOf(wait)
 	}
-	model.NormalizeIssueDependencies(&card.BlockedBy, &card.Needs)
+	if card.BlockedBy == nil {
+		card.BlockedBy = []string{}
+	}
 	if !issue.state.PhaseSince.IsZero() {
 		since := issue.state.PhaseSince.UTC()
 		card.PhaseSince = &since
@@ -853,8 +853,7 @@ func cardWaiting(card *legionBoardCard, column string, blockerWithheld bool) *le
 		return nil
 	}
 	return &legionBoardWaiting{
-		Reason: waiting.Reason, Since: waiting.Since,
-		BlockedBy: waiting.BlockedBy, Needs: waiting.BlockedBy,
+		Reason: waiting.Reason, Since: waiting.Since, BlockedBy: waiting.BlockedBy,
 	}
 }
 

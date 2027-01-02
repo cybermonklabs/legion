@@ -2867,7 +2867,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v2/references?kind=child_of,blocked_by,part_of,followed_by,affects,depends_on,has_kind,triggered_by,constrained_by,prevented_by&limit=200&to=dispatch://DSP-1",
+          "path": "/api/v2/references?kind=part_of,needs,followed_by,affects,has_kind,triggered_by,constrained_by,prevented_by&limit=200&to=dispatch://DSP-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",

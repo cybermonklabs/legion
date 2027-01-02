@@ -169,14 +169,14 @@ func TestTheStoreCensusHoldsThisChildsKindsToAServerSeededDatabase(t *testing.T)
 
 func awaitRolePublished(t *testing.T, database *store.Store, role string) {
 	t.Helper()
-	testwait.Until(t, "the publisher to write the node and the page of the role "+role, func() (string, bool) {
+	testwait.Until(t, "the publisher to write the node of the role "+role, func() (string, bool) {
 		var held int
 		if err := database.Pool.QueryRow(context.Background(), `
-			select count(*) from graph_nodes where (kind = $1 and id = $2) or (kind = $3 and id = $4)
-		`, graphstore.KindRole, role, graphstore.KindPage, graphstore.RolePageID(role)).Scan(&held); err != nil {
-			t.Fatalf("read the role's node and page: %v", err)
+			select count(*) from graph_nodes where kind = $1 and id = $2
+		`, graphstore.KindRole, role).Scan(&held); err != nil {
+			t.Fatalf("read the role's node: %v", err)
 		}
-		return fmt.Sprintf("%d of the two", held), held == 2
+		return fmt.Sprintf("%d such nodes", held), held == 1
 	})
 }
 

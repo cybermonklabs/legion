@@ -132,6 +132,7 @@ var writtenAgainBy = map[string]string{
 	"20270102070300_priority_tuples_view.up.sql":            "the first forms read the old table or do nothing while its triggers run, and the later ones read the same rows in the graph",
 	"20270102070400_workflow_nodes_view.up.sql":             "the first forms read the old table or do nothing while its triggers run, and the later ones read the same rows in the graph",
 	"20270102070500_workflow_tuples_view.up.sql":            "the first forms read the old table or do nothing while its triggers run, and the later ones read the same rows in the graph",
+	"20270102030034_graph_edges_one_name.up.sql":            "the first form names four links as the builds before read them, and only a build that reads both names may run beside the later one",
 }
 
 // writtenForDirectPosts adds what the files of the direct posts write again, by the reason that they share.

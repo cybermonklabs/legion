@@ -307,7 +307,7 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 		{
 			Method: http.MethodPost, Pattern: "/api/v2/issues/{key}/artifacts",
 			Path:      map[string]string{"key": "issue"},
-			Relations: []string{"attached_to", "mentions"},
+			Relations: []string{"part_of", "mentions"},
 		},
 		{
 			Method: http.MethodPost, Pattern: "/api/v2/projects/{key}/artifacts",
@@ -334,7 +334,7 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 	}},
 	"dispatch_architecture_sync": {{
 		Method: http.MethodPost, Pattern: "/api/v2/projects/{key}/architecture-syncs",
-		Path: map[string]string{"key": "project"}, Relations: []string{"depends_on", "affects"},
+		Path: map[string]string{"key": "project"}, Relations: []string{"needs", "affects"},
 		Members: map[string]Member{"repo": {To: "repos", List: true}},
 	}},
 	// The phase is a member of the v2 body rather than a segment of the path, so the tool's own

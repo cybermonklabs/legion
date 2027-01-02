@@ -10,15 +10,6 @@
         "null"
       ]
     },
-    "needs": {
-      "items": {
-        "type": "string"
-      },
-      "type": [
-        "array",
-        "null"
-      ]
-    },
     "phase": {
       "type": "string"
     },
@@ -73,7 +64,6 @@
     "slot",
     "waiting_line",
     "blocked_by",
-    "needs",
     "waiting_on"
   ],
   "type": "object"

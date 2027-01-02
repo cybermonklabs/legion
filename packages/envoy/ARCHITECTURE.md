@@ -1303,9 +1303,12 @@ The six share one module, which pins their dependency versions, and one image; t
   Each other `gone`, `live` and `in_document` row is stored.
   For a block with no such rows of its own, its first `part_of` is the only record of them, so no change may delete or rewrite it.
 
-- A link of the reference graph that has two names (`blockwire.RenamedEdges`) is one link, and `graph_edges` may hold it under either, because builds that state the view either way run on one database.
-  `internal/dispatch/refs` tells such a link by its name and the kinds of its two ends, and gives every caller the older name.
-  `/api/v1` answers that name, and `/api/v2` answers the newer one to a request that names it and not the older one.
+- A link of the reference graph that has two names (`blockwire.RenamedEdges`) is one link, which `graph_edges` holds under the newer name.
+  A reply alone may stand there under either, so a reader takes both.
+  `internal/dispatch/refs` tells such a link by its name and the kinds of its two ends, and an `answers` also by the comment that it answers, and gives every caller the older name.
+  `/api/v1` answers that name, and `/api/v2` answers the newer one, except to a request that names the older one.
+  An `answers` keeps its older name on `/api/v2` too, where the request names no kind.
+  A reply to the first comment of a thread is a `replies_to` and no `answers` where a request names both or names no kind.
   This translation (`refs/edge_names.go`) goes once the routes of `/api/v1` are gone and `/api/v2` refuses the older names.
   A `block[]` attribute may share a name with the graph's own links only where the pairs of ends differ (`blockwire.NamesBlockEdges`).
 
