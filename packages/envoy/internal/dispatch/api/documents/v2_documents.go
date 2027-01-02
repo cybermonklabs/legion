@@ -308,8 +308,8 @@ const artifactCommentsV2Route = http.MethodGet + " /api/v2/artifacts/{id}/commen
 
 func (s *Server) artifactCommentsV2ETag(who model.Actor, artifactID string, basis conversationkit.CommentListBasis, query core.PageQuery, trees bool) string {
 	hash := sha256.New()
-	_, _ = fmt.Fprintf(hash, "version=v2\nartifact=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\nlimit=%d\noffset=%d\n",
-		artifactID, basis.Watermark, basis.RaisedBy, basis.Epoch, basis.Storage, basis.LastSeq, query.Limit, query.Offset)
+	_, _ = fmt.Fprintf(hash, "version=v2\nartifact=%s\nwatermark=%d\nraised_by=%d@%d\nstorage=%s\nlast_seq=%d\nowed=%s\nlimit=%d\noffset=%d\n",
+		artifactID, basis.Watermark, basis.RaisedBy, basis.Epoch, basis.Storage, basis.LastSeq, basis.Owed, query.Limit, query.Offset)
 	core.WriteReader(hash, who)
 	return s.ListETag(hash, trees)
 }
@@ -349,7 +349,7 @@ func (s *Server) createArtifactCommentV2(w http.ResponseWriter, r *http.Request,
 	if !ok {
 		return
 	}
-	conversationkit.Of(s.Server).ValidateAndWriteComment(w, r, owner, core.V2Body[core.CommentInput](r), recovery)
+	conversationkit.Of(s.Server).ValidateAndWriteComment(w, r, owner, core.V2Body[core.CommentInput](r), nil, recovery)
 }
 
 func (s *Server) editArtifactV2(w http.ResponseWriter, r *http.Request) {

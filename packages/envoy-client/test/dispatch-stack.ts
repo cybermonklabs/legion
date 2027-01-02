@@ -29,10 +29,26 @@ export const dispatchStackEnabled = LEGION_E2E_DISPATCH_STACK === "1";
 export interface DispatchStack {
   readonly url: string;
   readonly token: string;
+  readonly log: string;
   readDatabase<T>(read: (database: SQL) => Promise<T>): Promise<T>;
-  // Stops the server and starts the one that checkout builds on the same database, home and
-  // token, as a deploy does: the new server migrates the database as it starts. url then names it.
+  // Stops the first server and starts the one that checkout builds on the same database, home and
+  // token, as a deploy does: the new server migrates the database as it starts. url, log and
+  // stopFirst then name the new server.
   upgrade(checkout: string): Promise<void>;
+  startProcess(process: DispatchProcessOptions): Promise<DispatchProcess>;
+  stopFirst(): Promise<void>;
+  stop(): Promise<void>;
+}
+
+export interface DispatchProcessOptions {
+  readonly binary: string;
+  readonly identity?: DispatchIdentity;
+  readonly env?: Readonly<Record<string, string>>;
+}
+
+export interface DispatchProcess {
+  readonly url: string;
+  readonly log: string;
   stop(): Promise<void>;
 }
 
@@ -53,6 +69,7 @@ export interface DispatchStackOptions {
   readonly work: string;
   readonly identity?: DispatchIdentity;
   readonly binary?: string;
+  readonly webDist?: string;
   readonly checkout?: string;
   readonly server?: string;
   readonly buildEnv?: Readonly<Record<string, string>>;
@@ -116,6 +133,8 @@ function prebuiltServer(server: string): string {
 export async function startDispatchStack(options: DispatchStackOptions): Promise<DispatchStack> {
   const work = options.work;
   const root = options.checkout ?? path.resolve(import.meta.dir, "../../..");
+  const module = path.join(root, "packages", "envoy");
+  const webDist = options.webDist ?? path.join(root, "packages", "dispatch", "web", "dist");
   if (options.server !== undefined && options.buildEnv !== undefined) {
     throw new Error(
       "the Dispatch stack builds nothing when it is given a prebuilt server, so it takes no buildEnv"
@@ -134,16 +153,85 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
     }
     throw error;
   }
-  let child: Subprocess | undefined;
+  const token = fixtureSecret("dsp");
+  const children: Subprocess[] = [];
+  const stopChild = async (child: Subprocess): Promise<void> => {
+    const at = children.indexOf(child);
+    if (at === -1) return;
+    children.splice(at, 1);
+    await stopProcess(child, "SIGINT");
+  };
   const stop = async (): Promise<void> => {
     try {
-      if (child !== undefined) {
-        const stopping = child;
-        child = undefined;
-        await stopProcess(stopping, "SIGINT");
-      }
+      for (const child of [...children].reverse()) await stopChild(child);
     } finally {
       await database.drop();
+    }
+  };
+  const serve = async (
+    server: string,
+    directory: string,
+    identity: DispatchIdentity | undefined,
+    env: Readonly<Record<string, string>>,
+    // upgraded names the checkout that built server, where that is not root, and the file name
+    // of its log.
+    upgraded?: { readonly checkout: string; readonly log: string }
+  ): Promise<{ readonly child: Subprocess; readonly url: string; readonly log: string }> => {
+    const home = path.join(directory, "home");
+    mkdirSync(home, { recursive: true });
+    const log = path.join(directory, upgraded?.log ?? "dispatch.log");
+    const started = await startOnHeldPort(
+      "dispatch",
+      "DISPATCH_LISTEN_FD",
+      options.portChosen,
+      (port) => {
+        const settings = dispatchServerEnvironment({
+          path: SHELL_PATH,
+          home,
+          databaseUrl: database.url,
+          token,
+          port,
+          webDist:
+            upgraded === undefined
+              ? webDist
+              : path.join(upgraded.checkout, "packages", "dispatch", "web", "dist"),
+          identity,
+          natsUrl: options.natsUrl,
+        });
+        for (const [name, value] of Object.entries(env)) {
+          if (name in settings && name !== "DISPATCH_SERVER_URL") {
+            throw new Error(
+              `the Dispatch stack sets ${name} itself; a caller's env may not replace it`
+            );
+          }
+          settings[name] = value;
+        }
+        return {
+          command: [server],
+          cwd: upgraded === undefined ? module : path.join(upgraded.checkout, "packages", "envoy"),
+          env: settings,
+          log,
+        };
+      }
+    );
+    children.push(started.child);
+    const url = `http://127.0.0.1:${started.port}`;
+    await untilStopped(options.signal, () =>
+      untilServing("Dispatch", started.child, log, options.signal, async (signal) => {
+        const response = await fetch(`${url}/healthz`, {
+          signal: AbortSignal.any([signal, AbortSignal.timeout(2_000)]),
+        });
+        return response.ok;
+      })
+    );
+    return { child: started.child, url, log };
+  };
+  const withDatabase = async <T>(use: (connection: SQL) => Promise<T>): Promise<T> => {
+    const connection = new SQL(database.url);
+    try {
+      return await use(connection);
+    } finally {
+      await connection.close();
     }
   };
   try {
@@ -157,84 +245,42 @@ export async function startDispatchStack(options: DispatchStackOptions): Promise
         ...(options.signal === undefined ? {} : { signal: options.signal }),
       }));
     options.signal?.throwIfAborted();
-    const token = fixtureSecret("dsp");
-    const home = path.join(work, "home");
-    mkdirSync(home);
-    let url = "";
-    const launch = async (binary: string, checkout: string, log: string): Promise<void> => {
-      const started = await startOnHeldPort(
-        "dispatch",
-        "DISPATCH_LISTEN_FD",
-        options.portChosen,
-        (port) => {
-          const settings = dispatchServerEnvironment({
-            path: SHELL_PATH,
-            home,
-            databaseUrl: database.url,
-            token,
-            port,
-            webDist: path.join(checkout, "packages", "dispatch", "web", "dist"),
-            identity: options.identity,
-            natsUrl: options.natsUrl,
-          });
-          for (const [name, value] of Object.entries(options.env ?? {})) {
-            if (name in settings && name !== "DISPATCH_SERVER_URL") {
-              throw new Error(
-                `the Dispatch stack sets ${name} itself; a caller's env may not replace it`
-              );
-            }
-            settings[name] = value;
-          }
-          return {
-            command: [binary],
-            cwd: path.join(checkout, "packages", "envoy"),
-            env: settings,
-            log,
-          };
-        }
-      );
-      child = started.child;
-      const serving = `http://127.0.0.1:${started.port}`;
-      await untilStopped(options.signal, () =>
-        untilServing("Dispatch", started.child, log, options.signal, async (signal) => {
-          const response = await fetch(`${serving}/healthz`, {
-            signal: AbortSignal.any([signal, AbortSignal.timeout(2_000)]),
-          });
-          return response.ok;
-        })
-      );
-      url = serving;
-    };
-    await launch(server, root, path.join(work, "dispatch.log"));
-    const withDatabase = async <T>(use: (connection: SQL) => Promise<T>): Promise<T> => {
-      const connection = new SQL(database.url);
-      try {
-        return await use(connection);
-      } finally {
-        await connection.close();
-      }
-    };
+    let first = await serve(server, work, options.identity, options.env ?? {});
+    let processes = 0;
     let upgrades = 0;
     return {
       get url() {
-        return url;
+        return first.url;
       },
       token,
+      get log() {
+        return first.log;
+      },
       readDatabase: withDatabase,
       async upgrade(checkout: string): Promise<void> {
-        upgrades++;
+        upgrades += 1;
         const next = await buildDispatchServer({
           bin: path.join(work, `bin-${upgrades}`),
           checkout,
           ...(options.signal === undefined ? {} : { signal: options.signal }),
         });
-        if (child !== undefined) {
-          const stopping = child;
-          child = undefined;
-          await stopProcess(stopping, "SIGINT");
-        }
-        await launch(next, checkout, path.join(work, `dispatch-${upgrades}.log`));
+        await stopChild(first.child);
+        first = await serve(next, work, options.identity, options.env ?? {}, {
+          checkout,
+          log: `dispatch-${upgrades}.log`,
+        });
       },
+      async startProcess(added: DispatchProcessOptions): Promise<DispatchProcess> {
+        processes += 1;
+        const started = await serve(
+          prebuiltServer(added.binary),
+          path.join(work, `process-${processes}`),
+          added.identity ?? options.identity,
+          { ...options.env, ...added.env }
+        );
+        return { url: started.url, log: started.log, stop: () => stopChild(started.child) };
+      },
+      stopFirst: () => stopChild(first.child),
       stop,
     };
   } catch (error) {
