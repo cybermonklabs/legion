@@ -499,11 +499,8 @@ func (r *taskEndsFirstRead) importedEnds() *dispatch.TaskWorkflowImport {
 
 func (w *workflowRuntime) firstReadOfTaskEnds(ctx context.Context, tx pgx.Tx, issue string) (*taskEndsFirstRead, error) {
 	var read taskEndsFirstRead
-	var payload []byte
-	err := tx.QueryRow(ctx, `select p.processed_at, i.payload from processed_events p
-		left join task_workflow_imports i on i.issue = $3 and i.imported_at is not null and i.receipt is not null
-		where p.source = $1 and p.event_id = $2`,
-		taskEndsToldFromSource, w.dispatchProject, issue).Scan(&read.toldFrom, &payload)
+	err := tx.QueryRow(ctx, `select processed_at from processed_events where source = $1 and event_id = $2`,
+		taskEndsToldFromSource, w.dispatchProject).Scan(&read.toldFrom)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -513,6 +510,15 @@ func (w *workflowRuntime) firstReadOfTaskEnds(ctx context.Context, tx pgx.Tx, is
 	first, err := w.records.MarkProcessed(ctx, tx, taskEndsFirstReadSource, issue)
 	if err != nil || !first {
 		return nil, err
+	}
+	var payload []byte
+	err = tx.QueryRow(ctx, `select payload from task_workflow_imports
+		where issue = $1 and imported_at is not null and receipt is not null`, issue).Scan(&payload)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return &read, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("read the task import of %s: %w", issue, err)
 	}
 	if payload != nil {
 		read.imported = &dispatch.TaskWorkflowImport{}

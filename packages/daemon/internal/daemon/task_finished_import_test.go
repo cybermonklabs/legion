@@ -118,8 +118,9 @@ func importRefusal(issue string, input dispatch.TaskWorkflowImport) string {
 		}
 		receipt := a.Report
 		if a.Current || a.Decision != "pass" || receipt == nil || receipt.Status != report.Applied || receipt.Verdict != "pass" ||
-			receipt.ID == "" || receipt.Issue != issue || receipt.Run != a.ID || receipt.Launch == 0 {
-			return "result " + a.ID + " with no applied pass that names its issue, attempt and launch"
+			receipt.ID == "" || receipt.Issue != issue || receipt.Run != a.ID || receipt.Launch == 0 ||
+			receipt.HandoffID == "" && receipt.Body != "" {
+			return "result " + a.ID + " with no applied pass that names its issue, attempt and launch, or with a body and no handoff"
 		}
 		i := slices.IndexFunc(a.Launches, func(l dispatch.TaskImportLaunch) bool { return l.Number == receipt.Launch })
 		if i < 0 || a.Launches[i].Session != receipt.Session {
@@ -202,7 +203,7 @@ func importedEndsInput(issue string, legacy time.Time) dispatch.TaskWorkflowImpo
 			ID: importedEndsRun, Task: "work", TeamRun: importedEndsTeam, Result: true, StartedAt: &legacy, Decision: "pass",
 			Launches: []dispatch.TaskImportLaunch{launch},
 			Report: &report.Receipt{ID: uuid.NewString(), Issue: issue, Run: importedEndsRun, Launch: 1, Session: "legacy-tester",
-				Status: report.Applied, Facts: report.Facts{Summary: "The work passed its test.", Verdict: "pass", Body: "{}",
+				Status: report.Applied, Facts: report.Facts{Summary: "The work passed its test.", Verdict: "pass",
 					PullRequest: &report.ResultPullRequest{Repository: importedEndsRepo, Number: importedEndsPull}}},
 		}},
 		Stopped:                []string{"check"},
