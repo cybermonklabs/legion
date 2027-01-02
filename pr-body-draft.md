@@ -15,7 +15,7 @@
 - `TestTheWorkOfAWriteGrowsWithItsListsAlone`: no write of links reads more than its own links, also with statistics that are wrong or missing.
 - The largest document, 208,650 links, on the build cluster (one run with every step right, three for most of them): the job marks the text and builds it in its next round, 213 steps in 8.3 s, the longest 0.06 s. `dispatch migrate` builds it in 15.9 s. A comparison takes 6 to 14 s, and finds nothing after each of them. With a tenth of the links taken out it finds the text, and the repair in `backfills.md` mends it.
 - A save of a text that is still open builds it first. On the cluster, three runs each: 0.1 s for 2,500 links, 0.5 s for 10,000, 1.2 to 1.3 s for 25,000, 2.6 to 2.7 s for 50,000 and 5.8 to 6.4 s for 100,000. So about 55,000 links pass the limit of 3 s.
-- A save with the triggers from new to old and without them, on the cluster, one run each. With 25,740 links: a new issue 5.0 s and 2.0 s, a new comment 2.7 s and 1.3 s, every link of a comment edited 3.7 s and 1.8 s. With 208,650 links: 40.9 s and 13.6 s, 25.0 s and 11.0 s, 33.2 s and 14.6 s. An upload of a document of that size takes 1.0 s and 1.2 s, and the longest wait for its lock in the pass after it was 2.9 s.
+- What the triggers from new to old cost a save: see the table under "Verification". The longest statement of a save is the one that gives the links their event. For a new issue with 208,650 links it took 25.0 and 26.5 s of its limit of 150 s, for a comment 13.2 s of 30 s.
 
 **Not proven:**
 - No run on a copy of production's database.
@@ -24,3 +24,50 @@
 - The comparison of one text with 208,650 links that differs holds the lock of that text for 2.7 s. A larger one could pass the limit of 3 s.
 - A row of `block_refs` that names no node, which only a release from before the graph wrote, keeps none and has no fact. `text_links` holds the link, so this build lists it.
 - The trigger leaves `block_refs.to_types` empty. The build before reads it only in a row that names no node, which this release writes only for a block whose address is over 1,024 bytes, or whose node does not stand yet. After a rollback such a block's pointer to a block of a wrong type would be listed.
+- The key fill gets no case for the links. `text_links` holds no key of a project or an issue, so there is none to fill.
+
+## For the reviewer
+
+- **The slow save of a very large text is accepted** ([decision](dispatch://INFRA-10504/comment/b8f0f216-3051-4b8e-867f-4ec49cefa539)): the triggers stay as they are until the release that drops the old tables.
+- **The old names stay** in the old tables, the facts, `graph_ties` and the node registry. They are translated at two places alone: where `text_links` is read or written, and in the API.
+- **Lock order:** only the holder of a text's lock writes the facts of its links. So the trigger may write them before the event is appended.
+- **Two migrations run SQL from text.** Each of the five statements was read for `migrationsReadByHand`, and none writes a projected table.
+
+## Contract change census
+
+Searches: `git grep -nE 'ask_block|comment_block|lens_block'` and `git grep -nE '\b(refs|block_refs|comment_block_refs|ask_block_refs)\b'` over the whole repository.
+
+|Contract|Producer|Reader|
+|---|---|---|
+|`kind` of a part of a question, a part of a comment or a finding in the API: now `block`|the server's lists of links and node reads (`refs/text_links_names.go`)|`packages/dispatch/web/src/features/refs` takes both names; `packages/contracts` states the one name, and `dispatch-api-history-absent.ts` reads an older answer. No reader in `pi-envoy`, `pi-legion`, `claude-envoy`, `pi-shared` or the daemon names an old kind. An address keeps its form, so a request that names a node does not change|
+|`text_links`|each save (`refs/text_links_write.go`)|the lists and counts of links, `graph_ties`, `dispatch census --store`|
+|`refs`, `block_refs`, `comment_block_refs`, `ask_block_refs` and the facts of the links|the triggers `text_links_back_*` of `20270102080002`; for a part with a decision `20270102080003`|a server of the build before. This build reads none of the four tables|
+|`table_copies`, `table_copy_open`|`dispatch migrate`, the triggers, the daily comparison|the same; `/readyz` names `pass text-links-copy` until each text is built; an operator, as `backfills.md` says|
+|the lease `reference excerpt reconciliation`, `store.ConnectionsPerProcess` (140)|none: the loop is gone|`dispatchConnectionsPerPod` of the infra component changes with it|
+
+Rollout: `dispatch migrate` runs before the new servers serve, as in each release. No other order. A rollback is an image rollback: the build before reads the four tables, which the triggers keep right.
+
+## Verification
+
+**Saves with the triggers from new to old, and without them.** Measured at the server's API on the build cluster with an empty database beside them. "Rounds" are runs of the same save in turn with and without.
+
+|Save|Links|With|Without|Rounds|
+|---|---|---|---|---|
+|document, 1 of 100 links changed|100|34.1 ms (median)|32.5 ms|84 and 96 saves|
+|document, 50 of 100 links changed|100|88.6 ms (median)|63.6 ms|84 and 96 saves|
+|new comment|1,600|0.22 to 0.28 s|0.12 to 0.18 s|3|
+|every link of a comment edited|1,600|0.25 to 0.32 s|0.12 to 0.15 s|3|
+|new issue|7,500|1.6 to 1.7 s|0.7 s|3|
+|new comment|25,740|2.7 s|1.3 s|1|
+|every link of a comment edited|25,740|3.7 s|1.8 s|1|
+|new issue|25,740|5.0 s|2.0 s|1|
+|new comment|208,650|25.0 to 25.4 s|11.0 s|3 and 1|
+|every link of a comment edited|208,650|33.2 to 34.2 s|14.6 s|3 and 1|
+|new issue|208,650|40.9 to 45.4 s|13.6 s|3 and 1|
+|upload of a document|208,650|1.0 s|1.2 s|1|
+
+The index of an uploaded document runs in a pass after the save. The longest wait for the document's lock in that pass was 2.9 s.
+
+**Suites**, on the build cluster: SUITES
+
+Checks: `dispatch results --issue INFRA-10504` at HEAD.
