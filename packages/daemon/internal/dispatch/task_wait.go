@@ -12,11 +12,13 @@ import (
 
 const invalidAskCode = "INVALID_ASK"
 
-// EndReasonRefused reports Dispatch's refusal of a task wait end as an invalid ask. A Dispatch release
-// that predates an end reason refuses that reason so, and takes the same end with no reason.
-func EndReasonRefused(err error) bool {
+// EndReasonUnsupported reports the refusal a Dispatch release before the end reason writes for it. That
+// release checks the reason before it writes the end and refuses it with 400 INVALID_ASK and this exact
+// text, so the wait stands as it was. Any other refusal or failure is no such signal.
+func EndReasonUnsupported(err error, reason report.WaitEndReason) bool {
 	var refusal *Error
-	return errors.As(err, &refusal) && refusal.Status == http.StatusBadRequest && refusal.Code == invalidAskCode
+	return reason != "" && errors.As(err, &refusal) && refusal.Status == http.StatusBadRequest && refusal.Code == invalidAskCode &&
+		refusal.Message == fmt.Sprintf("end_reason %q is not deadline, matched, interrupted or agent_ended; leave it out when you do not know how the wait ended", reason)
 }
 
 type TaskWaitClient interface {

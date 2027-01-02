@@ -162,6 +162,7 @@ func retryEndsTheExactWait(t *testing.T, wakeErr error, status int, predates boo
 	authority.refuses = errors.New("dispatch: the end of the wait timed out")
 	if predates {
 		authority.unknown = report.WaitEndOperatorRetry
+		authority.refuses = &dispatch.Error{Status: http.StatusBadRequest, Code: "INVALID_ASK", Message: "the wait's proof is invalid"}
 	}
 	authority.mu.Unlock()
 	refused := h.operator(http.MethodPost, claims+"/retry", nil)

@@ -163,7 +163,7 @@ func (s *server) endRetriedTaskWaits(ctx context.Context, launch claim.TaskLaunc
 		}
 		end := report.TaskWaitEnd{TaskWaitProof: saved.TaskWaitProof(), EndReason: report.WaitEndOperatorRetry}
 		ended, err := client.EndTaskWait(ctx, launch.Issue, wait.ID, end)
-		if dispatch.EndReasonRefused(err) {
+		if dispatch.EndReasonUnsupported(err, end.EndReason) {
 			s.log.Warn("Dispatch refused the operator_retry end reason and probably predates it; the wait ends with no reason stored",
 				"issue", launch.Issue, "attempt", launch.Attempt, "launch", launch.Launch, "wait", wait.ID, "refusal", err.Error())
 			end.EndReason = ""
