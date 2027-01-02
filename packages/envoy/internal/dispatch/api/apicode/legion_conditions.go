@@ -110,8 +110,11 @@ var (
 	StepInputInvalid       = Condition{"step input invalid"}
 	StepOfAnotherIssue     = Condition{"step of another issue"}
 	StepWriterNotTheDaemon = Condition{"step or plan written by another than the project's daemon"}
-	PlanInputInvalid       = Condition{"plan input invalid"}
-	PlanOfAnotherIssue     = Condition{"plan of another issue"}
+	// DesignGateWriterNotTheDaemon is the documents of a design gate written by any caller but the
+	// Legion daemon of the issue's project.
+	DesignGateWriterNotTheDaemon = Condition{"design gates written by another than the project's daemon"}
+	PlanInputInvalid             = Condition{"plan input invalid"}
+	PlanOfAnotherIssue           = Condition{"plan of another issue"}
 )
 
 var (
