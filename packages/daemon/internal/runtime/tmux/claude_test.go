@@ -330,7 +330,7 @@ func TestClaudeModelKeyCommandReachesARealTmuxPaneOnLaunchAndResume(t *testing.T
 	counterWord := shellprefix.Literal(counter)
 	const marker = "synthetic-tmux-model-credential-"
 	keyCommand := "n=0\nif [ -f " + counterWord + " ]; then n=$(cat " + counterWord + "); fi\n" +
-		"n=$((n+1))\nprintf '" + marker + "%s\\n' \"$n\"\nprintf '%s\\n' \"$n\" > " + counterWord + "\n"
+		"n=$((n+1))\nprintf '" + marker + "%s\\n' 0\nprintf '%s\\n' \"$n\" > " + counterWord + "\n"
 	spec.Secrets[runtime.ClaudeModelKeyCommandSecret] = keyCommand
 	ctx := testwait.Context(t)
 	start, err := r.rt.Spawn(ctx, spec)
