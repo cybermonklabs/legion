@@ -301,13 +301,13 @@ func (w *Writer) drainIssues(ctx context.Context, lease *pgxpool.Conn) (bool, er
 	if err != nil {
 		return false, err
 	}
+	if err := w.settleMarks(ctx, lease, works); err != nil {
+		return false, err
+	}
 	for _, repo := range w.repos() {
 		if err := w.publishRepo(ctx, lease, repo, plans, byIssue); err != nil {
 			return false, err
 		}
-	}
-	if err := w.settleMarks(ctx, lease, works); err != nil {
-		return false, err
 	}
 	return len(marks) == marksPerRound, nil
 }
