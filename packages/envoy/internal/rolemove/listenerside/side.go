@@ -143,7 +143,8 @@ func (s *Side) read(ctx context.Context, request rolemove.ReadRequest) (read rol
 		s.log.takeovers = false
 	}
 	q.takeovers = s.takeovers
-	if err := s.confirmations(ctx, q); err != nil {
+	waiting := s.log.waiting(q)
+	if err := s.confirmations(ctx, waiting); err != nil {
 		return read, err
 	}
 	for number := range logStores() {
@@ -158,7 +159,7 @@ func (s *Side) read(ctx context.Context, request rolemove.ReadRequest) (read rol
 	}
 	read.Cutoffs = append(read.Cutoffs, cutoffRead(rolemove.Store{Kind: rolemove.StoreClaims}, holders))
 	read.Lanes, read.Gaps = s.log.lanes(q)
-	owed, unknown := s.log.unread(q)
+	owed, unknown := s.log.unread(q, waiting)
 	if err := s.log.hold(ctx, owed); err != nil {
 		return read, err
 	}
@@ -216,22 +217,22 @@ func (s *Side) passedOver(ctx context.Context, q question, positions []rolemove.
 	return gaps, nil
 }
 
-func (s *Side) confirmations(ctx context.Context, q question) error {
+func (s *Side) confirmations(ctx context.Context, waiting []*mail) error {
 	sessions := map[string][]*mail{}
-	for _, m := range s.log.waiting(q) {
+	for _, m := range waiting {
 		if m.session != "" && !m.read {
 			sessions[m.session] = append(sessions[m.session], m)
 		}
 	}
 	reads, ctx := errgroup.WithContext(ctx)
 	reads.SetLimit(atOnce)
-	for name, waiting := range sessions {
+	for name, unread := range sessions {
 		reads.Go(func() error {
 			floor, known, err := s.bus.SessionReadFloorAsItStands(ctx, name)
 			if err != nil {
 				return fmt.Errorf("read how far session %s has read: %w", name, err)
 			}
-			for _, m := range waiting {
+			for _, m := range unread {
 				m.read = known && m.seq <= floor
 			}
 			return nil

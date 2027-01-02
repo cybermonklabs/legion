@@ -185,13 +185,18 @@ func (q question) asks(role rolelease.Role) bool {
 }
 
 func (l *logRead) waiting(q question) []*mail {
-	return slices.Collect(func(yield func(*mail) bool) {
-		for _, m := range l.mail {
-			if q.asks(m.role) && !q.place.Done(m.seq, m.at, m.msgID) && (m.read || !m.carriedBy(q.takeovers)) && !yield(m) {
-				return
-			}
+	waiting, asked := make([]*mail, 0, len(l.mail)), map[rolelease.Role]bool{}
+	for _, m := range l.mail {
+		asks, known := asked[m.role]
+		if !known {
+			asks = q.asks(m.role)
+			asked[m.role] = asks
 		}
-	})
+		if asks && !q.place.Done(m.seq, m.at, m.msgID) && (m.read || !m.carriedBy(q.takeovers)) {
+			waiting = append(waiting, m)
+		}
+	}
+	return waiting
 }
 
 type judged struct {
@@ -200,8 +205,7 @@ type judged struct {
 	notice bus.NoticeIdentity
 }
 
-func (l *logRead) unread(q question) (owed []judged, unknown []string) {
-	waiting := l.waiting(q)
+func (l *logRead) unread(q question, waiting []*mail) (owed []judged, unknown []string) {
 	byID, byEvent := map[string][]*mail{}, map[string][]*mail{}
 	for _, m := range waiting {
 		if m.read {
@@ -220,11 +224,13 @@ func (l *logRead) unread(q question) (owed []judged, unknown []string) {
 	}
 	done := map[*mail]bool{}
 	for _, m := range waiting {
-		if !m.read {
+		if !m.read || len(owed) == 0 {
 			continue
 		}
-		for _, other := range slices.Concat(byID[m.id], byEvent[m.event]) {
-			done[other] = done[other] || m.same(other)
+		for _, twins := range [][]*mail{byID[m.id], byEvent[m.event]} {
+			for _, other := range twins {
+				done[other] = done[other] || m.same(other)
+			}
 		}
 	}
 	owed = slices.DeleteFunc(owed, func(m judged) bool { return done[m.mail] })
