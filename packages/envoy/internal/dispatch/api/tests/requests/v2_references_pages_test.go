@@ -11,18 +11,18 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 func TestTheReferenceSummaryAdmitsTheReadersOfTheReferencesRead(t *testing.T) {
 	t.Parallel()
 	declared := map[string]core.ApiRouteForTest{}
-	for _, route := range api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}}) {
+	for _, route := range apptest.Table(false) {
 		declared[route.Method+" "+route.Pattern] = route
 	}
 	list, listed := declared["GET /api/v2/issues/{key}/references"]

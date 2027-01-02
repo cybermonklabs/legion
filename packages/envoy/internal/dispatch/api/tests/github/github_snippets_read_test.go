@@ -13,10 +13,10 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/contracts"
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 )
 
 type snippetAtBothAddresses struct {
@@ -189,7 +189,7 @@ func TestTheSnippetReadsDeclareEachQueryKeyThatTheyRefuseARequestWithout(t *test
 		"/api/v2/repositories/{owner}/{repo}/snippet": ofRepository,
 		"/api/v2/snippets": apitest.SnippetsTarget(apitest.SnippetRepository, apitest.SnippetCommit, "main.go", 10, 12),
 	}
-	routes := api.ServerRoutesForTest(testserver.DirectServer(rig.Deps))
+	routes := apptest.Table(false)
 	for pattern, target := range targets {
 		t.Run(pattern, func(t *testing.T) {
 			at := slices.IndexFunc(routes, func(route core.ApiRoute) bool { return route.Method == http.MethodGet && route.Pattern == pattern })

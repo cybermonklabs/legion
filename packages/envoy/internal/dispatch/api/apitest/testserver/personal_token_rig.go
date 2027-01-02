@@ -45,7 +45,7 @@ func (rig PersonalTokenRig) On(t *testing.T, database *store.Store) http.Handler
 	t.Helper()
 	deps := rig.Deps
 	deps.Store, deps.Requests = database, database
-	return routesUnderViewer(t, rig.Served, DirectServer(deps), rig.Handler, nil, func(route core.ApiRoute) bool {
+	return routesUnderViewer(t, rig.Served, ComposedServer(deps), rig.Handler, nil, func(route core.ApiRoute) bool {
 		return slices.Contains(personalTokenPatterns, route.Pattern)
 	})
 }
