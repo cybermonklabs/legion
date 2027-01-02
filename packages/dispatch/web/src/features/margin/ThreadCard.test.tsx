@@ -38,7 +38,7 @@ import {
   stopSend,
 } from "../../__tests__/stop-late-write";
 import { ApiError, api, commentBodyRequest } from "../../api/client";
-import { issueQuery } from "../../api/queries";
+import { issueQuery, whoAmIQuery } from "../../api/queries";
 import type { Comment, DisplayTree, IssueDetails } from "../../api/types";
 import { TurnFirstScreen } from "../../components/turn-first-screen";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
@@ -1531,6 +1531,54 @@ test.each(WITHOUT_ACCEPT)(
     }
   }
 );
+
+test.each([
+  ["accept", "Not saved.", 0],
+  ["reject", "Not saved. Retry sends it again.", 1],
+] as const)("on a closed issue a refused %s says: %s", (kind, said, retries) => {
+  openWithSentences(root);
+  const view = renderCard(suggestionThread(), {
+    actionFailure: {
+      id: "root-1",
+      kind,
+      message: "Not saved. Retry sends it again.",
+      messageWithoutRetry: kind === "accept" ? "Not saved." : undefined,
+      retryable: true,
+    },
+    isClosed: true,
+  });
+  try {
+    expect(screen.queryByRole("button", ACCEPT)).toBeNull();
+    expect(screen.getByText(said)).toBeVisible();
+    expect(screen.queryAllByRole("button", { name: "Retry" })).toHaveLength(retries);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("for a reader of the newer issue page, the link to a project's document names no conversation", () => {
+  const choice = userPreferenceStorageKey("alice", "issue.page");
+  window.localStorage.setItem(choice, "outline");
+  const queryClient = newQueryClient();
+  queryClient.setQueryData(whoAmIQuery().queryKey, {
+    event_head: "0",
+    kind: "user",
+    login: "alice",
+  });
+  const view = renderCard(
+    suggestionThread({ issue_key: null }),
+    { owner: { artifactId: "artifact-1", kind: "document", project: "CORE", slug: "notes" } },
+    queryClient
+  );
+  try {
+    expect(screen.getByRole("link", IN_DOCUMENT).getAttribute("href")).toBe(
+      "/projects/CORE/documents/notes?comment=root-1"
+    );
+  } finally {
+    view.unmount();
+    window.localStorage.removeItem(choice);
+  }
+});
 
 function QueuedCards({ ids }: { ids: readonly string[] }): ReactNode {
   const queue = useCommentActionQueue({ comments: undefined });

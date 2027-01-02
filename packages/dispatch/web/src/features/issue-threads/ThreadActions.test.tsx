@@ -44,6 +44,7 @@ const ROOT = READ.comment;
 const THREAD = { kind: "comment", thread_id: ROOT.id } as MyReplyRow;
 const RETRY_READ = "Retry loading this thread";
 const RETRY_RESOLVE = "Retry resolving the thread";
+const RETRY_ACCEPT = "Retry accepting the suggestion";
 const NOT_REFRESHED = "Could not refresh this thread. Showing what was last loaded.";
 const ANCHORED = {
   ...ROOT,
@@ -545,12 +546,40 @@ test("a read that shows what a stopped Accept left open takes its line away, and
     await stopTheLateWrite(client);
   });
   expect(screen.getByRole("alert")).toHaveTextContent("may have been saved");
-  const retry = screen.getByRole("button", { name: "Retry accepting the suggestion" });
+  const retry = screen.getByRole("button", { name: RETRY_ACCEPT });
   act(() => retry.focus());
   expect(read).toHaveBeenCalledTimes(1);
   await act(async () => reread.resolve({ ...READ, comment: REJECTED }));
   await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
   expect(turn).toHaveFocus();
+});
+
+test("while the thread's read fails, a stopped Accept keeps its words and offers no Retry, and a good read brings Accept and its Retry back", async () => {
+  const client = seeded(ANCHORED, { closed_at: null });
+  const read = spyOn(api, "getComment").mockRejectedValue(new ApiError(503, { error: "down" }));
+  spyOn(api, "acceptComment").mockRejectedValue(
+    new NetworkError(`/api/v1/comments/${ROOT.id}/accept`, new TypeError("Failed to fetch"))
+  );
+  openWithSentences(ANCHORED);
+  drawPane(client);
+  const accept = await screen.findByRole("button", { name: "Accept suggestion" });
+  await onFakeClock(async () => {
+    await userOnFakeClock().click(accept);
+    await stopTheLateWrite(client);
+  });
+  const offered = () =>
+    ["Accept suggestion", RETRY_ACCEPT, RETRY_READ].map(
+      (name) => screen.queryByRole("button", { name }) !== null
+    );
+  const words = () => document.querySelector("[data-inbox-turn-refusal] [role=alert]")?.textContent;
+  await waitFor(() => expect(offered()).toEqual([false, false, true]));
+  expect(words()).toContain("may have been saved");
+  expect(words()).not.toContain("Retry");
+
+  read.mockResolvedValue({ ...READ, comment: ANCHORED });
+  await readAgain(client);
+  await waitFor(() => expect(offered()).toEqual([true, true, false]));
+  expect(words()).toContain("may have been saved");
 });
 
 const paneFocus = () => {
@@ -1205,7 +1234,7 @@ test("an Accept pressed by keyboard that fails after its sentence went leaves th
     expect(accept?.isConnected).toBe(false);
     expect(document.activeElement === turn).toBe(true);
     expect(screen.getByRole("alert")).toHaveTextContent("Not your thread.");
-    expect(screen.queryByRole("button", { name: "Retry accepting the suggestion" })).toBeNull();
+    expect(screen.queryByRole("button", { name: RETRY_ACCEPT })).toBeNull();
 
     act(() => screen.getByRole("button", { name: "Discard" }).focus());
     await user.keyboard("{Enter}");

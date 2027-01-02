@@ -465,11 +465,11 @@ export function ThreadCard({
   const proseHasWords = showProsePreview && (rootDeleted !== null || !proseIsWordless);
   const terminalSuggestion = rootSuggestion !== null && rootSuggestion.accepted !== null;
   const pending = pendingAction !== undefined;
-  const offer = useOfferedActions(root, actionFailure, pendingAction);
-  const offered = isClosed ? [] : offer.actions;
+  const offer = useOfferedActions(root, actionFailure, pendingAction, !isClosed);
+  const offered = offer.actions;
   const sentenceId = useId();
   const sentence =
-    isClosed || rootSuggestion === null || offer.sentence === undefined ? null : (
+    rootSuggestion === null || offer.sentence === undefined ? null : (
       <SuggestionSentence
         firstText={!expanded && !proseHasWords}
         id={sentenceId}
@@ -485,7 +485,7 @@ export function ThreadCard({
         : Boolean(root.anchor?.quote.trim() || rootSuggestion.replace_with.trim())));
   const foldedWords = proseHasWords || showSuggestionDiff;
   const documentLink =
-    showDocumentLink && offered.includes("reject") && !offered.includes("accept") ? (
+    showDocumentLink && offer.acceptInDocument ? (
       <SuggestionDocumentLink comment={root} owner={owner} />
     ) : null;
   const resolutionLabel =

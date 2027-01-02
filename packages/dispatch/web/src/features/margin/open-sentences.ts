@@ -6,8 +6,10 @@ export interface MarkedSentence {
   readonly kind: "replace" | "delete" | "insert";
   readonly before: string;
   readonly marked: string;
+  readonly quoted: string;
   readonly after: string;
   readonly atBlockEdge?: true;
+  readonly inCodeBlock?: true;
 }
 
 interface OpenSentence extends MarkedSentence {
@@ -54,8 +56,10 @@ function sameSentence(one: OpenSentence, other: OpenSentence): boolean {
     one.kind === other.kind &&
     one.before === other.before &&
     one.marked === other.marked &&
+    one.quoted === other.quoted &&
     one.after === other.after &&
-    one.atBlockEdge === other.atBlockEdge
+    one.atBlockEdge === other.atBlockEdge &&
+    one.inCodeBlock === other.inCodeBlock
   );
 }
 
@@ -89,10 +93,5 @@ export function mayAccept(
   { anchor }: Pick<Comment, "anchor">,
   open: OpenSentence | undefined
 ): boolean {
-  if (open?.connected !== true || anchor === null) return false;
-  return withSingleSpaces(open.marked) === withSingleSpaces(anchor.quote);
-}
-
-function withSingleSpaces(text: string): string {
-  return text.replace(/\s+/g, " ");
+  return open?.connected === true && open.quoted === anchor?.quote;
 }

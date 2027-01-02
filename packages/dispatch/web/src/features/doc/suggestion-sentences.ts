@@ -3,17 +3,20 @@ import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import type { MarkedSentence } from "../margin/open-sentences";
 
 interface Stretch {
+  readonly block: ProseMirrorNode | null;
   readonly kind: MarkedSentence["kind"];
   readonly cell: number;
   readonly from: number;
   readonly starts: boolean;
   ends: boolean;
   to: number;
+  quoted: string;
   passed: number;
   torn: boolean;
 }
 
 const sentences = new Intl.Segmenter("en", { granularity: "sentence" });
+const isCodeBlock = (node: ProseMirrorNode | null) => node?.type.name === "code_block";
 const ENDS_A_WORD = /\s$|[。．！？｡]\p{P}*$/u;
 
 export function suggestionSentences(doc: ProseMirrorNode): ReadonlyMap<string, MarkedSentence> {
@@ -25,6 +28,7 @@ export function suggestionSentences(doc: ProseMirrorNode): ReadonlyMap<string, M
     codeMasked += code ? part.replace(/[^\w\n]/g, "x") : part;
   };
   let passed = 0;
+  let textEnd = -1;
   let cell = { end: 0, pos: -1 };
   doc.descendants((node, pos, parent, index) => {
     if (/cell$/.test(node.type.spec.tableRole ?? "")) cell = { end: pos + node.nodeSize, pos };
@@ -35,30 +39,32 @@ export function suggestionSentences(doc: ProseMirrorNode): ReadonlyMap<string, M
       const from = text.length;
       add(node.text ?? "", parent?.type.spec.code || node.marks.some(({ type }) => type.spec.code));
       const inCell = pos < cell.end ? cell.pos : -1;
-      const starts = index === 0 && !parent?.type.spec.code;
-      const ends = index + 1 === parent?.childCount && !parent.type.spec.code;
       for (const { attrs, type } of node.marks) {
         if (type.name !== "proofSuggestion" || typeof attrs.id !== "string") continue;
         const stretch = stretches.get(attrs.id);
         if (stretch === undefined) {
           stretches.set(attrs.id, {
             kind: attrs.kind,
+            block: parent,
             cell: inCell,
             from,
-            starts,
-            ends,
+            starts: index === 0,
+            ends: endsBlock(parent, index, isCodeBlock(parent)),
             to: text.length,
+            quoted: node.text ?? "",
             passed: passed + node.nodeSize,
             torn: false,
           });
           continue;
         }
         stretch.torn ||= stretch.passed !== passed || stretch.cell !== inCell;
-        stretch.ends = ends;
+        stretch.ends = endsBlock(parent, index, parent === stretch.block && isCodeBlock(parent));
         stretch.to = text.length;
+        stretch.quoted += `${textEnd === pos ? "" : " "}${node.text}`;
         stretch.passed = passed + node.nodeSize;
       }
       passed += node.nodeSize;
+      textEnd = pos + node.nodeSize;
     } else if (node.isLeaf && !node.isTextblock) {
       passed += 1;
       if (node.type.name === "html") add(String(node.attrs.value).replace(/\s+/g, " "), true);
@@ -66,18 +72,32 @@ export function suggestionSentences(doc: ProseMirrorNode): ReadonlyMap<string, M
     return true;
   });
   const found = new Map<string, MarkedSentence>();
-  for (const [id, { ends, from, kind, starts, to, torn }] of stretches) {
+  for (const [id, { block, ends, from, kind, quoted, starts, to, torn }] of stretches) {
     if (torn) continue;
     const around = sentencesAround(codeMasked, from, to);
+    const inCodeBlock = isCodeBlock(block);
     found.set(id, {
       kind,
       before: text.slice(around.from, from).trimStart(),
       marked: text.slice(from, to),
+      quoted: quoted.replace(/\r\n?/g, "\n"),
       after: text.slice(to, around.to).trimEnd(),
-      ...(starts || ends ? { atBlockEdge: true } : undefined),
+      ...(ends || (starts && !inCodeBlock) ? { atBlockEdge: true } : undefined),
+      ...(inCodeBlock ? { inCodeBlock } : undefined),
     });
   }
   return found;
+}
+
+function endsBlock(
+  block: ProseMirrorNode | null,
+  index: number,
+  orBeforeLineBreaks: boolean
+): boolean {
+  for (let next = index + 1; next < (block?.childCount ?? 0); next += 1) {
+    if (!orBeforeLineBreaks || /[^\n]/.test(block?.child(next).text ?? "")) return false;
+  }
+  return true;
 }
 
 function sentencesAround(text: string, from: number, to: number): { from: number; to: number } {

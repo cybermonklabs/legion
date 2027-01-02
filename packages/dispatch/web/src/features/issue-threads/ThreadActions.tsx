@@ -59,8 +59,6 @@ const ACTION_BUTTONS: Record<
   resolve: { children: "Resolve" },
 };
 
-const NO_ACTIONS: readonly CommentAction[] = [];
-
 const RETRY_NAMES: Record<CommentAction, string> = {
   accept: "Retry accepting the suggestion",
   reject: "Retry rejecting the suggestion",
@@ -166,17 +164,17 @@ function RefusedAct({
 }
 
 interface OpenedThread {
-  readonly closed: boolean;
+  readonly actable: boolean;
   readonly failure: CommentActionFailure | undefined;
   readonly pending: PendingAction | undefined;
   readonly sentenceId: string;
-  readonly unread: boolean;
 }
 
 const turnAround = (box: HTMLElement | null) =>
   box?.closest<HTMLElement>("[data-inbox-thread-turn]");
 
 function ThreadActs({
+  actable,
   box,
   controlLeft,
   failure,
@@ -187,8 +185,7 @@ function ThreadActs({
   refusalShown,
   root,
   sentenceId,
-  unread,
-}: Omit<OpenedThread, "closed"> & {
+}: OpenedThread & {
   readonly box: RefObject<HTMLElement | null>;
   readonly controlLeft: RefCallback<HTMLElement>;
   readonly onAct: (kind: CommentAction) => void;
@@ -197,8 +194,8 @@ function ThreadActs({
   readonly refusalShown: boolean;
   readonly root: Comment;
 }): ReactNode {
-  const offer = useOfferedActions(root, failure, pending);
-  const actions = unread ? NO_ACTIONS : offer.actions;
+  const offer = useOfferedActions(root, failure, pending, actable);
+  const { actions } = offer;
   const decisions = useRef<HTMLSpanElement>(null);
   useFocusLossOwner(decisions, () => {
     const turn = turnAround(box.current);
@@ -263,16 +260,15 @@ function ThreadActs({
 }
 
 function OpenedSuggestion({
-  closed,
+  actable,
   comment,
   failure,
   issueKey,
   pending,
   sentenceId,
-  unread,
 }: OpenedThread & { readonly comment: CommentWithTrees; readonly issueKey: string }): ReactNode {
-  const { actions, sentence } = useOfferedActions(comment, failure, pending);
-  if (closed || unread || comment.suggestion === null) return <TurnSuggestion comment={comment} />;
+  const { acceptInDocument, sentence } = useOfferedActions(comment, failure, pending, actable);
+  if (comment.suggestion === null) return null;
   if (sentence !== undefined) {
     return (
       <div className="mt-2" data-inbox-thread-suggestion="">
@@ -283,7 +279,7 @@ function OpenedSuggestion({
   return (
     <>
       <TurnSuggestion comment={comment} />
-      {actions.includes("reject") && !actions.includes("accept") ? (
+      {acceptInDocument ? (
         <div className="mt-2 empty:hidden">
           <SuggestionDocumentLink comment={comment} owner={{ key: issueKey, kind: "issue" }} />
         </div>
@@ -334,7 +330,7 @@ export function useThreadActions(
   const failure = root === undefined ? undefined : queue.actionFailures.get(root.id);
   const [discarded, setDiscarded] = useState<CommentActionFailure>();
   const opened = useMemo(
-    () => ({ closed, failure, pending, sentenceId, unread }),
+    () => ({ actable: !closed && !unread, failure, pending, sentenceId }),
     [closed, failure, pending, sentenceId, unread]
   );
   const acts = useCallback(
@@ -343,7 +339,7 @@ export function useThreadActions(
       return (
         <span className="contents" ref={box}>
           <CardPin onPin={togglePin} pinned={pinned} />
-          {root === undefined || opened.closed || turn.id !== root.id ? null : (
+          {root === undefined || closed || turn.id !== root.id ? null : (
             <ThreadActs
               {...opened}
               box={box}
@@ -359,7 +355,7 @@ export function useThreadActions(
         </span>
       );
     },
-    [controlLeft, discarded, opened, pinId, pinned, root, thread?.thread_id, togglePin]
+    [closed, controlLeft, discarded, opened, pinId, pinned, root, thread?.thread_id, togglePin]
   );
   const suggestion = useCallback(
     (comment: CommentWithTrees): ReactNode => (

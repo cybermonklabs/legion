@@ -49,6 +49,7 @@ function report(
       before: "It reads ",
       kind: mark ?? "replace",
       marked: marked ?? anchor.quote,
+      quoted: marked ?? anchor.quote,
     });
   }
   const artifact = suggestions[0]?.anchor?.artifact_id ?? "";

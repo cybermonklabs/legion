@@ -31,9 +31,8 @@ function characterCode(character: string): string {
 }
 
 function Unseen({ text }: { readonly text: string }): ReactNode {
-  const shown = withoutLineBreaks(text);
-  if (shown === "") return <span className="sr-only">white space</span>;
-  return [...shown.matchAll(/ +|[^ ]/gu)].map(({ 0: run, index: at }) => (
+  if (text === "") return <span className="sr-only">white space</span>;
+  return [...text.matchAll(/ +|[^ ]/gu)].map(({ 0: run, index: at }) => (
     <Fragment key={at}>
       {at === 0 ? null : " "}
       {run.startsWith(" ") ? (
@@ -49,10 +48,11 @@ function Unseen({ text }: { readonly text: string }): ReactNode {
 }
 
 function newWords(
-  { atBlockEdge, kind, marked }: MarkedSentence,
+  { atBlockEdge, inCodeBlock, kind, marked }: MarkedSentence,
   { replace_with }: Suggestion
 ): string {
   if (kind === "insert") return marked;
+  if (inCodeBlock) return atBlockEdge ? replace_with.replace(/\n+$/, "") : replace_with;
   if (/[^ \t\n]/.test(replace_with)) return replace_with;
   return atBlockEdge ? "" : withoutLineBreaks(replace_with);
 }
@@ -69,11 +69,12 @@ export function SuggestionSentence({
   readonly suggestion: Suggestion;
 }): ReactNode {
   const { elementtiming } = useTurnFirstScreen();
-  const { after, before, kind, marked } = sentence;
+  const { after, before, inCodeBlock, kind, marked } = sentence;
   const comes = newWords(sentence, suggestion);
+  const written = (text: string) => (inCodeBlock ? text : withoutLineBreaks(text));
   return (
     <span
-      className={`block font-sans text-sm wrap-anywhere ${textPrimaryOnSurface}`}
+      className={`block font-sans text-sm wrap-anywhere ${inCodeBlock ? "whitespace-pre-wrap" : ""} ${textPrimaryOnSurface}`}
       id={id}
       {...{ elementtiming: firstText ? elementtiming : undefined }}
     >
@@ -82,7 +83,7 @@ export function SuggestionSentence({
         <>
           <span className="sr-only">removed </span>
           <del className={`${suggestionRemovedBg} ${suggestionRemovedText}`}>
-            {UNSEEN.test(marked) ? <Unseen text={marked} /> : marked}
+            {UNSEEN.test(marked) ? <Unseen text={written(marked)} /> : marked}
           </del>
           {comes === "" ? null : " "}
         </>
@@ -92,7 +93,7 @@ export function SuggestionSentence({
           <span className="sr-only">added </span>
           <ins className={`${suggestionAddedBg} ${suggestionAddedText}`}>
             {UNSEEN.test(comes) ? (
-              <Unseen text={comes} />
+              <Unseen text={written(comes)} />
             ) : (
               <ReferenceHostIs host="diff">
                 <MarkdownBody
@@ -141,7 +142,10 @@ export function SuggestionDocumentLink({
         : documentAddress(item, issue.data?.artifacts);
   if (open || address === undefined) return null;
   return (
-    <Link className={className} to={page === "outline" ? inConversationTree(address) : address}>
+    <Link
+      className={className}
+      to={owner.kind === "issue" && page === "outline" ? inConversationTree(address) : address}
+    >
       {OPEN_IN_DOCUMENT}
     </Link>
   );

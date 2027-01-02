@@ -9,6 +9,7 @@ const open = (kind: MarkedSentence["kind"], marked: string): MarkedSentence => (
   before: "The deploy runs on ",
   kind,
   marked,
+  quoted: marked,
 });
 
 function drawn(sentence: MarkedSentence, replaceWith: string) {
@@ -143,6 +144,39 @@ test.each([
   "at the edge of a block, where the accept drops a space, the card of the new text %j reads %j",
   (replaceWith, text) => {
     expect(drawn({ ...open("replace", "Friday"), atBlockEdge: true }, replaceWith).text).toBe(text);
+  }
+);
+
+test.each([
+  ["init", "__init__", "removed init added __init__"],
+  ["\n", "", "removed U+000A"],
+  ["  ", "\n", "removed ␣␣white space added U+000A"],
+  ["\n  ", " ", "removed U+000A ␣␣white space added ␣white space"],
+  ["one", "one\ntwo", "removed one added one\ntwo"],
+])(
+  "in a code block the accept writes each character, and the mark %j with the new text %j reads: %s",
+  (marked, replaceWith, change) => {
+    const sentence = {
+      ...open(replaceWith === "" ? "delete" : "replace", marked),
+      inCodeBlock: true,
+    } as const;
+    expect(drawn(sentence, replaceWith).text).toBe(`The deploy runs on ${change}.`);
+  }
+);
+
+test.each([
+  ["\n", "removed one"],
+  ["two\n\n", "removed one added two"],
+  [" \n", "removed one added ␣white space"],
+])(
+  "at the end of a code block, where the accept drops line breaks, the card of the new text %j reads: %s",
+  (replaceWith, change) => {
+    const sentence = {
+      ...open("replace", "one"),
+      atBlockEdge: true,
+      inCodeBlock: true,
+    } as const;
+    expect(drawn(sentence, replaceWith).text).toBe(`The deploy runs on ${change}.`);
   }
 );
 

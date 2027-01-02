@@ -1394,6 +1394,7 @@ test("the sentence of a suggestion is known while its document is shown, with wh
     before: "Ana rests on ",
     kind: "replace",
     marked: "Friday",
+    quoted: "Friday",
   } as const;
   const edit = () =>
     act(() =>
@@ -1424,7 +1425,12 @@ test("the sentence of a suggestion is known while its document is shown, with wh
       ["connected", true],
     ] as const) {
       act(() => status(now));
-      expect(card.result.current.sentence).toEqual({ ...shown, connected, marked: "Monday" });
+      expect(card.result.current.sentence).toEqual({
+        ...shown,
+        connected,
+        marked: "Monday",
+        quoted: "Monday",
+      });
     }
 
     const root = editors[0]?.root;

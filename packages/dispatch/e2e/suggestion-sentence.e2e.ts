@@ -280,6 +280,34 @@ test("two spaces that become one stand on the card as signs, and the accept leav
     .toBe("The port closes at noon.\n");
 });
 
+// SLOW(>=2s): the document opens, and three accepts change it.
+test("in a code block a card shows each character that the accept writes or takes out", async ({
+  page,
+}) => {
+  const { artifact, key, others, suggestion } = await seedSuggestion(
+    "```\nport.init(\n)\n```\n",
+    ["init", "__init__"],
+    ["\n", ""],
+    [")", "  # noon\n)"]
+  );
+  await page.goto(buildIssuePath({ key, kind: "spec" }));
+  await expectSentences(page, [
+    "port. removed init added __init__ (",
+    "port.init( removed U+000A )",
+    "removed ) added # noon )",
+  ]);
+  const comes = marginCard(page, others[1]?.id ?? "").locator("ins");
+  expect(await comes.evaluate((ins) => (ins as HTMLElement).innerText)).toBe("  # noon\n)");
+
+  for (const { id } of [suggestion, ...others]) {
+    await marginCard(page, id).getByRole("button", ACCEPT).click();
+    await expect(marginCard(page, id).getByRole("button", ACCEPT)).toHaveCount(0);
+  }
+  await expect
+    .poll(async () => (await getArtifactText(artifact)).markdown)
+    .toBe("```\nport.__init__(  # noon\n)\n```\n");
+});
+
 const ELSEWHERE: readonly {
   readonly name: string;
   readonly newer?: true;

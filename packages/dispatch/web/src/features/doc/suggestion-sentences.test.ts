@@ -26,7 +26,13 @@ test.each(["replace", "delete", "insert"])(
         )
       )
     ).toEqual({
-      s: { after: " in May.", before: "Ana is on leave every ", kind, marked: "Friday" },
+      s: {
+        after: " in May.",
+        before: "Ana is on leave every ",
+        kind,
+        marked: "Friday",
+        quoted: "Friday",
+      },
     });
   }
 );
@@ -46,6 +52,8 @@ test("a space between two sentences has both beside it", () => {
 });
 
 const code = (...content: ProseMirrorNode[]) => schema.node("code_block", undefined, content);
+const every = words("every", suggests("s"));
+const friday = words("Friday", suggests("s"));
 
 test.each([
   ["the first words of a block", true, [paragraph(words("Ana", suggests("s")), words(" rests."))]],
@@ -72,7 +80,33 @@ test.each([
     undefined,
     [paragraph(words("Bo reads. "), words("Ana", suggests("s")), words(" rests."))],
   ],
-  ["the last words of a code block", undefined, [code(words("a = "), words("1", suggests("s")))]],
+  ["the last words of a code block", true, [code(words("a = "), words("1", suggests("s")))]],
+  [
+    "words of a code block with line breaks alone behind them",
+    true,
+    [code(words("a = "), words("1", suggests("s")), words("\n\n"))],
+  ],
+  [
+    "words of a code block with more code behind them",
+    undefined,
+    [code(words("a = "), words("1", suggests("s")), words("\nb"))],
+  ],
+  ["the first words of a code block", undefined, [code(words("a", suggests("s")), words(" = 1"))]],
+  [
+    "words from a code block to the end of the next block",
+    true,
+    [code(words("a = "), words("1", suggests("s"))), paragraph(words("Ana rests.", suggests("s")))],
+  ],
+  [
+    "words from a code block to a line break that stays at the end of the next one",
+    undefined,
+    [code(words("a = "), words("1", suggests("s"))), code(words("b", suggests("s")), words("\n"))],
+  ],
+  [
+    "words from the middle of a block to the end of a code block",
+    true,
+    [paragraph(words("Ana "), words("rests.", suggests("s"))), code(words("a", suggests("s")))],
+  ],
 ] as const)("%s stand at the edge of a block: %p", (_name, edge, blocks) => {
   expect(sentencesOf(...blocks).s?.atBlockEdge).toBe(edge);
 });
@@ -96,6 +130,41 @@ test("words over two paragraphs are one stretch", () => {
       paragraph(words("Cy writes", suggests("s")), words(" a lot. Di sings."))
     ).s
   ).toMatchObject({ after: " a lot.", before: "Ana ", marked: "rests.\n\nCy writes" });
+});
+
+const listItem = (...content: ProseMirrorNode[]) =>
+  schema.node("list_item", undefined, [paragraph(...content)]);
+
+test.each([
+  ["a hard break", "every Friday", [paragraph(every, hardBreak(), friday)]],
+  ["a soft break", "every Friday", [paragraph(every, hardBreak(true), friday)]],
+  ["the end of a paragraph", "every Friday", [paragraph(every), paragraph(friday)]],
+  [
+    "the end of a list item",
+    "every Friday",
+    [schema.node("bullet_list", undefined, [listItem(every), listItem(friday)])],
+  ],
+  ["a line break of code", "every\nFriday", [code(words("every\nFriday", suggests("s")))]],
+  ["a CRLF and a CR", "every\nFri\nday", [paragraph(words("every\r\nFri\rday", suggests("s")))]],
+  ["two spaces", "every  Friday", [paragraph(words("every  Friday", suggests("s")))]],
+  [
+    "a space in bold text",
+    "every Friday",
+    [
+      paragraph(
+        every,
+        words(" ", suggests("s"), schema.marks.strong.create()),
+        words("Friday", suggests("s"))
+      ),
+    ],
+  ],
+  [
+    "two spaces, one of which lost the mark",
+    " ",
+    [paragraph(words("every"), words(" ", suggests("s")), words(" Friday"))],
+  ],
+])("marked words with %s in them read as the quote %j", (_name, quote, blocks) => {
+  expect(sentencesOf(...blocks).s?.quoted).toBe(quote);
 });
 
 test("bold words in the middle are one stretch", () => {
@@ -172,7 +241,27 @@ test("a line of code is a sentence", () => {
         words('")\nb := 2'),
       ])
     ).s
-  ).toMatchObject({ after: '")', before: 'log("Hi. ', marked: "You" });
+  ).toMatchObject({ after: '")', before: 'log("Hi. ', inCodeBlock: true, marked: "You" });
+});
+
+test("inline code is no code block", () => {
+  const inline = schema.marks.inlineCode.create();
+  expect(
+    sentencesOf(paragraph(words("Run "), words("init", inline, suggests("s")), words(" first."))).s
+  ).toEqual({ after: " first.", before: "Run ", kind: "replace", marked: "init", quoted: "init" });
+});
+
+test("a line break that goes from a code block has the lines beside it", () => {
+  expect(sentencesOf(code(words("a := 1"), words("\n", suggests("s")), words("b := 2"))).s).toEqual(
+    {
+      after: "b := 2",
+      before: "a := 1",
+      inCodeBlock: true,
+      kind: "replace",
+      marked: "\n",
+      quoted: "\n",
+    }
+  );
 });
 
 test("a table cell with a number alone is a sentence", () => {

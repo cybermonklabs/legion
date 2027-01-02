@@ -13,6 +13,7 @@ const spoken = (marked: string): MarkedSentence => ({
   kind: "replace",
   before: "Ana rests on ",
   marked,
+  quoted: marked,
   after: ".",
 });
 const marks = (entries: Record<string, string>) =>
@@ -113,9 +114,10 @@ test.each([
 
 test.each([
   ["equal words", "Friday", "Friday", true],
-  ["a line break in the text", "every\nFriday", "every Friday", true],
-  ["two paragraphs", "rests.\n\nBo reads", "rests. Bo reads", true],
-  ["several spaces in the text", "every  Friday", "every Friday", true],
+  ["several spaces in the text", "every  Friday", "every Friday", false],
+  ["one of two spaces that lost its mark", " ", "  ", false],
+  ["a no-break space in the text", "every\u00a0Friday", "every Friday", false],
+  ["a line break of code in the text", "every\nFriday", "every Friday", false],
   ["a word at the edge that lost its mark", "every", "every Friday", false],
   ["a letter typed into the words", "Fridays", "Friday", false],
 ])("%s: the words %p may be accepted for the quote %p: %p", (_, marked, quote, may) => {

@@ -98,7 +98,8 @@ Each concern goes through one module (paths under `web/src/`):
   A Retry is offered unless Dispatch can never take the same request later without a change by the person: the codes of `REFUSED_EVERY_TIME`, such as those of a question that is answered or was edited, a conflict (`isConflict`), and a version that is no longer the current one (`isPreconditionFailed`).
   A token whose projects are refused (`TOKEN_PROJECTS_INPUT`) is one of them, although the same request passes once the person can see the project again: the form then sends it as a new press.
   So a closed issue and a resolved question keep the Retry, since the issue can open again and its questions with it, and a possible duplicate keeps it, since the other issue can be closed.
-  `retryCanHelp` answers for it, and the alerts and the rows ask it alone; the alert on the card of a resolved question offers no Retry besides, since the field of the card still holds the answer.
+  `retryCanHelp` answers for it, and the alerts and the rows ask it alone, but for an accept: its Retry is an accept too, so it stands only where Accept of a suggestion stands, as said below, and Pending changes offers Discard alone.
+  The alert on the card of a resolved question offers no Retry besides, since the field of the card still holds the answer.
   An alert with a short line of its own, such as the one of a reply, says that line only where Dispatch gave no reason (`apiErrorMessage`).
   The sentence on what a Retry does is left out for a hand-on and for a release of a claim (`repeatActsAgain`), since a second one can undo what somebody did in between.
   The alert of an upload made on the open page still offers a Retry after such a refusal, since its Retry reads the document it replaces again (a Retry in Pending changes does so only where that document could not be read, `NothingSentError`).
@@ -181,7 +182,10 @@ Each concern goes through one module (paths under `web/src/`):
   Where the document cannot tell which sentence the change stands in, there is neither the sentence nor Accept.
   Where it can, a card draws the sentence in each of its views, folded, opened and while the comment is edited, so none of them offers Accept beside nothing.
   A new text of spaces alone falls away at the start and the end of a block: the accept drops it there (`acceptedSpaces` in `packages/envoy/internal/dispatch/docs/accept.go`), and the page then shows nothing that comes (`atBlockEdge` in `features/margin/open-sentences.ts`), so the two change together.
+  The same holds in a code block, where the accept writes each character and drops only the line breaks at the block's end (`acceptedCode` there, `inCodeBlock` here).
   While the document's connection is lost, or its marked words are not the ones that the suggestion quotes, the sentence stays and Accept alone goes, so neither moves a card or a button that a reader is about to press.
+  The page compares those words with the quote letter by letter, in the form that Dispatch stores (`quoted` in `features/margin/open-sentences.ts`): one space stands for what parts two pieces of text, such as a hard break or the end of a block (`buildFlattenedText` in `packages/envoy/internal/dispatch/pmdoc/find.go`), and every other space is itself.
+  `useOfferedActions` takes the Retry of a failed accept away with Accept, also on a closed issue and while the read of a thread fails.
   A place with no open document, as a card in the Conversation, offers Reject and a link to the suggestion in its document.
 
 - Live views: `api/live-socket.ts`, one socket whose subscriptions resume from the revisions that the page holds.

@@ -80,19 +80,23 @@ export interface OfferedActions {
   readonly actions: readonly CommentAction[];
   readonly failure: CommentActionFailure | undefined;
   readonly sentence: MarkedSentence | undefined;
+  readonly acceptInDocument: boolean;
 }
 
 export function useOfferedActions(
   comment: Pick<Comment, "anchor" | "resolved" | "suggestion">,
   failure: CommentActionFailure | undefined,
-  pending: PendingAction | undefined
+  pending: PendingAction | undefined,
+  actable: boolean
 ): OfferedActions {
   const now = useOpenSentence(comment.anchor?.mark_id);
   const [atPress, setAtPress] = useState(now);
   const sent = pending?.sent === true;
   if (!sent && atPress !== now) setAtPress(now);
   const sentence = sent ? atPress : now;
-  const actions = offeredActions(comment, failure, mayAccept(comment, sentence), pending);
+  const actions = actable
+    ? offeredActions(comment, failure, mayAccept(comment, sentence), pending)
+    : NO_ACTIONS;
   return {
     actions,
     failure:
@@ -104,6 +108,7 @@ export function useOfferedActions(
           }
         : failure,
     sentence: actions.includes("reject") ? sentence : undefined,
+    acceptInDocument: actions.includes("reject") && !actions.includes("accept"),
   };
 }
 
