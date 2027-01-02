@@ -373,7 +373,9 @@ async function download({ backend, bucket, repo, engineHash, entry, repoDir }) {
     fsyncPath(staging);
     const final = path.join(bases, entry.generation);
     removeTree(final);
+    await pausePoint("before-install-rename");
     fs.renameSync(staging, final);
+    await pausePoint("after-install-rename");
     fsyncPath(bases);
     return { dir: final, db: path.join(final, "codegraph.db") };
   } catch (error) {
