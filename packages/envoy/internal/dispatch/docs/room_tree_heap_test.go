@@ -16,15 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
-func shortParagraphs(blocks, size int) string {
-	var text strings.Builder
-	for block := range blocks {
-		line := fmt.Sprintf("Entry %05d says what is done here", block)
-		text.WriteString(line + strings.Repeat(" and on", size)[:size-2-len(line)] + "\n\n")
-	}
-	return text.String()
-}
-
 func tablesOfSentences() string {
 	var text strings.Builder
 	for table := range 20 {

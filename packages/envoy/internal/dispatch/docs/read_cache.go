@@ -138,6 +138,7 @@ type documentRead struct {
 	token      string
 	blocks     []model.ArtifactBlock
 	paths      map[string]pmdoc.BlockPath
+	index      *pmdoc.BlockIndex
 	tree       *pmdoc.Node
 	unnamed    bool
 	holdsAsk   bool
@@ -236,7 +237,7 @@ func (read *documentRead) measure() int64 {
 			positions[path.Table] = struct{}{}
 		}
 	}
-	return weight + tablePositionsWeight(positions) + treeWeight(read.tree)
+	return weight + tablePositionsWeight(positions) + treeWeight(read.tree) + read.index.HeapBytes()
 }
 
 const (

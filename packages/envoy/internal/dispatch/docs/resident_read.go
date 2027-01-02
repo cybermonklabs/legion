@@ -153,9 +153,14 @@ func (r *roomRendering) residentReadUnder(ctx context.Context, live *crdt.Doc, s
 }
 
 func assembleResidentRead(tree pmdoc.ValidDocument, rendered *layoutRendering) (*documentRead, error) {
-	rows, err := tree.TableRows()
+	index, rows, err := tree.BlockIndexAndTableRows()
 	if err != nil {
 		return nil, err
 	}
-	return assembleDocumentRead(tree, rows, rendered)
+	read, err := assembleDocumentRead(tree, rows, rendered)
+	if err != nil {
+		return nil, err
+	}
+	read.index = index
+	return read, nil
 }

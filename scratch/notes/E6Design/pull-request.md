@@ -17,7 +17,33 @@ takes the same kept list.
 
 ## Evidence
 
-FIGURES
+One document of prose, measured on one build machine (median of six; MB allocated):
+
+| | 1 MiB, before | 1 MiB, now | 100 KiB, before | 100 KiB, now |
+| --- | --- | --- | --- | --- |
+| load of an agent's next edit | 41.1 MB, 53 ms (*) | 27.8 MB, 30 ms | 4.0 MB, 4 ms (*) | 2.7 MB, 3 ms |
+| load of the first edit in five minutes | the same | 40.0 MB, 52 ms | the same | 3.9 MB, 4 ms |
+| read of the blocks after a typed letter | 47.4 MB, 55 ms | 24.3 MB, 27 ms | 3.8 MB, 4 ms | 1.8 MB, 2 ms |
+| the same read again | 0.8 MB, 0.4 ms | 0.8 MB, 0.4 ms | 0.08 MB, 0.2 ms | 0.08 MB, 0.2 ms |
+| path of a block, after a read of the blocks | none | 0.8 MB, 5 ms | none | 0.08 MB, 0.5 ms |
+
+(*) The copy and the whole reading of it, measured apart and added.
+
+The first edit reads the tree while it holds the document's lock: 23 ms at 1 MiB, 1.6 ms at 100 KiB. A read of the blocks
+already did that before this change.
+
+Heap of the open 1 MiB document (57,600 elements), against the same document only read, 32.6 MB, which is 1.07 times one
+decoded document:
+
+| After | Times |
+| --- | --- |
+| a read of the blocks | 1.204 |
+| a page's edit | 1.163 |
+| an agent's edit | 1.162 |
+| an agent's edit and a read of the blocks | 1.216 |
+
+It is 1.191 at most for 9,200 table cells, and 1.31 for 11,000 paragraphs of 52 bytes (1.25 before). All of it goes five
+minutes after the last use.
 
 ## Tests
 
@@ -25,6 +51,7 @@ FIGURES
   service of the package compares each edit's tree with a whole reading of its copy.
 - `TestAnEditReadsTheDocumentsTreeOnceInFiveMinutes` is the check `c-tree-kept` for the load. R1's limit for the whole edit
   is logged and not compared, because the copy is still made.
-- `TestTheRoomOfAnEditedDocumentHoldsAboutOneCopy` holds R2's two halves for four documents, in nine states each.
+- `TestTheRoomOfAnEditedDocumentHoldsAboutOneCopy` holds R2's two halves for R2's document, and a wider limit for two that
+  R2 does not name. Both tests run without the race detector, in a target of their own: `docs_norace_kept_tree_test`.
 - `writeAsPage` let the test's own page hold the whole document that it got on connecting, which the heap tests counted as
   the server's.

@@ -352,8 +352,12 @@ func (s *Service) BlockPath(ctx context.Context, artifactID, blockID string) (mo
 		}
 		return modelBlockPath(path), nil
 	}
-	if read != nil {
-		tree = read.tree
+	if read != nil && read.index != nil {
+		path, err := read.index.PathOf(read.tree, blockID)
+		if err != nil {
+			return model.BlockPath{}, err
+		}
+		return modelBlockPath(path), nil
 	}
 	if tree == nil {
 		return model.BlockPath{}, fmt.Errorf("%w: block %q", pmdoc.ErrTargetNotFound, blockID)

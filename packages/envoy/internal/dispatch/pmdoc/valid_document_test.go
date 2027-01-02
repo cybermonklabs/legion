@@ -31,6 +31,18 @@ func TestAZeroValidDocumentRefusesAsItsExportedCounterpartsRefuseANilTree(t *tes
 			message: "outside Proof schema: BlockPathsAndTableRows wants a document",
 		},
 		{
+			name: "BlockIndexAndTableRows",
+			got: func() (any, error) {
+				index, rows, err := zero.BlockIndexAndTableRows()
+				return []any{index, rows}, err
+			},
+			want: func() (any, error) {
+				index, rows, err := BlockIndexAndTableRows(nil)
+				return []any{index, rows}, err
+			},
+			message: "outside Proof schema: BlockIndexAndTableRows wants a document",
+		},
+		{
 			name:    "TableRows",
 			got:     func() (any, error) { return zero.TableRows() },
 			want:    func() (any, error) { return TableRows(nil) },

@@ -4,7 +4,8 @@ body: |-
   blocks that changed since the last edit or read, where it read the whole document each time. The
   first edit, or the first read of the blocks, reads the whole tree, and five minutes after the last
   of them Dispatch drops it. What it keeps of the last read of the blocks no longer holds the path of
-  each block: `GET /api/v1/artifacts/{id}/blocks/{block_id}` finds a path in the tree.
+  each block, but a small index by which `GET /api/v1/artifacts/{id}/blocks/{block_id}` finds the path
+  in the tree without reading the rest of the document.
 time: 2027-01-02T08:50:00Z
 custom:
   Issue: INFRA-7430

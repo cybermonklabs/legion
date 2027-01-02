@@ -62,6 +62,7 @@ go_library(
         "block_attributes.go",
         "block_ids.go",
         "block_ids_testhooks.go",
+        "block_index.go",
         "block_parts.go",
         "block_path.go",
         "block_runs.go",

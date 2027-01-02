@@ -938,8 +938,8 @@ The six share one module, which pins their dependency versions, and one image; t
   The first use reads the whole tree, a commit drops the node of each block that it touched, and the next use reads the missing nodes under the document's lock.
   Each use counts five minutes anew, and so does a text that the stored version answers, which begins no tree.
   After them the pass that closes unused documents drops the tree, so a document that a page only shows holds none.
-  Beside the tree the document keeps the last answer until the next change: its blocks and their tokens.
-  A block's path is found in the tree (`Service.BlockPath`).
+  Beside the tree the document keeps the last answer until the next change: its blocks, their tokens, and an index of 16 bytes for each block.
+  By the index a block's path is found in the tree without a walk of it (`pmdoc.BlockIndex`).
   The nodes stand in the list of blocks that each commit brings up to date, so no second list can fall behind the document.
   All are dropped where the note of a commit fails, where that list is made anew, and where the process serves another block schema.
   Every edit of the document takes the same nodes, also at the same time, so the rule above holds for each of them.
