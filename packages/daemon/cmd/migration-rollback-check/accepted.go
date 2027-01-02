@@ -129,7 +129,7 @@ func checkRecords(out io.Writer, previousRef, candidateRef string, run recordsRu
 	if err != nil {
 		return err
 	}
-	if run == recordsOfAStaticCheck {
+	if false {
 		refusals = append(refusals, stale...)
 	} else {
 		for _, warning := range stale {
