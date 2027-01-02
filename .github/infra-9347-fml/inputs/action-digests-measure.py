@@ -1,8 +1,10 @@
 import argparse
+import gzip
 import hashlib
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 
@@ -22,6 +24,27 @@ def verify(path, expected):
 
 def git(*args):
     return subprocess.check_output(['git', *args], text=True).strip()
+
+
+def preserve_binary_results(output):
+    for source in sorted(output.rglob('*.entries.jsonl.gz')):
+        with gzip.open(source, 'rb') as stream:
+            publish_zstd(stream, source.with_suffix('.zst'))
+        source.unlink()
+    for source in sorted(output.rglob('plant-input.bin')):
+        with source.open('rb') as stream:
+            publish_zstd(stream, source.with_name('plant-input.bin.zst'))
+        source.unlink()
+
+
+def publish_zstd(source, destination):
+    command = ['zstd', '-q', '-c']
+    with destination.open('xb') as target:
+        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=target) as process:
+            with process.stdin:
+                shutil.copyfileobj(source, process.stdin)
+            if process.wait():
+                raise subprocess.CalledProcessError(process.returncode, command)
 
 
 def main():
@@ -50,8 +73,10 @@ def main():
     if git(*identity) != expected:
         raise SystemExit('wrong ordered measurement parents or tree')
 
-    os.execv(sys.executable, [sys.executable, '-B', '-I', str(driver), '--signed-cache-flags', str(flags),
-                             str(args.request), str(args.output)])
+    result = subprocess.run([sys.executable, '-B', '-I', str(driver), '--signed-cache-flags', str(flags),
+                             str(args.request), str(args.output)], check=False)
+    preserve_binary_results(args.output)
+    raise SystemExit(result.returncode)
 
 
 if __name__ == '__main__':
