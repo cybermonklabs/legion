@@ -134,17 +134,38 @@ func (w *settingWorld) search(t *testing.T, one, restricted bool, reader, query 
 	return answer
 }
 
+func (answer settingAnswer) keywordSent() []string {
+	return slices.DeleteFunc(slices.Clone(answer.sent), meaningQueueItem)
+}
+
 func (answer settingAnswer) same(other settingAnswer) bool {
-	return answer.path == other.path && answer.body == other.body && slices.Equal(answer.sent, other.sent)
+	return answer.path == other.path && answer.body == other.body && slices.Equal(answer.keywordSent(), other.keywordSent())
+}
+
+func (answer settingAnswer) difference(other settingAnswer) string {
+	got, want := answer.keywordSent(), other.keywordSent()
+	at := 0
+	for at < min(len(got), len(want)) && got[at] == want[at] {
+		at++
+	}
+	first := func(sent []string) string {
+		if at < len(sent) {
+			return sent[at][:min(len(sent[at]), 400)]
+		}
+		return "nothing"
+	}
+	return fmt.Sprintf("path %s against %s, the same body %t, %d against %d keyword statements, apart from the %dth: %q against %q; %d against %d items of the meaning queue",
+		answer.path, other.path, answer.body == other.body, len(got), len(want), at, first(got), first(want), len(answer.sent)-len(got), len(other.sent)-len(want))
 }
 
 // TestTheSettingOfRestrictedMembersDecidesOnlyTheirSearchWithoutAProject sends each search with the
 // four combinations of DISPATCH_SEARCH_KEYWORD_LIST and DISPATCH_SEARCH_KEYWORD_LIST_RESTRICTED, for a
 // restricted member and for another person, before and after a project becomes private to others. With
-// `one` and `kinds`, the restricted member's search that names no project sends the same statements,
-// byte for byte, reads the same way and gets the same answer as with neither setting. Every other
-// search is the one of a server with `one` for both. With the first setting at `kinds` the second one
-// changes nothing.
+// `one` and `kinds`, the restricted member's search that names no project sends the same keyword
+// statements, byte for byte, reads the same way and gets the same answer as with neither setting. Every
+// other search is the one of a server with `one` for both. With the first setting at `kinds` the second
+// one changes nothing. The items of the meaning queue, whose texts neither setting changes, run beside
+// the search on helper connections, in an order that is not fixed, and the comparisons leave them out.
 //
 // The projects a search names are readable, not readable, or one of each: every one of these forms is
 // sent with one word, and every other kind of search without a project. The statements for a restricted
@@ -178,23 +199,23 @@ func TestTheSettingOfRestrictedMembersDecidesOnlyTheirSearchWithoutAProject(t *t
 					kinds, one := w.search(t, false, false, reader, query), w.search(t, true, true, reader, query)
 					ones[reader] = one
 					if reader == settingRestrictedReader && search.projects == "&project=OPEN" {
-						if !slices.Equal(kinds.sent, []string{searchkit.SearchEngineReadingForTest}) || !strings.Contains(kinds.body, `"items":[]`) || !one.same(kinds) {
+						if !slices.Equal(kinds.sent, []string{searchkit.SearchEngineReadingForTest}) || !strings.Contains(kinds.body, `"items":[]`) || !one.same(kinds) || !slices.Equal(one.sent, kinds.sent) {
 							t.Errorf("%s: a search of a project they may not read sends %d statements on %s and answers %s, and %d on %s and %s with the one list, want nothing but the reading of its words and no item from both",
 								what, len(kinds.sent), kinds.path, kinds.body, len(one.sent), one.path, one.body)
 						}
-					} else if slices.Equal(kinds.sent, one.sent) || len(kinds.sent) == 0 {
+					} else if slices.Equal(kinds.keywordSent(), one.keywordSent()) || len(kinds.keywordSent()) == 0 {
 						t.Errorf("control: %s: the one list sends the %d statements of a list for each kind", what, len(kinds.sent))
 					}
 					if got := w.search(t, false, true, reader, query); !got.same(kinds) {
-						t.Errorf("%s: with the second setting alone the search reads on %s and answers %s, want %s and %s of neither setting", what, got.path, got.body, kinds.path, kinds.body)
+						t.Errorf("%s: with the second setting alone the search reads on %s and answers %s, want %s and %s of neither setting; %s", what, got.path, got.body, kinds.path, kinds.body, got.difference(kinds))
 					}
 					want, name := one, "both"
 					if reader == settingRestrictedReader && search.projects == "" {
 						want, name = kinds, "neither setting"
 					}
 					if got := w.search(t, true, false, reader, query); !got.same(want) {
-						t.Errorf("%s: with the first setting alone the search sends %d statements, reads on %s and answers %s, want the %d statements, %s and %s of %s",
-							what, len(got.sent), got.path, got.body, len(want.sent), want.path, want.body, name)
+						t.Errorf("%s: with the first setting alone the search sends %d statements, reads on %s and answers %s, want the %d statements, %s and %s of %s; %s",
+							what, len(got.sent), got.path, got.body, len(want.sent), want.path, want.body, name, got.difference(want))
 					}
 				}
 				if full, restricted := ones[settingFullReader], ones[settingRestrictedReader]; stage != "every project public" && search.projects == "&project=HOME" && !slices.Equal(full.sent, restricted.sent) {

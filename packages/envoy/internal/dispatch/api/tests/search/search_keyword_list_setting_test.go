@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"regexp"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -58,7 +59,7 @@ func TestAListForEachKindSendsTheStatementsItSentBeforeTheOneList(t *testing.T) 
 		{"reading of the search's words", hex.EncodeToString(engine[:]), "62f66402972ea1d70bc61ded485a316036fb3d95f292dc5b4b39b984a73dc096"},
 		{"keyword reads and counts", hex.EncodeToString(reads.Sum(nil)), "449911621cf2493e427f85a39be0e658e70aafc4158ddb27a22b64ab98950f11"},
 		{"keyword pages", hex.EncodeToString(keywordPages.Sum(nil)), "2e04f05d1345f1a387fb4c08d217307ab7c47da07880df42a7c809d7900c99a6"},
-		{"meaning pages", hex.EncodeToString(meaningPages.Sum(nil)), "c3079533b6ded23f4387b6c755930be9325727167470a2cce954850f256309c4"},
+		{"meaning pages", hex.EncodeToString(meaningPages.Sum(nil)), "2205f7753d1d2bbed5e5e2f355cf115d140d98f4a4b3e89446c707245f6a797e"},
 	} {
 		if group.got != group.want {
 			t.Errorf("the %s hash to %s, want %s", group.name, group.got, group.want)
@@ -71,9 +72,19 @@ func TestAListForEachKindSendsTheStatementsItSentBeforeTheOneList(t *testing.T) 
 
 var searchRowsRead = regexp.MustCompile(`websearch_to_tsquery|from search_items s\b`)
 
+func meaningQueueItem(statement string) bool {
+	for _, marker := range searchkit.MeaningItemMarkerForTest {
+		if strings.HasPrefix(statement, "/* meaning "+marker+" ") {
+			return true
+		}
+	}
+	return false
+}
+
 // TestTheRouteSendsNoStatementOfTheOneListWithAListForEachKind records what the search route sends
 // with DISPATCH_SEARCH_KEYWORD_LIST=kinds. Each statement that reads the search's words or its rows
-// is a text of the lists for each kind, whose hashes the test above holds.
+// is a text of the lists for each kind, whose hashes the test above holds, or an item of the meaning
+// queue, whose text no keyword list setting changes. A search by meaning sends such items.
 //
 // Control: with DISPATCH_SEARCH_KEYWORD_LIST=one each of the same searches sends a text that is none of
 // them, but for the page of an issue's key, which is the same with both settings.
@@ -88,6 +99,7 @@ func TestTheRouteSendsNoStatementOfTheOneListWithAListForEachKind(t *testing.T) 
 		known[searchkit.SearchBM25AuthorCountForTest(searchkit.SearchStatementsBm25CountForTest(searchkit.SearchKindsStatementsForTest(kinds)))] = true
 	}
 	for _, lists := range []searchkit.SearchKeywordLists{kindLists, oneList} {
+		queueItems := 0
 		recorder := &storetest.StatementRecorder{}
 		options := serverOnLists(lists)
 		options.Tracer, options.Embedder = recorder, &apitest.FakeEmbedder{}
@@ -104,15 +116,21 @@ func TestTheRouteSendsNoStatementOfTheOneListWithAListForEachKind(t *testing.T) 
 				if response := apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search?"+query+meaning, "alice", "")); response.Code != http.StatusOK {
 					t.Fatalf("%s%s: the search answered %d %s, want 200", query, meaning, response.Code, response.Body)
 				}
-				read, others := 0, []string{}
+				read, items, others := 0, 0, []string{}
 				for _, statement := range searchStatementsSince(recorder, mark) {
 					switch {
 					case known[statement]:
 						read++
 					case !searchRowsRead.MatchString(statement):
+					case meaningQueueItem(statement):
+						items++
 					default:
 						others = append(others, statement[:min(len(statement), 300)])
 					}
+				}
+				queueItems += items
+				if meaning != "" && items > 0 {
+					t.Errorf("%s%s: a search by keywords alone sent %d items of the meaning queue, want none", query, meaning, items)
 				}
 				keyPage := query == "q="+issue.Key+"&kind=issue"
 				switch {
@@ -122,6 +140,9 @@ func TestTheRouteSendsNoStatementOfTheOneListWithAListForEachKind(t *testing.T) 
 					t.Errorf("control: %s%s: a server with the one list sent only texts of the lists for each kind", query, meaning)
 				}
 			}
+		}
+		if queueItems == 0 {
+			t.Errorf("control: a server with a list for each kind: %t: no search by meaning sent an item of the meaning queue", lists == kindLists)
 		}
 	}
 }

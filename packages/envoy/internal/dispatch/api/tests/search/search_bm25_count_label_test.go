@@ -25,13 +25,31 @@ func withoutCountLabel(t *testing.T, count, label string) string {
 	return strings.Replace(count, label, "", 1)
 }
 
+const meaningUnmatchedCount = "(select count(*) from fused_lists f\n    where not "
+
+func keywordPartOf(t *testing.T, page string, meaning bool) string {
+	t.Helper()
+	if !meaning {
+		return page
+	}
+	start := strings.Index(page, meaningUnmatchedCount)
+	if start < 0 || strings.Count(page, meaningUnmatchedCount) != 1 {
+		t.Fatalf("the meaning page holds %d counts of the hits its keywords do not count, want one:\n%s", strings.Count(page, meaningUnmatchedCount), page)
+	}
+	end := strings.Index(page[start:], " as total,")
+	if end < 0 {
+		t.Fatalf("the count of the hits the keywords do not count ends in no total:\n%s", page)
+	}
+	return page[:start] + page[start+end:]
+}
+
 func countLabelAnswer(t *testing.T, ctx context.Context, database *store.Store, parameters searchkit.SearchParameters, meaning bool,
 	read searchkit.SearchBM25ReadForTest, unlabel bool) apitest.StatementAnswer {
 	t.Helper()
 	scope := searchkit.SearchParametersProjectScopeForTest(parameters)
 	page := presentPageStatement(parameters, meaning)
 	count := searchkit.SearchParametersBm25CountForTest(parameters)
-	labels := strings.Count(page, searchkit.SearchBM25LabelForTest(scope)+" and ")
+	labels := strings.Count(keywordPartOf(t, page, meaning), searchkit.SearchBM25LabelForTest(scope)+" and ")
 	if count == "" {
 		if labels != 1 || !strings.Contains(countedCTE(t, page), searchkit.SearchBM25LabelForTest(scope)) {
 			t.Fatalf("the page statement that counts inside itself tests the project label %d times, want once, in its count:\n%s", labels, page)
