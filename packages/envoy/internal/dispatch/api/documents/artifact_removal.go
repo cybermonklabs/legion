@@ -333,4 +333,3 @@ func restoreNotAvailable(artifact model.Artifact) error {
 	return core.Errorf(apicode.RestoreNotAvailable,
 		"artifact %s (%s) is not restored: this Dispatch does not restore documents yet", artifact.Slug, artifact.Name)
 }
-
