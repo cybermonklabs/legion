@@ -145,6 +145,10 @@ func (o githubOptions) storeCICopy(ctx context.Context, failures *failedDeliveri
 		return failed(err, item.Topic)
 	}
 	firstSeq := stream.LastSeq + 1
+	// No copy may stand without a receipt at or below its sequence, or a covered loss range could miss
+	// it, so a failed read of the stream or first receipt answers 503 before the copy. Main, which
+	// publishes no receipt before the copy, could answer 200 there; the redelivery that the 503 can cost
+	// is the price of storing the receipt first.
 	if refused := publishCIReceipt(ctx, failures, store, input, item, firstSeq, epoch, ciReceiptFirst); refused != nil {
 		return nil, refused
 	}

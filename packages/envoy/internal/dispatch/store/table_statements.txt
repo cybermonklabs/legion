@@ -87,6 +87,7 @@ ci_event_held duty | the deliveries whose effect one handler still has in hand |
 ci_event_parked duty | the events that a reader of GitHub's events could not apply, set aside with the reason
 ci_event_positions duty | how far each reader of GitHub's events is in Envoy's stream
 ci_event_projections duty | for each kind of GitHub event, the newest version of its handlers that has run
+ci_first_receipts_pruned duty | the place in the stream of CI copies and the latest time of each first receipt with no accepted copy that the prune of receipts deleted, which keeps the lost ranges it could stand for from clearing a lane gap | nearest ci_receipt_debts: it holds each receipt until the prune deletes it, and this holds what a lost range still needs of the receipts after they are gone
 ci_head_evidence duty | a number for each commit that rises with each new report of CI about it
 ci_lane_controls event | each switching on and off of the tables that CI events fill
 ci_lane_covers duty | the commits whose CI was read whole after the tables that CI events fill were switched on

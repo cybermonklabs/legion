@@ -194,26 +194,30 @@ const owedReceiptsAtHead = `select distinct on (r.kind, r.object_id, r.attempt) 
 	` + owedFrom + ` and r.head_sha = $5 and r.kind <> 'status'
 	order by r.kind, r.object_id, r.attempt, r.raw_seq, coalesce(r.receipt_seq, 0)`
 
+// knownAtHead reads what the record knows of a head's checks, suites, jobs and runs. A receipt row that
+// names no accepted copy (copy_seq 0) is left out of each part: main stores its receipt only after the
+// broker accepts the copy, so main's record knows nothing of it, and the pages a read predicts from these
+// lists, and the attempts it takes as known, stay main's.
 const knownAtHead = `select
 	array(select check_run_id from ci_check_runs where lower(repo) = $1 and head_sha = $2
 		union select job_id from ci_workflow_jobs where lower(repo) = $1 and head_sha = $2
-		union select object_id from ci_receipt_debts where repo = $1 and head_sha = $2 and kind in ('check_run', 'workflow_job')
+		union select object_id from ci_receipt_debts where repo = $1 and head_sha = $2 and kind in ('check_run', 'workflow_job') and coalesce(copy_seq, 1) <> 0
 		order by 1 desc),
 	array(select check_suite_id from ci_check_suites where lower(repo) = $1 and head_sha = $2
-		union select object_id from ci_receipt_debts where repo = $1 and head_sha = $2 and kind = 'check_suite'
+		union select object_id from ci_receipt_debts where repo = $1 and head_sha = $2 and kind = 'check_suite' and coalesce(copy_seq, 1) <> 0
 		order by 1),
 	(select coalesce(jsonb_object_agg(job_id, run_id), '{}') from ci_workflow_jobs where lower(repo) = $1 and head_sha = $2),
 	(select coalesce(jsonb_object_agg(run_id, attempt), '{}') from (
 		select run_id, max(run_attempt) as attempt from (
 			select run_id, run_attempt from ci_workflow_runs where lower(repo) = $1 and head_sha = $2
-			union all select object_id, attempt from ci_receipt_debts where repo = $1 and head_sha = $2 and kind = 'workflow_run' and answered_through >= raw_seq
-			union all select object_id, attempt from ci_receipt_debts where repo = $1 and head_sha = $2 and kind = 'workflow_run' and attempt > 1) known
+			union all select object_id, attempt from ci_receipt_debts where repo = $1 and head_sha = $2 and kind = 'workflow_run' and answered_through >= raw_seq and coalesce(copy_seq, 1) <> 0
+			union all select object_id, attempt from ci_receipt_debts where repo = $1 and head_sha = $2 and kind = 'workflow_run' and attempt > 1 and coalesce(copy_seq, 1) <> 0) known
 		group by run_id) newest),
 	(select coalesce(jsonb_object_agg(run_id, updated_at), '{}') from ci_workflow_runs
 		where lower(repo) = $1 and head_sha = $2 and run_attempt = 1 and not stub),
 	(select coalesce(jsonb_object_agg(object_id, since), '{}') from (
 		select object_id, min(received_at) as since from ci_receipt_debts
-		where repo = $1 and head_sha = $2 and kind in ('check_run', 'workflow_job') group by object_id) known)`
+		where repo = $1 and head_sha = $2 and kind in ('check_run', 'workflow_job') and coalesce(copy_seq, 1) <> 0 group by object_id) known)`
 
 const headsOwingNoJob = `select h.repo, h.sha from unnest($1::text[], $2::text[]) h (repo, sha)
 	where not exists (select 1 from ci_receipt_uncovered d where d.repo = h.repo and d.head_sha = h.sha and d.kind = 'workflow_job')`
@@ -225,7 +229,7 @@ const owedRunsOfRepository = `select distinct on (r.object_id) r.repo, r.head_sh
 	` + owedFrom + ` and r.kind = 'workflow_run' and r.attempt = 1 and ` + exactSeqOfR + ` between $5 and $6
 			and not exists (select 1 from ci_workflow_runs n where n.run_id = r.object_id and n.run_attempt > 1)
 			and not exists (select 1 from ci_receipt_debts n where n.repo = r.repo and n.head_sha = r.head_sha and n.kind = r.kind
-				and n.object_id = r.object_id and n.attempt > 1)
+				and n.object_id = r.object_id and n.attempt > 1 and coalesce(n.copy_seq, 1) <> 0)
 		order by r.object_id, r.raw_seq, coalesce(r.receipt_seq, 0)`
 
 func (d *receiptDebt) columns() []any {

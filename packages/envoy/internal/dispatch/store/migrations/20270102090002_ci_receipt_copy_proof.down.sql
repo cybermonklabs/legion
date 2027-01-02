@@ -1,8 +1,24 @@
--- Run it once no process of this release serves, since that release writes these columns. A view
+-- Run it once no process of this release serves, since that release writes these columns, and only
+-- after the receipt stream is fenced at the broker: switch the CI lane to legacy and suspend it, unset
+-- ENVOY_GITHUB_CI_COPIES on every listener of this release and restart them, prove that
+-- dispatch-ci-receipts settled every receipt in ENVOY_CI_RECEIPTS (the stream's incarnation and last
+-- sequence, the consumer's acknowledgement floor and its position row), delete ENVOY_CI_RECEIPTS and
+-- make it again, and check that the new stream holds no message before the release before starts. The
+-- intake of the release before reads a first receipt's lower bound as its copy's sequence, so a first
+-- receipt left in the stream, or stored there late by the broker, would come back as a held receipt
+-- (docs/site/src/content/docs/dispatch/server/ci-repair.md). A view
 -- cannot lose a column in place, so the file makes ci_receipt_uncovered again without copy_seq, as
 -- 20261224000932_ci_receipt_copy_stream made it, and ci_repair_needs, which reads it, as
 -- 20261230123000_ci_repair_gap_reads made it, with their grants to the read role dispatch_reader.
 set local lock_timeout = '1s';
+
+-- A row with no accepted copy (copy_seq 0) is a receipt that this release stored before it published
+-- the copy. The release before stores a receipt only after the broker accepts the copy, reads raw_seq
+-- as the copy's own sequence, and holds a context at every unanswered row. Kept, such a row would hold
+-- its context and give the repair its lower bound as an exact copy sequence. So the file deletes those
+-- rows first: the record then holds what the release before would have stored. The receipt stream's
+-- own ledger (ci_receipt_commits) keeps their sequences, so the loss evidence of the stream stays.
+delete from ci_receipt_debts where copy_seq = 0;
 
 drop view ci_repair_needs;
 drop view ci_receipt_uncovered;
@@ -346,6 +362,26 @@ begin
         on public.ci_repair_needs to dispatch_reader;
 end
 $$;
+
+-- The window evidence stamp as the release before made it, before the live gap end and the rule it
+-- reads go.
+create or replace function ci_window_evidence_stamp(p_repo text, p_head text)
+returns table (generation bigint, repository_id bigint, lane_generation bigint, gap_to timestamptz)
+language sql stable as $$
+    select coalesce(named.generation, 0) + coalesce(aliased.generation, 0), coalesce(r.id, 0),
+        coalesce((select max(generation) from ci_lane_controls), 0), (select max(gap_to) from ci_event_gaps)
+    from ci_evidence_repository_id(p_repo) as r(id)
+    left join ci_head_evidence named on named.repo = lower(p_repo) and named.head_sha = p_head
+    left join ci_head_evidence aliased on aliased.repo = 'id:' || r.id and aliased.head_sha = p_head
+$$;
+
+drop function ci_lane_gap_to();
+drop function ci_loss_range_covered(ci_loss_recovery);
+
+drop function ci_first_receipt_may_hold(ci_receipt_debts, ci_loss_recovery);
+drop function ci_first_receipt_unresolved(ci_receipt_debts);
+drop function ci_first_receipt_lead_from(ci_loss_recovery);
+drop table ci_first_receipts_pruned;
 
 drop function ci_receipt_exact_copy_seq(bigint, bigint);
 

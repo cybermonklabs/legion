@@ -34,8 +34,8 @@ body: |-
   sequence (`ci_receipt_exact_copy_seq`), and the loss pass reads every uncovered receipt whose
   exact copy lies in the range as soon as the range is ready, as it reads every other row. The
   loss pass never reads a receipt whose delivery has no accepted copy. Such a receipt holds no
-  context, in the check selection and in every reader (the merge bot's stored runs, the GitHub
-  proxy), and changes no head's check states: main publishes its one receipt after the broker
+  context, in the check selection and in every reader (the GitHub proxy's stored facts), and
+  changes no head's check states: main publishes its one receipt after the broker
   accepts the copy, so main's record holds no receipt there. The receipt of the accepted copy
   holds its context from its commit until the copy applies, as main's receipt does. When the stream
   later accepts a copy of that delivery, the receipt

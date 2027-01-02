@@ -20,6 +20,7 @@ type ReplyHold struct {
 
 	mu          sync.Mutex
 	prefix      string
+	skip        int
 	replies     map[string]struct{}
 	held        *HeldReplies
 	flushPrefix string
@@ -66,9 +67,15 @@ func StartReplyHold(t testing.TB, target string) *ReplyHold {
 func (h *ReplyHold) URL() string { return h.url }
 
 func (h *ReplyHold) Hold(prefix string) *HeldReplies {
+	return h.HoldAfter(prefix, 0)
+}
+
+// HoldAfter withholds the broker's replies to the requests on subjects that begin with prefix, as Hold
+// does, past the first skip of them, whose replies it forwards.
+func (h *ReplyHold) HoldAfter(prefix string, skip int) *HeldReplies {
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.prefix = prefix
+	h.prefix, h.skip = prefix, skip
 	h.replies = map[string]struct{}{}
 	h.held = &HeldReplies{withheld: make(chan struct{}), flushed: make(chan struct{})}
 	return h.held
@@ -115,7 +122,7 @@ func (h *ReplyHold) Restore() {
 }
 
 func (h *ReplyHold) releaseLocked() {
-	h.prefix, h.replies, h.held = "", nil, nil
+	h.prefix, h.skip, h.replies, h.held = "", 0, nil, nil
 	h.flushPrefix, h.flush = "", nil
 	h.watchPrefix, h.watched, h.forwarded = "", nil, nil
 }
@@ -143,6 +150,10 @@ func (h *ReplyHold) request(conn *flushes, subject, reply string) {
 		h.watched[reply] = struct{}{}
 	}
 	if h.replies != nil && reply != "" && strings.HasPrefix(subject, h.prefix) {
+		if h.skip > 0 {
+			h.skip--
+			return
+		}
 		h.replies[reply] = struct{}{}
 		if conn.due == 0 {
 			conn.due, conn.held = conn.pings+1, h.held

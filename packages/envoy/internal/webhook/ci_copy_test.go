@@ -137,9 +137,10 @@ const (
 	fixtureCopyLastSequence = 20
 	fixtureCopyAckSequence  = 27
 
-	fixtureCreatedCheckHead    = "ec26c3e57ca3a959ca5aad62de7213c562f8c821"
-	fixtureCreatedCheckCopy    = "envoy.ci.copies.scrubbed-login-2.Hello-World.check_run.created"
-	fixtureCreatedCheckReceipt = "envoy.ci.receipts.scrubbed-login-2.Hello-World.check_run.created"
+	fixtureCreatedCheckHead      = "ec26c3e57ca3a959ca5aad62de7213c562f8c821"
+	fixtureCreatedCheckReadiness = "notifications.github.scrubbed-login-2.Hello-World.readiness"
+	fixtureCreatedCheckCopy      = "envoy.ci.copies.scrubbed-login-2.Hello-World.check_run.created"
+	fixtureCreatedCheckReceipt   = "envoy.ci.receipts.scrubbed-login-2.Hello-World.check_run.created"
 )
 
 type receiptOrderPublisher struct {
@@ -1115,10 +1116,9 @@ func TestAStatusFromAnyWebhookButTheAppsPublishesNoCopy(t *testing.T) {
 func TestACopiedCheckSendsNoReadinessMessage(t *testing.T) {
 	t.Parallel()
 	head := githubFixtureBody(t, "recorded/check_run-created.json")
-	const mergeHead = "0123456789abcdef0123456789abcdef01234567"
 	merge := bodyVariant(t, head, func(body map[string]any) {
 		run := body["check_run"].(map[string]any)
-		run["head_sha"] = mergeHead
+		run["head_sha"] = "0123456789abcdef0123456789abcdef01234567"
 		run["pull_requests"] = []any{}
 		run["check_suite"].(map[string]any)["head_branch"] = "refs/pull/2/merge"
 	})
@@ -1130,14 +1130,11 @@ func TestACopiedCheckSendsNoReadinessMessage(t *testing.T) {
 		topics      []string
 	}{
 		{"a check run of a pull request", "check_run", head, 1, []string{
-			"envoy.ci.receipts.scrubbed-login-2.Hello-World.check_run.created",
-			"envoy.ci.copies.scrubbed-login-2.Hello-World.check_run.created", "envoy.ci.receipts.scrubbed-login-2.Hello-World.check_run.created"}},
+			"envoy.ci.receipts.scrubbed-login-2.Hello-World.check_run.created", "envoy.ci.copies.scrubbed-login-2.Hello-World.check_run.created", "envoy.ci.receipts.scrubbed-login-2.Hello-World.check_run.created"}},
 		{"a check run of a test merge commit", "check_run", merge, 0, []string{
-			"envoy.ci.receipts.scrubbed-login-2.Hello-World.check_run.created",
-			"envoy.ci.copies.scrubbed-login-2.Hello-World.check_run.created", "envoy.ci.receipts.scrubbed-login-2.Hello-World.check_run.created"}},
+			"envoy.ci.receipts.scrubbed-login-2.Hello-World.check_run.created", "envoy.ci.copies.scrubbed-login-2.Hello-World.check_run.created", "envoy.ci.receipts.scrubbed-login-2.Hello-World.check_run.created"}},
 		{"a commit status", "status", githubFixtureBody(t, "status-example.json"), 0, []string{
-			"envoy.ci.receipts.example-org.Hello-World.status.success",
-			"envoy.ci.copies.example-org.Hello-World.status.success", "envoy.ci.receipts.example-org.Hello-World.status.success"}},
+			"envoy.ci.receipts.example-org.Hello-World.status.success", "envoy.ci.copies.example-org.Hello-World.status.success", "envoy.ci.receipts.example-org.Hello-World.status.success"}},
 		{"a changed ruleset", "repository_ruleset", ruleset, 0, []string{"notifications.github.acme.widgets.readiness"}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
