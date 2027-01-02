@@ -368,7 +368,7 @@ func fetchMissingBlobs(ids []string) error {
 	if len(missing) == 0 {
 		return nil
 	}
-	for _, remote := range remotes {
+	for _, remote := range slices.Repeat(remotes, 2) {
 		var stderr lastBytes
 		fetch := exec.Command("git", "-c", "fetch.negotiationAlgorithm=noop", "fetch", "--no-tags", "--no-write-fetch-head", "--recurse-submodules=no", "--no-auto-maintenance", "--filter=blob:none", "--stdin", "--end-of-options", remote)
 		fetch.Stdin, fetch.Stderr = strings.NewReader(strings.Join(missing, "\n")+"\n"), &stderr
