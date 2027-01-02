@@ -12,6 +12,8 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -207,7 +209,14 @@ func TestTheNextStepsOfACutFollowItsCalibration(t *testing.T) {
 	full := recordOf(nextName, 1, 1_000_000)
 	full.Set.Time = 13 * time.Second
 	c.hold(calibration.Path, string(full.Text()))
-	c.goesOn([]string{"rm -f " + migrationsPath + "/" + nextName}, []string{commitRecordLine, addEntryLine, runTestsLine, "gh pr create"})
+	c.goesOn([]string{"The count is not below the 24 s figure", "rm -f " + migrationsPath + "/" + nextName}, []string{commitRecordLine, addEntryLine, runTestsLine, "gh pr create"})
+	between := recordOf(nextName, 1, 1_000_000)
+	between.Set.Time = 9 * time.Second
+	if between.Figure(12) > between.Set.Blocks || between.Set.Blocks >= between.Figure(24) {
+		t.Fatalf("the record has %d blocks, its 12 s figure is %d and its 24 s figure %d; want the blocks between them", between.Set.Blocks, between.Figure(12), between.Figure(24))
+	}
+	c.hold(calibration.Path, string(between.Text()))
+	c.goesOn([]string{fmt.Sprintf("and the 24 s figure is %d blocks.", between.Figure(24)), "and its 24 s figure is ", commitRecordLine, runTestsLine}, []string{"The count is not below"})
 	c.git("checkout", "-q", "HEAD", "--", calibration.Path)
 
 	lowest := recordOf(nextName, 2, 300_000)
@@ -254,17 +263,31 @@ func TestTheNextStepsOfACutFollowItsCalibration(t *testing.T) {
 
 const addItsFile = "Add its file also to the list in the test TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt."
 
+var testsTheChange = "\nTest your change. These tests need no server, and CI runs the others:\n     go -C packages/envoy test -tags testhooks -run '^(" + strings.Join([]string{
+	nameOf(TestEachDeclaredStatementStandsInItsFileAndTheCutNeedsIt),
+	nameOf(TestTheCutTakesOnlyTheKindsOfStatementThatFilesHold),
+	nameOf(TestAColumnTakesTheKindThatCoversEveryOtherKindItsSourcesCall),
+}, "|") + ")$' ./internal/dispatch/store/cmd/baseline\n"
+
+func nameOf(test func(*testing.T)) string {
+	name := runtime.FuncForPC(reflect.ValueOf(test).Pointer()).Name()
+	return name[strings.LastIndex(name, ".")+1:]
+}
+
+const leftObjectsLoseIt = "The entry in dumpedBlocks is enough only if each object that the REVOKE names is gone. An object is also left if a migration only gave it another name or another schema, or did that to the type of an argument. Each object that is left loses the REVOKE, and for a function no proof shows that. A new migration on main must repeat the REVOKE for each object that is left, with the name and the argument types that it has now."
+
 const whereFresh = "if exists (select from schema_migrations where name = '" + nextName + "') then"
 
-func failsItsProof(t *testing.T, late string, says ...string) {
+func failsItsProof(t *testing.T, ran, late crafted, says ...string) {
 	t.Helper()
-	c := newCutCheckout(t, nil)
-	c.setMain(c.commit(c.set.with(crafted{"20261130000001_late.up.sql": late})))
+	c := newCutCheckout(t, ran)
+	c.setMain(c.commit(c.set.with(late)))
 	code, stdout, stderr := c.run("--database-url", c.server, "--recorded", "production="+c.recorded)
 	if code != exitFinding {
 		t.Errorf("the cut exited %d; want %d", code, exitFinding)
 	}
 	requireWords(t, stdout+stderr, append(says, "o file of the checkout changed")...)
+	c.findsFile(stdout, "create table next_b", nextB, c.set[nextB])
 	_, kept, _ := strings.Cut(stdout, "The baseline that failed is ")
 	kept = strings.TrimSpace(kept)
 	if _, err := os.Stat(kept); err != nil {
@@ -278,12 +301,22 @@ func failsItsProof(t *testing.T, late string, says ...string) {
 
 func TestACutThatFailsItsProofChangesNoFile(t *testing.T) {
 	t.Parallel()
-	failsItsProof(t, "do $$ begin "+whereFresh+" create table only_when_fresh (id integer); end if; end $$;\n", "schema: FAILED", "only_when_fresh", "In the history, the new baseline lacks the work of a statement that it covers. Add the statement to the list guards in "+choicesPath+". "+addItsFile, "Correct that migration on main", "Step 1 of the list that follows the cut commits it", "Run this command again")
+	failsItsProof(t, nil, crafted{"20261130000001_late.up.sql": "do $$ begin " + whereFresh + " create table only_when_fresh (id integer); end if; end $$;\n"}, "schema: FAILED", "only_when_fresh", "In the history, the new baseline lacks the work of a statement that it covers. Add the start of the statement to the list guards in "+choicesPath+". No other statement of its file may begin in the same way. "+addItsFile+" Add it there also to the names after roles in the call of declaredForNothing, because the command does not ask for this entry.", testsTheChange, "Correct that migration on main", "Step 1 of the list that follows the cut commits it", "Run this command again")
 }
 
 func TestACutWhoseUpgradeFailsInItsProofChangesNoFile(t *testing.T) {
 	t.Parallel()
-	failsItsProof(t, "do $$ begin "+whereFresh+" return; end if; raise exception 'only an empty database takes this'; end $$;\n", "the upgrade", "migration: FAILED", "only an empty database takes this", "20261130000001_late.up.sql", "Correct that migration on main", "Step 1 of the list that follows the cut commits it", "Run this command again")
+	failsItsProof(t, nil, crafted{"20261130000001_late.up.sql": "do $$ begin " + whereFresh + " return; end if; raise exception 'only an empty database takes this'; end $$;\n"}, "the upgrade", "migration: FAILED", "only an empty database takes this", "20261130000001_late.up.sql", "Correct that migration on main", "Step 1 of the list that follows the cut commits it", "Run this command again")
+}
+
+func TestACutThatRepeatsARevokeOnAnObjectThatIsGoneNamesTheListForIt(t *testing.T) {
+	t.Parallel()
+	ran := crafted{
+		"20261202000001_parts.up.sql":    "create table next_left (id integer);\ncreate table next_parts (id integer) partition by range (id);\ncreate table next_part partition of next_parts for values from (0) to (9);\n",
+		"20261202000002_revoke.up.sql":   "revoke all on next_part, next_left from public;\n",
+		"20261202000003_no_parts.up.sql": "drop table next_parts;\n",
+	}
+	failsItsProof(t, ran, nil, `relation "next_part" does not exist`, "Add the REVOKE to the list dumpedBlocks in the same file. "+addItsFile, leftObjectsLoseIt)
 }
 
 func TestTheCountOfTheStoresShardsIsReadOnce(t *testing.T) {
@@ -591,6 +624,20 @@ Then run this command from the root of the checkout, with one --recorded for eac
 		c.git("checkout", "-q", "--", migrationsPath+"/"+nextB)
 		c.requireUnchanged()
 	})
+	t.Run("a file among the migrations that is none", func(t *testing.T) {
+		const foreign = migrationsPath + "/.DS_Store"
+		c.hold(foreign, "of a file manager\n")
+		code, stdout, stderr := c.run(c.inputs(c.server)...)
+		if code != exitNoAnswer {
+			t.Errorf("the run exited %d; want %d", code, exitNoAnswer)
+		}
+		requireWords(t, stderr, "the migrations of the checkout do not load", ".DS_Store")
+		requireNoWords(t, stdout, "replays and the proof start")
+		if err := os.Remove(filepath.Join(c.dir, filepath.FromSlash(foreign))); err != nil {
+			t.Fatal(err)
+		}
+		c.requireUnchanged()
+	})
 	t.Run("no release in the history of main", func(t *testing.T) {
 		c.git("tag", "--delete", "legion-envoy-v1.0.0", "legion-envoy-v1.1.0")
 		c.git("push", "-q", "origin", "--delete", "legion-envoy-v1.0.0", "legion-envoy-v1.1.0")
@@ -625,17 +672,13 @@ func TestACutThatRefusesStatementsNamesEachOne(t *testing.T) {
 		tables, sequences     = "20261202000001_tables.up.sql", "20261202000002_sequences.up.sql"
 		firstTake, firstBlock = "20261202000003_first_revoke.up.sql", "20261202000004_first_block.up.sql"
 		nextTake, nextBlock   = "20261202000005_second_revoke.up.sql", "20261202000006_second_block.up.sql"
-		testsTheChange        = `
-Test your change with the same server:
-     DISPATCH_TEST_DATABASE_URL="<URL>" go -C packages/envoy test -tags testhooks -timeout 30m ./internal/dispatch/store/cmd/baseline
-`
 	)
 	kinds := crafted{
 		tables:    "alter default privileges revoke all on tables from public;\n",
 		sequences: "alter default privileges revoke all on sequences from public;\n",
 	}
 	revokes := crafted{
-		firstTake:  "revoke all on next_a from public;\n",
+		firstTake:  "revoke all on next_a from public;\nrevoke select on next_a from public;\n",
 		firstBlock: "do $$ begin alter table next_a rename to away; alter table away rename to next_a; end $$;\n",
 		nextTake:   "revoke all on next_b from public;\n",
 		nextBlock:  "do $$ begin alter table next_b rename to away; alter table away rename to next_b; end $$;\n",
@@ -649,16 +692,18 @@ Test your change with the same server:
 		"If it does, and the statement is a DO block, its kind is in the list already.",
 		"If pg_dump shows all that the block does, add the block to the list dumpedBlocks. " + addItsFile,
 		"If the statement makes a function or a procedure that holds a REVOKE, pg_dump shows it, but not a right that it takes away. If no migration calls it, add the statement to the list dumpedBlocks.",
+		"If the statement is a REVOKE, and an object that it names is gone under that name after all the migrations, for example because it went away with its table, add the statement to the list dumpedBlocks. " + addItsFile + " " + leftObjectsLoseIt,
 		"If it does not, add the statement to the list guards. The baseline then repeats the statement. " + addItsFile,
 		testsTheChange,
 	}
 	namesRevokes := []string{
-		firstTake + " takes a right on public.next_a, and a block of " + firstBlock + " can",
-		nextTake + " takes a right on public.next_b, and a block of " + nextBlock + " can",
+		firstTake + " takes a right on public.next_a with \"revoke all on next_a from public\", and a block of " + firstBlock + " can",
+		firstTake + " takes a right on public.next_a with \"revoke select on next_a from public\", and a block of " + firstBlock + " can",
+		nextTake + " takes a right on public.next_b with \"revoke all on next_b from public\", and a block of " + nextBlock + " can",
 		"If the line above says that a block can drop, rename or move an object, an earlier file takes a right on that object with REVOKE. Read the block:",
 		"If the object still has the same name after the block, add the REVOKE to the list guards.",
-		"If the block drops the object, add the REVOKE to the list dumpedBlocks.",
-		"If the block gives the object another name or another schema, no list can carry the REVOKE. A new migration on main must repeat it with the new name.",
+		"If the block drops the object in an empty database, and the REVOKE names no other object, add the REVOKE to the list dumpedBlocks.",
+		"If the block gives the object another name or another schema, or if it drops the object and the REVOKE names more objects, no list can carry the REVOKE. A new migration on main must repeat it for each object that is left, with the name that the object has then.",
 		addItsFile + " Add the file of the block to that list too.",
 		testsTheChange,
 	}
@@ -674,11 +719,13 @@ Test your change with the same server:
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			c := newCutCheckout(t, row.files)
+			c.setMain(c.commit(c.set.without(nextA, nextB)))
 			code, _, stderr := c.run(c.inputs(c.server)...)
 			if code != exitNoAnswer {
 				t.Errorf("the run exited %d; want %d", code, exitNoAnswer)
 			}
 			requireWords(t, stderr, row.says...)
+			c.findsFile(stderr, "create table next_b", nextB, c.set[nextB])
 			c.requireUnchanged()
 		})
 	}

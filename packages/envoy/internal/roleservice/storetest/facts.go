@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -31,7 +30,7 @@ type World struct {
 	behind   time.Duration
 	presence map[roleservice.Process]rolelease.Presence
 	since    time.Time
-	marks    map[string]rolelease.Mark
+	away     bool
 	public   map[string]rolelease.Answer
 	notices  []Notice
 	noticed  map[string]time.Time
@@ -58,7 +57,7 @@ func NewWorld(now time.Time) *World { return NewWorldOn(func() time.Time { retur
 func NewWorldOn(clock func() time.Time) *World {
 	w := &World{
 		clock: clock, since: clock().Add(-time.Hour), presence: map[roleservice.Process]rolelease.Presence{},
-		marks: map[string]rolelease.Mark{}, public: map[string]rolelease.Answer{}, taken: map[string]int{}, noticed: map[string]time.Time{},
+		public: map[string]rolelease.Answer{}, taken: map[string]int{}, noticed: map[string]time.Time{},
 	}
 	w.groups.Small.Side, w.groups.Rest.Side = roleservice.SideService, roleservice.SideService
 	w.Mail = rolemailboxtest.NewStore(w.Now, mailRoom)
@@ -77,7 +76,7 @@ func (w *World) EngineOn(stores roleservice.Stores) *roleservice.Engine {
 func (w *World) Stores() roleservice.Stores {
 	return roleservice.Stores{
 		Leases: &w.Leases, Links: &w.Links, Outcomes: &w.Outcomes, Held: &w.Leases, Mail: w.Mail, MaxAnswer: maxAnswer,
-		Groups: groups{w}, Presence: presences{w}, Marks: marks{w}, Projects: projects{w}, Notices: notices{w},
+		Groups: groups{w}, Presence: presences{w}, Projects: projects{w}, Notices: notices{w},
 	}
 }
 
@@ -138,11 +137,10 @@ func (w *World) LosePresence() {
 	w.since, w.presence = w.time(), map[roleservice.Process]rolelease.Presence{}
 }
 
-// Mark sets the suspend mark of a session.
-func (w *World) Mark(session string, mark rolelease.Mark) {
+func (w *World) WriterAway(away bool) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
-	w.marks[session] = mark
+	w.away = away
 }
 
 // Private makes a project private, or one that nobody can judge now. Every other project is public.
@@ -190,13 +188,15 @@ func (w groups) Read(context.Context) (roleservice.Groups, error) {
 	return answer, nil
 }
 
+func (groups) MakeWhole(context.Context) error { return nil }
+
 type presences struct{ *World }
 
 func (w presences) Read(_ context.Context, session, process string) (rolelease.Presence, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	answer := w.presence[roleservice.Process{Session: session, ID: process}]
-	answer.Read, answer.Since = true, w.since
+	answer.Read, answer.Since, answer.WriterAway = true, w.since, w.away
 	return answer, nil
 }
 
@@ -210,30 +210,6 @@ func (w presences) Known(context.Context) (map[roleservice.Process]bool, error) 
 	return known, nil
 }
 
-type marks struct{ *World }
-
-func (w marks) Read(_ context.Context, session string) (rolelease.Mark, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if mark, ok := w.marks[session]; ok {
-		return mark, nil
-	}
-	return rolelease.Mark{Stands: rolelease.No}, nil
-}
-
-func (w marks) Standing(context.Context) (map[string]rolelease.Mark, error) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	for session, mark := range w.marks {
-		if mark.Stands == rolelease.Unknown {
-			return nil, fmt.Errorf("the mark of %s can be missing", session)
-		}
-	}
-	standing := maps.Clone(w.marks)
-	maps.DeleteFunc(standing, func(_ string, mark rolelease.Mark) bool { return mark.Stands != rolelease.Yes })
-	return standing, nil
-}
-
 type projects struct{ *World }
 
 func (w projects) Public(_ context.Context, project string) rolelease.Answer {
@@ -245,15 +221,19 @@ func (w projects) Public(_ context.Context, project string) rolelease.Answer {
 	return rolelease.Yes
 }
 
-func (w projects) Named(context.Context) ([]string, error) {
+func (w projects) Private(context.Context) ([]string, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	var private []string
 	for project, public := range w.public {
-		if public == rolelease.Unknown {
+		switch public {
+		case rolelease.Unknown:
 			return nil, fmt.Errorf("nobody can say whether %s is public", project)
+		case rolelease.No:
+			private = append(private, project)
 		}
 	}
-	return slices.Collect(maps.Keys(w.public)), nil
+	return private, nil
 }
 
 type notices struct{ *World }

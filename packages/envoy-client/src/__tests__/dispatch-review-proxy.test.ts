@@ -48,7 +48,10 @@ function credential(
 
 interface Sent {
   readonly url: string;
-  readonly init: RequestInit & { readonly proxy?: string; readonly tls?: { readonly ca?: string } };
+  readonly init: RequestInit & {
+    readonly proxy?: { readonly url: string };
+    readonly tls?: { readonly ca?: string };
+  };
 }
 
 function recordingFetch(status: number, body: unknown): typeof fetch & { readonly sent: Sent[] } {
@@ -74,7 +77,7 @@ test("a person's review uses the proxy password in the proxy URL and the placeho
   const [sent] = fetchImpl.sent;
   expect(sent?.url).toBe("https://dispatch.example/api/v2/artifacts/artifact-1/reviews");
   expect(sent?.init.method).toBe("POST");
-  const proxy = new URL(sent?.init.proxy ?? "");
+  const proxy = new URL(sent?.init.proxy?.url ?? "");
   expect(`${proxy.protocol}//${proxy.host}`).toBe("http://proxy.example:3128");
   expect(proxy.username).toBe("agent");
   expect(proxy.password).toBe(PROXY_PASSWORD);
@@ -94,7 +97,7 @@ test("a legacy approve route uses the placeholder for both the proxy password an
   );
   await client.reviewArtifact("artifact-1", 3, { state: "approved" });
   const [sent] = fetchImpl.sent;
-  expect(new URL(sent?.init.proxy ?? "").password).toBe(PLACEHOLDER);
+  expect(new URL(sent?.init.proxy?.url ?? "").password).toBe(PLACEHOLDER);
   expect(new Headers(sent?.init.headers).get("Authorization")).toBe(`DPoP ${PLACEHOLDER}`);
 });
 
@@ -176,7 +179,7 @@ test("a review through the proxy is a keyed write: one Idempotency-Key, asked ag
   expect(keys[0]).toMatch(/^[0-9a-f-]{36}$/);
   expect(keys[1]).toBe(keys[0]);
   for (const sent of fetchImpl.sent) {
-    expect(new URL(sent.init.proxy ?? "").host).toBe("proxy.example:3128");
+    expect(new URL(sent.init.proxy?.url ?? "").host).toBe("proxy.example:3128");
     expect(sent.init.tls?.ca).toBe(AUTHORITY);
     expect(new Headers(sent.init.headers).get("Authorization")).toBe(`DPoP ${PLACEHOLDER}`);
     expect(new Headers(sent.init.headers).get("DPoP")).toBeNull();
@@ -512,17 +515,6 @@ test("a proxy that refuses the connection on every attempt says the review can b
   expect(message).not.toContain("restart this agent process");
 });
 
-const throughNamedProxy = Object.assign(
-  (input: Parameters<typeof fetch>[0], init?: BunFetchRequestInit) => {
-    const proxy = init?.proxy;
-    return fetch(
-      input,
-      typeof proxy === "string" ? { ...init, proxy: { url: proxy, respectNoProxy: false } } : init
-    );
-  },
-  { preconnect: fetch.preconnect }
-);
-
 test("a CONNECT the proxy refuses (407 GRANT_NOT_LIVE) is the proxy's refusal: one CONNECT, and nothing reached Dispatch", async () => {
   const proxy = startStubProxy(() => ({
     status: 407,
@@ -536,7 +528,7 @@ test("a CONNECT the proxy refuses (407 GRANT_NOT_LIVE) is the proxy's refusal: o
       credential({ ...ROUTE, proxyUrl: proxy.url }),
       Object.assign(
         (input: Parameters<typeof fetch>[0], init?: BunFetchRequestInit) =>
-          throughNamedProxy(input, init).catch((error: unknown) => {
+          fetch(input, init).catch((error: unknown) => {
             const headers = error instanceof Error ? Reflect.get(error, "headers") : undefined;
             challenges.push(headers instanceof Headers ? headers.get("proxy-authenticate") : null);
             throw error;
@@ -578,7 +570,7 @@ test("a CONNECT the proxy fails (503 GRANT_UNREADABLE) is asked again, then ends
     const client = new DispatchClient(
       "https://dispatch.example",
       credential({ ...ROUTE, proxyUrl: proxy.url }),
-      throughNamedProxy,
+      fetch,
       { writeRetry: NO_WAIT }
     );
     const refused = await client.reviewArtifact("artifact-1", 3, { state: "approved" }).then(
