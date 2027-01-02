@@ -79,7 +79,7 @@ func TestABootThatRunsAgainCountsNothingAgain(t *testing.T) {
 	board := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
-		if req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues/"+predecessorRunIssue+"/workflow" {
+		if req.Method == http.MethodGet && req.URL.Path == "/api/internal/issues/"+predecessorRunIssue+"/workflow" {
 			readbacks.Add(1)
 			if held.Plan == nil {
 				t.Error("workflow readback preceded the import")

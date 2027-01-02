@@ -159,7 +159,7 @@ func (s *server) taskWaitSnapshot(ctx context.Context, held supervise.Claim) (di
 
 func (s *server) taskWaitWriteFailed(w http.ResponseWriter, r *http.Request, held supervise.Claim, err error) {
 	var refusal *dispatch.Error
-	noAddress := dispatch.NoRouteAtV2(err) || errors.As(err, &refusal) && refusal.Status == http.StatusGone
+	noAddress := dispatch.NoRoute(err) || errors.As(err, &refusal) && refusal.Status == http.StatusGone
 	if !noAddress && errors.As(err, &refusal) && refusal.Status >= 400 && refusal.Status < 500 {
 		s.refuseWait(w, r, held.Token, refusal.Status, "WAIT_NOT_OPEN_PHASE", "Dispatch refused the task wait under this session's current launch authority")
 		return

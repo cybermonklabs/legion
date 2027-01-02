@@ -73,7 +73,7 @@ func mergeClosesRootBoard(t *testing.T, root record.Issue, at time.Time) *dispat
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+root.Key+"/workflow":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/internal/issues/"+root.Key+"/workflow":
 			_ = json.NewEncoder(w).Encode(snapshot)
 		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+root.Key+"/events" &&
 			r.URL.Query().Get("ids") == strconv.Itoa(mergeClosesRootEvent):

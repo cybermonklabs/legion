@@ -137,7 +137,7 @@ func TestTaskImportKeepsOnlyExactPositiveAncestry(t *testing.T) {
 						return
 					}
 					writeOutsideTaskTestJSON(t, w, dispatch.TaskWorkflowImportReceipt{ID: input.ID, Plan: input.Plan.ID})
-				case "GET /api/v2/issues/" + ancestryImportIssue + "/workflow":
+				case "GET /api/internal/issues/" + ancestryImportIssue + "/workflow":
 					reads++
 					if held.Plan == nil {
 						t.Error("workflow readback preceded the import")

@@ -234,7 +234,7 @@ func TestPreparedTaskImportFreezesOnlyTheObservedDurableJoin(t *testing.T) {
 					}
 					w.Header().Set("Content-Type", "application/json")
 					_ = json.NewEncoder(w).Encode(dispatch.TaskWorkflowImportReceipt{ID: input.ID, Plan: input.Plan.ID})
-				case "GET /api/v2/issues/" + issue + "/workflow":
+				case "GET /api/internal/issues/" + issue + "/workflow":
 					w.Header().Set("Content-Type", "application/json")
 					_ = json.NewEncoder(w).Encode(snapshot)
 				default:

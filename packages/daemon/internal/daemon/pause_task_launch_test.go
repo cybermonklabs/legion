@@ -83,7 +83,7 @@ func (w *pauseTaskWork) serve(rw http.ResponseWriter, req *http.Request) {
 		w.openBackloggedGrant(rw, req)
 		return
 	}
-	path, execution := strings.CutSuffix(req.URL.Path, "/execution")
+	path, execution := calledLaunchPath(req)
 	issue, ours := w.launchOf(path)
 	switch {
 	case !ours:
