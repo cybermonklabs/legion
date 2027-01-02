@@ -1078,8 +1078,8 @@ func TestAStartWithoutATokenLosesNothingWhileTheRecordCannotBeRead(t *testing.T)
 					t.Errorf("the start without a token is told of the session's folder: %s", answer.Body)
 				}
 				row, _, err := r.deps.registry.FromLeader(testwait.Context(t), id)
-				if err != nil || row.Dir != folder || !slices.Contains(row.Topics, inbox) {
-					t.Errorf("%s's row after a start without a token is %+v, %v, want the folder %s and the topic %s in it", id, row, err, folder, inbox)
+				if err != nil || row.Dir != "" || !slices.Contains(row.Topics, inbox) {
+					t.Errorf("%s's row after a start without a token is %+v, %v, want no folder and the topic %s in it", id, row, err, inbox)
 				}
 				r.requirePublicClaimWithoutToken(t, id, record.refusedClaim, "while no record can be read")
 				waits("after its start without a token")
@@ -1256,6 +1256,120 @@ func TestACallerWithoutATokenIsToldOfRemovedPrivateTopicsAndRolesWithoutTheirNam
 					t.Errorf("a start without a token is answered %s, want a warning that begins %q", answer.Body, told)
 				}
 			}
+		})
+	}
+}
+
+func TestACallerWithoutATokenIsAnsweredNoTopicThatNamesAPrivateProject(t *testing.T) {
+	t.Parallel()
+	r := newCipherMailRig(t)
+	const id = "ses_mail_answered_topics"
+	inbox := contracts.AgentSubject("PRIV", id)
+	requireStatus(t, r.startWithoutToken(t, id, infraEvent, inbox), http.StatusOK, id+"'s start without a token")
+	requireTopics := func(answer *httptest.ResponseRecorder, what string) {
+		t.Helper()
+		requireStatus(t, answer, http.StatusOK, what)
+		requireNothingPrivate(t, answer, what)
+		if !strings.Contains(answer.Body.String(), infraEvent) {
+			t.Errorf("%s is answered %s, want %s in it", what, answer.Body, infraEvent)
+		}
+	}
+	claim := fmt.Sprintf(`{"session_id":%q,"role":"legion-infra-infra-3-tester"}`, id)
+	requireTopics(r.services(t)["open loopback"](http.MethodPost, "/v1/roles/set", claim), "a claim of a public role without a token")
+	for caller, call := range r.services(t) {
+		for _, path := range []string{"/v1/sessions", "/v1/registry/" + id, "/v1/interests/", "/v1/interests/" + id} {
+			requireTopics(call(http.MethodGet, path, ""), caller+"'s GET "+path)
+		}
+		bySubject := call(http.MethodGet, "/v1/interests/?subject="+inbox, "")
+		requireStatus(t, bySubject, http.StatusOK, caller+"'s read of the sessions that follow one topic")
+		requireNothingPrivate(t, bySubject, caller+"'s read of the sessions that follow one topic")
+	}
+	reader := r.mint(t, "ses_mail_answered_reader", true)
+	if row := r.call(t, http.MethodGet, reader, "/v1/interests/"+id, ""); row.Code != http.StatusOK || !strings.Contains(row.Body.String(), inbox) {
+		t.Errorf("a caller whose token names PRIV reads %d %s, want %s in it", row.Code, row.Body, inbox)
+	}
+
+	r.stopAgents(t, func(_, path string) *httptest.ResponseRecorder {
+		return r.services(t)["open loopback"](http.MethodDelete, path, "")
+	}, id)
+	for caller, call := range r.services(t) {
+		requireTopics(call(http.MethodGet, "/v1/registry/"+id+"?include=stopped", ""), caller+"'s read of the stopped session")
+	}
+}
+
+func TestAStartWithoutATokenKeepsTheStoredFolderOnlyWhereTheLastOneCameWithoutAToken(t *testing.T) {
+	t.Parallel()
+	stop := func(t *testing.T, r *cipherMailRig, id, token string) {
+		r.stopAgents(t, func(_, path string) *httptest.ResponseRecorder {
+			if token != "" {
+				return r.call(t, http.MethodDelete, token, path, "")
+			}
+			return r.services(t)["open loopback"](http.MethodDelete, path, "")
+		}, id)
+	}
+	for _, row := range []struct {
+		name     string
+		public   bool
+		projects []string
+		before   func(t *testing.T, r *cipherMailRig, id, token string)
+		kept     bool
+	}{
+		{"the session has no record", false, []string{"PRIV"}, func(t *testing.T, r *cipherMailRig, id, token string) {
+			stop(t, r, id, token)
+			r.deleteRecord(t, id)
+		}, false},
+		{"the record names a token's public project", false, []string{"INFRA"}, func(t *testing.T, r *cipherMailRig, id, token string) {
+			stop(t, r, id, token)
+			r.dropRecordedKey(t, id)
+		}, false},
+		{"the entry names a token's public project and no record can be read", false, []string{"INFRA"}, func(t *testing.T, r *cipherMailRig, id, _ string) {
+			rewriteWithout(t, r.harness.client.JS(), bus.SessionBucket, id, "admission_token")
+			r.closeKnownRecords()
+		}, false},
+		{"no project is private", true, []string{"PRIV"}, func(t *testing.T, r *cipherMailRig, id, token string) {
+			stop(t, r, id, token)
+			r.deleteRecord(t, id)
+		}, true},
+		{"the record says that the last one came without a token", false, nil, stop, true},
+		{"the entry says that the last one came without a token and no record can be read", false, nil, func(_ *testing.T, r *cipherMailRig, _, _ string) {
+			r.closeKnownRecords()
+		}, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newCipherMailRigBeforeTheClick(t)
+			if !row.public {
+				r.makePrivate(t, "PRIV")
+			}
+			const id, folder = "ses_mail_stored_folder", "/folder/of/the/first/registration"
+			token := ""
+			if row.projects == nil {
+				requireStatus(t, r.startWithoutTokenIn(t, id, folder, infraEvent), http.StatusOK, id+"'s first registration, without a token")
+			} else {
+				token = r.mintPerson(t, mailPerson, id, row.projects...)
+				requireStatus(t, r.call(t, http.MethodPost, token, subscribeRoute, consumerRegistrationIn(t, id, "epoch-1", folder, infraEvent)), http.StatusOK, id+"'s first registration")
+			}
+			row.before(t, r, id, token)
+
+			want := ""
+			if row.kept {
+				want = folder
+			}
+			requireFolder := func(after string) {
+				t.Helper()
+				stored, _, err := r.deps.registry.FromLeader(testwait.Context(t), id)
+				if err != nil || stored.Dir != want || !slices.Contains(stored.Topics, infraEvent) {
+					t.Errorf("%s's row after %s is %+v (%v), want the folder %q and the topic %s in it", id, after, stored, err, want, infraEvent)
+				}
+			}
+			answer := r.startWithoutToken(t, id)
+			requireStatus(t, answer, http.StatusOK, "a start without a token that names no folder")
+			if strings.Contains(answer.Body.String(), folder) != row.kept {
+				t.Errorf("a start without a token that names no folder is answered %s, want the folder %s in it: %t", answer.Body, folder, row.kept)
+			}
+			requireFolder("that start")
+			r.requirePublicClaimWithoutToken(t, id, http.StatusOK, "after that start")
+			requireFolder("a role claim after that start")
 		})
 	}
 }

@@ -247,6 +247,10 @@ func (a Admission) HeldKey() string { return a.admitted.record.KeyThumbprint }
 // before this admission.
 func (a Admission) Received() []string { return a.admitted.record.tokenProjects().Received() }
 
+// Record answers the session's record as it stood before this admission: an empty one where the
+// store holds none, or one of which nothing decodes.
+func (a Admission) Record() KnownSession { return a.admitted.record }
+
 // Recorded says that the store holds a record of the session, one that does not decode included.
 func (a Admission) Recorded() bool { return a.admitted.found }
 

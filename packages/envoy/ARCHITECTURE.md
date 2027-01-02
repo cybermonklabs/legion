@@ -4092,13 +4092,19 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A damaged record whose head decodes names its projects and its key there, so the listener decides by it.
   Where the listener cannot read the record, it admits the registration and records no credential on the entry (`session.SessionEntry.WithoutCredential`): private messages wait, public ones reach the session, and its private topics and roles stay.
   Where a project is private, a record of which nothing decodes counts as one that the listener cannot read (`session.Admission.Unread`), and that registration leaves the record as it stands (`session.Admission.LeavingRecord`).
-  In that state the answer leaves out each stored topic that names a private project, the session's own inbox of that project too, and its folder is the one that the registration itself names.
   Where the consumer's filter cannot carry a wildcard of the registration beside such a stored topic, the stored topic stays, and the wildcard is left out and named in a warning (`planWithoutLeftOut`).
   A registration without a token that names a topic of a private project is answered 503 `known_record_unreadable` in that state.
   Where a project is private, the listener refuses a role claim without a token in that state, also of a public role: with 503 while it cannot read its known-session store, and otherwise with 404.
   Where no project is private, it takes the claim.
   The next registration after the record can be read ends that state: it is refused, or it brings a token, or it drops the private messages that waited.
   Where the record does not decode, a registration with a token ends that state, since it writes the record again, and so does the end of the record, by an operator's deletion or the bucket's maximum age.
+
+- A registration without a token keeps the folder of the session's interest row, where it names none itself, only where no project is private, or where the session's entry or its known-session record says that the last registration came without a token too.
+  Otherwise the row and the answer hold the folder that the registration names, or none (`store.InterestPlan.DropsDir`).
+  A role claim keeps the row's folder.
+
+- Where an answer lists the topics of a session, a caller without a token gets none that names a private project, the session's own inbox of that project included: in the answer to a registration or a role claim, and in each read of a session or of its interests (`privateHold.hidesTopic`, `cmd/listener/private_projects.go`).
+  The session goes on following such a topic.
 
 - The listener tells a caller without a token that it removed private topics or released private roles in one warning each, without their names, and a release that failed is answered without the role's name too.
   The listener's log holds the names.

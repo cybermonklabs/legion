@@ -484,10 +484,11 @@ type edgeTopicHold struct {
 	scanCause     error
 	scopeUnknown  bool
 	tokenless     bool
+	dropsDir      bool
 }
 
 func newEdgeTopicHold(r *http.Request, repositories *edgeRepositories, private *privateProjects, sessionID string, logger *logging.Logger, clk clock.Clock, budgetEnds time.Time) *edgeTopicHold {
-	caller, bound := brokerCaller(r)
+	caller, _ := brokerCaller(r)
 	projects, held := heldProjects(r)
 	if held {
 		return &edgeTopicHold{sessionID: sessionID, projects: projects, tokenProjects: caller.NamedProjects(), repositories: repositories, logger: logger, clock: clk, budgetEnds: budgetEnds}
@@ -496,7 +497,7 @@ func newEdgeTopicHold(r *http.Request, repositories *edgeRepositories, private *
 	if hold == nil {
 		return nil
 	}
-	return &edgeTopicHold{sessionID: sessionID, projects: hold.allowed, tokenProjects: hold.issued, private: hold, logger: logger, clock: clk, budgetEnds: budgetEnds, tokenless: !bound}
+	return &edgeTopicHold{sessionID: sessionID, projects: hold.allowed, tokenProjects: hold.issued, private: hold, logger: logger, clock: clk, budgetEnds: budgetEnds, tokenless: hold.tokenless}
 }
 
 func edgeTopicRule(sessionID string, projects []string, topic string) (reason, owner, name string) {
@@ -616,12 +617,17 @@ func (h *edgeTopicHold) cannotTell(standing session.SessionEntry, now time.Time)
 	return h != nil && h.tokenless && !mailScope(standing, now).known
 }
 
+func (h *edgeTopicHold) forgetsDir(standing session.SessionEntry, admission session.Admission) bool {
+	lastWithoutToken := !standing.BrokerToken && (standing.CredentialRecorded() || recordScope(admission.Record()).noToken)
+	return h != nil && h.tokenless && !lastWithoutToken && h.private.mayHide()
+}
+
 func (h *edgeTopicHold) hides(topic string) bool {
 	if h == nil || !h.tokenless {
 		return false
 	}
-	refused, err := h.private.refusesAny(contracts.SubjectProjects(topic))
-	return err != nil || refused
+	hidden, err := h.private.hidesTopic(h.sessionID, topic)
+	return err != nil || hidden
 }
 
 func (h *edgeTopicHold) holdPlan(ctx context.Context, plan store.InterestPlan) (store.InterestPlan, []string, error) {
@@ -632,6 +638,7 @@ func (h *edgeTopicHold) holdPlan(ctx context.Context, plan store.InterestPlan) (
 	if err != nil {
 		return store.InterestPlan{}, nil, err
 	}
+	plan.DropsDir = h.dropsDir
 	if h.scopeUnknown {
 		return plan, nil, nil
 	}

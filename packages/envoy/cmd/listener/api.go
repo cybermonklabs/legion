@@ -2603,7 +2603,7 @@ func (d *listenerDeps) answerLandedClaim(ctx context.Context, w http.ResponseWri
 	hold := d.privateProjects.holdOf(r)
 	shownTopics := make([]string, 0, len(claim.item.Topics))
 	for _, topic := range edgeScopeOf(r, d.repositories).topics(claim.session, claim.item.Topics) {
-		if refused, err := hold.topicRefused(claim.session, topic); err == nil && !refused {
+		if hidden, err := hold.hidesTopic(claim.session, topic); err == nil && !hidden {
 			shownTopics = append(shownTopics, topic)
 		}
 	}
@@ -3538,9 +3538,6 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 			}
 		}
 		item.Topics = slices.DeleteFunc(slices.Clone(item.Topics), hold.hides)
-		if hold.scopeIsUnknown() {
-			item.Dir = body.Dir
-		}
 		return listenerwire.SubscribeResponse{Interest: item.Wire(), Warnings: warnings, Delivery: delivery.answer, RoleRefusals: roleEffectRefusals(renewal.SupersededRoles(), statedNames), SubagentDirect: true}, uncaptured, renewal
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -3859,6 +3856,9 @@ func subscribeHandler(d *listenerDeps, machineID string, logger *logging.Logger)
 		}
 		var released []string
 		cannotTell := hold.cannotTell(standing, clk.Now())
+		if hold != nil {
+			hold.dropsDir = hold.forgetsDir(standing, admission)
+		}
 		switch {
 		case unavailable && hold != nil && hold.private != nil:
 			err = nil
