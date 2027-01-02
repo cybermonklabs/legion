@@ -103,3 +103,32 @@ func TestCampaignRefusesAHalfNamedDump(t *testing.T) {
 		})
 	}
 }
+
+// A copy whose Job was made before the campaign is the campaign's own: its runs clone it, its life and its
+// log begin where that Job's did, and no second one is paid for.
+func TestCampaignTakesOverACopyMadeBeforeIt(t *testing.T) {
+	t.Parallel()
+	before := newTestCampaign(t, nil)
+	if err := before.run(before.start...); err != nil {
+		t.Fatalf("the campaign that made the copy ended with %v; it printed:\n%s", err, &before.out)
+	}
+	made := copyOfState(before.stateNow(), 1, tableCopyPrepared)
+	tc := newTestCampaign(t, nil)
+	job := &fakeCampaignJob{args: append(slices.Clone(before.cluster.jobs[made.Job].args), "--log-run", "i0002-77"), role: campaignRolePrepare, copy: made.Key,
+		outcome: "pass", createdAt: tc.clock.now().Add(-20 * time.Hour).Truncate(time.Second), snapshot: testCampaignSnapshot}
+	tc.cluster.jobs[made.Job] = job
+	if err := tc.run(append(tc.start, "-copy-job", made.Job)...); err != nil {
+		t.Fatalf("the campaign on a copy made before it ended with %v; it printed:\n%s", err, &tc.out)
+	}
+	st := tc.stateNow()
+	took := jobOfName(st, made.Job)
+	if took == nil || !took.CreatedAt.Equal(job.createdAt) || took.LogRun != "i0002-77" || argAfter(took.Args, "--delete-after") != argAfter(job.args, "--delete-after") {
+		t.Fatalf("the campaign %s holds the copy's Job as %+v, want %s with its own making at %s, its number and its end", st.ID, took, made.Job, job.createdAt)
+	}
+	if slices.Contains(tc.cluster.creates, made.Job) {
+		t.Errorf("the campaign made the Job %s again", made.Job)
+	}
+	if clones := testClonesOf(tc, copyOfState(st, 1, tableCopyPrepared).Instance); len(clones) == 0 {
+		t.Errorf("no run cloned the copy that was taken over; the campaign made %v", tc.cluster.creates)
+	}
+}
