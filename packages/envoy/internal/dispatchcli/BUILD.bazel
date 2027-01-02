@@ -63,6 +63,7 @@ go_test(
         "credentials_test.go",
         "exec_test.go",
         "files_test.go",
+        "identity_host_test.go",
         "identity_test.go",
         "main_test.go",
         "migration_test.go",
