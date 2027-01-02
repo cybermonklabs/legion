@@ -78,7 +78,7 @@ const server = Bun.serve({
     const text = await request.text();
     const body: unknown = text === "" ? undefined : JSON.parse(text);
     requests.push({ method: request.method, path: pathname, body });
-    if (pathname === "/api/v1/issues/DSP-1" && request.method === "GET") {
+    if (pathname === "/api/v2/issues/DSP-1" && request.method === "GET") {
       return Response.json(ISSUE);
     }
     const projectRoute = /^\/api\/v1\/projects\/CORE\/artifacts\/([^/]+)$/.exec(pathname);
@@ -486,7 +486,7 @@ describe("dispatch review", () => {
     expect(printed).not.toContain(NO_ROUTE_ROLLING_RELEASE_MESSAGE);
     expect(waits).toHaveLength(3);
     expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
-      "GET /api/v1/issues/DSP-1",
+      "GET /api/v2/issues/DSP-1",
       ...Array(4).fill("POST /api/v2/artifacts/artifact-spec/reviews"),
     ]);
     expect(posted().map(({ body }) => body)).toEqual(

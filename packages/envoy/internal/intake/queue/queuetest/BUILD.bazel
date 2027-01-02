@@ -30,6 +30,7 @@ go_test(
     srcs = ["queue_test.go"],
     embed = [":queuetest"],
     deps = [
+        "//packages/envoy/eventline",
         "//packages/envoy/internal/intake/delivery",
         "//packages/envoy/internal/intake/queue",
         "@com_github_aws_aws_sdk_go_v2//aws",

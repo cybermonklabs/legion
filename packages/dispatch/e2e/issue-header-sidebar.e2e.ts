@@ -186,7 +186,6 @@ async function openHead(page: Page, path: string, width: number): Promise<void> 
   await page.setViewportSize(viewportAt(width));
   await gotoIssue(page, path);
   await expectHeaderDrawn(page);
-  // Conversation goes to its newest turn once it has read them, so the page is sent up after that.
   await expect(page.locator("[data-turn]").first(), `${path} draws no turn`).toBeVisible();
   await settledPlace(page);
   await page.evaluate(() => window.scrollTo(0, 0));
@@ -606,7 +605,6 @@ test("the head does not move while its reads come in, at every width", async ({ 
         "/api/v1/me/replies",
         `/api/v1/issues/${seeded.key}/decisions`,
       ]);
-      // Conversation scrolls to its newest turn, which moves the sticky first line; Spec does not.
       const opened = page.goto(`/issues/${seeded.key}/spec`);
       await expect
         .poll(issueRead.asked, { message: `the page never read the issue ${at}` })

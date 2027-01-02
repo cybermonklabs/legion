@@ -162,7 +162,6 @@ interface WordsPage {
   readonly words: string;
 }
 
-/** The two conversations of the issue page, each at the words of one comment. */
 function conversationPages(issue: string, comment: string): readonly WordsPage[] {
   const conversation = `/issues/${issue}/conversation`;
   return [

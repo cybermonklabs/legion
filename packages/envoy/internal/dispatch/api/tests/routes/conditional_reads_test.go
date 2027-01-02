@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/callerheadertest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
 )
@@ -144,10 +145,10 @@ func requireConditionalReads(t *testing.T, route core.ApiRouteForTest, read cond
 // (TestTheLegionBoardReadCarriesNoETag).
 func TestTheTwoINFRA979ReadsAnswerAnETagAndA304(t *testing.T) {
 	t.Parallel()
-	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
+	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	apitest.SeedLegionProjects(t, handler, "CONDREAD")
 	apitest.NameLegionDaemon(t, handler, "CONDREAD", "http://legion-condread.invalid:13370")
-	routes := api.ServerRoutesForTest(served)
+	routes := testserver.ServedRoutes(served)
 	for _, read := range []struct{ pattern, target string }{
 		{"/api/v2/projects/{key}/legion/daemon", "/api/v2/projects/CONDREAD/legion/daemon"},
 		{"/api/v2/projects/{key}/legion/observations", "/api/v2/projects/CONDREAD/legion/observations?from=2026-01-01T00:00:00Z&to=2027-01-01T00:00:00Z"},
@@ -181,11 +182,11 @@ func TestTheLegionBoardReadCarriesNoETag(t *testing.T) {
 	t.Parallel()
 	const readsApart = time.Second
 	fake := clocktest.New(apitest.FakeClockEpoch)
-	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: fake})
+	handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Clock: fake, Register: apptest.RegisterModules})
 	apitest.SeedMeasuresSettings(t, database)
 	apitest.SeedLegionProjects(t, handler, "NOETAG")
 	apitest.NameLegionDaemon(t, handler, "NOETAG", "http://legion-noetag.invalid:13370")
-	routes := api.ServerRoutesForTest(served)
+	routes := testserver.ServedRoutes(served)
 	for _, read := range []struct {
 		pattern, target string
 		computedAt      []string

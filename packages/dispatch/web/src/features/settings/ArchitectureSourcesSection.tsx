@@ -23,6 +23,7 @@ import type { ArchitectureSource } from "../../api/types";
 import { pressOfWrite } from "../../components/focus-place";
 import { heldField, heldPress } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
+import { NoProjectPicked, ProjectSelect } from "../../components/ProjectSelect";
 import { QueryError } from "../../components/QueryError";
 import {
   TableBody,
@@ -44,7 +45,6 @@ import {
 } from "../../theme/shell-classes";
 import { writeFailure } from "../writes/keyed-write";
 import { refusedNote, useKeyedWrite, useRefusalOfSubject } from "../writes/useKeyedWrite";
-import { NoProjectPicked, ProjectSelect } from "./ProjectSelect";
 
 interface SourceKey {
   readonly project: string;

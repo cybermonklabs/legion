@@ -62,7 +62,6 @@ interface TileReads {
   readonly issue: IssueDetails;
   readonly results: IssueCheckResults | undefined;
   readonly viewer: string | undefined;
-  /** Where the issue's views take their entries from, so that a tile counts what its tab counts. */
   readonly views: TreeViewsDrawn;
 }
 
@@ -75,7 +74,6 @@ function tileViews({
   viewer,
   views,
 }: TileReads & { readonly inTree: TreeCounts | undefined }): readonly TileView[] {
-  // Only a written check holds results, so the tree's entries join the whole and not the count.
   const ofView = <Entry,>(written: TileOf<Entry>, tree: number | undefined): TileOf<Entry> => ({
     counted: drawsWritten(views) ? written.counted : [],
     whole: entriesDrawn(views, tree, written.whole) ?? 0,

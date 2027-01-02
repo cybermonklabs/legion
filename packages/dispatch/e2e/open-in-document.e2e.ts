@@ -21,7 +21,6 @@ interface Opened {
   readonly lands: RegExp;
   readonly name: string;
   readonly passes: string;
-  /** Words of the item in its pane, beside its box. */
   readonly pressed: string;
   readonly words: string;
 }
@@ -94,7 +93,6 @@ async function seedDocument(): Promise<{ issueKey: string; items: Opened[] }> {
   };
 }
 
-/** How far each box round the field is scrolled, and the rows drawn as the open one. */
 async function placeOf(field: Locator): Promise<{ marked: string[]; scrolled: number[] }> {
   return field.evaluate((element) => {
     const scrolled: number[] = [Math.round(window.scrollY)];

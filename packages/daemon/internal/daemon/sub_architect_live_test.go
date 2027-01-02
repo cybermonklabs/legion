@@ -53,6 +53,7 @@ type subArchitectLive struct {
 	clock                                                           *hourClock
 	built                                                           *built
 	logged                                                          *recordingLog
+	passes                                                          *owedPassTimer
 	dispatch                                                        *subArchitectDispatch
 	tree, child, sibling, grandchild, todoChild, heldChild, blocker string
 	root, childArchitect, todoArchitect                             *subArchitectSession
@@ -90,6 +91,7 @@ func newSubArchitectLive(t *testing.T) *subArchitectLive {
 	r.seed()
 	o := fakeRuntime(r.rt, r.built)
 	o.clock = r.clock
+	o.owedPasses = func(timer *owedPassTimer) { r.passes = timer }
 	o.workflowTokens = &workflowTokenRecorder{}
 	o.githubAPI = childAdoptionGitHub(t)
 	r.logged = newRecordingLog(r.log())
@@ -361,6 +363,7 @@ func (r *subArchitectLive) failureStep() {
 	release()
 	mark = len(r.rt.Calls())
 	r.clock.passTheHold(hold.DueAt)
+	countOnlyPassesFrom(r.passes, r.clock.Now())
 	r.note("advanced the daemon's clock past %s, the end of the hour of the failed launches, and fired the held launch's timer", hold.DueAt.Format(time.RFC3339Nano))
 	relaunch := r.launchSince(architect, mark)
 	launches := launchesSince(r.rt.Runtime, architect, mark)

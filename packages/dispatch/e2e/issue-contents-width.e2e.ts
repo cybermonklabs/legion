@@ -64,7 +64,6 @@ test("Contents stays within the visible body and reaches its last entry", async 
         if (split) {
           await expect(pane).toBeVisible();
           await expect(outline).toHaveCount(0);
-          // Away from both ends of the page, where Contents stands still beside the rows.
           await page.evaluate(() => window.scrollTo(0, 300));
         } else {
           await expect(pane).toBeHidden();

@@ -57,6 +57,7 @@ const REACHES: readonly Omit<DispatchWritingBoxReach, "delivers">[] = [
     files: [
       "packages/dispatch/web/src/features/dashboard/ThreadItem.tsx",
       "packages/dispatch/web/src/features/inbox/ThreadBody.tsx",
+      "packages/dispatch/web/src/features/issue-page/history-reply-box.tsx",
     ],
     reach: "Reply",
     write: "comment",
@@ -67,6 +68,7 @@ const REACHES: readonly Omit<DispatchWritingBoxReach, "delivers">[] = [
     files: [
       "packages/dispatch/web/src/features/dashboard/ThreadItem.tsx",
       "packages/dispatch/web/src/features/inbox/ThreadBody.tsx",
+      "packages/dispatch/web/src/features/issue-page/history-reply-box.tsx",
     ],
     reach: "Reply",
     write: "message-reply",

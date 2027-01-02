@@ -676,6 +676,12 @@ An issue with no Verification document, or no plan document, shows on that tab t
 `dispatch artifact` command that makes one. Once the tree holds a requirement or a check, the
 Verification tab shows the tree instead: the checks are written there, under their requirements.
 
+### What references the issue
+
+**Referenced by**, at the foot of the page, lists every issue, document, ask, comment, and message
+that links here. Its button reads and opens the list, and then shows how many there are. Every view
+has it but **Threads** and the **Artifacts** tab, which has a list of its own.
+
 ### Writing in the Conversation
 
 The box at the foot of the Conversation posts a comment on the issue, on a closed issue too: its

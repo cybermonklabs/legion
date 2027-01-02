@@ -32,8 +32,9 @@ import { saveCommentEdit } from "../conversation/send-request";
 import { FIRST_BACKOFF_MS, SEND_DEADLINE_MS } from "./keyed-write";
 import { PendingWritesIndicator } from "./PendingWritesIndicator";
 import { writesOf } from "./useWrites";
+import { defineWriteKind, plainWrite } from "./write-kind";
 import { KEPT_SEND_RESUME_MS } from "./write-storage";
-import { defineWriteKind, plainWrite, type Writes } from "./write-store";
+import type { Writes } from "./write-store";
 import { expiredRetryNote, sameKeyRetryNote } from "./write-words";
 
 pressEachControlAtItsOwnPlace();

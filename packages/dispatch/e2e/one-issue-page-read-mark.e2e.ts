@@ -58,7 +58,6 @@ async function spendTwoDwells(page: Page, traffic: ApiRequests): Promise<void> {
 }
 
 // SLOW(>=2s): a question and thirty posts seeded, two loads of the new page, each mark read from
-// the server.
 test("on the new page the end of the tree on screen for a second marks the issue read once, the tree above its end marks nothing, and an empty tree marks nothing", async ({
   page,
 }) => {

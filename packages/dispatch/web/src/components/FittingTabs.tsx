@@ -17,19 +17,13 @@ import {
 import { flushSync } from "react-dom";
 
 import { usePanelNesting } from "./panel-nesting";
-import { OFF_THE_ROW, type TabDefinition, Tabs, TabWords } from "./Tabs";
+import { OFF_THE_ROW, type TabDefinition, Tabs, TabWords, tabButtonId } from "./Tabs";
 
 const MENU_BUTTON = "[data-tabs-menu]";
 const FEWEST_IN_A_ROW = 2;
-// On the narrowest window and in large letters the words of the one control break before the page
-// grows wider than the window.
-const ALONE = "h-auto! min-w-0 max-w-full shrink! text-left whitespace-normal! wrap-anywhere";
+const ALONE =
+  "h-auto! min-h-9 min-w-0 max-w-full shrink! text-left whitespace-normal! wrap-anywhere md:min-h-7";
 
-/**
- * One line of tabs that never wraps: the tabs that do not fit move, from its end, into the menu
- * after the last one. With `asMenu`, and where not even the first two fit, the menu holds them all.
- * A tab in the menu stays drawn off the row, where it still names its panel and is measured.
- */
 export function FittingTabs<Id extends string>({
   activeTab,
   ariaLabel,
@@ -45,8 +39,6 @@ export function FittingTabs<Id extends string>({
   readonly activeTab: Id;
   readonly ariaLabel: string;
   readonly asMenu: boolean;
-  /** A control at the end of the line. Only `asMenu` leaves room for one, unless the control carries
-   *  {@link TABS_END_ATTRIBUTE}: the tabs then fit in the room it leaves. */
   readonly children?: ReactNode;
   readonly compact?: boolean;
   readonly idPrefix: string;
@@ -170,7 +162,6 @@ function useTabsThatFit<Id extends string>(
     measure();
     const box = row.current;
     if (box === null || typeof ResizeObserver === "undefined") return;
-    // Drawn at once, so that no frame shows a row too wide for its place.
     const sizes = new ResizeObserver(() => flushSync(measure));
     for (const element of [
       box,
@@ -187,7 +178,6 @@ function useTabsThatFit<Id extends string>(
 
 interface Widths {
   readonly gap: number;
-  /** The menu's button when it reads More, and when it reads the active tab's name. */
   readonly more: number;
   readonly named: number;
   readonly room: number;
@@ -198,7 +188,6 @@ function tabsIn(row: HTMLElement): HTMLElement[] {
   return [...row.querySelectorAll<HTMLElement>('[role="tab"]')];
 }
 
-/** The mark of a control at the end of a row of tabs that the tabs leave room for. */
 export const TABS_END_ATTRIBUTE = "data-tabs-end";
 
 const TABS_END = `[${TABS_END_ATTRIBUTE}]`;
@@ -241,7 +230,13 @@ function tabsThatFit({ gap, more, named, room, tabs }: Widths, activeAt: number)
   return activeAt < count ? count : beside(Math.max(more, named));
 }
 
-/** A tab that leaves the row with the focus hands it to the menu, and the menu to the row. */
+export function tabInReach(idPrefix: string, id: string): HTMLElement | null {
+  const tab = document.getElementById(tabButtonId(idPrefix, id));
+  if (tab?.closest("[inert]") == null) return tab;
+  const row = tab.closest('[role="tablist"]')?.parentElement;
+  return row?.querySelector<HTMLElement>(MENU_BUTTON) ?? null;
+}
+
 function useFocusStaysOnTheRow(row: RefObject<HTMLDivElement | null>): void {
   useLayoutEffect(() => {
     const held = document.activeElement;

@@ -16,7 +16,6 @@ export interface TabDefinition<Id extends string> {
   count?: number;
 }
 
-/** Out of the row and out of reach, and still as wide as in it, so the row can measure it. */
 export const OFF_THE_ROW = "invisible absolute! top-0 left-0";
 
 export function tabButtonId(idPrefix: string, id: string): string {
@@ -27,7 +26,6 @@ interface TabRowProps<Id extends string> {
   ariaLabel: string;
   children?: ReactNode;
   compact?: boolean;
-  /** The tabs that `children` offer in the row's place. A row that gets them never wraps. */
   offRow?: ReadonlySet<Id>;
   rowRef?: RefObject<HTMLDivElement | null>;
   /** What the tabs are of, such as an issue's key: a count that goes keeps its room as long as
@@ -89,7 +87,6 @@ export function TabRow<Id extends string>({
   );
 }
 
-/** `kept` is the count that this tab showed last, which keeps its room in the row when it goes. */
 export function TabWords({
   kept,
   tab,
@@ -106,7 +103,6 @@ export function TabWords({
           <Pill>{tab.count}</Pill>
         </>
       ) : kept === undefined ? null : (
-        // Its words are drawn by CSS, so no one reads them.
         <Pill
           aria-hidden="true"
           className="invisible before:content-[attr(data-kept)]"

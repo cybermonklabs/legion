@@ -43,8 +43,6 @@ function rowOf(page: Page, id: string): Locator {
   return treeTab(page).locator(`[data-tree-row="comment/${id}"]`);
 }
 
-/** Opens the words of the person's own row: on a phone one tap does, and with a mouse the first
- *  press selects the row. */
 async function openWords(hand: Hand, id: string, words: string): Promise<Locator> {
   const row = rowOf(hand.page, id);
   const text = row.getByText(words);
@@ -58,8 +56,6 @@ async function openWords(hand: Hand, id: string, words: string): Promise<Locator
   return field;
 }
 
-/** Leaves a field as the person does: Escape, or the Done key of a phone's keyboard, which only
- *  takes the focus away. */
 async function leave({ touch }: Hand, field: Locator): Promise<void> {
   if (touch) await field.blur();
   else await field.press("Escape");
@@ -72,8 +68,6 @@ async function writeIn(hand: Hand, words: string): Promise<void> {
   await leave(hand, line);
 }
 
-/** Answers another's post at the post's own level: the row is selected, and then Enter, or a second
- *  tap, opens a line after it. */
 async function answerBeside(hand: Hand, id: string, words: string, answer: string): Promise<void> {
   const row = rowOf(hand.page, id);
   const text = row.getByText(words);
@@ -91,8 +85,6 @@ async function writeUnder(hand: Hand, id: string, words: string): Promise<void> 
   await writeIn(hand, words);
 }
 
-/** Goes to a row from Contents: beside the tree an entry opens its row alone, and on a phone the
- *  list is a sheet and an entry brings its row on the screen. */
 async function goFromContents(hand: Hand, id: string): Promise<void> {
   const { page, touch } = hand;
   if (touch) await page.getByTestId("issue-tabs").getByRole("button", { name: "Outline" }).tap();
@@ -110,7 +102,6 @@ async function goFromContents(hand: Hand, id: string): Promise<void> {
   await expect(way).toHaveCount(0);
 }
 
-/** Each drawn row as its own id and its parent's. */
 function drawnPlaces(page: Page): Promise<string[]> {
   return rowsOf(page).evaluateAll((rows) =>
     rows.map((row) => {

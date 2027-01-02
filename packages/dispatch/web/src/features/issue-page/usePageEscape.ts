@@ -7,13 +7,8 @@ import { useKeymap } from "../shell/keymap";
 
 const PANEL = '[role="tabpanel"]';
 
-/** The views that show a part of the conversation. */
 const PARTS: ReadonlySet<IssueTab> = new Set(["spec", "verification", "decisions", "plan"]);
 
-/**
- * The last steps of Escape: from an opened document to the list of documents, from a part of the
- * conversation to the whole. The head, Details and the navigation keep their own Escape.
- */
 export function usePageEscape<Row extends HTMLElement>({
   activeTab,
   onBeforeTabChange,
