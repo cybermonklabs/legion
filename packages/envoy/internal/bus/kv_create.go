@@ -21,6 +21,9 @@ func createBucketStream(ctx context.Context, conn *nats.Conn, js nats.JetStreamC
 	if errors.Is(err, nats.ErrStreamNameAlreadyInUse) && ctx.Err() == nil {
 		info, readErr := js.StreamInfo(stream.Name)
 		eventline.APIError("createBucketStream", "STREAM.INFO", readErr)
+		if NoLeader(readErr) {
+			return false, readErr
+		}
 		if info != nil && ctx.Err() == nil {
 			info.Config.Discard = stream.Discard
 			info.Config.AllowDirect = stream.AllowDirect

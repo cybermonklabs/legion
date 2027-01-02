@@ -1437,13 +1437,13 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js servedJ
 	if err != nil {
 		return nil, err
 	}
-	if err := checkMessageTTL(info, false); err != nil {
-		return nil, err
-	}
 	if leaderless(info) && at == atStart {
-		if err := awaitStreamLeader(ctx, logger, js, afterOpen, Stream); err != nil {
+		if info, err = awaitLedStream(ctx, logger, js, afterOpen, Stream); err != nil {
 			return nil, err
 		}
+	}
+	if err := checkMessageTTL(info, false); err != nil {
+		return nil, err
 	}
 	if newerBuild(info) {
 		if err := checkMessageTTL(info, true); err != nil {
@@ -1462,14 +1462,27 @@ func ensureStreamWithConfig(ctx context.Context, logger *slog.Logger, js servedJ
 		return info.Config.Subjects, nil
 	}
 	written := func(step string, write func() error) error {
-		_, answered, err := Bounded(ctx, nil, func() (struct{}, error) { return struct{}{}, write() })
-		if !answered {
-			return fmt.Errorf("%s %s: no answer when the wait ended: %w", step, Stream, context.Cause(ctx))
+		_, err := sentAgainWhile(ctx, logger, step, NoLeader, func() (struct{}, error) { return struct{}{}, write() })
+		if err != nil && ctx.Err() != nil {
+			return fmt.Errorf("%s %s: %w", step, Stream, err)
 		}
 		return err
 	}
 	migratingRoleLanes := streamCapturesRoleLanes(info.Config.Subjects) && !streamCapturesRoleLanes(desired.Subjects)
-	if err := written("migrate", func() error { return migrateRoleLanesOffStream(ctx, js, pages, &info.Config, &desired) }); err != nil {
+	migrations := 0
+	if err := written("migrate", func() error {
+		if migrations++; migrations > 1 {
+			again, err := readStream()
+			if err != nil {
+				return namedRequest(read, err)
+			}
+			if info = again; leavesStreamAsItIs(ctx, info) {
+				return nil
+			}
+			desired, reconciliation = reconciledStream(info, cfg, defaultsAnUnsetCap)
+		}
+		return migrateRoleLanesOffStream(ctx, js, pages, &info.Config, &desired)
+	}); err != nil {
 		return nil, err
 	}
 	reconcile := func(current *nats.StreamInfo) (nats.StreamConfig, bool) {
@@ -1807,6 +1820,7 @@ func updateStream(ctx context.Context, logger *slog.Logger, js servedJetStream, 
 		}
 		result.from, settings = served.info, served.settings
 	}
+	var leaderless noLeaderAnswer
 	for overlaps := 0; ; {
 		result.fewestCopies = min(result.fewestCopies, result.from.Config.Replicas)
 		update, write := change(result.from)
@@ -1819,24 +1833,25 @@ func updateStream(ctx context.Context, logger *slog.Logger, js servedJetStream, 
 		eventline.APIError("updateStream", "STREAM.UPDATE", err)
 		switch {
 		case !answered:
-			return result, fmt.Errorf("the update drew no answer when the wait ended: %w", context.Cause(ctx))
+			return result, leaderless.named(fmt.Errorf("the update drew no answer when the wait ended: %w", context.Cause(ctx)))
 		case overlapRefused(err):
 			overlaps++
+		case leaderless.drew(logger, name+" STREAM.UPDATE", err):
 		case !unanswered(err):
 			return result, err
 		}
 		awaitReconnect(ctx, limit.clock, nil, err)
+		if ended := pause(ctx, againAfter(err)); ended != nil {
+			return result, leaderless.named(fmt.Errorf("%w, and the wait ended before it was sent again: %w", err, ended))
+		}
 		again, readErr := read()
 		switch {
 		case readErr == nil && holds(again.info):
 			return result, nil
 		case readErr != nil:
-			return result, fmt.Errorf("%w, and the read after it: %w", err, readErr)
+			return result, leaderless.named(fmt.Errorf("%w, and the read after it: %w", err, readErr))
 		case overlaps == overlapSends:
 			return result, err
-		}
-		if ended := pause(ctx, bucketAppliedInterval); ended != nil {
-			return result, fmt.Errorf("%w, and the wait ended before it was sent again: %w", err, ended)
 		}
 		result.from, settings = again.info, again.settings
 	}

@@ -2448,7 +2448,7 @@ func (s *SessionConsumers) upsert(ctx context.Context, name string, config jetst
 	if errors.Is(refused, jetstream.ErrMaximumConsumersLimit) {
 		return nil, fmt.Errorf("%w: %s session consumer %s: %w", ErrConsumerLimitReached, action, name, refused)
 	}
-	if refused.ErrorCode == clusterNotAvailable {
+	if NoLeader(refused) {
 		return nil, fmt.Errorf("%w: %s session consumer %s: %w", ErrConsumerWriteUnconfirmed, action, name, refused)
 	}
 	return nil, fmt.Errorf("bus: %s session consumer %s: %w", action, name, refused)
