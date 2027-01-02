@@ -1,10 +1,9 @@
 import { strict as assert } from "node:assert";
-import { AFTER_A_KILL_MS, ANY_LOSS, arrives, asks, judged, lossesIn, MAIL_MS, type NativeSession, relayFrames, rowsWith, shows, storesOf, told, waitsUnread } from "./host-records-native-checks";
+import { A_LOSS, AFTER_A_KILL_MS, ANY_LOSS, arrives, asks, judged, lossesIn, MAIL_MS, type NativeSession, owedLines, relayFrames, rowsWith, shows, storesOf, told, waitsUnread } from "./host-records-native-checks";
 import { LATE_COPY_MS, marker, rolesTo, servicesOf } from "./host-records-pi-real-native";
 import { claimedRole } from "./host-records-role";
 import { type Json, Refusal, until } from "./host-records-runtime";
 
-const ROLE_MOVES_MS = 5 * 60_000;
 
 const aged = (): Promise<void> => Bun.sleep(Number(process.env.HOST_RECORDS_SERVICES_AGE_MS ?? "0"));
 
@@ -41,23 +40,37 @@ export async function diesInTheClear(session: NativeSession, how: "server" | "al
   }
   const fresh = session.id();
   const from = Date.now();
-  const heldAfterMs = await until("the new session to hold the role", () => role.heldBy(fresh).then(() => Date.now() - from, () => undefined), ROLE_MOVES_MS, session.log).catch(() => null);
+  const all = [unread, toTheRole];
+  const inTheOldAtOnce = await Promise.all(all.map((each) => rowsWith(session, old, each)));
+  const { rowsAtTheDeath, ...died } = death as { readonly rowsAtTheDeath?: readonly string[] } & Json;
+  if (inTheOldAtOnce.some((count) => count > 0)) throw new Refusal(`The old conversation took a message as its turn ended, so nothing of it is left for the new one: ${JSON.stringify(inTheOldAtOnce)}`);
+  if (rowsAtTheDeath?.some((row) => all.some((each) => row.includes(each)))) throw new Refusal("The new conversation had a message before all of Claude Code died, so the next start shows nothing about it");
+  const heldAfterMs = await until("the new session to hold the role", () => role.heldBy(fresh).then(() => Date.now() - from, () => undefined), AFTER_A_KILL_MS, session.log).catch(() => null);
   const isShown = async (words: string): Promise<number | null> => shows(session, words, AFTER_A_KILL_MS).catch(() => null);
   const shownAfterMs = { unread: await isShown(unread), toTheRole: await isShown(toTheRole) };
   const own = marker("for-the-new-conversation");
   await relay.publish(fresh, own);
-  await shows(session, own, MAIL_MS);
+  await isShown(own);
   const later = await role.send("after-the-clear");
   await isShown(later);
-  await asks(session);
   await Bun.sleep(LATE_COPY_MS);
+  await asks(session);
   await session.capture("final-native");
-  const counted = async (words: string): Promise<Json> => ({ inTheOld: await rowsWith(session, old, words), inTheNew: await rowsWith(session, fresh, words), read: session.requests(words) });
+  // Claude Code can keep a copy as a note for the agent's next request, which the conversation does not show yet.
+  const notesWith = async (id: string, words: string): Promise<number> => ((await session.heldLines?.(id)) ?? []).filter((note) => note.includes(words)).length;
+  const counted = async (words: string): Promise<Json> => ({
+    inTheOld: await rowsWith(session, old, words),
+    inTheNew: (await rowsWith(session, fresh, words)) + (await notesWith(fresh, words)),
+    heldInTheOld: await notesWith(old, words),
+    read: session.requests(words),
+  });
   const counts = { handled: await counted(handled), before: await counted(before), unread: await counted(unread), toTheRole: await counted(toTheRole), own: await counted(own), later: await counted(later) };
-  const losses = lossesIn(ANY_LOSS, await told(session, fresh));
+  const said = await told(session, fresh);
+  const losses = lossesIn(A_LOSS, said, await owedLines(session, fresh));
   const frames = relayFrames(session, [old, fresh], [handled, before, unread, toTheRole, own, later]);
-  judged(session, "death.jsonl", "native-dies-in-the-clear", { how, old, fresh, death, heldAfterMs, shownAfterMs, counts, losses, frames });
+  judged(session, "death.jsonl", "native-dies-in-the-clear", { how, old, fresh, death: died, heldAfterMs, shownAfterMs, counts, losses, ofTheOutage: lossesIn(ANY_LOSS, said), frames });
   assert(heldAfterMs !== null, "The new session does not hold the role of the one before");
+  assert(shownAfterMs.unread !== null && shownAfterMs.toTheRole !== null, `An unread message does not show by itself: ${JSON.stringify(shownAfterMs)}`);
   const inTheNew = ({ inTheOld, inTheNew: here }: Json): readonly unknown[] => [inTheOld, here];
   assert.deepEqual(inTheNew(counts.unread), [0, 1], "The unread message does not show once in the new conversation alone");
   assert.deepEqual(inTheNew(counts.toTheRole), [0, 1], "The role's unread message does not show once in the new conversation alone");
@@ -92,6 +105,7 @@ export async function clearsTwice(session: NativeSession): Promise<void> {
   const rowsInAll = (words: string): Promise<readonly number[]> => Promise.all(all.map((each) => rowsWith(session, each, words)));
   const from = Date.now();
   const shownAfterMs = await until("a conversation to show the unread message", async () => ((await rowsInAll(unread)).some((count) => count > 0) ? Date.now() - from : undefined), MAIL_MS, session.log).catch(() => null);
+  const readByTheBetween = session.requests(unread);
   const own = marker("for-the-last-conversation");
   await relay.publish(last, own);
   await shows(session, own, MAIL_MS);
@@ -99,10 +113,12 @@ export async function clearsTwice(session: NativeSession): Promise<void> {
   await Bun.sleep(LATE_COPY_MS);
   await session.capture("final-native");
   const counts = { handled: await rowsInAll(handled), unread: await rowsInAll(unread), own: await rowsInAll(own) };
-  const losses = lossesIn(ANY_LOSS, await told(session, last));
+  const losses = lossesIn(ANY_LOSS, await told(session, last), await owedLines(session, last));
   const copies = (await stores.entries("ENVOY_MAILBOXES", unread)).length;
   const frames = relayFrames(session, all, [handled, unread, own]);
   judged(session, "clears-twice.jsonl", "native-clears-twice", { all, clears, shownAfterMs, counts, read: session.requests(unread), copies, losses, frames });
+  if (counts.unread[1] === 1 && counts.unread[2] === 0 && readByTheBetween > 0) throw new Refusal("The conversation between lived long enough to handle the message itself");
+  assert(shownAfterMs !== null, "The unread message does not show by itself");
   assert.deepEqual(counts.unread, [0, 0, 1], "The unread message does not show once in the last conversation alone");
   assert(session.requests(unread) > 0, "The agent never read the unread message");
   assert.deepEqual([counts.handled, counts.own], [[1, 0, 0], [0, 0, 1]], "Another message does not show once in its own conversation");

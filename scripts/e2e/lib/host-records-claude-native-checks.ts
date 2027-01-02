@@ -50,13 +50,15 @@ function claudeNative(scenarios: Scenarios, dir: string): NativeSession {
   // The stand-in model can hold a turn for a whole move.
   host.environment = { ...host.environment, API_TIMEOUT_MS: "3600000" };
   let now = host;
+  // The program that the terminal runs. It is another one once all of Claude Code has died and the new conversation is resumed.
+  let program = host;
   const clears: Host[] = [];
   const requests = (words: string): number => model.requests.filter(({ input }) => JSON.stringify(input.messages).includes(words)).length;
   const of = (session: string): Host => (session === host.id ? host : (clears.find(({ id }) => id === session) ?? clears.at(-1) ?? now));
   const transcriptOf = (session: string): Promise<string> => (session === host.id ? host.stored("transcript") : of(session).stored("transcript").catch(() => ""));
   const prompt = async (words: string): Promise<void> => {
     const before = jsonl(await transcriptOf(now.id)).length;
-    await host.prompt(words);
+    await program.prompt(words);
     await until(
       `the turn of ${words} to end`,
       async () => {
@@ -81,7 +83,7 @@ function claudeNative(scenarios: Scenarios, dir: string): NativeSession {
     },
     resume: () => host.start(true, undefined, false),
     prompt,
-    kill: () => host.kill(),
+    kill: () => program.kill(),
     onRelay: (isOnRelay) => {
       const { ENVOY_NATIVE_NATS_URL: _named, ...kept } = host.environment;
       host.environment = isOnRelay ? ({ ...kept, ENVOY_NATIVE_NATS_URL: undefined } as unknown as Record<string, string>) : kept;
@@ -92,7 +94,7 @@ function claudeNative(scenarios: Scenarios, dir: string): NativeSession {
       model.hold(busy);
       const release = (): void => model.release(busy);
       try {
-        await host.prompt(busy);
+        await program.prompt(busy);
         await until("the agent to be in a turn", () => (requests(busy) > 0 ? true : undefined), 120_000);
       } catch (error) {
         release();
@@ -147,16 +149,24 @@ function claudeNative(scenarios: Scenarios, dir: string): NativeSession {
         const cameByItself = await until("a server to come back by itself", isOfAnother, 10_000).catch(() => false);
         if (cameByItself !== true) {
           await host.press("-l", "/mcp reconnect all");
+          await until("the terminal to show the typed /mcp", async () => (((await host.state()).screen ?? "").includes("/mcp reconnect all") ? true : undefined), 20_000);
           await host.press("Enter");
-          await until("Claude Code to start a new server", isOfAnother, 60_000);
+          await until("Claude Code to start a new server", isOfAnother, 60_000).catch((error: unknown) => {
+            throw new Refusal(`The person's /mcp reconnect all started no server: ${String(error).slice(0, 600)}`);
+          });
         }
         return { servers, namedAfterMs, cameByItself, registeredAt: await registers };
       }
       // Claude Code resumes no conversation that nobody has written in.
       await prompt(marker("typed-while-no-server-runs"));
+      if (serversOf(host).length > 0) throw new Refusal("A server of the plugin came back before all of Claude Code died");
+      const rowsAtTheDeath = [...matching(await transcriptOf(session), session, "").map(rowText), ...heldNotes(await transcriptOf(session))];
       await host.kill();
+      program = cleared;
+      cleared.isInThePodOf(host);
+      cleared.environment = host.environment;
       await cleared.start(true, undefined, false);
-      return { servers, namedAfterMs, cameByItself: false, registeredAt: await registers };
+      return { servers, namedAfterMs, cameByItself: false, rowsAtTheDeath, registeredAt: await registers };
     },
     resumeLeft: async () => {
       now = host;
@@ -170,7 +180,8 @@ function claudeNative(scenarios: Scenarios, dir: string): NativeSession {
     command: { marks, text: (mark) => `/hr-native-${mark}`, ran: (mark) => model.ran(mark) },
     log: () => "",
     capture: async (label) => {
-      await host.capture(label);
+      await program.capture(label);
+      if (program !== host) writeFileSync(join(host.dir, `${label}-transcript.jsonl`), await host.stored("transcript"), { mode: 0o600 });
       for (const [place, each] of clears.entries()) writeFileSync(join(host.dir, `${label}-transcript-of-the-new-conversation${place === 0 ? "" : `-${place + 1}`}.jsonl`), await each.stored("transcript").catch(() => ""), { mode: 0o600 });
     },
   };

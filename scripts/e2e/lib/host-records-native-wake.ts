@@ -121,3 +121,48 @@ export async function wakesOnce(session: NativeSession, model: Model, onRelay: b
   assert.deepEqual(atTheEnd, { turns: ofTheSecondWake.turns, wakes: ofTheSecondWake.wakes }, "A start after the kill wakes the agent for messages that it has read");
   assert.equal(frames > 0, onRelay, onRelay ? "The relay carried no message" : "The relay carried a message");
 }
+
+const SLOW_START_MS = 5_000;
+
+/**
+ * A message waits behind a running turn while the program is stopped in order. Then `omp --print` resumes the conversation, and its start takes long.
+ * No wake comes before its prompt: the prompt runs, the agent reads the message in that turn, and the run ends without an error.
+ */
+export async function printsWithUnreadMail(session: NativeSession, prints: (words: string, slowMs: number) => Promise<Json>): Promise<void> {
+  const { relay } = session;
+  const first = marker("handled-before-the-stop");
+  const unread = marker("unread-at-the-stop");
+  const asked = marker("asked-by-the-print-run");
+  await session.begin();
+  const id = session.id();
+  await arrives(session, first);
+  const wakes = async (): Promise<readonly number[]> => (await session.rows(id)).flatMap((row) => [...row.matchAll(WAKE)].map(([, count]) => Number(count)));
+  const goesOn = await session.heldTurn();
+  let stopped: Json;
+  try {
+    await relay.agent(id, unread);
+    await inTheMailbox(await storesOf(session), unread);
+    await Bun.sleep(REACHES_MS);
+    if ((await rowsWith(session, id, unread)) + session.requests(unread) > 0) throw new Refusal("The message does not wait behind the turn");
+    stopped = await session.stopInOrder();
+  } finally {
+    goesOn();
+  }
+  const atTheStop = { rows: await rowsWith(session, id, unread), requests: session.requests(unread), wakes: (await wakes()).length };
+  if (atTheStop.rows !== 1 || atTheStop.requests !== 0) throw new Refusal(`The program did not save the message unread as it stopped: ${JSON.stringify(atTheStop)}`);
+  const ran = await prints(asked, SLOW_START_MS);
+  if (!(ran.slow?.to - ran.slow?.from >= 3_000)) throw new Refusal(`The start of the run was not long: ${JSON.stringify(ran.slow ?? null)}`);
+  const inTheRun = { asked: session.requests(asked), unread: session.requests(unread), wakes: (await wakes()).slice(atTheStop.wakes) };
+  await session.capture("after-the-print-run");
+  await session.resume();
+  await Bun.sleep(STAYS_QUIET_MS);
+  const ofOneMoreStart = { unread: session.requests(unread), wakes: (await wakes()).slice(atTheStop.wakes) };
+  await session.capture("final-native");
+  const rows = await Promise.all([first, unread, asked].map((each) => rowsWith(session, id, each)));
+  judged(session, "print-verdict.jsonl", "native-prints-with-unread-mail", { stopped, atTheStop, ran, inTheRun, ofOneMoreStart, rows, frames: relayFrames(session, [id], [first, unread]) });
+  assert.equal(ran.exited, 0, "The run does not end without an error");
+  assert.ok(String(ran.out).includes("HOST-RECORDS-MODEL-ACK"), "The run does not print the answer to its prompt");
+  assert.deepEqual(inTheRun, { asked: 1, unread: 1, wakes: [] }, "The run does not have one turn, of its prompt, in which the agent reads the message");
+  assert.deepEqual(rows, [1, 1, 1], "A message does not show once");
+  assert.deepEqual(ofOneMoreStart, { unread: 1, wakes: [] }, "One more start wakes the agent for a message that it has read");
+}

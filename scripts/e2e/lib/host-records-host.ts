@@ -302,6 +302,10 @@ export class Host {
     }
   }
   private namedServers: NativeServers | undefined;
+  /** Runs in the pod of another host, so it signs in with that pod's token and is not registered as a pod of its own. */
+  isInThePodOf(other: Host): void {
+    this.namedServers = other.native();
+  }
   protected native(): NativeServers {
     this.namedServers ??= nativeServersFor(this.dir, this.rig.accessBroker, this.rig.realServices, this.id);
     return this.namedServers;

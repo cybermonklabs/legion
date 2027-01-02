@@ -75,7 +75,7 @@ export const HANDLED_ELSEWHERE = "Another session has handled this message alrea
 export const MAY_BE_A_REPEAT = "This may be a repeat:";
 export const ANY_LOSS = new RegExp(`${MAY_BE_MISSING.source}|are missing in this conversation|may not have reached this session|were not kept|handled was lost`, "i");
 /** A loss of mail or of the conversation's own lines. An outage that the host also tells of is not one. */
-const A_LOSS = new RegExp(`${MAY_BE_MISSING.source}|are missing in this conversation|were not kept|handled was lost`, "i");
+export const A_LOSS = new RegExp(`${MAY_BE_MISSING.source}|are missing in this conversation|were not kept|handled was lost`, "i");
 const timesIn = (words: RegExp, said: readonly string[]): number => said.reduce((count, each) => count + [...each.matchAll(new RegExp(words.source, "gi"))].length, 0);
 /** The host's words for a gap in the direct messages, with the time that they name. */
 const A_GAP = /Messages to this session since (\S+?)( or earlier)? may be missing/;
@@ -108,7 +108,7 @@ export const told = async (session: NativeSession, id = session.id()): Promise<r
 export const lossesIn = (words: RegExp, ...lists: readonly (readonly string[])[]): readonly string[] => lists.flat().filter((said) => words.test(said));
 
 /** Each line that the host still owes the agent: its records hold it, and no row shows it. */
-async function owedLines(session: NativeSession, id = session.id()): Promise<readonly string[]> {
+export async function owedLines(session: NativeSession, id = session.id()): Promise<readonly string[]> {
   const records = await session.records(id);
   if (records.length === 0) throw new Refusal(`No record of ${id} is read, so nothing says what the host still owes the agent`);
   const shown = new Set(records.flatMap(({ kind, payload }) => (kind === "notice-shown" ? [payload.noticeId] : [])));

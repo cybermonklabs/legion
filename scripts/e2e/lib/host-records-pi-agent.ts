@@ -103,9 +103,8 @@ writeFileSync(
 
 const argv = [
   omp,
-  "--mode",
-  "rpc",
-  ...(launch.envoyFile?.natsAuth === "broker" ? [] : ["--no-ui"]),
+  ...(launch.print === undefined ? ["--mode", "rpc"] : ["--print"]),
+  ...(launch.print !== undefined || launch.envoyFile?.natsAuth === "broker" ? [] : ["--no-ui"]),
   "--model",
   "anthropic/claude-haiku-4-5",
   "--thinking",
@@ -121,10 +120,11 @@ const argv = [
   ...(launch.skills ? [] : ["--no-skills"]),
   "--tools",
   ["envoy_subscribe", "envoy_role_set", ...launch.tools].join(","),
-  ...[...launch.extensionsBefore, plugin].flatMap((path: string) => ["--extension", path]),
+  ...[...launch.extensionsBefore, plugin, ...(launch.extensionsAfter ?? [])].flatMap((path: string) => ["--extension", path]),
   ...(launch.resume ? ["--resume", session, "--resume-in-cwd"] : ["--session-id", session]),
   "--append-system-prompt",
   "This is an isolated functional proof. Reply with HOST-RECORDS-MODEL-ACK. Use a named Envoy tool only when requested.",
+  ...(launch.print === undefined ? [] : [launch.print]),
 ];
 const env: NodeJS.ProcessEnv = {
   ...home,
@@ -144,6 +144,14 @@ const env: NodeJS.ProcessEnv = {
   ...launch.environment,
 };
 const raw = `${root}/host-output.log`;
+if (launch.print !== undefined) {
+  const startedAt = Date.now();
+  const printed = Bun.spawn(argv, { cwd: `${root}/cwd`, env, stdin: "ignore", stdout: "pipe", stderr: "pipe" });
+  const [out, err] = await Promise.all([new Response(printed.stdout).text(), new Response(printed.stderr).text()]);
+  await printed.exited;
+  console.log(JSON.stringify({ printed: true, startedAt, endedAt: Date.now(), exited: printed.exitCode, signal: printed.signalCode, out, err }));
+  process.exit(0);
+}
 const child = Bun.spawn(argv, {
   cwd: `${root}/cwd`,
   env,

@@ -4,13 +4,13 @@ import { join } from "node:path";
 import { endsUnreadOnNative, gapsOnNative, type NativeSession, originOnNative } from "./host-records-native-checks";
 import { quietCardsOnNative } from "./host-records-native-quiet";
 import { clearsTwice } from "./host-records-native-death";
-import { wakesOnce } from "./host-records-native-wake";
+import { printsWithUnreadMail, wakesOnce } from "./host-records-native-wake";
 import { losesAProject, movesThereAndBack, stopsOnNative } from "./host-records-native-moves";
 import type { PiHost } from "./host-records-pi-host";
 import { clearsAndRegisters, marker, servicesOf } from "./host-records-pi-real-native";
 import { piEntries, piRecords } from "./host-records-pi-rows";
 import type { PiScenarios } from "./host-records-pi-scenarios";
-import { type Json, jsonl, Refusal, text, until } from "./host-records-runtime";
+import { cleanEnvironment, type Json, jsonl, Process, Refusal, text, until } from "./host-records-runtime";
 
 const ENDS_MS = 60_000;
 /** The stand-in model can hold a turn for a whole move, and Oh My Pi must not give it up. */
@@ -41,7 +41,7 @@ async function stopsInOrder(host: PiHost, log: () => string): Promise<Json> {
 }
 
 /** Oh My Pi's program behind its RPC, with its journal in a file. */
-function piNative(scenarios: PiScenarios, dir: string, environment?: Readonly<Record<string, string>>): NativeSession {
+function piNative(scenarios: PiScenarios, dir: string, environment?: Readonly<Record<string, string>>): NativeSession & { readonly host: PiHost } {
   servicesOf(scenarios);
   const { rig, relay, model, door } = scenarios;
   const host = scenarios.pi(dir, environment === undefined ? undefined : { environment });
@@ -63,6 +63,7 @@ function piNative(scenarios: PiScenarios, dir: string, environment?: Readonly<Re
     );
   };
   return {
+    host,
     rig,
     relay,
     dir: host.dir,
@@ -103,13 +104,14 @@ function piNative(scenarios: PiScenarios, dir: string, environment?: Readonly<Re
       const from = Date.now();
       const first = await clearsAndRegisters(scenarios, host, [...earlier, now], 0);
       // The session between lives for a moment alone, so nobody waits for its sign-in.
-      first.registered.catch(() => undefined);
-      first.answered.catch(() => undefined);
+      const endOf = (promise: Promise<number>): Promise<unknown> => promise.then((ms) => ms, (error: unknown) => String(error).slice(0, 300));
+      const between = Promise.all([endOf(first.registered), endOf(first.answered)]);
       const secondAfterMs = Date.now() - from;
       const second = await clearsAndRegisters(scenarios, host, [...earlier, now, first.session], 0);
       earlier.push(now, first.session, second.session);
       now = second.session;
-      return { between: first.session, secondAfterMs, registeredAt: await second.registered, answeredAfterMs: await second.answered };
+      const answeredAfterMs = await second.answered;
+      return { between: first.session, secondAfterMs, registeredAt: await second.registered, answeredAfterMs, ofTheOneBetween: await Promise.race([between, Bun.sleep(30_000).then(() => "open")]) };
     },
     resumeLeft: async () => {
       now = host.id;
@@ -151,3 +153,30 @@ export const piStopsOnNative = (movesBack: boolean, sendsAgain: boolean) => (sce
 export const piQuietCards = (then: "goes-on" | "dies" | "clears") => (scenarios: PiScenarios, dir: string): Promise<void> => savesItsLog(piNative(scenarios, dir, UNHURRIED), (session) => quietCardsOnNative(session, then));
 export const piClearsTwice = (scenarios: PiScenarios, dir: string): Promise<void> => savesItsLog(piNative(scenarios, dir, UNHURRIED), clearsTwice);
 export const piWakesOnce = (onRelay: boolean) => (scenarios: PiScenarios, dir: string): Promise<void> => wakesOnce(piNative(scenarios, dir, UNHURRIED), { hold: (words) => void scenarios.model.hold(words), release: (words) => void scenarios.model.release(words) }, onRelay);
+
+const PRINTS_MS = 180_000;
+const SLOW_START = "scripts/e2e/lib/host-records-pi-slow-start-extension.ts";
+
+/** One `omp --print` run that resumes the host's conversation, beside an extension that makes its start long. */
+async function prints(host: PiHost, words: string, slowMs: number): Promise<Json> {
+  const launch = host.launch(true);
+  const environment = { ...(launch.environment as Readonly<Record<string, string>>), HOST_RECORDS_SLOW_START_MS: String(slowMs) };
+  const agent = new Process(
+    [process.execPath, join(host.rig.root, host.agentFile)],
+    join(host.dir, "print-run"),
+    cleanEnvironment({ HOST_RECORDS_LAUNCH_JSON: JSON.stringify({ ...launch, environment, print: words, extensionsAfter: [join(host.rig.root, SLOW_START)] }), HOST_RECORDS_RUN: host.run })
+  );
+  const ended = await Promise.race([agent.exited.then(() => true), Bun.sleep(PRINTS_MS).then(() => false)]);
+  if (!ended) process.kill(-agent.child.pid!, "SIGKILL");
+  const ran = agent.rows.find((row) => row.printed === true);
+  if (ended && ran === undefined) throw new Refusal(`The print run told nothing: ${JSON.stringify(agent.observed()).slice(0, 900)}`);
+  const slow = jsonl(readFileSync(join(host.root, "proof", "slow-start.jsonl"), "utf8")).at(-1);
+  const said = { ...(ran ?? { exited: null, out: "", err: "" }), slow };
+  writeFileSync(join(host.dir, "print-run.json"), JSON.stringify(said), { mode: 0o600 });
+  return { ...said, out: String(said.out).slice(-600), err: String(said.err).slice(-1_200) };
+}
+
+export const piPrintsWithUnreadMail = (scenarios: PiScenarios, dir: string): Promise<void> => {
+  const session = piNative(scenarios, dir, UNHURRIED);
+  return savesItsLog(session, (opened) => printsWithUnreadMail(opened, (words, slowMs) => prints(session.host, words, slowMs)));
+};
