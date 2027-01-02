@@ -235,6 +235,22 @@ test("a person's message answers with the row an append wrote, and with none for
   expect(await prompted.session.deliver(delivered)).toEqual({})
 })
 
+test("a card whose row ended with a hundred others before the mod's answer came is taken", async () => {
+  const session: ModSession = modSession({
+    link: {
+      connected: () => true,
+      async request() {
+        const uuids = ["row-1", ...Array.from({ length: 99 }, () => randomUUID())]
+        session.observe({ kind: "rows-read", uuids })
+        return { as: "row", uuid: "row-1", waits: true } as never
+      },
+    },
+    warn: () => undefined,
+  })
+  const { end } = await session.show({ content: BLOCKS, text: CARD })
+  expect(await Promise.race([end, settled().then(() => "never")])).toBe("taken")
+})
+
 test("a person's prompt the session dropped is reported, and a refused row throws", async () => {
   const dropped = driven(() => ({ as: "prompt", deny: "a UserPromptSubmit hook blocked it" }))
   const failures: unknown[] = []
