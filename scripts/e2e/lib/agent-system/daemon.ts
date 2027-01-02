@@ -4,7 +4,7 @@ import type { startBroker } from "../agent-broker";
 import type { Kube } from "./api";
 import { apply, type Cluster } from "./cluster";
 import { machine, machineSettings } from "./machine";
-import { type Model, modelSettings, tokenOf } from "./models";
+import { type Model, modelSettings, tokenDirectory, tokenOf } from "./models";
 import { tell, until } from "./processes";
 import { keep, random, type Services } from "./services";
 
@@ -74,7 +74,19 @@ export function configOf(own: DaemonSettings, model: ModelSettings): Kube {
   };
   if (own.runtime === "tmux") {
     const key = { model_key_command: model.config.model_key_command };
-    return [machineSettings, key, own.github.config, own.settings].reduce(laidOver, base);
+    const { LEGION_CODEX_BASE_URL, LEGION_CODEX_MODEL } = model.config.runtime.kubernetes.pod.env;
+    const LEGION_CODEX_TOKEN_FILE = `${tokenDirectory}/token`;
+    const { runtime, ...hub } = own.hub?.config ?? {};
+    const paneEnv = {
+      ...runtime?.kubernetes.pod.env,
+      ...(own.backend === "codex" && {
+        LEGION_CODEX_BASE_URL,
+        LEGION_CODEX_MODEL,
+        LEGION_CODEX_TOKEN_FILE,
+      }),
+    };
+    const panes = Object.keys(paneEnv).length > 0 && { runtime: { tmux: { pane_env: paneEnv } } };
+    return [machineSettings, hub, key, panes || {}, own.github.config, own.settings].reduce(laidOver, base);
   }
   const pods = {
     bind: addresses.daemonOwn,
@@ -233,7 +245,7 @@ export async function startDaemon(own: DaemonSettings) {
     },
   };
   if (own.runtime === "tmux")
-    machine(deployment.spec.template.spec, model.config, own.shared, own.backend === "claude");
+    machine(deployment.spec.template.spec, model.config, own.shared, own.backend);
   await apply(cluster.kubeconfig, kubectl, [deployment], fieldManager);
   const at = `/apis/apps/v1/namespaces/${namespace}/deployments/${daemonName}`;
   const pods = `/api/v1/namespaces/${namespace}/pods?labelSelector=app%3D${daemonName}`;
