@@ -58,8 +58,8 @@ function Fact({ fact, own }: { fact: OverviewFact; own: string | null }) {
           {value === null ? <Badge>Not ready</Badge> : formatCount(value)}
         </span>
         {state === "gap" && (
-          <span data-lower-bound="">
-            <Badge>Lower bound</Badge>
+          <span className="text-xs text-text-muted" data-lower-bound="">
+            Lower bound
           </span>
         )}
         {detail !== undefined && <FactDetail label={label}>{detail}</FactDetail>}
@@ -119,16 +119,22 @@ export function OverviewFacts({ facts }: { facts: readonly OverviewFact[] }) {
         ))}
       </dl>
       {blocks.length > 0 && (
-        <ul className="grid gap-1 border-t border-border pt-2 text-xs text-text-muted wrap-anywhere">
-          {blocks.map(({ ids, text }) => (
-            <li key={text} data-shared-gap={ids.join(" ")}>
-              <span className="font-medium">
-                Lower bound for {ids.map((id) => labelOf.get(id)).join(", ")}:
-              </span>{" "}
-              {text}
-            </li>
-          ))}
-        </ul>
+        <details className="border-t border-border pt-2 text-xs text-text-muted">
+          <summary className="cursor-pointer">
+            Why {blocks.length === 1 ? "a count is a" : "some counts are"} lower bound
+            {blocks.length === 1 ? "" : "s"}
+          </summary>
+          <ul className="grid gap-1 pt-1 wrap-anywhere">
+            {blocks.map(({ ids, text }) => (
+              <li key={text} data-shared-gap={ids.join(" ")}>
+                <span className="font-medium">
+                  Lower bound for {ids.map((id) => labelOf.get(id)).join(", ")}:
+                </span>{" "}
+                {text}
+              </li>
+            ))}
+          </ul>
+        </details>
       )}
     </div>
   );

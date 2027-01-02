@@ -137,7 +137,9 @@ test("each stuck line shows its wait, wait start, last movement and next actor w
     expect(page).toContain(
       "For a pull request, these records count as movement: a new head commit, review or check on the pull request, each at its own recorded time; with none of those dated, its first saved record."
     );
-    expect(main.querySelector("details")).toBeNull();
+    // The movement lists open from the rule; the old coverage panel is gone.
+    expect(main.querySelector("details.coverage")).toBeNull();
+    expect(main.querySelector("details.overview-stuck-movement")).not.toBeNull();
     const count = screen.getByText(/^\d+ recorded stuck items$/);
     const countLine = count.parentElement?.textContent ?? "";
     expect(countLine).toContain("The full count is not given.");
@@ -290,12 +292,13 @@ test("the stuck page states a failed refresh and old data as plain lines", async
     await screen.findByRole("table", { name: /stuck work/i });
     const main = view.mounted.container.querySelector("main");
     if (!main) throw new Error("No Overview main element");
-    expect(main.querySelector("details")).toBeNull();
+    expect(main.querySelector("details.coverage")).toBeNull();
     expect(screen.getByText("Refresh failed: store timed out")).not.toBeNull();
-    const data = screen.getByText(/^Last good data:/);
+    const data = main.querySelector(".overview-stuck-data");
+    if (!data) throw new Error("No data line on the stuck page");
     // The publish time ends its own sentence before the age sentence starts.
     expect(data.textContent).toMatch(
-      /UTC\. Old data: 180 min old\. In normal running, at most 10 min old\.$/
+      /Last good data: .* UTC\. Old data: 180 min old\. In normal running, at most 10 min old\.$/
     );
     expect(data.querySelector("strong.data-old")).not.toBeNull();
   } finally {
@@ -317,7 +320,7 @@ test("an experiment scope shows the stuck page with the reason it lists nothing,
       "Issue and pull records do not establish which work belongs to this experiment."
     );
     const main = view.mounted.container.querySelector("main");
-    expect(main?.querySelector("details")).toBeNull();
+    expect(main?.querySelector("details.coverage")).toBeNull();
     expect(main?.querySelector("table")).toBeNull();
     expect(main?.textContent).not.toMatch(/unknown|partial coverage|No recorded stuck work/i);
     const overviewReads = view.reads.filter(({ pathname }) => pathname.startsWith("/api/overview"));

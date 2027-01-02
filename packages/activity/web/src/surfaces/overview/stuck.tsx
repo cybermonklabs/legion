@@ -99,7 +99,53 @@ function StuckSummary({ page }: { page: StuckOverview }) {
   const surfaceAge = surfaceDataText(receipt.surfaceData).age;
   return (
     <>
+      <div className="overview-stuck-count-line">
+        <p className="overview-stuck-count">
+          {page.recordedCount === null
+            ? "Stuck work is not known for this selection"
+            : page.recordedCount === 0
+              ? "No recorded stuck work"
+              : `${formatCount(page.recordedCount)} recorded stuck ${page.recordedCount === 1 ? "item" : "items"}`}
+        </p>
+        {page.recordedCount === null ? (
+          <>
+            <p className="overview-gap">{page.countReason}</p>
+            {page.notes.map((note) => (
+              <p key={note} className="overview-gap">
+                {note}
+              </p>
+            ))}
+          </>
+        ) : (
+          // The count is a lower bound: the row says so, and the gaps open from it.
+          <details className="overview-stuck-gaps">
+            <summary>Lower bound: what the records miss</summary>
+            <p className="overview-gap">{page.countReason}</p>
+            {page.notes.map((note) => (
+              <p key={note} className="overview-gap">
+                {note}
+              </p>
+            ))}
+          </details>
+        )}
+      </div>
+      <div className="overview-stuck-rule">
+        <p>
+          An open issue or pull request is listed when no record moved it for at least{" "}
+          {page.inactivityMs / 3_600_000} hours before <Timestamp at={page.asOf} />.
+        </p>
+        <details className="overview-stuck-movement">
+          <summary>What counts as movement</summary>
+          <p className="overview-muted">
+            For an issue, these records count as movement: {page.movement.issues}.
+          </p>
+          <p className="overview-muted">
+            For a pull request, these records count as movement: {page.movement.pulls}.
+          </p>
+        </details>
+      </div>
       <p className="overview-muted overview-stuck-data">
+        {clipped ? "Available window" : "Selected window"} <Period {...page.receipt.window} />.{" "}
         {surfaceAge ?? (
           <>
             {receipt.refreshError ? "Last good data" : "Data published"}:{" "}
@@ -112,36 +158,6 @@ function StuckSummary({ page }: { page: StuckOverview }) {
         <DataAge receipt={receipt} />
       </p>
       {receipt.refreshError && <p className="form-error">Refresh failed: {receipt.refreshError}</p>}
-      <div className="overview-stuck-rule">
-        <p>
-          An open issue or pull request is listed when no record moved it for at least{" "}
-          {page.inactivityMs / 3_600_000} hours before <Timestamp at={page.asOf} />.
-        </p>
-        <p className="overview-muted">
-          For an issue, these records count as movement: {page.movement.issues}.
-        </p>
-        <p className="overview-muted">
-          For a pull request, these records count as movement: {page.movement.pulls}.
-        </p>
-      </div>
-      <div className="overview-stuck-count-line">
-        <p className="overview-stuck-count">
-          {page.recordedCount === null
-            ? "Stuck work is not known for this selection"
-            : page.recordedCount === 0
-              ? "No recorded stuck work"
-              : `${formatCount(page.recordedCount)} recorded stuck ${page.recordedCount === 1 ? "item" : "items"}`}
-        </p>
-        <p className="overview-gap">{page.countReason}</p>
-        {page.notes.map((note) => (
-          <p key={note} className="overview-gap">
-            {note}
-          </p>
-        ))}
-      </div>
-      <p className="overview-muted">
-        {clipped ? "Available window" : "Selected window"} <Period {...page.receipt.window} />.
-      </p>
     </>
   );
 }
