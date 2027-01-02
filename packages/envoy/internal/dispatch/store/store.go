@@ -647,18 +647,19 @@ func closeAndDrop(ctx context.Context, pooled *pgxpool.Conn, bound time.Duration
 	pooled.Release()
 }
 
-func (s *Store) freeKeyThenClose(ctx context.Context, pooled *pgxpool.Conn, key int64, name string, release advisorystore.Unlock) error {
+func (s *Store) freeKeyThenClose(ctx context.Context, pooled *pgxpool.Conn, held indexBuildKey, name string) error {
 	defer closeAndDrop(ctx, pooled, s.lockTimeout())
-	return s.unlockKey(pooled.Conn(), key, name, release)
+	return s.unlockKey(pooled.Conn(), held, name)
 }
 
-func (s *Store) unlockKey(conn *pgx.Conn, key int64, name string, release advisorystore.Unlock) error {
+func (s *Store) unlockKey(conn *pgx.Conn, held indexBuildKey, name string) error {
+	key := held.number()
 	if conn.IsClosed() {
 		return fmt.Errorf("%s %d was not freed: its connection was closed before the unlock, so the key is held until Postgres ends that session", name, key)
 	}
 	unlock, cancel := duty.LeaseCallOn(s.clk())
 	defer cancel()
-	freed, err := release.TryInExecMode(unlock, conn)
+	freed, err := held.lock.Unlock().TryInExecMode(unlock, conn)
 	if err != nil {
 		return fmt.Errorf("%s %d was not freed, so it is held until Postgres ends its closed connection's session: unlock: %w", name, key, err)
 	}

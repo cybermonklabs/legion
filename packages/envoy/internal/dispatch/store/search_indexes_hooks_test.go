@@ -59,14 +59,14 @@ func TestASearchBuildHoldsTheMeaningVectorAndRetirementKeysUntilItEnds(t *testin
 	tryer := connectForTest(t, ctx, database)
 	keys := []indexBuildKey{meaningVectorsIndexBuildKey, indexRetirementKey}
 	for _, key := range keys {
-		if keyFree(t, tryer, key.key) {
+		if keyFree(t, tryer, key.number()) {
 			t.Errorf("another session took %s beside the search build held right before its statement; want the build to hold it", key.name)
 		}
 	}
 	building.open()
 	testwait.Receive(t, "the search build's unlock of its own key", freeingOwn.arrived)
 	for _, key := range keys {
-		if !keyFree(t, tryer, key.key) {
+		if !keyFree(t, tryer, key.number()) {
 			t.Errorf("another session could not take %s beside the search build held at the unlock of its own key; want the build to have freed it on its open session", key.name)
 		}
 	}

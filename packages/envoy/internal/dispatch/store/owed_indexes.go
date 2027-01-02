@@ -195,22 +195,26 @@ func advisoryKeyHeldSQL(key string) string {
 
 type indexBuildKey struct {
 	lock advisorystore.Take
-	key  int64
 	name string
 }
 
+func (k indexBuildKey) number() int64 {
+	_, args := k.lock.Fragment()
+	return args[0].(int64)
+}
+
 var (
-	owedIndexBuildKey           = indexBuildKey{advisorystore.LockOwedIndexBuild(), OwedIndexLockKey, "the owed index build's key (store.OwedIndexLockKey)"}
-	meaningVectorsIndexBuildKey = indexBuildKey{advisorystore.LockMeaningVectorIndexBuild(), meaningVectorsIndexLockKey, "the meaning vector index build's key (the advisory key MVECIDXB)"}
-	meaningGraphBuildsKey       = indexBuildKey{key: MeaningGraphBuildsKey, name: "the meaning graph builds' key (store.MeaningGraphBuildsKey)"}
-	searchIndexBuildKey         = indexBuildKey{advisorystore.LockSearchIndexBuild(), SearchIndexLockKey, "the search index build's key (store.SearchIndexLockKey)"}
-	indexRetirementKey          = indexBuildKey{advisorystore.LockIndexRetirement(), IndexRetirementLockKey, "the index retirement's key (store.IndexRetirementLockKey)"}
+	owedIndexBuildKey           = indexBuildKey{advisorystore.LockOwedIndexBuild(), "the owed index build's key (store.OwedIndexLockKey)"}
+	meaningVectorsIndexBuildKey = indexBuildKey{advisorystore.LockMeaningVectorIndexBuild(), "the meaning vector index build's key (the advisory key MVECIDXB)"}
+	meaningGraphBuildsKey       = indexBuildKey{advisorystore.LockMeaningGraphBuilds(), "the meaning graph builds' key (store.MeaningGraphBuildsKey)"}
+	searchIndexBuildKey         = indexBuildKey{advisorystore.LockSearchIndexBuild(), "the search index build's key (store.SearchIndexLockKey)"}
+	indexRetirementKey          = indexBuildKey{advisorystore.LockIndexRetirement(), "the index retirement's key (store.IndexRetirementLockKey)"}
 )
 
 func indexBuildKeysWhere(ctx context.Context, conn *pgx.Conn, predicate string, keys []indexBuildKey) ([]indexBuildKey, error) {
 	values := make([]int64, len(keys))
 	for i, key := range keys {
-		values[i] = key.key
+		values[i] = key.number()
 	}
 	var matched []int64
 	if err := conn.QueryRow(ctx, `select coalesce(array_agg(k), '{}') from unnest($1::bigint[]) k where `+predicate,
@@ -219,7 +223,7 @@ func indexBuildKeysWhere(ctx context.Context, conn *pgx.Conn, predicate string, 
 	}
 	var found []indexBuildKey
 	for _, key := range keys {
-		if slices.Contains(matched, key.key) {
+		if slices.Contains(matched, key.number()) {
 			found = append(found, key)
 		}
 	}

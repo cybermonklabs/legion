@@ -49,10 +49,14 @@ func (t Take) Scope() Scope { return t.statement.Scope }
 
 // Keys returns the keys of a transaction take, each key once, in the order its constructor names
 // them; Postgres may take them in another. A take whose keys only its statement's answer names
-// (TryBacklinkCountsMarkedAsks) gives none. It panics for a take held for a session.
+// (TryBacklinkCountsMarkedAsks, TryMeaningVectorsOwners) gives none. It panics for a take held for a
+// session.
 func (t Take) Keys() []TakeKey {
 	if t.statement.Scope != Transaction {
 		panic("advisorystore: a session take of " + t.row.Name + " gives no keys")
+	}
+	if t.heldAsStatement {
+		return nil
 	}
 	var keys []TakeKey
 	seen := map[string]bool{}

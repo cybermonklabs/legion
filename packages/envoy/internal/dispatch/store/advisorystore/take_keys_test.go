@@ -54,9 +54,9 @@ func TestEveryTakeKeyTakesItsRowsKey(t *testing.T) {
 				must(t, err)
 				defer pooled.Release()
 				take := fixtureTake(t, pooled.Conn(), row, statement, want.input)
-				if take.answersGrants {
+				if take.answersGrants || take.heldAsStatement {
 					if keys := take.Keys(); len(keys) != 0 {
-						t.Fatalf("a take whose answer names its keys gives %d keys, want none", len(keys))
+						t.Fatalf("a take whose answer alone names its keys gives %d keys, want none", len(keys))
 					}
 					return
 				}

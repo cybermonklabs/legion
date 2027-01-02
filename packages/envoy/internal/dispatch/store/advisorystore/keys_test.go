@@ -211,7 +211,7 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		}
 		return LockDutyLease(in["lease"])
 	case &MeaningVectorsOwner:
-		return take(&MeaningVectorsOwner, Tried, Transaction, in["kind"]+"/"+in["id"], in["kind"], in["id"])
+		return TryMeaningVectorsOwners("select "+MeaningVectorsOwnerTry("$1", "$2"), in["kind"], in["id"])
 	case &SearchCoverageCounts:
 		return LockSearchCoverageCounts().Embed(`set local statement_timeout = '5s'; ` + searchCoverageCountsSQL)
 	case &FilesBackfill:
@@ -492,22 +492,23 @@ type fixtureRunner interface {
 	Querier
 }
 
-func meaningVectorsOwnerStatement(t *testing.T, pool *pgxpool.Pool, mode Mode) string {
+func meaningVectorsOwnerStatement(t *testing.T, pool *pgxpool.Pool, function string) string {
 	t.Helper()
-	function, take, kind, id := "meaning_vectors_sync", `perform (pg_advisory_xact_lock_shared\(.*\));`, "p_kind", "p_id"
-	switch mode {
-	case Tried:
-		function, take, kind, id = "meaning_vectors_fill_batch", `select (pg_try_advisory_xact_lock\(.*\)) as held`, "o.kind", "o.owner"
-	case Exclusive:
-		function, take, kind, id = "meaning_vectors_delete_copies", `perform (pg_advisory_xact_lock\(.*\))\n`, "p_kind", "k.key"
+	form, ok := map[string]struct{ take, kind, id string }{
+		"meaning_vectors_sync":          {`perform (pg_advisory_xact_lock_shared\(.*\));`, "p_kind", "p_id"},
+		"meaning_vectors_fill_batch":    {`select (pg_try_advisory_xact_lock\(.*\)) as held`, "o.kind", "o.owner"},
+		"meaning_vectors_delete_copies": {`perform (pg_advisory_xact_lock\(.*\))\n`, "p_kind", "k.key"},
+	}[function]
+	if !ok {
+		t.Fatalf("no owner key take of %s to read", function)
 	}
 	var body string
 	must(t, pool.QueryRow(t.Context(), `select prosrc from pg_proc where oid = to_regproc($1)`, "public."+function).Scan(&body))
-	found := regexp.MustCompile(take).FindStringSubmatch(body)
+	found := regexp.MustCompile(form.take).FindStringSubmatch(body)
 	if found == nil {
-		t.Fatalf("%s takes no owner key in mode %s", function, modeName(mode))
+		t.Fatalf("%s takes no owner key", function)
 	}
-	return "select " + strings.NewReplacer(kind, "$1::text", id, "$2::text").Replace(found[1])
+	return "select " + strings.NewReplacer(form.kind, "$1::text", form.id, "$2::text").Replace(found[1])
 }
 
 func triggerFunctionTake(t *testing.T, pool *pgxpool.Pool, function, take, input string) string {
@@ -548,7 +549,7 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 		_, err = q.Exec(ctx, statement, want.input["session"])
 		must(t, err)
 	case row == &MeaningVectorsOwner && function != "":
-		_, err = q.Exec(ctx, meaningVectorsOwnerStatement(t, pool, statement.Mode), want.input["kind"], want.input["id"])
+		_, err = q.Exec(ctx, meaningVectorsOwnerStatement(t, pool, function), want.input["kind"], want.input["id"])
 		must(t, err)
 	case function != "":
 		_, err = q.Exec(ctx, `select public.`+function+`()`)

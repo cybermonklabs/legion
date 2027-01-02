@@ -134,8 +134,15 @@ func (t Take) Embed(sql string, args ...any) Take {
 // EmbedIfAnswered is Embed for a statement that takes the lock only where it answers a row, as one
 // that embeds the fragment in a case of its where does. Read it through Scan, which answers
 // pgx.ErrNoRows where the statement answered none: such a statement records no wait, no hold and no
-// take. One that fails records its wait, as any embed does.
+// take. One that fails records its wait, as any embed does. Only Scan reads whether such a
+// statement answered on a connection without the registry's tracer, so Exec, Query and the tries
+// refuse it before they send anything. It panics for a take whose answer already says what it took
+// in another form (a try that names its refused key, one whose rows name their grants, or
+// TryMeaningVectorsOwners).
 func (t Take) EmbedIfAnswered(sql string, args ...any) Take {
+	if t.firstRefused || t.answersGrants || t.heldAsStatement {
+		panic("advisorystore: a take of " + t.row.Name + " already answers what it took in its own form")
+	}
 	t = t.Embed(sql, args...)
 	t.answersIfTaken = true
 	return t
@@ -658,6 +665,9 @@ func LockLegionFenceGateIfWrote(project string) Take {
 // hold would go unrecorded: Exec refuses a try before it sends anything, and it goes through Try or
 // Query.
 func (t Take) Exec(ctx context.Context, q Execer) (pgconn.CommandTag, error) {
+	if err := t.scanOnly(); err != nil {
+		return pgconn.CommandTag{}, err
+	}
 	if t.statement.Mode == Tried {
 		return pgconn.CommandTag{}, errors.New("advisorystore: a try of " + t.row.Name + " answers what it took, which Exec drops: send it through Try or Query")
 	}
@@ -696,6 +706,13 @@ func (t Take) Scan(ctx context.Context, q RowSender, dest ...any) error {
 	return err
 }
 
+func (t Take) scanOnly() error {
+	if !t.answersIfTaken {
+		return nil
+	}
+	return errors.New("advisorystore: a take of " + t.row.Name + " answers a row only where it took, which only Scan reads: send it through Scan")
+}
+
 func (t Take) sendWaiting(ctx context.Context, q BatchSender) (QueuedTake, pgx.BatchResults) {
 	var locks Batch
 	batch := &pgx.Batch{}
@@ -728,6 +745,9 @@ func (t Take) PollTry(ctx context.Context, conn *pgx.Conn, started time.Time) (b
 }
 
 func (t Take) try(ctx context.Context, q RowQuerier, started time.Time, options ...any) (bool, error) {
+	if err := t.scanOnly(); err != nil {
+		return false, err
+	}
 	a := newAttempt(t)
 	a.pollStarted = started
 	err := q.QueryRow(a.context(ctx), t.statement.sql, withOptions(options, t.args)...).Scan(&a.granted)
@@ -747,6 +767,9 @@ func withOptions(options, args []any) []any {
 // out as Exec sends it: its rows read the answer of the statement after it, and free the batch's
 // connection, once they end (Next, Close or a Scan or Values failure).
 func (t Take) Query(ctx context.Context, q Querier) (pgx.Rows, error) {
+	if err := t.scanOnly(); err != nil {
+		return nil, err
+	}
 	if t.waits() {
 		item, results := t.sendWaiting(ctx, q)
 		return item.query(results, true)

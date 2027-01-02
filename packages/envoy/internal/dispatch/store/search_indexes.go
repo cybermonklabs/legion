@@ -224,10 +224,10 @@ func (s *Store) acquireIndexBuildSession(ctx context.Context, conns connAcquirer
 		return nil, held
 	}
 	if err := s.locking.PinSession(ctx, conn); err != nil {
-		return nil, errors.Join(err, s.freeKeyThenClose(ctx, pooled, build.key, "the index build lock", build.lock.Unlock()))
+		return nil, errors.Join(err, s.freeKeyThenClose(ctx, pooled, build, "the index build lock"))
 	}
 	if _, err := conn.Exec(ctx, indexBuildSession, pgx.QueryExecModeExec, IndexBuildApplication); err != nil {
-		return nil, errors.Join(err, s.freeKeyThenClose(ctx, pooled, build.key, "the index build lock", build.lock.Unlock()))
+		return nil, errors.Join(err, s.freeKeyThenClose(ctx, pooled, build, "the index build lock"))
 	}
 	return pooled, nil
 }
@@ -235,9 +235,9 @@ func (s *Store) acquireIndexBuildSession(ctx context.Context, conns connAcquirer
 func (s *Store) finishIndexBuildSession(ctx context.Context, pooled *pgxpool.Conn, build indexBuildKey, keyName string, err error, taken ...indexBuildKey) error {
 	errs := []error{err}
 	for _, other := range taken {
-		errs = append(errs, s.unlockKey(pooled.Conn(), other.key, other.name, other.lock.Unlock()))
+		errs = append(errs, s.unlockKey(pooled.Conn(), other, other.name))
 	}
-	errs = append(errs, s.freeKeyThenClose(ctx, pooled, build.key, keyName, build.lock.Unlock()))
+	errs = append(errs, s.freeKeyThenClose(ctx, pooled, build, keyName))
 	pgmigrate.DiagnoseLockTimeout(ctx, err)
 	return errors.Join(errs...)
 }
