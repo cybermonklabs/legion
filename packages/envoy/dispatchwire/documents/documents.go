@@ -33,6 +33,27 @@ const (
 	PlaceAfterSection       = "after_section"
 )
 
+// RebuildFrom is where the text of a rebuilt document came from.
+type RebuildFrom string
+
+// A rebuild takes the text from the stored updates, the latest saved version or the markdown it was given.
+const (
+	FromStoredUpdates RebuildFrom = "stored_updates"
+	FromSavedVersion  RebuildFrom = "saved_version"
+	FromMarkdown      RebuildFrom = "markdown"
+)
+
+// ArtifactRebuildReport says what a rebuild of a document's history removed and where its text came from.
+type ArtifactRebuildReport struct {
+	Head               int64       `json:"head"`
+	RemovedCheckpoints int64       `json:"removed_checkpoints"`
+	RemovedSnapshots   int64       `json:"removed_snapshots"`
+	RemovedUpdates     int64       `json:"removed_updates"`
+	Source             RebuildFrom `json:"source" enum:"stored_updates,saved_version,markdown"`
+	SourceVersion      int         `json:"source_version"`
+	ValidationError    string      `json:"validation_error"`
+}
+
 // ArtifactSectionChange names a section that differs, by its heading and which section of that
 // heading it is.
 type ArtifactSectionChange struct {
