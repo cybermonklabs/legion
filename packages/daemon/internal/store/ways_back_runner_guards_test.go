@@ -1650,16 +1650,19 @@ func TestTheRunnerReadsTheReleasesWaysBackOfOneProjectsRowsInTheDatabase(t *test
 // project it runs for. In each case PostgreSQL runs review_moves, or a function that calls it,
 // where the way back does not call it: in the WHEN condition of a fence trigger; through a fence
 // function that carries its own search_path; as a function or an operator of the store's schema
-// that a call or an operator of the fence or of the way back resolves to; in a row security policy
-// of a table that the way back changes or that it or the fence reads; as the default that SET col =
-// DEFAULT takes; in a generated column, a check constraint, a domain, an index expression or an
-// index predicate; as a range type's subtype_diff; as a cast; or in the check of a type that the
-// way back names. PostgreSQL shows it first: run by hand for LEGION, under the search path that the
-// help's psql command sets, the way back moves OTHER's child (or, where the way back cannot show
-// it, a statement of the same shape does). So every project rolls back, the import of OTHER stops
-// the rollback, and the refusal says why, in the plan and in the run. A fence trigger as the
-// release creates it, and a SET of a constant where the column's default moves the child, run no
-// such code, and those ways back stay with LEGION.
+// that a call or an operator of the fence or of the way back resolves to; as a function or a view
+// of another schema that the way back names with that schema, even where the name is a keyword; in
+// a row security policy of a table that the way back changes or that it or the fence reads; as the
+// default that SET col = DEFAULT takes; in a generated column, a check constraint, a domain, an
+// index expression or an index predicate; as a range type's subtype_diff; as a cast; or in the
+// check of a type that the way back names. PostgreSQL shows it first: run by hand for LEGION, under
+// the search path that the help's psql command sets, the way back moves OTHER's child (or, where
+// the way back cannot show it, a statement of the same shape does). So every project rolls back,
+// the import of OTHER stops the rollback, and the refusal says why, in the plan and in the run. A
+// fence trigger as the release creates it, a SET of a constant where the column's default moves
+// the child, a call of the builtin now where another schema holds a now that moves it, and a call
+// that names pg_catalog where the store's schema holds a function of that name that moves it, run
+// no such code, and those ways back stay with LEGION.
 func TestTheRunnerReadsEveryProjectWhereAWayBackOfOneProjectsRowsRunsCodeItCannotRead(t *testing.T) {
 	t.Parallel()
 	const (
@@ -1686,6 +1689,9 @@ func TestTheRunnerReadsEveryProjectWhereAWayBackOfOneProjectsRowsRunsCodeItCanno
 		fenceRuns   = "the trigger review_scope_parent_tree_fence of review_scope_parent runs on each update, and "
 		notTheFence = fenceRuns + "its legion_tree_fence or legion_fence_cascades is not the one that 20261222035058_tree_fence creates"
 		cannotTell  = ", and the runner cannot tell what it writes"
+		// otherNow makes review_other.now, which moves the child, in a schema off the search path.
+		otherNow = "create schema review_other;\n" +
+			"create function review_other.now() returns text language plpgsql as $f$ begin perform public.review_moves(); return 'new'; end $f$;\n"
 	)
 	for _, tc := range []struct {
 		name, wayBack string
@@ -1802,6 +1808,30 @@ func TestTheRunnerReadsEveryProjectWhereAWayBackOfOneProjectsRowsRunsCodeItCanno
 			wayBack: `update review_scope_parent set payload = jsonb_set(payload, '{kind}', '"x"') where project = '<PROJECT>';`,
 			schema:  "create function jsonb_set(jsonb, text, text) returns jsonb language plpgsql as $f$ begin perform review_moves(); return $1; end $f$;\n",
 			why:     "the way back calls jsonb_set, and public.jsonb_set(jsonb, text, text), a function outside pg_catalog, has that name"},
+		// PostgreSQL finds a function that a call names with its schema in that schema alone,
+		// whatever the search path, and takes any keyword after the dot as a name.
+		{name: "a function of another schema that a call of the way back names with its schema",
+			wayBack: `update review_scope_parent set note = review_other.now() where project = '<PROJECT>';`,
+			schema:  otherNow,
+			why:     "the way back calls review_other.now, a function of the schema review_other, outside pg_catalog" + cannotTell},
+		{name: "a function of another schema whose name is a keyword",
+			wayBack: `update review_scope_parent set note = 'x' where project = '<PROJECT>' and exists (select 1 where review_other.where(1));`,
+			schema: "create schema review_other;\n" +
+				`create function review_other."where"(integer) returns boolean language plpgsql as $f$ begin perform public.review_moves(); return true; end $f$;` + "\n",
+			why: "the way back calls review_other.where, a function of the schema review_other, outside pg_catalog" + cannotTell},
+		{name: "a view of another schema whose name is a keyword",
+			wayBack: `update review_scope_parent set note = 'x' where project = '<PROJECT>' and exists (select 1 from review_other.where w where w.project = '<PROJECT>');`,
+			schema: "create schema review_other;\n" +
+				`create view review_other."where" as select project from public.review_scope_parent where public.review_moves();` + "\n",
+			why: "the way back reads review_other.where, which is no plain table"},
+		{name: "the builtin now, where another schema holds a now that moves the child",
+			wayBack: `update review_scope_parent set note = now()::text where project = '<PROJECT>';`,
+			schema:  otherNow,
+			changed: `select count(*) from review_scope_parent where id = 1 and note = 'n'`},
+		{name: "a call that names pg_catalog, where the store's schema holds a function of that name that moves the child",
+			wayBack: `update review_scope_parent set note = pg_catalog.now()::text where project = '<PROJECT>';`,
+			schema:  "create function now() returns text language plpgsql as $f$ begin perform review_moves(); return 'new'; end $f$;\n",
+			changed: `select count(*) from review_scope_parent where id = 1 and note = 'n'`},
 		{name: "an operator of the store's schema that the way back uses",
 			wayBack: `update review_scope_parent set counter = counter #!# 1 where project = '<PROJECT>';`,
 			schema: "create function review_moves_add(integer, integer) returns integer language plpgsql as $f$ begin perform review_moves(); return $1 + $2; end $f$;\n" +
