@@ -773,6 +773,17 @@ const SCOPED_BODY = [
     ]),
   },
   {
+    match: routes([["PUT", "/api/v2/projects/{key}/sources/{owner}/{repo}"]]),
+    fields: exclusions([
+      "architecture.branch spec.branch",
+      "references to code, deployments or attachments",
+    ]),
+  },
+  {
+    match: routes([["PATCH", "/api/v2/projects/{key}"]]),
+    fields: exclusions(["daemon.state_url", "deployment configuration selectors"]),
+  },
+  {
     match: routes([["PUT", "/api/v2/projects/{key}/privacy-state/acks/{store}"]]),
     fields: exclusions(["held", "state or routing tags (held or none)"]),
   },
