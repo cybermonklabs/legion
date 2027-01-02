@@ -1038,6 +1038,12 @@ html[data-issue-page-drawn]
   width: var(--ask-measure-width);
 }
 
+.proof-typed-block-ask[data-ask-returned-height] > [data-proof-block-content] {
+  height: var(--ask-returned-height);
+  margin-bottom: var(--ask-returned-margin);
+  overflow: clip;
+}
+
 .proof-typed-block-ask[data-ask-original]:not([data-ask-measure]):has(
     > [data-dispatch-ask-question] > [data-ask-question]
   )

@@ -877,6 +877,7 @@ func (s SpawnSpec) RoleProfile() string {
 }
 
 const RoleTypeVariable = "LEGION_ROLE_TYPE"
+const GeneratedRetroVariable = "LEGION_GENERATED_RETRO"
 
 type Variant struct {
 	Experiment       string

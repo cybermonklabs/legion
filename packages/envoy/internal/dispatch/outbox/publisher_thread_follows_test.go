@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -14,13 +15,7 @@ import (
 
 func chooseThread(t *testing.T, database *store.Store, root, session string, follows bool) {
 	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `
-		insert into comment_thread_follows (comment_id, session_id, follows, since)
-		values ($1, $2, $3, clock_timestamp())
-		on conflict (comment_id, session_id) do update set follows = excluded.follows, since = excluded.since
-	`, root, session, follows); err != nil {
-		t.Fatalf("record %s's choice on thread %s: %v", session, root, err)
-	}
+	storetest.FollowThreads(t, database, storetest.ThreadFollow{Root: root, Session: session, Follows: follows})
 }
 
 func TestASessionThatLeftAThreadIsLeftOutOfItsReplies(t *testing.T) {
@@ -166,13 +161,11 @@ func TestASessionThatLeftAThreadIsLeftOutOfItsReplies(t *testing.T) {
 				root := seedThreadComment(t, database, "T-1", "", alice, nil)
 				own := seedThreadComment(t, database, "T-1", "", leaver, &root)
 				seedThreadComment(t, database, "T-1", "", stayer, &root)
-				chooseThread(t, database, root, leaver.ID, false)
-				if _, err := database.Pool.Exec(context.Background(), `
-					update comment_thread_follows set since = (select created_at from comments where id = $2)
-					where comment_id = $1 and session_id = $3
-				`, root, own, leaver.ID); err != nil {
-					t.Fatalf("set the leave to the instant of the session's comment: %v", err)
+				var written time.Time
+				if err := database.Pool.QueryRow(context.Background(), `select created_at from comments where id = $1`, own).Scan(&written); err != nil {
+					t.Fatalf("read the instant of the session's comment: %v", err)
 				}
+				storetest.FollowThreads(t, database, storetest.ThreadFollow{Root: root, Session: leaver.ID, Since: written})
 				reply := seedThreadComment(t, database, "T-1", "", alice, &root)
 				created := appendCommentEvent(t, database, broker, "comment.created", alice, model.Comment{ID: reply, ReplyTo: &root})
 				return []recipientCheck{{event: created, want: []string{stayer.ID}}}
