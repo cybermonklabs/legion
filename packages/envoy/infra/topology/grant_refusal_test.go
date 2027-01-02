@@ -51,7 +51,7 @@ func TestTopologyZeroWaitReadRefusalStopsMomentaryRetry(t *testing.T) {
 			refusedSubject, refused := held.refused()
 			assert.True(t, refused)
 			assert.Equal(t, subject, refusedSubject)
-			partial := []reconcile.Change{{Stream: "KV_envoy_listener"}}
+			partial := []reconcile.Change{{Stream: "KV_envoy_private_projects"}}
 			unexpectedRetry := errors.New("apply retried after a recognized zero-wait refusal")
 			var runs int
 			apply := func(context.Context) ([]reconcile.Change, error) {
@@ -83,7 +83,7 @@ func TestTopologyPlainUnansweredReadStillRetriesWithoutRefusal(t *testing.T) {
 	defer cancel(nil)
 	read := fmt.Errorf("read stream ENVOY_MEASURE: %w", &reconcile.UnansweredRead{Err: context.DeadlineExceeded})
 	assert.Same(t, read, requestError(work, read))
-	first := reconcile.Change{Stream: "KV_envoy_listener"}
+	first := reconcile.Change{Stream: "KV_envoy_private_projects"}
 	second := reconcile.Change{Stream: "ENVOY_MEASURE"}
 	var runs int
 	apply := func(context.Context) ([]reconcile.Change, error) {
@@ -122,7 +122,7 @@ func TestTopologyRequestErrorPreservesCallerCancellationAndDisconnect(t *testing
 			_, refused := held.refused()
 			assert.False(t, refused)
 			assert.Same(t, row.failed, requestError(work, row.failed))
-			partial := []reconcile.Change{{Stream: "KV_envoy_listener"}}
+			partial := []reconcile.Change{{Stream: "KV_envoy_private_projects"}}
 			var runs int
 			apply := func(context.Context) ([]reconcile.Change, error) {
 				runs++

@@ -55,7 +55,6 @@ type Hub struct {
 	server               *testnats.Server
 	adminKey, serviceKey string
 	adminSign            nats.SignatureHandler
-	adminSeedFile        string
 	log                  *logtest.Buffer
 	registry             *metrics.Registry
 	settings             natscallout.Settings
@@ -103,7 +102,7 @@ func StartDeciding(t testing.TB, services string, verify Verifier, decide natsca
 	registry := metrics.New()
 	h := &Hub{
 		url: url, server: server,
-		adminKey: adminKey, serviceKey: keys.ServicePublic, adminSign: admin.Sign, adminSeedFile: write("admin.seed", adminSeed),
+		adminKey: adminKey, serviceKey: keys.ServicePublic, adminSign: admin.Sign,
 		log: log, registry: registry, decide: decide,
 		settings: natscallout.Settings{
 			URLs:     []string{url},
@@ -208,9 +207,6 @@ const (
 	adminConnectTimeout = 10 * time.Second
 	adminReconnectWait  = 100 * time.Millisecond
 )
-
-// AdminSeedFile names the file of the admin's seed, for a program that a test starts on the hub.
-func (h *Hub) AdminSeedFile() string { return h.adminSeedFile }
 
 func (h *Hub) StaticKeys() []string { return []string{h.adminKey, h.serviceKey} }
 

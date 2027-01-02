@@ -83,14 +83,6 @@ func noLineDedupe() control {
 		[]edit{{"SELECT DISTINCT ON (payload->>'lifetime_id', (payload->>'line')::UBIGINT)", "SELECT"}}}
 }
 
-func noRecordDedupe() control {
-	return control{"count each entry, not each pair of lifetime id and record sequence number",
-		[]edit{{"SELECT DISTINCT ON (payload->>'lifetime_id', (payload->>'record_seq')::UBIGINT)", "SELECT"}}}
-}
-
-var refusedCounted = control{"count every registration record, not the accepted alone",
-	[]edit{{"AND (payload->>'committed')::BOOLEAN AND (payload->>'status')::INTEGER = 200", ""}}}
-
 const day = "2026-12-01"
 
 func at(clock string) time.Time {
@@ -139,24 +131,6 @@ func (l lifetime) line(n int, clock, event string, keys ...any) linequery.Entry 
 	return entry(payload, keys)
 }
 
-func (l lifetime) record(seq int, clock, kind string, keys ...any) linequery.Entry {
-	return l.recordAt(seq, at(clock), kind, keys...)
-}
-
-func (l lifetime) recordAt(seq int, when time.Time, kind string, keys ...any) linequery.Entry {
-	payload := map[string]any{
-		"time":           when.Format(time.RFC3339Nano),
-		"level":          "INFO",
-		"msg":            "envoy census record",
-		"kind":           kind,
-		"record_seq":     seq,
-		"replica":        l.replica,
-		"lifetime_id":    l.id,
-		"lifetime_start": l.start.Format(time.RFC3339),
-	}
-	return entry(payload, keys)
-}
-
 func entry(payload map[string]any, keys []any) linequery.Entry {
 	if len(keys)%2 != 0 {
 		panic(fmt.Sprintf("keys %v are no list of names and values", keys))
@@ -171,23 +145,13 @@ func entry(payload map[string]any, keys []any) linequery.Entry {
 	return linequery.Entry{Line: string(text)}
 }
 
-func (l lifetime) delivery(n int, clock string, seq int, family, kind, recipient, outcome string) linequery.Entry {
-	return l.line(n, clock, "envoy.delivery", "stream_seq", seq, "subject_family", family,
-		"recipient_kind", kind, "recipient", recipient, "outcome", outcome, "delivery_count", 1)
-}
-
-func (l lifetime) expired(n int, clock, session string, messages int) linequery.Entry {
-	return l.line(n, clock, "envoy.delivery", "messages", messages, "recipient_kind", "session",
-		"recipient", session, "outcome", "expired", "reason", "session_gone")
-}
-
 func (l lifetime) durableAck(n int, clock, durable string, seq int, family, outcome string) linequery.Entry {
 	return l.line(n, clock, "envoy.durable_ack", "durable", durable, "stream_seq", seq,
 		"subject_family", family, "outcome", outcome, "delivery_count", 1)
 }
 
-func (l lifetime) mark(n int, clock string, keys ...any) linequery.Entry {
-	return l.line(n, clock, "envoy.mark", append([]any{"last_line", n - 1}, keys...)...)
+func (l lifetime) mark(n int, clock string) linequery.Entry {
+	return l.line(n, clock, "envoy.mark", "last_line", n-1)
 }
 
 func (l lifetime) webhook(n int, clock, route, event, action, hook, result string, bodyBytes int, observation string) linequery.Entry {
@@ -196,18 +160,6 @@ func (l lifetime) webhook(n int, clock, route, event, action, hook, result strin
 		keys = append(keys, "observation", observation)
 	}
 	return l.line(n, clock, "envoy.webhook", keys...)
-}
-
-func (l lifetime) deregistration(n int, clock, result, caller string, callerGone bool) linequery.Entry {
-	return l.line(n, clock, "envoy.deregistration", "result", result, "caller", caller, "caller_gone", callerGone)
-}
-
-func (l lifetime) sessionStart(n int, clock, session string) linequery.Entry {
-	return l.line(n, clock, "envoy.session_start", "session", session, "how", "registered")
-}
-
-func (l lifetime) sessionEnd(n int, clock, session, how string) linequery.Entry {
-	return l.line(n, clock, "envoy.session_end", "session", session, "how", how)
 }
 
 func (l lifetime) roleSend(n int, clock, path, role, class, caller string) linequery.Entry {
@@ -221,32 +173,6 @@ func (l lifetime) outbox(n int, clock, event, route string) linequery.Entry {
 
 func (l lifetime) apiError(n int, clock, family string, code int, caller string) linequery.Entry {
 	return l.line(n, clock, "envoy.jetstream_api_error", "family", family, "code", code, "caller", caller)
-}
-
-func (l lifetime) registration(seq int, clock string, status int, session string, topics int, emptyInstance bool) linequery.Entry {
-	return l.registrationAt(seq, at(clock), status, session, topics, emptyInstance)
-}
-
-func (l lifetime) registrationAt(seq int, when time.Time, status int, session string, topics int, emptyInstance bool) linequery.Entry {
-	keys := []any{"committed", true, "status", status, "body", "decoded", "session_id", session,
-		"plugin", "pi-envoy", "plugin_version", "1.0.0", "topics", topics, "resume", false,
-		"client_instance_id_empty", emptyInstance}
-	if status != 200 {
-		keys = append(keys, "refusal_code", "SESSION_BINDING")
-	}
-	return l.recordAt(seq, when, "registration", keys...)
-}
-
-func (l lifetime) undecoded(seq int, clock string) linequery.Entry {
-	return l.record(seq, clock, "registration", "committed", true, "status", 400, "body", "undecoded")
-}
-
-func (l lifetime) stopping(seq int, clock string, shutdownCompleted, servesRelaySockets bool, open int) linequery.Entry {
-	keys := []any{"shutdown_completed", shutdownCompleted, "serves_relay_sockets", servesRelaySockets}
-	if servesRelaySockets {
-		keys = append(keys, "relay_sockets_open", open)
-	}
-	return l.record(seq, clock, "stopping", keys...)
 }
 
 func stored(seq uint64, clock, subject, family string, dataBytes uint64) linequery.StoredMessage {

@@ -2,7 +2,6 @@ package daemon
 
 import (
 	"log/slog"
-	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -82,15 +81,14 @@ func TestNoDaemonHearsAReportOfAFailedRoleMessage(t *testing.T) {
 	}
 	own, another := askForRoleReports(t, hub, reportedAccount), askForRoleReports(t, hub, tokenAccount)
 
-	listener := startIdleRigListener(t, hub.URL(), "example-host", "NATS_NKEY_SEED_FILE="+hub.AdminSeedFile())
 	const text = "a text of project OTHER alone"
-	status, answer := listener.publish(map[string]any{
-		"topic": "notifications.role.legion-other-other-1-architect", "source": "agent", "message": "a role message of project OTHER", "payload": text,
-	})
-	if status != http.StatusNotFound {
-		t.Fatalf("the publish to a role that nobody holds answered %d %s, want 404", status, answer)
+	if err := admin.Publish("notifications.envoy.exceptions.notifications.role.legion-other-other-1-architect", []byte(text)); err != nil {
+		t.Fatalf("report a failed role message of project %s: %v", reportedProject, err)
 	}
-	report := testwait.Receive(t, "the listener's report of the role message that nobody took", reports)
+	if err := admin.Flush(); err != nil {
+		t.Fatalf("flush the report: %v", err)
+	}
+	report := testwait.Receive(t, "the report of the role message that nobody took", reports)
 	if !strings.Contains(string(report.Data), text) {
 		t.Fatalf("control: the report on %s carries no text of the message: %s", report.Subject, report.Data)
 	}

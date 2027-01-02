@@ -89,14 +89,20 @@ func (r *Reader) Run(ctx context.Context) {
 // The list is unread while it is behind a change that the leader has shown, and once the last question that the leader
 // answered went out more than 60 seconds ago. It goes by the larger age of two clocks: the monotonic one stands still while
 // the machine sleeps, and the wall clock can be set back. All who judge by the list share it, so nobody may change it.
-func (r *Reader) Now() visible.PrivateList {
+//
+// A list that was never written is a partial one here, since a store that was restored empty looks the same.
+func (r *Reader) Now() visible.PrivateList { return unfinished(r.NowOrAbsent()) }
+
+// NowOrAbsent is Now, but tells a list that was never written from one that is not finished.
+func (r *Reader) NowOrAbsent() visible.PrivateList {
 	connection, now := r.connection(), r.clock.Now()
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	return r.counting(connection, now)
 }
 
-// Await is Now, but waits, until ctx ends, for the first reading of this connection to end.
+// Await is Now, but waits, until ctx ends, for the first reading of this connection to end, or for NATS to deny its
+// question.
 func (r *Reader) Await(ctx context.Context) visible.PrivateList {
 	for {
 		connection, now := r.connection(), r.clock.Now()
@@ -104,7 +110,7 @@ func (r *Reader) Await(ctx context.Context) visible.PrivateList {
 		list, read, next := r.counting(connection, now), r.last.connection == connection, r.next
 		r.mu.Unlock()
 		if read {
-			return list
+			return unfinished(list)
 		}
 		select {
 		case <-next:
@@ -112,6 +118,13 @@ func (r *Reader) Await(ctx context.Context) visible.PrivateList {
 			return visible.PrivateList{}
 		}
 	}
+}
+
+func unfinished(list visible.PrivateList) visible.PrivateList {
+	if list.State == visible.ListAbsent {
+		list.State = visible.ListPartial
+	}
+	return list
 }
 
 func (r *Reader) connection() uint64 { return r.conn.Stats().Reconnects + 1 }
@@ -132,8 +145,19 @@ func (r *Reader) ask(ctx context.Context, asked time.Time) {
 	switch {
 	case errors.Is(err, jetstream.ErrStreamNotFound), errors.Is(err, bus.ErrNoStreamID):
 		r.answered(version{}, asked)
+	case errors.Is(err, bus.ErrPublishDenied):
+		r.denied()
 	case err == nil && r.answered(versionOf(info), asked):
 		r.readWhole(ctx)
+	}
+}
+
+func (r *Reader) denied() {
+	connection := r.connection()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.last.connection != connection {
+		r.ends(outcome{connection: connection})
 	}
 }
 

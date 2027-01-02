@@ -222,19 +222,9 @@ func (r *rig) write(t *testing.T, sid, clientInstanceID string) presence.Presenc
 	return presence.PresenceEntry{ClientInstanceID: clientInstanceID, InstanceMissing: clientInstanceID == "", Revision: revision, Record: &record}
 }
 
-func (r *rig) stop(t *testing.T, sid, clientInstanceID string) {
+func (r *rig) end(t *testing.T, sid, clientInstanceID string) {
 	t.Helper()
-	ctx := testnats.Context(t)
-	held, err := presence.ReadSession(ctx, r.js, sid)
-	require.NoError(t, err)
-	own := slices.IndexFunc(held.Entries, func(entry presence.PresenceEntry) bool { return entry.ClientInstanceID == clientInstanceID })
-	require.GreaterOrEqual(t, own, 0, "%s holds no record of %q", sid, clientInstanceID)
-	entry := held.Entries[own]
-	outcome, err := presence.StopIf(ctx, r.js, sid, presence.StopConditions{
-		ClientInstanceID: entry.ClientInstanceID, InstanceMissing: entry.InstanceMissing, Revision: entry.Revision, EndedAt: entry.StoredAt,
-	})
-	require.NoError(t, err)
-	require.Equal(t, presence.StopOutcome{Result: presence.Stopped}, outcome)
+	require.NoError(t, presence.End(testnats.Context(t), r.conn, sid, clientInstanceID))
 }
 
 type readRequest struct {

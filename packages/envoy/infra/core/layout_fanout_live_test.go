@@ -359,7 +359,7 @@ var fixtureReaders = []natslayout.Reader{
 func TestFanoutsReaderResetsCrossIntoFanoutAlone(t *testing.T) {
 	t.Parallel()
 	h := newRigHub(t, natslayout.StepFirstHold)
-	in := productionInputs(t, nil)
+	in := productionInputs(t)
 	in.FanoutReaders = fixtureReaders
 	l := h.layout(t, &in)
 	sides, added := storeSides(t, l, fixtureReaders[0].Stream, fixtureReaders[1].Stream)
@@ -442,7 +442,7 @@ func TestTheDeletesAndWakesCrossOnlyIntoTheirAccounts(t *testing.T) {
 	}
 	const wake, privateWake = "notifications.legion.p1.wake", "private.P1.notifications.legion.wake"
 	t.Run("wake/clients", func(t *testing.T) {
-		storeOn(t, static(t, s.url, rigListener, h.seeds[rigListener]).Conn, wake, "from clients")
+		storeOn(t, static(t, s.url, rigDispatch, h.seeds[rigDispatch]).Conn, wake, "from clients")
 	})
 	t.Run("wake/fanout", func(t *testing.T) {
 		c := connectStatic(t, s.url, waker)

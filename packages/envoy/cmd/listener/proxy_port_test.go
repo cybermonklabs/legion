@@ -19,6 +19,7 @@ import (
 	"github.com/pires/go-proxyproto"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
@@ -54,7 +55,7 @@ func TestListenerProxyPortUsesInheritedHostAndSharesAPI(t *testing.T) {
 	}
 	const listening = `"msg":"envoy-listener PROXY listening"`
 	process.WaitForOutput(t, listening, "envoy-listener ready (NATS connected)")
-	started := soleRecord(t, process.Output.Lines(listening))
+	started := parttest.SoleRecord(t, process.Output.Lines(listening))
 	proxyAddr, _ := started["addr"].(string)
 	proxyHost, proxyPort, err := net.SplitHostPort(proxyAddr)
 	if err != nil || proxyHost != mainAddr.IP.String() || proxyPort == "0" || proxyAddr == mainAddr.String() {
@@ -64,11 +65,9 @@ func TestListenerProxyPortUsesInheritedHostAndSharesAPI(t *testing.T) {
 	const incorrectToken = "not-the-listener-token"
 	requirePublish := func(t *testing.T, conn net.Conn, header, token, wantPeer string) {
 		t.Helper()
-		wantStatus, wantCredential, wantOutcome, wantBody := http.StatusBadRequest, "shared_token", "invalid_request", "topic must begin"
-		wantTopic := "not-a-notification"
+		wantStatus, wantBody := http.StatusBadRequest, "topic must begin"
 		if token != listenerTestToken {
-			wantStatus, wantCredential, wantOutcome, wantBody = http.StatusUnauthorized, "", "auth_refused", "unauthorized"
-			wantTopic = ""
+			wantStatus, wantBody = http.StatusUnauthorized, "unauthorized"
 		}
 		if wantPeer == "" {
 			wantPeer = conn.LocalAddr().String()
@@ -79,9 +78,12 @@ func TestListenerProxyPortUsesInheritedHostAndSharesAPI(t *testing.T) {
 		if status != wantStatus || !strings.Contains(body, wantBody) {
 			t.Fatalf("publish answered %d %s, want %d containing %q", status, body, wantStatus, wantBody)
 		}
-		assertRecordFields(t, proxyRecordAfter(t, process, start, wantPeer), map[string]any{
+		if token != listenerTestToken {
+			return
+		}
+		parttest.RequireFields(t, proxyRecordAfter(t, process, start, wantPeer), map[string]any{
 			"msg": "listener publish", "route": "/v1/messages/publish", "peer": wantPeer,
-			"status": float64(wantStatus), "credential": wantCredential, "outcome": wantOutcome, "topic": wantTopic,
+			"status": float64(wantStatus), "credential": "shared_token", "outcome": "invalid_request", "topic": "not-a-notification",
 		})
 	}
 
@@ -135,7 +137,7 @@ func TestListenerProxyPortUsesInheritedHostAndSharesAPI(t *testing.T) {
 			if n, err := conn.Read(first[:]); n != 0 || !(errors.Is(err, io.EOF) || errors.Is(err, syscall.ECONNRESET)) {
 				t.Fatalf("read after rejected header gave %d bytes and %v; want the connection closed without an HTTP answer", n, err)
 			}
-			assertRecordFields(t, proxyRecordAfter(t, process, start, peer), map[string]any{
+			parttest.RequireFields(t, proxyRecordAfter(t, process, start, peer), map[string]any{
 				"msg": "listener PROXY connection rejected", "peer": peer, "reason": "invalid_or_missing_header",
 			})
 		})
@@ -261,7 +263,7 @@ func TestListenerProxyPortRejectsMissingHeaderBeforeHTTP(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = listener.Close() })
-	deadline := time.Now().Add(listenerWaitBound(t))
+	deadline := time.Now().Add(parttest.WaitBound(t))
 	if err := listener.(*proxyHTTPListener).SetDeadline(deadline); err != nil {
 		t.Fatal(err)
 	}
@@ -320,7 +322,12 @@ func TestListenerRefusesInvalidOrOccupiedProxyPort(t *testing.T) {
 	}
 }
 
-const proxyTestV1Header = "PROXY TCP4 198.51.100.21 203.0.113.10 40021 9020\r\n"
+const (
+	proxyTestV1Header = "PROXY TCP4 198.51.100.21 203.0.113.10 40021 9020\r\n"
+	callerTestMessage = "caller-message-not-for-the-log"
+	callerTestPayload = "caller-payload-not-for-the-log"
+	callerTestBody    = `{"source":"agent","source_session":"ses_claimed_in_body","topic":"not-a-notification","message":"` + callerTestMessage + `","payload":"` + callerTestPayload + `"}`
+)
 
 func proxyRecordAfter(t *testing.T, process *cmdtest.Process, start int, peer string) map[string]any {
 	t.Helper()
@@ -338,7 +345,7 @@ func proxyRecordAfter(t *testing.T, process *cmdtest.Process, start int, peer st
 		}
 		return matched.String(), true
 	})
-	return soleRecord(t, lines)
+	return parttest.SoleRecord(t, lines)
 }
 
 func dialProxyTest(t *testing.T, address string) net.Conn {

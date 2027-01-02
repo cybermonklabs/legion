@@ -215,6 +215,8 @@ func TestAListenerReachesNoRoleOutsideItsCeiling(t *testing.T) {
 
 func TestALostLeaseIsNoWordOnTheRoleUntilItsAgentCanHaveClaimedAgain(t *testing.T) {
 	daemon := rolelease.Caller{Kind: rolelease.CallerDaemon, Principal: "daemon", Projects: []string{"ACME"}}
+	asksListener := session("s1", "ACME")
+	asksListener.Passed = true
 	for _, row := range []struct {
 		what  string
 		by    rolelease.Caller
@@ -227,6 +229,9 @@ func TestALostLeaseIsNoWordOnTheRoleUntilItsAgentCanHaveClaimedAgain(t *testing.
 		{"a daemon, of a role that is claimed again", daemon, ago(minute), heldBy(), native.LeaseResultLease},
 		{"a daemon, of a role that was released since", daemon, ago(minute), released(ago(0), time.Time{}), native.LeaseResultLease},
 		{"a session, which claims again on this word", session("s1", "ACME"), ago(minute), leaseless(), native.LeaseResultNoLease},
+		{"a session that asks a listener", asksListener, ago(minute), leaseless(), native.LeaseResultUnavailable},
+		{"a session that asks a listener, after one live window", asksListener, ago(300 * time.Second), leaseless(), native.LeaseResultNoLease},
+		{"a session that asks a listener, of a role that is claimed again", asksListener, ago(minute), heldBy(), native.LeaseResultLease},
 	} {
 		f := facts(row.lease)
 		f.LeasesLostAt = row.lost

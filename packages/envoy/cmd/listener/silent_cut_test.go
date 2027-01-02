@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -78,7 +79,7 @@ func freezeUntilTheClientReportsTheCut(t *testing.T, server *testnats.Server, li
 	output = func() string { return listener.Output.String()[logged:] }
 	thaw = server.Freeze(t)
 	t.Cleanup(thaw)
-	name := listenerConnectionName(instance, noSettings)
+	name := "envoy-listener " + instance
 	fact := "the listener's main NATS client (" + name + ") to log its disconnect during the silent cut"
 	testwait.Until(t, fact, func() (string, bool) {
 		logged := output()
@@ -95,4 +96,87 @@ func freezeUntilTheClientReportsTheCut(t *testing.T, server *testnats.Server, li
 		return logged, false
 	})
 	return thaw, output, disconnect
+}
+
+const cutRewatchTimerReplies = 3
+
+func TestASilentCutRewatchesTheCachesWithNoErrorLine(t *testing.T) {
+	t.Parallel()
+	const instance = "cut-rewatch-pod"
+	const mainClient = "envoy-listener " + instance
+	server, uri := testnats.StartConfig(t, "", []string{"-DV", "-js"}, true)
+	listener := startListenerProcess(t, silentCutListenerBinary(t), uri, "cut-rewatch", append([]string{"ENVOY_INSTANCE_ID=" + instance}, githubWebhookEnv...)...)
+	listener.waitHealthy(t)
+
+	if line := disconnectLine(listener.Output.String(), mainClient); line != "" {
+		t.Fatalf("the listener's main NATS client reported a disconnect before the freeze: %s", line)
+	}
+
+	thaw, output, _ := freezeUntilTheClientReportsTheCut(t, server, listener, instance)
+	beforeThaw := len(output())
+	beforeThawTrace := len(server.Log())
+	thaw()
+
+	testwait.Until(t, "the listener to read its CI cache again after the thaw", func() (string, bool) {
+		logged := output()[beforeThaw:]
+		return logged, strings.Contains(logged, `"msg":"cistore cache warm-up"`)
+	})
+	listener.waitHealthy(t)
+
+	testwait.Until(t, "the hub to answer three timer PINGs on the reconnected main client", func() (int, bool) {
+		if disconnectLine(output()[beforeThaw:], mainClient) != "" {
+			return 0, true
+		}
+		replies := cutRewatchAnsweredTimerPings(server.Log()[beforeThawTrace:], mainClient)
+		return replies, replies >= cutRewatchTimerReplies
+	})
+	if line := disconnectLine(output()[beforeThaw:], mainClient); line != "" {
+		t.Fatalf("the listener's main NATS client reported a disconnect while the hub was answering: %s", line)
+	}
+
+	for line := range strings.SplitSeq(output(), "\n") {
+		if errorLine.MatchString(line) {
+			t.Fatalf("a silent cut and its rewatch logged an error: %s", line)
+		}
+	}
+}
+
+func cutRewatchAnsweredTimerPings(trace, name string) int {
+	var mainCID string
+	var pending, replies int
+	for line := range strings.SplitSeq(trace, "\n") {
+		if !strings.HasPrefix(line, "[TRC] ") {
+			continue
+		}
+		_, client, ok := strings.Cut(line, " - cid:")
+		if !ok {
+			continue
+		}
+		cid, op, ok := strings.Cut(client, " - ")
+		if !ok {
+			continue
+		}
+		if connect, ok := strings.CutPrefix(op, "<<- [CONNECT "); ok {
+			var info struct {
+				Name string `json:"name"`
+			}
+			if json.Unmarshal([]byte(strings.TrimSuffix(connect, "]")), &info) == nil && info.Name == name {
+				mainCID, pending, replies = cid, 0, 0
+			}
+		}
+		if mainCID == "" || cid != mainCID {
+			continue
+		}
+		_, op, _ = strings.Cut(op, " - ")
+		switch op {
+		case "<<- [PING]":
+			pending++
+		case "->> [PONG]":
+			if pending > 0 {
+				pending--
+				replies++
+			}
+		}
+	}
+	return max(0, replies-2)
 }

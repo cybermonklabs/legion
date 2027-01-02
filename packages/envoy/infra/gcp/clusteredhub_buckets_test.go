@@ -66,26 +66,15 @@ func TestClusteredHubBucketProvisioningChecksOperatorModes(t *testing.T) {
 			args.HeldRender = true
 			return args
 		}, []string{"heldRender"}},
-		{"operator-made streams with a callout", func() *gcp.ClusteredNatsHubArgs {
-			args := clusteredArgs()
-			args.Users = append(args.Users, authServiceUser())
-			args.AuthCallout, args.StreamsOperatorMade = authCallout(), pulumi.BoolRef(true)
-			return args
-		}, []string{"streamsOperatorMade", "authCallout"}},
-		{"accounts at first-hold", accountsWithAListener(natslayout.StepFirstHold), []string{"accountLayout"}},
-		{"accounts at containment", accountsWithAListener(natslayout.StepContainment), []string{"accountLayout"}},
-		{"accounts at native", accountsWithAListener(natslayout.StepNative), []string{"accountLayout"}},
-		{"operator-made streams without a callout", func() *gcp.ClusteredNatsHubArgs {
+		{"operator-made streams", func() *gcp.ClusteredNatsHubArgs {
 			args := clusteredArgs()
 			args.StreamsOperatorMade = pulumi.BoolRef(true)
 			return args
-		}, nil},
-		{"callout with automatic stream creation", func() *gcp.ClusteredNatsHubArgs {
-			args := clusteredArgs()
-			args.Users = append(args.Users, authServiceUser())
-			args.AuthCallout = authCallout()
-			return args
-		}, nil},
+		}, []string{"streamsOperatorMade"}},
+		{"accounts at first-hold", accountsWithAListener(natslayout.StepFirstHold), []string{"accountLayout"}},
+		{"accounts at containment", accountsWithAListener(natslayout.StepContainment), []string{"accountLayout"}},
+		{"accounts at native", accountsWithAListener(natslayout.StepNative), []string{"accountLayout"}},
+		{"automatic stream creation", clusteredArgs, nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := row.args()

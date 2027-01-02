@@ -147,7 +147,6 @@ func (h *commandHub) args(word string, extra ...string) []string {
 
 func madeLines() []string {
 	made := []string{
-		"made stream KV_envoy_listener",
 		"made stream ENVOY_MEASURE",
 		"made stream KV_legion_tasks",
 		"made stream KV_envoy_private_projects",
@@ -730,7 +729,7 @@ func TestTopologyApplyAppliesAgainWhileAnAnswerIsMomentary(t *testing.T) {
 	start := time.Date(2026, time.December, 19, 5, 0, 0, 0, time.UTC)
 	events := reconcile.Change{Stream: topology.CIEventsStream}
 	durable := reconcile.Change{Stream: topology.CIEventsStream, Consumer: topology.ClickHouseCIDurable}
-	listener := reconcile.Change{Stream: "KV_envoy_listener"}
+	projects := reconcile.Change{Stream: "KV_" + topology.PrivateProjectsBucket}
 	peerOffline := noPlacement("no suitable peers for placement, peer offline")
 	unavailable := fmt.Errorf("read stream %s: %w", topology.CIEventsStream,
 		&reconcile.APIError{Code: 503, ErrCode: reconcile.ErrCodeTemporarilyUnavailable, Description: "JetStream system temporarily unavailable"})
@@ -839,7 +838,7 @@ func TestTopologyApplyAppliesAgainWhileAnAnswerIsMomentary(t *testing.T) {
 		{"an unanswered create, then a run taken", []applyRun{{err: unansweredCreate}, {made: []reconcile.Change{durable}}}, []reconcile.Change{events, durable}},
 		{"an unanswered create, then a refusal", []applyRun{{err: unansweredCreate}, {made: []reconcile.Change{durable}, err: refusal}}, []reconcile.Change{durable}},
 		{"an unanswered create, made by the run that ends on a refusal", []applyRun{{err: unansweredCreate}, {made: []reconcile.Change{events, durable}, err: refusal}}, []reconcile.Change{events, durable}},
-		{"an unanswered create, made after another store by the next run", []applyRun{{err: unansweredCreate}, {made: []reconcile.Change{listener, events, durable}}}, []reconcile.Change{events, listener, durable}},
+		{"an unanswered create, made after another store by the next run", []applyRun{{err: unansweredCreate}, {made: []reconcile.Change{projects, events, durable}}}, []reconcile.Change{events, projects, durable}},
 		{"an unanswered create, then a run that sets a key of it", []applyRun{{err: unansweredCreate}, {made: []reconcile.Change{raised("786432")}}}, []reconcile.Change{events, raised("786432")}},
 		{"an unanswered update, then a run that sets its key from another value", []applyRun{unansweredUpdate("524288"), {made: []reconcile.Change{raised("786432")}}}, []reconcile.Change{raised("786432")}},
 		{"two unanswered updates of one key from different values, then a run taken", []applyRun{unansweredUpdate("524288"), unansweredUpdate("786432"), {}}, []reconcile.Change{raised("786432")}},
@@ -870,7 +869,7 @@ func TestTopologyApplyAppliesAgainWhileAnAnswerIsMomentary(t *testing.T) {
 			{made: []reconcile.Change{events, durable}, err: peerOffline},
 			{err: unavailable},
 			{err: unansweredRead},
-			{made: []reconcile.Change{events, listener}},
+			{made: []reconcile.Change{events, projects}},
 		}}
 		var stderr bytes.Buffer
 		returned := startWait(testwait.Context(t), fake, &stderr, 0, apply.apply)
@@ -880,7 +879,7 @@ func TestTopologyApplyAppliesAgainWhileAnAnswerIsMomentary(t *testing.T) {
 		}
 		got := testwait.Receive(t, "the wait's return after the fourth apply", returned)
 		require.NoError(t, got.err)
-		require.Equal(t, []reconcile.Change{events, durable, listener}, got.made)
+		require.Equal(t, []reconcile.Change{events, durable, projects}, got.made)
 		require.EqualValues(t, 4, apply.runs.Load())
 		logged := lines(stderr.String())
 		require.Len(t, logged, 3)
@@ -971,14 +970,14 @@ func (f requestFunc) RequestWithContext(ctx context.Context, subject string, dat
 
 //nolint:paralleltest // each three-member cluster runs alone in the shared issue pod.
 func TestTopologyApplyListsAStreamWhoseCreateWasAnsweredPeerOffline(t *testing.T) {
-	var listener topology.Store
+	var projects topology.Store
 	for _, store := range topology.Declared() {
-		if store.Name() == "KV_"+topology.ListenerStateBucket {
-			listener = store
+		if store.Name() == "KV_"+topology.PrivateProjectsBucket {
+			projects = store
 		}
 	}
-	require.NotNil(t, listener.Bucket, "the table declares the listener's bucket")
-	create := "$JS.API.STREAM.CREATE." + listener.Name()
+	require.NotNil(t, projects.Bucket, "the table declares the bucket of private projects")
+	create := "$JS.API.STREAM.CREATE." + projects.Name()
 	const peerOffline = `{"error":{"code":400,"err_code":10005,"description":"no suitable peers for placement, peer offline"}}`
 	start := time.Date(2026, time.December, 27, 5, 0, 0, 0, time.UTC)
 	for _, row := range []struct {
@@ -1011,7 +1010,7 @@ func TestTopologyApplyListsAStreamWhoseCreateWasAnsweredPeerOffline(t *testing.T
 			})
 			fake := clocktest.New(start)
 			returned := startWait(testwait.Context(t), fake, io.Discard, 0, func(ctx context.Context) ([]reconcile.Change, error) {
-				return reconcile.Apply(ctx, answered, []topology.Store{listener})
+				return reconcile.Apply(ctx, answered, []topology.Store{projects})
 			})
 			fake.AwaitArmedAt(t, "the pause after the create answered peer offline", start.Add(command.MomentaryPause))
 			fake.Set(start.Add(command.MomentaryPause))
@@ -1021,7 +1020,7 @@ func TestTopologyApplyListsAStreamWhoseCreateWasAnsweredPeerOffline(t *testing.T
 			for _, change := range got.made {
 				listed = append(listed, change.String())
 			}
-			require.Equal(t, []string{"made stream " + listener.Name()}, listed, "the lines apply prints after its second run")
+			require.Equal(t, []string{"made stream " + projects.Name()}, listed, "the lines apply prints after its second run")
 			require.Equal(t, row.creates, creates, "the creates apply sent")
 		})
 	}

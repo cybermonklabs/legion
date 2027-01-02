@@ -40,9 +40,6 @@ func renderStep(a Authorization, in natslayout.Inputs) (string, error) {
 }
 
 func (a Authorization) refuseForNewServers() error {
-	if len(a.EdgeMachines) > 0 {
-		return InputErrorf("accountLayoutEdgeMachines", "accountLayoutEdgeMachines names edge machines with accountLayout %q, where no edge listener has a place", a.Layout)
-	}
 	if err := a.refuseWiderService(layoutInput); err != nil {
 		return err
 	}

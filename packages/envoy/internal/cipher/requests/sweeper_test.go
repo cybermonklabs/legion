@@ -4,13 +4,9 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"crypto/sha256"
-	"encoding/json"
 	"errors"
 	"log/slog"
-	"net/http"
-	"net/http/httptest"
 	"slices"
-	"sync"
 	"testing"
 	"time"
 
@@ -24,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/wake"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerwire"
 )
 
 type wakeCall struct {
@@ -33,46 +28,28 @@ type wakeCall struct {
 
 func sessionOf(enrollmentID string) string { return "ses-" + enrollmentID }
 
-type listenerToken struct{}
-
-func (listenerToken) Read() (string, error) { return "listener-token", nil }
-
-func (listenerToken) Forget() {}
-
+// wakesOf gives m a broker that records its wakes and has no login to send them. The answer takes
+// out the wakes recorded since its last call, each once.
 func wakesOf(t *testing.T, m *Machine) func() []wakeCall {
 	t.Helper()
 	if _, err := m.Store.Pool.Exec(t.Context(), `update enrollments set session_id = 'ses-' || id where session_id is null`); err != nil {
 		t.Fatalf("name the enrollments' sessions: %v", err)
 	}
-	var mu sync.Mutex
-	var sent []wakeCall
-	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body listenerwire.SendRequest
-		if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.Payload == nil {
-			t.Errorf("the listener was sent a body it cannot read: %+v, %v", body, err)
-			return
-		}
-		var payload struct {
-			RequestID string `json:"request_id"`
-			State     string `json:"state"`
-		}
-		if err := json.Unmarshal([]byte(*body.Payload), &payload); err != nil {
-			t.Errorf("the wake's payload %s: %v", *body.Payload, err)
-		}
-		mu.Lock()
-		defer mu.Unlock()
-		sent = append(sent, wakeCall{body.TargetSession, payload.RequestID, payload.State})
-		_, _ = w.Write([]byte(`{"event_id":"stored"}`))
-	}))
-	t.Cleanup(listener.Close)
-	m.Wakes = &wake.Wakes{Pool: m.Store.Pool, Log: slog.New(slog.DiscardHandler),
-		Listener: &wake.Envoy{URL: listener.URL, Account: listenerToken{}, HTTP: listener.Client()}}
+	m.Wakes = &wake.Wakes{Pool: m.Store.Pool, OnLane: true, Log: slog.New(slog.DiscardHandler)}
 	return func() []wakeCall {
-		mu.Lock()
-		defer mu.Unlock()
-		read := sent
-		sent = nil
-		return read
+		t.Helper()
+		rows, err := m.Store.Pool.Query(t.Context(), `delete from session_wakes returning session_id, request_id::text, state`)
+		if err != nil {
+			t.Fatalf("take out the recorded wakes: %v", err)
+		}
+		recorded, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (w wakeCall, err error) {
+			err = row.Scan(&w.sessionID, &w.requestID, &w.state)
+			return w, err
+		})
+		if err != nil {
+			t.Fatalf("take out the recorded wakes: %v", err)
+		}
+		return recorded
 	}
 }
 

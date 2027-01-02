@@ -4,12 +4,12 @@
 # must fail: TestLoginLevelRecordNewest
 --- a/packages/envoy/natsgrant/families.go
 +++ b/packages/envoy/natsgrant/families.go
-@@ -118,7 +118,7 @@
+@@ -110,7 +110,7 @@
  		family(levelFourFanoutControl, writerFanout),
  		family(bus.KeptTopicPrefix + "session.>"),
  		family(bus.KeptDaemonPrefix+">", writerRoleStorage, writerRoleMove),
 -		family(bus.KeptTopicPrefix+roleCutoffs, writerRoleMove),
 +		family(bus.KeptTopicPrefix+roleCutoffs, writerRoleStorage, writerRoleMove),
- 		listenerWritten(bus.KeptTopicPrefix + "fence.>"),
- 		listenerWritten(bus.KeptTopicPrefix+"role.>", writerRoleMove),
- 		listenerWritten(bus.KeptExpiredSubjectPrefix+">", writerRoleStorage, writerRoleMove),
+ 		dispatchWritten(bus.KeptTopicPrefix + "fence.>"),
+ 		dispatchWritten(bus.KeptTopicPrefix+"role.>", writerRoleMove),
+ 		dispatchWritten(bus.KeptExpiredSubjectPrefix+">", writerRoleStorage, writerRoleMove),

@@ -2,8 +2,6 @@
 # package: ./internal/visible/
 # must fail: TestADirectMessageReachesOnlyAnAgentThatSeesEachProjectThatProtectsIt/message/login-not-read
 # must fail: TestRecordedVisibility/login-not-read
-# package: ./cmd/listener/
-# must fail: TestAFrameThatNamesNoReadableProjectIsJudgedAlikeLiveAndFromItsRecord/a_login_that_is_not_known
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
 @@ -557,10 +557,8 @@

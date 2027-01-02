@@ -128,6 +128,8 @@ case ${BASH_SOURCE[0]} in */*) e2e_script_dir=${BASH_SOURCE[0]%/*} ;; *) e2e_scr
 role_issue=${LEGION_ISSUE:-}
 # shellcheck source-path=SCRIPTDIR source=lib/tmux-deployment.sh
 . "$e2e_script_dir/lib/tmux-deployment.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/pinned-listener.sh
+. "$e2e_script_dir/lib/pinned-listener.sh"
 drop_role_environment
 
 root=$(cd "$(dirname "$0")/../.." && pwd)
@@ -760,10 +762,13 @@ begin rig
   head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/operator-token")
 chmod 0600 "$work"/*token "$work"/*-header
 (cd "$root/packages/daemon" && go build -o "$work/legion" ./cmd/legion && go build -o "$work/legiond" ./cmd/legiond)
-(cd "$root/packages/envoy" && go build -o "$work/envoy-listener" ./cmd/listener && go build -tags testhooks -o "$work/envoy-dispatch" ./cmd/dispatch &&
+(cd "$root/packages/envoy" && go build -tags testhooks -o "$work/envoy-dispatch" ./cmd/dispatch &&
   go build $(scripts/nats-server-stamp.sh) -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets)
-built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/legion" "$work/legiond" "$work/envoy-listener" "$work/envoy-dispatch") || fail "lib/built-from.sh could not say what the run built"
+built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/legion" "$work/legiond" "$work/envoy-dispatch") || fail "lib/built-from.sh could not say what the run built"
 while IFS= read -r line; do note "$line"; done <<<"$built"
+listener_from=$(live_rig_pinned_listener "$work" "$evidence/logs/build-listener.log") ||
+  fail "the pinned Envoy listener did not build; see $evidence/logs/build-listener.log"
+note "the Envoy listener: packages/envoy of $(live_rig_pin PinnedRelease) ($listener_from)"
 start_postgres
 start_nats
 note "Postgres: $rig_postgres; NATS: $rig_nats, on $nats_host:$port_nats"

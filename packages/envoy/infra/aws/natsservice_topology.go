@@ -56,8 +56,8 @@ func (a *NatsTopologyArgs) validate(args *NatsServiceArgs, storeGb int) error {
 	if a.SeedSecretArn != nil && args.Authorization.PrivateProjects {
 		return core.InputErrorf("topology.seedSecretArn", "private projects require the topology service's NATS audience")
 	}
-	if a.SeedSecretArn != nil && args.Authorization.Callout != nil && args.Authorization.StreamsOperatorMade {
-		return core.InputErrorf("topology.seedSecretArn", "topology.seedSecretArn signs the job in as a static user, and beside authorization.callout with authorization.streamsOperatorMade a static user creates no stream: use topology.natsAudience with topology.taskRoleArn, which sign it in through the auth service as the topology service")
+	if a.SeedSecretArn != nil && args.Authorization.StreamsOperatorMade {
+		return core.InputErrorf("topology.seedSecretArn", "topology.seedSecretArn signs the job in as a static user, and with authorization.streamsOperatorMade a static user creates no stream: use topology.natsAudience with topology.taskRoleArn, which sign it in through the auth service as the topology service")
 	}
 	if a.SeedSecretArn != nil && args.Authorization.HeldRender {
 		return core.InputErrorf("topology.seedSecretArn", "authorization.heldRender removes the static topology user's JetStream access. Use topology.natsAudience with topology.taskRoleArn to sign the job in through the authorization callout")
@@ -66,8 +66,8 @@ func (a *NatsTopologyArgs) validate(args *NatsServiceArgs, storeGb int) error {
 		return core.InputErrorf("topology.taskRoleArn", "topology.taskRoleArn is used only with topology.natsAudience")
 	}
 	if a.NatsAudience != "" {
-		if args.Authorization.Callout == nil || a.TaskRoleArn == nil {
-			return core.InputErrorf("topology.natsAudience", "the topology audience needs an authorization callout and a dedicated taskRoleArn admitted by the broker as the topology service")
+		if a.TaskRoleArn == nil {
+			return core.InputErrorf("topology.natsAudience", "the topology audience needs a dedicated taskRoleArn admitted by the broker as the topology service")
 		}
 		if err := checkListenerAudience("topology.natsAudience", a.NatsAudience); err != nil {
 			return err

@@ -1,4 +1,4 @@
-"""Link the listener test programs from the plain and observation archives."""
+"""Link the listener test programs from the plain archive."""
 
 load("@rules_go//go:def.bzl", "GoArchive", "go_context")
 load("//bazel/go:variant.bzl", "go_variant_rule", "program_attr")

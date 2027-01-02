@@ -38,10 +38,9 @@ Two-space indentation alone does not preserve that newline in yaml.v3's literal 
 ## Runtime and launches
 
 The script uses the pinned kind, node image, Agent Sandbox v1.0.3 and gVisor of [`lib/kind-sandbox.sh`](lib/kind-sandbox.md).
-A static Go test driver and the real Envoy listener run on the kind network beside a private Postgres.
+A static Go test driver and the pinned Envoy listener run on the kind network beside a private Postgres.
 The driver starts its own NATS and uses the existing model, GitHub, Dispatch, token and leak-check stand-ins.
-The script builds a static `fixturebuckets` beside the listener and passes their directory through `LEGION_E2E_PREBUILT_ENVOY`, so the driver compiles no Envoy command in its container.
-Before starting the listener, the shared fixture provisions its own NATS through the same server's loopback address and port.
+[`lib/pinned-listener.sh`](./lib/live-rig.md#libpinned-listenersh) builds the listener beside the driver, and the script gives the driver its path in `LEGION_E2E_ENVOY_LISTENER`, so the driver compiles no Envoy command in its container.
 Clones reach the public `octocat/Hello-World` repository without a real credential.
 No model service, deployment secret or operator kubeconfig is used.
 Every cluster operation names the run's own kubeconfig and context.

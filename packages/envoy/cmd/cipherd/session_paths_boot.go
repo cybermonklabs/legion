@@ -146,7 +146,7 @@ func (p sessionPaths) listDiffers(ctx context.Context, session string, list sess
 }
 
 func (p sessionPaths) routes(cfg config.Config, tokens natscallout.PlatformTokens) api.SessionPaths {
-	routes := api.SessionPaths{Store: p.store, Rules: p.rules, Movers: cfg.NATS.SessionMovers()}
+	routes := api.SessionPaths{Store: p.store, Rules: p.rules}
 	if len(tokens.Verifiers) > 0 {
 		routes.Token = tokens.Verify
 	}

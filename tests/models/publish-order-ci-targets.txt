@@ -1,4 +1,3 @@
-//packages/envoy/cmd/listener:listener_publish_order_delivery_model_test
 //packages/envoy/internal/dispatch/outbox:formal_model_publish_order
 //packages/envoy/internal/dispatch/outbox:formal_model_publish_order_delivery
 //packages/envoy/internal/dispatch/outbox:formal_model_publish_order_delivery_replay_typecheck

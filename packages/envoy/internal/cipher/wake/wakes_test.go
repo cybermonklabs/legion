@@ -4,16 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"log/slog"
-	"net/http"
-	"net/http/httptest"
 	"os"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -23,71 +18,30 @@ import (
 	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cipher/store/storetest"
+	"github.com/sjawhar/envoy/internal/cipher/wake/waketest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/copyrules"
 	"github.com/sjawhar/envoy/internal/logtest"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/listenerservertest"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-func TestMain(m *testing.M) { os.Exit(listenerservertest.Main(m)) }
+func TestMain(m *testing.M) { os.Exit(testwait.Run(m)) }
 
-const (
-	hubToken  = "example-platform-token"
-	requestID = "7a1f2f5e-3c5b-4a57-9d0e-6f1f0f5b8c11"
-)
+const requestID = "7a1f2f5e-3c5b-4a57-9d0e-6f1f0f5b8c11"
 
-type hub struct {
-	url    string
-	client *bus.Client
-}
-
-func startHub(t *testing.T) *hub {
+func startHub(t *testing.T) *waketest.Hub {
 	t.Helper()
-	grant := natsgrant.BrokerWake()
-	permissions := testnats.Grant{
-		Publish:   testnats.GrantRules{Allow: grant.Publish, Deny: grant.PublishDeny},
-		Subscribe: testnats.GrantRules{Allow: grant.Subscribe, Deny: grant.SubscribeDeny},
-	}.Config()
-	server, _ := testnats.StartConfig(t, fmt.Sprintf(`jetstream {}
-authorization {
-  users = [
-    { user: "admin", password: "admin" }
-    { user: "service", password: %q, permissions: %s }
-  ]
-}
-`, hubToken, permissions), []string{"-js"}, false)
-	admin := strings.Replace(server.URL(), "://", "://admin:admin@", 1)
-	bustest.ProvisionURL(t, admin, 1)
-	bustest.ProvisionStream(t, []string{admin}, testnatsstream.Settings{Replicas: 1})
-	client := bustest.Client(t, admin)
-	storeLane(t, client)
-	return &hub{url: server.URL(), client: client}
+	hub := waketest.StartHub(t)
+	hub.StoreLane(t)
+	return hub
 }
 
-func storeLane(t *testing.T, client *bus.Client) {
+func openLane(t *testing.T, hub *waketest.Hub) *Lane {
 	t.Helper()
-	info, err := client.JS().StreamInfo(bus.Stream, testnats.MaxWait(t))
-	if err != nil {
-		t.Fatalf("read %s: %v", bus.Stream, err)
-	}
-	bustest.SetStreamSubjects(t, client.JS(), append(info.Config.Subjects, native.BrokerWakePrefix+">"))
-}
-
-func openLane(t *testing.T, url string) *Lane {
-	t.Helper()
-	token := filepath.Join(t.TempDir(), "token")
-	if err := os.WriteFile(token, []byte(hubToken+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	lane, err := NewLane([]string{url}, token, "BROKER_ENVOY_WAKE_TOKEN_FILE")
+	lane, err := NewLane([]string{hub.URL}, hub.TokenFile, "BROKER_ENVOY_WAKE_TOKEN_FILE")
 	if err != nil {
 		t.Fatalf("make the lane: %v", err)
 	}
@@ -98,6 +52,23 @@ func openLane(t *testing.T, url string) *Lane {
 	testwait.Until(t, "the lane's connection to stand", func() (natsgo.Status, bool) { return lane.conn.Status(), lane.conn.IsConnected() })
 	return lane
 }
+
+// publisher is the lane's JetStream with publish in place of the hub, for a test that says which
+// publishes fail and when.
+type publisher struct {
+	jetstream.JetStream
+	publish func(session string) error
+}
+
+func (p publisher) PublishMsg(_ context.Context, message *natsgo.Msg, _ ...jetstream.PublishOpt) (*jetstream.PubAck, error) {
+	session, _ := native.ParseBrokerWakeSubject(message.Subject)
+	if err := p.publish(session); err != nil {
+		return nil, err
+	}
+	return &jetstream.PubAck{Stream: bus.Stream}, nil
+}
+
+func laneTo(publish func(session string) error) *Lane { return &Lane{js: publisher{publish: publish}} }
 
 func storedOn(t *testing.T, client *bus.Client, subject string) []bus.StoredMessage {
 	t.Helper()
@@ -161,7 +132,7 @@ func dieIn(t *testing.T, w *Wakes, now time.Time, afterSend bool) {
 	if !afterSend {
 		return
 	}
-	if err := w.send(t.Context(), owed); err != nil {
+	if err := w.Lane.send(t.Context(), owed); err != nil {
 		t.Fatalf("send the owed wake: %v", err)
 	}
 }
@@ -172,7 +143,7 @@ func idsOf(t *testing.T, messageID string, data []byte) wakeIDs {
 	t.Helper()
 	item, err := listenerwire.DecodeEnvelope(data)
 	if err != nil {
-		t.Fatalf("a listener cannot read the wake %s: %v", data, err)
+		t.Fatalf("nobody can read the wake %s: %v", data, err)
 	}
 	return wakeIDs{messageID, item.EventID, item.DedupeKey}
 }
@@ -189,16 +160,16 @@ func TestTheBrokerWakePublisherUsesItsGrantedInbox(t *testing.T) {
 	owed := owedWake{
 		Nonce: "0123456789abcdef0123456789abcdef", EventID: "fedcba9876543210fedcba9876543210",
 		DedupeKey: "publish.example", SessionID: "ses-granted",
-		RequestID: requestID, State: "expired", Lane: true, RecordedAt: time.Now(),
+		RequestID: requestID, State: "expired", RecordedAt: time.Now(),
 	}
-	lane := openLane(t, hub.url)
+	lane := openLane(t, hub)
 	allowed, stop := context.WithCancel(testwait.Context(t))
 	defer stop()
 	lane.conn.SetErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, _ error) { stop() })
 	if err := lane.send(allowed, owed); err != nil {
 		t.Fatalf("publish under the broker's grant: %v", err)
 	}
-	stored := storedOn(t, hub.client, laneOf(t, owed.SessionID))
+	stored := storedOn(t, hub.Client, laneOf(t, owed.SessionID))
 	if len(stored) != 1 {
 		t.Fatalf("the stream holds %d wakes; want one", len(stored))
 	}
@@ -208,7 +179,7 @@ func TestTheBrokerWakePublisherUsesItsGrantedInbox(t *testing.T) {
 	ctx, cancel := context.WithCancel(testwait.Context(t))
 	defer cancel()
 	refused := make(chan error, 1)
-	conn, err := natsgo.Connect(hub.url, natsgo.UserInfo("service", hubToken),
+	conn, err := natsgo.Connect(hub.URL, natsgo.UserInfo("service", waketest.Token),
 		natsgo.CustomInboxPrefix("_INBOX_other.broker_wake"), natsgo.NoReconnect(),
 		natsgo.ErrorHandler(func(_ *natsgo.Conn, _ *natsgo.Subscription, err error) {
 			refused <- err
@@ -234,7 +205,7 @@ func TestTheBrokerWakePublisherUsesItsGrantedInbox(t *testing.T) {
 // A wake on the lane goes out under the ids that its row held before anything was published, and the
 // stream stores it once: a broker that dies after it wrote the row, or after it published and before
 // it deleted the row, leaves a wake that the next broker sends under those ids. The stored message is
-// the one the listener's send route makes, to its topic, and passes the lane's readers' rule.
+// addressed to the session's agent topic and passes the lane's readers' rule.
 func TestAWakeOnTheLaneIsStoredOnceUnderTheIDsOfItsRow(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
@@ -250,24 +221,24 @@ func TestAWakeOnTheLaneIsStoredOnceUnderTheIDsOfItsRow(t *testing.T) {
 			const session = "ses-lane"
 			hub, pool, now := startHub(t), storetest.Open(t).Pool, time.Now()
 			lane := laneOf(t, session)
-			published, err := hub.client.Conn.SubscribeSync(lane)
+			published, err := hub.Client.Conn.SubscribeSync(lane)
 			if err != nil {
 				t.Fatalf("listen on the lane: %v", err)
 			}
-			if err := hub.client.Conn.FlushWithContext(testwait.Context(t)); err != nil {
+			if err := hub.Client.Conn.FlushWithContext(testwait.Context(t)); err != nil {
 				t.Fatalf("listen on the lane: %v", err)
 			}
 
-			first := &Wakes{Pool: pool, OnLane: true, Lane: openLane(t, hub.url)}
+			first := &Wakes{Pool: pool, OnLane: true, Lane: openLane(t, hub)}
 			record(t, first, session, requestID, "expired", now)
 			owed := owedIn(t, pool)
-			if len(owed) != 1 || len(storedOn(t, hub.client, lane)) != 0 {
+			if len(owed) != 1 || len(storedOn(t, hub.Client, lane)) != 0 {
 				t.Fatalf("before the first send the broker holds %+v; want one row and nothing stored", owed)
 			}
 			want := recordedIDs(owed[0])
 			dieIn(t, first, now, row.afterSend)
 
-			next := &Wakes{Pool: pool, OnLane: true, Lane: openLane(t, hub.url)}
+			next := &Wakes{Pool: pool, OnLane: true, Lane: openLane(t, hub)}
 			sendOwed(t, next, now.Add(shortestPause))
 			if left := owedIn(t, pool); len(left) != 0 {
 				t.Fatalf("a stored wake is still owed: %+v", left)
@@ -281,14 +252,14 @@ func TestAWakeOnTheLaneIsStoredOnceUnderTheIDsOfItsRow(t *testing.T) {
 					t.Fatalf("publish %d of the wake carries %+v; want its row's %+v", n+1, got, want)
 				}
 			}
-			stored := storedOn(t, hub.client, lane)
+			stored := storedOn(t, hub.Client, lane)
 			if len(stored) != 1 {
 				t.Fatalf("the stream holds the wake %d times; want once", len(stored))
 			}
 			if refusal := copyrules.LaneMessageRefusal(stored[0].Subject, stored[0].HeaderBlock); refusal != "" {
 				t.Fatalf("the lane's readers refuse the wake: %s", refusal)
 			}
-			if onAgent := storedOn(t, hub.client, contracts.LegacyAgentSubject(session)); len(onAgent) != 0 {
+			if onAgent := storedOn(t, hub.Client, contracts.LegacyAgentSubject(session)); len(onAgent) != 0 {
 				t.Fatalf("the stream holds %d messages on the session's agent subject; want none", len(onAgent))
 			}
 			if size := len(stored[0].Data); size >= 4096 {
@@ -314,11 +285,11 @@ func TestTwoWakesOfOneRequestShareNoID(t *testing.T) {
 	t.Parallel()
 	const session = "ses-twice"
 	hub, now := startHub(t), time.Now()
-	w := &Wakes{Pool: storetest.Open(t).Pool, OnLane: true, Lane: openLane(t, hub.url)}
+	w := &Wakes{Pool: storetest.Open(t).Pool, OnLane: true, Lane: openLane(t, hub)}
 	record(t, w, session, requestID, "expired", now)
 	record(t, w, session, requestID, "expired", now)
 	sendOwed(t, w, now)
-	stored := storedOn(t, hub.client, laneOf(t, session))
+	stored := storedOn(t, hub.Client, laneOf(t, session))
 	if len(stored) != 2 {
 		t.Fatalf("the stream holds %d wakes; want both", len(stored))
 	}
@@ -339,82 +310,109 @@ func TestTwoWakesOfOneRequestShareNoID(t *testing.T) {
 	}
 }
 
-// A repeat takes the path of the wake's first send, whatever the broker's setting names by then, and
-// is the same message there: one the listener may have stored goes to the listener again, under the
-// key it was sent with, and one published on the lane goes to the lane again.
-func TestARepeatTakesThePathOfTheFirstSend(t *testing.T) {
+// A broker whose setting no longer names the lane records no new wake, and still sends the wakes that
+// it owes there: one that the stream already has is the same message again, so it is stored once.
+func TestAnOwedWakeGoesOutOnceTheLaneSettingIsCleared(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name          string
-		onLane        bool
-		sends, stored int
+		name      string
+		afterSend bool
 	}{
-		{"first through the listener, then the setting names the lane", false, 2, 0},
-		{"first on the lane, then the setting is cleared", true, 0, 1},
+		{"not yet published", false},
+		{"published once", true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			const session = "ses-moved"
-			hub, listener, pool, now := startHub(t), startListener(t), storetest.Open(t).Pool, time.Now()
-			before := &Wakes{Pool: pool, OnLane: row.onLane, Lane: openLane(t, hub.url), Listener: listener.envoy(), Log: slog.New(slog.DiscardHandler)}
+			const session = "ses-cleared"
+			hub, pool, now := startHub(t), storetest.Open(t).Pool, time.Now()
+			before := &Wakes{Pool: pool, OnLane: true, Lane: openLane(t, hub)}
 			record(t, before, session, requestID, "expired", now)
-			dieIn(t, before, now, true)
+			dieIn(t, before, now, row.afterSend)
 
-			after := &Wakes{Pool: pool, OnLane: !row.onLane, Lane: before.Lane, Listener: before.Listener, Log: before.Log}
+			after := &Wakes{Pool: pool, Lane: before.Lane}
+			record(t, after, "ses-later", requestID, "expired", now)
 			sendOwed(t, after, now.Add(shortestPause))
 			if left := owedIn(t, pool); len(left) != 0 {
 				t.Fatalf("a wake is still owed after its repeat: %+v", left)
 			}
-			sent := listener.sent()
-			if len(sent) != row.sends {
-				t.Fatalf("the listener was sent the wake %d times; want %d", len(sent), row.sends)
+			if stored := storedOn(t, hub.Client, laneOf(t, session)); len(stored) != 1 {
+				t.Fatalf("the lane holds the wake %d times; want once", len(stored))
 			}
-			for _, send := range sent {
-				if send.IdempotencyKey == "" || send.IdempotencyKey != sent[0].IdempotencyKey {
-					t.Fatalf("the listener was sent the wake under the keys %q and %q; want one key", sent[0].IdempotencyKey, send.IdempotencyKey)
-				}
-			}
-			if stored := storedOn(t, hub.client, laneOf(t, session)); len(stored) != row.stored {
-				t.Fatalf("the lane holds the wake %d times; want %d", len(stored), row.stored)
+			if stored := storedOn(t, hub.Client, laneOf(t, "ses-later")); len(stored) != 0 {
+				t.Fatalf("the lane holds %d wakes of a request that ended with the setting cleared; want none", len(stored))
 			}
 		})
 	}
 }
 
-// A broker leaves a wake whose path it is not set up for to a broker that is: its own pass moves
+// A broker with no login for the lane leaves a wake to a broker that has one: its own pass moves
 // nothing of the wake's next send.
-func TestABrokerLeavesAWakeItCannotSendToOneThatCan(t *testing.T) {
+func TestABrokerWithNoLaneLeavesAWakeToOneThatHasIt(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct {
-		name          string
-		onLane        bool
-		sends, stored int
-	}{
-		{"a wake on the lane, first met by a broker with the listener alone", true, 0, 1},
-		{"a wake through the listener, first met by a broker with the lane alone", false, 1, 0},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			const session = "ses-two-brokers"
-			hub, listener, pool, now := startHub(t), startListener(t), storetest.Open(t).Pool, time.Now()
-			can := &Wakes{Pool: pool, OnLane: true, Lane: openLane(t, hub.url), Log: slog.New(slog.DiscardHandler)}
-			cannot := &Wakes{Pool: pool, Listener: listener.envoy(), Log: can.Log}
-			if !row.onLane {
-				can, cannot = cannot, can
-			}
-			record(t, can, session, requestID, "expired", now)
-			failure := cannot.SendOwed(t.Context(), now)
-			sendOwed(t, can, now)
-			if left := owedIn(t, pool); len(left) != 0 {
-				t.Fatalf("the broker that can send the wake was left none to send, and it is still owed: %+v", left)
-			}
-			if sent, stored := len(listener.sent()), len(storedOn(t, hub.client, laneOf(t, session))); sent != row.sends || stored != row.stored {
-				t.Fatalf("the listener was sent the wake %d times and the lane holds it %d times; want %d and %d", sent, stored, row.sends, row.stored)
-			}
-			if failure != nil {
-				t.Fatalf("the broker that cannot send the wake answered %v; want no failure of its own", failure)
-			}
-		})
+	pool, now := storetest.Open(t).Pool, time.Now()
+	var sent []string
+	can := &Wakes{Pool: pool, OnLane: true, Lane: laneTo(func(session string) error { sent = append(sent, session); return nil })}
+	cannot := &Wakes{Pool: pool}
+	record(t, can, "ses-two-brokers", requestID, "expired", now)
+	sendOwed(t, cannot, now)
+	if left := owedIn(t, pool); len(left) != 1 {
+		t.Fatalf("after the pass of a broker with no lane the table holds %+v; want the wake", left)
+	}
+	sendOwed(t, can, now)
+	if left := owedIn(t, pool); len(left) != 0 || !slices.Equal(sent, []string{"ses-two-brokers"}) {
+		t.Fatalf("the broker with the lane sent %q and the table still holds %+v; want the one wake sent at once", sent, left)
+	}
+}
+
+// A broker that publishes on no lane owes no wake. The same request owes one on the lane.
+func TestABrokerWithNoLaneOwesNoWake(t *testing.T) {
+	t.Parallel()
+	pool := storetest.Open(t).Pool
+	record(t, &Wakes{Pool: pool}, "ses-untold", requestID, "expired", time.Now())
+	if owed := owedIn(t, pool); len(owed) != 0 {
+		t.Fatalf("a broker with no lane recorded %+v", owed)
+	}
+	record(t, &Wakes{Pool: pool, OnLane: true}, "ses-untold", requestID, "expired", time.Now())
+	if owed := owedIn(t, pool); len(owed) != 1 || owed[0].SessionID != "ses-untold" {
+		t.Fatalf("a broker on the lane recorded %+v; want the one wake of ses-untold", owed)
+	}
+}
+
+// A row whose lane is false is never sent, neither on the lane nor on the session's agent subject, by a
+// broker that sends the lane's wake beside it. It stays until its repeats are over, and then it is
+// deleted with one warning.
+func TestAWakeThatIsNotTheLanesIsNeverSentAndEndsWithItsRepeats(t *testing.T) {
+	t.Parallel()
+	const former, onLane = "ses-former-path", "ses-on-the-lane"
+	hub, pool, now := startHub(t), storetest.Open(t).Pool, time.Now()
+	capture := &logtest.Recorder{}
+	w := &Wakes{Pool: pool, OnLane: true, Lane: openLane(t, hub), Log: slog.New(capture)}
+	record(t, w, former, requestID, "expired", now)
+	if _, err := pool.Exec(t.Context(), `update session_wakes set lane = false`); err != nil {
+		t.Fatalf("store the wake as one that is not the lane's: %v", err)
+	}
+	record(t, w, onLane, requestID, "expired", now)
+
+	for _, age := range []time.Duration{0, shortestPause, 71 * time.Hour} {
+		sendOwed(t, w, now.Add(age))
+		if left := owedIn(t, pool); len(left) != 1 || left[0].SessionID != former {
+			t.Fatalf("at the age of %s the table holds %+v; want the wake of %s alone", age, left, former)
+		}
+	}
+	sendOwed(t, w, now.Add(contracts.DeliveryDuplicateWindow))
+	if left := owedIn(t, pool); len(left) != 0 {
+		t.Fatalf("at the end of the duplicate window the table holds %+v; want nothing", left)
+	}
+	for _, subject := range []string{laneOf(t, former), contracts.LegacyAgentSubject(former)} {
+		if stored := storedOn(t, hub.Client, subject); len(stored) != 0 {
+			t.Fatalf("the stream holds %d messages on %s; want none", len(stored), subject)
+		}
+	}
+	if stored := storedOn(t, hub.Client, laneOf(t, onLane)); len(stored) != 1 {
+		t.Fatalf("the stream holds the lane's own wake %d times; want once", len(stored))
+	}
+	if lines := linesAt(capture, slog.LevelWarn); len(lines) != 1 || lines[0]["session"] != former || lines[0]["request"] != requestID {
+		t.Fatalf("the broker's warnings are %v; want one naming the wake it gave up", lines)
 	}
 }
 
@@ -431,15 +429,15 @@ func TestNoWakeIsRepeatedInTheLastMinuteOfTheDuplicateWindow(t *testing.T) {
 	} {
 		t.Run(row.left.String(), func(t *testing.T) {
 			t.Parallel()
-			listener, now, capture := startListener(t), time.Now(), &logtest.Recorder{}
-			w := &Wakes{Pool: storetest.Open(t).Pool, Listener: listener.envoy(), Log: slog.New(capture)}
+			sends, now, capture := 0, time.Now(), &logtest.Recorder{}
+			w := &Wakes{Pool: storetest.Open(t).Pool, OnLane: true, Lane: laneTo(func(string) error { sends++; return nil }), Log: slog.New(capture)}
 			record(t, w, "ses-last", requestID, "expired", now)
 			sendOwed(t, w, now.Add(contracts.DeliveryDuplicateWindow-row.left))
 			if left := owedIn(t, w.Pool); len(left) != 0 {
 				t.Fatalf("the broker still owes %+v", left)
 			}
-			if sent, warnings := len(listener.sent()), len(linesAt(capture, slog.LevelWarn)); sent != row.sends || warnings != row.warnings {
-				t.Fatalf("with %s of the window left the wake was sent %d times with %d warnings; want %d and %d", row.left, sent, warnings, row.sends, row.warnings)
+			if warnings := len(linesAt(capture, slog.LevelWarn)); sends != row.sends || warnings != row.warnings {
+				t.Fatalf("with %s of the window left the wake was sent %d times with %d warnings; want %d and %d", row.left, sends, warnings, row.sends, row.warnings)
 			}
 		})
 	}
@@ -450,23 +448,28 @@ func TestNoWakeIsRepeatedInTheLastMinuteOfTheDuplicateWindow(t *testing.T) {
 // between still answers the failure.
 func TestAWakeThatCannotBeSentWaitsAndIsGivenUp(t *testing.T) {
 	t.Parallel()
-	listener, pool, now := startListener(t, http.StatusServiceUnavailable, http.StatusOK, http.StatusServiceUnavailable), storetest.Open(t).Pool, time.Now()
+	pool, now := storetest.Open(t).Pool, time.Now()
 	capture := &logtest.Recorder{}
-	w := &Wakes{Pool: pool, Listener: listener.envoy(), Log: slog.New(capture)}
+	var sends []string
+	lane := laneTo(func(session string) error {
+		sends = append(sends, session)
+		if session == "ses-stuck" {
+			return errors.New("the stream gives no answer")
+		}
+		return nil
+	})
+	w := &Wakes{Pool: pool, OnLane: true, Lane: lane, Log: slog.New(capture)}
 	record(t, w, "ses-stuck", requestID, "expired", now.Add(-time.Second))
 	record(t, w, "ses-sent", requestID, "expired", now)
 
 	pass := func(name string, at time.Time, want ...string) {
 		t.Helper()
+		sends = nil
 		if err := w.SendOwed(t.Context(), at); err == nil || !strings.Contains(err.Error(), "ses-stuck") {
 			t.Fatalf("%s answered %v; want the failure of the unsent wake named", name, err)
 		}
-		var sessions []string
-		for _, send := range listener.sent() {
-			sessions = append(sessions, send.TargetSession)
-		}
-		if !slices.Equal(sessions, want) {
-			t.Fatalf("%s sent the wakes of %q; want %q", name, sessions, want)
+		if !slices.Equal(sends, want) {
+			t.Fatalf("%s sent the wakes of %q; want %q", name, sends, want)
 		}
 	}
 	pass("the first pass", now, "ses-stuck", "ses-sent")
@@ -492,17 +495,15 @@ func TestAStoredWakeEndsTheFailureEvenWhereItsPassThenLosesTheDatabase(t *testin
 			t.Errorf("rename %s: %v", from, err)
 		}
 	}
-	var sends atomic.Int32
-	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
-		if sends.Add(1) == 1 {
-			rw.WriteHeader(http.StatusServiceUnavailable)
-			return
+	sends := 0
+	lane := laneTo(func(string) error {
+		if sends++; sends == 1 {
+			return errors.New("the stream gives no answer")
 		}
 		rename("session_wakes", "session_wakes_away")
-		_, _ = rw.Write([]byte(`{"event_id":"stored"}`))
-	}))
-	t.Cleanup(server.Close)
-	w := &Wakes{Pool: pool, Listener: &Envoy{URL: server.URL, Account: staticAccount("account-token"), HTTP: server.Client()}, Log: slog.New(slog.DiscardHandler)}
+		return nil
+	})
+	w := &Wakes{Pool: pool, OnLane: true, Lane: lane, Log: slog.New(slog.DiscardHandler)}
 	record(t, w, "ses-late", requestID, "expired", now)
 	if err := w.SendOwed(t.Context(), now); err == nil {
 		t.Fatal("the pass whose send failed answered no failure")
@@ -530,130 +531,64 @@ func linesAt(capture *logtest.Recorder, level slog.Level) []map[string]string {
 	return lines
 }
 
-// A session hears its wake once from the listener's own binary, on either path, also where the
-// broker died after the first send and sent it again: on the lane as its row's event, and through
-// the listener on its agent subject, as the event that the broker's lines name.
-func TestASessionHearsItsWakeOnceFromTheListener(t *testing.T) {
-	t.Parallel()
-	server := listenerservertest.Start(t)
-	client := bustest.Client(t, server.NATSURL())
-	storeLane(t, client)
-	pool, now := storetest.Open(t).Pool, time.Now()
-	lane := openLane(t, server.NATSURL())
-	for _, row := range []struct {
-		name, session, request string
-		onLane                 bool
-		onAgent                int
-	}{
-		{"on the lane", "ses-hears-lane", "11111111-3c5b-4a57-9d0e-6f1f0f5b8c11", true, 0},
-		{"with the setting empty", "ses-hears-agent", "22222222-3c5b-4a57-9d0e-6f1f0f5b8c11", false, 1},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			host := server.Register(t, row.session, "Waits for a secret", "steer")
-			capture := &logtest.Recorder{}
-			w := &Wakes{Pool: pool, OnLane: row.onLane, Lane: lane, Log: slog.New(capture),
-				Listener: &Envoy{URL: server.URL, Account: staticAccount(listenerservertest.SharedToken), HTTP: listenerClient(t)}}
-			record(t, w, row.session, row.request, "expired", now)
-			owed := owedIn(t, pool)
-			dieIn(t, w, now, true)
-			sendOwed(t, w, now.Add(shortestPause))
-
-			frames := host.Heard(t, []string{row.request})[row.request]
-			if len(frames) != 1 {
-				t.Fatalf("the session heard its wake %d times; want once", len(frames))
-			}
-			if got := frames[0].Envelope; got.Source != "envoy" || got.Topic != contracts.LegacyAgentSubject(row.session) {
-				t.Fatalf("the session heard %+v; want its own wake from envoy", got)
-			}
-			if stored := server.StoredForSession(t, row.session, row.request); stored != row.onAgent {
-				t.Fatalf("the stream holds the wake %d times on the agent subject; want %d", stored, row.onAgent)
-			}
-			lines := linesAt(capture, slog.LevelInfo)
-			if row.onLane {
-				if len(lines) != 0 || frames[0].Envelope.EventID != owed[0].EventID {
-					t.Fatalf("the lane's wake is event %s with the lines %v; want its row's event %s and no agent-subject line", frames[0].Envelope.EventID, lines, owed[0].EventID)
-				}
-				return
-			}
-			if len(lines) != 2 {
-				t.Fatalf("the broker wrote %v for its two sends; want a line for each", lines)
-			}
-			for _, line := range lines {
-				if line["event_id"] != frames[0].Envelope.EventID || line["session"] != row.session {
-					t.Fatalf("the broker logged %v; want the event %s that session %s heard", line, frames[0].Envelope.EventID, row.session)
-				}
-			}
-		})
-	}
-}
-
-// A wake is recorded only for a session that the path it takes names as a target: the listener's
-// send route (contracts.ServiceSendTarget) and, on the broker's own lane, the lane's subject too
-// (native.BrokerWakeSubject), which takes fewer names, so a name with a ':' is a target of the
-// route but not of the lane. Record refuses any other name with ErrSessionRefused and writes
-// nothing, so no wake stands that its own path refuses and then deletes. The wakes are counted in
+// A wake is recorded only for a session that the lane takes as a target: one that a service may send
+// to (contracts.ServiceSendTarget), by a name that the lane's subject can hold
+// (native.BrokerWakeSubject). Record refuses any other name with ErrSessionRefused and writes
+// nothing, so no wake stands that the lane refuses and then deletes. The wakes are counted in
 // Record's own transaction, before it ends: the sweep commits that transaction after a refusal,
 // so a row written before the refusal would stand.
-func TestAWakeIsRecordedOnlyForASessionItsPathTakes(t *testing.T) {
+func TestAWakeIsRecordedOnlyForASessionTheLaneTakes(t *testing.T) {
 	t.Parallel()
 	pool, now := storetest.Open(t).Pool, time.Now()
+	w := &Wakes{Pool: pool, OnLane: true}
 	for _, row := range []struct {
-		session       string
-		onLane, takes bool
+		session string
+		takes   bool
 	}{
-		{"ses-plain", true, true},
-		{"ses-plain", false, true},
-		{"ses:colon", true, false},
-		{"ses:colon", false, true},
-		{"legacy.dotted", true, false},
-		{"legacy.dotted", false, false},
-		{"takeover", false, false},
-		{" ses-padded ", false, false},
+		{"ses-plain", true},
+		{"ses:colon", false},
+		{"legacy.dotted", false},
+		{"takeover", false},
+		{" ses-padded ", false},
 	} {
-		w := &Wakes{Pool: pool, OnLane: row.onLane, Listener: &Envoy{}}
 		tx, err := pool.Begin(t.Context())
 		if err != nil {
 			t.Fatal(err)
 		}
 		err = w.Record(t.Context(), tx, row.session, requestID, "expired", now)
 		var recorded int
-		if err := tx.QueryRow(t.Context(), `select count(*) from session_wakes where session_id = $1 and lane = $2`, row.session, row.onLane).Scan(&recorded); err != nil {
+		if err := tx.QueryRow(t.Context(), `select count(*) from session_wakes where session_id = $1 and lane`, row.session).Scan(&recorded); err != nil {
 			t.Fatalf("read the owed wakes: %v", err)
 		}
 		if err := tx.Rollback(t.Context()); err != nil {
 			t.Fatalf("end the transaction: %v", err)
 		}
 		if row.takes && (err != nil || recorded != 1) {
-			t.Errorf("Record(%q, lane %t) = %v with %d wakes recorded; want one wake and no error", row.session, row.onLane, err, recorded)
+			t.Errorf("Record(%q) = %v with %d wakes recorded; want one wake and no error", row.session, err, recorded)
 		}
 		if !row.takes && (!errors.Is(err, ErrSessionRefused) || recorded != 0) {
-			t.Errorf("Record(%q, lane %t) = %v with %d wakes recorded; want ErrSessionRefused and none", row.session, row.onLane, err, recorded)
+			t.Errorf("Record(%q) = %v with %d wakes recorded; want ErrSessionRefused and none", row.session, err, recorded)
 		}
 	}
 }
 
-// A wake recorded before the broker held a receipt's session to its rule can name a session with
-// spaces around it. The listener's send route trims a target before it reads it, so such a wake,
-// sent, reaches the session that the trimmed name names, which can be another session. The broker
-// sends it to no session: it deletes the wake with a warning, as one the listener refused.
-func TestAStoredWakeForAPaddedNameReachesNoSessionAtTheTrimmedName(t *testing.T) {
+// A stored wake can name a session with spaces around it, which the lane's subject cannot hold. It
+// reaches no session, also not the one of the trimmed name: the broker deletes it with a warning.
+func TestAStoredWakeForAPaddedNameReachesNoSession(t *testing.T) {
 	t.Parallel()
-	server := listenerservertest.Start(t)
-	pool, now := storetest.Open(t).Pool, time.Now()
 	const trimmed = "ses-at-the-trimmed-name"
-	server.Register(t, trimmed, "Waits for a secret", "steer")
+	hub, pool, now := startHub(t), storetest.Open(t).Pool, time.Now()
 	capture := &logtest.Recorder{}
-	w := &Wakes{Pool: pool, Log: slog.New(capture),
-		Listener: &Envoy{URL: server.URL, Account: staticAccount(listenerservertest.SharedToken), HTTP: listenerClient(t)}}
+	w := &Wakes{Pool: pool, OnLane: true, Lane: openLane(t, hub), Log: slog.New(capture)}
 	record(t, w, trimmed, requestID, "expired", now)
 	if _, err := pool.Exec(t.Context(), `update session_wakes set session_id = ' ' || session_id || ' '`); err != nil {
 		t.Fatalf("store the wake under the padded name: %v", err)
 	}
-	if err := w.SendOwed(t.Context(), now); err != nil {
-		t.Fatalf("send the owed wakes: %v", err)
-	}
-	if stored := server.StoredForSession(t, trimmed, requestID); stored != 0 {
-		t.Fatalf("the session %s was sent the wake of %q %d times; want none", trimmed, " "+trimmed+" ", stored)
+	sendOwed(t, w, now)
+	for _, subject := range []string{laneOf(t, trimmed), contracts.LegacyAgentSubject(trimmed)} {
+		if stored := storedOn(t, hub.Client, subject); len(stored) != 0 {
+			t.Fatalf("the stream holds %d messages on %s; want none", len(stored), subject)
+		}
 	}
 	if left := owedIn(t, pool); len(left) != 0 {
 		t.Fatalf("the broker still owes %+v; want the wake deleted", left)

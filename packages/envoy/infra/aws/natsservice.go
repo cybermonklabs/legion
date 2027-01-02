@@ -81,7 +81,7 @@ type NatsServiceArgs struct {
 }
 
 func (a *NatsServiceArgs) Annotate(an infer.Annotator) {
-	an.Describe(&a.Authorization, "Required at runtime. Include at least one user with a public NKey. Every publish or subscribe allow subject for noAuthUser must start with a literal subject token.")
+	an.Describe(&a.Authorization, "Required at runtime. Include at least one user with a public NKey, and a callout that names the auth service. Every publish or subscribe allow subject for noAuthUser must start with a literal subject token.")
 }
 
 type NatsService struct {
@@ -373,11 +373,7 @@ func (args *NatsServiceArgs) validate() (rendering.Launch, error) {
 	if err != nil {
 		return rendering.Launch{}, err
 	}
-	configPath := ""
-	if args.Authorization != nil {
-		configPath = *args.ConfigPath
-	}
-	launch, err := rendering.NatsLaunch(authorization, args.ConfigHeader, args.ServerArgs, configPath)
+	launch, err := rendering.NatsLaunch(authorization, args.ConfigHeader, args.ServerArgs, *args.ConfigPath)
 	if err != nil {
 		return rendering.Launch{}, err
 	}

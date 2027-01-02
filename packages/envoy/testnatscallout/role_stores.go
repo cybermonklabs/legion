@@ -8,24 +8,14 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/testnats"
-	"github.com/sjawhar/envoy/rolelease"
 )
 
 // ProvisionRoleStores gives the hub what the role service opens and does not create: each of its stores that the hub
-// lacks, the records that say who serves a role, and a synced list with no private project. The role service serves the
-// roles of project that served names, and the listener every other role.
-func (h *Hub) ProvisionRoleStores(t testing.TB, admin *nats.Conn, project string, served ...string) {
+// lacks, the records that say that the service serves every role, and a synced list with no private project.
+func (h *Hub) ProvisionRoleStores(t testing.TB, admin *nats.Conn) {
 	t.Helper()
 	rolestoretest.ProvisionMissing(t, &testnats.Cluster{Servers: []*testnats.Server{h.server}}, admin)
-	listener := roles.Group{Side: roles.GroupListener}
-	small := listener
-	for _, name := range served {
-		role, err := rolelease.NewRole(project, name)
-		if err != nil {
-			t.Fatalf("testnatscallout: a role for the role service to serve: %v", err)
-		}
-		small.Side, small.Roles = roles.GroupService, append(small.Roles, role.Key())
-	}
-	rolestoretest.Serve(t, admin, small, listener)
+	service := roles.Group{Side: roles.GroupService}
+	rolestoretest.Serve(t, admin, service, service)
 	rolestoretest.Private(t, admin)
 }

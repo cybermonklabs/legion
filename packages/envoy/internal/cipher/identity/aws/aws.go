@@ -30,8 +30,7 @@ type Config struct {
 	// BROKER_NATS_AWS_AUDIENCE: the audience an AWS role's token must carry at the NATS auth service,
 	// for an entry of BROKER_NATS_SERVICES whose account is a role's ARN. The entry names the whole
 	// role, its AWS account number included, and every task that runs as the role is that one
-	// service. No other setting takes a role, and an edge-listener entry takes none, because an edge
-	// listener also calls the broker's API. Needs BROKER_AWS_OIDC_ISSUER and BROKER_NATS_URLS. Unset,
+	// service. No other setting takes a role. Needs BROKER_AWS_OIDC_ISSUER and BROKER_NATS_URLS. Unset,
 	// an entry that names a role refuses the start.
 	NATSAudience string
 }

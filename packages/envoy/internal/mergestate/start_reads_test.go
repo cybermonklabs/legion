@@ -20,6 +20,10 @@ type topicSubscribers struct {
 	sessions []string
 }
 
+func (s topicSubscribers) Read(context.Context, ...PullRequest) (Followers, error) { return s, nil }
+
+func (topicSubscribers) Whole() bool { return true }
+
 func (s topicSubscribers) Sessions(p PullRequest) []string {
 	if Topic(p) == Topic(s.subject) {
 		return s.sessions
@@ -40,6 +44,8 @@ type gapSubscribers struct {
 	topicSubscribers
 	miss int
 }
+
+func (s *gapSubscribers) Read(context.Context, ...PullRequest) (Followers, error) { return s, nil }
 
 func (s *gapSubscribers) Sessions(p PullRequest) []string {
 	if !p.TopicOnly && s.miss > 0 {

@@ -1225,6 +1225,34 @@ func TestAnIntrospectionTheBrokerAnswered503CarriesItsRetryAfter(t *testing.T) {
 	}
 }
 
+func TestARefusalOfTheVerifiersAccountIsTheUnreachableOutcomeOfEachRequest(t *testing.T) {
+	for _, row := range []struct{ name, body string }{
+		{"the account lacks a right", `{"code":"ACCOUNT_LACKS_POWER"}`},
+		{"the account is not listed", `{"code":"ACCOUNT_NOT_LISTED"}`},
+		{"a refusal that names no code", `forbidden`},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			rig := newRig(t)
+			caller := newSigner(t)
+			const presented = "a-token-whose-question-the-broker-refuses"
+			rig.broker.Answers(presented, func(w http.ResponseWriter) {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, row.body)
+			})
+
+			for request := range int64(2) {
+				_, err := rig.verifier.Verify(t.Context(), caller.at(resourcePath, presented))
+				if !errors.Is(err, ciphertoken.ErrBrokerUnreachable) || errors.Is(err, ciphertoken.ErrNotActive) {
+					t.Fatalf("request %d, refused 403 by the broker, answered %v, want ErrBrokerUnreachable and no refusal", request, err)
+				}
+				if asked := rig.broker.Count(); asked != request+1 {
+					t.Fatalf("the broker was asked %d times by request %d, want one question for each request", asked, request)
+				}
+			}
+		})
+	}
+}
+
 func TestARedirectOfTheBrokersAddressIsNoAnswerAndTheQuestionGoesNoFurther(t *testing.T) {
 	const presented = "a-token-whose-question-is-sent-on"
 	for name, client := range map[string]*http.Client{"the verifier's own client": nil, "a client that the caller gives": {}} {
@@ -1553,6 +1581,35 @@ func TestLiveKeptUntilExposesTheRememberedEnd(t *testing.T) {
 	asked := rig.broker.Count()
 	if _, got, err := rig.verifier.LiveKeptUntil(t.Context(), longReq); err != nil || !got.Equal(wantLong.Add(longValidity)) || rig.broker.Count() != asked+1 {
 		t.Fatalf("LiveKeptUntil at the answer's deadline = %v, %v after %d introspections; want %v from a fresh introspection", got, err, rig.broker.Count()-asked, wantLong.Add(longValidity))
+	}
+}
+
+func TestRecheckCurrentAsksPastTheKeptAnswerAndSpendsNoProof(t *testing.T) {
+	rig := newRig(t)
+	caller, thief := newSigner(t), newSigner(t)
+	const token = "a-token-checked-again-after-its-request"
+	rig.broker.Says(token, liveToken(caller.jkt, time.Hour))
+	request := caller.at(resourcePath, token)
+	if _, err := rig.verifier.Verify(t.Context(), request); err != nil {
+		t.Fatalf("Verify: %v", err)
+	}
+
+	fresh := liveToken(caller.jkt, time.Hour)
+	fresh.Session = "ses_fresh"
+	rig.broker.Says(token, fresh)
+	current, err := rig.verifier.RecheckCurrent(t.Context(), request, caller.jkt)
+	if err != nil || current.Session != "ses_fresh" || current.KeyThumbprint != caller.jkt {
+		t.Errorf("RecheckCurrent beside a kept answer = %+v, %v; want the caller of the broker's answer now, with its key", current, err)
+	}
+	if _, err := rig.verifier.RecheckCurrent(t.Context(), request, thief.jkt); !errors.Is(err, ciphertoken.ErrKeyMismatch) {
+		t.Errorf("RecheckCurrent for another key = %v, want ErrKeyMismatch", err)
+	}
+	rig.broker.Says(token, ciphertoken.Introspection{})
+	if _, err := rig.verifier.RecheckCurrent(t.Context(), request, caller.jkt); !errors.Is(err, ciphertoken.ErrNotActive) {
+		t.Errorf("RecheckCurrent of a token revoked since its request = %v, want ErrNotActive", err)
+	}
+	if asked := rig.broker.Count(); asked != 4 {
+		t.Errorf("one request and three checks cost %d introspections, want 4", asked)
 	}
 }
 

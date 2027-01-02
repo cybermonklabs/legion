@@ -5,9 +5,9 @@
 # must fail: TestTheDeclaredStepsPass
 --- a/packages/envoy/natslayout/declared.go
 +++ b/packages/envoy/natslayout/declared.go
-@@ -462,7 +462,7 @@
+@@ -445,7 +445,7 @@
  		switch subject {
- 		case bus.PrivateLegionWakeSubjects():
+ 		case bus.PrivateLegionWakeSubjects(), bus.SessionResumeSubjectPrefix + ">":
  		case bus.KeptTopicPrefix + ">":
 -			families = append(families, bus.KeptRoleSubjectPrefix+">", bus.KeptRoleForPrefix+">", bus.KeptCursorPrefix+">", bus.KeptExpiredSubjectPrefix+">", bus.UnseenSessionSubject)
 +			families = append(families, bus.KeptRoleSubjectPrefix+">", bus.KeptRoleForPrefix+">", bus.KeptCursorPrefix+">", bus.KeptExpiredSubjectPrefix+">", bus.UnseenSessionSubject, bus.KeptTopicPrefix+"zz.>")

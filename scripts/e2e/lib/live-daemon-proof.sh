@@ -136,7 +136,7 @@ cleanup() {
 }
 
 live_daemon_proof() {
-  local slug=$2 test_name=$3 timeout=${5:-20m} handed=${6:-} stamp=${7:-} nats_bin missing
+  local slug=$2 test_name=$3 timeout=${5:-20m} handed=${6:-} stamp=${7:-} nats_bin missing tool from
   if [ -n "${LEGION_E2E_DRIVER:-}" ]; then
     [ -n "$handed" ] || handed=$(runfile "$LEGION_E2E_DRIVER")
     export LEGION_E2E_CHECKOUT_ROOT="${LEGION_E2E_CHECKOUT_ROOT:-$root}"
@@ -183,6 +183,18 @@ live_daemon_proof() {
     note "the driver's $driver_timeout_flag gives the deadline $timeout"
   fi
   pass
+
+  if [ -n "${driver_pinned_listener:-}" ]; then
+    begin pinned-listener
+    for tool in git bun; do
+      command -v "$tool" >/dev/null || fail "$tool is not on PATH"
+    done
+    from=$(live_rig_pinned_listener "$work" "$evidence/build-listener.log") ||
+      fail "the listener did not build; see $evidence/build-listener.log"
+    export LEGION_E2E_ENVOY_LISTENER=$work/envoy-listener
+    note "built the listener of $(live_rig_pin PinnedRelease) from its commit (from: $from)"
+    pass
+  fi
 
   begin proof
   LEGION_E2E_NATS_URL="nats://$nats_host:$port_nats" \

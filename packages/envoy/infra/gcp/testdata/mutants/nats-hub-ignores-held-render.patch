@@ -3,10 +3,10 @@
 # must fail: TestTheClusteredHubHeldRenderRollsThePods
 --- a/packages/envoy/infra/gcp/clusteredhub.go
 +++ b/packages/envoy/infra/gcp/clusteredhub.go
-@@ -572,7 +572,6 @@
+@@ -565,7 +565,6 @@
+ 	if auth.Layout != natslayout.StepNone && listenerArgs != nil {
  		return clusteredHubSettings{}, listenerBesideAccounts(listenerPath)
  	}
- 	auth.EdgeMachines = args.AccountLayoutEdgeMachines
 -	auth.Held = args.HeldRender
  	auth.LoginLevel = args.LoginLevel
  	auth.PrivateProjectsDaemon = args.PrivateProjectsDaemon

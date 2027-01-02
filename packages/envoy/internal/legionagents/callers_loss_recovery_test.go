@@ -2,6 +2,7 @@ package legionagents_test
 
 import (
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -13,10 +14,11 @@ import (
 
 func TestEveryAgentBucketCallLostWithItsConnectionRecoversOnTheNextRequest(t *testing.T) {
 	t.Parallel()
-	for _, name := range []string{"Project", "PutProject", "read", "claim create", "claim update", "putIndexKeys"} {
+	for _, name := range []string{"PutProject", "read", "claim create", "claim update", "putIndexKeys"} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			hold := testnats.StartReplyHold(t, testnats.URL(t))
+			uri := testnats.URL(t)
+			hold := testnats.StartReplyHold(t, uri)
 			t.Cleanup(hold.Restore)
 			client, err := bus.Connect([]string{hold.URL()}, bus.WithReconnectWait(10*time.Millisecond))
 			if err != nil {
@@ -32,20 +34,11 @@ func TestEveryAgentBucketCallLostWithItsConnectionRecoversOnTheNextRequest(t *te
 			entry := agent("infra", "INFRA-8447", "tester", "ses_caller_loss", "2026-10-26T03:15:00Z")
 			project := legionagents.Project{Answering: true, UpdatedAt: entry.StartedAt}
 			put := func() error { _, err := s.PutAll(ctx, []legionagents.Entry{entry}); return err }
-			read := func() error { _, err := s.Get(ctx, entry.SessionID); return err }
 			prefix := "$KV." + bus.LegionAgentBucket + "."
 			var call func() error
 			switch name {
-			case "Project", "PutProject":
-				if _, err := s.PutProject(ctx, "infra", project); err != nil {
-					t.Fatal(err)
-				}
-				if name == "Project" {
-					prefix = "$JS.API.DIRECT.GET.KV_" + bus.LegionAgentBucket + "." + prefix
-					call = func() error { _, _, err := s.Project(ctx, "infra"); return err }
-				} else {
-					call = func() error { _, err := s.PutProject(ctx, "infra", project); return err }
-				}
+			case "PutProject":
+				call = func() error { _, err := s.PutProject(ctx, "infra", project); return err }
 				prefix += "project.infra"
 			case "read", "claim update":
 				if err := put(); err != nil {
@@ -54,7 +47,6 @@ func TestEveryAgentBucketCallLostWithItsConnectionRecoversOnTheNextRequest(t *te
 				call = put
 				if name == "read" {
 					prefix = "$JS.API.DIRECT.GET.KV_" + bus.LegionAgentBucket + "." + prefix
-					call = read
 				}
 				prefix += "session." + entry.SessionID
 			case "claim create":
@@ -85,25 +77,15 @@ func TestEveryAgentBucketCallLostWithItsConnectionRecoversOnTheNextRequest(t *te
 			testwait.Until(t, "the agent client to reconnect", func() (string, bool) {
 				return client.Connection().Status().String(), client.Connection().IsConnected()
 			})
-			if name == "Project" || name == "PutProject" {
-				if got, found, err := s.Project(ctx, "infra"); err != nil || !found || got != project {
-					t.Fatalf("next project read = %+v, %v, %v; want %+v", got, found, err, project)
-				}
-			} else {
-				if err := put(); err != nil {
-					t.Fatalf("next write: %v", err)
-				}
-				if got, err := s.Get(ctx, entry.SessionID); err != nil || got.SessionID != entry.SessionID || got.RecordedAt == "" {
-					t.Fatalf("next read = %+v, %v; want the recorded session", got, err)
-				}
-				for _, list := range []func() ([]legionagents.Agent, error){
-					func() ([]legionagents.Agent, error) { return s.ByRoleToken(ctx, entry.RoleToken) },
-					func() ([]legionagents.Agent, error) { return s.ByIssue(ctx, entry.Issue) },
-				} {
-					if got, err := list(); err != nil || len(got) != 1 || got[0].SessionID != entry.SessionID {
-						t.Fatalf("repaired index = %+v, %v; want the session", got, err)
-					}
-				}
+			if err := call(); err != nil {
+				t.Fatalf("next write: %v", err)
+			}
+			want := []string{"issue.INFRA-8447.ses_caller_loss", "role.legion-infra-infra-8447-tester.ses_caller_loss", "session.ses_caller_loss"}
+			if name == "PutProject" {
+				want = []string{"project.infra"}
+			}
+			if got := openRegistryAt(t, uri).keys(t); !slices.Equal(got, want) {
+				t.Fatalf("the bucket holds %v after the next write, want %v", got, want)
 			}
 		})
 	}

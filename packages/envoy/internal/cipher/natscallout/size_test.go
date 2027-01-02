@@ -33,14 +33,15 @@ const unencodableProjects = 64
 
 const noHub = "nats://127.0.0.1:1"
 
-var largestSubject = answerSubject{kind: "edge-listener", step: "first-hold"}
+// largestSubject is the largest answer to a list of two or more projects. To a list of one, an operator's is.
+var largestSubject = answerSubject{kind: "webhook-listener", step: "first-hold"}
 
 var sizedKinds = []config.NATSServiceKind{
 	config.NATSAuditDrill, config.NATSAuditDrillControl, config.NATSAuditRead, config.NATSBrokerWake,
 	config.NATSCaptureRead, config.NATSCatchupAnswer, config.NATSCatchupStore, config.NATSConnectionCut, config.NATSConsumerAge, config.NATSConsumerDrill, config.NATSDaemon, config.NATSDispatch, config.NATSDispatchListener,
-	config.NATSEdgeListener, config.NATSFanout, config.NATSFanoutAnswer, config.NATSIntakeReceiver, config.NATSJSRead, config.NATSListener, config.NATSMeasure,
+	config.NATSFanout, config.NATSFanoutAnswer, config.NATSIntakeReceiver, config.NATSJSRead, config.NATSListener, config.NATSMeasure,
 	config.NATSOperator, config.NATSOSSVFind, config.NATSOSSVFindConsumers, config.NATSProbe, config.NATSProofFrontier,
-	config.NATSRoleService, config.NATSRoleStorage, config.NATSSessionMove, config.NATSSessionWatch, config.NATSStepDown, config.NATSTopology, config.NATSWakeAdvisories, config.NATSWebhookListener,
+	config.NATSRoleService, config.NATSRoleStorage, config.NATSSessionWatch, config.NATSStepDown, config.NATSTopology, config.NATSWakeAdvisories, config.NATSWebhookListener,
 }
 
 func numbered(form string, n int) []string {
@@ -250,7 +251,7 @@ func TestLoginSizeLimitIsFourFifthsOfTheLongestToken(t *testing.T) {
 func TestLoginSizeOfEachAnswerIsWhatTheServiceSends(t *testing.T) {
 	t.Parallel()
 	r := newSizeRig(t, noHub, testnats.NewCalloutKeys(t), sizedKinds...)
-	settings := r.listing(t, 1)
+	settings := r.listing(t, 2)
 	sent := map[answerSubject]int{}
 	for _, r.deps.StreamsOperatorMade = range []bool{true, false} {
 		for _, subject := range sizedSubjects(t) {
@@ -351,7 +352,7 @@ func TestLoginSizeLongestAcceptedListIsTheLongestThatFits(t *testing.T) {
 			every.holdDaemon(longest, map[string]bool{"": true})
 		}
 		measured := every.measured(t, every.listing(t, longest))
-		t.Logf("the answers of %d projects: %d bytes to an edge listener, %d to a daemon held to its projects %t", longest, fits, atAnyStep(measured)[answerSubject{kind: "daemon"}], held)
+		t.Logf("the answers of %d projects: %d bytes to a webhook listener, %d to a daemon held to its projects %t", longest, fits, atAnyStep(measured)[answerSubject{kind: "daemon"}], held)
 		require.Equal(t, fits, slices.Max(slices.Collect(maps.Values(measured))), "another kind's answer is the largest")
 	}
 
@@ -360,7 +361,7 @@ func TestLoginSizeLongestAcceptedListIsTheLongestThatFits(t *testing.T) {
 	service.Close()
 	for _, r.deps.StreamsOperatorMade = range []bool{true, false} {
 		_, err = start(t.Context(), r.listing(t, longest+1), r.deps, Decide)
-		require.EqualError(t, err, fmt.Sprintf("natscallout: the sign-in answer to kind edge-listener (layout step first-hold) is %d bytes, and the limit is 838860 bytes; "+
+		require.EqualError(t, err, fmt.Sprintf("natscallout: the sign-in answer to kind webhook-listener (layout step first-hold) is %d bytes, and the limit is 838860 bytes; "+
 			"it holds the denies of %d projects and %d machine ids, so shorten BROKER_NATS_LEGION_PROJECTS or BROKER_NATS_LISTENER_MACHINE_IDS", over, longest+1, listedMachines))
 	}
 }
@@ -369,7 +370,7 @@ func TestLoginSizeOverTheLongestTokenHasNoNumber(t *testing.T) {
 	t.Parallel()
 	r := newSizeRig(t, noHub, testnats.NewCalloutKeys(t), config.NATSServiceKind(largestSubject.kind))
 	_, err := start(t.Context(), r.listing(t, unencodableProjects), r.deps, Decide)
-	require.EqualError(t, err, fmt.Sprintf("natscallout: the sign-in answer to kind edge-listener (layout step first-hold) is over 1 MiB and cannot be encoded, and the limit is 838860 bytes; "+
+	require.EqualError(t, err, fmt.Sprintf("natscallout: the sign-in answer to kind webhook-listener (layout step first-hold) is over 1 MiB and cannot be encoded, and the limit is 838860 bytes; "+
 		"it holds the denies of %d projects and %d machine ids, so shorten BROKER_NATS_LEGION_PROJECTS or BROKER_NATS_LISTENER_MACHINE_IDS", unencodableProjects, listedMachines))
 }
 

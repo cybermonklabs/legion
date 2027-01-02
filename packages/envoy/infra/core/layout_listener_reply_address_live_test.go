@@ -1,62 +1,60 @@
 package core_test
 
 import (
-	"slices"
 	"testing"
 
+	"github.com/nats-io/nats.go/jetstream"
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 )
 
-// A listener writes its own refusal record and asks JetStream for that record without the server's headers, with the
-// key of another listener's lease as the reply address. Through the declared import by a wildcard the copy stays out of
-// the leases' bucket. The literal import of that one key is the control: through it the copy becomes the other
-// listener's lease.
-// One queue sends a stream's direct answers in order, and the bucket stores what reaches it in order, so the copy is stored
-// or lost once a later answer has come and a later key is stored.
-func TestAListenersReplyAddressWritesNoLeaseOfAnotherListener(t *testing.T) {
+func TestAListenersReadPutsNoMessageOfItsOwnOnGitHubsLane(t *testing.T) {
 	t.Parallel()
-	const held, forged = "the lease that the other listener holds", "a lease that the other listener did not write"
-	leaseKey := "$KV." + bus.ListenerStateBucket + "." + bus.ListenerLeaseKey("other-listener")
-	declared := "$KV." + bus.ListenerStateBucket + ".>"
-	for _, test := range []struct{ name, imported, want string }{
-		{"the declared import", declared, held},
-		{"the literal import", leaseKey, forged},
+	const key, lane = "$KV." + bus.LegionAgentBucket + ".forged", "notifications.github.acme.widgets.push"
+	get := "$JS.API.DIRECT.GET." + kvStream(bus.LegionAgentBucket) + "." + key
+	for _, row := range []struct {
+		name string
+		gets []string
+		lane uint64
+	}{
+		{"as granted", nil, 0},
+		{"control: with a direct get", []string{"$JS.API.DIRECT.GET." + kvStream(bus.LegionAgentBucket) + ".>"}, 1},
 	} {
-		t.Run(test.name, func(t *testing.T) {
+		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			h := newRigHub(t, natslayout.StepContainment)
-			l := h.layout(t, nil)
-			leases, refusals := kvStream(bus.ListenerStateBucket), kvStream(bus.RefusalsBucket)
-			clients := layoutAccount(t, &l, natslayout.ClientsAccount)
-			i := slices.IndexFunc(clients.ServiceImports, func(s natslayout.ServiceImport) bool { return s.Subject == declared })
-			require.GreaterOrEqual(t, i, 0, "CLIENTS imports no %s", declared)
-			clients.ServiceImports[i].Subject = test.imported
-			sides, added := storeSides(t, l, leases, refusals)
-			s := startRigServer(t, "layout-containment", "", withStatic(t, h.text(t, l), added...))
-			h.startCallout(t, []string{s.url}, "")
-			leaseSide := static(t, s.url, sides[leases].name, sides[leases].seed)
-			stream := createIn(t, leaseSide.Conn, leases, declared)
-			storeOn(t, leaseSide.Conn, leaseKey, held)
-			createIn(t, static(t, s.url, sides[refusals].name, sides[refusals].seed).Conn, refusals, "$KV."+bus.RefusalsBucket+".>")
-
-			listener := static(t, s.url, rigListener, h.seeds[rigListener])
-			own := "$KV." + bus.RefusalsBucket + "." + bus.RefusalPrefix(bus.ListenerDurable(rigListener)) + "d1.s1"
-			requireAPIAnswer(t, listener.Conn, own, []byte(forged))
-			get := "$JS.API.DIRECT.GET." + refusals + "." + own
-			noHeaders := []byte(`{"no_hdr":true}`)
-			answer := requireAPIAnswer(t, listener.Conn, get, noHeaders)
-			require.Equal(t, forged, string(answer.Data), "the listener's read of its own record")
-			require.Empty(t, answer.Header, "the record without the server's headers")
-
-			require.NoError(t, listener.PublishRequest(get, leaseKey, noHeaders))
-			requireAPIAnswer(t, listener.Conn, get, noHeaders)
-			storeOn(t, leaseSide.Conn, "$KV."+bus.ListenerStateBucket+".later", "stored after the copy")
-			stored, err := stream.GetLastMsgForSubject(rigContext(t), leaseKey)
+			grant, ok := core.KindGrant(core.KindListener, rigListener, false)
+			require.True(t, ok)
+			user := &rigStatic{name: "fixture-listener", grant: natsgrant.Permissions{
+				Publish: append(grant.Publish.Allow, row.gets...), PublishDeny: grant.Publish.Deny,
+				Subscribe: grant.Subscribe.Allow, SubscribeDeny: grant.Subscribe.Deny,
+			}}
+			h, admin := newRigHub(t, natslayout.StepNone), adminIn("")
+			s := startRigServer(t, "layout-reply-address", "", withStatic(t, h.text(t, natslayout.Layout{}), admin, user))
+			store := static(t, s.url, admin.name, admin.seed)
+			log := createIn(t, store.Conn, bus.Stream, bus.StreamCarriedSubjects()...)
+			_, err := rigJetStream(t, store.Conn).CreateStream(rigContext(t), jetstream.StreamConfig{
+				Name: kvStream(bus.LegionAgentBucket), Subjects: []string{"$KV." + bus.LegionAgentBucket + ".>"},
+				Storage: jetstream.MemoryStorage, AllowDirect: true,
+			})
 			require.NoError(t, err)
-			require.Equal(t, test.want, string(stored.Data), "the other listener's lease")
+
+			listener := static(t, s.url, user.name, user.seed)
+			requireRefusedPublish(t, listener, lane, "", []byte("forged"))
+			requireAPIAnswer(t, listener.Conn, key, []byte("forged"))
+			if row.gets == nil {
+				requireRefusedPublish(t, listener, get, lane, nil)
+			} else {
+				require.NoError(t, listener.PublishRequest(get, lane, nil))
+				require.Equal(t, "forged", string(requireAPIAnswer(t, listener.Conn, get, nil).Data))
+			}
+			storeOn(t, store.Conn, "notifications.agent.p1.s1", "stored after the answer")
+			info, err := log.Info(rigContext(t), jetstream.WithSubjectFilter(lane))
+			require.NoError(t, err)
+			require.Equal(t, row.lane, info.State.Subjects[lane], "the messages on %s", lane)
 		})
 	}
 }

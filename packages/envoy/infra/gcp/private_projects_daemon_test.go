@@ -141,8 +141,6 @@ func TestPrivateProjectsDaemonRefusesInThePreview(t *testing.T) {
 			func(args *gcp.ClusteredNatsHubArgs) {
 				args.SessionUser = &gcp.SessionUserArgs{Name: "example-sessions", NKey: keySessions}
 			}},
-		{"no auth service", "privateProjects", "the authorization has no callout",
-			func(args *gcp.ClusteredNatsHubArgs) { args.AuthCallout = nil }},
 		{"the hub's own listener with a stored seed", "privateProjects",
 			`privateProjects: listener "envoy-hub": a stored client seed while a project is private`,
 			func(args *gcp.ClusteredNatsHubArgs) { args.Listener = standaloneListener(clusteredArgs()) }},

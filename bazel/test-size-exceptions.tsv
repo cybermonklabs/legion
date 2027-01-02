@@ -582,55 +582,19 @@
 //packages/envoy/cmd/dispatch:issue_create_receiver_test	medium	moderate	180
 //packages/envoy/cmd/event-jobs:event_jobs_code_survival_containers_test	medium	moderate	120
 //packages/envoy/cmd/event-jobs:event_jobs_git_facts_containers_test	medium	moderate	120
-//packages/envoy/cmd/listener:listener_event_lines_test	medium	moderate	270	//packages/envoy/cmd/listener:listener_test_shard_21
-//packages/envoy/cmd/listener:listener_expiry_runs_test	medium	moderate	270	//packages/envoy/cmd/listener:listener_test_shard_22
 //packages/envoy/cmd/listener:listener_group1_test_shard_1	medium	moderate	270	//packages/envoy/cmd/listener:listener_group1_test
 //packages/envoy/cmd/listener:listener_group1_test_shard_2	medium	moderate	270
-//packages/envoy/cmd/listener:listener_group1_test_shard_3	medium	moderate	270
-//packages/envoy/cmd/listener:listener_group1_test_shard_4	medium	moderate	270
-//packages/envoy/cmd/listener:listener_group1_test_shard_5	medium	moderate	270
-//packages/envoy/cmd/listener:listener_group1_test_shard_6	medium	moderate	270
-//packages/envoy/cmd/listener:listener_group1_test_shard_7	medium	moderate	270
-//packages/envoy/cmd/listener:listener_group1_test_shard_8	medium	moderate	270
-//packages/envoy/cmd/listener:listener_group2_test_shard_1	medium	moderate	270	//packages/envoy/cmd/listener:listener_group2_test
-//packages/envoy/cmd/listener:listener_group2_test_shard_2	medium	moderate	270
-//packages/envoy/cmd/listener:listener_group2_test_shard_3	medium	moderate	270
-//packages/envoy/cmd/listener:listener_group2_test_shard_4	medium	moderate	270
-//packages/envoy/cmd/listener:listener_group2_test_shard_5	medium	moderate	270
-//packages/envoy/cmd/listener:listener_group2_test_shard_6	medium	moderate	270
-//packages/envoy/cmd/listener:listener_group2_test_shard_7	medium	moderate	270
-//packages/envoy/cmd/listener:listener_group2_test_shard_8	medium	moderate	270
-//packages/envoy/cmd/listener:listener_group2_test_shard_9	medium	moderate	270
 //packages/envoy/cmd/listener:listener_group3_test	medium	moderate	270
-//packages/envoy/cmd/listener:listener_group4_reconnect_test	medium	moderate	270
 //packages/envoy/cmd/listener:listener_group4_test_shard_1	medium	moderate	270	//packages/envoy/cmd/listener:listener_group4_test
 //packages/envoy/cmd/listener:listener_group4_test_shard_2	medium	moderate	270
-//packages/envoy/cmd/listener:listener_group4_test_shard_3	medium	moderate	270
-//packages/envoy/cmd/listener:listener_group4_test_shard_4	medium	moderate	270
-//packages/envoy/cmd/listener:listener_group4_test_shard_5	medium	moderate	270
-//packages/envoy/cmd/listener:listener_group4_test_shard_6	medium	moderate	270
-//packages/envoy/cmd/listener:listener_natslive_test	medium	moderate	120
-//packages/envoy/cmd/listener:listener_serverchange_test	medium	moderate	150
 //packages/envoy/cmd/listener:listener_test_shard_1	medium	moderate	270	//packages/envoy/cmd/listener:listener_test
-//packages/envoy/cmd/listener:listener_test_shard_10	medium	moderate	270
-//packages/envoy/cmd/listener:listener_test_shard_11	medium	moderate	270
-//packages/envoy/cmd/listener:listener_test_shard_12	medium	moderate	270
-//packages/envoy/cmd/listener:listener_test_shard_13	medium	moderate	270
-//packages/envoy/cmd/listener:listener_test_shard_14	medium	moderate	270
-//packages/envoy/cmd/listener:listener_test_shard_15	medium	moderate	270
-//packages/envoy/cmd/listener:listener_test_shard_16	medium	moderate	270
-//packages/envoy/cmd/listener:listener_test_shard_17	medium	moderate	270
-//packages/envoy/cmd/listener:listener_test_shard_18	medium	moderate	270
-//packages/envoy/cmd/listener:listener_test_shard_19	medium	moderate	270
 //packages/envoy/cmd/listener:listener_test_shard_2	medium	moderate	270
-//packages/envoy/cmd/listener:listener_test_shard_20	medium	moderate	270
 //packages/envoy/cmd/listener:listener_test_shard_3	medium	moderate	270
 //packages/envoy/cmd/listener:listener_test_shard_4	medium	moderate	270
 //packages/envoy/cmd/listener:listener_test_shard_5	medium	moderate	270
 //packages/envoy/cmd/listener:listener_test_shard_6	medium	moderate	270
 //packages/envoy/cmd/listener:listener_test_shard_7	medium	moderate	270
 //packages/envoy/cmd/listener:listener_test_shard_8	medium	moderate	270
-//packages/envoy/cmd/listener:listener_test_shard_9	medium	moderate	270
 //packages/envoy/cmd/spec-check:spec-check_scanner_test	medium	moderate	-
 //packages/envoy/commitid:commitid_test	medium	moderate	-
 //packages/envoy/contractshape:contractshape_test	medium	moderate	-
@@ -995,11 +959,9 @@
 //packages/envoy/loadtest:loadtest_dashboard_stream_test	medium	moderate	-
 //packages/envoy/loadtest:loadtest_poll_workload_test	medium	moderate	-
 //packages/envoy/loadtest:loadtest_replay_archive_test	medium	moderate	-
-//packages/envoy/modelreplay/roleepoch:formal_model_role-epoch	medium	eternal	1500
 //packages/envoy/natscred:natscred_test	medium	moderate	300
 //packages/envoy/presence:presence_test_shard_1	medium	moderate	-	//packages/envoy/presence:presence_test
 //packages/envoy/scripts:e2e_local	medium	moderate	-
-//packages/envoy/scripts:e2e_refill	small	short	-
 //packages/envoy/scripts:forced_order_linked_test	small	short	-
 //packages/envoy/scripts:forced_order_v2_10_29_test	small	short	-
 //packages/envoy/testopen:testopen_test	medium	moderate	-

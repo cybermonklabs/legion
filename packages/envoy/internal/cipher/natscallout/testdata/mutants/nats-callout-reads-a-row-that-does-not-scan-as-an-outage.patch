@@ -3,16 +3,16 @@
 # must fail: TestAReadCountsOnlyWhereItSaysSomethingOfTheDatabase/a_row_that_does_not_scan
 --- a/packages/envoy/internal/cipher/natscallout/metrics.go
 +++ b/packages/envoy/internal/cipher/natscallout/metrics.go
-@@ -4,8 +4,6 @@
- 	"context"
- 	"errors"
+@@ -6,8 +6,6 @@
+ 	"slices"
+ 	"sync"
  	"time"
 -
 -	"github.com/jackc/pgx/v5"
  
  	"github.com/sjawhar/envoy/internal/metrics"
  )
-@@ -106,8 +104,6 @@
+@@ -161,8 +159,6 @@
  	return func(answered ReadResult, err error) {
  		switch {
  		case late, err != nil && errors.Is(ctx.Err(), context.Canceled):

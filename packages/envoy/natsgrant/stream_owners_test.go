@@ -9,7 +9,6 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
@@ -108,27 +107,24 @@ func configJSON(t *testing.T, config natsgo.StreamConfig) []byte {
 func TestNoUserButAStreamsOwnerCanRepublishOntoTheCILane(t *testing.T) {
 	t.Parallel()
 	const (
-		dest         = contracts.CITopicPrefix + "workflow_job.>"
-		interests    = "KV_" + bus.InterestBucket
-		lastSeen     = "KV_" + bus.LastSeenBucket
-		interestKeys = "$KV." + bus.InterestBucket + "."
+		dest      = contracts.CITopicPrefix + "workflow_job.>"
+		state     = "KV_" + bus.CIStateBucket
+		stateKeys = "$KV." + bus.CIStateBucket + "."
 	)
 	type user struct {
 		role, inbox string
 		writes      []string
 	}
 	refused := []user{
-		{"host", "_INBOX", []string{interestKeys + "host", "$KV." + bus.LastSeenBucket + "." + bus.LastSeenPrefix + "host", contracts.AgentTopicPrefix + "host"}},
-		{"edge listener", natsgrant.EdgeInboxPrefix("edge-a"), []string{interestKeys + "edge", contracts.AgentTopicPrefix + "edge"}},
+		{"host", "_INBOX", []string{contracts.AgentTopicPrefix + "host"}},
 		{"daemon", "_INBOX", nil},
 		{"jsread", natsgrant.JSReadInbox, nil},
 	}
 	hub := startProbeHub(t, map[string]natsgrant.Permissions{
-		"host":          natsgrant.Host("box-c"),
-		"edge listener": edge(t, "edge-a", "PRIV"),
-		"daemon":        natsgrant.Daemon(),
-		"jsread":        natsgrant.JSRead(),
-		"listener":      natsgrant.Listener("box-a", storeWords),
+		"host":     natsgrant.Host("box-c"),
+		"daemon":   natsgrant.Daemon(),
+		"jsread":   natsgrant.JSRead(),
+		"listener": natsgrant.Listener("box-a", storeWords),
 	})
 	calls := 0
 	call := func(role, inbox string, conn *natsgo.Conn, refusals <-chan error, subject string, body []byte) streamCall {
@@ -143,8 +139,8 @@ func TestNoUserButAStreamsOwnerCanRepublishOntoTheCILane(t *testing.T) {
 	notifications.Description = "changed by its owner"
 	changed := call("listener", "_INBOX", owner, ownerRefusals, "$JS.API.STREAM.UPDATE."+bus.Stream, configJSON(t, notifications))
 	require.True(t, changed.answered && changed.failed == nil, "listener: the server %s the update of %s, want it answered with the stream", changed, bus.Stream)
-	interestInfo, err := hub.js.StreamInfo(interests)
-	require.NoError(t, err, "read %s", interests)
+	stateInfo, err := hub.js.StreamInfo(state)
+	require.NoError(t, err, "read %s", state)
 	republishing := func(config natsgo.StreamConfig, source string) []byte {
 		config.RePublish = &natsgo.RePublish{Source: source, Destination: dest}
 		return configJSON(t, config)
@@ -153,11 +149,9 @@ func TestNoUserButAStreamsOwnerCanRepublishOntoTheCILane(t *testing.T) {
 		subject string
 		body    []byte
 	}
-	lastSeenConfig := natsgo.StreamConfig{Name: lastSeen, Subjects: []string{"$KV." + bus.LastSeenBucket + ".>"}, Storage: natsgo.MemoryStorage}
 	attempts := []attempt{
 		{"$JS.API.STREAM.UPDATE." + bus.Stream, republishing(notifications, contracts.AgentTopicPrefix+">")},
-		{"$JS.API.STREAM.UPDATE." + interests, republishing(interestInfo.Config, interestKeys+">")},
-		{"$JS.API.STREAM.CREATE." + lastSeen, republishing(lastSeenConfig, "$KV."+bus.LastSeenBucket+".>")},
+		{"$JS.API.STREAM.UPDATE." + state, republishing(stateInfo.Config, stateKeys+">")},
 	}
 
 	for _, u := range refused {
@@ -169,16 +163,14 @@ func TestNoUserButAStreamsOwnerCanRepublishOntoTheCILane(t *testing.T) {
 		}
 		for _, subject := range u.writes {
 			write(t, u.role, conn, subject, "written-by-"+u.role)
-			if strings.HasPrefix(subject, interestKeys) {
-				awaitStored(t, hub.js, interests, subject, u.role+"'s write on "+subject+", which a republish would have carried")
-			}
+			awaitStored(t, hub.js, bus.Stream, subject, u.role+"'s write on "+subject+", which a republish would have carried")
 		}
 	}
 
 	added := call("listener", "_INBOX", owner, ownerRefusals, attempts[1].subject, attempts[1].body)
-	require.True(t, added.answered && added.failed == nil, "listener: the server %s the update of %s that adds a republish onto %s, want it answered", added, interests, dest)
+	require.True(t, added.answered && added.failed == nil, "listener: the server %s the update of %s that adds a republish onto %s, want it answered", added, state, dest)
 	const control = "written-by-listener"
-	write(t, "listener", owner, interestKeys+"listener", control)
+	write(t, "listener", owner, stateKeys+"listener", control)
 	var held []string
 	for _, msg := range awaitLaneBody(t, hub.js, control) {
 		held = append(held, string(msg.Data))
@@ -215,8 +207,8 @@ func startProbeHub(t *testing.T, grants map[string]natsgrant.Permissions) probeH
 	require.NoError(t, err, "make %s", topology.CIEventsStream)
 	_, err = js.AddStream(&natsgo.StreamConfig{Name: bus.Stream, Subjects: []string{contracts.AgentTopicPrefix + ">"}, Storage: natsgo.MemoryStorage})
 	require.NoError(t, err, "make %s", bus.Stream)
-	_, err = js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.InterestBucket, Storage: natsgo.MemoryStorage})
-	require.NoError(t, err, "make the interest bucket")
+	_, err = js.CreateKeyValue(&natsgo.KeyValueConfig{Bucket: bus.CIStateBucket, Storage: natsgo.MemoryStorage})
+	require.NoError(t, err, "make %s", bus.CIStateBucket)
 	return hub
 }
 
@@ -290,14 +282,6 @@ func TestCaptureReadOnTheBroker(t *testing.T) {
 	intakePublishRefused(t, capture, captureErrors, messageGet+ci, map[string]uint64{"seq": ciStored.Sequence})
 	requireSubscribeRefused(t, "capture", capture, captureErrors, "_INBOX_envoy._consumer_age.probe", hub.admin)
 	requireSubscribeRefused(t, "capture", capture, captureErrors, "_INBOX.capture-read", hub.admin)
-}
-
-func (h probeHub) subscribe(t *testing.T, subject string) *natsgo.Subscription {
-	t.Helper()
-	sub, err := h.admin.SubscribeSync(subject)
-	require.NoError(t, err)
-	require.NoError(t, h.admin.FlushWithContext(testnats.Context(t)))
-	return sub
 }
 
 func awaitStored(t *testing.T, js natsgo.JetStreamContext, stream, subject, what string) {
@@ -405,13 +389,13 @@ type apiProbe struct {
 
 func apiProbes(t *testing.T, grant natsgrant.Permissions, key string) []apiProbe {
 	t.Helper()
-	interests := "KV_" + bus.InterestBucket
+	state := "KV_" + bus.CIStateBucket
 	last, err := json.Marshal(map[string]string{"last_by_subj": key})
 	require.NoError(t, err)
 	probes := []apiProbe{
-		{"$JS.API.DIRECT.GET." + interests + "." + key, nil},
-		{"$JS.API.DIRECT.GET." + interests + "." + key, []byte(`{"no_hdr":true}`)},
-		{"$JS.API.STREAM.MSG.GET." + interests, last},
+		{"$JS.API.DIRECT.GET." + state + "." + key, nil},
+		{"$JS.API.DIRECT.GET." + state + "." + key, []byte(`{"no_hdr":true}`)},
+		{"$JS.API.STREAM.MSG.GET." + state, last},
 	}
 	for _, entry := range grant.Publish {
 		if !strings.HasPrefix(entry, "$JS.API.") || strings.ContainsAny(entry, "*>") ||
@@ -429,7 +413,6 @@ func TestEveryMessageAUserStoresOnTheCILaneIsRefusedByTheReadersRuleOrRepeatsAKe
 		"host":             natsgrant.Host("box-c"),
 		"dispatch":         natsgrant.Dispatch("example-dispatch", storeWords),
 		"webhook listener": natsgrant.WebhookListener("hook-a", storeWords),
-		"edge":             edge(t, "edge-a", "PRIV"),
 		"daemon":           natsgrant.Daemon(),
 		"clickhouse":       natsgrant.ClickHouse(),
 		"listener":         natsgrant.Listener("hub-a", storeWords),
@@ -468,48 +451,38 @@ func TestEveryMessageAUserStoresOnTheCILaneIsRefusedByTheReadersRuleOrRepeatsAKe
 	publishMsg(t, "webhook listener", conns["webhook listener"], controlMsg)
 	awaitLaneBody(t, hub.js, control)
 
-	interests := "KV_" + bus.InterestBucket
-	answered := map[string]bool{}
-	for _, role := range []string{"host", "dispatch"} {
-		key := "$KV." + bus.InterestBucket + "." + role
-		value := forgedEnvelope(t, role)
-		answered[value] = true
-		publishMsg(t, role, conns[role], underSourceID(t, key, value))
-		awaitStored(t, hub.js, interests, key, role+"'s write of its key")
-		for _, probe := range apiProbes(t, grants[role], key) {
-			require.NoError(t, conns[role].PublishRequest(probe.subject, laneProbe, probe.body), "%s: %s", role, probe.subject)
-		}
-		noRefusal(role)
+	state := "KV_" + bus.CIStateBucket
+	key := "$KV." + bus.CIStateBucket + ".dispatch"
+	answered := forgedEnvelope(t, "dispatch")
+	publishMsg(t, "dispatch", conns["dispatch"], underSourceID(t, key, answered))
+	awaitStored(t, hub.js, state, key, "dispatch's write of its key")
+	for _, probe := range apiProbes(t, grants["dispatch"], key) {
+		require.NoError(t, conns["dispatch"].PublishRequest(probe.subject, laneProbe, probe.body), "dispatch: %s", probe.subject)
 	}
+	noRefusal("dispatch")
 
-	pulled := map[string]bool{}
-	for _, pull := range []struct{ writer, puller, inbox, consumer string }{
-		{"edge", "edge", natsgrant.EdgeInboxPrefix("edge-a"), "ses_probe"},
-		{"host", "daemon", "_INBOX", "daemon-probe"},
-	} {
-		subject := contracts.AgentTopicPrefix + "probe-" + pull.consumer
-		value := forgedEnvelope(t, pull.writer+" pulled by "+pull.puller)
-		pulled[value] = true
-		publishMsg(t, pull.writer, conns[pull.writer], underSourceID(t, subject, value))
-		createConsumer(t, pull.puller, conns[pull.puller], refusals[pull.puller], pull.inbox, bus.Stream, map[string]any{
-			"durable_name": pull.consumer, "ack_policy": "none", "deliver_policy": "all", "filter_subject": subject,
-		})
-		require.NoError(t, conns[pull.puller].PublishRequest("$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+pull.consumer, laneProbe, []byte(`{"batch":1}`)))
-		noRefusal(pull.puller)
-	}
+	const puller = "daemon-probe"
+	subject := contracts.AgentTopicPrefix + "probe"
+	pulled := forgedEnvelope(t, "host pulled by daemon")
+	publishMsg(t, "host", conns["host"], underSourceID(t, subject, pulled))
+	createConsumer(t, "daemon", conns["daemon"], refusals["daemon"], "_INBOX", bus.Stream, map[string]any{
+		"durable_name": puller, "ack_policy": "none", "deliver_policy": "all", "filter_subject": subject,
+	})
+	require.NoError(t, conns["daemon"].PublishRequest("$JS.API.CONSUMER.MSG.NEXT."+bus.Stream+"."+puller, laneProbe, []byte(`{"batch":1}`)))
+	noRefusal("daemon")
 
 	otherRepo := contracts.CITopicPrefix + "octo-org.other-repo.check_run"
 	require.NoError(t, conns["clickhouse"].PublishRequest("$JS.API.CONSUMER.MSG.NEXT."+topology.CIEventsStream+"."+natsgrant.ClickHouseCIDurable, otherRepo, []byte(`{"batch":1}`)))
 	noRefusal("clickhouse")
 
-	info, err := hub.js.StreamInfo(interests)
+	info, err := hub.js.StreamInfo(state)
 	require.NoError(t, err)
 	republishing := info.Config
-	republishing.RePublish = &natsgo.RePublish{Source: "$KV." + bus.InterestBucket + ".listener", Destination: laneProbe}
-	made := callStream(t, "listener", conns["listener"], refusals["listener"], "_INBOX.republish", "$JS.API.STREAM.UPDATE."+interests, configJSON(t, republishing))
-	require.True(t, made.answered && made.failed == nil, "listener: the server %s the update of %s", made, interests)
+	republishing.RePublish = &natsgo.RePublish{Source: "$KV." + bus.CIStateBucket + ".listener", Destination: laneProbe}
+	made := callStream(t, "listener", conns["listener"], refusals["listener"], "_INBOX.republish", "$JS.API.STREAM.UPDATE."+state, configJSON(t, republishing))
+	require.True(t, made.answered && made.failed == nil, "listener: the server %s the update of %s", made, state)
 	republished := forgedEnvelope(t, "listener")
-	write(t, "listener", conns["listener"], "$KV."+bus.InterestBucket+".listener", republished)
+	write(t, "listener", conns["listener"], "$KV."+bus.CIStateBucket+".listener", republished)
 
 	held := testwait.Until(t, "the CI events stream to hold a copy from every route", func() ([]*natsgo.RawStreamMsg, bool) {
 		held, err := testnats.StoredMessages(hub.js, topology.CIEventsStream)
@@ -519,17 +492,7 @@ func TestEveryMessageAUserStoresOnTheCILaneIsRefusedByTheReadersRuleOrRepeatsAKe
 		count := func(body string) int {
 			return len(slices.DeleteFunc(slices.Clone(held), func(msg *natsgo.RawStreamMsg) bool { return string(msg.Data) != body }))
 		}
-		for value := range answered {
-			if count(value) < 2 {
-				return held, false
-			}
-		}
-		for value := range pulled {
-			if count(value) == 0 {
-				return held, false
-			}
-		}
-		return held, count(control) >= 1 && count(republished) >= 1
+		return held, count(answered) >= 2 && count(pulled) >= 1 && count(control) >= 1 && count(republished) >= 1
 	})
 
 	controlKey := dedupeKeyOf([]byte(control))
@@ -544,104 +507,21 @@ func TestEveryMessageAUserStoresOnTheCILaneIsRefusedByTheReadersRuleOrRepeatsAKe
 			require.Equal(t, laneProbe, msg.Subject, "the republished copy's subject")
 			require.NotEmpty(t, headers, "the republished copy carries none of the direct get's headers: %v", msg.Header)
 			t.Logf("the republished copy, under %s, carries %v", msg.Subject, headers)
-		case pulled[body]:
+		case body == pulled:
 			require.False(t, strings.HasPrefix(msg.Subject, contracts.CITopicPrefix), "a pull delivery is stored under %s, a subject of the lane", msg.Subject)
 			t.Logf("a pull delivery is stored under %s with headers %v", msg.Subject, msg.Header)
-		case answered[body] && len(msg.Header) == 0:
+		case body == answered && len(msg.Header) == 0:
 			bare++
 			require.Equal(t, laneProbe, msg.Subject, "the no_hdr answer's subject")
 			t.Logf("a direct get with no_hdr stores the forged envelope under %s with no header", msg.Subject)
-		case answered[body]:
+		case body == answered:
 			require.Equal(t, directGetHeaders, headers, "a direct get's answer of a forged envelope carries %v of the headers", headers)
 		}
 		if laneAccepts(msg) {
 			require.Equal(t, controlKey, dedupeKeyOf(msg.Data), "the rule accepts a message of a key the webhook listener did not publish: %q under %s with headers %v", body, msg.Subject, msg.Header)
 		}
 	}
-	require.Equal(t, len(answered), bare, "the header-less copies of the no_hdr direct gets")
-}
-
-func TestDirectSendHandlingTrustsTheRelayNotAHostOrAServerCopiedReply(t *testing.T) {
-	t.Parallel()
-	hub := startProbeHub(t, map[string]natsgrant.Permissions{
-		"host": natsgrant.Host("box-c"), "dispatch": natsgrant.Dispatch("dispatch-a", storeWords),
-		"edge": edge(t, "edge-a", "PRIV"),
-	})
-	info, err := hub.js.StreamInfo(bus.Stream)
-	require.NoError(t, err)
-	config := info.Config
-	config.Subjects = append(config.Subjects, "envoy.private.direct_send.>")
-	config.Metadata = map[string]string{bus.StreamIDMetadataKey: "stream-a"}
-	_, err = hub.js.UpdateStream(&config)
-	require.NoError(t, err)
-	reader, err := bus.Connect([]string{hub.server.AdminURL})
-	require.NoError(t, err)
-	t.Cleanup(reader.Close)
-	host, hostRefusals := streamNamesConnection(t, hub.server.URL(), hub.seeds["host"], "host")
-	dispatch, dispatchRefusals := streamNamesConnection(t, hub.server.URL(), hub.seeds["dispatch"], "dispatch")
-	edge, _ := streamNamesConnection(t, hub.server.URL(), hub.seeds["edge"], "edge")
-	const message = "6f1c2b9a-4d3e-4f5a-8b7c-9d0e1f2a3b4a"
-	const key = "09cfdc3a-615f-4751-b4b8-0a4a6ac331c8"
-	const token = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
-	pub := bus.DirectSendPublication{
-		StreamID: "stream-a", Sequence: 17, EventID: "event-a",
-		Epoch: "receipt-v1-26e7bc18-8092-4c8f-aec8-25f9528cbe7e.09cfdc3a-615f-4751-b4b8-0a4a6ac331c8",
-	}
-	at := time.Now().UTC()
-	ctx := testwait.Context(t)
-	origin, err := json.Marshal(pub)
-	require.NoError(t, err)
-	handling, err := json.Marshal(map[string]any{"publication": pub, "key": key, "token": token, "at": at})
-	require.NoError(t, err)
-	for _, row := range []struct{ session, directGet, planted string }{
-		{"ses_control", "", ""}, {"ses_headers", "{}", ""}, {"ses_no_headers", `{"no_hdr":true}`, ""},
-		{"ses_undecodable", "{}", "no colon\r\n"}, {"ses_early_end", "{}", "\r\nAfter: the block's first empty line\r\n"},
-	} {
-		originSubject := "envoy.private.direct_send.origin." + row.session + "." + message + ".1"
-		handlingSubject := "envoy.private.direct_send.handled." + row.session + "." + message + ".1.stream-a.17.event-a"
-		enroll := natsgo.NewMsg(originSubject)
-		enroll.Data = origin
-		enroll.Header.Set(natsgo.MsgIdHdr, originSubject)
-		publishMsg(t, "dispatch", dispatch, enroll)
-		awaitStored(t, hub.js, bus.Stream, originSubject, "Dispatch's origin")
-		claim := natsgo.NewMsg(handlingSubject)
-		claim.Data = handling
-		claim.Header.Set(natsgo.MsgIdHdr, handlingSubject)
-		if row.directGet == "" {
-			publishMsg(t, "edge", edge, claim)
-			awaitStored(t, hub.js, bus.Stream, handlingSubject, "the relay's handling record")
-			got, event, err := reader.DirectSendReceivedAt(ctx, row.session, message, 1, key, token)
-			require.NoError(t, err)
-			require.True(t, got.Equal(at), "the control's valid handling proof was not read")
-			require.Equal(t, pub.EventID, event)
-			continue
-		}
-		for _, writer := range []struct {
-			conn     *natsgo.Conn
-			refusals <-chan error
-		}{{host, hostRefusals}, {dispatch, dispatchRefusals}} {
-			require.NoError(t, writer.conn.PublishMsg(claim))
-			refusal := testwait.Receive(t, "the direct handling publish to be refused", writer.refusals)
-			require.ErrorIs(t, refusal, natsgo.ErrPermissionViolation)
-			require.ErrorContains(t, refusal, handlingSubject)
-		}
-		claim.Subject = "$KV." + bus.InterestBucket + "." + row.session
-		if row.planted == "" {
-			publishMsg(t, "host", host, claim)
-			awaitStored(t, hub.js, "KV_"+bus.InterestBucket, claim.Subject, "the planted source value")
-		} else {
-			block := "NATS/1.0\r\n" + natsgo.MsgIdHdr + ": " + handlingSubject + "\r\n" + row.planted + "\r\n"
-			testnats.PublishHeaderBlock(t, hub.server.URL(), hub.seeds["host"], claim.Subject, []byte(block), claim.Data)
-		}
-		require.NoError(t, host.PublishRequest("$JS.API.DIRECT.GET.KV_"+bus.InterestBucket+"."+claim.Subject, handlingSubject, []byte(row.directGet)))
-		if row.planted == "" {
-			awaitStored(t, hub.js, bus.Stream, handlingSubject, "the server-written handling record")
-		}
-		got, event, err := reader.DirectSendReceivedAt(ctx, row.session, message, 1, key, token)
-		require.ErrorContains(t, err, "invalid direct Send record", row.session)
-		require.True(t, got.IsZero())
-		require.Empty(t, event)
-	}
+	require.Equal(t, 1, bare, "the header-less copies of the no_hdr direct get")
 }
 
 func underSourceID(t *testing.T, subject, body string) *natsgo.Msg {
@@ -693,50 +573,6 @@ func requireSubscribeRefused(t *testing.T, role string, conn *natsgo.Conn, refus
 			t.Fatalf("%s's subscription to %s drew neither a refusal nor a delivery: %v", role, subject, ctx.Err())
 		}
 	}
-}
-
-func TestNoPushConsumerAHostMakesIsStoredOnTheCILaneWithoutAnExactSubscriber(t *testing.T) {
-	t.Parallel()
-	hub := startProbeHub(t, map[string]natsgrant.Permissions{"host": natsgrant.Host("box-c"), "listener host": natsgrant.ListenerHost("hub-a", storeWords)})
-	conn, refusals := streamNamesConnection(t, hub.server.URL(), hub.seeds["host"], "host")
-	interests := "KV_" + bus.InterestBucket
-	const value = "written-by-host"
-	write(t, "host", conn, "$KV."+bus.InterestBucket+".host", value)
-	write(t, "host", conn, contracts.AgentTopicPrefix+"probe", "published-by-host")
-	hub.subscribe(t, contracts.CITopicPrefix+">")
-	hub.subscribe(t, bus.NotificationTopicPrefix+">")
-	requireSubscribeRefused(t, "host", conn, refusals, laneProbe, hub.admin)
-	other, otherRefusals := streamNamesConnection(t, hub.server.URL(), hub.seeds["listener host"], "listener host")
-	requireSubscribeRefused(t, "listener host", other, otherRefusals, laneProbe, hub.admin)
-
-	consumers := [][2]string{{interests, "probe-lane"}, {bus.Stream, bus.ListenerDurable("box-c")}}
-	for _, c := range consumers {
-		createConsumer(t, "host", conn, refusals, "_INBOX", c[0], map[string]any{
-			"durable_name": c[1], "deliver_subject": laneProbe, "deliver_policy": "all", "ack_policy": "none",
-		})
-	}
-	for _, c := range consumers {
-		info, err := hub.js.ConsumerInfo(c[0], c[1])
-		require.NoError(t, err)
-		require.False(t, info.PushBound, "%s's consumer %s is bound to a subscriber of %s", c[0], c[1], laneProbe)
-	}
-	const sentinel = "sentinel-of-the-administrator"
-	write(t, "the administrator", hub.admin, laneProbe, sentinel)
-	held := awaitLaneBody(t, hub.js, sentinel)
-	for _, msg := range held {
-		require.NotContains(t, []string{value, "published-by-host"}, string(msg.Data), "the CI events stream stores a delivery no exact subscriber drew")
-	}
-	for _, c := range consumers {
-		info, err := hub.js.ConsumerInfo(c[0], c[1])
-		require.NoError(t, err)
-		require.Zero(t, info.Delivered.Stream, "%s's consumer %s delivered with no exact subscriber", c[0], c[1])
-	}
-
-	notifications, err := hub.js.StreamInfo(bus.Stream)
-	require.NoError(t, err)
-	lane := hub.subscribe(t, laneProbe)
-	received(t, "the deliveries on "+laneProbe+" once the administrator subscribes it", lane, 1+int(notifications.State.Msgs))
-	awaitLaneBody(t, hub.js, value)
 }
 
 func TestEveryGrantIsRefusedAnExactSubscriptionToTheCILane(t *testing.T) {

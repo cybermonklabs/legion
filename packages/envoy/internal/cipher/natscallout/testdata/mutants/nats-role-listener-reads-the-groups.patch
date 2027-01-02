@@ -1,0 +1,16 @@
+# nats-role-listener-reads-the-groups: a listener's grant reads the records that say who serves a role, which the role service's own login alone reads.
+# package: ./internal/cipher/natscallout/
+# must fail: TestAListenerReachesNoneOfTheRoleServicesStores/as-answered/listener
+--- a/packages/envoy/natsgrant/role.go
++++ b/packages/envoy/natsgrant/role.go
+@@ -125,7 +125,9 @@
+ 	if err != nil {
+ 		return Permissions{}, err
+ 	}
+-	return roleCaller(native.RoleCallerListener, identity, contextID, roleListenerVerbs...)
++	grant, err := roleCaller(native.RoleCallerListener, identity, contextID, roleListenerVerbs...)
++	grant.Publish = append(grant.Publish, KVRead(bus.RoleGroupsBucket)...)
++	return grant, err
+ }
+ 
+ func roleCaller(kind, identity, contextID string, verbs ...string) (Permissions, error) {

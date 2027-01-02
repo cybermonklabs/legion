@@ -2,10 +2,8 @@ package main
 
 import (
 	"context"
-	"log/slog"
+	"io"
 	"net/http"
-	"os"
-	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -14,6 +12,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/intake/delivery"
 	"github.com/sjawhar/envoy/internal/intake/queue/queuetest"
+	"github.com/sjawhar/envoy/internal/listener/intakerun"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
+	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/internal/webhook"
@@ -57,10 +58,20 @@ func TestListenerDrainGivesBackIntakeWhenSignalContextIsLive(t *testing.T) {
 		}
 		w.WriteHeader(http.StatusUnprocessableEntity)
 	})
-	rig := newKeptRig(t, setupPublishTestClient(t))
-	parts := rig.parts(newRoleForwarder(rig.cfg), newRoleKeepGuards(), func() {})
-	settings := intakeSettings{ci: ciAddress, other: workAddress, failed: failedAddress, ciInHand: 1, otherInHand: 1}
-	err := parts.startIntakeReader(signalCtx, settings, routes, &webhook.WebhookConfig{}, metrics.New(), rig.cfg.logger.Slog())
+	logger := logging.NewWithWriter("test-machine", io.Discard)
+	parts := listenerParts{server: &http.Server{ReadHeaderTimeout: time.Second}, client: parttest.Client(t)}
+	env := map[string]string{
+		"ENVOY_INTAKE_READ_CI": ciAddress, "ENVOY_INTAKE_READ_OTHER": workAddress, "ENVOY_INTAKE_FAILED": failedAddress,
+		"ENVOY_INTAKE_IN_HAND_CI": "1", "ENVOY_INTAKE_IN_HAND_OTHER": "1",
+	}
+	settings, err := intakerun.ReadSettings(func(name string) (string, bool) {
+		value, set := env[name]
+		return value, set
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts.stopIntake, parts.intakeDone, err = intakerun.Start(signalCtx, settings, routes, &webhook.WebhookConfig{}, metrics.New(), logger.Slog())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,30 +100,19 @@ func TestListenerDrainGivesBackIntakeWhenSignalContextIsLive(t *testing.T) {
 
 	put(lateID)
 	request := testwait.Receive(t, "the late delivery to reach the listener handler", started)
-	parts.stopPushes = func() {
-		select {
-		case <-parts.intakeDone:
-		default:
-			t.Error("the drain ended the work on pushes while the intake reader still held a delivery")
-		}
-	}
-	atJoin := make(chan struct{})
 	drained := make(chan struct{})
 	go func() {
 		defer close(drained)
-		stopListener(rig.cfg.logger, parts, listenerLoops{
-			receiver:          &durableReceiver{},
-			beforeKVLoopsWait: func() { close(atJoin) },
-		})
+		stopListener(logger, parts)
 	}()
 	t.Cleanup(func() {
 		cancelSignal()
 		release()
 		testwait.ReceiveInCleanup(t, "the listener drain to return", drained)
 	})
-	testwait.Receive(t, "the drain to begin joining background loops", atJoin)
-	if signalCtx.Err() != nil || request.Err() == nil {
-		t.Fatalf("at the drain's join: signal context error %v, request context error %v; want only the request canceled", signalCtx.Err(), request.Err())
+	testwait.Receive(t, "the drain to cancel the late delivery's request", request.Done())
+	if signalCtx.Err() != nil {
+		t.Fatalf("the drain ended the signal context too: %v", signalCtx.Err())
 	}
 	release()
 	testwait.Receive(t, "the listener to drain after the late 422", drained)
@@ -123,74 +123,4 @@ func TestListenerDrainGivesBackIntakeWhenSignalContextIsLive(t *testing.T) {
 	if err != nil || len(returned) != 1 || returned[0].Message().Attributes[delivery.AttrID] != lateID {
 		t.Fatalf("read back %d work deliveries after the drain, error %v; want %s immediately visible", len(returned), err, lateID)
 	}
-}
-
-func TestListenerUsesConfiguredPubSubCIHandlerLimit(t *testing.T) {
-	const inHand = 128
-	confirming := make(chan struct{}, 1)
-	allowConfirmation := make(chan struct{})
-	fixture := queuetest.NewPubSub(t, func(ctx context.Context, operation, resource string) error {
-		if operation == "Acknowledge" && strings.HasSuffix(resource, "/ci-pull") {
-			select {
-			case confirming <- struct{}{}:
-			default:
-			}
-			select {
-			case <-allowConfirmation:
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-		}
-		return nil
-	})
-	for _, setting := range fixture.Env() {
-		key, value, _ := strings.Cut(setting, "=")
-		t.Setenv(key, value)
-	}
-	_, ciAddress := fixture.Addresses(t, "ci")
-	_, otherAddress := fixture.Addresses(t, "other")
-	failedAddress, _ := fixture.Addresses(t, "failed")
-	t.Setenv(intakeReadCI, "PUBSUB://"+strings.TrimPrefix(ciAddress, "pubsub://"))
-	t.Setenv(intakeReadOther, otherAddress)
-	t.Setenv(intakeFailed, failedAddress)
-	t.Setenv(intakeInHandCI, strconv.Itoa(inHand))
-	t.Setenv(intakeFailureLimit, "90m")
-	settings, err := readIntakeSettings(os.LookupEnv)
-	if err != nil {
-		t.Fatal(err)
-	}
-	work, _ := fixture.Queue(t, "ci")
-	stamp := time.Now()
-	for i := range inHand + 1 {
-		putIntakeReplay(t, work, intakeGitHub("check_run", "capacity-"+strconv.Itoa(i), `{}`, stamp))
-	}
-
-	entered := make(chan string, inHand+1)
-	finish := make(chan struct{}, 1)
-	routes := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		entered <- req.Header.Get("X-GitHub-Delivery")
-		select {
-		case <-finish:
-			w.WriteHeader(http.StatusOK)
-		case <-req.Context().Done():
-		}
-	})
-	parts := new(listenerParts)
-	if err := parts.startIntakeReader(testwait.Context(t), settings, routes, &webhook.WebhookConfig{}, metrics.New(), slog.New(slog.DiscardHandler)); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() {
-		parts.stopIntake()
-		testwait.ReceiveInCleanup(t, "the capacity reader to shut down", parts.intakeDone)
-	})
-	for range inHand {
-		testwait.Receive(t, "a CI delivery to enter a held handler", entered)
-	}
-	finish <- struct{}{}
-	testwait.Receive(t, "the first provider confirmation to start", confirming)
-	if id, ok := testwait.Within(entered, 200*time.Millisecond); ok {
-		t.Fatalf("delivery %s entered while %d deliveries were still in hand", id, inHand)
-	}
-	close(allowConfirmation)
-	testwait.Receive(t, "the next CI delivery after the first confirmation", entered)
 }

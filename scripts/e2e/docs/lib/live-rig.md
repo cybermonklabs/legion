@@ -51,6 +51,26 @@ That sweep runs with SIGHUP ignored, for the reason `live_rig_cleanup`'s comment
   It refuses with exit 2, the reason on stderr, a gateway run that names no base URL (`LEGION_E2E_MODEL_BASE_URL`, else `ANTHROPIC_BASE_URL`) or no key, a stand-in run that names a key, which nothing would read, and any MODEL but the three.
   `prerequisites` unsets both key variables for a stand-in run.
 
+- `live_rig_leftovers DIR`
+
+  prints one `proc_describe` line for each process of the run under DIR still alive (`marked_processes`), nothing when none is, and fails with 2, saying why on stderr, when the machine's processes could not be read, which is never the same as none.
+
+`live_rig_render_grants`, `yes` as this file sets it, is `no` for a caller that sets it after sourcing this file and before `live_rig_proof`, as `live-rig-smoke.sh --leave-out grants` does: `pinned-listener` then writes no `grants.json` and still names its path to the driver, which refuses it.
+Either way, `pinned-listener` first removes any `grants.json` an earlier run left in the evidence directory, and fails with `rm`'s reason where it cannot, so the driver reads this run's own or none.
+
+## lib/pinned-listener.sh
+
+It builds the pinned Envoy listener: the listener of the release that [`pinned.go`](../../../../packages/daemon/internal/testenvoy/pinned.go) names, from that release's commit.
+The agents' plugins register, claim their roles and take their mail through the calls of that listener.
+`lib/live-rig.sh` sources this file, and so does each script that takes the listener alone.
+It reads only the caller's `root` and calls none of the caller's functions.
+
+- `live_rig_pinned_listener WORK LOG`
+
+  builds the listener as the static binary `WORK/envoy-listener`, with the output of every command in LOG, and prints where the commit came from.
+  It makes the git repository `WORK/pinned` and the release's tree `WORK/listener-src`, so WORK holds neither before the call.
+  It needs `go`, `git` and `bun` on `PATH`.
+
 - `live_rig_fetch_source ROOT SHA`
 
   prints where the run fetches the commit SHA from: `checkout` when the git of ROOT, the checkout, holds it, else the public repository, `https://github.com/cybermonklabs/legion.git` (`live_rig_repository`).
@@ -62,13 +82,6 @@ That sweep runs with SIGHUP ignored, for the reason `live_rig_cleanup`'s comment
   A fetch from the checkout names its git directory by path, so it only reads it, and asks protocol v2, whose upload-pack hands over a commit that no ref names.
   No credential helper runs and no prompt is shown, and REPO runs no background gc or maintenance, so no process of the run outlives the fetch.
 
-- `live_rig_leftovers DIR`
-
-  prints one `proc_describe` line for each process of the run under DIR still alive (`marked_processes`), nothing when none is, and fails with 2, saying why on stderr, when the machine's processes could not be read, which is never the same as none.
-
 - `live_rig_pin NAME`
 
   prints the value `pinned.go` gives the constant NAME, read from its line of a const block.
-
-`live_rig_render_grants`, `yes` as this file sets it, is `no` for a caller that sets it after sourcing this file and before `live_rig_proof`, as `live-rig-smoke.sh --leave-out grants` does: `pinned-listener` then writes no `grants.json` and still names its path to the driver, which refuses it.
-Either way, `pinned-listener` first removes any `grants.json` an earlier run left in the evidence directory, and fails with `rm`'s reason where it cannot, so the driver reads this run's own or none.

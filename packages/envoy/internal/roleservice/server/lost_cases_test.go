@@ -41,13 +41,11 @@ import (
 	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
-	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testpg"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/rolecaller"
 )
 
 const (
@@ -189,61 +187,13 @@ func (s *signIns) signIn(t *testing.T, l *losing, projects ...string) (*session,
 	return s.sessionOf(t, broker, l.session)
 }
 
-func (s *session) call(t *testing.T, verb string, question []byte) ([]byte, error) {
-	t.Helper()
-	contextID, err := s.scope.ContextID(s.identity)
-	require.NoError(t, err)
-	subject, err := native.RoleCallSubject(verb, s.identity, contextID)
-	require.NoError(t, err)
-	authority, err := native.EncodeRoleRequestAuthority(native.RoleRequestAuthority{Scope: &s.scope})
-	require.NoError(t, err)
-	message, err := s.ask(t, &nats.Msg{Subject: subject, Data: question, Header: nats.Header{rolecaller.AuthorityHeader: {string(authority)}}})
-	if err != nil {
-		return nil, err
-	}
-	return message.Data, nil
-}
-
-func (s *session) tryClaim(t *testing.T, role string) (native.RoleClaimAnswer, error) {
-	t.Helper()
-	name, err := contracts.RoleClaimOf(role)
-	require.NoError(t, err)
-	question, err := native.EncodeRoleClaimRequest(native.RoleClaimRequest{
-		Role: name.Role, Project: name.Project, ClientInstanceID: "process-1", Mode: native.RoleClaimModeHard,
-	})
-	require.NoError(t, err)
-	data, err := s.call(t, native.RoleCallVerbClaim, question)
-	if err != nil {
-		return native.RoleClaimAnswer{}, err
-	}
-	answer, err := native.DecodeRoleClaimAnswer(data)
-	require.NoError(t, err, "%s", data)
-	return answer, nil
-}
-
-func (s *session) claim(t *testing.T, role string) uint64 {
-	t.Helper()
-	answer, err := s.tryClaim(t, role)
-	require.NoError(t, err)
-	require.Equal(t, native.RoleClaimResultHeld, answer.Result, "%s: %+v", role, answer)
-	return answer.HolderEpoch
-}
-
 func (s *session) tryRead(t *testing.T, role string, epoch uint64) (native.RoleCatchupAnswer, error) {
 	t.Helper()
 	name, err := contracts.RoleClaimOf(role)
 	require.NoError(t, err)
-	question, err := native.EncodeRoleCatchupRequest(native.RoleCatchupRequest{
+	return ask(testwait.Context(t), s.sender, native.RoleCallVerbCatchup, native.RoleCatchupRequest{
 		HeldRole: native.HeldRole{Role: name.Role, Project: name.Project, HolderEpoch: epoch},
-	})
-	require.NoError(t, err)
-	data, err := s.call(t, native.RoleCallVerbCatchup, question)
-	if err != nil {
-		return native.RoleCatchupAnswer{}, err
-	}
-	answer, err := native.DecodeRoleCatchupAnswer(data)
-	require.NoError(t, err, "%s", data)
-	return answer, nil
+	}, native.EncodeRoleCatchupRequest, native.DecodeRoleCatchupAnswer)
 }
 
 func (s *session) requireWaiting(t *testing.T, role string, epoch uint64, items ...contracts.Envelope) {
@@ -291,7 +241,7 @@ func TestALostProjectEndsWithItsLastToken(t *testing.T) {
 		private = append(private, l.project)
 	}
 	dispatch := startDispatchAnswers(t, seen)
-	s := &signIns{programs: startHub(t, roles.GroupService), google: oidctest.New(t)}
+	s := &signIns{programs: startHub(t), google: oidctest.New(t)}
 	s.googleKey = s.google.PublishKey(t, "google-key")
 	database, settings := testpg.URL(t), s.settings(t, dispatch)
 	s.startAuthService(t, database, settings...)
@@ -319,11 +269,11 @@ func TestALostProjectEndsWithItsLastToken(t *testing.T) {
 func (s *signIns) losesAProject(t *testing.T, dispatch *dispatchAnswers, l *losing) {
 	on, err := s.signIn(t, l, l.project, privateProject)
 	require.NoError(t, err)
-	l.lostAt, l.keptAt = on.claim(t, l.lost), on.claim(t, l.kept)
-	lostMail, keptMail := comment(t, l.lost), comment(t, l.kept)
+	l.lostAt, l.keptAt = on.takes(t, l.lost), on.takes(t, l.kept)
+	lostMail, keptMail := s.dispatch.message(l.lost), s.dispatch.message(l.kept)
 	requireStored(t, s.dispatch, lostMail)
 	requireStored(t, s.dispatch, keptMail)
-	own := messageOf(on)(t, l.lost)
+	own := on.message(l.lost)
 	requireStored(t, on.sender, own)
 	on.requireWaiting(t, l.lost, l.lostAt, lostMail, own)
 	on.requireWaiting(t, l.kept, l.keptAt, keptMail)
@@ -346,9 +296,9 @@ func (s *signIns) losesAProject(t *testing.T, dispatch *dispatchAnswers, l *losi
 	testwait.Holds(time.Until(limit), 50*time.Millisecond, on.conn.IsClosed)
 	page, err := on.tryRead(t, l.lost, l.lostAt)
 	require.ErrorIs(t, err, nats.ErrConnectionClosed, "a read of %s, %s after Dispatch refused its project, heard %q", l.lost, time.Since(refused), page.Result)
-	_, err = on.trySend(t, messageOf(on)(t, l.lost))
+	_, err = on.trySend(t, on.message(l.lost))
 	require.ErrorIs(t, err, nats.ErrConnectionClosed, "a send to %s, %s after Dispatch refused its project", l.lost, time.Since(refused))
-	_, err = on.tryClaim(t, l.lost)
+	_, err = on.claim(testwait.Context(t), l.lost)
 	require.ErrorIs(t, err, nats.ErrConnectionClosed, "a claim of %s, %s after Dispatch refused its project", l.lost, time.Since(refused))
 	t.Logf("%s after Dispatch refused %s, the last token that names it has ended", time.Since(refused), l.project)
 
@@ -366,22 +316,22 @@ func (s *signIns) losesAProject(t *testing.T, dispatch *dispatchAnswers, l *losi
 	page, err = now.tryRead(t, l.lost, l.lostAt)
 	require.NoError(t, err)
 	require.Equal(t, native.RoleCatchupAnswer{Result: native.RoleCatchupResultNotAllowed}, page)
-	item := messageOf(now)(t, l.lost)
+	item := now.message(l.lost)
 	require.Equal(t, native.RoleSendAnswer{
 		PublicationID: item.DedupeKey, Outcome: native.RoleSendOutcomeRefused, Reason: native.RoleSendRefusalTopicNotInProject,
 	}, now.send(t, item))
-	claimed, err := now.tryClaim(t, l.lost)
+	claimed, err := now.claim(testwait.Context(t), l.lost)
 	require.NoError(t, err)
 	require.Equal(t, native.RoleClaimAnswer{Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalNotAllowed}, claimed)
 	require.NotEqual(t, on.subject, now.subject)
-	former := s.connect(t, now.credential)
+	former := connect(t, s.hub, now.credential)
 	require.NoError(t, former.Publish(on.subject, nil))
 	require.NoError(t, former.FlushWithContext(testnats.Context(t)))
 	require.ErrorContains(t, former.LastError(), fmt.Sprintf("Permissions Violation for Publish to %q", on.subject))
 
 	now.requireWaiting(t, l.kept, l.keptAt, keptMail)
-	require.Equal(t, l.keptAt, now.claim(t, l.kept), "the epoch of a role that the session kept")
-	later := comment(t, l.kept)
+	require.Equal(t, l.keptAt, now.takes(t, l.kept), "the epoch of a role that the session kept")
+	later := s.dispatch.message(l.kept)
 	requireStored(t, s.dispatch, later)
 	now.requireWaiting(t, l.kept, l.keptAt, keptMail, later)
 }
@@ -390,7 +340,7 @@ func TestAMachineWithAPersonsKeySeesWhatThatPersonSees(t *testing.T) {
 	t.Parallel()
 	const fullMember, limitedMember = "ada@example.com", "eve@elsewhere.example"
 	dispatch := startDispatchAnswers(t, map[string][]string{privateProject: {fullMember}})
-	s := &signIns{programs: startHub(t, roles.GroupService), google: oidctest.New(t)}
+	s := &signIns{programs: startHub(t), google: oidctest.New(t)}
 	s.googleKey = s.google.PublishKey(t, "google-key")
 	database := testpg.URL(t)
 	s.startAuthService(t, database, s.settings(t, dispatch)...)
@@ -402,9 +352,9 @@ func TestAMachineWithAPersonsKeySeesWhatThatPersonSees(t *testing.T) {
 	full := s.machineWithTheKeyOf(t, database, fullMember, "ses_full")
 	require.Empty(t, full.scope.Projects)
 	own := s.role("DOCS")
-	epoch := full.claim(t, own)
-	requireStored(t, full.sender, messageOf(full)(t, public))
-	item := issueEvent(t, s.role("CORE"))
+	epoch := full.takes(t, own)
+	requireStored(t, full.sender, full.message(public))
+	item := s.dispatch.message(s.role("CORE"))
 	item.Topic = contracts.RoleTopicPrefix + own
 	requireStored(t, s.dispatch, item)
 	full.requireWaiting(t, own, epoch, item)
@@ -414,8 +364,8 @@ func TestAMachineWithAPersonsKeySeesWhatThatPersonSees(t *testing.T) {
 		from *session
 		role string
 	}{{full, private}, {limited, public}, {limited, private}} {
-		require.Equal(t, native.RoleSendRefusalTopicNotInProject, outside.from.send(t, messageOf(outside.from)(t, outside.role)).Reason, "%s writes to %s", outside.from.identity, outside.role)
-		claimed, err := outside.from.tryClaim(t, outside.role)
+		require.Equal(t, native.RoleSendRefusalTopicNotInProject, outside.from.send(t, outside.from.message(outside.role)).Reason, "%s writes to %s", outside.from.identity, outside.role)
+		claimed, err := outside.from.claim(testwait.Context(t), outside.role)
 		require.NoError(t, err)
 		require.Equal(t, native.RoleClaimAnswer{Result: native.RoleClaimResultRefused, Reason: native.RoleClaimRefusalNotAllowed}, claimed, "%s claims %s", outside.from.identity, outside.role)
 	}
@@ -453,7 +403,7 @@ func (s *signIns) machineWithTheKeyOf(t *testing.T, database, person, sessionID 
 
 func TestTheRoleServiceServesAgainOnceTheLoginDatabaseIsBack(t *testing.T) {
 	t.Parallel()
-	p := startHub(t, roles.GroupService)
+	p := startHub(t)
 	database := testpg.URL(t)
 	relay := testnats.StartProxy(t, database)
 	public, private, err := ed25519.GenerateKey(rand.Reader)
@@ -474,9 +424,8 @@ func TestTheRoleServiceServesAgainOnceTheLoginDatabaseIsBack(t *testing.T) {
 	process := p.service.Cmd.Process.Pid
 
 	role := p.role(openProject)
-	epoch := holder.claim(t, role)
-	message := messageOf(p.open)
-	before, during, after := message(t, role), message(t, role), message(t, role)
+	epoch := holder.takes(t, role)
+	before, during, after := p.open.message(role), p.open.message(role), p.open.message(role)
 	requireStored(t, p.open.sender, before)
 
 	relay.Cut()

@@ -154,7 +154,6 @@ func TestLoginLevelClusteredHubRefusals(t *testing.T) {
 	}{
 		{"a level with no record", "loginLevel", fmt.Sprintf("loginLevel %d: the levels of this release are 0 to %d", unknown, natslevel.Newest()),
 			func(a *gcp.ClusteredNatsHubArgs) { a.LoginLevel = &unknown }},
-		{"a level with no callout", "loginLevel", "loginLevel 1 needs authCallout", func(a *gcp.ClusteredNatsHubArgs) { a.AuthCallout = nil }},
 		{"another user that reaches the request subject", "loginLevel", `users[1] "example-operator" may subscribe to $SYS.REQ.USER.AUTH`,
 			func(a *gcp.ClusteredNatsHubArgs) { a.Users[1].Permissions.Subscribe.Deny = nil }},
 		{"a second entry of the login user", "users[4]", `users[4] "example-auth": with loginLevel`, func(a *gcp.ClusteredNatsHubArgs) {
@@ -181,9 +180,6 @@ func TestLoginLevelClusteredHubRefusals(t *testing.T) {
 	inputs := clusteredPlainInputs()
 	delete(inputs, "tailnet")
 	inputs["kubeconfig"] = property.New(kubeconfig).WithSecret(true)
-	inputs["authCallout"] = property.New(property.NewMap(map[string]property.Value{
-		"issuer": property.New(calloutIssuer), "xkey": property.New(calloutXKey), "serviceUser": property.New("example-host-a"),
-	}))
 	inputs["loginLevel"] = property.New(float64(unknown))
 	m, _, err := constructClustered(t, inputs, true)
 	require.ErrorContains(t, err, fmt.Sprintf("%s example-clustered-hub: loginLevel %d: the levels of this release are 0 to %d", clusteredHubType, unknown, natslevel.Newest()))

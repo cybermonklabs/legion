@@ -5,8 +5,6 @@
 # must fail: TestACopyThatDoesNotFitItsPrivateNameIsWithheldFromEveryone/another-type
 # must fail: TestACopyThatDoesNotFitItsPrivateNameIsWithheldFromEveryone/an-event-for-one-session
 # must fail: TestACopyThatDoesNotFitItsPrivateNameIsWithheldFromEveryone/no-event
-# package: ./cmd/listener/
-# must fail: TestAListenerWithoutAListKeepsAPrivateNameToItsProject/a_name_that_does_not_fit
 --- a/packages/envoy/internal/visible/private.go
 +++ b/packages/envoy/internal/visible/private.go
 @@ -94,9 +94,6 @@

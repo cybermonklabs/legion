@@ -45,10 +45,11 @@ Each item below names a function, then what it does.
   the daemon writes there each pane's GitHub credential, a clone's token and, on the proxy route, the address of the broker's proxy with its password, and a failed run keeps `$state` but never `/dev/shm`;
   the daemon of an older release tree, which `multi-task-release.sh` can run, keeps a clone's token directly in `$state` while it clones
 
-- `start_listener`, `start_dispatch [VAR=VALUE…]`
+- `start_listener`, `start_envoy_listener NAME BINARY [VAR=VALUE…]`, `start_dispatch [VAR=VALUE…]`
 
-  the Envoy listener, whose machine id is `deployment_tag` and the shell's pid, and the scratch Dispatch, each on a port the kernel chose and held until it serves, on `rig_path`, so neither finds the proof human's `gh`;
-  each `VAR=VALUE` is a setting of the run's own added to Dispatch's environment, as the multi-task proof lists its project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`
+  the pinned Envoy listener the caller built at `$work/envoy-listener` ([`lib/pinned-listener.sh`](./live-rig.md#libpinned-listenersh)), any further listener of the caller's, whose port and pid are in `port_NAME` and `NAME_pid`, and the scratch Dispatch, each on a port the kernel chose and held until it serves, on `rig_path`, so neither finds the proof human's `gh`;
+  a listener's machine id is `deployment_tag`, its name and the shell's pid;
+  each `VAR=VALUE` of `start_dispatch` is a setting of the run's own added to Dispatch's environment, as the multi-task proof lists its project in `DISPATCH_PARENT_STATUS_RULE_PROJECTS`
 
 - `start_daemon [VAR=VALUE…]`
 

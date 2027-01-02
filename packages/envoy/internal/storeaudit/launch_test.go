@@ -94,6 +94,9 @@ func (c *cluster) prepare(t testing.TB, p process) *launch {
 		return l
 	}
 	l.env["ENVOY_API_TOKEN"] = rand.Text()
+	if l.env["ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE"] == perLaunch {
+		l.env["ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE"] = token
+	}
 	for _, secret := range []string{"ENVOY_GITHUB_WEBHOOK_SECRET", "ENVOY_SLACK_SIGNING_SECRET"} {
 		if l.env[secret] == perLaunch {
 			l.env[secret] = rand.Text()
@@ -447,48 +450,44 @@ func TestAWatchEndsOneWindowAfterWhatItWaitsFor(t *testing.T) {
 
 func TestTheDispatchListenerAuditStartsOnlyAfterItsRoutesOpen(t *testing.T) {
 	t.Parallel()
-	for _, noConsumerGrant := range []bool{false, true} {
-		t.Run(fmt.Sprintf("no_consumer_grant_%t", noConsumerGrant), func(t *testing.T) {
-			var open atomic.Bool
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/healthz" {
-					w.WriteHeader(http.StatusOK)
-					return
-				}
-				if r.URL.Path == "/readyz" {
-					if open.Load() {
-						w.WriteHeader(http.StatusOK)
-					} else {
-						http.Error(w, "service starting", http.StatusServiceUnavailable)
-					}
-					return
-				}
-				http.NotFound(w, r)
-			}))
-			defer server.Close()
-			_, portText, err := net.SplitHostPort(server.Listener.Addr().String())
-			if err != nil {
-				t.Fatal(err)
+	var open atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/healthz" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		if r.URL.Path == "/readyz" {
+			if open.Load() {
+				w.WriteHeader(http.StatusOK)
+			} else {
+				http.Error(w, "service starting", http.StatusServiceUnavailable)
 			}
-			port, err := strconv.Atoi(portText)
-			if err != nil {
-				t.Fatal(err)
-			}
-			p := dispatchListenerProcess("starting-listener", noConsumerGrant)
-			l := &launch{process: p}
-			s := &started{port: port}
-			if l.serves(t, s) {
-				t.Fatal("audit counted a healthy listener whose routes were still starting as serving")
-			}
-			open.Store(true)
-			if !l.serves(t, s) {
-				t.Fatal("audit did not count the listener after its routes opened")
-			}
-			open.Store(false)
-			status, answer := s.call(t, http.MethodGet, p.ready.path, "", nil, p.ready.timeout)
-			if status != http.StatusOK {
-				t.Fatalf("ongoing audit health gained a route-readiness requirement: %d %s", status, answer)
-			}
-		})
+			return
+		}
+		http.NotFound(w, r)
+	}))
+	defer server.Close()
+	_, portText, err := net.SplitHostPort(server.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	port, err := strconv.Atoi(portText)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := dispatchListenerProcess()
+	l := &launch{process: p}
+	s := &started{port: port}
+	if l.serves(t, s) {
+		t.Fatal("audit counted a healthy listener whose routes were still starting as serving")
+	}
+	open.Store(true)
+	if !l.serves(t, s) {
+		t.Fatal("audit did not count the listener after its routes opened")
+	}
+	open.Store(false)
+	status, answer := s.call(t, http.MethodGet, p.ready.path, "", nil, p.ready.timeout)
+	if status != http.StatusOK {
+		t.Fatalf("ongoing audit health gained a route-readiness requirement: %d %s", status, answer)
 	}
 }

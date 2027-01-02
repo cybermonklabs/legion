@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-
-
-
 set -euo pipefail
 unset NATS_NKEY_SEED NATS_NKEY_SEED_FILE
 
@@ -13,10 +10,11 @@ Usage: e2e-merge-state.sh [--out <dir>] [--listener-bin <path>] [--dispatch-bin 
                           [--until <step>]
 
 Run the listener and envoy-dispatch with its merge-state reader against a NATS server, a database
-and a GitHub stand-in of the run's own, and prove that a session subscribed to a pull request's
-topics gets one conflict event per conflicting head, none for a mergeable head and none twice, and
-that one query reads the pull requests of two repositories, that no two queries come together, and
-that envoy-dispatch gives the reader's hold up when it stops.
+and a GitHub stand-in of the run's own, and prove that the listener stores for a session that follows
+a pull request's topics one conflict event per conflicting head, none for a mergeable head and none
+twice, and that one query reads the pull requests of two repositories, that no two queries come
+together, and that envoy-dispatch gives the reader's hold up when it stops. No agent runs the session:
+internal/testnats/cmd/fixturesessions keeps its list and its presence.
 
   --out <dir>             evidence directory, which must not exist or must be empty
                           (default: a new directory under TMPDIR)
@@ -134,12 +132,14 @@ listener_pid=""
 github_pid=""
 dispatch_pid=""
 session_pid=""
+mail_pid=""
 
 cleanup() {
   local rc=$1
   trap - EXIT INT TERM
   set +e
   stop_pid "$session_pid"
+  stop_pid "$mail_pid"
   stop_pid "$dispatch_pid"
   stop_pid "$github_pid"
   stop_pid "$listener_pid"
@@ -190,12 +190,10 @@ fi
 work=$(mktemp -d "${TMPDIR:-/tmp}/envoy-e2e-merge-state-work.XXXXXXXX")
 mkdir -p "$evidence/logs" "$evidence/webhooks" "$work/bin" "$work/tmp" "$work/home" "$work/web-dist"
 readonly github_requests=$evidence/github-requests.jsonl
-readonly frames_file=$evidence/session-frames.jsonl
-readonly offers_file=$evidence/session-offers.jsonl
+readonly mail_file=$evidence/session-mail.jsonl
 readonly phases_file=$evidence/phases.jsonl
 : >"$github_requests"
-: >"$frames_file"
-: >"$offers_file"
+: >"$mail_file"
 : >"$phases_file"
 note "evidence $evidence; database $database (LEGION_TEST_PG_DSN not printed)"
 pass
@@ -206,6 +204,7 @@ begin build
   [ -n "$dispatch_bin" ] || go -C "$envoy_dir" build -tags testhooks -o "$work/bin/envoy-dispatch" ./cmd/dispatch
   go -C "$envoy_dir" build $("$envoy_dir/scripts/nats-server-stamp.sh") -o "$work/bin/natsd" ./internal/testnats/cmd/natsd
   go -C "$envoy_dir" build $("$envoy_dir/scripts/nats-server-stamp.sh") -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets
+  go -C "$envoy_dir" build -o "$work/bin/fixturesessions" ./internal/testnats/cmd/fixturesessions
 } >"$evidence/logs/build.log" 2>&1 || fail "a build failed; see $evidence/logs/build.log"
 listener_bin=${listener_bin:-$work/bin/listener}
 dispatch_bin=${dispatch_bin:-$work/bin/envoy-dispatch}
@@ -223,14 +222,13 @@ start_process nats "$work/bin/natsd" -p -1 -store_dir "$work/nats-store"
 await_start nats "$nats_pid" 60 "natsd to listen" \
   report_address "$evidence/logs/nats.log" 'Listening for client connections on '
 nats_url=nats://$(report_address "$evidence/logs/nats.log" 'Listening for client connections on ')
-provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$evidence/logs/fixturebuckets.log" -ci-evidence
-note "JetStream on $nats_url, with the operator-managed buckets and Dispatch's CI streams"
+provision_fixture_buckets "$work/bin/fixturebuckets" "$nats_url" "$evidence/logs/fixturebuckets.log" -native-stores -role-stores
+note "JetStream on $nats_url, with the operator-managed buckets, the stores of the sessions and Dispatch's CI streams"
 pass
 
 begin listener
 webhook_secret=$(openssl rand -hex 16)
 envoy_token=$(openssl rand -hex 24)
-(umask 077 && printf 'Authorization: Bearer %s\n' "$envoy_token" >"$work/envoy-auth-header")
 listener_port=""
 setting_flags PATH="$PATH" HOME=/nonexistent TMPDIR="$work/tmp" \
   ENVOY_MACHINE_ID="e2e-merge-state-$$" NATS_URLS="$nats_url" ENVOY_LISTEN_HOST=127.0.0.1 \
@@ -294,25 +292,12 @@ await_start dispatch "$dispatch_pid" 30 "envoy-dispatch to start its merge-state
 note "envoy-dispatch on $dispatch_url reads merge states through $github_url as App $client_id"
 pass
 
-begin session
-start_with_settings session PATH="$PATH" HOME="$work/home" TMPDIR="$work/tmp" \
-  E2E_NATS_URL="$nats_url" E2E_SESSION_ID="$session_id" \
-  E2E_SESSION_FRAMES_FILE="$frames_file" E2E_SESSION_OFFERS_FILE="$offers_file" \
-  -- bun "$helper" session
-await_start session "$session_pid" 30 "the session to hold its delivery subject" \
-  grep -qx ready "$evidence/logs/session.log"
-subscribe_body=$(jq -nc --arg session_id "$session_id" --arg dir "$work/session" --arg topic "$topic" \
-  --arg second_topic "$second_topic" --arg epoch "e2e-merge-state-$$" \
-  '{session_id:$session_id,dir:$dir,title:"Envoy merge-state proof",topics:[$topic,$second_topic],driving:true,self_subscribed:true,delivery:{consumer:true,epoch:$epoch}}')
-register_session() {
-  curl -fsS --max-time 10 -X POST -H 'Content-Type: application/json' -H "@$work/envoy-auth-header" \
-    "$listener_url/v1/interests/subscribe" -d "$subscribe_body" >"$evidence/subscribe-$1.json" ||
-    fail "the listener refused the registration of $session_id ($1)"
-  jq -e --arg session "$session_id" \
-    '.delivery.mode == "consumer" and .delivery.subject == ("notifications.envoy.deliver." + $session)' \
-    "$evidence/subscribe-$1.json" >/dev/null ||
-    fail "the registration ($1) was not answered the session's own consumer: $(cat "$evidence/subscribe-$1.json")"
-}
+begin mail-reader
+start_with_settings mail PATH="$PATH" HOME="$work/home" TMPDIR="$work/tmp" \
+  E2E_NATS_URL="$nats_url" E2E_SESSION_ID="$session_id" E2E_SESSION_MAIL_FILE="$mail_file" \
+  -- bun "$helper" mail
+await_start mail "$mail_pid" 30 "the reader of the session's mail in the log" \
+  grep -qx ready "$evidence/logs/mail.log"
 pass
 
 last_request() { jq -s 'map(.seq) | max // 0' "$github_requests"; }
@@ -344,7 +329,7 @@ events() {
     | select($p.kind == "merge_state")
     | {seq, at_ms, subject, topic: .envelope.topic, event_id: .envelope.event_id,
        dedupe_key: .envelope.dedupe_key, repo: $p.repo, number: $p.number, head: $p.head_sha,
-       base: $p.base_ref, mergeable: $p.mergeable, confirmed_at: $p.confirmed_at}' "$frames_file"
+       base: $p.base_ref, mergeable: $p.mergeable, confirmed_at: $p.confirmed_at}' "$mail_file"
 }
 
 event_count() { events | jq -s --arg h "${1:-}" '[.[] | select($h == "" or .head == $h)] | length'; }
@@ -471,8 +456,10 @@ finish() {
 
 begin first-read
 phase_started=$SECONDS
-register_session subscribe
-until_true "$first_read_bound" "the first merge-state read of $owner/$repo#$number after the subscription" \
+start_process session "$work/bin/fixturesessions" -url "$nats_url" -session "$session_id=$topic,$second_topic"
+await_start session "$session_pid" 30 "the session to stand on NATS" \
+  grep -qx 'fixturesessions: 1 sessions stand' "$evidence/logs/session.log"
+until_true "$first_read_bound" "the first merge-state read of $owner/$repo#$number after the session followed it" \
   read_after 0 MERGEABLE "$head_one"
 first=$(reads_after 0 | jq -sc '.[0]')
 note "first read: $first"
@@ -482,7 +469,6 @@ phase first-read "read=$first"
 pass
 
 begin two-repositories
-register_session two-repositories
 together=""
 for try in 1 2 3; do
   mark=$(last_request)
@@ -503,7 +489,6 @@ phase two-repositories "tries=$together"
 pass
 
 begin mergeable-true
-register_session mergeable-true
 mark=$(last_request)
 push_base base-push-mergeable 1111111111111111111111111111111111111111 2222222222222222222222222222222222222222
 until_true "$read_bound" "a read after the base push" read_after "$mark" MERGEABLE "$head_one"
@@ -517,16 +502,15 @@ phase mergeable-true "reads=$reads" "events=0"
 pass
 
 begin base-conflict
-register_session base-conflict
 set_pull "$head_one" CONFLICTING
 mark=$(last_request)
 pushed=$(now_ms)
 push_base base-push-conflict 2222222222222222222222222222222222222222 3333333333333333333333333333333333333333
-until_true "$event_bound" "the conflict event of head ${head_one:0:7} on the session's consumer" has_event "$head_one"
+until_true "$event_bound" "the conflict event of head ${head_one:0:7} in the session's mail" has_event "$head_one"
 sleep $((publish_interval + 5))
 check_event "$head_one"
 total=$(event_count)
-[ "$total" = 1 ] || fail "the session took $total merge-state events, want 1: $(events | jq -sc .)"
+[ "$total" = 1 ] || fail "the log holds $total merge-state events for the session, want 1: $(events | jq -sc .)"
 confirmation=$(confirmed_after "$mark" "$head_one")
 read -r first last at <<<"$confirmation"
 note "push $pushed; CONFLICTING reads at +$((first - pushed)) ms and +$((last - pushed)) ms ($((last - first)) ms apart); event at +$((at - pushed)) ms"
@@ -535,7 +519,6 @@ phase base-conflict "pushed_ms=$pushed" "first_read_ms=$first" "confirming_read_
 pass
 
 begin same-head
-register_session same-head
 mark=$(last_request)
 push_base base-push-again 3333333333333333333333333333333333333333 4444444444444444444444444444444444444444
 until_true "$read_bound" "a read after the second base push" read_after "$mark" CONFLICTING "$head_one"
@@ -552,17 +535,16 @@ phase same-head "reads=$reads" "events=1"
 pass
 
 begin new-head
-register_session new-head
 set_pull "$head_two" CONFLICTING
 mark=$(last_request)
 pushed=$(now_ms)
 synchronize_head synchronize-new-head "$head_one" "$head_two"
-until_true "$event_bound" "the conflict event of head ${head_two:0:7} on the session's consumer" has_event "$head_two"
+until_true "$event_bound" "the conflict event of head ${head_two:0:7} in the session's mail" has_event "$head_two"
 sleep $((publish_interval + 5))
 check_event "$head_two"
 check_event "$head_one"
 total=$(event_count)
-[ "$total" = 2 ] || fail "the session took $total merge-state events, want 2: $(events | jq -sc .)"
+[ "$total" = 2 ] || fail "the log holds $total merge-state events for the session, want 2: $(events | jq -sc .)"
 [ "$(events | jq -rs 'map(.dedupe_key) | unique | length')" = 2 ] ||
   fail "the two heads' events share a dedupe key: $(events | jq -sc 'map(.dedupe_key)')"
 confirmation=$(confirmed_after "$mark" "$head_two")
@@ -570,28 +552,6 @@ read -r first last at <<<"$confirmation"
 note "push $pushed; CONFLICTING reads at +$((first - pushed)) ms and +$((last - pushed)) ms ($((last - first)) ms apart); event at +$((at - pushed)) ms"
 note "event: $(events | jq -sc --arg h "$head_two" 'map(select(.head == $h))[0]')"
 phase new-head "pushed_ms=$pushed" "first_read_ms=$first" "confirming_read_ms=$last" "event_ms=$at" "events=2"
-pass
-
-begin durable-consumer
-seqs=$(events | jq -rs 'map(.seq) | join(",")')
-highest=$(events | jq -s 'map(.seq) | max')
-read_exec_env
-stream_acked() {
-  local answer
-  answer=$( (exec_with_env PATH="$PATH" HOME="$work/home" TMPDIR="$work/tmp" \
-    E2E_NATS_URL="$nats_url" E2E_SESSION_ID="$session_id" E2E_SEQS="$seqs" -- bun "$helper" stream) 2>>"$evidence/logs/stream.log") || return 1
-  printf '%s\n' "$answer" >"$evidence/stream.json"
-  jq -e --argjson highest "$highest" '.consumer.ack_floor >= $highest' "$evidence/stream.json" >/dev/null
-}
-until_true 30 "the session's consumer to ack both events" stream_acked
-frame_ids=$(events | jq -sc 'map(.event_id)')
-jq -e --arg s "$session_id" --argjson ids "$frame_ids" \
-  '.consumer.name == ("s-" + $s) and .consumer.durable_name == .consumer.name
-    and (.messages | map(.envelope.event_id)) == $ids
-    and all(.messages[]; .subject == ("notifications.agent." + $s))' "$evidence/stream.json" >/dev/null ||
-  fail "the stream does not hold both events on the session's durable consumer: $(cat "$evidence/stream.json")"
-note "consumer $(jq -c .consumer "$evidence/stream.json")"
-note "stored: $(jq -c '[.messages[] | {seq, subject, msg_id}]' "$evidence/stream.json")"
 pass
 
 begin stand-in-auth

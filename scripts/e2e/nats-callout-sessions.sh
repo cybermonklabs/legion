@@ -385,11 +385,13 @@ wait_for 1200 stack_ready || refuse "dev-stack.sh was not ready within 20 minute
 rig_banner_read "$stack_log" "${DEV_STACK_BANNER[@]}" || refuse "the banner of $stack_log was not read"
 for required in AGENT_SECRETS_URL ENVOY_URL ENVOY_TOKEN NATS_URLS DEV_STACK_DIR DEV_STACK_PID \
   DEV_STACK_EXCHANGE_TOKEN_FILE DEV_STACK_POD_TOKEN_FILE DEV_STACK_REGISTRAR_TOKEN_FILE \
-  DEV_STACK_NATS_MONITOR_URL DEV_STACK_NATS_WSS_URL DEV_STACK_NATS_WSS_CA; do
+  DEV_STACK_NATS_OPERATOR_TOKEN_FILE DEV_STACK_NATS_MONITOR_URL DEV_STACK_NATS_WSS_URL DEV_STACK_NATS_WSS_CA; do
   [ -n "${!required:-}" ] || refuse "dev-stack.sh exported no $required"
 done
 stack_logs=${stack_logs:-$DEV_STACK_DIR/logs}
-command -v natsprobe >/dev/null || refuse "natsprobe is not among the stack's binaries"
+for program in envoy-admin natsprobe; do
+  command -v "$program" >/dev/null || refuse "$program is not among the stack's binaries"
+done
 
 run=$(od -An -N4 -tx1 /dev/urandom | tr -d ' \n')
 declare -A codex_session=()
@@ -474,7 +476,7 @@ omp_home=$work/omp-home
 mkdir -p "$omp_home/cwd"
 dialled omp
 jq -n --arg url "$ENVOY_URL" --arg token "$ENVOY_TOKEN" --arg nats "$dial_url" \
-  '{envoy: {url: $url, token: $token, natsUrls: [$nats]}, dispatch: {enabled: false}}' \
+  '{envoy: {url: $url, token: $token, natsUrls: [$nats], nativeNatsUrls: [$nats]}, dispatch: {enabled: false}}' \
   >"$omp_home/envoy.json"
 client_fifo omp
 (close_held_fifos && cd -- "$root/packages/pi-envoy" &&
@@ -495,7 +497,7 @@ mkdir -p "$claude_config" "$claude_state"
 told claude
 dialled claude
 jq -n --arg url "$ENVOY_URL" --arg token "$ENVOY_TOKEN" --arg nats "$dial_url" --argjson named "$told_file" \
-  '{envoy: ({enabled: true, url: $url, token: $token, natsUrls: [$nats]} + (if $named then {natsAuth: "broker"} else {} end)),
+  '{envoy: ({enabled: true, url: $url, token: $token, natsUrls: [$nats], nativeNatsUrls: [$nats]} + (if $named then {natsAuth: "broker"} else {} end)),
     dispatch: {enabled: false}}' >"$claude_config/envoy.json"
 printf '%s\n' "${broker_env[@]}" "${dial_env[@]}" >"$work/claude.env"
 client_fifo claude
@@ -524,7 +526,7 @@ else
   mkdir -p "$omp_home/home/.config/legion" "$omp_home/home/.omp" "$omp_home/cwd" "$omp_home/sessions" "$omp_home/tmp"
   dialled omp
   jq -n --arg url "$ENVOY_URL" --arg token "$ENVOY_TOKEN" --arg nats "$dial_url" \
-    '{envoy: {url: $url, token: $token, natsUrls: [$nats]}, dispatch: {enabled: false}}' \
+    '{envoy: {url: $url, token: $token, natsUrls: [$nats], nativeNatsUrls: [$nats]}, dispatch: {enabled: false}}' \
     >"$omp_home/home/.config/legion/envoy.json"
   [ ! -d "$natives" ] || ln -sfT "$natives" "$omp_home/home/.omp/natives"
   mkfifo "$omp_home/stdin"
@@ -557,7 +559,7 @@ else
   told claude
   dialled claude
   jq -n --arg url "$ENVOY_URL" --arg token "$ENVOY_TOKEN" --arg nats "$dial_url" --argjson named "$told_file" \
-    '{envoy: ({enabled: true, url: $url, token: $token, natsUrls: [$nats]} + (if $named then {natsAuth: "broker"} else {} end)),
+    '{envoy: ({enabled: true, url: $url, token: $token, natsUrls: [$nats], nativeNatsUrls: [$nats]} + (if $named then {natsAuth: "broker"} else {} end)),
       dispatch: {enabled: false}}' >"$claude_home/config/envoy.json"
   jq -n --arg bun "$host_bin/bun" --arg entry "$claude_plugin/dist/envoy-channel.js" \
     --arg data "$claude_home/config/envoy-plugin-data" \
@@ -685,21 +687,22 @@ not_received() {
   fi
 }
 
-consumer() {
-  curl -sf --max-time 10 "$DEV_STACK_NATS_MONITOR_URL/jsz?accounts=true&streams=true&consumers=true" |
-    jq -c --arg c "s-$1" 'first(.account_details[]?.stream_detail[]?.consumer_detail[]? | select(.name == $c)) // empty'
+mkdir -p "$work/probe-home"
+handled=0
+newest=0
+read_mailbox() {
+  local numbers
+  env -i PATH="$PATH" HOME="$work/probe-home" envoy-admin session report "$1" --servers "$NATS_URLS" \
+    --token-file "$DEV_STACK_NATS_OPERATOR_TOKEN_FILE" >"$work/mailbox-report" 2>&1 || return 1
+  numbers=$(awk -v session="$1" '
+    $1 == "unread:" && /record|list|mailboxes/ { unread = 1; exit }
+    $1 == "mailbox:" { own = $2 == session; if (own) newest = $4 }
+    own && $1 == "place:" { place = $2 }
+    END { if (unread) exit 1; print place + 0, newest + 0 }' "$work/mailbox-report") || return 1
+  read -r handled newest <<<"$numbers"
 }
-delivered_through() {
-  local state
-  state=$(consumer "$1") || true
-  jq -r '.delivered.stream_seq // 0' <<<"${state:-{\}}"
-}
-acked_past() {
-  local state
-  state=$(consumer "$1") && [ -n "$state" ] || return 1
-  jq -er --argjson floor "$2" \
-    'select(.delivered.stream_seq > $floor and .ack_floor.stream_seq >= .delivered.stream_seq and .num_ack_pending == 0) | .delivered.stream_seq' \
-    <<<"$state"
+handled_past() {
+  read_mailbox "$1" && [ "$handled" -gt "$2" ] && [ "$handled" -ge "$newest" ]
 }
 
 send_to() {
@@ -712,9 +715,8 @@ send_to() {
 }
 
 message_each() {
-  local step=$1 label session marker code floor sequence acked
+  local step=$1 label session marker code floor was_handled
   local -A unready=()
-  [ "$hosts" = real ] || send omp '{"op":"heartbeat"}'
   if [[ $step = receives || $step = receives-after-switch ]]; then
     for label in omp claude "${codex_labels[@]}"; do
       wait_for 60 session_ready "$(session_of "$label")" || unready[$label]=1
@@ -732,25 +734,29 @@ message_each() {
       continue
     fi
     marker="nats-callout-sessions $step $label $run"
-    floor=$(delivered_through "$session")
-    code=$(send_to "$session" "$marker" "$step-$label-send")
-    acked=false
-    if [[ $code == 2* ]] && wait_for 45 acked_past "$session" "$floor" >/dev/null; then
-      acked=true
+    if ! wait_for 15 read_mailbox "$session"; then
+      failed "$step ($label)" "the read service gave no report of the mailbox of $session: $(head -c 300 "$work/mailbox-report")"
+      look_at_dial "$label" "$session" "$step"
+      continue
     fi
+    floor=$handled
+    code=$(send_to "$session" "$marker" "$step-$label-send")
+    was_handled=false
+    if [[ $code == 2* ]] && wait_for 45 handled_past "$session" "$floor"; then
+      was_handled=true
+    fi
+    cp "$work/mailbox-report" "$evidence/answers/$step-$label-mailbox.txt"
     look_at_dial "$label" "$session" "$step"
-    consumer "$session" >"$evidence/answers/$step-$label-consumer.json" || true
-    if [ "$acked" = true ]; then
-      sequence=$(acked_past "$session" "$floor")
+    if [ "$was_handled" = true ]; then
       if ! admitted_as "$session"; then
-        failed "$step ($label)" "s-$session acked stream sequence $sequence, but the hub lists no connection admitted as session/$session"
+        failed "$step ($label)" "$session handled its mail through number $handled, but the hub lists no connection admitted as session/$session"
       elif ! wait_for 15 received "$label" "$marker"; then
-        failed "$step ($label)" "s-$session acked stream sequence $sequence, but $(not_received "$label" "$marker")"
+        failed "$step ($label)" "$session handled its mail through number $handled, but $(not_received "$label" "$marker")"
       else
-        pass "$step ($label): s-$session acked stream sequence $sequence, admitted as session/$session"
+        pass "$step ($label): $session handled its mail through number $handled, admitted as session/$session"
       fi
     elif received "$label" "$marker"; then
-      failed "$step ($label)" "not acked: the host shows the message, but s-$session acked nothing past stream sequence $floor within 45 s"
+      failed "$step ($label)" "not handled: the host shows the message, but $session handled nothing past number $floor of its mailbox within 45 s"
     elif admitted_as "$session"; then
       failed "$step ($label)" "admitted as session/$session, but the message (send answered $code) did not arrive"
     else
@@ -794,7 +800,10 @@ message_each_while_away() {
   local step=sent-while-away label session marker code times
   local -A away=() floors=() codes=()
   for label in omp claude "${codex_labels[@]}"; do
-    floors[$label]=$(delivered_through "$(session_of "$label")")
+    session=$(session_of "$label")
+    wait_for 15 read_mailbox "$session" ||
+      refuse "the read service gave no report of the mailbox of $session: $(head -c 300 "$work/mailbox-report")"
+    floors[$label]=$handled
   done
   signal_clients STOP || refuse "the children of a client's process could not be read, so a plugin may still run"
   restart natsd USR1
@@ -814,8 +823,8 @@ message_each_while_away() {
       failed "$step ($label)" "the hub listed a connection admitted as session/$session when the message was sent (send answered $code)"
     elif [[ $code != 2* ]]; then
       failed "$step ($label)" "the send answered $code while the session was away"
-    elif ! wait_for 60 acked_past "$session" "${floors[$label]}" >/dev/null; then
-      failed "$step ($label)" "s-$session acked nothing past stream sequence ${floors[$label]} within 60 s of the session's return"
+    elif ! wait_for 60 handled_past "$session" "${floors[$label]}"; then
+      failed "$step ($label)" "$session handled nothing past number ${floors[$label]} of its mailbox within 60 s of the session's return"
     else
       look_at_dial "$label" "$session" "$step"
       times_received "$label" "$marker"
@@ -909,24 +918,23 @@ probe() {
   printf '%s\n' "$probe_out" >>"$evidence/answers/probe.txt"
 }
 probe_served() {
-  local own=notifications.envoy.deliver.$1 served
+  local own=agentstream.$1.control served
   probe "$1" --subscribe "$own" --wait 0s
   served=$(printf '%s\n' "$probe_out" | sed -n 's/^served //p' | head -n1)
   { [ "$probe_rc" -eq 0 ] && [ "$served" = "$own" ]; } ||
     printf 'the probe as %s was not served its own channel %s (exit %s): %s' "$1" "$own" "$probe_rc" "$(head -c 300 <<<"$probe_out")"
 }
 probe_refused() {
-  local other=notifications.envoy.deliver.$2 refusal
+  local other=agentstream.$2.control refusal
   probe "$1" --subscribe "$other" --wait 2s
   refusal=$(printf '%s\n' "$probe_out" | sed -n 's/^refused: //p' | head -n1)
   { [ "$probe_rc" -eq 3 ] && [ "$refusal" = "Permissions Violation for Subscription to \"$other\"" ]; } ||
     printf 'the probe as %s was not refused %s by name (exit %s): %s' "$1" "$other" "$probe_rc" "$probe_out"
 }
-mkdir -p "$work/probe-home"
 why=$(probe_served "$omp_session")
 [ -n "$why" ] || why=$(probe_refused "$omp_session" "$claude_session")
 if [ -z "$why" ]; then
-  pass "probe-refused-other-session: served notifications.envoy.deliver.$omp_session, refused: Permissions Violation for Subscription to \"notifications.envoy.deliver.$claude_session\""
+  pass "probe-refused-other-session: served agentstream.$omp_session.control, refused: Permissions Violation for Subscription to \"agentstream.$claude_session.control\""
 else
   failed probe-refused-other-session "$why (${BASH_SOURCE[0]##*/}:$LINENO)"
 fi
@@ -938,7 +946,7 @@ for label in "${codex_labels[@]}"; do
   probe_in=""
   [ -n "$why" ] || why=$(probe_refused "$omp_session" "$codex")
   if [ -z "$why" ]; then
-    pass "probe-refused-other-session ($label): in its plugin server's environment, served notifications.envoy.deliver.$codex and refused the Oh My Pi session's; the Oh My Pi session refused notifications.envoy.deliver.$codex"
+    pass "probe-refused-other-session ($label): in its plugin server's environment, served agentstream.$codex.control and refused the Oh My Pi session's; the Oh My Pi session refused agentstream.$codex.control"
   else
     failed "probe-refused-other-session ($label)" "$why"
   fi

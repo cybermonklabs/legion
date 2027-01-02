@@ -5,9 +5,9 @@
 # must fail: TestParseNATSServicesReadsBothKindsOfTheReadServiceForOneAccount
 --- a/packages/envoy/internal/cipher/config/nats_services.go
 +++ b/packages/envoy/internal/cipher/config/nats_services.go
-@@ -106,7 +106,7 @@
- 	if s.Kind == NATSOperator {
- 		return user == natscred.ServiceUser || user == natscred.HoldCensusUser || natslayout.IsOperatorUser(user)
+@@ -148,7 +148,7 @@
+ 	case NATSJSRead:
+ 		return slices.Contains(s.Users(), user)
  	}
 -	return user == s.User()
 +	return user == s.User() || user == natscred.CatchupStoreUser || user == natscred.CatchupAnswerUser

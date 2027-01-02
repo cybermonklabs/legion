@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log"
 	"math"
@@ -66,6 +67,17 @@ func writeJSONFile(path string, v any, mode os.FileMode, lg *log.Logger) {
 	if err != nil {
 		lg.Printf("write %s: %v", path, err)
 	}
+}
+
+func readJSONFile(path string, v any) error {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	if err := json.Unmarshal(b, v); err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	return nil
 }
 
 const metaMode os.FileMode = 0o600

@@ -19,8 +19,6 @@ const (
 	// CatchupOldMail is where a replica hands a question for old mail to the one that reads it. Its last two tokens are
 	// those of the session's call.
 	CatchupOldMail = native.CatchupPrefix + oldMailVerb + ".service.*.*"
-	// CatchupMoveEnds is where the move tool asks for the end of a session's list.
-	CatchupMoveEnds = native.CatchupMoveEndPrefix + "*"
 	// CatchupQueue keeps each non-heartbeat request on one replica.
 	CatchupQueue = "envoy-catchup"
 	// CatchupStoreInbox is separate from every session and operator reply address.
@@ -31,8 +29,6 @@ const (
 	CatchupAnswerInbox = ReplyRoot + "._catchup_answer"
 	// CatchupOperatorInbox is the inbox prefix of the operator's requests to the read service, which answers nowhere else.
 	CatchupOperatorInbox = OperatorInbox + "." + catchupReplyToken
-	// CatchupSessionMoveInbox is the inbox prefix of the move tool's requests to the read service, which answers it nowhere else.
-	CatchupSessionMoveInbox = SessionMoveInbox + "." + catchupReplyToken
 )
 
 // CatchupOperatorCalls are the subjects on which the operator asks the read service.
@@ -44,8 +40,8 @@ func CatchupOperatorCalls() []string {
 // old mail its state, its reset, its next copies and the move of its lead, never its making or its end.
 // Of the CI events it reads one by the number that a reference in the log names, and nothing else of their store.
 // It looks through the log with pull consumers of the twelve names that are kept for it, and of no other name.
-// A request of its can name a barrier key as the reply, the reach that Edge describes: the server stores
-// only its own answer there, and the barrier's reader refuses that.
+// A request of its can name a barrier key as the reply, and the server stores its own answer there and
+// nothing else, which the barrier's reader refuses.
 func CatchupStore() Permissions {
 	const oldMail = native.MailboxStream + "." + topology.CatchupOldMailDurable
 	publish := []string{
@@ -76,8 +72,8 @@ func CatchupStore() Permissions {
 	})
 }
 
-// CatchupAnswer cannot publish into a store. It answers sessions, the operator and the move tool on their dedicated
-// prefixes alone, and its own replicas ask each other for old mail.
+// CatchupAnswer cannot publish into a store. It answers sessions and the operator on their dedicated prefixes
+// alone, and its own replicas ask each other for old mail.
 // It holds LoginSubject because a session's mail goes out only while the service knows when this login ends.
 func CatchupAnswer() Permissions {
 	subscribe := []string{CatchupHeartbeats, CatchupHeartbeats + " " + CatchupQueue, CatchupOldMail}
@@ -87,9 +83,8 @@ func CatchupAnswer() Permissions {
 	for _, call := range CatchupOperatorCalls() {
 		subscribe = append(subscribe, call+" "+CatchupQueue)
 	}
-	subscribe = append(subscribe, CatchupMoveEnds+" "+CatchupQueue)
 	return built(Permissions{
-		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>", CatchupOperatorInbox + ".>", CatchupSessionMoveInbox + ".>", LoginSubject, CatchupOldMail, CatchupAnswerInbox + ".>"},
+		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>", CatchupOperatorInbox + ".>", LoginSubject, CatchupOldMail, CatchupAnswerInbox + ".>"},
 		Subscribe: append(subscribe, CatchupAnswerInbox+".>"),
 	})
 }

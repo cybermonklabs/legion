@@ -22,7 +22,7 @@ func TestALogInstalledForATestStopsAtItsEndAndPutsThePreviousLogBack(t *testing.
 	t.Run("inner", func(t *testing.T) {
 		synctest.Test(t, func(t *testing.T) {
 			inner = eventlinetest.Install(t, eventline.Dispatch, "inner", time.Millisecond)
-			eventline.NewSessionStart("ses_inner").Write()
+			eventline.NewRoleSend(eventline.ViaPublish, "role-a", eventline.CallerSession, "ses_inner").Write()
 			time.Sleep(time.Millisecond)
 			synctest.Wait()
 			if entries := inner.Entries(t); len(entries) < 3 {
@@ -31,16 +31,16 @@ func TestALogInstalledForATestStopsAtItsEndAndPutsThePreviousLogBack(t *testing.
 		})
 	})
 	ended := inner.Entries(t)
-	eventline.NewSessionStart("ses_outer").Write()
+	eventline.NewRoleSend(eventline.ViaPublish, "role-a", eventline.CallerSession, "ses_outer").Write()
 	if after := inner.Entries(t); len(after) != len(ended) {
 		t.Errorf("after its test the inner Log wrote %v; want nothing more", after[len(ended):])
 	}
 	entries := outer.Entries(t)
-	if len(entries) != 2 || entries[0]["event"] != "envoy.mark" || entries[1]["session"] != "ses_outer" || entries[1]["line"] != 2.0 {
+	if len(entries) != 2 || entries[0]["event"] != "envoy.mark" || entries[1]["caller"] != "ses_outer" || entries[1]["line"] != 2.0 {
 		t.Fatalf("the outer Log wrote %v; want its mark, then the line written after the inner test, as line 2", entries)
 	}
 	for _, entry := range ended {
-		if entry["replica"] != "inner" || entry["session"] == "ses_outer" {
+		if entry["replica"] != "inner" || entry["caller"] == "ses_outer" {
 			t.Errorf("the inner Log wrote %v; want only its own lines", entry)
 		}
 	}

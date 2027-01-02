@@ -27,7 +27,7 @@ func TestMain(m *testing.M) {
 }
 
 func TestActualNestedModelCommand(t *testing.T) {
-	const modelID = "role-epoch"
+	const modelID = "revocation"
 	start := os.Getenv("LEGION_TEST_CHECKOUT")
 	if start == "" {
 		if os.Getenv("TEST_SRCDIR") != "" {
@@ -85,7 +85,7 @@ func TestActualNestedModelCommand(t *testing.T) {
 		t.Fatalf("actual nested command: %+v", out)
 	}
 	var selected []selection.Leg
-	if err := json.Unmarshal([]byte(out.Text), &selected); err != nil || !slices.ContainsFunc(selected, func(leg selection.Leg) bool { return leg.ID == modelID }) {
+	if err := json.Unmarshal([]byte(out.Text), &selected); err != nil || !slices.ContainsFunc(selected, func(leg selection.Leg) bool { return leg.Model == modelID }) {
 		t.Fatalf("nested selection result: %s (%v)", out.Text, err)
 	}
 }

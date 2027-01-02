@@ -177,23 +177,24 @@ test("a release whose fixturebuckets makes no CI stream runs without them, and s
 });
 
 for (const copies of ["on", ""]) {
-  test(`the listener ${copies ? "copies" : "does not copy"} CI deliveries where the CI streams are ${copies ? "" : "not "}made`, () => {
+  test(`the release's listener ${copies ? "copies" : "does not copy"} CI deliveries where the CI streams are ${copies ? "" : "not "}made`, () => {
     const work = scratch();
     writeFileSync(join(work, "github-webhook-secret"), "s3cret");
     const run = bash(`${rigStubs}
-work=${work} ci_copies=${copies} implement_app_id=5341240 review_app_id=
-start_listener() { printf '%s=%s\\n' ENVOY_WEBHOOKS "$ENVOY_WEBHOOKS" ENVOY_GITHUB_WEBHOOK_SECRET "$ENVOY_GITHUB_WEBHOOK_SECRET" ENVOY_REVIEWER_APP_ID "$ENVOY_REVIEWER_APP_ID" ENVOY_GITHUB_CI_COPIES "\${ENVOY_GITHUB_CI_COPIES-unset}"; }
-${functions("start_proof_listener")}
-start_proof_listener`);
+work=${work} ci_copies=${copies} implement_app_id=5341240 review_app_id= port_github_listener=3100
+await_start() { printf 'await %s\\n' "$1" "\${@: -1}"; }
+start_envoy_listener() { github_listener_pid=1; printf '%s=%s\\n' listener "$*" ENVOY_WEBHOOKS "$ENVOY_WEBHOOKS" ENVOY_GITHUB_WEBHOOK_SECRET "$ENVOY_GITHUB_WEBHOOK_SECRET" ENVOY_REVIEWER_APP_ID "$ENVOY_REVIEWER_APP_ID" ENVOY_GITHUB_CI_COPIES "\${ENVOY_GITHUB_CI_COPIES-unset}"; }
+${functions("start_github_listener")}
+start_github_listener`);
     expect(run).toEqual({
-      out: `ENVOY_WEBHOOKS=github\nENVOY_GITHUB_WEBHOOK_SECRET=s3cret\nENVOY_REVIEWER_APP_ID=5341240\nENVOY_GITHUB_CI_COPIES=${copies || "unset"}\n`,
+      out: `listener=github_listener ${work}/github-listener\nENVOY_WEBHOOKS=github\nENVOY_GITHUB_WEBHOOK_SECRET=s3cret\nENVOY_REVIEWER_APP_ID=5341240\nENVOY_GITHUB_CI_COPIES=${copies || "unset"}\nawait github_listener\nawait http://127.0.0.1:3100\n`,
       err: "",
       status: 0,
     });
   });
 }
 
-test("the relay posts the run's pull requests and checks to its listener, and a stopped relay ends the run", () => {
+test("the relay posts the run's pull requests and checks to the release's listener, and a stopped relay ends the run", () => {
   const work = scratch();
   mkdirSync(join(work, "logs"));
   writeFileSync(
@@ -206,7 +207,7 @@ exit 3
   );
   chmodSync(join(work, "bun"), 0o755);
   const run = bash(`${rigStubs}
-work=${work} evidence=${work} repo=sjawhar/legion-smoke project=MT7 port_listener=3100 bun_bin=${work}/bun root=/checkout
+work=${work} evidence=${work} repo=sjawhar/legion-smoke project=MT7 port_github_listener=3100 bun_bin=${work}/bun root=/checkout
 ${functions("start_proof_relay")}
 start_proof_relay
 wait "$relay_pid" || :

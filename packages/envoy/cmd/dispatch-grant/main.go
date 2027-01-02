@@ -10,13 +10,12 @@
 // (natsgrant.ParseProgramRecords), so the first record is a copy of this document. The second form writes
 // listener-grant.json: an object with one grant of that shape for each kind of BROKER_NATS_SERVICES
 // entry that is a listener's (natsgrant.ListenerEntry), by the kind's name in the entry:
-// dispatch-listener, for the listener beside envoy-dispatch, edge-listener, listener and
-// webhook-listener.
+// dispatch-listener, for the listener beside envoy-dispatch, listener and webhook-listener.
 //
 // Fixed values stand in for what differs from one deployment to the next, so two releases' documents
 // differ only where their grants do. The machine id is dispatch in dispatch-grant.json and
-// example-listener in listener-grant.json, and the edge listener serves the one project EXAMPLE. The
-// context id in a role service subject is a digest of these values.
+// example-listener in listener-grant.json. The context id in a role service subject is a digest of these
+// values.
 //
 // Neither document holds the denies that the auth service adds as it issues a grant.
 package main
@@ -37,7 +36,6 @@ import (
 const (
 	machineID         = natsgrant.DispatchRecordMachineID
 	listenerMachineID = "example-listener"
-	edgeProject       = "EXAMPLE"
 )
 
 type grantDocument struct {
@@ -88,7 +86,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 }
 
 func renderDispatch() ([]byte, error) {
-	grant, err := natsgrant.ListenerEntry(natsgrant.KindDispatch, machineID, natslayout.StoreAccountWords(), true, nil)
+	grant, err := natsgrant.ListenerEntry(natsgrant.KindDispatch, machineID, natslayout.StoreAccountWords(), true)
 	if err != nil {
 		return nil, err
 	}
@@ -97,12 +95,8 @@ func renderDispatch() ([]byte, error) {
 
 func renderListeners() ([]byte, error) {
 	documents := map[string]grantDocument{}
-	for _, kind := range []string{natsgrant.KindDispatchListener, natsgrant.KindListener, natsgrant.KindWebhookListener, natsgrant.KindEdgeListener} {
-		var projects []string
-		if kind == natsgrant.KindEdgeListener {
-			projects = []string{edgeProject}
-		}
-		grant, err := natsgrant.ListenerEntry(kind, listenerMachineID, natslayout.StoreAccountWords(), projects == nil, projects)
+	for _, kind := range []string{natsgrant.KindDispatchListener, natsgrant.KindListener, natsgrant.KindWebhookListener} {
+		grant, err := natsgrant.ListenerEntry(kind, listenerMachineID, natslayout.StoreAccountWords(), true)
 		if err != nil {
 			return nil, err
 		}

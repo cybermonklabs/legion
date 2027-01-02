@@ -1,15 +1,15 @@
-# nats-presence-listeners-read-service-writer: the read service may write the key by which the listeners show that they run.
+# nats-presence-listeners-read-service-writer: the read service may write the key by which earlier listeners showed that they ran.
 # package: ./natsgrant/
 # must fail: TestEarlyFamilyExports
 # must fail: TestLoginLevelRecordNewest
 --- a/packages/envoy/natsgrant/families.go
 +++ b/packages/envoy/natsgrant/families.go
-@@ -127,7 +127,7 @@
+@@ -144,7 +144,7 @@
  		family(native.RoleMailboxPrefix+"*.hold.barrier", writerHeldOperator, writerStoreOperator),
- 		sessionListenerWritten(kvSubjects+native.PresenceBucket+".>", append([]string{writerCatchupStore, writerHeldOperator, writerStoreOperator}, edge...)...),
+ 		family(kvSubjects+native.PresenceBucket+".>", writerCatchupStore, writerHeldOperator, writerStoreOperator),
  		family(kvSubjects+native.PresenceBucket+"."+native.ReadServiceKey, writerCatchupStore, writerHeldOperator, writerStoreOperator),
--		sessionListenerWritten(kvSubjects+native.PresenceBucket+"._listeners", append([]string{writerHeldOperator, writerStoreOperator}, edge...)...),
-+		sessionListenerWritten(kvSubjects+native.PresenceBucket+"._listeners", append([]string{writerCatchupStore, writerHeldOperator, writerStoreOperator}, edge...)...),
- 		sessionListenerWritten(levelFourWaitingItems, writerHeldOperator, writerStoreOperator),
+-		family(kvSubjects+native.PresenceBucket+"._listeners", writerHeldOperator, writerStoreOperator),
++		family(kvSubjects+native.PresenceBucket+"._listeners", writerCatchupStore, writerHeldOperator, writerStoreOperator),
+ 		family(levelFourWaitingItems, writerHeldOperator, writerStoreOperator),
  		family(kvSubjects+"envoy_session_records.>", writerCatchupStore, writerHeldOperator, writerStoreOperator),
  		family(kvSubjects+native.FanoutBucket+".>", writerFanout, writerHeldOperator, writerStoreOperator, operatorBuilder(OperatorPhasePrepare), operatorBuilder(OperatorPhaseReleased)),

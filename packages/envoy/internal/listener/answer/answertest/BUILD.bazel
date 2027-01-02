@@ -1,0 +1,10 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "answertest",
+    testonly = True,
+    srcs = ["answertest.go"],
+    importpath = "github.com/sjawhar/envoy/internal/listener/answer/answertest",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = ["//packages/envoy/internal/listener/answer"],
+)

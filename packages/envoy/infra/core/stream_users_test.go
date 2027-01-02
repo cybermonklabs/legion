@@ -50,9 +50,9 @@ func realGrants(t *testing.T) []core.User {
 		return grantedUser(t, name, core.WithProtectedConsumerDenies(grant, protected, owner))
 	}
 	return []core.User{
-		user("example-listener", core.KindListenerHost, "example-hub", natsgrant.SessionListenerOwner("example-hub")),
-		user("example-dispatch-user", core.KindDispatch, "example-dispatch", natsgrant.DispatchOwner("example-dispatch")),
-		user("example-host", core.KindHost, "example-host-a", natsgrant.ListenerPairOwner("example-host-a")),
+		user("example-listener", core.KindListenerHost, "example-hub", natsgrant.SessionListenerOwner()),
+		user("example-dispatch-user", core.KindDispatch, "example-dispatch", natsgrant.DispatchOwner()),
+		user("example-host", core.KindHost, "example-host-a", natsgrant.ConsumerOwner{}),
 		sessions(user("example-session-user", core.KindSession, "", natsgrant.ConsumerOwner{})),
 		user("example-daemon-user", core.KindDaemon, "", natsgrant.DaemonOwner()),
 	}
@@ -139,9 +139,11 @@ func TestNoRenderedStaticUserCreatesOrChangesAStream(t *testing.T) {
 	for _, user := range grants {
 		require.ElementsMatch(t, user.Publish.Deny, rules[user.Name].Deny, "%s's denies changed as its stream calls were taken out", user.Name)
 	}
-	require.Contains(t, rules["example-listener"].Deny, "$JS.API.CONSUMER.DELETE.ENVOY_NOTIFICATIONS.delivery-events")
+	require.Contains(t, rules["example-listener"].Deny, "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.delivery-events")
 	users := renderedPublish(t, text)
-	require.Equal(t, natsgrant.ForCallout(natsgrant.ListenerHost("example-hub", natslayout.StoreAccountWords())).Publish, users["example-listener"],
+	listener, err := natsgrant.ListenerEntry(natsgrant.KindListener, "example-hub", natslayout.StoreAccountWords(), true)
+	require.NoError(t, err)
+	require.Equal(t, natsgrant.ForCallout(listener).Publish, users["example-listener"],
 		"the listener's rendered list beside a callout is not its grant less its stream calls")
 	require.Equal(t, []string{"$SYS._INBOX.>"}, users["example-auth"], "the auth service's own user was changed")
 }
@@ -226,11 +228,13 @@ func TestTheAuthServicesUserIsRefusedAWiderGrantWhileStreamsAreOperatorMade(t *t
 func TestTheStaticGrantSetsAreUnchanged(t *testing.T) {
 	t.Parallel()
 	grants := realGrants(t)
+	listener, err := natsgrant.ListenerEntry(natsgrant.KindListener, "example-hub", natslayout.StoreAccountWords(), true)
+	require.NoError(t, err)
 	static := core.Authorization{Users: grants, NoAuthUser: "example-session-user"}
 	text, err := static.Render(hubHeader)
 	require.NoError(t, err)
 	want := renderedPublishRules(t, text)
-	require.Equal(t, natsgrant.ListenerHost("example-hub", natslayout.StoreAccountWords()).Publish, want["example-listener"].Allow, "a static listener was narrowed with no callout")
+	require.Equal(t, listener.Publish, want["example-listener"].Allow, "a static listener was narrowed with no callout")
 
 	beside := withCallout()
 	beside.Users = append(slices.Clone(grants), authService())
@@ -238,7 +242,7 @@ func TestTheStaticGrantSetsAreUnchanged(t *testing.T) {
 	text, err = beside.Render(hubHeader)
 	require.NoError(t, err)
 	got := renderedPublishRules(t, text)
-	require.Equal(t, natsgrant.ListenerHost("example-hub", natslayout.StoreAccountWords()).Publish, got["example-listener"].Allow,
+	require.Equal(t, listener.Publish, got["example-listener"].Allow,
 		"a static listener beside a callout was narrowed with streamsOperatorMade unset")
 	want["example-auth"] = *authService().Publish
 	require.Equal(t, want, got, "a static user beside a callout renders other rules than without one, with streamsOperatorMade unset")
@@ -267,8 +271,8 @@ func TestTheFileAndTheLoginDenyTheSameWhereTheOperatorMakesTheStreams(t *testing
 		owner      natsgrant.ConsumerOwner
 		loginAlone []string
 	}{
-		{core.KindListener, config.NATSListener, "example-hub", natsgrant.SessionListenerOwner("example-hub"), nil},
-		{core.KindDispatch, config.NATSDispatch, "example-dispatch", natsgrant.DispatchOwner("example-dispatch"),
+		{core.KindListener, config.NATSListener, "example-hub", natsgrant.SessionListenerOwner(), nil},
+		{core.KindDispatch, config.NATSDispatch, "example-dispatch", natsgrant.DispatchOwner(),
 			[]string{"$KV.envoy_private_projects.hold.barrier", "$KV.envoy_private_projects.hold.barrier.*"}},
 	} {
 		t.Run(string(row.service), func(t *testing.T) {

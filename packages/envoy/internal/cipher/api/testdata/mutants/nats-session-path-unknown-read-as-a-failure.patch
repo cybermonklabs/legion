@@ -4,8 +4,8 @@
 --- a/packages/envoy/internal/cipher/api/handlers_session_path.go
 +++ b/packages/envoy/internal/cipher/api/handlers_session_path.go
 @@ -319,7 +319,7 @@
- 		return
  	}
+ 	paths := s.deps.SessionPaths
  	state, err := paths.Store.Read(r.Context(), session)
 -	if err != nil {
 +	if err != nil || state.Path == sessionpath.StoredUnknown {

@@ -7,7 +7,6 @@ import (
 	"slices"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/nativeclient"
@@ -17,7 +16,7 @@ const topicPrefix = "notifications.team.envoy-probe."
 
 const (
 	// TopicFollowed and TopicMissing say whether the session of NativeSessionSetting follows its own
-	// topic on the mail path that it is on, and TopicRefused that the read service refuses it.
+	// topic, and TopicRefused that the read service refuses it.
 	TopicFollowed = "followed"
 	TopicMissing  = "missing"
 	TopicRefused  = "refused"
@@ -27,8 +26,8 @@ const (
 // to a project. The code of every other gap is the read service's own word.
 const GapProject = "project"
 
-func (n *nativeSession) saysTopics(mailPath string, topics []string, refusal string) {
-	l := line{Event: "topics", Session: n.id, Topic: n.topic, Topics: slices.Sorted(slices.Values(topics)), MailPath: mailPath, Result: TopicMissing, Code: refusal}
+func (n *nativeSession) saysTopics(topics []string, refusal string) {
+	l := line{Event: "topics", Session: n.id, Topic: n.topic, Topics: slices.Sorted(slices.Values(topics)), Result: TopicMissing, Code: refusal}
 	switch {
 	case slices.Contains(topics, n.topic):
 		l.Result = TopicFollowed
@@ -37,7 +36,7 @@ func (n *nativeSession) saysTopics(mailPath string, topics []string, refusal str
 	}
 	n.mu.Lock()
 	defer n.mu.Unlock()
-	said := fmt.Sprint(l.MailPath, l.Result, l.Code, l.Topics)
+	said := fmt.Sprint(l.Result, l.Code, l.Topics)
 	if n.over || said == n.topicsSaid {
 		return
 	}
@@ -56,17 +55,12 @@ func (m *nativeMail) Give(_ context.Context, item nativeclient.Item, answer func
 	case item.RecordOnly:
 		answer(nativeclient.Never)
 	case mail.Message != nil:
-		m.n.receives(frame{data: []byte(mail.Message.Mail.Body), mailPath: MailPathNative, reply: func(word string) error {
-			if word == bus.RelayReplyDone {
-				answer(nativeclient.Handled)
-			}
-			return nil
-		}})
+		m.n.receives(frame{data: []byte(mail.Message.Mail.Body), done: func() { answer(nativeclient.Handled) }})
 	case mail.Gap != nil:
 		m.saysGap(mail.Gap.Gap)
 		answer(nativeclient.Handled)
 	case mail.Unreadable != nil:
-		m.n.out.write(line{Event: "unreadable", Session: m.n.id, MailPath: MailPathNative, ID: mail.Unreadable.MessageID, At: new(m.n.clock.Now())})
+		m.n.out.write(line{Event: "unreadable", Session: m.n.id, ID: mail.Unreadable.MessageID, At: new(m.n.clock.Now())})
 		answer(nativeclient.Handled)
 	}
 	return nil
@@ -81,7 +75,7 @@ func (m *nativeMail) saysGap(gap native.SessionMailPageGap) {
 }
 
 func (m *nativeMail) saysMissing(l line, since, until time.Time) {
-	l.Event, l.Session, l.MailPath, l.At = "gap", m.n.id, MailPathNative, new(m.n.clock.Now())
+	l.Event, l.Session, l.At = "gap", m.n.id, new(m.n.clock.Now())
 	if !since.IsZero() {
 		l.Since = new(since.UTC())
 	}
@@ -96,9 +90,9 @@ func (m *nativeMail) Tell(word nativeclient.Word) {
 	case nativeclient.WordRightsWanted:
 		m.n.client.Wake()
 	case nativeclient.WordMailStill, nativeclient.WordCallRefused:
-		m.n.log.Warn("envoy-probe: the third session gets no mail on the native path now", "session", m.n.id, "word", word.Kind, "reason", word.Reason)
+		m.n.log.Warn("envoy-probe: the session on the native path gets no mail now", "session", m.n.id, "word", word.Kind, "reason", word.Reason)
 	case nativeclient.WordMailMoves:
-		m.n.log.Info("envoy-probe: the third session gets its mail on the native path again", "session", m.n.id)
+		m.n.log.Info("envoy-probe: the session on the native path gets its mail again", "session", m.n.id)
 	}
 }
 
@@ -112,13 +106,13 @@ func (m *nativeMail) Save(_ context.Context, news nativeclient.SessionNews, stor
 	}
 	isOurs := func(r nativeclient.TopicRefusal) bool { return r.Topic == m.n.topic }
 	if i := slices.IndexFunc(news.Refused, isOurs); i >= 0 {
-		m.n.saysTopics(MailPathNative, nil, news.Refused[i].Reason)
+		m.n.saysTopics(nil, news.Refused[i].Reason)
 		return
 	}
 	if news.List == nil {
 		return
 	}
-	m.n.saysTopics(MailPathNative, news.List.Topics, "")
+	m.n.saysTopics(news.List.Topics, "")
 	if !slices.Contains(news.List.Topics, m.n.topic) && !m.asksTopic {
 		m.asksTopic = true
 		m.n.change(nativeclient.TopicChange{ID: id.New(), Topic: m.n.topic})
@@ -139,21 +133,16 @@ func (n *nativeSession) change(change nativeclient.TopicChange) {
 	}
 }
 
-func (n *nativeSession) handlesPaths(ctx context.Context) {
+func (n *nativeSession) followsOffer(ctx context.Context) {
 	defer close(n.ended)
-	leave := func() {}
-	onListener := false
 	for ctx.Err() == nil {
 		n.mu.Lock()
 		offer := n.offer
 		n.mu.Unlock()
-		switch {
-		case offer == offerWithheld && !onListener:
+		switch offer {
+		case offerWithheld:
 			n.stop()
-			leave, onListener = n.goesToListener(ctx), true
-		case offer == offerMade:
-			leave()
-			leave, onListener = func() {}, false
+		case offerMade:
 			n.start()
 		}
 		select {
@@ -164,24 +153,7 @@ func (n *nativeSession) handlesPaths(ctx context.Context) {
 	n.mu.Lock()
 	n.over = true
 	n.mu.Unlock()
-	leave()
 	n.stop()
-}
-
-func (n *nativeSession) goesToListener(ctx context.Context) (leave func()) {
-	n.mu.Lock()
-	n.topicsSaid = ""
-	n.mu.Unlock()
-	stay, cancel := context.WithCancel(ctx)
-	left := make(chan struct{})
-	go func() {
-		defer close(left)
-		n.listens(stay)
-	}()
-	return func() {
-		cancel()
-		<-left
-	}
 }
 
 func (n *nativeSession) start() {
@@ -199,7 +171,7 @@ func (n *nativeSession) start() {
 		n.say(NativeLost, codeSignIn, err.Error())
 		return
 	}
-	n.session = session
+	n.session, n.topicsSaid = session, ""
 }
 
 func (n *nativeSession) stop() {

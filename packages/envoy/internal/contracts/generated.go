@@ -101,15 +101,8 @@ func ControllerRoleToken(project string) string {
 	return "legion-" + project + "-controller"
 }
 
-// MessageNotSentPrefix opens the error of the 503 POST /v1/messages/send and POST
-// /v1/messages/publish answer for a message the listener never published: one the bus refused
-// before it sent anything, because the deployed stream does not capture a topic this build stores
-// (bus.ErrSubjectNotDeployed), a send whose lookup of its idempotency_key's message id got no
-// answer, and one refused because the listener is at the end of its stop. Nothing was stored, and
-// the same message may be sent again: after a refused topic once the stream captures it, after a
-// stop once a listener runs. Generated from MESSAGE_NOT_SENT_PREFIX in packages/contracts, which
-// envoy-client's transport reads to tell this answer from a 5xx after which the message may have
-// been stored, so the listener and the client cannot word it apart.
+// MessageNotSentPrefix opens the error of a 503 that says that this send stored nothing, so the same
+// message may be sent again. Generated from MESSAGE_NOT_SENT_PREFIX in packages/contracts.
 const MessageNotSentPrefix = "envoy: the message was not sent, and may be sent again later"
 
 // DeliveryDuplicateWindow is how long a repeated delivery is recognised as a duplicate, by the
@@ -1174,11 +1167,10 @@ const ListenerCallTimeout = 5000 * time.Millisecond
 const ListenerCallRetryDelay = 250 * time.Millisecond
 const ListenerCallAttempts = 2
 
-// BusUnansweredPrefix opens the error of the 503 the listener answers when its message bus did not
-// answer a request, except a send whose lookup of its idempotency_key's message id got no answer,
-// which published nothing and opens with MessageNotSentPrefix. Generated from
-// BUS_UNANSWERED_PREFIX in packages/contracts, which envoy-client's isBusUnanswered reads, so the
-// words the listener writes and the words a client tells that answer by cannot drift apart.
+// BusUnansweredPrefix opens the error of a 503 that says that the message bus did not answer, so nobody
+// knows whether the request was carried out. A send that certainly stored nothing opens with
+// MessageNotSentPrefix, and a send whose earlier attempt is still being stored has a prefix of its own.
+// Generated from BUS_UNANSWERED_PREFIX in packages/contracts.
 const BusUnansweredPrefix = "envoy: the message bus did not answer"
 
 // DispatchLoginHeader is the request header a page puts on every write it makes, naming the login

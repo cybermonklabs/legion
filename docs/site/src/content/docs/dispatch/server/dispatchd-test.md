@@ -16,7 +16,7 @@ The production build also refuses `DISPATCH_RERANKER=reverse`, the test reranker
 `dispatchd-test settings` prints the table `envoy-dispatch settings` prints and then the end-to-end tests' settings, each with its default and its one line ([`settings_testhooks.go`](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/cmd/dispatch/settings_testhooks.go)).
 The [configuration reference](/legion/dispatch/reference/configuration/) is generated from `envoy-dispatch settings`, so it lists the production build's settings alone.
 
-`scripts/e2e/envoy-session-delivery.sh --serve` and the browser suite's `run-server.sh` pass `DISPATCH_TEST_RUM_INTAKE_ORIGIN`, the loopback origin of a test's RUM capture, to the `dispatchd-test` they start.
+The browser suite's `run-server.sh` passes `DISPATCH_TEST_RUM_INTAKE_ORIGIN`, the loopback origin of a test's RUM capture, to the `dispatchd-test` that it starts.
 
 ## The test hooks
 

@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "container.go",
         "cutproxy.go",
+        "endinglogins.go",
         "inprocess.go",
         "leakcheck.go",
         "nats.go",
@@ -20,10 +21,13 @@ go_library(
         "//packages/daemon/internal/rolefile",
         "//packages/daemon/internal/testport",
         "//packages/daemon/internal/testwait",
+        "//packages/envoy/natscred",
+        "//packages/envoy/natsgrant",
         "//packages/envoy/natsversion",
         "//packages/envoy/testnatsinprocess",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
+        "@com_github_nats_io_nats_server_v2//server",
         "@org_golang_x_sys//unix",
     ],
 )

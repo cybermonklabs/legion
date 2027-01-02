@@ -54,15 +54,6 @@ Two kinds of row keep an exact count.
   The carve-out would end only where that behaviour can be seen through an effect that does not itself move with delivery timing.
   There is no such effect today, those two lines included.
 
-- `TestTheListenerAnswersTheRepeatOfAnAnsweredMessage` (`packages/envoy/cmd/listener/relay_answered_test.go`) is of the second kind: its claim is that the listener answers the one repeat of a message with one acknowledgement.
-  It sets the consumer's acknowledgement window to 5 s.
-  The whole test took 5.39 s on a build machine with 8 processors, beside the other tests of its rule, so all that is not the one window took about 0.4 s.
-
-- `TestAMessageOnAProjectAgentSubjectIsHandedOver` (`packages/envoy/cmd/listener/project_agent_subject_test.go`) is of the first kind: its two rows that hand mail to a connected session count one receipt of each message.
-  The window is `bus.SessionConsumerAckWait`, 60 s.
-  The relay's own wait for a receipt, 3 s, never ends there, because that wait reads a clock that the test never moves.
-  In five runs on a build machine with 16 processors, each of the two rows took 0.50 s or less, with its server's start and every acknowledgement in it.
-
 - Two tests of a reader whose connection breaks are of the first kind: `TestAReaderHandlesOneMessageAtATimeHoweverOftenItsConnectionBreaks` and `TestAMessageThatArrivedBeforeTheBreakIsHandledOnceAtItsFirstDelivery` (`packages/daemon/internal/intake/one_open_pull_test.go`).
   Each sets the consumer's acknowledgement window to one minute.
   With the race detector on a build machine with 8 processors, the longest of 200 runs of the first took 1.73 s, and the longest of 3,000 runs of the second took 0.36 s, so no message of theirs falls due.

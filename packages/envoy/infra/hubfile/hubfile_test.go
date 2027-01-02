@@ -413,8 +413,7 @@ func TestAHubThatCannotBeReadAgainIsNotPassedOver(t *testing.T) {
 	require.ErrorContains(t, err, hubPath+" is not here")
 }
 
-// The legacy-subjects gate gives the same name to the same text, and its test holds the same line. The
-// name can stand in the file's own entry, because the hash leaves the entry out.
+// The name can stand in the file's own entry, because the hash leaves the entry out.
 func TestANameHoldsTheHashOfTheTextWithoutItsEntry(t *testing.T) {
 	t.Parallel()
 	file := fileOf(t, `server_metadata: {"envoy-login-level": "1"}`+"\n", newNatsConf)

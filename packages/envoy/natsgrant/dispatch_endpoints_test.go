@@ -17,11 +17,7 @@ func endpointSubject(t *testing.T, endpoint, machineID string) string {
 	return subject
 }
 
-// The endpoints act for whoever reaches them, on any session. So the Dispatch grant of a machine alone
-// sends that machine's requests. That grant and the DispatchListener grant of the machine take them, in
-// the endpoints' queue group alone, since a plain subscription would take a second copy of each
-// request, and those two alone publish the answers.
-func TestDispatchsGrantReachesOnlyItsOwnServiceSubjects(t *testing.T) {
+func TestDispatchAsksItsOwnEndpointsAndTheListenerBesideItServesThem(t *testing.T) {
 	t.Parallel()
 	machines := []string{"example-host-a", "example-dispatch", "example-hub", "host.example"}
 	grants := grantTable(t)
@@ -31,8 +27,7 @@ func TestDispatchsGrantReachesOnlyItsOwnServiceSubjects(t *testing.T) {
 		for _, machine := range machines {
 			t.Run(name+"/"+machine, func(t *testing.T) {
 				t.Parallel()
-				asks := name == "Dispatch("+machine+")"
-				serves := asks || name == "DispatchListener("+machine+")"
+				asks, serves := name == "Dispatch("+machine+")", name == "DispatchListener("+machine+")"
 				only := func(held bool, entry string) []string {
 					if held {
 						return []string{entry}

@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -15,24 +14,6 @@ import (
 
 func TestEachOperationRefusesWhatNamesNoOneKeyBeforeAnyRequest(t *testing.T) {
 	ctx := context.Background()
-	ended := time.Now()
-	for name, conditions := range map[string]presence.StopConditions{
-		"an instance id that claims none":     {ClientInstanceID: "a1", InstanceMissing: true, Revision: 4, EndedAt: ended},
-		"no instance id and no claim of none": {Revision: 4, EndedAt: ended},
-		"no revision":                         {ClientInstanceID: "a1", EndedAt: ended},
-		"no moment the process ended":         {ClientInstanceID: "a1", Revision: 4},
-	} {
-		t.Run("StopIf with "+name, func(t *testing.T) {
-			_, err := presence.StopIf(ctx, nil, "ses_a", conditions)
-			var refused *presence.Refused
-			require.ErrorAs(t, err, &refused)
-		})
-	}
-	t.Run("StopIf of a session id with a dot", func(t *testing.T) {
-		_, err := presence.StopIf(ctx, nil, "ses.a", presence.StopConditions{ClientInstanceID: "a1", Revision: 4, EndedAt: ended})
-		var refused *presence.Refused
-		require.ErrorAs(t, err, &refused)
-	})
 	t.Run("ReadSession of a session id with a wildcard", func(t *testing.T) {
 		_, err := presence.ReadSession(ctx, nil, "ses_*")
 		var refused *presence.Refused

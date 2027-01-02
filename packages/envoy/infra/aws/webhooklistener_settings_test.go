@@ -101,7 +101,6 @@ func TestWebhookListenerConstructSharesListenerStreamSettings(t *testing.T) {
 	in := listenerInputs(t, fromUpstream)
 	in["notificationsRetention"] = property.New("interest")
 	in["streamMaxBytes"] = property.New(float64(67108864))
-	in["consumerNames"] = property.New("fresh")
 	in["natsReplicas"] = property.New(float64(3))
 	m, _, err := construct(t, webhookListenerType, "example-listener", in, false)
 	require.NoError(t, err)
@@ -113,7 +112,6 @@ func TestWebhookListenerConstructSharesListenerStreamSettings(t *testing.T) {
 	require.NoError(t, err)
 	require.True(t, settings.InterestRetention)
 	require.EqualValues(t, 67108864, settings.StreamMaxBytes)
-	require.Equal(t, "fresh", string(settings.ConsumerNames))
 	require.Equal(t, 3, settings.NATSReplicas)
 
 	delete(in, "streamMaxBytes")

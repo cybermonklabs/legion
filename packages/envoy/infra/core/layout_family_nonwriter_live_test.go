@@ -32,7 +32,7 @@ var rigStaticIdentities = map[string][]string{
 	rigListenerHost: {reviewed.IdentityListener},
 	rigHost:         nil,
 	rigWebhook:      {reviewed.IdentityWebhookListener},
-	rigDispatch:     {reviewed.IdentityDispatchListener, reviewed.IdentityDispatchOutbox},
+	rigDispatch:     {reviewed.IdentityDispatchOutbox},
 	rigDaemon:       {reviewed.IdentityDaemon},
 	rigSessions:     nil,
 }
@@ -40,9 +40,8 @@ var rigStaticIdentities = map[string][]string{
 var calloutIdentities = map[string][]string{
 	natsgrant.KindListener:         {reviewed.IdentityListener},
 	natsgrant.KindWebhookListener:  {reviewed.IdentityWebhookListener},
-	natsgrant.KindDispatch:         {reviewed.IdentityDispatchListener, reviewed.IdentityDispatchOutbox},
+	natsgrant.KindDispatch:         {reviewed.IdentityDispatchOutbox},
 	natsgrant.KindDispatchListener: {reviewed.IdentityDispatchListener},
-	natsgrant.KindEdgeListener:     {reviewed.IdentityEdgeListener},
 	natsgrant.KindDaemon:           {reviewed.IdentityDaemon},
 	natsgrant.KindOperator:         {reviewed.IdentityOperator},
 }
@@ -77,8 +76,6 @@ func calloutGrant(t *testing.T, kind string) natsgrant.Permissions {
 		grant = natsgrant.OSSVFindConsumers()
 	case natsgrant.KindTopology:
 		grant = natsgrant.Topology()
-	case natsgrant.KindEdgeListener:
-		grant, err = natsgrant.Edge(rigEdge, []string{"P1"})
 	case natsgrant.KindOperator:
 		grant = natsgrant.Operator(natsgrant.OperatorPhaseReleased)
 	case natsgrant.KindAuditRead:

@@ -22,6 +22,7 @@ _MERGE_TESTS = {
     "dispatch_api": "TestDispatchsAPIMakesNoStore",
     "dispatch_api_start": "TestDispatchsAPIMakesNoStoreOnTheStartHub",
     "dispatch_listener": "TestTheListenerBesideDispatchMakesNoStore",
+    "dispatch_listener_start": "TestTheListenerBesideDispatchMakesNoStoreOnTheStartHub",
     "dispatch_worker": "TestDispatchsWorkerMakesNoStore",
     "dispatch_worker_start": "TestDispatchsWorkerMakesNoStoreOnTheStartHub",
     "webhook_listener": "TestTheWebhookListenerMakesNoStore",

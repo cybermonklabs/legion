@@ -12,7 +12,6 @@ import (
 	"io"
 	"maps"
 	"net"
-	"net/http"
 	"slices"
 	"strings"
 	"sync"
@@ -354,13 +353,8 @@ func TestAHeldSignInsLoginEndsInTime(t *testing.T) {
 			read := reads.hold("session_paths", "for share")
 			awaitEndOfSecond(t)
 			signing := p.signInMeanwhile(token)
-			process := testwait.Receive(t, "the sign-in to read the path", read.process)
-			status, answer := s.askOf(t, s.brokers[1-process], p.name, pathAsked{Transfer: moveID(sessions), From: "legacy", To: "native"})
-			text, _ := answer["from_path_ends"].(string)
-			fromPathEnds, err := time.Parse(time.RFC3339Nano, text)
-			if status != http.StatusOK || err != nil {
-				t.Fatalf("the change of %s = %d %v, want 200 with from_path_ends (%v)", p.name, status, answer, err)
-			}
+			testwait.Receive(t, "the sign-in to read the path", read.process)
+			fromPathEnds := s.change(t, p.name, pathAsked{Transfer: moveID(sessions), From: "legacy", To: "native"}).Change.FromPathEnds
 			awaitTime(t, fromPathEnds.Add(-life).Truncate(time.Second).Add(time.Second))
 			close(read.goOn)
 			in := testwait.Receive(t, "the end of the held sign-in", signing)

@@ -122,10 +122,7 @@ func (p *routedPair) drained(t *testing.T, burst int64) bool {
 // If this test fails because it is brittle, delete it.
 func TestClusteredNatsHubRoutesKeepTheirPingBesideACallout(t *testing.T) {
 	keys := newLiveHubKeys(t)
-	args := withoutTailnet(liveHubArgs(keys))
-	args.Users = append(args.Users, authServiceUser())
-	args.AuthCallout = authCallout()
-	r := renderClusteredHubArgs(t, keys, args)
+	r := renderClusteredHubArgs(t, keys, withoutTailnet(liveHubArgs(keys)))
 	dir := t.TempDir()
 	config := filepath.Join(dir, "nats.conf")
 	require.NoError(t, os.WriteFile(config, []byte(r.natsConf), 0o600))

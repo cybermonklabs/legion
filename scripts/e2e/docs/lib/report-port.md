@@ -1,6 +1,6 @@
 # lib/report-port.sh
 
-The read of the port a process that bound port 0 itself reported in its log (`nats-server -p -1`, a Bun fake, `kubectl port-forward :<port>`), which [`lib/rig.sh`](./rig.md#librigsh) and `envoy-session-delivery.sh` share.
+The read of the port a process that bound port 0 itself reported in its log (`nats-server -p -1`, a Bun fake, `kubectl port-forward :<port>`), which [`lib/rig.sh`](./rig.md#librigsh) and `lib/daemon-go-job-run.sh` share.
 Sourced, never run; it needs nothing of its caller's.
 
 ```sh

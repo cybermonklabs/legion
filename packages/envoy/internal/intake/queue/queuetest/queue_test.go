@@ -809,7 +809,7 @@ func (w blockedDiagnostic) Write(p []byte) (int, error) {
 }
 
 func TestConfirmedPubSubPublishDoesNotWaitForDiagnostic(t *testing.T) {
-	_, restore := eventline.InstallForTest(eventline.IntakeReceiver, "publish-test", io.Discard, eventline.AwaitRolesHeld())
+	_, restore := eventline.InstallForTest(eventline.IntakeReceiver, "publish-test", io.Discard, eventline.MarkEvery(time.Hour))
 	t.Cleanup(restore)
 	writes := make(chan string, 1)
 	release := make(chan struct{})

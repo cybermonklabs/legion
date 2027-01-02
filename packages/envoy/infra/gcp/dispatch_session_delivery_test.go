@@ -51,12 +51,6 @@ func TestTheComponentRendersTheSessionDelivery(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "on", listenerEnv(t, m)["ENVOY_DISPATCH_ENDPOINTS"])
 		require.NotContains(t, appEnv(t, m), "ENVOY_DISPATCH_ENDPOINTS")
-
-		args = dispatchArgs()
-		args.DispatchEndpoints = true
-		_, err = gcp.ResolveDispatch(args)
-		requireInputError(t, err, "dispatchEndpoints")
-		require.ErrorContains(t, err, "needs natsAudience")
 	})
 
 	t.Run("refuses another value", func(t *testing.T) {

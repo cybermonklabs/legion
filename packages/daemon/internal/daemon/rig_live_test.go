@@ -69,12 +69,10 @@ type rigOptions struct {
 	script              string
 	model               rigModel
 	dispatch            bool
-	listenerBinary      string
 	listenerEnv         []string
 	dispatchTokenFile   string
 	listenerPublishDeny []string
 	supervising         func(sup *supervisor, apply func(ctx context.Context, source, eventID string, fact intake.Fact) (intake.Result, error))
-	headListener        bool
 	project             string
 	dispatchBinary      string
 	dispatchGitHub      string
@@ -132,12 +130,7 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 	}
 	grants := readRigGrants(t, os.Getenv(rigGrantsEnv))
 	grants.Listener.Publish.Deny = append(grants.Listener.Publish.Deny, opts.listenerPublishDeny...)
-	listenerBinary, listenerRevision := opts.listenerBinary, ""
-	if opts.headListener {
-		listenerBinary, listenerRevision = rigHeadListener(t)
-	} else if listenerBinary == "" {
-		listenerBinary, listenerRevision = testenvoy.PinnedBinary(t), testenvoy.PinnedRevision
-	}
+	listenerBinary := testenvoy.PinnedBinary(t)
 	r := &rig{opts: opts, built: &built{}, root: t}
 	work := newRigWork(t)
 	stateDir := filepath.Join(work, "state")
@@ -185,9 +178,6 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 		r.cfg.EnvoyTokenFile = filepath.Join(t.TempDir(), "envoy-token")
 		writeProofFile(t, r.cfg.EnvoyTokenFile, r.listenerToken)
 	} else {
-		if opts.headListener || opts.listenerBinary != "" {
-			r.nats.provisionCopiedBuckets()
-		}
 		r.listener = testenvoy.Start(t, listenerBinary, r.nats.url, testenvoy.Options{
 			MachineID: grants.Machine, NATSSeedFile: r.nats.listenerSeedFile, SessionAge: rigSessionAge,
 			Env: opts.listenerEnv,
@@ -257,15 +247,9 @@ func startRig(t *testing.T, opts rigOptions) *rig {
 			rigLeaveOutEnv, rigLeaveOutListener, r.listenerURL)
 	} else {
 		health := r.listenerHealth()
-		if opts.headListener {
-			r.note("the listener built from checkout revision %s at %s: %v, session_max_age %v", listenerRevision, r.listenerURL, health["status"], health["session_max_age"])
-		} else if opts.listenerBinary != "" {
-			r.note("the listener supplied by the proof at %s: %v, session_max_age %v", r.listenerURL, health["status"], health["session_max_age"])
-		} else {
-			r.note("the listener: %s (%s) at %s: %v, session_max_age %v, its NATS user holding core.ListenerHostPermissions(%s) of %s (%s)",
-				testenvoy.PinnedRelease, testenvoy.PinnedRevision, r.listenerURL, health["status"], health["session_max_age"],
-				grants.Machine, testenvoy.PinnedGrantsRelease, grants.Revision)
-		}
+		r.note("the listener: %s (%s) at %s: %v, session_max_age %v, its NATS user holding core.ListenerHostPermissions(%s) of %s (%s)",
+			testenvoy.PinnedRelease, testenvoy.PinnedRevision, r.listenerURL, health["status"], health["session_max_age"],
+			grants.Machine, testenvoy.PinnedGrantsRelease, grants.Revision)
 	}
 	r.note("nats-server on %s, /connz on %s:%d, sessions admitted with no credential as members (core.SessionPermissions)",
 		r.nats.url, r.nats.host, r.nats.monitorPort)

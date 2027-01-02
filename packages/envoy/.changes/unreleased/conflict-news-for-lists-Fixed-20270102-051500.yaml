@@ -1,0 +1,10 @@
+kind: Fixed
+body: |-
+  A session on the new message path hears of a merge conflict on a pull request that it follows. The
+  listener looked only in the interest bucket, which has no row for such a session, so it got no copy.
+  It now also reads the session lists in the log. A session that stands in both gets one copy. While the
+  lists cannot be read, the sessions of the interest bucket still get the news, and the others get it
+  once the lists can be read.
+time: 2027-01-02T05:15:00Z
+custom:
+  Issue: conflict-news-for-lists

@@ -327,11 +327,11 @@ Manager Secret Version Adder (`roles/secretmanager.secretVersionAdder`).
 ### What a mounted seed shows
 
 Every pod of this module that mounts an nkey user seed as a file runs `seed-stat` first: the
-session listener of `gcp:ClusteredNatsHub` with a seed, and the app and the listener of
-`gcp:Dispatch` without `natsAudience`. A pod in the token mode mounts no seed and runs none.
+session listener of `gcp:ClusteredNatsHub` with a seed, and the app of `gcp:Dispatch` with
+`natsSeedSecret`. A pod in the token mode mounts no seed and runs none.
 `seed-stat` is an init container that runs once, to its end, before the pod's other containers,
 the app's Cloud SQL Auth Proxy sidecar included. It takes from the container that reads the seed
-(`listener`, `envoy-dispatch` or `envoy-listener`) its image, by the digest the component deploys,
+(`listener` or `envoy-dispatch`) its image, by the digest the component deploys,
 its `resources` and its `securityContext` where it has one, so it runs as that reader's uid and
 groups and adds no image of its own. It mounts the seed's volume alone, read-only, where the
 reader mounts it, and sets no environment, probe or `restartPolicy`.

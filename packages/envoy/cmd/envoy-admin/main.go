@@ -21,8 +21,7 @@ import (
 
 type openHub func(sessionmail.Hub) (*sessionmail.Client, error)
 
-const usage = `usage: envoy-admin session <report|give-again|set-place|move> <session> [flags]
-"envoy-admin session move --help" says what move takes. The others take:
+const usage = `usage: envoy-admin session <report|give-again|set-place> <session> [flags]
   --servers <urls>      The hub's NATS URLs, comma-separated (required).
   --token-file <path>   The operator's platform identity token (required).
   give-again also takes:
@@ -58,10 +57,8 @@ func run(ctx context.Context, args []string, open openHub, stdout, stderr io.Wri
 	}
 	switch args[1] {
 	case "report", "give-again", "set-place":
-	case "move":
-		return move(ctx, args[2:], stdout, stderr)
 	default:
-		return wrong("name report, give-again, set-place or move")
+		return wrong("name report, give-again or set-place")
 	}
 	action := args[1]
 	args = args[2:]
@@ -108,7 +105,7 @@ func run(ctx context.Context, args []string, open openHub, stdout, stderr io.Wri
 	if servers == "" || hub.TokenFile == "" {
 		return wrong("--servers and --token-file are required")
 	}
-	if hub.Servers, why = hubServers("--servers", servers); why != "" {
+	if hub.Servers, why = hubServers(servers); why != "" {
 		return wrong(why)
 	}
 	failed := func(err error) int {
@@ -185,13 +182,13 @@ func namedSession(flags *flag.FlagSet, session string) (named, why string) {
 	return session, ""
 }
 
-func hubServers(flag, servers string) (named []string, why string) {
+func hubServers(servers string) (named []string, why string) {
 	if strings.ContainsAny(servers, "@?") {
-		return nil, flag + " must hold no credential and no query; --token-file names the token"
+		return nil, "--servers must hold no credential and no query; --token-file names the token"
 	}
 	named, _, why = natsurl.Check(strings.Split(servers, ","))
 	if why != "" || !sessionmail.NamesHub(named) {
-		return nil, flag + " must name the hub's hosts as nats, tls, ws or wss URLs"
+		return nil, "--servers must name the hub's hosts as nats, tls, ws or wss URLs"
 	}
 	return named, ""
 }

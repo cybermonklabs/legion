@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bodybudget"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/listener/startup"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -81,14 +82,14 @@ func serveWebhook(t *testing.T, readTimeout time.Duration, handlers map[string]h
 	if err != nil {
 		t.Fatal(err)
 	}
-	gate := newStartingGate("webhook", logging.NewWithWriter("test", io.Discard))
+	gate := startup.NewGate("webhook", logging.NewWithWriter("test", io.Discard))
 	routes := http.NewServeMux()
 	mux := http.NewServeMux()
 	for path, handler := range handlers {
 		routes.Handle(path, handler)
 		mux.Handle(path, gate)
 	}
-	gate.open(routes)
+	gate.Open(routes)
 	server := newHTTPServer(mux, readTimeout)
 	go func() { _ = server.Serve(ln) }()
 	t.Cleanup(func() { _ = server.Close() })

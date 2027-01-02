@@ -2,16 +2,11 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 
 # keep
 _QUERY_FILE_PARTS = {
-    "linequery_deliveries_test": ["TestTheQueryFilesOfDeliveries"],
     "linequery_durable_acks_and_webhooks_test": ["TestTheQueryFilesOfDurableAcksAndWebhooks"],
-    "linequery_fanout_absent_population_test": ["TestTheFanOutNumbersOfAbsentPopulation"],
-    "linequery_fanout_histogram_and_notices_test": ["TestTheFanOutNumbersOfHistogramAndNotices"],
     "linequery_jetstream_api_errors_test": ["TestTheQueryFilesOfJetStreamAPIErrors"],
     "linequery_lines_test": ["TestTheQueryFilesOfLines"],
     "linequery_recipients_test": ["TestTheQueryFilesOfRecipients"],
     "linequery_roles_test": ["TestTheQueryFilesOfRoles"],
-    "linequery_session_ends_test": ["TestTheQueryFilesOfSessionEnds"],
-    "linequery_sessions_test": ["TestTheQueryFilesOfSessions"],
 }
 
 go_library(
@@ -31,8 +26,6 @@ go_test(
     name = "linequery_test",
     size = "small",
     srcs = [
-        "fanout_absent_test.go",
-        "fanout_recipients_test.go",
         "gaps_test.go",
         "queries_helpers_test.go",
         "queries_test.go",
@@ -48,10 +41,7 @@ go_test(
     ],
     env = {"DUCKDB": "$(rlocationpath //bazel/tools:duckdb)"},  # keep
     shards = 1,  # keep
-    deps = [
-        ":linequery",
-        "//packages/envoy/internal/bus",
-    ],
+    deps = [":linequery"],
 )
 
 # keep

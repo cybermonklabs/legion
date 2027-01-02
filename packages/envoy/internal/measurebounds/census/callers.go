@@ -76,7 +76,6 @@ var leftAlone = []struct{ pkg, function, reason string }{
 	{"internal/bus", "contextRequests.*", "the stream ensure's requests at a reconnect (requestsUnder), R3's own: they end at the run's context and at the hang guard"},
 	{"internal/bus", "Client.HandoverSuccessors", ownRead},
 	{"loadtest/...", "*", "a load test, which builds its JetStream contexts outside JetStreamOn: no listener's or relay's request"},
-	{"internal/testnats/cmd/refillrig", "*", "a test rig, which builds its JetStream contexts outside JetStreamOn: no listener's or relay's request"},
 	{"testnatsstream", "*", "a test fixture, which provisions the stream for a test and closes its client before it returns: no listener's or relay's request"},
 }
 

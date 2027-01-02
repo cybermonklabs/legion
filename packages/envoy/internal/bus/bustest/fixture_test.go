@@ -7,7 +7,6 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -23,7 +22,7 @@ func TestTheFixtureMarkerFollowsEveryBucket(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	buckets := bus.CopiedBuckets()
+	buckets := Buckets()
 	entered := make(chan string, len(buckets))
 	release := make(chan struct{})
 	defer close(release)
@@ -83,7 +82,7 @@ func TestARefusedFixtureJoinsItsOtherBucketOpensWithoutAMarker(t *testing.T) {
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	buckets := bus.CopiedBuckets()
+	buckets := Buckets()
 	first := errors.New("first bucket refused")
 	second := errors.New("second bucket refused")
 	finished := make(chan string, len(buckets))

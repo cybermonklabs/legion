@@ -142,10 +142,10 @@ func TestListSessionsNamesEachLiveSessionAndNoStoppedOne(t *testing.T) {
 	store("ses_empty_status", nil, natsgo.Header{"Status": []string{"503"}})
 
 	r.write(t, "ses_stopped", "process-1")
-	r.stop(t, "ses_stopped", "process-1")
+	r.end(t, "ses_stopped", "process-1")
 	store("ses_expired", nil, natsgo.Header{jetstream.MarkerReasonHeader: []string{"MaxAge"}})
 	r.write(t, "ses_half_stopped", "process-1")
-	r.stop(t, "ses_half_stopped", "process-1")
+	r.end(t, "ses_half_stopped", "process-1")
 	r.write(t, "ses_half_stopped", "process-2")
 	for _, key := range []string{"ses_odd.YR", "ses~odd._"} {
 		_, err := r.js.Publish(ctx, "$KV."+native.PresenceBucket+"."+key, value("ses_odd"))

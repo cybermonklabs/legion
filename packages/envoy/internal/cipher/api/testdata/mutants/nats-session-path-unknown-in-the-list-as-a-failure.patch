@@ -3,10 +3,18 @@
 # must fail: TestTheChangedSessionsComeInPages
 --- a/packages/envoy/internal/cipher/api/handlers_session_path.go
 +++ b/packages/envoy/internal/cipher/api/handlers_session_path.go
-@@ -365,7 +365,7 @@
+@@ -6,6 +6,7 @@
+ 	"fmt"
+ 	"net/http"
+ 	"net/url"
++	"slices"
+ 	"time"
+ 
+ 	"github.com/sjawhar/envoy/internal/cipher/exchange"
+@@ -361,7 +362,7 @@
  		return
  	}
- 	page, next, err := paths.Store.ChangedSince(r.Context(), since, after, changedSessionsPage)
+ 	page, next, err := s.deps.SessionPaths.Store.ChangedSince(r.Context(), since, after, changedSessionsPage)
 -	if err != nil {
 +	if err != nil || slices.ContainsFunc(page, func(c sessionpath.SessionChange) bool { return c.Path == sessionpath.StoredUnknown }) {
  		refusePathUnread(w, "read the sessions whose path changed", err)

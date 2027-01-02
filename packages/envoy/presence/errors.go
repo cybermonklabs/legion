@@ -1,7 +1,6 @@
 package presence
 
 import (
-	"context"
 	"errors"
 	"fmt"
 
@@ -56,13 +55,4 @@ func writeFailure(op string, err error) error {
 		return &Outage{Op: op, Err: err}
 	}
 	return &Refused{Op: op, Err: err}
-}
-
-func deleteFailure(ctx context.Context, op string, err error, readStream func(context.Context) error) error {
-	if errors.Is(err, nats.ErrNoResponders) {
-		if streamErr := readStream(ctx); errors.Is(streamErr, jetstream.ErrStreamNotFound) {
-			return &Refused{Op: op, Err: fmt.Errorf("%w: the bucket's stream is gone: %w", err, streamErr)}
-		}
-	}
-	return writeFailure(op, err)
 }

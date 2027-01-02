@@ -17,15 +17,9 @@ import (
 
 const ownReplySubject = "envoy.test.own_reply.asked"
 
-var ownReplyAsks = map[string]func(context.Context, *Client) error{
-	"a read of the records of moves": func(ctx context.Context, client *Client) error {
-		_, err := TransferReads(client).Requests.RequestWithContext(ctx, ownReplySubject, []byte("late"))
-		return err
-	},
-	"a read of the records of moves on the own inbox": func(ctx context.Context, client *Client) error {
-		_, err := TransferReadsOnOwnInbox(client).Requests.RequestWithContext(ctx, ownReplySubject, []byte("late"))
-		return err
-	},
+func askLate(ctx context.Context, client *Client) error {
+	_, err := TransferReads(client).Requests.RequestWithContext(ctx, ownReplySubject, []byte("late"))
+	return err
 }
 
 func watchOwnReplySends(t *testing.T, url string) *nats.Subscription {
@@ -66,10 +60,8 @@ func TestARequestWhoseCallerHasGivenUpIsNotSent(t *testing.T) {
 	ended, cancel := context.WithCancel(context.Background())
 	cancel()
 	for range 20 {
-		for name, ask := range ownReplyAsks {
-			if err := ask(ended, client); !errors.Is(err, context.Canceled) {
-				t.Fatalf("%s under a context that has ended = %v, want context.Canceled", name, err)
-			}
+		if err := askLate(ended, client); !errors.Is(err, context.Canceled) {
+			t.Fatalf("a read under a context that has ended = %v, want context.Canceled", err)
 		}
 	}
 	requireNoOwnReplySend(t, asked, client)
@@ -84,7 +76,7 @@ func TestARequestThatWaitedForTheConnectionPastItsCallerIsNotSent(t *testing.T) 
 	looked := &lookedContext{Context: ctx, looked: make(chan struct{})}
 	ended := make(chan error, 1)
 	go func() {
-		_, err := askOnce(looked, client.Connection(), TransferReplyPrefix, &nats.Msg{Subject: ownReplySubject, Data: []byte("late")})
+		_, err := askOnce(looked, client.Connection(), &nats.Msg{Subject: ownReplySubject, Data: []byte("late")})
 		ended <- err
 	}()
 	testwait.Receive(t, "the request's first look at its context", looked.looked)
@@ -127,23 +119,21 @@ func TestARequestOnItsOwnReplyEndsWithItsContextWhileALockIsHeld(t *testing.T) {
 			return client.mu.Unlock
 		},
 	} {
-		for name, ask := range ownReplyAsks {
-			t.Run(name+" and "+held, func(t *testing.T) {
-				t.Parallel()
-				client, handshake := heldHandshakeClient(t)
-				asked := watchOwnReplySends(t, testnats.URL(t))
-				release := sync.OnceFunc(hold(t, client, handshake))
-				t.Cleanup(release)
-				ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
-				defer cancel()
-				var err error
-				testwait.Returns(t, name+" under a context of 200 ms beside "+held, func() { err = ask(ctx, client) })
-				if err == nil {
-					t.Fatal("the request was answered past a held lock")
-				}
-				release()
-				requireNoOwnReplySend(t, asked, client)
-			})
-		}
+		t.Run(held, func(t *testing.T) {
+			t.Parallel()
+			client, handshake := heldHandshakeClient(t)
+			asked := watchOwnReplySends(t, testnats.URL(t))
+			release := sync.OnceFunc(hold(t, client, handshake))
+			t.Cleanup(release)
+			ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+			defer cancel()
+			var err error
+			testwait.Returns(t, "a read under a context of 200 ms beside "+held, func() { err = askLate(ctx, client) })
+			if err == nil {
+				t.Fatal("the request was answered past a held lock")
+			}
+			release()
+			requireNoOwnReplySend(t, asked, client)
+		})
 	}
 }

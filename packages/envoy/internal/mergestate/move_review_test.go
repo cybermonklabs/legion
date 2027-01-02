@@ -12,6 +12,10 @@ type rereviewMoveSubscribers struct {
 	moves map[PullRequest]PullRequest
 }
 
+func (s rereviewMoveSubscribers) Read(context.Context, ...PullRequest) (Followers, error) {
+	return s, nil
+}
+
 func (s rereviewMoveSubscribers) MovedRepository(p PullRequest) (PullRequest, bool) {
 	next, ok := s.moves[p]
 	return next, ok
@@ -43,7 +47,7 @@ func TestRereviewMoveBackMustBecomeReadable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := l.prepareMoves(context.Background(), recs); err != nil {
+	if _, err := l.prepareMoves(context.Background(), everyFollower(l), recs); err != nil {
 		t.Fatal(err)
 	}
 	old, _ := readRecord(t, bucket, a)
@@ -66,7 +70,7 @@ func TestRereviewMoveBackMustBecomeReadable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := l.prepareMoves(context.Background(), recs); err != nil {
+	if _, err := l.prepareMoves(context.Background(), everyFollower(l), recs); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := update(bucket, a, false, func(r *Record) error { r.Owe("main"); return nil }); err != nil {

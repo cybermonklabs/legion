@@ -27,7 +27,10 @@ const (
 	writtenAt   = "2026-12-30T05:00:00.123456789Z"
 )
 
-var partial = visible.PrivateList{State: visible.ListPartial}
+var (
+	partial = visible.PrivateList{State: visible.ListPartial}
+	absent  = visible.PrivateList{State: visible.ListAbsent}
+)
 
 type script struct {
 	t       *testing.T
@@ -111,7 +114,7 @@ func TestTheListIsWholeOnlyByWhatDispatchWrote(t *testing.T) {
 		"plain_delete":            {[]string{"PRJ", "synced"}, []string{stored(t, "PRJ", 2, plainDelete, ""), stored(t, "synced", 3, conditional, writtenAt)}, nil, ErrProvenance},
 		"project_before_synced":   {[]string{"PRJ", "synced"}, []string{stored(t, "PRJ", 2, "", "123 preparing"), stored(t, "synced", 3, conditional, writtenAt)}, []string{"PRJ"}, nil},
 		"project_without_synced":  {[]string{"PRJ"}, []string{stored(t, "PRJ", 3, "", "123 committed")}, nil, ErrUnsynced},
-		"nothing_in_a_new_bucket": {nil, nil, nil, ErrUnsynced},
+		"nothing_left_in_a_store": {nil, nil, nil, ErrUnsynced},
 	} {
 		t.Run(name, func(t *testing.T) {
 			answers := append([]string{state(t, "private-a", 3, row.keys...)}, row.messages...)
@@ -133,6 +136,13 @@ func TestTheListIsWholeOnlyByWhatDispatchWrote(t *testing.T) {
 	} {
 		require.ErrorIs(t, checkProvenance(bus.StreamValue{Marker: true, Header: []byte(header)}), ErrProvenance, name)
 	}
+}
+
+func TestABucketThatNobodyWroteToHoldsNoList(t *testing.T) {
+	got, err := readScript(t, state(t, "private-a", 0), state(t, "private-a", 0))
+	require.ErrorIs(t, err, ErrUnsynced)
+	require.Equal(t, absent, got)
+	require.Equal(t, partial, unfinished(got))
 }
 
 func TestAReadingNamesTheKeyOfEachFault(t *testing.T) {

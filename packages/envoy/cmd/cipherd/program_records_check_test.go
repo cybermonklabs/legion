@@ -38,7 +38,7 @@ func jsonFile(t *testing.T, value any) string {
 
 func dispatchDocument(t *testing.T) map[string]any {
 	t.Helper()
-	grant, err := natsgrant.ListenerEntry(natsgrant.KindDispatch, natsgrant.DispatchRecordMachineID, natslayout.StoreAccountWords(), true, nil)
+	grant, err := natsgrant.ListenerEntry(natsgrant.KindDispatch, natsgrant.DispatchRecordMachineID, natslayout.StoreAccountWords(), true)
 	if err != nil {
 		t.Fatal(err)
 	}

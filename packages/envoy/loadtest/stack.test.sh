@@ -390,6 +390,7 @@ case_nats_module() (
   unset LOADTEST_DISPATCH_ENV LOADTEST_PG_DIRECT LOADTEST_ENVOY_RTT LOADTEST_SERVER_CPUS LOADTEST_DIE_FILE
   unset LOADTEST_PG_PORT LOADTEST_PROXY_PORT LOADTEST_PROXY_STATS_PORT LOADTEST_NATS_PORT LOADTEST_NATS_MONITOR_PORT
   unset LOADTEST_LISTENER_PORT LOADTEST_DISPATCH_PORT LOADTEST_PPROF_PORT LOADTEST_METRICS_PORT LOADTEST_ENVOY_PROXY_PORT
+  unset LOADTEST_ROLE_SERVICE_PORT
   export LOADTEST_PORT_RANGE_FILE=$repo/ephemeral-ports
   printf '32768 60999\n' >"$LOADTEST_PORT_RANGE_FILE"
   case $layout in
@@ -426,7 +427,7 @@ package main
 func main() { println("fixture nats-server v2.15.4") }
 EOF
   local package
-  for package in cmd/dispatch cmd/dispatch-seed cmd/listener cmd/dev-oidc-issuer internal/testnats/cmd/fixturebuckets loadtest; do
+  for package in cmd/dispatch cmd/dispatch-seed cmd/listener cmd/role-service cmd/dev-oidc-issuer internal/testnats/cmd/fixturebuckets loadtest; do
     mkdir -p "$repo/packages/envoy/$package"
     printf 'package main\n\nfunc main() {}\n' >"$repo/packages/envoy/$package/main.go"
   done
@@ -1347,7 +1348,7 @@ for name in "${cases[@]}"; do
       ;;
     help)
       run_case help/stack.sh case_help stack.sh replay.sh
-      for script in replay.sh run-step.sh run-series.sh restart-step.sh read-limits.sh polls-check.sh polls-limits.sh \
+      for script in replay.sh run-step.sh run-series.sh read-limits.sh polls-check.sh polls-limits.sh \
         job/ask-comparison-run.sh job/continuation-run.sh job/issue-list-run.sh job/lists-run.sh \
         job/v2-tenfold-start-state.sh; do
         run_case "help/$script" case_help "$script"

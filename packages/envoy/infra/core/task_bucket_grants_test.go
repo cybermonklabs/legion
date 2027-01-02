@@ -2,8 +2,6 @@ package core_test
 
 import (
 	"context"
-	"errors"
-	"strings"
 	"testing"
 	"time"
 
@@ -187,31 +185,4 @@ func requireTaskUpdate(t *testing.T, watcher jetstream.KeyWatcher, op jetstream.
 func requireTaskUpdatesCaughtUp(t *testing.T, watcher jetstream.KeyWatcher) {
 	t.Helper()
 	require.Nil(t, nextTaskUpdate(t, watcher), "the watch delivered more than the bucket held")
-}
-
-func requireSubscribeRefused(t *testing.T, errs <-chan error, subject string) {
-	t.Helper()
-	requireRefused(t, errs, "Subscription", subject)
-}
-
-func requirePublishRefused(t *testing.T, errs <-chan error, subject string) {
-	t.Helper()
-	requireRefused(t, errs, "Publish", subject)
-}
-
-func requireRefused(t *testing.T, errs <-chan error, call, subject string) {
-	t.Helper()
-	want := call + ` to "` + subject + `"`
-	timeout := time.After(10 * time.Second)
-	for {
-		select {
-		case err := <-errs:
-			if errors.Is(err, natsgo.ErrPermissionViolation) && strings.Contains(err.Error(), want) {
-				return
-			}
-			t.Logf("another asynchronous error: %v", err)
-		case <-timeout:
-			t.Fatalf("the server reported no permissions violation naming %s", want)
-		}
-	}
 }

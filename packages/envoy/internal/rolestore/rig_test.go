@@ -67,9 +67,9 @@ func writerRights() []string {
 	return allow
 }
 
-func readerRights(buckets ...string) []string {
+func readerRights() []string {
 	allow := []string{"$JS.API.INFO"}
-	for _, bucket := range buckets {
+	for _, bucket := range bothBuckets {
 		allow = append(allow, "$JS.API.STREAM.INFO.KV_"+bucket, "$JS.API.STREAM.MSG.GET.KV_"+bucket)
 	}
 	return allow
@@ -82,7 +82,6 @@ type rig struct {
 	js      nats.JetStreamContext
 	service string
 	reader  string
-	half    string
 	blind   string
 	pusher  string
 	writer  string
@@ -91,15 +90,13 @@ type rig struct {
 func start(t *testing.T) *rig {
 	serviceSeed, service := testnats.User(t)
 	readerSeed, reader := testnats.User(t)
-	halfSeed, half := testnats.User(t)
 	blindSeed, blind := testnats.User(t)
 	pusherSeed, pusher := testnats.User(t)
 	writerSeed, writer := testnats.User(t)
 	_, all := testnats.User(t)
 	sightless := slices.DeleteFunc(rights(), func(subject string) bool { return subject == "$JS.API.STREAM.MSG.GET."+leasesStream })
-	r := &rig{service: serviceSeed, reader: readerSeed, half: halfSeed, blind: blindSeed, pusher: pusherSeed, writer: writerSeed, cluster: testnats.StartClusterConfig(t, 3, fmt.Sprintf(`
+	r := &rig{service: serviceSeed, reader: readerSeed, blind: blindSeed, pusher: pusherSeed, writer: writerSeed, cluster: testnats.StartClusterConfig(t, 3, fmt.Sprintf(`
 authorization { users = [
-  { nkey: %q, permissions: { publish: { allow: ["%s"] }, subscribe: { allow: ["_INBOX.>"] } } },
   { nkey: %q, permissions: { publish: { allow: ["%s"] }, subscribe: { allow: ["_INBOX.>"] } } },
   { nkey: %q, permissions: { publish: { allow: ["%s"] }, subscribe: { allow: ["_INBOX.>"] } } },
   { nkey: %q, permissions: { publish: { allow: ["%s"] }, subscribe: { allow: ["_INBOX.>"] } } },
@@ -108,7 +105,7 @@ authorization { users = [
   { nkey: %q }
 ] }
 no_auth_user: %q
-`, service, strings.Join(rights(), `", "`), reader, strings.Join(readerRights(bothBuckets...), `", "`), half, strings.Join(readerRights(firstBucket), `", "`), blind, strings.Join(sightless, `", "`), pusher, storetest.PushSubject, writer, strings.Join(writerRights(), `", "`), all, all))}
+`, service, strings.Join(rights(), `", "`), reader, strings.Join(readerRights(), `", "`), blind, strings.Join(sightless, `", "`), pusher, storetest.PushSubject, writer, strings.Join(writerRights(), `", "`), all, all))}
 	r.conn = testnats.Connect(t, r.cluster.Servers[0].URL())
 	t.Cleanup(r.conn.Close)
 	r.calls = r.clientAs(t, r.cluster.Servers[0].URL(), r.pusher)

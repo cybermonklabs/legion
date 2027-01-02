@@ -21,8 +21,8 @@ const ForgedTopic = "forged_topic"
 // and any role mark, is ForgedTopic. A refused role subject still names its own role, so that a
 // caller can report on that role and on no other.
 //
-// Every other subject routes by itself: a service copy deliberately carries a recipient topic, and
-// the listener forwards a role's message on its holder's three-token agent subject. There the
+// Every other subject routes by itself: a service copy deliberately carries a recipient topic, and a
+// role's message can lie on its holder's three-token agent subject. There the
 // envelope's role topic names the role, and failing that its role mark.
 func StoredRole(storedSubject, envelopeTopic, roleMark string) (role string, marked bool, refusal string) {
 	if lane, ok := strings.CutPrefix(storedSubject, contracts.RoleTopicPrefix); ok {
@@ -43,16 +43,6 @@ func StoredRole(storedSubject, envelopeTopic, roleMark string) (role string, mar
 		}
 	}
 	return roleMark, roleMark != "", ""
-}
-
-// TopicNamesSubject reports whether an envelope's topic names the subject its message is stored on:
-// the same role claim on a role subject, the same session on a four-token agent subject in either
-// of its forms, and the same words on every other subject.
-func TopicNamesSubject(storedSubject, envelopeTopic string) bool {
-	if lane, ok := strings.CutPrefix(storedSubject, contracts.RoleTopicPrefix); ok {
-		return sameRoleClaim(lane, envelopeTopic)
-	}
-	return sameSender(storedSubject, envelopeTopic)
 }
 
 func sameRoleClaim(lane, envelopeTopic string) bool {

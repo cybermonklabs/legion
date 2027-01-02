@@ -1,6 +1,8 @@
 export function input(name: string): string {
   const value = process.env[name];
-  if (!value) throw new Error(`Set ${name} from envoy-session-delivery.sh --serve`);
+  if (!value) {
+    throw new Error(`Set ${name}: this spec drives a loopback Dispatch with live agent sessions`);
+  }
   return value;
 }
 

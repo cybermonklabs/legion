@@ -11,7 +11,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/natsgrant"
-	"github.com/sjawhar/envoy/natslayout"
 )
 
 func goldensWithAccounts(t *testing.T) map[string]string {
@@ -49,19 +48,18 @@ func TestAccountGateCompareTakesAFileWithALoginLevelAndNoAccounts(t *testing.T) 
 
 func withMachine(t *testing.T, text, machine string) string {
 	t.Helper()
-	crossing := natsgrant.EdgeInboxPrefix(machine) + ".>"
+	crossing := natsgrant.ListenerAccountReplyPrefix(machine, "EXAMPLE") + ".>"
 	text = inList(t, text, "JETSTREAM", "exports", fmt.Sprintf(`{"accounts": ["CLIENTS"], "stream": %q}`, crossing))
 	return inList(t, text, "CLIENTS", "imports", fmt.Sprintf(`{"stream": {"account": "JETSTREAM", "subject": %q}}`, crossing))
 }
 
-// Each file that the hub component renders with accounts is compared, also for a machine whose name has
-// a dot or a backslash, which a subject holds as %2E and %5C, or another sign or letter that the
-// component takes. The layout of new servers has a row for no machine.
+// Each file that the hub component renders with accounts is compared, also with a crossing that names a
+// machine whose name has a dot or a backslash, which a subject holds as %2E and %5C, or another sign or
+// letter. The layout of new servers has no list that such a row can join.
 func TestLiveAccountsOfEachRenderedFileAreCompared(t *testing.T) {
 	t.Parallel()
 	machines := []string{"host.example.internal", "edge:1", "edge+7", "jane's-mac", "m\u00f6we", `edge\1`}
-	require.NoError(t, natslayout.CheckEdgeMachines(machines))
-	require.Contains(t, natsgrant.EdgeInboxPrefix(machines[0]), "%2E")
+	require.Contains(t, natsgrant.ListenerAccountReplyPrefix(machines[0], "EXAMPLE"), "%2E")
 	for name, text := range goldensWithAccounts(t) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

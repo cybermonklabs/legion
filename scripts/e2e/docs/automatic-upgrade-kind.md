@@ -19,9 +19,8 @@ The seed stores version 1 of the owner's plan before `startRoles` starts the wor
 Task `a` starts on the issue's branch (`record.Store.AssignTaskBranch`).
 The project's controller is the operator's (`controller: operator`), and the run starts none, so no controller can agree a minute or forward an approval.
 
-The script builds a static listener and `fixturebuckets` in the driver's binary directory and passes that directory through `LEGION_E2E_PREBUILT_ENVOY`.
+The pods' plugins register with the pinned Envoy listener, which [`lib/pinned-listener.sh`](./lib/live-rig.md#libpinned-listenersh) builds static beside the driver; the script gives the driver its path in `LEGION_E2E_ENVOY_LISTENER`.
 It builds the driver with cgo, since the test binary's SQL check parses statements with PostgreSQL's parser; the driver runs in the worker image, so that image's C library must be as new as the host's.
-The shared fixture provisions each run's own NATS through the same server's loopback address and port before starting the listener.
 
 The driver serves Git over TLS and a GitHub REST stand-in to the issue pod.
 It reads the origin repository directly to check which commits are published.

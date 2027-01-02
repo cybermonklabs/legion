@@ -1728,8 +1728,7 @@ or v2.14.0 and later). It needs no Claude authentication: the two hook payloads 
 that the field arrives at all rests on Claude Code's documentation. A host without `/proc/net/tcp`
 also needs `lsof`, which reads the port the base listener bound. Claude Code is not installed in an
 issue pod's image, though it runs there from `bunx --package @anthropic-ai/claude-code@<version>
-claude`, as `scripts/e2e/envoy-session-delivery.sh` runs it. Like the other two, it is never a CI
-step:
+claude`. Like the other two, it is never a CI step:
 
 ```bash
 bash packages/claude-envoy/scripts/smoke-session-title.sh

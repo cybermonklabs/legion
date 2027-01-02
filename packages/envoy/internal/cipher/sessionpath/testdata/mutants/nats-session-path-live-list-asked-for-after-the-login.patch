@@ -3,10 +3,10 @@
 # must fail: TestAConnectionFromBeforeANewLinkIsListedUnderItsSessionUntilFromPathEnds
 --- a/packages/envoy/cmd/cipherd/session_paths_fence_live_test.go
 +++ b/packages/envoy/cmd/cipherd/session_paths_fence_live_test.go
-@@ -133,6 +133,7 @@
- 	if status != http.StatusOK || fromPathEnds.IsZero() {
- 		t.Fatalf("the move of %s = %d %v, want 200 with from_path_ends", p.name, status, answer)
- 	}
+@@ -115,6 +115,7 @@
+ 	s.giveNewLink(t, p.name)
+ 	there := pathAsked{Transfer: moveID(number), From: "legacy", To: "native"}
+ 	fromPathEnds := s.change(t, p.name, there).Change.FromPathEnds
 +	time.Sleep(6 * time.Second)
  	asked := time.Now()
  	listed := slices.Contains(s.listedAs(t, p.name), cid)

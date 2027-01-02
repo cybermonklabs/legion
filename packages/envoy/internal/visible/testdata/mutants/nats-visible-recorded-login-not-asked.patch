@@ -2,8 +2,6 @@
 # package: ./internal/visible/
 # must fail: TestRecordedVisibility/login-names-another-project
 # must fail: TestRecordedVisibility/login-names-the-private-name-alone
-# package: ./cmd/listener/
-# must fail: TestAFrameThatNamesNoReadableProjectIsJudgedAlikeLiveAndFromItsRecord/the_login_names_another_project_while_no_project_is_private
 --- a/packages/envoy/internal/visible/visible.go
 +++ b/packages/envoy/internal/visible/visible.go
 @@ -382,7 +382,6 @@

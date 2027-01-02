@@ -3,8 +3,11 @@ package core_test
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"slices"
+	"strings"
 	"testing"
+	"time"
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/nats-io/nats.go/jetstream"
@@ -27,16 +30,12 @@ type ciLaneUser struct {
 
 func TestRenderedCILaneGrants(t *testing.T) {
 	t.Parallel()
-	edge, err := core.EdgePermissions("example-edge", []string{"PRIV"})
-	require.NoError(t, err)
 	listener := &ciLaneUser{name: "example-listener", grant: core.ListenerPermissions("example-listener")}
 	host := &ciLaneUser{name: "example-host-a", grant: core.HostPermissions("example-host-a")}
 	users := []*ciLaneUser{
 		listener,
-		{name: "example-listener-host", grant: core.ListenerHostPermissions("example-listener-host")},
-		{name: "example-edge", grant: edge},
 		host,
-		{name: "example-webhook", grant: core.WebhookListenerHostPermissions("example-webhook"), stored: true},
+		{name: "example-webhook", grant: core.WebhookListenerPermissions("example-webhook"), stored: true},
 		{name: "example-dispatch", grant: core.DispatchPermissions("example-dispatch"), stored: true},
 	}
 	adminSeed, adminKey := testnats.User(t)
@@ -53,7 +52,7 @@ func TestRenderedCILaneGrants(t *testing.T) {
 
 	ctx := testnats.Context(t)
 	admin, js, _ := connectGrantedWith(t, uri, adminSeed, testnats.MaxWait(t))
-	t.Run("only Dispatch and the webhook listener host publish on the CI lane", func(t *testing.T) {
+	t.Run("only Dispatch and the webhook listener publish on the CI lane", func(t *testing.T) {
 		makeCIEventsStream(t, js)
 		t.Cleanup(func() {
 			require.NoError(t, js.DeleteStream(topology.CIEventsStream, natsgo.Context(ctx)))
@@ -84,7 +83,7 @@ func checkCILanePublishes(t *testing.T, uri string, js natsgo.JetStreamContext, 
 		require.NoError(t, conns[u.name].Publish(subject, []byte(body)), "%s: publish %s", u.name, subject)
 		require.NoError(t, conns[u.name].FlushWithContext(ctx), "%s: flush", u.name)
 	}
-	held := testwait.Until(t, "the CI events stream to hold Dispatch's and the webhook listener host's messages", func() ([]string, bool) {
+	held := testwait.Until(t, "the CI events stream to hold Dispatch's and the webhook listener's messages", func() ([]string, bool) {
 		held, read := ciEventsBodies(ctx, js)
 		if !read {
 			return nil, false
@@ -150,13 +149,13 @@ func ciEventsBodies(ctx context.Context, js natsgo.JetStreamContext) ([]string, 
 func checkCILaneRepublish(t *testing.T, uri string, adminConn *natsgo.Conn, admin natsgo.JetStreamContext, hostSeed, listenerSeed string) {
 	t.Helper()
 	ctx := testnats.Context(t)
-	interests := "KV_" + bus.InterestBucket
-	keys := "$KV." + bus.InterestBucket + "."
+	registry := "KV_" + bus.LegionAgentBucket
+	keys := "$KV." + bus.LegionAgentBucket + "."
 	buckets, err := jetstream.New(adminConn)
 	require.NoError(t, err)
-	_, err = buckets.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: bus.InterestBucket, Storage: jetstream.MemoryStorage})
-	require.NoError(t, err, "make the interest bucket")
-	info, err := admin.StreamInfo(interests, natsgo.Context(ctx))
+	_, err = buckets.CreateKeyValue(ctx, jetstream.KeyValueConfig{Bucket: bus.LegionAgentBucket, Storage: jetstream.MemoryStorage})
+	require.NoError(t, err, "make the agents' bucket")
+	info, err := admin.StreamInfo(registry, natsgo.Context(ctx))
 	require.NoError(t, err)
 	republishing := info.Config
 	republishing.RePublish = &natsgo.RePublish{Source: keys + ">", Destination: contracts.CITopicPrefix + "workflow_job.>"}
@@ -164,16 +163,10 @@ func checkCILaneRepublish(t *testing.T, uri string, adminConn *natsgo.Conn, admi
 	require.NoError(t, err)
 
 	hostConn, hostRefusals := connectGranted(t, uri, hostSeed)
-	update := "$JS.API.STREAM.UPDATE." + interests
+	update := "$JS.API.STREAM.UPDATE." + registry
 	require.NoError(t, hostConn.Publish(update, body))
 	require.NoError(t, hostConn.FlushWithContext(ctx))
 	requirePublishRefused(t, hostRefusals, update)
-	require.NoError(t, hostConn.Publish(keys+"host", []byte("written-by-host")))
-	require.NoError(t, hostConn.FlushWithContext(ctx))
-	testwait.Until(t, interests+" to hold the host's write, without which a republish would carry nothing", func() (struct{}, bool) {
-		_, err := admin.GetLastMsg(interests, keys+"host", natsgo.Context(ctx))
-		return struct{}{}, err == nil
-	})
 
 	listenerConn, listenerJS, _ := connectGrantedWith(t, uri, listenerSeed, testnats.MaxWait(t))
 	_, err = listenerJS.UpdateStream(&republishing, natsgo.Context(ctx))
@@ -186,4 +179,31 @@ func checkCILaneRepublish(t *testing.T, uri string, adminConn *natsgo.Conn, admi
 		return held, read && slices.Contains(held, control)
 	})
 	require.Equal(t, []string{control}, held, "the CI events stream holds a republish of a user its rendered grant should refuse")
+}
+
+func requireSubscribeRefused(t *testing.T, errs <-chan error, subject string) {
+	t.Helper()
+	requireRefused(t, errs, "Subscription", subject)
+}
+
+func requirePublishRefused(t *testing.T, errs <-chan error, subject string) {
+	t.Helper()
+	requireRefused(t, errs, "Publish", subject)
+}
+
+func requireRefused(t *testing.T, errs <-chan error, call, subject string) {
+	t.Helper()
+	want := call + ` to "` + subject + `"`
+	timeout := time.After(10 * time.Second)
+	for {
+		select {
+		case err := <-errs:
+			if errors.Is(err, natsgo.ErrPermissionViolation) && strings.Contains(err.Error(), want) {
+				return
+			}
+			t.Logf("another asynchronous error: %v", err)
+		case <-timeout:
+			t.Fatalf("the server reported no permissions violation naming %s", want)
+		}
+	}
 }

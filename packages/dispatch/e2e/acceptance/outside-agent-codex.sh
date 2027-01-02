@@ -65,6 +65,7 @@ emit "row${tab}want${tab}got${tab}verdict"
 dispatch=${OUTSIDE_DISPATCH_URL:-}
 broker=${OUTSIDE_BROKER_URL:-}
 listener=${OUTSIDE_LISTENER_URL:-}
+nats_servers=${OUTSIDE_NATS_SERVERS:-}
 inside=${OUTSIDE_INSIDE_DISPATCH_URL:-}
 project=${OUTSIDE_PROJECT:-}
 person=${OUTSIDE_PERSON:-}
@@ -115,7 +116,7 @@ want0="$envoy_package@${envoy_version:-<OUTSIDE_CODEX_ENVOY_VERSION>} has npm pr
 want1="the Codex session registers at ${listener:-<OUTSIDE_LISTENER_URL>} under its own session id, the Codex thread"
 want2="dispatch whoami through the plugin's dispatch tool, in the Codex session, names that session, ${person_lower:-<OUTSIDE_PERSON>} and ${project:-<OUTSIDE_PROJECT>}; with DISPATCH_URL at ${inside:-<OUTSIDE_INSIDE_DISPATCH_URL>} the same call is refused (the command exits 1 or more)"
 want3="a comment the Codex session writes through the dispatch tool on the scratch issue lands: the probe reads it, written by the Codex session (author kind session, its id that session, proven), owner ${person_lower:-<OUTSIDE_PERSON>}, project ${project:-<OUTSIDE_PROJECT>}"
-want4="a message the probe sends the Codex session through the edge is in the model's next request (the plugin's PostToolUse hook) within $inbound_bound s; one sent to ${peer:-<OUTSIDE_PEER_SESSION>}-foreign, a session of another project, is answered 404 and never reaches it"
+want4="a message the probe sends the Codex session through the edge is in the model's next request (the plugin's PostToolUse hook) within $inbound_bound s; one sent to ${peer:-<OUTSIDE_PEER_SESSION>}-foreign, a session of another, private project, is answered 404 and never reaches it"
 want5="the Codex session's envoy_send to the probe's session reaches the probe within $outbound_bound s, from the Codex session"
 want6="with the edge listener refused (ENVOY_URL at $refused_origin, which refuses a connection), dispatch whoami through the tool still names ${person_lower:-<OUTSIDE_PERSON>} and ${project:-<OUTSIDE_PROJECT>}"
 want7="the installed plugin's own entry from a terminal, bun <installed plugin root>/dist/dispatch.js whoami under P2's login, names ${person_lower:-<OUTSIDE_PERSON>} and ${project:-<OUTSIDE_PROJECT>}"
@@ -135,7 +136,7 @@ finish() {
   exit 0
 }
 
-problem=$(lacking OUTSIDE_DISPATCH_URL OUTSIDE_BROKER_URL OUTSIDE_LISTENER_URL OUTSIDE_PROJECT OUTSIDE_PERSON OUTSIDE_PEER_SESSION OUTSIDE_DEVICE_LOGIN_HOME)
+problem=$(lacking OUTSIDE_DISPATCH_URL OUTSIDE_BROKER_URL OUTSIDE_LISTENER_URL OUTSIDE_NATS_SERVERS OUTSIDE_PROJECT OUTSIDE_PERSON OUTSIDE_PEER_SESSION OUTSIDE_DEVICE_LOGIN_HOME)
 [ -n "$problem" ] || [ -n "$work" ] || problem="mktemp -d made no scratch directory"
 if [ -z "$problem" ] && [ ! -f "$login_home/.config/legion/device-login.json" ]; then
   problem="no device login at $login_home/.config/legion/device-login.json"
@@ -221,7 +222,8 @@ codex_env=(
   "TMPDIR=${TMPDIR:-/tmp}"
   "CODEX_HOME=$codex_home"
   "ENVOY_URL=$listener"
-  "ENVOY_INBOUND=listener"
+  "NATS_AUTH=broker"
+  "ENVOY_NATIVE_NATS_URL=$nats_servers"
   "DISPATCH_URL=$dispatch"
   "DISPATCH_TOKEN_BROKER=1"
   "AGENT_SECRETS_URL=$broker"
@@ -235,13 +237,15 @@ probe_env=(
   "HOME=$login_home"
   "TMPDIR=${TMPDIR:-/tmp}"
   "ENVOY_URL=$listener"
-  "ENVOY_INBOUND=listener"
+  "NATS_AUTH=broker"
+  "ENVOY_NATIVE_NATS_URL=$nats_servers"
   "DISPATCH_URL=$dispatch"
   "DISPATCH_TOKEN_BROKER=1"
   "AGENT_SECRETS_URL=$broker"
   "AGENT_SECRETS_MACHINE_IDENTITY=device-login"
   "AGENT_SECRETS_PROJECTS=$project"
   "OUTSIDE_LISTENER_URL=$listener"
+  "OUTSIDE_NATS_SERVERS=$nats_servers"
   "OUTSIDE_DISPATCH_URL=$dispatch"
 )
 probe() {
@@ -861,7 +865,7 @@ inbound_status=$(json_field status "$inbound_answer")
 if [ -z "$listed" ]; then
   row C4 "$want4" "not run: the session was not listed at the edge (C1)" UNKNOWN
 elif [ -n "$control" ]; then
-  row C4 "$want4" "the message sent to $peer-foreign, a session of another project (answered ${control_status:-unread}), reached the Codex session's model" FAIL
+  row C4 "$want4" "the message sent to $peer-foreign, a session of another, private project (answered ${control_status:-unread}), reached the Codex session's model" FAIL
 elif [ -n "$(unknown_of "$inbound_answer")" ] || [ -z "$inbound_status" ] || [ "${inbound_status#5}" != "$inbound_status" ]; then
   row C4 "$want4" "the probe's send to $session got no answer it could read: ${inbound_answer:0:200}" UNKNOWN
 elif [ "${inbound_status#2}" = "$inbound_status" ]; then

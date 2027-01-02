@@ -696,7 +696,7 @@ func accountStreams(t *testing.T, data []byte) int {
 func TestTheCatchupStoreReachesItsStorageThroughItsImports(t *testing.T) {
 	t.Parallel()
 	const moveRecord = "$KV." + native.TransfersBucket + ".k1"
-	in := productionInputs(t, nil)
+	in := productionInputs(t)
 	grant := natsgrant.CatchupStore()
 	var storeStreams []string
 	for _, call := range in.CatchupStorageCalls {

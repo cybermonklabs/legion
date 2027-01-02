@@ -332,3 +332,23 @@ func TestTheRecordOfAnotherSessionIsNotBelieved(t *testing.T) {
 	require.Equal(t, []string{ownTopic}, list.Topics)
 	require.Empty(t, r.found)
 }
+
+func TestASessionThatComesBackHasItsReplacedSessionsAgain(t *testing.T) {
+	s := startHandovers(t)
+	const session, first = "ses_s", "ses_a"
+	s.starts(session)
+	s.startsAndLeaves(first)
+	s.takes(session, first)
+	left := s.lastEntry(session)
+	left.FirstSeq, left.FirstWrite, left.SignIn = nil, "", false
+	left.Ended, left.LeftBy = "move", new(uint64(7))
+	s.plant(session, left)
+	require.Empty(t, s.leadsTo(first))
+
+	s.advance(71 * time.Hour)
+	s.moved(session, movedHere(9, 0))
+	none := s.ask(session, native.SessionListStatusNoList, startOn(nil))
+	s.ask(session, native.SessionListStatusStored, wholeAfter(none, nil, ownTopic))
+	require.Equal(t, session, s.leadsTo(first))
+	require.Empty(t, s.lastEntry(session).Ended)
+}

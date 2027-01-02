@@ -30,23 +30,21 @@ func TestBothHubsRenderAClickHouseUserWithTheReadersGrant(t *testing.T) {
 		return s.AuthConf
 	}
 	for _, row := range []struct {
-		name    string
-		conf    string
-		callout bool
+		name string
+		conf string
+		own  []string
 	}{
-		{"gcp:NatsHub", vm(exampleArgs()), false},
-		{"gcp:NatsHub with authCallout", vm(calloutNatsHub()), true},
-		{"gcp:ClusteredNatsHub", clustered(clusteredArgs()), false},
-		{"gcp:ClusteredNatsHub with authCallout", clustered(calloutClusteredHub()), true},
+		{"gcp:NatsHub", vm(exampleArgs()), []string{keyListener, keySessions}},
+		{"gcp:NatsHub without a listener", vm(calloutNatsHub()), []string{keySessions}},
+		{"gcp:ClusteredNatsHub", clustered(clusteredArgs()), []string{keyListener, keySessions}},
+		{"gcp:ClusteredNatsHub without a listener", clustered(calloutClusteredHub()), []string{keySessions}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			publish, subscribe := renderedRulesOf(t, row.conf, readerKey)
 			require.Equal(t, core.Rules{Allow: natsgrant.ClickHouse().Publish}, publish)
 			require.Equal(t, core.Rules{Allow: []string{"_INBOX.>"}}, subscribe)
-			if row.callout {
-				require.Contains(t, row.conf, calloutBlock(keyA, keyB, keyC, keyD, keyAuth, readerKey, keySessions),
-					"auth_users lists the reader's key beside every other user's")
-			}
+			require.Contains(t, row.conf, calloutBlock(append([]string{keyA, keyB, keyC, keyD, keyAuth, readerKey}, row.own...)...),
+				"auth_users lists the reader's key beside every other user's")
 		})
 	}
 }

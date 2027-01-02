@@ -7,21 +7,18 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/url"
 	"slices"
 	"strings"
 
 	"github.com/nats-io/nats-server/v2/conf"
-
-	"github.com/sjawhar/envoy/natsgrant"
 )
 
 var errGraphConfiguration = errors.New("natslayout: auth.conf has an invalid declared graph")
 
 // DeclaredGraph is an auth.conf as its text declares it, each key in lower case. Accounts hold every
-// row of the file, also what DeclaredGraphDigestOf leaves out of them: who may sign in, and the
-// crossings that each machine of a stack adds. Options are the file's other settings that the digest
-// covers, so without who may sign in, the pings, the tags and the metadata of a server.
+// row of the file, also what DeclaredGraphDigestOf leaves out of them: who may sign in. Options are the
+// file's other settings that the digest covers, so without who may sign in, the pings, the tags and the
+// metadata of a server.
 type DeclaredGraph struct {
 	Accounts map[string]map[string]any
 	Options  map[string]any
@@ -30,19 +27,15 @@ type DeclaredGraph struct {
 // DeclaredGraphOf reads the graph that authConf declares, for a caller that has to judge each row of it
 // and not the digest alone. It refuses a file with an include or a variable.
 func DeclaredGraphOf(authConf []byte) (DeclaredGraph, error) {
-	graph, _, err := parsedGraph(authConf)
-	return graph, err
+	return parsedGraph(authConf)
 }
 
 // DeclaredGraphDigestOf is the hex SHA-256 of the graph that authConf declares, whatever the order in
 // which it declares it.
 func DeclaredGraphDigestOf(authConf []byte) (string, error) {
-	graph, step, err := parsedGraph(authConf)
+	graph, err := parsedGraph(authConf)
 	if err != nil {
 		return "", err
-	}
-	for _, kind := range perStackRowKinds {
-		excludeStackCrossings(graph.Accounts, step, kind)
 	}
 	for _, account := range graph.Accounts {
 		delete(account, "users")
@@ -72,37 +65,36 @@ func DeclaredGraphDigestOf(authConf []byte) (string, error) {
 	return hex.EncodeToString(digest[:]), nil
 }
 
-func parsedGraph(authConf []byte) (DeclaredGraph, Step, error) {
+func parsedGraph(authConf []byte) (DeclaredGraph, error) {
 	text, err := PrepareConf(authConf, ConfAllowance{})
 	if err != nil {
-		return DeclaredGraph{}, StepNone, fmt.Errorf("natslayout: auth.conf must contain only literal configuration, without includes or variables: %w", err)
+		return DeclaredGraph{}, fmt.Errorf("natslayout: auth.conf must contain only literal configuration, without includes or variables: %w", err)
 	}
 	parsed, err := conf.Parse(string(text))
 	if err != nil {
-		return DeclaredGraph{}, StepNone, errGraphConfiguration
+		return DeclaredGraph{}, errGraphConfiguration
 	}
 	root, err := graphFields(parsed)
 	if err != nil {
-		return DeclaredGraph{}, StepNone, err
+		return DeclaredGraph{}, err
 	}
-	step, err := graphStep(root["server_tags"])
-	if err != nil {
-		return DeclaredGraph{}, StepNone, err
+	if err := checkGraphTags(root["server_tags"]); err != nil {
+		return DeclaredGraph{}, err
 	}
 	accounts, err := graphAccounts(root["accounts"])
 	if err != nil {
-		return DeclaredGraph{}, StepNone, err
+		return DeclaredGraph{}, err
 	}
 	if raw, present := root["mappings"]; present {
 		root["mappings"], err = graphMappings(raw)
 		if err != nil {
-			return DeclaredGraph{}, StepNone, err
+			return DeclaredGraph{}, err
 		}
 	}
 	for _, key := range []string{"accounts", "authorization", "no_auth_user", "ping_interval", "ping_max", "server_tags", "server_metadata"} {
 		delete(root, key)
 	}
-	return DeclaredGraph{Accounts: accounts, Options: root}, step, nil
+	return DeclaredGraph{Accounts: accounts, Options: root}, nil
 }
 
 func graphAccounts(raw any) (map[string]map[string]any, error) {
@@ -253,27 +245,26 @@ func graphMappings(raw any) (map[string]any, error) {
 	return mappings, nil
 }
 
-func graphStep(raw any) (Step, error) {
+func checkGraphTags(raw any) error {
 	if raw == nil {
-		return StepNone, nil
+		return nil
 	}
 	rows, ok := raw.([]any)
 	if !ok {
-		return StepNone, errGraphConfiguration
+		return errGraphConfiguration
 	}
 	tags := make([]string, len(rows))
 	for index, raw := range rows {
 		tag, ok := raw.(string)
 		if !ok {
-			return StepNone, errGraphConfiguration
+			return errGraphConfiguration
 		}
 		tags[index] = tag
 	}
-	step, err := StepFromTags(tags)
-	if err != nil {
-		return StepNone, errGraphConfiguration
+	if _, err := StepFromTags(tags); err != nil {
+		return errGraphConfiguration
 	}
-	return step, nil
+	return nil
 }
 
 func graphEncoding(value any) ([]byte, error) {
@@ -330,65 +321,4 @@ func sortedGraphRows(rows []any) ([]any, error) {
 		rows[index] = row.value
 	}
 	return rows, nil
-}
-
-func excludeStackCrossings(accounts map[string]map[string]any, step Step, kind perStackRowKind) {
-	if step == StepNone {
-		return
-	}
-	client, ok := accounts[kind.importer]
-	if !ok {
-		return
-	}
-	imports, _ := client["imports"].([]any)
-	for name, account := range accounts {
-		exports, _ := account["exports"].([]any)
-		for index := 0; index < len(exports); {
-			export := exports[index].(map[string]any)
-			subject, stream := export["stream"].(string)
-			destinations, restricted := export["accounts"].([]any)
-			if !stream || len(export) != 2 || !restricted || len(destinations) != 1 || destinations[0] != kind.importer || !stackCrossingSubject(kind, step, name, subject) {
-				index++
-				continue
-			}
-			paired := slices.IndexFunc(imports, func(raw any) bool {
-				row := raw.(map[string]any)
-				ref, stream := row["stream"].(map[string]any)
-				return stream && len(row) == 1 && len(ref) == 2 && ref["account"] == name && ref["subject"] == subject
-			})
-			if paired < 0 {
-				index++
-				continue
-			}
-			exports = slices.Delete(exports, index, index+1)
-			imports = slices.Delete(imports, paired, paired+1)
-		}
-		if _, present := account["exports"]; present {
-			account["exports"] = exports
-		}
-	}
-	if _, present := client["imports"]; present {
-		client["imports"] = imports
-	}
-}
-
-func stackCrossingSubject(kind perStackRowKind, step Step, account, subject string) bool {
-	for _, crossing := range kind.crossings {
-		if crossing.step != step || crossing.exporter != account {
-			continue
-		}
-		machine, ok := strings.CutPrefix(subject, kind.prefix)
-		if !ok || !strings.HasSuffix(machine, crossing.suffix) {
-			continue
-		}
-		machine = strings.TrimSuffix(machine, crossing.suffix)
-		if strings.Contains(machine, ".") {
-			continue
-		}
-		id, err := url.PathUnescape(machine)
-		if err == nil && CheckEdgeMachines([]string{id}) == nil && natsgrant.EdgeInboxPrefix(id)+crossing.suffix == subject {
-			return true
-		}
-	}
-	return false
 }

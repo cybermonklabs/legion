@@ -54,7 +54,7 @@ Each item below names a function, then what it does.
 - `read_exec_env`
 
   sources `exec-env.sh` once.
-  The starts above call it; a script that starts one of its own through `exec_with_env`, as `envoy-session-states.sh` does for its `dispatch` command and for Claude Code, calls it first
+  The starts above call it; a script that starts one of its own through `exec_with_env` calls it first
 
 - `read_entry_fields`
 
@@ -102,11 +102,6 @@ Each item below names a function, then what it does.
 
   prints the port of Dispatch's listening line in LOG, whose `addr` is `127.0.0.1:<port>`, read through `line_fields` in any form a Dispatch server writes it: the JSON object this tree's server writes, or slog's text line or JSON object of an older build that `DISPATCH_E2E_SERVER_BIN` or another checkout runs.
   It fails while no line matches, so it is also the poll that waits for one; a JSON line still being written gives no fields
-
-- `dispatch_log_lines LOG MESSAGE [KEY=VALUE]…` and `dispatch_log_level_lines LOG LEVEL [KEY=VALUE]…`
-
-  print each line of Dispatch's log LOG whose `message` is MESSAGE, or whose `severity` is LEVEL (DEBUG, INFO, WARNING or ERROR), and whose field KEY holds VALUE for each KEY=VALUE, a string field as its text and any other as its JSON.
-  A drive that reads them runs this checkout's own Dispatch, so they read its lines through `json_line_fields` and pass any other line over, a line of slog's text or JSON among them
 
 - `report_address LOG PATTERN`
 

@@ -3,11 +3,12 @@
 # must fail: TestTheWakeRowsNameEachWriter
 --- a/packages/envoy/natslayout/reviewed/families.json
 +++ b/packages/envoy/natslayout/reviewed/families.json
-@@ -266,6 +266,6 @@
+@@ -295,7 +295,7 @@
+   },
    {
      "pattern": "notifications.legion.*.wake",
--    "writers": ["listener", "webhook-listener", "dispatch-listener", "fanout", "role-storage"],
-+    "writers": ["listener", "webhook-listener", "dispatch-listener", "fanout"],
+-    "writers": ["dispatch-outbox", "fanout", "role-storage"],
++    "writers": ["dispatch-outbox", "fanout"],
      "except": [],
      "class": "may-join",
      "writer_accounts": {

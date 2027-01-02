@@ -6,7 +6,6 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
-	"net/http"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -171,10 +170,7 @@ func TestATypeScriptHostComesBackOnItsSessionsPathByItself(t *testing.T) {
 	first, _ := host.admittedOn(t, "legacy", -1)
 	control.admittedOn(t, "legacy", -1)
 
-	status, answer := s.ask(t, keeping.name, pathAsked{Transfer: moveID(1), From: "legacy", To: "native"})
-	if status != http.StatusOK || answer["path"] != "native" {
-		t.Fatalf("the move of %s = %d %v, want 200 with native", keeping.name, status, answer)
-	}
+	s.change(t, keeping.name, pathAsked{Transfer: moveID(1), From: "legacy", To: "native"})
 	asked := time.Now()
 	s.moved(t, session.name, pathAsked{Transfer: moveID(2), From: "legacy", To: "native"})
 	there := host.backOn(t, "native", first, asked)

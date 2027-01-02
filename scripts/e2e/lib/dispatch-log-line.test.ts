@@ -10,7 +10,6 @@ import {
   type DispatchLogLine,
   dispatchJsonLogLine,
   dispatchLogLine,
-  dispatchLogLineRefusal,
   wholeNumber,
 } from "./dispatch-log-line";
 
@@ -148,7 +147,7 @@ describe("dispatchJsonLogLine, for a reader of this tree's own server", () => {
     }
   });
 
-  test("reads the stop line as dispatch-live-stop's routeStopLines and logLines read it, and dispatchLogLine an older build's", () => {
+  test("reads the stop line, and dispatchLogLine an older build's", () => {
     const stops = cloud.filter(
       (line) => dispatchJsonLogLine(line)?.message === "dispatch: agent stop"
     );
@@ -267,125 +266,6 @@ describe("packages/dispatch's copy of the reader", () => {
     for (const [value, number] of read) {
       expect(wholeNumber(value), String(value)).toBe(number);
       expect(copyWholeNumber(value), String(value)).toBe(number);
-    }
-  });
-});
-
-describe("dispatchLogLineRefusal", () => {
-  const validRefusals = [
-    'time=2026-12-18T23:58:39.834Z level=ERROR msg="dispatch: stream write failed" err="broken pipe"',
-    '{"time":"2026-12-18T23:58:39.834Z","level":"ERROR","msg":"dispatch: stream write failed","err":"broken pipe"}',
-    '{"time":"2026-12-18T23:58:39.834Z","severity":"ERROR","message":"dispatch: stream write failed","err":"broken pipe"}',
-    'time=2026-12-18T23:58:39.834Z level=WARN msg="dispatch: agent disconnected" session=s1',
-    'time=2026-12-18T23:58:39.834Z level=WARN msg="dispatch: dropped frame" seq=7',
-    'time=2026-12-18T23:58:39.834Z level=WARN msg="dispatch: stream stalled" session=s1',
-    '{"time":"2026-12-18T23:58:39.834Z","level":"WARN","msg":"dispatch: agent disconnected","session":"s1"}',
-    '{"time":"2026-12-18T23:58:39.834Z","level":"WARN","msg":"dispatch: dropped frame","seq":7}',
-    '{"time":"2026-12-18T23:58:39.834Z","level":"WARN","msg":"dispatch: stream stalled","session":"s1"}',
-    '{"time":"2026-12-18T23:58:39.834Z","severity":"WARNING","message":"dispatch: agent disconnected","session":"s1"}',
-    '{"time":"2026-12-18T23:58:39.834Z","severity":"WARNING","message":"dispatch: dropped frame","seq":7}',
-    '{"time":"2026-12-18T23:58:39.834Z","severity":"WARNING","message":"dispatch: stream stalled","session":"s1"}',
-    'time=2026-12-18T23:58:39.834Z level=INFO msg="dispatch: request" route=/api/v1/issues status=404',
-    'time=2026-12-18T23:58:39.834Z level=INFO msg="dispatch: request" route=/api/v1/issues status=503',
-    '{"time":"2026-12-18T23:58:39.834Z","level":"INFO","msg":"dispatch: request","route":"/api/v1/issues","status":404}',
-    '{"time":"2026-12-18T23:58:39.834Z","level":"INFO","msg":"dispatch: request","route":"/api/v1/issues","status":503}',
-    '{"time":"2026-12-18T23:58:39.834Z","severity":"INFO","message":"dispatch: request","route":"/api/v1/issues","status":409}',
-    '{"time":"2026-12-18T23:58:39.834Z","severity":"INFO","message":"dispatch: request","route":"/api/v1/issues","status":500}',
-  ];
-
-  const validNonRefusals = [
-    'time=2026-12-18T23:58:39.834Z level=INFO msg="dispatch: agent stream opened" frame=1',
-    'time=2026-12-18T23:58:39.834Z level=INFO msg="saw level=ERROR status=500"',
-    '{"time":"2026-12-18T23:58:39.834Z","level":"INFO","msg":"dispatch: agent stream opened","frame":1}',
-    '{"time":"2026-12-18T23:58:39.834Z","level":"INFO","msg":"saw level=ERROR status=500"}',
-    '{"time":"2026-12-18T23:58:39.834Z","severity":"INFO","message":"dispatch: agent stream opened","frame":1}',
-    '{"time":"2026-12-18T23:58:39.834Z","severity":"INFO","message":"saw \\"severity\\":\\"ERROR\\" \\"status\\":500"}',
-    'time=2026-12-18T23:58:39.834Z level=WARN msg="dispatch: dev sign-in minted a session cookie" email=alice',
-    '{"time":"2026-12-18T23:58:39.834Z","level":"WARN","msg":"dispatch: dev sign-in minted a session cookie","email":"alice"}',
-    '{"time":"2026-12-18T23:58:39.834Z","severity":"WARNING","message":"dispatch: dev sign-in minted a session cookie","email":"alice"}',
-    'time=2026-12-18T23:58:39.834Z level=INFO msg="dispatch: request" route=/healthz status=200',
-    'time=2026-12-18T23:58:39.834Z level=INFO msg="dispatch: request" route=/auth/_dev/signin status=302',
-    '{"time":"2026-12-18T23:58:39.834Z","level":"INFO","msg":"dispatch: request","route":"/healthz","status":200}',
-    '{"time":"2026-12-18T23:58:39.834Z","level":"INFO","msg":"dispatch: request","route":"/auth/_dev/signin","status":302}',
-    '{"time":"2026-12-18T23:58:39.834Z","severity":"INFO","message":"dispatch: request","route":"/healthz","status":200}',
-    '{"time":"2026-12-18T23:58:39.834Z","severity":"INFO","message":"dispatch: request","route":"/auth/_dev/signin","status":302}',
-  ];
-
-  const malformedRefusals = [
-    'time=2026-12-18T23:58:39.834Z level=ERROR msg="dispatch: stream write failed',
-    'time=2026-12-18T23:58:39.834Z level=ERROR msg="dispatch: stream write failed" trace_id=first trace_id=second',
-    'time=2026-12-18T23:58:39.834Z level=INFO msg="dispatch: listening" level=ERROR',
-    '{"time":"2026-12-18T23:58:39.834Z","level":"ERROR","msg":"dispatch: stream write failed',
-    '{"time":"2026-12-18T23:58:39.834Z","level":"ERROR"}',
-    '{"time":"2026-12-18T23:58:39.834Z","severity":"ERROR","message":"dispatch: stream write failed',
-    '{"time":"2026-12-18T23:58:39.834Z","severity":"ERROR"}',
-    'time=2026-12-18T23:58:39.834Z level=WARN msg="dispatch: agent stream dropped',
-    'time=2026-12-18T23:58:39.834Z level=WARN msg="dispatch: frame dropped" seq=1 seq=2',
-    '{"time":"2026-12-18T23:58:39.834Z","level":"WARN","msg":"dispatch: agent frame dropped',
-    '{"time":"2026-12-18T23:58:39.834Z","level":"WARN","stream":"s1"}',
-    '{"time":"2026-12-18T23:58:39.834Z","severity":"WARNING","message":"dispatch: stream stalled',
-    '{"time":"2026-12-18T23:58:39.834Z","severity":"WARNING","agent":"s1"}',
-    'time=2026-12-18T23:58:39.834Z level=INFO msg="dispatch: request" status=502 err="bad gateway',
-    'time=2026-12-18T23:58:39.834Z level=INFO msg="dispatch: request" status=404 trace_id=1 trace_id=2',
-    '{"time":"2026-12-18T23:58:39.834Z","level":"INFO","msg":"dispatch: request","status":503,"err":"upstream',
-    '{"time":"2026-12-18T23:58:39.834Z","level":"INFO","msg":"dispatch: request","status":404',
-    '{"time":"2026-12-18T23:58:39.834Z","severity":"INFO","message":"dispatch: request","status":500,"err":"broken',
-    '{"time":"2026-12-18T23:58:39.834Z","severity":"INFO","message":"dispatch: request","status":409',
-    ':39.834Z","severity":"ERROR","message":"dispatch: stream write failed","err":"broken pipe"}',
-    ':39.834Z","severity":"WARNING","message":"dispatch: agent disconnected","session":"s1"}',
-    '","message":"dispatch: request","route":"/api/v1/issues","status":503}',
-    '  ✓  1 [chromium] › e2e/doc-li{"time":"2026-12-18T23:58:39.834Z","severity":"ERROR","message":"dispatch: stream write failed"}',
-    '{"time":"2026-12-18T23:58:39.834Z","severity":"INFO","message":"dispatch: li"severity":"ERROR","message":"dispatch: stream write failed"}',
-    '{"time":"2026-12-18T23:58:39.834Z","severity":"INtime=2026-12-18T23:58:39.834Z level=ERROR msg="dispatch: stream write failed"',
-    'level=ERROR msg="x{"time":"2026-12-18T23:58:39.834Z","severity":"INFO","message":"dispatch: request","status":200}',
-  ];
-
-  const nonLogAndBenignMalformed = [
-    "",
-    "  ✓  1 [chromium] › e2e/doc-links.e2e.ts › a row",
-    "[1]",
-    "ERROR: another program failed",
-    "WARNING: agent stream closed by another program",
-    "HTTP status 500",
-    'time=2026-12-18T23:58:39.834Z level=INFO msg="dispatch: listening',
-    'time=2026-12-18T23:58:39.834Z level=INFO msg="dispatch: listening" trace_id=1 trace_id=2',
-    'time=2026-12-18T23:58:39.834Z level=WARN msg="dispatch: dev sign-in',
-    'time=2026-12-18T23:58:39.834Z level=INFO msg="dispatch: request" status=200 err="cut',
-    'time=2026-12-18T23:58:39.834Z level=INFO msg="dispatch: request" status=4040 err="cut',
-    '{"time":"2026-12-18T23:58:39.834Z","level":"INFO","msg":"dispatch: listening',
-    '{"time":"2026-12-18T23:58:39.834Z","level":"WARN","msg":"dispatch: dev sign-in',
-    '{"time":"2026-12-18T23:58:39.834Z","level":"INFO","msg":"dispatch: request","status":200',
-    '{"time":"2026-12-18T23:58:39.834Z","severity":"INFO","message":"dispatch: listening',
-    '{"time":"2026-12-18T23:58:39.834Z","severity":"WARNING","message":"dispatch: dev sign-in',
-    '{"time":"2026-12-18T23:58:39.834Z","severity":"INFO","message":"dispatch: request","status":302',
-    '{"severity":"INFO","message":"dispatch: request","user_agent":"probe status=500 level=ERROR","status":200',
-    '{"time":"2026-12-18T23:58:39.834Z","severity":"INFO","message":"saw \\"severity\\":\\"ERROR\\" \\"status\\":500',
-    ':39.834Z","severity":"INFO","message":"dispatch: request","route":"/healthz","status":200}',
-    'pane wrote {\\"severity\\":\\"ERROR\\",\\"message\\":\\"dispatch: stream write failed\\",\\"status\\":500}',
-  ];
-
-  test("flags valid refusal lines and accepts valid non-refusal lines in all three forms", () => {
-    for (const line of validRefusals) {
-      expect(dispatchLogLine(line), line).toBeDefined();
-      expect(dispatchLogLineRefusal(line), line).toBe(true);
-    }
-    for (const line of validNonRefusals) {
-      expect(dispatchLogLine(line), line).toBeDefined();
-      expect(dispatchLogLineRefusal(line), line).toBe(false);
-    }
-    expect(text.filter(dispatchLogLineRefusal)).toHaveLength(2);
-    expect(slogJson.filter(dispatchLogLineRefusal)).toHaveLength(2);
-    expect(cloud.filter(dispatchLogLineRefusal)).toHaveLength(4);
-  });
-
-  test("flags malformed refusal lines and ignores non-log or benign malformed lines in all three forms", () => {
-    for (const line of malformedRefusals) {
-      expect(dispatchLogLine(line), line).toBeUndefined();
-      expect(dispatchLogLineRefusal(line), line).toBe(true);
-    }
-    for (const line of nonLogAndBenignMalformed) {
-      expect(dispatchLogLine(line), line).toBeUndefined();
-      expect(dispatchLogLineRefusal(line), line).toBe(false);
     }
   });
 });

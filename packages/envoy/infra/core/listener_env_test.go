@@ -300,39 +300,6 @@ func TestListenerConfigEnvRendersTheSenderMessageLimit(t *testing.T) {
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestListenerConfigEnvRendersTheHostRoleLast(t *testing.T) {
-	t.Parallel()
-	base := []string{"PORT=9020", "ENVOY_MACHINE_ID=m", "NATS_URLS=nats://127.0.0.1:4222"}
-	for _, c := range []struct {
-		name string
-		in   core.ListenerConfig
-		want []string
-	}{
-		{"a listener of no role renders no role", core.ListenerConfig{MachineID: "m", Port: 9020}, base},
-		{"a host's listener renders the role", core.ListenerConfig{MachineID: "m", Port: 9020, HostListener: true}, slices.Concat(base, []string{"ENVOY_LISTENER_ROLE=host"})},
-		{
-			"after the broker check",
-			core.ListenerConfig{
-				MachineID: "m", Port: 9020, HostListener: true,
-				AgentSecretsURL: "https://broker.internal.example", AgentSecretsAudience: "broker-audience",
-				PublicURL: "https://listener.internal.example",
-			},
-			slices.Concat(base, []string{
-				"ENVOY_AGENT_SECRETS_URL=https://broker.internal.example", "ENVOY_AGENT_SECRETS_GOOGLE_AUDIENCE=broker-audience",
-				"ENVOY_PUBLIC_URL=https://listener.internal.example", "ENVOY_LISTENER_ROLE=host",
-			}),
-		},
-	} {
-		t.Run(c.name, func(t *testing.T) {
-			t.Parallel()
-			got, err := c.in.Env([]string{"nats://127.0.0.1:4222"})
-			require.NoError(t, err)
-			require.Equal(t, c.want, got)
-		})
-	}
-}
-
 func TestCheckSenderLimitRefusesEachSenderMessageInputByItsPath(t *testing.T) {
 	t.Parallel()
 	n := func(v int) *int { return &v }

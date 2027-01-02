@@ -2,9 +2,6 @@ package main
 
 import (
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,8 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go"
-
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bodybudget"
@@ -25,6 +20,10 @@ import (
 	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/listener/health"
+	"github.com/sjawhar/envoy/internal/listener/healthtest"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
+	"github.com/sjawhar/envoy/internal/listener/startup"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -33,7 +32,6 @@ import (
 )
 
 const (
-	webhookSecret      = "frozen-bus-secret"
 	githubRecordWithin = 5 * time.Second
 	slackWithin        = 3 * time.Second
 )
@@ -46,18 +44,7 @@ type frozenWebhookBus struct {
 func newFrozenWebhookBus(t *testing.T, opts ...bus.ConnectOption) *frozenWebhookBus {
 	t.Helper()
 	server, uri := testnats.Start(t)
-	return &frozenWebhookBus{server: server, client: connectWebhookBus(t, uri, opts...)}
-}
-
-func connectWebhookBus(t *testing.T, uri string, opts ...bus.ConnectOption) *bus.Client {
-	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{uri}, append([]bus.ConnectOption{bus.WithReplicas(1)}, opts...)...)
-	if err != nil {
-		t.Fatalf("connect the listener's bus: %v", err)
-	}
-	bustest.Fixture(client.Conn)
-	t.Cleanup(client.Close)
-	return client
+	return &frozenWebhookBus{server: server, client: parttest.ConnectOwning(t, uri, opts...)}
 }
 
 func (b *frozenWebhookBus) freeze(t *testing.T) {
@@ -73,31 +60,11 @@ func sentOnFrozenConnection(t *testing.T, waiting string, client *bus.Client) ui
 	return client.Conn.Stats().OutMsgs
 }
 
-func startWebhookDelivery(handler http.Handler, req *http.Request) <-chan *httptest.ResponseRecorder {
-	answered := make(chan *httptest.ResponseRecorder, 1)
-	go func() {
-		recorder := httptest.NewRecorder()
-		handler.ServeHTTP(recorder, req)
-		answered <- recorder
-	}()
-	return answered
-}
-
-func githubDelivery(event, delivery, body string) *http.Request {
-	mac := hmac.New(sha256.New, []byte(webhookSecret))
-	mac.Write([]byte(body))
-	req := httptest.NewRequest(http.MethodPost, "/webhook/github", strings.NewReader(body))
-	req.Header.Set("X-GitHub-Delivery", delivery)
-	req.Header.Set("X-GitHub-Event", event)
-	req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
-	return req
-}
-
 func slackDelivery(now time.Time, body string) *http.Request {
 	timestamp := strconv.FormatInt(now.Unix(), 10)
 	req := httptest.NewRequest(http.MethodPost, "/webhook/slack", strings.NewReader(body))
 	req.Header.Set("X-Slack-Request-Timestamp", timestamp)
-	req.Header.Set("X-Slack-Signature", "v0="+hmacHex(webhookSecret, "v0:", timestamp, ":", body))
+	req.Header.Set("X-Slack-Signature", "v0="+hmacHex(parttest.WebhookSecret, "v0:", timestamp, ":", body))
 	return req
 }
 
@@ -113,9 +80,6 @@ func wantDeliveryServed(t *testing.T, route string, recorder *httptest.ResponseR
 	}
 }
 
-// wantDeliveryFailed holds a delivery the silent bus failed to a 503 whose error keeps its words and
-// whose code names the bus's answer: bus_unanswered for a record write that went unanswered, and
-// for a publish the code publishFailureCode names.
 func wantDeliveryFailed(t *testing.T, route string, recorder *httptest.ResponseRecorder, code string) {
 	t.Helper()
 	var refusal listenerwire.APIError
@@ -127,9 +91,6 @@ func wantDeliveryFailed(t *testing.T, route string, recorder *httptest.ResponseR
 	t.Logf("%s with the bus silent: 503 %s", route, recorder.Body.String())
 }
 
-// publishFailureCode is the code of a webhook publish that ended with err on the silent bus:
-// maybe_stored once the publish went out and its acknowledgement never came (bus.ErrUnacknowledged),
-// since the stream may hold it, and bus_unanswered otherwise.
 func publishFailureCode(err error) string {
 	if errors.Is(err, bus.ErrUnacknowledged) {
 		return listenerwire.CodeMaybeStored
@@ -160,89 +121,6 @@ func (r observedCIRecord) RecordHeld(ctx context.Context, observation contracts.
 	return heads, err
 }
 
-func TestGitHubCIDeliveriesStayOnTheReadyListenerDuringRoll(t *testing.T) {
-	t.Parallel()
-	uri := testnats.URL(t)
-	const machineID = "ci-cache-roll"
-	consumer := bus.ListenerDurable(machineID)
-	oldClient, holder := durableHeldElsewhere(t, uri, consumer)
-	logger := logging.New("test")
-	gate := newStartingGate("v1", logger)
-	gate.open(http.NewServeMux())
-	open := func(client *bus.Client) (*listenerDeps, http.Handler, http.Handler) {
-		store, err := cistore.Open(testwait.Context(t), client.Conn, logger, cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
-		if err != nil {
-			t.Fatalf("open the CI store: %v", err)
-		}
-		t.Cleanup(store.StopWatch)
-		deps := &listenerDeps{client: client, ciStore: store}
-		served := new(atomic.Pointer[listenerDeps])
-		served.Store(deps)
-		route := webhook.GitHubHandler(webhookSecret, "@legion", "", client, store, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
-		return deps, readyzHandler(gate, served), route
-	}
-	probe := func(ready http.Handler) readyzAnswer {
-		rec := httptest.NewRecorder()
-		ready.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/readyz", nil))
-		return readReadyz(t, rec.Result())
-	}
-	bustest.Fixture(oldClient.Conn)
-	old, oldReady, oldRoute := open(oldClient)
-	if err := old.ciStore.WaitForCacheReady(testwait.Context(t)); err != nil {
-		t.Fatal(err)
-	}
-	serving := readyzAnswer{code: http.StatusOK, status: "serving"}
-	if got := probe(oldReady); got != serving {
-		t.Fatalf("old listener readiness = %+v, want %+v", got, serving)
-	}
-
-	proxy := testnats.StartProxy(t, uri)
-	client := connectWebhookBus(t, proxy.URL())
-	scan := proxy.Withhold("", `"deliver_policy":"last_per_subject"`)
-	t.Cleanup(scan.Release)
-	_, newReady, newRoute := open(client)
-	testwait.Receive(t, "the new listener's initial CI scan request", scan.Held())
-	refilling := readyzAnswer{code: http.StatusServiceUnavailable, status: "starting", err: "ci cache refilling"}
-	if got := probe(newReady); got != refilling {
-		t.Fatalf("new listener readiness with its scan held = %+v, want %+v", got, refilling)
-	}
-
-	rig := startReceiverRigOnHeldLeaseClock(t, uri, machineID, "pod-new", func(_ context.Context, msg *nats.Msg) {
-		_ = msg.Ack()
-	}, testReceiveTiming(), testLeaseTiming())
-	rig.awaitState(t, receiveAwaitingBinding, 10*time.Second)
-
-	const repo = `,"repository":{"name":"example-repo","owner":{"login":"example-org"}}}`
-	const commit = `"head_sha":"abcdef1234567890abcdef1234567890abcdef12","pull_requests":[]`
-	delivery := map[string]string{
-		"check_run": `{"action":"completed","check_run":{"id":123,"name":"unit-tests","status":"completed","conclusion":"success",` +
-			`"completed_at":"2026-10-26T03:00:00Z","app":{"id":15368},"check_suite":{"id":900},` + commit + `}` + repo,
-		"check_suite": `{"action":"completed","check_suite":{"id":900,"status":"completed","conclusion":"success",` +
-			`"updated_at":"2026-10-26T03:01:00Z","app":{"id":15368},` + commit + `}` + repo,
-	}
-	send := func(route http.Handler, phase string) {
-		for _, event := range []string{"check_run", "check_suite"} {
-			rec := httptest.NewRecorder()
-			route.ServeHTTP(rec, githubDelivery(event, phase+"-"+event, delivery[event]).WithContext(t.Context()))
-			if rec.Code != http.StatusOK {
-				t.Errorf("%s %s answered %d %q, want 200", phase, event, rec.Code, rec.Body.String())
-			}
-		}
-	}
-	send(oldRoute, "while the CI scan is held")
-	if got := probe(newReady); got != refilling {
-		t.Fatalf("new listener readiness after a delivery to the old listener = %+v, want %+v", got, refilling)
-	}
-	scan.Release()
-	testwait.Eventually(t, "the new listener to become ready", func() bool { return probe(newReady) == serving })
-	if !holder.IsValid() || rig.receiver.report().State != receiveAwaitingBinding {
-		t.Fatal("the old listener must still own the durable when the replacement becomes ready")
-	}
-	send(newRoute, "after the CI scan")
-	bustest.Close(t, oldClient)
-	rig.awaitState(t, receiveActive, 10*time.Second)
-}
-
 func TestAGitHubCIDeliveryAnswersAFrozenBusInsideTheRecordWait(t *testing.T) {
 	t.Parallel()
 	if wait := cistore.RecordWait; wait <= 0 || wait >= githubRecordWithin {
@@ -258,7 +136,7 @@ func TestAGitHubCIDeliveryAnswersAFrozenBusInsideTheRecordWait(t *testing.T) {
 	if err := store.WaitForCacheReady(testwait.Context(t)); err != nil {
 		t.Fatalf("wait for the CI cache: %v", err)
 	}
-	handler := webhook.GitHubHandler(webhookSecret, "@legion", "", frozen.client, store, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
+	handler := webhook.GitHubHandler(parttest.WebhookSecret, "@legion", "", frozen.client, store, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 	checkSuite := func(number string) string {
 		return `{"action":"completed","check_suite":{"id":900,"status":"completed","conclusion":"success",` +
 			`"updated_at":"2026-10-26T03:01:00Z","head_sha":"abcdef1234567890abcdef1234567890abcdef12","app":{"id":15368},` +
@@ -268,7 +146,7 @@ func TestAGitHubCIDeliveryAnswersAFrozenBusInsideTheRecordWait(t *testing.T) {
 		`"completed_at":"2026-10-26T03:00:00Z","head_sha":"abcdef1234567890abcdef1234567890abcdef12","check_suite":{"id":900},` +
 		`"pull_requests":[{"number":43}]},"repository":{"name":"example-repo","owner":{"login":"example-org"}}}`
 
-	control := startWebhookDelivery(handler, githubDelivery("check_suite", "delivery-control", checkSuite("41")).WithContext(t.Context()))
+	control := parttest.StartDelivery(handler, parttest.GitHubDelivery("check_suite", "delivery-control", checkSuite("41")).WithContext(t.Context()))
 	recorder := testwait.Receive(t, "the check_suite control delivery to be served", control)
 	wantDeliveryServed(t, "a check_suite delivery", recorder)
 
@@ -276,7 +154,7 @@ func TestAGitHubCIDeliveryAnswersAFrozenBusInsideTheRecordWait(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	records := observedCIRecord{CIRecorder: store, run: make(chan error, 1), suite: make(chan error, 1)}
-	handler = webhook.GitHubHandler(webhookSecret, "@legion", "", frozen.client, records, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
+	handler = webhook.GitHubHandler(parttest.WebhookSecret, "@legion", "", frozen.client, records, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 	sentBefore := frozen.client.Conn.Stats().OutMsgs
 	due := clk.Now().Add(cistore.RecordWait)
 	deliveries := []struct {
@@ -284,8 +162,8 @@ func TestAGitHubCIDeliveryAnswersAFrozenBusInsideTheRecordWait(t *testing.T) {
 		answered <-chan *roleBudgetResponse
 		result   <-chan error
 	}{
-		{"check_suite", startBudgetAnswer(clk, handler, githubDelivery("check_suite", "delivery-frozen-check_suite", checkSuite("42")).WithContext(ctx)), records.suite},
-		{"check_run", startBudgetAnswer(clk, handler, githubDelivery("check_run", "delivery-frozen-check_run", checkRun).WithContext(ctx)), records.run},
+		{"check_suite", startBudgetAnswer(clk, handler, parttest.GitHubDelivery("check_suite", "delivery-frozen-check_suite", checkSuite("42")).WithContext(ctx)), records.suite},
+		{"check_run", startBudgetAnswer(clk, handler, parttest.GitHubDelivery("check_run", "delivery-frozen-check_run", checkRun).WithContext(ctx)), records.run},
 	}
 	testwait.Until(t, "check_suite and check_run to arm RecordWait at "+due.String()+" and send their KV requests", func() (string, bool) {
 		for _, delivery := range deliveries {
@@ -366,7 +244,7 @@ func TestTheWebhookPublishesAnswerAFrozenBusInsideTheirCallersWait(t *testing.T)
 		{
 			name: "slack", delivery: "a Slack event", client: frozen.client,
 			handler: func(pub webhook.Publisher, opts ...webhook.HandlerOption) http.Handler {
-				return webhook.SlackHandler(webhookSecret, pub, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
+				return webhook.SlackHandler(parttest.WebhookSecret, pub, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
 					append(opts, webhook.WithSlackClock(slackClock))...)
 			},
 			control:    slackDelivery(slackClock.Now(), slackEvent("Ev_control", "hello world")),
@@ -374,17 +252,17 @@ func TestTheWebhookPublishesAnswerAFrozenBusInsideTheirCallersWait(t *testing.T)
 			frozenOpts: []webhook.HandlerOption{webhook.WithSlackAnswerBudget(25 * time.Millisecond)},
 		},
 		{
-			name: "a GitHub issue_comment", delivery: "a GitHub issue_comment", client: connectWebhookBus(t, frozen.server.URL(), ackClock),
+			name: "a GitHub issue_comment", delivery: "a GitHub issue_comment", client: parttest.ConnectOwning(t, frozen.server.URL(), ackClock),
 			handler: func(pub webhook.Publisher, _ ...webhook.HandlerOption) http.Handler {
-				return webhook.GitHubHandler(webhookSecret, "@legion", "", pub, noCI{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
+				return webhook.GitHubHandler(parttest.WebhookSecret, "@legion", "", pub, noCI{}, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
 			},
-			control:       githubDelivery("issue_comment", "delivery-comment-control", comment("101")),
-			frozen:        githubDelivery("issue_comment", "delivery-comment-frozen", comment("102")),
+			control:       parttest.GitHubDelivery("issue_comment", "delivery-comment-control", comment("101")),
+			frozen:        parttest.GitHubDelivery("issue_comment", "delivery-comment-frozen", comment("102")),
 			cancelRequest: true,
 		},
 	}
 	for _, route := range routes {
-		control := startWebhookDelivery(route.handler(route.client), route.control.WithContext(t.Context()))
+		control := parttest.StartDelivery(route.handler(route.client), route.control.WithContext(t.Context()))
 		wantDeliveryServed(t, route.delivery, testwait.Receive(t, route.delivery+" control to be served", control))
 	}
 
@@ -395,7 +273,7 @@ func TestTheWebhookPublishesAnswerAFrozenBusInsideTheirCallersWait(t *testing.T)
 			defer cancel()
 			pub := observedWebhookPublish{route.client, make(chan context.Context, 1), make(chan error, 1)}
 			sentBefore := route.client.Conn.Stats().OutMsgs
-			answered := startWebhookDelivery(route.handler(pub, route.frozenOpts...), route.frozen.WithContext(ctx))
+			answered := parttest.StartDelivery(route.handler(pub, route.frozenOpts...), route.frozen.WithContext(ctx))
 
 			publishCtx := testwait.Receive(t, route.delivery+" to reach the frozen publisher", pub.started)
 			wantErr := context.DeadlineExceeded
@@ -441,12 +319,12 @@ func TestSlackAnswerClockExpiresWithoutMovingItsSignatureClock(t *testing.T) {
 	ackClock := clocktest.New(time.Unix(0, 0))
 	frozen := newFrozenWebhookBus(t, bus.WithPublishAcknowledgementClock(ackClock))
 	pub := observedWebhookPublish{frozen.client, make(chan context.Context, 1), make(chan error, 1)}
-	handler := webhook.SlackHandler(webhookSecret, pub, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
+	handler := webhook.SlackHandler(parttest.WebhookSecret, pub, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil),
 		webhook.WithSlackClock(signatureClock), webhook.WithSlackAnswerClock(answerClock))
 
 	frozen.freeze(t)
 	sentBefore := frozen.client.Conn.Stats().OutMsgs
-	answered := startWebhookDelivery(handler, slackDelivery(signatureClock.Now(),
+	answered := parttest.StartDelivery(handler, slackDelivery(signatureClock.Now(),
 		slackEvent("Ev_answer_clock", "hello world")).WithContext(t.Context()))
 	publishCtx := testwait.Receive(t, "the signed Slack delivery to reach the frozen publisher", pub.started)
 	deadline := answerTime.Add(webhook.SlackAnswerBudget)
@@ -469,4 +347,75 @@ func TestSlackAnswerClockExpiresWithoutMovingItsSignatureClock(t *testing.T) {
 		t.Fatalf("Slack publish error = %v, want context.DeadlineExceeded", err)
 	}
 	wantDeliveryFailed(t, "the Slack delivery", testwait.Receive(t, "the Slack delivery to answer 503", answered), publishFailureCode(err))
+}
+
+func TestGitHubCIDeliveriesStayOnTheReadyListenerDuringRoll(t *testing.T) {
+	t.Parallel()
+	uri := testnats.URL(t)
+	oldClient := parttest.ConnectOwning(t, uri)
+	logger := logging.New("test")
+	gate := startup.NewGate("v1", logger)
+	gate.Open(http.NewServeMux())
+	open := func(client *bus.Client) (*health.Parts, http.Handler, http.Handler) {
+		store, err := cistore.Open(testwait.Context(t), client.Conn, logger, cistore.WithClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
+		if err != nil {
+			t.Fatalf("open the CI store: %v", err)
+		}
+		t.Cleanup(store.StopWatch)
+		deps := &health.Parts{Client: client, CIStore: store}
+		served := new(atomic.Pointer[health.Parts])
+		served.Store(deps)
+		route := webhook.GitHubHandler(parttest.WebhookSecret, "@legion", "", client, store, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil))
+		return deps, health.ReadyzHandler(gate, served), route
+	}
+	probe := func(ready http.Handler) healthtest.Readyz {
+		rec := httptest.NewRecorder()
+		ready.ServeHTTP(rec, httptest.NewRequestWithContext(t.Context(), http.MethodGet, "/readyz", nil))
+		return healthtest.ReadReadyz(t, rec.Result())
+	}
+	bustest.Fixture(oldClient.Conn)
+	old, oldReady, oldRoute := open(oldClient)
+	if err := old.CIStore.WaitForCacheReady(testwait.Context(t)); err != nil {
+		t.Fatal(err)
+	}
+	serving := healthtest.Readyz{Code: http.StatusOK, Status: "serving"}
+	if got := probe(oldReady); got != serving {
+		t.Fatalf("old listener readiness = %+v, want %+v", got, serving)
+	}
+
+	proxy := testnats.StartProxy(t, uri)
+	client := parttest.ConnectOwning(t, proxy.URL())
+	scan := proxy.Withhold("", `"deliver_policy":"last_per_subject"`)
+	t.Cleanup(scan.Release)
+	_, newReady, newRoute := open(client)
+	testwait.Receive(t, "the new listener's initial CI scan request", scan.Held())
+	refilling := healthtest.Readyz{Code: http.StatusServiceUnavailable, Status: "starting", Err: "ci cache refilling"}
+	if got := probe(newReady); got != refilling {
+		t.Fatalf("new listener readiness with its scan held = %+v, want %+v", got, refilling)
+	}
+
+	const repo = `,"repository":{"name":"example-repo","owner":{"login":"example-org"}}}`
+	const commit = `"head_sha":"abcdef1234567890abcdef1234567890abcdef12","pull_requests":[]`
+	delivery := map[string]string{
+		"check_run": `{"action":"completed","check_run":{"id":123,"name":"unit-tests","status":"completed","conclusion":"success",` +
+			`"completed_at":"2026-10-26T03:00:00Z","app":{"id":15368},"check_suite":{"id":900},` + commit + `}` + repo,
+		"check_suite": `{"action":"completed","check_suite":{"id":900,"status":"completed","conclusion":"success",` +
+			`"updated_at":"2026-10-26T03:01:00Z","app":{"id":15368},` + commit + `}` + repo,
+	}
+	send := func(route http.Handler, phase string) {
+		for _, event := range []string{"check_run", "check_suite"} {
+			rec := httptest.NewRecorder()
+			route.ServeHTTP(rec, parttest.GitHubDelivery(event, phase+"-"+event, delivery[event]).WithContext(t.Context()))
+			if rec.Code != http.StatusOK {
+				t.Errorf("%s %s answered %d %q, want 200", phase, event, rec.Code, rec.Body.String())
+			}
+		}
+	}
+	send(oldRoute, "while the CI scan is held")
+	if got := probe(newReady); got != refilling {
+		t.Fatalf("new listener readiness after a delivery to the old listener = %+v, want %+v", got, refilling)
+	}
+	scan.Release()
+	testwait.Eventually(t, "the new listener to become ready", func() bool { return probe(newReady) == serving })
+	send(newRoute, "after the CI scan")
 }

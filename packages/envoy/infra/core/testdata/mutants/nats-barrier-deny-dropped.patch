@@ -6,7 +6,7 @@
 +++ b/packages/envoy/infra/core/nats_auth.go
 @@ -73,7 +73,7 @@
  		}
- 		return withFamilyDenies(ListenerHostPermissions(machineID), natsgrant.FamilyGrantListener), true
+ 		return withFamilyDenies(ListenerPermissions(machineID), natsgrant.FamilyGrantListener), true
  	case KindDispatch:
 -		return withFamilyDenies(DispatchPermissions(machineID), natsgrant.FamilyGrantDispatch), true
 +		return DispatchPermissions(machineID), true

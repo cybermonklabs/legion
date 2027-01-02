@@ -43,8 +43,6 @@ func ParseAccount(setting, text, account string) (parsed identity.Account, claim
 // Serves refuses each use but the hub's.
 func (c Config) Serves(use identity.Use, site identity.Site) error {
 	switch {
-	case use != identity.UseNATS && site.Edge:
-		return fmt.Errorf("%s entry %q names an AWS role as an edge listener, which also calls the broker's API, and the API takes no AWS role", site.Setting, site.Entry)
 	case use != identity.UseNATS:
 		return fmt.Errorf("%s names an AWS role, and only BROKER_NATS_SERVICES takes one", site.Setting)
 	case c.NATSAudience == "":

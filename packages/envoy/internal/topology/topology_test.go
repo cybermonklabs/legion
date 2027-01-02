@@ -688,7 +688,7 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 	const (
 		events   = topology.CIEventsStream
 		durable  = topology.ClickHouseCIDurable
-		listener = "KV_envoy_listener"
+		presence = "KV_" + topology.PresenceBucket
 		measure  = topology.MeasureStream
 		tasks    = "KV_legion_tasks"
 	)
@@ -699,7 +699,7 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 		{"replicas", updated(measure, func(c *nats.StreamConfig) { c.Replicas = 1 }), measure, "", "num_replicas", true},
 		{"discard", updated(measure, func(c *nats.StreamConfig) { c.Discard = nats.DiscardNew }), measure, "", "discard", true},
 		{"discard new per subject", updated(tasks, func(c *nats.StreamConfig) { c.DiscardNewPerSubject = true }), tasks, "", "discard_new_per_subject", true},
-		{"max age, a bucket's TTL", updated(listener, func(c *nats.StreamConfig) { c.MaxAge = 30 * time.Minute }), listener, "", "max_age", true},
+		{"max age, a bucket's TTL", updated(presence, func(c *nats.StreamConfig) { c.MaxAge = 30 * time.Minute }), presence, "", "max_age", true},
 		{"max bytes", updated(measure, func(c *nats.StreamConfig) { c.MaxBytes = 2 << 20 }), measure, "", "max_bytes", true},
 		{"max messages", updated(measure, func(c *nats.StreamConfig) { c.MaxMsgs = 1000 }), measure, "", "max_msgs", true},
 		{"max messages per subject, a bucket's history", updated(tasks, func(c *nats.StreamConfig) { c.MaxMsgsPerSubject = 2 }), tasks, "", "max_msgs_per_subject", true},
@@ -708,7 +708,7 @@ func TestCheckNamesEachDifferenceAndSendsNoWrite(t *testing.T) {
 		{"allow rollup", updated(tasks, func(c *nats.StreamConfig) { c.AllowRollup = false }), tasks, "", "allow_rollup_hdrs", true},
 		{"deny delete", remade(tasks, func(c *nats.StreamConfig) { c.DenyDelete = false }), tasks, "", "deny_delete", true},
 		{"deny purge", updated(measure, func(c *nats.StreamConfig) { c.DenyPurge = true }), measure, "", "deny_purge", true},
-		{"allow direct", updated(listener, func(c *nats.StreamConfig) { c.AllowDirect = false }), listener, "", "allow_direct", true},
+		{"allow direct", updated(presence, func(c *nats.StreamConfig) { c.AllowDirect = false }), presence, "", "allow_direct", true},
 		{"mirror direct", updated(measure, func(c *nats.StreamConfig) { c.MirrorDirect = true }), measure, "", "mirror_direct", true},
 		{"ack policy", durableRemade(func(c *nats.ConsumerConfig) { c.AckPolicy = nats.AckAllPolicy }), events, durable, "ack_policy", true},
 		{"filter subject", durableUpdated(func(c *nats.ConsumerConfig) { c.FilterSubject = "notifications.ci.other.>" }), events, durable, "filter_subject", true},
@@ -949,7 +949,7 @@ func withDurableMetadata(row topology.Store) topology.Store {
 func TestApplyNeverLowersALimitOrAReplicaCount(t *testing.T) {
 	t.Parallel()
 	measure := func(t *testing.T) topology.Store { return rowNamed(t, topology.MeasureStream) }
-	listener := func(t *testing.T) topology.Store { return rowNamed(t, "KV_envoy_listener") }
+	presence := func(t *testing.T) topology.Store { return rowNamed(t, "KV_"+topology.PresenceBucket) }
 	tasks := func(t *testing.T) topology.Store { return rowNamed(t, "KV_legion_tasks") }
 	var cases []hubRow
 	for _, row := range []struct {
@@ -969,7 +969,7 @@ func TestApplyNeverLowersALimitOrAReplicaCount(t *testing.T) {
 			func(c nats.StreamConfig) string { return fmt.Sprint(c.MaxMsgs) }},
 		{"per-subject message limit, a bucket's history", tasks, func(c *nats.StreamConfig) { c.MaxMsgsPerSubject = 2 }, "max_msgs_per_subject", "2", "1", true,
 			func(c nats.StreamConfig) string { return fmt.Sprint(c.MaxMsgsPerSubject) }},
-		{"age", listener, func(c *nats.StreamConfig) { c.MaxAge = 30 * time.Minute }, "max_age", "30m0s", "20m0s", true,
+		{"age", presence, func(c *nats.StreamConfig) { c.MaxAge = 90 * time.Minute }, "max_age", "1h30m0s", "1h0m0s", true,
 			func(c nats.StreamConfig) string { return c.MaxAge.String() }},
 		{"replica count", func(t *testing.T) topology.Store {
 			return withStream(measure(t), func(c *nats.StreamConfig) { c.Replicas = 1 })
@@ -985,7 +985,7 @@ func TestApplyNeverLowersALimitOrAReplicaCount(t *testing.T) {
 			return withBucket(tasks(t), func(c *nats.KeyValueConfig) { c.History = 2 })
 		}, func(c *nats.StreamConfig) { c.MaxMsgsPerSubject = 1 }, "max_msgs_per_subject", "1", "2", false,
 			func(c nats.StreamConfig) string { return fmt.Sprint(c.MaxMsgsPerSubject) }},
-		{"control: an age below", listener, func(c *nats.StreamConfig) { c.MaxAge = 10 * time.Minute }, "max_age", "10m0s", "20m0s", false,
+		{"control: an age below", presence, func(c *nats.StreamConfig) { c.MaxAge = 10 * time.Minute }, "max_age", "10m0s", "1h0m0s", false,
 			func(c nats.StreamConfig) string { return c.MaxAge.String() }},
 		{"control: a replica count below", measure, func(c *nats.StreamConfig) { c.Replicas = 1 }, "num_replicas", "1", "3", false,
 			func(c nats.StreamConfig) string { return fmt.Sprint(c.Replicas) }},

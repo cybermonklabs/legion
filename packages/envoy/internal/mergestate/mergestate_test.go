@@ -22,6 +22,10 @@ var testPR = PullRequest{Owner: "cybermonklabs", Repo: "legion", Number: "6058"}
 
 type staticSubscribers map[PullRequest][]string
 
+func (s staticSubscribers) Read(context.Context, ...PullRequest) (Followers, error) { return s, nil }
+
+func (staticSubscribers) Whole() bool { return true }
+
 func (s staticSubscribers) Sessions(p PullRequest) []string { return s[p] }
 
 func (s staticSubscribers) Subscriptions() ([]Subscription, error) {
@@ -30,6 +34,10 @@ func (s staticSubscribers) Subscriptions() ([]Subscription, error) {
 		out = append(out, Subscription{PullRequest: p, Sessions: sessions})
 	}
 	return out, nil
+}
+
+func everyFollower(l *Listener) func() (Followers, error) {
+	return func() (Followers, error) { return l.Subscribers.Read(context.Background()) }
 }
 
 func newTestListener(subs staticSubscribers) (*Listener, *memBucket, *memStream) {

@@ -1,0 +1,15 @@
+# nats-today-legacy-default-root-exported: the containment cut counts the Legion agents' bucket among the watched buckets, so LEGACY exports _INBOX.legacy.> to CLIENTS and a delivery there under nats.go's root's per-account prefix reaches CLIENTS.
+# package: ./infra/core/
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/family-layout-listener/default-legacy
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/family-layout-webhook/default-legacy
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -294,7 +294,7 @@
+ 	}
+ 	if step == StepContainment {
+ 		var watched []string
+-		for _, bucket := range []string{bus.CIStateBucket, bus.MergeStateBucket, bus.PrivateProjectsBucket, bus.WebhookRedeliveryBucket} {
++		for _, bucket := range []string{bus.LegionAgentBucket, bus.CIStateBucket, bus.MergeStateBucket, bus.PrivateProjectsBucket, bus.WebhookRedeliveryBucket} {
+ 			watched = append(watched, kvStream+bucket)
+ 		}
+ 		for _, account := range storeAccounts {

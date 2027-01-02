@@ -4,8 +4,6 @@ export interface Options {
   busFile: string;
   stateFile: string;
   project: string;
-  scopeProjects: string;
-  scopeOut: string;
   agentToken: string;
   databaseUrl: string;
   databaseName: string;
@@ -16,7 +14,6 @@ export interface ParsedOptions {
   dispatch?: string;
   nats?: string;
   project?: string;
-  "scope-out"?: string;
   state?: string;
 }
 
@@ -28,8 +25,6 @@ const current: Options = {
   databaseUrl: "",
   natsUrl: "",
   project: "",
-  scopeOut: "",
-  scopeProjects: "",
   stateFile: "",
 };
 export const options: Readonly<Options> = current;
@@ -43,8 +38,6 @@ export function setOptions(values: ParsedOptions): void {
     databaseUrl: process.env.ACC_DATABASE_URL ?? "",
     natsUrl: values.nats ?? "",
     project: values.project ?? "LEG",
-    scopeOut: values["scope-out"] ?? "",
-    scopeProjects: values.project ?? "PA,PB",
     stateFile: values.state ?? "",
   } satisfies Options);
 }

@@ -27,9 +27,7 @@ func user(t *testing.T, name string, grant core.Permissions) core.User {
 func hub(t *testing.T) core.Authorization {
 	t.Helper()
 	const machine = "example-{1}"
-	edge, err := core.EdgePermissions("example-edge", []string{"PRIV"})
-	require.NoError(t, err)
-	users := []core.User{user(t, "edge", edge)}
+	var users []core.User
 	for _, kind := range []core.UserKind{
 		core.KindHost, core.KindListenerHost, core.KindDispatch, core.KindDaemon, core.KindClickHouse, core.KindListener, core.KindSession,
 	} {
@@ -66,7 +64,7 @@ func TestTheStaticUserCensusReadsEachRenderedAuthConf(t *testing.T) {
 	}
 	for _, step := range []natslayout.Step{natslayout.StepFirstHold, natslayout.StepContainment} {
 		a := withCallout(t, hub(t))
-		a.Layout, a.EdgeMachines, a.StaticUsersTCPOnly = step, []string{"example-edge"}, true
+		a.Layout, a.StaticUsersTCPOnly = step, true
 		for _, call := range natsgrant.FanoutCalls() {
 			a.StaticPublishDeny = append(a.StaticPublishDeny, call.Subject)
 		}

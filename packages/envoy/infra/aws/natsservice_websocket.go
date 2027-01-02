@@ -30,9 +30,6 @@ func (a *NatsWebsocketArgs) validate(args *NatsServiceArgs) error {
 	if a == nil {
 		return nil
 	}
-	if args.Authorization == nil || args.Authorization.Callout == nil {
-		return core.InputErrorf("websocket", "websocket requires the NATS authentication callout; static users remain limited to NATS TCP")
-	}
 	if len(a.Hostname) > 253 || !strings.Contains(a.Hostname, ".") {
 		return core.InputErrorf("websocket.hostname", "websocket.hostname must be a DNS name without a port, scheme or path")
 	}

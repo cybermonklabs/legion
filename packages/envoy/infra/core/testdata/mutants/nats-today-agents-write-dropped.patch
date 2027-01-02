@@ -1,0 +1,16 @@
+# nats-today-agents-write-dropped: at each step CLIENTS imports no key write of the Legion agents' bucket, which a listener writes today.
+# package: ./infra/core/
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/containment/layout-listener
+# must fail: TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS/first-hold/layout-listener
+--- a/packages/envoy/natslayout/declared.go
++++ b/packages/envoy/natslayout/declared.go
+@@ -264,6 +264,9 @@
+ 		b.stream(holder(bus.Stream), ClientsAccount, advisory)
+ 	}
+ 	for _, bucket := range clientsKeyWrites() {
++		if bucket == bus.LegionAgentBucket {
++			continue
++		}
+ 		b.service(holder(kvStream+bucket), ClientsAccount, kvKeys+bucket+".>", Response{})
+ 	}
+ 	b.service(ServingAccount, ClientsAccount, bus.CatchupSessionSubjects, Response{Type: ResponseSingleton, Threshold: CatchupSessionResponseThreshold})

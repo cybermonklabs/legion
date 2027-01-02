@@ -2,13 +2,19 @@ load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "buckets",
-    srcs = ["buckets.go"],
+    srcs = [
+        "buckets.go",
+        "retire.go",
+    ],
     importpath = "github.com/sjawhar/envoy/infra/buckets",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/consumernames",
+        "//packages/envoy/eventline",
         "//packages/envoy/infra/internal/flagerr",
         "//packages/envoy/internal/bus",
+        "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],
@@ -24,6 +30,7 @@ go_test(
         "main_test.go",
         "recreate_test.go",
         "restore_test.go",
+        "retire_test.go",
     ],
     deadline = 60,  # keep
     embed = [":buckets"],
@@ -38,7 +45,9 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/legiontasks",
         "//packages/envoy/roundtrip",
+        "//packages/envoy/topology",
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
     ],

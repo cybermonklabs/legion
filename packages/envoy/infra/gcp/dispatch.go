@@ -240,15 +240,14 @@ type DispatchArgs struct {
 
 	ConnectionBudget *DispatchConnectionBudgetArgs `pulumi:"connectionBudget,optional"`
 
-	NatsInCluster           *bool  `pulumi:"natsInCluster,optional"`
-	NatsReplicas            *int   `pulumi:"natsReplicas,optional"`
-	StreamMaxBytes          *int   `pulumi:"streamMaxBytes,optional"`
-	StreamsOperatorMade     *bool  `pulumi:"streamsOperatorMade,optional"`
-	SenderMessagesPerMinute *int   `pulumi:"senderMessagesPerMinute,optional"`
-	SenderMessageBurst      *int   `pulumi:"senderMessageBurst,optional"`
-	ConsumerNames           string `pulumi:"consumerNames,optional"`
-	SourceCheck             bool   `pulumi:"sourceCheck,optional"`
-	ReplaceUnderHold        bool   `pulumi:"replaceUnderHold,optional"`
+	NatsInCluster           *bool `pulumi:"natsInCluster,optional"`
+	NatsReplicas            *int  `pulumi:"natsReplicas,optional"`
+	StreamMaxBytes          *int  `pulumi:"streamMaxBytes,optional"`
+	StreamsOperatorMade     *bool `pulumi:"streamsOperatorMade,optional"`
+	SenderMessagesPerMinute *int  `pulumi:"senderMessagesPerMinute,optional"`
+	SenderMessageBurst      *int  `pulumi:"senderMessageBurst,optional"`
+	SourceCheck             bool  `pulumi:"sourceCheck,optional"`
+	ReplaceUnderHold        bool  `pulumi:"replaceUnderHold,optional"`
 
 	SigningKeyGenerations []int                    `pulumi:"signingKeyGenerations,optional"`
 	SigningKeys           []DispatchSigningKeyArgs `pulumi:"signingKeys,optional"`
@@ -520,7 +519,6 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 		{"cancelAppId", args.CancelAppId},
 		{"cancelAppPrivateKeySecretName", args.CancelAppPrivateKeySecretName},
 		{"cancelAppPrivateKeySecretKey", args.CancelAppPrivateKeySecretKey},
-		{"consumerNames", args.ConsumerNames},
 	} {
 		if bus.HoldsSeed(value.value) {
 			return value.input, true
@@ -778,19 +776,18 @@ func dispatchSeededInput(args *DispatchArgs) (string, bool) {
 // tailnet, at a public origin the deployment's own entrance serves, or inside its cluster alone.
 type Dispatch struct {
 	pulumi.ResourceState
-	Url                       pulumi.StringOutput `pulumi:"url"`
-	ClusterName               pulumi.StringOutput `pulumi:"clusterName"`
-	DatabaseInstance          pulumi.StringOutput `pulumi:"databaseInstance"`
-	Kubeconfig                pulumi.StringOutput `pulumi:"kubeconfig"`
-	Principal                 pulumi.StringOutput `pulumi:"principal"`
-	AgentToken                pulumi.StringOutput `pulumi:"agentToken" provider:"secret"`
-	ServiceAccountIssuer      pulumi.StringOutput `pulumi:"serviceAccountIssuer"`
-	ServiceAccountSubject     pulumi.StringOutput `pulumi:"serviceAccountSubject"`
-	ServiceAccountUid         pulumi.StringOutput `pulumi:"serviceAccountUid"`
-	ListenerServiceAccountUid pulumi.StringOutput `pulumi:"listenerServiceAccountUid"`
-	SignInFrontendService     pulumi.StringOutput `pulumi:"signInFrontendService"`
-	SignInFrontendPort        pulumi.IntOutput    `pulumi:"signInFrontendPort"`
-	SignInFrontendClusterIp   pulumi.StringOutput `pulumi:"signInFrontendClusterIp"`
+	Url                     pulumi.StringOutput `pulumi:"url"`
+	ClusterName             pulumi.StringOutput `pulumi:"clusterName"`
+	DatabaseInstance        pulumi.StringOutput `pulumi:"databaseInstance"`
+	Kubeconfig              pulumi.StringOutput `pulumi:"kubeconfig"`
+	Principal               pulumi.StringOutput `pulumi:"principal"`
+	AgentToken              pulumi.StringOutput `pulumi:"agentToken" provider:"secret"`
+	ServiceAccountIssuer    pulumi.StringOutput `pulumi:"serviceAccountIssuer"`
+	ServiceAccountSubject   pulumi.StringOutput `pulumi:"serviceAccountSubject"`
+	ServiceAccountUid       pulumi.StringOutput `pulumi:"serviceAccountUid"`
+	SignInFrontendService   pulumi.StringOutput `pulumi:"signInFrontendService"`
+	SignInFrontendPort      pulumi.IntOutput    `pulumi:"signInFrontendPort"`
+	SignInFrontendClusterIp pulumi.StringOutput `pulumi:"signInFrontendClusterIp"`
 }
 
 type dispatchSettings struct {
@@ -848,7 +845,6 @@ type dispatchSettings struct {
 	natsReplicas, streamMaxBytes                int
 	streamsOperatorMade                         bool
 	senderMessagesPerMinute, senderMessageBurst int
-	consumerNames                               string
 	sourceCheck                                 bool
 	replaceUnderHold                            bool
 	signingKeyGenerations                       []int
@@ -873,6 +869,7 @@ type dispatchSettings struct {
 	regionalNetwork                             bool
 	rbacSecurityGroup                           string
 	callerOwnsNetworkAdmissionAndSeedIam        bool
+	natsSeed                                    bool
 	natsSeedGrantsByName, natsSeedGrantsByUID   bool
 }
 
@@ -1409,7 +1406,6 @@ func dispatchClusterOnlyRefusals(args *DispatchArgs) []dispatchInput {
 		{"webSearchKind", args.WebSearchKind != nil},
 		{"webSearchEndpoint", args.WebSearchEndpoint != nil},
 		{"webSearchKeySecret", args.WebSearchKeySecret != nil},
-		{"consumerNames", args.ConsumerNames != ""},
 		{"sourceCheck", args.SourceCheck},
 		{"replaceUnderHold", args.ReplaceUnderHold},
 		{"callerOwnsNetworkAdmissionAndSeedIam", args.CallerOwnsNetworkAdmissionAndSeedIam},
@@ -1787,9 +1783,6 @@ func refuseDispatchSessionMoveConsumers(args *DispatchArgs) error {
 }
 
 func refuseSharedAudiences(args *DispatchArgs, s dispatchSettings) error {
-	if s.natsAudience == "" {
-		return nil
-	}
 	azureInput := "azureFederationAudience"
 	if args.AzureFederationAudience == nil {
 		azureInput += " (unset, so " + defaultAzureFederationAudience + ")"
@@ -2375,13 +2368,10 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	default:
 		return dispatchSettings{}, core.InputErrorf("sessionDelivery", "sessionDelivery %q must be listener or envoy", args.SessionDelivery)
 	}
-	if args.DispatchEndpoints && args.NatsAudience == "" {
-		return dispatchSettings{}, core.InputErrorf("dispatchEndpoints", "dispatchEndpoints needs natsAudience: "+
-			"only the login that natsAudience gives the listener may read which projects are private, and the endpoints do not start without that list")
-	}
 	s.dispatchEndpoints = args.DispatchEndpoints
 	s.callerOwnsNetworkAdmissionAndSeedIam = args.CallerOwnsNetworkAdmissionAndSeedIam
-	s.natsSeedGrantsByName = s.natsAudience == "" && !s.callerOwnsNetworkAdmissionAndSeedIam
+	s.natsSeed = args.NatsSeedSecret != nil
+	s.natsSeedGrantsByName = s.natsSeed && !s.callerOwnsNetworkAdmissionAndSeedIam
 	s.natsSeedGrantsByUID = s.natsSeedGrantsByName && (args.NatsSeedGrantsByUid == nil || *args.NatsSeedGrantsByUid)
 	s.oidcAudience = args.OidcAudience
 	s.oidcIssuer = args.OidcIssuer
@@ -2472,10 +2462,7 @@ func newDispatchSettings(args *DispatchArgs) (dispatchSettings, error) {
 	if s.senderMessagesPerMinute, s.senderMessageBurst, err = core.CheckSenderLimit("", args.SenderMessagesPerMinute, args.SenderMessageBurst); err != nil {
 		return dispatchSettings{}, err
 	}
-	if err := core.CheckConsumerNames("consumerNames", args.ConsumerNames); err != nil {
-		return dispatchSettings{}, err
-	}
-	s.consumerNames, s.replaceUnderHold = args.ConsumerNames, args.ReplaceUnderHold
+	s.replaceUnderHold = args.ReplaceUnderHold
 	s.sourceCheck = args.SourceCheck
 	if err := s.setDispatchSecretKeys(args); err != nil {
 		return dispatchSettings{}, err
@@ -3001,7 +2988,6 @@ func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...p
 		empty := pulumi.String("").ToStringOutput()
 		comp.Url, comp.DatabaseInstance, comp.Principal = empty, empty, empty
 		comp.AgentToken, comp.ServiceAccountSubject, comp.ServiceAccountUid = empty, empty, empty
-		comp.ListenerServiceAccountUid = empty
 		comp.SignInFrontendService, comp.SignInFrontendClusterIp, comp.SignInFrontendPort = empty, empty, pulumi.Int(0).ToIntOutput()
 		return comp, nil
 	}
@@ -3016,7 +3002,6 @@ func NewDispatch(ctx *pulumi.Context, name string, args *DispatchArgs, opts ...p
 	comp.DatabaseInstance = database.connectionName
 	comp.Principal = database.principal
 	comp.ServiceAccountUid = uids.app
-	comp.ListenerServiceAccountUid = uids.listener
 	comp.SignInFrontendService, comp.SignInFrontendPort, comp.SignInFrontendClusterIp = uids.signInFrontendService, uids.signInFrontendPort, uids.signInFrontendClusterIP
 	comp.AgentToken = database.agentToken
 	comp.Url = pulumi.String(s.serverURL()).ToStringOutput()

@@ -52,15 +52,9 @@ _WORKER_STREAM_TLS = [
     "TestTheDaemonServesTheWorkerStreamOnItsTLSAPIPort",
 ]
 
-# INFRA-9380's msgid closure proof, one part per test: each test starts a broker, a JetStream
-# server and two listener processes for each of its four cases, and the three tests
-# together outlast one small test's 60 s on a slow node. The test_suite daemon_msgid_closure_test
-# runs the three.
-_MSGID_CLOSURE = {
-    "daemon_msgid_closure_control_test": "TestMsgIDClosureControlFirstCallerWins",
-    "daemon_msgid_closure_refusal_test": "TestMsgIDClosureRefusedCallersLeaveNoFrame",
-    "daemon_msgid_closure_restart_test": "TestMsgIDClosureRestartAcksOriginalSequence",
-}
+_MSGID_CLOSURE = [
+    "TestMsgIDClosureKeepsOneCopyOfADaemonsRow",
+]
 
 _STATE_EVENT_WIRE = [
     "TestAnAdmissionStateEventNamesNoIssue",
@@ -188,7 +182,7 @@ PART_TESTS = (
     + _MARK_LAUNCH
     + sorted(_ATTESTATION.values())
     + sorted(_STOPPED_WAITS.values())
-    + sorted(_MSGID_CLOSURE.values())
+    + _MSGID_CLOSURE
 )
 
 def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
@@ -285,26 +279,21 @@ def daemon_test_parts(daemon_test_env):
         ],
     )
 
-    for name, test in _MSGID_CLOSURE.items():
-        go_test_part(
-            name = name,
-            size = "small",
-            timeout = "short",
-            of = "daemon_test",
-            args = [
-                "-test.run",
-                anchored([test]),
-            ],
-            deadline = 60,
-            env = daemon_test_env,
-            services = ["postgres"],
-            shared = True,
-            tags = ["x86_64"],
-            tools = ["jj"],
-        )
-    native.test_suite(
+    go_test_part(
         name = "daemon_msgid_closure_test",
-        tests = [":" + name for name in sorted(_MSGID_CLOSURE)],
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_MSGID_CLOSURE),
+        ],
+        deadline = 60,
+        env = daemon_test_env,
+        services = ["postgres"],
+        shared = True,
+        tags = ["x86_64"],
+        tools = ["jj"],
     )
 
     go_test_part(

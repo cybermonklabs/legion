@@ -16,6 +16,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -126,7 +127,7 @@ type renameCase struct {
 
 func startRenameCase(t *testing.T, machineID, renames string) *renameCase {
 	t.Helper()
-	client := setupTestNATS(t)
+	client := parttest.OwningClient(t)
 	seedDueCIRecord(t, client, "cybermonklabs", "legion", renamePR, renameSHA)
 
 	rig := &renameCase{

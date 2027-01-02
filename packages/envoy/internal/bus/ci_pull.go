@@ -200,12 +200,14 @@ func PullOwn(ctx context.Context, conn *nats.Conn, clk clock.Clock, own *natscon
 
 // NotificationPull reads an ephemeral consumer on the connection that created it.
 type NotificationPull struct {
-	watch connWatch
-	name  string
-	own   *natsconn.OwnDeliveries
+	watch  connWatch
+	name   string
+	filter string
+	own    *natsconn.OwnDeliveries
 }
 
-// CreateNotificationPull creates an ephemeral notification consumer for a bounded read.
+// CreateNotificationPull creates an ephemeral notification consumer for a bounded read of
+// config.FilterSubject. Its request names that subject too, so a grant limits what such a consumer reads.
 //
 // An error that wraps ErrUnsent ended the call before it handed the create to NATS, so no consumer
 // was made. So does each request of the pull: an error that wraps ErrUnsent sent nothing.
@@ -223,9 +225,10 @@ func (c *Client) CreateNotificationPull(ctx context.Context, config jetstream.Co
 		return nil, unsentBy(context.Cause(ctx))
 	}
 	pull := &NotificationPull{
-		watch: watch,
-		name:  config.Name,
-		own:   natsconn.NewOwnDeliveries(Stream, config.Name, c.log(), c.ownClock()),
+		watch:  watch,
+		name:   config.Name,
+		filter: config.FilterSubject,
+		own:    natsconn.NewOwnDeliveries(Stream, config.Name, c.log(), c.ownClock()),
 	}
 	data, err := json.Marshal(consumerConfigRequest{Stream: Stream, Config: &config, Action: "create"})
 	if err != nil {
@@ -376,6 +379,9 @@ func (p *NotificationPull) requestOnConnection(bounded context.Context, op strin
 	}
 	defer endReplies(sub, false)
 	subject := consumerAPI(op, p.name)
+	if op == "CREATE" {
+		subject += "." + p.filter
+	}
 	return refusedByContext(client, requestCtx, func() []string { return []string{subject} }, func(sendCtx context.Context) (*nats.Msg, error) {
 		if !sending.CompareAndSwap(pullSendOpen, pullSendStarted) {
 			return nil, unsentBy(context.Cause(bounded))

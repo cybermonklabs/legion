@@ -15,8 +15,7 @@ The driver's bound is 300 minutes (`-test.timeout`).
 The daemon boots its own Sandbox runtime factory and each role uses the checkout's worker image by digest.
 If the checkout's image is absent, set `LEGION_E2E_IMAGE` to a digest or run `gh workflow run release.yaml --ref main -f source_commit=<full-commit-sha>` and wait for its test image publisher.
 The driver runs as a static binary in a container on the kind network, every service of its own bound on that container's address, which the pods reach, beside a Postgres container that holds the daemon's store and the pods' session database.
-The script builds a static listener and `fixturebuckets` in the driver's binary directory and passes that directory through `LEGION_E2E_PREBUILT_ENVOY`.
-The driver provisions its own NATS through the same server's loopback address and port before starting the listener.
+The pods' plugins register with the pinned Envoy listener, which [`lib/pinned-listener.sh`](./lib/live-rig.md#libpinned-listenersh) builds static beside the driver; the script gives the driver its path in `LEGION_E2E_ENVOY_LISTENER`.
 
 It runs on an amd64 (x86_64) Linux host with `docker`, `go`, `git`, `bun`, `openssl`, `jq`, `kubectl`, `curl`, `zstd`, a tar with `--zstd`, `sha256sum` and `sha512sum`; `bun` installs the checkout's `node_modules`, whose shipped skills and start-text markers the driver reads.
 The daemon is on `dispatch_token_broker`: its `runtime.kubernetes.agent_secrets` is [`lib/kind-broker.sh`](./lib/kind-broker.md#libkind-brokersh)'s fake broker, served over https under a CA `openssl` makes, and the `broker-registrations` check fails a run in which the daemon registered no role's session there.

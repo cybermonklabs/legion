@@ -6,8 +6,8 @@
 # must fail: TestDeclaredRefusesACatchupStorageRowThatDoesNotNameItsTarget/account-info
 --- a/packages/envoy/natslayout/catchup.go
 +++ b/packages/envoy/natslayout/catchup.go
-@@ -107,7 +107,7 @@
- 			return fmt.Errorf("natslayout: the catch-up storage call %s is no read of %s, whose records the move tool alone writes", c.Call, c.Target)
+@@ -163,7 +163,7 @@
+ 			return fmt.Errorf("natslayout: the catch-up storage call %s is no read of %s, whose records no program writes", c.Call, c.Target)
  		}
  		if strings.HasPrefix(c.Call, jsAPI) || strings.HasPrefix(c.Call, jsAck) {
 -			if stream, _ := jsNames(c.Call); stream != target {

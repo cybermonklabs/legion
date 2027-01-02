@@ -559,16 +559,11 @@ func chartValuesDigest(values pulumi.Map) string {
 
 func clusteredHubCluster(s clusteredHubSettings) pulumi.Map {
 	cluster := pulumi.Map{"enabled": pulumi.Bool(true), "replicas": pulumi.Int(clusteredHubServers), "noAdvertise": pulumi.Bool(true)}
-	merge := pulumi.Map{}
-	if s.podAnnotations[core.AuthCalloutAnnotation] != "" {
-		merge["ping_interval"], merge["ping_max"] = pulumi.String(core.RoutePingInterval), pulumi.Int(core.RoutePingMax)
-	}
+	merge := pulumi.Map{"ping_interval": pulumi.String(core.RoutePingInterval), "ping_max": pulumi.Int(core.RoutePingMax)}
 	if s.route != nil {
 		s.route.merge(merge)
 	}
-	if len(merge) > 0 {
-		cluster["merge"] = merge
-	}
+	cluster["merge"] = merge
 	return cluster
 }
 

@@ -9,7 +9,6 @@ import (
 
 	"github.com/nats-io/nkeys"
 
-	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 	"github.com/sjawhar/envoy/staticcensus"
@@ -379,9 +378,9 @@ accounts { CLIENTS { mappings: {}, imports: [
 func TestTheReleasedFamiliesRefuseAHubUserThatReachesARow(t *testing.T) {
 	t.Parallel()
 	const (
-		mailbox = "notifications.envoy.mailbox."
-		notice  = "notifications.envoy.notice.>"
-		barrier = mailbox + "hold.barrier"
+		mailbox   = "notifications.envoy.mailbox."
+		exception = "notifications.envoy.exceptions.notifications.agent.>"
+		barrier   = mailbox + "hold.barrier"
 	)
 	undenied := natsgrant.Listener("example-host", natslayout.StoreAccountWords())
 	denied := natsgrant.FamilyDeny(undenied, natsgrant.FamilyGrantListener)
@@ -411,9 +410,9 @@ func TestTheReleasedFamiliesRefuseAHubUserThatReachesARow(t *testing.T) {
 				refusedOf(mailbox+"role.hold.barrier", "the static user gke"),
 				refusedOf(mailbox+"role.*.hold.barrier", "the static user gke"))},
 		{name: "that listener with them", user: "gke", captured: mailbox + ">", grant: denied, census: rows("", mailboxes...)},
-		{name: "a listener on a row that names it", user: "gke", captured: notice, grant: denied, census: rows("static:gke", notice)},
-		{name: "that grant under a name the row does not hold", user: "edge-b", captured: notice, grant: denied,
-			census: rows("static:edge-b", notice), refused: refusedOf(notice, "the static user edge-b")},
+		{name: "a listener on a row that names it", user: "gke", captured: exception, grant: denied, census: rows("static:gke", exception)},
+		{name: "that grant under a name the row does not hold", user: "edge-b", captured: exception, grant: denied,
+			census: rows("static:edge-b", exception), refused: refusedOf(exception, "the static user edge-b")},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			t.Parallel()
@@ -428,27 +427,5 @@ func TestTheReleasedFamiliesRefuseAHubUserThatReachesARow(t *testing.T) {
 				t.Fatalf("the census is %v, refusing %q; want %v, refusing %q", census, refused, c.census, c.refused)
 			}
 		})
-	}
-}
-
-func TestTheReleasedFamiliesAdmitTheEdgeListenersOfAHubsFile(t *testing.T) {
-	grant, err := natsgrant.Edge("edge-a", []string{"PRIV"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	conf := func(user string) string {
-		return authConfOf(grantedUser(user, userA, natsgrant.FamilyDeny(grant, natsgrant.FamilyGrantEdge)))
-	}
-	captured := append(bus.StreamCapturableSubjects(), "$KV.>")
-	for _, user := range []string{"edge-a", "edge-b"} {
-		if _, err := staticcensus.StaticUserCensus(conf(user), staticcensus.ReleasedFamilies(), captured); err != nil {
-			t.Errorf("the census refuses %s: %v", user, err)
-		}
-	}
-	_, err = staticcensus.StaticUserCensus(conf("edge-c"), staticcensus.ReleasedFamilies(), captured)
-	want := slices.Concat(refusedOf("notifications.envoy.resume.>", "the static user edge-c"), refusedOf("notifications.envoy.exceptions.notifications.agent.>", "the static user edge-c"),
-		refusedOf("$KV.envoy_presence.>", "the static user edge-c"), refusedOf("$KV.envoy_presence._listeners", "the static user edge-c"))
-	if err == nil || !slices.Equal(strings.Split(err.Error(), "\n"), want) {
-		t.Errorf("the census of a user that no row names is %v, not %q", err, want)
 	}
 }

@@ -300,8 +300,6 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	require.Equal(t, "boolean", hub.InputProperties["privateProjects"].Type)
 	require.Equal(t, "string", hub.InputProperties["privateProjectsDaemon"].Type)
 	require.Equal(t, "string", hub.InputProperties["accountLayout"].Type)
-	require.Equal(t, "array", hub.InputProperties["accountLayoutEdgeMachines"].Type)
-	require.Equal(t, "string", hub.InputProperties["accountLayoutEdgeMachines"].Items.Type)
 	require.Equal(t, "boolean", hub.InputProperties["heldRender"].Type)
 	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubTailnet", hub.InputProperties["tailnet"].Ref)
 	require.Equal(t, "#/types/envoy-infra:gcp:ClusteredHubListener", hub.InputProperties["listener"].Ref)
@@ -324,12 +322,11 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	require.ElementsMatch(t, []string{
 		"image", "machineId", "nkey", "seedSecretName", "seedSecretKey", "natsAudience", "clientNamespaces", "allowedHosts",
 		"oidcIssuer", "oidcAudience", "oidcAccounts", "senderMessagesPerMinute", "senderMessageBurst", "cpu", "memory",
-		"consumerNames", "replaceUnderHold", "sourceCheck", "alarms",
+		"replaceUnderHold", "sourceCheck", "alarms",
 	}, slices.Collect(maps.Keys(listener.Properties)))
 	require.ElementsMatch(t, []string{"image"}, listener.Required)
 	require.Equal(t, "string", listener.Properties["natsAudience"].Type)
 	require.False(t, listener.Properties["natsAudience"].Secret, "natsAudience is an audience, no secret")
-	require.Equal(t, "string", listener.Properties["consumerNames"].Type)
 	require.Equal(t, "boolean", listener.Properties["replaceUnderHold"].Type)
 	require.Equal(t, "boolean", listener.Properties["sourceCheck"].Type)
 	const alarmsType = "envoy-infra:gcp:ListenerAlarms"
@@ -453,10 +450,9 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 		require.Equal(t, "string", dispatch.InputProperties[input].Type, input)
 		require.False(t, dispatch.InputProperties[input].Plain, input)
 	}
-	require.Equal(t, "string", dispatch.InputProperties["consumerNames"].Type)
 	require.Equal(t, "boolean", dispatch.InputProperties["replaceUnderHold"].Type)
 	require.Equal(t, "boolean", dispatch.InputProperties["sourceCheck"].Type)
-	for _, input := range []string{"consumerNames", "replaceUnderHold", "sourceCheck"} {
+	for _, input := range []string{"replaceUnderHold", "sourceCheck"} {
 		require.False(t, dispatch.InputProperties[input].Secret, input)
 		require.NotContains(t, dispatch.RequiredInputs, input)
 	}
@@ -674,7 +670,7 @@ func TestSchemaServesTheDispatchComponentWithItsSecrets(t *testing.T) {
 	}
 	require.ElementsMatch(t, []string{"region", "hostname"}, dispatch.RequiredInputs)
 	require.True(t, dispatch.Properties["agentToken"].Secret)
-	for _, output := range []string{"serviceAccountIssuer", "serviceAccountSubject", "serviceAccountUid", "listenerServiceAccountUid"} {
+	for _, output := range []string{"serviceAccountIssuer", "serviceAccountSubject", "serviceAccountUid"} {
 		require.Equal(t, "string", dispatch.Properties[output].Type, output)
 		require.False(t, dispatch.Properties[output].Secret, output)
 	}

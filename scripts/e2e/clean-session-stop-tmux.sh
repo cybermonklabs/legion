@@ -113,6 +113,8 @@ begin() { echo "== $1"; }
 . "$root/scripts/e2e/lib/omp-home.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/host-tools.sh
 . "$root/scripts/e2e/lib/host-tools.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/pinned-listener.sh
+. "$root/scripts/e2e/lib/pinned-listener.sh"
 
 selected=()
 if [ -z "$wanted" ]; then
@@ -402,7 +404,7 @@ if ! command -v tmux >/dev/null; then
   export PATH
   note "tmux $(tmux -V | awk '{print $2}') from $tmux_bin"
 fi
-for tool in bun curl go jq npm od psql python3 setsid tar tmux; do
+for tool in bun curl git go jq npm od psql python3 setsid tar tmux; do
   command -v "$tool" >/dev/null || fail "$tool is required and is not on PATH"
 done
 [ -n "$model_base_url" ] ||
@@ -466,14 +468,15 @@ echo "ok prerequisites"
 begin build
 go -C "$root/packages/daemon" build -o "$work/bin/legion" ./cmd/legion || fail "./cmd/legion did not build"
 go -C "$root/packages/daemon" build -o "$work/bin/legiond" ./cmd/legiond || fail "./cmd/legiond did not build"
-go -C "$root/packages/envoy" build -o "$work/bin/envoy-listener" ./cmd/listener ||
-  fail "./cmd/listener did not build"
+listener_from=$(live_rig_pinned_listener "$work" "$evidence/logs/build-listener.log") ||
+  fail "the pinned Envoy listener did not build; see $evidence/logs/build-listener.log"
+note "the Envoy listener: packages/envoy of $(live_rig_pin PinnedRelease) ($listener_from)"
 go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/natsd" ./internal/testnats/cmd/natsd ||
   fail "./internal/testnats/cmd/natsd did not build"
 go -C "$root/packages/envoy" build $("$root/packages/envoy/scripts/nats-server-stamp.sh") -o "$work/bin/fixturebuckets" ./internal/testnats/cmd/fixturebuckets ||
   fail "./internal/testnats/cmd/fixturebuckets did not build"
 while IFS= read -r line; do note "$line"; done < <(
-  bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/bin/legion" "$work/bin/legiond" "$work/bin/envoy-listener"
+  bash "$root/scripts/e2e/lib/built-from.sh" "$root" "$work/bin/legion" "$work/bin/legiond"
 ) || fail "lib/built-from.sh could not say what the run built"
 (cd "$root" && bun install --frozen-lockfile --ignore-scripts) >"$evidence/logs/bun-install.log" 2>&1 ||
   fail "bun install failed; see $evidence/logs/bun-install.log"
@@ -558,7 +561,7 @@ listener_settings=(PATH="$PATH" HOME=/nonexistent LEGION_E2E_RUN="$work"
   ENVOY_SESSION_LIVE_WINDOW="$live_window" ENVOY_SESSION_GONE_HORIZON="$gone_horizon"
   ENVOY_SESSION_REAP_INTERVAL="$reap_interval")
 setting_flags "${listener_settings[@]}"
-start_kept listener listener_keeper ENVOY_LISTEN_FD "${setting_flags[@]}" -- "$work/bin/envoy-listener"
+start_kept listener listener_keeper ENVOY_LISTEN_FD "${setting_flags[@]}" -- "$work/envoy-listener"
 await_start listener "$listener_pid" 60 "the Envoy listener to serve" serving "$listener_port"
 note "the listener on 127.0.0.1:$listener_port judges records with a ${live_window} live window and a ${gone_horizon} gone horizon, against sessions that heartbeat every ${heartbeat_ms}ms"
 

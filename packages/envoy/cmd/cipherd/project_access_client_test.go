@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
-	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/requests"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -182,37 +181,6 @@ func TestTheBrokerAsksProjectAccessOnTheClientThatKeepsItsConnections(t *testing
 	}
 	if second := dispatch.round(t, ask(2)); second != 0 {
 		t.Errorf("the second round opened %d connections; want 0: main's project access must keep requests.MaySeeAtOnce idle connections (projectAccessHTTPClient), where Go's default client keeps two", second)
-	}
-}
-
-func TestTheRepositoriesReaderIsBuiltFromItsOwnSettings(t *testing.T) {
-	t.Parallel()
-	dispatch := projectaccesstest.NewServer(t, map[string]projectaccesstest.Row{
-		"PRIV": {Visibility: "private", Resolved: []string{"acme/gadgets", "acme/widgets"}},
-	}, nil)
-	dir := t.TempDir()
-	tokenFile, wrongFile := filepath.Join(dir, "token"), filepath.Join(dir, "wrong-token")
-	for path, body := range map[string]string{tokenFile: dispatch.Token + "\n", wrongFile: "another-account-token\n"} {
-		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
-			t.Fatalf("write %s: %v", path, err)
-		}
-	}
-	if reader := projectRepositoriesClient("", tokenFile); reader != nil {
-		t.Fatalf("projectRepositoriesClient with no URL = %v; want nil", reader)
-	}
-	reader := projectRepositoriesClient(dispatch.URL, tokenFile)
-	if reader == nil {
-		t.Fatalf("projectRepositoriesClient(%s) = nil; want a reader", dispatch.URL)
-	}
-	if repositories, err := reader.Repositories(t.Context(), "PRIV"); err != nil || strings.Join(repositories, " ") != "acme/gadgets acme/widgets" {
-		t.Fatalf("the reader's answer about PRIV = %v, %v; want acme/gadgets and acme/widgets", repositories, err)
-	}
-	if repositories, err := projectRepositoriesClient(dispatch.URL, wrongFile).Repositories(t.Context(), "PRIV"); err == nil || repositories != nil {
-		t.Fatalf("a reader presenting another bearer answered %v, %v; want an error and no list", repositories, err)
-	}
-	_, err := projectRepositoriesClient(dispatch.URL, filepath.Join(dir, "no-such-token")).Repositories(t.Context(), "PRIV")
-	if err == nil || !strings.Contains(err.Error(), "BROKER_PROJECT_REPOSITORIES_TOKEN_FILE") || strings.Contains(err.Error(), "BROKER_PROJECT_ACCESS_TOKEN_FILE") {
-		t.Fatalf("a reader of a token file it cannot read answered %v; want an error naming BROKER_PROJECT_REPOSITORIES_TOKEN_FILE and not BROKER_PROJECT_ACCESS_TOKEN_FILE", err)
 	}
 }
 

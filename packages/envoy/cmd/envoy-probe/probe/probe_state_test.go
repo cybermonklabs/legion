@@ -11,191 +11,56 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
-	"github.com/nats-io/nats.go"
-
+	"github.com/sjawhar/envoy/cipheraddr"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/clock/clocktest"
-	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/cipher/proof"
+	"github.com/sjawhar/envoy/internal/cipherclient"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/metrics/metricstest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/roundtrip"
 )
 
 var stateStart = time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)
 
-const (
-	stateSession = "ses_probe_state_holder"
-	stateSender  = "ses_probe_state_sender"
-	stateRole    = "probe-state-role"
-)
+const stateSender = "ses_probe_state_sender"
 
 type stubListener struct {
 	server *httptest.Server
 
-	mu            sync.Mutex
-	status        [len(paths)]int
-	redirect      [len(paths)]string
-	texts         [len(paths)][]string
-	released      []listenerwire.UnsubscribeRequest
-	releaseStatus int
-	registrations []listenerwire.SubscribeRequest
-	refusals      int
-	claims        []listenerwire.RoleSetRequest
-	claimRefusals int
-	standing      *listenerwire.RoleSetRequest
-	topics        map[string][]string
-	elsewhere     bool
-	lookups       int
-	during        func(path int, text string)
-	beforeClaim   func()
-	beforeRelease func()
+	mu       sync.Mutex
+	status   int
+	redirect string
+	texts    []string
+	during   func(text string)
 }
 
 func newStubListener(t *testing.T) *stubListener {
 	t.Helper()
-	stub := &stubListener{status: [len(paths)]int{http.StatusOK, http.StatusOK, http.StatusOK}, topics: map[string][]string{}}
+	stub := &stubListener{status: http.StatusOK}
 	stub.server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		path, text := -1, ""
-		switch r.URL.Path {
-		case subscribeRoute:
-			var body listenerwire.SubscribeRequest
-			if json.NewDecoder(r.Body).Decode(&body) != nil {
-				http.Error(w, "unreadable registration", http.StatusBadRequest)
-				return
-			}
-			stub.mu.Lock()
-			stub.registrations = append(stub.registrations, body)
-			refuse, elsewhere := stub.refusals > 0, stub.elsewhere
-			if refuse {
-				stub.refusals--
-			}
-			merged := slices.Concat(stub.topics[body.SessionID], body.Topics)
-			slices.Sort(merged)
-			stub.topics[body.SessionID] = slices.Compact(merged)
-			answer := listenerwire.SubscribeResponse{Interest: listenerwire.Interest{SessionID: body.SessionID, Topics: slices.Clone(stub.topics[body.SessionID])}}
-			stub.mu.Unlock()
-			if elsewhere {
-				w.WriteHeader(http.StatusServiceUnavailable)
-				_ = json.NewEncoder(w).Encode(listenerwire.DeliveryRefusal{Error: "the session is on another path", Reason: listenerwire.CodePathElsewhere})
-				return
-			}
-			if refuse {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusServiceUnavailable)
-				_, _ = w.Write([]byte(`{"error":"service starting"}`))
-				return
-			}
-			_ = json.NewEncoder(w).Encode(answer)
-			return
-		case roleSetRoute:
-			var body listenerwire.RoleSetRequest
-			if json.NewDecoder(r.Body).Decode(&body) != nil {
-				http.Error(w, "unreadable role claim", http.StatusBadRequest)
-				return
-			}
-			stub.mu.Lock()
-			before := stub.beforeClaim
-			stub.mu.Unlock()
-			if before != nil {
-				before()
-			}
-			stub.mu.Lock()
-			stub.claims = append(stub.claims, body)
-			refuse := stub.claimRefusals > 0
-			if refuse {
-				stub.claimRefusals--
-			} else {
-				stub.standing = &body
-			}
-			stub.mu.Unlock()
-			if refuse {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusServiceUnavailable)
-				_, _ = w.Write([]byte(`{"error":"service starting"}`))
-				return
-			}
-			_, _ = w.Write([]byte("{}"))
-			return
-		case roleRoute + stateRole:
-			if r.Method != http.MethodGet {
-				http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-				return
-			}
-			stub.mu.Lock()
-			stub.lookups++
-			standing := stub.standing
-			stub.mu.Unlock()
-			w.Header().Set("Content-Type", "application/json")
-			if standing == nil {
-				w.WriteHeader(http.StatusNotFound)
-				_ = json.NewEncoder(w).Encode(listenerwire.RoleRefusal{Error: "role " + stateRole + " has no holder", Reason: "unclaimed"})
-				return
-			}
-			_ = json.NewEncoder(w).Encode(listenerwire.RoleHolder{
-				Capabilities: []string{}, ClientInstanceID: standing.ClientInstanceID, Holder: standing.SessionID, HolderState: "live", Role: stateRole,
-			})
-			return
-		case sendRoute:
-			var body listenerwire.SendRequest
-			if json.NewDecoder(r.Body).Decode(&body) != nil {
-				http.Error(w, "unreadable send", http.StatusBadRequest)
-				return
-			}
-			switch [2]string{body.SourceSession, body.TargetSession} {
-			case [2]string{stateSender, stateSession}:
-				path, text = directPath, body.Message
-			case [2]string{stateSession, nativeID}:
-				path, text = nativeSessionPath, body.Message
-			default:
-				http.Error(w, "not one of the probe's direct sends", http.StatusBadRequest)
-				return
-			}
-		case publishRoute:
-			var body listenerwire.PublishRequest
-			if json.NewDecoder(r.Body).Decode(&body) != nil || body.Topic != "notifications.role."+stateRole || body.SourceSession != stateSender {
-				http.Error(w, "not the probe's role send", http.StatusBadRequest)
-				return
-			}
-			path, text = rolePath, body.Message
-		case unsubscribeRoute:
-			var body listenerwire.UnsubscribeRequest
-			if json.NewDecoder(r.Body).Decode(&body) != nil {
-				http.Error(w, "unreadable", http.StatusBadRequest)
-				return
-			}
-			stub.mu.Lock()
-			before := stub.beforeRelease
-			stub.mu.Unlock()
-			if before != nil {
-				before()
-			}
-			stub.mu.Lock()
-			stub.released = append(stub.released, body)
-			status := stub.releaseStatus
-			if status == 0 {
-				stub.standing = nil
-			}
-			stub.mu.Unlock()
-			if status != 0 {
-				w.WriteHeader(status)
-			}
-			_, _ = w.Write([]byte(`{"removed":[]}`))
-			return
-		default:
+		if r.Method != http.MethodPost || r.URL.Path != sendRoute {
 			http.Error(w, "no such route on the stub", http.StatusNotFound)
 			return
 		}
+		var body listenerwire.SendRequest
+		if json.NewDecoder(r.Body).Decode(&body) != nil || body.SourceSession != stateSender || body.TargetSession != nativeID {
+			http.Error(w, "not the probe's send", http.StatusBadRequest)
+			return
+		}
 		stub.mu.Lock()
-		stub.texts[path] = append(stub.texts[path], text)
-		status, redirect, during := stub.status[path], stub.redirect[path], stub.during
+		stub.texts = append(stub.texts, body.Message)
+		status, redirect, during := stub.status, stub.redirect, stub.during
 		stub.mu.Unlock()
 		if during != nil {
-			during(path, text)
+			during(body.Message)
 		}
 		if redirect != "" {
 			http.Redirect(w, r, redirect, http.StatusTemporaryRedirect)
@@ -208,43 +73,53 @@ func newStubListener(t *testing.T) *stubListener {
 	return stub
 }
 
-func (s *stubListener) answer(path, status int) {
+func (s *stubListener) set(change func(s *stubListener)) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.status[path] = status
+	change(s)
 }
 
-func (s *stubListener) refuseRegistrations(n int) {
+func (s *stubListener) sent() []string {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.refusals = n
+	return slices.Clone(s.texts)
 }
 
-func (s *stubListener) refuseClaims(n int) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.claimRefusals = n
-}
-
-func (s *stubListener) dropClaim() {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.standing = nil
-}
-
-func (s *stubListener) sent(path int) []string {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return slices.Clone(s.texts[path])
-}
-
-func (s *stubListener) last(t *testing.T, path int) string {
+func (s *stubListener) last(t *testing.T) string {
 	t.Helper()
-	texts := s.sent(path)
+	texts := s.sent()
 	if len(texts) == 0 {
-		t.Fatalf("the probe sent nothing on %s", paths[path])
+		t.Fatal("the probe sent nothing")
 	}
 	return texts[len(texts)-1]
+}
+
+type bearing struct{ base http.RoundTripper }
+
+func (b bearing) RoundTrip(r *http.Request) (*http.Response, error) {
+	presented := r.Clone(r.Context())
+	presented.Header.Set("Authorization", "Bearer a-token-the-stub-reads-not")
+	return b.base.RoundTrip(presented)
+}
+
+func brokerClient(t *testing.T, broker http.Handler) *cipherclient.Client {
+	t.Helper()
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("an identity the stubs read not\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	key, err := proof.NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	client, err := cipherclient.New(cipherclient.Config{
+		BrokerURL: cipheraddr.New("http://broker.example"), Key: key, Subject: cipherclient.NewProjectedToken(token), Session: nativeID,
+		NoLauncherCredential: true, Paths: []string{MailPathNative}, HTTP: &http.Client{Transport: roundtrip.Handler(broker)},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return client
 }
 
 type stateRig struct {
@@ -259,27 +134,19 @@ func newStateRig(t *testing.T) *stateRig {
 	t.Helper()
 	transport := &http.Transport{}
 	t.Cleanup(transport.CloseIdleConnections)
-	return newStateRigOn(t, newStubListener(t), transport, "")
+	return newStateRigOn(t, newStubListener(t), transport, brokerClient(t, http.NotFoundHandler()), slog.New(slog.DiscardHandler))
 }
 
-func newStateRigOn(t *testing.T, stub *stubListener, transport http.RoundTripper, third string) *stateRig {
+func newStateRigOn(t *testing.T, stub *stubListener, transport http.RoundTripper, client *cipherclient.Client, log *slog.Logger) *stateRig {
 	t.Helper()
-	token := filepath.Join(t.TempDir(), "token")
-	if err := os.WriteFile(token, []byte("a bearer the stub reads not\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
 	fake := clocktest.New(stateStart)
 	out := &logtest.Buffer{}
-	p, err := New(Settings{
-		ListenerURL: stub.server.URL, NATSURLs: []string{"nats://127.0.0.1:4222"}, SessionID: stateSession, SenderID: stateSender, Role: stateRole,
-		Interval: DefaultInterval, ReceiptBound: DefaultReceiptBound, MetricsAddr: "127.0.0.1:0", TokenFile: token, NativeSessionID: third,
-	}, Deps{Clock: fake, Stdout: out, Log: slog.New(slog.DiscardHandler)})
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-	presenting := p.holder.http.Transport.(bearer)
-	presenting.base = transport
-	p.holder.http.Transport = presenting
+	p := newProbe(Settings{
+		ListenerURL: stub.server.URL, NATSURLs: []string{"nats://127.0.0.1:4222"}, SenderID: stateSender,
+		Interval: DefaultInterval, ReceiptBound: DefaultReceiptBound, MetricsAddr: "127.0.0.1:0", NativeSessionID: nativeID,
+	}, Deps{Clock: fake, Lookup: noProxy, Stdout: out, Log: log, Getenv: func(name string) string {
+		return map[string]string{"ENVOY_MACHINE_ID": "machine-1", "ENVOY_MACHINE_LABEL": " probe host "}[name]
+	}}, bearing{transport}, client)
 	p.startSending()
 	t.Cleanup(p.stop)
 	return &stateRig{clock: fake, listener: stub, probe: p, out: out}
@@ -301,50 +168,23 @@ func (r *stateRig) moveTo(at time.Time) {
 	r.clock.Set(at)
 }
 
-func stateFrame(t *testing.T, text string, seq uint64, header nats.Header) ([]byte, nats.Header) {
+func stateFrame(t *testing.T, text string, seq int) []byte {
 	t.Helper()
 	raw, err := json.Marshal(listenerwire.Envelope{
-		EventID: "evt-" + strconv.FormatUint(seq, 10), Source: "agent", SourceEventID: "src", SourceSession: stateSender,
-		Topic: "notifications.agent." + stateSession, DedupeKey: "dedupe", IssuedAt: 1, PayloadSummary: text, TraceID: "trace",
+		EventID: "evt-" + strconv.Itoa(seq), Source: "agent", SourceEventID: "src", SourceSession: stateSender,
+		Topic: "notifications.agent." + nativeID, DedupeKey: "dedupe", IssuedAt: 1, PayloadSummary: text, TraceID: "trace",
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if header == nil {
-		header = nats.Header{}
-	}
-	header.Set(relayHeaderStreamID, "stream-a")
-	header.Set(relayHeaderStreamSeq, strconv.FormatUint(seq, 10))
-	return raw, header
+	return raw
 }
 
-func (r *stateRig) deliver(t *testing.T, text string) []string {
+func (r *stateRig) deliver(t *testing.T, text string) (confirmed *atomic.Int32) {
 	t.Helper()
-	data, header := stateFrame(t, text, uint64(r.sends), nil)
-	return r.deliverFrame(data, header)
-}
-
-func (r *stateRig) copyOf(t *testing.T, text string) *[]string {
-	t.Helper()
-	data, header := stateFrame(t, text, uint64(r.sends), nil)
-	words := &[]string{}
-	var mu sync.Mutex
-	r.probe.handleFrame(frame{header: header, data: data, mailPath: MailPathLegacy, resume: r.probe.holder.resume, reply: func(word string) error {
-		mu.Lock()
-		defer mu.Unlock()
-		*words = append(*words, word)
-		return nil
-	}})
-	return words
-}
-
-func (r *stateRig) deliverFrame(data []byte, header nats.Header) []string {
-	var words []string
-	r.probe.handleFrame(frame{header: header, data: data, mailPath: MailPathLegacy, resume: r.probe.holder.resume, reply: func(word string) error {
-		words = append(words, word)
-		return nil
-	}})
-	return words
+	confirmed = &atomic.Int32{}
+	r.probe.handleFrame(frame{data: stateFrame(t, text, r.sends), done: func() { confirmed.Add(1) }})
+	return confirmed
 }
 
 func (r *stateRig) value(t *testing.T, series string) float64 {
@@ -392,27 +232,13 @@ func seconds(at time.Time) float64 { return float64(at.Unix()) }
 
 func TestTheProbeStateTable(t *testing.T) {
 	t.Parallel()
-	received := []string{bus.RelayReplyReceived, bus.RelayReplyDone}
 
-	t.Run("P0: started, nothing sent, the first scrape serves each path at 0", func(t *testing.T) {
+	t.Run("P0: started, nothing sent, the last send is the probe's start and the rest is 0", func(t *testing.T) {
 		t.Parallel()
 		r := newStateRig(t)
-		want := map[string]float64{}
-		for _, path := range paths[:nativeSessionPath] {
-			want[on(OverdueTotalMetric, path)] = 0
-			want[on(OverdueMetric, path)] = 0
-			want[on(OldestUnreceivedMetric, path)] = 0
-			want[on(LastSendMetric, path)] = 0
-		}
-		r.expect(t, want)
-	})
-
-	t.Run("P0: the third session's last send starts at the probe's start", func(t *testing.T) {
-		t.Parallel()
-		r := newStateRigOn(t, newStubListener(t), http.DefaultTransport, nativeID)
 		r.expect(t, map[string]float64{
-			on(LastSendMetric, PathDirect): 0, on(LastSendMetric, PathRole): 0, on(LastSendMetric, PathNativeSession): seconds(stateStart),
-			on(OldestUnreceivedMetric, PathNativeSession): 0,
+			on(OverdueTotalMetric, PathNativeSession): 0, on(OverdueMetric, PathNativeSession): 0,
+			on(OldestUnreceivedMetric, PathNativeSession): 0, on(LastSendMetric, PathNativeSession): seconds(stateStart),
 		})
 	})
 
@@ -421,13 +247,13 @@ func TestTheProbeStateTable(t *testing.T) {
 		r := newStateRig(t)
 		at := r.tick(t)
 		r.moveTo(at.Add(5 * time.Second))
-		if words := r.deliver(t, r.listener.last(t, directPath)); !slices.Equal(words, received) {
-			t.Fatalf("the probe answered the frame %v, want %v", words, received)
+		if confirmed := r.deliver(t, r.listener.last(t)).Load(); confirmed != 1 {
+			t.Fatalf("the probe confirmed the message %d times, want once", confirmed)
 		}
 		r.expect(t, map[string]float64{
-			on(SendToReceiptMetric+"_sum", PathDirect): 5, on(SendToReceiptMetric+"_count", PathDirect): 1,
-			on(OverdueTotalMetric, PathDirect): 0, on(OverdueMetric, PathDirect): 0, on(OldestUnreceivedMetric, PathDirect): 0,
-			on(LastSendMetric, PathDirect): seconds(at),
+			on(SendToReceiptMetric+"_sum", PathNativeSession): 5, on(SendToReceiptMetric+"_count", PathNativeSession): 1,
+			on(OverdueTotalMetric, PathNativeSession): 0, on(OverdueMetric, PathNativeSession): 0, on(OldestUnreceivedMetric, PathNativeSession): 0,
+			on(LastSendMetric, PathNativeSession): seconds(at),
 		})
 	})
 
@@ -435,48 +261,45 @@ func TestTheProbeStateTable(t *testing.T) {
 		t.Parallel()
 		r := newStateRig(t)
 		at := r.tick(t)
-		direct := r.listener.last(t, directPath)
-		r.deliver(t, r.listener.last(t, rolePath))
+		first := r.listener.last(t)
 
 		r.moveTo(at.Add(59900 * time.Millisecond))
 		r.expect(t, map[string]float64{
-			on(OverdueTotalMetric, PathDirect): 0, on(OverdueMetric, PathDirect): 0, on(OldestUnreceivedMetric, PathDirect): seconds(at),
+			on(OverdueTotalMetric, PathNativeSession): 0, on(OverdueMetric, PathNativeSession): 0, on(OldestUnreceivedMetric, PathNativeSession): seconds(at),
 		})
 
 		r.moveTo(at.Add(60 * time.Second))
-		r.expect(t, map[string]float64{
-			on(OverdueTotalMetric, PathDirect): 1, on(OverdueMetric, PathDirect): 1, on(OverdueTotalMetric, PathRole): 0,
-		})
+		r.expect(t, map[string]float64{on(OverdueTotalMetric, PathNativeSession): 1, on(OverdueMetric, PathNativeSession): 1})
 
 		r.moveTo(at.Add(62 * time.Second))
-		if words := r.deliver(t, direct); !slices.Equal(words, received) {
-			t.Fatalf("the probe answered the late frame %v, want %v", words, received)
+		if confirmed := r.deliver(t, first).Load(); confirmed != 1 {
+			t.Fatalf("the probe confirmed the late message %d times, want once", confirmed)
 		}
 		r.expect(t, map[string]float64{
-			on(OverdueTotalMetric, PathDirect): 1, on(OverdueMetric, PathDirect): 0,
-			on(SendToReceiptMetric+"_sum", PathDirect): 62, on(SendToReceiptMetric+"_count", PathDirect): 1,
+			on(OverdueTotalMetric, PathNativeSession): 1, on(OverdueMetric, PathNativeSession): 0,
+			on(SendToReceiptMetric+"_sum", PathNativeSession): 62, on(SendToReceiptMetric+"_count", PathNativeSession): 1,
 		})
 	})
 
-	t.Run("P5: a receipt held 58 s answers its newest copy at the release and counts no overdue", func(t *testing.T) {
+	t.Run("P5: a receipt held 58 s confirms its newest copy at the release and counts no overdue", func(t *testing.T) {
 		t.Parallel()
 		r := newStateRig(t)
-		if err := r.probe.HoldNextReceipt(PathDirect, 58*time.Second); err != nil {
+		if err := r.probe.HoldNextReceipt(PathNativeSession, 58*time.Second); err != nil {
 			t.Fatal(err)
 		}
 		at := r.tick(t)
-		text := r.listener.last(t, directPath)
-		first, newest := r.copyOf(t, text), r.copyOf(t, text)
-		if len(*first) != 0 || len(*newest) != 0 {
-			t.Fatalf("the probe answered a held frame: %v, %v", *first, *newest)
+		text := r.listener.last(t)
+		first, newest := r.deliver(t, text), r.deliver(t, text)
+		if first.Load() != 0 || newest.Load() != 0 {
+			t.Fatalf("the probe confirmed a held message: %d, %d", first.Load(), newest.Load())
 		}
 		r.clock.AwaitArmedAt(t, "the release of the receipt held to 58 s", at.Add(58*time.Second))
 		r.moveTo(at.Add(58 * time.Second))
-		if len(*first) != 0 || !slices.Equal(*newest, received) {
-			t.Fatalf("at the release the probe answered the older copy %v and the newest %v, want nothing and %v", *first, *newest, received)
+		if first.Load() != 0 || newest.Load() != 1 {
+			t.Fatalf("at the release the probe confirmed the older copy %d times and the newest %d times, want the newest alone, once", first.Load(), newest.Load())
 		}
 		r.expect(t, map[string]float64{
-			on(SendToReceiptMetric+"_sum", PathDirect): 58, on(SendToReceiptMetric+"_count", PathDirect): 1, on(OverdueTotalMetric, PathDirect): 0,
+			on(SendToReceiptMetric+"_sum", PathNativeSession): 58, on(SendToReceiptMetric+"_count", PathNativeSession): 1, on(OverdueTotalMetric, PathNativeSession): 0,
 		})
 	})
 
@@ -486,89 +309,51 @@ func TestTheProbeStateTable(t *testing.T) {
 		at := r.tick(t)
 		r.probe.PauseSends(true)
 		r.tick(t)
-		if sent := r.listener.sent(directPath); len(sent) != 1 {
-			t.Fatalf("the paused probe sent %d direct messages, want the 1 before the pause", len(sent))
+		if sent := r.listener.sent(); len(sent) != 1 {
+			t.Fatalf("the paused probe sent %d messages, want the 1 before the pause", len(sent))
 		}
-		r.expect(t, map[string]float64{on(LastSendMetric, PathDirect): seconds(at), on(LastSendMetric, PathRole): seconds(at)})
+		r.expect(t, map[string]float64{on(LastSendMetric, PathNativeSession): seconds(at)})
 
 		r.probe.PauseSends(false)
 		resumed := r.tick(t)
-		if sent := r.listener.sent(directPath); len(sent) != 2 {
-			t.Fatalf("the resumed probe sent %d direct messages at its next interval, want 2", len(sent))
+		if sent := r.listener.sent(); len(sent) != 2 {
+			t.Fatalf("the resumed probe sent %d messages at its next interval, want 2", len(sent))
 		}
-		r.expect(t, map[string]float64{on(LastSendMetric, PathDirect): seconds(resumed), on(LastSendMetric, PathRole): seconds(resumed)})
-	})
-
-	t.Run("P8: a released role stops the role path, whose overdue count grows from t+60 s while direct's does not", func(t *testing.T) {
-		t.Parallel()
-		r := newStateRig(t)
-		r.tick(t)
-		r.deliver(t, r.listener.last(t, directPath))
-		r.deliver(t, r.listener.last(t, rolePath))
-		if err := r.probe.ReleaseRole(); err != nil {
-			t.Fatal(err)
-		}
-		r.listener.answer(rolePath, http.StatusAccepted)
-		stopped := r.tick(t)
-		r.deliver(t, r.listener.last(t, directPath))
-		for r.clock.Now().Before(stopped.Add(60 * time.Second)) {
-			r.tick(t)
-			r.deliver(t, r.listener.last(t, directPath))
-			if r.clock.Now().Before(stopped.Add(60 * time.Second)) {
-				r.expect(t, map[string]float64{on(OverdueTotalMetric, PathRole): 0})
-			}
-		}
-		r.expect(t, map[string]float64{
-			on(OverdueTotalMetric, PathRole): 1, on(OverdueMetric, PathRole): 1, on(OldestUnreceivedMetric, PathRole): seconds(stopped),
-			on(OverdueTotalMetric, PathDirect): 0, on(OverdueMetric, PathDirect): 0, on(OldestUnreceivedMetric, PathDirect): 0,
-		})
-		r.listener.mu.Lock()
-		released := slices.Clone(r.listener.released)
-		r.listener.mu.Unlock()
-		if len(released) != 1 || released[0].SessionID != stateSession || !slices.Equal(released[0].Topics, []string{"notifications.role." + stateRole}) ||
-			released[0].ClientInstanceID != r.probe.instance || r.probe.instance == "" {
-			t.Fatalf("the release sent %+v, want the session's role topic handed back as its client instance %q", released, r.probe.instance)
-		}
+		r.expect(t, map[string]float64{on(LastSendMetric, PathNativeSession): seconds(resumed)})
 	})
 
 	t.Run("P9: a second copy of a received message is a duplicate and no second receipt", func(t *testing.T) {
 		t.Parallel()
 		r := newStateRig(t)
 		r.tick(t)
-		text := r.listener.last(t, directPath)
+		text := r.listener.last(t)
 		r.deliver(t, text)
-		if words := r.deliver(t, text); !slices.Equal(words, received) {
-			t.Fatalf("the probe answered the second copy %v, want %v", words, received)
+		if confirmed := r.deliver(t, text).Load(); confirmed != 1 {
+			t.Fatalf("the probe confirmed the second copy %d times, want once", confirmed)
 		}
-		r.expect(t, map[string]float64{
-			on(DuplicatesMetric, PathDirect): 1, on(SendToReceiptMetric+"_count", PathDirect): 1, on(DuplicatesMetric, PathRole): 0,
-		})
+		r.expect(t, map[string]float64{on(DuplicatesMetric, PathNativeSession): 1, on(SendToReceiptMetric+"_count", PathNativeSession): 1})
 	})
 
-	t.Run("P10: a frame with no probe id of its own is answered done and counted in no path", func(t *testing.T) {
+	t.Run("P10: a message with no probe id of this run is confirmed and counted nowhere", func(t *testing.T) {
 		t.Parallel()
 		r := newStateRig(t)
 		r.tick(t)
-		before := string(r.probe.registry.Text(OverdueTotalMetric, OverdueMetric, OldestUnreceivedMetric, SendToReceiptMetric, SendsMetric, DuplicatesMetric, LastSendMetric))
-		probeHeader := nats.Header{}
-		probeHeader.Set(bus.ConnectionProbeHeader, "1")
-		for _, foreign := range []struct {
-			name   string
-			text   string
-			header nats.Header
-		}{
-			{"a message of no probe", "a message a person sent", nil},
-			{"a message of another run of the probe", messagePrefix + " otherrun-direct-1 " + stateStart.Format(time.RFC3339Nano), nil},
-			{"a message of this run the probe never sent", messagePrefix + " " + r.probe.messageID(directPath, 99) + " " + stateStart.Format(time.RFC3339Nano), nil},
-			{"the listener's connection probe", "", probeHeader},
+		series := func() string {
+			return string(r.probe.registry.Text(OverdueTotalMetric, OverdueMetric, OldestUnreceivedMetric, SendToReceiptMetric, SendsMetric, DuplicatesMetric, LastSendMetric))
+		}
+		before := series()
+		for name, text := range map[string]string{
+			"a message of no probe":                      "a message a person sent",
+			"a message of another run of the probe":      messagePrefix + " otherrun-native_session-1 " + stateStart.Format(time.RFC3339Nano),
+			"a message of this run the probe never sent": messagePrefix + " " + r.probe.messageID(nativeSessionPath, 99) + " " + stateStart.Format(time.RFC3339Nano),
+			"a message of this run on no path":           messagePrefix + " " + r.probe.run + "-direct-1 " + stateStart.Format(time.RFC3339Nano),
 		} {
-			data, header := stateFrame(t, foreign.text, 1, foreign.header)
-			if words := r.deliverFrame(data, header); !slices.Equal(words, []string{bus.RelayReplyDone}) {
-				t.Errorf("%s: the probe answered %v, want done alone", foreign.name, words)
+			if confirmed := r.deliver(t, text).Load(); confirmed != 1 {
+				t.Errorf("%s: the probe confirmed it %d times, want once", name, confirmed)
 			}
 		}
-		if after := string(r.probe.registry.Text(OverdueTotalMetric, OverdueMetric, OldestUnreceivedMetric, SendToReceiptMetric, SendsMetric, DuplicatesMetric, LastSendMetric)); after != before {
-			t.Fatalf("the foreign frames changed the probe's series:\nbefore:\n%s\nafter:\n%s", before, after)
+		if after := series(); after != before {
+			t.Fatalf("the foreign messages changed the probe's series:\nbefore:\n%s\nafter:\n%s", before, after)
 		}
 	})
 
@@ -576,27 +361,26 @@ func TestTheProbeStateTable(t *testing.T) {
 		t.Parallel()
 		r := newStateRig(t)
 		accepted := r.tick(t)
-		r.listener.answer(rolePath, http.StatusForbidden)
+		r.listener.set(func(s *stubListener) { s.status = http.StatusForbidden })
 		r.tick(t)
 		r.expect(t, map[string]float64{
-			`envoy_probe_sends_total{path="role",result="refused"}`: 1, `envoy_probe_sends_total{path="role",result="accepted"}`: 1,
-			`envoy_probe_sends_total{path="direct",result="accepted"}`: 2, `envoy_probe_sends_total{path="role",result="failed"}`: 0,
-			on(LastSendMetric, PathRole): seconds(accepted), on(LastSendMetric, PathDirect): seconds(accepted.Add(DefaultInterval)),
+			SendsMetric + `{path="native_session",result="refused"}`: 1, SendsMetric + `{path="native_session",result="accepted"}`: 1,
+			SendsMetric + `{path="native_session",result="failed"}`: 0, on(LastSendMetric, PathNativeSession): seconds(accepted),
 		})
 	})
 
 	t.Run("P13: the maximum falls to the largest observation of the last 2 minutes", func(t *testing.T) {
 		t.Parallel()
 		r := newStateRig(t)
-		if err := r.probe.HoldNextReceipt(PathDirect, 62*time.Second); err != nil {
+		if err := r.probe.HoldNextReceipt(PathNativeSession, 62*time.Second); err != nil {
 			t.Fatal(err)
 		}
 		at := r.tick(t)
-		r.copyOf(t, r.listener.last(t, directPath))
+		r.deliver(t, r.listener.last(t))
 		observed := at.Add(62 * time.Second)
 		r.clock.AwaitArmedAt(t, "the release of the receipt held to 62 s", observed)
 		r.moveTo(observed)
-		largest := on(SendToReceiptMetric+"_max", PathDirect)
+		largest := on(SendToReceiptMetric+"_max", PathNativeSession)
 		r.expect(t, map[string]float64{largest: 62})
 		r.moveTo(observed.Add(2*time.Minute - time.Nanosecond))
 		r.expect(t, map[string]float64{largest: 62})
@@ -613,177 +397,24 @@ func TestTheProbeStateTable(t *testing.T) {
 func TestAReceiptBeforeItsSendIsAnsweredCompletesTheMessage(t *testing.T) {
 	t.Parallel()
 	r := newStateRig(t)
-	words := make(chan []string, 1)
-	r.listener.mu.Lock()
-	r.listener.during = func(path int, text string) {
-		if path == directPath {
-			words <- r.deliver(t, text)
-		}
-	}
-	r.listener.mu.Unlock()
+	confirmed := make(chan int32, 1)
+	r.listener.set(func(s *stubListener) {
+		s.during = func(text string) { confirmed <- r.deliver(t, text).Load() }
+	})
 	at := r.tick(t)
-	if got := <-words; !slices.Equal(got, []string{bus.RelayReplyReceived, bus.RelayReplyDone}) {
-		t.Fatalf("the probe answered the frame that came before the send's answer %v, want received, then done", got)
+	if got := <-confirmed; got != 1 {
+		t.Fatalf("the probe confirmed the message that came before the send's answer %d times, want once", got)
 	}
 	r.expect(t, map[string]float64{
-		on(SendToReceiptMetric+"_count", PathDirect): 1, on(SendToReceiptMetric+"_sum", PathDirect): 0,
-		on(OldestUnreceivedMetric, PathDirect): 0, on(LastSendMetric, PathDirect): seconds(at),
+		on(SendToReceiptMetric+"_count", PathNativeSession): 1, on(SendToReceiptMetric+"_sum", PathNativeSession): 0,
+		on(OldestUnreceivedMetric, PathNativeSession): 0, on(LastSendMetric, PathNativeSession): seconds(at),
 	})
-	r.listener.mu.Lock()
-	r.listener.during = nil
-	r.listener.mu.Unlock()
+	r.listener.set(func(s *stubListener) { s.during = nil })
 	r.moveTo(at.Add(DefaultReceiptBound))
-	r.expect(t, map[string]float64{on(OverdueTotalMetric, PathDirect): 0, on(OverdueMetric, PathDirect): 0})
-	if lines := r.out.Lines(`"event":"receipt"`); strings.Count(lines, "\n") != 1 || !strings.Contains(lines, r.probe.messageID(directPath, 1)) {
-		t.Fatalf("the probe wrote receipt lines %q, want one, of its first direct message", lines)
+	r.expect(t, map[string]float64{on(OverdueTotalMetric, PathNativeSession): 0, on(OverdueMetric, PathNativeSession): 0})
+	if lines := r.out.Lines(`"event":"receipt"`); strings.Count(lines, "\n") != 1 || !strings.Contains(lines, r.probe.messageID(nativeSessionPath, 1)) {
+		t.Fatalf("the probe wrote receipt lines %q, want one, of its first message", lines)
 	}
-}
-
-// ReleaseRole is also called after a successful release. If that second HTTP call fails,
-// the heartbeat must keep registering both sessions without reclaiming the released role.
-func TestAFailedSecondRoleReleaseDoesNotMakeTheHeartbeatClaim(t *testing.T) {
-	t.Parallel()
-	r := newStateRig(t)
-	r.probe.registerAll(testwait.Context(t))
-	if err := r.probe.ReleaseRole(); err != nil {
-		t.Fatal(err)
-	}
-	r.listener.mu.Lock()
-	r.listener.releaseStatus = http.StatusServiceUnavailable
-	r.listener.mu.Unlock()
-	if err := r.probe.ReleaseRole(); err == nil {
-		t.Fatal("the second release succeeded despite the listener's 503")
-	}
-	r.probe.registerAll(testwait.Context(t))
-	r.listener.mu.Lock()
-	registrations, claims, releases := len(r.listener.registrations), len(r.listener.claims), len(r.listener.released)
-	r.listener.mu.Unlock()
-	if registrations != 4 || claims != 1 || releases != 2 {
-		t.Fatalf("two heartbeats and two releases sent %d registrations, %d claims and %d releases; want 4, 1 and 2", registrations, claims, releases)
-	}
-	if err := r.probe.ClaimRole(); err != nil {
-		t.Fatal(err)
-	}
-	r.listener.mu.Lock()
-	defer r.listener.mu.Unlock()
-	if len(r.listener.claims) != 2 {
-		t.Fatalf("ClaimRole sent %d claims in total, want the initial and the explicit claim", len(r.listener.claims))
-	}
-}
-
-// A session whose registration the listener refuses registers again at a retry of its own, 20 to
-// 40 s later, and again after each retry refused; a registration of it that lands, from whichever
-// pass, drops its pending retry. The listener refuses both sessions at the start, as one whose /v1
-// gate is still closed does, then the holder's first retry, then the holder alone at a later
-// heartbeat. Each retry is captured as the probe arms it, and fired here.
-func TestARefusedRegistrationRegistersAgainAtARetryOfItsSession(t *testing.T) {
-	t.Parallel()
-	r := newStateRig(t)
-	type retry struct {
-		delay time.Duration
-		fire  func()
-	}
-	var armed []retry
-	r.probe.afterRetry = func(delay time.Duration, fire func()) { armed = append(armed, retry{delay, fire}) }
-	ctx := testwait.Context(t)
-	expect := func(step string, holder, sender, claims, retries, ready int) {
-		t.Helper()
-		registered := map[string]int{}
-		r.listener.mu.Lock()
-		for _, request := range r.listener.registrations {
-			registered[request.SessionID]++
-		}
-		claimed := len(r.listener.claims)
-		r.listener.mu.Unlock()
-		readied := strings.Count(r.out.Lines(`"event":"ready"`), "\n")
-		if registered[stateSession] != holder || registered[stateSender] != sender || len(registered) > 2 || claimed != claims || len(armed) != retries || readied != ready {
-			t.Fatalf("%s: the probe registered %v, claimed %d times, armed %d retries and wrote %d ready lines; want %s %d, %s %d, %d, %d and %d",
-				step, registered, claimed, len(armed), readied, stateSession, holder, stateSender, sender, claims, retries, ready)
-		}
-		for i, each := range armed {
-			if each.delay < retryMin || each.delay > retryMax {
-				t.Fatalf("%s: retry %d was armed for %s, want between %s and %s", step, i, each.delay, retryMin, retryMax)
-			}
-		}
-	}
-
-	r.listener.refuseRegistrations(2)
-	r.probe.registerAll(ctx)
-	expect("the start pass refused for both sessions", 1, 1, 0, 2, 0)
-	holderRetry, senderRetry := armed[0], armed[1]
-
-	r.listener.refuseRegistrations(1)
-	holderRetry.fire()
-	expect("the holder's retry refused", 2, 1, 0, 3, 0)
-
-	senderRetry.fire()
-	expect("the sender's retry", 2, 2, 0, 3, 0)
-
-	armed[2].fire()
-	expect("the holder's second retry", 3, 2, 1, 3, 1)
-
-	r.listener.refuseRegistrations(1)
-	r.probe.registerAll(ctx)
-	expect("a heartbeat that refused the holder", 4, 3, 1, 4, 1)
-	r.probe.registerAll(ctx)
-	expect("the next heartbeat", 5, 4, 1, 4, 1)
-	armed[3].fire()
-	expect("the holder's retry after the heartbeat that registered it", 5, 4, 1, 4, 1)
-}
-
-// A role claim the listener refuses after the holder's registration landed is made again at the
-// holder's retry, 20 to 40 s later, the retry a registration that did not land arms, and again
-// after each retry whose claim is refused, until one lands, which leaves no retry pending. A claim
-// the listener then loses is read back at the next heartbeat, found missing (404) and claimed
-// again in that pass, and a heartbeat while the claim stands reads it back and claims nothing.
-// Each retry is captured as the probe arms it, and fired here.
-func TestARefusedOrLostRoleClaimIsClaimedAgain(t *testing.T) {
-	t.Parallel()
-	r := newStateRig(t)
-	type retry struct {
-		delay time.Duration
-		fire  func()
-	}
-	var armed []retry
-	r.probe.afterRetry = func(delay time.Duration, fire func()) { armed = append(armed, retry{delay, fire}) }
-	ctx := testwait.Context(t)
-	expect := func(step string, claims, lookups, retries, ready int, holderPending bool) {
-		t.Helper()
-		r.listener.mu.Lock()
-		claimed, looked := len(r.listener.claims), r.listener.lookups
-		r.listener.mu.Unlock()
-		r.probe.mu.Lock()
-		holderRetry, senderRetry := r.probe.holder.retry, r.probe.sender.retry
-		r.probe.mu.Unlock()
-		readied := strings.Count(r.out.Lines(`"event":"ready"`), "\n")
-		if claimed != claims || looked != lookups || len(armed) != retries || readied != ready || (holderRetry != 0) != holderPending || senderRetry != 0 {
-			t.Fatalf("%s: the probe claimed %d times, read the claim back %d times, armed %d retries, wrote %d ready lines and holds the holder's retry %d and the sender's %d; want %d, %d, %d, %d, a holder's retry pending %t and no sender's",
-				step, claimed, looked, len(armed), readied, holderRetry, senderRetry, claims, lookups, retries, ready, holderPending)
-		}
-		for i, each := range armed {
-			if each.delay < retryMin || each.delay > retryMax {
-				t.Fatalf("%s: retry %d was armed for %s, want between %s and %s", step, i, each.delay, retryMin, retryMax)
-			}
-		}
-	}
-
-	r.listener.refuseClaims(1)
-	r.probe.registerAll(ctx)
-	expect("the start pass whose claim was refused", 1, 0, 1, 0, true)
-
-	r.listener.refuseClaims(1)
-	armed[0].fire()
-	expect("the holder's retry whose claim was refused", 2, 0, 2, 0, true)
-
-	armed[1].fire()
-	expect("the holder's retry whose claim landed", 3, 0, 2, 1, false)
-
-	r.listener.dropClaim()
-	r.probe.registerAll(ctx)
-	expect("a heartbeat after the listener lost the claim", 4, 1, 2, 1, false)
-
-	r.probe.registerAll(ctx)
-	expect("a heartbeat while the claim stands", 4, 2, 2, 1, false)
 }
 
 type receiptMetricWriter func([]byte) (int, error)
@@ -809,7 +440,7 @@ func TestAReceiptLineFollowsItsFinalMetricPublication(t *testing.T) {
 			t.Parallel()
 			r := newStateRig(t)
 			r.probe.PauseSends(true)
-			message, text := r.probe.issue(directPath)
+			message, text := r.probe.issue(nativeSessionPath)
 			snapshots := make(chan string, 1)
 			r.probe.out.w = receiptMetricWriter(func(raw []byte) (int, error) {
 				if strings.Contains(string(raw), `"event":"receipt"`) {
@@ -832,9 +463,9 @@ func TestAReceiptLineFollowsItsFinalMetricPublication(t *testing.T) {
 			}
 			body := testwait.Receive(t, "the receipt line's metric snapshot", snapshots)
 			for series, want := range map[string]float64{
-				on(OldestUnreceivedMetric, PathDirect): 0, on(OverdueMetric, PathDirect): 0,
-				on(OverdueTotalMetric, PathDirect):         row.overdue,
-				on(SendToReceiptMetric+"_sum", PathDirect): row.age.Seconds(), on(SendToReceiptMetric+"_count", PathDirect): 1,
+				on(OldestUnreceivedMetric, PathNativeSession): 0, on(OverdueMetric, PathNativeSession): 0,
+				on(OverdueTotalMetric, PathNativeSession):         row.overdue,
+				on(SendToReceiptMetric+"_sum", PathNativeSession): row.age.Seconds(), on(SendToReceiptMetric+"_count", PathNativeSession): 1,
 			} {
 				if got, ok := bodySeriesValue(body, series); !ok || got != want {
 					t.Errorf("at the receipt line %s reads %g (%t), want %g:\n%s", series, got, ok, want, body)
@@ -845,54 +476,48 @@ func TestAReceiptLineFollowsItsFinalMetricPublication(t *testing.T) {
 }
 
 // A path's last send is its newest accepted send, whatever order the listener answers in: of two
-// direct sends made a second apart on the probe's clock, the newer accepted while the older still
+// sends made a second apart on the probe's clock, the newer accepted while the older still
 // waits for its answer, the older's acceptance after it leaves the last send at the newer's moment,
-// and both count accepted. The probe makes them as its interval does, one send of the path each;
-// a send's answer can come after the next interval's when the interval is shorter than a request's
-// bound.
+// and both count accepted. A send's answer can come after the next interval's when the interval is
+// shorter than a request's bound.
 func TestTheLastSendIsTheNewestAcceptedSendWhateverOrderTheAnswersCome(t *testing.T) {
 	t.Parallel()
 	r := newStateRig(t)
 	entered, release := make(chan struct{}), make(chan struct{})
-	var calls int
-	r.listener.mu.Lock()
-	r.listener.during = func(path int, _ string) {
-		r.listener.mu.Lock()
-		calls++
-		first := calls == 1
-		r.listener.mu.Unlock()
-		if path == directPath && first {
-			close(entered)
-			<-release
+	var calls atomic.Int32
+	r.listener.set(func(s *stubListener) {
+		s.during = func(string) {
+			if calls.Add(1) == 1 {
+				close(entered)
+				<-release
+			}
 		}
-	}
-	r.listener.mu.Unlock()
+	})
 
 	older := stateStart.Add(time.Second)
 	r.clock.Set(older)
 	olderAnswered := make(chan struct{})
 	go func() {
 		defer close(olderAnswered)
-		r.probe.send(directPath)
+		r.probe.send()
 	}()
 	testwait.Receive(t, "the older send's request at the listener", entered)
 	newer := stateStart.Add(2 * time.Second)
 	r.clock.Set(newer)
-	r.probe.send(directPath)
-	r.expect(t, map[string]float64{on(LastSendMetric, PathDirect): seconds(newer)})
+	r.probe.send()
+	r.expect(t, map[string]float64{on(LastSendMetric, PathNativeSession): seconds(newer)})
 	close(release)
 	testwait.Receive(t, "the older send's answer", olderAnswered)
 	r.expect(t, map[string]float64{
-		on(LastSendMetric, PathDirect): seconds(newer), `envoy_probe_sends_total{path="direct",result="accepted"}`: 2,
+		on(LastSendMetric, PathNativeSession): seconds(newer), SendsMetric + `{path="native_session",result="accepted"}`: 2,
 	})
 }
 
 // The probe takes the listener's own answer to a send, and follows no redirect: a send the
 // listener answers with a redirect to a route that would answer 200 is no accepted send, the path's
-// last send stays where it was, and the redirect's target is sent nothing, the session's bearer
+// last send stays where it was, and the redirect's target is sent nothing, the sender's credential
 // least of all. The control is net/http's default client, which follows the redirect, carries the
-// token file's bearer the probe's transport sets on each request to the target, and takes its
-// 200.
+// credential that the sender's transport sets on each request to the target, and takes its 200.
 func TestARedirectedSendIsNotAcceptedAndCarriesNoCredential(t *testing.T) {
 	t.Parallel()
 	r := newStateRig(t)
@@ -905,16 +530,13 @@ func TestARedirectedSendIsNotAcceptedAndCarriesNoCredential(t *testing.T) {
 		_, _ = w.Write([]byte("{}"))
 	}))
 	t.Cleanup(target.Close)
-	r.listener.mu.Lock()
-	r.listener.redirect[directPath] = target.URL + "/elsewhere"
-	r.listener.mu.Unlock()
+	r.listener.set(func(s *stubListener) { s.redirect = target.URL + "/elsewhere" })
 	r.tick(t)
 	r.expect(t, map[string]float64{
-		`envoy_probe_sends_total{path="direct",result="accepted"}`: 0, `envoy_probe_sends_total{path="direct",result="failed"}`: 1,
-		on(LastSendMetric, PathDirect): 0, on(OldestUnreceivedMetric, PathDirect): 0,
-		`envoy_probe_sends_total{path="role",result="accepted"}`: 1,
+		SendsMetric + `{path="native_session",result="accepted"}`: 0, SendsMetric + `{path="native_session",result="failed"}`: 1,
+		on(LastSendMetric, PathNativeSession): seconds(stateStart), on(OldestUnreceivedMetric, PathNativeSession): 0,
 	})
-	if line := r.out.Lines(`"event":"send","path":"direct"`); !strings.Contains(line, `"status":307`) {
+	if line := r.out.Lines(`"event":"send","path":"native_session"`); !strings.Contains(line, `"status":307`) {
 		t.Fatalf("the redirected send wrote %q, want the redirect's status", line)
 	}
 	sentTo := func() []string {
@@ -926,14 +548,14 @@ func TestARedirectedSendIsNotAcceptedAndCarriesNoCredential(t *testing.T) {
 		t.Fatalf("the redirect's target was sent %d requests, carrying %q", len(got), got)
 	}
 
-	followed := &http.Client{Transport: r.probe.sender.http.Transport}
-	response, err := followed.Post(r.listener.server.URL+sendRoute, "application/json", strings.NewReader(`{"target_session":"`+stateSession+`","source_session":"`+stateSender+`"}`))
+	followed := &http.Client{Transport: r.probe.sender.Transport}
+	response, err := followed.Post(r.listener.server.URL+sendRoute, "application/json", strings.NewReader(`{"target_session":"`+nativeID+`","source_session":"`+stateSender+`"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
 	_ = response.Body.Close()
 	if got := sentTo(); response.StatusCode != http.StatusOK || len(got) != 1 || got[0] == "" {
-		t.Fatalf("the control client that follows redirects answered %d and its target saw %q, want 200 and the bearer", response.StatusCode, got)
+		t.Fatalf("the control client that follows redirects answered %d and its target saw %q, want 200 and the credential", response.StatusCode, got)
 	}
 }
 
@@ -968,12 +590,12 @@ func TestReceivedNumbersAreKeptAsJoinedRanges(t *testing.T) {
 	}
 }
 
-// Every series of a probe with a session on the native path takes each of its labels from a fixed list
-// that holds other, and those are all the series that it serves.
+// Every series of the probe takes each of its labels from a fixed list that holds other, and those are
+// all the series that it serves.
 func TestEveryProbeSeriesTakesItsLabelsFromAFixedList(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
-	newSeries(registry, clock.Real(), paths[:])
+	newSeries(registry, clock.Real())
 	newNativeSeries(registry, func() (int64, bool) { return 0, false })
 	names := []string{
 		LastSendMetric, OldestUnreceivedMetric, OverdueTotalMetric, OverdueMetric, SendToReceiptMetric, SendToReceiptMetric + "_max", SendsMetric, DuplicatesMetric,
@@ -999,7 +621,7 @@ func TestEveryProbeSeriesTakesItsLabelsFromAFixedList(t *testing.T) {
 func TestEveryProbeHistogramHasItsMaxGauge(t *testing.T) {
 	t.Parallel()
 	registry := metrics.New()
-	newSeries(registry, clock.Real(), paths[:])
+	newSeries(registry, clock.Real())
 	if err := metricstest.CheckMaxGauges(registry, SendToReceiptMetric); err != nil {
 		t.Fatal(err)
 	}

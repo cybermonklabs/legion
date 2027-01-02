@@ -24,6 +24,7 @@ rig_nats=
 daemon_pid=
 dispatch_pid=
 listener_pid=
+github_listener_pid=
 daemon_keeper_pid=
 watcher_pid=
 relay_pid=
@@ -33,6 +34,7 @@ dispatch_github_base=
 ci_copies=
 port_daemon=
 port_listener=
+port_github_listener=
 port_dispatch=
 port_nats=
 dispatch_base=
@@ -68,6 +70,8 @@ fail() { printf 'FAIL %s: %s\n' "$check" "$*" >&2; exit 1; }
 . "$root/packages/envoy/scripts/lib/nats-host.sh"
 # shellcheck source-path=SCRIPTDIR source=lib/nats-server.sh
 . "$root/scripts/e2e/lib/nats-server.sh"
+# shellcheck source-path=SCRIPTDIR source=lib/pinned-listener.sh
+. "$root/scripts/e2e/lib/pinned-listener.sh"
 
 unset DISPATCH_TOKEN
 
@@ -116,6 +120,7 @@ cleanup() {
   stop_pid "$daemon_pid"
   stop_pid "$dispatch_pid"
   stop_pid "$dispatch_github_pid"
+  stop_pid "$github_listener_pid"
   stop_pid "$listener_pid"
   stop_pid "$dispatch_identity_issuer_pid"
   stop_pid "$dispatch_broker_pid"
@@ -310,14 +315,18 @@ proof_fixture_buckets() {
   provision_fixture_buckets "$work/fixturebuckets" "nats://$nats_host:$port_nats" "$evidence/logs/fixturebuckets.log" "${flags[@]}"
 }
 
-start_proof_listener() {
+start_github_listener() {
   if [ -n "$ci_copies" ]; then
     ENVOY_WEBHOOKS=github ENVOY_GITHUB_WEBHOOK_SECRET="$(<"$work/github-webhook-secret")" \
-      ENVOY_REVIEWER_APP_ID="${review_app_id:-$implement_app_id}" ENVOY_GITHUB_CI_COPIES=on start_listener
+      ENVOY_REVIEWER_APP_ID="${review_app_id:-$implement_app_id}" ENVOY_GITHUB_CI_COPIES=on \
+      start_envoy_listener github_listener "$work/github-listener"
   else
     ENVOY_WEBHOOKS=github ENVOY_GITHUB_WEBHOOK_SECRET="$(<"$work/github-webhook-secret")" \
-      ENVOY_REVIEWER_APP_ID="${review_app_id:-$implement_app_id}" start_listener
+      ENVOY_REVIEWER_APP_ID="${review_app_id:-$implement_app_id}" \
+      start_envoy_listener github_listener "$work/github-listener"
   fi
+  await_start github_listener "$github_listener_pid" 60 "the release's listener to report itself healthy" \
+    bash -c 'curl -fsS --max-time 2 "$1/healthz" | grep -qF "\"status\":\"healthy\""' _ "http://127.0.0.1:$port_github_listener"
 }
 
 start_proof_relay() {
@@ -325,7 +334,7 @@ start_proof_relay() {
   (
     status=0
     "$bun_bin" "$root/scripts/e2e/lib/github-relay.ts" --repo "$repo" --prefix "legion/$project-" \
-      --listener "http://127.0.0.1:$port_listener" --secret-file "$work/github-webhook-secret" --log "$evidence/relay.jsonl" || status=$?
+      --listener "http://127.0.0.1:$port_github_listener" --secret-file "$work/github-webhook-secret" --log "$evidence/relay.jsonl" || status=$?
     printf 'the GitHub relay stopped (exit %s): %s\n' "$status" "$(tail -n 1 "$evidence/relay.jsonl" 2>/dev/null)" \
       >>"$evidence/pane-endpoint-violation.txt"
   ) </dev/null >>"$evidence/logs/relay.log" 2>&1 &
@@ -707,14 +716,17 @@ proof_rig() {
       fail "the release's legiond did not build; see $evidence/logs/build.log"
     legion_bins+=("$work/legiond")
   fi
-  (cd "$release/packages/envoy" && env -u GOWORK go build -o "$work/envoy-listener" ./cmd/listener &&
+  (cd "$release/packages/envoy" && env -u GOWORK go build -o "$work/github-listener" ./cmd/listener &&
     env -u GOWORK go build -tags testhooks -o "$work/envoy-dispatch" ./cmd/dispatch &&
     env -u GOWORK go build $(nats_server_stamp .) -o "$work/fixturebuckets" ./internal/testnats/cmd/fixturebuckets) >>"$evidence/logs/build.log" 2>&1 ||
     fail "the release's listener, Dispatch or fixturebuckets did not build; see $evidence/logs/build.log"
-  built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$release" "${legion_bins[@]}" "$work/envoy-listener" "$work/envoy-dispatch") ||
+  built=$(bash "$root/scripts/e2e/lib/built-from.sh" "$release" "${legion_bins[@]}" "$work/github-listener" "$work/envoy-dispatch") ||
     fail "lib/built-from.sh could not say what the run built from $release"
   while IFS= read -r line; do note "$line"; done <<<"$built"
   printf '%s\n' "release tree: $release" "release commit: $release_commit" "release tags: ${release_tags% }" "$built" >"$evidence/release.txt"
+  listener_from=$(live_rig_pinned_listener "$work" "$evidence/logs/build-listener.log") ||
+    fail "the pinned Envoy listener did not build; see $evidence/logs/build-listener.log"
+  note "the agents' Envoy listener: packages/envoy of $(live_rig_pin PinnedRelease) ($listener_from)"
   start_postgres
   start_nats
   note "Postgres: $rig_postgres; NATS: $rig_nats, on $nats_host:$port_nats"
@@ -727,7 +739,8 @@ proof_rig() {
 
 
   (umask 077 && head -c 24 /dev/urandom | od -An -tx1 | tr -d ' \n' >"$work/github-webhook-secret")
-  start_proof_listener
+  start_listener
+  start_github_listener
   start_dispatch_github
 
 

@@ -260,6 +260,12 @@ func TestTheHeadJudge(t *testing.T) {
 			p.cuts = map[string]string{"abc1234": "member: yes\nbase: no\n"}
 			p.placement = "FAULT_CASE_PACKAGES = [\"./cmd/listener/\", \"./internal/lastseqfault/\"]\n\nSECOND_BUILD_PACKAGES = [\"./cmd/listener/\"]\n"
 		}, []window.Rule{window.RuleNoSecondBuild}},
+		{"inside the window, files that name no package with fault cases pass", func(p *plantedHead) {
+			p.envoy = []string{plantedRequire("v2.15.4"), plantedReplace(plantedLaterCut)}
+			p.daemon = []string{plantedRequire("v2.15.4")}
+			p.cuts = map[string]string{"abc1234": "member: yes\nbase: no\n"}
+			p.placement = "FAULT_CASE_PACKAGES = []\nSECOND_BUILD_PACKAGES = []\n"
+		}, nil},
 		{"inside the window, files that declare the second build of each package pass", func(p *plantedHead) {
 			p.envoy = []string{plantedRequire("v2.15.4"), plantedReplace(plantedLaterCut)}
 			p.daemon = []string{plantedRequire("v2.15.4")}

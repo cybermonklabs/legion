@@ -3,13 +3,14 @@
 # must fail: TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone/publish/dispatchs-voice-at-the-role-service
 --- a/packages/envoy/natsgrant/role.go
 +++ b/packages/envoy/natsgrant/role.go
-@@ -231,5 +231,9 @@
- 		return Permissions{}
+@@ -176,6 +176,10 @@
+ 		if scope, err := RoleListenerScope(machineID, true, nil); err == nil {
+ 			calls, _ = RoleListener(machineID, scope)
+ 		}
++		if kind == KindDispatchListener {
++			dispatch, _ := RoleDispatch(machineID)
++			calls.Publish = append(calls.Publish, dispatch.Publish...)
++		}
  	}
- 	calls, _ := RoleListener(machineID, scope)
-+	if kind == KindDispatchListener {
-+		dispatch, _ := RoleDispatch(machineID)
-+		calls.Publish = append(calls.Publish, dispatch.Publish...)
-+	}
- 	return calls
- }
+ 	return Permissions{
+ 		Publish:       slices.Concat(static.Publish, privateProjects, calls.Publish),

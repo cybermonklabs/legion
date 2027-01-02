@@ -31,7 +31,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/processor"
-	"github.com/sjawhar/envoy/testnatsstream"
+	"github.com/sjawhar/envoy/internal/fixturesession"
 )
 
 const maxRequestsInFlight = 25000
@@ -59,7 +59,6 @@ type runConfig struct {
 	baselineEvents, baselineRequests float64
 	unitStarts                       float64
 	unitLife                         time.Duration
-	loopListeners                    []string
 	driverTopics                     int
 	receiptDeadline                  time.Duration
 	loopFactor                       float64
@@ -159,7 +158,7 @@ func runLoad(args []string) error {
 	routeFlag := fs.String("route-mix", "", "route-mix file of the step's reads (default: the committed "+defaultRouteMixName+"); in a step with both -seed and -loop-seed, of the loop population's reads alone: the baseline population then reads the production routes loadgen holds embedded")
 	readersPath := fs.String("readers", "", "file of reader logins, one per line (default: person-0 through person-6)")
 	beforeGenerators := fs.String("before-generators", "", "Bash command to run after listener setup, before the generators start; a non-zero exit refuses the step")
-	listenerCensusPath := fs.String("listener-census", os.Getenv("LOADTEST_LISTENER_CENSUS"), "counts-only listener census for a local, read-only step without request warmup")
+	listenerCensusPath := fs.String("listener-census", os.Getenv("LOADTEST_LISTENER_CENSUS"), "a loadgen listener-census file: the step's sessions follow as many topics as the census counted, and the listener must list the census's sessions and topics at each end of the window; for a local, read-only step without request warmup")
 	preflightMix := fs.String("preflight-mix", "", "send one request per -route-mix line and exit (judged|reported subscriber mode)")
 	human := fs.Float64("human", 0.1, "share of writes made by a person")
 	live := fs.Int("live", -1, "dashboard live sockets (default max(1, round(requests × the highest -schedule factor / 30)), and 2 with -source replay)")
@@ -183,8 +182,7 @@ func runLoad(args []string) error {
 	baselineEvents := fs.Float64("baseline-events", -1, "the portion of -events the baseline population sends, drawn from seed.json's issues with -event-mix; the remainder is the loop's. Required with -seed and -loop-seed together, and refused without them")
 	baselineRequests := fs.Float64("baseline-requests", -1, "the portion of -requests the baseline population sends, over the production routes loadgen holds embedded; the remainder is the loop's, over -route-mix. Required with -seed and -loop-seed together, and refused without them")
 	unitStarts := fs.Float64("unit-starts", 0, "unit sessions started per second: the spec loop's short-lived sessions, each following one proposal for -unit-life (0 runs the flat -sessions population alone, as a step always has)")
-	unitLife := fs.Duration("unit-life", 5*time.Minute, "how long a unit session lives before it publishes its exit message, unsubscribes and stops heartbeating; one still alive when the step ends sends no exit message and does not unsubscribe")
-	loopListeners := fs.String("loop-listeners", "", "the listener endpoints the loop's sessions register on, comma separated, two or more: the unit sessions round-robin over all but the last, and the driver session takes the last; needs -loop-seed. They start only with -unit-starts above 0, which requires this flag")
+	unitLife := fs.Duration("unit-life", 5*time.Minute, "how long a unit session lives before it publishes its exit message, unsubscribes and ends its presence; one still alive when the step ends sends no exit message and does not unsubscribe")
 	driverTopics := fs.Int("driver-topics", 614, "issue topics the driver session follows: every proposal the loop's driver is live on first, then the others by their number of part documents, then of requirement ids, the most first; at least 1. The driver session starts only with -unit-starts above 0")
 	receiptDeadline := fs.Duration("receipt-deadline", time.Second, "the deadline a receipt is expected by, from the write's commit: a session whose unsubscribe was acknowledged inside it is counted on the boundary, not lost (the pass rule judges delivery p99 from arrival at 1,000 ms)")
 	loopFactor := fs.Float64("loop-factor", 0, "the load factor of its series' grid that this step stands at, recorded in summary.json as config.loop_factor: loadgen curves draws the step's curve at it (0 leaves the factor to the step's own rates, requests/s ÷ 60 or events/s ÷ 4, which is the cluster series' baseline; loadgen curves -series loop takes 0 as factor 0)")
@@ -369,10 +367,8 @@ func runLoad(args []string) error {
 			return err
 		}
 	}
-	loopFlags := loopSessionFlags{unitStarts: *unitStarts, unitLife: *unitLife, listeners: *loopListeners,
-		driverTopics: *driverTopics, deadline: *receiptDeadline}
-	loopEndpoints, err := loopFlags.check(*loopSeedPath != "")
-	if err != nil {
+	loopFlags := loopSessionFlags{unitStarts: *unitStarts, unitLife: *unitLife, driverTopics: *driverTopics, deadline: *receiptDeadline}
+	if err := loopFlags.check(*loopSeedPath != ""); err != nil {
 		return err
 	}
 	gate, err := parseBusyGate(*boxBusyGate, *boxBusyGateMax, given["box-busy-gate-max"])
@@ -549,7 +545,7 @@ func runLoad(args []string) error {
 		restartAt: *restartAt, stackSh: stackSh, mentionFrac: *mentionFrac, mentions: *mentions,
 		rngSeed: *rngSeed, natsConns: *natsConns, schedule: sched, recoveryRefP99: refP99,
 		heapSamples: *heapSamples, unitStarts: *unitStarts, unitLife: *unitLife,
-		loopListeners: loopEndpoints, driverTopics: *driverTopics, receiptDeadline: *receiptDeadline,
+		driverTopics: *driverTopics, receiptDeadline: *receiptDeadline,
 		buildCommit: *buildCommit, buildDirty: *buildDirty, boxBusyBefore: *boxBusyBefore, busyGate: gate,
 		serverCPUs: serverCPUs, serverCPUCount: serverCPUCount, generatorCPUs: os.Getenv("LOADTEST_GENERATOR_CPUS"),
 		xactInterval: *xactInterval,
@@ -624,15 +620,8 @@ func recordedArgs(fs *flag.FlagSet) []string {
 	var out []string
 	fs.Visit(func(f *flag.Flag) {
 		name, value := "-"+f.Name, f.Value.String()
-		switch {
-		case slices.Contains(urlFlags, name):
+		if slices.Contains(urlFlags, name) {
 			value = redactEndpoint(name, value)
-		case name == "-loop-listeners":
-			eps := strings.Split(value, ",")
-			for i, ep := range eps {
-				eps[i] = redactURL(strings.TrimSpace(ep))
-			}
-			value = strings.Join(eps, ",")
 		}
 		out = append(out, name+"="+value)
 	})
@@ -732,13 +721,13 @@ type summaryConfig struct {
 }
 
 type sessionsSummary struct {
-	Registered        int                     `json:"registered"`
-	RegisterErrors    int                     `json:"register_errors"`
-	HeartbeatErrors   int64                   `json:"heartbeat_errors"`
-	NATSSubscriptions int                     `json:"nats_subscriptions"`
-	NATSConnections   int                     `json:"nats_connections"`
-	Delivery          *sessionDeliverySummary `json:"delivery,omitempty"`
-	StreamConsumers   streamConsumers         `json:"stream_consumers"`
+	Registered        int   `json:"registered"`
+	RegisterErrors    int   `json:"register_errors"`
+	HeartbeatErrors   int64 `json:"heartbeat_errors"`
+	NATSSubscriptions int   `json:"nats_subscriptions"`
+	NATSConnections   int   `json:"nats_connections"`
+	Duplicates        int64 `json:"duplicates"`
+	Undecodable       int64 `json:"undecodable"`
 }
 
 type summary struct {
@@ -896,27 +885,26 @@ func execute(cfg runConfig, sf seedFile) error {
 		return err
 	}
 
-	st.consumers.Start, st.consumers.StartError = st.readStreamConsumers("start")
-
 	ns, err := st.subscribeSessions()
 	defer ns.close()
 	if err != nil {
 		return err
 	}
-	reg := st.registerSessions(ctx, ns)
-	st.startHeartbeat(ctx, reg)
+	stand := func(i int, s fixturesession.Session) error { return standSession(ctx, ns.conn(i), s) }
+	reg := st.registerSessions(stand)
+	st.startHeartbeat(ctx, ns, reg)
 	if err := st.checkSubscribers(ctx, a, reg); err != nil {
 		cancel()
 		return err
 	}
-	var census *censusRegistrar
-	if cfg.listenerPopulation != nil {
-		census = &censusRegistrar{plan: cfg.listenerPopulation, listener: reg.listener, log: lg}
-		if err := census.start(ctx, sf.Issues[0]); err != nil {
+	census := cfg.listenerPopulation
+	listener := newListenerClient(cfg.ep.listener, cfg.ep.listenerToken, noRedirectClient(sessionWriteTimeout))
+	if census != nil {
+		if err := census.standUnresponsive(ctx, stand); err != nil {
 			cancel()
 			return err
 		}
-		if err := census.readBack(ctx, "start"); err != nil {
+		if err := census.readBack(ctx, listener, "start", lg); err != nil {
 			cancel()
 			return err
 		}
@@ -970,7 +958,7 @@ func execute(cfg runConfig, sf seedFile) error {
 				censusEnd <- ctx.Err()
 				return
 			}
-			censusEnd <- census.readBack(ctx, "end")
+			censusEnd <- census.readBack(ctx, listener, "end", lg)
 		}()
 	}
 
@@ -990,7 +978,7 @@ func execute(cfg runConfig, sf seedFile) error {
 	if ed != nil {
 		ed.startTyping(ctx, st)
 	}
-	pr := st.startProbes(ctx, ns.pulls)
+	pr := st.startProbes(ctx)
 	var unitsDone <-chan struct{}
 	if lp != nil {
 		unitsDone = lp.runUnits(ctx, st.start, st.winStart, st.winEnd)
@@ -1025,11 +1013,7 @@ func execute(cfg runConfig, sf seedFile) error {
 		<-st.restart.done
 	}
 	ns.close()
-	st.consumers.End, st.consumers.EndError = st.readStreamConsumers("end")
 	ns.envelopes.write(cfg.out, lg)
-	if ns.relay != nil {
-		ns.relay.writeFrames(cfg.out, st.ids, lg)
-	}
 	if stopLoop != nil {
 		stopLoop()
 	}
@@ -1051,9 +1035,6 @@ func execute(cfg runConfig, sf seedFile) error {
 	meta.End = time.Now()
 	writeJSONFile(filepath.Join(cfg.out, "meta.json"), meta, metaMode, lg)
 	committed := fmt.Sprintf("committed %d, receipts %d of %d", sum.Events.Committed, sum.Events.IssueTopicReceipts, sum.Events.ExpectedIssueTopicReceipts)
-	if d := sum.Sessions.Delivery; d != nil {
-		committed += fmt.Sprintf(", sessions on consumer delivery %d of %d (no consumer %d, unanswered %d)", d.ConsumerSessions, cfg.sessions, d.NoConsumerSessions, d.Unanswered)
-	}
 	if sum.Events.commitsUnread() {
 		committed = "committed and receipts not read"
 	}
@@ -1175,7 +1156,6 @@ type step struct {
 	requestSeq              atomic.Uint64
 	start, winStart, winEnd time.Time
 	groups                  []groupSpan
-	consumers               streamConsumers
 	restart                 *restarter
 	replay                  *replayRun
 }
@@ -1236,11 +1216,7 @@ func newStep(cfg runConfig, sf seedFile, lg *log.Logger, nonce int64) *step {
 	if cfg.replay != nil {
 		return newReplayStep(cfg, lg, nonce)
 	}
-	stable := cfg.sessions
-	if cfg.listenerPopulation != nil {
-		stable -= cfg.listenerPopulation.churn
-	}
-	st := &step{cfg: cfg, sf: sf, lg: lg, nonce: nonce, ids: make([]string, stable)}
+	st := &step{cfg: cfg, sf: sf, lg: lg, nonce: nonce, ids: make([]string, cfg.sessions)}
 	for i := range st.ids {
 		st.ids[i] = sessionID(i)
 	}
@@ -1260,7 +1236,7 @@ func newStep(cfg runConfig, sf seedFile, lg *log.Logger, nonce int64) *step {
 		name, seedPath = populationLoop, cfg.loopSeedPath
 	}
 	pop := newPopulation(name, seedPath, sf, cfg.loop, cfg.mix, cfg.routes,
-		cfg.events, cfg.requests, eventStream, requestStream, stable)
+		cfg.events, cfg.requests, eventStream, requestStream, cfg.sessions)
 	if cfg.loop == nil {
 		pop.polls = cfg.polls
 	}
@@ -1277,17 +1253,15 @@ func (st *step) loopPop() *population {
 	return nil
 }
 
-func (p *population) issueTopic(i int) string { return issueTopicOf(p.sf.Issues[i].Key) }
-
 func (p *population) topics(s session) []string {
 	out := make([]string, 0, len(s.watched))
 	for _, w := range s.watched {
-		out = append(out, p.issueTopic(w))
+		if topic := projectIssueTopicOf(p.sf.Issues[w]); !slices.Contains(out, topic) {
+			out = append(out, topic)
+		}
 	}
 	return out
 }
-
-func issueTopicOf(key string) string { return "notifications.dispatch.issue." + key + ".>" }
 
 func (st *step) openWindow(start time.Time) {
 	st.start = start
@@ -1720,10 +1694,9 @@ type probes struct {
 	throttleStart, throttleEnd cpuThrottle
 }
 
-func (st *step) startProbes(ctx context.Context, pulls *pullSpy) *probes {
+func (st *step) startProbes(ctx context.Context) *probes {
 	p := &probes{smp: newSampler(st.cfg.ep), smpDone: make(chan struct{}), ls: &lockSampler{},
 		acc: newAcceptSampler(st.cfg.ep.dispatch), xs: &xactSampler{tr: newXactTracker(st.cfg.xactInterval)}}
-	p.smp.pulls = pulls
 	p.smp.heapSamples = st.cfg.heapSamples
 	p.wg.Go(func() { p.acc.loop(ctx, st.start, st.winStart, st.winEnd, st.lg) })
 	go func() {
@@ -1849,7 +1822,8 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 		Requests: st.summarizeSent(reqs, dropped, durS),
 		Sessions: sessionsSummary{
 			Registered: int(reg.ok.Load()), RegisterErrors: int(reg.errs.Load()), HeartbeatErrors: reg.heartbeatErrs.Load(),
-			NATSSubscriptions: ns.subs, NATSConnections: len(ns.conns), StreamConsumers: st.consumers,
+			NATSSubscriptions: ns.subs, NATSConnections: len(ns.conns),
+			Duplicates: ns.duplicates.Load(), Undecodable: ns.undecodable.Load(),
 		},
 		UngrantedLocks: summarizeUngranted(pr.ls.samples, pr.ls.errors),
 		Live:           summarizeLive(frames, ws, commits),
@@ -1877,10 +1851,6 @@ func (st *step) buildSummary(ns *natsSessions, lp *loopSessions, reg *registrar,
 	}
 	if lo := st.loopPop(); lo != nil {
 		sum.Loop = lo.wr.loopRecord()
-	}
-	if ns.relay != nil {
-		d := ns.relay.summary()
-		sum.Sessions.Delivery = &d
 	}
 	if commitsErr != nil {
 		sum.Events.CommitsError = commitsErr.Error()
@@ -2014,9 +1984,6 @@ func stepFailure(sum summary) error {
 		why = append(why, fmt.Sprintf("the run's commit rows were not read (summary.json events.commits_error: %s); this row's committed, receipt and delivery columns do not measure the load",
 			sum.Events.CommitsError))
 	}
-	if err := errStreamConsumers(sum.Sessions); err != nil {
-		why = append(why, err.Error())
-	}
 	if len(why) == 0 {
 		return nil
 	}
@@ -2032,22 +1999,6 @@ func errStackExits(exits []stackExit) error {
 		gone[i] = fmt.Sprintf("%s (pid %d) exited during the step (first seen gone at %s)", x.Name, x.PID, x.FirstSeenGone.UTC().Format(time.RFC3339))
 	}
 	return fmt.Errorf("%s; this row does not measure the load", strings.Join(gone, ", "))
-}
-
-const consumersPerSession = 2
-
-func errStreamConsumers(s sessionsSummary) error {
-	start, end := s.StreamConsumers.Start, s.StreamConsumers.End
-	if start == nil || end == nil || s.Registered == 0 {
-		return nil
-	}
-	gained := *end - *start
-	bound := consumersPerSession * s.Registered
-	if gained <= bound {
-		return nil
-	}
-	return fmt.Errorf("%s gained %d consumers over the step, %d at its start and %d at its end (summary.json sessions.stream_consumers), above the %d that the %d sessions this step registered allow: the stream's consumers follow the step's churn rather than its sessions",
-		testnatsstream.NotificationsStream, gained, *start, *end, bound, s.Registered)
 }
 
 func (st *step) summarizeSent(reqs []reqRec, dropped int, durationS float64) requestsSummary {

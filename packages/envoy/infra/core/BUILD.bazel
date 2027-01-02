@@ -11,7 +11,6 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 # gazelle:exclude layout_family_nonwriter_live_test.go
 # gazelle:exclude layout_fanout_live_test.go
 # gazelle:exclude layout_first_hold_live_test.go
-# gazelle:exclude layout_listener_own_keys_live_test.go
 # gazelle:exclude layout_listener_reply_address_live_test.go
 # gazelle:exclude layout_native_live_test.go
 # gazelle:exclude layout_program_live_test.go
@@ -20,7 +19,6 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_tagged_test", "go_test
 # gazelle:exclude layout_reader_live_test.go
 # gazelle:exclude layout_role_service_live_test.go
 # gazelle:exclude layout_role_storage_live_test.go
-# gazelle:exclude layout_session_move_live_test.go
 # gazelle:exclude layout_todays_operations_live_test.go
 # gazelle:exclude layout_wake_advisories_live_test.go
 # gazelle:exclude live_containment_test.go
@@ -40,14 +38,7 @@ exports_files(
     visibility = [
         "//packages/envoy/cmd/cipherd:__pkg__",
         "//packages/envoy/natslayout:__pkg__",
-        "//packages/envoy/scripts:__pkg__",
     ],
-)
-
-# keep
-exports_files(
-    glob(["testdata/authorization-login-level-*.golden"]),
-    visibility = ["//packages/envoy/scripts:__pkg__"],
 )
 
 # keep
@@ -74,7 +65,6 @@ go_library(
         "aws_role_token.go",
         "chart_domain.go",
         "closed_clients.go",
-        "consumer_names.go",
         "deny_render.go",
         "dispatch_env.go",
         "dispatch_roles.go",
@@ -99,7 +89,6 @@ go_library(
     importpath = "github.com/sjawhar/envoy/infra/core",
     visibility = ["//visibility:public"],
     deps = [
-        "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/ghrename",
@@ -132,7 +121,6 @@ go_test(
         "clickhouse_permissions_test.go",
         "closed_clients_render_test.go",
         "closed_clients_test.go",
-        "consumer_names_test.go",
         "default_render_test.go",
         "deny_render_test.go",
         "dispatch_permissions_live_test.go",
@@ -191,7 +179,6 @@ go_test(
     race = "on",  # keep
     shards = 1,  # keep
     deps = [
-        "//packages/envoy/clock/clocktest",
         "//packages/envoy/infra/aws/rendering",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
@@ -241,7 +228,6 @@ go_tagged_test(
         ":core",
         "//bazel/tools:nats_server_2_15_4",
         "//packages/envoy/cmd/dispatch",
-        "//packages/envoy/cmd/listener:listener_test_paced_relay",
         "//packages/envoy/cmd/listener:listener_test_store_wait",
         "@ci_nats_2_15_4_alpine",
     ],
@@ -264,13 +250,6 @@ go_tagged_test(
                             "-X main.storeRequestWaitBuild=2h0m0s",
                         ],
                         "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_store_wait)",
-                    },
-                    {
-                        "flags": [
-                            "-ldflags",
-                            "-X main.storeRequestWaitBuild=2h0m0s -X main.relayPauseFirstBuild=250ms -X main.relayReceiptWaitBuild=500ms",
-                        ],
-                        "path": "$(rlocationpath //packages/envoy/cmd/listener:listener_test_paced_relay)",
                     },
                 ],
                 "command": "envoy-listener",
@@ -324,7 +303,6 @@ _LAYOUTLIVE_PARTS = {
         "TestAReportNamesWhoMadeTheChange",
         "TestASessionHearsOnlyItsMailAtNative",
         "TestEachProgramReachesItsStoresAtNative",
-        "TestTheReadServiceAnswersTheMoveToolAtNative",
     ],
     "layoutlive_operations_test": ["TestEveryOperationTodaysGrantsAllowSucceedsThroughCLIENTS"],
     "layoutlive_push_test": [
@@ -355,7 +333,6 @@ go_test(
         "layout_fanout_live_test.go",
         "layout_first_hold_live_test.go",
         "layout_helpers_test.go",
-        "layout_listener_own_keys_live_test.go",
         "layout_listener_reply_address_live_test.go",
         "layout_native_live_test.go",
         "layout_program_live_test.go",
@@ -364,7 +341,6 @@ go_test(
         "layout_reader_live_test.go",
         "layout_role_service_live_test.go",
         "layout_role_storage_live_test.go",
-        "layout_session_move_live_test.go",
         "layout_todays_operations_live_test.go",
         "layout_wake_advisories_live_test.go",
         "live_containment_test.go",
@@ -381,7 +357,6 @@ go_test(
         anchored([test for tests in _LAYOUTLIVE_PARTS.values() for test in tests] + _POD_LOGIN_TESTS),
     ],
     data = glob(["testdata/**"]) + [
-        "//packages/envoy/cmd/envoy-admin",
         "//packages/envoy/internal/testnats/cmd/calloutd",
     ],  # keep
     deadline = 60,  # keep
@@ -394,13 +369,6 @@ go_test(
                 "path": "$(rlocationpath //packages/envoy/internal/testnats/cmd/calloutd)",
             }],
         },
-        {
-            "command": "envoy-admin",
-            "binaries": [{
-                "flags": [],
-                "path": "$(rlocationpath //packages/envoy/cmd/envoy-admin)",
-            }],
-        },
     ])},  # keep
     race = "on",  # keep
     shards = 1,  # keep
@@ -408,7 +376,6 @@ go_test(
     tags = ["cpu:2"],
     deps = [
         "//packages/envoy/clock",
-        "//packages/envoy/consumernames",
         "//packages/envoy/internal/bus",
         "//packages/envoy/internal/bus/bustest",
         "//packages/envoy/internal/cipher/config",
@@ -416,9 +383,6 @@ go_test(
         "//packages/envoy/internal/cmdtest",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dpopproof",
-        "//packages/envoy/internal/listenertest",
-        "//packages/envoy/internal/sessionmove/sessionmovetest",
-        "//packages/envoy/internal/store",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testport",
         "//packages/envoy/internal/testwait",
@@ -468,7 +432,6 @@ go_test_part(
         anchored(_POD_LOGIN_TESTS),
     ],
     data = glob(["testdata/**"]) + [
-        "//packages/envoy/cmd/listener",
         "//packages/envoy/internal/testnats/cmd/calloutd",
     ],
     env = {"ENVOY_TEST_BINARIES": json.encode([
@@ -477,13 +440,6 @@ go_test_part(
             "binaries": [{
                 "flags": [],
                 "path": "$(rlocationpath //packages/envoy/internal/testnats/cmd/calloutd)",
-            }],
-        },
-        {
-            "command": "envoy-listener",
-            "binaries": [{
-                "flags": [],
-                "path": "$(rlocationpath //packages/envoy/cmd/listener)",
             }],
         },
     ])},

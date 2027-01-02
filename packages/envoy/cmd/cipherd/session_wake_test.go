@@ -9,8 +9,6 @@ import (
 	"fmt"
 	"io"
 	"net"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -139,10 +137,9 @@ func overdueRequest(t *testing.T, databaseURL, session string) (requestID string
 	}
 }
 
-// The broker's own binary tells a session that its request expired: with BROKER_ENVOY_WAKE_LANE set,
-// by one message on the session's wake lane and none on its agent subject, under a hub that lets the
-// broker's service user do nothing else, also where another broker answers that hub's logins; with it
-// empty, by one call of the listener's send route and one line that names the event and the session.
+// The broker's own binary tells a session that its request expired by one message on the session's
+// wake lane and none on its agent subject, under a hub that lets the broker's service user do nothing
+// else, also where another broker answers that hub's logins.
 func TestTheBrokerTellsASessionThatItsRequestExpired(t *testing.T) {
 	t.Parallel()
 	const session = "ses-waits"
@@ -179,37 +176,6 @@ func TestTheBrokerTellsASessionThatItsRequestExpired(t *testing.T) {
 		startBroker(t, brokerOptions{Env: append(wakingBrokerEnv(t, database),
 			"BROKER_ENVOY_WAKE_NATS_URLS="+hub, "BROKER_ENVOY_WAKE_LANE=brokerwake", "BROKER_ENVOY_WAKE_TOKEN_FILE="+platformTokenFile(t, token))})
 		requireWakeOnTheLane(t, js, database, session)
-	})
-	t.Run("through the listener", func(t *testing.T) {
-		t.Parallel()
-		sent := make(chan string, 8)
-		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			var body struct {
-				TargetSession string `json:"target_session"`
-				Payload       string `json:"payload"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-				t.Errorf("read a send: %v", err)
-			}
-			sent <- r.URL.Path + " " + body.TargetSession + " " + body.Payload
-			_, _ = w.Write([]byte(`{"event_id":"event-of-the-listener"}`))
-		}))
-		t.Cleanup(listener.Close)
-		database := storetest.URL(t)
-		broker := startBroker(t, brokerOptions{Env: append(wakingBrokerEnv(t, database),
-			"BROKER_ENVOY_URL="+listener.URL, "BROKER_ENVOY_ACCOUNT_TOKEN_FILE="+platformTokenFile(t, "example-account-token"))})
-		request, owed := overdueRequest(t, database, session)
-
-		got := testwait.Receive(t, "the listener to be sent the wake", sent)
-		if !strings.HasPrefix(got, "/v1/messages/send "+session+" ") || !strings.Contains(got, request) {
-			t.Fatalf("the listener was sent %q; want the wake of request %s for %s", got, request, session)
-		}
-		testwait.Until(t, "the broker to owe no wake", owed)
-		broker.AwaitRecord(t, "broker: a wake went out on its session's agent subject, through the listener",
-			map[string]any{"event_id": "event-of-the-listener", "session": session, "request": request})
-		if len(sent) != 0 {
-			t.Fatalf("the listener was sent the wake again: %q", <-sent)
-		}
 	})
 	t.Run("a hub that never answers a login hears from the auth service while the lane's login waits", func(t *testing.T) {
 		t.Parallel()

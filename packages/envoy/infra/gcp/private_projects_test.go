@@ -31,7 +31,7 @@ func privateNatsHub() *gcp.NatsHubArgs {
 	args := exampleArgs()
 	args.Users = []gcp.NATSUserArgs{authServiceUser()}
 	args.Listener, args.SessionUser = nil, nil
-	args.AuthCallout, args.PrivateProjects = authCallout(), true
+	args.PrivateProjects = true
 	return args
 }
 
@@ -39,7 +39,7 @@ func privateClusteredHub() *gcp.ClusteredNatsHubArgs {
 	args := withoutTailnet(clusteredArgs())
 	args.Users = []gcp.NATSUserArgs{authServiceUser()}
 	args.SessionUser = nil
-	args.AuthCallout, args.PrivateProjects = authCallout(), true
+	args.PrivateProjects = true
 	return args
 }
 
@@ -64,11 +64,6 @@ func privateProjectsRefusals() []privateProjectsRefusal {
 				*users = append(*users, exampleArgs().Users[0])
 			},
 			want: `privateProjects: users[1] "example-host-a": a stored client seed while a project is private`,
-		},
-		{
-			name: "without authCallout", who: "no callout",
-			edit: func(_ *[]gcp.NATSUserArgs, _ **gcp.SessionUserArgs, callout **nats.AuthCalloutArgs) { *callout = nil },
-			want: "privateProjects: a project can be private only while the server admits each client through the auth service, and the authorization has no callout",
 		},
 		{
 			name: "with a host user as the auth service's user", who: `the host user "example-host-a" as the auth service's user`,

@@ -15,7 +15,6 @@ import (
 
 func roleSendOn(t *testing.T, step natslayout.Step) (*natsgo.Msg, error) {
 	t.Helper()
-	const id = "layout-role-session"
 	h := newRigHub(t, step)
 	l := h.layout(t, nil)
 	occupant := natslayout.Occupant{Kind: natsgrant.KindRoleService, User: natscred.RoleServiceUser}
@@ -25,26 +24,19 @@ func roleSendOn(t *testing.T, step natslayout.Step) (*natsgo.Msg, error) {
 	roles, err := service(t, s.url, natsgrant.KindRoleService, "", "")
 	require.NoError(t, err)
 	require.Equal(t, l.Place(occupant), s.account(t, roles.Conn))
-	listener, err := service(t, s.url, natsgrant.KindListener, "", "")
-	require.NoError(t, err)
-	_, err = listener.QueueSubscribe(native.RolePassSubject, native.RolePassQueue, func(m *natsgo.Msg) {
+	return answersARoleSend(t, s.url, callout, roles)
+}
+
+func answersARoleSend(t *testing.T, url string, callout *rigCallout, roles *rigClient) (*natsgo.Msg, error) {
+	t.Helper()
+	const id = "layout-role-session"
+	_, err := roles.QueueSubscribe(native.RoleServicePrefix+native.RoleSendVerb+".>", native.RoleServiceName, func(m *natsgo.Msg) {
 		_ = m.Respond([]byte("stored " + string(m.Data)))
 	})
 	require.NoError(t, err)
-	ctx := rigContext(t)
-	_, err = roles.QueueSubscribe(native.RoleServicePrefix+native.RoleSendVerb+".>", native.RoleServiceName, func(m *natsgo.Msg) {
-		answer, err := roles.RequestWithContext(ctx, native.RolePassSubject, m.Data)
-		if err != nil {
-			_ = m.Respond([]byte("no listener: " + err.Error()))
-			return
-		}
-		_ = m.Respond(answer.Data)
-	})
-	require.NoError(t, err)
-	require.NoError(t, listener.FlushWithContext(testnats.Context(t)))
 	require.NoError(t, roles.FlushWithContext(testnats.Context(t)))
 
-	session, err := callout.sessionClient(t, s.url, id)
+	session, err := callout.sessionClient(t, url, id)
 	require.NoError(t, err)
 	contextID, err := sessionAuthority.ContextID(id)
 	require.NoError(t, err)
@@ -56,9 +48,8 @@ func roleSendOn(t *testing.T, step natslayout.Step) (*natsgo.Msg, error) {
 	answers, err := session.SubscribeSync(inbox)
 	require.NoError(t, err)
 	require.NoError(t, session.PublishRequest(send, inbox, []byte("a send")))
-	answer, err := answers.NextMsgWithContext(ctx)
+	answer, err := answers.NextMsgWithContext(rigContext(t))
 	require.Empty(t, roles.errs.String(), "the server refused the role service")
-	require.Empty(t, listener.errs.String(), "the server refused the listener")
 	require.Empty(t, session.errs.String(), "the server refused the session")
 	return answer, err
 }

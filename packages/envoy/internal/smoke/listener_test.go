@@ -139,27 +139,11 @@ func TestSmoke(t *testing.T) {
 		}
 	})
 
-	t.Run("sessions", func(t *testing.T) {
-		if sessions := listSmokeSessions(t, baseURL); len(sessions) != 0 {
-			t.Errorf("GET /v1/sessions before registration: got %d sessions, want none", len(sessions))
-		}
-	})
-
-	t.Run("subscribe_and_verify", func(t *testing.T) {
-		subBody := `{"session_id":"ses_smoke_test","topics":["notifications.team.smoke"],"port":0,"self_subscribed":true,"delivery":{"consumer":true,"epoch":"smoke"}}`
-		resp, err := apiRequest(http.MethodPost, baseURL+"/v1/interests/subscribe", subBody)
-		if err != nil {
-			t.Fatalf("POST /v1/interests/subscribe: %v", err)
-		}
-		defer resp.Body.Close()
-
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("POST /v1/interests/subscribe: got %d, want %d", resp.StatusCode, http.StatusOK)
-		}
-
-		sessions := listSmokeSessions(t, baseURL)
-		if len(sessions) != 1 || sessions[0].SessionID != "ses_smoke_test" {
-			t.Errorf("GET /v1/sessions after registration: got %+v, want only ses_smoke_test", sessions)
+	t.Run("publish", func(t *testing.T) {
+		for try, duplicate := range []bool{false, true} {
+			if published := publishSmoke(t, baseURL); published.Duplicate != duplicate {
+				t.Errorf("publish %d of one message: duplicate is %t, want %t", try+1, published.Duplicate, duplicate)
+			}
 		}
 	})
 }
@@ -198,14 +182,11 @@ func assertImageNotices(t *testing.T, readImageFile func(*testing.T, string) []b
 func assertStartupMetrics(t *testing.T, body io.Reader) {
 	t.Helper()
 	types := map[string]string{
-		"envoy_messages_received_total": "counter",
-		"envoy_active_sessions":         "gauge",
-		"envoy_active_interests":        "gauge",
+		"envoy_listener_finished_body_refused_total": "counter",
+		"envoy_listener_start_time_seconds":          "gauge",
+		"envoy_kv_buckets_missing":                   "gauge",
 	}
-	zeroGauges := map[string]bool{
-		"envoy_active_sessions":  false,
-		"envoy_active_interests": false,
-	}
+	zeroGauges := map[string]bool{"envoy_kv_buckets_missing": false}
 	seenTypes := make(map[string]bool, len(types))
 	scan := bufio.NewScanner(body)
 	for scan.Scan() {
@@ -254,28 +235,26 @@ func assertStartupMetrics(t *testing.T, body io.Reader) {
 	}
 }
 
-func listSmokeSessions(t *testing.T, baseURL string) []listenerwire.SessionInfo {
+func publishSmoke(t *testing.T, baseURL string) listenerwire.PublishResponse {
 	t.Helper()
-	resp, err := apiRequest(http.MethodGet, baseURL+"/v1/sessions", "")
+	resp, err := apiRequest(http.MethodPost, baseURL+"/v1/messages/publish",
+		`{"source":"agent","topic":"notifications.team.smoke","message":"smoke","idempotency_key":"smoke"}`)
 	if err != nil {
-		t.Fatalf("GET /v1/sessions: %v", err)
+		t.Fatalf("POST /v1/messages/publish: %v", err)
 	}
 	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET /v1/sessions: got %d, want %d", resp.StatusCode, http.StatusOK)
-	}
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		t.Fatalf("read /v1/sessions: %v", err)
+		t.Fatalf("read /v1/messages/publish: %v", err)
 	}
-	var sessions []listenerwire.SessionInfo
-	if err := json.Unmarshal(body, &sessions); err != nil {
-		t.Fatalf("decode /v1/sessions: %v", err)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("POST /v1/messages/publish: got %d, want %d: %s", resp.StatusCode, http.StatusOK, body)
 	}
-	if sessions == nil {
-		t.Fatal("GET /v1/sessions: want a JSON array, not null")
+	var published listenerwire.PublishResponse
+	if err := json.Unmarshal(body, &published); err != nil {
+		t.Fatalf("decode /v1/messages/publish: %v", err)
 	}
-	return sessions
+	return published
 }
 
 func startSmoke(t *testing.T) (baseURL string, readImageFile func(*testing.T, string) []byte, labels map[string]string) {

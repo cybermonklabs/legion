@@ -2,10 +2,8 @@ package bustest
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
-	"strconv"
 	"sync"
 	"testing"
 	"time"
@@ -48,17 +46,11 @@ func ProvisionPrivateProjects(js natsgo.JetStreamContext, replicas int) error {
 	return provisionBucket(js, replicas, topology.PrivateProjectsBucket)
 }
 
-// ProvisionDispatchEndpoints makes the buckets that a listener with ENVOY_DISPATCH_ENDPOINTS=on and a Dispatch
-// with DISPATCH_SESSION_DELIVERY=envoy need: the private projects and the presence records.
-func ProvisionDispatchEndpoints(js natsgo.JetStreamContext, replicas int) error {
-	return errors.Join(ProvisionPrivateProjects(js, replicas), provisionBucket(js, replicas, topology.PresenceBucket))
-}
-
 func provisionBucket(js natsgo.JetStreamContext, replicas int, bucket string) error {
 	for _, row := range topology.Declared() {
 		if row.Name() == "KV_"+bucket {
 			config := row.Config()
-			config.Replicas = replicas
+			config.Replicas, config.Metadata = replicas, map[string]string{bus.StreamIDMetadataKey: DeployedStreamID}
 			_, err := js.AddStream(&config)
 			return err
 		}
@@ -71,8 +63,16 @@ func MarkPrivateProjectsSynced(js natsgo.JetStreamContext) error {
 	if err != nil {
 		return fmt.Errorf("open %s: %w", topology.PrivateProjectsBucket, err)
 	}
-	if _, err := kv.Put(bus.PrivateProjectsSyncedKey, []byte(time.Now().UTC().Format(time.RFC3339Nano))); err != nil {
-		return fmt.Errorf("put %s in %s: %w", bus.PrivateProjectsSyncedKey, topology.PrivateProjectsBucket, err)
+	value := []byte(time.Now().UTC().Format(time.RFC3339Nano))
+	before, err := kv.Get(bus.PrivateProjectsSyncedKey)
+	switch {
+	case err == nil:
+		_, err = kv.Update(bus.PrivateProjectsSyncedKey, value, before.Revision())
+	case errors.Is(err, natsgo.ErrKeyNotFound):
+		_, err = kv.Create(bus.PrivateProjectsSyncedKey, value)
+	}
+	if err != nil {
+		return fmt.Errorf("write %s in %s: %w", bus.PrivateProjectsSyncedKey, topology.PrivateProjectsBucket, err)
 	}
 	return nil
 }
@@ -104,8 +104,26 @@ func ProvisionCIEvidenceWithLimit(js natsgo.JetStreamContext, replicas int, maxB
 
 type copiedOpen func(ctx context.Context, conn *natsgo.Conn, js natsgo.JetStreamContext, bucket string, replicas int) error
 
+// Buckets are the buckets that the fixture makes: those that the operator makes for a deployment
+// (bus.CopiedBuckets) and the two in which Dispatch looks up who holds a role, which no program makes.
+func Buckets() []string {
+	return append([]string{bus.RoleClaimBucket, bus.SessionBucket}, bus.CopiedBuckets()...)
+}
+
 func createCopied(ctx context.Context, conn *natsgo.Conn, js natsgo.JetStreamContext, bucket string, replicas int) error {
-	_, err := bus.CreateCopiedBucket(ctx, conn, js, bucket, replicas)
+	config := natsgo.KeyValueConfig{Bucket: bucket, Replicas: replicas, Storage: natsgo.FileStorage}
+	switch bucket {
+	case bus.SessionBucket:
+		config.TTL = bus.SessionBucketMaxAge
+	case bus.RoleClaimBucket:
+	default:
+		_, err := bus.CreateCopiedBucket(ctx, conn, js, bucket, replicas)
+		return err
+	}
+	_, err := js.CreateKeyValue(&config)
+	if errors.Is(err, natsgo.ErrStreamNameAlreadyInUse) {
+		return nil
+	}
 	return err
 }
 
@@ -128,7 +146,7 @@ func provision(ctx context.Context, conn *natsgo.Conn, replicas int, open copied
 	} else if !errors.Is(err, natsgo.ErrStreamNotFound) {
 		return fmt.Errorf("read %s: %w", MarkerStream, err)
 	}
-	buckets := bus.CopiedBuckets()
+	buckets := Buckets()
 	errs := make([]error, len(buckets))
 	var workers sync.WaitGroup
 	for i, bucket := range buckets {
@@ -168,32 +186,6 @@ func ProvisionURL(t testing.TB, uri string, replicas int, options ...bus.Connect
 	}
 	if err := provision(ctx, conn, replicas, createCopied, testnats.MaxWait(t)); err != nil {
 		t.Fatalf("provision %s with the operator-managed buckets: %v", uri, err)
-	}
-}
-
-// AgeRegistration dates the stored registration of session back by age. A listener judges by that
-// registration alone whether a session is live, unresponsive or gone.
-func AgeRegistration(t testing.TB, js natsgo.JetStreamContext, session string, age time.Duration) {
-	t.Helper()
-	sessions, err := js.KeyValue(bus.SessionBucket)
-	if err != nil {
-		t.Fatalf("open %s: %v", bus.SessionBucket, err)
-	}
-	entry, err := sessions.Get(session)
-	if err != nil {
-		t.Fatalf("read the registration of %s: %v", session, err)
-	}
-	var registration map[string]json.RawMessage
-	if err := json.Unmarshal(entry.Value(), &registration); err != nil {
-		t.Fatalf("read the registration of %s: %v", session, err)
-	}
-	registration["updated_at"] = json.RawMessage(strconv.FormatInt(time.Now().Add(-age).UnixMilli(), 10))
-	aged, err := json.Marshal(registration)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, err := sessions.Update(session, aged, entry.Revision()); err != nil {
-		t.Fatalf("date the registration of %s back: %v", session, err)
 	}
 }
 

@@ -1,8 +1,6 @@
 # nats-visible-origin-of-an-instruction-dropped: a copy loses the one header that shows it to be the daemon's input to a session.
 # package: ./internal/bus/
 # must fail: TestACopyLosesItsOriginOnlyWhereThatHeaderAloneIsTooLarge
-# package: ./cmd/listener/
-# must fail: TestTheSizeRuleDropsNoOriginThatAReaderWithholdsACopyFor
 --- a/packages/envoy/internal/bus/origin_fit.go
 +++ b/packages/envoy/internal/bus/origin_fit.go
 @@ -70,9 +70,6 @@

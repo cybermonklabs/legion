@@ -426,16 +426,15 @@ func TestPrivateRecordSubjectContracts(t *testing.T) {
 //nolint:paralleltest // testing.AllocsPerRun refuses a parallel test
 func TestRepeatedWrappersReadAsOneAtTheSameCost(t *testing.T) {
 	type reading struct {
-		Project, Repo, Canonical, Filter, Twin string
-		Known, Legacy, Filters, HasTwin        bool
+		Project, Repo, Canonical, Twin string
+		Known, Legacy, HasTwin         bool
 	}
 	read := func(wrapper string, wraps int, topic string) (r reading) {
 		lead := strings.Repeat(wrapper, wraps)
 		r.Project, r.Repo, r.Known = SubjectProject(lead + topic)
 		r.Canonical, r.Legacy = CanonicalTopic(lead + topic)
-		r.Filter, r.Filters = LegacyIssueFilter(lead + topic)
 		r.Twin, r.HasTwin = LegacyTwin(lead + topic)
-		for _, name := range []*string{&r.Canonical, &r.Filter, &r.Twin} {
+		for _, name := range []*string{&r.Canonical, &r.Twin} {
 			*name = strings.TrimPrefix(*name, lead)
 		}
 		return r

@@ -24,7 +24,6 @@ import (
 
 func madeLines() []string {
 	made := []string{
-		"made stream KV_envoy_listener",
 		"made stream ENVOY_MEASURE",
 		"made stream KV_legion_tasks",
 		"made stream KV_envoy_private_projects",
@@ -113,7 +112,7 @@ func TestTopologyCommandsOnARealHub(t *testing.T) {
 			t.Fatal("seeded apply failed")
 		}
 		t.Run("step_09_refuse_other_stream_update", func(t *testing.T) {
-			const other = "KV_" + bus.InterestBucket
+			const other = "KV_" + bus.CIStateBucket
 			h.open(t, service("topology")).refused(t, jsAPI+"STREAM.UPDATE."+other, nats.StreamConfig{Name: other, MaxMsgs: 1})
 		})
 		t.Run("step_09_add_the_named_lanes_to_the_log_alone", func(t *testing.T) {
@@ -247,11 +246,6 @@ func stepDeclaredSettings(t *testing.T, h *hub) {
 		name string
 		want func(*testing.T, nats.StreamConfig)
 	}{
-		{"KV_envoy_listener", func(t *testing.T, got nats.StreamConfig) {
-			require.Equal(t, []string{"$KV.envoy_listener.>"}, got.Subjects, "subjects")
-			require.Equal(t, int64(1), got.MaxMsgsPerSubject, "history")
-			require.Equal(t, 20*time.Minute, got.MaxAge, "age")
-		}},
 		{"ENVOY_MEASURE", func(t *testing.T, got nats.StreamConfig) {
 			require.Equal(t, []string{"envoy-measure.>"}, got.Subjects, "subjects")
 			require.Equal(t, nats.LimitsPolicy, got.Retention, "retention")
@@ -482,8 +476,8 @@ func stepOperatorMade(t *testing.T, bin binaries, operatorMade bool) {
 	h.topology(t, "check", service("topology")).want(t, 1, "stream ENVOY_MEASURE: max_bytes is 524288, declared 1048576")
 	h.topology(t, "apply", service("topology")).want(t, 0, "stream ENVOY_MEASURE: set max_bytes from 524288 to 1048576", logHolds)
 	require.Equal(t, int64(1<<20), reader.stream(t, topology.MeasureStream).Config.MaxBytes)
-	const listenerState = "KV_" + topology.ListenerStateBucket
-	config := reader.stream(t, listenerState).Config
+	const listenerStore = "KV_" + topology.MergeStateBucket
+	config := reader.stream(t, listenerStore).Config
 	calls := []struct {
 		verb string
 		body any
@@ -499,7 +493,7 @@ func stepOperatorMade(t *testing.T, bin binaries, operatorMade bool) {
 	}{{service("listener"), 2}, {user("topology"), 2}, {user("admin"), 4}} {
 		client := h.open(t, login.identity)
 		for i, call := range calls {
-			if subject := jsAPI + "STREAM." + call.verb + "." + listenerState; operatorMade || i >= login.kept {
+			if subject := jsAPI + "STREAM." + call.verb + "." + listenerStore; operatorMade || i >= login.kept {
 				client.refused(t, subject, call.body)
 			} else {
 				client.api(t, subject, call.body, nil)
@@ -507,7 +501,7 @@ func stepOperatorMade(t *testing.T, bin binaries, operatorMade bool) {
 		}
 	}
 	if operatorMade {
-		require.Equal(t, config, reader.stream(t, listenerState).Config, "a refused call changed the stream")
+		require.Equal(t, config, reader.stream(t, listenerStore).Config, "a refused call changed the stream")
 	}
 }
 

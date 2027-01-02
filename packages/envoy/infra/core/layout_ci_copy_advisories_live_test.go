@@ -150,7 +150,7 @@ func TestSessionServingListenersProveCICopyAbsenceThroughAccountImports(t *testi
 	for _, step := range layoutSteps {
 		t.Run(string(step), func(t *testing.T) {
 			t.Parallel()
-			in := productionInputs(t, []string{rigEdge})
+			in := productionInputs(t)
 			layout := declaredStep(t, step, in)
 			sides, added := storeSides(t, layout, topology.CICopiesStream)
 			r := startStepRig(t, step, &in, "", added...)
@@ -173,18 +173,14 @@ func TestSessionServingListenersProveCICopyAbsenceThroughAccountImports(t *testi
 			retained := storeOn(t, side.Conn, subject, "retained")
 			require.NoError(t, stream.DeleteMsg(ctx, deleted))
 			epoch := bus.StreamEpoch(stream.CachedInfo().Created)
-			for _, name := range []string{rigListener, rigListenerHost, "service-listener", "service-edge-listener"} {
+			for _, name := range []string{rigListener, rigListenerHost, "service-listener"} {
 				t.Run(name, func(t *testing.T) {
 					options := []bus.ConnectOption{bus.WithStreamMessageReads(), bus.WithEnvironment(testnats.SeedOnly(""))}
 					switch name {
 					case rigListener, rigListenerHost:
 						options = append(options, bus.WithEnvironment(testnats.SeedOnly(r.hub.seeds[name])))
 					default:
-						kind := natsgrant.KindListener
-						if name == "service-edge-listener" {
-							kind = natsgrant.KindEdgeListener
-							options = append(options, bus.WithInboxPrefix(natsgrant.EdgeInboxPrefix(rigEdge)))
-						}
+						const kind = natsgrant.KindListener
 						options = append(options, bus.WithCredential(natsgo.UserInfo(rigService(t, kind).user, rigTokenOf(kind)), nil))
 					}
 					client, err := bus.Connect([]string{r.s.url}, options...)

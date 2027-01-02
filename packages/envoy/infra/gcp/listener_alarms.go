@@ -131,15 +131,15 @@ func listenerAlarmLogCondition(alarm core.ListenerLogAlarm, rawMessage bool) str
 	if rawMessage {
 		textField = "jsonPayload.message"
 	}
-	matches := make([]string, 0, len(alarm.JSON)+2)
-	for _, record := range alarm.JSON {
+	var matches []string
+	if line := alarm.Line; line != nil {
 		if rawMessage {
-			matches = append(matches, vmListenerJSONMatch(record))
+			matches = append(matches, vmListenerJSONMatch(*line))
 		} else {
-			matches = append(matches, gkeListenerJSONMatch(record))
+			matches = append(matches, fmt.Sprintf(`(jsonPayload.level=%q AND jsonPayload.msg=%q)`, line.Level, line.Message))
 		}
 		if alarm.LegacySlogText {
-			text := listenerGoLogTimestamp + record.Level + `[[:space:]]+` + regexp.QuoteMeta(record.Message) + `([[:space:]]|$)`
+			text := listenerGoLogTimestamp + line.Level + `[[:space:]]+` + regexp.QuoteMeta(line.Message) + `([[:space:]]|$)`
 			matches = append(matches, fmt.Sprintf(`%s=~%q`, textField, text))
 		}
 	}
@@ -158,30 +158,11 @@ func listenerAlarmLogCondition(alarm core.ListenerLogAlarm, rawMessage bool) str
 	return "(" + strings.Join(matches, " OR ") + ")"
 }
 
-func gkeListenerJSONMatch(record core.ListenerLogRecord) string {
-	message := fmt.Sprintf(`jsonPayload.msg=%q`, record.Message)
-	if record.MessagePrefix {
-		message = fmt.Sprintf(`jsonPayload.msg=~%q`, "^"+regexp.QuoteMeta(record.Message))
-	}
-	match := fmt.Sprintf(`(jsonPayload.level=%q AND %s`, record.Level, message)
-	if record.ErrorSubstring != "" {
-		match += fmt.Sprintf(` AND jsonPayload.error:%q`, record.ErrorSubstring)
-	}
-	return match + ")"
-}
-
 func vmListenerJSONMatch(record core.ListenerLogRecord) string {
 	// Docker wraps the original stderr line in a string. The listener's Go
 	// JSON handler emits time, level and msg before user attributes.
-	message := strconv.Quote(record.Message)
-	if record.MessagePrefix {
-		message = strings.TrimSuffix(message, `"`)
-	}
 	pattern := `^[{]("time":"[^"]+",)?"level":` + regexp.QuoteMeta(strconv.Quote(record.Level)) +
-		`,"msg":` + regexp.QuoteMeta(message)
-	if record.ErrorSubstring != "" {
-		pattern += `.*,"error":"([^"\\]|\\.)*(?i:` + regexp.QuoteMeta(record.ErrorSubstring) + `)`
-	}
+		`,"msg":` + regexp.QuoteMeta(strconv.Quote(record.Message))
 	return fmt.Sprintf(`jsonPayload.message=~%q`, pattern)
 }
 

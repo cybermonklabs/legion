@@ -1,14 +1,14 @@
-# nats-resume-dispatch-writer: the listener beside Dispatch, which serves no session, is exempt from the deny of where a session resumes.
+# nats-resume-dispatch-writer: the listener beside Dispatch is exempt from the deny of where a session resumes.
 # package: ./natsgrant/
 # must fail: TestEarlyFamilyExports
 --- a/packages/envoy/natsgrant/families.go
 +++ b/packages/envoy/natsgrant/families.go
-@@ -99,7 +99,7 @@
- 		listenerWritten(bus.KeptTopicPrefix+"cursor.>", writerRoleMove),
- 		listenerWritten(bus.KeptTopicPrefix+"for.*.cursor.>", writerRoleMove),
+@@ -119,7 +119,7 @@
+ 		dispatchWritten(bus.KeptTopicPrefix+"cursor.>", writerRoleMove),
+ 		dispatchWritten(bus.KeptTopicPrefix+"for.*.cursor.>", writerRoleMove),
  		family(bus.UnseenSessionSubject, "Dispatch", "static:dispatch", "static:dispatch-stg"),
--		sessionListenerWritten(bus.SessionResumeSubjectPrefix+">", edge...),
-+		listenerWritten(bus.SessionResumeSubjectPrefix+">", edge...),
- 		listenerWritten(bus.TakeoverSubjectPrefix + ">"),
- 		listenerWritten(bus.ExceptionTopicPrefix+contracts.AgentTopicPrefix+">", edge...),
- 		listenerWritten(bus.ExceptionTopicPrefix + bus.NotificationTopicPrefix + "team.>"),
+-		family(bus.SessionResumeSubjectPrefix + ">"),
++		family(bus.SessionResumeSubjectPrefix+">", "DispatchListener"),
+ 		dispatchWritten(bus.TakeoverSubjectPrefix + ">"),
+ 		dispatchWritten(bus.ExceptionTopicPrefix+contracts.AgentTopicPrefix+">", "Listener", "WebhookListener", "DispatchListener", "static:gke", "static:envoy-hub"),
+ 		dispatchWritten(bus.ExceptionTopicPrefix + bus.NotificationTopicPrefix + "team.>"),

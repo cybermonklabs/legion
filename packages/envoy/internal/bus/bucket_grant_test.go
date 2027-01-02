@@ -18,10 +18,10 @@ import (
 
 func TestCopiedBucketRefusalClearsOnAnyServerAnswer(t *testing.T) {
 	t.Parallel()
-	const info = "$JS.API.STREAM.INFO.KV_" + KnownSessionBucket
-	const update = "$JS.API.STREAM.UPDATE.KV_" + KnownSessionBucket
-	infoKey := bucketRequestKey{KnownSessionBucket, bucketStreamInfo}
-	updateKey := bucketRequestKey{KnownSessionBucket, bucketStreamUpdate}
+	const info = "$JS.API.STREAM.INFO.KV_" + CIStateBucket
+	const update = "$JS.API.STREAM.UPDATE.KV_" + CIStateBucket
+	infoKey := bucketRequestKey{CIStateBucket, bucketStreamInfo}
+	updateKey := bucketRequestKey{CIStateBucket, bucketStreamUpdate}
 	for _, row := range []struct {
 		name     string
 		err      error
@@ -60,21 +60,21 @@ func TestCopiedAndKeptBucketRefusalsMatchWholeSubjectTokens(t *testing.T) {
 	t.Parallel()
 	c := &Client{keptBuckets: []string{"extra"}}
 	for subject, want := range map[string]bool{
-		"$JS.API.STREAM.INFO.KV_" + KnownSessionBucket:             true,
-		"$JS.API.CONSUMER.CREATE.KV_" + KnownSessionBucket + ".id": true,
-		"$JS.API.DIRECT.GET.KV_extra.key.with.dots":                true,
-		"$KV." + KnownSessionBucket + ".key":                       true,
-		"$KV.extra.key.with.dots":                                  true,
-		"$JS.API.STREAM.INFO.KV_extra_prefix":                      false,
-		"$JS.API.STREAM.INFO.extra":                                false,
-		"$JS.API.STREAM.INFO.KV_unknown":                           false,
-		"$KV.extra_prefix.key":                                     false,
-		"$KV.extra":                                                false,
-		"$KV.extra.":                                               false,
-		"$JS.API.KV_extra":                                         false,
-		"$JS.API.STREAM.INFO.KV_extra.extra":                       false,
-		"$JS.API.STREAM.UPDATE.KV_extra.extra":                     false,
-		"notifications.KV_extra":                                   false,
+		"$JS.API.STREAM.INFO.KV_" + CIStateBucket:             true,
+		"$JS.API.CONSUMER.CREATE.KV_" + CIStateBucket + ".id": true,
+		"$JS.API.DIRECT.GET.KV_extra.key.with.dots":           true,
+		"$KV." + CIStateBucket + ".key":                       true,
+		"$KV.extra.key.with.dots":                             true,
+		"$JS.API.STREAM.INFO.KV_extra_prefix":                 false,
+		"$JS.API.STREAM.INFO.extra":                           false,
+		"$JS.API.STREAM.INFO.KV_unknown":                      false,
+		"$KV.extra_prefix.key":                                false,
+		"$KV.extra":                                           false,
+		"$KV.extra.":                                          false,
+		"$JS.API.KV_extra":                                    false,
+		"$JS.API.STREAM.INFO.KV_extra.extra":                  false,
+		"$JS.API.STREAM.UPDATE.KV_extra.extra":                false,
+		"notifications.KV_extra":                              false,
 	} {
 		if _, got := c.bucketSubjectKey(subject); got != want {
 			t.Errorf("bucketSubjectKey(%q) matched = %t, want %t", subject, got, want)
@@ -85,7 +85,7 @@ func TestCopiedAndKeptBucketRefusalsMatchWholeSubjectTokens(t *testing.T) {
 func TestCopiedAndKeptBucketRefusalsAreBoundedByRequestKind(t *testing.T) {
 	t.Parallel()
 	c := &Client{keptBuckets: []string{"kept"}}
-	for _, bucket := range []string{KnownSessionBucket, "kept"} {
+	for _, bucket := range []string{CIStateBucket, "kept"} {
 		for _, row := range []struct{ prefix, kind string }{
 			{"$KV." + bucket + ".", "KV"},
 			{"$JS.API.DIRECT.GET.KV_" + bucket + ".", "DIRECT.GET"},
@@ -164,8 +164,8 @@ func TestKeptBucketRefusalsRemainTrackedDuringConcurrentBucketAdds(t *testing.T)
 func TestCopiedBucketKeyAnswersClearOnlyTheirLoggedRefusal(t *testing.T) {
 	t.Parallel()
 	c := &Client{}
-	kv := bucketRequestKey{KnownSessionBucket, "KV"}
-	get := bucketRequestKey{KnownSessionBucket, "DIRECT.GET"}
+	kv := bucketRequestKey{CIStateBucket, "KV"}
+	get := bucketRequestKey{CIStateBucket, "DIRECT.GET"}
 	for _, row := range []struct {
 		key      bucketRequestKey
 		other    bucketRequestKey
@@ -173,10 +173,10 @@ func TestCopiedBucketKeyAnswersClearOnlyTheirLoggedRefusal(t *testing.T) {
 		err      error
 		answered bool
 	}{
-		{kv, get, "$KV." + KnownSessionBucket + ".another_key", nil, true},
-		{get, kv, "$JS.API.DIRECT.GET.KV_" + KnownSessionBucket + ".another_key", nil, true},
-		{get, kv, "$JS.API.DIRECT.GET.KV_" + KnownSessionBucket + ".missing_key", nats.ErrKeyNotFound, true},
-		{get, kv, "$JS.API.DIRECT.GET.KV_" + KnownSessionBucket + ".missing_key", nats.ErrTimeout, false},
+		{kv, get, "$KV." + CIStateBucket + ".another_key", nil, true},
+		{get, kv, "$JS.API.DIRECT.GET.KV_" + CIStateBucket + ".another_key", nil, true},
+		{get, kv, "$JS.API.DIRECT.GET.KV_" + CIStateBucket + ".missing_key", nats.ErrKeyNotFound, true},
+		{get, kv, "$JS.API.DIRECT.GET.KV_" + CIStateBucket + ".missing_key", nats.ErrTimeout, false},
 	} {
 		c.logBucketRefusal(row.key)
 		c.logBucketRefusal(row.other)
@@ -190,7 +190,7 @@ func TestCopiedBucketKeyAnswersClearOnlyTheirLoggedRefusal(t *testing.T) {
 			t.Errorf("the %s answer cleared the %s refusal", row.key.kind, row.other.kind)
 		}
 	}
-	c.clearBucketRefusals([]string{"$KV." + KnownSessionBucket + ".key", "$JS.API.DIRECT.GET.KV_" + KnownSessionBucket + ".key"})
+	c.clearBucketRefusals([]string{"$KV." + CIStateBucket + ".key", "$JS.API.DIRECT.GET.KV_" + CIStateBucket + ".key"})
 	if c.hasBucketRefusalLog.Load() {
 		t.Fatal("the last marks were cleared, but the hot path still checks subjects")
 	}
@@ -203,20 +203,20 @@ func TestCopiedBucketKeyAnswersClearOnlyTheirLoggedRefusal(t *testing.T) {
 func TestCopiedBucketStreamRefusalCostsAnsweredKeyRequestsNothing(t *testing.T) {
 	t.Parallel()
 	c := &Client{}
-	info := bucketRequestKey{KnownSessionBucket, bucketStreamInfo}
-	update := bucketRequestKey{KnownSessionBucket, bucketStreamUpdate}
+	info := bucketRequestKey{CIStateBucket, bucketStreamInfo}
+	update := bucketRequestKey{CIStateBucket, bucketStreamUpdate}
 	c.logBucketRefusal(info)
 	c.logBucketRefusal(update)
 	_, _ = refusedAfter(c, func() []string {
 		t.Fatal("an answered key request built its subjects while only stream refusals were logged")
 		return nil
 	}, func() (struct{}, error) { return struct{}{}, nil })
-	create := bucketRequestKey{KnownSessionBucket, "CONSUMER.CREATE"}
+	create := bucketRequestKey{CIStateBucket, "CONSUMER.CREATE"}
 	c.logBucketRefusal(create)
 	if !c.hasBucketRefusalLog.Load() {
 		t.Fatal("a consumer create refusal left unset the flag an answered watch reads")
 	}
-	watch := watchCreate{prefix: "$JS.API.CONSUMER.CREATE.KV_" + KnownSessionBucket + "."}
+	watch := watchCreate{prefix: "$JS.API.CONSUMER.CREATE.KV_" + CIStateBucket + "."}
 	if _, err := (KeyValue{owner: c}).watchRefused(t.Context(), watch, func(context.Context) (jetstream.KeyWatcher, error) { return nil, nil }); err != nil {
 		t.Fatal(err)
 	}
@@ -235,8 +235,8 @@ func TestSimultaneousCopiedBucketProbesShareARefusal(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		c := &Client{}
-		key := bucketRequestKey{KnownSessionBucket, bucketStreamInfo}
-		denial := grantRefusalOf(bucketOpenSubject(KnownSessionBucket))
+		key := bucketRequestKey{CIStateBucket, bucketStreamInfo}
+		denial := grantRefusalOf(bucketOpenSubject(CIStateBucket))
 		firstSent, releaseFirst := make(chan struct{}), make(chan struct{})
 		first, second := make(chan error, 1), make(chan error, 1)
 		go func() {

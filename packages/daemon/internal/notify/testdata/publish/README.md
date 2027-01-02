@@ -16,8 +16,9 @@ names and the moment of the grant that wrote that claim (`claimed_at`), and `403
 from the listener at `10d13cdd8dd93f97f7c9299f9e5ff9dc8a4f865b`, which, under
 `ENVOY_LEGION_KEY_POLICY=enforce`, refuses a publish whose `dedupe_key` begins `legion-` from
 every caller but the Legion daemon's own broker token.
-They cover each answer the route can give this request (the files and functions
-`capturedAnswerRules` names), except `400-forward-refused`, which the route never gives it (below).
+They cover each answer that the route of those listeners can give this request, except
+`400-forward-refused`, which it never gives (below). The tests of
+`packages/envoy/internal/programcalls` hold the answers of this checkout's listener.
 Each fixture must be the answer as its pinned listener gave it, saved by the capture program
 (`../../publishcapture`) that `capture.sh` in this directory builds and runs (below).
 `TestPublishSendsTheCapturedRequest` (`../../publish_request_test.go`) publishes
@@ -29,7 +30,7 @@ check how `notify.HTTPPublisher.Publish` reads every answer, as the rule's `read
 Each of the two runs a subtest named by each id of `capturedAnswerRules`
 (`../../publish_answers_test.go`), which reads the fixture of that id: an answer of the list
 without its fixture fails both, and no test reads a fixture of an id the list does not hold.
-`TestCallerKeyReservedKeyAnswerIsTheCapturedFixture` (`packages/envoy/cmd/listener`) holds the
+`TestCallerKeyReservedKeyAnswerIsTheCapturedFixture` (`packages/envoy/internal/programcalls`) holds the
 listener to the fixture of `403-reserved-key`.
 `TestTheSizeAnswerFixturesCannotStandInForEachOther` exchanges the two captured size responses
 and requires each rule to reject the other's diagnostic, although both have status 413 and name
@@ -79,7 +80,7 @@ serves `response.status`, `response.headers` but `Content-Length`, and `response
 
 ## The answers, and how each is made
 
-`capture.sh` puts the listener in each state through its own routes (`POST /v1/interests/subscribe`,
+`capture.sh` puts the listener in each state through that listener's own routes (`POST /v1/interests/subscribe`,
 `POST /v1/roles/set`, `PUT /v1/legion/projects/<project>`, `PUT /v1/legion/agents`,
 `DELETE /v1/sessions/<id>`), the `nats` CLI, and the NATS servers' processes. Each publish names its
 own issue, so its own role: `ACME-9001` is the role a live holder holds.
@@ -158,6 +159,8 @@ CAPTURE_WORK="$(mktemp -d "$TMPDIR/publish-capture.XXXXXX")" \
 ```
 
 It takes the listener's commit and optional answer ids.
+The listener must be one that still registers sessions and roles itself. This checkout's listener has
+no `POST /v1/interests/subscribe` and no `POST /v1/roles/set`, so the script cannot capture from it.
 With none it attempts every confirming-listener answer;
 `504-receipt-timeout` and `403-reserved-key` are attempted only when named.
 Each fixture of a command names the listener commit it was given, and no test the script runs
@@ -177,7 +180,7 @@ It builds `packages/envoy/cmd/listener` at the supplied commit in a worktree of 
 and in the same worktree that commit's `fixturebuckets` where its tree holds one (below),
 `nats-server` at the version that commit's `packages/envoy/go.mod` requires, and, at the
 checkout's own commit, the capture program, the notify package's test binary (`go test -c`) and,
-for `403-reserved-key`, the test binary of `packages/envoy/cmd/listener`; it
+for `403-reserved-key`, the test binary of `packages/envoy/internal/programcalls`; it
 fetches natscli v0.5.2, the `natscli` row of `.github/ci-tools.yaml`, with
 `scripts/fetch-ci-tool.sh`.
 Every listener and NATS server it starts listens on loopback alone.
@@ -226,7 +229,7 @@ Each fixture's `base` is the checkout's `git rev-parse HEAD`, its `command` the 
 line (`capture.sh <listener commit> [<answer id>...]`, with the commit in full), and its `run` the
 value of `CAPTURE_RUN`. The capture program and the notify test binary are built from the
 checkout's `packages/daemon`, whose `go.mod` replaces `github.com/sjawhar/envoy` with `../envoy`,
-and the listener test binary from its `packages/envoy`, so the script refuses to start, before it
+and the program calls' test binary from its `packages/envoy`, so the script refuses to start, before it
 builds anything, when `git status` shows a change under `packages/daemon` or `packages/envoy`:
 `base` would then not be the code that sent the request. It does not count a fixture of this
 directory (`<id>.json`, `<id>.request.json.gz`), which a run writes and no binary is built from, so
@@ -240,7 +243,7 @@ package's directory, as `go test` runs it, with `-test.v`, its output in `logs/<
 
 - the notify package's test binary, built from the checkout, runs
   `-test.run '^(TestPublishSendsTheCapturedRequest|TestPublishAnswersTheHolderTheListenerForwardedTo)$/^<id>$'`;
-- for `403-reserved-key`, the test binary of `packages/envoy/cmd/listener`, built from the same
+- for `403-reserved-key`, the test binary of `packages/envoy/internal/programcalls`, built from the same
   checkout, then runs `-test.run '^TestCallerKeyReservedKeyAnswerIsTheCapturedFixture$'`.
 
 The fixture passes only where each binary exits 0 and prints the `--- PASS` line of each test and
@@ -300,5 +303,5 @@ go test -count=1 -v -run '^TestTheSizeAnswerFixturesCannotStandInForEachOther$' 
 and, for `403-reserved-key`, this from the repository root:
 
 ```sh
-go -C packages/envoy test $(packages/envoy/scripts/nats-server-stamp.sh) -count=1 -race -v -run '^TestCallerKeyReservedKeyAnswerIsTheCapturedFixture$' ./cmd/listener/
+go -C packages/envoy test $(packages/envoy/scripts/nats-server-stamp.sh) -count=1 -race -v -run '^TestCallerKeyReservedKeyAnswerIsTheCapturedFixture$' ./internal/programcalls/
 ```

@@ -180,18 +180,6 @@ func tokenNaming(projects ...string) Reader {
 	return reader
 }
 
-func checkTooOld(tokenProjects ...string) Reader {
-	reader := rightsUnread()
-	reader.CheckTooOld, reader.TokenProjects = true, tokenProjects
-	return reader
-}
-
-func withoutToken() Reader {
-	reader := full()
-	reader.NoToken = true
-	return reader
-}
-
 var callers = []struct {
 	name   string
 	copyOf func(subject string, published Copy) Copy
@@ -355,14 +343,6 @@ func TestJudgeShowsOfAnEventWhatItsReaderMaySee(t *testing.T) {
 		{"event-of-a-private-project-that-only-the-token-names", tokenNaming("PRIV"), privListed, issueCopy(t, "PRIV", "issue.updated", `{}`), Withheld, nil, nil, nil},
 		{"mention-of-a-private-project-that-only-the-token-names", tokenNaming("PRIV"), privListed, references(itemOfPriv), Cut, nil, []string{"a plain reply"}, []string{"ask-of-priv"}},
 		{"check-decided-by-a-public-project-that-the-token-names-list-unread", tokenNaming("PUB"), listNotRead, decidedBy("PUB"), NotNow, nil, nil, nil},
-		{"check-decided-by-a-public-project-check-too-old", checkTooOld("INFRA"), privListed, decidedBy("PUB"), Cut, nil, []string{`"results":["r-one"]`}, []string{"r-two", "result_sources"}},
-		{"check-decided-by-a-public-project-that-the-token-names-check-too-old", checkTooOld("PUB"), privListed, decidedBy("PUB"), Cut, nil, []string{`"results":["r-one","r-two"]`}, []string{"result_sources"}},
-		{"check-decided-by-a-private-project-check-too-old", checkTooOld("PRIV"), privListed, decidedBy("PRIV"), NotNow, nil, nil, nil},
-		{"check-decided-by-an-untold-project-check-too-old", checkTooOld("INFRA"), privListed, state(""), Cut, nil, []string{`"results":[]`}, []string{"r-one", "r-two"}},
-		{"check-decided-by-a-public-project-check-too-old-list-unread", checkTooOld("PUB"), listNotRead, decidedBy("PUB"), NotNow, nil, nil, nil},
-		{"check-decided-by-a-public-project-without-a-token", withoutToken(), privListed, decidedBy("PUB"), Cut, nil, []string{`"results":["r-one","r-two"]`}, []string{"result_sources"}},
-		{"check-decided-by-a-private-project-without-a-token", withoutToken(), privListed, decidedBy("PRIV"), Cut, nil, []string{`"results":["r-one"]`}, []string{"r-two", "PRIV"}},
-		{"check-decided-by-an-untold-project-without-a-token", withoutToken(), privListed, state(""), Cut, nil, []string{`"results":[]`}, []string{"r-one", "r-two"}},
 
 		{"receipt-of-a-role-of-the-event's-own-project", full("INFRA"), privListed, receipt("infra"), Whole, nil, []string{"failed"}, nil},
 		{"receipt-of-a-role-of-a-hidden-project", full("INFRA"), privListed, receipt("priv"), Withheld, unread, nil, nil},
@@ -375,7 +355,6 @@ func TestJudgeShowsOfAnEventWhatItsReaderMaySee(t *testing.T) {
 		{"delivery-to-a-role-of-a-hidden-project-that-reached-the-reader", full("INFRA"), privListed, sentToRoleOfPriv(reads), Whole, nil, []string{reads, "env-7", `"state":"sent"`}, nil},
 
 		{"undelivered-event-of-a-public-project-that-the-token-names", tokenNaming("PUB"), privListed, undelivered(`,"event_projects":["PUB"]`), Cut, nil, []string{refused}, []string{"event_projects"}},
-		{"undelivered-event-of-a-public-project-check-too-old", checkTooOld("INFRA"), privListed, undelivered(`,"event_projects":["PUB"]`), Withheld, unread, nil, nil},
 		{"undelivered-event-of-a-hidden-project", full("INFRA"), privListed, undelivered(`,"event_projects":["INFRA","PRIV"]`), Withheld, unread, nil, nil},
 		{"undelivered-event-of-an-unnamed-public-project", full("INFRA"), privListed, undelivered(`,"event_projects":["PUB"]`), Withheld, unread, nil, nil},
 		{"undelivered-event-of-the-notices-own-project", full("PUB"), privListed, undelivered(`,"event_projects":["INFRA"]`), Cut, nil, []string{refused}, []string{"event_projects"}},
@@ -441,8 +420,6 @@ func TestRecordedAsksOfAnEvent(t *testing.T) {
 		{"undelivered-event-of-an-untold-project-limited", limited("INFRA"), noneListed, undelivered(""), Withheld, refused},
 
 		{"result-of-a-public-project-that-the-token-names", tokenNaming("PUB"), privListed, results(nil, "PUB"), Whole, nil},
-		{"result-of-a-public-project-check-too-old", checkTooOld("INFRA"), privListed, results(nil, "PUB"), Cut, nil},
-		{"result-of-a-public-project-without-a-token", withoutToken(), privListed, results(nil, "PUB"), Whole, nil},
 
 		{"quote", full("INFRA"), privListed, quote, Cut, nil},
 		{"quote-every-private-project-in-the-rights", full("INFRA", "PRIV"), privListed, quote, Whole, nil},

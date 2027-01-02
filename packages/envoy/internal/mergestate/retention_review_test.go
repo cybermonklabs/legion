@@ -40,7 +40,8 @@ func TestReviewMergeIdentityRetentionAndScanRefresh(t *testing.T) {
 		t.Fatalf("notification identity expires after %s, want no expiry", info.Config.MaxAge)
 	}
 	bound := &Bound{Client: connection}
-	listener := &Listener{Bucket: bound, Subscribers: staticSubscribers{testPR: {"s1"}}}
+	at := time.Now()
+	listener := &Listener{Bucket: bound, Subscribers: staticSubscribers{testPR: {"s1"}}, Now: func() time.Time { return at }}
 	if err := listener.Scan(); err != nil {
 		t.Fatal(err)
 	}
@@ -52,6 +53,7 @@ func TestReviewMergeIdentityRetentionAndScanRefresh(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	at = at.Add(ScanInterval)
 	if err := listener.Scan(); err != nil {
 		t.Fatal(err)
 	}

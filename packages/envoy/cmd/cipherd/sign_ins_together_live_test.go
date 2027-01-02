@@ -43,7 +43,7 @@ func answersAfter(wait time.Duration) func(ctx context.Context, client, server n
 func newServicesStand(t *testing.T, cuts, readsTheStop bool, relay func(databaseURL string) string) *pathStand {
 	t.Helper()
 	s := newPathStandOn(t, storetest.URL(t), deployedTimesBuild())
-	services := "BROKER_NATS_SERVICES=operator/-/*=" + pathOperator + " session-move/-/*=" + pathMover + " jsread/-/*=" + cutReader
+	services := "BROKER_NATS_SERVICES=operator/-/*=" + pathOperator + " jsread/-/*=" + cutReader
 	settings := []string{offersNative, startsOnNative, config.NATSLoginDatabaseVariable + "=" + relay(storetest.DatabaseURL(t))}
 	if cuts {
 		services += " connection-cut/-/*=" + cutBroker

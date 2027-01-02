@@ -20,14 +20,12 @@ type Principal struct {
 	Kind string
 	// Subject is the identity the credential verified: the launcher credential's id, the
 	// enrollment's id, the verified account of a listed caller or of a service's, the
-	// operator's or a hold reader's token, the edge listener's account, or the signed-in
-	// person's login.
+	// operator's or a hold reader's token, or the signed-in person's login.
 	Subject string
 	// Enrollment is the enrollment a session's proof names, "" for every other kind.
 	Enrollment string
 	// Service is the service the caller acts as: a launcher credential's, a session's (as the
-	// policy reads it), a listed caller's name, a service login's, "operator", "session-move" or
-	// "hold-reader".
+	// policy reads it), a listed caller's name, a service login's, "operator" or "hold-reader".
 	Service string
 	// Person is the person the caller acts for: a launcher credential's operator, a session's
 	// person as the policy reads it, or the signed-in person.
@@ -35,7 +33,7 @@ type Principal struct {
 	// Session is the Envoy session a session's enrollment recorded, never the enrollment's id;
 	// "" for one that names none and for every other kind.
 	Session string
-	// Projects are the projects a session named, or an edge listener's entry may ask about.
+	// Projects are the projects a session named.
 	Projects []string
 	// recorded is the identity the answer's record has always named this kind by.
 	recorded string
@@ -64,14 +62,8 @@ func (c caller) principal(auth routeAuth) Principal {
 	case authService:
 		return Principal{Kind: answer.CallerService, Subject: c.service.Subject, Service: c.service.Service, Person: c.service.Person,
 			recorded: serviceIdentity(c.service)}
-	case authOperator:
+	case authOperator, authSessionMove:
 		return Principal{Kind: answer.CallerService, Subject: c.operator, Service: "operator", recorded: "operator@" + c.operator}
-	case authSessionMove:
-		service := "session-move"
-		if c.path.operator {
-			service = "operator"
-		}
-		return Principal{Kind: answer.CallerService, Subject: c.path.account, Service: service, recorded: service + "@" + c.path.account}
 	case authHoldRead:
 		if c.holdReader != "" {
 			return Principal{Kind: answer.CallerService, Subject: c.holdReader, Service: "hold-reader",
@@ -83,9 +75,6 @@ func (c caller) principal(auth routeAuth) Principal {
 			return c.principal(authOperator)
 		}
 		return c.principal(authAccount)
-	case authEdgeListener:
-		return Principal{Kind: answer.CallerEdgeListener, Subject: c.edge.Account.Address, Projects: c.edge.Projects,
-			recorded: c.edge.Account.Address}
 	case authSignIn:
 		if c.signIn.Login == "" {
 			return Principal{Kind: answer.CallerUnauthenticated}

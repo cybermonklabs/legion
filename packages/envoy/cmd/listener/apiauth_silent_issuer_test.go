@@ -3,81 +3,22 @@ package main
 import (
 	"encoding/base64"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/listener/callers"
+	"github.com/sjawhar/envoy/internal/listener/callerstest"
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
-
-func TestAHalfClosedRequestGetsNoAnswerFromAnOldKeySet(t *testing.T) {
-	t.Parallel()
-	issuer := oidctest.New(t)
-	signing := issuer.PublishKey(t, "key-a")
-	keys, err := oidc.NewKeys(testwait.Context(t), issuer.URL(), oidc.WithWaitArm(testwait.BoundArm(t)))
-	if err != nil {
-		t.Fatal(err)
-	}
-	fake := clocktest.New(time.Unix(0, 0))
-	keys.Now = fake.Now
-	verifier := oidc.DiscoveredVerifier(oidc.NewWithKeys(issuer.URL(), listenerTestAudience, keys))
-	token := issuer.Mint(t, signing, issuer.Claims(listenerTestSubject, listenerTestAudience))
-	sessions := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, "the session list") })
-	server := httptest.NewServer(apiAuth(listenerAPIAuth{verifier: verifier, logger: logging.NewWithWriter("half-close", &logtest.Buffer{}), clock: fake}, sessions))
-	t.Cleanup(server.Close)
-	addr := server.Listener.Addr().String()
-	if status := rawSessionsStatus(t, addr, token, false); status != http.StatusOK {
-		t.Fatalf("a token signed by the published key-a: status %d, want 200", status)
-	}
-	issuer.Withdraw("key-a")
-	issuer.PublishKey(t, "key-b")
-	issuer.HoldKeys(t)
-	fake.Advance(keys.Lifetime + keys.MinRefresh)
-	if status := rawSessionsStatus(t, addr, token, true); status != http.StatusUnauthorized {
-		t.Fatalf("a half-closed request with a token signed by the withdrawn key-a, the key set Lifetime + MinRefresh old: status %d, want 401", status)
-	}
-}
-
-func rawSessionsStatus(t *testing.T, addr, bearer string, halfClose bool) int {
-	t.Helper()
-	conn, err := net.Dial("tcp", addr)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer conn.Close()
-	if _, err := fmt.Fprintf(conn, "GET /v1/sessions HTTP/1.1\r\nHost: %s\r\nAuthorization: Bearer %s\r\nConnection: close\r\n\r\n", addr, bearer); err != nil {
-		t.Fatal(err)
-	}
-	if halfClose {
-		if err := conn.(*net.TCPConn).CloseWrite(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if giveUp, bounded := testwait.GiveUpAt(t); bounded {
-		if err := conn.SetReadDeadline(giveUp); err != nil {
-			t.Fatal(err)
-		}
-	}
-	raw, err := io.ReadAll(conn)
-	if err != nil {
-		t.Fatalf("reading the answer: %v", err)
-	}
-	var status int
-	if _, err := fmt.Sscanf(strings.SplitN(string(raw), "\r\n", 2)[0], "HTTP/1.1 %d", &status); err != nil {
-		t.Fatalf("the answer's status line %q: %v", strings.SplitN(string(raw), "\r\n", 2)[0], err)
-	}
-	return status
-}
 
 func TestAnIdentityTokenOfASilentIssuerIsAnswered503(t *testing.T) {
 	t.Parallel()
@@ -90,13 +31,13 @@ func TestAnIdentityTokenOfASilentIssuerIsAnswered503(t *testing.T) {
 			t.Run(name, func(t *testing.T) {
 				t.Parallel()
 				issuer, accepted := silentIssuer(t)
-				verifier := oidc.NewLazyVerifier(issuer, listenerTestAudience)
+				verifier := oidc.NewLazyVerifier(issuer, callerstest.Audience)
 				fake := clocktest.New(time.Unix(0, 0))
-				auth := listenerAPIAuth{token: "example-shared-token", logger: logging.NewWithWriter("silent-issuer", &logtest.Buffer{}), clock: fake}
+				auth := callers.Auth{Token: "example-shared-token", Logger: logging.NewWithWriter("silent-issuer", &logtest.Buffer{}), Clock: fake}
 				if branch == "a projected token" {
-					auth.verifier = verifier
+					auth.Verifier = verifier
 				} else {
-					auth.google = &googleIdentities{audience: listenerTestAudience, verifier: verifier, accounts: []string{listenerGoogleAccount}}
+					auth.Google = &callers.GoogleIdentities{Audience: callerstest.Audience, Verifier: verifier, Accounts: []string{callerstest.GoogleAccount}}
 				}
 				server := serveThroughTheServer(t, auth)
 				if joins {
@@ -125,9 +66,9 @@ func TestAProjectedTokenOfASilentKeySetIsAnswered503(t *testing.T) {
 	}))
 	t.Cleanup(discovery.Close)
 	issuer = discovery.URL
-	verifier := oidc.NewLazyVerifier(issuer, listenerTestAudience)
+	verifier := oidc.NewLazyVerifier(issuer, callerstest.Audience)
 	fake := clocktest.New(time.Unix(0, 0))
-	server := serveThroughTheServer(t, listenerAPIAuth{token: "example-shared-token", verifier: verifier, logger: logging.NewWithWriter("silent-key-set", &logtest.Buffer{}), clock: fake})
+	server := serveThroughTheServer(t, callers.Auth{Token: "example-shared-token", Verifier: verifier, Logger: logging.NewWithWriter("silent-key-set", &logtest.Buffer{}), Clock: fake})
 
 	arrival := fake.Now()
 	answered := server.send(t, unsignedToken(issuer, "example-key"))
@@ -142,18 +83,18 @@ func TestAProjectedTokenOfASlowIssuerIsAnsweredWithinTheWriteDeadline(t *testing
 	key := issuer.PublishKey(t, "slow-issuer-key")
 	releaseDiscovery := issuer.HoldDiscovery(t)
 	releaseKeys := issuer.HoldKeys(t)
-	verifier := oidc.NewLazyVerifier(issuer.URL(), listenerTestAudience)
+	verifier := oidc.NewLazyVerifier(issuer.URL(), callerstest.Audience)
 	fake := clocktest.New(time.Unix(0, 0))
-	server := serveThroughTheServer(t, listenerAPIAuth{token: "example-shared-token", verifier: verifier, logger: logging.NewWithWriter("slow-issuer", &logtest.Buffer{}), clock: fake})
+	server := serveThroughTheServer(t, callers.Auth{Token: "example-shared-token", Verifier: verifier, Logger: logging.NewWithWriter("slow-issuer", &logtest.Buffer{}), Clock: fake})
 	write := server.server.WriteTimeout
-	if identityBudget >= write {
-		t.Fatalf("identityBudget (%s) is not under the write deadline newHTTPServer gives a route (%s): a slow issuer's 503 would be cut off with no answer", identityBudget, write)
+	if callers.IdentityBudget >= write {
+		t.Fatalf("identityBudget (%s) is not under the write deadline newHTTPServer gives a route (%s): a slow issuer's 503 would be cut off with no answer", callers.IdentityBudget, write)
 	}
-	if discoveryLatency >= identityBudget || keysLatency >= oidc.DefaultKeysFetchTimeout || discoveryLatency+keysLatency < write {
+	if discoveryLatency >= callers.IdentityBudget || keysLatency >= oidc.DefaultKeysFetchTimeout || discoveryLatency+keysLatency < write {
 		t.Fatalf("the issuer's latencies, %s and %s, no longer make the case: discovery inside identityBudget (%s), the key read inside its own %s, the two together at the write deadline (%s)",
-			discoveryLatency, keysLatency, identityBudget, oidc.DefaultKeysFetchTimeout, write)
+			discoveryLatency, keysLatency, callers.IdentityBudget, oidc.DefaultKeysFetchTimeout, write)
 	}
-	token := issuer.Mint(t, key, issuer.Claims(listenerTestSubject, listenerTestAudience))
+	token := issuer.Mint(t, key, issuer.Claims(callerstest.Subject, callerstest.Audience))
 
 	start := fake.Now()
 	first := server.send(t, token)
@@ -186,10 +127,10 @@ func TestANewKeyIDDuringASlowReadIsAnswered503(t *testing.T) {
 	t.Parallel()
 	issuer := oidctest.New(t)
 	keyA := issuer.PublishKey(t, "rotation-key-a")
-	verifier := oidc.NewLazyVerifier(issuer.URL(), listenerTestAudience)
+	verifier := oidc.NewLazyVerifier(issuer.URL(), callerstest.Audience)
 	fake := clocktest.New(time.Unix(0, 0))
-	server := serveThroughTheServer(t, listenerAPIAuth{token: "example-shared-token", verifier: verifier, logger: logging.NewWithWriter("rotation", &logtest.Buffer{}), clock: fake})
-	claims := issuer.Claims(listenerTestSubject, listenerTestAudience)
+	server := serveThroughTheServer(t, callers.Auth{Token: "example-shared-token", Verifier: verifier, Logger: logging.NewWithWriter("rotation", &logtest.Buffer{}), Clock: fake})
+	claims := issuer.Claims(callerstest.Subject, callerstest.Audience)
 	if got := testwait.Receive(t, "the answer to a token signed by the cached key A", server.send(t, issuer.Mint(t, keyA, claims))); got.err != nil || got.status != http.StatusNoContent {
 		t.Fatalf("a token signed by the cached key A: %+v; want 204", got)
 	}
@@ -214,12 +155,12 @@ func TestANewKeyIDDuringASlowReadIsAnswered503(t *testing.T) {
 
 func requireABudget503(t *testing.T, fake *clocktest.Fake, arrival time.Time, answered <-chan serverAnswer, what string) {
 	t.Helper()
-	end := arrival.Add(identityBudget)
+	end := arrival.Add(callers.IdentityBudget)
 	fake.AwaitArmed(t, what+": the identity budget its check arms as it arrives", 1)
 	fake.Set(end.Add(-time.Nanosecond))
 	select {
 	case got := <-answered:
-		t.Fatalf("%s: answered %+v before arrival + identityBudget (%s)", what, got, identityBudget)
+		t.Fatalf("%s: answered %+v before arrival + identityBudget (%s)", what, got, callers.IdentityBudget)
 	default:
 	}
 	if armed := fake.Armed(); len(armed) != 1 {
@@ -227,7 +168,7 @@ func requireABudget503(t *testing.T, fake *clocktest.Fake, arrival time.Time, an
 	}
 	fake.Set(end)
 	if armed := fake.Armed(); len(armed) != 0 {
-		t.Fatalf("%s: the fake reached arrival + identityBudget (%s) and the request still waits on %v: no 503 with Retry-After: 1 at identityBudget", what, identityBudget, armed)
+		t.Fatalf("%s: the fake reached arrival + identityBudget (%s) and the request still waits on %v: no 503 with Retry-After: 1 at identityBudget", what, callers.IdentityBudget, armed)
 	}
 	got := testwait.Receive(t, what+": the answer once its identity budget ended", answered)
 	if got.err != nil || got.status != http.StatusServiceUnavailable || got.retryAfter != "1" {
@@ -254,10 +195,10 @@ type throughTheServer struct {
 	url    string
 }
 
-func serveThroughTheServer(t *testing.T, auth listenerAPIAuth) *throughTheServer {
+func serveThroughTheServer(t *testing.T, auth callers.Auth) *throughTheServer {
 	t.Helper()
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
-	server := newHTTPServer(apiAuth(auth, next), 10*time.Second)
+	server := newHTTPServer(callers.Admit(auth, next), 10*time.Second)
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -327,6 +268,6 @@ func unsignedToken(issuer, kid string) string {
 		header = fmt.Sprintf(`{"alg":"RS256","typ":"JWT","kid":%q}`, kid)
 	}
 	payload := fmt.Sprintf(`{"iss":%q,"aud":%q,"sub":"system:serviceaccount:example-ns:example-caller","email":%q,"email_verified":true,"exp":%d}`,
-		issuer, listenerTestAudience, listenerGoogleAccount, time.Now().Add(time.Hour).Unix())
+		issuer, callerstest.Audience, callerstest.GoogleAccount, time.Now().Add(time.Hour).Unix())
 	return encode([]byte(header)) + "." + encode([]byte(payload)) + "." + encode([]byte("signature"))
 }

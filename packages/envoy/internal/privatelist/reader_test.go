@@ -357,6 +357,30 @@ func TestACallWaitsOnlyForTheFirstReadingOfItsConnection(t *testing.T) {
 			require.Zero(t, time.Since(began))
 		})
 	})
+	t.Run("a_denied_question", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			d := newDesk(t)
+			got, began := await(d)
+			deny := func() {
+				d.Reader.questions.Requests = denying{}
+				d.ask(t.Context(), d.began)
+				d.Reader.questions.Requests = d.questions
+			}
+			deny()
+			require.Equal(t, visible.PrivateList{}, <-got)
+			require.Zero(t, time.Since(began))
+			d.answers(0, state(t, "private-a", 9), listOf(t, "private-a", 9, "AA")...)
+			d.requireList(whole("AA"), "a question that NATS takes again is answered")
+			deny()
+			d.requireList(whole("AA"), "a denied question takes no list away")
+		})
+	})
+}
+
+type denying struct{}
+
+func (denying) RequestWithContext(_ context.Context, subject string, _ []byte) (*nats.Msg, error) {
+	return nil, fmt.Errorf("ask %s: %w", subject, bus.ErrPublishDenied)
 }
 
 type counted struct {

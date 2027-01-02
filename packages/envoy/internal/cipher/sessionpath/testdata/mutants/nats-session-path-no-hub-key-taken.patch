@@ -5,12 +5,12 @@
 # must fail: TestACopyWithoutAHubRefusesToStart/with-the-paths-and-a-key-of-the-hubs-logins
 --- a/packages/envoy/internal/cipher/config/nats.go
 +++ b/packages/envoy/internal/cipher/config/nats.go
-@@ -100,6 +100,9 @@
+@@ -240,6 +240,9 @@
  		}
- 		return NATSCallout{Services: services, SessionPaths: sessionPaths}, nil
+ 		return NATSCallout{SessionPaths: sessionPaths}, nil
  	}
 +	if settings.URLs == nil && getenv(NATSSessionProfilesVariable) != "" {
-+		return NATSCallout{Services: services, SessionPaths: sessionPaths}, nil
++		return NATSCallout{SessionPaths: sessionPaths}, nil
 +	}
  	if settings.URLs == nil {
  		return NATSCallout{}, errors.New("a BROKER_NATS_* setting is set, and BROKER_NATS_URLS is not: the NATS auth service needs the hub it answers")

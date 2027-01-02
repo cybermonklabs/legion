@@ -31,10 +31,10 @@ refuse() { fail "$@"; }
 run_verdict() { exit "$1"; }
 ran=0 passed=0
 key_file=$watch/given/token model_key_file=$watch/given/token codex_key_file=$watch/given/token
-agent_key_file=$watch/given/agent-token codex_key=$(<"$key_file") codex_private_dir='' cleanup_running=false
+agent_key_file=$watch/given/agent-token codex_key=$(<"$key_file") cleanup_running=false
 model_base_url=http://model.example.test codex_base_url=http://model.example.test codex_model=model
 model_id=anthropic/model claude_model=model private_logs=$watch/kept/work/logs
-model_route=key-file hosts=real needs_model=1 gateway_audience=model gateway_keep_seconds=60
+model_route=key-file hosts=real gateway_audience=model gateway_keep_seconds=60
 work=$watch/kept/work evidence=$watch/kept/work scratch=$watch/kept/work version_news_evidence=$watch/kept/work
 . "$root/scripts/e2e/lib/model-endpoint.sh"
 jwt_exp() { echo 4102444800; }
@@ -84,18 +84,9 @@ clean_session_stop_tmux() {
   lines_run none 'cleanup' clean-session-stop-tmux.sh \
     clean-session-stop-tmux.sh '^host_bin=' '^  "LEGION_E2E_MODEL_KEY_FILE'
 }
-envoy_session_states() {
-  lines_run none cleanup envoy-session-states.sh \
-    envoy-session-states.sh '^if \[ -n "$needs_model" \]; then$' '^fi$'
-}
 nats_callout_sessions() {
   lines_run none 'teardown cleanup' nats-callout-sessions.sh \
     nats-callout-sessions.sh '^  mkdir -p "$work\/bin" "$work\/real"' '^    "LEGION_E2E_CODEX_KEY_FILE.*"$codex_model"$'
-}
-envoy_session_delivery() {
-  lines_run none cleanup envoy-session-delivery.sh \
-    envoy-session-delivery.sh '^  codex_private_dir=' '^    fail ' \
-    envoy-session-delivery.sh '^  (umask 077 .*"$codex_key"' '^  responses_turn_preflight '
 }
 approved_version_news() {
   lines_run none finish approved-version-news.sh \
@@ -170,11 +161,11 @@ ANSWER
 }
 
 for run in claude_backend_tmux multi_task_release single_node_acceptance clean_session_stop_tmux \
-  envoy_session_states nats_callout_sessions envoy_session_delivery approved_version_news operator_dispatch forward_count; do
+  nats_callout_sessions approved_version_news operator_dispatch forward_count; do
   for code in 200 401; do count watched_run "$run" "$code" folder "$run"; done
 done
 for run in claude_backend_tmux multi_task_release single_node_acceptance clean_session_stop_tmux \
-  envoy_session_states nats_callout_sessions envoy_session_delivery multi_repo_state; do
+  nats_callout_sessions multi_repo_state; do
   count watched_run "$run" TERM folder "$run"
 done
 count watched_run multi_repo_state 200 folder multi_repo_state

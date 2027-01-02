@@ -21,19 +21,8 @@ interface Options {
 interface Command {
   readonly id?: string;
   readonly op?: string;
-  readonly name?: string;
-  readonly args?: Record<string, unknown>;
   readonly session?: string;
-  readonly everyMs?: number;
 }
-
-interface Repeat {
-  stop: boolean;
-  calls: number;
-  failure: unknown;
-  readonly loop: Promise<void>;
-}
-let repeating: Repeat | undefined;
 
 interface ChannelResponse {
   readonly jsonrpc?: string;
@@ -251,69 +240,15 @@ function writeHandoff(sessionID: string): string {
   return file;
 }
 
-async function run(command: Command): Promise<Record<string, unknown>> {
+function run(command: Command): Record<string, unknown> {
   switch (command.op) {
-    case "tool": {
-      const response = await request("tools/call", {
-        name: command.name,
-        arguments: command.args ?? {},
-      });
-      if (response.result?.isError === true) {
-        throw new ChannelResponseError(`tools/call ${command.name}`, response);
-      }
-      return { result: response };
-    }
     case "clear": {
       if (command.session === undefined) throw new Error("clear needs the id Claude Code minted");
       conversation = command.session;
       return { handoff: writeHandoff(command.session) };
     }
-    case "kill": {
-      child.kill("SIGKILL");
-      return { exit: await child.exited };
-    }
     case "deliveries":
       return { deliveries: [...delivered] };
-    case "repeat": {
-      if (repeating !== undefined) throw new Error("a repeat is already running");
-      const name = command.name;
-      if (name === undefined) throw new Error("repeat needs the tool's name");
-      const everyMs = command.everyMs ?? 0;
-      const repeat: { stop: boolean; calls: number; failure: unknown } = {
-        stop: false,
-        calls: 0,
-        failure: undefined,
-      };
-      const loop = (async () => {
-        while (!repeat.stop) {
-          try {
-            await run({ op: "tool", name, args: command.args ?? {} });
-          } catch (error) {
-            repeat.failure = error;
-            return;
-          }
-          repeat.calls += 1;
-          if (everyMs > 0 && !repeat.stop) await Bun.sleep(everyMs);
-        }
-      })();
-      repeating = Object.assign(repeat, { loop });
-      return {};
-    }
-    case "repeat-stop": {
-      if (repeating === undefined) throw new Error("no repeat is running");
-      repeating.stop = true;
-      return {};
-    }
-    case "repeat-wait": {
-      const repeat = repeating;
-      if (repeat === undefined) throw new Error("no repeat is running");
-      if (!repeat.stop) throw new Error("the repeat has not been stopped");
-      repeating = undefined;
-      await repeat.loop;
-      return repeat.failure === undefined
-        ? { calls: repeat.calls }
-        : { ok: false, calls: repeat.calls, ...failure(repeat.failure) };
-    }
     default:
       throw new Error(`unknown op ${command.op}`);
   }
@@ -330,18 +265,25 @@ function failure(error: unknown): Record<string, unknown> {
   };
 }
 
+async function askWhoami(): Promise<void> {
+  const response = await request("tools/call", { name: "envoy_whoami", arguments: {} });
+  if (response.result?.isError === true) {
+    throw new ChannelResponseError("tools/call envoy_whoami", response);
+  }
+}
+
 async function start(): Promise<void> {
   await request("initialize", {
     protocolVersion: "2025-06-18",
     capabilities: {},
-    clientInfo: { name: "smoke-role-takeover", version: "0" },
+    clientInfo: { name: "claude-client", version: "0" },
   });
   child.stdin.write(`${JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" })}\n`);
   await child.stdin.flush();
   if (options.startupStage === "transport-initialized") return;
   for (;;) {
     try {
-      await run({ op: "tool", name: "envoy_whoami", args: {} });
+      await askWhoami();
       return;
     } catch (error) {
       const rpcError = error instanceof ChannelResponseError ? error.response.error : undefined;
@@ -400,7 +342,7 @@ for await (const line of console) {
   const command = JSON.parse(text) as Command;
   const id = command.id ?? "";
   try {
-    answer({ id, ok: true, ...(await run(command)) });
+    answer({ id, ok: true, ...run(command) });
   } catch (error) {
     answer({ id, ok: false, ...failure(error) });
   }

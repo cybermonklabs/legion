@@ -9,18 +9,12 @@ import (
 	"github.com/sjawhar/envoy/clock"
 )
 
-// TransferReplyPrefix starts each address on which the server answers Dispatch, or a listener in the cluster, about a
-// record of a session's move (native.TransfersBucket). A host's user holds no read of those records and hears each
+// TransferReplyPrefix starts each address on which the server answers a listener about a record of a session's move
+// (native.TransfersBucket). A host's user holds no read of those records and hears each
 // answer on the ordinary inbox, so a read that asks there shows it the record.
 const TransferReplyPrefix = "_INBOX_envoy._transfers."
 
-type replyPrefix func(conn *nats.Conn) string
-
-func repliesUnder(prefix string) replyPrefix { return func(*nats.Conn) string { return prefix } }
-
-func repliesOnOwnInbox(conn *nats.Conn) string { return conn.NewInbox() + "." }
-
-func askOnOwnReply(ctx context.Context, client *Client, prefix replyPrefix, request *nats.Msg) (*nats.Msg, error) {
+func askOnOwnReply(ctx context.Context, client *Client, request *nats.Msg) (*nats.Msg, error) {
 	if client == nil {
 		return nil, ErrReconnecting
 	}
@@ -32,16 +26,16 @@ func askOnOwnReply(ctx context.Context, client *Client, prefix replyPrefix, requ
 			if conn == nil {
 				return nil, ErrReconnecting
 			}
-			return askOnce(ctx, conn, prefix(conn), request)
+			return askOnce(ctx, conn, request)
 		})
 	})
 }
 
-func askOnce(ctx context.Context, conn *nats.Conn, prefix string, request *nats.Msg) (*nats.Msg, error) {
+func askOnce(ctx context.Context, conn *nats.Conn, request *nats.Msg) (*nats.Msg, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	request.Reply = prefix + rand.Text()
+	request.Reply = TransferReplyPrefix + rand.Text()
 	replies, err := conn.SubscribeSync(request.Reply)
 	if err != nil {
 		return nil, Reconnecting(err)

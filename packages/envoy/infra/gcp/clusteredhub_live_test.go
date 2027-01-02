@@ -162,6 +162,7 @@ func liveHubArgs(keys liveHubKeys) *gcp.ClusteredNatsHubArgs {
 			Subscribe: nats.RulesArgs{Allow: []string{">"}, Deny: []string{"$SYS.>"}},
 		}},
 		{Name: "live-host", NKey: keys.hostKey, MachineID: pulumi.StringRef("live-host")},
+		authServiceUser(),
 	}
 	args.SessionUser = &gcp.SessionUserArgs{Name: "live-sessions", NKey: keys.sessionKey}
 	return args
@@ -471,10 +472,12 @@ func TestClusteredNatsHubChart(t *testing.T) {
 	require.NotContains(t, annotations, "checksum/config")
 	denyRender, err := core.DenyRenderDigestOf([]byte(s.AuthConf))
 	require.NoError(t, err)
+	callout := sha256.Sum256([]byte(calloutBlock(r.keys.operatorKey, r.keys.hostKey, keyAuth, keyListener, r.keys.sessionKey) + calloutPingLines))
 	require.Equal(t, map[string]any{
 		"envoy-infra.sjawhar.dev/no-auth-user":   r.keys.sessionKey,
 		"envoy-infra.sjawhar.dev/max-file-store": fmt.Sprintf("%dGi", s.MaxFileStoreGb),
 		"envoy-infra.sjawhar.dev/deny-render":    denyRender,
+		"envoy-infra.sjawhar.dev/auth-callout":   hex.EncodeToString(callout[:]),
 	}, annotations, "the values nats-server cannot reload, and the render's denies, roll the pods")
 	require.Equal(t, s.PriorityClassName, dig(t, pod, "spec", "priorityClassName"))
 	require.Equal(t, map[string]any{"cloud.google.com/compute-class": "example-class"}, dig(t, pod, "spec", "nodeSelector"))
@@ -490,7 +493,7 @@ func TestClusteredNatsHubChart(t *testing.T) {
 	for i := range 3 {
 		routes = append(routes, fmt.Sprintf(`"nats://%s-%d.%s-headless:6222"`, s.Name, i, s.Name))
 	}
-	require.Contains(t, compact, fmt.Sprintf(`"cluster":{"name":%q,"no_advertise":true,"port":6222,"routes":[%s]}`, s.Name, strings.Join(routes, ",")))
+	require.Contains(t, compact, fmt.Sprintf(`"cluster":{"name":%q,"no_advertise":true,"ping_interval":"30s","ping_max":2,"port":6222,"routes":[%s]}`, s.Name, strings.Join(routes, ",")))
 	require.Contains(t, compact, fmt.Sprintf(`"jetstream":{"max_file_store":%dGi,"max_memory_store":0,"store_dir":"/data"}`, s.MaxFileStoreGb))
 	t.Logf("nats.conf:\n%s", r.natsConf)
 
@@ -1535,45 +1538,45 @@ func TestClusteredNatsHubReload(t *testing.T) {
 		}
 		return before
 	}
-	addedSeed, addedKey := testnats.User(t)
-	withAdded := liveHubArgs(r.keys)
-	withAdded.Users = append(withAdded.Users, gcp.NATSUserArgs{Name: "live-added", NKey: addedKey, Permissions: &gcp.PermissionsArgs{
-		Publish: nats.RulesArgs{Allow: []string{"live.added.>"}}, Subscribe: nats.RulesArgs{Allow: []string{"_INBOX.>"}},
-	}})
-	before := writeAll(liveAuthConf(t, withAdded))
-	for i, s := range servers {
-		took := within(t, "the added user connects to "+s.name, func() error {
-			if s.count(reloaded) == before[i] {
-				return errors.New("no reload yet")
-			}
-			conn, err := testnats.ConnectSeed(t, s.url(), addedSeed)
-			if err != nil {
-				return err
-			}
-			conn.Close()
-			return nil
-		})
-		t.Logf("(d) %s reloaded the auth.conf adding live-added (%q in its log) and admits it, %s after the rename",
-			s.name, reloaded, took.Round(time.Millisecond))
+	const deniedSubject = "live.denied"
+	withDeny := liveHubArgs(r.keys)
+	operator := &withDeny.Users[0].Permissions.Publish
+	operator.Deny = append(operator.Deny, deniedSubject)
+	refusesTheSubject := func(s *hubServer) (bool, error) {
+		conn, err := testnats.ConnectSeed(t, s.url(), r.keys.operatorSeed, natsgo.ErrorHandler(func(*natsgo.Conn, *natsgo.Subscription, error) {}))
+		if err != nil {
+			return false, err
+		}
+		defer conn.Close()
+		if err := conn.Publish(deniedSubject, nil); err != nil {
+			return false, err
+		}
+		if err := conn.FlushWithContext(testnats.Context(t)); err != nil {
+			return false, err
+		}
+		return errors.Is(conn.LastError(), natsgo.ErrPermissionViolation), nil
 	}
-	before = writeAll(r.authConf)
-	for i, s := range servers {
-		took := within(t, "the removed user is refused by "+s.name, func() error {
-			if s.count(reloaded) == before[i] {
-				return errors.New("no reload yet")
-			}
-			conn, err := testnats.ConnectSeed(t, s.url(), addedSeed)
-			if err == nil {
-				conn.Close()
-				return errors.New("still admitted")
-			}
-			if !errors.Is(err, natsgo.ErrAuthorization) {
+	for _, change := range []struct {
+		name, authConf string
+		refuses        bool
+	}{
+		{"that denies live-operator one more subject", liveAuthConf(t, withDeny), true},
+		{"that no longer does", r.authConf, false},
+	} {
+		before := writeAll(change.authConf)
+		for i, s := range servers {
+			took := within(t, s.name+" to hold the auth.conf "+change.name, func() error {
+				if s.count(reloaded) == before[i] {
+					return errors.New("no reload yet")
+				}
+				refuses, err := refusesTheSubject(s)
+				if err == nil && refuses != change.refuses {
+					err = fmt.Errorf("refusing live-operator a publish to %s is %t", deniedSubject, refuses)
+				}
 				return err
-			}
-			return nil
-		})
-		t.Logf("(d) %s reloaded the auth.conf without live-added and refuses it (authorization violation), %s after the rename",
-			s.name, took.Round(time.Millisecond))
+			})
+			t.Logf("(d) %s reloaded the auth.conf %s (%q in its log), %s after the rename", s.name, change.name, reloaded, took.Round(time.Millisecond))
+		}
 	}
 	require.NoError(t, throughout.FlushWithContext(testnats.Context(t)))
 	require.True(t, throughout.IsConnected())
@@ -1605,7 +1608,7 @@ func TestClusteredNatsHubReload(t *testing.T) {
 	for i, s := range servers {
 		refusals[i] = s.count(refusal)
 	}
-	before = writeAll(liveAuthConf(t, withNewSession))
+	before := writeAll(liveAuthConf(t, withNewSession))
 	for i, s := range servers {
 		within(t, s.name+" refuses the session-user change", func() error {
 			if s.count(refusal) == refusals[i] {
@@ -1653,13 +1656,11 @@ func TestClusteredNatsHubReload(t *testing.T) {
 	storeLine := fmt.Sprintf(`"max_file_store": %dGi`, r.settings.MaxFileStoreGb)
 	require.Equal(t, 1, strings.Count(string(natsConf), storeLine), "the rendered nats.conf sets %s once", storeLine)
 	lowered := strings.Replace(string(natsConf), storeLine, fmt.Sprintf(`"max_file_store": %dGi`, r.settings.MaxFileStoreGb-1), 1)
-	withAddedNewSession := liveHubArgs(r.keys)
-	withAddedNewSession.SessionUser.NKey = newSessionKey
-	withAddedNewSession.Users = withAdded.Users
+	withDeny.SessionUser.NKey = newSessionKey
 	storeRefusal := "config reload not supported for decreasing jetstream max memory and store"
 	storeRefusals := restarted.count(storeRefusal)
 	writeAtomically(t, natsConfPath, lowered)
-	writeAtomically(t, filepath.Join(restarted.dir, clusteredHubAuthConfKey), liveAuthConf(t, withAddedNewSession))
+	writeAtomically(t, filepath.Join(restarted.dir, clusteredHubAuthConfKey), liveAuthConf(t, withDeny))
 	require.NoError(t, restarted.proc.Cmd.Process.Signal(syscall.SIGHUP))
 	within(t, restarted.name+" refuses the lower max_file_store", func() error {
 		if restarted.count(storeRefusal) == storeRefusals {
@@ -1675,20 +1676,17 @@ func TestClusteredNatsHubReload(t *testing.T) {
 		}
 		return nil
 	})
-	conn, err := testnats.AwaitConnectSeed(t, restarted.url(), addedSeed)
-	if err == nil {
-		conn.Close()
-	}
-	require.ErrorIs(t, err, natsgo.ErrAuthorization, "the users change written beside the lower store is not applied")
-	t.Logf("(f) %s refused the reload of a lower max_file_store (%q) and with it the users change beside it: live-added is refused", restarted.name, storeRefusal)
+	refuses, err := refusesTheSubject(restarted)
+	require.NoError(t, err)
+	require.False(t, refuses, "the users change written beside the lower store is not applied")
+	t.Logf("(f) %s refused the reload of a lower max_file_store (%q) and with it the users change beside it: live-operator still publishes to %s", restarted.name, storeRefusal, deniedSubject)
 	restartPod(restarted)
-	within(t, restarted.name+" admits live-added after its restart", func() error {
-		conn, err := testnats.ConnectSeed(t, restarted.url(), addedSeed)
-		if err != nil {
-			return err
+	within(t, restarted.name+" to take live-operator's deny after its restart", func() error {
+		refuses, err := refusesTheSubject(restarted)
+		if err == nil && !refuses {
+			err = fmt.Errorf("live-operator still publishes to %s", deniedSubject)
 		}
-		conn.Close()
-		return nil
+		return err
 	})
-	t.Logf("(f) %s restarted (pid %d) on the lower max_file_store admits live-added", restarted.name, restarted.proc.Cmd.Process.Pid)
+	t.Logf("(f) %s restarted (pid %d) on the lower max_file_store with live-operator's deny", restarted.name, restarted.proc.Cmd.Process.Pid)
 }

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"maps"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -13,7 +12,6 @@ import (
 	"github.com/nats-io/nats-server/v2/conf"
 	"github.com/stretchr/testify/require"
 
-	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
 )
 
@@ -52,21 +50,18 @@ func parsedGraph(t *testing.T, text string) map[string]any {
 	return parsed
 }
 
-// The graph holds each setting that a server reads from the accounts, also who may sign in and the
-// crossings of one machine, which the digest leaves out.
+// The graph holds each setting that a server reads from the accounts, also who may sign in, which the
+// digest leaves out.
 func TestDeclaredGraphHoldsWhatItsDigestLeavesOutOfTheAccounts(t *testing.T) {
 	t.Parallel()
-	machine := natsgrant.EdgeInboxPrefix("example-machine") + ".>"
 	const layout = "PING_MAX: 2\nping_interval: \"2m\"\nno_auth_user: \"example\"\nserver_tags: [\"envoy-layout-first-hold\"]\nserver_metadata: {\"region\": \"example\"}\nMax_Payload: 1024\n"
-	export := `      {"stream": "` + machine + `", "accounts": ["CLIENTS"]}` + "\n"
-	text := strings.Replace(digestGraph, "    exports: [\n", "    exports: [\n"+export, 1)
-	text = strings.Replace(text, "    imports: [\n", "    imports: [\n"+`      {"stream": {"account": "JETSTREAM", "subject": "`+machine+`"}}`+"\n", 1) + layout
+	text := strings.NewReplacer("user-one", "another-user", "pw-1", "pw-2").Replace(digestGraph) + layout
 	graph, err := natslayout.DeclaredGraphOf([]byte(text))
 	require.NoError(t, err)
 	require.Equal(t, map[string]any{"max_payload": int64(1024)}, graph.Options)
 	require.ElementsMatch(t, []string{"jetstream", "users", "exports", "mappings"}, slices.Collect(maps.Keys(graph.Accounts["JETSTREAM"])))
-	require.Contains(t, graph.Accounts["JETSTREAM"]["exports"], map[string]any{"stream": machine, "accounts": []any{"CLIENTS"}})
-	require.Len(t, graph.Accounts["CLIENTS"]["imports"], 3)
+	require.Equal(t, "another-user", graph.Accounts["JETSTREAM"]["users"].([]any)[0].(map[string]any)["user"])
+	require.Len(t, graph.Accounts["CLIENTS"]["imports"], 2)
 	require.Equal(t, graphDigest(t, digestGraph+layout), graphDigest(t, text))
 }
 
@@ -150,87 +145,6 @@ func TestDeclaredGraphDigestTracksOnlyTheDeclaredGraph(t *testing.T) {
 			changed := strings.Replace(digestGraph, row.old, row.replacement, 1)
 			require.NotEqual(t, digestGraph, changed)
 			require.NotEqual(t, baseline, graphDigest(t, changed))
-		})
-	}
-	type inboxRow struct{ exporter, subject string }
-	for _, fixture := range []struct {
-		name      string
-		unrelated []inboxRow
-	}{
-		{"authorization-first-hold.golden", []inboxRow{
-			{"SERVING", "_INBOX_envoy_edge_example-edge.>"},
-			{"JETSTREAM", "_INBOX_envoy_edge_example-edge.other.>"},
-		}},
-		{"authorization-containment.golden", []inboxRow{
-			{"SERVING", "_INBOX_envoy_edge_example-edge.>"},
-			{"JETSTREAM", "_INBOX_envoy_edge_example-edge.other.>"},
-			{"JETSTREAM", "_INBOX_envoy_edge_example-edge.>"},
-		}},
-	} {
-		t.Run(fixture.name, func(t *testing.T) {
-			data, err := os.ReadFile(filepath.Join("..", "infra", "core", "testdata", fixture.name))
-			require.NoError(t, err)
-			text := string(data)
-			digest := graphDigest(t, text)
-			changed := strings.ReplaceAll(text, "_INBOX_envoy_edge_example-edge", "_INBOX_envoy_edge_other%2Ehost")
-			require.NotEqual(t, text, changed)
-			require.Equal(t, digest, graphDigest(t, changed))
-			var without []string
-			for _, line := range strings.Split(text, "\n") {
-				if !strings.Contains(line, "_INBOX_envoy_edge_example-edge") {
-					without = append(without, line)
-				}
-			}
-			require.Equal(t, digest, graphDigest(t, strings.Join(without, "\n")))
-			for _, row := range fixture.unrelated {
-				t.Run("unrelated inbox row "+row.exporter+" "+row.subject, func(t *testing.T) {
-					parsed := parsedGraph(t, text)
-					accounts := parsed["accounts"].(map[string]any)
-					exporter := accounts[row.exporter].(map[string]any)
-					exporter["exports"] = append(exporter["exports"].([]any), map[string]any{"stream": row.subject, "accounts": []any{"CLIENTS"}})
-					clients := accounts["CLIENTS"].(map[string]any)
-					clients["imports"] = append(clients["imports"].([]any), map[string]any{"stream": map[string]any{"account": row.exporter, "subject": row.subject}})
-					require.NotEqual(t, digest, graphDigest(t, graphJSON(t, parsed)))
-				})
-			}
-			unpaired := strings.Replace(text, `{"accounts": ["CLIENTS"], "stream": "_INBOX_envoy_edge_example-edge`, `{"accounts": ["OTHER"], "stream": "_INBOX_envoy_edge_example-edge`, 1)
-			require.NotEqual(t, text, unpaired)
-			require.NotEqual(t, digest, graphDigest(t, unpaired))
-			for _, change := range []struct {
-				name     string
-				imported bool
-				mutate   func(map[string]any)
-			}{
-				{"export extra property", false, func(row map[string]any) { row["future_export"] = true }},
-				{"export response", false, func(row map[string]any) { row["response_type"] = "stream" }},
-				{"import prefix", true, func(row map[string]any) { row["prefix"] = "other" }},
-				{"import mapping", true, func(row map[string]any) { row["to"] = "other.>" }},
-				{"import extra property", true, func(row map[string]any) { row["future_import"] = true }},
-			} {
-				t.Run(change.name, func(t *testing.T) {
-					parsed := parsedGraph(t, text)
-					accounts := parsed["accounts"].(map[string]any)
-					name, key := "JETSTREAM", "exports"
-					if change.imported {
-						name, key = "CLIENTS", "imports"
-					}
-					var mutated bool
-					for _, raw := range accounts[name].(map[string]any)[key].([]any) {
-						row := raw.(map[string]any)
-						subject, _ := row["stream"].(string)
-						if ref, ok := row["stream"].(map[string]any); ok {
-							subject, _ = ref["subject"].(string)
-						}
-						if strings.HasPrefix(subject, "_INBOX_envoy_edge_example-edge.") {
-							change.mutate(row)
-							mutated = true
-							break
-						}
-					}
-					require.True(t, mutated)
-					require.NotEqual(t, digest, graphDigest(t, graphJSON(t, parsed)))
-				})
-			}
 		})
 	}
 	t.Run("unknown graph fields are preserved or refused", func(t *testing.T) {

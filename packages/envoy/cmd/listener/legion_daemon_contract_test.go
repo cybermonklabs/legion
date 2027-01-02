@@ -1,10 +1,17 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"os"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/legionagents"
+	"github.com/sjawhar/envoy/internal/listener/legionregistry"
+	"github.com/sjawhar/envoy/internal/listener/legionregistrytest"
+	"github.com/sjawhar/envoy/internal/listener/parttest"
+	"github.com/sjawhar/envoy/internal/logging"
 )
 
 const daemonWritesFixture = "testdata/legion-daemon-writes.json"
@@ -28,35 +35,33 @@ func TestTheLegionDaemonsRegistryWritesAreTakenByTheRealMux(t *testing.T) {
 		t.Fatalf("%s holds no write", daemonWritesFixture)
 	}
 
-	listener := newLegionListener(t, setupPublishTestClient(t))
+	client := parttest.Client(t)
+	registry := legionregistry.Open(client.Conn, logging.New("test"), legionagents.WithReplicas(1))
+	t.Cleanup(func() { registry.Close(context.Background()) })
+	routes := http.NewServeMux()
+	registerV1Routes(routes, v1Parts{legionAgents: registry}, logging.New("test"))
+	listener := &legionregistrytest.Listener{Routes: routes, Bucket: legionregistrytest.OpenBucket(t, client.Conn)}
 	for _, write := range writes {
-		answer := listener.want(t, http.StatusOK, write.Method, write.Path, string(write.Body))
+		answer := listener.Want(t, http.StatusOK, write.Method, write.Path, string(write.Body))
 		if write.Route == "PUT /v1/legion/projects/{project}" {
-			var stored struct {
-				Answering bool   `json:"answering"`
-				UpdatedAt string `json:"updated_at"`
-			}
-			if err := json.Unmarshal([]byte(answer), &stored); err != nil {
-				t.Fatalf("decode the stored answering record %s: %v", answer, err)
-			}
+			stored := legionregistrytest.Decode[legionagents.Project](t, answer)
 			if !stored.Answering || stored.UpdatedAt == "" {
 				t.Fatalf("the stored answering record = %s, want the daemon's own", answer)
 			}
 			continue
 		}
 		var sent struct {
-			Entries []legionAnswer `json:"entries"`
-			legionAnswer
+			Entries []legionagents.Entry `json:"entries"`
+			legionagents.Entry
 		}
 		if err := json.Unmarshal(write.Body, &sent); err != nil {
 			t.Fatalf("decode the daemon's %s body: %v", write.Route, err)
 		}
-		for _, entry := range append(sent.Entries, sent.legionAnswer) {
+		for _, entry := range append(sent.Entries, sent.Entry) {
 			if entry.SessionID == "" {
 				continue
 			}
-			stored := decodeLegion[legionAnswer](t, listener.want(t, http.StatusOK, http.MethodGet,
-				"/v1/legion/agents/sessions/"+entry.SessionID, ""))
+			stored := listener.Stored(t, entry.SessionID)
 			if stored.LegionProject != entry.LegionProject || stored.Issue != entry.Issue || stored.Role != entry.Role ||
 				stored.RoleToken != entry.RoleToken || stored.Title != entry.Title || stored.Harness != entry.Harness ||
 				stored.StartedAt != entry.StartedAt || stored.RecordedAt == "" {

@@ -35,14 +35,12 @@ func TestAListOfTheRecordsOfMovesIsRefusedWhereItIsShorterThanItsCount(t *testin
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { closeClient(t, client) })
-			for name, api := range map[string]JetStreamAPI{"under its prefix": TransferReads(client), "on its own inbox": TransferReadsOnOwnInbox(client)} {
-				got, err := ListSubjects(testwait.Context(t), api, stream, keys+">")
-				if (err == nil) != (row.refusal == "") || err != nil && !strings.Contains(err.Error(), row.refusal) {
-					t.Errorf("the list %s: %v; want an error that says %q", name, err, row.refusal)
-				}
-				if !slices.Equal(got, row.want) {
-					t.Errorf("the list %s = %q, want %q", name, got, row.want)
-				}
+			got, err := ListSubjects(testwait.Context(t), TransferReads(client), stream, keys+">")
+			if (err == nil) != (row.refusal == "") || err != nil && !strings.Contains(err.Error(), row.refusal) {
+				t.Errorf("the list: %v; want an error that says %q", err, row.refusal)
+			}
+			if !slices.Equal(got, row.want) {
+				t.Errorf("the list = %q, want %q", got, row.want)
 			}
 		})
 	}
@@ -56,10 +54,8 @@ func TestReadsOfTheRecordsOfMovesRefuseAClientWithoutAConnection(t *testing.T) {
 	}
 	closeClient(t, closed)
 	for name, client := range map[string]*Client{"no client": nil, "a client that never connected": {}, "a closed client": closed} {
-		for _, api := range []JetStreamAPI{TransferReads(client), TransferReadsOnOwnInbox(client)} {
-			if _, err := ListSubjects(testwait.Context(t), api, "KV_"+native.TransfersBucket, "$KV."+native.TransfersBucket+".>"); err == nil {
-				t.Errorf("%s: the read of the records answered without an error", name)
-			}
+		if _, err := ListSubjects(testwait.Context(t), TransferReads(client), "KV_"+native.TransfersBucket, "$KV."+native.TransfersBucket+".>"); err == nil {
+			t.Errorf("%s: the read of the records answered without an error", name)
 		}
 	}
 }

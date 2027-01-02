@@ -27,14 +27,6 @@ import (
 	"time"
 )
 
-func TopicPrefix(topic string) string {
-	parts := strings.SplitN(topic, ".", 3)
-	if len(parts) >= 2 {
-		return parts[0] + "." + parts[1]
-	}
-	return topic
-}
-
 var DefaultBuckets = []float64{0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10}
 
 var LimitBuckets = []float64{
@@ -389,14 +381,6 @@ func (r *Registry) NewGaugeGroupFunc(families []GaugeFamily, fn func() [][]Gauge
 	r.mu.Lock()
 	r.gaugeGroups = append(r.gaugeGroups, &gaugeGroup{families: slices.Clone(families), fn: fn})
 	r.mu.Unlock()
-}
-
-type Timer struct{ start time.Time }
-
-func NewTimer() Timer { return Timer{start: time.Now()} }
-
-func (t Timer) ObserveDuration(h *Histogram, labels ...[2]string) {
-	h.Observe(time.Since(t.start).Seconds(), labels...)
 }
 
 func (r *Registry) Handler() http.Handler {

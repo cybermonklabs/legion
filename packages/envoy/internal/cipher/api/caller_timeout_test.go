@@ -197,16 +197,6 @@ func (h *holdCallersTimeout) passBound(fake *clocktest.Fake, bound time.Duration
 	fake.Advance(bound)
 }
 
-func (h *holdCallersTimeout) armWallOnly() {
-	h.t.Helper()
-	left := time.Until(h.deadline)
-	if left <= 0 {
-		h.giveUp()
-		return
-	}
-	h.timer = time.AfterFunc(left, h.giveUp)
-}
-
 func (h *holdCallersTimeout) ended(done time.Time) {
 	h.t.Helper()
 	h.stop()

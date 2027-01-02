@@ -262,6 +262,7 @@ func TestTheGroupsWithTwoStores(t *testing.T) {
 	t.Run("a store gives no answer", func(t *testing.T) { oneStoreIsSilent(t, r) })
 	t.Run("a spoiled value lies over a record", func(t *testing.T) { recordIsCovered(t, r) })
 	t.Run("a spoiled value lies over a record that nobody may follow", func(t *testing.T) { coveredRecordIsLeftAlone(t, r) })
+	t.Run("a read is cut off after the newest record", func(t *testing.T) { readIsCutOff(t, r) })
 	t.Run("a lower number lies over a higher one", func(t *testing.T) { lowerNumberLiesOver(t, r) })
 	t.Run("a store has the wrong settings", func(t *testing.T) { oneStoreIsUnfit(t, r) })
 	t.Run("the records are not written yet", func(t *testing.T) { recordsAreUnwritten(t, r) })
@@ -894,6 +895,41 @@ func recordIsCovered(t *testing.T, r *rig) {
 				s.passesInVain("a minute later")
 			})
 		}
+	}
+}
+
+func readIsCutOff(t *testing.T, r *rig) {
+	const key = bus.RoleGroupRest
+	failing := testnats.AnswerStoreFailure(t, r.conn)
+	scene := func(t *testing.T, bucket, newest string) (*groupScene, *testnats.UnansweredRelay) {
+		s := newGroupScene(t, r)
+		s.writesBoth(onListener(7))
+		s.put(t, bucket, key, []byte(newest))
+		s.spoil(t, "KV_"+bucket, key, "an error")
+		relay := testnats.StartUnansweredRelayOn(t, r.cluster.Servers[0].URL(), "$JS.API.STREAM.MSG.GET.KV_"+bucket)
+		if err := s.tries(relay.URL()); err != nil {
+			t.Fatal(err)
+		}
+		relay.Misdirect(4, 1000, failing)
+		return s, relay
+	}
+	for _, bucket := range bothBuckets {
+		t.Run("which is lost then, in "+bucket, func(t *testing.T) {
+			s, relay := scene(t, bucket, text(t, key, onService(8)))
+			if got, err := s.stores.Groups.Read(testwait.Context(t)); err == nil {
+				t.Errorf("the groups are %+v, want an error, since nobody can say that number 8 is the newest", got)
+			}
+			s.removesNewest(bucket, key)
+			s.removesNewest(bucket, key)
+			relay.Arm(0)
+			s.reads("with the lower number alone", roleservice.SideListener, roleservice.SideMissing, true)
+			s.logged(bucket, key, "stop=older", "number=7", "remembered=8")
+		})
+		t.Run("of a later release, in "+bucket, func(t *testing.T) {
+			s, _ := scene(t, bucket, laterRelease)
+			s.reads("then", roleservice.SideListener, roleservice.SideMissing, true)
+			s.logged(bucket, key, "stop=newer")
+		})
 	}
 }
 

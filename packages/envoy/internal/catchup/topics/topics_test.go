@@ -126,6 +126,7 @@ func TestALimitedSessionFollowsOnlyWhatIsItsOwn(t *testing.T) {
 		{"own_merge_states", native.GithubMergeStatePrefix + own + ".>", "omitted"},
 		{"team", "notifications.team.standup", "followed"},
 		{"meeting", "notifications.ghostwispr.m1.*", "followed"},
+		{"whatsapp_chat", "notifications.whatsapp.p1.j1.message", "followed"},
 		{"slack_channel", "notifications.slack.t1.c1.>", "followed"},
 		{"every_slack_channel", "notifications.slack.>", "followed"},
 	} {
@@ -150,6 +151,7 @@ func TestATextThatIsNoTopicNeverWaits(t *testing.T) {
 		{"project_alone", "PRIV"},
 		{"without_the_first_word", "dispatch.issue.PRIV.>"},
 		{"another_first_word", "envoy.dispatch.issue.PRIV.>"},
+		{"live_view_of_another_session", "agentstream.ses_b.frames"},
 		{"first_word_alone", "notifications"},
 		{"nothing_after_the_first_word", "notifications."},
 		{"empty_token", "notifications.dispatch.issue.PRIV..updated"},

@@ -14,7 +14,7 @@ func repositoryIdentity(p PullRequest) string {
 	return strings.ToLower(p.Owner + "/" + p.Repo + "#" + p.Number)
 }
 
-func (l *Listener) prepareMoves(ctx context.Context, recs []Record) ([]Record, error) {
+func (l *Listener) prepareMoves(ctx context.Context, followers func() (Followers, error), recs []Record) ([]Record, error) {
 	moves, ok := l.Subscribers.(repositoryMoves)
 	if !ok {
 		return recs, nil
@@ -50,7 +50,7 @@ func (l *Listener) prepareMoves(ctx context.Context, recs []Record) ([]Record, e
 		if !found {
 			continue
 		}
-		if err := l.moveRecord(frozen, destination); err != nil {
+		if err := l.moveRecord(followers, frozen, destination); err != nil {
 			return nil, err
 		}
 	}
@@ -60,7 +60,15 @@ func (l *Listener) prepareMoves(ctx context.Context, recs []Record) ([]Record, e
 	return records(ctx, l.Bucket, AllKeys, l.log())
 }
 
-func (l *Listener) moveRecord(source Record, destination PullRequest) error {
+func (l *Listener) moveRecord(followers func() (Followers, error), source Record, destination PullRequest) error {
+	var sessions []string
+	if source.Pending != nil {
+		read, err := followers()
+		if err != nil {
+			return err
+		}
+		sessions = read.Sessions(destination)
+	}
 	_, _, err := update(l.Bucket, destination, false, func(r *Record) error {
 		if r.MovedTo != nil {
 			r.MovedTo, r.MoveCommitted = nil, false
@@ -89,10 +97,8 @@ func (l *Listener) moveRecord(source Record, destination PullRequest) error {
 		for _, queued := range source.Queued {
 			r.queue(original(queued.Event), queued.Session)
 		}
-		if source.Pending != nil {
-			for _, session := range l.Subscribers.Sessions(destination) {
-				r.queue(original(*source.Pending), session)
-			}
+		for _, session := range sessions {
+			r.queue(original(*source.Pending), session)
 		}
 		if r.Standing != nil {
 			r.Reached = append([]string(nil), r.Delivered[r.Standing.Head]...)

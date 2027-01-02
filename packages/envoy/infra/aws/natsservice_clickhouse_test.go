@@ -31,7 +31,7 @@ func TestNatsServiceStartsAClickHouseUserWithItsGrant(t *testing.T) {
 	adminSeed, adminKey := testnats.User(t)
 	readerSeed, readerKey := testnats.User(t)
 	args := exampleArgs()
-	args.Authorization = &envoyaws.AuthorizationArgs{Users: []envoyaws.UserArgs{
+	args.Authorization = &envoyaws.AuthorizationArgs{Callout: authCallout(), Users: []envoyaws.UserArgs{
 		{
 			Name:      "example-administrator",
 			NKey:      adminKey,
@@ -40,6 +40,7 @@ func TestNatsServiceStartsAClickHouseUserWithItsGrant(t *testing.T) {
 			Subscribe: &envoynats.RulesArgs{Allow: []string{"_INBOX.>"}},
 		},
 		{Name: "example-event-store", NKey: readerKey, ClickHouse: true, HasSeed: true},
+		authServiceUser(),
 	}}
 	script := natsCommand(t, args)[0].(string)
 	_, quotedConfig, found := strings.Cut(script, "printf '%s' '")

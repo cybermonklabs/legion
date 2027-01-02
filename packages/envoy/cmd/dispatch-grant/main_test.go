@@ -20,7 +20,7 @@ import (
 // If this test fails because it is brittle, delete it.
 func TestTheDocumentIsDispatchsGrant(t *testing.T) {
 	t.Parallel()
-	grant, err := natsgrant.ListenerEntry(natsgrant.KindDispatch, machineID, natslayout.StoreAccountWords(), true, nil)
+	grant, err := natsgrant.ListenerEntry(natsgrant.KindDispatch, machineID, natslayout.StoreAccountWords(), true)
 	require.NoError(t, err)
 	want := map[string]map[string][]string{
 		"publish":   {"allow": grant.Publish, "deny": grant.PublishDeny},
@@ -62,7 +62,7 @@ func TestTheListenersDocumentIsWhatTheAuthServiceGrantsEachEntryThatNamesAMachin
 	t.Parallel()
 	granted := testnatscallout.ServiceGrants(t, "example-listener")
 	require.Contains(t, granted, "dispatch", "the app's own entry names a machine")
-	entry, err := natsgrant.ListenerEntry(natsgrant.KindDispatch, "example-listener", natslayout.StoreAccountWords(), true, nil)
+	entry, err := natsgrant.ListenerEntry(natsgrant.KindDispatch, "example-listener", natslayout.StoreAccountWords(), true)
 	require.NoError(t, err)
 	require.ElementsMatch(t, entry.Publish, granted["dispatch"].Publish, "dispatch-grant.json has other rights than the auth service grants")
 	require.ElementsMatch(t, entry.Subscribe, granted["dispatch"].Subscribe, "dispatch-grant.json has other rights than the auth service grants")

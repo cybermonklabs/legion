@@ -46,7 +46,7 @@ func TestTheNativeLayoutRendersItsGolden(t *testing.T) {
 	require.NotContains(t, text, "no_auth_user")
 	require.NotContains(t, text, "allow_responses")
 
-	l := declaredStep(t, natslayout.StepNative, productionInputs(t, nil))
+	l := declaredStep(t, natslayout.StepNative, productionInputs(t))
 	requireImportsAreDeclared(t, l, text)
 	for name, raw := range parsed["accounts"].(map[string]any) {
 		imports, _ := raw.(map[string]any)["imports"].([]any)
@@ -64,7 +64,7 @@ func TestTheNativeLayoutRendersItsGolden(t *testing.T) {
 func TestTheNativeRenderIsTheUnverifiedRender(t *testing.T) {
 	t.Parallel()
 	a := nativeRenderInput()
-	requireSameText(t, unverifiedRender(t, a, declaredStep(t, natslayout.StepNative, productionInputs(t, nil))), renderedStep(t, a))
+	requireSameText(t, unverifiedRender(t, a, declaredStep(t, natslayout.StepNative, productionInputs(t))), renderedStep(t, a))
 }
 
 func TestTheNativeRenderTakesTheAuthServicesUserAlone(t *testing.T) {
@@ -80,7 +80,6 @@ func TestTheNativeRenderTakesTheAuthServicesUserAlone(t *testing.T) {
 		{"a-wider-right", "accountLayout", "notifications.>", func(a *core.Authorization) {
 			a.Users[0].Publish = &core.Rules{Allow: []string{"$SYS._INBOX.>", "notifications.>"}}
 		}},
-		{"an-edge-machine", "accountLayoutEdgeMachines", "native", func(a *core.Authorization) { a.EdgeMachines = []string{stepEdgeMachine} }},
 		{"no-callout", "accountLayout", "needs authCallout", func(a *core.Authorization) { a.Callout = nil }},
 	} {
 		t.Run(row.name, func(t *testing.T) {

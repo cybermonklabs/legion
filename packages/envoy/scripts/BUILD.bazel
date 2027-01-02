@@ -9,8 +9,9 @@ load("//bazel/go:srcs.bzl", "go_srcs")
 load("//bazel/go:static_binaries.bzl", "static_binaries")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
 load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")
-load(":defs.bzl", "dispatch_release_build", "dispatch_release_listener_build")
+load(":defs.bzl", "dispatch_release_build")
 load(":forced-order.bzl", "forced_order_binaries")  # keep
+load(":hooked_binaries.bzl", "hooked_test_binaries")
 load(":lastseqfault.bzl", "lastseqfault_tests")
 
 harness_test(
@@ -77,25 +78,6 @@ harness_test(
     tags = ["block-network"],
 )
 
-tool_harness_test(
-    name = "legacy_subjects_gate_test",
-    size = "small",
-    src = "//bazel/sh:python-unittest.sh",
-    args = [
-        "packages/envoy/scripts",
-        "legacy_subjects_gate_test",
-    ],
-    data = [
-        "legacy_subjects_gate_test.py",
-        "lib/legacy-subjects-gate-callout-publishers.json",
-        "lib/legacy-subjects-gate-forms.jq",
-        "lib/legacy-subjects-gate-judge.jq",
-        "lib/legacy-subjects-gate-publishers.jq",
-    ],
-    tags = ["block-network"],
-    tools = ["jq"],
-)
-
 sh_binary(
     name = "e2e_local_runner",
     srcs = ["e2e-local-bazel.sh"],
@@ -111,7 +93,6 @@ with_tools_test(
         ":files_fixtures_github_any",
         "//:bazel_pins",
         "//packages/envoy-client:srcs",
-        "//scripts/e2e/lib:all_files",
     ],
     tags = ["block-network"],
     test = ":e2e_local_runner",
@@ -128,39 +109,8 @@ static_binaries(
     binaries = {
         "//packages/envoy/cmd/listener": "listener",
         "//packages/envoy/internal/testnats/cmd/fixturebuckets": "fixturebuckets",
+        "//packages/envoy/internal/testnats/cmd/fixturesessions": "fixturesessions",
         "//packages/envoy/internal/testnats/cmd/natsd": "natsd",
-    },
-)
-
-# keep
-harness_test(
-    name = "e2e_refill",
-    size = "small",
-    src = "e2e-refill.sh",
-    args = [
-        "--binaries",
-        "$(rootpath :e2e_refill_binaries)",
-    ],
-    data = [
-        "lib/listener-rig.sh",
-        "lib/nats-host.sh",
-        ":e2e_refill_binaries",
-    ],
-    shard_count = 7,
-    target_compatible_with = ["@platforms//os:linux"],
-)
-
-# keep
-static_binaries(
-    name = "e2e_refill_binaries",
-    binaries = {
-        "//packages/envoy/cmd/listener:listener_test_quick_reread": "listener-quick-reread",
-        "//packages/envoy/cmd/listener:listener_test_refill": "listener",
-        "//packages/envoy/cmd/listener:listener_test_refill_short_stale": "listener-short-stale",
-        "//packages/envoy/internal/testnats/cmd/fixturebuckets": "fixturebuckets",
-        "//packages/envoy/internal/testnats/cmd/loopbackhost": "loopbackhost",
-        "//packages/envoy/internal/testnats/cmd/natsd": "natsd",
-        "//packages/envoy/internal/testnats/cmd/refillrig": "refillrig",
     },
 )
 
@@ -206,6 +156,7 @@ filegroup(
         "lib/approve-stack.sh",
         "lib/callout-stack.sh",
         "lib/exec-env.sh",
+        "lib/native-stack.sh",
         "lib/pg-url.sh",
         "lib/project-access-stack.sh",
         "lib/rig-banner.sh",
@@ -329,12 +280,10 @@ exports_files(
     [
         "fixtures/pg-url.json",
         "lib/ca-policy.jq",
-        "lib/legacy-subjects-gate-callout-publishers.json",
     ],
     visibility = [
         "//packages/dispatch:__pkg__",
         "//packages/envoy/cmd/cipherd:__pkg__",
-        "//packages/envoy/internal/cipher/natscallout:__pkg__",
         "//packages/envoy/pgdsn:__pkg__",
     ],
 )
@@ -343,44 +292,6 @@ exports_files(
 exports_files(
     ["excerpt-writes.sh"],
     visibility = ["//packages/envoy/internal/dispatch/processes:__pkg__"],
-)
-
-_GATE_READER_GOLDENS = ["//packages/envoy/infra/core:testdata/authorization-%s.golden" % name for name in [
-    "callout",
-    "callout-before-timeout",
-    "callout-private",
-    "callout-private-before-timeout",
-    "containment",
-    "first-hold",
-    "first-hold-private",
-    "login-level-0",
-    "login-level-1",
-    "login-level-2",
-    "login-level-3",
-    "login-level-4",
-    "login-level-5",
-    "login-level-6",
-    "login-level-6-judge",
-    "login-level-7",
-    "login-level-8",
-    "login-level-8-judge",
-    "login-level-none",
-    "login-level-none-judge",
-    "login-level-none-queued",
-    "no-callout-before-timeout",
-]]
-
-# keep
-with_tools_test(
-    name = "legacy_subjects_gate_reader_test",
-    size = "small",
-    args = ["$(rootpath lib/legacy-subjects-gate-publishers.jq)"] + ["$(rootpath %s)" % golden for golden in _GATE_READER_GOLDENS],
-    data = [
-        "lib/hub-file.sh",
-        "lib/legacy-subjects-gate-publishers.jq",
-    ] + _GATE_READER_GOLDENS,
-    test = ":legacy-subjects-gate-reader.test.sh",
-    tools = ["jq"],
 )
 
 exports_files(
@@ -727,13 +638,6 @@ _LASTSEQFAULT_SRCS = [
     "//packages/envoy/internal/testnats:all_files",
 ]
 
-_LASTSEQFAULT_LISTENER_SRCS = [
-    "forced-order.sh",
-    ":lastseqfault_listener_go_srcs",
-    "//:go_work",
-    "//packages/envoy/internal/testnats:all_files",
-]
-
 go_module_seed(
     name = "lastseqfault_seed",
     testonly = True,
@@ -743,65 +647,22 @@ go_module_seed(
         "-trimpath",
     ],
     module = "packages/envoy",
-    deps = [
-        "//packages/envoy/cmd/listener:listener_test_shard_1",
-        "//packages/envoy/internal/lastseqfault:lastseqfault_test",
-    ],
+    deps = ["//packages/envoy/internal/lastseqfault:lastseqfault_test"],
 )
 
-_LASTSEQFAULT_AFTER_LANDING = [
-    "leader-copy/before-reads/envoy",
-    "leader-copy/before-reads/planted-success",
-    "leader-copy/after-reads/envoy",
-    "leader-copy/after-reads/planted-success",
-    "every-copy/before-reads/envoy",
-    "every-copy/before-reads/planted-success",
-    "every-copy/after-reads/envoy",
-    "every-copy/after-reads/planted-success",
-    "transient/envoy",
-    "transient/planted-no-gate",
-    "transient/faulted-read",
-]
-
-_LASTSEQFAULT_BEFORE_LANDING = [
-    "leader-copy/after-reads/envoy",
-    "leader-copy/after-reads/planted-success",
-    "every-copy/after-reads/envoy",
-    "every-copy/after-reads/planted-success",
-    "transient/envoy",
-    "transient/planted-no-gate",
-    "transient/faulted-read",
-]
+# No CI target runs the harness without a fault case, so these binaries keep it compiled.
+hooked_test_binaries(
+    name = "lastseqfault_binaries",
+    testonly = True,
+    srcs = _LASTSEQFAULT_SRCS,
+    module = "packages/envoy",
+    packages = ["./internal/lastseqfault/"],
+    seed = ":lastseqfault_seed",
+)
 
 lastseqfault_tests(
     name = "lastseqfault",
-    packages = {
-        "./cmd/listener/": dict(
-            srcs = _LASTSEQFAULT_LISTENER_SRCS,
-            cases = {
-                "TestLastSeqFaultTheHandoverRecord": _LASTSEQFAULT_AFTER_LANDING,
-                "TestLastSeqFaultTheHandoverRecordInFlight": _LASTSEQFAULT_BEFORE_LANDING,
-                "TestLastSeqFaultTheKeptRoleCursor": _LASTSEQFAULT_AFTER_LANDING,
-                "TestLastSeqFaultTheKeptRoleCursorBeforeLanding": _LASTSEQFAULT_BEFORE_LANDING,
-                "TestLastSeqFaultTheTakeoverRecord": _LASTSEQFAULT_AFTER_LANDING,
-                "TestLastSeqFaultTheTakeoverRecordInFlight": _LASTSEQFAULT_BEFORE_LANDING,
-            },
-            data = [
-                "//packages/envoy/cmd/listener:all_files",
-                "//packages/envoy/internal/lastseqfault:all_files",
-            ],
-            suffix = "_listener",
-        ),
-        "./internal/lastseqfault/": dict(
-            srcs = _LASTSEQFAULT_SRCS,
-            cases = {
-                "TestLastSeqFaultTheRoleClaim": _LASTSEQFAULT_AFTER_LANDING,
-                "TestLastSeqFaultTheRoleClaimBeforeLanding": _LASTSEQFAULT_BEFORE_LANDING,
-            },
-            data = ["//packages/envoy/internal/lastseqfault:all_files"],
-            suffix = "",
-        ),
-    },
+    packages = {},
     seed = ":lastseqfault_seed",
 )
 
@@ -820,7 +681,6 @@ lastseqfault_tests(
         "forced_order_linked",
         "forced_order_v2_10_29",
         "lastseqfault",
-        "lastseqfault_listener",
     ]
 ]
 
@@ -829,13 +689,6 @@ go_srcs(
     name = "lastseqfault_go_srcs",
     testonly = True,
     deps = ["//packages/envoy/internal/lastseqfault:lastseqfault_test"],
-)
-
-# keep
-go_srcs(
-    name = "lastseqfault_listener_go_srcs",
-    testonly = True,
-    deps = ["//packages/envoy/cmd/listener:listener_test_shard_1"],
 )
 
 # keep
@@ -870,13 +723,17 @@ tool_harness_test(
 static_binaries(
     name = "callout_check_binaries",
     binaries = {
+        "//packages/envoy/cmd/catchup": "catchup",
         "//packages/envoy/cmd/cipher": "agent-secrets",
         "//packages/envoy/cmd/cipher-helper": "agent-secrets-helper",
         "//packages/envoy/cmd/cipherd": "broker",
         "//packages/envoy/cmd/dev-oidc-issuer": "dev-oidc-issuer",
         "//packages/envoy/cmd/dispatch": "dispatch",
+        "//packages/envoy/cmd/envoy-admin": "envoy-admin",
+        "//packages/envoy/cmd/fanout": "fanout",
         "//packages/envoy/cmd/listener": "listener",
         "//packages/envoy/cmd/natsprobe": "natsprobe",
+        "//packages/envoy/cmd/role-service": "role-service",
         "//packages/envoy/internal/testnats/cmd/fixturebuckets": "fixturebuckets",
         "//packages/envoy/internal/testnats/cmd/natsd": "natsd",
     },
@@ -1041,14 +898,6 @@ dispatch_release_build(
     ],
 )
 
-dispatch_release_listener_build(
-    name = "dispatch_release_one_listener_release",
-    commit = PINS["RELEASE_ONE_LISTENER_COMMIT"],
-    source = "@dispatch_release_one_listener_source//:release",
-    tags = ["manual"],
-    visibility = ["//packages/envoy/cmd/listener:__pkg__"],
-)
-
 # A release that holds the migrations the newest baseline covers.
 dispatch_release_build(
     name = "dispatch_covered_migrations",
@@ -1127,7 +976,6 @@ sh_binary(
         "//packages/envoy/internal/dispatch/embedqueue:__pkg__",
         "//packages/envoy/internal/dispatch/legion:__pkg__",
         "//packages/envoy/internal/dispatch/pmdoc:__pkg__",
-        "//packages/envoy/internal/session:__pkg__",
     ],
 )
 
@@ -1255,8 +1103,6 @@ tool_harness_test(
     data = [
         ":release_readers",
         "//packages/dispatch:release_readers",
-        "//scripts:e2e/dispatch-live-stop.sh",
-        "//scripts/e2e/lib:release_readers",
     ],
     tags = ["block-network"],
     tools = [

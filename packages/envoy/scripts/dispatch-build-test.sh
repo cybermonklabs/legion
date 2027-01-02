@@ -79,7 +79,7 @@ fi
 for pair in ${declared[@]+"${declared[@]}"}; do
   variable=${pair%%=*}
   case "$variable" in
-  DISPATCH_RELEASE_ONE_BASE_BUILD | DISPATCH_RELEASE_ONE_LISTENER_BUILD)
+  DISPATCH_RELEASE_ONE_BASE_BUILD)
     [[ ! -v "$variable" ]] || continue
     ;;
   esac

@@ -393,7 +393,7 @@ func TestTheAdministratorSignsInToEachAccountThatHoldsAStore(t *testing.T) {
 	r := renderClusteredHubArgs(t, liveHubKeys{}, args)
 	servers := startRecoverableHub(t, r, 1)
 	r.restartWithSwitch(t, servers, map[string]string{"administrator": recoverySecretHash})
-	in, err := natslayout.TopologyInputs(nil)
+	in, err := natslayout.TopologyInputs()
 	require.NoError(t, err)
 	declared, err := natslayout.Declared(natslayout.StepContainment, in)
 	require.NoError(t, err)

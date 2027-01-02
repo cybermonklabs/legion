@@ -1,7 +1,6 @@
 package aws_test
 
 import (
-	"fmt"
 	"strings"
 	"testing"
 
@@ -11,7 +10,7 @@ import (
 )
 
 // If this test fails because it is brittle, delete it.
-func TestWebhookListenerBucketMissingAlarmCountsKnownSessionWarnings(t *testing.T) {
+func TestWebhookListenerBucketMissingAlarmCountsItsErrorLine(t *testing.T) {
 	m, _, err := runListener(t, exampleListenerArgs(), true)
 	require.NoError(t, err)
 
@@ -35,38 +34,9 @@ func TestWebhookListenerBucketMissingAlarmCountsKnownSessionWarnings(t *testing.
 		want   bool
 	}{
 		{
-			name:   "required copied bucket missing at ERROR",
-			record: map[string]string{"level": "ERROR", "msg": "listener KV bucket is missing", "bucket": bus.SessionBucket},
+			name:   "copied bucket missing at ERROR",
+			record: map[string]string{"level": "ERROR", "msg": "listener KV bucket is missing", "bucket": bus.CIStateBucket},
 			want:   true,
-		},
-		{
-			name: "known-session bucket lost under running listener at WARN",
-			record: map[string]string{
-				"level":  "WARN",
-				"msg":    "listener KV bucket is missing; the listener serves without it, and its store answers no record and writes none until the bucket is there",
-				"bucket": bus.KnownSessionBucket,
-			},
-			want: true,
-		},
-		{
-			name: "known-session bucket missing at start at WARN",
-			record: map[string]string{
-				"level":  "WARN",
-				"msg":    "the known-session bucket is not open; this listener answers no session's 30-day record and writes none until an attempt of its own opens the bucket",
-				"bucket": bus.KnownSessionBucket,
-				"error":  fmt.Sprintf("bus: KV_%s STREAM.INFO: %v", bus.KnownSessionBucket, bus.ErrBucketMissing),
-			},
-			want: true,
-		},
-		{
-			name: "control: known-session bucket denied by lagging NATS grant does not alarm bucket-missing",
-			record: map[string]string{
-				"level":  "WARN",
-				"msg":    "the known-session bucket is not open; this listener answers no session's 30-day record and writes none until an attempt of its own opens the bucket",
-				"bucket": bus.KnownSessionBucket,
-				"error":  `bus: NATS denied the publish to "$JS.API.STREAM.INFO.KV_envoy_known_sessions": nats: permissions violation`,
-			},
-			want: false,
 		},
 		{
 			name:   "control: INFO line quoting the phrase does not alarm",

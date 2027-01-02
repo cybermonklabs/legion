@@ -40,10 +40,11 @@ var errNoResults = errors.New("the copy of the stream that answered holds none o
 // ListSessions reads every session that is live or unresponsive at now, in the order of their ids. An
 // error means what it means for ReadSession, and comes with no session.
 //
-// It serves Dispatch's two Agents lists alone. The leader lists the keys, and any copy of the stream
-// that holds what the leader held then may answer for the records, so the list can be a moment behind
-// the leader and a decision about one session takes ReadSession. It makes no consumer, since a right
-// to make one under a free name covers each other reader of the bucket too.
+// It serves Dispatch's two Agents lists, and the listener's list of the sessions and its count of those
+// that a topic reaches. The leader lists the keys, and any copy of the stream that holds what the leader
+// held then may answer for the records, so the list can be a moment behind the leader and a decision
+// about one session takes ReadSession. It makes no consumer, since a right to make one under a free name
+// covers each other reader of the bucket too.
 //
 // ctx alone does not bound it: a caller with a deadline bounds the call from outside, for the reason
 // that ReadSession gives.
@@ -57,8 +58,6 @@ func ListSessions(ctx context.Context, js jetstream.JetStream, now time.Time) ([
 	info, directGet := prefix+"STREAM.INFO."+presenceStream, prefix+"DIRECT.GET."+presenceStream
 	entries := map[string][]PresenceEntry{}
 	settled := map[string]bool{}
-	// As readSession does for one session: where a key of a session was stopped or left after the keys
-	// were listed, they are listed again and each key of that session is read again.
 	for again := true; again; {
 		subjects, listedTo, err := processSubjects(ctx, conn, info, keyPrefix+"*.*")
 		if err != nil {
@@ -108,11 +107,6 @@ func sessionIDOf(subject string) string {
 	return sid
 }
 
-// caughtUpMessages asks again while the copy that answers does not hold the stream up to listedTo, the
-// leader's last sequence when it listed the keys: a copy serves direct gets before it has caught up. It
-// asks again too while the leader lists a key that the copy holds no message of: each copy drops a
-// record that is past the bucket's age on a timer of its own. So a key that has no message in what it
-// returns has left the stream.
 func caughtUpMessages(ctx context.Context, conn *nats.Conn, info, directGet string, subjects []string, listedTo uint64) ([]*nats.RawStreamMsg, error) {
 	for pause := firstBehindPause; ; pause = min(2*pause, lastBehindPause) {
 		messages, upTo, err := lastMessages(ctx, conn, directGet, subjects)
@@ -150,11 +144,6 @@ func caughtUpMessages(ctx context.Context, conn *nats.Conn, info, directGet stri
 	}
 }
 
-// lastMessages reads one batch, whole or as an error. nats.go subscribes the inbox again on a new
-// connection, so a connection that is replaced in the batch loses its middle and still receives its
-// end. The end's count of pending messages is of those that the server did not send, so only the
-// sequence that each answer names as the one before it shows a loss. A key that has left was never
-// sent, and breaks no such chain.
 func lastMessages(ctx context.Context, conn *nats.Conn, request string, subjects []string) (messages []*nats.RawStreamMsg, upTo uint64, err error) {
 	body, err := json.Marshal(struct {
 		MultiLast []string `json:"multi_last"`

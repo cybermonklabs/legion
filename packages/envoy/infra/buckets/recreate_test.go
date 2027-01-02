@@ -19,7 +19,7 @@ func TestRecreateRefusesOutsideTheHoldBeforeAnyCall(t *testing.T) {
 	t.Setenv(bus.ReplicasEnvVar, "")
 	server, uri := testnats.Start(t)
 	_, js := jetStream(t, uri)
-	config, _ := bus.CopiedBucketConfig(bus.SessionBucket, 1)
+	config, _ := bus.CopiedBucketConfig(bus.CIStateBucket, 1)
 	kv, err := js.CreateKeyValue(&config)
 	if err != nil {
 		t.Fatalf("create the bucket: %v", err)
@@ -52,7 +52,7 @@ func TestRecreateRefusesOutsideTheHoldBeforeAnyCall(t *testing.T) {
 		t.Fatalf("control: a connection opened and closed moved the server's accepted connections from %d to %d, want %d", before, after, before+1)
 	}
 
-	named := []string{"recreate", "--bucket", bus.SessionBucket, "--nats", uri}
+	named := []string{"recreate", "--bucket", bus.CIStateBucket, "--nats", uri}
 	with := func(args ...string) []string { return append(slices.Clone(named), args...) }
 	for _, c := range []struct {
 		name string
@@ -70,7 +70,7 @@ func TestRecreateRefusesOutsideTheHoldBeforeAnyCall(t *testing.T) {
 		{"a malformed flag", with("--replicas", "three")},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			stream := streamOf(t, js, bus.SessionBucket)
+			stream := streamOf(t, js, bus.CIStateBucket)
 			connections := accepted(t)
 			w := &world{pods: noPods, nodes: "node-a", running: map[string]string{"node-a": noPods},
 				hostAnswers: map[string][]string{"box-1": {clean(150), clean(150)}, here: {clean(150), clean(150)}}}
@@ -98,11 +98,11 @@ func TestRecreateRefusesOutsideTheHoldBeforeAnyCall(t *testing.T) {
 			if after := accepted(t); after != connections {
 				t.Errorf("the server accepted %d connections during the run, want none", after-connections)
 			}
-			if after, err := js.StreamInfo("KV_" + bus.SessionBucket); err != nil || !after.Created.Equal(stream.Created) || after.State.LastSeq != stream.State.LastSeq {
+			if after, err := js.StreamInfo("KV_" + bus.CIStateBucket); err != nil || !after.Created.Equal(stream.Created) || after.State.LastSeq != stream.State.LastSeq {
 				if err != nil {
-					t.Errorf("read KV_%s after the run: %v, want it there as it was", bus.SessionBucket, err)
+					t.Errorf("read KV_%s after the run: %v, want it there as it was", bus.CIStateBucket, err)
 				} else {
-					t.Errorf("KV_%s after the run: created %s, last sequence %d; want created %s, last sequence %d", bus.SessionBucket, after.Created, after.State.LastSeq, stream.Created, stream.State.LastSeq)
+					t.Errorf("KV_%s after the run: created %s, last sequence %d; want created %s, last sequence %d", bus.CIStateBucket, after.Created, after.State.LastSeq, stream.Created, stream.State.LastSeq)
 				}
 			}
 			if t.Failed() {

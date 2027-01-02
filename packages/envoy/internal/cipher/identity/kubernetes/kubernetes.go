@@ -68,7 +68,7 @@ type Config struct {
 	// was before: for a pod's enrolment and its renewals, for a service's token login of
 	// BROKER_SERVICE_LOGINS and the registration and release routes (POST
 	// /v1/oauth/exchange/pod-sessions and its /release) the service calls with its token, for a
-	// caller of BROKER_API_ACCOUNTS, for an edge listener's GET /v1/project-repositories, and as the
+	// caller of BROKER_API_ACCOUNTS, and as the
 	// pod token a registration carries, each from the issuers that route's entry takes. The token
 	// exchange (BROKER_EXCHANGE_K8S_AUDIENCE), the NATS auth service and the NATS writer hold
 	// (BROKER_NATS_K8S_AUDIENCE) take none of them. A token is checked against the issuer it names

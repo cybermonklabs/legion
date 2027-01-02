@@ -67,8 +67,8 @@ func TestNatsHubListenerAlarmsKeepTheStatefulGroupAndWaitForLogging(t *testing.T
 	require.Equal(t, "serviceAccount:example-hub-hub@example-project.iam.gserviceaccount.com", writer.Inputs["member"].StringValue())
 	require.Subset(t, group.RPC.GetDependencies(), before.One(t, groupType).RPC.GetDependencies(), "existing startup dependencies")
 	require.Contains(t, group.RPC.GetDependencies(), childURN(writer), "the VM waits for its log writer grant")
-	require.Equal(t, 9, countRegistrations(m, listenerMetricType))
-	require.Equal(t, 9, countRegistrations(m, listenerPolicyType))
+	require.Equal(t, 5, countRegistrations(m, listenerMetricType))
+	require.Equal(t, 5, countRegistrations(m, listenerPolicyType))
 	for _, metric := range m.Registrations() {
 		if metric.Type != listenerMetricType {
 			continue
@@ -103,7 +103,7 @@ func TestNatsHubListenerAlarmsEnableWithoutNotificationChannels(t *testing.T) {
 	inputs["listener"] = property.New(listener)
 	m, _, err := construct(t, inputs, false)
 	require.NoError(t, err)
-	require.Equal(t, 9, countRegistrations(m, listenerPolicyType))
+	require.Equal(t, 5, countRegistrations(m, listenerPolicyType))
 	for _, r := range m.Registrations() {
 		if r.Type == listenerPolicyType {
 			require.True(t, r.Inputs["notificationChannels"].IsNull(), "channel input is optional")
@@ -148,17 +148,14 @@ func TestNatsHubListenerAlarmsMatchOnlyMessagesFromTheirVMDockerSource(t *testin
 		alarm, message, ignored string
 	}{
 		{"publish-failure", goLogTime + "github publish failed: no response from stream", goLogTime + "github publish refused: queue full"},
-		{"publish-failure", logTime + `"level":"ERROR","msg":"listener exception publish failed","error":"no stream response"}`, goLogTime + "unrelated message github publish failed: no response"},
+		{"publish-failure", goLogTime + "slack publish failed: no response from stream", goLogTime + "unrelated message github publish failed: no response"},
 		{"webhook-refused", goLogTime + "github CI job attempt refused: record is too large", goLogTime + "github record received: CI job attempt refused"},
 		{"webhook-refused", goLogTime + "slack publish refused: payload exceeds maximum body size", goLogTime + "slack publish failed: no response"},
-		{"reconnect-hooks-stalled", goLogTime + `ERROR envoy nats reconnect hooks have not succeeded error="rewatch session cache: open session registry KV bucket: context deadline exceeded" stall_ms=75100`, goLogTime + "INFO envoy nats reconnect hooks have not succeeded stall_ms=75100"},
+		{"reconnect-hooks-stalled", goLogTime + `ERROR envoy nats reconnect hooks have not succeeded error="rewatch CI cache: open CI KV bucket: context deadline exceeded" stall_ms=75100`, goLogTime + "INFO envoy nats reconnect hooks have not succeeded stall_ms=75100"},
 		{"stream-subject-dropped", goLogTime + "WARN envoy nats stream subject replaced by an overlapping one kept=notifications.>", goLogTime + "WARN envoy nats stream subject replaced by an overlapping one_else"},
-		{"durable-refused", logTime + `"level":"ERROR","msg":"subscribe refused, shutting down","reason":"ack policy"}`, logTime + `"level":"ERROR","msg":"subscribe refused, shutting down again"}`},
-		{"subscribe-exhausted", logTime + `"level":"ERROR","msg":"lease holder cannot deliver from the durable","waited_ms":135000}`, logTime + `"level":"WARN","msg":"lease holder cannot deliver from the durable"}`},
-		{"bucket-missing", logTime + `"level":"ERROR","msg":"listener KV bucket is missing","bucket":"envoy_sessions"}`, logTime + `"level":"INFO","msg":"listener KV bucket is missing"}`},
-		{"bucket-missing", logTime + `"level":"WARN","msg":"the known-session bucket is not open; this listener answers no session's 30-day record and writes none until an attempt of its own opens the bucket","error":"bus: KV STREAM.INFO: bucket is missing"}`, logTime + `"level":"WARN","msg":"the known-session bucket is not open; bucket is missing was checked","error":"authorization violation"}`},
-		{"interest-row-held", logTime + `"level":"ERROR","msg":"listener held a session consumer filter: the session's interest row is missing"}`, logTime + `"level":"ERROR","msg":"unrelated error","reason":"listener held a session consumer filter: the session's interest row is missing"}`},
-		{"handover-pending", logTime + `"level":"ERROR","msg":"listener held a handover: the replaced session has no known-session record"}`, logTime + `"level":"INFO","msg":"listener held a handover: the replaced session has no known-session record"}`},
+		{"bucket-missing", logTime + `"level":"ERROR","msg":"listener KV bucket is missing","bucket":"envoy_ci_state"}`, logTime + `"level":"INFO","msg":"listener KV bucket is missing"}`},
+		{"bucket-missing", logTime + `"level":"ERROR","msg":"listener KV bucket is missing","bucket":"envoy_ci_state"}`, logTime + `"level":"ERROR","msg":"listener KV bucket is missing again"}`},
+		{"bucket-missing", logTime + `"level":"ERROR","msg":"listener KV bucket is missing","bucket":"envoy_ci_state"}`, logTime + `"level":"ERROR","msg":"unrelated error","reason":"listener KV bucket is missing"}`},
 	} {
 		metric := m.Named(t, listenerMetricType, "example-hub-listener-"+row.alarm)
 		require.Equal(t, "envoy/listener/vm/us-central1-a/example-hub/"+row.alarm, metric.Inputs["name"].StringValue())

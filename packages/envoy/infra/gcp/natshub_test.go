@@ -186,6 +186,7 @@ func exampleArgs() *gcp.NatsHubArgs {
 			}},
 			{Name: "example-dispatch", NKey: keyC, DispatchMachineID: pulumi.StringRef("example-dispatch")},
 			{Name: "example-listener-a", NKey: keyD, ListenerMachineID: pulumi.StringRef("example-listener-a")},
+			authServiceUser(),
 		},
 		TailnetAuthKey: pulumi.String(authKey),
 		Hostname:       "example-hub",
@@ -196,6 +197,7 @@ func exampleArgs() *gcp.NatsHubArgs {
 		TailscaleImage: tailscaleImage,
 		Listener:       &gcp.HubListenerArgs{Image: listenerImage, SeedSecret: listenerSeed, NKey: keyListener},
 		SessionUser:    &gcp.SessionUserArgs{Name: "example-sessions", NKey: keySessions},
+		AuthCallout:    authCallout(),
 	}
 }
 
@@ -430,8 +432,8 @@ func TestNatsHubRegistersEveryChildWithTheListedInputs(t *testing.T) {
 // If this test fails because it is brittle, delete it.
 func TestNatsHubDaemonUserGetsDaemonPermissions(t *testing.T) {
 	t.Parallel()
-	args := exampleArgs()
-	args.Users = []gcp.NATSUserArgs{{Name: "example-daemon", NKey: keyA, Daemon: true}}
+	args, service := exampleArgs(), authServiceUser()
+	args.Users = []gcp.NATSUserArgs{{Name: "example-daemon", NKey: keyA, Daemon: true}, service}
 	args.Listener = nil
 	args.SessionUser = nil
 
@@ -440,9 +442,10 @@ func TestNatsHubDaemonUserGetsDaemonPermissions(t *testing.T) {
 	pc, err := natsgrant.NewProtectedConsumers(args.ProtectedConsumers.Projects, args.ProtectedConsumers.ListenerMachineIDs)
 	require.NoError(t, err)
 	grant := core.WithProtectedConsumerDenies(core.DaemonPermissions(), pc, natsgrant.DaemonOwner())
-	want, err := core.Authorization{Users: []core.User{{
-		Name: "example-daemon", NKey: keyA, Publish: &grant.Publish, Subscribe: &grant.Subscribe, HasSeed: true,
-	}}}.Render([]string{"Rendered by envoy-infra. Public keys only."})
+	want, err := core.Authorization{Callout: authCallout().Core(), Users: []core.User{
+		{Name: "example-daemon", NKey: keyA, Publish: &grant.Publish, Subscribe: &grant.Subscribe, HasSeed: true},
+		{Name: service.Name, NKey: keyAuth, Publish: service.Permissions.Publish.Core(), Subscribe: service.Permissions.Subscribe.Core(), HasSeed: true},
+	}}.Render([]string{"Rendered by envoy-infra. Public keys only."})
 	require.NoError(t, err)
 	require.Equal(t, want, fileOf(t, doc, "/etc/nats/nats-server.conf"))
 }

@@ -45,24 +45,16 @@ const (
 	Daemon         Program = "daemon"
 )
 
-// Option sets how a Log marks and how many entries its queue holds.
+// Option sets how a Log marks.
 type Option func(*options)
 
 type options struct {
-	markEvery      time.Duration
-	awaitRolesHeld bool
-	queueLength    int
+	markEvery time.Duration
 }
 
 // MarkEvery sets the interval between a Log's marks, defaultMarkEvery where no option sets it.
 func MarkEvery(interval time.Duration) Option {
 	return func(o *options) { o.markEvery = interval }
-}
-
-// QueueLength sets how many entries a Log's queue holds, queueLength where no option sets it: a
-// test build's, so that a few lines fill the queue.
-func QueueLength(entries int) Option {
-	return func(o *options) { o.queueLength = entries }
 }
 
 const defaultMarkEvery = 60 * time.Second
@@ -73,38 +65,18 @@ const queueBytes = 4 << 20
 
 const drainWait = 5 * time.Second
 
-// AwaitRolesHeld says the program registers its count of roles held (RegisterRolesHeld), as the
-// listener does. The Log then writes its first mark, and starts its mark loop, at that
-// registration rather than at its start, so every mark it writes carries roles_held.
-func AwaitRolesHeld() Option {
-	return func(o *options) { o.awaitRolesHeld = true }
-}
-
-// RolesHeld counts the roles the program holds, as its copy of the role claims stands. The Log
-// calls it for each mark, from its mark loop's goroutine.
-type RolesHeld func() int
-
 // Log is a process's one lifetime of lines: the stamp every line carries, the line sequence, the
 // queue and its writer, and the mark loop. Start makes the process's Log; every write goes
 // through it.
 type Log struct {
-	handler        slog.Handler
-	lifetimeID     string
-	lifetimeStart  time.Time
-	markEvery      time.Duration
-	awaitRolesHeld bool
+	handler slog.Handler
 
 	queueMu     sync.Mutex
 	issued      uint64
 	queue       chan queued
 	queuedBytes atomic.Int64
 
-	mu        sync.Mutex
-	marking   bool
-	stopped   bool
-	rolesHeld RolesHeld
-	quit      chan struct{}
-	loop      sync.WaitGroup
+	endMarks func()
 }
 
 type queued struct {
@@ -121,8 +93,8 @@ var (
 
 // Start makes the process's Log for program and replica, writing to standard error, and installs
 // it. A program calls it once, before its first NATS connection, so that no answer of its start
-// goes unwritten. A process has one lifetime, so a second Start panics. Unless the program awaits
-// its roles held (AwaitRolesHeld), the Log writes its first mark now and then one each interval.
+// goes unwritten. A process has one lifetime, so a second Start panics. The Log writes its first
+// mark now and then one each interval.
 func Start(program Program, replica string, opts ...Option) *Log {
 	if !started.CompareAndSwap(false, true) {
 		panic("eventline: Start called a second time in one process, which has one lifetime")
@@ -133,30 +105,21 @@ func Start(program Program, replica string, opts ...Option) *Log {
 }
 
 func newLog(program Program, replica string, w io.Writer, opts []Option) *Log {
-	o := options{markEvery: defaultMarkEvery, queueLength: queueLength}
+	o := options{markEvery: defaultMarkEvery}
 	for _, opt := range opts {
 		opt(&o)
 	}
 	id := make([]byte, 16)
 	_, _ = rand.Read(id)
-	l := &Log{
-		lifetimeID:     hex.EncodeToString(id),
-		lifetimeStart:  time.Now().UTC().Truncate(time.Second),
-		markEvery:      o.markEvery,
-		awaitRolesHeld: o.awaitRolesHeld,
-		queue:          make(chan queued, o.queueLength),
-		quit:           make(chan struct{}),
-	}
+	l := &Log{queue: make(chan queued, queueLength)}
 	l.handler = logging.NewCloudHandler(w).WithAttrs([]slog.Attr{
 		slog.String("program", string(program)),
 		slog.String("replica", replica),
-		slog.String("lifetime_id", l.lifetimeID),
-		slog.String("lifetime_start", l.lifetimeStart.Format(time.RFC3339)),
+		slog.String("lifetime_id", hex.EncodeToString(id)),
+		slog.String("lifetime_start", time.Now().UTC().Format(time.RFC3339)),
 	})
 	go l.writeQueued()
-	if !o.awaitRolesHeld {
-		l.startMarking(nil)
-	}
+	l.endMarks = l.startMarking(o.markEvery)
 	return l
 }
 
@@ -179,7 +142,7 @@ func stopUntil(done <-chan struct{}) {
 	if l == nil {
 		return
 	}
-	l.endMarks(done)
+	l.endMarks()
 	l.flush(done)
 }
 
@@ -190,7 +153,7 @@ func Stop() {
 
 // Hand queues r for the process's Log's writer, which writes it through h in its turn among the
 // lines, so a record that must not wait for standard error either takes the lines' path: the
-// listener's census records. A record the queue has no room for is lost, which a record of a
+// intake receiver's records of its answers and of its queue. A record the queue has no room for is lost, which a record of a
 // sequence of its own shows as a gap there. The queue keeps a copy of r with its message and each
 // string value copied, and bounded as in a line (ownedAttr). Before Start, h writes r at once.
 func Hand(h slog.Handler, r slog.Record) {
@@ -224,74 +187,26 @@ func (l *Log) flush(done <-chan struct{}) {
 	}
 }
 
-// LifetimeID is the id of the Log's lifetime, 32 lower-case hexadecimal digits, the form
-// internal/metrics' ProcessStamp.Lifetime takes.
-func (l *Log) LifetimeID() string { return l.lifetimeID }
-
-// LifetimeStart is when the Log's lifetime started, in UTC, to the second.
-func (l *Log) LifetimeStart() time.Time { return l.lifetimeStart }
-
-// RegisterRolesHeld registers count with the process's Log, which writes its first mark at once,
-// with roles_held, and then one each interval. It panics where the Log's start did not await it
-// (AwaitRolesHeld), since that Log already marks without roles_held, and at a second registration.
-// Before Start it does nothing.
-func RegisterRolesHeld(count RolesHeld) {
-	l := installed.Load()
-	if l == nil {
-		return
-	}
-	if !l.awaitRolesHeld {
-		panic("eventline: RegisterRolesHeld with a Log whose start did not await it (AwaitRolesHeld)")
-	}
-	l.startMarking(count)
-}
-
-func (l *Log) startMarking(count RolesHeld) {
-	l.mu.Lock()
-	if l.marking {
-		l.mu.Unlock()
-		panic("eventline: RegisterRolesHeld called a second time")
-	}
-	l.marking = true
-	if l.stopped {
-		l.mu.Unlock()
-		return
-	}
-	l.rolesHeld = count
-	l.loop.Add(1)
-	l.mu.Unlock()
-	ticker := time.NewTicker(l.markEvery)
+func (l *Log) startMarking(every time.Duration) (end func()) {
+	quit := make(chan struct{})
+	var loop sync.WaitGroup
+	ticker := time.NewTicker(every)
 	l.mark()
-	go func() {
-		defer l.loop.Done()
+	loop.Go(func() {
 		defer ticker.Stop()
 		for {
 			select {
-			case <-l.quit:
+			case <-quit:
 				return
 			case <-ticker.C:
 				l.mark()
 			}
 		}
-	}()
-}
-
-func (l *Log) endMarks(done <-chan struct{}) {
-	l.mu.Lock()
-	if !l.stopped {
-		l.stopped = true
-		close(l.quit)
-	}
-	l.mu.Unlock()
-	loopEnded := make(chan struct{})
-	go func() {
-		defer close(loopEnded)
-		l.loop.Wait()
-	}()
-	select {
-	case <-loopEnded:
-	case <-done:
-	}
+	})
+	return sync.OnceFunc(func() {
+		close(quit)
+		loop.Wait()
+	})
 }
 
 func (l *Log) writeQueued() {
@@ -310,14 +225,10 @@ func (l *Log) writeEntry(entry queued) {
 }
 
 func (l *Log) mark() {
-	var m Mark
-	if l.rolesHeld != nil {
-		m.rolesHeld, m.holdsRoles = l.rolesHeld(), true
-	}
 	l.queueMu.Lock()
 	defer l.queueMu.Unlock()
+	m := Mark{lastLine: l.issued}
 	l.issued++
-	m.lastLine = l.issued - 1
 	l.enqueueLocked(queued{handler: l.handler, record: lineRecord(eventMark, l.issued, m.attrs())})
 }
 

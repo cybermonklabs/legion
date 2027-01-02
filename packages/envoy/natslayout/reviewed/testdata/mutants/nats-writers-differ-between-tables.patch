@@ -3,12 +3,12 @@
 # must fail: TestBothTablesNameTheSameWriters
 --- a/packages/envoy/natslayout/reviewed/families.json
 +++ b/packages/envoy/natslayout/reviewed/families.json
-@@ -169,7 +169,7 @@
+@@ -204,7 +204,7 @@
    },
    {
      "pattern": "notifications.envoy.deliver.>",
--    "writers": ["listener", "webhook-listener", "dispatch-listener", "edge-listener"],
-+    "writers": ["listener", "webhook-listener", "dispatch-listener"],
+-    "writers": ["dispatch-outbox"],
++    "writers": ["dispatch-outbox", "dispatch-listener"],
      "except": [],
      "class": "no-crossing",
      "writer_accounts": { "first-hold": ["CLIENTS"], "containment": ["CLIENTS"] },

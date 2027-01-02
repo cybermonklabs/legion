@@ -100,13 +100,13 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 		}
 	}
 	require.Equal(t, made, consumers, "the listing's consumers are not those that apply makes")
-	privateProjects := listed.Stores[3]
+	privateProjects := listed.Stores[2]
 	require.Equal(t, "KV_envoy_private_projects", privateProjects.Name)
 	require.Equal(t, "bucket", privateProjects.Kind)
 	require.Equal(t, "0s", privateProjects.MaxAge)
 	require.Equal(t, 3, privateProjects.Replicas)
 	require.Empty(t, privateProjects.Consumers)
-	ci := listed.Stores[4]
+	ci := listed.Stores[3]
 	require.Equal(t, "ENVOY_CI_EVENTS", ci.Name)
 	require.Equal(t, "stream", ci.Kind)
 	require.Equal(t, "72h0m0s", ci.MaxAge)
@@ -147,7 +147,7 @@ func TestTopologyListPrintsTheTableAsJSON(t *testing.T) {
 	require.Equal(t, 3, receipts.Replicas)
 	require.Equal(t, int64(303_000_000_000), receipts.MaxBytes)
 	require.Equal(t, []string{"dispatch-ci-receipts"}, receipts.Consumers)
-	require.Equal(t, "bucket", listed.Stores[0].Kind)
+	require.Equal(t, "bucket", listed.Stores[byName["KV_legion_tasks"]].Kind)
 }
 
 func TestTopologyListReservesWebhookIntakeOnlyOnOptIn(t *testing.T) {
@@ -249,10 +249,10 @@ func TestTopologyApplyRefusesGoogleAudienceWithAnyOtherCredential(t *testing.T) 
 func TestTopologyListPrintsTheCIEventsRowAtBothKindsLimit(t *testing.T) {
 	t.Parallel()
 	listed := listTopology(t)
-	ci := listed.Stores[4]
+	ci := listed.Stores[3]
 	require.Equal(t, "ENVOY_CI_EVENTS", ci.Name)
 	require.Equal(t, int64(134_836_387_840), ci.MaxBytes)
-	listed.Stores[4].MaxBytes = 106_184_048_640
+	listed.Stores[3].MaxBytes = 106_184_048_640
 	require.Equal(t, int64(31_517_573_120), listed.FileStore-reportedFileStore(listed.Stores))
 }
 
@@ -266,7 +266,7 @@ func TestTopologyListRequiresJSON(t *testing.T) {
 
 func TestTheFileStoreIsTheByteLimitsWithTheirRaftRoom(t *testing.T) {
 	t.Parallel()
-	rows := topology.Declared()[1:2]
+	rows := topology.Declared()[:1]
 	require.Equal(t, topology.MeasureStream, rows[0].Name())
 	rows[0].Stream.MaxBytes = 1<<20 + 3
 	require.Equal(t, int64(1_153_437), reconcile.FileStore(rows))

@@ -113,7 +113,7 @@ func TestAnEndedServiceIsRefusedOnEveryRoute(t *testing.T) {
 			base, token = hold.url, hold.issuer.Mint(t, hold.signer, claims)
 		case api.KeySetService:
 			token = ts.accountToken(t, daemonAccount, pod, time.Hour)
-		case api.KeySetAccount, api.KeySetEdgeListener:
+		case api.KeySetAccount:
 			token = ts.accountToken(t, dispatchAccount, pod, time.Hour)
 		default:
 			t.Fatalf("api.CallerRoutes names the class %q, which this test cannot call as", route.Class)

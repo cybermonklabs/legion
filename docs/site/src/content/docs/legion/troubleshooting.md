@@ -1789,7 +1789,8 @@ So a role sets no `user.name`, no `user.email`, none of the overlay's three temp
   The daemon counts nothing and does not relaunch it.
   The end of the line gives the reason.
   Where the listener is not reached, does not answer or answers `503`, repair the listener.
-  A `503` with the code `handover_unrecorded` is the exception to "holds no Envoy role": the claim
+  A `503` with the code `handover_unrecorded` comes from a listener of a release before this one, and it is the
+  exception to "holds no Envoy role": the claim
   stands, and only the handover of the role is not recorded yet. The next try records it.
   Where the session holds no relay subject, the line says why it could not be opened: repair what it
   names, such as the worker's NATS connection or its credential.
@@ -2871,8 +2872,8 @@ A person can end the repeated line with an edit or move that writes the issue's 
   The line announces the batch: the reads are queued after it, not done. The issue reconcile reads each issue next; where a read fails, admission owes the issue another read, which the issue reconcile makes at its retry interval.
 - **The Envoy listener published no settlement event for a head.** Check the head's CI state in Dispatch.
   The Envoy listener's logs show whether it published a settlement for that head.
-  Look in the logs of every listener pod of the machine: only the pod that held the delivery lease then
-  logged it.
+  Look in the logs of every listener pod that takes GitHub's webhook: each does this work, and any of them can
+  have published it.
   - The listener writes `checks held a head` for a head's record that it has
     not settled after 10 minutes with no event. The line names what holds the record: `running`
     names each check run that has not finished and holds the record, which a job of an earlier

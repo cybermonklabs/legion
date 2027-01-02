@@ -24,7 +24,8 @@ func (s *Store) readBucket(ctx context.Context, bucket, key string) (BucketReadi
 	return BucketReading{Key: key, Value: reading.Value, Info: reading.Info}, err
 }
 
-// ReadTransfer reuses the move tool's key and codec rather than interpreting a missing move as open.
+// ReadTransfer reads the record of session's move. A session without one gets a reading without a value, which is no
+// open move.
 func (s *Store) ReadTransfer(ctx context.Context, session string) (BucketReading, native.Transfer, error) {
 	key, err := native.TransferKey(session)
 	if err != nil {

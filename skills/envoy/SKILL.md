@@ -34,7 +34,7 @@ In an Oh My Pi `task` subagent, use `session_id` from `envoy_whoami` to give you
 If it is the parent's address, the parent receives and forwards the reply.
 If you send with `envoy_send`, the peer can use `reply_with` instead.
 To contact the parent, use `write` to its `agent://` address instead of publishing to its role.
-The listener drops a role message whose source holds that role.
+Envoy gives a role message to the role's holder, also where the holder sent it.
 
 ## Read a delivery
 
@@ -64,21 +64,21 @@ The listener drops a role message whose source holds that role.
 Read `state` and `last_seen` from `envoy_sessions`, `envoy_role_get` or a send result.
 Use those fields rather than absence from a list, a process list, a tmux pane or transcript age.
 
-| `state` | What the registry says |
+| `state` | When Envoy last heard from the session |
 | --- | --- |
-| `live` | The session registered within `ENVOY_SESSION_LIVE_WINDOW` (5 minutes by default). |
-| `unresponsive` | The session last registered before the live window but within `ENVOY_SESSION_GONE_HORIZON` (1 hour by default). Report it as `unresponsive`, not `gone`. A message reaches it when it answers again. Leave the session and its role claim in place; start no replacement. |
-| `gone` | The session last registered before the gone horizon, or the registry has no record of it. |
+| `live` | At most 5 minutes ago. A running session reports itself every 90 seconds. |
+| `unresponsive` | More than 5 minutes and at most 1 hour ago. A role's holder that Legion suspended also shows this state. Report it as `unresponsive`, not `gone`. A message reaches it when it answers again. Leave the session and its role claim in place; start no replacement. |
+| `gone` | More than 1 hour ago, or Envoy has no record of it. |
 
 Take an issue claim from a session only if it is `gone` or its `last_seen` is more than 20 minutes old.
-A lookup, publish or delivery failure does not release a role claim. The role-claim reaper releases it once its holder is `gone`.
+A lookup, publish or delivery failure does not release a role claim. A holder keeps its role until it gives the role back or another session claims it. Envoy ends the claim of a `gone` holder after 30 days at the earliest.
 
 ## Subscribe to a topic
 
 1. **Spell the topic.** `envoy_subscribe` and `envoy_unsubscribe` add `notifications.` to short topics that start with a literal namespace.
    Keep slashes in branch names.
    Read `skill://envoy/references/sources.md` before you subscribe to Slack, Ghost Wispr or WhatsApp, post to Slack, or test their routing.
-2. **Read the subscribe result.** Use `warnings` to correct spelling, `refused` for topics that the listener does not take, and `registration_error` for a registration that the session tries again.
+2. **Read the subscribe result.** Use `warnings` to correct spelling, `refused` for topics that Envoy does not take, and `registration_error` for a registration that the session tries again.
    For `no GitHub event for <owner>/<repo> in the stream's retention window`, check that the GitHub App that sends Envoy its webhooks is installed on that repository before relying on an event to wake you.
 3. **Confirm the subscription.** Check that `envoy_list` shows the intended topics.
 
@@ -104,6 +104,7 @@ Read `skill://envoy/references/check-settlement.md` before you write or review c
 - **Role holder.** Use `envoy_role_get(role=...)`.
   For a shell lookup without Envoy tools, use the command in `skill://envoy/references/roles.md`.
   Read that reference if a role claim did not follow your session after a resume, fork or restart, or if `envoy_role_set` is refused.
-- **Role message.** The listener forwards a role message to its holder alone. Do not subscribe to role topics.
+- **Role message.** Envoy stores a role message and gives it to the role's holder alone. Do not subscribe to role topics.
+  With no live holder, the message waits up to 72 hours for the holder to return or for the next one. If it ends unread, Envoy tells the session that sent it.
   Publish with `envoy_publish(topic="notifications.role.<role>", ...)`.
 - **Team message.** The team subscribes to `notifications.team.<name>.>`; any member can publish to `notifications.team.<name>.all`.

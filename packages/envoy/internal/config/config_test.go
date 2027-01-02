@@ -7,196 +7,52 @@ import (
 	"strconv"
 	"strings"
 	"testing"
-	"time"
 
-	"github.com/sjawhar/envoy/consumernames"
 	"github.com/sjawhar/envoy/fixtureenv"
-	"github.com/sjawhar/envoy/internal/bus"
 )
 
-func TestLoadReadsTheConsumerNamingMode(t *testing.T) {
-	for _, test := range []struct {
-		value   string
-		want    consumernames.Mode
-		refused bool
-	}{
-		{value: "", want: consumernames.ModeFixed},
-		{value: "fixed", want: consumernames.ModeFixed},
-		{value: "fresh", want: consumernames.ModeFresh},
-		{value: "FRESH", refused: true},
-		{value: "auto", refused: true},
-		{value: " fresh", refused: true},
-		{value: "fixed\n", refused: true},
-	} {
-		t.Run("value "+test.value, func(t *testing.T) {
-			t.Setenv("ENVOY_MACHINE_ID", "test-machine")
-			t.Setenv("NATS_URLS", "nats://127.0.0.1:4222")
-			t.Setenv(consumernames.ModeEnvVar, test.value)
-			service, err := Load(9020)
-			if test.refused {
-				if err == nil || !strings.Contains(err.Error(), consumernames.ModeEnvVar) || !strings.Contains(err.Error(), strconv.Quote(test.value)) {
-					t.Fatalf("Load with %s=%q = %v; want a refusal naming the variable and the value", consumernames.ModeEnvVar, test.value, err)
-				}
-				return
-			}
-			if err != nil || service.ConsumerNames != test.want {
-				t.Fatalf("Load with %s=%q = %q, %v; want %q", consumernames.ModeEnvVar, test.value, service.ConsumerNames, err, test.want)
-			}
-		})
-	}
-}
-
 func TestLoadHoldsTheMachineIDToItsFixedDurableName(t *testing.T) {
-	const fixedTooLong = "makes the durable name listener-<id> 256 bytes long, over NATS's 255-byte limit for a consumer name"
 	for _, test := range []struct {
-		names string
 		bytes int
 		want  string
 	}{
-		{names: "", bytes: 246},
-		{names: "fixed", bytes: 246},
-		{names: "", bytes: 247, want: fixedTooLong},
-		{names: "fixed", bytes: 247, want: fixedTooLong},
-		{names: "fresh", bytes: 246},
-		{names: "fresh", bytes: 247, want: fixedTooLong},
+		{bytes: 246},
+		{bytes: 247, want: "makes the durable name listener-<id> 256 bytes long, over NATS's 255-byte limit for a consumer name"},
 	} {
-		t.Run(fmt.Sprintf("names %q id of %d bytes", test.names, test.bytes), func(t *testing.T) {
+		t.Run(fmt.Sprintf("id of %d bytes", test.bytes), func(t *testing.T) {
 			machine := strings.Repeat("a", test.bytes)
 			t.Setenv("ENVOY_MACHINE_ID", machine)
 			t.Setenv("NATS_URLS", "nats://127.0.0.1:4222")
-			if test.names == "" {
-				fixtureenv.Unset(t, consumernames.ModeEnvVar)
-			} else {
-				t.Setenv(consumernames.ModeEnvVar, test.names)
-			}
 			service, err := Load(9020)
 			if test.want == "" {
 				if err != nil || service.MachineID != machine {
-					t.Fatalf("Load with an id of %d bytes and %s=%q = %q, %v; want it started", test.bytes, consumernames.ModeEnvVar, test.names, service.MachineID, err)
+					t.Fatalf("Load with an id of %d bytes = %q, %v; want it started", test.bytes, service.MachineID, err)
 				}
 				return
 			}
 			if want := fmt.Sprintf("ENVOY_MACHINE_ID %q %s", machine, test.want); err == nil || err.Error() != want {
-				t.Fatalf("Load with an id of %d bytes and %s=%q = %v; want %q", test.bytes, consumernames.ModeEnvVar, test.names, err, want)
+				t.Fatalf("Load with an id of %d bytes = %v; want %q", test.bytes, err, want)
 			}
 		})
 	}
 }
 
 func TestProtectedConsumerListenerRefusesAReservedDurable(t *testing.T) {
-	for _, mode := range []string{"fixed", "fresh"} {
-		for _, id := range []string{"ci-repairs", "ci repairs", "ci-repairs-b"} {
-			t.Run(mode+"/"+id, func(t *testing.T) {
-				settings := map[string]string{
-					"ENVOY_MACHINE_ID": id, "NATS_URLS": "nats://127.0.0.1:4222", consumernames.ModeEnvVar: mode,
-				}
-				cfg, err := LoadFrom(9020, func(key string) (string, bool) {
-					value, ok := settings[key]
-					return value, ok
-				})
-				if id == "ci-repairs-b" {
-					if err != nil || cfg.MachineID != id {
-						t.Fatalf("a distinct durable was refused: %v", err)
-					}
-					return
-				}
-				if err == nil || !strings.Contains(err.Error(), "ENVOY_MACHINE_ID") || !strings.Contains(err.Error(), "listener-ci-repairs") {
-					t.Fatalf("a reserved durable was accepted or its refusal named neither setting nor durable: %v", err)
-				}
+	for _, id := range []string{"ci-repairs", "ci repairs", "ci-repairs-b"} {
+		t.Run(id, func(t *testing.T) {
+			settings := map[string]string{"ENVOY_MACHINE_ID": id, "NATS_URLS": "nats://127.0.0.1:4222"}
+			cfg, err := LoadFrom(9020, func(key string) (string, bool) {
+				value, ok := settings[key]
+				return value, ok
 			})
-		}
-	}
-}
-
-func TestLoadReadsTheListenerRole(t *testing.T) {
-	for _, test := range []struct {
-		role, names, maxAge string
-		host                bool
-		refused             []string
-	}{
-		{role: "", host: false},
-		{role: "host", host: true},
-		{role: "host", names: "fixed", host: true},
-		{role: "", names: "fresh", host: false},
-		{role: "", maxAge: "24h", host: false},
-		{role: "Host", refused: []string{"ENVOY_LISTENER_ROLE", `"Host"`}},
-		{role: "hub", refused: []string{"ENVOY_LISTENER_ROLE", `"hub"`}},
-		{role: " host", refused: []string{"ENVOY_LISTENER_ROLE", `" host"`}},
-		{role: "host\n", refused: []string{"ENVOY_LISTENER_ROLE", `"host\n"`}},
-		{role: " ", refused: []string{"ENVOY_LISTENER_ROLE", `" "`}},
-		{role: "host", names: "fresh", refused: []string{"ENVOY_LISTENER_ROLE=host", consumernames.ModeEnvVar + "=fresh"}},
-		{role: "host", maxAge: "24h", refused: []string{"ENVOY_LISTENER_ROLE=host", bus.SessionMaxAgeEnvVar + "=24h"}},
-	} {
-		t.Run(fmt.Sprintf("role %q names %q max age %q", test.role, test.names, test.maxAge), func(t *testing.T) {
-			t.Setenv("ENVOY_MACHINE_ID", "test-machine")
-			t.Setenv("NATS_URLS", "nats://127.0.0.1:4222")
-			t.Setenv("ENVOY_LISTENER_ROLE", test.role)
-			t.Setenv(consumernames.ModeEnvVar, test.names)
-			t.Setenv(bus.SessionMaxAgeEnvVar, test.maxAge)
-			service, err := Load(9020)
-			if test.refused != nil {
-				if err == nil {
-					t.Fatalf("Load = %+v; want a refusal naming %v", service, test.refused)
-				}
-				for _, part := range test.refused {
-					if !strings.Contains(err.Error(), part) {
-						t.Fatalf("Load's refusal %q does not name %s", err, part)
-					}
+			if id == "ci-repairs-b" {
+				if err != nil || cfg.MachineID != id {
+					t.Fatalf("a distinct durable was refused: %v", err)
 				}
 				return
 			}
-			if err != nil || service.HostListener != test.host {
-				t.Fatalf("Load = host listener %v, %v; want %v", service.HostListener, err, test.host)
-			}
-		})
-	}
-}
-
-// ENVOY_NO_SESSION_CONSUMER_GRANT says the listener's NATS user holds no session-consumer grant:
-// true is that, unset, empty and false are not, and any other value refuses the start, naming the
-// variable and the value, since a misspelt true would leave the listener sending refused calls.
-// That user holds no read of the selection bucket either, so the listener runs fixed names for good:
-// the fresh naming mode is refused beside the setting, naming both variables, as beside a host's
-// listener (Service.NoSelectionRead). An edge listener's grant (natsgrant.Edge) holds the calls the
-// setting says its user does not, so edge mode is refused beside it, naming both variables.
-func TestLoadReadsTheNoSessionConsumerGrantSetting(t *testing.T) {
-	for _, test := range []struct {
-		value, names, edge string
-		set                bool
-		refused            []string
-	}{
-		{value: ""},
-		{value: "false"},
-		{value: "true", set: true},
-		{value: "true", names: "fixed", set: true},
-		{value: "", names: "fresh"},
-		{value: "false", edge: "PRIV"},
-		{value: "True", refused: []string{"ENVOY_NO_SESSION_CONSUMER_GRANT", `"True"`}},
-		{value: "1", refused: []string{"ENVOY_NO_SESSION_CONSUMER_GRANT", `"1"`}},
-		{value: " true", refused: []string{"ENVOY_NO_SESSION_CONSUMER_GRANT", `" true"`}},
-		{value: "true", names: "fresh", refused: []string{"ENVOY_NO_SESSION_CONSUMER_GRANT=true", consumernames.ModeEnvVar + "=fresh"}},
-		{value: "true", edge: "PRIV", refused: []string{"ENVOY_NO_SESSION_CONSUMER_GRANT=true", EdgeProjectsEnvVar + "=PRIV"}},
-	} {
-		t.Run(fmt.Sprintf("%q names %q edge %q", test.value, test.names, test.edge), func(t *testing.T) {
-			t.Setenv("ENVOY_MACHINE_ID", "test-machine")
-			t.Setenv("NATS_URLS", "nats://127.0.0.1:4222")
-			t.Setenv("ENVOY_NO_SESSION_CONSUMER_GRANT", test.value)
-			t.Setenv(consumernames.ModeEnvVar, test.names)
-			t.Setenv(EdgeProjectsEnvVar, test.edge)
-			service, err := Load(9020)
-			if test.refused != nil {
-				if err == nil {
-					t.Fatalf("Load = %+v; want a refusal naming %v", service, test.refused)
-				}
-				for _, part := range test.refused {
-					if !strings.Contains(err.Error(), part) {
-						t.Fatalf("Load's refusal %q does not name %s", err, part)
-					}
-				}
-				return
-			}
-			if err != nil || service.NoSessionConsumerGrant != test.set {
-				t.Fatalf("Load = no session-consumer grant %v, %v; want %v", service.NoSessionConsumerGrant, err, test.set)
+			if err == nil || !strings.Contains(err.Error(), "ENVOY_MACHINE_ID") || !strings.Contains(err.Error(), "listener-ci-repairs") {
+				t.Fatalf("a reserved durable was accepted or its refusal named neither setting nor durable: %v", err)
 			}
 		})
 	}
@@ -313,7 +169,7 @@ func loadWith(t *testing.T, values map[string]string) (Service, error) {
 	t.Helper()
 	t.Setenv("ENVOY_MACHINE_ID", "test-machine")
 	t.Setenv("NATS_URLS", "nats://127.0.0.1:4222")
-	for _, name := range []string{"ENVOY_NATS_REPLICAS", "ENVOY_STREAM_MAX_BYTES", "ENVOY_SESSION_MAX_AGE", "ENVOY_NOTIFICATIONS_RETENTION", ProfilePortEnvVar, RelayLogEnvVar, "ENVOY_LISTEN_HOST"} {
+	for _, name := range []string{"ENVOY_NATS_REPLICAS", "ENVOY_STREAM_MAX_BYTES", "ENVOY_NOTIFICATIONS_RETENTION", ProfilePortEnvVar, "ENVOY_LISTEN_HOST"} {
 		if value, ok := values[name]; ok {
 			t.Setenv(name, value)
 		} else {
@@ -323,19 +179,18 @@ func loadWith(t *testing.T, values map[string]string) (Service, error) {
 	return Load(9020)
 }
 
-func TestLoadReadsTheReplicaCountTheStreamByteLimitAndTheSessionMaxAge(t *testing.T) {
+func TestLoadReadsTheReplicaCountAndTheStreamByteLimit(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		values   map[string]string
 		replicas int
 		maxBytes int64
-		maxAge   time.Duration
 	}{
-		{"unset", nil, 1, 0, 0},
+		{"unset", nil, 1, 0},
 		{
-			"three with a limit and an age",
-			map[string]string{"ENVOY_NATS_REPLICAS": " 3 ", "ENVOY_STREAM_MAX_BYTES": "10737418240", "ENVOY_SESSION_MAX_AGE": "90m"},
-			3, 10 << 30, 90 * time.Minute,
+			"three with a limit",
+			map[string]string{"ENVOY_NATS_REPLICAS": " 3 ", "ENVOY_STREAM_MAX_BYTES": "10737418240"},
+			3, 10 << 30,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -343,9 +198,9 @@ func TestLoadReadsTheReplicaCountTheStreamByteLimitAndTheSessionMaxAge(t *testin
 			if err != nil {
 				t.Fatalf("Load: %v", err)
 			}
-			if service.NATSReplicas != tc.replicas || service.StreamMaxBytes != tc.maxBytes || service.SessionMaxAge != tc.maxAge {
-				t.Fatalf("NATSReplicas = %d, StreamMaxBytes = %d and SessionMaxAge = %s; want %d, %d and %s",
-					service.NATSReplicas, service.StreamMaxBytes, service.SessionMaxAge, tc.replicas, tc.maxBytes, tc.maxAge)
+			if service.NATSReplicas != tc.replicas || service.StreamMaxBytes != tc.maxBytes {
+				t.Fatalf("NATSReplicas = %d and StreamMaxBytes = %d; want %d and %d",
+					service.NATSReplicas, service.StreamMaxBytes, tc.replicas, tc.maxBytes)
 			}
 		})
 	}
@@ -378,13 +233,12 @@ func TestLoadReadsTheProfilePortOnTheListenHost(t *testing.T) {
 	}
 }
 
-func TestLoadFromUsesItsOwnProfilePortAndRelayLogSettings(t *testing.T) {
+func TestLoadFromUsesItsOwnProfilePort(t *testing.T) {
 	t.Parallel()
 	settings := map[string]string{
 		"ENVOY_MACHINE_ID": "test-machine",
 		"NATS_URLS":        "nats://127.0.0.1:4222",
 		ProfilePortEnvVar:  "4321",
-		RelayLogEnvVar:     "1",
 	}
 	service, err := LoadFrom(9020, func(key string) (string, bool) {
 		value, ok := settings[key]
@@ -393,8 +247,8 @@ func TestLoadFromUsesItsOwnProfilePortAndRelayLogSettings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if service.ProfileAddress != "127.0.0.1:4321" || !service.RelayLog {
-		t.Fatalf("LoadFrom profile address %q, relay log %t; want 127.0.0.1:4321 and true", service.ProfileAddress, service.RelayLog)
+	if service.ProfileAddress != "127.0.0.1:4321" {
+		t.Fatalf("LoadFrom profile address %q; want 127.0.0.1:4321", service.ProfileAddress)
 	}
 }
 
@@ -425,7 +279,6 @@ func TestLoadRefusesASettingItsParserRefuses(t *testing.T) {
 	for _, tc := range []struct{ name, value string }{
 		{"ENVOY_NATS_REPLICAS", "6"},
 		{"ENVOY_STREAM_MAX_BYTES", "10GB"},
-		{"ENVOY_SESSION_MAX_AGE", "90"},
 		{ProfilePortEnvVar, "65536"},
 		{ProfilePortEnvVar, "-1"},
 		{ProfilePortEnvVar, "not-a-port"},
@@ -437,84 +290,6 @@ func TestLoadRefusesASettingItsParserRefuses(t *testing.T) {
 				t.Fatalf("Load error = %v, want a refusal naming %s and %q", err, tc.name, tc.value)
 			}
 		})
-	}
-}
-
-// ENVOY_RELAY_LOG is 1 for the relay log records and unset, empty or 0 for none, the default; any
-// other value refuses the start, naming the variable and the value.
-func TestARelayLogSettingOutsideItsValuesRefusesStart(t *testing.T) {
-	// Not parallel: loadWith changes the process environment with t.Setenv.
-	for _, tc := range []struct {
-		name   string
-		values map[string]string
-		want   bool
-	}{
-		{"unset", nil, false},
-		{"empty", map[string]string{RelayLogEnvVar: ""}, false},
-		{"off", map[string]string{RelayLogEnvVar: "0"}, false},
-		{"on", map[string]string{RelayLogEnvVar: " 1 "}, true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			service, err := loadWith(t, tc.values)
-			if err != nil || service.RelayLog != tc.want {
-				t.Fatalf("Load = RelayLog %t, error %v; want %t and no error", service.RelayLog, err, tc.want)
-			}
-		})
-	}
-	for _, value := range []string{"true", "yes", "on", "2", "-1", "01", "1,0"} {
-		t.Run(RelayLogEnvVar+"="+value, func(t *testing.T) {
-			_, err := loadWith(t, map[string]string{RelayLogEnvVar: value})
-			if want := fmt.Sprintf("invalid %s %q", RelayLogEnvVar, value); err == nil || !strings.Contains(err.Error(), want) {
-				t.Fatalf("Load error = %v, want a refusal naming %s and %q", err, RelayLogEnvVar, value)
-			}
-		})
-	}
-}
-
-func TestEdgeProjectsAreReadSortedAndRefusedNamingTheVariable(t *testing.T) {
-	t.Setenv("ENVOY_MACHINE_ID", "test-machine")
-	t.Setenv("NATS_URLS", "nats://127.0.0.1:4222")
-	load := func(value string) (Service, error) {
-		t.Setenv("ENVOY_EDGE_PROJECTS", value)
-		return Load(9020)
-	}
-	for _, tc := range []struct {
-		value string
-		want  []string
-	}{
-		{"", nil},
-		{"PRIV", []string{"PRIV"}},
-		{"PRIV, INFRA", []string{"INFRA", "PRIV"}},
-		{"OEDGE PRIV", []string{"OEDGE", "PRIV"}},
-	} {
-		service, err := load(tc.value)
-		if err != nil || !slices.Equal(service.EdgeProjects, tc.want) {
-			t.Errorf("ENVOY_EDGE_PROJECTS=%q: EdgeProjects %q, error %v; want %q", tc.value, service.EdgeProjects, err, tc.want)
-		}
-	}
-	for _, value := range []string{"priv", "PRIV,PRIV", "PRIV,_", "P"} {
-		if _, err := load(value); err == nil || !strings.Contains(err.Error(), "ENVOY_EDGE_PROJECTS") {
-			t.Errorf("ENVOY_EDGE_PROJECTS=%q: error %v, want a refusal naming ENVOY_EDGE_PROJECTS", value, err)
-		}
-	}
-	fixtureenv.Unset(t, "ENVOY_EDGE_PROJECTS")
-	if service, err := Load(9020); err != nil || service.EdgeProjects != nil {
-		t.Errorf("ENVOY_EDGE_PROJECTS unset: EdgeProjects %q, error %v; want none", service.EdgeProjects, err)
-	}
-}
-
-func TestAnEdgeProjectsValueNamingNoProjectIsRefused(t *testing.T) {
-	t.Setenv("ENVOY_MACHINE_ID", "test-machine")
-	t.Setenv("NATS_URLS", "nats://127.0.0.1:4222")
-	for _, value := range []string{",", " , ", ",,", "  "} {
-		t.Setenv("ENVOY_EDGE_PROJECTS", value)
-		if service, err := Load(9020); err == nil || !strings.Contains(err.Error(), "ENVOY_EDGE_PROJECTS") {
-			t.Errorf("ENVOY_EDGE_PROJECTS=%q: EdgeProjects %q, error %v; want a refusal naming ENVOY_EDGE_PROJECTS", value, service.EdgeProjects, err)
-		}
-	}
-	t.Setenv("ENVOY_EDGE_PROJECTS", "")
-	if service, err := Load(9020); err != nil || service.EdgeProjects != nil {
-		t.Errorf("ENVOY_EDGE_PROJECTS empty: EdgeProjects %q, error %v; want none and no error", service.EdgeProjects, err)
 	}
 }
 
@@ -532,18 +307,5 @@ func TestHostName(t *testing.T) {
 		if got := HostName(in); got != want {
 			t.Errorf("HostName(%q) = %q, want %q", in, got, want)
 		}
-	}
-}
-
-func TestEdgeProjectsRefuseMoreKeysThanATokenCarries(t *testing.T) {
-	keys := []string{"AA", "AB", "AC", "AD", "AE", "AF", "AG", "AH", "AI", "AJ", "AK", "AL", "AM", "AN", "AO", "AP", "AQ"}
-	t.Setenv(EdgeProjectsEnvVar, strings.Join(keys, ","))
-	if _, err := loadWith(t, nil); err == nil || !strings.Contains(err.Error(), EdgeProjectsEnvVar) {
-		t.Fatalf("seventeen keys: error %v, want a refusal naming %s", err, EdgeProjectsEnvVar)
-	}
-	t.Setenv(EdgeProjectsEnvVar, strings.Join(keys[:16], ","))
-	service, err := loadWith(t, nil)
-	if err != nil || len(service.EdgeProjects) != 16 {
-		t.Fatalf("sixteen keys: EdgeProjects %q, error %v; want all sixteen", service.EdgeProjects, err)
 	}
 }

@@ -375,8 +375,6 @@ func TestJudge(t *testing.T) {
 		{name: "channel-list-unread", reader: full("INFRA"), list: unlisted, copied: slack, want: NotNow},
 		{name: "channel-list-partial", reader: full("INFRA"), list: partial, copied: slack, want: NotNow},
 		{name: "channel-list-absent", reader: full("INFRA"), list: absent, copied: slack, want: NotNow},
-		{name: "channel-list-unread-no-token", reader: withoutToken(), list: unlisted, copied: slack, want: NotNow},
-		{name: "channel-list-absent-no-token", reader: withoutToken(), list: absent, copied: slack, want: NotNow},
 		{name: "channel-in-the-rights-list-absent", reader: full("INFRA"), list: absent, copied: of(slack, "INFRA"), want: NotNow},
 		{name: "slack-origin-on-own-subject-list-absent", reader: full("INFRA"), list: absent, copied: from(slackLane, sent), want: NotNow},
 		{name: "slack-topic-on-own-subject", reader: full("INFRA"), list: listed, copied: about(slackLane), want: Whole},
@@ -521,107 +519,6 @@ func TestJudge(t *testing.T) {
 	}
 }
 
-func TestAWakeForSlackWaitsForNoList(t *testing.T) {
-	t.Parallel()
-	slack := plain(t, slackLane, "slack")
-	listed, partial := PrivateList{State: ListWhole, Projects: []string{"PRIV"}}, PrivateList{State: ListPartial}
-	for _, row := range []struct {
-		name   string
-		list   PrivateList
-		copied Copy
-		want   Answer
-	}{
-		{"list-unread", PrivateList{}, slack, Whole},
-		{"list-partial", partial, slack, Whole},
-		{"list-absent", PrivateList{State: ListAbsent}, slack, Whole},
-		{"listed", listed, slack, Whole},
-		{"of-a-private-project", listed, of(slack, "PRIV"), Withheld},
-		{"of-another-project-list-unread", PrivateList{}, of(slack, "PUB"), NotNow},
-		{"no-slack-of-another-project-list-unread", PrivateList{}, issueCopy(t, "PUB", "issue.updated", `{}`), NotNow},
-		{"a-refused-frame", listed, Copy{ProjectsKnown: true}, Withheld},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			if got, _ := JudgeWake(full("INFRA"), row.list, row.copied); got != row.want {
-				t.Errorf("answer %d, want %d", got, row.want)
-			}
-		})
-	}
-}
-
-func TestAWakeHasTheAnswerOfItsCopy(t *testing.T) {
-	t.Parallel()
-	listed, allPublic := PrivateList{State: ListWhole, Projects: []string{"PRIV"}}, PrivateList{State: ListWhole}
-	uncuttable, record := issueCopy(t, "INFRA", "issue.updated", `{"x":1,"X":2}`), recordCopy(t, planOfPriv, `{}`)
-	for _, row := range []struct {
-		name   string
-		reader Reader
-		list   PrivateList
-		copied Copy
-		want   Answer
-		err    error
-	}{
-		{"uncuttable-list-unread", full("INFRA"), PrivateList{}, uncuttable, NotNow, roleframe.ErrAmbiguousKey},
-		{"uncuttable-private-project", full("INFRA"), listed, uncuttable, Withheld, roleframe.ErrAmbiguousKey},
-		{"uncuttable-no-project-private", full("INFRA"), allPublic, uncuttable, Whole, nil},
-		{"private-name-outside-the-list", full("INFRA"), allPublic, record, Withheld, nil},
-		{"private-name-in-the-rights", full("INFRA", "PRIV"), allPublic, record, Whole, nil},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			got, err := JudgeWake(row.reader, row.list, row.copied)
-			if got != row.want || !errors.Is(err, row.err) {
-				t.Errorf("answer %d, error %v, want %d, %v", got, err, row.want, row.err)
-			}
-			if copied := Judge(row.reader, row.list, row.copied); got != copied.Answer || !errors.Is(err, copied.Err) {
-				t.Errorf("answer %d, error %v; the copy has %d, %v", got, err, copied.Answer, copied.Err)
-			}
-		})
-	}
-}
-
-func TestALegionDaemonGetsAMessageWholeOrNotAtAll(t *testing.T) {
-	t.Parallel()
-	listed, allPublic := PrivateList{State: ListWhole, Projects: []string{"PRIV"}}, PrivateList{State: ListWhole}
-	const mention = `{"blocked_by":["PRIV-2"]}`
-	checked := func(of string) Copy {
-		return issueCopy(t, "INFRA", "check.state_changed", `{"roles":["tester"],"results":["r-1"]`+of+`}`)
-	}
-	for _, row := range []struct {
-		name   string
-		list   PrivateList
-		copied Copy
-		want   Answer
-		err    error
-	}{
-		{"public-project", listed, issueCopy(t, "PUB", "issue.updated", `{}`), Whole, nil},
-		{"public-project-list-unread", PrivateList{}, issueCopy(t, "PUB", "issue.updated", `{}`), NotNow, nil},
-		{"private-project", listed, issueCopy(t, "PRIV", "issue.updated", `{}`), Withheld, nil},
-		{"mention-of-a-private-project", listed, issueCopy(t, "INFRA", "issue.updated", mention), Withheld, nil},
-		{"mention-no-project-private", allPublic, issueCopy(t, "INFRA", "issue.updated", mention), Whole, nil},
-		{"mention-list-unread", PrivateList{}, issueCopy(t, "INFRA", "issue.updated", mention), NotNow, nil},
-		{"another-session", listed, issueCopy(t, "INFRA", "comment.created", `{"id":"c1","body":"one","ask_sessions":["`+other+`"]}`), Whole, nil},
-		{"for-the-servers-alone", listed, issueCopy(t, "INFRA", "issue.updated", `{"references_changed":[{"kind":"issue","id":"PUB-2","project":"PUB"}]}`), Whole, nil},
-		{"result-of-a-public-project", listed, checked(`,"result_sources":[{"project":"PUB","role":"tester"}]`), Whole, nil},
-		{"result-of-a-private-project", listed, checked(`,"result_sources":[{"project":"PRIV","role":"tester"}]`), Withheld, nil},
-		{"result-that-names-no-project", listed, checked(""), Whole, nil},
-		{"slack", listed, plain(t, slackLane, "slack"), Whole, nil},
-		{"slack-list-absent", PrivateList{State: ListAbsent}, plain(t, slackLane, "slack"), NotNow, nil},
-		{"private-name", allPublic, recordCopy(t, planOfPriv, `{}`), Withheld, nil},
-		{"text-that-cannot-be-cut", listed, issueCopy(t, "INFRA", "issue.updated", `{"x":1,"X":2}`), Withheld, roleframe.ErrAmbiguousKey},
-		{"a-refused-frame", allPublic, Copy{}, Withheld, Refusal(copyrules.ForgedTopic)},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			copied := row.copied
-			copied.ProjectsKnown = true
-			if got, err := JudgeHandOff(reads, row.list, copied); got != row.want || !errors.Is(err, row.err) {
-				t.Errorf("answer %d, error %v, want %d, %v", got, err, row.want, row.err)
-			}
-		})
-	}
-}
-
 func TestRecordedVisibility(t *testing.T) {
 	t.Parallel()
 	listed := PrivateList{State: ListWhole, Projects: []string{"PRIV"}}
@@ -642,8 +539,6 @@ func TestRecordedVisibility(t *testing.T) {
 		{"slack-list-unread", full("INFRA"), PrivateList{}, RecordedFacts{OriginFamily: SlackOrigin}, NotNow, nil},
 		{"slack-list-partial", full("INFRA"), partial, RecordedFacts{OriginFamily: SlackOrigin}, NotNow, nil},
 		{"slack-list-absent", full("INFRA"), absent, RecordedFacts{OriginFamily: SlackOrigin}, NotNow, nil},
-		{"slack-list-unread-no-token", withoutToken(), PrivateList{}, RecordedFacts{OriginFamily: SlackOrigin}, NotNow, nil},
-		{"slack-list-absent-no-token", withoutToken(), absent, RecordedFacts{OriginFamily: SlackOrigin}, NotNow, nil},
 		{"slack", full("INFRA"), listed, RecordedFacts{OriginFamily: SlackOrigin}, Whole, nil},
 		{"origin-not-recorded-list-unread", full("INFRA"), PrivateList{}, RecordedFacts{}, NotNow, nil},
 		{"origin-not-recorded-list-absent", full("INFRA"), absent, RecordedFacts{}, NotNow, nil},
@@ -1002,11 +897,6 @@ func TestADirectMessageReachesOnlyAnAgentThatSeesEachProjectThatProtectsIt(t *te
 				want := row.want
 				if want == Cut {
 					want = Whole
-				}
-				if row.protected == broken || strings.Contains(row.protected, "login:") {
-					if answer, err := JudgeHandOff(reads, row.list, copied); answer != Withheld || !errors.Is(err, row.err) {
-						t.Errorf("a daemon in the session's place gets answer %d, error %v, want %d, %v", answer, err, Withheld, row.err)
-					}
 				}
 				if recorded, err := JudgeRecorded(row.reader, row.list, facts); recorded != want || !errors.Is(err, row.err) {
 					t.Errorf("the record %+v gives answer %d, error %v, want %d, %v", facts, recorded, err, want, row.err)

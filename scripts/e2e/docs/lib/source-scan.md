@@ -99,7 +99,6 @@ A word of a settings channel goes to the service's environment alone, so the rea
 | `exec_with_env K=V… -- COMMAND…` | each word before `--` is exported | `exec_with_env` in `packages/envoy/scripts/lib/exec-env.sh`, the export in `exec_with_env_into` |
 | `start_held` and `start_kept NAME … --setting K=V… -- COMMAND…` | the word after each `--setting` before `--` is exported | `start_held` and `start_kept` in `lib/rig.sh`, through `_held_exec` and `exec_with_env` |
 | `setting_flags K=V…` | each word becomes a `--setting` value of the array `setting_flags` | `setting_flags` in `lib/rig.sh` |
-| `isolated_exec KEEP K=V… -- COMMAND…` | each word before `--` is exported | `isolated_exec` in `envoy-session-delivery.sh` |
 | `isolated K=V… -- COMMAND…` | each word before `--` is exported | `isolated` in `nats-callout-sessions.sh` |
 
 A command is a settings channel only when the scan finds exactly one definition of its name, in the file the table cites.

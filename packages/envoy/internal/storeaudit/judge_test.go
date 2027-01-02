@@ -496,7 +496,7 @@ func TestARunIsAccepted(t *testing.T) {
 		{"a store that it goes on without", without("KV_a", 2, 1, 2), nil},
 		{"a store that it goes on without, and names and asks for once in a minute", without("KV_a", 1, 0, 1).watchedFor(time.Minute), nil},
 		{"a store that it goes on without and never names", without("KV_a", 0, 0, 1), []string{"KV_a"}},
-		{"a copied bucket named once, before the serving point", without("KV_"+bus.KnownSessionBucket, 1, 0, 2), nil},
+		{"a copied bucket named once, before the serving point", without("KV_"+bus.CIStateBucket, 1, 0, 2), nil},
 		{"a stop before the serving point", without("ENVOY_CI_EVENTS", 1, 0, 1).but(ended), nil},
 		{"a stop after the serving point", without("ENVOY_NOTIFICATIONS", 1, 0, 1).but(func(got *record) { last(got).Exited, got.Events = true, nil }), nil},
 		{"a wait for a store that may hold up a start", without("KV_envoy_sessions", 1, 0, 2).but(waited), nil},
@@ -518,7 +518,7 @@ func TestARunIsAccepted(t *testing.T) {
 
 func TestALineNamesAMissingStoreOnlyWithItsMakersRepair(t *testing.T) {
 	t.Parallel()
-	const row, made, copied = "KV_envoy_merge_state", "KV_legion_agents", "KV_envoy_known_sessions"
+	const row, made, copied = "KV_envoy_merge_state", "KV_legion_agents", "KV_envoy_ci_state"
 	line := func(message string) string {
 		return `{"time":"2026-12-25T02:31:51.1Z","level":"WARN","msg":"a pass failed","error":"` + message + `"}`
 	}
@@ -529,7 +529,7 @@ func TestALineNamesAMissingStoreOnlyWithItsMakersRepair(t *testing.T) {
 		{"a store of the table", line(bus.MissingStore(row, true, false, errors.New("nats: bucket not found")).Error()), []string{row}},
 		{"a store of the session listener that the process makes too", line(bus.MissingStore(made, true, true, nil).Error()), []string{made}},
 		{"a copied bucket", line(bus.MissingStore(copied, true, false, nil).Error()), []string{copied}},
-		{"copied buckets that the listener lists", "level=WARN msg=\"listener KV bucket is missing\" buckets=\"[envoy_known_sessions envoy_roles]\" repair=\"make it with `envoy-infra buckets create`\"", []string{copied, "KV_envoy_roles"}},
+		{"a copied bucket that the listener waits for", "level=ERROR msg=\"listener KV bucket is missing\" bucket=envoy_ci_state action=\"make it with `envoy-infra buckets create`\"", []string{copied}},
 		{"a store with no repair", line(made + " is missing, and " + bus.ErrStreamNotMade.Error()), nil},
 		{"a store and its repair in other words", line(made + " is missing: " + bus.MissingStoreRepair(made).String()), []string{made}},
 		{"another maker's repair", line(strings.ReplaceAll(bus.MissingStore(made, true, false, nil).Error(), made, row)), nil},

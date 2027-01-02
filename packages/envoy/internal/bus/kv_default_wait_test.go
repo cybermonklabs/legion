@@ -12,13 +12,12 @@ import (
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
-	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 func TestABucketWriteWithNoDeadlineThatIsNeverAnsweredEndsAtTheClientsRequestWait(t *testing.T) {
 	t.Parallel()
-	const sessionID = "ses_write_never_answered"
+	const key = "ses_write_never_answered"
 	for _, row := range []struct {
 		name    string
 		options []bus.ConnectOption
@@ -29,7 +28,7 @@ func TestABucketWriteWithNoDeadlineThatIsNeverAnsweredEndsAtTheClientsRequestWai
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			sessions, client, relay := sessionRegistryThroughRelay(t, sessionID, row.options...)
+			client, relay := sessionBucketThroughRelay(t, key, row.options...)
 			kv, err := bus.OpenKeyValue(t.Context(), client.Conn, client.JS(), bus.SessionBucket)
 			if err != nil {
 				t.Fatalf("open the session bucket on the client: %v", err)
@@ -41,7 +40,7 @@ func TestABucketWriteWithNoDeadlineThatIsNeverAnsweredEndsAtTheClientsRequestWai
 				return
 			}
 			relay.Arm(1)
-			_, err = sessions.PutWithin(context.Background(), sessionID, session.SessionEntry{MachineID: "test-machine", Dir: "/test/" + sessionID}, nil)
+			_, err = kv.PutWithin(context.Background(), key, []byte("{}"))
 			if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, nats.ErrTimeout) {
 				t.Fatalf("an unanswered write returned %v, want its deadline error", err)
 			}
@@ -52,18 +51,16 @@ func TestABucketWriteWithNoDeadlineThatIsNeverAnsweredEndsAtTheClientsRequestWai
 	}
 }
 
-func sessionRegistryThroughRelay(t *testing.T, sessionID string, options ...bus.ConnectOption) (*session.SessionRegistry, *bus.Client, *testnats.UnansweredRelay) {
+func sessionBucketThroughRelay(t *testing.T, key string, options ...bus.ConnectOption) (*bus.Client, *testnats.UnansweredRelay) {
 	t.Helper()
-	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$KV."+bus.SessionBucket+"."+sessionID)
+	relay := testnats.StartUnansweredRelayOn(t, testnats.URL(t), "$KV."+bus.SessionBucket+"."+key)
 	client, err := bus.Connect([]string{relay.URL()}, options...)
 	if err != nil {
 		t.Fatalf("connect through the relay: %v", err)
 	}
 	t.Cleanup(client.Close)
-	sessions, err := session.OpenSessionRegistry(t.Context(), bustest.Fixture(client.Conn), session.WithSessionReplicas(1))
-	if err != nil {
-		t.Fatalf("open the session registry: %v", err)
+	if _, err := bus.EnsureKeyValue(t.Context(), bustest.Fixture(client.Conn), client.JS(), &nats.KeyValueConfig{Bucket: bus.SessionBucket}); err != nil {
+		t.Fatalf("make the session bucket: %v", err)
 	}
-	t.Cleanup(sessions.StopWatch)
-	return sessions, client, relay
+	return client, relay
 }

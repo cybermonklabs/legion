@@ -3,12 +3,8 @@ package legionagents
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 
-	"github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/listenerwire"
 )
 
@@ -46,25 +42,4 @@ func (s *Store) PutProject(ctx context.Context, project string, record Project) 
 		return Project{}, fmt.Errorf("write legion project key %s: %w", projectKey(project), err)
 	}
 	return record, nil
-}
-
-func (s *Store) Project(ctx context.Context, project string) (record Project, found bool, err error) {
-	if err := ValidateProject(project); err != nil {
-		return Project{}, false, err
-	}
-	if err := ctx.Err(); err != nil {
-		return Project{}, false, err
-	}
-	stored, err := s.bucket().Get(projectKey(project))
-	eventline.APIError("Store.Project", "DIRECT.GET", err)
-	if errors.Is(err, nats.ErrKeyNotFound) {
-		return Project{}, false, nil
-	}
-	if err != nil {
-		return Project{}, false, fmt.Errorf("read legion project %s: %w", project, err)
-	}
-	if err := json.Unmarshal(stored.Value(), &record); err != nil {
-		return Project{}, false, fmt.Errorf("%w: legion project %s: %w", ErrMalformedRecord, project, err)
-	}
-	return record, true, nil
 }

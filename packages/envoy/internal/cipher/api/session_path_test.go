@@ -3,6 +3,7 @@ package api_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -16,11 +17,9 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
-	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
-	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
 	"github.com/sjawhar/envoy/internal/cipher/identity/kubernetes"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
@@ -29,26 +28,26 @@ import (
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/testpool"
 )
 
 const (
-	pathMoverAccount = "system:serviceaccount:example-ns:example-session-move"
-	pathSession      = "ses_Example-Session"
-	pathRoute        = "/v1/nats/sessions/" + pathSession + "/path"
-	pathListRoute    = "/v1/nats/sessions?changed_since=2026-01-02T03:04:05Z"
-	pathTransfer     = "0123456789abcdef0123456789abcdef"
-	pathLink         = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
-	pathAfter        = "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100"
-	pathMove         = `{"transfer":"` + pathTransfer + `","from":"legacy","to":"native","after":"` + pathAfter + `"}`
-	pathNewLink      = `{"from":"any","to":"native","after":"` + pathAfter + `"}`
-	pathStep         = `{"from":"none","to":"legacy"}`
-	pathRestore      = `{"from":"any","to":"native","transfer":"` + pathTransfer + `","place":7}`
+	pathSession   = "ses_Example-Session"
+	pathRoute     = "/v1/nats/sessions/" + pathSession + "/path"
+	pathListRoute = "/v1/nats/sessions?changed_since=2026-01-02T03:04:05Z"
+	pathTransfer  = "0123456789abcdef0123456789abcdef"
+	pathLink      = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+	pathAfter     = "ffeeddccbbaa99887766554433221100ffeeddccbbaa99887766554433221100"
+	pathMove      = `{"transfer":"` + pathTransfer + `","from":"legacy","to":"native","after":"` + pathAfter + `"}`
+	pathNewLink   = `{"from":"any","to":"native","after":"` + pathAfter + `"}`
+	pathStep      = `{"from":"none","to":"legacy"}`
+	pathRestore   = `{"from":"any","to":"native"}`
 )
 
-const (
-	pathChangeJSON = `{"place":1,"link":"` + pathLink + `","at":"2026-01-02T03:04:05.123456Z","transfer":"` + pathTransfer + `","from":"legacy","to":"native"}`
-	pathStateJSON  = `"path":"legacy","change":` + pathChangeJSON + `,"from_path_ends":"2026-01-02T03:16:05.123456Z","from_path_ended":false`
-)
+const pathChangeJSON = `{"place":1,"link":"` + pathLink + `","at":"2026-01-02T03:04:05.123456Z","transfer":"` + pathTransfer + `","from":"legacy","to":"native"}`
+
+const pathEnded = `{"error":"old_path_ended","message":"no release of the listener serves the old path, so no session changes its path: give the agent a new session. ` +
+	`Only after a restore of the sessions' paths, while BROKER_NATS_SESSION_PROFILES is restore, is {\"from\": \"any\", \"to\": \"native\"} taken, with no other field"}`
 
 func pathChange() sessionpath.Change {
 	at := time.Date(2026, 1, 2, 5, 4, 5, 123456000, time.FixedZone("two hours east", 2*60*60))
@@ -70,15 +69,14 @@ type fakePaths struct {
 
 	mu      sync.Mutex
 	changes []sessionpath.ChangeRequest
-	rules   []sessionpath.Rules
 	reads   []string
 	lists   []changedSinceCall
 }
 
-func (f *fakePaths) Change(_ context.Context, rules sessionpath.Rules, r sessionpath.ChangeRequest) (sessionpath.Changed, *sessionpath.ChangeRefused, error) {
+func (f *fakePaths) Change(_ context.Context, _ sessionpath.Rules, r sessionpath.ChangeRequest) (sessionpath.Changed, *sessionpath.ChangeRefused, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	f.changes, f.rules = append(f.changes, r), append(f.rules, rules)
+	f.changes = append(f.changes, r)
 	return f.change(r)
 }
 
@@ -128,22 +126,13 @@ func newPathRig(t *testing.T, store *fakePaths, configure func(*api.Deps)) *path
 	if err != nil {
 		t.Fatalf("kubernetes.New: %v", err)
 	}
-	services, err := config.ParseNATSServices(holdServices+" session-move/-/*="+pathMoverAccount, boot.Settings{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	first := []string{"first"}
 	tokens := natscallout.PlatformTokens{Verifiers: []identity.CallerVerifier{provider.CallerVerifier([]string{holdNATSAudience})}}
 	deps := api.Deps{
 		Enroll:   &enroll.Service{Store: storetest.Open(t)},
-		NATSHold: api.NATSHold{OperatorAccount: inCluster(holdOperatorAccount), OperatorIssuers: first},
+		NATSHold: api.NATSHold{OperatorAccount: inCluster(holdOperatorAccount), OperatorIssuers: []string{"first"}},
 		SessionPaths: api.SessionPaths{
 			Store: store, Rules: sessionpath.Rules{Offer: sessionpath.Offered}, Token: tokens.Verify,
-			Movers: config.NATSCallout{Services: services}.SessionMovers(),
 		},
-	}
-	for i := range deps.SessionPaths.Movers {
-		deps.SessionPaths.Movers[i].Issuers = first
 	}
 	if configure != nil {
 		configure(&deps)
@@ -192,17 +181,16 @@ type pathCall struct{ method, path, body string }
 
 func pathCalls() map[string]pathCall {
 	return map[string]pathCall{
-		"change": {http.MethodPut, pathRoute, pathMove},
+		"change": {http.MethodPut, pathRoute, pathRestore},
 		"read":   {http.MethodGet, pathRoute, ""},
 		"list":   {http.MethodGet, pathListRoute, ""},
 	}
 }
 
 func servingPaths() *fakePaths {
-	change := pathChange()
 	return &fakePaths{
 		change: func(sessionpath.ChangeRequest) (sessionpath.Changed, *sessionpath.ChangeRefused, error) {
-			return sessionpath.Changed{Path: "native", Change: &change}, nil, nil
+			return sessionpath.Changed{Path: "native"}, nil, nil
 		},
 		read: func(string) (sessionpath.State, error) { return sessionpath.State{Path: "native"}, nil },
 		changedSince: func(changedSinceCall) ([]sessionpath.SessionChange, string, error) {
@@ -211,115 +199,108 @@ func servingPaths() *fakePaths {
 	}
 }
 
-func TestAChangeOfASessionsPathAnswersThePathNowAndTheChange(t *testing.T) {
+func restoring(d *api.Deps) { d.SessionPaths.Rules.Offer = sessionpath.Restoring }
+
+func pathStore(t *testing.T) sessionpath.Store {
+	t.Helper()
+	dsn := storetest.URL(t)
+	parsed, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal("the test database's URL does not parse")
+	}
+	pool, err := testpool.NewPool(context.Background(), dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(pool.Close)
+	return sessionpath.Store{Pool: pool, Schema: parsed.Query().Get("search_path")}
+}
+
+func TestNoSessionChangesItsPathButAfterARestore(t *testing.T) {
 	t.Parallel()
-	change := pathChange()
-	restored := change
-	restored.Place, restored.FromPathEnds = 7, restored.At
-	for _, tc := range []struct {
-		name, caller, body string
-		offer              sessionpath.Offer
-		changed            sessionpath.Changed
-		asked              sessionpath.ChangeRequest
-		want               string
+	store := pathStore(t)
+	onLegacy := sessionpath.ChangeRequest{From: sessionpath.FromNone, To: "legacy"}
+	moved := sessionpath.ChangeRequest{From: sessionpath.FromAny, To: "native", Place: 1}
+	for i, tc := range []struct {
+		name   string
+		stored *sessionpath.ChangeRequest
+		offer  sessionpath.Offer
+		body   string
+		status int
+		want   string
+		path   string
 	}{
-		{
-			"the first change", pathMoverAccount, pathMove, sessionpath.Offered,
-			sessionpath.Changed{Path: "native", Change: &change},
-			sessionpath.ChangeRequest{Session: pathSession, Transfer: pathTransfer, From: "legacy", To: "native", After: pathAfter, By: pathMoverAccount},
-			`{"path":"native","change":` + pathChangeJSON + `,"from_path_ends":"2026-01-02T03:16:05.123456Z","from_path_ended":false}`,
-		},
-		{
-			"a repeat after a move back", pathMoverAccount, pathMove, sessionpath.NotOffered,
-			sessionpath.Changed{Path: "legacy", Change: &change, FromPathEnded: true},
-			sessionpath.ChangeRequest{Session: pathSession, Transfer: pathTransfer, From: "legacy", To: "native", After: pathAfter, By: pathMoverAccount},
-			`{"path":"legacy","change":` + pathChangeJSON + `,"from_path_ends":"2026-01-02T03:16:05.123456Z","from_path_ended":true}`,
-		},
-		{
-			"a repeat after the row lapsed", holdOperatorAccount, pathMove, sessionpath.Offered,
-			sessionpath.Changed{Path: "none", Change: &change, FromPathEnded: true},
-			sessionpath.ChangeRequest{Session: pathSession, Transfer: pathTransfer, From: "legacy", To: "native", After: pathAfter, By: holdOperatorAccount, Operator: true},
-			`{"path":"none","change":` + pathChangeJSON + `,"from_path_ends":"2026-01-02T03:16:05.123456Z","from_path_ended":true}`,
-		},
-		{
-			"the operator's step", holdOperatorAccount, pathStep, sessionpath.NotOffered,
-			sessionpath.Changed{Path: "legacy"},
-			sessionpath.ChangeRequest{Session: pathSession, From: "none", To: "legacy", By: holdOperatorAccount, Operator: true},
-			`{"path":"legacy"}`,
-		},
-		{
-			"after a restore", holdOperatorAccount, pathRestore, sessionpath.Restoring,
-			sessionpath.Changed{Path: "native", Change: &restored, FromPathEnded: true},
-			sessionpath.ChangeRequest{Session: pathSession, Transfer: pathTransfer, From: "any", To: "native", Place: 7, By: holdOperatorAccount, Operator: true},
-			`{"path":"native","change":` + strings.Replace(pathChangeJSON, `"place":1`, `"place":7`, 1) + `,"from_path_ends":"2026-01-02T03:04:05.123456Z","from_path_ended":true}`,
-		},
-		{
-			"after a restore, without a move", holdOperatorAccount, `{"from":"any","to":"native"}`, sessionpath.Restoring,
-			sessionpath.Changed{Path: "native"},
-			sessionpath.ChangeRequest{Session: pathSession, From: "any", To: "native", By: holdOperatorAccount, Operator: true},
-			`{"path":"native"}`,
-		},
-		{
-			"a new link", holdOperatorAccount, pathNewLink, sessionpath.Offered,
-			sessionpath.Changed{Path: "native", Link: pathLink},
-			sessionpath.ChangeRequest{Session: pathSession, From: "any", To: "native", After: pathAfter, By: holdOperatorAccount, Operator: true},
-			`{"path":"native","link":"` + pathLink + `"}`,
-		},
+		{"legacy-to-native", &onLegacy, sessionpath.Offered, `{"transfer":"TRANSFER","from":"legacy","to":"native","after":"LINK"}`, http.StatusConflict, pathEnded, "legacy"},
+		{"native-to-legacy", &moved, sessionpath.Offered, `{"transfer":"TRANSFER","from":"native","to":"legacy","after":"LINK"}`, http.StatusConflict, pathEnded, "native"},
+		{"none-to-legacy", nil, sessionpath.Offered, pathStep, http.StatusConflict, pathEnded, "none"},
+		{"none-to-legacy-during-a-restore", nil, sessionpath.Restoring, pathStep, http.StatusConflict, pathEnded, "none"},
+		{"any-to-legacy-during-a-restore", &moved, sessionpath.Restoring, `{"transfer":"TRANSFER","from":"any","to":"legacy","place":2}`, http.StatusConflict, pathEnded, "native"},
+		{"a-numbered-change-during-a-restore", &onLegacy, sessionpath.Restoring, `{"transfer":"TRANSFER","from":"any","to":"native","place":1}`, http.StatusConflict, pathEnded, "legacy"},
+		{"a-new-link", &moved, sessionpath.Offered, `{"from":"any","to":"native","after":"LINK"}`, http.StatusConflict, pathEnded, "native"},
+		{"a-restores-request-without-a-restore", &onLegacy, sessionpath.Offered, pathRestore, http.StatusConflict, pathEnded, "legacy"},
+		{"a-restores-request", &onLegacy, sessionpath.Restoring, pathRestore, http.StatusOK, `{"path":"native"}`, "native"},
+		{"a-restores-request-of-a-moved-session", &moved, sessionpath.Restoring, pathRestore, http.StatusOK, `{"path":"native"}`, "native"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			store := servingPaths()
-			store.change = func(sessionpath.ChangeRequest) (sessionpath.Changed, *sessionpath.ChangeRefused, error) {
-				return tc.changed, nil, nil
+			session := "ses_" + tc.name
+			if tc.stored != nil {
+				seed := *tc.stored
+				seed.Session, seed.By, seed.Operator = session, holdOperatorAccount, true
+				if seed.Place != 0 {
+					seed.Transfer = fmt.Sprintf("%032x", i)
+				}
+				if _, refused, err := store.Change(t.Context(), sessionpath.Rules{Offer: sessionpath.Restoring}, seed); err != nil || refused != nil {
+					t.Fatalf("the path of %s is not stored: %+v, %v", session, refused, err)
+				}
+				if _, err := store.Tell(t.Context(), sessionpath.Rules{Offer: sessionpath.Offered}, sessionpath.TokenRequest{
+					Session: session, Programs: []sessionpath.Path{sessionpath.Legacy, sessionpath.Native},
+				}); err != nil {
+					t.Fatal(err)
+				}
 			}
-			rules := sessionpath.Rules{Offer: tc.offer, NewSessions: sessionpath.Native}
-			rig := newPathRig(t, store, func(d *api.Deps) { d.SessionPaths.Rules = rules })
-			answeredExactly(t, "PUT "+pathRoute+"\n"+tc.body, rig.call(t, http.MethodPut, pathRoute, rig.token(t, tc.caller), tc.body), http.StatusOK, "", tc.want)
-			if !slices.Equal(store.changes, []sessionpath.ChangeRequest{tc.asked}) {
-				t.Errorf("the store was asked %+v, want once %+v", store.changes, tc.asked)
+			read := func() sessionpath.State {
+				t.Helper()
+				state, err := store.Read(t.Context(), session)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return state
 			}
-			if !reflect.DeepEqual(store.rules, []sessionpath.Rules{rules}) {
-				t.Errorf("the store was given the rules %+v, want %+v", store.rules, rules)
+			before := read()
+			body := strings.NewReplacer("LINK", before.Link, "TRANSFER", fmt.Sprintf("%032x", 0x100+i)).Replace(tc.body)
+			rig := newPathRig(t, nil, func(d *api.Deps) {
+				d.SessionPaths.Store, d.SessionPaths.Rules.Offer = store, tc.offer
+			})
+			answeredExactly(t, "PUT "+body, rig.call(t, http.MethodPut, "/v1/nats/sessions/"+session+"/path", rig.token(t, holdOperatorAccount), body), tc.status, "", tc.want)
+			after := read()
+			if after.Path != tc.path || !reflect.DeepEqual(after.Changes, before.Changes) {
+				t.Errorf("the session has the path %s with the changes %+v, want %s with %+v", after.Path, after.Changes, tc.path, before.Changes)
+			}
+			if tc.status != http.StatusOK && !reflect.DeepEqual(after, before) {
+				t.Errorf("the refused request left %+v stored, want %+v", after, before)
 			}
 		})
 	}
 }
 
-func TestEachRefusalOfASessionsPathHasItsStatusAndError(t *testing.T) {
+func TestARequestThatIsNotARestoresReachesNoStore(t *testing.T) {
 	t.Parallel()
-	change := pathChange()
-	for _, tc := range []struct {
-		name, code string
-		state      sessionpath.Changed
-		status     int
-		want       string
-	}{
-		{"invalid", "invalid", sessionpath.Changed{}, http.StatusBadRequest, `{"error":"invalid","message":"an example reason"}`},
-		{"not_operator", "not_operator", sessionpath.Changed{}, http.StatusForbidden,
-			`{"error":"not_operator","message":"\"from\": \"any\" is the operator's alone"}`},
-		{"no_path", "no_path", sessionpath.Changed{Path: "none"}, http.StatusNotFound,
-			`{"error":"no_path","message":"no path is stored for the session, and its newest change is not to native","path":"none"}`},
-		{"no_path_after_a_change", "no_path", sessionpath.Changed{Path: "none", Change: &change, FromPathEnded: true}, http.StatusNotFound,
-			`{"error":"no_path","message":"no path is stored for the session, and its newest change is not to native","path":"none","change":` + pathChangeJSON + `,"from_path_ends":"2026-01-02T03:16:05.123456Z","from_path_ended":true}`},
-		{"other_path", "other_path", sessionpath.Changed{Path: "legacy", Change: &change}, http.StatusConflict,
-			`{"error":"other_path","message":"an example reason",` + pathStateJSON + `}`},
-		{"change_open", "change_open", sessionpath.Changed{Path: "legacy", Change: &change}, http.StatusConflict,
-			`{"error":"change_open","message":"another move changed the session's path, and from_path_ended is still false: send the request again later",` + pathStateJSON + `}`},
-		{"transfer_used", "transfer_used", sessionpath.Changed{Path: "legacy", Change: &change}, http.StatusConflict,
-			`{"error":"transfer_used","message":"the transfer is the id of another session's move",` + pathStateJSON + `}`},
-		{"program_too_old", "program_too_old", sessionpath.Changed{Path: "legacy", Change: &change}, http.StatusConflict,
-			`{"error":"program_too_old","message":"the session's last token request did not say that its program can run \"to\", or there was none: start or update the program",` + pathStateJSON + `}`},
-		{"not_offered", "not_offered", sessionpath.Changed{Path: "legacy", Change: &change}, http.StatusConflict,
-			`{"error":"not_offered","message":"the stack does not offer native to this session",` + pathStateJSON + `}`},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+	bodies := map[string]string{
+		"a move": pathMove, "a new link": pathNewLink, "the first path": pathStep, "null": `null`, "an empty object": `{}`,
+		"no to": `{"from":"any"}`, "no from": `{"to":"native"}`, "a path in capitals": `{"from":"any","to":"Native"}`,
+		"an empty transfer": `{"from":"any","to":"native","transfer":""}`, "the place 0": `{"from":"any","to":"native","place":0}`,
+		"an empty after": `{"from":"any","to":"native","after":""}`,
+	}
+	for name, offer := range map[string]sessionpath.Offer{"offered": sessionpath.Offered, "not offered": sessionpath.NotOffered, "during a restore": sessionpath.Restoring} {
+		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			store := servingPaths()
-			store.change = func(sessionpath.ChangeRequest) (sessionpath.Changed, *sessionpath.ChangeRefused, error) {
-				return sessionpath.Changed{}, &sessionpath.ChangeRefused{Code: tc.code, Why: "an example reason", Changed: tc.state}, nil
+			rig := newPathRig(t, store, func(d *api.Deps) { d.SessionPaths.Rules.Offer = offer })
+			for what, body := range bodies {
+				answeredExactly(t, what, rig.call(t, http.MethodPut, pathRoute, rig.token(t, holdOperatorAccount), body), http.StatusConflict, "", pathEnded)
 			}
-			rig := newPathRig(t, store, nil)
-			answeredExactly(t, "PUT "+pathRoute+"\n"+pathMove, rig.call(t, http.MethodPut, pathRoute, rig.token(t, pathMoverAccount), pathMove), tc.status, "", tc.want)
+			store.requireUntouched(t)
 		})
 	}
 }
@@ -330,8 +311,8 @@ func TestARefusalThatTheRouteDoesNotKnowIsNoAnswer(t *testing.T) {
 	store.change = func(sessionpath.ChangeRequest) (sessionpath.Changed, *sessionpath.ChangeRefused, error) {
 		return sessionpath.Changed{Path: "native"}, &sessionpath.ChangeRefused{Code: "example_code"}, nil
 	}
-	rig := newPathRig(t, store, nil)
-	answeredExactly(t, "a refusal of an unknown code", rig.call(t, http.MethodPut, pathRoute, rig.token(t, pathMoverAccount), pathMove),
+	rig := newPathRig(t, store, restoring)
+	answeredExactly(t, "a refusal of an unknown code", rig.call(t, http.MethodPut, pathRoute, rig.token(t, holdOperatorAccount), pathRestore),
 		http.StatusInternalServerError, "", `{"code":"INTERNAL","error":"change the session's path failed"}`)
 }
 
@@ -342,56 +323,18 @@ func TestAnInvalidChangeIsRefusedWithoutTheDatabase(t *testing.T) {
 	const (
 		transfer = `"transfer":"` + pathTransfer + `"`
 		object   = "body must be one valid JSON object: "
-		from     = `\"from\" is legacy, native, none or any`
-		to       = `\"to\" is legacy or native`
-		hex      = `\"transfer\" is 32 lower-case hex characters`
-		after    = `"after":"` + pathAfter + `"`
-		link     = `\"after\" is 64 lower-case hex characters`
-		move     = `\"from\": \"legacy\" or \"native\" takes a \"transfer\", the other path in \"to\" and the present link in \"after\", and no \"place\"`
-		step     = `\"from\": \"none\" takes \"to\": \"legacy\", and no \"transfer\", no \"place\" and no \"after\"`
-		restore  = `\"from\": \"any\" takes a \"transfer\" with a \"place\" from 1 to 9007199254740991, or neither`
-		newLink  = `\"from\": \"any\" with an \"after\" takes no \"transfer\" and no \"place\"`
-		restored = `\"from\": \"any\" takes no \"after\" while the stack's setting says that a restore is not finished`
-		empty    = `\"transfer\", \"place\" and \"after\" are left out where they have no value`
 	)
 	for _, tc := range []struct{ name, body, message string }{
 		{"no body", ``, object + "the body ends before its JSON value does"},
 		{"no JSON", `from=legacy`, object + "a JSON syntax error at byte 2"},
 		{"an array", `[]`, object + "the body is not a JSON object"},
-		{"null", `null`, to},
-		{"an empty object", `{}`, to},
 		{"two objects", pathMove + pathMove, object + "the body holds more than one JSON value, or does not decode"},
 		{"a bracket after the object", pathMove + `]`, object + "a JSON syntax error at byte 153"},
 		{"a brace after the object", pathMove + `}`, object + "a JSON syntax error at byte 153"},
 		{"spaces over the limit", pathMove + strings.Repeat(" ", 1<<20), "the body exceeds 1048576 bytes"},
 		{"an unknown field", `{` + transfer + `,"from":"legacy","to":"native","force":true}`, object + "it holds a field the route does not take"},
 		{"a body over the limit", `{"from":"` + strings.Repeat("a", 1<<20) + `"}`, "the body exceeds 1048576 bytes"},
-		{"no from", `{` + transfer + `,"to":"native"}`, from},
-		{"an unknown from", `{` + transfer + `,"from":"Legacy","to":"native"}`, from},
-		{"no to", `{` + transfer + `,"from":"legacy"}`, to},
-		{"an unknown to", `{` + transfer + `,"from":"legacy","to":"none"}`, to},
-		{"no transfer", `{"from":"legacy","to":"native",` + after + `}`, move},
-		{"no after", `{` + transfer + `,"from":"legacy","to":"native"}`, move},
-		{"an empty after", `{` + transfer + `,"from":"legacy","to":"native","after":""}`, empty},
-		{"a short after", `{` + transfer + `,"from":"legacy","to":"native","after":"` + pathAfter[1:] + `"}`, link},
-		{"an after in capitals", `{` + transfer + `,"from":"legacy","to":"native","after":"` + strings.ToUpper(pathAfter) + `"}`, link},
-		{"none with an after", `{"from":"none","to":"legacy",` + after + `}`, step},
-		{"any with an after and a move", `{` + transfer + `,"from":"any","to":"native","place":7,` + after + `}`, newLink},
-		{"any with an after during a restore", pathNewLink, restored},
-		{"from and to alike", `{` + transfer + `,"from":"native","to":"native",` + after + `}`, move},
-		{"a place beside a path", `{` + transfer + `,"from":"legacy","to":"native","place":1,` + after + `}`, move},
-		{"an empty transfer", `{"transfer":"","from":"legacy","to":"native"}`, empty},
-		{"a short transfer", `{"transfer":"` + pathTransfer[1:] + `","from":"legacy","to":"native"}`, hex},
-		{"a transfer in capitals", `{"transfer":"` + strings.ToUpper(pathTransfer) + `","from":"legacy","to":"native"}`, hex},
 		{"a number as transfer", `{"transfer":1,"from":"legacy","to":"native"}`, object + `the field \"transfer\" does not decode to Go string`},
-		{"none to native", `{"from":"none","to":"native"}`, step},
-		{"none with a transfer", `{` + transfer + `,"from":"none","to":"legacy"}`, step},
-		{"none with a place", `{"from":"none","to":"legacy","place":1}`, step},
-		{"any with a transfer alone", `{` + transfer + `,"from":"any","to":"native"}`, restore},
-		{"any with a place alone", `{"from":"any","to":"native","place":7}`, restore},
-		{"any at the place 0", `{` + transfer + `,"from":"any","to":"native","place":0}`, empty},
-		{"any below the place 1", `{` + transfer + `,"from":"any","to":"native","place":-1}`, restore},
-		{"any above the highest place", `{` + transfer + `,"from":"any","to":"native","place":9007199254740992}`, restore},
 		{"any at half a place", `{` + transfer + `,"from":"any","to":"native","place":1.5}`, object + `the field \"place\" does not decode to Go int64`},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -399,68 +342,27 @@ func TestAnInvalidChangeIsRefusedWithoutTheDatabase(t *testing.T) {
 			rig := newPathRig(t, nil, func(d *api.Deps) {
 				d.SessionPaths.Store, d.SessionPaths.Rules.Offer = sessionpath.Store{}, sessionpath.Restoring
 			})
-			for _, caller := range []string{holdOperatorAccount, pathMoverAccount} {
-				answeredExactly(t, "PUT "+pathRoute+" by "+caller, rig.call(t, http.MethodPut, pathRoute, rig.token(t, caller), tc.body),
-					http.StatusBadRequest, "", `{"error":"invalid","message":"`+tc.message+`"}`)
-			}
+			answeredExactly(t, "PUT "+pathRoute, rig.call(t, http.MethodPut, pathRoute, rig.token(t, holdOperatorAccount), tc.body),
+				http.StatusBadRequest, "", `{"error":"invalid","message":"`+tc.message+`"}`)
 		})
 	}
-}
-
-func TestAKeptRefusalSaysThatANewTryIsANewMove(t *testing.T) {
-	t.Parallel()
-	const message = `"message":"this move was refused before, for the same reason, and stays refused: a new try is a new move, with another transfer"`
-	for code, status := range map[string]int{
-		"no_path": http.StatusNotFound, "other_path": http.StatusConflict, "program_too_old": http.StatusConflict, "not_offered": http.StatusConflict,
-	} {
-		t.Run(code, func(t *testing.T) {
-			t.Parallel()
-			store := servingPaths()
-			store.change = func(sessionpath.ChangeRequest) (sessionpath.Changed, *sessionpath.ChangeRefused, error) {
-				return sessionpath.Changed{}, &sessionpath.ChangeRefused{Code: code, Before: true, Changed: sessionpath.Changed{Path: "legacy"}}, nil
-			}
-			rig := newPathRig(t, store, nil)
-			answeredExactly(t, "a move that was refused before", rig.call(t, http.MethodPut, pathRoute, rig.token(t, pathMoverAccount), pathMove), status, "",
-				`{"error":"`+code+`",`+message+`,"path":"legacy"}`)
+	t.Run("a session that native cannot name", func(t *testing.T) {
+		t.Parallel()
+		rig := newPathRig(t, nil, func(d *api.Deps) {
+			d.SessionPaths.Store, d.SessionPaths.Rules.Offer = sessionpath.Store{}, sessionpath.Restoring
 		})
-	}
+		answeredExactly(t, "PUT of its path", rig.call(t, http.MethodPut, "/v1/nats/sessions/ses_100%25/path", rig.token(t, holdOperatorAccount), pathRestore),
+			http.StatusBadRequest, "", `{"error":"invalid","message":"\"to\": \"native\" takes a session whose id is letters, digits, \"-\", \"_\", \"=\" and \"/\""}`)
+	})
 }
 
-func TestTheMoveToolMovesNoSessionFromAnyPath(t *testing.T) {
+func TestDuringARestoreTheOperatorReadsThePaths(t *testing.T) {
 	t.Parallel()
-	rig := newPathRig(t, nil, func(d *api.Deps) { d.SessionPaths.Store = sessionpath.Store{} })
-	for name, body := range map[string]string{
-		"request":                  pathRestore,
-		"request at the place 0":   `{"transfer":"` + pathTransfer + `","from":"any","to":"native","place":0}`,
-		"request with no transfer": `{"transfer":"","from":"any","to":"native"}`,
-		"request for a new link":   pathNewLink,
-		"request with no after":    `{"from":"any","to":"native","after":""}`,
-	} {
-		answeredExactly(t, "the move tool's "+name, rig.call(t, http.MethodPut, pathRoute, rig.token(t, pathMoverAccount), body),
-			http.StatusForbidden, "", `{"error":"not_operator","message":"\"from\": \"any\" is the operator's alone"}`)
-	}
-}
-
-func TestDuringARestoreTheMoveToolTriesAgain(t *testing.T) {
-	t.Parallel()
-	const tryAgain = `{"error":"try_again","message":"a restore of the sessions' paths is not finished: send the same request again after Retry-After"}`
-	store := servingPaths()
-	store.change = func(sessionpath.ChangeRequest) (sessionpath.Changed, *sessionpath.ChangeRefused, error) {
-		return sessionpath.Changed{}, &sessionpath.ChangeRefused{Code: "try_again"}, nil
-	}
-	rig := newPathRig(t, store, func(d *api.Deps) { d.SessionPaths.Rules.Offer = sessionpath.Restoring })
-	for name, call := range pathCalls() {
-		answeredExactly(t, "the move tool's "+name, rig.call(t, call.method, call.path, rig.token(t, pathMoverAccount), call.body), http.StatusServiceUnavailable, "5", tryAgain)
-	}
-	if len(store.reads)+len(store.lists) != 0 {
-		t.Fatalf("the store was asked for %v and %v; want no read for the move tool", store.reads, store.lists)
-	}
-	answeredExactly(t, "the move tool's senseless request", rig.call(t, http.MethodGet, pathListRoute+"&example=1", rig.token(t, pathMoverAccount), ""), http.StatusBadRequest, "",
-		`{"error":"invalid","message":"the query takes changed_since and after, each at most once"}`)
+	rig := newPathRig(t, servingPaths(), restoring)
 	for _, read := range []string{"read", "list"} {
 		call := pathCalls()[read]
 		if got := rig.call(t, call.method, call.path, rig.token(t, holdOperatorAccount), ""); got.status != http.StatusOK {
-			t.Errorf("the operator's %s = %d %s, want 200", read, got.status, got.body)
+			t.Errorf("the %s = %d %s, want 200", read, got.status, got.body)
 		}
 	}
 }
@@ -480,25 +382,10 @@ func TestTheStoredPathSaysWhetherNativeIsOffered(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			rig := newPathRig(t, servingPaths(), func(d *api.Deps) { d.SessionPaths.Rules = tc.rules })
-			answeredExactly(t, "GET "+pathRoute, rig.call(t, http.MethodGet, pathRoute, rig.token(t, pathMoverAccount), ""), http.StatusOK, "",
+			answeredExactly(t, "GET "+pathRoute, rig.call(t, http.MethodGet, pathRoute, rig.token(t, holdOperatorAccount), ""), http.StatusOK, "",
 				`{"path":"native","program_paths":null,"offered":`+strconv.FormatBool(tc.want)+`,"changes":[]}`)
 		})
 	}
-}
-
-// The operator who had no answer sends the request of a restore again, also after the setting has
-// gone back, and gets the change that it made. Only the store can tell that repeat from a new request.
-func TestTheOperatorsRepeatAfterARestoreReachesTheStore(t *testing.T) {
-	t.Parallel()
-	change := pathChange()
-	change.Place = 7
-	store := servingPaths()
-	store.change = func(sessionpath.ChangeRequest) (sessionpath.Changed, *sessionpath.ChangeRefused, error) {
-		return sessionpath.Changed{Path: "native", Change: &change, FromPathEnded: true}, nil, nil
-	}
-	rig := newPathRig(t, store, nil)
-	answeredExactly(t, "a repeat after the setting went back", rig.call(t, http.MethodPut, pathRoute, rig.token(t, holdOperatorAccount), pathRestore), http.StatusOK, "",
-		`{"path":"native","change":`+strings.Replace(pathChangeJSON, `"place":1`, `"place":7`, 1)+`,"from_path_ends":"2026-01-02T03:16:05.123456Z","from_path_ended":true}`)
 }
 
 func TestTheSessionInThePathIsKeptAsItIsWritten(t *testing.T) {
@@ -513,15 +400,16 @@ func TestTheSessionInThePathIsKeptAsItIsWritten(t *testing.T) {
 				t.Fatalf("%q is no session that the broker stores", session)
 			}
 			store := servingPaths()
-			rig := newPathRig(t, store, nil)
+			rig := newPathRig(t, store, restoring)
 			path := "/v1/nats/sessions/" + url.PathEscape(session) + "/path"
-			for _, call := range []pathCall{{http.MethodGet, path, ""}, {http.MethodPut, path, pathMove}} {
-				if got := rig.call(t, call.method, call.path, rig.token(t, pathMoverAccount), call.body); got.status != http.StatusOK {
+			for _, call := range []pathCall{{http.MethodGet, path, ""}, {http.MethodPut, path, pathRestore}} {
+				if got := rig.call(t, call.method, call.path, rig.token(t, holdOperatorAccount), call.body); got.status != http.StatusOK {
 					t.Fatalf("%s %s = %d %s, want 200", call.method, call.path, got.status, got.body)
 				}
 			}
-			if !slices.Equal(store.reads, []string{session}) || len(store.changes) != 1 || store.changes[0].Session != session {
-				t.Fatalf("the store was asked to read %q and to change %+v, want the session %q in both", store.reads, store.changes, session)
+			asked := sessionpath.ChangeRequest{Session: session, From: "any", To: "native", By: holdOperatorAccount, Operator: true}
+			if !slices.Equal(store.reads, []string{session}) || !slices.Equal(store.changes, []sessionpath.ChangeRequest{asked}) {
+				t.Fatalf("the store was asked to read %q and to change %+v, want the read of %q and the change %+v", store.reads, store.changes, session, asked)
 			}
 		})
 	}
@@ -577,9 +465,7 @@ func TestTheStoredPathOfASessionAnswersEachChangeWithItsOwnTimes(t *testing.T) {
 			store := servingPaths()
 			store.read = func(string) (sessionpath.State, error) { return tc.state, nil }
 			rig := newPathRig(t, store, nil)
-			for _, caller := range []string{holdOperatorAccount, pathMoverAccount} {
-				answeredExactly(t, "GET "+pathRoute, rig.call(t, http.MethodGet, pathRoute, rig.token(t, caller), ""), http.StatusOK, "", tc.want)
-			}
+			answeredExactly(t, "GET "+pathRoute, rig.call(t, http.MethodGet, pathRoute, rig.token(t, holdOperatorAccount), ""), http.StatusOK, "", tc.want)
 		})
 	}
 }
@@ -600,27 +486,24 @@ func TestTheChangedSessionsComeInPages(t *testing.T) {
 		return nil, "", nil
 	}
 	rig := newPathRig(t, store, nil)
-	for _, caller := range []string{holdOperatorAccount, pathMoverAccount} {
-		store.lists = nil
-		page := rig.call(t, http.MethodGet, pathListRoute, rig.token(t, caller), "")
-		answeredExactly(t, "GET "+pathListRoute, page, http.StatusOK, "",
-			`{"changes":[{"session":"pod/A\u0026B+C","path":"native","change":`+pathChangeJSON+`,"from_path_ends":"2026-01-02T03:16:05.123456Z","from_path_ended":false}],"next":"pod/A\u0026B+C"}`)
-		next := pathListRoute + "&after=" + url.QueryEscape(decode[struct{ Next string }](t, page.body).Next)
-		answeredExactly(t, "GET "+next, rig.call(t, http.MethodGet, next, rig.token(t, caller), ""), http.StatusOK, "",
-			`{"changes":[{"session":"`+pathSession+`","path":"unknown","change":`+
-				strings.Replace(strings.Replace(pathChangeJSON, `"place":1`, `"place":2`, 1), `"from":"legacy","to":"native"`, `"from":"unknown","to":"legacy"`, 1)+
-				`,"from_path_ends":"2026-01-02T03:16:05.123456Z","from_path_ended":true}]}`)
-		since := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
-		if want := []changedSinceCall{{since, ""}, {since, last}}; !slices.EqualFunc(store.lists, want, func(a, b changedSinceCall) bool { return a.since.Equal(b.since) && a.after == b.after }) {
-			t.Fatalf("the store was asked %v, want %v", store.lists, want)
-		}
+	page := rig.call(t, http.MethodGet, pathListRoute, rig.token(t, holdOperatorAccount), "")
+	answeredExactly(t, "GET "+pathListRoute, page, http.StatusOK, "",
+		`{"changes":[{"session":"pod/A\u0026B+C","path":"native","change":`+pathChangeJSON+`,"from_path_ends":"2026-01-02T03:16:05.123456Z","from_path_ended":false}],"next":"pod/A\u0026B+C"}`)
+	next := pathListRoute + "&after=" + url.QueryEscape(decode[struct{ Next string }](t, page.body).Next)
+	answeredExactly(t, "GET "+next, rig.call(t, http.MethodGet, next, rig.token(t, holdOperatorAccount), ""), http.StatusOK, "",
+		`{"changes":[{"session":"`+pathSession+`","path":"unknown","change":`+
+			strings.Replace(strings.Replace(pathChangeJSON, `"place":1`, `"place":2`, 1), `"from":"legacy","to":"native"`, `"from":"unknown","to":"legacy"`, 1)+
+			`,"from_path_ends":"2026-01-02T03:16:05.123456Z","from_path_ended":true}]}`)
+	since := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	if want := []changedSinceCall{{since, ""}, {since, last}}; !slices.EqualFunc(store.lists, want, func(a, b changedSinceCall) bool { return a.since.Equal(b.since) && a.after == b.after }) {
+		t.Fatalf("the store was asked %v, want %v", store.lists, want)
 	}
 	beyond := pathListRoute + "&after=zzz"
-	answeredExactly(t, "GET "+beyond, rig.call(t, http.MethodGet, beyond, rig.token(t, pathMoverAccount), ""), http.StatusOK, "", `{"changes":[]}`)
+	answeredExactly(t, "GET "+beyond, rig.call(t, http.MethodGet, beyond, rig.token(t, holdOperatorAccount), ""), http.StatusOK, "", `{"changes":[]}`)
 
 	store.lists = nil
 	const escaped = "/v1/nats/sessions?changed_since=2026-01-02T05:04:05.5%2B02:00"
-	answeredExactly(t, "GET "+escaped, rig.call(t, http.MethodGet, escaped, rig.token(t, pathMoverAccount), ""), http.StatusOK, "",
+	answeredExactly(t, "GET "+escaped, rig.call(t, http.MethodGet, escaped, rig.token(t, holdOperatorAccount), ""), http.StatusOK, "",
 		`{"changes":[{"session":"pod/A\u0026B+C","path":"native","change":`+pathChangeJSON+`,"from_path_ends":"2026-01-02T03:16:05.123456Z","from_path_ended":false}],"next":"pod/A\u0026B+C"}`)
 	if want := time.Date(2026, 1, 2, 3, 4, 5, 500000000, time.UTC); len(store.lists) != 1 || !store.lists[0].since.Equal(want) {
 		t.Fatalf("the store was asked %v, want once since %v", store.lists, want)
@@ -666,10 +549,10 @@ func TestAStoreThatCannotBeReadIsNeverAnAnswer(t *testing.T) {
 		read:         func(string) (sessionpath.State, error) { return sessionpath.State{}, unreadable },
 		changedSince: func(changedSinceCall) ([]sessionpath.SessionChange, string, error) { return nil, "", unreadable },
 	}
-	rig := newPathRig(t, store, nil)
+	rig := newPathRig(t, store, restoring)
 	for name, call := range pathCalls() {
 		t.Run(name, func(t *testing.T) {
-			answeredExactly(t, call.method+" "+call.path, rig.call(t, call.method, call.path, rig.token(t, pathMoverAccount), call.body), http.StatusServiceUnavailable, "5",
+			answeredExactly(t, call.method+" "+call.path, rig.call(t, call.method, call.path, rig.token(t, holdOperatorAccount), call.body), http.StatusServiceUnavailable, "5",
 				`{"error":"try_again","message":"the broker could not read or store the paths of the sessions: send the same request again after Retry-After"}`)
 		})
 	}
@@ -682,7 +565,7 @@ func TestAnIssuerThatCannotBeReadRefusesNoMove(t *testing.T) {
 	rig.issuer.FailKeys(http.StatusServiceUnavailable)
 	for name, call := range pathCalls() {
 		t.Run(name, func(t *testing.T) {
-			answeredExactly(t, call.method+" "+call.path, rig.call(t, call.method, call.path, rig.token(t, pathMoverAccount), call.body), http.StatusServiceUnavailable, "5",
+			answeredExactly(t, call.method+" "+call.path, rig.call(t, call.method, call.path, rig.token(t, holdOperatorAccount), call.body), http.StatusServiceUnavailable, "5",
 				`{"error":"issuer_unavailable","message":"the broker could not check the caller's token, because its issuer's discovery document or key set could not be read: send it again after Retry-After"}`)
 		})
 	}
@@ -694,7 +577,7 @@ const pathUnverified = `{"error":"not_operator","message":"the caller's token do
 func pathCallsOfAStranger() map[string]pathCall {
 	calls := pathCalls()
 	calls["an invalid body"] = pathCall{http.MethodPut, pathRoute, `{"force":true}`}
-	calls["the operator's own request"] = pathCall{http.MethodPut, pathRoute, pathRestore}
+	calls["a move"] = pathCall{http.MethodPut, pathRoute, pathMove}
 	calls["the operator's request for a new link"] = pathCall{http.MethodPut, pathRoute, pathNewLink}
 	calls["an invalid session"] = pathCall{http.MethodGet, "/v1/nats/sessions/ses%2A/path", ""}
 	calls["an invalid query"] = pathCall{http.MethodGet, "/v1/nats/sessions", ""}
@@ -709,7 +592,7 @@ func TestASessionsOwnTokenReachesNoSessionsPath(t *testing.T) {
 		t.Fatalf("the exchange issued no token for a session: %+v", traded)
 	}
 	store := servingPaths()
-	rig := newPathRig(t, store, func(d *api.Deps) { d.SessionPaths.Rules.Offer = sessionpath.Restoring })
+	rig := newPathRig(t, store, restoring)
 	calls := pathCallsOfAStranger()
 	calls["its own path"] = pathCall{http.MethodPut, "/v1/nats/sessions/" + ciphertest.ExchangeSession + "/path", pathMove}
 	for name, call := range calls {
@@ -721,18 +604,18 @@ func TestASessionsOwnTokenReachesNoSessionsPath(t *testing.T) {
 func TestNoOtherCallerReachesASessionsPath(t *testing.T) {
 	t.Parallel()
 	store := servingPaths()
-	rig := newPathRig(t, store, func(d *api.Deps) { d.SessionPaths.Rules.Offer = sessionpath.Restoring })
+	rig := newPathRig(t, store, restoring)
 	otherIssuer := func(account string) string {
 		claims := rig.other.Claims(account, holdNATSAudience)
 		claims["iat"], claims["exp"] = time.Now().Add(-5*time.Second).Unix(), time.Now().Add(10*time.Minute).Unix()
 		return rig.other.Mint(t, rig.alien, claims)
 	}
-	wrongAudience := rig.claims(pathMoverAccount, 5*time.Second, 10*time.Minute)
+	wrongAudience := rig.claims(holdOperatorAccount, 5*time.Second, 10*time.Minute)
 	wrongAudience["aud"] = "example-audience"
-	undated := rig.claims(pathMoverAccount, 5*time.Second, 10*time.Minute)
+	undated := rig.claims(holdOperatorAccount, 5*time.Second, 10*time.Minute)
 	delete(undated, "iat")
 	const (
-		unlisted  = `{"error":"not_operator","message":"the caller's token names no operator entry and no session-move entry of BROKER_NATS_SERVICES"}`
+		unlisted  = `{"error":"not_operator","message":"the caller's token names no operator entry of BROKER_NATS_SERVICES"}`
 		longLived = `{"error":"not_operator","message":"the caller's token names no issue time or lives longer than an hour from it"}`
 	)
 	for _, tc := range []struct{ name, token, want string }{
@@ -740,10 +623,8 @@ func TestNoOtherCallerReachesASessionsPath(t *testing.T) {
 		{"another entry", rig.token(t, holdListenerAccount), unlisted},
 		{"no entry", rig.token(t, "system:serviceaccount:example-ns:example-stranger"), unlisted},
 		{"the operator of another issuer", otherIssuer(holdOperatorAccount), unlisted},
-		{"the move tool of another issuer", otherIssuer(pathMoverAccount), unlisted},
-		{"an expired token", rig.issuer.Mint(t, rig.signer, rig.claims(pathMoverAccount, 20*time.Minute, -10*time.Minute)), pathUnverified},
-		{"a token of two hours", rig.issuer.Mint(t, rig.signer, rig.claims(pathMoverAccount, 5*time.Second, 2*time.Hour)), longLived},
-		{"the operator with a token of two hours", rig.issuer.Mint(t, rig.signer, rig.claims(holdOperatorAccount, 5*time.Second, 2*time.Hour)), longLived},
+		{"an expired token", rig.issuer.Mint(t, rig.signer, rig.claims(holdOperatorAccount, 20*time.Minute, -10*time.Minute)), pathUnverified},
+		{"a token of two hours", rig.issuer.Mint(t, rig.signer, rig.claims(holdOperatorAccount, 5*time.Second, 2*time.Hour)), longLived},
 		{"a token without an issue time", rig.issuer.Mint(t, rig.signer, undated), longLived},
 		{"a token for another audience", rig.issuer.Mint(t, rig.signer, wrongAudience), pathUnverified},
 	} {
@@ -760,11 +641,11 @@ func TestTheRateLimitOfASessionsPathAnswersInTheGeneralForm(t *testing.T) {
 	t.Parallel()
 	store := servingPaths()
 	rig := newPathRig(t, store, func(d *api.Deps) { d.AccountLimit = &ratelimit.Limit{Every: time.Hour, Burst: 1} })
-	if got := rig.call(t, http.MethodGet, pathRoute, rig.token(t, pathMoverAccount), ""); got.status != http.StatusOK {
+	if got := rig.call(t, http.MethodGet, pathRoute, rig.token(t, holdOperatorAccount), ""); got.status != http.StatusOK {
 		t.Fatalf("the first request = %d %s, want 200", got.status, got.body)
 	}
 	for name, call := range pathCalls() {
-		answeredExactly(t, name, rig.call(t, call.method, call.path, rig.token(t, pathMoverAccount), call.body), http.StatusTooManyRequests, "3600",
+		answeredExactly(t, name, rig.call(t, call.method, call.path, rig.token(t, holdOperatorAccount), call.body), http.StatusTooManyRequests, "3600",
 			`{"code":"RATE_LIMITED","error":"too many requests with a ServiceAccount token; try again later"}`)
 	}
 	if len(store.reads) != 1 || len(store.changes)+len(store.lists) != 0 {
@@ -775,12 +656,10 @@ func TestTheRateLimitOfASessionsPathAnswersInTheGeneralForm(t *testing.T) {
 func TestASessionsPathWithoutItsPartsAdmitsNobody(t *testing.T) {
 	t.Parallel()
 	store := servingPaths()
-	const none = `{"error":"not_operator","message":"this broker admits no caller here: BROKER_NATS_SERVICES lists no operator entry and no session-move entry, or no NATS audience verifies its token"}`
+	const none = `{"error":"not_operator","message":"this broker admits no caller here: BROKER_NATS_SERVICES lists no operator entry, or no NATS audience verifies its token"}`
 	for name, configure := range map[string]func(*api.Deps){
-		"no part": func(d *api.Deps) { d.SessionPaths, d.NATSHold = api.SessionPaths{}, api.NATSHold{} },
-		"no entry": func(d *api.Deps) {
-			d.SessionPaths.Movers, d.NATSHold = nil, api.NATSHold{}
-		},
+		"no part":     func(d *api.Deps) { d.SessionPaths, d.NATSHold = api.SessionPaths{}, api.NATSHold{} },
+		"no entry":    func(d *api.Deps) { d.NATSHold = api.NATSHold{} },
 		"no verifier": func(d *api.Deps) { d.SessionPaths.Token = nil },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -792,18 +671,6 @@ func TestASessionsPathWithoutItsPartsAdmitsNobody(t *testing.T) {
 	}
 	store.requireUntouched(t)
 
-	t.Run("the operator alone", func(t *testing.T) {
-		rig := newPathRig(t, servingPaths(), func(d *api.Deps) { d.SessionPaths.Movers = nil })
-		if got := rig.call(t, http.MethodGet, pathRoute, rig.token(t, holdOperatorAccount), ""); got.status != http.StatusOK {
-			t.Fatalf("the operator without a session-move entry = %d %s, want 200", got.status, got.body)
-		}
-	})
-	t.Run("the move tool alone", func(t *testing.T) {
-		rig := newPathRig(t, servingPaths(), func(d *api.Deps) { d.NATSHold = api.NATSHold{} })
-		if got := rig.call(t, http.MethodGet, pathRoute, rig.token(t, pathMoverAccount), ""); got.status != http.StatusOK {
-			t.Fatalf("the move tool without an operator entry = %d %s, want 200", got.status, got.body)
-		}
-	})
 	t.Run("a verifier without a store", func(t *testing.T) {
 		defer func() {
 			if recover() == nil {

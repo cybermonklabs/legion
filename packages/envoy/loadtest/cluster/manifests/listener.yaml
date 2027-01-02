@@ -91,3 +91,41 @@ spec:
               cpu: 500m
               memory: 512Mi
               ephemeral-storage: 1Gi
+        - name: envoy-role-service
+          image: __LISTENER_IMAGE__
+          command: [envoy-role-service]
+          env:
+            - name: NATS_URLS
+              value: nats://nats.__NAMESPACE__.svc:4222
+            - name: ENVOY_ALLOW_REMOTE_NATS
+              value: "1"
+            - name: NATS_SERVICE_TOKEN_FILE
+              value: /var/run/secrets/role-service/token
+          ports:
+            - name: role-service
+              containerPort: 9040
+          readinessProbe:
+            exec:
+              command: [curl, -fsS, http://127.0.0.1:9040/readyz]
+            periodSeconds: 5
+            timeoutSeconds: 3
+          resources:
+            requests:
+              cpu: 250m
+              memory: 256Mi
+              ephemeral-storage: 1Gi
+            limits:
+              cpu: 250m
+              memory: 256Mi
+              ephemeral-storage: 1Gi
+          volumeMounts:
+            - name: role-service-token
+              mountPath: /var/run/secrets/role-service
+              readOnly: true
+      volumes:
+        - name: role-service-token
+          secret:
+            secretName: dispatch-credentials
+            items:
+              - key: ENVOY_ACCOUNT_TOKEN
+                path: token

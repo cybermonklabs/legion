@@ -38,15 +38,15 @@ func main() {
 	var s settings
 	var rates, retentions, servers, monitors string
 	flag.IntVar(&s.stored, "stored", 2_500_000, "messages stored before the measurement")
-	flag.IntVar(&s.consumers, "consumers", 873, "session-like consumers, each over one subject of its own")
-	flag.IntVar(&s.active, "active", 50, "session consumers that receive publishes and acknowledge them")
+	flag.IntVar(&s.consumers, "consumers", 873, "consumers, each over one subject of its own")
+	flag.IntVar(&s.active, "active", 50, "consumers of those that receive publishes and acknowledge them")
 	flag.IntVar(&s.payload, "payload", 512, "bytes of each message")
 	flag.StringVar(&rates, "rates", "11.8,70.9", "publishes a second, one measurement each")
 	flag.StringVar(&retentions, "retentions", "interest,limits", "the retentions measured, each on a stream of its own: interest, limits")
 	flag.StringVar(&servers, "servers", "", "comma-separated client URLs of a running cluster to measure; empty runs three servers in this process")
 	flag.StringVar(&monitors, "monitors", "", "with -servers, the comma-separated monitoring URLs (http://host:8222) of the same servers, whose /varz names each build")
 	flag.DurationVar(&s.length, "for", 2*time.Minute, "how long each rate is measured")
-	flag.DurationVar(&s.deleteEvery, "delete-every", 3100*time.Millisecond, "how often an idle session consumer is deleted and made again")
+	flag.DurationVar(&s.deleteEvery, "delete-every", 3100*time.Millisecond, "how often an idle consumer is deleted and made again")
 	flag.Uint64Var(&s.seed, "seed", 1, "the seed of the lags and the subjects")
 	flag.Parse()
 	for _, r := range strings.Split(rates, ",") {
@@ -168,7 +168,7 @@ func measure(js nats.JetStreamContext, s settings, retention nats.RetentionPolic
 		floors[i] = last - lag
 		add(js, session(i, floors[i]+1))
 	}
-	fmt.Printf("%s: made %d session consumers in %s; %d with an ack floor within 100,000 messages of the end\n",
+	fmt.Printf("%s: made %d consumers in %s; %d with an ack floor within 100,000 messages of the end\n",
 		retention, s.consumers, time.Since(began).Round(time.Second), inside)
 
 	for _, rate := range s.rates {
@@ -292,7 +292,7 @@ func run(js nats.JetStreamContext, retention nats.RetentionPolicy, rate float64,
 	for i, d := range got.deletes {
 		took[i] = d.took
 	}
-	fmt.Printf("%s at %.1f/s for %s: %d publishes (%.1f/s), publish ack p50 %s p99 %s max %s; %d session acks, p50 %s p99 %s max %s; %d deletes, p50 %s p99 %s max %s\n",
+	fmt.Printf("%s at %.1f/s for %s: %d publishes (%.1f/s), publish ack p50 %s p99 %s max %s; %d acks, p50 %s p99 %s max %s; %d deletes, p50 %s p99 %s max %s\n",
 		retention, rate, s.length, len(publishes), float64(len(publishes))/s.length.Seconds(),
 		quantile(publishes, 0.5), quantile(publishes, 0.99), quantile(publishes, 1),
 		len(got.acks), quantile(got.acks, 0.5), quantile(got.acks, 0.99), quantile(got.acks, 1),

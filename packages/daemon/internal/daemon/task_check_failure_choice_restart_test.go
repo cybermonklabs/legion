@@ -77,7 +77,7 @@ func TestACIFailureAfterDaemonRestartUsesTheNamedCheckersBrief(t *testing.T) {
 	var checker, generic *idleRigController
 	r.restart(func() {
 		checker = sessions.startController("ci-named-after-restart-"+r.project, true)
-		registerCheckFailureSession(t, sessions.listener, checker, string(namedRole))
+		registerCheckFailureSession(t, checker, string(namedRole))
 		assignedAttempt := &assigned.Attempts[0]
 		old := recordCIFailureReceiptLaunch(t, r, issue, assignedAttempt.TaskKey, assignedAttempt.ID, namedRole, "")
 		brief = launchCIFailureBrief(t, r, assigned, old, checker.session, false)

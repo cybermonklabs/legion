@@ -100,23 +100,6 @@ func TestAScopedDaemonsProjectsAreThoseOfItsTokensIssuer(t *testing.T) {
 	require.Equal(t, labelHeldToProjects, refused.Label)
 }
 
-func TestAnEdgeListenersTokenIsTakenFromTheIssuersItsEntryNames(t *testing.T) {
-	t.Parallel()
-	now := time.Now()
-	services, err := config.ParseNATSServices("edge-listener/edge-a/PRIV="+edgeAccount+"=first", namedIssuers(t))
-	require.NoError(t, err)
-	tokens := map[string]platformToken{
-		"edge-of-first":  {account: edgeAccount, issuer: "first", issued: now, expiry: now.Add(time.Hour)},
-		"edge-of-second": {account: edgeAccount, issuer: "second", issued: now, expiry: now.Add(time.Hour)},
-	}
-	deps := Deps{ServiceToken: serviceTokens(tokens)}
-	decision, err := Decide(t.Context(), deps, services, serviceRequest("edge-of-first"))
-	require.NoError(t, err)
-	require.Equal(t, Decision{Name: "edge-listener/edge-a", Grant: edgeAnswer(t, "edge-a", "PRIV"), Owner: natsgrant.ListenerPairOwner("edge-a"), Families: natsgrant.FamilyGrantEdge, Expires: now.Add(time.Hour), Drawn: true}, decision)
-	_, err = Decide(t.Context(), deps, services, serviceRequest("edge-of-second"))
-	requireNotListed(t, err, "service not listed: "+edgeAccount)
-}
-
 func TestTheNatsCalloutRefusesAnUnnamedIssuer(t *testing.T) {
 	t.Parallel()
 	const both = "system:serviceaccount:example-ns:example-legion"

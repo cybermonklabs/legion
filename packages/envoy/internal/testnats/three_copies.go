@@ -57,7 +57,6 @@ type ThreeCopies struct {
 	url string
 
 	mu         sync.Mutex
-	replicas   int
 	last       uint64
 	answeredIn time.Duration
 	step       time.Duration
@@ -69,7 +68,7 @@ type ThreeCopies struct {
 // StartThreeCopies stands in for stream at target. A client reaches it through URL.
 func StartThreeCopies(t testing.TB, target, stream string) *ThreeCopies {
 	t.Helper()
-	c := &ThreeCopies{replicas: 3, laterFrom: math.MaxUint64}
+	c := &ThreeCopies{laterFrom: math.MaxUint64}
 	c.url = ChangeAnswersOn(t, target, "$JS.API.STREAM.INFO."+stream, c.state)
 	c.url = ChangeAnswersOn(t, c.url, "$JS.API.STREAM.MSG.GET."+stream, c.message)
 	return c
@@ -77,13 +76,6 @@ func StartThreeCopies(t testing.TB, target, stream string) *ThreeCopies {
 
 // URL is where a client meets the stream of three copies.
 func (c *ThreeCopies) URL() string { return c.url }
-
-// CountOneCopy answers from now on about a stream of one copy, whose end is the only one there is.
-func (c *ThreeCopies) CountOneCopy() {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	c.replicas = 1
-}
 
 // NameEnd names last as the stream's last sequence, in answers dated answeredIn from now.
 func (c *ThreeCopies) NameEnd(last uint64, answeredIn time.Duration) {
@@ -125,7 +117,7 @@ func (c *ThreeCopies) state(_ []byte, answer map[string]any) error {
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	config["num_replicas"] = c.replicas
+	config["num_replicas"] = 3
 	cluster["leader_since"] = answer["ts"]
 	if c.last != 0 {
 		state["last_seq"] = c.last
