@@ -286,10 +286,11 @@ func readsAFormAsItReadsJSON(t *testing.T, forms scratchForms) {
 		var written bytes.Buffer
 		parts := multipart.NewWriter(&written)
 		for _, field := range fields {
-			part, err := parts.CreateFormField(field.name)
+			create := parts.CreateFormField
 			if field.file != "" {
-				part, err = parts.CreateFormFile(field.name, field.file)
+				create = func(name string) (io.Writer, error) { return parts.CreateFormFile(name, field.file) }
 			}
+			part, err := create(field.name)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -309,11 +310,16 @@ func readsAFormAsItReadsJSON(t *testing.T, forms scratchForms) {
 		return answer
 	}
 	name, gloss, file := field{"name", "", "dusk"}, field{"finish", "", `{"gloss":true}`}, field{"file", "dusk.bin", "red"}
-	goodType, good := form(name, gloss, field{"issue", "", "7"}, field{contracts.DispatchUploadSourceField, "", contracts.DispatchFilePickerUploadSource}, file)
 	const (
-		asForm = `{"name":"dusk","file_name":"dusk.bin","content_type":"application/octet-stream","content":"cmVk","by":"alice","gloss":true,"members":["file","finish","issue","name"]`
-		asJSON = `{"name":"dusk","file_name":"","content_type":"","content":"cmVk","by":"alice","gloss":true,"members":["content","finish","issue","name"]`
+		madeAt  = "2027-01-02T03:04:05Z"
+		batch   = "5f0c8a52-7d0e-4b55-9f0b-6a3c1d2e4f60"
+		digest  = "ZHVzaw=="
+		answers = `"by":"alice","gloss":true,"made_at":"` + madeAt + `","batch":"` + batch + `","digest":"` + digest + `","members":["batch",`
+		asForm  = `{"name":"dusk","file_name":"dusk.bin","content_type":"application/octet-stream","content":"cmVk",` + answers + `"digest","finish","issue","made_at","name"]`
+		asJSON  = `{"name":"dusk","file_name":"","content_type":"","content":"cmVk",` + answers + `"content","digest","finish","issue","made_at","name"]`
 	)
+	goodType, good := form(name, gloss, field{"made_at", "", madeAt}, field{"batch", "", batch}, field{"digest", "", digest},
+		field{"issue", "", "7"}, field{contracts.DispatchUploadSourceField, "", contracts.DispatchFilePickerUploadSource}, file)
 	for index, sent := range []struct {
 		why    string
 		fields []field
@@ -328,7 +334,12 @@ func readsAFormAsItReadsJSON(t *testing.T, forms scratchForms) {
 		{"a name that is not UTF-8", []field{{"name", "", "du\xffsk"}, file}, "INVALID_INPUT", "name"},
 		{"an object that is no JSON", []field{name, {"finish", "", "glossy"}, file}, "INVALID_INPUT", "finish"},
 		{"an object of another type", []field{name, {"finish", "", `{"gloss":"very"}`}, file}, "INVALID_INPUT", "finish"},
-		{"two files", []field{name, file, file}, "INVALID_INPUT", "file"},
+		{"a time that is none", []field{name, {"made_at", "", "at dusk"}, file}, "INVALID_INPUT", "made_at"},
+		{"an id that is none", []field{name, {"batch", "", "seven"}, file}, "INVALID_INPUT", "batch"},
+		{"a field whose own name is not UTF-8", []field{name, {"fin\xffish", "", "{}"}, file}, "INVALID_INPUT", "a field's name"},
+		{"two files", []field{name, file, file}, "INVALID_INPUT", "one file part"},
+		{"a second file under a name of its own", []field{name, file, {"attachment", "dawn.bin", "tan"}}, "INVALID_INPUT", "attachment"},
+		{"an object with a file name", []field{name, {"finish", "blob", `{"gloss":true}`}, file}, "INVALID_INPUT", "finish"},
 		{"an end inside the file", nil, "INVALID_INPUT", ""},
 	} {
 		contentType, body := form(sent.fields...)
@@ -350,7 +361,7 @@ func readsAFormAsItReadsJSON(t *testing.T, forms scratchForms) {
 	}
 	for why, sent := range map[string]struct{ contentType, body, want string }{
 		"a form": {goodType, good, asForm},
-		"JSON":   {"application/json", `{"name":"dusk","content":"red","finish":{"gloss":true},"issue":7}`, asJSON},
+		"JSON":   {"application/json", `{"name":"dusk","content":"red","finish":{"gloss":true},"issue":7,"made_at":"` + madeAt + `","batch":"` + batch + `","digest":"` + digest + `"}`, asJSON},
 	} {
 		key := "a-kept-decal-" + strings.ReplaceAll(why, " ", "-")
 		first, again := send(sent.contentType, sent.body, key), send(sent.contentType, sent.body, key)
@@ -360,6 +371,10 @@ func readsAFormAsItReadsJSON(t *testing.T, forms scratchForms) {
 		if again.Code != http.StatusCreated || again.Body.String() != first.Body.String() || again.Header().Get("Idempotency-Replayed") != "?1" {
 			t.Errorf("%s again under its key answered %d %v %s, want the first answer replayed", why, again.Code, again.Header(), again.Body)
 		}
+	}
+	at := strings.LastIndex(good, file.value)
+	if reused := send(goodType, good[:at]+"tan"+good[at+len(file.value):], "a-kept-decal-a-form"); reused.Code != http.StatusUnprocessableEntity || !strings.Contains(reused.Body.String(), `"`+contracts.IdempotencyKeyReused+`"`) {
+		t.Errorf("another file under a used key answered %d %s, want 422 %s", reused.Code, reused.Body, contracts.IdempotencyKeyReused)
 	}
 }
 

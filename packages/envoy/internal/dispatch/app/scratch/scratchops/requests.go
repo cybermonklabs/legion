@@ -3,8 +3,10 @@ package scratchops
 import (
 	"net/http"
 	"reflect"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
+	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
@@ -140,15 +142,21 @@ var AddSwatch = routing.Declare(Operations, routing.Operation[AddSwatchInput, Sw
 
 // NewDecal is the body of AddDecal. Its type alone describes it, for a form's fields as for JSON.
 type NewDecal struct {
-	Name    string  `json:"name" required:"true" minLength:"1" maxLength:"20"`
-	Content *string `json:"content"`
-	Finish  Finish  `json:"finish"`
+	Name    string     `json:"name" required:"true" minLength:"1" maxLength:"20"`
+	Content *string    `json:"content"`
+	Finish  Finish     `json:"finish"`
+	MadeAt  *time.Time `json:"made_at"`
+	Batch   *uuid.UUID `json:"batch"`
+	Digest  []byte     `json:"digest"`
 }
 
 type Decal struct {
 	Swatch
-	Gloss   bool     `json:"gloss"`
-	Members []string `json:"members" nullable:"false"`
+	Gloss   bool       `json:"gloss"`
+	MadeAt  *time.Time `json:"made_at"`
+	Batch   *uuid.UUID `json:"batch"`
+	Digest  []byte     `json:"digest"`
+	Members []string   `json:"members" nullable:"false"`
 }
 
 type AddDecalInput struct {

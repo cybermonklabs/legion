@@ -342,9 +342,10 @@ func TestAFormsFieldIsStatedAsTheTextThatItTakes(t *testing.T) {
 	}
 	form := FormSchema(body)
 	fields := form["properties"].(map[string]any)
-	if fields["file"] == nil || fields["upload_source"] == nil {
-		t.Errorf("the form states no file or no source of it: %v", fields)
+	if fields["upload_source"] == nil {
+		t.Errorf("the form states no source of its file: %v", fields)
 	}
+	requireJSON(t, "the file of the form", fields["file"], `{"type":"string","format":"binary","description":"the uploaded bytes"}`)
 	delete(fields, "file")
 	delete(fields, "upload_source")
 	requireJSON(t, "the form", form, `{"type":"object","required":["name"],"properties":{

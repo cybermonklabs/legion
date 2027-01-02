@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
@@ -391,10 +392,13 @@ func TestAnAnswerThatHasNoBodyDecodesToTheEmptyBody(t *testing.T) {
 
 func TestACallSendsAnUploadAsItsFileAndItsFields(t *testing.T) {
 	type fields struct {
-		Title  string   `json:"title"`
-		Labels []string `json:"labels"`
-		Width  int      `json:"width"`
-		Parent *string  `json:"parent"`
+		Title  string    `json:"title"`
+		Labels []string  `json:"labels"`
+		Width  int       `json:"width"`
+		Parent *string   `json:"parent"`
+		Made   time.Time `json:"made"`
+		Hash   []byte    `json:"hash"`
+		Note   any       `json:"note"`
 	}
 	type filesInput struct {
 		Body fields
@@ -406,7 +410,7 @@ func TestACallSendsAnUploadAsItsFileAndItsFields(t *testing.T) {
 			t.Errorf("the call sent no form: %v", err)
 			return
 		}
-		want := map[string][]string{"title": {`the "first" & last`}, "labels": {`["a","b"]`}, "width": {"3"}}
+		want := map[string][]string{"title": {`the "first" & last`}, "labels": {`["a","b"]`}, "width": {"3"}, "made": {"2027-01-02T03:04:05Z"}, "hash": {"cmVk"}, "note": {`"a word"`}}
 		if fmt.Sprint(r.MultipartForm.Value) != fmt.Sprint(want) {
 			t.Errorf("the call sent the fields %q, want %q", r.MultipartForm.Value, want)
 		}
@@ -423,7 +427,7 @@ func TestACallSendsAnUploadAsItsFileAndItsFields(t *testing.T) {
 	}))
 	t.Cleanup(server.Close)
 	_, err := op.Call(t.Context(), server.Client(), server.URL, filesInput{
-		Body: fields{Title: `the "first" & last`, Labels: []string{"a", "b"}, Width: 3},
+		Body: fields{Title: `the "first" & last`, Labels: []string{"a", "b"}, Width: 3, Made: time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC), Hash: []byte("red"), Note: "a word"},
 		File: UploadFile{Name: "paint.png", ContentType: "image/png", Content: []byte("\x00\xffred")},
 	})
 	if err != nil {
