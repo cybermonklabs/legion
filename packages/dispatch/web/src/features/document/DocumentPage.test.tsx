@@ -1246,7 +1246,7 @@ test("a project's document keeps its text when its versions cannot be read, and 
   const user = userEvent.setup();
   const mocks = documentReads();
   spyOn(api, "listArtifactVersions").mockRejectedValueOnce(
-    new ApiError(400, { code: "INVALID", error: "refused" })
+    new ApiError(503, { code: "UNAVAILABLE", error: "not now" })
   );
   const { queryClient, runtime, view } = renderDocumentPage();
 

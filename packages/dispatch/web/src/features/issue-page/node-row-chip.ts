@@ -8,7 +8,7 @@ export const CHIP_LIMIT = 32;
 
 const LONGEST_WORD = 20;
 
-const TRAILING_MARKS = /[\s,;:.!?·–—-]+$/u;
+const TRAILING_MARKS = /[\s,;:.!?…·–—-]+$/u;
 
 const PLAIN_WORD =
   /^["\u0027\p{Pi}\p{Ps}¿¡]*(?:\p{L}[\p{Ll}\p{Lo}\p{Lm}\p{M}\u0027\u2019]*|\p{Lu}+)["\u0027\p{Pf}\p{Pe}.,;:!?…]*$/u;
