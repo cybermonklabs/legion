@@ -84,7 +84,7 @@ func (a listenerAPIAuth) refusesWithoutFrontRole(w http.ResponseWriter, r *http.
 		return false
 	}
 	roles, err := a.roleFront.Roles(r.Header)
-	if principal != "" && err == nil && len(roles.All()) > 0 {
+	if principal != "" && (err == nil && len(roles.All()) > 0 || errors.Is(err, rolefront.ErrMissing)) {
 		return false
 	}
 	reason, text := "no_role", "the role front gives this caller no role of this listener ("+config.RoleGroupEnvVar+"), and "+config.RoleFrontEnvVar+"=enforce admits an identity token only with one"
