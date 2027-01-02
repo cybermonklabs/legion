@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  When the architect of a root issue fails and the daemon does not start it again, the project's controller now hears it once, with the error and the command that starts the architect again. Before, nobody heard of it.
+  After a conversation that is too long, that command is `legion controller new-conversation`, because the old conversation would fail again. Else it is `legion controller retry`.
+  After an error that no new try clears, the daemon no longer starts an architect again by itself at the acceptance of its issue. Before, it started it again after each failure without an end.
+time: 2027-01-02T12:26:00Z
+custom:
+    Issue: INFRA-8609

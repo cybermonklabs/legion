@@ -1068,6 +1068,11 @@ type ClaimFailed struct {
 	// FailedAt is when the claim failed. It is zero in a fact an earlier release wrote, and for a claim that failed before
 	// claims kept the time.
 	FailedAt time.Time `json:",omitzero"`
+
+	// LastReady is when an agent of the claim was last ready, and TooLong says that the conversation of its session
+	// is longer than the model takes.
+	LastReady time.Time `json:",omitzero"`
+	TooLong   bool      `json:",omitzero"`
 }
 
 func (f ClaimFailed) namedIssue() (string, bool) { return f.Issue, true }
@@ -1084,7 +1089,8 @@ func ClaimFailedOf(c supervise.Claim, limits supervise.Limits) ClaimFailed {
 	}
 	return ClaimFailed{Issue: c.Issue, Role: c.Role, Claim: NamedClaim(c), Reason: c.Failure, PodEnd: c.PodEnd,
 		Death: c.LastDeathCause, StartFailure: c.LastStartFailure,
-		Cause: c.FailureCause, Budgets: c.Budgets, Limits: limits, OpenedAt: openedAt, PendingLook: pendingLook, StartRow: c.LastStartRow, FailedAt: c.FailedAt}
+		Cause: c.FailureCause, Budgets: c.Budgets, Limits: limits, OpenedAt: openedAt, PendingLook: pendingLook, StartRow: c.LastStartRow, FailedAt: c.FailedAt,
+		LastReady: c.LastReady, TooLong: c.SessionRun.TooLong}
 }
 
 // ChildArchitectStopped says that a person or the controller stopped the own architect of a child issue. Such a stop

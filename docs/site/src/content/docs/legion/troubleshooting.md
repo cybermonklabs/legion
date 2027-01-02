@@ -1112,8 +1112,10 @@ until the workflow starts it again. A reader older than the `claims-exhausted` c
 limit, the architect receives `worker-restarts-stopped` and can use `escalate` to ask the
 controller for a retry after the cause is fixed.
 A root's architect that failed (`architect.state` is `failed to start` on the root) leaves nobody to act on the
-notices that come to it, and the controller is woken. Unless the root's `phase` is `done`, the
-controller relaunches the architect with `retry`, which keeps its session.
+notices that come to it. Unless the daemon starts it again by itself, or the root's `phase` is `done`, the
+controller is told once with a `worker-died`, which has the error and the command that starts the
+architect again: `legion controller new-conversation` when its conversation is too long, and else
+`legion controller retry`, which keeps its session, when the cause is gone.
 When the failure's cause stays, it moves the tree to the backlog and names it in the daily view.
 A child's own architect
 that failed holds nothing and wakes no controller. The architect above it takes the child's
@@ -1580,7 +1582,8 @@ From the managing architect's proven session, run `dispatch issue-update --issue
 The child stays open and its tasks stay in the plan.
 When the work meets the close requirements, request verified close with `close_root`.
 If the entire unfinished child is no longer needed, the current managing architect can request a reasoned cancellation in Dispatch once the child has no open children.
-A root's architect that fails at its acceptance is started again the same way, and the controller is told with a `worker-died`; where it fails at each start for a cause that stays, the controller asks whether to park the root.
+A root's architect that fails at its acceptance is started again the same way, and not after a model error that no new try clears.
+The controller is told of it, once and with a `worker-died`, only when the daemon does not start it again.
 
 To cancel a task, remove it from the selected task-form plan's next version and call `register_plan` with that version and the removed task's ID and reason in `cancellations`.
 The new version can have no tasks, and the issue still owes its existing verification checks.
