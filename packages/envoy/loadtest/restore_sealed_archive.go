@@ -3,10 +3,14 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"slices"
+	"strings"
 )
 
 const (
@@ -15,6 +19,7 @@ const (
 	archiveZstd         = 3
 	archiveRows         = 1
 	archiveLargeObjects = 3
+	archivePlaceKnown   = 2
 	zstdMagic           = 0xFD2FB528
 	zstdRepeatedByte    = 1
 )
@@ -33,6 +38,7 @@ type archiveBlock struct {
 type archiveEntry struct {
 	name  string
 	holds bool
+	start int64
 }
 
 type archiveReader struct {
@@ -48,6 +54,14 @@ func readArchive(in io.Reader) (archiveIndex, error) {
 	r.src = io.TeeReader(r.in, &head)
 	compression := r.header()
 	entries := r.contents()
+	if compression != archiveGzip && compression != archiveZstd {
+		r.fail(fmt.Errorf("its rows have the compression %d; this restore reads 1 (gzip) and 3 (zstd) alone, because pg_restore loads a table cut short in another without an error", compression))
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.name, "STATISTICS DATA ") {
+			r.fail(errors.New("they hold STATISTICS DATA (pg_dump --statistics), which quotes values of rows, and a sealed dump's contents go to a file"))
+		}
+	}
 	if r.err != nil {
 		return archiveIndex{}, fmt.Errorf("its header and table of contents: %w", r.err)
 	}
@@ -57,6 +71,38 @@ func readArchive(in io.Reader) (archiveIndex, error) {
 		return archiveIndex{}, r.err
 	}
 	return archiveIndex{head: head.Bytes(), blocks: blocks}, nil
+}
+
+// readArchivePlaces gives the blocks of an archive in a file by its contents alone, without reading a row. It gives
+// none for an archive that pg_dump wrote to a pipe, where it could not go back to write in where each block begins.
+func readArchivePlaces(path string) ([]archiveBlock, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	r := &archiveReader{in: bufio.NewReaderSize(f, 1<<20)}
+	r.src = r.in
+	r.header()
+	entries := r.contents()
+	if r.err != nil {
+		return nil, fmt.Errorf("its header and table of contents: %w", r.err)
+	}
+	var blocks []archiveBlock
+	for id, entry := range entries {
+		if entry.start > 0 {
+			blocks = append(blocks, archiveBlock{id: id, name: entry.name, start: entry.start, end: info.Size()})
+		}
+	}
+	slices.SortFunc(blocks, func(a, b archiveBlock) int { return cmp.Compare(a.start, b.start) })
+	for i := 1; i < len(blocks); i++ {
+		blocks[i-1].end = blocks[i].start
+	}
+	return blocks, nil
 }
 
 func (r *archiveReader) fail(err error) {
@@ -113,8 +159,6 @@ func (r *archiveReader) header() byte {
 		r.fail(fmt.Errorf("the archive version is %d.%d; this restore reads 1.16 alone, which PostgreSQL 17 and 18 write", version[0], version[1]))
 	case form[0] != 4 || form[1] != 8 || form[2] != 1:
 		r.fail(fmt.Errorf("integers of %d bytes, offsets of %d and format %d; this restore reads 4, 8 and the custom format, 1", form[0], form[1], form[2]))
-	case form[3] != archiveGzip && form[3] != archiveZstd:
-		r.fail(fmt.Errorf("its rows have the compression %d; this restore reads 1 (gzip) and 3 (zstd) alone, because pg_restore loads a table cut short in another without an error", form[3]))
 	}
 	for range 7 {
 		r.number()
@@ -150,11 +194,12 @@ func (r *archiveReader) contents() map[int]archiveEntry {
 		for more := true; more; {
 			_, more = r.text()
 		}
-		r.take(9)
-		if kind == "STATISTICS DATA" {
-			r.fail(errors.New("they hold STATISTICS DATA (pg_dump --statistics), which quotes values of rows, and a sealed dump's contents go to a file"))
+		place := r.take(9)
+		entry := archiveEntry{name: kind + " " + schema + " " + tag, holds: dumped != 0 || kind == "TABLE DATA"}
+		if place[0] == archivePlaceKnown {
+			entry.start = int64(binary.LittleEndian.Uint64(place[1:]))
 		}
-		entries[id] = archiveEntry{name: kind + " " + schema + " " + tag, holds: dumped != 0 || kind == "TABLE DATA"}
+		entries[id] = entry
 	}
 	return entries
 }

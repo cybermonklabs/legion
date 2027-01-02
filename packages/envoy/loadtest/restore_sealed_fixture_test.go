@@ -278,7 +278,7 @@ func sealedTestTables() []string {
 	return statements
 }
 
-func writeSealedTestDump(t *testing.T) string {
+func makeSealedTestSource(t *testing.T) string {
 	t.Helper()
 	admin, _ := restoreTestServer(t)
 	dsn := testdb.DatabaseOn(t, admin, "", "restore_test")
@@ -294,9 +294,19 @@ func writeSealedTestDump(t *testing.T) string {
 	if err := conn.Close(t.Context()); err != nil {
 		t.Fatal(err)
 	}
+	return dsn
+}
+
+func writeSealedTestDump(t *testing.T) string {
+	t.Helper()
+	return writeSealedTestDumpOf(t, pipeSealedTestDump(t, makeSealedTestSource(t), "--compress=zstd:1"))
+}
+
+func writeSealedTestDumpOf(t *testing.T, archive []byte) string {
+	t.Helper()
 	dir := t.TempDir()
 	for name, raw := range map[string][]byte{
-		sealedTestArchive: pipeSealedTestDump(t, dsn, "--compress=zstd:1"),
+		sealedTestArchive: archive,
 		"loose.sql":       []byte("create table public.loose (id integer, title text);\n"),
 		"loose.copy":      []byte("1\t" + sealedTestRow + "\n2\t\\N\n"),
 	} {

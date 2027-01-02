@@ -136,13 +136,16 @@ func TestADumpOfAScrubbedCopyIsRestoredAndOnlyMultiplied(t *testing.T) {
 	manifest["snapshot_time"] = snapshot.Format(time.RFC3339Nano)
 	writeRestoreTestManifest(t, production.dir, manifest)
 	admin, _ := restoreTestServer(t)
+	const jobs = 8
+	var logged strings.Builder
 	restore := func(opts restoreOptions) (*store.Store, string, copySource) {
 		t.Helper()
 		target := testdb.DatabaseOn(t, admin, "", "dispatch_test_restore")
-		opts.Jobs = 2
-		src, err := restoreDump(ctx, target, opts, newLogger("restore"))
+		opts.Jobs = jobs
+		logged.Reset()
+		src, err := restoreDump(ctx, target, opts, newLogger("restore", &logged))
 		if err != nil {
-			t.Fatalf("restore %s: %v", opts.DumpPrefix, err)
+			t.Fatalf("restore %s: %v; it logged:\n%s", opts.DumpPrefix, err, logged.String())
 		}
 		restored, err := store.Open(ctx, target)
 		if err != nil {
@@ -228,6 +231,16 @@ func TestADumpOfAScrubbedCopyIsRestoredAndOnlyMultiplied(t *testing.T) {
 	again.AcceptPrivate = &acceptedPrivateProjects{Listed: 1, Reason: "a test keeps it", keys: []string{"RST"}}
 	restored, restoredDSN, src := restore(again)
 	want, got := restoreTestTableDigests(t, scrubbedDSN, false), restoreTestTableDigests(t, restoredDSN, false)
+	blocks, err := readArchivePlaces(filepath.Join(dir, dumpArchivePart))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, block := range largeBlocks(blocks, jobs) {
+		rows, _, _ := strings.Cut(got[strings.TrimPrefix(block.name, "TABLE DATA public ")], " rows")
+		if line := block.name + ": " + rows + " rows over 6 sessions"; !strings.Contains(logged.String(), line) {
+			t.Errorf("the restore's log lacks %q:\n%s", line, logged.String())
+		}
+	}
 	delete(want, "loadtest_copy_progress")
 	delete(got, "loadtest_copy_progress")
 	if !maps.Equal(got, want) {
