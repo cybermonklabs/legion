@@ -71,6 +71,12 @@ func accessTourSteps() []TourStep {
 			},
 		},
 		{
+			Method: http.MethodGet, Pattern: "/access/person", Internal: true, Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{Query: url.Values{"person": {listed}}, As: TourBearer(tour.ServiceTokens.MintAs(t, apitest.TourAccessAccount))}
+			},
+		},
+		{
 			Method: http.MethodGet, Pattern: "/projects/{key}/membership", Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				return TourRequest{
@@ -81,7 +87,27 @@ func accessTourSteps() []TourStep {
 			Missing: projectMissing,
 		},
 		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/membership", Internal: true, Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{
+					Path: map[string]string{"key": tour.Project(t)}, Query: url.Values{"person": {listed}},
+					As: TourBearer(tour.ServiceTokens.MintAs(t, apitest.TourAccessAccount)),
+				}
+			},
+			Missing: projectMissing,
+		},
+		{
 			Method: http.MethodGet, Pattern: "/projects/{key}/privacy-state", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				return TourRequest{
+					Path: map[string]string{"key": tour.Project(t)},
+					As:   TourBearer(tour.ServiceTokens.MintAs(t, apitest.PrivacyTestStoreSubject)),
+				}
+			},
+			Missing: projectMissing,
+		},
+		{
+			Method: http.MethodGet, Pattern: "/projects/{key}/privacy", Internal: true, Status: http.StatusOK,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				return TourRequest{
 					Path: map[string]string{"key": tour.Project(t)},

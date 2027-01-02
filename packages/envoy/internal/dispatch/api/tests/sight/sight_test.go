@@ -444,6 +444,7 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 			PrivacyStoresReach: true, Versions: core.OnlyV2ForTest})[0]
 	}
 	roster := row(http.MethodGet, "/projects/{key}/exclusion-roster", core.CallerExclusionRosterReaderForTest, "", core.SightPathForTest)
+	repositories := row(http.MethodGet, "/projects/{key}/repositories", core.CallerProjectRepositoryReaderForTest, "", core.SightPathForTest)
 	rosterV1 := requestkit.MountRowForTest(core.RouteRowForTest{Method: http.MethodGet, Pattern: "/projects/{key}/exclusion-roster",
 		Caller: core.CallerRuleForTest{Kind: core.CallerExclusionRosterReaderForTest}, Sight: core.SightPathForTest})[0]
 	for _, rule := range []struct {
@@ -478,6 +479,10 @@ func TestEachSightRuleRefusesTheRowThatBreaksIt(t *testing.T) {
 		{"an exclusion roster's service writes no roster", row(http.MethodPost, "/projects/{key}/exclusion-roster", core.CallerExclusionRosterReaderForTest, "", core.SightPathForTest),
 			roster, "this route is not the read of a project's exclusion roster"},
 		{"an exclusion roster's service reads the roster at v2 alone", rosterV1, roster, "this route is not the read of a project's exclusion roster"},
+		{"a repositories reader reaches a project's repositories alone", row(http.MethodGet, "/projects/{key}/issues", core.CallerProjectRepositoryReaderForTest, "", core.SightPathForTest),
+			repositories, "this route is not the read of a project's repositories"},
+		{"a repositories reader writes no repositories", row(http.MethodPost, "/projects/{key}/repositories", core.CallerProjectRepositoryReaderForTest, "", core.SightPathForTest),
+			repositories, "this route is not the read of a project's repositories"},
 		{"a privacy store reaches only privacy-state routes", privacyReach(http.MethodGet, "/projects/{key}/issues", core.CallerPrivacyStoreForTest),
 			privacyReach(http.MethodGet, apiaccess.ProjectPrivacyStatePatternForTest, core.CallerPrivacyStoreForTest), "PrivacyStoresReach is permitted only"},
 		{"only a privacy store's caller kind reaches privacy-state routes", privacyReach(http.MethodGet, apiaccess.ProjectPrivacyStatePatternForTest, core.CallerSignedInForTest),
