@@ -7,6 +7,8 @@ type Link = Parameters<typeof defaultHandlers.link>[0];
 type Words = Parameters<typeof defaultHandlers.paragraph>[0]["children"][number];
 
 const NOT_INSIDE_A_WORD = "(?:(?<![A-Za-z0-9]_{1,9})|(?!_{0,8}[A-Za-z0-9]))";
+const notBetweenBlanks = (sign: string) =>
+  `(?!(?<=(?:^\\|?|[ \\t\\r\\n])${sign}{1,9})(?=${sign}{0,8}(?:[ \\t\\r\\n]|\\|?$)))`;
 const CLOSES_LIKE_A_LINK = "[^\\][]*\\][(:]";
 const CLOSES_OR_NAMES_A_FOOTNOTE = `(?:${CLOSES_LIKE_A_LINK}|\\^)`;
 const CHECKS_LIKE_A_TASK = "[ Xx]\\]\\s+\\S";
@@ -16,7 +18,7 @@ const OPENS_A_HEADING = "#{0,5}(?:\\s|$)";
 
 const OUTSIDE_A_REFERENCE = "(?<!dispatch:\\/\\/\\S{0,500})";
 
-const BACKSLASH_TO_SPARE = /\\[[_!@.:&~#]/;
+const BACKSLASH_TO_SPARE = /\\(?:[[_!@.:&~#]|\*(?:\s|$))/;
 const ADDRESS = /^(?:https?:\/\/|www\.)[^\s<>`]*[^\s<>`?!.,:;*_~'"]$/i;
 const MAY_PRECEDE_AN_ADDRESS = /(?:^|[^A-Za-z0-9])$/;
 const MAY_FOLLOW_AN_ADDRESS = /^(?:$|[\s<?!.,:;*_~'")\]|])/;
@@ -85,8 +87,10 @@ function onlyWhereItReads(pattern: Unsafe, { footnotes }: Spelling, opensItem: b
   }
   if (![pattern.inConstruct].flat().includes("phrasing")) return [pattern];
   switch (character) {
+    case "*":
+      return narrow({ after: notBetweenBlanks("\\*") });
     case "_":
-      return narrow({ after: NOT_INSIDE_A_WORD });
+      return narrow({ after: `${notBetweenBlanks("_")}${NOT_INSIDE_A_WORD}` });
     case "[":
       return narrow({ after: footnotes ? CLOSES_LIKE_A_LINK : CLOSES_OR_NAMES_A_FOOTNOTE });
     case "!":

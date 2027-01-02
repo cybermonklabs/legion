@@ -46,6 +46,14 @@ describe("a list right under a table in a list item", () => {
 describe("a word keeps no backslash that it can do without", () => {
   const same = [
     ["an underscore inside a word", "pg_textsearch and a__b_c"],
+    ["a star between blanks", "5 * 3, a ** b and **c * d** *"],
+    ["an underscore between blanks", "a _ b, c __ d and a_b"],
+    ["a star between blanks in a heading", "# 5 * 3"],
+    ["a star between blanks in a table cell", "| 5 * 3 |\n| --- |\n| * |"],
+    ["a star beside a letter, a digit or a sign", "2\\*3, a \\*b, c\\* d and (\\* e)"],
+    ["signs at the start of a table cell", "| \\*x |\n| --- |\n| \\_x |"],
+    ["a star that could open a list", "\\* a * b"],
+    ["letters of two units", "a🐀b a𠀀b **a🐀b** *a𠀀b* `a🐀b\nc`"],
     ["a bare bracket", "see [x], arr[0], [a][b] and [^c]"],
     ["a bare bracket behind a pipe that opens the line", "\\| [x] b"],
     ["a bare bracket in a heading", "# a_b [x]"],
@@ -97,6 +105,9 @@ describe("a rule is written as hyphens", () => {
 
   test.each([
     ["where it would open front matter", "***\n\na\n\n---\n\nb\n"],
+    ["where the list below it would be read as words", "***\n\na\n\n- b\n"],
+    ["where the quote below it would be read as words", "***\n\n> b\n"],
+    ["where the footnote below it would be lost", "***\n\na\n\n[^one]: while\n"],
     ["where it would underline a heading", "- a\n  ***\n- b\n"],
   ])("but not %s", (_, markdown) => {
     expect(written(markdown)).toMatchObject({ markdown, same: true });
