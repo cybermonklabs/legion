@@ -88,6 +88,8 @@ func TestAPlanReadFromItsDocumentIsThePlanWrittenOut(t *testing.T) {
 	groundwork := testserver.CreateIssueDocument(t, rig.Handler, other.Issue.Key, "plan.md",
 		":::plan_task{#groundwork role=\"implementer\"}\nLay the ground.\n:::\n")
 	testserver.AwaitSettled(t, rig.Database, groundwork.ID)
+	apitest.WantStatus(t, "the daemon selects the other issue's plan",
+		planFromDocumentRig{other}.register(t, rig.Daemon, uuid.NewString(), groundwork.ID, nil), http.StatusOK)
 	document := rig.document(t, strings.Join([]string{
 		"# The plan",
 		":::plan_role{#prober type=\"testing\" model=\"fixture-a\"}\nProbe the built image.\n:::",
