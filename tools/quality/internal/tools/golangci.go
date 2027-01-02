@@ -199,7 +199,7 @@ type golangciCall struct {
 	Tags     string
 }
 
-var golangciTags = map[string]string{"packages/envoy": "testhooks"}
+var golangciTags = map[string]string{"dispatch/internal": "testhooks", "packages/envoy": "testhooks"}
 
 func (call golangciCall) run(ctx context.Context, step, root, name string, args ...string) (output, error) {
 	return command(ctx, run.Work{Step: step, Module: call.Module}, filepath.Join(root, filepath.FromSlash(call.Module)), []string{"GOWORK=" + call.GoWork, "GOFLAGS="}, name, args...)

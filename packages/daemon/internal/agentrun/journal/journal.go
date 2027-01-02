@@ -262,6 +262,13 @@ func short(title string) string {
 	return title
 }
 
+// Choice is a setting that a client chose. The program forgets it at its end. Request is what the program got.
+// Without a Setting it is the mode of session/set_mode.
+type Choice struct {
+	Setting string          `json:"setting,omitempty"`
+	Request json.RawMessage `json:"request"`
+}
+
 // Held is a background job of the agent whose end the conversation does not show yet. The journal keeps no
 // result of it: after a restart, the launcher can only say that the result may be lost. Name is cut at 200
 // characters. HeldWorkspace is no job: its Name is what the agent still has to hear of its new workspace.
@@ -310,9 +317,9 @@ type End struct {
 	Overdue    *Overdue `json:"overdue,omitempty"`
 }
 
-// work says whether the end is one of work of the agent: the program asked the model in the turn, or a person stopped
+// Work says whether the end is one of work of the agent: the program asked the model in the turn, or a person stopped
 // the turn, since a stop wins.
-func (e End) work() bool { return !e.Unasked || e.Reason == launcherwire.EndReasonStopped }
+func (e End) Work() bool { return !e.Unasked || e.Reason == launcherwire.EndReasonStopped }
 
 // Retry is what the launcher knows of its new tries after a model error. Failures is how many turns
 // failed since one completed or was stopped. Due is when the next try is due, and is zero when the
@@ -453,12 +460,12 @@ func (j *Journal) Conversation() (Conversation, bool) {
 }
 
 // SetConversation records the conversation that the agent is in now. An open turn keeps the
-// conversation that it started in. Another conversation drops what Hold recorded. A message about a cancelled
+// conversation that it started in. Another conversation drops what Hold and Choose recorded. A message about a cancelled
 // call stays as it is, for the time when its conversation is back.
 func (j *Journal) SetConversation(conversation Conversation) error {
 	return j.change(func(s *state, _ time.Time) error {
 		if conversation.ID != s.Conversation.ID {
-			s.Held, s.Halted = nil, false
+			s.Held, s.Choices, s.Halted = nil, nil, false
 			for id, m := range s.Messages {
 				m.Inside, m.Words = m.Inside && m.Cancelled != nil, nil
 				s.Messages[id] = m
@@ -467,6 +474,22 @@ func (j *Journal) SetConversation(conversation Conversation) error {
 		s.Conversation = conversation
 		return nil
 	})
+}
+
+// Choose records a setting that a client chose, in the place of an earlier choice of the same setting.
+func (j *Journal) Choose(choice Choice) error {
+	return j.change(func(s *state, _ time.Time) error {
+		earlier := func(c Choice) bool { return c.Setting == choice.Setting }
+		s.Choices = append(slices.DeleteFunc(s.Choices, earlier), choice)
+		return nil
+	})
+}
+
+// Choices gives what Choose recorded in this conversation, the last one last.
+func (j *Journal) Choices() []Choice {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return slices.Clone(j.state.Choices)
 }
 
 // Hold records these jobs, each in the place of one with the same ID.
@@ -702,6 +725,18 @@ func (j *Journal) Blocks(sent string) int {
 		}
 	}
 	return 0
+}
+
+// Unproven gives the messages that went into this conversation and have no proof.
+func (j *Journal) Unproven(conversation string) (messages []string) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	for id, m := range j.state.Messages {
+		if m.Proof == "" && len(m.Sent) > 0 && m.Conversation == conversation {
+			messages = append(messages, id)
+		}
+	}
+	return messages
 }
 
 // Into saves that the end of a job of this actor, with this number of blocks, goes into the turn that runs, before the
@@ -1033,7 +1068,7 @@ func (j *Journal) EndTurn(turn string, ending Ending, keys []string, calls ...Ca
 			calls = open.Calls
 		}
 		s.Ends = append(s.Ends, end)
-		work := end.work()
+		work := end.Work()
 		switch {
 		case ending.Reason == launcherwire.EndReasonCompleted:
 			if !open.Settled && work {
@@ -1091,6 +1126,22 @@ func (j *Journal) Given(key string) bool {
 	j.mu.Lock()
 	defer j.mu.Unlock()
 	return slices.Contains(j.state.Given, key)
+}
+
+// WorkedSince says whether the agent has worked since the turn whose end has the key of this report or wait: the turn
+// that is open has asked the model, or a later end is one of Work. A compaction is no work. It is false for a key that
+// no end has yet. When the journal has dropped the end with the key, only the open turn can say that it is true.
+func (j *Journal) WorkedSince(key string) bool {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	if !slices.Contains(j.state.Given, key) {
+		return false
+	}
+	if open := j.state.Open; open != nil && !open.Unasked && open.Kind != KindCompact {
+		return true
+	}
+	saved := slices.IndexFunc(j.state.Ends, func(end End) bool { return slices.Contains(end.Saved, key) })
+	return saved >= 0 && slices.ContainsFunc(j.state.Ends[saved+1:], func(end End) bool { return end.Work() && !end.Compaction })
 }
 
 // Confirm records that the daemon has confirmed the end of turn, and can come again. The journal

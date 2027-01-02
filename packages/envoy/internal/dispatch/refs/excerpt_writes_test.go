@@ -292,6 +292,7 @@ func owedWakes(t *testing.T, database *store.Store) func() bool {
 var refsIndexes = map[string][]string{
 	"refs_pkey":             {"from_id", "from_kind", "to_id", "to_kind"},
 	"refs_to":               {"to_id", "to_kind"},
+	"refs_to_source":        {"created_at", "from_id", "from_kind", "kind", "to_id", "to_kind"},
 	"refs_to_block_range":   {"to_id", "to_kind"},
 	"refs_to_on_purpose":    {"kind", "to_id", "to_kind"},
 	"refs_excerpt_drift":    {"excerpt_version", "from_id", "from_kind"},

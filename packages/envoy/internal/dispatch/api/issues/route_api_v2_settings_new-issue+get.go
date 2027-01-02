@@ -25,8 +25,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"but leaves the stored pair for a later upgrade.",
 		Handler:  (&Server{Server: s}).GetNewIssueSettings,
 		Resource: "new-issue", Kind: routing.KindSingleton,
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: core.NewIssueSettings{}},
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal},
-		RefusalForm: routing.RefusalProblem,
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: core.NewIssueSettings{}},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal},
 	}
 })

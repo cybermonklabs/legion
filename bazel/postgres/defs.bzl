@@ -43,8 +43,9 @@ def postgres_server(
       init_sql: a file of statements run in template1 before the server starts, one on each line,
         since single-user mode ends a statement at the line's end.
       snapshot: optional stopped-cluster archive to unpack into a private writable data directory.
-      shm_mib: the MiB that the server reserves in /dev/shm. A server that takes about 1 GiB or more
-        names more than the default, so that it uses the disk where /dev/shm is that small.
+      shm_mib: the MiB that the server reserves in /dev/shm. A server that takes more than the default
+        names more, from a measured peak, so that it takes no room that others reserved, and uses the
+        disk where /dev/shm is too small for it.
       visibility: the service's visibility.
       medium_shm_mib: the positive whole number of MiB that a medium test's server reserves in
         /dev/shm. Choose it from a measured peak. None leaves the server in the test's directory.

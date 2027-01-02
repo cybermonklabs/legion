@@ -47,6 +47,15 @@ var followerScope = native.CanonicalScope{Scope: native.RoleScopePublic, Project
 
 func mailStores(t *testing.T, log, mail *hub) {
 	t.Helper()
+	emptyStores(t, log, mail)
+	for store, stream := range map[string]string{native.FanoutLossStoreLog: "log-a", native.FanoutLossStoreMailboxes: "mail-a"} {
+		mail.putFanout(t, lossKey(t, store), native.FanoutLoss{Value: lossValue, At: 1, StreamID: stream}.Encode)
+	}
+	mail.fanoutPasses(t, 0)
+}
+
+func emptyStores(t *testing.T, log, mail *hub) {
+	t.Helper()
 	files := func(name string, perSubject int64, subjects ...string) natsgo.StreamConfig {
 		return natsgo.StreamConfig{Name: name, Subjects: subjects, Storage: natsgo.FileStorage, Replicas: 3, MaxMsgsPerSubject: perSubject}
 	}
@@ -67,10 +76,6 @@ func mailStores(t *testing.T, log, mail *hub) {
 		made.on.store.AwaitStreamApplied(t, "$G", made.config.Name)
 		made.on.store.AwaitInterest(t, strings.TrimSuffix(made.config.Subjects[0], ">")+"settled")
 	}
-	for store, stream := range map[string]string{native.FanoutLossStoreLog: "log-a", native.FanoutLossStoreMailboxes: "mail-a"} {
-		mail.putFanout(t, lossKey(t, store), native.FanoutLoss{Value: lossValue, At: 1, StreamID: stream}.Encode)
-	}
-	mail.fanoutPasses(t, 0)
 	_, err := kvpublish.Update(testnats.Context(t), log.admin, "$KV."+bus.PrivateProjectsBucket+"."+bus.PrivateProjectsSyncedKey, []byte("2026-12-30T00:00:00Z"), 0)
 	require.NoError(t, err)
 }

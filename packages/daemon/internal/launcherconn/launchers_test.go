@@ -37,6 +37,53 @@ func TestLauncherWithoutInitialStateIsUncertain(t *testing.T) {
 	}
 }
 
+func TestPreparedStartReadsTheExactLaunchersLaterConnection(t *testing.T) {
+	t.Parallel()
+	const generation = 3
+	for _, tc := range []struct {
+		name      string
+		connect   string
+		state     *shimwire.LauncherState
+		wantFound bool
+		wantMiss  bool
+	}{
+		{name: "same connection", state: &shimwire.LauncherState{}},
+		{name: "reconnected without state", connect: "original"},
+		{name: "empty on reconnect", connect: "original", state: &shimwire.LauncherState{}, wantMiss: true},
+		{name: "previous exit", connect: "original", state: &shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: generation - 1}}, wantMiss: true},
+		{name: "its child", connect: "original", state: &shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: generation, PID: 42}}, wantFound: true},
+		{name: "its exit", connect: "original", state: &shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: generation}}, wantFound: true},
+		{name: "newer exit", connect: "original", state: &shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: generation + 1}}},
+		{name: "newer child", connect: "original", state: &shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: generation + 1, PID: 42}}},
+		{name: "different launcher", connect: "replacement", state: &shimwire.LauncherState{}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			launchers := testLaunchers()
+			hello := shimwire.LauncherHello{PodUID: "pod", LauncherID: "original"}
+			session := launchers.Accept(workerToken, testTree, time.Time{}, hello)
+			preparedOn := session.ConnectionIdentity()
+			if tc.connect != "" {
+				hello.LauncherID = tc.connect
+				session = launchers.Accept(workerToken, testTree, time.Time{}, hello)
+			}
+			if tc.state != nil {
+				server, peer := net.Pipe()
+				t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
+				go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+				if err := shimwire.NewWriter(peer).WriteFrame(*tc.state); err != nil {
+					t.Fatal(err)
+				}
+				testwait.Eventually(t, "the launcher state to arrive", session.Ready)
+			}
+			if running, exited, empty := launchers.PreparedTaskStart(workerToken, "pod", generation, &preparedOn); (running || exited) != tc.wantFound || (empty != nil) != tc.wantMiss {
+				t.Fatalf("prepared generation %d: running %t, exited %t, empty connection %t, want found %t and empty %t",
+					generation, running, exited, empty != nil, tc.wantFound, tc.wantMiss)
+			}
+		})
+	}
+}
+
 func TestStopAwaitingStopsALauncherThatToldItsStateWhenTheWaitForItHadEnded(t *testing.T) {
 	t.Parallel()
 	launchers := testLaunchers()
@@ -264,6 +311,68 @@ func TestLauncherExitBeforeStartResultStaysExited(t *testing.T) {
 	state, connected := launchers.State(workerToken, "pod")
 	if !connected || state.Child != nil || state.LastExit == nil || state.LastExit.Generation != 7 {
 		t.Fatalf("start acknowledgement resurrected exited generation: connected=%t, state=%+v", connected, state)
+	}
+}
+
+func TestStartRefusalsUseTheAnsweringSessionsOrderedProcessEvidence(t *testing.T) {
+	t.Parallel()
+	const generation = 7
+	const oldRefusal = `{"type":"launcher_start_result","id":"start-7","ok":false,"error":"could not write launch files"}`
+	empty := shimwire.LauncherState{}
+	child := shimwire.LauncherState{Child: &shimwire.LauncherChild{Generation: generation, PID: 42}}
+	exit := shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: generation, Code: 1}}
+	olderExit := shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: generation - 1, Code: 1}}
+	for _, tc := range []struct {
+		name   string
+		states []shimwire.LauncherState
+		reply  string
+		absent bool
+	}{
+		{name: "typed refusal", reply: `{"type":"launcher_start_result","id":"start-7","ok":false,"error":"could not write launch files","disposition":"not-started"}`, absent: true},
+		{name: "typed uncertain refusal", states: []shimwire.LauncherState{empty}, reply: `{"type":"launcher_start_result","id":"start-7","ok":false,"error":"could not end setup","disposition":"may-have-run"}`},
+		{name: "a wait for a report", reply: `{"type":"launcher_start_result","id":"start-7","ok":false,"error":"generation 7 waits: the report r1","waitsFor":"the report r1","disposition":"not-started"}`, absent: true},
+		{name: "legacy refusal with no reported state", reply: oldRefusal},
+		{name: "legacy refusal after the initial state", states: []shimwire.LauncherState{empty}, reply: oldRefusal},
+		{name: "legacy refusal after an earlier exit", states: []shimwire.LauncherState{olderExit}, reply: oldRefusal},
+		{name: "legacy refusal after its child", states: []shimwire.LauncherState{empty, child}, reply: oldRefusal},
+		{name: "legacy refusal after its exit", states: []shimwire.LauncherState{empty, exit}, reply: oldRefusal},
+		{name: "legacy refusal after its child and a stale state", states: []shimwire.LauncherState{empty, child, empty}, reply: oldRefusal},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			launchers := testLaunchers()
+			session := launchers.Accept(workerToken, testTree, time.Time{}, shimwire.LauncherHello{PodUID: "pod", LauncherID: "launcher"})
+			server, peer := net.Pipe()
+			t.Cleanup(func() { _ = server.Close(); _ = peer.Close() })
+			go session.ServeLauncher(server, bufio.NewReader(server), shimwire.NewWriter(server))
+			testwait.Eventually(t, "the launcher connection to accept requests", func() bool {
+				session.mu.Lock()
+				defer session.mu.Unlock()
+				return session.write != nil
+			})
+			ctx := testwait.Context(t)
+			started := make(chan error, 1)
+			go func() {
+				started <- launchers.Start(ctx, workerToken, session, shimwire.LauncherStart{ID: "start-7", Generation: generation, Argv: []string{"true"}})
+			}()
+			if _, err := shimwire.NewReader(peer).ReadLine(); err != nil {
+				t.Fatal(err)
+			}
+			writer := shimwire.NewWriter(peer)
+			for _, state := range tc.states {
+				if err := writer.WriteFrame(state); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := writer.WriteLine([]byte(tc.reply)); err != nil {
+				t.Fatal(err)
+			}
+			err := testwait.Receive(t, "the refused Start", started)
+			var refused StartRefusal
+			if !errors.As(err, &refused) || errors.Is(err, runtime.ErrNoProcessStarted) != tc.absent {
+				t.Fatalf("Start = %v, want refusal with proof of no process = %t", err, tc.absent)
+			}
+		})
 	}
 }
 

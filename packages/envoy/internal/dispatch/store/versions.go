@@ -64,10 +64,8 @@ func UnappliedMigrations(ctx context.Context, tx pgx.Tx) ([]int, error) {
 		return nil, err
 	}
 	unapplied := pgmigrate.MissingCovers(migrations, recorded)
-	for _, migration := range migrations {
-		if !recorded[migration.Version] {
-			unapplied = append(unapplied, migration.Version)
-		}
+	for _, migration := range pgmigrate.Unrecorded(migrations, recorded) {
+		unapplied = append(unapplied, migration.Version)
 	}
 	slices.Sort(unapplied)
 	return unapplied, nil

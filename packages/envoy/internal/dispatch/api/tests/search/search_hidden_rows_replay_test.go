@@ -71,7 +71,7 @@ func TestAKeyedRepeatOfAnUncheckedCreateNamesNoNearCopyItsCallerMayNoLongerRead(
 	}
 	response := testwait.Receive(t, "the keyed create's answer once near_copy_checks is released", answered)
 	created := apitest.RequireCreatedIssue(t, response)
-	if note := testserver.CreatedSuggestions(t, response).NearCopyCheck; note != graphkit.NearCopyCheckUnrecordedForTest(model.DuplicateCandidate{Key: first.Key, Title: title}) {
+	if note := testserver.CreatedSuggestions(t, response).NearCopyCheck; note != graphkit.NearCopyCheckUnrecorded(model.DuplicateCandidate{Key: first.Key, Title: title}) {
 		t.Fatalf("create %s's near_copy_check = %q, want the unrecorded refusal naming %s", created.Key, note, first.Key)
 	}
 	kept := response.Body.Bytes()

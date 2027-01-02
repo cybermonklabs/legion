@@ -81,7 +81,8 @@ func (k *Keeper) readFanout(ctx context.Context, store *stores.Store, r *reading
 	if place.Info.ID != row.Info.ID || at.Info.ID != row.Info.ID {
 		return Reading{}, fmt.Errorf("%w: a store has another identity", ErrChanged)
 	}
-	r.Place, r.Row, r.RowStands, r.FanoutID = value, rowValue, row.Value.Data != nil, row.Info.ID
+	r.Place, r.Row, r.RowStands = value, rowValue, row.Value.Data != nil
+	r.FanoutID, r.FanoutRecovery = row.Info.ID, stores.RecoveryOf(row.Info)
 	out := Reading{PlaceAt: place.Value.StoredAt}
 	if at.Value.Data != nil {
 		out.Behind, out.BehindAt = &mark, at.Value.StoredAt

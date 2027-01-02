@@ -2,16 +2,16 @@
 # package: ./internal/catchup/stores/
 # must fail: TestARecordIsReadBesideAPlayedServerThatKnowsNoLeader/the_message_of_the_other_server_comes_first_at_every_other_asking
 # must fail: TestTheLaterReadsOfACallTakeTheFirstAnswer
---- a/packages/envoy/internal/catchup/stores/snapshots.go
-+++ b/packages/envoy/internal/catchup/stores/snapshots.go
-@@ -196,9 +196,7 @@
- 
- func (s *Store) request(ctx context.Context, conn *nats.Conn, subject string, body []byte) (*nats.Msg, error) {
- 	if !strings.Contains(subject, infoRequest) {
--		return s.asks.Request(ctx, "STREAM.MSG.GET", func(ctx context.Context) (*nats.Msg, error) {
--			return bus.RequestConfirmedOnConn(ctx, conn, subject, body)
--		})
-+		return bus.RequestConfirmedOnConn(ctx, conn, subject, body)
+--- a/packages/envoy/internal/catchup/stores/store.go
++++ b/packages/envoy/internal/catchup/stores/store.go
+@@ -59,9 +59,7 @@
+ 		return s.askIndex(ctx, conn, stream, subject, data)
  	}
- 	return askInfo(ctx, func(question context.Context) (*nats.Msg, error) {
- 		return s.requestInfo(question, conn, subject, body)
+ 	return Request(ctx, conn, s.places, s.kind, func() (*nats.Msg, error) {
+-		return s.asks.Request(ctx, "STREAM.MSG.GET", func(ctx context.Context) (*nats.Msg, error) {
+-			return bus.RequestConfirmedOnConn(ctx, conn, subject, data)
+-		})
++		return bus.RequestConfirmedOnConn(ctx, conn, subject, data)
+ 	})
+ }
+ 

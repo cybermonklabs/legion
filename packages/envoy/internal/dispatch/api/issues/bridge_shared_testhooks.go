@@ -8,14 +8,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
-
-type CheckBlockRefForTest = CheckBlockRef
-
-type CheckResultRecordedForTest = checkResultRecorded
 
 var ClosureBoundHitForTest = closureBoundHit
 
@@ -36,8 +33,6 @@ var EveryIssueReadPartForTest = everyIssueReadPart
 var GoneNodeUnderIssueQueryForTest = goneNodeUnderIssueQuery
 
 const HandoffRequestLimitForTest = handoffRequestLimit
-
-var IndexedCheckBlockForTest = indexedCheckBlock
 
 type IssueCloseRefusalBodyForTest = issueCloseRefusalBody
 
@@ -116,6 +111,8 @@ const AnyAdvancesFilterForTest = AnyAdvancesFilter
 const NoAdvancesFilterForTest = NoAdvancesFilter
 
 type ReferenceLinkReadForTest = ReferenceLinkRead
+
+var TestHookV2PatternForTest = routing.TestHookV2Pattern
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.

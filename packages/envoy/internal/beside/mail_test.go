@@ -88,9 +88,13 @@ func frame(t testing.TB, seq uint64, e listenerwire.Envelope) *nats.Msg {
 	data, err := json.Marshal(e)
 	require.NoError(t, err)
 	at := time.Date(2026, 12, 30, 5, 0, int(seq), 0, time.UTC)
+	subject := e.Topic
+	if strings.HasPrefix(subject, contracts.RoleTopicPrefix) {
+		subject = contracts.AgentTopicPrefix + ownSession
+	}
 	return &nats.Msg{
 		Subject: bus.DeliverSubject(ownSession), Reply: fmt.Sprint("reply-", seq), Data: data,
-		Header: bus.RelayFrameHeader(e.Topic, seq, stream, 1, at, false, bus.RelayGapRetention),
+		Header: bus.RelayFrameHeader(subject, seq, stream, 1, at, false, bus.RelayGapRetention),
 	}
 }
 
@@ -99,6 +103,23 @@ func agentSent(id, text string) listenerwire.Envelope {
 		EventID: id, DedupeKey: "a key that the sender uses again", Source: "agent", SourceSession: "session-2",
 		Topic: "notifications.agent." + ownSession, IssuedAt: 1798606001456, Payload: text, PayloadSummary: text,
 	}
+}
+
+func TestAMessageToARoleNamesIt(t *testing.T) {
+	t.Parallel()
+	i := startMail(t)
+	published, old, sent := agentSent("m2", "for the role"), agentSent("m3", "for the role"), agentSent("m4", "for the role")
+	published.Topic, old.Topic, sent.Role = "notifications.role._.infra-lead", "notifications.role.infra-lead", "infra-lead"
+	for n, e := range []listenerwire.Envelope{agentSent("m1", "for the session"), published, old, sent} {
+		i.Receive(frame(t, uint64(n+1), e))
+	}
+	i.waitPut("m1", "m2", "m3", "m4")
+	i.read(func() {
+		require.Empty(t, i.put[0].Role)
+		for _, m := range i.put[1:] {
+			require.Equal(t, "infra-lead", m.Role, m.ID)
+		}
+	})
 }
 
 func TestAMessageKeepsTheKeyOfItsSender(t *testing.T) {
@@ -244,7 +265,7 @@ func TestEveryEnvelopeOfDispatchIsRead(t *testing.T) {
 			command := "dispatch read --" + strings.TrimSuffix(event.Type, ".created") + " " + post["id"].(string)
 			require.Contains(t, shown, "\ncut: this is not all of it; read it with: "+command+"\n", name)
 			want := "(This is not all of it. Read it with: " + command + ")"
-			if name == "the small copy of a person's short message, which keeps its text" {
+			if strings.HasSuffix(name, ", which keeps its text") {
 				require.NotEmpty(t, post["body"], name)
 				want = post["body"].(string) + "\n\n" + want
 			} else {
@@ -567,6 +588,36 @@ func TestASlowPictureHoldsUpOnlyTheLaterWordsOfPersons(t *testing.T) {
 
 func TestDispatchEventsThatAreNotForTheAgent(t *testing.T) {
 	t.Parallel()
+	events := eventsNotForTheAgent(t)
+	i := startMail(t)
+	for n, e := range events {
+		i.Receive(frame(t, uint64(n+1), e))
+	}
+	i.waitPut("e")
+	i.read(func() {
+		require.Equal(t, []string{"reply-1 received", "reply-1 done", "reply-2 received", "reply-2 done", "reply-3 received", "reply-3 done", "reply-4 received"}, i.replies)
+		require.Contains(t, text(i.put[0]), "Done.")
+		require.Contains(t, text(i.put[0]), "INFRA-1")
+		require.Contains(t, text(i.put[0]), "dispatch comment --reply-to c1")
+	})
+}
+
+func TestTheControllerSeesEachDispatchEvent(t *testing.T) {
+	t.Parallel()
+	i := startMail(t)
+	i.cfg.EveryEvent, i.cfg.Unfollowed = true, func(topics []string) {
+		t.Errorf("another session stopped following %q, and the controller left them too", topics)
+	}
+	for n, e := range eventsNotForTheAgent(t) {
+		e.EventID = fmt.Sprint("e", n+1)
+		i.Receive(frame(t, uint64(n+1), e))
+	}
+	i.waitPut("e1", "e2", "e3", "e4")
+}
+
+// eventsNotForTheAgent are the agent's own event, a quiet one, one for another session, and then one for the agent.
+func eventsNotForTheAgent(t *testing.T) []listenerwire.Envelope {
+	t.Helper()
 	event := func(actor, kind string, more map[string]any) listenerwire.Envelope {
 		fields := map[string]any{"id": 1, "type": kind, "issue_key": "INFRA-1", "actor": map[string]any{"kind": "session", "id": actor}, "payload": map[string]any{"id": "c1", "body": "Done."}}
 		for key, value := range more {
@@ -576,18 +627,12 @@ func TestDispatchEventsThatAreNotForTheAgent(t *testing.T) {
 		require.NoError(t, err)
 		return listenerwire.Envelope{EventID: "e", DedupeKey: fmt.Sprint(actor, kind, len(more)), Source: "dispatch", Topic: "notifications.dispatch.issue.INFRA-1", Payload: string(payload)}
 	}
-	i := startMail(t)
-	i.Receive(frame(t, 1, event(ownSession, "comment.created", nil)))
-	i.Receive(frame(t, 2, event("session-2", "comment.created", map[string]any{"quiet": true})))
-	i.Receive(frame(t, 3, event("session-2", "subscription.removed", map[string]any{"payload": map[string]any{"session_id": "session-3"}})))
-	i.Receive(frame(t, 4, event("session-2", "comment.created", nil)))
-	i.waitPut("e")
-	i.read(func() {
-		require.Equal(t, []string{"reply-1 received", "reply-1 done", "reply-2 received", "reply-2 done", "reply-3 received", "reply-3 done", "reply-4 received"}, i.replies)
-		require.Contains(t, text(i.put[0]), "Done.")
-		require.Contains(t, text(i.put[0]), "INFRA-1")
-		require.Contains(t, text(i.put[0]), "dispatch comment --reply-to c1")
-	})
+	return []listenerwire.Envelope{
+		event(ownSession, "comment.created", nil),
+		event("session-2", "comment.created", map[string]any{"quiet": true}),
+		event("session-2", "subscription.removed", map[string]any{"payload": map[string]any{"session_id": "session-3"}}),
+		event("session-2", "comment.created", nil),
+	}
 }
 
 func TestAGapIsToldOnceAndConfirmedWhenItIsSaved(t *testing.T) {
@@ -730,7 +775,7 @@ func TestTheTextNamesWhatAnAgentNeedsToAnswer(t *testing.T) {
 	shown := cardText(e, "notifications.agent."+ownSession)
 	for _, want := range []string{
 		"from: session-2 (INFRA-12 implementer)", "at: 2026-12-30T04:46:41Z", "id: m1", "re: event-0", "urgency: high",
-		"topic: notifications.agent." + ownSession, "reply_with: envoy send --message-file <file> session-2",
+		"topic: notifications.agent." + ownSession, "reply_with: envoy session send session-2 --in-reply-to m1 --message-file <file>\n",
 	} {
 		require.Contains(t, shown, want)
 	}

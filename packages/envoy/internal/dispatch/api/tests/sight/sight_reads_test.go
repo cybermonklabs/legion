@@ -119,7 +119,7 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 	name := sightRouteName(route)
 	_, bearer := w.f.WalkReadAs[name]
 	_, exempt := sightBlindExempt[name]
-	readers := w.some(w.outsider, w.restricted, w.agent, w.noList, w.token, w.shared, w.unseeing)
+	readers := w.some(w.outsider, w.restricted, w.agent, w.noList, w.token, w.shared, w.unseeing, w.nobodysDaemon)
 	for _, reader := range readers {
 		noteSight(w.judge.asked, name, reader.who)
 	}
@@ -179,6 +179,7 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 	w.sound(name)
 	answered, last := 0, ""
 	unread := map[string]string{}
+	var shown []sightShown
 	for _, option := range w.f.Options(route) {
 		unread[option] = "no call sends it"
 	}
@@ -195,6 +196,10 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 		w.judge.witness(route, sightMember, one.call, one.member)
 		if one.hiddenAgent != nil {
 			w.judge.witness(route, sightHiddenAgentReader, one.call, one.hiddenAgent)
+			w.judge.gets.gives(route, w.hiddenAgent, one.call, one.member, one.hiddenAgent)
+		}
+		if rows := w.judge.rowsOfHidden(route, one.call, one.member); len(rows) > 0 {
+			shown = append(shown, sightShown{one.call, one.headers, rows})
 		}
 		if taken(one.member) {
 			answered++
@@ -207,6 +212,13 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 			}
 			reader := readers[at]
 			w.judge.answer(route, reader.who, one.call, response)
+			if !one.atHidden {
+				member := one.member
+				if sightIsADaemon(reader.who) {
+					member = sightAnswerOf(member.Code, w.judge.pastDirect(member.Body.String()))
+				}
+				w.judge.gets.gives(route, reader, one.call, member, response)
+			}
 			if one.nobodys[at] != nil {
 				here, there := response, *one.nobodys[at]
 				// The readers ask side by side at one made-up name, and a read of one of them can give that
@@ -246,6 +258,9 @@ func (w *sightWalk) reads(route core.ApiRouteForTest) {
 		w.checkInListRefusals(route)
 	}
 	if w.world == sightWhilePrivate {
+		if sightReadAsTheDaemon(route) {
+			w.daemons(route, shown)
+		}
 		w.besideSilent(route)
 	}
 	w.covered(name, fmt.Sprintf("%d of %d calls answer the member 2xx%s", answered, len(asked), last))

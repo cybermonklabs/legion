@@ -46,6 +46,7 @@ type idleRigTaskWork struct {
 	executions  map[string]idleRigTaskExecution
 	reports     map[string]report.Receipt
 	reportsRead map[string]int
+	holdLaunch  func(*http.Request, string, string, uint64) bool
 }
 
 type idleRigTaskGiven struct {
@@ -479,6 +480,9 @@ func (w *idleRigTaskWork) confirmLaunch(issue, attempt string, number uint64, rw
 		w.refuse(rw, req, http.StatusConflict, refused)
 		return
 	}
+	if w.holdLaunch != nil && w.holdLaunch(req, issue, attempt, number) {
+		return
+	}
 	confirmation := report.Confirmation{Placement: &placement}
 	if durable {
 		confirmation.ReportWriteRoute = report.DurableWriteRoute
@@ -531,6 +535,9 @@ func (w *idleRigTaskWork) recordLaunch(issue, attempt string, number uint64, bin
 }
 
 func (w *idleRigTaskWork) retireLaunch(issue, attempt string, number uint64, rw http.ResponseWriter, req *http.Request) {
+	if w.holdLaunch != nil && w.holdLaunch(req, issue, attempt, number) {
+		return
+	}
 	result, cancel := req.URL.Query().Get("result"), req.URL.Query().Get("cancel") == "true"
 	w.mu.Lock()
 	defer w.mu.Unlock()

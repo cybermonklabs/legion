@@ -12,9 +12,12 @@ var (
 	ProjectMissingRefusal = apicode.Refusal{Condition: apicode.ProjectMissing, Code: apicode.ProjectNotFound}
 )
 
+// OutsideSchemaDocument is a live document outside the schema, which has no text to read. DeleteCount is nil
+// where the read did not take it with the document's row.
 type OutsideSchemaDocument struct {
-	ArtifactID string                   `json:"-" dispatch:"private"`
-	Cause      *docs.OutsideSchemaError `json:"-" dispatch:"private"`
+	ArtifactID  string                   `json:"-" dispatch:"private"`
+	DeleteCount *int64                   `json:"-" dispatch:"private"`
+	Cause       *docs.OutsideSchemaError `json:"-" dispatch:"private"`
 }
 
 func (e *OutsideSchemaDocument) Error() string { return e.Cause.Error() }

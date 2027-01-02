@@ -10,7 +10,6 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -60,12 +59,12 @@ func (r *podUpdateRig) awaitIssueReplacement(what string) fake.Call {
 	return calls[0]
 }
 
-func wantPodlessEnd(t *testing.T, rig *podUpdateRig, bounded bool, lost []claim.Role, answered ...claim.Role) {
+func wantPodlessEnd(t *testing.T, rig *podUpdateRig) {
 	t.Helper()
-	wantRoundPodEnd(t, rig, "byIssue", bounded, lost, answered...)
+	wantRoundPodEnd(t, rig, "byIssue")
 }
 
-func wantRoundPodEnd(t *testing.T, rig *podUpdateRig, by string, bounded bool, lost []claim.Role, answered ...claim.Role) {
+func wantRoundPodEnd(t *testing.T, rig *podUpdateRig, by string) {
 	t.Helper()
 	lines := loggedLines(t, rig.logs.String(), podUpdateReplacedLine)
 	if len(lines) != 1 {
@@ -82,61 +81,34 @@ func wantRoundPodEnd(t *testing.T, rig *podUpdateRig, by string, bounded bool, l
 
 func TestAPodlessRoundIsReplacedByIssueOnceNothingHoldsIt(t *testing.T) {
 	t.Parallel()
-	heldAsk := podlessMember(claim.RoleImplementer, supervise.StateLaunching, false)
+	launchingUnanswered := podlessMember(claim.RoleImplementer, supervise.StateLaunching, false)
 	for _, tc := range []struct {
-		name              string
-		roles             []podUpdateRole
-		at                time.Time
-		replaced, bounded bool
-		lost, answered    []claim.Role
+		name  string
+		roles []podUpdateRole
+		at    time.Time
 	}{
 		{
-			name: "before the bound with every member answered or passed over",
+			name: "with every member answered or released",
 			roles: []podUpdateRole{answeredThenSuspended(claim.RoleTester),
 				podlessMember(claim.RoleReviewer, supervise.StateQueued, false)},
-			at: podUpdateStart, replaced: true,
-			lost: []claim.Role{claim.RoleReviewer}, answered: []claim.Role{claim.RoleTester},
+			at: podUpdateStart,
 		},
 		{
 			name:  "with a launching member and no time limit",
-			roles: []podUpdateRole{heldAsk, answeredThenSuspended(claim.RoleTester)},
-			at:    podUpdateBound, replaced: true, bounded: true,
-			lost: []claim.Role{claim.RoleImplementer}, answered: []claim.Role{claim.RoleTester},
+			roles: []podUpdateRole{launchingUnanswered, answeredThenSuspended(claim.RoleTester)},
+			at:    podUpdateBound,
 		},
 		{
 			name: "a member suspended after its ask holds nothing",
 			roles: []podUpdateRole{podlessMember(claim.RoleImplementer, supervise.StateQueued, false),
 				answeredThenSuspended(claim.RoleTester)},
-			at: podUpdateStart, replaced: true,
-			lost: []claim.Role{claim.RoleImplementer}, answered: []claim.Role{claim.RoleTester},
+			at: podUpdateStart,
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newPodUpdateRig(t, tc.roles...)
 			rig.rt.ScriptIssuePod(podUpdateIssue, podUpdatePod)
 			rig.clockAt(tc.at)
-
-			if !tc.replaced {
-				for range 3 {
-					rig.tick()
-				}
-				rig.settleAll()
-				if asked := rig.byIssueAsks(); len(asked) != 0 {
-					t.Fatalf("the runtime was asked to replace the pod by issue %+v, want never while something holds it", asked)
-				}
-				for _, role := range tc.roles {
-					if c := rig.claimOf(role.role); c.UpdateRound != podUpdateRound {
-						t.Errorf("the %s is in round %q, want the round kept open over its pod", role.role, c.UpdateRound)
-					}
-				}
-				if messages := rig.messages(); len(messages) != 0 {
-					t.Errorf("the issue was written %q of a pod that is kept", messages)
-				}
-				if notices := rig.stallNotices(); len(notices) != 0 {
-					t.Errorf("the issue's architect was told %+v, want nothing", notices)
-				}
-				return
-			}
 
 			replaced := rig.awaitIssueReplacement(tc.name)
 			if replaced.Issue != podUpdateIssue || replaced.PodUID != podUpdatePod {
@@ -145,7 +117,7 @@ func TestAPodlessRoundIsReplacedByIssueOnceNothingHoldsIt(t *testing.T) {
 			for _, role := range tc.roles {
 				rig.awaitClaim(role.role, "its round to end with the replacement by issue", func(c supervise.Claim) bool { return c.UpdateRound == "" })
 			}
-			wantPodlessEnd(t, rig, tc.bounded, tc.lost, tc.answered...)
+			wantPodlessEnd(t, rig)
 			if calls := rig.replacements(); len(calls) != 0 {
 				t.Errorf("ReplacePod called %+v, want no replacement through a process: none runs in the pod", calls)
 			}
@@ -364,10 +336,9 @@ func TestALaunchUnderARoundWithNoProcessIsLaunchedOnce(t *testing.T) {
 	const launching = claim.RoleTester
 	var (
 		releasedAfterItsAsk = podlessMember(claim.RoleReviewer, supervise.StateQueued, false)
-		heldAsk             = podlessMember(claim.RoleImplementer, supervise.StateLaunching, false)
+		launchingUnanswered = podlessMember(claim.RoleImplementer, supervise.StateLaunching, false)
 	)
 	launchTurn := podUpdateBound.Add(time.Minute)
-	pastTheBound := pacedUntil(launchTurn)
 	for _, tc := range []struct {
 		name             string
 		members          []podUpdateRole
@@ -376,45 +347,37 @@ func TestALaunchUnderARoundWithNoProcessIsLaunchedOnce(t *testing.T) {
 		alongside        claim.Role
 		launchedAnswered bool
 		byIssue          bool
-		bounded          bool
-		lost, answered   []claim.Role
 	}{
 		{
-			name:     "before the bound",
+			name:     "with its members answered or released",
 			members:  []podUpdateRole{answeredThenSuspended(claim.RoleImplementer), releasedAfterItsAsk},
 			resumeAt: podUpdateStart,
-			lost:     []claim.Role{claim.RoleReviewer, launching}, answered: []claim.Role{claim.RoleImplementer},
 		},
 		{
-			name:     "past the bound",
-			members:  []podUpdateRole{heldAsk},
-			resumeAt: podUpdateBound.Add(time.Minute), bounded: true,
-			lost: []claim.Role{claim.RoleImplementer, launching},
+			name:     "with a launching member and no time limit",
+			members:  []podUpdateRole{launchingUnanswered},
+			resumeAt: podUpdateBound.Add(time.Minute),
 		},
 		{
-			name:     "resumed before the bound and launched by the wake pacing after it",
+			name:     "launched by the wake pacing after the replacement by issue",
 			members:  []podUpdateRole{answeredThenSuspended(claim.RoleImplementer)},
-			resumeAt: podUpdateStart, pace: pastTheBound, byIssue: true,
-			lost: []claim.Role{launching}, answered: []claim.Role{claim.RoleImplementer},
+			resumeAt: podUpdateStart, pace: pacedUntil(launchTurn), byIssue: true,
 		},
 		{
 			// A due pod update asks no role, so a launching member's unanswered ask holds nothing: the sweep
 			// replaces the pod by issue while the launch waits for its turn, as in the case above.
 			name:     "a launching member's unanswered ask holds nothing while the launch waits for its turn",
-			members:  []podUpdateRole{heldAsk},
-			resumeAt: podUpdateStart, pace: pastTheBound, byIssue: true,
-			lost: []claim.Role{claim.RoleImplementer, launching},
+			members:  []podUpdateRole{launchingUnanswered},
+			resumeAt: podUpdateStart, pace: pacedUntil(launchTurn), byIssue: true,
 		},
 		{
 			name:     "two launches at once",
 			members:  []podUpdateRole{answeredThenSuspended(claim.RoleImplementer)},
 			resumeAt: podUpdateStart, alongside: claim.RoleReviewer,
-			lost: []claim.Role{claim.RoleReviewer, launching}, answered: []claim.Role{claim.RoleImplementer},
 		},
 		{
 			name:     "two answered launches at once",
 			resumeAt: podUpdateStart, alongside: claim.RoleReviewer, launchedAnswered: true,
-			answered: []claim.Role{launching, claim.RoleReviewer},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -467,7 +430,7 @@ func TestALaunchUnderARoundWithNoProcessIsLaunchedOnce(t *testing.T) {
 			if tc.byIssue {
 				by = "byIssue"
 			}
-			wantRoundPodEnd(t, rig, by, tc.bounded, tc.lost, tc.answered...)
+			wantRoundPodEnd(t, rig, by)
 			if gone := len(loggedLines(t, rig.logs.String(), podWentOverLine)) + len(loggedLines(t, rig.logs.String(), podNotThereOverLine)); gone != 0 {
 				t.Errorf("the sweep logged %d pod disappearances, want the replacement the round made", gone)
 			}
@@ -493,64 +456,5 @@ func TestALaunchUnderARoundWithNoProcessIsLaunchedOnce(t *testing.T) {
 				t.Errorf("the issue's architect was told %+v of a round the replacement ended", notices)
 			}
 		})
-	}
-}
-
-func (r *podUpdateRig) launchedIntoRoundPod(role claim.Role) {
-	r.t.Helper()
-	c := r.awaitClaim(role, "its launch to record its process", func(c supervise.Claim) bool { return c.Locator != nil })
-	if pod := podOf(c.Locator); pod != podUpdatePod {
-		r.t.Fatalf("the %s was launched into pod %q, want the round's own pod %s, which the round keeps", role, pod, podUpdatePod)
-	}
-	if launches := r.launchesOf(role); len(launches) != 1 {
-		r.t.Fatalf("the %s was launched %d times, want once", role, len(launches))
-	}
-	if replaced := r.rt.CallsOf("ReplaceRoundPodAtLaunch"); len(replaced) != 0 {
-		r.t.Fatalf("a launch replaced the round's pod %+v, which the round keeps", replaced)
-	}
-}
-
-func (r *podUpdateRig) wantPodKept(waitsFor string) {
-	r.t.Helper()
-	r.tick()
-	r.tick()
-	r.settleAll()
-	if calls := r.replacements(); len(calls) != 0 {
-		r.t.Fatalf("ReplacePod called %+v before %s", calls, waitsFor)
-	}
-	if asked := r.byIssueAsks(); len(asked) != 0 {
-		r.t.Fatalf("the runtime was asked to replace the pod by issue %+v before %s", asked, waitsFor)
-	}
-	if replaced := r.rt.CallsOf("ReplaceRoundPodAtLaunch"); len(replaced) != 0 {
-		r.t.Fatalf("a launch replaced the round's pod %+v before %s", replaced, waitsFor)
-	}
-}
-
-func (r *podUpdateRig) answersInATurn(role claim.Role) {
-	r.t.Helper()
-	r.handle(role, supervise.StreamTurnStart{Claim: r.tokens[role]})
-	r.signal(role, "a1b2c3d")
-}
-
-func (r *podUpdateRig) launchedAgain(role claim.Role) {
-	r.t.Helper()
-	token := r.tokens[role]
-	ended := r.claimOf(role).Locator
-	if ended == nil || podOf(ended) != podUpdatePod {
-		r.t.Fatalf("the %s records %+v, want a process in the round's pod to end with it", role, ended)
-	}
-	conn := fake.NewConn()
-	r.conns.Register(token, conn)
-	r.workers[role] = conn
-	r.rt.ScriptResume(fake.SpawnResult{Locator: *podUpdateLocator(token, podUpdateIssue, podUpdateReplacementPod)})
-	r.handle(role, supervise.RuntimeObservation{Observation: runtime.Observation{
-		Locator: *ended, Kind: runtime.Gone, At: r.clock.Now(), Displaced: true,
-	}})
-	launches := r.launchesOf(role)
-	if len(launches) != 2 {
-		r.t.Fatalf("the %s was launched %d times, want twice: once into the kept pod and once after its replacement", role, len(launches))
-	}
-	if c := r.claimOf(role); podOf(c.Locator) != podUpdateReplacementPod {
-		r.t.Fatalf("the %s's second launch came up at %+v, want the pod %s in the replaced one's place", role, c.Locator, podUpdateReplacementPod)
 	}
 }

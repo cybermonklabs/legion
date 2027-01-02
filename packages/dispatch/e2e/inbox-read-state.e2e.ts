@@ -3,10 +3,16 @@ import type { Locator, Page } from "@playwright/test";
 
 import { DWELL_MS } from "../web/src/features/shell/useDwell";
 import { setLiveSessions } from "./agents";
-import { createIssue, createProject, listMyReplies } from "./api";
+import { createComment, createIssue, createProject, listMyReplies } from "./api";
 import { paintedBox } from "./frames";
 import { inboxPane, paneScroller, selectedRow, selectRow } from "./inbox-pane";
-import { replyRowId, seedCommentThread, THREAD_SESSION, unreadThreadRows } from "./inbox-threads";
+import {
+  asSession,
+  replyRowId,
+  seedCommentThread,
+  THREAD_SESSION,
+  unreadThreadRows,
+} from "./inbox-threads";
 import { pauseClock } from "./page-clock";
 import { hasReadingPane } from "./reading-pane";
 import { spendPageClock } from "./round-trips";
@@ -77,11 +83,14 @@ test("a reply taller than the reading pane is marked read by reading it, and its
   }
 });
 
-async function openOnPausedClock(page: Page, question: string, reply: string) {
+async function openOnPausedClock(page: Page, question: string, reply: string, earlier?: string) {
   await setLiveSessions([THREAD_SESSION]);
   await createProject({ key: "CORE", name: "Core" });
   const issue = await createIssue({ project: "CORE", title: "Replay budget" });
-  const thread = await seedCommentThread(issue.key, question, reply);
+  const thread = await seedCommentThread(issue.key, question, earlier ?? reply);
+  if (earlier !== undefined) {
+    await createComment(issue.key, { body: reply, reply_to: thread }, asSession(THREAD_SESSION));
+  }
   const other = await seedCommentThread(issue.key, "How far back does it look?", "One hour.");
   await page.clock.install();
   await page.goto("/");
@@ -91,9 +100,13 @@ async function openOnPausedClock(page: Page, question: string, reply: string) {
   const answer = inboxPane(page)
     .locator("[data-inbox-thread-turn]")
     .filter({ hasText: reply.split("\n")[0] });
+  const line = inboxPane(page).locator("[data-held-foot] [data-foot-line]");
   await expect
     .poll(async () => {
       await page.clock.runFor(16);
+      if ((await line.isVisible()) && (await line.getAttribute("aria-expanded")) === "false") {
+        await line.click();
+      }
       return answer.isVisible();
     })
     .toBe(true);
@@ -150,8 +163,12 @@ test("an answer in sight in a tab put in the background stays unread until the t
   }
 });
 
-async function scrollToShare(page: Page, answer: Locator, share: number): Promise<void> {
-  const scroller = paneScroller(page);
+async function scrollToShare(
+  page: Page,
+  answer: Locator,
+  share: number,
+  scroller: Locator = paneScroller(page)
+): Promise<void> {
   const pane = await scroller.boundingBox();
   if (pane === null) throw new Error("the Inbox drew no reading pane");
   await page.mouse.move(pane.x + pane.width / 2, pane.y + pane.height / 2);
@@ -170,8 +187,8 @@ async function scrollToShare(page: Page, answer: Locator, share: number): Promis
     .toBeLessThanOrEqual(2);
 }
 
-// SLOW(>=2s): an answer of 600 paragraphs drawn and scrolled, and the server asked after each second.
-test("an answer many panes tall is marked read where a scroll leaves it most of the pane", async ({
+// SLOW(>=2s): an earlier reply and an answer of 600 paragraphs drawn at the foot and scrolled there, and the server asked after each second.
+test("an answer many panes tall is marked read where a scroll leaves it most of the room of the replies at the foot", async ({
   browser,
 }) => {
   const context = await asUser(browser, "alice");
@@ -180,19 +197,29 @@ test("an answer many panes tall is marked read where a scroll leaves it most of 
     const { answer, thread } = await openOnPausedClock(
       page,
       lines(40, "question"),
-      lines(600, "answer")
+      lines(600, "answer"),
+      lines(20, "earlier reply")
     );
     const room = await paneScroller(page).evaluate((element) => element.clientHeight);
     expect(
       ((await paintedBox(answer))?.height ?? 0) / 20,
       "a twentieth of the answer is taller than the pane"
     ).toBeGreaterThan(room);
+    const replies = inboxPane(page).locator("[data-held-foot] [data-foot-replies]");
 
-    await scrollToShare(page, answer, -0.1);
-    await scrollToShare(page, answer, 0.7);
-    await expectStaysUnread(page, thread, "the answer was marked read at 70 % of the pane");
-    await scrollToShare(page, answer, 0.8);
-    await expectMarkedRead(page, thread, "the answer at 80 % of the pane was not marked read");
+    await scrollToShare(page, answer, -0.1, replies);
+    await scrollToShare(page, answer, 0.7, replies);
+    await expectStaysUnread(
+      page,
+      thread,
+      "the answer was marked read at 70 % of the replies' room"
+    );
+    await scrollToShare(page, answer, 0.8, replies);
+    await expectMarkedRead(
+      page,
+      thread,
+      "the answer at 80 % of the replies' room was not marked read"
+    );
   } finally {
     await context.close();
   }
