@@ -111,10 +111,9 @@ func TestAnOlderEditedCommentsFirstItemBlockIndexHasNoMakingTime(t *testing.T) {
 // A re-index of an edited message leaves its blocks stamped at the edit and not at the moment the
 // message was sent. A message is the comment with its id, whose blocks the message routes write
 // and refs.ReindexOwed reads at coalesce(edited_at, created_at), as it reads every comment's and
-// ask's text (refs/rebuild.go, sourceText). What the queue holds a row for is a build whose
-// grammar reads the stored body otherwise, so the post is left as such a build left it: one
-// block's stored sum is not the sum this build reads, and one block this build reads is stored by
-// nothing.
+// ask's text (refs/rebuild.go, sourceText). The stored rows are left as those of another body: one
+// block's sum is not the sum of its text, and one block is stored by nothing. So the index finds no
+// stored block in the body and divides it again.
 func TestReindexingAnEditedMessageStampsItsBlocksAtTheEdit(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
