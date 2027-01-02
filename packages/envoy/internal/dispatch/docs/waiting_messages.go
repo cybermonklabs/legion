@@ -31,6 +31,7 @@ type guardedPart struct {
 type messageAccounting struct {
 	mu           sync.Mutex
 	waiting      []*waitingMessage
+	indexed      *waitingIndex
 	judged       *messageSize
 	shown        int
 	bound        textBound
@@ -76,7 +77,7 @@ func (r *roomRendering) awaitMessages(messages []waitingMessage) {
 			size := *message.size
 			copy.size = &size
 		}
-		r.messages.waiting = append(r.messages.waiting, &copy)
+		r.messages.add(&copy)
 	}
 }
 
@@ -96,7 +97,7 @@ func (r *roomRendering) settleArrival(note *commitNote, guarded []byte, ranges, 
 			return arrival.record
 		}
 		if arrival != nil {
-			r.messages.waiting = slices.DeleteFunc(r.messages.waiting, func(message *waitingMessage) bool { return message == arrival })
+			r.messages.remove([]*waitingMessage{arrival})
 		}
 		return nil
 	}
@@ -105,7 +106,7 @@ func (r *roomRendering) settleArrival(note *commitNote, guarded []byte, ranges, 
 			size.awaitMarks(newMarksIn(guarded, ranges, &differentMarks{}))
 		}
 		arrival = r.arrivedMessage(ranges, deletes, crdt.OwedPart{}, &size)
-		r.messages.waiting = append(r.messages.waiting, arrival)
+		r.messages.add(arrival)
 		if note != nil {
 			note.arrival = arrival
 		}
@@ -117,12 +118,16 @@ func (r *roomRendering) dropRefused(items []crdt.ID) {
 	from := refusedClocks(items)
 	r.messages.mu.Lock()
 	defer r.messages.mu.Unlock()
-	r.messages.waiting = slices.DeleteFunc(r.messages.waiting, func(message *waitingMessage) bool {
+	var gone []*waitingMessage
+	for _, message := range r.messages.ofAny(from) {
 		if anyRefused(from, message.ranges) {
 			message.ranges = rangesBefore(from, message.ranges)
 		}
-		return len(message.ranges) == 0
-	})
+		if len(message.ranges) == 0 {
+			gone = append(gone, message)
+		}
+	}
+	r.messages.remove(gone)
 }
 
 func (r *roomRendering) registerArrival(origin any, note *commitNote, view *crdt.ApplyView) {
@@ -178,7 +183,7 @@ func (r *roomRendering) registerArrival(origin any, note *commitNote, view *crdt
 	}
 	note.arrival = r.arrivedMessage(ranges, deleted, rest, &size)
 	note.owing = note.arrival.unfinished()
-	r.messages.waiting = append(r.messages.waiting, note.arrival)
+	r.messages.add(note.arrival)
 	if staged {
 		resyncs.mu.Lock()
 		frame.message = note.arrival
@@ -249,6 +254,14 @@ func partsIn(held []guardedRange, span guardedRange) []guardedRange {
 	for at := firstReaching(held, span); at < len(held) && held[at].client == span.client && held[at].clock < end; at++ {
 		clock := max(held[at].clock, span.clock)
 		parts = append(parts, guardedRange{client: span.client, clock: clock, length: min(held[at].clock+held[at].length, end) - clock})
+	}
+	return parts
+}
+
+func partsWithin(held, ranges []guardedRange) []guardedRange {
+	var parts []guardedRange
+	for _, span := range ranges {
+		parts = append(parts, partsIn(held, span)...)
 	}
 	return parts
 }
@@ -463,9 +476,13 @@ func (r *roomRendering) noteMessages(view *crdt.ApplyView) {
 		entry.before = &before
 		r.messages.applied = append(r.messages.applied, entry)
 	}
-	r.messages.waiting = slices.DeleteFunc(r.messages.waiting, func(message *waitingMessage) bool {
-		return len(message.ranges) == 0
-	})
+	var whole []*waitingMessage
+	for _, message := range r.messages.waiting {
+		if len(message.ranges) == 0 {
+			whole = append(whole, message)
+		}
+	}
+	r.messages.remove(whole)
 }
 
 func committedDeletionIDs(view *crdt.ApplyView) *crdt.IDSet {
