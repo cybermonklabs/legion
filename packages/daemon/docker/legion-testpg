@@ -584,7 +584,7 @@ human() {
 
 reset() {
 	need_dsn
-	locked reset-locked
+	"$0" reset-locked
 }
 
 reset_locked() {
