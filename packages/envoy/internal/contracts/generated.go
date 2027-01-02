@@ -1489,6 +1489,10 @@ const (
 	AgentStreamPartChars               = 16000
 	AgentStreamToolChars               = 8000
 	AgentStreamToolTitleChars          = 200
+	AgentStreamToolLineChars           = 2000
+	AgentStreamToolDiffLines           = 400
+	AgentStreamToolDiffChars           = 16000
+	AgentStreamToolViewBytes           = 32768
 	AgentStreamModelChars              = 200
 	AgentStreamCommands                = 500
 	AgentStreamCommandNameChars        = 100

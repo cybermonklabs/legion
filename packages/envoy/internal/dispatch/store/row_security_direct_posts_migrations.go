@@ -46,7 +46,7 @@ func beforeDirectPosts(classes RowSecurityList) RowSecurityList {
 }
 
 func contentBeforeDirectPosts() RowSecurityList {
-	return contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeDirectPosts(RowSecurityClasses))))
+	return beforeAgreements(contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeDirectPosts(RowSecurityClasses)))))
 }
 
 // stampsByWriterSQL renders two stamps for a table of which only some rows are placed by their writer: PostgreSQL then

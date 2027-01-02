@@ -77,6 +77,7 @@ const firstOfRequestRoles = "20261225163000"
 
 // writtenAgain names what a later migration writes again, with the reason why its first form stands until then.
 var writtenAgain = map[string]string{
+	"function asks_row_security_propagate":                           "the first one passes a question's keys on to answer_agreements, and the later one stands in the file that renames that table to agreements",
 	"function artifacts_row_security_propagate":                      "the first one knows doc_room_state without its key columns, and would refuse every change of a document's keys if it wrote them",
 	"function comment_side_table_watermark":                          "the release that made it answers for a table without error_author, which a later release adds",
 	"function delivery_runs_changed":                                 "the later one only also passes over jobs_final_attempt_verified, which its own file adds in the same step, so no row has that column while the first one stands",
@@ -119,6 +120,7 @@ var writtenAgainBy = map[string]string{
 	"20270101105524_search_text_versions_both_kinds.up.sql": "the first forms give wrong ends to an id with versions of both kinds alone, and 20270101113000 writes those ends again",
 	"20270101125500_insert_pass.up.sql":                     "the first forms also look at each insert for rows that name the new one, which costs a save time and gives no row other keys",
 	"20270101180434_search_records_policies.up.sql":         "the first forms give an agent the searches of its person without a project filter while a project is private, which the server's rule lists only at the person's own sign-in then, and no row keeps what a policy answered",
+	"20270101235057_search_records_policies.up.sql":         "the first forms hide from a restricted reader its own search without a project filter, whose opened hit the server's rule records, and no row keeps what a policy answered",
 	"20270101185000_event_delivery_state_only.up.sql":       "the release before runs with the first forms, which also read and write the old columns of events, and the later ones leave those columns out",
 }
 
@@ -184,18 +186,24 @@ var (
 	}
 )
 
-// writtenByMore is each function, view, policy and trigger that more than one of the files writes, with the files.
-func writtenByMore(files map[string]string) map[string][]string {
+func writtenIn(text string) []string {
+	text = sqlComment.ReplaceAllString(text, "")
+	var objects []string
+	for kind, pattern := range writtenNames {
+		for _, found := range pattern.FindAllStringSubmatch(text, -1) {
+			objects = append(objects, kind+" "+strings.Join(found[1:], " on "))
+		}
+	}
+	slices.Sort(objects)
+	return slices.Compact(objects)
+}
+
+// writtenByMore is each object that more than one of the files writes, with the files.
+func writtenByMore(files map[string][]string) map[string][]string {
 	written := map[string][]string{}
 	for _, name := range slices.Sorted(maps.Keys(files)) {
-		text := sqlComment.ReplaceAllString(files[name], "")
-		for kind, pattern := range writtenNames {
-			for _, found := range pattern.FindAllStringSubmatch(text, -1) {
-				object := kind + " " + strings.Join(found[1:], " on ")
-				if !slices.Contains(written[object], name) {
-					written[object] = append(written[object], name)
-				}
-			}
+		for _, object := range files[name] {
+			written[object] = append(written[object], name)
 		}
 	}
 	maps.DeleteFunc(written, func(_ string, names []string) bool { return len(names) < 2 })
@@ -246,10 +254,10 @@ func TestNoMigrationWritesAgainWhatAnotherWrote(t *testing.T) {
 			})
 		})
 	}
-	files := map[string]string{}
+	files := map[string][]string{}
 	for _, at := range paths {
 		if name := path.Base(at); name >= firstOfRequestRoles && !besideItsFiles(name) {
-			files[name] = heldMigration(t, at)
+			files[name] = writtenIn(heldMigration(t, at))
 		}
 	}
 	again, reasons := writtenByMore(files), writtenForDirectPosts()
@@ -270,23 +278,23 @@ func TestNoMigrationWritesAgainWhatAnotherWrote(t *testing.T) {
 		}
 	}
 	for _, file := range slices.AppendSeq(slices.Clone(writesOverOlderForms), maps.Keys(writtenAgainBy)) {
-		if files[file] == "" {
+		if _, there := files[file]; !there {
 			t.Errorf("no file %s is there by now, and writtenAgainBy or writesOverOlderForms still names it", file)
 		}
 	}
 
-	control := writtenByMore(map[string]string{
-		"1.up.sql": `create function public.f() returns int; -- create view public.commented as select 1;
-			create policy p on public.a using (true); create policy q on public.b using (false); create trigger g before insert on "public"."a" for each row execute function public.f(); create view public.commented as select 1;`,
-		"2.up.sql": `create or replace function f() returns int; create policy "p" on "public"."a" using (false); create policy p on public.b using (true); alter policy q on public.b using (true);
-			create or replace trigger g before update on public.a for each row execute function public.f(); -- create view public.commented as select 1;`,
+	control := writtenByMore(map[string][]string{
+		"1.up.sql": writtenIn(`create function public.f() returns int; -- create view public.commented as select 1;
+			create policy p on public.a using (true); create policy q on public.b using (false); create trigger g before insert on "public"."a" for each row execute function public.f(); create view public.commented as select 1;`),
+		"2.up.sql": writtenIn(`create or replace function f() returns int; create policy "p" on "public"."a" using (false); create policy p on public.b using (true); alter policy q on public.b using (true);
+			create or replace trigger g before update on public.a for each row execute function public.f(); -- create view public.commented as select 1;`),
 	})
 	if got, want := slices.Sorted(maps.Keys(control)), []string{"function f", "policy p on a", "policy q on b", "trigger g on a"}; !slices.Equal(got, want) {
 		t.Errorf("control: the reader finds %v written twice, want %v", got, want)
 	}
 	// The newest baseline writes the one first, and a file of writesOverOlderForms the other.
 	for _, object := range []string{"function artifacts_row_security_stamp", "function ci_status_proved_at"} {
-		files["99991231235959_again.up.sql"] = "create or replace " + object + "() returns trigger language plpgsql as $$ begin return new; end $$;"
+		files["99991231235959_again.up.sql"] = writtenIn("create or replace " + object + "() returns trigger language plpgsql as $$ begin return new; end $$;")
 		if names := writtenByMore(files)[object]; !unexplained(object, names) {
 			t.Errorf("control: one more file that writes the %s passes beside %v", object, names)
 		}

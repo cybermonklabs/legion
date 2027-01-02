@@ -342,12 +342,8 @@ func StoreCensus(ctx context.Context, databaseURL string) (*StoreReport, error) 
 // a census taken there before the rollout migrates it would fail at the first statement that names
 // one. graph_nodes missing is said first, since then no store exists at all.
 func storeAbsence(ctx context.Context, tx pgx.Tx) (string, error) {
-	var missing bool
-	if err := tx.QueryRow(ctx, `select to_regclass('graph_nodes') is null`).Scan(&missing); err != nil {
-		return "", fmt.Errorf("look up the store: %w", err)
-	}
-	if missing {
-		return "graph_nodes does not exist", nil
+	if stands, err := store.TableStands(ctx, tx, "graph_nodes"); err != nil || !stands {
+		return "graph_nodes does not exist", err
 	}
 	unapplied, err := store.UnappliedMigrations(ctx, tx)
 	if err != nil {

@@ -2289,7 +2289,7 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		member{"edit_load_ms", number}, member{"edit_servers_wait_ms", number},
 		member{"edit_document_open", truth}, member{"edit_history_bytes", number},
 		member{"edit_operations", number}, member{"edit_document_bytes", number},
-		member{"edit_again_under_lock", text}, member{"edit_loaded_twice", truth},
+		member{"edit_again_under_lock", text}, member{"edit_runs", number}, member{"edit_loaded_twice", truth},
 	)
 	continued := append(slices.Clip(every), member{"query_keys", text}, member{"continuation", text})
 	tried := append(slices.Clip(every), member{"dry_run", truth}, member{"embed_ms", number}, member{"search_ms", number}, member{"model_ms", number})
@@ -2403,6 +2403,7 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 	t.Run("a document edit that reached every step", func(t *testing.T) {
 		logged := capture(t)
 		Handler("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			StartEdit(r.Context())
 			edit := StartEdit(r.Context())
 			edit.AskOperations(2)
 			edit.AwaitTurn()()
