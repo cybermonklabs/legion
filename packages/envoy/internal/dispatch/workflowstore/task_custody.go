@@ -299,7 +299,7 @@ func (w *TaskWorkflow) RetryTask(ctx context.Context, tx pgx.Tx, key, project st
 	if !slices.Equal(ci, retry.CI) {
 		return report.TaskGrant{}, fmt.Errorf("%w: the applicable CI result changed", ErrTaskStale)
 	}
-	fix := ""
+	fix := source.FixCheck
 	if len(ci) > 0 {
 		fix = ci[0].Check
 	} else if len(retry.Findings) == 0 || slices.ContainsFunc(round.Members, func(id string) bool {
