@@ -43,8 +43,7 @@ func unreadReplies(replies string) string {
 		select session_id, root_id, id, author from reply
 		where id not in (select reply_id from user_agent_reply_read where login = $1 and reply_id = any(array(select id from reply)))
 		  and not exists (select from user_threads held where held.login = $1 and held.thread_id = reply.root_id
-			and held.agent_session_id is not null and (held.read_through >= reply.created_at
-				or held.dismissed_at is not null and not ` + inboxsql.ReplyLeftOut("reply") + `) offset 0)`
+			and held.agent_session_id is not null and ` + inboxsql.ReplyCovered("reply", "held.read_through", "held.dismissed_at") + ` offset 0)`
 }
 
 func answersToOwnPosts(agents string) string {

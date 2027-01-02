@@ -451,6 +451,91 @@ func TestADismissalThatLeavesAnAnswerOutEnds(t *testing.T) {
 	d.wantUnread(t, "once HIDDEN is private again", d.outsider, dismissed, []string{seen})
 }
 
+// keepUnread moves the time up to which the person read the conversation to now, and leaves the answers unread.
+func (d *answeredDismissals) keepUnread(t *testing.T, root model.Message, answers ...string) {
+	t.Helper()
+	apitest.SeedChange(t, d.Rig.Database, "read the conversation past the answers",
+		`update user_threads set read_through = now(), unread_replies = nullif($2::uuid[], '{}') where thread_id = $1`, root.ID, slices.Concat([]string{}, answers))
+	apitest.SeedExec(t, d.Rig.Database, "leave the answers out of the older list", `delete from user_agent_reply_read where reply_id = any($1::uuid[])`, answers)
+}
+
+// TestAHiddenAnswerThatIsKeptUnreadGivesNoSign: whoever may not read an answer in unread_replies gets each answer, count and number of
+// events that they get of its twin, a conversation without that answer.
+func TestAHiddenAnswerThatIsKeptUnreadGivesNoSign(t *testing.T) {
+	t.Parallel()
+	d := newAnsweredDismissals(t)
+	for _, by := range []dismissalReader{d.outsider, d.narrow} {
+		login := by.name
+		if by.name == d.narrow.name {
+			login = d.member.name
+		}
+		root, twin := d.ask(t, login, "Which port is it?"), d.ask(t, login, "Which host is it?")
+		d.dismiss(t, by, "v2", root, d.answer(t, root, dismissalAgent))
+		d.dismiss(t, by, "v2", twin, d.answer(t, twin, dismissalAgent))
+		hidden := d.answer(t, root, d.HiddenSession)
+		wantHiddenUnread := func(when string) {
+			t.Helper()
+			if by.name == d.narrow.name {
+				d.wantUnread(t, when, d.member, root, []string{hidden})
+			}
+		}
+		wantTwins := func(what string, send func(root model.Message) *httptest.ResponseRecorder) {
+			t.Helper()
+			said := map[string]string{}
+			for _, asked := range []model.Message{root, twin} {
+				response := send(asked)
+				text := regexp.MustCompile(`"event_ids":\[\d+\]`).ReplaceAllString(response.Body.String(), `"event_ids":[<the event>]`)
+				said[asked.ID] = fmt.Sprint(response.Code, " ", strings.ReplaceAll(text, asked.ID, "<the conversation>"))
+			}
+			if said[root.ID] != said[twin.ID] || !strings.HasPrefix(said[root.ID], "200 ") {
+				t.Errorf("%s gets %s for %s of the conversation with a hidden answer, want what its twin gets, %s", by.name, said[root.ID], what, said[twin.ID])
+			}
+		}
+
+		before := d.everything(t, by, root)
+		d.keepUnread(t, root, hidden)
+		d.keepUnread(t, twin)
+		d.wantUnchanged(t, "after a dismissal and a read past a hidden answer", by, root, before)
+		wantHiddenUnread("after a dismissal and a read past a hidden answer")
+		wantTwins("a restore", func(asked model.Message) *httptest.ResponseRecorder { return d.restore(by, "v2", asked) })
+		d.wantUnread(t, "after a restore", by, root, []string{})
+		wantHiddenUnread("after a restore")
+
+		seen := map[string]string{root.ID: d.answer(t, root, dismissalAgent), twin.ID: d.answer(t, twin, dismissalAgent)}
+		d.wantUnread(t, "after one more answer", by, root, []string{seen[root.ID]})
+		for _, when := range []string{"a read", "the same read again"} {
+			wantTwins(when, func(asked model.Message) *httptest.ResponseRecorder {
+				return by.send(http.MethodPatch, "/api/v2/me/marks/agent/"+dismissalAgent, map[string]any{"read_replies": []string{seen[asked.ID]}})
+			})
+		}
+	}
+}
+
+// TestAnAnswerThatADismissalLeavesOutCanBeRead: once the person reads an answer that stands in uncovered and in unread_replies, the
+// conversation is in their Inbox with nothing unread, as after the read of an answer that stands in uncovered alone. For their
+// agent, which may not read the answer, it stays dismissed.
+func TestAnAnswerThatADismissalLeavesOutCanBeRead(t *testing.T) {
+	t.Parallel()
+	d := newAnsweredDismissals(t)
+	for _, kept := range []bool{false, true} {
+		root := d.ask(t, d.member.name, "Which port is it?")
+		d.dismiss(t, d.narrow, "v2", root, d.answer(t, root, dismissalAgent))
+		hidden := d.wantStoredAfterHidden(t, root)
+		if kept {
+			d.keepUnread(t, root, hidden)
+		}
+		when := fmt.Sprintf("with an answer that the dismissal leaves out, in unread_replies %t,", kept)
+		before := d.everything(t, d.narrow, root)
+		d.wantUnread(t, when+" before the read", d.member, root, []string{hidden})
+		if response := d.member.send(http.MethodPatch, "/api/v2/me/marks/agent/"+d.HiddenSession, map[string]any{"read_replies": []string{hidden}}); response.Code != http.StatusOK {
+			t.Fatalf("the person reads the answer: %d %s, want 200", response.Code, response.Body.String())
+		}
+		d.wantUnread(t, when+" after the read", d.member, root, []string{})
+		d.wantStored(t, when+" after the read", root, true, hidden)
+		d.wantUnchanged(t, when+" after the read", d.narrow, root, before)
+	}
+}
+
 func (d *answeredDismissals) wantStoredAfterHidden(t *testing.T, root model.Message) string {
 	t.Helper()
 	hidden := d.answer(t, root, d.HiddenSession)

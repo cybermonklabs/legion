@@ -52,6 +52,7 @@ var usesWithoutAPart = map[string]string{
 	"internal/dispatch/inbox/inboxsql/agents.go, endedAgentDismissals":                    "it asks for uncovered, which only a dismissed conversation has",
 	"internal/dispatch/inbox/inboxsql/conversations.go, ConversationMarks":                onlyConversations,
 	"internal/dispatch/inbox/inboxsql/conversations.go, ConversationReads":                "it reads the row of the first post of a conversation, and such a row holds no snooze",
+	"internal/dispatch/inbox/inboxsql/conversations.go, ReplyKeptUnread":                  "it asks for unread_replies, which only a conversation has",
 	"internal/dispatch/inbox/inboxsql/conversations.go, ReplyLeftOut":                     "it asks for uncovered, which only a dismissed conversation has",
 	"internal/dispatch/inbox/inboxsql/threads.go, MyRepliesDismissed":                     onlyAPartIsMuted,
 	"internal/dispatch/inbox/inboxsql/threads.go, myRepliesOwnerRows":                     "each state of the Inbox that is built on it asks for unread, replied_at or dismissed_at, which a snooze alone lacks, and for the project, which a conversation lacks",

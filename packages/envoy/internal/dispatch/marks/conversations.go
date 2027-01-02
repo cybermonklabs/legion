@@ -7,24 +7,25 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// ReadConversationsSQL moves the time up to which the person $1 read each conversation with an agent, and answers the first
-// post and the agent of each that moved. The time moves only forward. reads is a select of root_id, session_id and at, such as
-// inboxsql.ConversationReads gives.
+// ReadConversationsSQL moves the time up to which the person $1 read each conversation with an agent, writes which older
+// replies stay unread, and answers the first post and the agent of each that changed. The time moves only forward. reads is a
+// select of root_id, session_id, at and unread_replies, such as inboxsql.ConversationReads gives.
 func ReadConversationsSQL(reads string) string {
 	return `
-	insert into user_threads as held (login, thread_id, kind, agent_session_id, read_through)
-	select $1, reads.root_id, 'comment', reads.session_id, reads.at
+	insert into user_threads as held (login, thread_id, kind, agent_session_id, read_through, unread_replies)
+	select $1, reads.root_id, 'comment', reads.session_id, reads.at, reads.unread_replies
 	from (` + reads + `) reads
 	order by reads.root_id
-	on conflict (login, thread_id) do update set read_through = excluded.read_through
-	  where held.read_through < excluded.read_through
+	on conflict (login, thread_id) do update set
+	  read_through = greatest(held.read_through, excluded.read_through), unread_replies = excluded.unread_replies
+	  where held.read_through < excluded.read_through or held.unread_replies is distinct from excluded.unread_replies
 	returning thread_id::text, agent_session_id`
 }
 
 // DismissConversations dismisses the conversations that the posts roots begin, up to through or up to now, and answers the
 // first post of each. Every element of uncovered is a reply that the caller may not read, and the element of uncoveredRoots at
-// the same place is its conversation's first post. The dismissal leaves that reply out. What a dismissal before covers stays
-// covered, and a later one keeps its time.
+// the same place is its conversation's first post. The dismissal leaves that reply out, and every other one is read. What a
+// dismissal before covers stays covered, and a later one keeps its time.
 func DismissConversations(
 	ctx context.Context, tx pgx.Tx, login string, through *string, roots, uncoveredRoots, uncovered []string,
 ) ([]string, error) {
@@ -40,7 +41,8 @@ func DismissConversations(
 		on conflict (login, thread_id) do update set
 		  dismissed_at = greatest(held.dismissed_at, excluded.dismissed_at),
 		  uncovered = case when held.dismissed_at is null then excluded.uncovered
-		    else nullif(array(select unnest(held.uncovered) intersect select unnest(excluded.uncovered)), '{}') end
+		    else nullif(array(select unnest(held.uncovered) intersect select unnest(excluded.uncovered)), '{}') end,
+		  unread_replies = nullif(array(select unnest(held.unread_replies) intersect select unnest(excluded.uncovered)), '{}')
 		returning thread_id::text
 	`, login, through, roots, uncoveredRoots, uncovered)
 	if err != nil {
