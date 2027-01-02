@@ -3,7 +3,7 @@ check_sha256	runner	target	test	subtests	role	fault_id	patch
 7c1f77659ce3d4c1347e6b6a2c6f08d79cbb4bd81e27000f1c9f2790ed2d14b0	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestAnUnchangedCIFixKeepsTheAuthoredTestPass	-	treatment	-	-
 7c1f77659ce3d4c1347e6b6a2c6f08d79cbb4bd81e27000f1c9f2790ed2d14b0	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskProducerConsumesCIRecordedBeforeItsReport	-	treatment	-	-
 7c1f77659ce3d4c1347e6b6a2c6f08d79cbb4bd81e27000f1c9f2790ed2d14b0	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestUnchangedCIFixNotifiesOnlyItsArchitectWhileTheFailureStands	-	treatment	-	-
-7c1f77659ce3d4c1347e6b6a2c6f08d79cbb4bd81e27000f1c9f2790ed2d14b0	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test	TestTaskRepairUsesTransferredSlot	-	treatment	-	-
+7c1f77659ce3d4c1347e6b6a2c6f08d79cbb4bd81e27000f1c9f2790ed2d14b0	bazel	//packages/envoy/internal/dispatch/api/tests/asks:asks_test_shard_3	TestTaskRepairUsesTransferredSlot	-	treatment	-	-
 7c1f77659ce3d4c1347e6b6a2c6f08d79cbb4bd81e27000f1c9f2790ed2d14b0	bazel	//packages/daemon/internal/daemon:daemon_test_shard_101	TestTodaysTaskTextsKeepEveryByte	-	treatment	-	-
 7c1f77659ce3d4c1347e6b6a2c6f08d79cbb4bd81e27000f1c9f2790ed2d14b0	bazel	//packages/daemon/internal/daemon:daemon_test_shard_101	TestACIFailureDispatchRecordsWhileTheDaemonRunsReachesOneRoleOnce	-	treatment	-	-
 7c1f77659ce3d4c1347e6b6a2c6f08d79cbb4bd81e27000f1c9f2790ed2d14b0	bazel	//packages/daemon/internal/daemon:daemon_test_shard_101	TestTwoTransactionsThatTellOneCIFailureAtOnceQueueOneNotice	-	treatment	-	-
@@ -11,7 +11,7 @@ check_sha256	runner	target	test	subtests	role	fault_id	patch
 7c1f77659ce3d4c1347e6b6a2c6f08d79cbb4bd81e27000f1c9f2790ed2d14b0	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestTaskTesterReportReturnsOnlyItsNamedInputAfterFailure	-	treatment	-	-
 7c1f77659ce3d4c1347e6b6a2c6f08d79cbb4bd81e27000f1c9f2790ed2d14b0	bazel	//packages/daemon/internal/daemon:daemon_test_shard_101	TestTheTesterReturnsOnlyFailedInputsAndReattestsTheJoinedHead	-	treatment	-	-
 7c1f77659ce3d4c1347e6b6a2c6f08d79cbb4bd81e27000f1c9f2790ed2d14b0	bazel	//packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_2	TestTheCommitsRouteWritesEachFieldOnce	-	treatment	-	-
-7c1f77659ce3d4c1347e6b6a2c6f08d79cbb4bd81e27000f1c9f2790ed2d14b0	bazel	//packages/envoy/internal/dispatch/api/tests/issues:issues_test	TestTheProjectReadCountsFixes	-	treatment	-	-
+7c1f77659ce3d4c1347e6b6a2c6f08d79cbb4bd81e27000f1c9f2790ed2d14b0	bazel	//packages/envoy/internal/dispatch/api/tests/issues:issues_test_shard_2	TestTheProjectReadCountsFixes	-	treatment	-	-
 7c1f77659ce3d4c1347e6b6a2c6f08d79cbb4bd81e27000f1c9f2790ed2d14b0	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestACIFailureAtAContainingTestersHeadStartsNoFixAndItsReportReturnsP	-	treatment	-	-
 7c1f77659ce3d4c1347e6b6a2c6f08d79cbb4bd81e27000f1c9f2790ed2d14b0	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestACIFailureAtAnUnmergedDeliveryReturnsOnlyTheInputItsCheckerNames	-	treatment	-	-
 7c1f77659ce3d4c1347e6b6a2c6f08d79cbb4bd81e27000f1c9f2790ed2d14b0	bazel	//packages/envoy/internal/dispatch/api/tests/workflow:workflow_test_shard_1	TestACIFailureStartsNoFixOfUnmergedWorkOnlyItsAttestingCheckersMerge	-	treatment	-	-
