@@ -1492,6 +1492,9 @@ func v2GatheringRead(t *testing.T, database *store.Store, text string, arguments
 		t.Fatalf("read the fields added since the gathering text: %v", err)
 	}
 	fillGatheringEligibility(t, database, items)
+	for i := range items {
+		items[i].BlockedBy = nil
+	}
 	if !paged {
 		total = len(items)
 	}
