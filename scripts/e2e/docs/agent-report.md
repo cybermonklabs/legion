@@ -77,7 +77,7 @@ In `replaced` the run gives the daemon the order of the project's controller to 
 A run that cannot give it exits 2.
 The daemon then replaces the pod when nothing holds it, without a limit of time.
 The run reads in the daemon's log that the launcher of the implementer holds the pod for the answer to its report (`reportOwed`).
-The time counts from the first such line for the pod, and the run reads `pod_update_grace_minutes` from the daemon's settings.
+The time counts from the first line that says that something holds the pod, and the run reads `pod_update_grace_minutes` from the daemon's settings.
 When the log does not say so at the end of the fault, or the time is shorter, the run shows nothing and exits 2.
 When the pod is replaced before a reading saw the answer on the old pod, the run exits 2.
 After the replacement the issue has no pod until its next agent starts, so a pod that is gone counts as replaced.

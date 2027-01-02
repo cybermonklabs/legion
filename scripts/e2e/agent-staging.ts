@@ -861,7 +861,9 @@ async function orderReplacement(issue: string, config: string) {
   const contract = (await fetch(`${daemon}/healthz`)).headers.get("legion-daemon-contract");
   const answer = await fetch(`${daemon}/legion/v1/controller/secret`, {
     method: "POST",
-    headers: { authorization: `Bearer ${readFileSync(settings.operator_token_file, "utf8").trim()}` },
+    headers: {
+      authorization: `Bearer ${readFileSync(settings.operator_token_file, "utf8").trim()}`,
+    },
     body: JSON.stringify({ pluginContract: Number(contract) }),
   });
   const said = await answer.text();
@@ -2127,7 +2129,10 @@ async function selfTest() {
   };
   await settled();
   const notice = { at: 1, to: "t", key: "k", text: "no final answer yet", payload: { a: 1 } };
-  const earlier = [{ ...notice, status: 200 }, { ...notice, text: "done", status: 200 }];
+  const earlier = [
+    { ...notice, status: 200 },
+    { ...notice, text: "done", status: 200 },
+  ];
   same("a copy of a notice", copyOf(earlier, "final answer"), {
     topic: "t",
     message: "no final answer yet",
@@ -2430,8 +2435,9 @@ async function selfTest() {
     writeFileSync(config, `port: ${daemon.port}\noperator_token_file: ${token}\n`);
     writeFileSync(token, "operator\n");
     writeFileSync(boot, "booted");
-    const login = '"${LEGION_CONTROLLER_SECRET_FILE:-$LEGION_BOOT_TOKEN_FILE}"';
-    writeFileSync(join(files, "legion"), `#!/bin/sh\necho "$@ with $(cat ${login})"\n`, { mode: 0o755 });
+    const login = 'cat "$LEGION_CONTROLLER_SECRET_FILE" || cat "$LEGION_BOOT_TOKEN_FILE"';
+    const order = `#!/bin/sh\necho "$@ with $(${login})"\n`;
+    writeFileSync(join(files, "legion"), order, { mode: 0o755 });
     const PATH = `${files}:${process.env.PATH}`;
     const replaced = (from: string) =>
       run([process.execPath, "-e", replacementBy("T-1", from)], { PATH }).then(
@@ -2439,7 +2445,11 @@ async function selfTest() {
         (error) => error.message
       );
     const ordered = "controller replace-pod --issue T-1";
-    same("an order with a new login", await replaced(config), `${ordered} --config ${config} with minted`);
+    same(
+      "an order with a new login",
+      await replaced(config),
+      `${ordered} --config ${config} with minted`
+    );
     writeFileSync(token, "another\n");
     const refused = await replaced(config);
     same("no login", refused.includes("gave no login of a controller: Bearer another"), true);
