@@ -6,7 +6,9 @@ body: |-
   first page lists the lenses on the issue itself in a `lenses` member of the read. An answered ask
   lists the readings of its answer in a new `readings` member. The read leaves out a gone lens or
   reading and one the caller may not see. A node with none, and a read with none, has no such
-  member.
+  member. POST /api/v2/issues/{key}/lenses and GET /api/v2/lenses also take
+  dispatch://requirement/<id> and dispatch://check/<id>, the address of a requirement or a check of
+  the issue's conversation tree.
 time: 2027-01-02T10:19:29Z
 custom:
   Issue: INFRA-4065

@@ -85,6 +85,12 @@
     "kind": {
       "type": "string"
     },
+    "lenses": {
+      "items": {
+        "$ref": "#/components/schemas/LensRead"
+      },
+      "type": "array"
+    },
     "made_at": {
       "format": "date-time",
       "type": [
@@ -128,6 +134,12 @@
         "null",
         "string"
       ]
+    },
+    "readings": {
+      "items": {
+        "$ref": "#/components/schemas/IssueTreeReading"
+      },
+      "type": "array"
     },
     "rejected_at": {
       "format": "date-time",

@@ -67,13 +67,15 @@ func TestALensStandsOnEachNodeTheConversationTreeDraws(t *testing.T) {
 	ask := c.ask("Which region holds the store?", cvAt(1), "One", "Two")
 	comment := c.comment(cvPerson, "One region holds the store.", cvAt(2), "")
 	constraint := c.constraint("RFC 3339", cvAt(3))
-	requirement := c.node(cvNode{kind: graphstore.KindRequirement, parentKind: graphstore.KindIssue, parentID: rig.Issue, at: cvAt(4), text: cvLensRequirement, rank: "a0"})
+	requirement := c.node(cvNode{kind: graphstore.KindRequirement, parentKind: graphstore.KindComment, parentID: comment, at: cvAt(4), text: cvLensRequirement, rank: "a0"})
 	check := c.node(cvNode{kind: graphstore.KindCheck, parentKind: graphstore.KindRequirement, parentID: requirement, at: cvAt(5), text: "Replay a write twice.", rank: "a0"})
-	gone := c.node(cvNode{kind: graphstore.KindRequirement, parentKind: graphstore.KindIssue, parentID: rig.Issue, at: cvAt(6), text: "Writes are retried.", rank: "a1",
+	gone := c.node(cvNode{kind: graphstore.KindRequirement, parentKind: graphstore.KindComment, parentID: comment, at: cvAt(6), text: "Writes are retried.", rank: "a1",
 		state: graphstore.StateGone})
 	other := apitest.CreateInteractionIssue(t, rig.Handler, "RSN", "Other work", "Other words.")
-	elsewhere := cvSeed{t: t, handler: rig.Handler, database: rig.Database, project: "RSN", issue: other.Key}.
-		node(cvNode{kind: graphstore.KindRequirement, parentKind: graphstore.KindIssue, parentID: other.Key, at: cvAt(7), text: "Another issue's requirement.", rank: "a0"})
+	otherConversation := cvSeed{t: t, handler: rig.Handler, database: rig.Database, project: "RSN", issue: other.Key}
+	otherComment := otherConversation.comment(cvPerson, "Another issue's remark.", cvAt(7), "")
+	elsewhere := otherConversation.node(cvNode{kind: graphstore.KindRequirement, parentKind: graphstore.KindComment, parentID: otherComment, at: cvAt(8),
+		text: "Another issue's requirement.", rank: "a0"})
 
 	for _, row := range []struct{ name, kind, id, on string }{
 		{"an ask", graphstore.KindAsk, ask.ID, "dispatch://" + rig.Issue + "/ask/" + ask.ID},
@@ -137,7 +139,8 @@ func TestTheConversationReadCarriesTheLensesOnEachNodeInInvocationOrder(t *testi
 	t.Parallel()
 	rig := testserver.NewReasoningRig(t)
 	c := reasonedConversation(t, rig)
-	requirement := c.node(cvNode{kind: graphstore.KindRequirement, parentKind: graphstore.KindIssue, parentID: rig.Issue, at: cvAt(1), text: cvLensRequirement, rank: "a0"})
+	source := c.comment(cvPerson, "One region holds the store.", cvAt(1), "")
+	requirement := c.node(cvNode{kind: graphstore.KindRequirement, parentKind: graphstore.KindComment, parentID: source, at: cvAt(2), text: cvLensRequirement, rank: "a0"})
 	on := "dispatch://requirement/" + requirement
 
 	tradeOff := rig.Invoke(on, "trade-off", "alice", map[string]any{
@@ -232,8 +235,8 @@ func TestAConversationWithNoLensAndNoReadingCarriesNeitherMember(t *testing.T) {
 	c := newCVSeed(t, "CVNONE", "A quiet conversation")
 	ask := c.ask("Which day ships?", cvAt(1), "Friday", "Monday")
 	apitest.AnswerPartAsk(t, c.handler, ask, "alice", []string{"Friday"}, "Friday it is.")
-	c.comment(cvPerson, "Friday suits.", cvAt(2), "")
-	c.node(cvNode{kind: graphstore.KindRequirement, parentKind: graphstore.KindIssue, parentID: c.issue, at: cvAt(3), text: "It ships on Friday.", rank: "a0"})
+	source := c.comment(cvPerson, "Friday suits.", cvAt(2), "")
+	c.node(cvNode{kind: graphstore.KindRequirement, parentKind: graphstore.KindComment, parentID: source, at: cvAt(3), text: "It ships on Friday.", rank: "a0"})
 	for _, trees := range []bool{false, true} {
 		response := c.request("", asReader("alice", trees))
 		if response.Code != http.StatusOK {
