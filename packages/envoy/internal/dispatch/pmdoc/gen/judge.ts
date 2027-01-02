@@ -398,6 +398,18 @@ const answersOnWriting: readonly (readonly string[])[] = [
   ["server's text", "no text from the server"],
   ["editor's text", "no text from the editor", "refused for the editor's text"],
 ];
+const readBack: readonly ((side: Side) => (DocumentNode | null | undefined)[])[] = [
+  (side) => [side.textStored, side.textEditor?.pm],
+  (side) => [side.written?.stored, side.written?.editor?.pm],
+];
+
+function writesAsBefore(writer: number, head: Side, base: Side): boolean {
+  const [now, then] = [head, base].map(readBack[writer]);
+  return now.every((back, index) => {
+    const was = then[index];
+    return back && was && same(back, was, head.md);
+  });
+}
 
 function faultBefore(
   kind: string,
@@ -412,7 +424,11 @@ function faultBefore(
   const writing = others(answersOnWriting);
   const kinds = writing ?? others(answersOnReading) ?? [];
   const was = before.find((other) => kinds.includes(other));
-  if (was || !writing || !before.includes("reading")) return was;
+  if (was || !writing) return was;
+  const writer = answersOnWriting.indexOf(writing);
+  const wrongBeside = before.find((other) => answersOnWriting[1 - writer].includes(other));
+  if (wrongBeside && writesAsBefore(writer, head, base)) return wrongBeside;
+  if (!before.includes("reading")) return undefined;
   const [one, other] = [head, base].map((side) => documentToWrite(side));
   return one && other && same(one, other, head.md) ? undefined : "reading";
 }

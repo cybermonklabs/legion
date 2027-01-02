@@ -101,6 +101,11 @@ const refused: Partial<Side> = {
 const bothWrite = (from: DocumentNode, back: DocumentNode): Side =>
   side(from, { textStored: back, textEditor: { pm: back }, written: wrote(back) });
 
+const serverWrote = (back: DocumentNode): Partial<Side> => ({
+  textStored: back,
+  textEditor: { pm: back },
+});
+
 const ofPage = (sent: DocumentNode, server: DocumentNode, editor: DocumentNode): Side =>
   side(sent, {
     md: "",
@@ -944,6 +949,25 @@ const against: { change: string; base: Side; head: Side; found: string[] }[] = [
     base: ofPage(between, between, between),
     head: ofPage(between, beside, beside),
     found: [],
+  },
+  {
+    change:
+      "the editor writes right what it wrote wrong, and the server leaves out what it did before",
+    base: side(between, { ...serverWrote(beside), written: wrote(other) }),
+    head: side(between, serverWrote(beside)),
+    found: ["HELD server's text, which was: editor's text"],
+  },
+  {
+    change: "the editor writes right what it wrote wrong, and the server now loses a word",
+    base: side(between, { ...serverWrote(beside), written: wrote(other) }),
+    head: side(between, serverWrote(other)),
+    found: ["NEW server's text"],
+  },
+  {
+    change: "the editor keeps an empty paragraph that both left out, and the server does not",
+    base: side(between, { ...serverWrote(beside), written: wrote(beside) }),
+    head: side(between, serverWrote(beside)),
+    found: ["NEW server's text"],
   },
   {
     change: "the head repairs the fault",
