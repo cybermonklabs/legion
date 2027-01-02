@@ -79,5 +79,6 @@ alter table public.comment_deliveries
   drop column send_event_seq,
   drop column send_event_owner,
   drop column send_event_id;
+delete from public.release_pass_receipts where pass = 'attempt-sends-copy';
 delete from public.schema_migrations
 where version in (20270102045020, 20270102045030, 20270102045040, 20270102045050, 20270102045100);
