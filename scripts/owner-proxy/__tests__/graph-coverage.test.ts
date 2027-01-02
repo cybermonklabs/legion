@@ -4,6 +4,7 @@ import {
   type Coverage,
   CoverageUnreadable,
   type GhGet,
+  readOpenAsks,
   reviewCoverage,
 } from "../graph/coverage.ts";
 import type { DispatchGet } from "../graph/source.ts";
@@ -26,10 +27,10 @@ function askRow(
     question,
     waiting_on_person: where.waiting_on_person ?? "ada@example.org",
     created_at: where.created_at ?? "2026-12-10T00:00:00Z",
-    owner:
+    ref:
       where.issue !== undefined
-        ? { issue: { key: where.issue } }
-        : { document: { project: where.document?.project, slug: where.document?.slug } },
+        ? `dispatch://${where.issue}/ask/${id}`
+        : `dispatch://${where.document?.project}/artifact/${where.document?.slug}/ask/${id}`,
   };
 }
 
@@ -38,6 +39,7 @@ interface Stubs {
   pull?: number | Record<string, unknown>;
   reviewers?: number | { users: { login: string }[]; teams: { slug: string }[] };
   asks?: Record<string, unknown[] | number>;
+  laterPageStatus?: number;
 }
 
 async function cover(pr: typeof PR1, stubs: Stubs): Promise<Coverage> {
@@ -55,12 +57,23 @@ async function cover(pr: typeof PR1, stubs: Stubs): Promise<Coverage> {
     return { status: 404, body: {} };
   };
   const get: DispatchGet = async (path) => {
-    const match = /^\/api\/v1\/asks\/open\?project=([A-Z]+)$/.exec(path);
-    if (match === null) return { status: 404, body: {} };
-    const rows = stubs.asks?.[match[1] as string] ?? [];
+    const url = new URL(path, "https://dispatch.example");
+    const project = url.searchParams.get("project");
+    if (url.pathname !== "/api/v2/asks" || url.searchParams.get("state") !== "open" || !project) {
+      return { status: 404, body: {} };
+    }
+    const offset = Number(url.searchParams.get("offset"));
+    const limit = Number(url.searchParams.get("limit"));
+    const rows = stubs.asks?.[project] ?? [];
+    if (offset > 0 && stubs.laterPageStatus !== undefined) {
+      return { status: stubs.laterPageStatus, body: {} };
+    }
     return typeof rows === "number"
       ? { status: rows, body: {} }
-      : { status: 200, body: { asks: rows } };
+      : {
+          status: 200,
+          body: { items: rows.slice(offset, offset + limit), total: rows.length, offset, limit },
+        };
   };
   return reviewCoverage(
     pr,
@@ -208,6 +221,37 @@ test("an ask about the pull request that waits on another person does not cover 
 test("a failed read is unreadable, never not covered", async () => {
   await expect(cover(PR1, { reviewers: 502 })).rejects.toThrow(CoverageUnreadable);
   await expect(cover(PR1, { asks: { ACME: 503 } })).rejects.toThrow(CoverageUnreadable);
+});
+
+test("coverage rejects a failed second page even when the first page found a covering ask", async () => {
+  const rows = [
+    askRow(FIXED, "Review acme/app#1?", { issue: "ACME-5" }),
+    ...Array.from({ length: 200 }, (_, index) =>
+      askRow(`other-${index}`, "Unrelated question", { issue: "ACME-6" })
+    ),
+  ];
+  await expect(cover(PR1, { asks: { ACME: rows }, laterPageStatus: 503 })).rejects.toThrow(
+    /offset=200.*answered 503/
+  );
+});
+
+test("a historical page must confirm the requested Dispatch cut to the microsecond", async () => {
+  const at = "2026-12-10T03:00:00.123456789-05:00";
+  const matchingCut = "2026-12-10T08:00:00.123456Z";
+  const page =
+    (asOf?: string): DispatchGet =>
+    async () => ({
+      status: 200,
+      body: { items: [], total: 0, limit: 200, offset: 0, as_of: asOf },
+    });
+  expect(await readOpenAsks(page(matchingCut), "ACME", at)).toEqual({
+    items: [],
+    asOf: matchingCut,
+  });
+  await expect(readOpenAsks(page("2026-12-10T08:00:00.123457Z"), "ACME", at)).rejects.toThrow(
+    "answered as_of"
+  );
+  await expect(readOpenAsks(page(), "ACME", at)).rejects.toThrow("answered as_of missing");
 });
 
 test("a pull request or reviewers answer without its fields is unreadable, never not covered", async () => {
