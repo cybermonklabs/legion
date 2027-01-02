@@ -79,7 +79,8 @@ body() {
   for v in NODE_NAME K8S_NODE_NAME KUBERNETES_NODE_NAME AGENT_SESSION_POD_NAME POD_NAME; do
     if [ -n "${!v:-}" ]; then echo "POD $v ${!v}"; fi
   done
-  echo "POD runtime hint: $(dmesg 2> /dev/null | head -1 || true)"
+  # gVisor's kernel log starts with its own banner; print that line alone, not other kernel log lines.
+  echo "POD runtime hint: $(dmesg 2> /dev/null | awk '/gVisor/ { print; f = 1; exit } END { if (!f) print "no gVisor line in dmesg" }')"
   echo "POD cgroup memory.max $(cat /sys/fs/cgroup/memory.max 2> /dev/null || echo unknown); cpu.max $(cat /sys/fs/cgroup/cpu.max 2> /dev/null || echo unknown)"
   echo "POD gcc: $(gcc --version 2> /dev/null | head -1 || echo none)"
   echo "POD git: $(git --version 2> /dev/null || echo none)"
