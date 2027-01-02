@@ -73,20 +73,39 @@ func (v savedText) askStateChanged(ctx context.Context, q store.Queryer, artifac
 	if !distinct {
 		return true, nil
 	}
-	read := func(tx pgx.Tx) error {
-		current, err := readVersionAsks(ctx, tx, artifactID, nodes)
-		changed = len(current.changedSince(nodes, v.at)) > 0
-		return err
-	}
+	current, err := readAsksOfNodes(ctx, q, artifactID, nodes)
+	return len(current.changedSince(nodes, v.at)) > 0, err
+}
+
+func readAsksOfNodes(ctx context.Context, q store.Queryer, artifactID string, nodes map[string]*pmdoc.Node) (read versionAsks, err error) {
 	if tx, inside := q.(pgx.Tx); inside {
-		return changed, read(tx)
+		return readVersionAsks(ctx, tx, artifactID, nodes)
 	}
 	pool, pooled := q.(*store.Pool)
 	if !pooled {
-		return false, fmt.Errorf("read the questions of %s: %T is neither a transaction nor the pool", artifactID, q)
+		return versionAsks{}, fmt.Errorf("read the questions of %s: %T is neither a transaction nor the pool", artifactID, q)
 	}
-	err = pool.InSnapshot(ctx, read)
-	return changed, err
+	err = pool.InSnapshot(ctx, func(tx pgx.Tx) error {
+		read, err = readVersionAsks(ctx, tx, artifactID, nodes)
+		return err
+	})
+	return read, err
+}
+
+// askIsOpen answers, for a question of a document, whether the stored question is open. A question that Dispatch has
+// not stored yet is.
+func (s *Service) askIsOpen(ctx context.Context, artifactID string) func(ask *pmdoc.Node) (bool, error) {
+	return func(ask *pmdoc.Node) (bool, error) {
+		read, err := readAsksOfNodes(ctx, s.queryFrom(ctx), artifactID, map[string]*pmdoc.Node{ask.ID(): ask})
+		if err != nil {
+			return false, err
+		}
+		if stored, held := read.rows[ask.ID()]; held {
+			return stored.State == asks.StateOpen, nil
+		}
+		source, copied := read.sources[ask.ID()]
+		return !copied || source.ask.State == asks.StateOpen, nil
+	}
 }
 
 // changedSince is the questions of a version's nodes whose state changed after the version was saved at at. Where the

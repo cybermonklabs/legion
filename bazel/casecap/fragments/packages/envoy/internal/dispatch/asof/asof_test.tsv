@@ -3,9 +3,8 @@
 ["TestABoundStatementReadsTheEventsShadow"]	300
 ["TestABoundStatementThatWritesIsRefused"]	300
 ["TestACommentAnchorOrphanedWithNoEventThatDatesItIsUnknownAtTheCut"]	300
-["TestACutBetweenTwoRetirementsReadsTheFirstRetirementsVersionMark"]	300
-["TestADecisionsDocumentUsesItsLatestRetirementAtTheCut"]	300
 ["TestADocumentRetiredAfterTheCutHoldsItsRoleAtTheCut"]	300
+["TestADocumentRetiredAgainReadsItsLatestRetirementAtTheCut"]	300
 ["TestAReadOfOneItemsEventsGoesThroughItsOwnIndex"]	300
 ["TestARetiredDecisionsDocumentKeepsItsNullRoleAtTheSameCut"]	300
 ["TestATupleAssertedOrRetractedAfterTheCutIsNotSeenAtTheCut"]	300

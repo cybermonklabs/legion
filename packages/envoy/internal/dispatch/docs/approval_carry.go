@@ -122,7 +122,8 @@ type carryDecision struct {
 
 func decideCarry(ctx context.Context, logger *slog.Logger, tx pgx.Tx, artifactID string, rendered renderedTree, overtaken bool, newest model.ArtifactReview) (carryDecision, error) {
 	// The parent's decision names the child's exact versions, even after an equivalent edit: it carries
-	// over an edit of how the child's work runs alone, never over a restore, an answer or a mark.
+	// over an edit of how the child's work runs and over the state of a question, never over a restore
+	// or a mark.
 	parent := newest.Kind == ReviewKindParentOwner
 	cases := carryCases[:]
 	if parent {

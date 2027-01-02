@@ -2,6 +2,8 @@ package docs
 
 import (
 	"context"
+	"errors"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -154,4 +156,152 @@ func TestTheStateOfAQuestionAloneChangesNoBlockOfTheIndex(t *testing.T) {
 	settleCurrentGeneration(t, service, artifactID)
 	requireChangedSince("an edit of a paragraph", "paragraph")
 	requireStoredSum("an edit of a paragraph")
+}
+
+func TestTheStoredQuestionDecidesWhetherAnOptionMovesOutOfIt(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		name     string
+		answered bool
+		state    map[string]any
+		refused  bool
+	}{
+		{name: "an answered question whose text holds no state", answered: true},
+		{name: "an open question whose text says answered", state: map[string]any{"state": "answered", "answered_by": "alice"}, refused: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			service, artifactID := newTestService(t)
+			service.settle = stagedAhead
+			seedServiceText(t, service, artifactID, askStateSpec)
+			settleCurrentGeneration(t, service, artifactID)
+			if test.answered {
+				answerBlockAs(t, service, artifactID, "region", "alice", []string{"East"})
+				settleCurrentGeneration(t, service, artifactID)
+			}
+			editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+				ask := firstAsk(tree)
+				withoutStoredAskAttributes(ask)
+				maps.Copy(ask.Attrs.Block, test.state)
+				return tree
+			})
+			ctx := context.Background()
+			tree := liveTree(t, service, artifactID)
+			moves := []model.EditOp{{Op: "move", Block: blockIDOfText(t, tree, "West: The busy one."), Before: "Context."}}
+			actor := model.Actor{Kind: "session", ID: "session-0123456789abcdef"}
+			_, _, _, previewed := service.PreviewEdit(ctx, artifactID, moves, *liveDocumentToken(t, service, artifactID))
+			guard := liveDocumentToken(t, service, artifactID)
+			applied := joinedWrite(service, func(ctx context.Context) error {
+				_, err := service.ApplyOps(ctx, artifactID, moves, actor, guard)
+				return err
+			})
+			for _, answer := range []struct {
+				write string
+				err   error
+			}{{"a preview", previewed}, {"an edit", applied}} {
+				var refusal *ErrInvalidOp
+				if refused := errors.As(answer.err, &refusal) && strings.Contains(refusal.Reason, "is an option of the open ask"); refused != test.refused || !refused && answer.err != nil {
+					t.Errorf("%s that moves an option out of the question answers %v, want it refused as an option of an open question: %t", answer.write, answer.err, test.refused)
+				}
+			}
+		})
+	}
+}
+
+func TestAParentsApprovalStaysOverTheStateOfAQuestion(t *testing.T) {
+	t.Parallel()
+	service, artifactID := newTestService(t)
+	service.settle = stagedAhead
+	seedServiceText(t, service, artifactID, askStateSpec)
+	settleCurrentGeneration(t, service, artifactID)
+	approved := latestVersionNumber(t, service, artifactID)
+	if _, err := service.store.Pool.Exec(context.Background(), `
+		insert into artifact_reviews (artifact_id, version, state, kind, actor, reason)
+		values ($1, $2, 'approved', $3, '{"kind":"session","id":"session-0123456789abcdef"}', 'It serves the parent.')`,
+		artifactID, approved, ReviewKindParentOwner); err != nil {
+		t.Fatalf("approve version %d for the parent: %v", approved, err)
+	}
+	requireCarried := func(change string, version int) {
+		t.Helper()
+		var kind string
+		var carries *int
+		if err := service.store.Pool.QueryRow(context.Background(), `
+			select kind, carries_version from artifact_reviews where artifact_id = $1 and version = $2 and state = 'approved'`,
+			artifactID, version).Scan(&kind, &carries); err != nil || kind != ReviewKindParentOwner || carries == nil || *carries != approved {
+			t.Errorf("after %s version %d has an approval of the kind %q that carries %v (%v), want the parent's approval of version %d", change, version, kind, carries, err, approved)
+		}
+	}
+
+	answerBlockAs(t, service, artifactID, "region", "alice", []string{"East"})
+	settleCurrentGeneration(t, service, artifactID)
+	answered := latestVersionNumber(t, service, artifactID)
+	if answered != approved+1 {
+		t.Fatalf("the answer left version %d, want version %d of its own", answered, approved+1)
+	}
+	requireCarried("the answer", answered)
+
+	reopenBlockAsk(t, service, artifactID)
+	settleCurrentGeneration(t, service, artifactID)
+	if reopened := latestVersionNumber(t, service, artifactID); reopened != answered {
+		requireCarried("the reopening", reopened)
+	}
+
+	editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+		tree.Children[0].Children[0].Text = "Another context."
+		return tree
+	})
+	settleCurrentGeneration(t, service, artifactID)
+	edited := latestVersionNumber(t, service, artifactID)
+	var approvals int
+	if err := service.store.Pool.QueryRow(context.Background(),
+		`select count(*) from artifact_reviews where artifact_id = $1 and version = $2`, artifactID, edited).Scan(&approvals); err != nil || approvals != 0 {
+		t.Errorf("version %d, which changes the words, has %d approvals (%v), want none", edited, approvals, err)
+	}
+}
+
+func TestACopyOfAnAnsweredQuestionSavesTheStateItsVersionLacks(t *testing.T) {
+	t.Parallel()
+	service, _, _ := answeredInItsVersion(t)
+	copied := createIssueDocument(t, service.store, 1, "# Copy")
+	seedServiceText(t, service, copied, askStateSpec)
+	settleCurrentGeneration(t, service, copied)
+	before, text := latestVersionNumber(t, service, copied), latestVersionMarkdown(t, service, copied)
+	if !strings.Contains(text, ` state="answered" answered_by="alice"`) || !strings.Contains(text, " copied_from=") {
+		t.Fatalf("the copy's version %d reads\n%s\nwant the state of its source on its question", before, text)
+	}
+	if _, err := service.store.Pool.Exec(context.Background(),
+		`update artifact_versions set markdown = $3 where artifact_id = $1 and number = $2`, copied, before, pmdoc.WithoutAskState(text)); err != nil {
+		t.Fatalf("take the state off version %d: %v", before, err)
+	}
+	if err := joinedWrite(service, func(ctx context.Context) error {
+		_, err := service.SnapshotVersion(ctx, copied, model.Actor{Kind: "session", ID: "session-0123456789abcdef"})
+		return err
+	}); err != nil {
+		t.Fatalf("save the copy: %v", err)
+	}
+	if after := latestVersionNumber(t, service, copied); after != before+1 || latestVersionMarkdown(t, service, copied) != text {
+		t.Errorf("the save left version %d of the copy reading\n%s\nwant version %d with the state of its source", after, latestVersionMarkdown(t, service, copied), before+1)
+	}
+}
+
+func TestTheNoticeOfAnEditNamesNoStateOfAQuestion(t *testing.T) {
+	t.Parallel()
+	service, artifactID, before := answeredInItsVersion(t)
+	service.editNoticeQuiet = time.Hour
+	editAsConnectedPeer(t, service, artifactID, 1, model.Actor{Kind: "user", ID: "alice"}, replaceRun("Context.", "Context, edited."))
+	settleCurrentGeneration(t, service, artifactID)
+	after := latestVersionNumber(t, service, artifactID)
+	editLiveTree(t, service, artifactID, func(tree *pmdoc.Node) *pmdoc.Node {
+		withoutStoredAskAttributes(firstAsk(tree))
+		return tree
+	})
+	storeLiveTextAsTheLatestVersion(t, service, artifactID)
+	notice, scheduled, err := service.readEditNotice(context.Background(), service.store.Pool, artifactID)
+	if err != nil || !scheduled || notice.payload.FromVersion != before || notice.payload.ToVersion != after {
+		t.Fatalf("the edit leaves the notice %+v, scheduled %t (%v), want one from version %d to version %d", notice, scheduled, err, before, after)
+	}
+	const want = "--- previous\n+++ current\n@@ -1,4 +1,4 @@\n-Context.\n+Context, edited.\n"
+	if !strings.HasPrefix(notice.payload.Diff, want) || strings.Contains(notice.payload.Diff, "\n-:::ask") || strings.Contains(notice.payload.Diff, "answered") {
+		t.Errorf("the notice shows\n%s\nwant the edit of the words alone", notice.payload.Diff)
+	}
 }

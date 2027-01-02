@@ -287,7 +287,8 @@ type AskApprovalApproved struct {
 	By             Actor  `json:"by"`
 }
 
-// BlockRepairedEventPayload records one server-owned typed-block repair in a version.
+// BlockRepairedEventPayload records that a version mended a typed block: it took off a flag that marked the block as
+// invalid, or it wrote the decided words of an ask back. A copy of an ask's state that Dispatch writes is no repair.
 type BlockRepairedEventPayload struct {
 	BlockID     string `json:"block_id"`
 	Version     int    `json:"version"`

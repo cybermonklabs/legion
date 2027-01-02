@@ -61,6 +61,7 @@ type Ledger struct {
 	lockedRooms     map[string]*appendGateRead
 	numbers         map[string]int
 	latest          map[string]latestVersionRow
+	copies          map[string]map[string]string
 	anchors         map[string][]*PendingAnchor
 	reviews         map[string]model.ArtifactReview
 	storedReviews   map[string]*model.ArtifactReview

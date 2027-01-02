@@ -108,6 +108,7 @@ func (st *settlement) versionAgain(ctx context.Context) (renderedTree, error) {
 func (st *settlement) queueVersion(ctx context.Context) (bool, error) {
 	s, room, tx := st.service, st.room, st.tx
 	markdown, offsets := st.staged.rendered.markdown, st.staged.rendered.offsets
+	st.ledger.holdCopies(room, st.reconciliation.copiedFrom)
 	contentChanged, err := contentChangedSinceVersion(ctx, tx, room, st.latest.docUpdateVersion)
 	if err != nil {
 		return false, err

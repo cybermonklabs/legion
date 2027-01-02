@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  Whether an ask is open, answered or resolved is read from the ask, not from the copy in the document's
+  text. A version holds each text that differs from its own in that copy alone. So such a difference
+  writes no new version, marks no block as changed, sends no `block.repaired` event and is not named in
+  the notice of an edit. A parent architect's approval of a document now stays over an answer to one of
+  its asks, as a person's approval does. While this release and the one before it serve together, an
+  answer, a resolve or a reopening still writes one version.
+
+  The page shows an ask's state once it has read the ask. Until then it shows the question without a state.
+time: 2027-01-02T09:01:00Z
+custom:
+  Issue: INFRA-10566
