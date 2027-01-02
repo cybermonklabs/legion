@@ -17,6 +17,7 @@ export type HubSettings = {
   /** The port of the first server; the others take free ones. */
   port: number;
   way: Exclude<MailWay, "open">;
+  project: string;
   daemon: Account;
   listener: Account;
   dispatch: Account;
@@ -51,6 +52,19 @@ function buildOf(port: number): Promise<Build> {
 /** The names in the namespace of the services, one for each of Envoy's programs that signs in. */
 export const hubAccounts = ["catchup", "role-service", "session-move", "fanout"] as const;
 type HubAccount = (typeof hubAccounts)[number];
+
+/** The row of the role service for the daemon of the project, which sends as itself. */
+const trustedDaemon = (project: string) => ({
+  kind: "daemon",
+  identity: project.toLowerCase().replace(/[^a-z0-9]/g, ""),
+  scope: {
+    scope: "named",
+    read_only: false,
+    approve_only: false,
+    projects: [project],
+    binding_generation: 0,
+  },
+});
 
 /** Starts three NATS servers that ask the broker who a client is, with the stores that Envoy's services need. */
 export async function startHub(own: HubSettings) {
@@ -161,6 +175,7 @@ export async function startHub(own: HubSettings) {
       NATS_URLS: list,
       NATS_SERVICE_TOKEN_FILE: tokens.roles.file,
       ENVOY_ROLE_LISTEN_ADDR: `127.0.0.1:${port}`,
+      ENVOY_ROLE_TRUSTED_SCOPES: JSON.stringify([trustedDaemon(own.project)]),
     }));
   }
 

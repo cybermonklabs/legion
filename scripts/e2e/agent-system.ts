@@ -251,6 +251,7 @@ async function start() {
       directory,
       port: ports.nats,
       way: on,
+      project,
       daemon: party(daemonName, namespace),
       listener: party("envoy-listener"),
       dispatch: party("dispatch"),
