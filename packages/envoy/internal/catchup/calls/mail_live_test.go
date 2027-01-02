@@ -472,6 +472,8 @@ func TestALossIsToldAgainOnlyForACauseOfTheCalls(t *testing.T) {
 	require.Empty(t, s.mail(session, nil).Gaps)
 }
 
+// TestWhatOneCallFindsForOneMailboxIsOneGap has new records too for ses_c. So that gap has an open start, and covers the
+// gap entry without its number.
 func TestWhatOneCallFindsForOneMailboxIsOneGap(t *testing.T) {
 	r := startRig(t)
 	s := stock(r)
@@ -492,6 +494,7 @@ func TestWhatOneCallFindsForOneMailboxIsOneGap(t *testing.T) {
 		earlier[session], lost[session] = s.gapIDs(session), s.holdsGap(session, 9)
 		require.Len(t, earlier[session], 1)
 	}
+	lost[settled] = 0
 	s.changeRecord(settled, func(record *stores.Session) { record.RecordsID = "records-before" })
 	s.changeCopy(settled, func(copied *stores.ListCopy) { copied.RecordsID = "records-before" })
 	s.fanoutReads(settled, s.rowOf(settled))

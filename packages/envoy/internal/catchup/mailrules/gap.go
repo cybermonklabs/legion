@@ -226,6 +226,20 @@ func ConfirmGaps(open []Gap, saved []GapReceipt) []Gap {
 	return out
 }
 
+// NoteOpenStart notes in CoveredUpTo how far the mailbox had come when gap was noted, if gap is a loss with an open
+// start: newest is the mailbox's newest number. Each loss that fan-out had written into the mailbox by then is one that
+// gap tells of already, so NoteMailboxLoss gives it no gap of its own.
+func NoteOpenStart(record MailboxNumbers, gap Gap, newest uint64) MailboxNumbers {
+	if gap.Kind == native.SessionMailGapKindLost && gap.OpenStart {
+		record.CoveredUpTo = MailboxSeq{MailboxID: gap.MailboxID, Seq: newest}
+	}
+	return record
+}
+
+func (n MailboxNumbers) covers(entry uint64) bool {
+	return n.CoveredUpTo.MailboxID == n.MailboxID && entry <= n.CoveredUpTo.Seq
+}
+
 // MailboxLoss keeps one discovery's gap and exact copy-number evidence together. Unseen marks a number of UnseenLosses:
 // its copy is there, and only the mark at that number says whether a reader has been told, never NotedLost. A loss that
 // names no copy has LostThrough 0, and leaves no range in NotedLost.
@@ -250,14 +264,14 @@ type MailboxLossFacts struct {
 	Replaced bool
 }
 
-// NoteMailboxLoss writes all newly discovered ranges with one gap, joined with the one that this
-// call has noted before, and marks each unseen copy among them as told. A gap of an earlier call stays
-// by itself. after is where the page begins, as NewStretch takes it; a loss at or below it is of that
-// number alone. The same write drops each older range that the place has passed, if the mailbox begins
-// above the place. It keeps one on which a loss of this call rests, since NewStretch needs it to pass
-// that loss, and one with a number of MustAsk, since MovePlace needs it to keep that question. Of more
-// than 256 ranges those that the place has passed go or are joined first, of them those without such a
-// number before the others, and none is joined across the place.
+// NoteMailboxLoss writes all newly discovered ranges with one gap, joined with the one that this call has noted
+// before, and marks each unseen copy among them as told. A gap of an earlier call stays by itself, and has told
+// each entry of fan-out up to CoveredUpTo. after is where the page begins, as NewStretch takes it; a loss at or
+// below it is of that number alone. The same write drops each older range that the place has passed, if the
+// mailbox begins above the place. It keeps one on which a loss of this call rests, since NewStretch needs it to
+// pass that loss, and one with a number of MustAsk, since MovePlace needs it to keep that question. Of more than
+// 256 ranges those that the place has passed go or are joined first, of them those without such a number before
+// the others, and none is joined across the place.
 func NoteMailboxLoss(record MailboxNumbers, after Position, f MailboxLossFacts) MailboxRecoveryDecision {
 	place := record.PlaceFor(f.Replaced).Seq
 	var discovery Gap
@@ -272,6 +286,10 @@ func NoteMailboxLoss(record MailboxNumbers, after Position, f MailboxLossFacts) 
 			if GapAlreadyNoted(cause) {
 				continue
 			}
+			if loss.Fanout != nil && record.covers(loss.Fanout.Seq) {
+				noted = append(noted, lost)
+				continue
+			}
 		}
 		if !found {
 			discovery = loss.Gap
@@ -284,7 +302,7 @@ func NoteMailboxLoss(record MailboxNumbers, after Position, f MailboxLossFacts) 
 			noted = append(noted, lost)
 		}
 	}
-	if !found {
+	if !found && len(noted) == 0 {
 		return MailboxRecoveryDecision{Record: record}
 	}
 	open := record.Gaps
@@ -292,7 +310,10 @@ func NoteMailboxLoss(record MailboxNumbers, after Position, f MailboxLossFacts) 
 		discovery = joinLostGaps(open[at], discovery, f.ID)
 		open = slices.Delete(slices.Clone(open), at, at+1)
 	}
-	decision := AddGap(open, discovery, f.JoinedID)
+	decision := GapDecision{Gaps: record.Gaps, Write: true}
+	if found {
+		decision = AddGap(open, discovery, f.JoinedID)
+	}
 	if !decision.Write {
 		return MailboxRecoveryDecision{GapsFull: decision.GapsFull}
 	}

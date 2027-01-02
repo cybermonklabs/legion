@@ -238,7 +238,8 @@ The six share one module, which pins their dependency versions, and one image; t
   A gap for new session records or for a new `envoy_fanout` begins at the store's `envoy_recovery.at`, if its `envoy_recovery.before` is the identity that the session's record names, and else 72 hours back.
   A session without a record goes by the records that its copy names, and without a copy by those in which its list was last compared.
   The key of the duty `lists` names these stores in `done_for`, and for a session that the comparison has left open in `open_from`: that keeps what `done_for` said before, since `done_for` then names the new stores already.
-  The very first comparison has none before it, so a session that it leaves open has to give its whole list.
+  The very first comparison has none before it, and the list that the log holds counts there too, unless something names a loss of the log (`stores.Identity.NamesLoss`): its metadata a recovery, or fan-out's loss value another one before it.
+  Then a session that this comparison leaves open has to give its whole list.
   Where the records and the log are both new, one backup can have brought back both, so each program has to give its whole list, and that list brings a gap of its own.
   This does not hold for a log that lost nothing (`stores.Identity.LostNothingSince`): it has kept its `envoy_stream_id`, and the name in the copy is the one just before the present one, with a last number above 0 that both hold.
   Under the log's own id fan-out writes such a number only once it has seen that the newest message of its places still stands.
@@ -272,6 +273,13 @@ The six share one module, which pins their dependency versions, and one image; t
   The name of a replaced session leaves the record only once two looks, 60 seconds apart, have found its mailbox finished or read by another session, since a server that led the stores before can still answer with older values, or where 1,000 newer names leave it no room.
   Each write that puts the name in ends the first look, and it writes also where the name stands there already: so a look that began before that write is refused.
   What a heartbeat, a page and a receipt say of such a mailbox does not wait for the second look.
+
+- A gap of the service for a loss with an unknown start begins 72 hours back, or earlier, and covers each loss that fan-out had written into the session's mailbox by then.
+  So the same write notes the newest number of the mailboxes as `covered_up_to`, and an entry of fan-out at or below it brings no gap of its own and does not change the service's.
+  An entry above it is a later one, and brings its own gap, also where the session has not confirmed the first.
+  `covered_up_to` counts under its own identity of the mailboxes alone, and the next write takes it out once the session's own place has reached it.
+  Where the session's record is gone, its first gap waits until its slice of fan-out has passed the log's end as the comparison first saw it, so fan-out's entries stand below that gap.
+  Fan-out can still write its entry for the same loss later, where `envoy_fanout` alone is new or where a session's mark keeps the gap that it is owed, and then the session hears of it twice.
 
 - When a session wakes over a handover, its sign-in reads the record of the former reader once, and notes as `former_handled` the highest number of the log that this reader has handled or has confirmed in its own mailbox.
   Where that record cannot be read, the sign-in is `unavailable`.

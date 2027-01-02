@@ -50,6 +50,13 @@ func (i Identity) LostNothingSince(name string) bool {
 	return known && through > 0 && name == before && name == i.Info.ID+"."+i.Loss.Before
 }
 
+// NamesLoss says that something names a loss of the store: its own metadata a recovery, or fan-out's value another one
+// before it. Where nothing does, what the store holds counts, also for a reader that knows no earlier name of it.
+func (i Identity) NamesLoss() bool {
+	metadata := i.Info.Config.Metadata
+	return metadata["envoy_recovery.before"] != "" || metadata["envoy_recovery.through"] != "" || i.Loss.Before != ""
+}
+
 const clocksDifferBy = time.Minute
 
 // NameAt is the name that the store had at a time when its own id was id. A loss under that id counts as one since then

@@ -92,6 +92,7 @@ func sessionWithFullLists(identity, nameLength int) Session {
 	value.StatedRecordsID = store
 	value.OthersPlace, value.OthersPassedUnseen = copyAt, raw(`{"seq":%d,"by":%q,"told":true}`, last, name(0))
 	value.MaybeUpTo = raw(`{"mailbox_id":%q,"seq":%d}`, mailbox, last)
+	value.CoveredUpTo = value.MaybeUpTo
 	value.FormerHandled = raw(`{"log_id":%q,"log_seq":%d}`, goneLog, last)
 	value.PlaceSetFor, value.FirstListOpen, value.MoveLost = last, true, last
 	value.NotedListLost, value.NotedListAgain = last, last
@@ -314,7 +315,7 @@ func TestAThousandSessionsThatWentBackFitIntoARecord(t *testing.T) {
 		_, err = size(longest + 1)
 	}
 	require.ErrorIs(t, err, ErrRecordTooLarge)
-	require.Equal(t, 54, longest-1, "the longest id with which a record has room for all of them")
+	require.Equal(t, 53, longest-1, "the longest id with which a record has room for all of them")
 }
 
 func TestARecordUpdateKeepsUnknownNestedBytes(t *testing.T) {

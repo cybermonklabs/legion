@@ -55,10 +55,10 @@ func (k *Keeper) comparedFor(ctx context.Context, store *stores.Store, session s
 	facts := &dutyFacts{
 		done:         last.SameStores(now) && !open,
 		uncopiedDone: uncopied.SameStores(now) && !open,
-		restored:     last == nil || mayHaveLost(log, last.LogID) && last.RecordsID != records,
+		restored:     log.NamesLoss(),
 	}
 	if last != nil {
-		facts.records = last.RecordsID
+		facts.records, facts.restored = last.RecordsID, mayHaveLost(log, last.LogID) && last.RecordsID != records
 	}
 	if first.SameStores(now) {
 		facts.first = &first.LogLast

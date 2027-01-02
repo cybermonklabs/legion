@@ -165,6 +165,7 @@ func (k *Keeper) withGap(r *reading, record stores.Session, gap mailrules.Gap) (
 		}
 		numbers.Gaps = added.Gaps
 	}
+	numbers = mailrules.NoteOpenStart(numbers, next, r.Mailboxes.Info.State.LastSeq)
 	if err := forms.PutNumbers(&record, numbers); err != nil {
 		return record, nil, k.failed(r.Session, "the session's record was not changed", err)
 	}
@@ -287,6 +288,7 @@ func (k *Keeper) present(c *call, r *reading, old stores.Session) (stores.Sessio
 	} else {
 		numbers.Gaps = mailrules.AddLoss(numbers.Gaps, gap, joined)
 	}
+	numbers = mailrules.NoteOpenStart(numbers, gap, r.Mailboxes.Info.State.LastSeq)
 	next := old
 	next.LogID, next.RecordsID, next.FanoutID = r.Log.Name, r.RecordAt.StoreID, r.FanoutID
 	if log {

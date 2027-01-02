@@ -87,6 +87,8 @@ type MailboxNumbers struct {
 	PassedUnseen       *UnseenCopy
 	OthersPassedUnseen *UnseenCopy
 	MoveLost           uint64
+	// CoveredUpTo is as NoteOpenStart leaves it, and ends once Place has reached it.
+	CoveredUpTo MailboxSeq
 	// FormerHandled is as NoteFormerHandled leaves it, and empty without one.
 	FormerHandled LogPosition
 }

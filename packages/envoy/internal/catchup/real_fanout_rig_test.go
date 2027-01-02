@@ -107,7 +107,11 @@ func (h *mailHub) runsFanout(holds string) *realFanout {
 	var slices sync.WaitGroup
 	for number := range native.FanoutSlices {
 		slices.Go(func() {
-			if err := f.runs(running, number); !errors.Is(err, context.Canceled) {
+			err := f.runs(running, number)
+			for errors.Is(err, slice.ErrStoreChanged) {
+				err = f.runs(running, number)
+			}
+			if !errors.Is(err, context.Canceled) {
 				t.Errorf("slice %d of fan-out ended: %v", number, err)
 			}
 		})
@@ -376,19 +380,11 @@ func (h *fullHub) topicOf(session string) string {
 func (h *fullHub) follows(sessions ...string) {
 	h.t.Helper()
 	for _, session := range sessions {
-		h.startsAnew(session)
+		program := h.session(session)
+		request := wholeAfter(program.insists(native.SessionListStatusNoList, startsNew(), h.service), nil, h.topicOf(session))
+		request.NewSession = true
+		h.bases[session] = baseOf(program.insists(native.SessionListStatusStored, request, h.service).List)
 	}
-}
-
-func (h *fullHub) startsAnew(session string) (none, stored native.SessionListResult) {
-	h.t.Helper()
-	program := h.session(session)
-	none = program.insists(native.SessionListStatusNoList, startsNew(), h.service)
-	request := wholeAfter(none, nil, h.topicOf(session))
-	request.NewSession = true
-	stored = program.insists(native.SessionListStatusStored, request, h.service)
-	h.bases[session] = baseOf(stored.List)
-	return none, stored
 }
 
 func (h *fullHub) sends(sessions ...string) {
@@ -475,6 +471,25 @@ func (told heard) requireLoss(t *testing.T, session string, lost time.Time) {
 	require.True(t, slices.ContainsFunc(told.gaps, func(gap native.SessionMailPageGap) bool {
 		return gap.Kind == native.SessionMailGapKindLost && gap.Session == session && gap.Since <= uint64(lost.UnixMilli())
 	}), "%+v", told.gaps)
+}
+
+func (told heard) oneLoss(t *testing.T, mailbox string) (loss native.SessionMailPageGap) {
+	t.Helper()
+	ids := map[string]bool{}
+	for _, gap := range told.gaps {
+		if gap.Kind == native.SessionMailGapKindLost && gap.Session == mailbox {
+			ids[gap.GapID], loss = true, gap
+		}
+	}
+	require.Len(t, ids, 1, "%s: %+v", mailbox, told.gaps)
+	return loss
+}
+
+func (told heard) requireOneNoticeOfTheService(t *testing.T, mailbox string) {
+	t.Helper()
+	loss := told.oneLoss(t, mailbox)
+	require.True(t, loss.OpenStart, "%+v", loss)
+	require.WithinDuration(t, time.Now().Add(-72*time.Hour), time.UnixMilli(int64(loss.Since)), 6*time.Hour, "%+v", loss)
 }
 
 func (h *fullHub) hears(session string) heard {

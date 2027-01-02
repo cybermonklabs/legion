@@ -123,7 +123,7 @@ func TestTheOrdersOfTheStoresBesideFanout(t *testing.T) {
 		h.comesBack(session)
 		told := h.hears(session)
 		require.Equal(t, said, textsOf(told.copies[session]))
-		told.requireLoss(t, session, lost)
+		require.LessOrEqual(t, told.oneLoss(t, session).Since, uint64(lost.UnixMilli()))
 		require.Empty(t, told.untold)
 	})
 	t.Run("the log and older records, which lack the session, bring each message once after its whole list", func(t *testing.T) {

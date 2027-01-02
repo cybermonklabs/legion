@@ -3,6 +3,7 @@
 package catchup_test
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -46,6 +47,7 @@ func TestEachLossOfMailIsToldOnce(t *testing.T) {
 	t.Run("one call finds a new store and copies that have ended", oneCallFindsANewStoreAndEndedCopies)
 	t.Run("a project is taken away and given back", aProjectIsTakenAwayAndGivenBack)
 	t.Run("a copy is lost right behind a gap of fan-out", aCopyIsLostRightBehindAGapOfFanout)
+	t.Run("the gap of new records tells what fan-out had written, and no later loss", theGapOfNewRecordsTellsWhatFanoutHadWritten)
 	t.Run("a copy ends after the gap behind it was confirmed", aCopyEndsAfterTheGapBehindItWasConfirmed)
 	t.Run("copies end after the gap of a lost one behind them was confirmed", copiesEndAfterTheGapBehindThemWasConfirmed)
 	t.Run("a full record meets a loss that only mail finds", aFullRecordMeetsALossThatOnlyMailFinds)
@@ -224,6 +226,40 @@ func aCopyIsLostRightBehindAGapOfFanout(t *testing.T) {
 	gap := s.program(h.run(runsAs{old: h.box})).hearsOnceOf(lost.Seq)
 	require.Equal(t, stored.Time.UnixMilli(), gap.Since, "since the entry before it")
 	require.False(t, gap.OpenStart)
+}
+
+func theGapOfNewRecordsTellsWhatFanoutHadWritten(t *testing.T) {
+	h, s, _ := startLoss(t, 0)
+	standsStill := func(since time.Duration) uint64 {
+		began := uint64(time.Now().Add(-since).UnixMilli())
+		h.fanoutTellsAGap(lossSession, native.FanoutGap{Reason: native.FanoutGapStoodStill, Since: began}, 0)
+		return began
+	}
+	standsStill(6 * 24 * time.Hour)
+	h.anew(recordsStream, "records-b")
+	h.fanoutReads(lossSession)
+	r := h.run(runsAs{old: h.box, duties: true})
+	h.comparesTheLists(r)
+	p := s.program(r)
+	hearsOnce := func() native.SessionMailPageGap {
+		t.Helper()
+		clear(p.told)
+		p.connects()
+		p.reads()
+		gaps := slices.Collect(maps.Values(p.told))
+		require.Len(t, gaps, 1, "%+v", gaps)
+		s.hasSaved(gaps, r)
+		return gaps[0]
+	}
+
+	first := hearsOnce()
+	require.True(t, first.OpenStart)
+	require.WithinDuration(t, r.clock.Now().Add(-72*time.Hour), time.UnixMilli(int64(first.Since)), time.Hour, "the service's own beginning")
+	require.NotEmpty(t, h.recordOf(lossSession).CoveredUpTo, "the session has confirmed no place")
+	began := standsStill(time.Hour)
+	later := hearsOnce()
+	require.NotEqual(t, first.GapID, later.GapID)
+	require.Equal(t, began, later.Since)
 }
 
 func aCopyEndsAfterTheGapBehindItWasConfirmed(t *testing.T) {

@@ -24,7 +24,7 @@ type lastGivenAgain struct {
 	} `json:"result"`
 }
 
-type maybeUpTo struct {
+type mailboxSeq struct {
 	MailboxID string `json:"mailbox_id"`
 	Seq       uint64 `json:"seq"`
 }
@@ -61,11 +61,18 @@ func Numbers(session string, record stores.Session) (mailrules.MailboxNumbers, e
 		return fail("others_passed_unseen", err)
 	}
 	if record.MaybeUpTo != nil {
-		var stored maybeUpTo
+		var stored mailboxSeq
 		if _, err := jsonobject.DecodeInto(record.MaybeUpTo, &stored); err != nil {
 			return fail("maybe_up_to", err)
 		}
 		numbers.MaybeUpTo = mailrules.MailboxSeq(stored)
+	}
+	if record.CoveredUpTo != nil {
+		var stored mailboxSeq
+		if _, err := jsonobject.DecodeInto(record.CoveredUpTo, &stored); err != nil {
+			return fail("covered_up_to", err)
+		}
+		numbers.CoveredUpTo = mailrules.MailboxSeq(stored)
 	}
 	if record.FormerHandled != nil {
 		var stored formerHandled
@@ -125,7 +132,7 @@ func Numbers(session string, record stores.Session) (mailrules.MailboxNumbers, e
 // its noted and its unknown fields, and so does a copy that stays, by its number, and an unseen copy.
 //
 // A number of the log that does not count under record.LogID gets a log_id of its own. So a new LogID goes into record
-// first, or the older numbers would count under it.
+// first, or the older numbers would count under it. CoveredUpTo goes in only while Place lies below it.
 func PutNumbers(record *stores.Session, numbers mailrules.MailboxNumbers) error {
 	out := *record
 	out.MailboxID, out.MoveLost = numbers.MailboxID, numbers.MoveLost
@@ -146,8 +153,14 @@ func PutNumbers(record *stores.Session, numbers mailrules.MailboxNumbers) error 
 	}
 	out.MaybeUpTo = nil
 	if numbers.MaybeUpTo != (mailrules.MailboxSeq{}) {
-		if out.MaybeUpTo, err = putObject(record.MaybeUpTo, maybeUpTo(numbers.MaybeUpTo)); err != nil {
+		if out.MaybeUpTo, err = putObject(record.MaybeUpTo, mailboxSeq(numbers.MaybeUpTo)); err != nil {
 			return unwritten("maybe_up_to", err)
+		}
+	}
+	out.CoveredUpTo = nil
+	if covered := numbers.CoveredUpTo; covered.MailboxID == numbers.MailboxID && covered.Seq > numbers.Place.Seq {
+		if out.CoveredUpTo, err = putObject(record.CoveredUpTo, mailboxSeq(covered)); err != nil {
+			return unwritten("covered_up_to", err)
 		}
 	}
 	out.FormerHandled = nil

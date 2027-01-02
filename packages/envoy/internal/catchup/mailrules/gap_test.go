@@ -388,6 +388,33 @@ func TestALossJoinsOnlyTheGapThatItsOwnCallHasNoted(t *testing.T) {
 	}
 }
 
+// TestALossWithAnOpenStartTellsWhatFanoutHadWritten has an entry of fan-out at the mailbox's newest number when the gap
+// was noted, and the one after it.
+func TestALossWithAnOpenStartTellsWhatFanoutHadWritten(t *testing.T) {
+	t.Parallel()
+	told := Gap{ID: gapOne, Kind: "lost", Session: "a", MailboxID: "m", Since: 500, OpenStart: true}
+	entry := func(seq uint64) MailboxLoss {
+		return MailboxLoss{Gap: Gap{Kind: "lost", Session: "a", MailboxID: "m", Since: 50, OpenStart: true, Reason: "stood_still"}, Fanout: &Position{Seq: seq}}
+	}
+	record := NoteOpenStart(MailboxNumbers{MailboxID: "m", Gaps: []Gap{told}}, told, 5)
+	for _, noted := range []string{"", gapOne} {
+		got := NoteMailboxLoss(record, Position{}, MailboxLossFacts{ID: gapTwo, JoinedID: gapFour, Noted: noted, Losses: []MailboxLoss{entry(1), entry(5)}})
+		if !got.Write || !reflect.DeepEqual(got.Record.Gaps, []Gap{told}) || !slices.Equal(got.Record.NotedLost, []NumberRange{{1, 1}, {5, 5}}) {
+			t.Fatalf("an entry up to the newest number changed the gap: %+v", got)
+		}
+	}
+	later := entry(6)
+	later.Gap.ID = gapTwo
+	got := NoteMailboxLoss(record, Position{}, MailboxLossFacts{ID: gapTwo, JoinedID: gapFour, Losses: []MailboxLoss{entry(5), entry(6)}})
+	if !reflect.DeepEqual(got.Record.Gaps, []Gap{told, later.Gap}) {
+		t.Fatalf("a later entry has no gap of its own: %+v", got)
+	}
+	told.OpenStart = false
+	if got := NoteOpenStart(MailboxNumbers{MailboxID: "m"}, told, 5); got.CoveredUpTo != (MailboxSeq{}) {
+		t.Fatalf("a gap with a sure start says nothing of what was lost before it: %+v", got)
+	}
+}
+
 func TestAFanoutGapIsTheCopyBeforeALoss(t *testing.T) {
 	at := int64(1234)
 	since, open := LostGapStart(900000000, &at)

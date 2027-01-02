@@ -1,0 +1,18 @@
+kind: Fixed
+body: |-
+  After a loss of the session records, the mailboxes and fan-out's bucket, a session goes on with the
+  list that the event log still holds, and its program need not give the whole list again. The read
+  service asked each such session for it, although the log had lost nothing. It still asks where a
+  recovery of the log or a loss value of fan-out with an earlier one before it names a loss of the log.
+  One loss also gives the session one notice that mail may be missing. Before, a session could hear of
+  the same loss again a few seconds later, as soon as it read what fan-out had written about it. The
+  service's notice begins 72 hours before it was noted, or earlier, and now covers each loss that
+  fan-out had written into the session's mailbox by then. A later loss brings its own notice, also
+  where the session has not confirmed the first. Where fan-out's bucket alone is lost, a session can
+  still hear of it twice.
+  The record of a session has the new field `covered_up_to` for this. An older replica keeps the field,
+  so the replicas can be replaced in any order. A program needs no change. No session gets its mail from
+  the service yet.
+time: 2027-01-02T09:20:00Z
+custom:
+  Issue: INFRA-8632

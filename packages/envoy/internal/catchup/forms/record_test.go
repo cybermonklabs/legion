@@ -41,6 +41,7 @@ const fullRecord = `{"v":1,"mailbox_id":"m-1","log_id":"log-a.1","records_id":"r
 "others_place":{"seq":36,"log_seq":896,"log_id":"log-gone","future":12},
 "others_passed_unseen":{"seq":35,"by":"ses_b","future":13},
 "maybe_up_to":{"mailbox_id":"m-0","seq":34,"future":14},
+"covered_up_to":{"mailbox_id":"m-1","seq":48,"future":17},
 "place_set_for":7,"first_list_open":true,"move_lost":7,"former_handled":{"log_id":"log-gone","log_seq":906,"future":16},"future":15}`
 
 func record(t *testing.T, body string) stores.Session {
@@ -72,7 +73,7 @@ func TestEachNumberOfARecordComesBack(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, mailrules.MailboxNumbers{
 		MailboxID: "m-1", Place: gone(40, 900), OthersPlace: gone(36, 896), MaybeUpTo: mailrules.MailboxSeq{MailboxID: "m-0", Seq: 34},
-		FormerHandled: mailrules.LogPosition{LogID: "log-gone", LogSeq: 906},
+		CoveredUpTo: mailrules.MailboxSeq{MailboxID: "m-1", Seq: 48}, FormerHandled: mailrules.LogPosition{LogID: "log-gone", LogSeq: 906},
 		Gaps: []mailrules.Gap{
 			{ID: gapA, Kind: "lost", Session: "ses_a", MailboxID: "m-1", LastLost: 39, Since: 1798525300000, OpenStart: true, Reason: newReason},
 			{ID: gapB, Kind: "went_to", Session: "ses_a", MailboxID: "m-1", Since: 1798525300001, To: "ses_b"},
@@ -116,18 +117,33 @@ func TestEachNumberOfARecordComesBack(t *testing.T) {
 		"withheld":    `[[44,44]]`,
 		"must_ask":    ``,
 		"given_again": `{"mailbox_id":"m-2","next":20,"to":30,"since":1798500000000,"given_at":1798525300006,"future":10}`,
-		"maybe_up_to": `{"mailbox_id":"m-2","seq":45,"future":14}`,
+		"maybe_up_to": `{"mailbox_id":"m-2","seq":45,"future":14}`, "covered_up_to": ``,
 	}), recordText(t, stored))
 
 	empty := mailrules.MailboxNumbers{MailboxID: "m-2", Place: present(48, 99), LastEndedGivenAt: 1798525300007}
 	require.NoError(t, forms.PutNumbers(&stored, empty))
 	require.JSONEq(t, with(t, fullRecord, fields{
 		"mailbox_id": `"m-2"`, "place": `{"seq":48,"log_seq":99,"future":1}`, "gaps": ``, "passed_unseen": ``, "refused": ``, "withheld": ``, "noted_lost": ``,
-		"must_ask": ``, "late": ``, "given_again": ``, "others_place": ``, "others_passed_unseen": ``, "maybe_up_to": ``, "move_lost": ``, "former_handled": ``,
+		"must_ask": ``, "late": ``, "given_again": ``, "others_place": ``, "others_passed_unseen": ``, "maybe_up_to": ``, "covered_up_to": ``, "move_lost": ``, "former_handled": ``,
 	}), recordText(t, stored))
 	again, err := forms.Numbers("ses_a", stored)
 	require.NoError(t, err)
 	require.Equal(t, empty, again)
+}
+
+// TestACoveredNumberEndsWithTheNextWriteOnceThePlaceHasReachedIt has a place that an older build has moved on.
+func TestACoveredNumberEndsWithTheNextWriteOnceThePlaceHasReachedIt(t *testing.T) {
+	t.Parallel()
+	for place, left := range map[string]string{
+		`{"seq":47,"log_seq":907,"log_id":"log-gone","future":1}`: `{"mailbox_id":"m-1","seq":48,"future":17}`,
+		`{"seq":48,"log_seq":908,"log_id":"log-gone","future":1}`: ``,
+	} {
+		stored := record(t, with(t, fullRecord, fields{"place": place}))
+		numbers, err := forms.Numbers("ses_a", stored)
+		require.NoError(t, err)
+		require.NoError(t, forms.PutNumbers(&stored, numbers))
+		require.JSONEq(t, with(t, fullRecord, fields{"place": place, "covered_up_to": left}), recordText(t, stored))
+	}
 }
 
 func TestAnotherUnseenCopyTakesNothingOfTheOlderOne(t *testing.T) {
@@ -248,6 +264,7 @@ func TestADamagedNumberLeavesTheRecordAlone(t *testing.T) {
 		"others_place":         func(r *stores.Session, raw json.RawMessage) { r.OthersPlace = raw },
 		"others_passed_unseen": func(r *stores.Session, raw json.RawMessage) { r.OthersPassedUnseen = raw },
 		"maybe_up_to":          func(r *stores.Session, raw json.RawMessage) { r.MaybeUpTo = raw },
+		"covered_up_to":        func(r *stores.Session, raw json.RawMessage) { r.CoveredUpTo = raw },
 		"former_handled":       func(r *stores.Session, raw json.RawMessage) { r.FormerHandled = raw },
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -257,7 +274,7 @@ func TestADamagedNumberLeavesTheRecordAlone(t *testing.T) {
 			require.ErrorContains(t, err, name)
 			before := damaged
 			changed := numbers
-			changed.MailboxID, changed.Place = "m-2", present(41, 72)
+			changed.MailboxID, changed.CoveredUpTo.MailboxID, changed.Place = "m-2", "m-2", present(41, 72)
 			require.ErrorContains(t, forms.PutNumbers(&damaged, changed), name)
 			require.Equal(t, before, damaged)
 		})

@@ -236,11 +236,17 @@ func TestALossOfTwoServersIsToldOnceFromItsStart(t *testing.T) {
 func TestAnOpenSessionGoesByTheStoresOfItsLastComparison(t *testing.T) {
 	t.Parallel()
 	const session = "ses_a"
-	for _, name := range []string{"compared", "left open", "left open by an older build"} {
+	const older, olderAfterALoss = "left open by an older build", "left open by an older build, and the log names a loss"
+	for _, name := range []string{"compared", "left open", older, olderAfterALoss} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			r := newRig(t)
 			r.stores(session, "one")
+			if name == olderAfterALoss {
+				before := r.losses[native.FanoutLossStoreLog]
+				r.draws(native.FanoutLossStoreLog, native.FanoutLoss{Value: hex32("a2"), Before: before.Value, At: uint64(time.Now().UnixMilli()), StreamID: before.StreamID})
+				r.places(r.last())
+			}
 			r.reads(session)
 			r.delete("list." + session)
 			r.delete("session." + session)
@@ -262,7 +268,7 @@ func TestAnOpenSessionGoesByTheStoresOfItsLastComparison(t *testing.T) {
 			_, _, gaps := r.recordOf(session)
 			require.Len(t, gaps, 1)
 			_, copied := r.copyOf(session)
-			if name != "left open by an older build" {
+			if name != older && name != olderAfterALoss {
 				require.Equal(t, lostAt, gaps[0].Since)
 				require.False(t, gaps[0].OpenStart)
 				require.Nil(t, copied.WholeWanted)
@@ -270,6 +276,10 @@ func TestAnOpenSessionGoesByTheStoresOfItsLastComparison(t *testing.T) {
 			}
 			require.Equal(t, r.clock.Now().UnixMilli()-3*dayMS, gaps[0].Since, "nobody knows in which records it was last compared")
 			require.True(t, gaps[0].OpenStart)
+			if name == older {
+				require.Nil(t, copied.WholeWanted, "nothing names a loss of the log")
+				return
+			}
 			require.NotNil(t, copied.WholeWanted)
 			require.True(t, copied.WholeWanted.Every)
 		})

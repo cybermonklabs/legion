@@ -632,7 +632,7 @@ func TestASessionLeftOpenIsComparedFromTheStoresBefore(t *testing.T) {
 		"the records came back":             {log: "1", records: "records-b", since: func(int64) int64 { return lostAt }},
 		"the log lost something":            {log: "2", records: "records-a", copied: true, since: func(now int64) int64 { return now - (72 * time.Hour).Milliseconds() }},
 		"a run that somebody asked for":     {log: "1", records: "records-a", asked: true},
-		"the first comparison":              {log: "1", records: "records-a", before: true, whole: true, since: func(now int64) int64 { return now - (72 * time.Hour).Milliseconds() }},
+		"the first comparison":              {log: "1", records: "records-a", before: true, since: func(now int64) int64 { return now - (72 * time.Hour).Milliseconds() }},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()

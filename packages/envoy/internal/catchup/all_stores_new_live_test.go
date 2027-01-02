@@ -81,25 +81,13 @@ func TestEachSessionGoesOnWhereAllThreeStoresAreNew(t *testing.T) {
 		requireHandledElsewhere(t, native.SessionHandledElsewhereNo, told[whole].copies[whole])
 	})
 
-	h.play("a new start hears of the loss", func(t *testing.T) {
-		before := h.bases[returned]
-		none, stored := h.startsAnew(returned)
-		require.Equal(t, before.Write, none.LastWrite)
-		require.Zero(t, none.CameBy)
-		require.NotNil(t, stored.Gap)
-		require.Equal(t, native.SessionMailGapKindLost, stored.Gap.Kind)
-		require.Equal(t, returned, stored.Gap.Session)
-		require.Equal(t, h.mailName(), stored.Gap.MailboxID)
+	h.play("a new start gets the list that the log still holds", func(t *testing.T) {
+		changed := h.session(returned).insists(native.SessionListStatusChanged, startsNew(), h.service)
+		require.Equal(t, []string{h.topicOf(returned)}, changed.List.Topics)
+		h.bases[returned] = baseOf(changed.List)
+		h.comesBack(returned)
 		told[returned] = h.hears(returned)
 		require.Equal(t, h.sent[returned], logNumbers(told[returned].copies[returned]))
-		lost := map[string]bool{}
-		for _, gap := range told[returned].gaps {
-			if gap.Kind == native.SessionMailGapKindLost && gap.LastLost == 0 {
-				lost[gap.GapID] = true
-			}
-		}
-		require.Equal(t, map[string]bool{stored.Gap.GapID: true}, lost, "fan-out's own gap names a number of the mailbox, and no other may stand here: %+v", told[returned].gaps)
-		require.Contains(t, told[returned].first, *stored.Gap)
 	})
 
 	h.play("a session whose list is nowhere gives it and follows again", func(t *testing.T) {
@@ -125,9 +113,9 @@ func TestEachSessionGoesOnWhereAllThreeStoresAreNew(t *testing.T) {
 		requireHandledElsewhere(t, native.SessionHandledElsewhereNo, copies[lost:])
 	})
 
-	h.play("each session hears that mail may be missing before its first message", func(t *testing.T) {
-		for _, session := range []string{emptied, whole, heir, returned, second} {
-			require.NotEmpty(t, told[session].gaps, session)
+	h.play("each session hears once, before its first message, that mail may be missing", func(t *testing.T) {
+		for session, mailbox := range map[string]string{emptied: emptied, whole: whole, heir: heir, returned: returned, second: whole} {
+			told[session].requireOneNoticeOfTheService(t, mailbox)
 			require.Empty(t, told[session].untold, session)
 		}
 	})

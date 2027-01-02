@@ -38,10 +38,11 @@ func TestFanoutStartsFromTheListsThatTheLogAloneHolds(t *testing.T) {
 	h.passesAll()
 
 	h.play("mail from before the list was written again comes too", func(t *testing.T) {
-		h.givesItsList(again)
+		h.comesBack(again)
 		got := h.hears(again)
 		require.Equal(t, h.sent[again], logNumbers(got.copies[again]))
-		require.NotEmpty(t, got.gaps)
+		require.NotEmpty(t, h.fanoutGaps(again))
+		got.requireOneNoticeOfTheService(t, again)
 		require.Empty(t, got.untold)
 	})
 
@@ -49,7 +50,7 @@ func TestFanoutStartsFromTheListsThatTheLogAloneHolds(t *testing.T) {
 		h.comesBack(heir)
 		got := h.hears(heir)
 		require.Equal(t, h.sent[heir], logNumbers(got.copies[heir]))
-		require.NotEmpty(t, got.gaps)
+		got.requireOneNoticeOfTheService(t, heir)
 		require.Empty(t, got.untold)
 	})
 
