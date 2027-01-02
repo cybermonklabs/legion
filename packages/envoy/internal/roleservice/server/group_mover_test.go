@@ -73,6 +73,10 @@ func (m *groupMover) moves(t *testing.T, goal roles.GroupSide) {
 		m.note.Place = left[len(left)-1]
 	} else {
 		m.awaitEveryCallToWait(t)
+		testwait.Until(t, "the service to go by the note of the stop", func() (native.RoleLeaseRead, bool) {
+			read := m.p.daemon.asks(t, m.roles[0])
+			return read, read.Result == native.LeaseResultUnavailable
+		})
 		place := received[0]
 		mail, place.Void = m.mailToTheListeners(t)
 		holders = m.holdersToTheListeners(t)

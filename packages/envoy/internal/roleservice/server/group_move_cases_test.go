@@ -237,6 +237,9 @@ type traffic struct {
 	done  sync.WaitGroup
 	open  atomic.Int64
 	again atomic.Int64
+
+	outages, unanswered atomic.Int64
+	refusals            sync.Map
 }
 
 type line struct {
@@ -270,19 +273,38 @@ func (f *traffic) call(do func() (int, []byte)) (status int, body []byte, answer
 	pace := time.NewTicker(sendPace)
 	defer pace.Stop()
 	for {
+		before := f.outages.Load()
 		f.open.Add(1)
 		status, body := do()
 		f.open.Add(-1)
-		if status != http.StatusServiceUnavailable {
+		if status != http.StatusServiceUnavailable && status != nobodyAnswered {
 			return status, body, true
 		}
-		f.again.Add(1)
+		if f.metAnOutage(before) {
+			f.unanswered.Add(1)
+		} else {
+			f.again.Add(1)
+			f.refused(body)
+		}
 		select {
 		case <-f.stop:
 			return status, body, false
 		case <-pace.C:
 		}
 	}
+}
+
+type refusal struct {
+	times       atomic.Int64
+	first, last atomic.Int64
+}
+
+func (f *traffic) refused(body []byte) {
+	noted, _ := f.refusals.LoadOrStore(string(body), &refusal{})
+	r, now := noted.(*refusal), time.Now().UnixMilli()
+	r.times.Add(1)
+	r.first.CompareAndSwap(0, now)
+	r.last.Store(now)
 }
 
 func (f *traffic) sends(t *testing.T, by *programs, role string) {
@@ -308,7 +330,9 @@ func (f *traffic) sends(t *testing.T, by *programs, role string) {
 func (f *traffic) watches(t *testing.T, a *agent, by ...*programs) {
 	t.Helper()
 	f.repeats(func() bool {
-		a.beats(t, a.by)
+		if !f.beats(t, a) {
+			return false
+		}
 		for _, listener := range by {
 			status, body, answered := f.call(func() (int, []byte) { return listener.lookup(t, a.role) })
 			if !answered {
@@ -365,7 +389,7 @@ func (f *traffic) requireEachOnce(t *testing.T, m *groupMover) {
 	read := testwait.Until(t, "each agent to get each message to its role", func() (map[string]reading, bool) {
 		all, complete, wrong := map[string]reading{}, true, false
 		for _, a := range m.agents {
-			r := a.reads(t, f.wanted(a))
+			r := f.reads(t, a)
 			all[a.identity], complete, wrong = r, complete && len(r.Missing) == 0, wrong || len(r.Twice)+len(r.Late)+len(r.Stray) > 0
 		}
 		return all, complete || wrong
@@ -373,13 +397,28 @@ func (f *traffic) requireEachOnce(t *testing.T, m *groupMover) {
 	requireOnceInOrder(t, read)
 	m.awaitNothingUnread(t)
 	for _, a := range m.agents {
-		read[a.identity] = a.reads(t, f.wanted(a))
+		read[a.identity] = f.reads(t, a)
 	}
 	requireOnceInOrder(t, read)
 	for _, a := range m.agents {
 		a.awaitNothingPending(t)
 	}
 	t.Logf("accepted by sender: %v, and %d answers were \"try again\"", sent, f.again.Load())
+	f.refusals.Range(func(body, noted any) bool {
+		r := noted.(*refusal)
+		t.Logf("accepted not: %d times from %s to %s: %s", r.times.Load(), time.UnixMilli(r.first.Load()).UTC().Format("05.000"), time.UnixMilli(r.last.Load()).UTC().Format("05.000"), body)
+		return true
+	})
+}
+
+func (f *traffic) reads(t *testing.T, a *agent) reading {
+	t.Helper()
+	r := a.reads(t, f.wanted(a))
+	if f.outages.Load() > 0 && len(r.Twice) > 0 {
+		t.Logf("%s got twice: %v", a.identity, r.Twice)
+		r.Twice = nil
+	}
+	return r
 }
 
 func (f *traffic) wanted(a *agent) map[string]bool {

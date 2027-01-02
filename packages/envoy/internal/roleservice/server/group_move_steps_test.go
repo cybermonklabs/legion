@@ -141,6 +141,7 @@ type moveBench struct {
 	helper    *groupMover
 	away      []*agent
 	open      bool
+	back      chan struct{}
 }
 
 type tokenText string
@@ -149,7 +150,11 @@ func (s tokenText) Read() (string, error) { return string(s), nil }
 
 func startMoveBench(t *testing.T, group movedGroup) *moveBench {
 	t.Helper()
-	p := startHub(t, roles.GroupListener)
+	return moveBenchOn(t, startHub(t, roles.GroupListener), group)
+}
+
+func moveBenchOn(t *testing.T, p *programs, group movedGroup) *moveBench {
+	t.Helper()
 	b := &moveBench{p: p, group: group, free: p.role(openProject), hidden: p.role(privateProject), starts: p.role(openProject), read: p.role(openProject)}
 	here, there := p.role(openProject), p.role(openProject)
 	if group == smallGroup {
@@ -177,10 +182,10 @@ func startMoveBench(t *testing.T, group movedGroup) *moveBench {
 		b.remain = append(b.remain, stays)
 	}
 	login, _ := natscred.RoleMove(tokenText(p.mint(t, roleMoveAccount, hubAudience, "")))
-	listeners, err := bus.Connect([]string{p.hub}, bus.WithCredential(login, nil), bus.WithInboxPrefix(natsgrant.RoleMoveInbox))
+	listeners, err := bus.Connect(strings.Split(p.hub, ","), bus.WithCredential(login, nil), bus.WithInboxPrefix(natsgrant.RoleMoveInbox))
 	require.NoError(t, err)
 	t.Cleanup(listeners.Close)
-	stores, err := nats.Connect(p.hub, login, nats.CustomInboxPrefix(natsgrant.RoleMoveInbox), nats.NoReconnect())
+	stores, err := nats.Connect(p.hub, login, nats.CustomInboxPrefix(natsgrant.RoleMoveInbox), keepsTrying)
 	require.NoError(t, err)
 	t.Cleanup(stores.Close)
 	b.listeners, b.stores = listeners, stores
@@ -335,7 +340,7 @@ func (b *moveBench) finishes(t *testing.T, m *rolemove.Mover) {
 
 func (b *moveBench) runs(t *testing.T, m *rolemove.Mover, stops func(rolemove.Decision) bool) rolemove.Decision {
 	t.Helper()
-	ctx, paced, stoppedAt := testwait.Context(t), uint64(0), time.Time{}
+	ctx, paced, stoppedAt := withoutDeadline(t), uint64(0), time.Time{}
 	for {
 		d := m.Decide(ctx, time.Now)
 		require.NoError(t, ctx.Err(), "the mover to the %s has not ended, and is at step %d", m.State.Goal, m.State.Step)
@@ -398,6 +403,7 @@ func (b *moveBench) passes(t *testing.T, m *rolemove.Mover, wait time.Duration) 
 		testwait.Eventually(t, "a wait of the mover to be over", func() bool { return !time.Now().Before(end) })
 		return
 	}
+	b.awaitBack(t)
 	for _, at := range []*time.Time{&m.State.BeganAt, &m.State.CutAt, &m.State.GaveUpAt, &m.State.CleanAt} {
 		if !at.IsZero() {
 			*at = at.Add(-wait)

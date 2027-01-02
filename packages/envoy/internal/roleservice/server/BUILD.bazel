@@ -42,6 +42,16 @@ MOVE_CASES = {
 }
 
 # keep
+OUTAGE_CASES = {
+    "server_group_move_leader_stops_test": "TestAMoveHoldsWhenTheLeaderOfAStoreStops",
+    "server_group_move_listener_stands_still_test": "TestAMoveHoldsWhenAListenerStandsStill",
+    "server_group_move_listener_stops_test": "TestAMoveHoldsWhenAListenerStops",
+    "server_group_move_mover_dies_test": "TestAGroupServesAgainWhenItsMoverDiesInTheStop",
+    "server_group_move_replica_stands_still_test": "TestAMoveHoldsWhenAReplicaStandsStill",
+    "server_group_move_replica_stops_test": "TestAMoveHoldsWhenAReplicaStops",
+}
+
+# keep
 SIDES_CASES = {
     "server_group_moves_test": "TestEachRoleMessageReachesItsHolderOnceWhileItsGroupMovesThereAndBack",
     "server_group_moves_without_a_listener_test": "TestAListenerThatComesBackAfterTheMoveReadsBeforeItSendsAgain",
@@ -97,6 +107,7 @@ go_test(
     srcs = [
         "calls_test.go",
         "group_move_cases_test.go",
+        "group_move_outage_test.go",
         "group_move_steps_test.go",
         "group_mover_test.go",
         "hub_rule_test.go",
@@ -176,7 +187,6 @@ go_test(
         "@com_github_google_uuid//:uuid",
         "@com_github_jackc_pgx_v5//pgxpool",
         "@com_github_nats_io_nats_go//:nats_go",
-        "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nats_go//micro",
         "@com_github_stretchr_testify//require",
         "@org_golang_x_sync//errgroup",
@@ -279,7 +289,7 @@ exports_files(
     go_test_part(
         name = name,
         size = "small",
-        timeout = "short",
+        timeout = "moderate" if name in OUTAGE_CASES else "short",
         of = "server_test",
         args = [
             "-test.run",
@@ -308,7 +318,7 @@ exports_files(
         services = ["postgres"],
     )
     for name, pattern in (
-        {name: anchored([test]) for name, test in SIDES_CASES.items()} | {
+        {name: anchored([test]) for name, test in (OUTAGE_CASES | SIDES_CASES).items()} | {
             name: anchored([test]) + "/" + anchored([part])
             for test, parts in MOVE_CASES.items()
             for name, part in parts.items()
