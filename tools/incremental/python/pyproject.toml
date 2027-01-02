@@ -6,7 +6,7 @@ build-backend = "maturin"
 name = "incremental-python"
 description = "Records what a piece of work used, keeps the result and decides whether it still holds"
 requires-python = ">=3.13"
-# The version is the crate's, and `wheel.sh` makes it name the commit: 0.1.0+g<first 12 of the commit>.
+# The version is the crate's, and `wheel.sh` makes it name the commit: 0.2.0+g<first 12 of the commit>.
 dynamic = ["version"]
 
 [tool.maturin]
