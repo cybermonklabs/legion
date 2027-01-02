@@ -2,10 +2,14 @@ package daemon
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"io"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -42,9 +46,7 @@ import (
 	authn "k8s.io/api/authentication/v1"
 	authz "k8s.io/api/authorization/v1"
 	corev1 "k8s.io/api/core/v1"
-	k8sruntime "k8s.io/apimachinery/pkg/runtime"
-	kubefake "k8s.io/client-go/kubernetes/fake"
-	k8stesting "k8s.io/client-go/testing"
+	"k8s.io/client-go/kubernetes/scheme"
 )
 
 // alertTopic is the environment of a daemon with an alert route.
@@ -634,88 +636,271 @@ func TestTheActorOwnerStoreRecordsTransitionsAndKeepsWhatAgentSubstrateAnswered(
 	}
 }
 
-// An operator's request reaches the daemon's real actor runtime through operatorRoute, admitted by
-// a TokenReview and two SubjectAccessReviews in a fake cluster: dev-box's suspend of the project's
-// controller actor, which its record holds suspended, is answered 200 with the actor SUSPENDED, and
-// no call goes to Agent Substrate, whose client here has no connection. Control: the same request
-// with the operate review refused is answered 403, and the runtime serves nothing.
+// actorSuspends is the Agent Substrate of a booted daemon's actor runtime in a test: SuspendActor
+// answers the actor SUSPENDED, with no activation, and counts each call. No other call is expected,
+// and each is refused.
+type actorSuspends struct {
+	mu        sync.Mutex
+	suspended []substrate.Ref
+}
+
+var errOnlySuspends = errors.New("this test's Agent Substrate serves only SuspendActor")
+
+func (s *actorSuspends) CreateActor(context.Context, string, string, string, string) (substrate.Actor, error) {
+	return substrate.Actor{}, errOnlySuspends
+}
+
+func (s *actorSuspends) DeleteActor(context.Context, substrate.Ref) error { return errOnlySuspends }
+
+func (s *actorSuspends) SuspendActor(_ context.Context, ref substrate.Ref) (substrate.Actor, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.suspended = append(s.suspended, ref)
+	return substrate.Actor{Ref: ref, Template: "legion-controller", State: substrate.StateSuspended, Volumes: []string{"volume-1"}, WorkerPool: "mvm-8g-default"}, nil
+}
+
+func (s *actorSuspends) ResumeActor(context.Context, substrate.Ref) (substrate.Actor, error) {
+	return substrate.Actor{}, errOnlySuspends
+}
+
+func (s *actorSuspends) RevertActor(context.Context, substrate.Ref) (substrate.Actor, error) {
+	return substrate.Actor{}, errOnlySuspends
+}
+
+func (s *actorSuspends) UpdateActor(context.Context, substrate.Ref, string, string) (substrate.Actor, error) {
+	return substrate.Actor{}, errOnlySuspends
+}
+
+func (s *actorSuspends) PutEgressPolicy(context.Context, substrate.Ref, []substrate.Rule) error {
+	return errOnlySuspends
+}
+
+func (s *actorSuspends) calls() []substrate.Ref {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return slices.Clone(s.suspended)
+}
+
+// reviewingCluster is the Kubernetes API of an operators block's cluster, over TLS, as far as the
+// operator route asks it: it answers each TokenReview and SubjectAccessReview as a kube-apiserver
+// does, in whichever encoding the client sends. dev-box-token is dev-box@theorem-agent-infra's. A
+// review is allowed only for atespace: sessions suspend, and operators operate while operate holds.
+func reviewingCluster(t *testing.T, atespace string, operate *atomic.Bool) *httptest.Server {
+	t.Helper()
+	decode := scheme.Codecs.UniversalDeserializer()
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		object, _, err := decode.Decode(body, nil, nil)
+		if err != nil {
+			t.Errorf("the cluster could not read the body of %s %s (%s): %v", r.Method, r.URL.Path, r.Header.Get("Content-Type"), err)
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		var answer any
+		switch review := object.(type) {
+		case *authn.TokenReview:
+			review.APIVersion, review.Kind = "authentication.k8s.io/v1", "TokenReview"
+			review.Status = authn.TokenReviewStatus{Authenticated: review.Spec.Token == "dev-box-token",
+				User: authn.UserInfo{Username: "dev-box@theorem-agent-infra.iam.gserviceaccount.com", Groups: []string{"system:authenticated"}}}
+			answer = review
+		case *authz.SubjectAccessReview:
+			a := review.Spec.ResourceAttributes
+			review.APIVersion, review.Kind = "authorization.k8s.io/v1", "SubjectAccessReview"
+			review.Status = authz.SubjectAccessReviewStatus{Allowed: a != nil && a.Name == atespace &&
+				(a.Resource == "sessions" && a.Verb == "suspend" || a.Resource == "operators" && a.Verb == "operate" && operate.Load())}
+			answer = review
+		default:
+			t.Errorf("the cluster was sent a %T at %s %s, want a TokenReview or a SubjectAccessReview", object, r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(answer)
+	}))
+	t.Cleanup(server.Close)
+	return server
+}
+
+const reviewingKubeconfig = `apiVersion: v1
+kind: Config
+clusters:
+- name: agent-infra
+  cluster: {server: %q, insecure-skip-tls-verify: true}
+users:
+- name: legion
+  user: {token: daemon-token}
+contexts:
+- name: ops
+  context: {cluster: agent-infra, user: legion}
+current-context: ops
+`
+
+// An operator's suspend reaches the daemon's actor runtime through the operator route that the
+// daemon mounts on its TLS API. The daemon boots from its config, with runtime actors and an
+// operators block whose cluster answers the reviews, and its own actor runtime over an Agent
+// Substrate that serves SuspendActor. dev-box's suspend of the project's controller actor, which
+// its record holds RUNNING, is sent over HTTPS to the daemon's API port. It is admitted by a
+// TokenReview and two SubjectAccessReviews, the runtime sends SuspendActor for that actor, the answer
+// is 200 with the actor SUSPENDED, and the owner's record then holds the actor suspended. The same
+// request with the operate review refused is answered 403 and suspends nothing more.
+//
+// Control: a runtime whose operator suspend answers SUSPENDED and does not suspend the actor (no
+// SuspendActor, the record still RUNNING), or a daemon that mounts no operator route on its API
+// (404), fails this test.
 func TestAnOperatorsSuspendReachesTheRealRuntimeThroughTheOperatorRoute(t *testing.T) {
 	t.Parallel()
-	ctx := context.Background()
-	pool := isolatedOutboxPool(t)
-	st, err := testpg.OpenStore(ctx, pool.Config().ConnString())
-	if err != nil {
-		t.Fatalf("open the store: %v", err)
-	}
-	t.Cleanup(st.Close)
-	owners := actorOwners{st: st, project: testpg.Project}
-	atespace, err := actors.Atespace(testpg.Project)
+	cfg := testConfig(t)
+	atespace, err := actors.Atespace(cfg.Project)
 	if err != nil {
 		t.Fatal(err)
 	}
+	var operate atomic.Bool
+	operate.Store(true)
+	cluster := reviewingCluster(t, atespace, &operate)
+	writer := httptest.NewTLSServer(http.NotFoundHandler())
+	t.Cleanup(writer.Close)
+	dir := t.TempDir()
+	kubeconfig, caFile := filepath.Join(dir, "kubeconfig"), filepath.Join(dir, "claims-ca.pem")
+	if err := os.WriteFile(kubeconfig, fmt.Appendf(nil, reviewingKubeconfig, cluster.URL), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: writer.Certificate().Raw}), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	block := testActorsBlock()
+	block.Operators = &config.ActorOperators{
+		Kubeconfig: kubeconfig, Context: "ops", ClaimWriter: writer.URL, ClaimWriterCAFile: caFile,
+		ClaimTokenFile: "/var/run/secrets/actor-claim-writer/token",
+		RescueImage:    "us-docker.pkg.dev/theorem/rescue/tar@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+		RescuePlacements: map[string]config.RescuePlacement{"mvm-8g": {
+			NodeSelector: map[string]string{"ate.theorem.dev/worker-class": "mvm-8g"},
+			Tolerations:  []config.RescueToleration{{Key: "ate.dev/sandboxClass", Operator: "Equal", Value: "microvm", Effect: "NoSchedule"}},
+		}},
+	}
+	certFile, keyFile := writeDaemonCertificate(t)
+	port := strconv.Itoa(cfg.Port)
+	cfg.TLSCertFile, cfg.TLSKeyFile, cfg.DaemonURL = certFile, keyFile, "https://127.0.0.1:"+port
+	cfg.Runtime = config.Runtime{Name: config.RuntimeActors, Actors: block}
+
+	suspends := &actorSuspends{}
+	kept := &syncBuffer{}
+	t.Cleanup(func() {
+		if t.Failed() {
+			t.Logf("the daemon's log:\n%s", kept.String())
+		}
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- run(ctx, cfg, slog.New(slog.NewJSONHandler(kept, nil)),
+			bootEnviron(cfg, overrides{listen: heldListen, getenv: alertTopic, actorSubstrate: suspends}))
+	}()
+	t.Cleanup(func() {
+		cancel()
+		select {
+		case <-done:
+		case <-time.After(testwait.Bounded(t, testwait.DefaultSpan, 30*time.Second)):
+			t.Error("the daemon did not stop after the test ended it")
+		}
+	})
+	caPEM, err := os.ReadFile(certFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(caPEM) {
+		t.Fatal("the test's certificate is no PEM certificate")
+	}
+	client := &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}}}
+	base := "https://127.0.0.1:" + port
+	var last error
+	if !testwait.Holds(testwait.Remaining(t), testwait.Poll, func() bool {
+		select {
+		case exited := <-done:
+			done <- exited
+			t.Fatalf("the daemon exited before it answered https /healthz: %v", exited)
+		default:
+		}
+		response, err := client.Get(base + "/healthz")
+		if err != nil {
+			last = err
+			return false
+		}
+		response.Body.Close()
+		return response.StatusCode == http.StatusOK
+	}) {
+		t.Fatalf("the daemon never answered https /healthz: %v", last)
+	}
+
+	st, err := store.Open(context.Background(), cfg.PostgresDSN)
+	if err != nil {
+		t.Fatalf("open a store on the daemon's database: %v", err)
+	}
+	t.Cleanup(st.Close)
+	owners := actorOwners{st: st, project: cfg.Project}
 	uid := uuid.NewString()
 	if _, _, err := owners.Reserve(ctx, actors.Owner{Atespace: atespace, Name: "controller-aaaaaaaa", RequestID: uuid.NewString(),
-		Kind: actors.OwnerController, Key: testpg.Project, Template: "legion-controller"}); err != nil {
+		Kind: actors.OwnerController, Key: cfg.Project, Template: "legion-controller"}); err != nil {
 		t.Fatal(err)
 	}
 	bound, err := owners.Bind(ctx, atespace, "controller-aaaaaaaa", uid)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := owners.RecordSleep(ctx, uid, bound.Revision, actors.Sleep{Suspended: true}); err != nil {
+	if _, err := owners.RecordActor(ctx, uid, bound.Revision, actors.Answer{Activation: "activation-1", Volumes: []string{"volume-1"}, WorkerPool: "mvm-8g-default"}); err != nil {
 		t.Fatal(err)
 	}
 
-	var operate atomic.Bool
-	operate.Store(true)
-	kube := kubefake.NewClientset()
-	kube.PrependReactor("create", "tokenreviews", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
-		review := action.(k8stesting.CreateAction).GetObject().(*authn.TokenReview).DeepCopy()
-		review.Status = authn.TokenReviewStatus{Authenticated: review.Spec.Token == "dev-box-token",
-			User: authn.UserInfo{Username: "dev-box@theorem-agent-infra.iam.gserviceaccount.com", Groups: []string{"system:authenticated"}}}
-		return true, review, nil
-	})
-	kube.PrependReactor("create", "subjectaccessreviews", func(action k8stesting.Action) (bool, k8sruntime.Object, error) {
-		review := action.(k8stesting.CreateAction).GetObject().(*authz.SubjectAccessReview).DeepCopy()
-		a := review.Spec.ResourceAttributes
-		allowed := a != nil && a.Name == atespace && (a.Resource == "sessions" && a.Verb == "suspend" || a.Resource == "operators" && a.Verb == "operate" && operate.Load())
-		review.Status = authz.SubjectAccessReviewStatus{Allowed: allowed}
-		return true, review, nil
-	})
-	ops := &actorOperators{caller: actorrequests.KubernetesCaller(kube.AuthenticationV1().TokenReviews(), kube.AuthorizationV1().SubjectAccessReviews())}
-
-	cfg := config.Config{Project: testpg.Project, Bind: "127.0.0.1", WorkerStreamPort: 13374, WorkerStopTimeout: 45 * time.Second,
-		Runtime: config.Runtime{Name: config.RuntimeActors, Actors: testActorsBlock()}}
-	reads, err := readActors(cfg, alertTopic)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rt, err := prepareActors(cfg, overrides{}, reads, quietLogger(), &plan{project: strings.ToLower(testpg.Project)}).runtime(substrate.New(nil), st, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	route, err := operatorRoute(true, ops, rt, quietLogger())
-	if err != nil || route == nil {
-		t.Fatalf("operatorRoute = %v, %v, want the route", route, err)
-	}
-	suspend := func() *httptest.ResponseRecorder {
+	suspend := func() (int, []byte) {
+		t.Helper()
 		body := `{"op":"suspend","atespace":"` + atespace + `","actor_uid":"` + uid + `"}`
-		request := httptest.NewRequest(http.MethodPost, actorrequests.Path, strings.NewReader(body))
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, base+actorrequests.Path, strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
 		request.Header.Set("Authorization", "Bearer dev-box-token")
-		recorder := httptest.NewRecorder()
-		route.ServeHTTP(recorder, request)
-		return recorder
+		response, err := client.Do(request)
+		if err != nil {
+			t.Fatalf("POST %s on the daemon's API: %v", actorrequests.Path, err)
+		}
+		defer response.Body.Close()
+		answer, err := io.ReadAll(response.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return response.StatusCode, answer
 	}
-	answer := suspend()
+	code, answer := suspend()
 	var outcome struct {
 		Result actors.Outcome `json:"result"`
 	}
-	if answer.Code != http.StatusOK || json.Unmarshal(answer.Body.Bytes(), &outcome) != nil || outcome.Result != (actors.Outcome{Actor: "controller-aaaaaaaa", UID: uid, State: "SUSPENDED"}) {
-		t.Fatalf("the route's answer to dev-box's suspend = %d %s, want 200 with the controller actor SUSPENDED", answer.Code, answer.Body)
+	if code != http.StatusOK || json.Unmarshal(answer, &outcome) != nil || outcome.Result != (actors.Outcome{Actor: "controller-aaaaaaaa", UID: uid, State: "SUSPENDED"}) {
+		t.Fatalf("the daemon's answer to dev-box's suspend = %d %s, want 200 with the controller actor SUSPENDED", code, answer)
 	}
+	want := []substrate.Ref{{Atespace: atespace, Name: "controller-aaaaaaaa", UID: uid}}
+	if got := suspends.calls(); !slices.Equal(got, want) {
+		t.Fatalf("Agent Substrate was sent SuspendActor for %+v, want the controller actor once: %+v", got, want)
+	}
+	sleeps, err := owners.Sleeps(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.ContainsFunc(sleeps, func(s actors.OwnerSleep) bool {
+		return s.Owner.UID == uid && s.Sleep.Suspended && s.Sleep.Transition == ""
+	}) {
+		t.Fatalf("the owner records after the suspend = %+v, want the controller actor %s suspended with no transition", sleeps, uid)
+	}
+
 	operate.Store(false)
-	if refused := suspend(); refused.Code != http.StatusForbidden {
-		t.Fatalf("control: the route's answer with the operate review refused = %d %s, want 403", refused.Code, refused.Body)
+	if code, answer := suspend(); code != http.StatusForbidden {
+		t.Fatalf("control: the daemon's answer with the operate review refused = %d %s, want 403", code, answer)
+	}
+	if got := suspends.calls(); !slices.Equal(got, want) {
+		t.Fatalf("control: a refused suspend sent SuspendActor: %+v, want only the first call", got)
 	}
 }
 
