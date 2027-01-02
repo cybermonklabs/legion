@@ -21,6 +21,8 @@ func TestEachMigrationOfAutovacuumSettingsKeepsTheTablesOtherParameters(t *testi
 	}{
 		{"search_text_versions", "20270101164000_search_text_versions_autovacuum.up.sql", []string{"fillfactor=85"},
 			[]string{"autovacuum_vacuum_insert_scale_factor=0.02", "autovacuum_vacuum_insert_threshold=30000", "autovacuum_vacuum_scale_factor=0.02", "fillfactor=85"}},
+		{"search_items", "20270101235000_search_items_autovacuum.up.sql", []string{},
+			[]string{"autovacuum_vacuum_insert_threshold=-1", "autovacuum_vacuum_scale_factor=0.02", "vacuum_index_cleanup=on"}},
 	} {
 		at := slices.IndexFunc(migrations, func(migration pgmigrate.Migration) bool { return migration.Name == test.file })
 		if at < 0 {
