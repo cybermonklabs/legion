@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/workloadsession"
 )
 
 func sessionSigningKey(boot bootConfig, dataDir string) (auth.SigningKeys, error) {
@@ -68,12 +69,12 @@ func oidcOptions(boot bootConfig) []oidc.LazyOption {
 	}, oidcGiveUp(boot)...)
 }
 
-func brokerTokenVerifier(boot bootConfig, database *store.Store, serverURL string) (*ciphertoken.Verifier, error) {
+func brokerTokenVerifier(boot bootConfig, database *store.Store, serverURL string, workloads *workloadsession.Sessions) (*ciphertoken.Verifier, error) {
 	if boot.AgentSecretsURL == "" {
 		return nil, nil
 	}
 	arm := brokerTokenGiveUpArm(boot)
-	return ciphertoken.New(ciphertoken.Options{
+	options := ciphertoken.Options{
 		BrokerURL:         boot.AgentSecretsURL,
 		Account:           ciphertoken.NewAccountToken(dispatchcipher.TokenFileSetting, boot.AgentSecretsTokenFile),
 		Origins:           proofOrigins(serverURL, boot.ProofOrigins, boot.ServedOrigins),
@@ -85,7 +86,11 @@ func brokerTokenVerifier(boot bootConfig, database *store.Store, serverURL strin
 		ServesApproveOnly: true,
 		ServesDelegation:  true,
 		ServesDeploys:     true,
-	})
+	}
+	if workloads != nil {
+		options.Sessions = workloads
+	}
+	return ciphertoken.New(options)
 }
 
 func proofOrigins(serverURL string, added ...[]string) []string {

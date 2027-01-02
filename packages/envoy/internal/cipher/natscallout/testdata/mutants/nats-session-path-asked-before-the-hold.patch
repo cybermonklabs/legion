@@ -3,7 +3,7 @@
 # must fail: TestAPathIsAskedOnlyForASessionThatNothingElseRefuses/a_session_that_the_writer_hold_refuses
 --- a/packages/envoy/internal/cipher/natscallout/decide.go
 +++ b/packages/envoy/internal/cipher/natscallout/decide.go
-@@ -681,14 +681,17 @@
+@@ -709,17 +709,16 @@
  	if refused := sessionEnded(ctx, deps, answer.Records); refused != nil {
  		return Decision{}, refused
  	}
@@ -18,8 +18,10 @@
  	if refused := valid.refusal(deps.clock().Now()); refused != nil {
  		return Decision{}, refused
  	}
--	return onStoredPath(ctx, deps, valid, decision)
-+	return decision, nil
+-	decision, err = onStoredPath(ctx, deps, valid, decision)
+-	if err != nil {
+-		return Decision{}, err
+-	}
+ 	return admitsAssignment(ctx, deps, valid, decision)
  }
  
- // sessionRefusal is the refusal of a session's token for err, one of ciphertoken.HubRefusal's or Exhausted's.

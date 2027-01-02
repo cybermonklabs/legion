@@ -33,6 +33,7 @@ import (
 	"github.com/sjawhar/envoy/internal/ratelimit"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/internal/workloadsession"
 )
 
 func verifyingServiceAccounts(config *apitest.DocumentSocketRigConfig) { config.ServiceAccounts = true }
@@ -437,5 +438,56 @@ func TestADocumentSocketClosesOnASchemaSwitchWhateverAdmittedIt(t *testing.T) {
 		if code := socket.peer.Connection().CloseCode(); code != contracts.DocumentSchemaCloseCode {
 			t.Errorf("%s closed with %d on the schema switch, want %d", socket.name, code, contracts.DocumentSchemaCloseCode)
 		}
+	}
+}
+
+func TestADocumentSocketClosesAtItsFirstCheckAfterItsSessionMoves(t *testing.T) {
+	t.Parallel()
+	const sandbox, movedTo = "019a0000-1234-7000-8000-0000000000c1", "019a0000-1234-7000-8000-0000000000c2"
+	for _, move := range []struct {
+		name   string
+		record func(t *testing.T, rig *testserver.DocumentSocketTokenRig, assignments *workloadsession.Store)
+	}{
+		{"a session move to another Sandbox", func(t *testing.T, rig *testserver.DocumentSocketTokenRig, _ *workloadsession.Store) {
+			apitest.SeedExec(t, rig.Database, "the session's move", `
+				insert into session_moves (session_id, person, source_machine, sandbox_uid, expires_at, consumed_at, generation)
+				values ($1, $2, 'box', $3, now(), now(), now())`, apitest.BrokerTestSession, model.CanonicalLogin(apitest.BrokerTestPerson), movedTo)
+		}},
+		{"a registration of the session for an actor", func(t *testing.T, _ *testserver.DocumentSocketTokenRig, assignments *workloadsession.Store) {
+			if _, _, err := assignments.Register(t.Context(), "system:serviceaccount:watch:watch", workloadsession.Assignment{
+				Session: apitest.BrokerTestSession, Principal: workloadsession.PersonPrefix + apitest.BrokerTestPerson, Runtime: workloadsession.RuntimeActor,
+				Issuer: "https://actors.example", Account: "atespace", WorkloadUID: "actor-1", Thumbprint: strings.Repeat("A", 43), Generation: 1,
+			}); err != nil {
+				t.Fatalf("register the actor: %v", err)
+			}
+		}},
+	} {
+		t.Run(move.name, func(t *testing.T) {
+			t.Parallel()
+			const heartbeat = time.Second
+			fake := clocktest.New(time.Now())
+			opened := fake.Now()
+			assignments := &workloadsession.Store{Table: "session_assignments", Hold: 10 * time.Second}
+			rig := testserver.NewDocumentSocketTokenRig(t, heartbeat, fake, func(config *apitest.DocumentSocketRigConfig) {
+				config.Verifier = append(config.Verifier, func(options *ciphertoken.Options) {
+					options.Sessions = workloadsession.New(workloadsession.Config{}, assignments, nil, fake)
+				})
+			})
+			assignments.DB = rig.Database.Pool
+			rig.CreateSpec(t)
+			caller := testserver.NewBrokerCaller(t)
+			const token = "a-pods-token-holding-the-socket-open"
+			answer := apitest.LiveNamedTokenAt(caller.Jkt, opened)
+			answer.PersonPod, answer.SandboxUID = true, sandbox
+			rig.Broker.Says(token, answer)
+			peer := rig.OpenDocument(t, rig.ArtifactID, false, testserver.PresentingAt(t, caller, rig.ArtifactID, token))
+			open := apitest.DocumentSocketOpen(peer)
+			next := opened.Add(2 * heartbeat)
+			testserver.SocketChecksResolve(t, rig.Served, fake, rig.VerifierClock, opened.Add(heartbeat), next, heartbeat, open, move.name)
+			peer.Barrier(t)
+			move.record(t, rig, assignments)
+			apitest.SocketClosesAtNext(t, rig.VerifierClock, next, move.name, open)
+			testwait.Receive(t, "the document socket to close at its first check after "+move.name, peer.Connection().Ended)
+		})
 	}
 }

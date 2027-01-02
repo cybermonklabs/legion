@@ -28,10 +28,14 @@ const (
 	kindPod     = "pod"
 	kindAccount = "service"
 	kindPath    = "path"
+	// KindAssignment is the kind of a workload session's assignment that a move replaces
+	// (internal/workloadsession), whose record is session/version.
+	KindAssignment = "assignment"
 
 	causePod     = "pod_ended"
 	causeAccount = "account_ended"
 	causePath    = "path_changed"
+	causeMove    = "assignment_moved"
 
 	portion = 20_000
 )
@@ -110,6 +114,19 @@ func (s Store) WriteAll(ctx context.Context, tx pgx.Tx, ends []End) error {
 // PathIsCut alone: a look finds the connections by the link.
 func (s Store) WritePath(ctx context.Context, tx pgx.Tx, session, link string) (number int64, err error) {
 	return s.write(ctx, tx, kindPath, link, causePath, &session)
+}
+
+// WriteAssignment is Write for the assignment record of session that a move replaces, in the move's
+// own transaction. The row names the session for AssignmentIsCut.
+func (s Store) WriteAssignment(ctx context.Context, tx pgx.Tx, session, record string) (number int64, err error) {
+	return s.write(ctx, tx, KindAssignment, record, causeMove, &session)
+}
+
+// AssignmentIsCut is the SQL condition that no connection of an earlier assignment of session is
+// left, where session is an SQL expression: no row of an assignment of the session is open.
+func (s Store) AssignmentIsCut(session string) string {
+	return `not exists (select from ` + s.table("nats_cuts") + ` cut where cut.session = ` + session +
+		` and cut.kind = '` + KindAssignment + `' and cut.finished_at is null)`
 }
 
 func (s Store) write(ctx context.Context, tx pgx.Tx, kind, record, cause string, session *string) (number int64, err error) {
@@ -213,15 +230,15 @@ func (s Store) Looked(ctx context.Context, part string) error {
 	return nil
 }
 
-// Sweep deletes the rows of tokens and of paths that finished a day ago, the oldest first and at most
+// Sweep deletes the rows of tokens, of paths and of assignments that finished a day ago, the oldest first and at most
 // 10,000. A row of another kind stays for ever: a restore of the broker's own database can bring back a
 // credential that has ended, and the row still names it.
 func (s Store) Sweep(ctx context.Context) error {
 	err := logindb.DeleteInBatches(ctx, s.Pool, `with over as materialized (select number from `+s.table("nats_cuts")+`
-		where finished_at <= clock_timestamp() - interval '1 day' and kind in ('token', 'path') order by finished_at limit $1 for update skip locked)
+		where finished_at <= clock_timestamp() - interval '1 day' and kind in ('token', 'path', '`+KindAssignment+`') order by finished_at limit $1 for update skip locked)
 		delete from `+s.table("nats_cuts")+` held using over where held.number = over.number`)
 	if err != nil {
-		return fmt.Errorf("ends: delete the finished rows of tokens and paths: %w", err)
+		return fmt.Errorf("ends: delete the finished rows of tokens, paths and assignments: %w", err)
 	}
 	return nil
 }

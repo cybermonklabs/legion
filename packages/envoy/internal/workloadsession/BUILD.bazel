@@ -1,0 +1,34 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "workloadsession",
+    srcs = [
+        "routes.go",
+        "session.go",
+        "settings.go",
+        "store.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/workloadsession",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clock",
+        "//packages/envoy/internal/cipher/exchange",
+        "//packages/envoy/internal/cipher/identity",
+        "//packages/envoy/internal/cipher/identity/oidcissuer",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/legionclaim",
+        "//packages/envoy/internal/oidc",
+        "//packages/envoy/internal/serverwait",
+        "//packages/envoy/listenerwire",
+        "//packages/envoy/listenerwire/native",
+        "@com_github_jackc_pgx_v5//:pgx",
+    ],
+)
+
+go_test(
+    name = "workloadsession_test",
+    size = "small",
+    srcs = ["settings_test.go"],
+    deps = [":workloadsession"],
+)

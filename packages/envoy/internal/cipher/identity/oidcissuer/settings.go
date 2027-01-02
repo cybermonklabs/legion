@@ -97,6 +97,16 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	return Config{Issuers: issuers, Accounts: accounts}, nil
 }
 
+// ParseIssuers reads setting's entries as BROKER_OIDC_ISSUERS's are read (parseIssuers), for a
+// service that lists workload issuers in a setting of its own (internal/workloadsession).
+func ParseIssuers(setting, value string) ([]Issuer, error) { return parseIssuers(setting, value) }
+
+// ParseAccount reads account as oidc:<issuer name>:<value> against issuers (parseAccount): the
+// issuer it names and the value of the issuer's account claim.
+func ParseAccount(account string, issuers []Issuer) (Issuer, string, error) {
+	return parseAccount(account, issuers)
+}
+
 // parseIssuers reads setting's whitespace-separated entries, in order, each exactly five fields
 // split on "=": a name (issuerNameForm), an issuer URL (issuerURLRefusal), an audience
 // (audienceRefusal), and two JSON Pointers (ParsePointer), the account's claim and the instance's,

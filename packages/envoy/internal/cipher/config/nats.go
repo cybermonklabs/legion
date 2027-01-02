@@ -18,8 +18,10 @@ import (
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/signedrecord"
+	"github.com/sjawhar/envoy/internal/cipher/awssdk"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
 	"github.com/sjawhar/envoy/internal/cipher/identity/boot"
+	"github.com/sjawhar/envoy/internal/workloadsession"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/natslayout"
@@ -316,6 +318,44 @@ func loadNATSHold(getenv func(string) string, settings *NATSCallout) error {
 	return nil
 }
 
+// The settings of the NATS auth service's workload sessions (internal/workloadsession): the issuers
+// whose workloads sign in to the hub as sessions and the accounts of those workloads, with the values of
+// the listener's ENVOY_WORKLOAD_ISSUERS and ENVOY_WORKLOAD_ACCOUNTS.
+const (
+	NATSWorkloadIssuersVariable  = "BROKER_NATS_WORKLOAD_ISSUERS"
+	NATSWorkloadAccountsVariable = "BROKER_NATS_WORKLOAD_ACCOUNTS"
+)
+
+// loadNATSWorkloads reads the NATS auth service's workload settings. Issuers need BROKER_NATS_URLS, the
+// hub the service answers; BROKER_NATS_LOGIN_DATABASE_URL: Envoy's record of the sessions'
+// assignments stands in the login's own database, apart from the broker's, so that a fault of the
+// broker's store stops no workload session's sign-in; and BROKER_NATS_SERVER_NAMES, with the
+// connection-cut entry of BROKER_NATS_SERVICES that it needs: an assignment is admitted only once the
+// cut of the one before it is finished, a first registration's cut too, and only the broker's
+// connection cut finishes a cut, so without it every sign-in is refused for ever.
+func loadNATSWorkloads(getenv func(string) string, settings *NATSCallout) error {
+	workloads, err := workloadsession.LoadConfig(getenv, workloadsession.Settings{
+		Issuers: NATSWorkloadIssuersVariable, Accounts: NATSWorkloadAccountsVariable,
+		Owner: workloadsession.EnvoyOwner, OwnerForm: workloadsession.EnvoyOwnerForm,
+	})
+	switch {
+	case err != nil:
+		return err
+	case !workloads.Enabled():
+		return nil
+	case settings.URLs == nil:
+		return fmt.Errorf("%s names issuers, and BROKER_NATS_URLS is not set: only the NATS auth service reads it", NATSWorkloadIssuersVariable)
+	case settings.LoginDatabaseURL == "":
+		return fmt.Errorf("%s names issuers, and %s is not set: Envoy keeps the record of the workload sessions' assignments in the NATS login's own database, apart from the broker's, so that a fault of the broker's store stops no workload session's sign-in",
+			NATSWorkloadIssuersVariable, NATSLoginDatabaseVariable)
+	case len(settings.ServerNames) == 0:
+		return fmt.Errorf("%s names issuers, and %s is not set: a workload session's assignment is admitted only once the cut of the one before it is finished, and only the broker's connection cut (%s with a %s entry in %s) finishes one, so every sign-in would be refused ASSIGNMENT_FENCING for ever",
+			NATSWorkloadIssuersVariable, NATSServerNamesVariable, NATSServerNamesVariable, NATSConnectionCut, NATSServicesVariable)
+	}
+	settings.Workloads = workloads
+	return nil
+}
+
 // NATSLoginDatabaseVariable names the database of the login's own tables (internal/cipher/logindb).
 const NATSLoginDatabaseVariable = "BROKER_NATS_LOGIN_DATABASE_URL"
 
@@ -324,7 +364,7 @@ func loadNATSLoginDatabase(getenv func(string) string, settings *NATSCallout) (e
 	if err := databasePlaceholderNamed(NATSLoginDatabaseVariable, settings.LoginDatabaseURL); err != nil {
 		return err
 	}
-	settings.LoginDatabaseIAM, err = databaseIAM(NATSLoginDatabaseVariable, settings.LoginDatabaseURL)
+	settings.LoginDatabaseIAM, err = awssdk.RDSSignIn(NATSLoginDatabaseVariable, settings.LoginDatabaseURL)
 	return err
 }
 

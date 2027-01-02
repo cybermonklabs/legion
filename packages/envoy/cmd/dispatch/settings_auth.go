@@ -34,6 +34,15 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_OIDC_AUDIENCE", Required: "when `DISPATCH_OIDC_ISSUER` is set",
 			Description: "Audience those service-account tokens must carry, from every issuer." +
 				" Set the audience your tokens carry, for example `dispatch`."},
+		{Name: "DISPATCH_WORKLOAD_ISSUERS", Required: "no",
+			Description: "OIDC issuers whose workloads, such as Agent Substrate actors, sign in as sessions with their own tokens, which Dispatch verifies without the secrets broker: whitespace-separated " +
+				"`<name>=<issuer URL>=<audience>=<account claim>=<instance claim>` entries, the form of the broker's `BROKER_OIDC_ISSUERS`, whose audience is Dispatch's own origin. " +
+				"Set, Dispatch mounts `POST /api/session-assignments` and `POST /api/session-assignments/release`, where each account's owner registers where its sessions run, and admits a workload's session only where that record says it runs. " +
+				"Needs `DISPATCH_AGENT_SECRETS_URL`, whose verifier takes the workload's requests. See the workload sessions page."},
+		{Name: "DISPATCH_WORKLOAD_ACCOUNTS", Required: "when `DISPATCH_WORKLOAD_ISSUERS` is set",
+			Description: "The accounts of those workloads: whitespace-separated `oidc:<issuer name>:<account>=<principal>=<owner>` entries. The principal is `person:<login>` or `project:<KEY>`. " +
+				"The owner is the service account that alone registers the account's sessions, as `DISPATCH_OIDC_ISSUER` verifies it: `<issuer name>/system:serviceaccount:<namespace>:<name>`, " +
+				"or the subject alone where `DISPATCH_OIDC_ISSUER` is one bare URL. Startup refuses an entry of another form, of an unlisted issuer, or listed twice."},
 	},
 })
 

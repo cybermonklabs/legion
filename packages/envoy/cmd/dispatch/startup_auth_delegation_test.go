@@ -34,7 +34,7 @@ func TestDispatchStartupVerifierServesDelegation(t *testing.T) {
 		AgentSecretsTokenFile: writeFile(t, "dispatch-account-token", "the-account-token-of-dispatch"),
 	}
 	giveUpBrokerTokenAt(&boot, clock.DeadlineAt(testwait.GiveUpAt(t)))
-	verifier, err := brokerTokenVerifier(boot, storetest.Open(t), origin)
+	verifier, err := brokerTokenVerifier(boot, storetest.Open(t), origin, nil)
 	if err != nil {
 		t.Fatalf("build the shipped broker token verifier: %v", err)
 	}

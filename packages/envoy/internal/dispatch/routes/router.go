@@ -2,6 +2,7 @@ package routes
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -18,12 +19,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapi"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/dispatch/text/logform"
 	"github.com/sjawhar/envoy/internal/dispatch/webcaps"
+	"github.com/sjawhar/envoy/internal/oidc"
+	"github.com/sjawhar/envoy/internal/workloadsession"
 )
 
 //carry:part app_context.go
@@ -143,6 +147,36 @@ func mountOn(ctx *AppContext, mux routeMux, mount APIMount, set roles.Set) (*rou
 	if ctx.devSignInHost != "" {
 		devSignInPath.HandleFunc(mux, accesslog.HandlerFunc(devSignInPath.Pattern(), r.authDevSignIn, shares))
 	}
+	off := http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		apirefusal.Write(w, req, apirefusal.V1, apicode.FeatureOff, "workload sessions are off: DISPATCH_WORKLOAD_ISSUERS names no issuer")
+	})
+	register, release := off, off
+	if deps.Workloads != nil {
+		assignments := &workloadsession.Routes{Config: deps.Workloads.Config(), Store: deps.Workloads.Store(), Logger: slog.Default(),
+			TiedElsewhere: core.WorkloadSessionTiedElsewhere(deps.Store.Pool),
+			Caller: func(w http.ResponseWriter, req *http.Request) (string, bool) {
+				token, present := auth.BearerToken(req)
+				if !present || token == "" || deps.OIDC == nil {
+					apirefusal.Write(w, req, apirefusal.V1, apicode.Unauthorized, "send the owner's own service-account token as a bearer")
+					return "", false
+				}
+				issuer, claims, err := deps.OIDC.VerifyClaims(req.Context(), token)
+				switch {
+				case errors.Is(err, oidc.ErrIssuerUnavailable):
+					apirefusal.Write(w, req, apirefusal.V1, apicode.OIDCIssuerUnavailable, "the service-account token issuer cannot be reached; try again in a minute")
+					return "", false
+				case err != nil:
+					apirefusal.Write(w, req, apirefusal.V1, apicode.OIDCTokenInvalid, "service-account token rejected ("+oidc.Reason(err)+")")
+					return "", false
+				case issuer == "":
+					return claims.Subject, true
+				}
+				return issuer + "/" + claims.Subject, true
+			}}
+		register, release = assignments.Register, assignments.Release
+	}
+	sessionAssignmentsPath.HandleFunc(mux, accesslog.HandlerFunc(sessionAssignmentsPath.Pattern(), register, shares))
+	sessionAssignmentsReleasePath.HandleFunc(mux, accesslog.HandlerFunc(sessionAssignmentsReleasePath.Pattern(), release, shares))
 	return r, background
 }
 

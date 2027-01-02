@@ -3,6 +3,7 @@ package core
 import (
 	"github.com/sjawhar/envoy/ciphercontrol"
 	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/internal/workloadsession"
 )
 
 type IdentityDeps struct {
@@ -16,6 +17,7 @@ type IdentityDeps struct {
 	// the DPoP scheme (brokerTokenActor); nil is a deployment with no broker, which has no such
 	// credential kind and answers a DPoP presentation exactly as it always has.
 	BrokerTokens *ciphertoken.Verifier
+	Workloads    *workloadsession.Sessions
 	// AgentSecrets relays the credential-request UI to the secrets broker; nil (the broker URL
 	// is unconfigured) means the feature is off: the pending list answers null, and every other
 	// handler that needs it answers 404 FEATURE_OFF.

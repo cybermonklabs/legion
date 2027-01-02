@@ -49,6 +49,17 @@ var (
 )
 
 var (
+	WorkloadTokenInvalid      = both("WORKLOAD_TOKEN_INVALID", http.StatusUnauthorized, "The workload token does not verify against an issuer DISPATCH_WORKLOAD_ISSUERS lists, at Dispatch's audience: its signature, iss, aud, exp or nbf fails.")
+	WorkloadAccountNotListed  = both("WORKLOAD_ACCOUNT_NOT_LISTED", http.StatusForbidden, "No entry of DISPATCH_WORKLOAD_ACCOUNTS lists the workload token's account.")
+	WorkloadSessionNotNamed   = both("WORKLOAD_SESSION_NOT_NAMED", http.StatusUnauthorized, "A workload token's request names no session in its Workload-Session header.")
+	WorkloadIssuerUnavailable = both("WORKLOAD_ISSUER_UNAVAILABLE", http.StatusServiceUnavailable, "Dispatch could not read the keys of the workload token's issuer. The token is not refused; try again after Retry-After.")
+	AssignmentMissing         = both("ASSIGNMENT_MISSING", http.StatusForbidden, "The session has no registered assignment that stands: none was registered, or it was released.")
+	AssignmentMismatch        = both("ASSIGNMENT_MISMATCH", http.StatusForbidden, "The session's registered assignment names another runtime, workload, principal or key than the request's.")
+	AssignmentFencing         = both("ASSIGNMENT_FENCING", http.StatusServiceUnavailable, "The session's move is recorded, and its new assignment is not yet in force. Try again after Retry-After.")
+	AssignmentsUnavailable    = both("ASSIGNMENTS_UNAVAILABLE", http.StatusServiceUnavailable, "Dispatch's record of the sessions' assignments could not be read or written. Try again after Retry-After.")
+)
+
+var (
 	BrowserSignInRequired = both("BROWSER_SIGN_IN_REQUIRED", http.StatusForbidden, "The operation needs a person's verified browser sign-in, and the request's credential is none, such as for linking a GitHub account or deciding a credential request.")
 )
 

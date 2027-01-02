@@ -8,10 +8,10 @@
  	"math/rand/v2"
  	"slices"
 +	"strings"
+ 	"strings"
  	"time"
  
- 	"github.com/nats-io/jwt/v2"
-@@ -570,6 +571,9 @@
+@@ -571,6 +572,9 @@
  }
  
  func withRoleSends(grant natsgrant.Permissions, session string, stated *native.TokenAnswer) (natsgrant.Permissions, error) {

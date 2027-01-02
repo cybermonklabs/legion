@@ -5,7 +5,6 @@ import (
 	"cmp"
 	"crypto/ed25519"
 	"crypto/sha256"
-	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -23,13 +22,13 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/fileerr"
 	"github.com/sjawhar/envoy/internal/cipher/api"
 	"github.com/sjawhar/envoy/internal/cipher/appops"
 	"github.com/sjawhar/envoy/internal/cipher/approval"
+	"github.com/sjawhar/envoy/internal/cipher/awssdk"
 	"github.com/sjawhar/envoy/internal/cipher/enroll"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
@@ -51,6 +50,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fold"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/workloadsession"
 	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsgrant"
 )
@@ -1153,6 +1153,7 @@ type Config struct {
 	// BROKER_NATS_GOOGLE_AUDIENCE, BROKER_NATS_AWS_AUDIENCE, BROKER_NATS_ACCOUNT, BROKER_NATS_CLICKHOUSE_ISSUER,
 	// BROKER_NATS_HOLD_READ, BROKER_NATS_STREAMS_OPERATOR_MADE, BROKER_NATS_HOLD_SIGNING_KEYS,
 	// BROKER_NATS_HOLD_POOL_SIZE, BROKER_NATS_PATH_POOL_SIZE, BROKER_NATS_LOGIN_DATABASE_URL,
+	// BROKER_NATS_WORKLOAD_ISSUERS, BROKER_NATS_WORKLOAD_ACCOUNTS,
 	// BROKER_NATS_LEGION_PROJECTS, BROKER_NATS_LISTENER_MACHINE_IDS, BROKER_NATS_WAKE_READERS,
 	// BROKER_NATS_SERVER_NAMES, BROKER_NATIVE_NATS_SERVER_NAMES, BROKER_NATS_SESSION_PROFILES,
 	// BROKER_NATS_NATIVE_SESSIONS, BROKER_NATS_NEW_SESSION_PATH, BROKER_NATS_NATIVE_INSTALL,
@@ -1412,6 +1413,15 @@ type Config struct {
 	// The broker starts also while this database is away. Until the broker has read it once, the hub
 	// admits the operator alone. The rows of one database do not follow to the other when the setting
 	// changes.
+	//
+	// BROKER_NATS_WORKLOAD_ISSUERS and BROKER_NATS_WORKLOAD_ACCOUNTS are the issuers whose workloads,
+	// such as Agent Substrate actors, sign in to the hub as sessions with their own tokens, and the
+	// accounts of those workloads, with the values of the listener's ENVOY_WORKLOAD_ISSUERS and
+	// ENVOY_WORKLOAD_ACCOUNTS (internal/workloadsession). The service reads each session's assignment
+	// from Envoy's record in the login's own database and asks the broker nothing for it, so the
+	// issuers need BROKER_NATS_URLS and BROKER_NATS_LOGIN_DATABASE_URL, and BROKER_NATS_SERVER_NAMES
+	// with its connection-cut entry, since only the connection cut finishes the cut of an assignment,
+	// which each admission waits for. Unset, no workload signs in.
 	//
 	// The last five are the sessions' mail paths (internal/cipher/sessionpath), legacy and native. Each
 	// session's path is stored, and no setting changes a stored one. BROKER_NATS_SESSION_PROFILES is
@@ -1673,6 +1683,9 @@ type NATSCallout struct {
 	PathsLetIn                             []sessionpath.Path
 	LoginDatabaseURL                       string
 	LoginDatabaseIAM                       bool
+	// Workloads are the issuers and accounts of the workload sessions that sign in to the hub
+	// (BROKER_NATS_WORKLOAD_ISSUERS, BROKER_NATS_WORKLOAD_ACCOUNTS).
+	Workloads workloadsession.Config
 }
 
 func (n NATSCallout) Enabled() bool { return len(n.URLs) > 0 }
@@ -3096,71 +3109,6 @@ func parseTestGiveUp(raw, kubernetesServiceHost string) (clock.Deadline, error) 
 
 const databasePasswordPlaceholder = "${BROKER_DATABASE_PASSWORD}"
 
-const rdsHostSuffix = ".rds.amazonaws.com"
-
-func databaseIAM(setting, databaseURL string) (bool, error) {
-	parsed, err := url.Parse(databaseURL)
-	if err != nil || (parsed.Scheme != "postgres" && parsed.Scheme != "postgresql") {
-		return false, nil
-	}
-	query := parsed.Query()
-	if parsed.User.Username() == "" && query.Get("user") == "" {
-		return false, nil
-	}
-	if _, hasPassword := parsed.User.Password(); hasPassword || query.Has("password") {
-		return false, nil
-	}
-	var host string
-	for _, named := range append(strings.Split(parsed.Host, ","), strings.Split(query.Get("host"), ",")...) {
-		hostname := named
-		if h, _, err := net.SplitHostPort(named); err == nil {
-			hostname = h
-		}
-		if strings.HasSuffix(strings.ToLower(hostname), rdsHostSuffix) {
-			host = hostname
-			break
-		}
-	}
-	if host == "" {
-		return false, nil
-	}
-	refuse := func(why string) (bool, error) {
-		return false, fmt.Errorf("%s signs in to %s by RDS IAM token, a password to the database for 15 minutes, so it must verify that host: name it alone, with sslmode=verify-full and an sslrootcert file (the broker image ships the RDS CA bundle at /etc/ssl/rds/global-bundle.pem); %s", setting, host, why)
-	}
-	conn, err := pgconn.ParseConfig(databaseURL)
-	if err != nil {
-		var parseErr *pgconn.ParseConfigError
-		if errors.As(err, &parseErr) && errors.Unwrap(parseErr) != nil {
-			err = errors.Unwrap(parseErr)
-		} else {
-			err = errors.New("its connection settings do not parse")
-		}
-		return refuse("pgx cannot read it: " + err.Error())
-	}
-	if conn.Password != "" {
-		return false, nil
-	}
-	attempts := []*pgconn.FallbackConfig{{Host: conn.Host, Port: conn.Port, TLSConfig: conn.TLSConfig}}
-	attempts = append(attempts, conn.Fallbacks...)
-	for _, attempt := range attempts {
-		if !strings.EqualFold(attempt.Host, host) {
-			return refuse("it names another host too")
-		}
-	}
-	for _, attempt := range attempts {
-		if attempt.TLSConfig == nil || attempt.TLSConfig.InsecureSkipVerify || attempt.TLSConfig.ServerName != attempt.Host {
-			return refuse("its sslmode is not verify-full")
-		}
-		if attempt.TLSConfig.RootCAs == nil {
-			return refuse("it names no sslrootcert")
-		}
-	}
-	if system, err := x509.SystemCertPool(); err == nil && conn.TLSConfig.RootCAs.Equal(system) {
-		return refuse("its sslrootcert is the system trust store (sslrootcert=system), which holds no RDS CA, so every sign-in would fail")
-	}
-	return true, nil
-}
-
 func secondPrefixRefusal(prefix, second string) error {
 	if second == "" {
 		return nil
@@ -3204,7 +3152,7 @@ func LoadDatabase(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	var err error
-	if cfg.DatabaseIAM, err = databaseIAM("BROKER_DATABASE_URL", cfg.DatabaseURL); err != nil {
+	if cfg.DatabaseIAM, err = awssdk.RDSSignIn("BROKER_DATABASE_URL", cfg.DatabaseURL); err != nil {
 		return Config{}, err
 	}
 	return cfg, nil
@@ -3334,7 +3282,7 @@ func Load(getenv func(string) string) (Config, error) {
 			return Config{}, err
 		}
 	}
-	if cfg.DatabaseIAM, err = databaseIAM("BROKER_DATABASE_URL", cfg.DatabaseURL); err != nil {
+	if cfg.DatabaseIAM, err = awssdk.RDSSignIn("BROKER_DATABASE_URL", cfg.DatabaseURL); err != nil {
 		return Config{}, err
 	}
 	publicURL, parseErr := url.Parse(cfg.PublicURL)
@@ -3605,6 +3553,9 @@ func Load(getenv func(string) string) (Config, error) {
 		return Config{}, err
 	}
 	if err := loadNATSLoginDatabase(getenv, &cfg.NATS); err != nil {
+		return Config{}, err
+	}
+	if err := loadNATSWorkloads(getenv, &cfg.NATS); err != nil {
 		return Config{}, err
 	}
 	if cfg.NATSHoldReaders, err = parseNATSHoldReaders(getenv("BROKER_NATS_HOLD_READERS"), cfg.Identity); err != nil {

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nats-io/jwt/v2"
@@ -43,7 +44,11 @@ import (
 // LoginDraw, when set, replaces the independent uniform draw in [0, 1) for each service login;
 // it must be safe for concurrent calls.
 type Deps struct {
-	Introspect     func(ctx context.Context, token string) (oauthwire.Introspection, error)
+	Introspect func(ctx context.Context, token string) (oauthwire.Introspection, error)
+	// Workloads, where set, signs workload sessions in from the auth service's own record of the
+	// sessions' assignments, and holds every session's answer to that record (decideWorkload,
+	// admitsAssignment). Without it no workload session signs in, and no answer is held to a record.
+	Workloads      ciphertoken.Sessions
 	ServiceToken   func(ctx context.Context, raw string) (identity.Caller, error)
 	DaemonProjects func(account, issuer string) ([]string, bool)
 	Paths          func(ctx context.Context, login sessionpath.Login) (sessionpath.Admission, *sessionpath.Refused, error)
@@ -151,6 +156,7 @@ type Decision struct {
 
 const (
 	credentialSession    = "session"
+	credentialWorkload   = "workload"
 	credentialService    = "service"
 	credentialClickHouse = "clickhouse"
 	credentialNone       = "none"
@@ -216,6 +222,8 @@ func credentialKind(req Request) string {
 	switch {
 	case req.Token != "" && req.Sig != "" && req.User == "":
 		return credentialSession
+	case req.Token != "" && req.Sig != "" && strings.HasPrefix(req.User, WorkloadSessionUser):
+		return credentialWorkload
 	case natscred.IsServiceUser(req.User) && req.Password != "":
 		return credentialService
 	case req.User == natscred.ClickHouseUser && req.Password != "":
@@ -491,6 +499,8 @@ func Decide(ctx context.Context, deps Deps, services []config.NATSService, req R
 	switch credentialKind(req) {
 	case credentialSession:
 		return decideSession(ctx, deps, req, layout)
+	case credentialWorkload:
+		return decideWorkload(ctx, deps, req, layout)
 	case credentialService:
 		return decideService(ctx, deps, services, req, layout)
 	case credentialClickHouse:
@@ -638,6 +648,16 @@ func decideSession(ctx context.Context, deps Deps, req Request, layout natslayou
 		}
 		return Decision{}, refuse(labelBrokerUnreachable, "broker unreachable: the token's introspection failed").because(err)
 	}
+	return decideAnswer(ctx, deps, req, layout, answer, sent)
+}
+
+// decideAnswer decides a session's connection on answer, the live answer about its token that was
+// asked for at sent: the broker's for a broker token (decideSession), and the service's own record's
+// for a workload token (decideWorkload). The connection's proof is checked against the key the
+// answer binds the token to, and, where the auth service keeps a record of the sessions'
+// assignments, the answer is held to that record once more just before the decision answers
+// (admitsAssignment).
+func decideAnswer(ctx context.Context, deps Deps, req Request, layout natslayout.Layout, answer oauthwire.Introspection, sent time.Time) (Decision, error) {
 	caller, err := ciphertoken.SessionCaller(answer)
 	switch {
 	case errors.Is(err, ciphertoken.ErrNotActive):
@@ -696,7 +716,11 @@ func decideSession(ctx context.Context, deps Deps, req Request, layout natslayou
 	if refused := valid.refusal(deps.clock().Now()); refused != nil {
 		return Decision{}, refused
 	}
-	return onStoredPath(ctx, deps, valid, decision)
+	decision, err = onStoredPath(ctx, deps, valid, decision)
+	if err != nil {
+		return Decision{}, err
+	}
+	return admitsAssignment(ctx, deps, valid, decision)
 }
 
 // sessionRefusal is the refusal of a session's token for err, one of ciphertoken.HubRefusal's or Exhausted's.

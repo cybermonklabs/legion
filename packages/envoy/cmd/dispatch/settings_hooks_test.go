@@ -1036,7 +1036,7 @@ func brokerTokenGiveUpEndsEachWait(t *testing.T) {
 	verifierFor := func(t *testing.T, giveUp clock.Deadline) *ciphertoken.Verifier {
 		t.Helper()
 		boot := bootConfig{AgentSecretsURL: broker.Server.URL, AgentSecretsTokenFile: accountToken, bootTestSettings: bootTestSettings{BrokerTokenGiveUp: giveUp}}
-		verifier, err := brokerTokenVerifier(boot, database, origin)
+		verifier, err := brokerTokenVerifier(boot, database, origin, nil)
 		if err != nil {
 			t.Fatalf("build the broker token verifier: %v", err)
 		}

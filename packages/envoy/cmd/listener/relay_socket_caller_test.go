@@ -9,6 +9,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -35,6 +36,30 @@ func TestAReplicaServesOnePersonNoMoreSocketsThanTheirCap(t *testing.T) {
 	sent := publishRelayFrame(t, rig.owner.url, other, natsgo.Header{})
 	if frame := client.next(testwait.UntilGiveUp(t)); frame.Op != "msg" || frame.Reply != sent.Reply {
 		t.Fatalf("the other person's socket was sent %s, want the msg %s", frame.raw, sent.Reply)
+	}
+}
+
+// TestEachProjectsWorkloadSessionsHoldTheirOwnShareOfAReplicasSockets holds a project's workload
+// sessions, which have no person and no service, to a cap of their own project's (relayCallerKey):
+// one project that fills its cap leaves another project's sessions room.
+func TestEachProjectsWorkloadSessionsHoldTheirOwnShareOfAReplicasSockets(t *testing.T) {
+	t.Parallel()
+	sockets := &relaySockets{open: map[string]map[*relaySocket]struct{}{}, callers: map[string]*relayCaller{}, maxSockets: 4 * relaySocketMaxPerCaller}
+	workload := func(project string, i int) *relaySocket {
+		session := "ses_workload_" + project + "_" + strconv.Itoa(i/relaySocketMaxPerSession)
+		return &relaySocket{session: session, admitted: ciphertoken.Caller{Session: session, Projects: []string{project},
+			WorkloadPrincipal: "project:" + project, WorkloadRecord: session + "/1"}}
+	}
+	for i := range relaySocketMaxPerCaller {
+		if status, refusal := sockets.admit(workload("ALPHA", i)); status != 0 {
+			t.Fatalf("socket %d of the project's workload sessions = %d %s; want it admitted", i, status, refusal.Error)
+		}
+	}
+	if status, _ := sockets.admit(workload("ALPHA", relaySocketMaxPerCaller)); status != http.StatusTooManyRequests {
+		t.Fatalf("the project's socket past its cap of %d = %d; want 429", relaySocketMaxPerCaller, status)
+	}
+	if status, refusal := sockets.admit(workload("BETA", 0)); status != 0 {
+		t.Fatalf("another project's workload session = %d %s; want it admitted beside the full project", status, refusal.Error)
 	}
 }
 

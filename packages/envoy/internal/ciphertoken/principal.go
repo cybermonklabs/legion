@@ -12,12 +12,17 @@ const (
 	principalConsented = "consented:"
 	principalService   = "service:"
 	principalIdentity  = "oidc:"
+	principalNamed     = "named:"
+	principalReadOnly  = "read:"
 )
 
 // Principal is who the caller's session is recorded and compared as. It counts the projects that the
 // token lost (RefusedProjects), so that such a token stays who it was and never becomes the token of
 // the same person that names none.
 func (c Caller) Principal() string {
+	if c.Person == "" && c.WorkloadPrincipal != "" {
+		return c.WorkloadPrincipal
+	}
 	return oauthwire.Principal(oauthwire.OnBehalfOf(c.Person, c.Service, c.Consented != nil, c.SignIn), c.ProjectScope, c.NamedProjects(), c.ReadOnly)
 }
 
@@ -60,6 +65,25 @@ func (c Caller) ActsForPersonOf(principal string) bool {
 	}
 	person, named := personOf(principal)
 	return named && person == c.Person
+}
+
+// PersonBehind answers the person behind principal, a text that Principal answers, whatever
+// projects its token names, whichever sign-in it was consented from and whether it only reads; and
+// "" for a principal of no person: a service's, a project's workload's, or one of no token.
+func PersonBehind(principal string) string {
+	principal = strings.TrimPrefix(principal, principalReadOnly)
+	if rest, ok := strings.CutPrefix(principal, principalNamed); ok {
+		// A project's key holds no colon, so the projects end at the first one.
+		_, person, found := strings.Cut(rest, ":")
+		if !found {
+			return ""
+		}
+		principal = principalPerson + person
+	}
+	if person, named := personOf(principal); named {
+		return person
+	}
+	return ""
 }
 
 func personOf(principal string) (string, bool) {

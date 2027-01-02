@@ -13,9 +13,15 @@ type relayCaller struct {
 	buffered atomic.Int64
 }
 
+// relayCallerKey is whose relay sockets a socket counts among: its person's, its service's, or for a
+// project's workload session, which has neither, its principal's (project:<KEY>), which every
+// workload session of the project shares.
 func relayCallerKey(caller ciphertoken.Caller) string {
-	if caller.Person != "" {
+	switch {
+	case caller.Person != "":
 		return "person " + caller.Person
+	case caller.Service == "" && caller.WorkloadPrincipal != "":
+		return "principal " + caller.Principal()
 	}
 	return "service " + caller.Service
 }
@@ -34,7 +40,7 @@ func (s *relaySockets) admit(socket *relaySocket) (int, listenerwire.APIError) {
 	key := relayCallerKey(socket.admitted)
 	caller := s.callers[key]
 	if caller != nil && caller.sockets >= relaySocketMaxPerCaller {
-		return http.StatusTooManyRequests, listenerwire.APIError{Error: "this token's person or service already holds the most relay sockets a replica serves one"}
+		return http.StatusTooManyRequests, listenerwire.APIError{Error: "this token's person, service or project already holds the most relay sockets a replica serves one"}
 	}
 	if s.count >= s.maxSockets {
 		return http.StatusServiceUnavailable, listenerwire.APIError{Code: listenerwire.CodeRelaySocketsFull,

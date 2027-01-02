@@ -8,10 +8,10 @@
  	"math/rand/v2"
  	"slices"
 +	"strings"
+ 	"strings"
  	"time"
  
- 	"github.com/nats-io/jwt/v2"
-@@ -499,7 +500,9 @@
+@@ -522,7 +523,9 @@
  }
  
  func guard(account string, d Decision) *Refusal {

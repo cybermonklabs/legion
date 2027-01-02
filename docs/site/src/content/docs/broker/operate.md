@@ -617,6 +617,26 @@ two hours ago: the log has them, `login: an operator's act was stored` with `act
 and `at`. The end of an account then counts from the new request, so each of its machines needs a token
 from after it.
 
+**Workload sessions at the hub.** With `BROKER_NATS_WORKLOAD_ISSUERS` and
+`BROKER_NATS_WORKLOAD_ACCOUNTS`, a workload that holds no broker token, such as an Agent Substrate
+actor, signs in to the hub as a session with its own token from an issuer that these settings list.
+The NATS auth service reads the session's assignment from Envoy's record in the login's own
+database and asks the broker nothing for such a connection, so these settings need
+`BROKER_NATS_URLS`, `BROKER_NATS_LOGIN_DATABASE_URL` and `BROKER_NATS_SERVER_NAMES`, with the
+`connection-cut` entry of `BROKER_NATS_SERVICES` that the names need. An assignment is admitted
+only once the cut of the assignment before it is finished, a first registration's cut too, and only
+the broker's connection cut finishes one, so without it each sign-in is refused
+`ASSIGNMENT_FENCING` for ever. The broker refuses to start with the issuers and without any of the
+three. Give them the values of the listener's `ENVOY_WORKLOAD_ISSUERS` and
+`ENVOY_WORKLOAD_ACCOUNTS`: the listener writes the record. The
+connection's user is `workload-session:<session>`, and its proof is signed with the key that the
+assignment names. A move of the session cuts each connection of its old assignment.
+`broker_nats_callout_decisions_total` counts each refusal under its own label:
+`workload_token_invalid`, `workload_account_not_listed`, `workload_session_not_named`,
+`workload_issuer_unread`, `assignment_missing`, `assignment_mismatch`, `assignment_fencing` and
+`assignment_unread`. [Workload sessions](/legion/dispatch/server/workload-sessions/) gives the
+settings' form, the registration routes and the order of a move.
+
 An **edge listener**, an Envoy listener that serves the sessions of named projects to agents
 outside the deployment's network, calls one route with the same kind of identity token, and the
 broker knows it by its `BROKER_NATS_SERVICES` entry of kind `edge-listener`, not by

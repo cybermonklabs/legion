@@ -226,6 +226,7 @@ var configCheckCases = map[string]configCheckCase{
 	"DISPATCH_EXCLUSION_ROSTER_READERS":          {"invalid-secret", nil},
 	"DISPATCH_AGENT_SECRETS_URL":                 {"https://example.com/invalid-secret", nil},
 	"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE":  {"", map[string]string{"DISPATCH_AGENT_SECRETS_URL": "https://broker.example"}},
+	"DISPATCH_WORKLOAD_ACCOUNTS":                 {"invalid-secret", map[string]string{"DISPATCH_WORKLOAD_ISSUERS": "actors=https://actors.example=https://dispatch.example=/actor.example/space=/actor.example/uid"}},
 	"DISPATCH_PROOF_ORIGINS":                     {"https://example.com/invalid-secret", nil},
 	"DISPATCH_SEARCH_FILL":                       {"invalid-secret", nil},
 	"DISPATCH_FILE_SEARCH":                       {"invalid-secret", nil},

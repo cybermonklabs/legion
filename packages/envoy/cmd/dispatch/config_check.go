@@ -201,7 +201,7 @@ func collectConfig(env settingValues, names []string) (bootConfig, *config.Envoy
 		if serverURL == "" {
 			class = "required"
 		}
-		_, err := brokerTokenVerifier(boot, &store.Store{}, serverURL)
+		_, err := brokerTokenVerifier(boot, &store.Store{}, serverURL, nil)
 		problems.add("DISPATCH_SERVER_URL", class, err)
 	}
 	app := collectAppCredentials(boot, env, &problems)

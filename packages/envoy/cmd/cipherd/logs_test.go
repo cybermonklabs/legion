@@ -268,9 +268,9 @@ func TestOpenStoreLoadsTheAWSConfigurationWithTheBrokersLogger(t *testing.T) {
 	t.Setenv("AWS_EC2_METADATA_DISABLED", "false")
 	t.Setenv("AWS_EC2_METADATA_SERVICE_ENDPOINT", imds.URL)
 	logged := captureLog(t)
-	mint, err := databaseSignIn(t.Context(), true)
+	mint, err := awssdk.DatabaseSignIn(t.Context(), true)
 	if err != nil || mint == nil {
-		t.Fatalf("databaseSignIn(an IAM database) = minter %t, %v; want the RDS IAM token minter", mint != nil, err)
+		t.Fatalf("awssdk.DatabaseSignIn(an IAM database) = minter %t, %v; want the RDS IAM token minter", mint != nil, err)
 	}
 	token, err := mint(t.Context(), "broker-db.example:5432", "broker")
 	if err != nil || token == "" {
@@ -279,7 +279,7 @@ func TestOpenStoreLoadsTheAWSConfigurationWithTheBrokersLogger(t *testing.T) {
 	if got := logged.String(); !strings.Contains(got, `msg="`+awssdk.Message+`"`) {
 		t.Fatalf("the broker's log after the IAM database's credentials were read:\n%s\nwant a line of the SDK's, %q", got, awssdk.Message)
 	}
-	if mint, err := databaseSignIn(t.Context(), false); err != nil || mint != nil {
-		t.Fatalf("databaseSignIn(a password database) = minter %t, %v; want none", mint != nil, err)
+	if mint, err := awssdk.DatabaseSignIn(t.Context(), false); err != nil || mint != nil {
+		t.Fatalf("awssdk.DatabaseSignIn(a password database) = minter %t, %v; want none", mint != nil, err)
 	}
 }

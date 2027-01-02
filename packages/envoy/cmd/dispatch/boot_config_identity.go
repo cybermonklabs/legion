@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/cipheraddr"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/workloadsession"
 )
 
 type identityBootConfig struct {
@@ -30,6 +32,7 @@ type identityBootConfig struct {
 	OIDCAudience          string
 	AgentSecretsURL       string
 	AgentSecretsTokenFile string
+	Workloads             workloadsession.Config
 	ProofOrigins          []string
 	DevSignIn             bool
 	DevSignInSharedKey    string
@@ -120,6 +123,31 @@ func collectBootIdentityAgentSecrets(env settingValues, boot bootConfig, problem
 				problems.add(dispatchcipher.TokenFileSetting, "required", errors.New(dispatchcipher.TokenFileSetting+" is required when DISPATCH_AGENT_SECRETS_URL is set: Dispatch calls the broker with its own projected Kubernetes ServiceAccount token"))
 			}
 		}
+	}
+	return boot
+}
+
+func collectBootIdentityWorkloads(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
+	const issuersSetting, accountsSetting = "DISPATCH_WORKLOAD_ISSUERS", "DISPATCH_WORKLOAD_ACCOUNTS"
+	workloads, err := workloadsession.LoadConfig(env.get, workloadsession.Settings{
+		Issuers: issuersSetting, Accounts: accountsSetting,
+		Owner: func(owner string) bool {
+			name, subject, named := strings.Cut(owner, "/")
+			if !named {
+				name, subject = "", owner
+			}
+			return workloadsession.KubernetesOwner(subject) && slices.ContainsFunc(boot.OIDCIssuers, func(issuer oidc.NamedIssuer) bool { return issuer.Name == name })
+		},
+		OwnerForm: "a service account DISPATCH_OIDC_ISSUER verifies: <issuer name>/" + workloadsession.KubernetesOwnerForm + ", or the subject alone where DISPATCH_OIDC_ISSUER is one bare URL",
+	})
+	var refused *workloadsession.SettingError
+	switch {
+	case errors.As(err, &refused):
+		problems.invalid(refused.Setting, err)
+	case workloads.Enabled() && boot.AgentSecretsURL == "":
+		problems.add(issuersSetting, "conflict", errors.New(issuersSetting+" names issuers, and DISPATCH_AGENT_SECRETS_URL is not set: its verifier of DPoP-bound tokens takes the workloads' requests, and asks the broker nothing for them"))
+	default:
+		boot.Workloads = workloads
 	}
 	return boot
 }

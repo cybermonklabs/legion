@@ -915,6 +915,8 @@ func CallerCodes() []apicode.Code {
 		apicode.Unauthorized, apicode.TokenRevoked, apicode.TokenExpired, apicode.OIDCTokenInvalid, apicode.OIDCIssuerUnavailable,
 		apicode.BrokerTokenNotActive, apicode.BrokerTokenKeyMismatch, apicode.BrokerTokenProofInvalid,
 		apicode.BrokerTokenNotASession, apicode.BrokerTokenRateLimited, apicode.BrokerUnavailable,
+		apicode.WorkloadTokenInvalid, apicode.WorkloadAccountNotListed, apicode.WorkloadSessionNotNamed, apicode.WorkloadIssuerUnavailable,
+		apicode.AssignmentMissing, apicode.AssignmentMismatch, apicode.AssignmentFencing, apicode.AssignmentsUnavailable,
 		apicode.ProofStoreUnavailable, apicode.TransactionTimeout,
 		apicode.NoIdentity, apicode.SigninUnavailable, apicode.IdentityError,
 	}

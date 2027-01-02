@@ -27,6 +27,7 @@ func TestEachRoleMountsExactlyItsRoutes(t *testing.T) {
 		"GET /auth/start", "GET /auth/callback", "POST /auth/logout", "GET /auth/whoami", "POST "+rumForwardPath,
 		"POST "+githubLinkStartPath, "GET "+githubLinkCallbackPath, "GET "+githubLinkCompletePath, "POST "+githubLinkCompletePath,
 		"POST "+cspReportsRoute, "/api/github/rest/", "GET /ws/live", "/", "GET /auth/_dev/signin",
+		"POST "+sessionAssignmentsPath.Pattern(), "POST "+sessionAssignmentsReleasePath.Pattern(),
 	)
 	hookPatterns := extraPatterns(mountedPatterns(t, roleTestContext(t, true), roles.All), mountedPatterns(t, roleTestContext(t, false), roles.All))
 	if (len(hookPatterns) > 0) != hookRoutesBuilt {

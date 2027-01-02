@@ -50,6 +50,10 @@ var cspReportsPath = routing.Mount(platformModule, routing.RouterMux, http.Metho
 		"and no report lines, and the refused count shows whether the report count is complete. "+
 		"Other methods receive the unknown /api path's JSON 404.",
 		maxCSPReportPageBytes, float64(cspReportsPerSecond), cspReportBurst, maxCSPReportBytes>>10, cspReportBurst))
+var sessionAssignmentsPath = routing.Mount(platformModule, routing.RouterMux, http.MethodPost, "/api/session-assignments",
+	"Registers where a workload session runs, from the owner that DISPATCH_WORKLOAD_ACCOUNTS names for its account. Answers 404 FEATURE_OFF where DISPATCH_WORKLOAD_ISSUERS names no issuer.")
+var sessionAssignmentsReleasePath = routing.Mount(platformModule, routing.RouterMux, http.MethodPost, "/api/session-assignments/release",
+	"Releases workload sessions of the accounts the caller owns. Answers 404 FEATURE_OFF where DISPATCH_WORKLOAD_ISSUERS names no issuer.")
 var rumForwardRoute = routing.Mount(platformModule, routing.RouterMux, http.MethodPost, rumForwardPath, api.RUMForward.Description)
 var internalRUMForwardRoute = routing.Mount(platformModule, routing.RouterMux, api.RUMForward.Method, api.RUMForward.Pattern, api.RUMForward.Description)
 var githubRESTPath = routing.Mount(githubModule, routing.RouterMux, "", "/api/github/rest/", "Proxies GitHub REST reads.")

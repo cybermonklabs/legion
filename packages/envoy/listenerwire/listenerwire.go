@@ -269,6 +269,13 @@ const (
 	// CodeBodyBudgetFull: a webhook delivery's body found no room in the listener's webhook body
 	// budget within the route's wait for room, so the delivery was not taken and nothing published.
 	CodeBodyBudgetFull = "body_budget_full"
+	// CodeAssignmentsUnavailable: the store of the workload sessions' assignments could not be read
+	// or written, so the registration or release did nothing; the owner sends it again.
+	CodeAssignmentsUnavailable = "ASSIGNMENTS_UNAVAILABLE"
+	// CodeAssignmentFencing: a workload session's move is recorded, and its new assignment is
+	// admitted only once the old assignment's refusal is in force; the session signs in again after
+	// Retry-After.
+	CodeAssignmentFencing = "ASSIGNMENT_FENCING"
 	// CodePathElsewhere: the session moves to another path, or is on one, so this listener serves it
 	// nothing and stops what it ran for it.
 	CodePathElsewhere = "path_elsewhere"
@@ -299,6 +306,8 @@ func IsCode(code string) bool {
 }
 
 var codes = map[string]struct{}{
+	CodeAssignmentFencing:         {},
+	CodeAssignmentsUnavailable:    {},
 	CodeMaybeStored:               {},
 	CodeIdentityUnchecked:         {},
 	CodeHandoverUnrecorded:        {},

@@ -36,6 +36,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/workloadsession"
 	"golang.org/x/oauth2/google"
 )
 
@@ -216,7 +217,11 @@ func (startup *startupState) configureRuntime() {
 		boot.PodView.PersonDomain = boot.SignInDomain
 		built.PodView = podview.New(ctx, boot.PodView, client, time.Now, database.Pool)
 	}
-	brokerTokens, err := brokerTokenVerifier(boot, database, serverURL)
+	if boot.Workloads.Enabled() {
+		built.Workloads = workloadsession.New(boot.Workloads, &workloadsession.Store{DB: database.Pool, Table: "session_assignments", Hold: 10 * time.Second},
+			brokerTokenGiveUpArm(boot), clock.Real())
+	}
+	brokerTokens, err := brokerTokenVerifier(boot, database, serverURL, built.Workloads)
 	if err != nil {
 		slog.Error("dispatch: build the broker access-token verifier", "error", err)
 		startup.exitBoot()

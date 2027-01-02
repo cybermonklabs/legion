@@ -19,6 +19,7 @@ type (
 	Options           = internal.Options
 	Verified          = internal.Verified
 	Verifier          = internal.Verifier
+	Sessions          = internal.Sessions
 	GoogleAccount     = internal.GoogleAccount
 	WaitArm           = internal.WaitArm
 )
@@ -31,6 +32,15 @@ var (
 	ErrBrokerUnreachable = internal.ErrBrokerUnreachable
 	ErrRateLimited       = internal.ErrRateLimited
 	ErrNotASession       = internal.ErrNotASession
+
+	ErrWorkloadToken      = internal.ErrWorkloadToken
+	ErrWorkloadAccount    = internal.ErrWorkloadAccount
+	ErrWorkloadSession    = internal.ErrWorkloadSession
+	ErrAssignmentMissing  = internal.ErrAssignmentMissing
+	ErrAssignmentMismatch = internal.ErrAssignmentMismatch
+	ErrAssignmentFencing  = internal.ErrAssignmentFencing
+	ErrAssignmentsUnread  = internal.ErrAssignmentsUnread
+	ErrWorkloadIssuerDown = internal.ErrWorkloadIssuerDown
 )
 
 var DefaultAddressLimit = internal.DefaultAddressLimit
@@ -41,6 +51,8 @@ const (
 )
 
 const IntrospectPath = internal.IntrospectPath
+
+const WorkloadSessionHeader = internal.WorkloadSessionHeader
 
 func New(options Options) (*Verifier, error) { return internal.New(options) }
 
@@ -59,6 +71,8 @@ func Exhausted(answer Introspection) error { return internal.Exhausted(answer) }
 func SessionCaller(answer Introspection) (Caller, error) { return internal.SessionCaller(answer) }
 
 func RetryAfter(err error) (time.Duration, bool) { return internal.RetryAfter(err) }
+
+func IsWorkloadRefusal(err error) bool { return internal.IsWorkloadRefusal(err) }
 
 func RegisterGauges(met *metrics.Registry, prefix, holder string, verifier func() *Verifier) {
 	internal.RegisterGauges(met, prefix, holder, verifier)

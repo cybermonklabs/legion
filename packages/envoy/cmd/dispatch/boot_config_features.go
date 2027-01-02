@@ -68,6 +68,7 @@ func collectBootFeatures(env settingValues, boot bootConfig, problems *settingPr
 	boot = collectBootProjectsFeatures(env, boot, issuersJudged, problems)
 
 	boot = collectBootIdentityAgentSecrets(env, boot, problems)
+	boot = collectBootIdentityWorkloads(env, boot, problems)
 	collectDeliveries(env, &boot, problems)
 	collectResultsGitHub(env, &boot, problems)
 	boot.ConversationTreeOff, err = fillOff(env, "DISPATCH_CONVERSATION_TREE")

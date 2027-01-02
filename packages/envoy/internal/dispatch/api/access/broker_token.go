@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func (s *Server) BrokerTokenStillLive(r *http.Request) error {
@@ -36,6 +37,9 @@ func (s *Server) BrokerTokenStillLive(r *http.Request) error {
 
 	caller, nextKept, err := s.Deps.BrokerTokens.LiveKeptUntil(checkCtx, r)
 	if err == nil {
+		if err := core.CheckBrokerSessionAssignment(store.WithSystemWork(checkCtx), s.Deps.Store.Pool, caller); err != nil {
+			return err
+		}
 		if err := core.RequireSameBrokerActor(caller, admitted); err != nil {
 			return err
 		}

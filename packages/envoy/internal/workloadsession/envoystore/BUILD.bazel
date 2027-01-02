@@ -1,0 +1,34 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "envoystore",
+    srcs = ["envoystore.go"],
+    importpath = "github.com/sjawhar/envoy/internal/workloadsession/envoystore",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/internal/cipher/ends",
+        "//packages/envoy/internal/workloadsession",
+        "@com_github_jackc_pgx_v5//:pgx",
+        "@com_github_jackc_pgx_v5//pgxpool",
+    ],
+)
+
+go_test(
+    name = "envoystore_test",
+    size = "small",
+    srcs = ["envoystore_test.go"],
+    services = ["postgres"],
+    deps = [
+        ":envoystore",
+        "//packages/envoy/internal/cipher/ends",
+        "//packages/envoy/internal/cipher/oauthwire",
+        "//packages/envoy/internal/cipher/store/storetest",
+        "//packages/envoy/internal/ciphertoken",
+        "//packages/envoy/internal/oidc/oidctest",
+        "//packages/envoy/internal/testwait",
+        "//packages/envoy/internal/workloadsession",
+        "//packages/envoy/listenerwire/native",
+        "//packages/envoy/testpool",
+        "@com_github_stretchr_testify//require",
+    ],
+)

@@ -48,6 +48,19 @@ It can change the issue's assignee, which moves each ask that names no person.
 
 GitHub adds `metadata: read` to a narrowed installation token, so Dispatch accepts that one permission beyond its request.
 
+## Workload tokens
+
+A workload that holds no broker token, such as an Agent Substrate actor, signs in with its own token from an issuer that `DISPATCH_WORKLOAD_ISSUERS` lists.
+It presents the token as `Authorization: DPoP <token>` with its proof, and names its session in the `Workload-Session` header.
+Dispatch verifies the token itself and asks the broker nothing for it.
+It admits the session only where the session's registered assignment (`session_assignments`) names the token's workload, account and principal, and where the proof is signed with the key that the assignment names.
+A person's account acts as the person; a project's account acts for that one project and no person.
+A broker token's session that a registered assignment names is held to that assignment too.
+Each request reads the assignment again, so a move or a release refuses the old assignment from its commit; a write that checks its caller in its own transaction reads the row under its share lock, so a move waits for that write.
+An open socket closes at its next check of its caller after a move of its session, also a move that `session_moves` records.
+The refusals are `401 WORKLOAD_TOKEN_INVALID`, `403 WORKLOAD_ACCOUNT_NOT_LISTED`, `401 WORKLOAD_SESSION_NOT_NAMED`, `403 ASSIGNMENT_MISSING` and `403 ASSIGNMENT_MISMATCH`, and, with `Retry-After`, `503 ASSIGNMENT_FENCING`, `503 ASSIGNMENTS_UNAVAILABLE` and `503 WORKLOAD_ISSUER_UNAVAILABLE`.
+[Workload sessions](/legion/dispatch/server/workload-sessions/) gives the settings, the owner's registration routes and the order of a move.
+
 ## Read-only tokens
 
 The GitHub reads of a read-only token's results read (`GET /api/v1/issues/{key}/results` or `GET /api/v2/issues/{key}/checks`) spend the GitHub App installation's rate limit, the one the writers' reads, the delivery reconcile and, in legacy serving, the CI reconcile spend; with `DISPATCH_GITHUB_READ_BROKER_PROFILE` set, they spend the budget of the token that the broker releases instead, but in legacy serving the check runs then cannot be read.

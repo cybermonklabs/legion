@@ -100,3 +100,26 @@ func TestACallerActsForThePersonOfAPrincipalOnlyWhenBothNameThatPerson(t *testin
 		}
 	}
 }
+
+func TestThePersonBehindAPrincipalOfEachKind(t *testing.T) {
+	for principal, want := range map[string]string{
+		"person:ada@example.com":                   "ada@example.com",
+		"read:person:ada@example.com":              "ada@example.com",
+		"named:INFRA,PRIV:ada@example.com":         "ada@example.com",
+		"named::ada@example.com":                   "ada@example.com",
+		"consented:ada@example.com:" + firstSignIn: "ada@example.com",
+		"named:INFRA:eve:ada@example.com":          "",
+		"named:INFRA":                              "",
+		"named:INFRA:":                             "",
+		"service:example-fleet":                    "",
+		"read:service:example-reader":              "",
+		"project:INFRA":                            "",
+		"oidc:system:serviceaccount:example-ns:w":  "",
+		"person:": "",
+		"":        "",
+	} {
+		if got := ciphertoken.PersonBehind(principal); got != want {
+			t.Errorf("PersonBehind(%q) = %q; want %q", principal, got, want)
+		}
+	}
+}

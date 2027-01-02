@@ -316,6 +316,7 @@ go_library(
         "//packages/envoy/internal/principal",
         "//packages/envoy/internal/redact",
         "//packages/envoy/internal/weborigin",
+        "//packages/envoy/internal/workloadsession",
         "//packages/envoy/listenerwire",
         "//packages/envoy/listenfd",
         "//packages/envoy/natsconn",

@@ -30,7 +30,7 @@ func (s *Server) RecheckBrokerWriter(r *http.Request, prior model.Actor) error {
 		if err := core.RequireSameBrokerActor(caller, prior); err != nil {
 			return err
 		}
-		return core.CheckBrokerSessionAssignment(store.WithSystemWork(r.Context()), s.Deps.Store.Pool, caller)
+		return s.SessionAssignmentStands(store.WithSystemWork(r.Context()), r, s.Deps.Store.Pool, caller)
 	})
 }
 

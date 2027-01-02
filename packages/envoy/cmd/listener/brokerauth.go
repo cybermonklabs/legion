@@ -132,6 +132,8 @@ type brokerTokens struct {
 	config   listenerBrokerConfig
 	verifier atomic.Pointer[ciphertoken.Verifier]
 	logger   *slog.Logger
+	// workloads, where set, signs workload sessions in from the listener's own record.
+	workloads *listenerWorkloads
 
 	untold     *metrics.Counter
 	saidUntold sync.Once
@@ -213,6 +215,7 @@ func (b *brokerTokens) open(ctx context.Context, conn *nats.Conn, replicas int, 
 		WaitArm:             arm,
 		Now:                 relayTokenNow(),
 		Logger:              b.logger,
+		Sessions:            b.workloads.verifierSessions(),
 	})
 	if err != nil {
 		return fmt.Errorf("%s: %w", EnvBrokerURL, err)

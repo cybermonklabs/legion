@@ -85,6 +85,8 @@ import (
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/internal/workloadsession"
+	"github.com/sjawhar/envoy/internal/workloadsession/envoystore"
 	"github.com/sjawhar/envoy/natsgrant"
 )
 
@@ -635,6 +637,11 @@ func main() {
 		if cfg.NATS.HoldRead {
 			deps.Hold = natscallout.NewHoldView(natshold.ReadTogether(holdPool, login.Schema, cfg.NATS.HoldPoolSize), cfg.NATS.HoldSigningKeys, holdFloor, deps.Metrics)
 		}
+		if cfg.NATS.Workloads.Enabled() {
+			deps.Workloads = workloadsession.New(cfg.NATS.Workloads, envoystore.New(login.Pool, login.Schema), nil, clock.Real())
+			slog.Info("NATS workload sessions", "state", "on", "issuers", len(cfg.NATS.Workloads.Issuers), "accounts", len(cfg.NATS.Workloads.Accounts),
+				"schema", login.Schema)
+		}
 		startCut := func() {}
 		if cfg.NATS.ServerNames != nil {
 			deps.Ended = ends.Store{Pool: endsPool, Schema: login.Schema}.IsEndedTogether(endsPoolSize - connectionsOfALook)
@@ -847,7 +854,7 @@ func fatal(err error) {
 }
 
 // openStore opens the broker's database as cfg says, signing each new connection in with the
-// minter databaseSignIn answers, which for an IAM-form BROKER_DATABASE_URL loads the AWS
+// minter awssdk.DatabaseSignIn answers, which for an IAM-form BROKER_DATABASE_URL loads the AWS
 // configuration before the database is opened. It migrates nothing: the server migrates after
 // this, and the end-sessions, versions, revoke-dispatch-signins, old-sessions, after-restore,
 // issuer-keys, policy-head and policy-addresses subcommands must not. All nine open the store here,
@@ -865,22 +872,11 @@ func openStore(ctx context.Context, cfg config.Config) (*store.Store, error) {
 }
 
 func signInOptions(ctx context.Context, iam bool) ([]store.Option, error) {
-	mint, err := databaseSignIn(ctx, iam)
+	mint, err := awssdk.DatabaseSignIn(ctx, iam)
 	if err != nil || mint == nil {
 		return nil, err
 	}
 	return []store.Option{store.WithTokenMinter(mint)}, nil
-}
-
-func databaseSignIn(ctx context.Context, iam bool) (store.TokenMinter, error) {
-	if !iam {
-		return nil, nil
-	}
-	awsCfg, err := awssdk.LoadConfig(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("load the AWS configuration: %w", err)
-	}
-	return rdsAuthTokens(awsCfg)
 }
 
 // refusePortZeroPublicURLInProduction refuses a BROKER_PUBLIC_URL whose port is 0

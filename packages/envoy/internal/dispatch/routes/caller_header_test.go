@@ -319,6 +319,14 @@ func callerRowsBesideTheTable(room string) map[string]callerRow {
 			probes:   []callerProbe{{method: http.MethodPost, path: cspReportsRoute, body: "{}"}},
 		},
 		"POST /api/v2/rum/forward": {takes: cookieOnly, probes: []callerProbe{{method: http.MethodPost, path: rumForwardPath, body: "{}"}}},
+		"POST " + sessionAssignmentsPath.Pattern(): {
+			noCaller: "it answers FEATURE_OFF while DISPATCH_WORKLOAD_ISSUERS names no issuer, as in this rig, and otherwise takes a session owner's own service-account token, which it verifies itself and no caller of Dispatch's resolves",
+			probes:   []callerProbe{{method: http.MethodPost, path: sessionAssignmentsPath.Pattern(), body: "{}"}},
+		},
+		"POST " + sessionAssignmentsReleasePath.Pattern(): {
+			noCaller: "it answers FEATURE_OFF while DISPATCH_WORKLOAD_ISSUERS names no issuer, as in this rig, and otherwise takes a session owner's own service-account token, which it verifies itself and no caller of Dispatch's resolves",
+			probes:   []callerProbe{{method: http.MethodPost, path: sessionAssignmentsReleasePath.Pattern(), body: "{}"}},
+		},
 		"/": {
 			noCaller: "the dashboard's files, and the JSON refusal of a path no route answers, read no credential",
 			probes:   []callerProbe{{method: http.MethodGet, path: "/"}, {method: http.MethodGet, path: "/api/v1/no-such-route"}},

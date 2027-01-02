@@ -40,6 +40,7 @@ import (
 	"github.com/sjawhar/envoy/internal/sessionpath"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/webhook"
+	"github.com/sjawhar/envoy/internal/workloadsession"
 	"github.com/sjawhar/envoy/listenerconn"
 	"github.com/sjawhar/envoy/listenerwire"
 	"github.com/sjawhar/envoy/listenfd"
@@ -63,6 +64,7 @@ type listenerDeps struct {
 	finishedBodyLimit            bool
 	finishedBodyRefused          *metrics.Counter
 	legionKeyPolicy              legionKeyPolicy
+	workloadRoutes               *workloadsession.Routes
 	ciStore                      *cistore.Store
 	checkWaitShutdown            context.Context
 	checkWaitLimits              *checkWaitLimits
@@ -801,6 +803,14 @@ func main() {
 	if brokerTokenAuth != nil {
 		brokerTokenAuth.logger = logger.Slog()
 	}
+	workloads, err := resolveListenerWorkloads(context.Background(), os.Getenv, brokerConfig)
+	if err != nil {
+		fatalListener(err)
+	}
+	if brokerTokenAuth != nil {
+		brokerTokenAuth.workloads = workloads
+	}
+	logger.Info("listener " + workloads.describe())
 	trustedProxies, err := parseTrustedProxyRanges(os.Getenv(trustedProxyRangesEnvVar))
 	if err != nil {
 		fatalListener(err)
@@ -1571,6 +1581,7 @@ func main() {
 		finishedBodyLimit:            finishedBodyLimit,
 		finishedBodyRefused:          finishedBodyRefused,
 		legionKeyPolicy:              legionKeys,
+		workloadRoutes:               workloads.registrationRoutes(known),
 	}
 	loops := &holderLoops{
 		deps:                         ready,

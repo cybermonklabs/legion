@@ -67,6 +67,7 @@ var dispatchReaderNeverRead = slices.Concat([]string{
 	"push_subscriptions.p256dh",
 	"qualified_need_activation.fence",
 	"search_records.acting_session",
+	"session_assignments.thumbprint",
 	"session_moves.prior_registration_key_thumbprint",
 	"workflow_launch_task_texts.text",
 	"workflow_run_launches.binding_id",
