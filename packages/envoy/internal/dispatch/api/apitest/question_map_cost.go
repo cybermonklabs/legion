@@ -110,8 +110,6 @@ func (q *QuestionMapTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ 
 
 // TraceBatchQuery runs as pgx reads each statement's result, with the context TraceBatchStart
 // returned: the request's.
-// TraceBatchQuery runs as pgx reads each statement's result, with the context TraceBatchStart
-// returned: the request's.
 func (q *QuestionMapTracer) TraceBatchQuery(ctx context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
 	if read := questionMapReadOf(ctx); read != nil {
 		read.ran(data.SQL)

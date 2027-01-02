@@ -34,7 +34,7 @@ import {
   selectEditorText,
   setSheet,
 } from "./editor";
-import { nextFrames } from "./frames";
+import { nextFrames, settledScrollTop } from "./frames";
 import { openView } from "./issue-views";
 import { isLiveSocketUrl } from "./live-socket-watch";
 import { commentWithBody } from "./margin-helpers";
@@ -1018,6 +1018,7 @@ test.describe("margin ask reads", () => {
       await expect(page.locator("body")).toBeFocused();
       await page.keyboard.press("PageDown");
       await expect.poll(() => margin.evaluate((box) => box.scrollTop)).toBeGreaterThan(0);
+      await settledScrollTop(margin);
     });
     await margin.evaluate((box) => {
       box.scrollTop = 0;

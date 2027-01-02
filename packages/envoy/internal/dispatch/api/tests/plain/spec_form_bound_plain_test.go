@@ -42,7 +42,7 @@ func TestTheReadRouteAnswersAndStopsTheJudgmentOfADocumentOfOneMebibyte(t *testi
 		if findings < statements {
 			t.Fatalf("the judgment of %d broken statements gives %d findings, want one or more for each", statements, findings)
 		}
-		response := apitest.DispatchRequest(t, tree.Handler, http.MethodGet, "/api/v1/artifacts/"+broken.ID+"/spec-form", nil, "alice")
+		response := apitest.DispatchRequest(t, tree.Handler, http.MethodGet, "/api/v2/artifacts/"+broken.ID+"/spec-form", nil, "alice")
 		if response.Code != http.StatusOK {
 			t.Fatalf("read the broken document's form: status=%d body=%.300s", response.Code, response.Body.String())
 		}

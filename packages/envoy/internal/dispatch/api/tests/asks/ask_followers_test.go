@@ -445,7 +445,7 @@ func TestApprovalHandBackFollowsItsActorWithoutChangingTheRequester(t *testing.T
 		t.Fatalf("revise document: %v", err)
 	}
 	if named := apitest.DispatchRequest(t, handler, http.MethodPost,
-		"/api/v1/artifacts/"+issue.PrimaryArtifactID+"/versions",
+		"/api/v2/artifacts/"+issue.PrimaryArtifactID+"/versions",
 		map[string]string{"summary": "revised"}, "alice"); named.Code != http.StatusCreated {
 		t.Fatalf("name revised version: status=%d body=%s", named.Code, named.Body.String())
 	}
@@ -467,7 +467,7 @@ func TestApprovalHandBackFollowsItsActorWithoutChangingTheRequester(t *testing.T
 		response.Approval.RequestedBy.ID != "s-architect" {
 		t.Fatalf("hand-back requested_by = %#v, want s-architect", response.Approval.RequestedBy)
 	}
-	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/artifacts/"+issue.PrimaryArtifactID, nil, "alice")
+	read := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/artifacts/"+issue.PrimaryArtifactID, nil, "alice")
 	if read.Code != http.StatusOK {
 		t.Fatalf("read artifact: status=%d body=%s", read.Code, read.Body.String())
 	}
@@ -489,7 +489,7 @@ func TestAskBlockWrittenBySessionFollowsThatSession(t *testing.T) {
 		return documentService
 	})
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Ask block followers", "Context\n")
-	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
+	edited := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+issue.PrimaryArtifactID+"/edits", map[string]any{
 		"actor": map[string]any{"kind": "session", "id": "s-writer"},
 		"ops": []map[string]string{{
 			"after":    "end",

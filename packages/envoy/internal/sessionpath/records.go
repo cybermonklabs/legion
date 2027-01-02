@@ -22,7 +22,11 @@ const (
 	askLimit       = 2 * time.Second
 	silentLimit    = 200 * time.Millisecond
 	elsewhereLimit = 24 * time.Hour
+	lateHolds      = 5 * time.Minute
 )
+
+// LateAfter is how long after the end of a session's move to the new path its program may still ask for the old one.
+const LateAfter = 30 * time.Minute
 
 // Answer is what the listener goes by for one act. Moved says that the session's record is open or holds a
 // change, so a session that the record does not know, or whose move changed nothing, has it not set. Unread
@@ -87,6 +91,7 @@ type known struct {
 	last        Side
 	elsewhere   bool
 	heard       time.Time
+	late        time.Time
 	learned, in uint64
 }
 
@@ -96,6 +101,7 @@ type found struct {
 	record          bool
 	seq             uint64
 	since, wentBack time.Time
+	ended           time.Time
 }
 
 // New makes a Records that has read nothing yet.
@@ -270,6 +276,27 @@ func (r *Records) Hear(sessionID string, elsewhere bool) bool {
 	return true
 }
 
+// Refused notes that a program of the session still asked for the old path and was refused. It counts only where
+// the record says that the session's move to the new path ended more than LateAfter ago. The end is the time at
+// which the hub stored the closed record, so a listener that starts anew counts from the same time. The record of
+// a way back that was refused replaced the move's own and lacks that time, so the time of the change counts there.
+func (r *Records) Refused(sessionID string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	held, now := r.sessions[sessionID], r.clock.Now()
+	if held == nil || held.ended.IsZero() || now.Sub(held.ended) <= LateAfter {
+		return
+	}
+	if !held.asksLate(now) {
+		r.logger.Warn("a program of a session still asks for the old path, long after the session's move to the new path ended", "session", sessionID, "ended", held.ended)
+	}
+	held.late = now
+}
+
+func (k *known) asksLate(now time.Time) bool {
+	return !k.ended.IsZero() && k.late.After(k.ended) && now.Sub(k.late) < lateHolds
+}
+
 func (r *Records) take(sessionID string, got found) {
 	held := r.sessions[sessionID]
 	if !got.record && (held == nil || !held.record) {
@@ -350,6 +377,12 @@ func foundIn(sessionID string, stored bus.StreamValue) found {
 			got.read.Back = Return{Stay: change.Stay(), Start: start.Seq, Log: start.Log}
 			got.missing = &native.TransferStart{Lost: start.Lost, Back: start.Back}
 			unfinished = start.Back != nil && start.Back.EndOwed != nil
+		}
+		if change.Side == native.SideNative && !got.read.Open {
+			got.ended = stored.StoredAt
+			if record.To == native.SideLegacy {
+				got.ended = change.At
+			}
 		}
 	}
 	switch {

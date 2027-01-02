@@ -71,6 +71,7 @@ const KEY_GLYPHS: Record<string, string> = {
   ArrowLeft: "←",
   ArrowRight: "→",
   ArrowUp: "↑",
+  ContextMenu: "Menu",
   Escape: "Esc",
 };
 

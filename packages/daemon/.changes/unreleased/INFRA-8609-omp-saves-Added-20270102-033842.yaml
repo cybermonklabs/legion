@@ -1,0 +1,7 @@
+kind: Added
+body: |-
+  For a role that runs Oh My Pi through the launcher, the architect of the issue now hears when the sessions
+  database refuses the conversation for a minute, as for Claude Code. The launcher reads it from the notice
+  `_omp/session/persistence`, which Oh My Pi sends from release 6 of 19.9.0-sami on. With an older release
+  nothing changes.
+time: 2027-01-02T03:38:42Z

@@ -1,0 +1,19 @@
+kind: Fixed
+body: |-
+  The merge bot now pushes a staging whose base `main` left by a workflow change with the
+  `GITHUB_MERGE_BOT_STAGE_WORKFLOWS` profile, as it does where a member changes a workflow. Before,
+  it pushed such a staging with `GITHUB_MERGE_BOT_STAGE`, GitHub refused the push for the workflows
+  permission, and for 30 minutes the staging held every later group until it ended stalled, paused
+  each member and told their issues. Where GitHub refuses a staging push without the workflows
+  permission all the same, the bot logs it at WARN and sends the push again in the same step with a
+  `_WORKFLOWS` token from the broker. Where GitHub refuses that push too, or the broker refuses
+  such a grant for a push that needs one, the staging ends `workflows_refused` at once and tells no
+  issue; its members wait out the infrastructure cooldown (30 minutes for a first such end) while
+  other pull requests go on. Where the broker does not answer for that grant, or the second send
+  fails for another reason, a later step sends the push again; once the push's 30-minute send
+  budget has ended, such a failure after GitHub's refusal ends the staging `workflows_refused`, not
+  `stalled`, with a reason that says the push was not sent within its send budget and names the
+  last failure.
+time: 2027-01-02T01:51:35Z
+custom:
+  Issue: INFRA-7964

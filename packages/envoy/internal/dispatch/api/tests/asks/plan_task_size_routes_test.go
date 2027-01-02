@@ -66,7 +66,9 @@ func TestEveryWriteRouteSetsASizeAsTheReleaseBeforeDoes(t *testing.T) {
 
 	edit := func(what string, op map[string]any) {
 		t.Helper()
-		response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+held+"/edits", map[string]any{"actor": apitest.SessionActor(), "ops": []map[string]any{op}})
+		response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+held+"/edits", map[string]any{
+			"actor": apitest.SessionActor(), "ops": []map[string]any{op}, "precondition": apitest.UploadBase(t, handler, held),
+		})
 		if response.Code != http.StatusOK {
 			t.Fatalf("the edit %s: status=%d body=%s, want 200", what, response.Code, response.Body.String())
 		}
@@ -80,9 +82,11 @@ func TestEveryWriteRouteSetsASizeAsTheReleaseBeforeDoes(t *testing.T) {
 		stored(fmt.Sprintf("the retype giving b %d", minutes), held, fmt.Sprintf(`{#b size="%dm"}`, minutes))
 	}
 	for _, minutes := range []any{-1, 1.5, "90m", float64(1 << 53)} {
-		response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+held+"/edits", map[string]any{"actor": apitest.SessionActor(), "ops": []map[string]any{
+		response := apitest.SessionRequest(t, handler, http.MethodPost, "/api/v2/artifacts/"+held+"/edits", map[string]any{"actor": apitest.SessionActor(), "ops": []map[string]any{
 			{"op": "retype", "block": "b", "type": "plan_task", "attributes": map[string]any{"size": minutes}},
-		}})
+		},
+			"precondition": apitest.UploadBase(t, handler, held),
+		})
 		if code, _ := testserver.RefusalOf(t, response); response.Code != http.StatusBadRequest || code != "INVALID_OP" {
 			t.Errorf("the retype giving b the size %#v: status=%d code=%s, want 400 INVALID_OP", minutes, response.Code, code)
 		}

@@ -433,10 +433,10 @@ func TestANoticePostStoppedBeforeItsRowSettlesPostsOnceAfterARestart(t *testing.
 	want := strings.Repeat(`dispatch\://role/a `, 1760) + "\n\n" + strings.Repeat("x", 12000) + "\n\n" + marker
 	requireWhole := func() {
 		t.Helper()
-		var comments []struct {
+		var comments wholeList[struct {
 			Body string `json:"body"`
-		}
-		dispatchCall(t, scratch.base, http.MethodGet, "/api/v1/issues/"+issue+"/comments", nil, &comments)
+		}]
+		dispatchCall(t, scratch.base, http.MethodGet, "/api/v2/issues/"+issue+"/comments?limit=200", nil, &comments)
 		var marked []string
 		for _, comment := range comments {
 			if strings.Contains(comment.Body, marker) {
@@ -474,8 +474,8 @@ func suggestNoText(t *testing.T, baseURL, token, issue string) {
 			Slug string `json:"slug"`
 		} `json:"artifact"`
 	}
-	dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/artifacts", map[string]string{"name": "notes.md", "content": "Words to strike.\n"}, &uploaded)
-	dispatchCall(t, baseURL, http.MethodPost, "/api/v1/issues/"+issue+"/comments", map[string]any{
+	dispatchCall(t, baseURL, http.MethodPost, "/api/v2/issues/"+issue+"/artifacts", map[string]string{"name": "notes.md", "content": "Words to strike.\n"}, &uploaded)
+	dispatchCall(t, baseURL, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{
 		"body": "", "anchor": map[string]string{"artifact": uploaded.Artifact.Slug, "quote": "Words to strike."},
 		"suggestion": map[string]string{"replace_with": ""},
 	}, nil)
@@ -623,7 +623,7 @@ func TestALongNoticeIsFoundWholeInEitherEventKind(t *testing.T) {
 			var created struct {
 				Key string `json:"key"`
 			}
-			dispatchCall(t, d.base, http.MethodPost, "/api/v1/issues", map[string]string{"project": "LEGION", "title": "A second issue"}, &created)
+			dispatchCall(t, d.base, http.MethodPost, "/api/v2/issues", map[string]any{"force": true, "project": "LEGION", "title": "A second issue"}, &created)
 			issue = created.Key
 		}
 		enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, long, now))
