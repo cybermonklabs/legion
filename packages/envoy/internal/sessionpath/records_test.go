@@ -286,13 +286,14 @@ func TestAWayBackThatWasRefusedBeginsNoNewThirtyMinutes(t *testing.T) {
 	h.makeBucket("one")
 	changed := went(native.SideNative, h.clock.Now().Add(-sessionpath.LateAfter-time.Minute))
 	h.putRecord("ses_moved_just_now", closed, changed)
+	h.putRecord("ses_path_set_by_hand", closed, changed, func(r *native.Transfer) { r.Change.TransferID = strings.Repeat("e", 32) })
 	h.putRecord("ses_way_back_refused", closed, changed, func(r *native.Transfer) {
 		r.TransferID, r.To = strings.Repeat("e", 32), native.SideLegacy
 	})
 	for _, row := range []struct {
 		sessionID string
 		late      int
-	}{{"ses_moved_just_now", 0}, {"ses_way_back_refused", 1}} {
+	}{{"ses_moved_just_now", 0}, {"ses_path_set_by_hand", 0}, {"ses_way_back_refused", 1}} {
 		require.Equal(t, sessionpath.NotOld, h.Ask(h.ctx, row.sessionID, nil).Side, row.sessionID)
 		h.Refused(row.sessionID)
 		require.Equal(t, row.late, h.Measure().AskLate, row.sessionID)

@@ -62,25 +62,27 @@ Write the ids of the sessions in a file, one for each line, and start the runs t
 mapfile -t sessions <sessions.txt
 runs=$(mktemp -d)
 for n in "${!sessions[@]}"; do
+  echo "$runs/$n.progress has the progress of ${sessions[n]}"
+done
+for n in "${!sessions[@]}"; do
   (
     envoy-admin session move --to native \
       --servers tls://hub.example.test:4222 \
       --sign-in-url https://sign-in.example.test \
       --token-file /run/session-move/token \
       -- "${sessions[n]}" >"$runs/$n.result" 2>"$runs/$n.progress" </dev/null
-    echo "$?" >"$runs/$n.exit"
+    echo "${sessions[n]} ended with $?" >"$runs/$n.end"
+    cat "$runs/$n.result" >>"$runs/$n.end"
+    cat "$runs/$n.end"
   ) &
 done
 wait
-for n in "${!sessions[@]}"; do
-  echo "${sessions[n]} ended with $(cat "$runs/$n.exit")"
-  cat "$runs/$n.result"
-done
-echo "The progress of each run is in $runs."
 ```
 
-The last loop prints the exit code and the result of each run.
-Act on both as ["How it ends"](#how-it-ends) says.
+This first prints which file has the progress of each session, and then the exit code and the result of each run as soon as it ends.
+A session without an exit code still moves, and a move can wait without a limit for the delete of the old consumer.
+Its file says what the run waits for, and for a wrong call, which ends with 2, what was wrong.
+Act on the exit code and the result as ["How it ends"](#how-it-ends) says.
 For 75 that is mostly to run the same command again.
 A run can end with 0 and still leave a topic behind, and no later run of the command prints that topic again.
 
@@ -223,7 +225,7 @@ A move to the native path turns back by itself where it cannot read the place an
 | `envoy_session_move_unfinished` | For more than 30 minutes a move has stood open, a record has not said which side serves its session, or a session that came back still owes the end of its list on the native path. | The listener's log names the session, in the line `the record of a session's moves holds the session back` or `a session came back, and the end of its list on the new path is still owed`. Run the same command again, and act on its reasons. |
 | `envoy_session_move_went_back` | In the last hour a move to the native path went back to the old path. A move to the old path that somebody ordered does not count. | Read the reason in the output of the run. Move no other session until you know that the reason is not theirs too. |
 | `envoy_session_move_scan_stopped` | A listener has not read all records for more than 10 minutes. | Open no move. Look at the listener's log for the cause: the hub, the listener's right to the records, or a record that the store does not return. |
-| `envoy_session_move_program_left_behind` | A program of a session has asked for the old path within the last 5 minutes, although the session's move to the native path ended more than 30 minutes ago. It gets no mail. | The listener's log names the session, in the line `a program of a session still asks for the old path, long after the session's move to the new path ended`. Start the agent's program again. If its registration is refused with `path_too_old`, install what the refusal names first. |
+| `envoy_session_move_program_left_behind` | A program of a session has asked for the old path within the last 5 minutes, although the session's move to the native path ended more than 30 minutes ago. It gets no mail. | The listener's log names the session, in the line `a program of a session still asks for the old path, long after the session's move to the new path ended`. Start the agent's program again. If the alarm stays on after that, the program is too old for the native path: install its newest release, and start it again. |
 
 ## Reasons
 

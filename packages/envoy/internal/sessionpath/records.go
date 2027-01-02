@@ -278,8 +278,8 @@ func (r *Records) Hear(sessionID string, elsewhere bool) bool {
 
 // Refused notes that a program of the session still asked for the old path and was refused. It counts only where
 // the record says that the session's move to the new path ended more than LateAfter ago. The end is the time at
-// which the hub stored the closed record, so a listener that starts anew counts from the same time. A record that
-// a later and refused move has replaced no longer tells that time, and the time of the change counts there.
+// which the hub stored the closed record, so a listener that starts anew counts from the same time. The record of
+// a way back that was refused replaced the move's own and lacks that time, so the time of the change counts there.
 func (r *Records) Refused(sessionID string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -380,7 +380,7 @@ func foundIn(sessionID string, stored bus.StreamValue) found {
 		}
 		if change.Side == native.SideNative && !got.read.Open {
 			got.ended = stored.StoredAt
-			if change.TransferID != record.TransferID {
+			if record.To == native.SideLegacy {
 				got.ended = change.At
 			}
 		}
