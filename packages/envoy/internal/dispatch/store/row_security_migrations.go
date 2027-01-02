@@ -79,7 +79,7 @@ func contentSQLTables() []string {
 		}
 	}
 	return slices.DeleteFunc(names, func(name string) bool {
-		return len(RowSecurityClasses[name].CustomKeyColumns) != 0 || slices.Contains(contentMadeLater, name)
+		return len(RowSecurityClasses[name].CustomKeyColumns) != 0 || contentMadeLater[name] != ""
 	})
 }
 
@@ -347,7 +347,11 @@ var droppedTables = RowSecurityList{
 // contentInstalledRegistry is the registry that the installed content stages were rendered from.
 func contentInstalledRegistry() RowSecurityList {
 	classes := beforeAgreements(beforeLaterStages(beforeDirectPosts(RowSecurityClasses)))
-	maps.Copy(classes, droppedTables)
+	for name, table := range droppedTables {
+		if table.Leaving == "" {
+			classes[name] = table
+		}
+	}
 	return classes
 }
 

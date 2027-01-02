@@ -23,17 +23,24 @@ import (
 const (
 	rightMachine = "example-dispatch"
 	rightAccount = "system:serviceaccount:dispatch:dispatch"
-	rightReplies = "_INBOX_envoy.dispatch." + rightMachine + ".roles.>"
+)
+
+type rightDenial struct{ publish, subscribe []string }
+
+var (
+	everyRight    = rightDenial{}
+	noRoleReplies = rightDenial{subscribe: []string{"_INBOX_envoy.dispatch." + rightMachine + ".roles.>"}}
 )
 
 type rightHub struct {
 	*testnatscallout.Hub
-	refuses atomic.Bool
+	denies atomic.Pointer[rightDenial]
 }
 
-func startRightHub(t *testing.T) *rightHub {
+func startRightHub(t *testing.T, denial rightDenial) *rightHub {
 	t.Helper()
 	h := &rightHub{}
+	h.denies.Store(&denial)
 	h.Hub = testnatscallout.StartDeciding(t, "dispatch/"+rightMachine+"/*="+rightAccount,
 		func(context.Context, string) (string, bool, time.Time, time.Time, error) {
 			now := time.Now()
@@ -41,23 +48,23 @@ func startRightHub(t *testing.T) *rightHub {
 		},
 		func(ctx context.Context, deps testnatscallout.Deps, services []testnatscallout.Service, request testnatscallout.Request) (testnatscallout.Decision, error) {
 			decision, err := testnatscallout.Decide(ctx, deps, services, request)
-			if h.refuses.Load() {
-				decision.Grant.SubscribeDeny = append(slices.Clone(decision.Grant.SubscribeDeny), rightReplies)
-			}
+			denial := h.denies.Load()
+			decision.Grant.PublishDeny = slices.Concat(decision.Grant.PublishDeny, denial.publish)
+			decision.Grant.SubscribeDeny = slices.Concat(decision.Grant.SubscribeDeny, denial.subscribe)
 			return decision, err
 		})
 	testnats.CreateStreamOn(t, h.Admin(t), natsgo.StreamConfig{Name: envoybustest.Stream, Subjects: []string{"notifications.>"}})
 	return h
 }
 
-func (h *rightHub) startDispatch(t *testing.T, roles string) *dispatchProcess {
+func (h *rightHub) startDispatch(t *testing.T, roles, setting, value string) *dispatchProcess {
 	t.Helper()
 	database := storetest.Open(t)
-	process := startTaggedRole(t, database, "role-replies", roles, dispatchOptions{
+	process := startTaggedRole(t, database, "nats-access", roles, dispatchOptions{
 		NATSURL: h.URL(), SkipProvision: true,
 		Env: map[string]string{
 			"NATS_SERVICE_TOKEN_FILE": writeFile(t, "nats-token", "dispatch-platform-token\n"),
-			roleDeliverySetting:       roleDeliveryService,
+			setting:                   value,
 			machineIDSetting:          rightMachine,
 		},
 	})
@@ -65,14 +72,14 @@ func (h *rightHub) startDispatch(t *testing.T, roles string) *dispatchProcess {
 	return process
 }
 
-func (h *rightHub) giveOnNewConnections(t *testing.T, right bool) {
+func (h *rightHub) giveOnNewConnections(t *testing.T, denial rightDenial) {
 	t.Helper()
-	h.refuses.Store(!right)
+	h.denies.Store(&denial)
 	h.StopServer(t)
 	h.StartServer(t)
 }
 
-func (h *rightHub) roleConnections(t *testing.T) int {
+func (h *rightHub) connections(t *testing.T, name string) int {
 	t.Helper()
 	response, err := http.Get(h.MonitorURL() + "/connz")
 	if err != nil {
@@ -89,7 +96,7 @@ func (h *rightHub) roleConnections(t *testing.T) int {
 	}
 	count := 0
 	for _, conn := range listed.Connections {
-		if conn.Name == roleServiceConnection {
+		if conn.Name == name {
 			count++
 		}
 	}
@@ -127,26 +134,25 @@ func TestReadyzNamesARefusedRoleReply(t *testing.T) {
 	t.Run("refused at the start", func(t *testing.T) {
 		t.Parallel()
 		dispatchSlots.reserve(t, 2)
-		hub := startRightHub(t)
-		hub.refuses.Store(true)
-		web := hub.startDispatch(t, "api,rooms")
+		hub := startRightHub(t, noRoleReplies)
+		web := hub.startDispatch(t, "api,rooms", roleDeliverySetting, roleDeliveryService)
 		waitReadyz(t, web)
 		if told, _ := web.roleHealth(t); told.Delivery != roleDeliveryService || told.Replies != nil {
 			t.Errorf("a process that sends no role message says %+v on /healthz, want %q and no state", told, roleDeliveryService)
 		}
-		if count := hub.roleConnections(t); count != 0 {
+		if count := hub.connections(t, roleServiceConnection); count != 0 {
 			t.Errorf("a process that sends no role message has %d connections for them, want none", count)
 		}
 
-		worker := hub.startDispatch(t, "worker")
+		worker := hub.startDispatch(t, "worker", roleDeliverySetting, roleDeliveryService)
 		waitReadyz(t, worker, roleServiceReplies)
 		worker.awaitRoleReplies(t, "refused")
 		worker.awaitLoggedLine(t, missingLine)
-		if count := hub.roleConnections(t); count != 1 {
+		if count := hub.connections(t, roleServiceConnection); count != 1 {
 			t.Errorf("the control: a worker has %d connections for role messages, want 1", count)
 		}
 
-		hub.giveOnNewConnections(t, true)
+		hub.giveOnNewConnections(t, everyRight)
 		worker.awaitRoleReplies(t, "confirmed")
 		waitReadyz(t, worker)
 	})
@@ -154,25 +160,25 @@ func TestReadyzNamesARefusedRoleReply(t *testing.T) {
 		t.Parallel()
 		worker := startTaggedRole(t, storetest.Open(t), "role-replies", "worker", dispatchOptions{})
 		worker.waitHealthy(t)
-		if told, _ := worker.roleHealth(t); told.Delivery != roleDeliveryListener || told.Replies != nil {
-			t.Errorf("/healthz says %+v with the setting unset, want %q and no state", told, roleDeliveryListener)
+		if told, _ := worker.roleHealth(t); told.Delivery != deliveryListener || told.Replies != nil {
+			t.Errorf("/healthz says %+v with the setting unset, want %q and no state", told, deliveryListener)
 		}
 	})
 	t.Run("refused after it was given", func(t *testing.T) {
 		t.Parallel()
-		hub := startRightHub(t)
-		worker := hub.startDispatch(t, "worker")
+		hub := startRightHub(t, everyRight)
+		worker := hub.startDispatch(t, "worker", roleDeliverySetting, roleDeliveryService)
 		worker.awaitRoleReplies(t, "confirmed")
 		if worker.loggedLine(anyMissing) {
 			t.Fatalf("a right that is in place is named as missing:\n%s", worker.Output)
 		}
 
-		hub.giveOnNewConnections(t, false)
+		hub.giveOnNewConnections(t, noRoleReplies)
 		worker.awaitRoleReplies(t, "refused")
 		worker.awaitLoggedLine(t, missingLine)
 		waitReadyz(t, worker)
 
-		hub.giveOnNewConnections(t, true)
+		hub.giveOnNewConnections(t, everyRight)
 		worker.awaitRoleReplies(t, "confirmed")
 		waitReadyz(t, worker)
 	})
