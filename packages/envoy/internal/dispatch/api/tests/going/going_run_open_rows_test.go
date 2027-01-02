@@ -302,7 +302,12 @@ func requireNoPrivateRowReaches(t *testing.T, pattern string, asker openRowsAske
 		if err != nil {
 			t.Fatalf("read %s: %v", path, err)
 		}
-		if at == 0 && (read.Unread != "" || !strings.Contains(string(read.Body), publicRow.words) && !strings.Contains(string(read.Body), publicRow.project) &&
+		agentOfAnother := asker.label == "restricted" && strings.Contains(publicPath, publicRow.session)
+		if at == 0 && agentOfAnother && (read.Status != http.StatusNotFound || strings.Contains(string(read.Body), publicRow.words)) {
+			t.Fatalf("bob, a restricted member of %s, reads the agent route %s of another person's session as %d %q: %s, want it withheld, as Dispatch shows him that agent by its id, its kind and its person alone",
+				publicRow.project, path, read.Status, read.Unread, read.Body)
+		}
+		if at == 0 && !agentOfAnother && (read.Unread != "" || !strings.Contains(string(read.Body), publicRow.words) && !strings.Contains(string(read.Body), publicRow.project) &&
 			!strings.Contains(string(read.Body), publicRow.session) && !strings.Contains(string(read.Body), publicRow.id)) {
 			t.Fatalf("bob reads the rows of %s, which he sees, at %s as %d %q: %s", publicRow.project, path, read.Status, read.Unread, read.Body)
 		}
