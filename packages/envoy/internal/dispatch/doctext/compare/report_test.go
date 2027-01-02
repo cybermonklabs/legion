@@ -92,7 +92,7 @@ func TestTheReportCountsTheFormsInWhichTheServersCopyDiffers(t *testing.T) {
 		}
 	}).ReadFunc
 	found := report(t, editor, "---\nzebra: `ZOO-1`\n---\n", "> zebra\n>\n\nquokka\n", "> zebra\n>\n\nmarmot\n")
-	code, places := map[string]int{"a code span in front matter": 1}, map[string]int{"an end before the last empty lines or link definitions of a quote, a list or an item": 2}
+	code, places := map[string]int{"words like a reference in a code span in front matter": 1}, map[string]int{"an end before the last empty lines or link definitions of a quote, a list or an item": 2}
 	if !maps.Equal(found.CodeForms, code) || !maps.Equal(found.PlaceForms, places) || !found.Passed() {
 		t.Errorf("one text with other code and two with another end: %+v, want %v, %v and no fault", found, code, places)
 	}

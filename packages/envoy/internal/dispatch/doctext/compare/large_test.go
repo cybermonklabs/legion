@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/doctext"
 	"github.com/sjawhar/envoy/internal/dispatch/doctext/compare"
 	"github.com/sjawhar/envoy/internal/dispatch/doctext/doctexttest"
+	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 const everyBackslash = "every backslash in a large paragraph"
@@ -68,8 +69,15 @@ func TestTheReportCountsTheLargeParagraphsThatTheEditorWritesAsTheyStand(t *test
 		readings, err := doctext.Go().Read(ctx, pieces)
 		for _, reading := range readings {
 			if reading.Written != nil {
-				reading.Written.Markdown = strings.ReplaceAll(reading.Written.Markdown, "_", `\_`)
+				reading.Written.Markdown = strings.ReplaceAll(strings.ReplaceAll(reading.Written.Markdown, `\_`, "_"), "_", `\_`)
 			}
+		}
+		return readings, err
+	}}
+	refusing := doctexttest.Codec{ReadFunc: func(ctx context.Context, pieces []doctext.Piece) ([]doctext.Reading, error) {
+		readings, err := doctext.Go().Read(ctx, pieces)
+		for index := range readings {
+			readings[index].Written = &doctext.Writing{Refused: pmdoc.ErrSchema}
 		}
 		return readings, err
 	}}
@@ -92,7 +100,8 @@ func TestTheReportCountsTheLargeParagraphsThatTheEditorWritesAsTheyStand(t *test
 		"a heading, an item and a cell":     {doctext.Go(), "# " + large + "\n\n* " + large + "\n\n| a |\n| --- |\n| " + large + " |\n", []sized{{From: 4 << 10, Paragraphs: 3, Known: 3}}},
 		"large with the backslashes alone":  {escaping, short + "_\n", []sized{{From: 4 << 10, Paragraphs: 1}}},
 		"one of two stored with them":       {escaping, large + "\\_\n\n" + large + "_\n", []sized{{From: 4 << 10, Paragraphs: 2, Known: 1}}},
-		"a document that it does not write": {doctext.Go(), large + "\n\n<div>a</div>\n", []sized{{From: 4 << 10, Paragraphs: 1, Unwritten: 1}}},
+		"a document that it does not read":  {doctext.Go(), large + "\n\n<div>a</div>\n\n" + short + "\n", []sized{{From: 4 << 10, Paragraphs: 1, Unwritten: 1}}},
+		"a document that it does not write": {refusing, large + "\n\na\n", []sized{{From: 4 << 10, Paragraphs: 1, Unwritten: 1}}},
 	} {
 		report := compare.NewReport(compare.Documents{Pmdoc: doctext.Go(), Editor: c.editor, Listed: compare.Spellings}, nil)
 		report.CountLargeParagraphs(t.Context(), c.markdown)

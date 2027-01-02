@@ -43,6 +43,7 @@ type pagedRig struct {
 	clock    *hurried
 	open     int
 	begun    int
+	begunBy  []int
 	onBegin  func(begun int) (cancelled bool)
 	onPrint  func(part string, found any)
 }
@@ -118,6 +119,7 @@ func (r *pagedRig) whole() (whole printed, positions []Position) {
 	r.onPrint = func(_ string, found any) {
 		if position, ok := found.(Position); ok && !slices.Contains(positions, position) {
 			positions = append(positions, position)
+			r.begunBy = append(r.begunBy, r.begun)
 		}
 	}
 	whole, err := r.compare(r.t.Context(), Position{})
@@ -208,11 +210,11 @@ func TestTheRunRestsAndStopsWhereTheDatabaseGetsSlower(t *testing.T) {
 		out, err := rig.compare(t.Context(), Position{})
 		return out.Position, err
 	}
-	const loginAndListAndTwoDocuments = 2 + 2*3
-	if last, err := slowFrom(loginAndListAndTwoDocuments+1, 4*printedEvery); !errors.Is(err, pagedread.ErrSlower) || last != positions[1] {
+	twoDocuments := rig.begunBy[1]
+	if last, err := slowFrom(twoDocuments+1, 4*printedEvery); !errors.Is(err, pagedread.ErrSlower) || last != positions[1] {
 		t.Errorf("pages four times as long from the third document on: %v after %v, want a stop after %v", err, last, positions[1])
 	}
-	if _, err := slowFrom(loginAndListAndTwoDocuments+1, 2*printedEvery); err != nil {
+	if _, err := slowFrom(twoDocuments+1, 2*printedEvery); err != nil {
 		t.Errorf("pages twice as long: %v, want a whole run", err)
 	}
 }

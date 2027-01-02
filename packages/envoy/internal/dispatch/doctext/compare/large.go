@@ -23,7 +23,7 @@ type LargeParagraphs []SizedParagraphs
 // SizedParagraphs counts the paragraphs, headings and table cells with From bytes or more and fewer than
 // the From of the next row. Known is how many of them the editor's copy writes with the bytes that are
 // stored, and Unwritten how many stand in a document that it does not write. Their size is then that of
-// the stored text.
+// the stored text, and where it cannot say where the blocks stand, each stretch between empty lines counts.
 type SizedParagraphs struct {
 	From       int `json:"fromBytes"`
 	Paragraphs int `json:"paragraphs"`
@@ -57,8 +57,8 @@ func (l LargeParagraphs) add(ctx context.Context, editor doctext.Codec, markdown
 	if err != nil {
 		return err
 	}
-	if stored[0].Written == nil {
-		for _, paragraph := range paragraphsIn(markdown, stored[0].Source) {
+	if stored[0].Written == nil || stored[0].Written.Refused != nil {
+		for _, paragraph := range unwrittenParagraphs(markdown, stored[0].Source) {
 			sized := l.ofSize(len(paragraph.text))
 			sized.Paragraphs++
 			sized.Unwritten++
@@ -92,6 +92,17 @@ func paragraphsIn(markdown string, blocks []pmdoc.SourceBlock) []paragraph {
 		if (block.Type == "paragraph" || block.Type == "heading") && block.From >= 0 && block.To > block.From {
 			found = append(found, paragraph{text: markdown[block.From:block.To], from: block.From})
 		}
+	}
+	return found
+}
+
+func unwrittenParagraphs(markdown string, blocks []pmdoc.SourceBlock) []paragraph {
+	if blocks != nil {
+		return paragraphsIn(markdown, blocks)
+	}
+	var found []paragraph
+	for _, stretch := range blankLines.Split(markdown, -1) {
+		found = append(found, paragraph{text: strings.TrimSpace(stretch)})
 	}
 	return found
 }
