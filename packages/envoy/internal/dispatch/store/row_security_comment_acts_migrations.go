@@ -52,7 +52,7 @@ func contentBeforeCommentWritten() RowSecurityList {
 }
 
 func contentBeforeCommentActs() RowSecurityList {
-	return contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeCommentActs(leftThrough(RowSecurityClasses, "")))))
+	return contentLeftThrough(beforeCommentActs(RowSecurityClasses), "")
 }
 
 const commentActTablesHead = `-- 20270102002800_comment_act_tables.up.sql: what became of a comment is for who reads the comment.

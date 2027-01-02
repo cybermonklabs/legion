@@ -166,7 +166,6 @@ var RowSecurityClasses = RowSecurityList{
 	"workflow_run_reports":         {Class: RowSecurityProject, Parents: from{issueOf("issue_key")}, Surface: "relationships", Activated: true, KeyOrder: []string{"id"}, LockOrder: 850},
 
 	"agreements":                     {Class: RowSecurityOwned, Unfound: heldByForeignKey, Parents: from{projectAskOf("ask_id"), projectDocumentOf("artifact_id")}, Owner: `'person:' || t.login`, Unkeyed: true, KeyOrder: []string{"id"}, LockOrder: 2700, MeetsInOneRow: "a take-back locks the document before it deletes a person's rows, and a propagation runs in the write that holds that lock"},
-	"answer_agreements":              {Class: RowSecurityOwned, View: true},
 	"artifact_deletions":             {Class: RowSecurityOwned, Key: "subject_project", Parents: from{documentOf("artifact_id")}, Unkeyed: true},
 	"artifact_retirements":           {Class: RowSecurityOwned, Parents: from{documentOf("artifact_id")}, Unkeyed: true},
 	"artifact_reviews":               {Class: RowSecurityOwned, Unfound: heldByForeignKey, Parents: from{projectDocumentOf("artifact_id")}, Owner: actorOwner("actor"), Writer: true, WriterActor: "t.actor"},
@@ -198,7 +197,6 @@ var RowSecurityClasses = RowSecurityList{
 	"comment_watermarks":             {Class: RowSecurityProject, Parents: from{issueOf("issue_key"), documentOf("artifact_id")}, JudgedTriggers: map[string]string{"comment_watermarks_guard": "it returns the row as it is, or refuses the update"}, Unkeyed: true},
 	"commit_holds":                   {Class: RowSecurityOwned, Parents: from{repositoryOf}, Owner: deploymentOwned, Unkeyed: true},
 	"commit_pull_reads":              {Class: RowSecurityOwned, Parents: from{repositoryOf}, Owner: deploymentOwned, Unkeyed: true},
-	"decision_keeps":                 {Class: RowSecurityOwned, Unfound: heldByForeignKey, Parents: from{projectDocumentOf("artifact_id")}, Owner: `'person:' || t.kept_by`, Writer: true, Unkeyed: true, LockOrder: 2800, Leaving: "20270102034500_kept_decisions_leave_the_key_fill"},
 	"definitions":                    {Class: RowSecurityLink, EachTarget: true, Unfound: heldByForeignKey, Key: "subject_project", Parents: from{askOf("ask_id"), projectDocumentOf("artifact_id")}, Owner: `'person:' || t.person`, Writer: true, WriterActor: "jsonb_build_object('kind', 'user', 'id', t.person)", KeyOrder: []string{"id"}, LockOrder: 1000},
 	"delivery_changes":               {Class: RowSecurityLink, Parents: from{repositoryOf}, Owner: deploymentOwned, Targets: from{secondProjectOf(rowOf("delivery_pull_requests", `t.kind = 'pull_request' and lower(p.repo) = lower(t.repo) and `+numberNamed("number", "t.ref"))), secondProjectOf(rowOf("delivery_runs", `t.kind in ('run', 'run_job') and lower(p.repo) = lower(t.repo) and `+numberNamed("run_id", "t.ref")))}, Unkeyed: true},
 	"delivery_session_group_members": {Class: RowSecurityOwned, Parents: from{sessionOf("session_id")}, Owner: `'session:' || t.session_id`, Unkeyed: true},

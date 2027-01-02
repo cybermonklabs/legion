@@ -2718,6 +2718,9 @@ Do not roll Dispatch back past `legion-envoy-v102.3.0` (`42f3fd732fbc`), the rol
 
 - A build before `legion-envoy-v102.0.0` reads or writes columns of `events` that this version has removed.
 
+The migration `20270102062300_agreements_old_places_cut` removes the view `answer_agreements`, and the one after it the table `decision_keeps`.
+Where a stored agreement does not say who agreed, it fails with `decision_keeps and agreements differ for <n> decisions` and changes nothing: the warnings `decision_keeps <document>/<block>: no link and no event says who agreed` before it name the rows.
+
 Dispatch can start against a
 schema newer than its own, so an older server that starts is no proof that it is allowed. Some
 releases depend on no older server running at all: the one that adds each issue's repository (migration `0113`) holds every issue to
