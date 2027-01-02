@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/kepttriggers"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	"github.com/sjawhar/envoy/internal/dispatch/upkeep"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -95,7 +96,7 @@ func (p *dispatchProcess) coverage(t *testing.T) httpAnswer {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, p.url(upkeepCoveragePath), nil)
+	request, err := testcall.NewRequestWithContext(ctx, http.MethodGet, p.url(upkeepCoveragePath), nil)
 	if err != nil {
 		t.Fatalf("build the coverage request: %v", err)
 	}

@@ -14,6 +14,7 @@ import (
 	natsgo "github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenertest"
@@ -332,7 +333,7 @@ func trySend(t testing.TB, method, address string, credential func(*http.Request
 			return UnsubscribeAnswer{}, err
 		}
 	}
-	request, err := http.NewRequestWithContext(testwait.Context(t), method, address, bytes.NewReader(encoded))
+	request, err := testcall.NewRequestWithContext(testwait.Context(t), method, address, bytes.NewReader(encoded))
 	if err != nil {
 		return UnsubscribeAnswer{}, err
 	}

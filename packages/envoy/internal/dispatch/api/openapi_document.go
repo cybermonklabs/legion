@@ -263,7 +263,7 @@ func emitOpenAPIDocument(
 }
 
 func openAPIRoutes(version core.ApiVersion) []core.ApiRoute {
-	return requestkit.ServedAt(version, openAPITable())
+	return requestkit.ServedAt(version, requestkit.Announced(openAPITable()))
 }
 
 func openAPITable() []core.ApiRoute { return (&server{Server: &core.Server{}}).routes() }

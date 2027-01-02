@@ -13,7 +13,7 @@ import (
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
-		Method: http.MethodPut, Pattern: "/issues/{key}/decisions/{block_id}/state", Caller: routing.Caller{Kind: routing.CallerPersonApprove}, Versions: routing.OnlyV2,
+		Method: http.MethodPut, Pattern: "/issues/{key}/decisions/{block_id}/state", Caller: routing.Caller{Kind: routing.CallerPersonApprove}, Versions: routing.OnlyV2, Ended: routing.EndedV2,
 		Sight: routing.SightPath,
 		Description: "Record that the caller, a person, agrees with a decision as the text they read it at " +
 			"(the person and approve scopes): text_sha256 is the decision's own from GET " +

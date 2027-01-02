@@ -40,6 +40,7 @@ import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { expect, type Page } from "./test";
+import { testCall } from "./test-call";
 
 export const READER = "alice";
 
@@ -138,7 +139,11 @@ export async function writeHandoff(
       actor: PLANNER,
       body: JSON.stringify({ phase, schemaVersion: 1, summary: roundSummary(key, phase) }),
     }),
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    headers: {
+      ...testCall,
+      Authorization: `Bearer ${token}`,
+      "Content-Type": "application/json",
+    },
     method: "POST",
   });
   if (answer.status !== 201) {

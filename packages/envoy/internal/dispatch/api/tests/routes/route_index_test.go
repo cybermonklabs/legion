@@ -25,12 +25,12 @@ import (
 // registers, as GET /api/v1 or GET /api/v2 serves it, and no test hook. The server is composed with
 // no database and no test hook, mounted on a recording mux, and each index lists exactly the
 // patterns of its own version that the mux holds from the API's table, each once and with the
-// auth and the description of its composed route, byte for byte as the server's own GET answers
+// auth and the description of its composed route, and none of a route that has ended, byte for byte as the server's own GET answers
 // it; GET /api/v2 answers them all on one page.
 func TestWriteRouteIndexCarriesEveryRouteTheTableHas(t *testing.T) {
 	t.Parallel()
 	server := apptest.New(t, apptest.WithoutTestHooks())
-	composed := make(map[string]app.ComposedRoute, len(server.Composed))
+	composed, ended := make(map[string]app.ComposedRoute, len(server.Composed)), endedNames(server)
 	for _, route := range server.Composed {
 		composed[route.Key()] = route
 	}
@@ -101,7 +101,7 @@ func TestWriteRouteIndexCarriesEveryRouteTheTableHas(t *testing.T) {
 			registered := map[string]bool{}
 			for _, mount := range server.Mux.Mounts {
 				method, path, _ := strings.Cut(mount.Pattern, " ")
-				if mount.Row.Package == "" && (path == prefix || strings.HasPrefix(path, prefix+"/")) {
+				if mount.Row.Package == "" && !ended[mount.Pattern] && (path == prefix || strings.HasPrefix(path, prefix+"/")) {
 					registered[method+" "+path] = true
 				}
 			}

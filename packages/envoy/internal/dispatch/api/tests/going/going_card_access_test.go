@@ -27,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 )
 
 func TestShortCardDoesNotReplayRevokedCitations(t *testing.T) {
@@ -261,7 +262,7 @@ func TestShortCardWithdrawsMidAnswerAnItemItsModelWasGivenAndItsReaderLost(t *te
 		if _, err := apigoing.AppendGoingEventForTest(ctx, f.Database.Pool, c.run, going.Text(opening)); err != nil {
 			t.Fatal(err)
 		}
-		read, err := http.NewRequestWithContext(ctx, http.MethodGet, host.URL+"/api/v2/going-requests/"+c.run+"/stream", nil)
+		read, err := testcall.NewRequestWithContext(ctx, http.MethodGet, host.URL+"/api/v2/going-requests/"+c.run+"/stream", nil)
 		if err != nil {
 			t.Fatal(err)
 		}

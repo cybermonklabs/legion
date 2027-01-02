@@ -35,6 +35,7 @@ func V1Route(s *core.Server, declaration core.RouteDecl) core.ApiRoute {
 		Reread: declaration.Reread, AnswerHoldsSecret: declaration.AnswerHoldsSecret,
 		StatusChangeForm: declaration.StatusChangeForm,
 		AbsentFields:     declaration.AbsentFields, Freshness: declaration.Freshness, Deadline: declaration.Deadline,
+		Ended:       declaration.Ended,
 		GoingExempt: declaration.GoingExempt, Judge: declaration.Judge, ResultsScope: declaration.ResultsScope, DeploysScope: declaration.DeploysScope,
 		TargetsPathIssue: declaration.TargetsPathIssue, ProjectOf: core.ProjectPathOf(declaration.ProjectOf, declaration.Pattern),
 	}
@@ -94,7 +95,7 @@ func MountRow(row core.RouteRow) []core.ApiRoute {
 	if row.Versions != routing.OnlyV2 && row.Versions != routing.OnlyInternal {
 		mount(core.ApiV1, row.Method, core.VersionPrefix(core.ApiV1)+row.Pattern)
 	}
-	if row.Versions != routing.OnlyInternal {
+	if row.Versions != routing.OnlyV1 && row.Versions != routing.OnlyInternal {
 		mount(core.ApiV2, row.Method, core.VersionPrefix(core.ApiV2)+row.Pattern)
 	}
 	if row.Versions == routing.OnlyInternal || row.Internal.Stated() {
@@ -105,6 +106,11 @@ func MountRow(row core.RouteRow) []core.ApiRoute {
 
 func ServedAt(version core.ApiVersion, routes []core.ApiRoute) []core.ApiRoute {
 	return routesWhere(routes, func(route *core.ApiRoute) bool { return route.Version == version && !route.AtInternal() })
+}
+
+// Announced is the routes that the API names to its callers: those of routes that have not ended.
+func Announced(routes []core.ApiRoute) []core.ApiRoute {
+	return routesWhere(routes, func(route *core.ApiRoute) bool { return !route.HasEnded() })
 }
 
 // InternalAddressFaults names what is wrong with the routes under /api/internal: one that no program

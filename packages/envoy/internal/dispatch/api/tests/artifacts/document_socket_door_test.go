@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -177,7 +178,7 @@ func TestADocumentSocketRefusesEachCredentialItDoesNotAdmit(t *testing.T) {
 			return door.Presenting(t, caller, "a-token-the-broker-never-issued")
 		}, status: http.StatusUnauthorized, code: "BROKER_TOKEN_NOT_ACTIVE"},
 		{name: "a source whose bucket is empty", door: limitedDoor, headers: func(t *testing.T) http.Header {
-			spend, err := http.NewRequestWithContext(t.Context(), http.MethodGet, limited.Server.URL+"/api/v1/whoami", nil)
+			spend, err := testcall.NewRequestWithContext(t.Context(), http.MethodGet, limited.Server.URL+"/api/v1/whoami", nil)
 			if err != nil {
 				t.Fatalf("build the request that empties the bucket: %v", err)
 			}

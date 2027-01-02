@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -121,7 +122,7 @@ func TestAStreamedListingKeepsItsOwnEndPastTheWholeAnswerBound(t *testing.T) {
 		t.Run(listing.name+": a slow reader finishes past the whole-answer bound", func(t *testing.T) {
 			setIssueStreamBound(served, 10*time.Second)
 			server, _ := apitest.AnswerSocketServer(t, paced(0, listing.afterFlush), options)
-			request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+listing.path, nil)
+			request, err := testcall.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+listing.path, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -208,7 +209,7 @@ func TestAStreamedListingAnswersAnErrorBeforeItsFirstWriteAsAWholeAnswer(t *test
 		return errors.New("the listing's first read failed at its bound")
 	})
 	server, _ := apitest.AnswerSocketServer(t, handler, httpanswer.Options{Bounds: httpanswer.Bounds{Whole: listingAnswerWhole, Read: 300 * time.Millisecond}, Logger: logger})
-	request, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+"/api/v1/issues?project=PRE", nil)
+	request, err := testcall.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+"/api/v1/issues?project=PRE", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

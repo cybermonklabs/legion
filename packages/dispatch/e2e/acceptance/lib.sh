@@ -205,7 +205,7 @@ request() {
   [[ $# -lt 4 ]] || data=(-H 'Content-Type: application/json' --data-binary "$4")
   [[ $# -lt 5 ]] || run=(-H "Dispatch-Going-Run: $5")
   if answer="$(curl -sS --max-time "${max_time:-60}" -X "$2" -o "$work/body" -w '%{http_code} %{content_type}' \
-    "${auth[@]}" "${data[@]}" "${run[@]}" "$base$3" 2>"$work/curl" < <(bearer))"; then
+    -H 'X-Dispatch-Test-Call: 1' "${auth[@]}" "${data[@]}" "${run[@]}" "$base$3" 2>"$work/curl" < <(bearer))"; then
     status="${answer%% *}" content_type="${answer#* }"
   else
     status="curl failed: $(<"$work/curl")" content_type=""

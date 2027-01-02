@@ -22,6 +22,7 @@ type RouteRow struct {
 	Handler      http.HandlerFunc
 	VariesOnAsks bool
 	Versions     routing.Versions
+	Ended        routing.Ended
 	Internal     InternalAddress
 	Undecoded    bool
 
@@ -137,6 +138,15 @@ type ApiRoute struct {
 	SwitchReads   string        `json:"-" dispatch:"private"`
 	Ref           RouteRef      `json:"-" dispatch:"private"`
 	Hooks         routing.Hooks `json:"-" dispatch:"private"`
+}
+
+// HasEnded reports whether the route has ended at the version it is served at.
+func (route *ApiRoute) HasEnded() bool {
+	ends := routing.EndedV1
+	if route.Version == ApiV2 {
+		ends = routing.EndedV2
+	}
+	return route.Ended&ends != 0 && !route.AtInternal()
 }
 
 func (route ApiRoute) ShapeForAPI() RouteShape {

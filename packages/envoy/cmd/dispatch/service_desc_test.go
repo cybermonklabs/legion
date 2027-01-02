@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testport"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -53,7 +54,7 @@ func TestEveryAPIV2AnswerLinksTheDocumentOnce(t *testing.T) {
 		if body != "" {
 			reader = strings.NewReader(body)
 		}
-		req, err := http.NewRequestWithContext(t.Context(), method, serverURL+path, reader)
+		req, err := testcall.NewRequestWithContext(t.Context(), method, serverURL+path, reader)
 		if err != nil {
 			t.Fatal(err)
 		}

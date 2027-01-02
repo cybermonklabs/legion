@@ -1,0 +1,13 @@
+kind: Added
+body: |-
+  A route of Dispatch's API can end before its code is deleted: `Ended` on its declaration.
+  Dispatch then answers the route's address with `410` and the route to use instead, and no index or
+  OpenAPI document names it. Four routes have ended, each of which nobody called for a day.
+  Use `GET /api/v2/lenses` in place of `GET /api/v1/lenses`,
+  `POST /api/v2/agents/{session_id}/interrupts` in place of the same route of `/api/v1`, and
+  `PATCH /api/v2/me/marks` in place of `PUT /api/v2/issues/{key}/decisions/{block_id}/state`.
+  The route that records a pull request's attestation, which only the Legion daemon may call, stands
+  under `/api/internal` alone.
+time: 2027-01-02T07:00:00Z
+custom:
+    Issue: INFRA-10590

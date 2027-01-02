@@ -32,6 +32,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -46,7 +47,7 @@ const revokeWriterEvery = 200 * time.Millisecond
 var revokeClient = &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 
 func revokeSend(process *dispatchProcess, method, path, body string, header http.Header) (httpAnswer, error) {
-	request, err := http.NewRequest(method, process.url(path), strings.NewReader(body))
+	request, err := testcall.NewRequest(method, process.url(path), strings.NewReader(body))
 	if err != nil {
 		return httpAnswer{}, err
 	}

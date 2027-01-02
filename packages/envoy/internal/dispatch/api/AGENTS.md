@@ -190,4 +190,5 @@ A good first test sends one request for a hidden thing and one for a missing one
 
 A new field or filter breaks no caller that is there already.
 To rename or remove one, serve the new one beside the old, move the callers, and then take the old one away; that works without a new version of the API.
-When a route goes, its callers get `410` with the address to use instead: `packages/envoy/ARCHITECTURE.md`, "Remove a route only when nothing calls it", says how.
+To take a route away, end it first with `Ended` on its declaration: its callers get `410` with the address to use instead, while its tests still reach its handler.
+`packages/envoy/ARCHITECTURE.md`, "End a route only when nothing calls it", says how.

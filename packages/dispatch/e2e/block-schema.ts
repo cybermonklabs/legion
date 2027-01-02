@@ -10,6 +10,7 @@ import {
   pinnedTo,
 } from "./harness-processes";
 import { sql } from "./psql";
+import { testCall } from "./test-call";
 import { processHook } from "./witness/surfaces";
 
 export const ADDED_TYPE = "claim";
@@ -34,6 +35,7 @@ export const newerSchemaVersion = builtSchemaVersion + 1;
 export async function installedSchema(process?: DispatchProcess): Promise<BlockSchema> {
   const response = await fetch(new URL("/api/v2/schema", baseUrl), {
     headers: {
+      ...testCall,
       Authorization: `Bearer ${e2eAgentToken}`,
       ...(process === undefined ? {} : pinnedTo(process)),
     },

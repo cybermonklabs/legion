@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 	"github.com/sjawhar/envoy/internal/dispatch/files/filestest"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -152,7 +153,7 @@ func artifactMultipartKeyedEOFDeliveryOverHTTP(t *testing.T, mount string) {
 			testcleanup.Add(t, surface.Close)
 			send := func(key string) *httptest.ResponseRecorder {
 				signed := makeRequest(key, body)
-				r, err := http.NewRequestWithContext(t.Context(), http.MethodPost, surface.URL+target, bytes.NewReader(body))
+				r, err := testcall.NewRequestWithContext(t.Context(), http.MethodPost, surface.URL+target, bytes.NewReader(body))
 				if err != nil {
 					t.Fatal(err)
 				}

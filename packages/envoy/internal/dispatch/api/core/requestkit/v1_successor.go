@@ -46,7 +46,7 @@ func TakeSuccessorValues(stored http.Header) map[string][]string {
 
 func newSuccessorLink(route core.ApiRoute) *core.SuccessorLink {
 	next := route.Successor
-	if next.Method == "" {
+	if next.Method == "" || route.Ended&routing.EndedV2 != 0 {
 		return &core.SuccessorLink{Unfilled: "</api/v2>" + core.SuccessorRel}
 	}
 	carried := routing.PatternWildcards(route.Pattern)

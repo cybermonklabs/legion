@@ -778,6 +778,7 @@ _DISPATCH_TEST_PARTS = [
     ),
     dict(
         cases = [
+            "TestAnEndedRouteAnswersAProgramAsADeletedOne",
             "TestTheProductionBinaryHoldsNoHookPath",
             "TestTheProductionBuildRefusesTheTestReranker",
             "TestTheProductionBuildTakesEveryVariableOfTheLoadTestsCopy",
@@ -1438,6 +1439,7 @@ go_test(
         "//packages/envoy/internal/dispatch/subjectnames/subjectnamestest",
         "//packages/envoy/internal/dispatch/telemetry",
         "//packages/envoy/internal/dispatch/telemetry/telemetrytest",
+        "//packages/envoy/internal/dispatch/testcall",
         "//packages/envoy/internal/dispatch/testlimits",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/dispatch/text/logform",

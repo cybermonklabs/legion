@@ -18,11 +18,11 @@ const testHookExtension = "x-test-hook"
 
 // StampedOperations is each operation of composed that the document of version states, where version
 // is an OpenAPIFile's: a test hook is in the hooks' own document alone (0), at each version of the API
-// that serves it, and any other operation in its version's. composed is stamped (StampRoutes).
+// that serves it, and any other operation in its version's while it has not ended there. composed is stamped (StampRoutes).
 func StampedOperations(version int, composed []core.Route) []humaserve.StampedOperation {
 	var operations []humaserve.StampedOperation
 	for _, route := range composed {
-		if route.Binding == nil {
+		if route.Binding == nil || route.Route.HasEnded() {
 			continue
 		}
 		facts, document := route.Binding.Facts(), int(route.Route.Version)

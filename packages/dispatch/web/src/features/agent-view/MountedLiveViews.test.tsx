@@ -10,11 +10,11 @@ import {
 } from "bun:test";
 import type {
   Agent,
-  AgentInterruptResponse,
   AgentStreamFrame,
   MessageRead,
   UserAgentStates,
 } from "@legion/contracts";
+import type { AgentInterruptResponse } from "@legion/contracts/dispatch-api-v2";
 import { Dialog, DialogPopup } from "@legion/design/ui";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen, waitFor, within } from "@testing-library/react";

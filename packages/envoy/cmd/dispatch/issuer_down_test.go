@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -120,7 +121,7 @@ func TestAProcessStartedWhileTheSignInIssuerIsDownServesAgentTokensAndSignsInLat
 
 func bearerWhoami(t *testing.T, p *dispatchProcess, token string) (int, string) {
 	t.Helper()
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodGet, p.url("/api/v1/whoami"), nil)
+	request, err := testcall.NewRequestWithContext(testwait.Context(t), http.MethodGet, p.url("/api/v1/whoami"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -195,7 +196,7 @@ func signInThrough(t *testing.T, p *dispatchProcess, issuer *oidctest.Issuer) *h
 
 func browserGet(t *testing.T, target string, cookie *http.Cookie) *http.Response {
 	t.Helper()
-	request, err := http.NewRequest(http.MethodGet, target, nil)
+	request, err := testcall.NewRequest(http.MethodGet, target, nil)
 	if err != nil {
 		t.Fatalf("build %s: %v", target, err)
 	}

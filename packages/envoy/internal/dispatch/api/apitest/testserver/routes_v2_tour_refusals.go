@@ -62,6 +62,9 @@ func (contract *TourContract) HoldRefusalAnswer(t *testing.T, route core.ApiRout
 		(!strings.Contains(refusal.Error, "/api/v1/whoami") || strings.Contains(refusal.Error, apitest.BrokerTestSession)) {
 		t.Fatalf("refusal = %q, want a pointer to whoami without naming %s", refusal.Error, apitest.BrokerTestSession)
 	}
+	if route.HasEnded() {
+		return
+	}
 	status := strconv.Itoa(response.Code)
 	listed, _ := apitest.OpenAPIAt(contract.At(route.Pattern).Document, "paths", route.Pattern, strings.ToLower(route.Method))["x-refusal-codes"].(map[string]any)
 	if at, held := listed[refusal.Code]; !held || fmt.Sprint(at) != status {
@@ -73,6 +76,9 @@ func (contract *TourContract) HoldRefusalAnswer(t *testing.T, route core.ApiRout
 
 func (contract *TourContract) HoldStatusOrDefault(t *testing.T, route core.ApiRouteForTest, response *httptest.ResponseRecorder) {
 	t.Helper()
+	if route.HasEnded() {
+		return
+	}
 	contract = contract.At(route.Pattern)
 	method, status := strings.ToLower(route.Method), strconv.Itoa(response.Code)
 	operation := apitest.OpenAPIAt(contract.Document, "paths", route.Pattern, method)

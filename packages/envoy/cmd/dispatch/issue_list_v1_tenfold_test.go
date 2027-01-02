@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -426,7 +427,7 @@ func readV1List(t *testing.T, server *dispatchProcess, query, agent string) v1Li
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Second)
 	defer cancel()
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, server.url(strings.TrimSuffix("/api/v1/issues?"+query, "?")), nil)
+	request, err := testcall.NewRequestWithContext(ctx, http.MethodGet, server.url(strings.TrimSuffix("/api/v1/issues?"+query, "?")), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

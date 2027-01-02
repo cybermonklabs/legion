@@ -4,6 +4,7 @@ import * as api from "./api";
 import { launchFirefoxInMemory } from "./browser-profiles";
 import type { ConversationChoice } from "./conversation-option";
 import { type BlockSeed, resetDatabase, type SeededIds, stackBlockStates } from "./reset";
+import { markTestCalls } from "./test-call";
 import { signIn } from "./users";
 
 export type { BlockSeed, SeededIds } from "./reset";
@@ -72,6 +73,7 @@ export const test = base.extend<DispatchOptions & DispatchFixtures, DispatchWork
     { auto: true },
   ],
   context: async ({ context, conversation, signedIn, freshDatabase: _resetFirst }, use) => {
+    markTestCalls(context.request);
     if (signedIn !== false) {
       await signIn(context, signedIn, { conversation });
     }

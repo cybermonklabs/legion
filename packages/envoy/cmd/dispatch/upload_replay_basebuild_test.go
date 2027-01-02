@@ -18,6 +18,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/dispatch/testcall"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -198,7 +199,7 @@ func settledReplay(t *testing.T, ctx context.Context, p *dispatchProcess, databa
 
 func quiesceReplay(t *testing.T, p *dispatchProcess) httpAnswer {
 	t.Helper()
-	request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, p.url("/api/v1/artifacts/_test/quiesce"), nil)
+	request, err := testcall.NewRequestWithContext(testwait.Context(t), http.MethodPost, p.url("/api/v1/artifacts/_test/quiesce"), nil)
 	if err != nil {
 		t.Fatalf("build the quiesce request: %v", err)
 	}

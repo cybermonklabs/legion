@@ -931,7 +931,7 @@ test("trades once for 500 requests under a token that lives an hour, for the ses
   expect(lastLine(stderr)).toBe(exitLine(500, 1, 0));
 }, 30_000);
 
-test("sends a GET under /api/ with its method, path, query and end-to-end headers, the broker token and a new proof in place of the tool's, no Host or hop-by-hop header, and Accept-Encoding: identity", async () => {
+test("sends a GET under /api/ with its method, path, query and end-to-end headers, the broker token and a new proof in place of the tool's, no Host or hop-by-hop header, no mark of a test's own request, and Accept-Encoding: identity", async () => {
   useRowGuard(15_000);
   const broker = standInBroker({ kind: "token", seconds: 3600 });
   const dispatch = standInDispatch();
@@ -958,6 +958,7 @@ test("sends a GET under /api/ with its method, path, query and end-to-end header
       "Accept: application/json",
       "User-Agent: work-cost/1",
       "X-Tool-Header: kept",
+      "X-Dispatch-Test-Call: 1",
       'If-None-Match: "v0"',
       "",
       "",
@@ -999,6 +1000,7 @@ test("sends a GET under /api/ with its method, path, query and end-to-end header
     "proxy-authorization",
     "te",
     "trailer",
+    "x-dispatch-test-call",
   ]) {
     expect(headers[name], name).toBeUndefined();
   }

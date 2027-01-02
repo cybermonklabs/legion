@@ -4,6 +4,7 @@ import { devSignInError, devSignInPath, reusableSessionCookie } from "./api";
 import { type ConversationChoice, keepTodaysConversation } from "./conversation-option";
 import { harnessSignIn } from "./harness-signin";
 import { measured } from "./measure";
+import { markTestCalls } from "./test-call";
 import { verifiedPersonOf, verifiedSessionCookies } from "./verified-identity";
 
 export async function signIn(
@@ -11,6 +12,7 @@ export async function signIn(
   login: string,
   { conversation = "today" }: { conversation?: ConversationChoice } = {}
 ): Promise<void> {
+  markTestCalls(context.request);
   await measured("sign-in", async () => {
     if (harnessSignIn === "oidc") {
       await context.addCookies(await verifiedSessionCookies(verifiedPersonOf(login)));

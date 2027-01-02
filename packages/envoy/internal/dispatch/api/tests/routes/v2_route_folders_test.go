@@ -84,6 +84,20 @@ func TestEachNewV1RouteIsRefused(t *testing.T) {
 	}
 }
 
+// TestNoServedRouteAnswersForAnEndedV1Route holds for /api/v1 what TestEachEndedV2RouteNamesAServedSuccessor
+// holds for /api/v2. Where a served route matches the address of an ended one, as GET /widgets/{id} does
+// for GET /widgets/known, production answers from the served route and the testhooks build with a 410.
+func TestNoServedRouteAnswersForAnEndedV1Route(t *testing.T) {
+	t.Parallel()
+	for _, fault := range stillServed(listedRoutes(t, v1Ended), servedRoutes(t, "/api/v1")) {
+		t.Errorf("%s: %s", v1Ended.folder(), fault)
+	}
+	made := stillServed([]string{"GET /api/v1/widgets/known", "POST /api/v1/widgets/known"}, []string{"GET /api/v1/widgets/{id}"})
+	if want := []string{"GET /api/v1/widgets/known is still served, as GET /api/v1/widgets/{id}"}; !slices.Equal(made, want) {
+		t.Errorf("the faults of two made-up routes are %q, want %q", made, want)
+	}
+}
+
 // TestTheV2ListsRefuseEachFault gives the two lists made-up routes, each with one fault. A route that is in
 // neither has none.
 func TestTheV2ListsRefuseEachFault(t *testing.T) {
@@ -488,9 +502,20 @@ func plainText(expression ast.Expr) (string, bool) {
 	return "", false
 }
 
+func endedNames(server apptest.Server) map[string]bool {
+	ended := map[string]bool{}
+	for _, route := range server.Composed {
+		if route.Route.Route.HasEnded() {
+			ended[route.Key()] = true
+		}
+	}
+	return ended
+}
+
 func mountedRoutes(t *testing.T) []string {
 	t.Helper()
 	server := apptest.New(t, apptest.WithoutTestHooks())
+	ended := endedNames(server)
 	var names []string
 	for _, mount := range server.Mux.Mounts {
 		names = append(names, mount.Pattern)
@@ -498,6 +523,7 @@ func mountedRoutes(t *testing.T) []string {
 	for _, route := range server.Composed {
 		names = append(names, route.Key())
 	}
+	names = slices.DeleteFunc(names, func(name string) bool { return ended[name] })
 	for _, row := range routing.All() {
 		names = append(names, strings.TrimSpace(row.Method+" "+row.Pattern))
 	}

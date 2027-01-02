@@ -474,7 +474,7 @@ class Proof {
     turn: string,
     headers: Record<string, string>
   ): Promise<{ status: number; body: StopReply }> {
-    const response = await fetch(`${this.rig.dispatchUrl}/api/v1/agents/${session}/interrupts`, {
+    const response = await fetch(`${this.rig.dispatchUrl}/api/v2/agents/${session}/interrupts`, {
       body: JSON.stringify({ turn_id: turn }),
       headers: { "Content-Type": "application/json", ...headers },
       method: "POST",
