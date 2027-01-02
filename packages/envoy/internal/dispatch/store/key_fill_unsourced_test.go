@@ -3,17 +3,26 @@
 package store
 
 import (
+	"context"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/clock"
 )
 
 func openOldCatalog(t *testing.T) oldCatalog {
+	t.Helper()
+	return openOldCatalogBeforeFill(t, nil)
+}
+
+func openOldCatalogBeforeFill(t *testing.T, beforeFill func(*Store, []string)) oldCatalog {
 	t.Helper()
 	started := time.Now()
 	phase := func(name string) { t.Logf("FILL_FIXTURE_PHASE %s %s", name, time.Since(started)) }
@@ -29,10 +38,22 @@ func openOldCatalog(t *testing.T) oldCatalog {
 	changeRow(t, catalog.database, `update delivery_intents set post_kind = 'comment', post_id = (select id from comments order by id limit 1)`)
 	changeRow(t, catalog.database, `update word_questions set person = 'carol'`)
 	phase("special-rows")
+	if beforeFill != nil {
+		beforeFill(catalog.database, stamped)
+		phase("diagnostic-snapshot")
+	}
+	measureWaits := recordFillWaits(t, catalog.database)
 	if err := catalog.database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
 	}
 	phase("initial-fill")
+	measureWaits()
+	return describeOldCatalog(t, catalog.database, stamped, func(statement string) { changeRow(t, catalog.database, statement) })
+}
+
+func describeOldCatalog(t *testing.T, database *Store, stamped []string, disable func(string)) oldCatalog {
+	t.Helper()
+	catalog := oldCatalog{database: database, unkey: map[string]string{}}
 	for _, fill := range rowSecurityKeyFills() {
 		if !slices.Contains(stamped, fill.table) || slices.Contains(catalog.tables, fill.table) {
 			continue
@@ -43,10 +64,66 @@ func openOldCatalog(t *testing.T) oldCatalog {
 			catalog.unkey[fill.table] = `update public.` + fill.table + ` set ` + strings.Join(stripped, ` = null, `) + ` = null`
 		}
 		if guard := keyFillFixtureOf(keyFill{table: fill.table, progress: fill.table, over: fill.table}, 1).guard; guard != "" {
-			changeRow(t, catalog.database, `alter table public.`+fill.table+` disable trigger `+guard)
+			disable(`alter table public.` + fill.table + ` disable trigger ` + guard)
 		}
 	}
 	return catalog
+}
+
+func oldCatalogState(t *testing.T, q Queryer) map[string]string {
+	t.Helper()
+	ctx := t.Context()
+	rows, err := q.Query(ctx, `select n.nspname::text, c.relname::text, c.relkind::text
+		from pg_class c join pg_namespace n on n.oid = c.relnamespace
+		where n.nspname = 'public' and c.relkind in ('r', 'p', 'm', 'S')
+		order by n.nspname, c.relname`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type relation struct{ Schema, Name, Kind string }
+	relations, err := pgx.CollectRows(rows, pgx.RowToStructByPos[relation])
+	if err != nil || len(relations) == 0 {
+		t.Fatalf("read the old catalog relation inventory: %d relations, %v", len(relations), err)
+	}
+	state := make(map[string]string, len(relations)+1)
+	for _, item := range relations {
+		name := pgx.Identifier{item.Schema, item.Name}.Sanitize()
+		from := name
+		if item.Kind == "r" || item.Kind == "p" {
+			from = "only " + name
+		}
+		var value string
+		if err := q.QueryRow(ctx, `select coalesce(jsonb_agg(value order by value), '[]'::jsonb)::text
+			from (select to_jsonb(t) as value from `+from+` t) snapshot`).Scan(&value); err != nil {
+			t.Fatalf("snapshot %s: %v", name, err)
+		}
+		state[name] = value
+	}
+	var triggers string
+	if err := q.QueryRow(ctx, `select coalesce(jsonb_agg(jsonb_build_array(
+			c.relname, g.tgname, g.tgenabled, pg_get_triggerdef(g.oid)) order by c.relname, g.tgname), '[]'::jsonb)::text
+		from pg_trigger g join pg_class c on c.oid = g.tgrelid join pg_namespace n on n.oid = c.relnamespace
+		where n.nspname = 'public'`).Scan(&triggers); err != nil {
+		t.Fatalf("snapshot public trigger definitions and state: %v", err)
+	}
+	state["trigger state"] = triggers
+	return state
+}
+
+func changedOldCatalogState(before, after map[string]string) []string {
+	var changed []string
+	for name, want := range before {
+		if got, ok := after[name]; !ok || got != want {
+			changed = append(changed, name)
+		}
+	}
+	for name := range after {
+		if _, ok := before[name]; !ok {
+			changed = append(changed, name)
+		}
+	}
+	slices.Sort(changed)
+	return changed
 }
 
 func (c oldCatalog) names(t *testing.T, name string, edge RowSecurityParent) (found bool) {
@@ -125,15 +202,55 @@ func TestNoRowIsClosedWhileItsSourceIsThere(t *testing.T) {
 // does, and then fills all tables.
 func TestTheWholeFillFindsTheSourceOfEveryOldRow(t *testing.T) {
 	t.Parallel()
-	catalog := openOldCatalog(t)
+	var withoutInitialFill map[string]string
+	catalog := openOldCatalogBeforeFill(t, func(database *Store, stamped []string) {
+		if err := rolledBack(t, database.Pool, func(tx pgx.Tx) error {
+			trial := describeOldCatalog(t, database, stamped, func(statement string) {
+				if _, err := tx.Exec(t.Context(), statement); err != nil {
+					t.Fatalf("disable the trial fixture guard: %v", err)
+				}
+			})
+			if err := inReplicaRole(t.Context(), tx, append(trial.takeEveryKey(), `delete from public.key_fills`)...); err != nil {
+				return err
+			}
+			withoutInitialFill = oldCatalogState(t, tx)
+			changed, err := tx.Exec(t.Context(), `update public.word_questions set person = 'dave' where person = 'carol'`)
+			if err != nil || changed.RowsAffected() != 1 {
+				t.Fatalf("plant one changed word question: %d rows, %v", changed.RowsAffected(), err)
+			}
+			if changed := changedOldCatalogState(withoutInitialFill, oldCatalogState(t, tx)); !slices.Contains(changed, `"public"."word_questions"`) {
+				t.Fatalf("the state comparison missed its planted word question, changed entries: %v", changed)
+			}
+			t.Log("OLD_CATALOG_CONTROL detected word_questions")
+			return nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+	})
+	resetStarted := time.Now()
 	if err := pgx.BeginFunc(t.Context(), catalog.database.Pool, func(tx pgx.Tx) error {
 		return inReplicaRole(t.Context(), tx, append(catalog.takeEveryKey(), `delete from public.key_fills`)...)
 	}); err != nil {
 		t.Fatal(err)
 	}
+	t.Logf("OLD_CATALOG_REFILL_PHASE reset %s", time.Since(resetStarted))
+	if err := rolledBack(t, catalog.database.Pool, func(tx pgx.Tx) error {
+		withInitialFill := oldCatalogState(t, tx)
+		changed := changedOldCatalogState(withoutInitialFill, withInitialFill)
+		t.Logf("OLD_CATALOG_COMPARISON entries=%d changed=%v", len(withInitialFill), changed)
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	refillStarted := time.Now()
+	measureRefillWaits := recordFillWaits(t, catalog.database)
 	if err := catalog.database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
 	}
+	measureRefillWaits()
+	t.Logf("OLD_CATALOG_REFILL_PHASE fill %s", time.Since(refillStarted))
+	checksStarted := time.Now()
+	defer func() { t.Logf("OLD_CATALOG_REFILL_PHASE checks %s", time.Since(checksStarted)) }()
 	requireRowSecurityExpectedKeys(t, catalog.database, catalog.tables)
 	for _, name := range catalog.tables {
 		if rows := catalog.read(t, catalog.database.Pool, name); rows.closed || !rows.complete {
@@ -376,5 +493,43 @@ func TestTheKeyFillCountsTheRowsWithoutTheirSourceAndNoneThatTookTheirMark(t *te
 	var took bool
 	if err := database.Pool.QueryRow(t.Context(), `select $2 = any(target_project_keys) from message_deliveries where message_id = $1`, reviewed, NobodyTarget).Scan(&took); err != nil || !took {
 		t.Errorf("the delivery took the mark of its message: %t (%v), want true, or the count of 0 says nothing", took, err)
+	}
+}
+
+type fillWaitProbe struct {
+	clock.Clock
+	mu           sync.Mutex
+	polls, other int
+	poll, wait   time.Duration
+}
+
+func (probe *fillWaitProbe) Sleep(ctx context.Context, duration time.Duration) error {
+	began := time.Now()
+	err := probe.Clock.Sleep(ctx, duration)
+	elapsed := time.Since(began)
+	probe.mu.Lock()
+	defer probe.mu.Unlock()
+	if duration == keyFillXidPoll {
+		probe.polls++
+		probe.poll += elapsed
+	} else {
+		probe.other++
+		probe.wait += elapsed
+	}
+	return err
+}
+
+func recordFillWaits(t *testing.T, database *Store) func() {
+	t.Helper()
+	previous := database.locking.Clock
+	probe := &fillWaitProbe{Clock: database.clk()}
+	database.locking.Clock = probe
+	began := time.Now()
+	return func() {
+		database.locking.Clock = previous
+		probe.mu.Lock()
+		defer probe.mu.Unlock()
+		t.Logf("FILL_WAITS wall=%s xid_polls=%d xid_wait=%s other_waits=%d other_time=%s",
+			time.Since(began), probe.polls, probe.poll, probe.other, probe.wait)
 	}
 }
