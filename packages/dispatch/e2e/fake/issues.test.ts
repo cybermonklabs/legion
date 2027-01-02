@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import type { IssueAskRow, IssueSummary } from "@legion/contracts";
+import type { MarkV2 } from "@legion/contracts/dispatch-api-v2";
 import type { Result } from "../../web/src/api/paths";
 import type { Endpoint } from "./endpoint";
 import { issueEndpoints } from "./endpoints/issues";
@@ -71,7 +72,7 @@ function mark(running: Fake, key: string, fields: object, login?: string) {
   return call(running, "PATCH", MARKS, { body: { items }, login });
 }
 
-function issueMark(key: string, fields: object) {
+function issueMark(key: string, fields: Partial<MarkV2>): MarkV2 {
   const unmarked = { last_read_seq: 0, pinned: false, pinned_items: [], seq: 0 };
   return { ...unmarked, ...fields, id: key, kind: "issue" };
 }
@@ -79,7 +80,7 @@ function issueMark(key: string, fields: object) {
 async function issueMarks(running: Fake, login?: string) {
   const read = await call(running, "GET", `${MARKS}?kind=issue&limit=200&offset=0`, { login });
   expect(read.status).toBe(200);
-  return (read.body as Result<"/api/v2/me/marks", "get">).items;
+  return (read.body as Result<"/api/v2/me/marks", "get">).items ?? [];
 }
 
 function documentMark(running: Fake, id: string, login?: string) {
@@ -96,6 +97,21 @@ const documentMarks = (...items: readonly object[]) => ({
 });
 
 const written = { body: { updated: 1 }, status: 200 };
+
+function problem(code: string, error: string, status: 400 | 409, members: object = {}) {
+  return {
+    body: {
+      code,
+      detail: error,
+      error,
+      status,
+      title: status === 400 ? "Bad Request" : "Conflict",
+      type: `https://cybermonklabs.github.io/legion/dispatch/reference/problems/#${code.toLowerCase()}`,
+      ...members,
+    },
+    status,
+  };
+}
 
 function patchIssue(running: Fake, key: string, body: unknown) {
   return call(running, "PATCH", `/api/v1/issues/${key}`, { body });
@@ -291,7 +307,7 @@ test("GET /api/v2/me/marks answers no issue mark before the person marks any iss
 
 test("a mark PATCH on an issue is read back by GET /api/v2/me/marks, and each member left out keeps its value", async () => {
   const { running } = shell();
-  const pins = (id: string) => [{ id, kind: "comment" }];
+  const pins = (id: string): MarkV2["pinned_items"] => [{ id, kind: "comment" }];
 
   const other = await mark(running, "CORE-9", { pinned_items: pins("row-1") });
   const first = await mark(running, "CORE-12", { last_read_seq: 3 });
@@ -331,7 +347,7 @@ test("the list of issue marks is answered by pages, with the whole count on each
   const page = async (query: string) => {
     const { body } = await call(running, "GET", `${MARKS}?kind=issue&${query}`);
     const { items, limit, offset, total } = body as Result<"/api/v2/me/marks", "get">;
-    return { ids: items.map(({ id }) => id), limit, offset, total };
+    return { ids: items?.map(({ id }) => id), limit, offset, total };
   };
 
   expect(await page("limit=2&offset=0")).toEqual({
@@ -382,17 +398,12 @@ test("a mark PATCH is refused as Dispatch refuses it: a last_read_seq out of ran
   const state = await issueMarks(running);
 
   const range = "last_read_seq must be from 0 to 2147483647";
-  expect(negative).toEqual({ body: { code: "INVALID_STATE", error: range }, status: 400 });
-  expect(past).toEqual({ body: { code: "INVALID_STATE", error: range }, status: 400 });
+  expect(negative).toEqual(problem("INVALID_STATE", range, 400));
+  expect(past).toEqual(problem("INVALID_STATE", range, 400));
   const held = issueMark("CORE-12", { seq: 5 });
-  expect(stale).toEqual({
-    body: {
-      code: "PRECONDITION_FAILED",
-      error: "user state was updated by another write",
-      state: held,
-    },
-    status: 409,
-  });
+  expect(stale).toEqual(
+    problem("PRECONDITION_FAILED", "user state was updated by another write", 409, { state: held })
+  );
   expect(lower).toEqual(stale);
   expect(unknown.status).toBe(501);
   expect(member.status).toBe(501);
@@ -1407,10 +1418,9 @@ test("the Spec tab's reads refuse as Dispatch refuses a version and a view", asy
   const version = "read_version must be a whole number from 0 to 2147483647";
 
   for (const read_version of [undefined, null, -1, 2_147_483_648]) {
-    expect(await markDocument(running, spec, { read_version })).toEqual({
-      body: { code: "INVALID_STATE", error: version },
-      status: 400,
-    });
+    expect(await markDocument(running, spec, { read_version })).toEqual(
+      problem("INVALID_STATE", version, 400)
+    );
   }
   for (const view of ["view=all", "view=spec-marks&view=spec-marks"]) {
     expect(await call(running, "GET", `/api/v1/issues/${key}/decisions?${view}`)).toEqual({

@@ -28,6 +28,7 @@ import {
   readDocument,
 } from "./contract";
 import {
+  type Answer,
   type Ask,
   type Endpoint,
   isJsonObject,
@@ -159,6 +160,15 @@ function refusalFor(
     headers: { "content-type": "application/problem+json" },
     status,
   };
+}
+
+function answerOf(method: string, path: string, answer: Answer): Sending {
+  if (answer.status < 400 || !isJsonObject(answer.body)) return answer;
+  const { code, error, ...members } = answer.body;
+  if (typeof code !== "string" || typeof error !== "string") return answer;
+  const refused = refusalFor(method, path, code, error, answer.status);
+  const body = { ...(refused.body as object), ...members };
+  return withHeaders({ ...refused, body }, answer.headers ?? {});
 }
 
 function parsesAsJson(body: Buffer): boolean {
@@ -763,7 +773,7 @@ export function startFake(options: FakeOptions): Fake {
           return responseOf(request, written(own));
         }
         landed = !Object.hasOwn(SAFE_METHODS, request.method) && answer.status < 300;
-        return keep(answer);
+        return keep(answerOf(request.method, path, answer));
       } finally {
         write?.settle(kept, landed);
       }

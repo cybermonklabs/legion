@@ -153,7 +153,7 @@ async function withTree(
     if (path !== "/api/v2/issues/{key}/tree") throw new ApiError(404, { code: "NOT_FOUND" });
     return conversationPage(nodes);
   }) as never);
-  const mark = answerThreadReads().mockResolvedValue(undefined);
+  const mark = answerThreadReads().mockResolvedValue({ updated: 1 });
   const viewport = installIntersectionObserver();
   const view = render(
     <MemoryRouter>

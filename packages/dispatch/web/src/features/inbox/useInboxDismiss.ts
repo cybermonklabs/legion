@@ -241,10 +241,6 @@ export function useInboxDismiss({
   const inboxKey = inboxThreadsQuery().queryKey;
   const dismissedKey = dismissedThreadsQuery().queryKey;
   const countKey = myInboxCountQuery().queryKey;
-  const readAgain = () => {
-    void queryClient.invalidateQueries({ queryKey: myRepliesKey });
-    void queryClient.invalidateQueries({ queryKey: userAgentStateQuery().queryKey });
-  };
 
   const live = (rows: readonly string[], out: boolean) => {
     setPending((current) => {

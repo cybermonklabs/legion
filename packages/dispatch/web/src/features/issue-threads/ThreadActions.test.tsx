@@ -527,13 +527,7 @@ const paneFocus = () => {
   };
 };
 
-const pinWrites = () =>
-  spyOn(api, "putIssueState").mockImplementation(async (_key, state) => ({
-    dismissed: state.dismissed ?? null,
-    last_read_seq: 0,
-    pinned: false,
-    seq: state.seq ?? 0,
-  }));
+const pinWrites = () => spyOn(api, "putIssueState").mockResolvedValue({ updated: 1 });
 
 test("Enter on an Accept that is refused leaves the focus in the thread, and a second Enter decides nothing", async () => {
   const user = userEvent.setup();
