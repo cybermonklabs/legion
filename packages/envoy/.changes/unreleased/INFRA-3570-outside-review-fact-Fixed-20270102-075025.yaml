@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  A review from outside Legion's apps on a pull request attributed to an issue now becomes that issue's review fact.
+  Before, Dispatch dropped every such review,
+  because the review's own envelope did not carry GitHub's ids of the pull request and the repository.
+  The envelope now carries those ids, the pull request's updated_at, and the author's id and type.
+  Dispatch takes the review's text from the envelope's payload.
+  Where the listener cut a long text, the fact keeps the first part and marks it as cut (body_truncated).
+time: 2027-01-02T07:50:25Z
+custom:
+  Issue: INFRA-3570

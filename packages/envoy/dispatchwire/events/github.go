@@ -34,7 +34,9 @@ const GitHubReviewSubmittedEvent = "issue.github_review_submitted"
 // GitHubReviewIntakeActor identifies the system writer of submitted review events.
 const GitHubReviewIntakeActor = "delivery-github-review"
 
-// GitHubReviewSubmitted holds the submitted review and the pull request's observed heads.
+// GitHubReviewSubmitted holds the submitted review and the pull request's observed heads. Body is
+// the review's text as the listener's envelope of the review carries it: where BodyTruncated, only
+// its first part, and the rest is on GitHub.
 type GitHubReviewSubmitted struct {
 	Repo           string     `json:"repo"`
 	Number         int        `json:"number"`
@@ -49,6 +51,7 @@ type GitHubReviewSubmitted struct {
 	AuthorType     string     `json:"author_type,omitempty"`
 	State          string     `json:"state"`
 	Body           string     `json:"body,omitempty"`
+	BodyTruncated  bool       `json:"body_truncated,omitempty"`
 	ScopedRead     bool       `json:"scoped_read,omitempty"`
 	ReviewedCommit string     `json:"reviewed_commit"`
 	WebhookHead    string     `json:"webhook_head"`

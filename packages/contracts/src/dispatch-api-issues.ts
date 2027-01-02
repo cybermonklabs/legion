@@ -327,6 +327,7 @@ export const IssueGitHubReviewSubmittedEventPayloadSchema = /* @__PURE__ */ lazy
       author_type: z.string().optional(),
       state: z.enum(["APPROVED", "CHANGES_REQUESTED", "COMMENTED"]),
       body: z.string().optional(),
+      body_truncated: z.literal(true).optional(),
       scoped_read: z.literal(true).optional(),
       reviewed_commit: z.string(),
       webhook_head: z.string(),

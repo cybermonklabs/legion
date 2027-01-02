@@ -43,11 +43,18 @@ func (in *Intake) recordReviewNotice(ctx context.Context, envelope *contracts.En
 		review.ID <= 0 || pull.ID <= 0 || repository.ID <= 0 || pull.Number <= 0 || pull.Number > math.MaxInt32 {
 		return nil
 	}
+	var text struct {
+		Body      string `json:"body"`
+		Truncated string `json:"body_truncated"`
+	}
+	if err := json.Unmarshal([]byte(envelope.Payload), &text); err != nil {
+		return fmt.Errorf("%w: %w", errMalformedPayload, err)
+	}
 	fact := wireevents.GitHubReviewSubmitted{Repo: repository.FullName, Number: int(pull.Number), RepositoryID: repository.ID,
 		PullID: pull.ID, ReviewID: review.ID, ReviewNodeID: review.NodeID, Author: review.User.Login, AuthorID: review.User.ID,
-		AuthorNodeID: review.User.NodeID, AuthorType: review.User.Type, State: state, Body: review.Body,
-		ReviewedCommit: review.CommitID, WebhookHead: pull.Head.SHA, WebhookHeadAt: pull.UpdatedAt,
-		SubmittedAt: review.SubmittedAt.UTC(), DeliveryID: envelope.SourceEventID}
+		AuthorNodeID: review.User.NodeID, AuthorType: review.User.Type, State: state, Body: text.Body,
+		BodyTruncated: text.Truncated == "true", ReviewedCommit: review.CommitID, WebhookHead: pull.Head.SHA,
+		WebhookHeadAt: pull.UpdatedAt, SubmittedAt: review.SubmittedAt.UTC(), DeliveryID: envelope.SourceEventID}
 	if !fact.ValidSubmission() {
 		return nil
 	}

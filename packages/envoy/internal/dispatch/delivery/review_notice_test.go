@@ -251,6 +251,117 @@ func TestAttributedReviewFromOutsideAppStoresAnIssueFact(t *testing.T) {
 	}
 }
 
+// TestALongOutsideReviewStoresItsCutTextAndTheMark sends a review whose text is as long as GitHub
+// lets a review be, longer than the listener keeps on the review's own envelope. The intake still
+// stores one fact of it: its private text is the first part the envelope carries, a prefix of the
+// review's text, and the fact says that the text is cut, which the read of its issue event returns.
+func TestALongOutsideReviewStoresItsCutTextAndTheMark(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	const issue = "LEGION-17"
+	const head = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+	if _, err := pool.Exec(ctx, `
+		insert into projects (key, name, default_assignee, default_repo)
+		values ('LEGION', 'Legion', 'alice', 'acme/widgets') on conflict do nothing;
+		insert into project_repository_ids (project, repo, repository_id) values ('LEGION', 'acme/widgets', 800);
+		insert into issues (key, project_key, number, title, status, created_by, rank)
+		values ('LEGION-17', 'LEGION', 17, 'An issue', 'todo', '{"kind":"system","id":"test"}', 'long-review');
+		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key,
+			attribution_source, attribution_complete, pull_repository_id, pull_request_id, verified_head_repository,
+			event_at, verified_repository_head_sha, verified_repository_event_at,
+			verified_repository_pull_repository_id, verified_repository_pull_request_id)
+		values ('acme/widgets', 7, 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', 'legion/LEGION-17', 'main', 'open', 'LEGION-17',
+			'branch', true, 800, 900, 'acme/widgets', now(), 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb', now(), 800, 900)`); err != nil {
+		t.Fatal(err)
+	}
+	in := &Intake{pool: pool, events: events.NewBroker(), attributor: NewAttributor(), heldDurable: heldDurable{tuning: tuningFor(t)}}
+	publisher := &capturedReviewWebhooks{}
+	const secret = "test-webhook-secret"
+	handler := webhook.GitHubHandler(secret, "", "", publisher, nil, bodybudget.NewBodyBudget(bodybudget.DefaultBodyBudget, nil), webhook.WithBodies(true))
+	const gitHubMaxReviewRunes = 65536
+	text := strings.Repeat("Use the returned error in each caller. ", gitHubMaxReviewRunes/39+1)[:gitHubMaxReviewRunes]
+	value := windowReviewBody(7, 801, "octocat", "commented", head, head, "2026-09-03T12:03:00Z")
+	value["repository"].(map[string]any)["id"] = 800
+	value["pull_request"].(map[string]any)["id"] = 900
+	value["review"].(map[string]any)["body"] = text
+	raw, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mac := hmac.New(sha256.New, []byte(secret))
+	mac.Write(raw)
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/webhook/github", bytes.NewReader(raw))
+	req.Header.Set("X-GitHub-Event", "pull_request_review")
+	req.Header.Set("X-GitHub-Delivery", "long-review-801")
+	req.Header.Set("X-Hub-Signature-256", "sha256="+hex.EncodeToString(mac.Sum(nil)))
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, req)
+	if response.Code != http.StatusOK || len(publisher.reviews) != 1 {
+		t.Fatalf("the long review's webhook returned %d and published %d review envelopes, want 200 and one", response.Code, len(publisher.reviews))
+	}
+	fence, err := duty.AdvanceGeneration(ctx, pool, "test-long-review-intake")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fenced, cancel := duty.WithFence(ctx, fence)
+	defer cancel()
+	envelope, err := json.Marshal(publisher.reviews[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, incoming, admitted := intakeKey(&nats.Msg{Subject: publisher.reviews[0].Topic, Data: envelope}, nil, nil)
+	if !admitted {
+		t.Fatalf("the intake does not take the review's envelope on %s", publisher.reviews[0].Topic)
+	}
+	if _, failures := in.route(fenced, nil, incoming); len(failures) != 0 {
+		t.Fatalf("the long review's intake failed: %+v", failures)
+	}
+	var stored wireevents.GitHubReviewSubmitted
+	if err := pool.QueryRow(ctx, `select review from github_review_intake where review_id = 801`).Scan(&stored); err != nil {
+		t.Fatalf("read the long review's intake row: %v", err)
+	}
+	if !stored.BodyTruncated || stored.Body == "" || len(stored.Body) >= len(text) || !strings.HasPrefix(text, stored.Body) {
+		t.Fatalf("the intake stored %d of the review's %d bytes of text, cut %t; want a first part of it, marked cut",
+			len(stored.Body), len(text), stored.BodyTruncated)
+	}
+	rows, err := pool.Query(ctx, `select id, seq, created_at, actor, payload from events where issue_key = $1 and type = $2`,
+		issue, wireevents.GitHubReviewSubmittedEvent)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var facts []model.Event
+	for rows.Next() {
+		event := model.Event{IssueKey: new(issue), Project: "LEGION", Type: wireevents.GitHubReviewSubmittedEvent}
+		var payload json.RawMessage
+		if err := rows.Scan(&event.ID, &event.Seq, &event.CreatedAt, &event.Actor, &payload); err != nil {
+			t.Fatal(err)
+		}
+		if event.Payload, err = model.DecodeEventPayload(event.Type, payload); err != nil {
+			t.Fatal(err)
+		}
+		facts = append(facts, event)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(facts) != 1 {
+		t.Fatalf("the long review stored %d issue facts, want one", len(facts))
+	}
+	read, err := ReadIssueReview(ctx, pool, issue, facts[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	review, err := model.GitHubReviewSubmitted.Payload(read)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if review.ReviewID != 801 || review.Body != stored.Body || !review.BodyTruncated || !review.ScopedRead {
+		t.Fatalf("the read of the long review's fact gives review %d with %d bytes of text, cut %t, scoped %t; want review 801 with the stored first part, marked cut",
+			review.ReviewID, len(review.Body), review.BodyTruncated, review.ScopedRead)
+	}
+}
+
 type capturedReviewWebhooks struct{ reviews []contracts.Envelope }
 
 func (p *capturedReviewWebhooks) PublishEachWithin(_ context.Context, item contracts.Envelope, published func(string, bool, bool)) error {
