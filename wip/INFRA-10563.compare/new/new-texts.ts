@@ -1,0 +1,56 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import {
+  deepDocument,
+  lazyDocument,
+  mixedDocument,
+  mutate,
+  type Text,
+} from "../../../../../proof-editor/scripts/markdown-texts.ts";
+import { parseScriptArgs } from "./args.ts";
+import { lines } from "./lines.ts";
+
+const longestChanged = 6000;
+
+export function seedOf(files: readonly string[]): number {
+  const digest = createHash("sha256");
+  for (const file of files) {
+    const content = readFileSync(file);
+    digest.update(`${content.length}\n`).update(content);
+  }
+  return digest.digest().readUInt32BE(0);
+}
+
+export function* newTexts(seed: number, count: number, corpus: readonly Text[]): Generator<Text> {
+  const changeable = corpus.filter(({ md }) => md.length < longestChanged);
+  for (let index = 0; index < count; index++) {
+    const own = (seed + index) >>> 0;
+    const share = index % 10;
+    if (share === 8) yield { id: `deep:${own}`, md: deepDocument(own) };
+    else if (share === 9) yield { id: `lazy:${own}`, md: lazyDocument(own) };
+    else if (share % 2 === 0 || changeable.length === 0) {
+      yield { id: `mixed:${own}`, md: mixedDocument(own) };
+    } else yield mutate(own, changeable);
+  }
+}
+
+if (import.meta.main) {
+  const usage = "usage: bun new-texts.ts --count <count> [--seed-of <file>]... <corpus.jsonl>";
+  const { positionals, values } = parseScriptArgs(usage, {
+    options: {
+      count: { type: "string" },
+      "seed-of": { type: "string", multiple: true, default: [] },
+    },
+    allowPositionals: true,
+  });
+  const count = Number(values.count);
+  const [corpus, ...more] = positionals;
+  if (!corpus || more.length > 0 || !Number.isInteger(count) || count < 1) {
+    console.error(usage);
+    process.exit(2);
+  }
+  const texts = [...lines(corpus)].map((line) => JSON.parse(line) as Text);
+  for (const text of newTexts(seedOf(values["seed-of"]), count, texts)) {
+    console.log(JSON.stringify(text));
+  }
+}
