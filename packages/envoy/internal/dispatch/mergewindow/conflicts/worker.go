@@ -188,6 +188,8 @@ type cacheEntry struct {
 }
 
 type handler struct {
+	prefetchFixtureBlobs bool
+
 	gitDir, origin string
 	gitSpace       func() error
 	subBatches     int
@@ -233,6 +235,11 @@ func NewHandler(gitDir, origin string, parallel int, options ...Option) http.Han
 
 // An Option changes a handler that NewHandler or NewDiskGuardedHandler makes.
 type Option func(*handler)
+
+// PrefetchFixtureBlobs requests small blobs up front from a local test origin.
+func PrefetchFixtureBlobs(h *handler) {
+	h.prefetchFixtureBlobs = strings.HasPrefix(h.origin, "file://")
+}
 
 // SubBatches has the handler split a request's conflict questions into at most n sub-batches
 // instead of one per comparison slot. Each sub-batch holds one slot and starts its own git

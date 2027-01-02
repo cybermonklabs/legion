@@ -89,12 +89,16 @@ func (r *issueResults) readable(issue string) {
 func newVerdictRig(t *testing.T) *verdictRig {
 	t.Helper()
 	requireDatabaseInCI(t)
-	return newVerdictRigOn(t, storetest.Open(t))
+	var options []mergewindowtest.Option
+	if strings.HasPrefix(t.Name(), "TestMergeWindowVerdictForEveryPullRequest/") {
+		options = append(options, mergewindowtest.WithConflictWorkerOptions(conflicts.PrefetchFixtureBlobs))
+	}
+	return newVerdictRigOn(t, storetest.Open(t), options...)
 }
 
-func newVerdictRigOn(t *testing.T, database *store.Store) *verdictRig {
+func newVerdictRigOn(t *testing.T, database *store.Store, options ...mergewindowtest.Option) *verdictRig {
 	t.Helper()
-	h := mergewindowtest.NewHarness(t, database)
+	h := mergewindowtest.NewHarness(t, database, options...)
 	r := &verdictRig{h: h, store: mergebotstore.New(h.Store.Pool), results: &issueResults{failing: map[string]bool{}, rejected: map[string]bool{}}, base: h.Origin.SHA("main")}
 	bot := &mergebot.Bot{Modes: mergebot.Modes{mergewindowtest.Repo: mergebot.ModeStage}, Stagings: r.store, Results: r.results.at}
 	h.Evaluator.Bot = mergebot.View{Bot: bot, Store: r.store}

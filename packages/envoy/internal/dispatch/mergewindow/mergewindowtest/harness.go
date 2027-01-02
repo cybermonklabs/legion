@@ -714,6 +714,7 @@ type Harness struct {
 	heads         map[int]*headRow
 	reviews       int
 	approvalCheck mergewindow.ApprovalCheck
+	workerOptions []conflicts.Option
 	Counter       *githubtest.Counter
 	reader        cievents.Reader
 	readsOnClock  bool
@@ -723,6 +724,11 @@ type Harness struct {
 
 // Option configures a Harness NewHarness builds.
 type Option func(*Harness)
+
+// WithConflictWorkerOptions configures the real worker used by this harness.
+func WithConflictWorkerOptions(options ...conflicts.Option) Option {
+	return func(h *Harness) { h.workerOptions = append(h.workerOptions, options...) }
+}
 
 // WithApprovalCheck configures check as the deployment's approval check: the reconcile reads it
 // (WindowReconcile.WithApprovalCheck), the snapshot judges approval by it
@@ -778,8 +784,6 @@ func NewHarness(t *testing.T, database *store.Store, options ...Option) *Harness
 	t.Helper()
 	cieventstest.ServeForTest(t, database.Pool)
 	origin := NewOrigin(t)
-	worker := httptest.NewServer(conflicts.NewHandler(t.TempDir(), origin.URL(), 4))
-	t.Cleanup(worker.Close)
 	gh := &GitHub{t: t, pulls: map[int]Pull{}, base: origin.SHA("main"), checks: "write", nextRun: 1000, runs: map[int64]string{}, requiredChecks: []string{"ci-ok"}}
 	h := &Harness{t: t, Store: database, Origin: origin, GitHub: gh, CI: &CIRecords{heads: map[string]cievents.Head{}, absent: map[string]bool{}, refused: map[string]bool{}},
 		Clock: clocktest.Held(), heads: map[int]*headRow{}}
@@ -787,6 +791,8 @@ func NewHarness(t *testing.T, database *store.Store, options ...Option) *Harness
 	for _, option := range options {
 		option(h)
 	}
+	worker := httptest.NewServer(conflicts.NewHandler(t.TempDir(), origin.URL(), 4, h.workerOptions...))
+	t.Cleanup(worker.Close)
 	h.client = appClient(t, gh)
 	h.Attributor = delivery.NewAttributor().WithApprovalCheck(h.approvalCheck)
 	load := h.Attributor.LoadWindowSnapshot

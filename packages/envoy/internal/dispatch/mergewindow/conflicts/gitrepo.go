@@ -42,6 +42,8 @@ const fetchedRefs = "refs/fetched/"
 //carry:part maintenance.go
 
 type repository struct {
+	prefetchFixtureBlobs bool
+
 	gitSpace         func() error
 	fetch            sync.Mutex
 	objects          sync.RWMutex
@@ -118,6 +120,8 @@ func (h *handler) repositoryByIdentity(repo string, identity int64) (*repository
 		return r, nil
 	}
 	r := &repository{
+		prefetchFixtureBlobs: h.prefetchFixtureBlobs,
+
 		gitSpace:         h.gitSpace,
 		dir:              dir,
 		scratch:          filepath.Join(h.gitDir, ".comparisons"),
@@ -259,7 +263,11 @@ func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string
 	if len(refspecs) == 0 {
 		return false, nil
 	}
-	_, err = g.run(ctx, nil, append([]string{"fetch", "--no-tags", "--no-write-fetch-head", "--filter=blob:none", "--", "origin"}, refspecs...)...)
+	filter := "--filter=blob:none"
+	if r.prefetchFixtureBlobs {
+		filter = "--filter=blob:limit=65536"
+	}
+	_, err = g.run(ctx, nil, append([]string{"fetch", "--no-tags", "--no-write-fetch-head", filter, "--", "origin"}, refspecs...)...)
 	if err == nil {
 		for _, sha := range toFetch {
 			r.recordHaveCommit(sha)
