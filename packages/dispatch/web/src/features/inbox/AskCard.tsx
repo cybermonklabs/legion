@@ -465,7 +465,7 @@ export const AskCard = memo(function AskCard({
       {keepsAnswer ? <div aria-hidden="true" ref={setRoomAbove} /> : null}
       <article
         aria-label={`${ASK_CARD_WORDS.urgency} ${ASK_SHARED_WORDS.urgency[urgency]}`}
-        className={
+        className={`${
           inBlock
             ? "relative mt-3"
             : inset
@@ -473,7 +473,7 @@ export const AskCard = memo(function AskCard({
               : scrolls
                 ? `${ASK_CARD_FRAME} ${PANE_FILL}`
                 : ASK_CARD_FRAME
-        }
+        }${dense && !bodyDrawn ? " [&_[data-ask-card-head]]:invisible" : ""}`}
         data-ask-card={displayedAsk.id}
         data-ask-options-pending={awaitsBlock ? "" : undefined}
         data-testid={completed === null ? `ask-${displayedAsk.id}` : undefined}
