@@ -187,7 +187,7 @@ func filteredServerOptions(t testing.TB, database *store.Store) testserver.TestS
 
 func filteredBaseFilled(t testing.TB) storetest.Filled {
 	t.Helper()
-	requireEagerUser(t, filteredBaseUsers)
+	testserver.RequireEagerUser(t, filteredBaseUsers)
 	return storetest.Filled{
 		Key: "filtered document and comment slices: far and near passing rows, failing rows, deleted passing rows and a hidden project",
 		Fill: func(_ context.Context, database *store.Store) error {

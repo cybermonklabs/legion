@@ -674,7 +674,7 @@ func TestALineOfAnEarlierConnectionSaysNothing(t *testing.T) {
 	c := NewConversation(nil, nil)
 	c.Put(Message{ID: "m1"}, func(string) {})
 	c.open[0].state = held
-	earlier, current := &handler{c}, &handler{c}
+	earlier, current := &handler{c: c}, &handler{c: c}
 	c.current = current
 	line := acpclient.Update{Kind: legionacp.UpdateTurnComplete, Raw: json.RawMessage(`{"update":{"stopReason":"end_turn"}}`)}
 	earlier.Update(line)

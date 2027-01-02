@@ -671,7 +671,7 @@ func TestTheListenerAppliesALaneMessageOnlyUnderItsWritersID(t *testing.T) {
 			harness := newListenerDeliveryHarnessOn(t, client)
 			captureLaneSubjects(t, client.JS())
 			session := "ses-lane-durable-" + c.name
-			agents, err := legionagents.Open(t.Context(), client.Conn, legionagents.WithReplicas(1))
+			agents, err := legionagents.Open(t.Context(), client.Conn, legionagents.WithReplicas(1), legionagents.WithOpenWait(untilGiveUp(t)), legionagents.WithReadWait(untilGiveUp(t)))
 			if err != nil {
 				t.Fatalf("open the Legion agent registry: %v", err)
 			}
