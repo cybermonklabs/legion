@@ -64,6 +64,7 @@ import {
 } from "./issues";
 import { mergeBotShadowCommand } from "./merge-bot-shadow";
 import { mergeBotStagingCommand } from "./merge-bot-staging";
+import { milestoneCommand } from "./milestone";
 import { nextIssueCommand } from "./next-issue";
 import { plansCommand } from "./plans";
 import { prioritiesCommand } from "./priorities";
@@ -187,6 +188,7 @@ export const dispatchCommands: Record<DispatchToolName, DispatchCommand> = {
   dispatch_deploys: acting(deploysCommand),
   dispatch_merge_bot_shadow: onSession(mergeBotShadowCommand),
   dispatch_merge_bot_staging: acting(mergeBotStagingCommand),
+  dispatch_milestone: acting(milestoneCommand),
   dispatch_artifact: {
     ...acting(artifactCommand),
     dryRun: artifactDryRun,

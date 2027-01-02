@@ -11,6 +11,7 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
+	"github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -56,7 +57,7 @@ func Reword(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, wor
 	if err := u.queueOpen(ctx, "reword", id, `
 		update asks set question = $2, options = $3, multiple = $4, urgency = $5, edited_at = $6,
 			attached_ref = $7, attached_ref_at = $8, attached_pictures = $9, attached_pictures_at = $10, attached_question_sha256 = $11
-		where id = $1 and state = 'open'
+		where id = $1 and state = '`+rows.StateOpen+`'
 	`, append([]any{wording.Question, options, wording.Multiple, wording.Urgency, editedAt}, attachedColumns(wording.Question, wording.Attachments)...)...); err != nil {
 		return Ask{}, nil, err
 	}
