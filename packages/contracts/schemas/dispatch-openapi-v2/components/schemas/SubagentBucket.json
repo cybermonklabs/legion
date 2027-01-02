@@ -1,0 +1,25 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "active": {
+      "type": "integer"
+    },
+    "at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "bucket": {
+      "type": "integer"
+    },
+    "compactions": {
+      "type": "integer"
+    }
+  },
+  "required": [
+    "bucket",
+    "at",
+    "active",
+    "compactions"
+  ],
+  "type": "object"
+}

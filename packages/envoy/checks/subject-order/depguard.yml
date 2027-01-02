@@ -30,7 +30,7 @@
 # below every other subject, so it has a rule of its own.
 # A subject's routes, such as asks/routes, stand above usecases and below app, so they have a rule of
 # their own too, and the rule of every other subject refuses them. The reads of Activity, activity,
-# activitystuck, activityhours and activityexperiment, read several subjects for the API, so they stand in usecases. The folder routes, which holds
+# activitystuck, activitytimeline, activityhours and activityexperiment, read several subjects for the API, so they stand in usecases. The folder routes, which holds
 # the sign-in and GitHub pages and mounts every subject's routes, stands there with them.
 # list-mode lax: a rule allows what it does not deny, so an allow line is an exception to its
 # deny list rather than a list of the only imports allowed.
@@ -212,6 +212,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityhours$", desc: "platform stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityexperiment$", desc: "platform stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitystuck/", desc: "platform stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitytimeline$", desc: "platform stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitytimeline/", desc: "platform stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityhours/", desc: "platform stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityexperiment/", desc: "platform stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app$", desc: "platform stands below app"}
@@ -398,6 +400,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityhours$", desc: "access stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityexperiment$", desc: "access stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitystuck/", desc: "access stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitytimeline$", desc: "access stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitytimeline/", desc: "access stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityhours/", desc: "access stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityexperiment/", desc: "access stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app$", desc: "access stands below app"}
@@ -562,6 +566,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityhours$", desc: "github stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityexperiment$", desc: "github stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitystuck/", desc: "github stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitytimeline$", desc: "github stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitytimeline/", desc: "github stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityhours/", desc: "github stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityexperiment/", desc: "github stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app$", desc: "github stands below app"}
@@ -709,6 +715,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityhours$", desc: "search stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityexperiment$", desc: "search stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitystuck/", desc: "search stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitytimeline$", desc: "search stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitytimeline/", desc: "search stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityhours/", desc: "search stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityexperiment/", desc: "search stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app$", desc: "search stands below app"}
@@ -854,6 +862,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityhours$", desc: "inbox stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityexperiment$", desc: "inbox stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitystuck/", desc: "inbox stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitytimeline$", desc: "inbox stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitytimeline/", desc: "inbox stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityhours/", desc: "inbox stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityexperiment/", desc: "inbox stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app$", desc: "inbox stands below app"}
@@ -986,6 +996,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityhours$", desc: "graph stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityexperiment$", desc: "graph stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitystuck/", desc: "graph stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitytimeline$", desc: "graph stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitytimeline/", desc: "graph stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityhours/", desc: "graph stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityexperiment/", desc: "graph stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app$", desc: "graph stands below app"}
@@ -1096,6 +1108,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityhours$", desc: "issues stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityexperiment$", desc: "issues stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitystuck/", desc: "issues stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitytimeline$", desc: "issues stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitytimeline/", desc: "issues stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityhours/", desc: "issues stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityexperiment/", desc: "issues stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app$", desc: "issues stands below app"}
@@ -1224,6 +1238,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityhours$", desc: "asks stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityexperiment$", desc: "asks stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitystuck/", desc: "asks stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitytimeline$", desc: "asks stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitytimeline/", desc: "asks stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityhours/", desc: "asks stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityexperiment/", desc: "asks stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/asks/routes$", desc: "asks stands below asks/routes"}
@@ -1378,6 +1394,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityhours$", desc: "asks/rows stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityexperiment$", desc: "asks/rows stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitystuck/", desc: "asks/rows stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitytimeline$", desc: "asks/rows stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitytimeline/", desc: "asks/rows stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityhours/", desc: "asks/rows stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityexperiment/", desc: "asks/rows stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/app$", desc: "asks/rows stands below app"}
@@ -1537,6 +1555,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityhours$", desc: "conversations stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityexperiment$", desc: "conversations stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitystuck/", desc: "conversations stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitytimeline$", desc: "conversations stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitytimeline/", desc: "conversations stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityhours/", desc: "conversations stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityexperiment/", desc: "conversations stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/asks/routes$", desc: "conversations stands below asks/routes"}
@@ -1658,6 +1678,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityhours$", desc: "documents stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityexperiment$", desc: "documents stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitystuck/", desc: "documents stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitytimeline$", desc: "documents stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitytimeline/", desc: "documents stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityhours/", desc: "documents stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityexperiment/", desc: "documents stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/asks/routes$", desc: "documents stands below asks/routes"}
@@ -1770,6 +1792,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityhours$", desc: "legion stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityexperiment$", desc: "legion stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitystuck/", desc: "legion stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitytimeline$", desc: "legion stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitytimeline/", desc: "legion stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityhours/", desc: "legion stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityexperiment/", desc: "legion stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/asks/routes$", desc: "legion stands below asks/routes"}
@@ -1869,6 +1893,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityhours$", desc: "checks stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityexperiment$", desc: "checks stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitystuck/", desc: "checks stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitytimeline$", desc: "checks stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitytimeline/", desc: "checks stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityhours/", desc: "checks stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityexperiment/", desc: "checks stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/asks/routes$", desc: "checks stands below asks/routes"}
@@ -1957,6 +1983,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityhours$", desc: "delivery stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityexperiment$", desc: "delivery stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitystuck/", desc: "delivery stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitytimeline$", desc: "delivery stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitytimeline/", desc: "delivery stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityhours/", desc: "delivery stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityexperiment/", desc: "delivery stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/asks/routes$", desc: "delivery stands below asks/routes"}
@@ -2032,6 +2060,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityhours$", desc: "going stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityexperiment$", desc: "going stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitystuck/", desc: "going stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitytimeline$", desc: "going stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitytimeline/", desc: "going stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityhours/", desc: "going stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityexperiment/", desc: "going stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/asks/routes$", desc: "going stands below asks/routes"}
@@ -2102,6 +2132,7 @@ linters:
             - "**/internal/dispatch/usecases/**"
             - "**/internal/dispatch/activity/**"
             - "**/internal/dispatch/activitystuck/**"
+            - "**/internal/dispatch/activitytimeline/**"
             - "**/internal/dispatch/activityhours/**"
             - "**/internal/dispatch/activityexperiment/**"
             - "**/internal/dispatch/texttreefill/**_test.go"
@@ -2637,6 +2668,7 @@ linters:
             - "!**/internal/dispatch/usecases/**"
             - "!**/internal/dispatch/activity/**"
             - "!**/internal/dispatch/activitystuck/**"
+            - "!**/internal/dispatch/activitytimeline/**"
             - "!**/internal/dispatch/activityhours/**"
             - "!**/internal/dispatch/activityexperiment/**"
             - "!**/internal/dispatch/routes/**"
@@ -2859,6 +2891,8 @@ linters:
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityhours$", desc: "a package of no subject stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityexperiment$", desc: "a package of no subject stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitystuck/", desc: "a package of no subject stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitytimeline$", desc: "a package of no subject stands below usecases"}
+            - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activitytimeline/", desc: "a package of no subject stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityhours/", desc: "a package of no subject stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/activityexperiment/", desc: "a package of no subject stands below usecases"}
             - {pkg: "github.com/sjawhar/envoy/internal/dispatch/routes$", desc: "a package of no subject stands below routes"}

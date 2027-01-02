@@ -1,0 +1,21 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "calls": {
+      "type": "integer"
+    },
+    "unpriced_calls": {
+      "type": "integer"
+    },
+    "usd_recorded": {
+      "format": "double",
+      "type": "number"
+    }
+  },
+  "required": [
+    "usd_recorded",
+    "calls",
+    "unpriced_calls"
+  ],
+  "type": "object"
+}

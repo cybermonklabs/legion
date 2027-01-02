@@ -57,6 +57,7 @@ go_library(
         "//packages/envoy/internal/dispatch/activityexperiment",
         "//packages/envoy/internal/dispatch/activityhours",
         "//packages/envoy/internal/dispatch/activitystuck",
+        "//packages/envoy/internal/dispatch/activitytimeline",
         "//packages/envoy/internal/dispatch/agentstream",
         "//packages/envoy/internal/dispatch/api/access",
         "//packages/envoy/internal/dispatch/api/allroutes",

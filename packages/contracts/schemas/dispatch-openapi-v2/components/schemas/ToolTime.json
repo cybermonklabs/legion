@@ -1,0 +1,17 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "calls": {
+      "type": "integer"
+    },
+    "ms": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "ms",
+    "calls"
+  ],
+  "type": "object"
+}
