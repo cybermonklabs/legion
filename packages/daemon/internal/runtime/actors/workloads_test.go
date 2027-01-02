@@ -508,16 +508,25 @@ func TestAJobReplacedUnderItsNameInOneUpdateRevokesTheRuleOfItsService(t *testin
 
 type stallClient struct {
 	substrate.Client
-	mu       sync.Mutex
-	stall    string
-	inFlight bool
-	ended    error
-	overlap  map[string]bool
+	mu        sync.Mutex
+	stall     string
+	inFlight  bool
+	ended     error
+	overlap   map[string]bool
+	loseReply string
 }
 
 func (c *stallClient) PutEgressPolicy(ctx context.Context, ref substrate.Ref, rules []substrate.Rule) error {
 	c.mu.Lock()
-	stalled, armed := ref.Name == c.stall, c.stall != ""
+	stalled, armed, lose := ref.Name == c.stall, c.stall != "", ref.Name == c.loseReply
+	c.mu.Unlock()
+	if lose {
+		if err := c.Client.PutEgressPolicy(ctx, ref, rules); err != nil {
+			return err
+		}
+		return errors.New("the rig loses the answer of a policy write that Agent Substrate took")
+	}
+	c.mu.Lock()
 	if stalled {
 		c.inFlight = true
 	}
@@ -591,6 +600,51 @@ func TestAStalledPolicyWriteOfOneActorDelaysNoOtherAndEndsAtItsBound(t *testing.
 		rules := tcpRulesOf(t, g, first)
 		return rules, len(rules) == 1
 	})
+}
+
+func TestAPolicyWriteWhoseAnswerIsLostIsWrittenAgainWhenTheRulesComeBack(t *testing.T) {
+	t.Parallel()
+	lossy := &stallClient{overlap: map[string]bool{}}
+	g, kube := workloadRig(t, func(_ *fake.Clientset, o *Options) {
+		lossy.Client = o.Substrate
+		o.Substrate = lossy
+	})
+	if _, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1)); err != nil {
+		t.Fatal(err)
+	}
+	owner := g.owner(testIssue)
+	jobs, services := kube.BatchV1().Jobs(workloadNamespace), kube.CoreV1().Services(workloadNamespace)
+	if _, err := jobs.Create(g.ctx, issueJob("legion-208-db-x7k2p", "uid-208-db"), metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	service := issueService("legion-208-db-x7k2p", "uid-208-db", "legion-208-db-x7k2p", corev1.ServicePort{Port: 5432})
+	if _, err := services.Create(g.ctx, service, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the tcp rule of the Service", func() ([]substrate.Rule, bool) {
+		rules := tcpRulesOf(t, g, owner)
+		return rules, len(rules) == 1
+	})
+	lossy.mu.Lock()
+	lossy.loseReply = owner.Name
+	lossy.mu.Unlock()
+	if err := services.Delete(g.ctx, service.Name, metav1.DeleteOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the revoke that Agent Substrate took though its answer was lost", func() ([]substrate.Rule, bool) {
+		rules := tcpRulesOf(t, g, owner)
+		return rules, len(rules) == 0
+	})
+	lossy.mu.Lock()
+	lossy.loseReply = ""
+	lossy.mu.Unlock()
+	if _, err := services.Create(g.ctx, service, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	testwait.Until(t, "the tcp rule of the Service created again", func() ([]substrate.Rule, bool) {
+		rules := tcpRulesOf(t, g, owner)
+		return rules, len(rules) == 1
+	}, testwait.Span(30*time.Second))
 }
 
 func roleDocBlocks(t *testing.T) []string {

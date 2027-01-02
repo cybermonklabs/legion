@@ -214,15 +214,17 @@ func (r *Runtime) writePolicy(ctx context.Context, owner Owner, onlyChanged bool
 			return nil
 		}
 	}
-	if err := r.substrate.PutEgressPolicy(ctx, substrate.Ref{Atespace: owner.Atespace, Name: owner.Name, UID: owner.UID}, rules); err != nil {
-		return err
-	}
+	err = r.substrate.PutEgressPolicy(ctx, substrate.Ref{Atespace: owner.Atespace, Name: owner.Name, UID: owner.UID}, rules)
 	if r.workloads != nil {
 		r.workloads.mu.Lock()
-		r.workloads.written[owner.Name] = rules
+		if err != nil {
+			delete(r.workloads.written, owner.Name)
+		} else {
+			r.workloads.written[owner.Name] = rules
+		}
 		r.workloads.mu.Unlock()
 	}
-	return nil
+	return err
 }
 
 func (r *Runtime) bindActor(ctx context.Context, owner Owner) error {
