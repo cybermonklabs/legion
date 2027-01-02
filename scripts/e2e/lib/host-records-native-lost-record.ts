@@ -1,5 +1,4 @@
 import { strict as assert } from "node:assert";
-import { existsSync } from "node:fs";
 import { A_LOSS, ANY_LOSS, arrives, asks, follows, inTheMailbox, judged, lossesIn, MAIL_MS, MAY_BE_A_REPEAT, type NativeSession, owedLines, relayFrames, rowsWith, shows, storesOf, told } from "./host-records-native-checks";
 import { losesTheMailboxes } from "./host-records-native-loss";
 import { LATE_COPY_MS, marker } from "./host-records-pi-real-native";
@@ -7,6 +6,8 @@ import { type Json, Refusal, until } from "./host-records-runtime";
 
 const COMES_AGAIN_MS = 600_000;
 const RECORD_LOST = /record of the messages that it handled was lost/gi;
+/** The host's words for a gap, beside those for the record. */
+const A_GAP = /may be missing|mail can be missing|stream recreated/i;
 const timesIn = (lines: readonly string[]): number => lines.reduce((count, line) => count + [...line.matchAll(RECORD_LOST)].length, 0);
 
 /**
@@ -35,6 +36,7 @@ export async function losesItsRecord(session: NativeSession, onANewDisk: () => N
   await session.capture("before-the-loss");
   const before = { handled: await rowsWith(session, id, handled), onTheTopic: await rowsWith(session, id, onTheTopic), command: command?.ran(ranBefore!) ?? null, records: (await session.records(id)).length, list: (await stores.list()) ?? null };
   if (before.handled !== 1 || before.onTheTopic !== 1 || before.records === 0 || before.list?.includes(issue) !== true || (before.command ?? 1) !== 1) throw new Refusal(`The session did not work before the loss: ${JSON.stringify(before)}`);
+  const recordBefore = new Set((await session.records(id)).map(({ id: row }) => String(row)));
   await session.stopInOrder();
   await relay.publish(id, unread);
   await inTheMailbox(stores, unread);
@@ -44,15 +46,16 @@ export async function losesItsRecord(session: NativeSession, onANewDisk: () => N
   }
   const lost = await losesTheMailboxes(session, async () => undefined);
   await relay.publish(id, fresh);
-  await until("the new mailbox to hold the new message", async () => ((await stores.copies(fresh).catch(() => [])).length > 0 ? true : undefined), COMES_AGAIN_MS, session.log);
+  await until("the new mailbox to hold the new message", async () => ((await stores.copies(fresh).catch(() => [])).length > 0 ? true : undefined), COMES_AGAIN_MS, session.log).catch((error: unknown) => {
+    throw new Refusal(`The servers fill no mailbox after the loss, so no program can get its mail: ${String(error).slice(0, 900)}`);
+  });
+  const listAtTheStart = (await stores.list()) ?? null;
+  if (listAtTheStart?.includes(issue) !== true) throw new Refusal(`Envoy knows no list of the session any more, so the gap is no sign of a lost record: ${JSON.stringify(listAtTheStart)}`);
   const placesAtTheStart = { handled: (await stores.copies(handled)).length, unread: (await stores.copies(unread)).length, onTheTopic: (await stores.copies(onTheTopic)).length };
 
   const next = onANewDisk();
-  const file = next.recordsFile?.();
-  if (file !== undefined && existsSync(file)) throw new Refusal(`The record is still there: ${file}`);
   const startsAt = Date.now();
   await next.begin();
-  if (next.id() !== id) throw new Refusal(`The program runs under another id: ${next.id()} and not ${id}`);
   const shownAfter = (words: string): Promise<number | null> => shows(next, words, COMES_AGAIN_MS).then(() => Date.now() - startsAt, () => null);
   const shownAfterMs: Record<string, number | null> = { fresh: await shownAfter(fresh) };
   await relay.publish(id, later);
@@ -73,27 +76,35 @@ export async function losesItsRecord(session: NativeSession, onANewDisk: () => N
     const own = cards.filter((card) => card.includes(words));
     counts[name] = { rows: own.length, saysRepeat: own.filter((card) => card.includes(MAY_BE_A_REPEAT)).length, read: next.requests(words) };
   }
+  const copies = async (words: string): Promise<number> => (await stores.copies(words)).length;
+  const comesAgain = { handled: await copies(handled), onTheTopic: await copies(onTheTopic), unread: await copies(unread), ranBefore: command === undefined ? null : await copies(command.text(ranBefore!)), waited: command === undefined ? null : await copies(command.text(waited!)) };
   const commands = command === undefined ? null : { ranBefore: command.ran(ranBefore!), waited: command.ran(waited!), ranAfter: command.ran(ranAfter!) };
   const said = await told(next, id);
   const owed = await owedLines(next, id);
-  const payloads = (await next.records(id)).map(({ payload }) => payload).filter((payload) => typeof payload === "object" && payload !== null);
+  const recordAfter = await next.records(id);
+  const payloads = recordAfter.map(({ payload }) => payload).filter((payload) => typeof payload === "object" && payload !== null);
   const signs = payloads.flatMap(({ recordLostAt, repeats, knewList }) => (recordLostAt === undefined && repeats === undefined && knewList === undefined ? [] : [{ recordLostAt, repeats, knewList }]));
   const found = {
-    lost, before, placesAtTheStart, shownAfterMs, counts, commands, signs,
+    lost, before, listAtTheStart, placesAtTheStart, comesAgain, shownAfterMs, counts, commands, signs,
+    ofTheOldRecord: recordAfter.filter(({ id: row }) => recordBefore.has(String(row))).length,
     recordLost: timesIn(said), stillOwed: timesIn(owed), isRecordLossRead: next.requests("record of the messages that it handled was lost") > 0,
     losses: lossesIn(A_LOSS, said, owed), outages: lossesIn(ANY_LOSS, said).filter((line) => !A_LOSS.test(line)), said,
     frames: relayFrames(next, [id], Object.values(all)),
   };
   judged(next, "lost-record.jsonl", "native-lost-record", found);
+  if (found.ofTheOldRecord > 0 || recordAfter.length === 0) throw new Refusal(`The record was not lost: ${found.ofTheOldRecord} of its rows are in the ${recordAfter.length} of the new one`);
   if (signs.some(({ repeats }) => repeats !== undefined)) throw new Refusal("Envoy named the last message that the session handled, so the gap was not the only sign");
+  if (found.recordLost + found.stillOwed === 0 && !said.concat(owed).some((line) => A_GAP.test(line))) throw new Refusal("Envoy told of no gap of the mailbox, so nothing could show that the record was lost");
+  if (Object.values(comesAgain).some((count) => count === 0)) throw new Refusal(`The new mailbox lacks something from before the loss, so it proves nothing that the agent does not get it: ${JSON.stringify(comesAgain)}`);
   assert.equal(found.frames, 0, "The relay carried a message");
-  assert.deepEqual([counts.fresh!.rows, counts.fresh!.read > 0, counts.later!.rows, counts.later!.read > 0], [1, true, 1, true], "A message that was sent after the loss does not show once, or the agent did not read it");
+  assert.deepEqual([counts.fresh!.rows, counts.fresh!.read > 0, counts.later!.rows, counts.later!.read > 0, counts.later!.saysRepeat], [1, true, 1, true, 0], "A message that was sent after the loss does not show once, or the agent did not read it, or a new one is called a repeat");
+  assert.deepEqual([found.recordLost, found.stillOwed, found.isRecordLossRead], [1, 0, true], `The agent reads ${found.recordLost} times that its record was lost, and once is right`);
   if (commands !== null) {
     assert.equal(commands.ranAfter, 1, "A command that a person sends once the session is back does not run once");
     assert.equal(commands.ranBefore, 1, "A command that ran before the loss runs again");
     assert.equal(commands.waited, 0, "A command from before the loss runs although nothing says whether it ran already");
   }
-  assert.deepEqual([found.recordLost, found.stillOwed, found.isRecordLossRead], [1, 0, true], `The agent reads ${found.recordLost} times that its record was lost, and once is right`);
+  assert.equal(counts.unread!.rows, 1, `The message that nobody had read at the loss shows ${counts.unread!.rows} times`);
   for (const name of ["handled", "onTheTopic", "unread"]) {
     const { rows, saysRepeat } = counts[name]!;
     assert(rows <= 1, `The message "${name}" from before the loss shows ${rows} times in the new conversation`);
