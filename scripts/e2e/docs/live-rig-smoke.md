@@ -67,7 +67,7 @@ The five checks below are [`lib/live-rig.sh`](./lib/live-rig.md#liblive-rigsh)'s
 The driver boots the whole daemon through `run`, the function `legion start` calls, on the rig `startRig` ([`rig_live_test.go`](../../../packages/daemon/internal/daemon/rig_live_test.go)) starts.
 It seeds one implementer claim of an issue in `implementing`, mid-launch, with the task `Reply with the one word READY and nothing else. Call no tool.` pending on it, which a model answers in one turn.
 It sets `controller: daemon` with a wake every 30 seconds, so the daemon launches the project's controller through the rig's runtime itself and sends it a `tick`.
-It starts the scratch Dispatch, and takes either model (`rigModelEither`).
+It starts the scratch Dispatch, and takes either model (`testsupport.RigModelEither`).
 
 | step | read back as |
 | :--- | :--- |

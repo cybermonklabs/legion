@@ -35,6 +35,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/daemon/testsupport"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
@@ -262,9 +263,9 @@ func TestGoalCheckLive(t *testing.T) {
 	for _, arm := range arms {
 		staged := false
 		passed := t.Run(arm, func(t *testing.T) {
-			model := rigModelGateway
+			model := testsupport.RigModelGateway
 			if mode == "stage" {
-				model = rigModelStandin
+				model = testsupport.RigModelStandin
 			}
 			r := &goalLive{}
 			rig := startRig(t, rigOptions{
@@ -1131,15 +1132,15 @@ func (r *goalLive) run(arm, part, control string) {
 		r.note("control suppressed: the due row advanced and queued a notice; the live holder received no notice and started no turn")
 		return
 	}
-	var delivered []rigNotice
+	var delivered []testsupport.RigNotice
 	testwait.WithinPolling(t, 45*time.Second, 300*time.Millisecond, "the listener's delivery of the timer notice", func() bool {
 		delivered = r.noticesFor(held.Session, goalLiveKind)
 		return len(delivered) != 0
 	})
-	if len(delivered) != 1 || delivered[0].at.Before(due) {
+	if len(delivered) != 1 || delivered[0].At.Before(due) {
 		t.Fatalf("listener stored %v, want exactly one timer notice no earlier than %s", delivered, due)
 	}
-	r.keepJSON("timer-notice.json", json.RawMessage(delivered[0].data))
+	r.keepJSON("timer-notice.json", json.RawMessage(delivered[0].Data))
 	if deliveryFence != nil {
 		select {
 		case err := <-deliveryFence.beforeGoal:
@@ -1152,7 +1153,7 @@ func (r *goalLive) run(arm, part, control string) {
 		r.note("the fixture retired %d unrelated notices for the root architect before the goal check", deliveryFence.retired.Load())
 	}
 	testwait.WithinPolling(t, 45*time.Second, 300*time.Millisecond, "the delivered goal notice to start an architect turn", func() bool {
-		return r.turnStartRecorded(r.architect, delivered[0].at)
+		return r.turnStartRecorded(r.architect, delivered[0].At)
 	})
 	if control == "role" {
 		r.awaitSettled()
@@ -1223,7 +1224,7 @@ func (r *goalLive) run(arm, part, control string) {
 	// run too must show two completed rounds that read the staged work, and a decision that
 	// registers no plan version.
 	councilSpecs := map[int]bool{}
-	r.step("council-evidence", func() { r.checkCouncil(delivered[0].reason, approvedSpec, councilSpecs) })
+	r.step("council-evidence", func() { r.checkCouncil(delivered[0].Reason, approvedSpec, councilSpecs) })
 	r.step("goal-check-document", func() {
 		artifact := r.goalArtifact()
 		if artifact.LatestVersion < version || r.outcome != "" && artifact.ID != r.outcome {
@@ -1267,7 +1268,7 @@ func (r *goalLive) run(arm, part, control string) {
 	// Only the faulty arm registers a plan change. Its findings reader runs after the steps that
 	// check the registered plan, the council's reports and the goal-check record.
 	if arm == "faulty" {
-		r.step("plan-change-findings", func() { r.checkPlanChangeFindings(delivered[0].reason) })
+		r.step("plan-change-findings", func() { r.checkPlanChangeFindings(delivered[0].Reason) })
 	}
 }
 
@@ -3624,12 +3625,12 @@ func TestGoalLiveFindingsReaderOnSavedRun(t *testing.T) {
 		return string(body)
 	}
 	arm := filepath.Base(saved)
-	notice, ok := noticeIn([]byte(read("timer-notice.json")))
-	if !ok || notice.reason == "" {
+	notice, ok := testsupport.NoticeIn([]byte(read("timer-notice.json")))
+	if !ok || notice.Reason == "" {
 		t.Fatal("the saved timer notice names no reason")
 	}
 	reports, err := goalLiveCouncilReports([]byte(read(filepath.Join("transcripts", arm, "session.jsonl"))),
-		filepath.Join(saved, "transcripts", arm, "subagents"), notice.reason)
+		filepath.Join(saved, "transcripts", arm, "subagents"), notice.Reason)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -3683,7 +3684,7 @@ func TestGoalLiveFindingsReaderOnSavedRun(t *testing.T) {
 				t.Fatal(err)
 			}
 			r := &goalLive{archWorld: &archWorld{rig: &rig{liveAgentProof: liveAgentProof{liveProof: liveProof{t: t}, omp: omp},
-				opts: rigOptions{script: "TestGoalLiveFindingsReaderOnSavedRun", model: rigModelGateway},
+				opts: rigOptions{script: "TestGoalLiveFindingsReaderOnSavedRun", model: testsupport.RigModelGateway},
 				home: filepath.Join(t.TempDir(), "omp-home"), profile: "legion-goal-findings", evidence: dir}}}
 			r.writeProfile(r.modelInputs(t))
 			initialise := exec.Command(omp, "config", "list")
@@ -3755,11 +3756,11 @@ func TestGoalLiveDocumentCheckPassesASavedRunAndFailsItsPlantedFaults(t *testing
 		t.Fatalf("the saved council-plan-versions.json names no root and child plan: %v (%d plans)", err, len(plans))
 	}
 	root := plans[0].Key
-	notice, ok := noticeIn(read("timer-notice.json"))
-	if !ok || notice.reason == "" {
+	notice, ok := testsupport.NoticeIn(read("timer-notice.json"))
+	if !ok || notice.Reason == "" {
 		t.Fatal("the saved timer notice names no reason")
 	}
-	rounds, _, _, err := goalLiveRoundTrace(read(filepath.Join("transcripts", arm, "session.jsonl")), notice.reason)
+	rounds, _, _, err := goalLiveRoundTrace(read(filepath.Join("transcripts", arm, "session.jsonl")), notice.Reason)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -232,7 +232,7 @@ func (w *workflowRuntime) run(ctx context.Context) error {
 	})
 	if w.startFailures != nil {
 		group.Go(func() error {
-			w.startFailures.run(pg.Worker(running, pg.ClassSupervise))
+			w.startFailures.Run(pg.Worker(running, pg.ClassSupervise))
 			return nil
 		})
 	}

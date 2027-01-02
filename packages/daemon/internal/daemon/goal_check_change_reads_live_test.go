@@ -14,6 +14,8 @@ import (
 	"strings"
 	"testing"
 	"unicode/utf8"
+
+	"github.com/sjawhar/legion/daemon/internal/daemon/testsupport"
 )
 
 type goalLivePullMetadata struct {
@@ -1089,11 +1091,11 @@ func TestGoalLiveCouncilEvidenceOnSavedRuns(t *testing.T) {
 		if err := json.Unmarshal(read("council-plan-versions.json"), &plans); err != nil || len(plans) != 2 || plans[0].Key == "" {
 			t.Fatalf("the saved council-plan-versions.json names no root and child plan: %v (%d plans)", err, len(plans))
 		}
-		notice, ok := noticeIn(read("timer-notice.json"))
-		if !ok || notice.reason == "" {
+		notice, ok := testsupport.NoticeIn(read("timer-notice.json"))
+		if !ok || notice.Reason == "" {
 			t.Fatal("the saved timer notice names no reason")
 		}
-		rounds, _, _, err := goalLiveRoundTrace(read(filepath.Join("transcripts", arm, "session.jsonl")), notice.reason)
+		rounds, _, _, err := goalLiveRoundTrace(read(filepath.Join("transcripts", arm, "session.jsonl")), notice.Reason)
 		if err != nil {
 			t.Fatal(err)
 		}

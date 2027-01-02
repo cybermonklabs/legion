@@ -26,7 +26,7 @@ The remote Linux runner needs `go`, `git`, `jj` 0.38 or later (the daemon's boot
 It also needs an executable Oh My Pi (`LEGION_OMP_PATH`) and a loopback test PostgreSQL (`LEGION_TEST_PG_DSN`), never the live sessions database the file `OMP_SESSION_SQL_DSN_FILE` names.
 The rig itself needs no Docker, kube context or tmux.
 
-Every pane uses the driver's scripted stand-in (`rigModelStandin`), which needs no key or base URL.
+Every pane uses the driver's scripted stand-in (`testsupport.RigModelStandin`), which needs no key or base URL.
 
 Its inputs:
 
