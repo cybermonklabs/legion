@@ -64,6 +64,20 @@ func (r *runner) claim(line written) error {
 	return err
 }
 
+func (r *runner) findWriters(conversation string) {
+	for _, id := range r.journal.Unproven(conversation) {
+		message := r.journal.Message(id)
+		if shown, there, _ := r.shows(id, conversation, message.Sent); there {
+			line := r.partOf(shown, nil)
+			line.Delivery, line.Actor, line.At = id, message.Actor, message.Went
+			r.mu.Lock()
+			r.remember(line)
+			r.readShellsIn(message.Turn)
+			r.mu.Unlock()
+		}
+	}
+}
+
 func (r *runner) again(update acpclient.Update) bool {
 	if update.Typed == nil || update.Typed.Update.UserMessageChunk == nil || update.Typed.Update.UserMessageChunk.MessageId == nil {
 		return false
