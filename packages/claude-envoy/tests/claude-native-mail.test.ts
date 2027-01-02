@@ -2418,7 +2418,6 @@ describe("a person's unsubscribe that a session gets after a restart on the nati
         expect(issueTopicsOf(run)).toEqual(topics)
       },
     )
-
   })
 
   test("ends a topic that came with Envoy's list after it", async () => {

@@ -6,12 +6,7 @@ import {
 import { LoggableError } from "../errors";
 import { machineID } from "../machine";
 import type { NativeClock } from "../native/clock";
-import {
-  type EnvoyClient,
-  listenerRoleKey,
-  type RoleInfo,
-  UNNAMED_HOLDER,
-} from "../transport";
+import { type EnvoyClient, listenerRoleKey, type RoleInfo, UNNAMED_HOLDER } from "../transport";
 import { isOwnSubject } from "./follows";
 import type { RecordView } from "./records";
 import { savedFollows } from "./saved-follows";
