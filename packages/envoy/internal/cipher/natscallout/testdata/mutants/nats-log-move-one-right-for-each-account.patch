@@ -1,0 +1,14 @@
+# nats-log-move-one-right-for-each-account: in each account the login that moves the log gets the right to every moved store.
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheLoginThatMovesTheLogReachesTheMovedStoresAlone
+--- a/packages/envoy/natslayout/log_move.go
++++ b/packages/envoy/natslayout/log_move.go
+@@ -56,7 +56,7 @@
+ 		if at < 0 {
+ 			return natsgrant.Permissions{}, false
+ 		}
+-		return natsgrant.LogMoveTarget(stores[logMoveAccounts[at]]), true
++		return natsgrant.LogMoveTarget(slices.Concat(stores[JetStreamAccount], stores[CIStateAccount], stores[StoreAccount])), true
+ 	}
+ 	return natsgrant.Permissions{}, false
+ }

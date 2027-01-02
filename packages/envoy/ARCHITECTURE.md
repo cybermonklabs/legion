@@ -3214,7 +3214,7 @@ The six share one module, which pins their dependency versions, and one image; t
   Its error counts the readers of each store and names no reader and no subject, since both can hold the name of a project or a session.
 
 - `natslevel` names the login levels of a clustered hub and holds their records, one file for each level above 0: a list of subjects, with the grants that are exempt from each.
-  No client that signs in at that level can publish on a subject of the list, except one with an exempt grant.
+  No client that signs in at that level can publish on a subject of the list, except one with an exempt grant, and the command that moves the log while a deployment lists its login.
   The hub's render, the auth service and `natsgrant` take a level's names from it, and it imports the standard library alone, because a record that stood in the package that it judges could change with it.
 
 - The [infrastructure component](infra/ARCHITECTURE.md#nats-authorization) owns the hub's authorization assembly and the checks on static users.
@@ -4873,7 +4873,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `natsgrant.DeniedFamilies` computes from the two which families every grant but a writer's refuses, for a check outside this repository.
   An entry of `natsgrant.Builders` lacks the protected-consumer denies, which come from a deployment's own lists.
 
-- With `BROKER_NATS_STREAMS_OPERATOR_MADE` true on every replica of the auth service and `streamsOperatorMade` true on the clustered hub, only the topology Job, and the operator while the writer hold is held, can create or update a stream, since either call carries a configuration that can read every stream of the account.
+- With `BROKER_NATS_STREAMS_OPERATOR_MADE` true on every replica of the auth service and `streamsOperatorMade` true on the clustered hub, only the topology Job, the operator while the writer hold is held, and the command that moves the log while a deployment lists its login, can create or update a stream, since either call carries a configuration that can read every stream of the account.
   The first takes a stream's create, update, delete and restore out of the auth service's other answers, the second out of every static user but the auth service's own, since a static user never asks the auth service, both through `natsgrant.ForCallout`.
   The auth service's own user renders as given, so with `streamsOperatorMade` true the hub refuses that user any grant but the auth service's: subscribe `$SYS.REQ.USER.AUTH`, and publish under `$SYS._INBOX.`.
   The Job's grant names the streams of its table and the update of `ENVOY_NOTIFICATIONS`, and holds no restore, and no delete but that of `topology.LeftoverStream`.

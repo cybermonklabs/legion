@@ -1,0 +1,14 @@
+# nats-native-verifier-lets-the-move-in-anywhere: the verifier takes the login that moves the log in an account that gets no store.
+# package: ./natslayout/verify/
+# must fail: TestTheVerifierRefusesEachHoleAtNative
+--- a/packages/envoy/natslayout/verify/rules.go
++++ b/packages/envoy/natslayout/verify/rules.go
+@@ -113,7 +113,7 @@
+ }
+ 
+ func (j *judge) movesTheLog(o occupant) bool {
+-	return j.onNewServers() && o.Kind == natsgrant.KindLogMove && len(natslayout.LogMoveStores()[o.account]) > 0
++	return j.onNewServers() && o.Kind == natsgrant.KindLogMove
+ }
+ 
+ func (j *judge) onNewServers() bool { return j.l.Step == natslayout.StepNative }

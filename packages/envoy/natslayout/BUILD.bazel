@@ -10,6 +10,7 @@ go_library(
         "file_entry.go",
         "graph_digest.go",
         "layout.go",
+        "log_move.go",
         "native.go",
         "native_rights.go",
         "prepare_conf.go",

@@ -21,14 +21,14 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
-	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/topology"
 )
 
-// The command moves every store that it knows, each made as the topology declares it, with logins that may do
-// what natsgrant.LogMoveSource and natsgrant.LogMoveTarget permit and no more.
+// The command moves every store that it knows, each made as the topology declares it. It signs in through the auth
+// service with the token of one service account, which the entries log-move and connection-cut name.
 func TestTheCommandMovesTheDeclaredStores(t *testing.T) {
 	h := startHubs(t)
+	h.startAuthServices(t)
 	log := bus.StreamConfig()
 	log.Replicas = 3
 	declared := map[string]nats.StreamConfig{bus.Stream: log}
@@ -43,7 +43,7 @@ func TestTheCommandMovesTheDeclaredStores(t *testing.T) {
 	for _, name := range streams {
 		config, known := declared[name]
 		if !known {
-			bucket := strings.TrimPrefix(name, keyValue)
+			bucket := strings.TrimPrefix(name, "KV_")
 			values, known := bus.CopiedBucketConfig(bucket, 3)
 			if !known {
 				values = nats.KeyValueConfig{Bucket: bucket, TTL: 3 * time.Minute, Storage: nats.FileStorage, Replicas: 3}
@@ -78,7 +78,7 @@ func TestTheCommandMovesTheDeclaredStores(t *testing.T) {
 	}
 
 	token := filepath.Join(t.TempDir(), "token")
-	require.NoError(t, os.WriteFile(token, []byte(natscred.ServiceUser), 0o600))
+	require.NoError(t, os.WriteFile(token, []byte(jobToken), 0o600))
 	var health []string
 	for _, server := range h.new.Servers {
 		health = append(health, server.MonitorURL()+"/healthz")
@@ -99,7 +99,7 @@ func TestTheCommandMovesTheDeclaredStores(t *testing.T) {
 	for _, word := range []string{"switch", "back"} {
 		require.ErrorContains(t, run(word, "--stores", bus.Stream), "--stores leaves out ENVOY_CI_COPIES", word)
 	}
-	for _, word := range []string{"copy", "compare", "switch", "switch", "compare"} {
+	for _, word := range []string{"copy", "compare", "switch", "back", "copy", "switch", "switch", "compare"} {
 		require.NoError(t, run(word), word)
 	}
 	testwait.Until(t, "the programs to lose the old servers", func() (string, bool) {

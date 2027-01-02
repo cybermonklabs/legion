@@ -112,6 +112,10 @@ func (j *judge) capturedFamilies(account string) []reviewed.Family {
 	return out
 }
 
+func (j *judge) movesTheLog(o occupant) bool {
+	return j.onNewServers() && o.Kind == natsgrant.KindLogMove && len(natslayout.LogMoveStores()[o.account]) > 0
+}
+
 func (j *judge) onNewServers() bool { return j.l.Step == natslayout.StepNative }
 
 func (j *judge) mailReaders() []string {
@@ -177,7 +181,7 @@ func placementAccount(j *judge) {
 func storeOccupant(j *judge) {
 	for _, o := range j.occupants() {
 		backup := j.onNewServers() && o.Kind == natslayout.KindBackup && o.User == natscred.BackupUserPrefix+natslayout.AccountWord(o.account)
-		if j.jetStream(o.account) && (o.Kind != natsgrant.KindOperator || o.User != natslayout.OperatorUser(o.account)) && !backup {
+		if j.jetStream(o.account) && ((o.Kind != natsgrant.KindOperator && !j.movesTheLog(o)) || o.User != natslayout.OperatorUser(o.account)) && !backup {
 			j.refuse(RuleStoreOccupant, o.account, occupantName(o.Occupant), "a store account holds only its operator user %s", natslayout.OperatorUser(o.account))
 		}
 	}
@@ -640,7 +644,7 @@ func (j *judge) creators(account, s string) []creator {
 		}
 	}
 	for _, o := range j.placed(account) {
-		if o.hasGrant && createsOn(o.grant, s) {
+		if o.hasGrant && !j.movesTheLog(o) && createsOn(o.grant, s) {
 			out = append(out, creator{occupantName(o.Occupant), o.grant})
 		}
 	}
@@ -688,6 +692,9 @@ func fiveTokenCreate(j *judge) {
 		return
 	}
 	for _, o := range j.occupants() {
+		if j.movesTheLog(o) {
+			continue
+		}
 		for _, allow := range o.grant.Publish {
 			allowed := natsgrant.Permissions{Publish: []string{allow}, PublishDeny: o.grant.PublishDeny}
 			if publishes(allowed, jsAPI+"CONSUMER.CREATE.*") || publishes(allowed, jsAPI+"CONSUMER.DURABLE.CREATE.>") {

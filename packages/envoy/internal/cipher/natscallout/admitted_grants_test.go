@@ -185,7 +185,7 @@ func TestNoAdmittedKindPublishesACatchupSession(t *testing.T) {
 	kinds := config.NATSServiceKinds()
 	occupants := []natslayout.Occupant{sessionOccupant, clickHouseOccupant}
 	for _, kind := range kinds {
-		if kind != config.NATSConnectionCut {
+		if kind != config.NATSConnectionCut && kind != config.NATSLogMove {
 			occupants = append(occupants, serviceOccupant(kind))
 		}
 	}
