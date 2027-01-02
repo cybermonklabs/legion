@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -90,35 +91,50 @@ const gitHubRoleAdopted = "gitHub role adopted after a pass with none"
 // repository's role file.
 func TestATaskGitHubRoleTakesTheRoleTypeTheStartAlreadyHolds(t *testing.T) {
 	t.Parallel()
+	const read = "the lease of a read"
 	var asked atomic.Int32
 	deps := supervise.Deps{GitHubLeaseRole: func(context.Context, string, claim.Role) (string, error) {
 		asked.Add(1)
-		return "architect", nil
+		return read, nil
 	}}
+	w := &workflowRuntime{outbox: &outbox{supervisor: &supervisor{deps: deps}}}
 	snapshot := dispatch.WorkflowSnapshot{Issue: "LEGION-212"}
-	attempt := dispatch.WorkflowAttempt{Definition: dispatch.WorkflowTask{ID: "fuzz", Role: "fuzzer"}}
-	implementation := string(stepplan.TypeImplementation)
+	implementation, testingType, review := string(stepplan.TypeImplementation), string(stepplan.TypeTesting), string(stepplan.TypeReview)
 	started := supervise.Claim{SessionRun: supervise.SessionRun{Role: "fuzzer", RoleType: implementation}}
 	otherRole := supervise.Claim{SessionRun: supervise.SessionRun{Role: "prober", RoleType: implementation}}
+	architect := supervise.Claim{SessionRun: supervise.SessionRun{Role: claim.RoleArchitect}}
+	servedTesting := claimRole{def: stepplan.RoleDef{Type: stepplan.TypeTesting}}
 	for _, c := range []struct {
 		name          string
+		worker        claim.Role
+		attemptType   string
+		attests       []string
 		reuseRoleType string
 		served        claimRole
-		worker        supervise.Claim
+		session       supervise.Claim
 		outside, live bool
 		lease         string
 		reads         int32
 	}{
 		{name: "the fit of the live session read this pass", reuseRoleType: implementation, lease: "implementer"},
 		{name: "the role resolved for the agent's program", served: claimRole{def: stepplan.RoleDef{Type: stepplan.TypeImplementation}}, lease: "implementer"},
-		{name: "the type that the live session's start recorded", worker: started, live: true, lease: "implementer"},
-		{name: "a process that the step starts", worker: started, lease: "architect", reads: 1},
-		{name: "an outside task's session, which records the team's type", worker: started, outside: true, live: true, lease: "architect", reads: 1},
-		{name: "a session started for another role", worker: otherRole, live: true, lease: "architect", reads: 1},
+		{name: "the type that the live session's start recorded", session: started, live: true, lease: "implementer"},
+		{name: "the live session's type over a newer program read", session: started, served: servedTesting, live: true, lease: "implementer"},
+		{name: "a process that the step starts", session: started, lease: read, reads: 1},
+		{name: "an outside task's session, which records the team's type", session: started, outside: true, live: true, lease: read, reads: 1},
+		{name: "an outside task's source role that read resolved", session: started, served: servedTesting, outside: true, live: true, lease: "architect"},
+		{name: "a session started for another role", session: otherRole, live: true, lease: read, reads: 1},
+		{name: "an attesting producer, which Dispatch holds as review", attemptType: review, attests: []string{"build"}, session: started, live: true, lease: "implementer"},
+		{name: "an attesting tester, which Dispatch holds as itself", attemptType: testingType, attests: []string{"build"}, session: started, live: true, lease: "architect"},
+		{name: "an attesting task with no session type", attemptType: review, attests: []string{"build"}, lease: "architect"},
+		{name: "an owner's task in the architect's session", worker: claim.RoleArchitect, session: architect, live: true, lease: "architect"},
+		{name: "an owner's task whose type Dispatch holds", worker: claim.RoleArchitect, attemptType: implementation, session: architect, live: true, lease: "implementer"},
 	} {
 		asked.Store(0)
-		s := &taskStart{snapshot: snapshot, attempt: attempt, role: "fuzzer", reuseRoleType: c.reuseRoleType, served: c.served, c: c.worker, outside: c.outside}
-		lease, err := selectedTaskGitHubRole(t.Context(), deps, snapshot, attempt, "fuzzer", s.knownRoleType("fuzzer", c.live))
+		attempt := dispatch.WorkflowAttempt{RoleType: c.attemptType, Definition: dispatch.WorkflowTask{ID: "fuzz", Role: "fuzzer", Attests: c.attests}}
+		s := &taskStart{w: w, snapshot: snapshot, attempt: attempt, role: cmp.Or(c.worker, "fuzzer"), reuseRoleType: c.reuseRoleType,
+			served: c.served, c: c.session, outside: c.outside}
+		lease, err := s.taskGitHubLease(t.Context(), "fuzzer", c.live)
 		if err != nil || lease != c.lease || asked.Load() != c.reads {
 			t.Errorf("%s: lease %q, error %v, after %d asks of deps.GitHubLeaseRole; want %q after %d", c.name, lease, err, asked.Load(), c.lease, c.reads)
 		}
@@ -756,9 +772,12 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 					if err != nil || !found || first.Session != session {
 						t.Fatalf("the first pass recorded the launch session %q, found %t, error %v; want %q", first.Session, found, err, session)
 					}
-					if _, err := st.Pool().Exec(ctx, `update task_agent_launches set session = '' where issue = $1 and attempt = $2::uuid and launch = $3`,
-						sourceIssue, attemptID, launch.Launch); err != nil {
-						t.Fatal(err)
+					tag, err := st.Pool().Exec(ctx, `update task_agent_launches set session = '' where issue = $1 and attempt = $2::uuid and launch = $3`,
+						sourceIssue, attemptID, launch.Launch)
+					cleared, found, readErr := st.LatestTaskLaunch(ctx, sourceIssue, "build", attemptID)
+					if err != nil || tag.RowsAffected() != 1 || readErr != nil || !found || cleared.Session != "" {
+						t.Fatalf("clear the launch session: %d rows, error %v; the launch then holds session %q, found %t, error %v",
+							tag.RowsAffected(), err, cleared.Session, found, readErr)
 					}
 				}
 				if err := work.runSelectedTask(ctx, client, source, source.Tasks[0], source.Attempts[0]); err != nil {

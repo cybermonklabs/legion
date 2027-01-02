@@ -10,6 +10,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 
+	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/core/taskgraph"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -186,7 +187,7 @@ func (s *taskStart) bindMessageGitHubRole(ctx context.Context, live bool) error 
 		return nil
 	}
 	role := s.taskRole()
-	lease, err := selectedTaskGitHubRole(ctx, s.w.outbox.supervisor.deps, s.snapshot, s.attempt, role, s.knownRoleType(role, live))
+	lease, err := s.taskGitHubLease(ctx, role, live)
 	if err != nil {
 		return err
 	}
@@ -215,25 +216,40 @@ func (s *taskStart) messageWaitsForGitHubRole() bool {
 		p.GitHubLeaseRole == "" && s.routesGitHubRole()
 }
 
+// taskGitHubLease is the Cipher lease role of role, the task's role, for a message of this launch; live says
+// that the message goes to the live session, not to a process this step starts. An owner's task runs in the
+// architect's session, which main serves with the architect's credential and whose reads give no type for
+// the task's role. Where neither the task nor Dispatch names that type, the message takes the architect's
+// lease, and no role file is read for it.
+func (s *taskStart) taskGitHubLease(ctx context.Context, role claim.Role, live bool) (string, error) {
+	known := s.knownRoleType(role, live)
+	if role != s.role && !claim.IsBuiltin(role) && selectedTaskRoleType(s.snapshot, s.attempt, known) == "" {
+		return appauth.LeaseRoleFor(s.role, appauth.Planned{})
+	}
+	return selectedTaskGitHubRole(ctx, s.w.outbox.supervisor.deps, s.snapshot, s.attempt, role, known)
+}
+
 // knownRoleType is the type of the task's role that a read the start makes without Cipher routing already
 // gave, so that the GitHub role of the task's message needs no read of its own: the fit of the live session
-// read this pass (readSessionFit), the role resolved for the agent's program (read), or, for a message to
-// the live session, the type that its start recorded (runtime.SpawnSpec.RoleType, kept as
-// SessionRun.RoleType). An outside task's session records the type of the team's role, not the source's,
-// and a built-in role needs no read, so neither gets a type here.
+// read this pass (readSessionFit); for a message to the live session, the type that its start recorded
+// (runtime.SpawnSpec.RoleType, kept as SessionRun.RoleType), which main's confirmation takes next; then the
+// role resolved for the agent's program (read). The live session of an outside task holds the type of the
+// team's role, not the source's, so an outside task takes only the source's role that read resolved. A
+// built-in role needs no read, and an owner's task served by the architect has no such type.
 func (s *taskStart) knownRoleType(role claim.Role, live bool) string {
-	if s.outside || claim.IsBuiltin(role) {
+	if claim.IsBuiltin(role) || role != s.role {
 		return ""
 	}
-	if role == s.role {
-		if known := cmp.Or(s.reuseRoleType, string(s.served.def.Type)); known != "" {
-			return known
-		}
+	if s.outside {
+		return string(s.served.def.Type)
 	}
-	if live && s.c.SessionRun.Role == role {
+	if s.reuseRoleType != "" {
+		return s.reuseRoleType
+	}
+	if live && s.c.SessionRun.Role == role && s.c.SessionRun.RoleType != "" {
 		return s.c.SessionRun.RoleType
 	}
-	return ""
+	return string(s.served.def.Type)
 }
 
 func (s *taskStart) hint() intake.IssueHint {
@@ -748,8 +764,7 @@ func (s *taskStart) bindText(ctx context.Context, step taskgraph.StartStep) (del
 	if s.routesGitHubRole() && (s.binding.Session != "" || s.facts.Message == taskgraph.MessageImported) && !step.ByCommand {
 		delivery.Role = s.taskRole()
 		live := step.Do == taskgraph.AttachProcess || step.Do == taskgraph.AwaitSession
-		known := s.knownRoleType(delivery.Role, live)
-		if delivery.GitHubLeaseRole, err = selectedTaskGitHubRole(ctx, w.outbox.supervisor.deps, s.snapshot, s.attempt, delivery.Role, known); err != nil {
+		if delivery.GitHubLeaseRole, err = s.taskGitHubLease(ctx, delivery.Role, live); err != nil {
 			return delivery, false, err
 		}
 	}

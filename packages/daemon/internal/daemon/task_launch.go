@@ -868,22 +868,33 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	return s.run(ctx)
 }
 
-// selectedTaskGitHubRole is the Cipher lease role of the task's role. The type of the role comes from the
-// task's inline definition, from the attempt, or from known: the type that a read of the role this launch
-// makes without Cipher routing already gave (taskStart.knownRoleType). Only a role with none of those asks
-// deps.GitHubLeaseRole, whose read of a repository role file goes through the same caches, kept for each
-// branch head and commit, as the read of the role when the agent starts (repositoryRoles).
+// selectedTaskGitHubRole is the Cipher lease role of the task's role. A role with no type that needs no read
+// (selectedTaskRoleType) asks deps.GitHubLeaseRole, whose read of a repository role file goes through the
+// same caches, kept for each branch head and commit, as the read of the role when the agent starts
+// (repositoryRoles).
 func selectedTaskGitHubRole(ctx context.Context, deps supervise.Deps, snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt,
 	role claim.Role, known string) (string, error) {
-	definition := taskLaunchDefinition(snapshot, attempt)
-	roleType := cmp.Or(attempt.RoleType, known)
-	if definition.RolePrompt != nil {
-		roleType = definition.Type
-	}
-	if roleType != "" || claim.IsBuiltin(role) {
+	if roleType := selectedTaskRoleType(snapshot, attempt, known); roleType != "" || claim.IsBuiltin(role) {
 		return appauth.LeaseRoleFor(role, appauth.Planned{Defines: true, Type: stepplan.Type(roleType)})
 	}
 	return deps.GitHubLeaseRole(ctx, snapshot.Issue, role)
+}
+
+// selectedTaskRoleType is the type of the task's role that needs no read: the type of the task's inline
+// definition, the attempt's type, or known, the type that a read of the role this launch makes without
+// Cipher routing already gave (taskStart.knownRoleType). Dispatch holds an attesting producer's type as
+// review (taskBindingRoleType); where known is the producer's type, it stands for that review, as the
+// session's type does in main's originalTaskLease.
+func selectedTaskRoleType(snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt, known string) string {
+	definition := taskLaunchDefinition(snapshot, attempt)
+	if definition.RolePrompt != nil {
+		return definition.Type
+	}
+	roleType := attempt.RoleType
+	if roleType == string(stepplan.TypeReview) && known != "" && taskBindingRoleType(definition, known) == roleType {
+		roleType = known
+	}
+	return cmp.Or(roleType, known)
 }
 
 // giveEntryOfTaskLaunch records, once a task launch's delivery reaches a live worker, the latest entry of the

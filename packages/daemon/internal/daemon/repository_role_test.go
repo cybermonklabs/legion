@@ -324,8 +324,8 @@ func TestRepeatedRoleLaunchesUseTheKeptHeadAndFile(t *testing.T) {
 
 // The read of one role's definition, which a task's GitHub role makes where no read of the launch gave the
 // role's type, goes through the caches of the launch's own read of the repository's roles: after that read
-// at a commit it asks GitHub nothing, and with nothing kept it asks for the branch head, the listing and
-// the one file, with the token of the launch's read.
+// at a commit it asks GitHub nothing; with nothing kept it asks for the branch head, the listing and the one
+// file, with the token of the launch's read; and the launch's read after it asks only for the other files.
 func TestARoleDefinitionReadAfterTheLaunchsReadAsksGitHubNothing(t *testing.T) {
 	t.Parallel()
 	const roles = "/repos/acme/widgets/contents/.legion/roles"
@@ -352,7 +352,8 @@ func TestARoleDefinitionReadAfterTheLaunchsReadAsksGitHubNothing(t *testing.T) {
 	}
 
 	cold := newRoleFileGitHub(t, files)
-	defined, refused, err = newTestRoleFiles(cold, nil, &bytes.Buffer{}).definitions(ctx, widgets, "main", []string{"fuzzer"})
+	coldFiles := newTestRoleFiles(cold, nil, &bytes.Buffer{})
+	defined, refused, err = coldFiles.definitions(ctx, widgets, "main", []string{"fuzzer"})
 	charged, total = cold.requests()
 	heads, reads := cold.branchReads(), cold.contentsReads()
 	if err != nil || len(refused) != 0 || len(defined) != 1 || charged != 3 || total != 3 || !reflect.DeepEqual(heads, []string{"main"}) ||
@@ -364,6 +365,17 @@ func TestARoleDefinitionReadAfterTheLaunchsReadAsksGitHubNothing(t *testing.T) {
 	if launchReads := github.contentsReads(); reads[0].authorization != launchReads[0].authorization || !strings.HasSuffix(reads[0].authorization, readToken) {
 		t.Fatalf("the definition's read sent %q, and the launch's read %q; want the same token, the implement App's read token %q",
 			reads[0].authorization, launchReads[0].authorization, readToken)
+	}
+	// The launch's read after it takes the head, the listing and fuzzer's file from the cache, and reads
+	// prober's file alone.
+	if all, err := coldFiles.definedRoles(ctx, widgets, "main"); err != nil || len(all) != 2 {
+		t.Fatalf("the launch's read after fuzzer's definition = %+v, %v; want fuzzer and prober", all, err)
+	}
+	charged, total = cold.requests()
+	reads = cold.contentsReads()
+	if charged != 4 || total != 4 || len(cold.branchReads()) != 1 || len(reads) != 3 || reads[2].path != roles+"/prober.md" {
+		t.Fatalf("the launch's read after fuzzer's definition brought the requests to %d charged of %d, heads %v and reads %+v; "+
+			"want one more, prober's file", charged, total, cold.branchReads(), reads)
 	}
 }
 
