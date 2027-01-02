@@ -9,9 +9,9 @@ body: |-
   variables and the GitHub App token and wait files.
 
   The rules on CI restarts, on CI reads for subagents and on standing decisions move from the
-  shared part to the pod part, so the controller no longer gets them. A role reruns CI only for a
-  failure the code did not cause, once for each job and head across all roles; the second restart
-  path, a rerun of all jobs of a red run that tested an older base, leaves the role texts. The
+  shared part to the pod part, so the controller no longer gets them. A role reruns a failure the
+  code did not cause once for each job and head across all roles, and restarts a red run that
+  tested an older base only as the pod part's CI rule says. The
   controller's project lookup moves from the shared part into both controller launch parts, so a
   controller whose text a deployment replaces keeps it. Sentences that a role's tool description,
   task brief or refusal gives it in its task mode leave the role text.
