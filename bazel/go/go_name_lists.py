@@ -6,9 +6,8 @@ go_test_part) runs the tests its `-test.run` names, and its package's own `<dir>
 them (the alone rows, the plugin-pack tests, the store-form counts, the web fixture, the test
 groups), or a plain part runs what the race build cannot run (the `!race` rows, the source
 guards). The lists are written by hand, so a test that is
-renamed, moved or added later would leave a list naming nothing, or would run in no target, and
-stay green. This program holds the targets' lists, read from Bazel, to these rules, none of which
-refuses a test that two targets run:
+renamed, moved or added later would leave a list naming nothing, would run in no target, or would
+run in two, and stay green. This program holds the targets' lists, read from Bazel, to these rules:
 
 1. Each name of a part's `-test.run` is a test its package declares: a top-level Test, Fuzz or
    Example (TestMain apart) of a _test.go file that a linux/amd64 build compiles under some tag
@@ -64,6 +63,31 @@ refuses a test that two targets run:
    a part whose store runs two ClickHouse replicas reserves more.
    When the package is present, the graph must contain at least one such public test, so an empty
    enumeration cannot pass.
+6. No test of a package runs whole in two Go test targets of the package that one CI selection runs
+   and that run it alike (run_alike): a part's `-test.run` names it whole, or a target with no
+   `-test.run` does not skip it, in each of them; a race target runs none of the tests that only a
+   plain run covers (rule 3). So a part's test that its package's own target does not skip, or that
+   two parts name, fails. CI runs a target that is not opt_in and not tagged manual in one selection
+   or two (ci_selections): the required ci job runs the small tests and the medium ones of
+   .github/scripts/ci-required.py's GRAPH_TESTS that a change reaches, and Full CI the medium, large
+   and enormous ones. So a small part may keep a test that a larger target of its package runs too
+   (CONTRIBUTING.md, the issue key census), unless that target is a medium one of GRAPH_TESTS. Two
+   targets run a test alike when their binaries build the same sources with the same race setting,
+   wrapper tag and gotags, the wrapper options that choose an earlier build, a declared runfile or a
+   tool are the same (runner_choices), their args are the same but for Go testing's own flags other
+   than -test.short and -test.fuzz (case_args), their tags that change what the test can reach or the
+   machine that runs it are the same (ENVIRONMENT_TAGS), the env their rules set for the test is the
+   same but for the case caps, arg count, runners and names of tool variables of the Bazel macros
+   (PLUMBING_ENV) and the Go runtime's tuning (TUNING_ENV), and their rules let them inherit the same
+   variables. A tool's own variables name the program the test runs, so they count. So parts that run
+   one test against another database, build, tool or case (an env variable, -test.short, fuzzing or a
+   flag of the test's own), in another sandbox or on another machine pass, and a part that differs
+   only by how many tests it runs at once, what it prints, its deadline, its garbage collector, its
+   runner or its scheduling tags does not. The shards of one target (`<name>_shard_<n>`) count as that
+   one target. A tagged wrapper with no `-test.run` runs only its tag's tests, which this check does
+   not list by tag, and a model's Go test is no target, so neither counts. The rule reads the packages
+   whose test names this check lists: a package that one of its targets gives a name flag
+   (NAME_FLAGS), that holds a test groups file, or whose tests a model Go test runs.
 
 The targets are every go_test, sh_test, service_test and timed_service_test, standalone
 go_test_binary and by-hand sh_binary of //dispatch/..., //packages/... and //tools/...
@@ -881,7 +905,8 @@ class GoTest(NamedTuple):
     and a target tagged ci-excluded: CI runs neither. A tagged wrapper runs only the tests its tag
     adds. binary is the label of the go_test or go_test_binary that builds it. route names each
     (rule, attribute) that decides what the target runs: its args, and the srcs, data, env, service
-    and test by which a wrapper or a service reaches the binary (route_problem)."""
+    and test by which a wrapper or a service reaches the binary (route_problem). options holds the
+    wrapper options that choose what the binary runs against (runner_choices)."""
 
     package: str
     args: list
@@ -892,6 +917,7 @@ class GoTest(NamedTuple):
     opt_in: bool = False
     binary: str | None = None
     route: tuple = ()
+    options: tuple = ()
 
 
 def absolute(label: str, package: str) -> str:
@@ -959,13 +985,14 @@ def executable_label(word, package):
     return absolute(variable.group(1), package) if variable else None
 
 
+DISPATCH_OPTION_WIDTHS = {"--declare": 2, "--base-build": 2, "--tool": 2, "--wrapper": 2, "--tagged": 4, "--check": 2,
+                          "--test": 2, "--guard": 2}
+
+
 def service_executable_index(args, dispatch, package):
     """Skip the options consumed by the declared runner."""
     if dispatch:
-        widths = {
-            "--declare": 2, "--base-build": 2, "--tool": 2, "--wrapper": 2,
-            "--tagged": 4, "--check": 2, "--test": 2,
-        }
+        widths = DISPATCH_OPTION_WIDTHS
     else:
         widths = {"--tagged": 4, "--shard": 3, "--check": 2, "--native": 2}
     wrapper = not dispatch
@@ -980,6 +1007,19 @@ def service_executable_index(args, dispatch, package):
     if dispatch and at < len(args) and args[at] == "--":
         at += 1
     return at
+
+
+def runner_choices(before) -> tuple:
+    """The options of packages/envoy/scripts/dispatch-build-test.sh, among the words ahead of the inner Go
+    test, that choose what it runs against, each with its value, in order: the earlier build (--base-build),
+    a declared runfile (--declare) and a tool (--tool). The launcher reads its options up to the first word
+    that is none of them."""
+    choices, at = [], 0
+    while at < len(before) and (option := before[at]) in DISPATCH_OPTION_WIDTHS:
+        if option in ("--base-build", "--declare", "--tool") and at + 1 < len(before):
+            choices.append((option, before[at + 1]))
+        at += DISPATCH_OPTION_WIDTHS[option]
+    return tuple(choices)
 
 
 def go_tests(saved=None, *, graph=None, whole=None) -> dict:
@@ -1084,7 +1124,8 @@ def go_tests(saved=None, *, graph=None, whole=None) -> dict:
         tag = None
         if "--tagged" in before and before.index("--tagged") + 2 < len(before):
             tag = before[before.index("--tagged") + 2]
-        tests[label] = inner._replace(args=named_test_args(before) + passed, tag=tag, route=route)
+        tests[label] = inner._replace(args=named_test_args(before) + passed, tag=tag, route=route,
+                                      options=runner_choices(before))
     for label, package, kind, args, data in services:
         if label in internal:
             continue
@@ -1154,7 +1195,7 @@ def go_tests(saved=None, *, graph=None, whole=None) -> dict:
         if len(named) > 1:
             problems.append(f"{label}: its args name the inner Go test more than once")
             continue
-        tag = None
+        tag, options = None, ()
         if named:
             at = named[0]
             before, args = args[:at], args[at + 1:]
@@ -1162,11 +1203,12 @@ def go_tests(saved=None, *, graph=None, whole=None) -> dict:
                 tag = before[before.index("--tagged") + 2]
             if dispatch or not wraps_go:
                 args = named_test_args(before) + args
+            options = runner_choices(before)
         route = ((label, "args"), (label, "data"), (label, "env"),
                  *(((label, "service"),) if kind == "timed_service_test" else ()),
                  (service_label, "test"), (service_label, "env"),
                  (runner_label, "srcs"), (runner_label, "data"), (runner_label, "env"))
-        tests[label] = inner._replace(args=args, tag=tag, route=tuple(dict.fromkeys(route)))
+        tests[label] = inner._replace(args=args, tag=tag, route=tuple(dict.fromkeys(route)), options=options)
     telemetry = [place for place in TELEMETRY_PACKAGES if Path(place).is_dir()]
     if whole and telemetry and not telemetry_parts:
         problems.append(f"//{telemetry[0]}: no container parts were found in the test graph")
@@ -1224,6 +1266,124 @@ PLAIN_NAME = re.compile(r"\w+")
 
 
 NO_TESTS = "^$"
+SHARD_SUFFIX = re.compile(r"_shard_\d+$")
+# The env that bazel/go/defs.bzl, bazel/go/test_pipeline.bzl and bazel/tools/defs.bzl write to set a run up: the case
+# caps, the count of a target's own args, the mark of a run from Bazel, the runner that execs the test (the service
+# runner, with-tools.sh, the wrapped test) and the names of the tools' variables. A tool's own variables are not here
+# (LEGION_TOOL_PATH, and each that LEGION_TOOL_FILES or LEGION_TOOL_DIRS names): they name the program a test runs, as
+# PGBIN names PostgreSQL 18 for postgresql_server and 17 for dispatch_script_postgres.
+PLUMBING_ENV = frozenset({"LEGION_CASE_CAPS", "LEGION_CASE_CAP_CHECK", "LEGION_CASE_CAP_TARGET",
+                          "LEGION_GO_TARGET_ARG_COUNT", "GO_TEST_RUN_FROM_BAZEL", "SERVICE_TEST_INNER",
+                          "SERVICE_TEST_TOOLS", "LEGION_WRAPPED_TEST", "LEGION_TOOL_FILES", "LEGION_TOOL_DIRS"})
+# The Go runtime's variables that tune a run, and rules_go's -test.v (GO_TEST_WRAP_TESTV): no case reads them.
+TUNING_ENV = frozenset({"GOGC", "GOMEMLIMIT", "GOMAXPROCS", "GOTRACEBACK", "GO_TEST_WRAP_TESTV"})
+# The tags that change what a test can reach: the network, the host outside the sandbox, root in it, Docker, user
+# namespaces, the CI job's servers (bazel/go/defs.bzl's NO_TEST_SERVICES), and the machine: Bazel runs a test tagged
+# local, no-remote, no-remote-exec or exclusive on its own machine, not on an executor (bazel/remote/README.md).
+ENVIRONMENT_TAGS = frozenset({"block-network", "requires-network", "no-sandbox", "local", "requires-fakeroot",
+                              "requires-docker", "requires-userns", "no-test-services", "no-remote",
+                              "no-remote-exec", "exclusive"})
+# The values of a boolean flag's `=value` that Go's flag package reads (strconv.ParseBool).
+GO_BOOLEANS = {"1": True, "t": True, "T": True, "TRUE": True, "true": True, "True": True,
+               "0": False, "f": False, "F": False, "FALSE": False, "false": False, "False": False}
+CI_REQUIRED = Path(".github/scripts/ci-required.py")
+REQUIRED_JOB, FULL_CI = "the required ci job", "Full CI"
+BUILD_ATTRIBUTES = ("srcs", "embed", "embedsrcs", "x_defs", "gc_goopts")
+
+
+def held_value(attributes: dict, name: str) -> tuple:
+    """The value of a rule's attribute `name` as the graph prints it: a string dict's sorted items, else
+    bazel_patterns.values."""
+    attribute = attributes.get(name)
+    if attribute and "stringDictValue" in attribute:
+        return tuple(sorted((entry.get("key"), entry.get("value", "")) for entry in attribute["stringDictValue"]))
+    return bazel_patterns.values(attribute)
+
+
+def case_args(args) -> tuple:
+    """The words of `args` that can change what a test checks (rule 6): all but Go testing's own flags and their
+    values (the selectors, and how many tests run at once, what a run prints, its deadline, count, order,
+    benchmarks, fuzzing time and profiles), apart from -test.short, which a test reads, and -test.fuzz, which
+    makes up new inputs. -test.short counts by the value its last word gives it, so `-test.short=false` is no
+    flag at all; the other words count as they are written. Go reads no flag after `--` or after a word that is
+    no flag. This check cannot tell whether a flag of the test's own written without `=` takes the next word as
+    its value, so it keeps the words from there on as they are: `-part 1` and `-part=1` differ here."""
+    testing = GO_TEST_BOOL_FLAGS | GO_TEST_VALUE_FLAGS
+    kept, short, at = [], False, 0
+    while at < len(args):
+        word = args[at]
+        name, equals, value = word.removeprefix("-").removeprefix("-").partition("=")
+        if word in ("-", "--") or not word.startswith("-") or not (equals or name in testing):
+            kept.extend(args[at:])
+            break
+        width = 2 if name in GO_TEST_VALUE_FLAGS and not equals else 1
+        if name == "test.short" and (not equals or value in GO_BOOLEANS):
+            short = not equals or GO_BOOLEANS[value]
+        elif name not in testing - {"test.short", "test.fuzz"}:
+            kept.extend(args[at:at + width])
+        at += width
+    return ("-test.short", *kept) if short else tuple(kept)
+
+
+def run_alike(graph, label: str, test: GoTest) -> tuple:
+    """What decides how the target `label`, the entry point of `test` with its args as the graph gives them,
+    runs a test that it runs whole, besides its name lists and the CI selections that run it (rule 6): its
+    package, the build of its binary, the wrapper options that choose what it runs against (runner_choices),
+    the words of its args that can change a case (case_args), its tags that change what the test can reach
+    (ENVIRONMENT_TAGS), the env that the rules on its route set for the test apart from PLUMBING_ENV and
+    TUNING_ENV, and the variables that those rules let it inherit. Two targets that give one answer run such a
+    test the same way."""
+    public = graph.rules[label].attrs
+    inner = graph.rules[test.binary].attrs if test.binary in graph.rules else {}
+    build = (test.race, test.tag, tuple(test.gotags), *(held_value(inner, name) for name in BUILD_ATTRIBUTES))
+    env, inherited = {}, set()
+    for owner in dict.fromkeys([test.binary, label, *(owner for owner, name in test.route if name == "env")]):
+        if owner in graph.rules:
+            env.update(env_of(graph.rules[owner].attrs))
+            inherited.update(strings(graph.rules[owner].attrs, "env_inherit"))
+    unread = PLUMBING_ENV | TUNING_ENV
+    set_for_test = tuple(sorted((name, value) for name, value in env.items() if name not in unread))
+    reach = tuple(sorted(ENVIRONMENT_TAGS.intersection(strings(public, "tags"))))
+    return (test.package, build, test.options, case_args(test.args), reach, set_for_test,
+            tuple(sorted(inherited)))
+
+
+def spelled_set(node, names: dict):
+    """The value of the expression `node` of .github/scripts/ci-required.py, where a name stands for the
+    expression assigned to it in `names` and a set may unpack another (`{LEGIOND_TEST, *ROUTE_CENSUSES}`)."""
+    if isinstance(node, ast.Name):
+        return spelled_set(names[node.id], names)
+    if isinstance(node, ast.Set):
+        return {label for item in node.elts
+                for label in (spelled_set(item.value, names) if isinstance(item, ast.Starred)
+                              else {spelled_set(item, names)})}
+    return ast.literal_eval(node)
+
+
+def graph_tests() -> frozenset:
+    """GRAPH_TESTS of .github/scripts/ci-required.py: the medium tests that the required ci job runs too, when a
+    change reaches them. None where the file is absent, as in a fixture."""
+    if not CI_REQUIRED.is_file():
+        return frozenset()
+    try:
+        names = {target.id: node.value for node in ast.parse(CI_REQUIRED.read_text()).body
+                 if isinstance(node, ast.Assign) for target in node.targets if isinstance(target, ast.Name)}
+        tests = spelled_set(names["GRAPH_TESTS"], names)
+    except (SyntaxError, KeyError, ValueError, TypeError, RecursionError):
+        tests = None
+    if not isinstance(tests, set) or not all(isinstance(test, str) and test.startswith("//") for test in tests):
+        problems.append(f"{CI_REQUIRED}: this check cannot read GRAPH_TESTS as a set of labels, so it cannot tell "
+                        "which medium tests the required ci job runs")
+        return frozenset()
+    return frozenset(tests)
+
+
+def ci_selections(label: str, size: str, required_larger: frozenset) -> tuple:
+    """The CI selections that run the target `label` of `size` (rule 6): the required ci job runs the small
+    tests and the medium ones of GRAPH_TESTS (required_larger), and Full CI the medium, large and enormous
+    ones."""
+    required = size == "small" or (size == "medium" and label in required_larger)
+    return (*((REQUIRED_JOB,) if required else ()), *((FULL_CI,) if size != "small" else ()))
 
 
 @cache
@@ -2046,6 +2206,41 @@ def main() -> str | None:
             problems.append(f"//{package}: {name} runs only in a plain build (`//go:build !race`, or its body reads "
                             f"raceEnabled), the race build of {race_labels} runs the package, and no plain target "
                             "runs it: name it in a plain part of the package (its _norace_test)")
+
+    runners: dict = {}
+    unskipped: dict = {}
+    counted = set()
+    required_larger = graph_tests()
+    for label, test in sorted(rules.items()):
+        if test.opt_in or "manual" in strings(graph.rules[label].attrs, "tags") or test.package not in declared:
+            continue
+        run, skip = flag_value(test.args, "-test.run"), flag_value(test.args, "-test.skip")
+        if run is None and test.tag is not None:
+            continue
+        base, way = re.sub(SHARD_SUFFIX, "", label), run_alike(graph, label, tests[label])
+        size = (held_value(graph.rules[label].attrs, "size") or ("medium",))[0]
+        chosen_by = ci_selections(base, size, required_larger)
+        if (base, way, chosen_by, run, skip) in counted:
+            continue
+        counted.add((base, way, chosen_by, run, skip))
+        if run is not None:
+            names = whole_of.get(label, set())
+        else:
+            if (test.package, skip) not in unskipped:
+                unskipped[test.package, skip] = select_go_names(declared[test.package], None, skip)
+            names = unskipped[test.package, skip]
+        if test.race:
+            names = names - plain_only.get(test.package, set())
+        for name in names:
+            for selection in chosen_by:
+                runners.setdefault((selection, way, name), set()).add(base)
+    for (selection, (package, *_), name), labels in sorted(
+            runners.items(), key=lambda item: (item[0][1][0], item[0][2], item[0][0] != REQUIRED_JOB)):
+        if len(labels) > 1:
+            problems.append(f"//{package}: {name} runs whole in {len(labels)} Go test targets that {selection} runs "
+                            f"and that run it alike, {', '.join(sorted(labels))}, so that selection runs it "
+                            f"{len(labels)} times: leave it in one target's -test.run and skip it in the others (a "
+                            "part's list in its package's -test.skip)")
 
     return given.get("--findings")
 

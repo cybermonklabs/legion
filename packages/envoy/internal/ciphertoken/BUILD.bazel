@@ -2,6 +2,11 @@ load("//bazel/go:defs.bzl", "anchored", "go_library", "go_test", "go_test_part")
 load("//bazel/go:srcs.bzl", "go_srcs")  # keep
 load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 
+_REVOCATION_MODEL_TESTS = [
+    "TestAModelCountingFromTheAnswerBreaksTheBound",
+    "TestTheRevocationModelHoldsItsBound",
+]
+
 go_library(
     name = "ciphertoken",
     srcs = [
@@ -71,6 +76,10 @@ go_test(
         "revocation_model_test.go",
         "stored_path_test.go",
     ],
+    args = [
+        "-test.skip",
+        anchored(_REVOCATION_MODEL_TESTS),
+    ],  # keep
     data = glob(["testdata/**"]) + [
         "revocation.qnt",
         "//:bazel_pins",  # keep
@@ -108,10 +117,7 @@ go_test_part(
     of = "ciphertoken_test",
     args = [
         "-test.run",
-        anchored([
-            "TestAModelCountingFromTheAnswerBreaksTheBound",
-            "TestTheRevocationModelHoldsItsBound",
-        ]),
+        anchored(_REVOCATION_MODEL_TESTS),
         "-test.v",
     ],
     data = glob(["testdata/**"]) + [
