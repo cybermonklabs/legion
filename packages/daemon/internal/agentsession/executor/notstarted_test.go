@@ -9,8 +9,10 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -21,6 +23,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/agentsession/event"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/executor/command"
+	"github.com/sjawhar/legion/daemon/internal/agentsession/reaper"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/sessionlog"
 	"github.com/sjawhar/legion/daemon/internal/agentsession/toolwrap"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
@@ -673,8 +676,14 @@ func TestACloseKeepsTheNoForkProofOfAConsumedAttempt(t *testing.T) {
 // directory is replaced, and the loss found, once a Run's right is consumed; the successor's
 // directory holds a kept attempt of the same call. The Run answers errClosed with the loss and a
 // no-fork cause, writes no result, and leaves the successor's kept attempt byte for byte: it
-// neither keeps its own attempt or proof over it nor forgets it. The right the Run consumed stays
-// consumed. TestACloseKeepsTheNoForkProofOfAConsumedAttempt is the orderly Close that keeps it.
+// neither keeps its own attempt or proof over it nor forgets it.
+//
+// The right the Run consumed is closed as an abort on its reaper's proof. The reaper aborted the
+// attempt and proved that nothing was cloned under it, over the connection this executor already
+// held, and the reaper keeps that record in its own directory, named by this incarnation, not in
+// the record directory. So the close writes nothing at the successor's path, and a successor's
+// reaper, which never held this attempt, could not have answered for it.
+// TestACloseKeepsTheNoForkProofOfAConsumedAttempt is the orderly Close that keeps the proof.
 func TestALostRecordDirectoryKeepsTheSuccessorsAttempt(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
@@ -715,9 +724,91 @@ func TestALostRecordDirectoryKeepsTheSuccessorsAttempt(t *testing.T) {
 	if got, err := os.ReadFile(attemptPath(r.dir, r.sid, call)); err != nil || string(got) != string(successor) {
 		t.Fatalf("the successor's kept attempt reads %q (%v) after the lost Run; want %q, unchanged", got, err, successor)
 	}
-	if rights := r.log.LaunchTicketsForTest(t, ctx, r.sid, call); !slices.Equal(rights, []string{"consumed"}) {
-		t.Fatalf("call %s's rights are %v after the lost Run; want its one right, consumed", call, rights)
+	if rights := r.log.LaunchTicketsForTest(t, ctx, r.sid, call); !slices.Equal(rights, []string{"closed/abort"}) {
+		t.Fatalf("call %s's rights are %v after the lost Run; want its one right closed as an abort on the reaper's proof", call, rights)
 	}
+
+	// The close answers for the Run's own generation and its exact attempt. The call's one right is
+	// the lost incarnation's, in the generation the Run held, and it closed on that reaper's proof
+	// for that attempt; that reaper's record holds the attempt aborted and never cloned.
+	rows := r.log.LaunchTicketRowsForTest(t, ctx, r.sid, call)
+	if len(rows) != 1 || rows[0].Incarnation.String() != lost.incarnationID() {
+		t.Fatalf("call %s's rights are %+v; want its one right, taken by the lost incarnation %s", call, rows, lost.incarnationID())
+	}
+	right := rows[0]
+	gen := lost.openGenerationOf(r.sid)
+	if gen == nil || gen.launcher == nil || gen.number != right.Generation {
+		t.Fatalf("the lost executor holds generation %+v; want the generation %d its right was taken in", gen, right.Generation)
+	}
+	if want := "the reaper aborted attempt " + right.AttemptID.String() + " and proved that no clone was made under it"; !strings.Contains(right.Detail, want) {
+		t.Fatalf("the right closed with %q; want the reaper's proof for its own attempt, %q", right.Detail, want)
+	}
+	if at, err := attemptIn(gen.launcher, right.AttemptID); err != nil || at.State != reaper.StateAborted || at.Cloned {
+		t.Fatalf("generation %d's reaper holds attempt %s as %+v (%v); want it aborted and never cloned", gen.number, right.AttemptID, at, err)
+	}
+
+	// A reaper that never held the attempt cannot answer for it, and asking it writes nothing. The
+	// close asks through noForkProof, which reads the reaper's record first and finds no claim, so
+	// it never sends the abort that would leave a tombstone. Control: an abort sent to that reaper
+	// directly does leave one, and its record lists it, so the first check could see one.
+	other := unrelatedReaper(t, lost, right.Generation)
+	if _, err := noForkProof(other, right.AttemptID, "asked of a reaper that never held the attempt"); !errors.Is(err, reaper.ErrNoClaim) {
+		t.Fatalf("the unrelated reaper's proof answered %v; want ErrNoClaim", err)
+	}
+	if heldByReaper(t, other, right.AttemptID) {
+		t.Fatalf("asking the unrelated reaper left a record of attempt %s", right.AttemptID)
+	}
+	if err := other.Abort(right.AttemptID); err != nil {
+		t.Fatalf("the control abort: %v", err)
+	}
+	if !heldByReaper(t, other, right.AttemptID) {
+		t.Fatalf("the control abort left no record of attempt %s, so the check before it could not see one", right.AttemptID)
+	}
+}
+
+// unrelatedReaper starts a reaper of generation under a root, session and incarnation of its
+// own, so it shares no socket or record with e's reapers and has held none of their attempts.
+func unrelatedReaper(t *testing.T, e *Executor, generation int64) *reaper.Client {
+	t.Helper()
+	path, err := e.reaperPath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	socket, err := socketPath(t.TempDir(), uuid.New(), uuid.New(), generation)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(filepath.Dir(filepath.Dir(socket))) })
+	args := []string{"--socket", socket, "--generation", strconv.FormatInt(generation, 10)}
+	if e.cfg.TrustReadOnlyUnmapped {
+		args = append(args, "--trust-read-only-unmapped")
+	}
+	cmd := exec.Command(path, args...)
+	cmd.Env = []string{}
+	cmd.Dir = t.TempDir()
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = cmd.Process.Kill(); _, _ = cmd.Process.Wait() })
+	client, err := dialReaper(socket, generation, 5*time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	if err := client.Bind(0, ""); err != nil {
+		t.Fatal(err)
+	}
+	return client
+}
+
+// heldByReaper reports whether the reaper's record lists the attempt at all, a tombstone included.
+func heldByReaper(t *testing.T, c *reaper.Client, attempt uuid.UUID) bool {
+	t.Helper()
+	held, err := c.Attempts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return slices.ContainsFunc(held, func(a reaper.Attempt) bool { return a.AttemptID == attempt })
 }
 
 // replaceRecordDir moves the record directory dir away and puts a successor's in its place. The

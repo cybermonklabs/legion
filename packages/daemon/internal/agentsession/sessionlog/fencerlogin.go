@@ -91,3 +91,43 @@ func (l *PG) LaunchTicketsForTest(tb TestingTB, ctx context.Context, sid uuid.UU
 	}
 	return tickets
 }
+
+// LaunchTicketRow is one launch ticket of a call as a test outside this package reads it.
+type LaunchTicketRow struct {
+	AttemptID   uuid.UUID
+	Incarnation uuid.UUID
+	Generation  int64
+	State       string
+	Reason      string
+	Detail      string
+}
+
+// LaunchTicketRowsForTest answers each launch ticket of a call, in reservation order, with the
+// attempt, incarnation and generation it was taken for and how it closed, so a test outside this
+// package can check which launch a close answered for.
+func (l *PG) LaunchTicketRowsForTest(tb TestingTB, ctx context.Context, sid uuid.UUID, call string) []LaunchTicketRow {
+	tb.Helper()
+	var out []LaunchTicketRow
+	if err := l.pool.Read(ctx, pg.ReadCommitted, func(ctx context.Context, tx pg.Tx) error {
+		out = nil
+		rows, err := tx.Query(ctx, pg.Read(`select attempt_id, incarnation, generation, state,
+				coalesce(closed_reason, ''), coalesce(closed_detail, '')
+			from public.launch_tickets where session_id = $1 and launch_kind = 'call' and call_id = $2
+			order by seq, attempt_id`, sid, call))
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var row LaunchTicketRow
+			if err := rows.Scan(&row.AttemptID, &row.Incarnation, &row.Generation, &row.State, &row.Reason, &row.Detail); err != nil {
+				return err
+			}
+			out = append(out, row)
+		}
+		return rows.Err()
+	}); err != nil {
+		tb.Fatalf("read the launch tickets of call %s: %v", call, err)
+	}
+	return out
+}
