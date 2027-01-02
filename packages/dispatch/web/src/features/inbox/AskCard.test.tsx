@@ -3119,7 +3119,7 @@ test("a copy in the head's More is said under the row pressed last, and only onc
   try {
     await user.click(view.getByRole("button", { name: "More" }));
     const id = page.getByRole("menuitem", { name: "Copy session ID planner" });
-    const title = page.getByRole("menuitem", { name: "Copy session title planner" });
+    const title = page.getByRole("menuitem", { name: "Copy agent title planner" });
     await user.click(id);
     await answer(0);
     expect(marks()).toEqual(["check", "copy"]);
