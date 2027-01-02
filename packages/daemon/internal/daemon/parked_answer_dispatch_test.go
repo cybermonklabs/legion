@@ -166,6 +166,9 @@ func (p *parkedDecisionCase) restart(launches func() int, firstTask func() store
 	if count := launches(); count != 0 {
 		t.Fatalf("the daemon started %s's architect %d times before the person's todo, want zero", root, count)
 	}
+	// E control c-routed-actions parked-restart-question: a question about a restart is injected.
+	dispatchCallAs(t, r.baseURL, http.MethodPost, "/api/v1/issues/"+root+"/asks",
+		map[string]any{"question": "Should Legion restart " + root + " now?"}, nil, asSession)
 	p.checkCopies()
 
 	r.handovers.hold(root, 2)
