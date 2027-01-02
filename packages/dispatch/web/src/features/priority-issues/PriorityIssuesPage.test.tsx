@@ -75,6 +75,10 @@ async function handleOf(order: string, key: string): Promise<HTMLElement> {
   });
 }
 
+function dropFocusAsABrowserDoesWhenItsRowMovesBack(): void {
+  act(() => (document.activeElement as HTMLElement | null)?.blur());
+}
+
 test("with a search on, Down moves an issue after the next issue shown, not the next in the whole order", async () => {
   const user = userEvent.setup();
   const { patch } = page(["CORE-101", "WEB-44", "CORE-200", "OPS-7", "CORE-88", "WEB-60"]);
@@ -105,8 +109,7 @@ test("a refused move puts the order back and leaves the focus on the moved issue
 
   await waitFor(() => expect(shownOrder()).toEqual(["CORE-2", "CORE-1", "CORE-3"]));
   expect(patch.mock.calls[0]?.slice(0, 2)).toEqual(["CORE-1", { rank: { after: "CORE-2" } }]);
-  // A browser drops the focus when the row it is in moves back; the test DOM keeps it.
-  act(() => (document.activeElement as HTMLElement | null)?.blur());
+  dropFocusAsABrowserDoesWhenItsRowMovesBack();
   refuse(new ApiError(400, { code: "RANK_INPUT", error: "rank neighbors are not ordered" }));
 
   await waitFor(() => expect(shownOrder()).toEqual(["CORE-1", "CORE-2", "CORE-3"]));

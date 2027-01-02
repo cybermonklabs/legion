@@ -1,6 +1,7 @@
 import { expect, spyOn, test } from "bun:test";
 import type { IssueListItemV2 } from "@legion/contracts/dispatch-api-v2";
-import { QueryClient } from "@tanstack/react-query";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
+import { waitFor } from "@testing-library/react";
 
 import { api } from "../../api/client";
 import {
@@ -73,6 +74,34 @@ function issueEvent(
 function invalidated(client: QueryClient, queryKey: readonly unknown[]): boolean {
   return client.getQueryState(queryKey)?.isInvalidated === true;
 }
+
+test("a rank change refetches a cut list once when the event names the label priority, and an uncut list not for an issue without it", async () => {
+  const rankRefetches = async (listed: number, total: number, key: string, labels: string[]) => {
+    const get = spyOn(api, "get").mockResolvedValue({ items: keys(listed), total } as never);
+    const client = new QueryClient();
+    const observer = new QueryObserver(client, priorityIssuesQuery());
+    const stop = observer.subscribe(() => undefined);
+    try {
+      await waitFor(() => expect(observer.getCurrentResult().isSuccess).toBe(true));
+      const before = get.mock.calls.length;
+      refreshQueries(
+        client,
+        eventRefreshTargets(issueEvent("issue.updated", key, ["rank"], labels))
+      );
+      await new Promise((settle) => setTimeout(settle, 50));
+      await waitFor(() => expect(observer.getCurrentResult().isFetching).toBe(false));
+      return get.mock.calls.length - before;
+    } finally {
+      stop();
+      client.clear();
+      get.mockRestore();
+    }
+  };
+  expect(await rankRefetches(200, 201, "CORE-201", ["priority"])).toBe(1);
+  expect(await rankRefetches(200, 200, "CORE-900", ["bug"])).toBe(0);
+  expect(await rankRefetches(200, 201, "CORE-900", ["bug"])).toBe(0);
+  expect(await rankRefetches(200, 200, "CORE-7", ["priority"])).toBe(1);
+});
 
 test("another person's change of rank, of the label priority or of a claim reaches the open list; an access change or a gap in the event stream drops it", () => {
   const client = new QueryClient();
