@@ -13,4 +13,10 @@ export const PROJECT_ACTIONS = {
     palette: true,
     surface: "project-list",
   },
+  "toggle-view": {
+    label: "Toggle List / Board",
+    keys: ["v"],
+    palette: true,
+    surface: "project-page",
+  },
 } as const satisfies ScopeTable;
