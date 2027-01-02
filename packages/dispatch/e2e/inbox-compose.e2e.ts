@@ -69,6 +69,19 @@ function session(key: keyof typeof sessionIds, title: string): FakeSession {
   };
 }
 
+const crowdOf = (count: number) =>
+  Array.from({ length: count }, (_, index): FakeSession => {
+    const number = String(index + 1).padStart(3, "0");
+    return {
+      capabilities: ["aside", "btw", "steer"],
+      dir: `/workspaces/crowd-${number}`,
+      machine_id: "build-host",
+      roles: [],
+      session_id: `crowd-${number}-session`,
+      title: `Crowd ${number}`,
+    };
+  });
+
 const builder = session("planner", "Builder");
 const checker = session("tester", "Checker");
 const scribe = session("reviewer", "Scribe");
@@ -1020,26 +1033,22 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     await page.mouse.move(0, 0);
     await expect(dialog).toHaveCount(0);
 
-    const crowd = Array.from({ length: 101 }, (_, index): FakeSession => {
-      const number = String(index + 1).padStart(3, "0");
-      return {
-        capabilities: ["aside", "btw", "steer"],
-        dir: `/workspaces/crowd-${number}`,
-        machine_id: "build-host",
-        roles: [],
-        session_id: `crowd-${number}-session`,
-        title: `Crowd ${number}`,
-      };
-    });
+    const crowd = crowdOf(101);
     await setLiveSessions(crowd);
     await newMessage(page).click();
     let list = await openRecipients(page);
     await expect(async () => {
       await closeRecipients(page);
       list = await openRecipients(page);
-      await expect(list.getByRole("option")).toHaveCount(101, { timeout: 1_000 });
+      await expect(list.getByRole("option").first()).toHaveAttribute("aria-setsize", "101", {
+        timeout: 1_000,
+      });
     }).toPass({ timeout: REGISTRY_MS });
-    for (let index = 0; index < 101; index++) await list.getByRole("option").nth(index).click();
+    const search = page.getByRole("combobox", { name: "Search agents" });
+    for (let picks = 0; picks < 101; picks += 1) {
+      await search.press("Enter");
+      await search.press("ArrowDown");
+    }
     await closeRecipients(page);
     await expect(
       dialog.getByText("At most 100 recipients per broadcast; this one would reach 101.")
@@ -1050,6 +1059,64 @@ test("the compose dialog shows where a message to each agent went", async ({ bro
     await crowdSend.click({ force: true });
     await sleep(ABSENCE_MARGIN_MS);
     expect(crowdWrites, `the writes a refused Send made:\n${described(crowdWrites)}`).toEqual([]);
+  } finally {
+    await alice.close();
+  }
+});
+
+// SLOW(>=2s): the registry is read again after an agent has gone.
+test("a long list of recipients stays where the reader scrolled it when they pick a row and when its first agent goes", async ({
+  browser,
+}) => {
+  const crowd = crowdOf(103);
+  await setLiveSessions(crowd);
+  const alice = await asUser(browser, "alice");
+  try {
+    await pollAgentListEvery(alice, 500);
+    const page = await alice.newPage();
+    await page.goto("/");
+    await newMessage(page).click();
+    const list = await openRecipients(page);
+    const expectSize = (size: number) =>
+      expect(list.getByRole("option").last()).toHaveAttribute("aria-setsize", String(size), {
+        timeout: REGISTRY_MS,
+      });
+    await expectSize(103);
+    const readAt = (title: string) =>
+      list.evaluate((rows, name) => {
+        let box = rows.parentElement;
+        while (box !== null && !/auto|scroll/.test(getComputedStyle(box).overflowY)) {
+          box = box.parentElement;
+        }
+        const row = [...rows.querySelectorAll('[role="option"]')].find((one) =>
+          one.textContent?.includes(name)
+        );
+        return { scrolled: box?.scrollTop, top: row?.getBoundingClientRect().top };
+      }, title);
+    await list.getByRole("option").nth(2).hover();
+    await page.mouse.wheel(0, 1_300);
+    await expect.poll(async () => (await readAt("Crowd 050")).scrolled).toBe(1_300);
+
+    const row = list.getByRole("option", { exact: true, name: "Crowd 050" });
+    const before = await readAt("Crowd 050");
+    expect(before.top, "the row to pick is in the page").toBeDefined();
+    await row.click();
+    await expect(row).toHaveAttribute("aria-selected", "true");
+    await frameAndTask(page);
+    expect(await readAt("Crowd 050"), "the picked row and its list").toEqual(before);
+    await row.click();
+    await expect(row).toHaveAttribute("aria-selected", "false");
+
+    await closeRecipients(page);
+    await openRecipients(page);
+    await expectSize(103);
+    await list.getByRole("option").nth(2).hover();
+    await page.mouse.wheel(0, 1_300);
+    await expect.poll(async () => (await readAt("Crowd 050")).scrolled).toBe(1_300);
+    await setLiveSessions(crowd.slice(1));
+    await expectSize(102);
+    await frameAndTask(page);
+    expect((await readAt("Crowd 050")).scrolled, "the list after its first agent went").toBe(1_300);
   } finally {
     await alice.close();
   }
