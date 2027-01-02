@@ -37,6 +37,9 @@ func uploadTarget(owner DocumentOwner) string {
 }
 
 func documentsTarget(owner DocumentOwner) string {
+	if owner.kind == "issue" {
+		owner = ProjectOwner("TEST")
+	}
 	return "/api/v1/" + owner.kind + "s/" + owner.key + "/artifacts"
 }
 
