@@ -95,8 +95,8 @@ Build on the delivered change.
 	built := s.checkout(follow, merged)
 	follow.submit(t, client, report.Facts{Summary: "Built on the delivered change.", Commit: built, Body: "{}"})
 	follow.worker.endTurn()
-	s.verifiedOnce(plain)
 	s.noAddedTester(plain, plainPlan, 0)
+	s.verifiedOnce(plain)
 	s.stage("plain closed")
 
 	r.cfg.Projects[r.cfg.Project] = config.Project{ProductionCheck: claim.RoleTester}
@@ -131,8 +131,9 @@ Merge the reviewed change.
 	review.worker.endTurn()
 	merger = s.takeMerger("deliver", head, number)
 	s.deliver(merger, number, head, branch, work.start.Run)
-	s.verifiedOnce(legacy)
 	s.noAddedTester(legacy, legacyPlan, 0)
+	s.closesUnderRetiredSetting(legacy)
+	s.verifiedOnce(legacy)
 	s.stage("legacy closed")
 
 	s.replay(plain, legacy)
@@ -571,7 +572,7 @@ func (s *productionStory) verifiedOnce(issue string) {
 	t := r.t
 	t.Helper()
 	var state dispatch.CloseState
-	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to record the verified close of "+issue, func() bool {
+	testwait.WithinPolling(t, productionCloseWait, testwait.Poll, "Dispatch to record the verified close of "+issue, func() bool {
 		var err error
 		if state, err = s.client.ReadCloseState(t.Context(), issue); err != nil {
 			t.Fatal(err)
@@ -584,8 +585,30 @@ func (s *productionStory) verifiedOnce(issue string) {
 			closes++
 		}
 	}
-	if state.Disposition != "verified" || closes != 1 {
-		t.Errorf("%s closed %d times with disposition %q, want one verified close: %+v", issue, closes, state.Disposition, state)
+	var after int
+	if err := s.provider.QueryRow(t.Context(), `select count(*) from issue_close_requests
+		where issue_key = $1 and outcome = 'already_closed'`, issue).Scan(&after); err != nil {
+		t.Fatal(err)
+	}
+	if state.Disposition != "verified" || closes != 1 || after != 0 {
+		t.Errorf("%s closed %d times with disposition %q and %d close requests after it closed, want one verified close: %+v",
+			issue, closes, state.Disposition, after, state)
+	}
+}
+
+const productionCloseWait = 20 * time.Second
+
+func (s *productionStory) closesUnderRetiredSetting(issue string) {
+	t := s.r.t
+	t.Helper()
+	if !testwait.Holds(productionCloseWait, testwait.Poll, func() bool {
+		state, err := s.client.ReadCloseState(t.Context(), issue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return state.State == "closed"
+	}) {
+		t.Fatalf("the delivery of %s, whose plan names no check, stayed open %s under the retired production setting, want it closed", issue, productionCloseWait)
 	}
 }
 
@@ -602,8 +625,14 @@ func (s *productionStory) noAddedTester(issue string, plan dispatch.WorkflowPlan
 		t.Errorf("the selected plan of %s changed after its merge: %+v, was %+v", issue, view.Plan, plan)
 	}
 	for _, slot := range view.Tasks {
-		if !slot.Cancelled && (strings.HasPrefix(slot.ID, "generated/production/") || slot.Role == string(claim.RoleTester) && !slices.Contains(ids, slot.ID)) {
-			t.Errorf("the merge of %s exposed tester slot %s: %+v", issue, slot.ID, slot)
+		if slot.Cancelled {
+			continue
+		}
+		if strings.HasPrefix(slot.ID, "generated/production/") {
+			t.Errorf("the merge of %s exposed the generated check step %s for role %s: %+v", issue, slot.ID, slot.Role, slot)
+		}
+		if slot.Role == string(claim.RoleTester) && !slices.Contains(ids, slot.ID) {
+			t.Errorf("the merge of %s exposed unplanned tester slot %s: %+v", issue, slot.ID, slot)
 		}
 	}
 	assigned, unassigned := s.starts(issue, claim.RoleTester)
