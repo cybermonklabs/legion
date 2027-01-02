@@ -43,63 +43,6 @@ const (
 	shadowNoKnownCause    = "no_known_cause"
 )
 
-type mergeBotRunV2 struct {
-	ID         int64     `json:"id"`
-	Attempt    *int      `json:"attempt"`
-	HeadSHA    string    `json:"head_sha"`
-	HeadBranch string    `json:"head_branch"`
-	CreatedAt  time.Time `json:"created_at"`
-	StartedAt  time.Time `json:"started_at"`
-	Status     string    `json:"status"`
-	Conclusion *string   `json:"conclusion"`
-	URL        string    `json:"url"`
-}
-
-type mergeBotShadowRunV2 struct {
-	mergeBotRunV2
-	Members       []mergeBotShadowMemberV2     `json:"members"`
-	MembersReadAt *time.Time                   `json:"members_read_at"`
-	BotGroup      *string                      `json:"bot_group"`
-	Cause         *mergeBotShadowCauseV2       `json:"cause"`
-	BotGroupAt    *time.Time                   `json:"bot_group_at"`
-	BotMembers    []int                        `json:"bot_members"`
-	BotVerdict    string                       `json:"bot_verdict" enum:"lands,leaves,splits,runs_again,unknown,not_tested"`
-	Differences   []mergeBotShadowDifferenceV2 `json:"differences" nullable:"false"`
-}
-
-type mergeBotShadowMemberV2 struct {
-	Number   int                `json:"number"`
-	Head     string             `json:"head"`
-	Position int                `json:"position"`
-	Outcome  *mergeBotOutcomeV2 `json:"outcome"`
-}
-
-type mergeBotShadowCauseV2 struct {
-	Known     bool     `json:"known"`
-	Verdict   string   `json:"verdict" enum:"lands,leaves,splits,runs_again,unknown"`
-	Named     []int    `json:"named" nullable:"false"`
-	Tests     []string `json:"tests" nullable:"false"`
-	Cancelled bool     `json:"cancelled"`
-}
-
-type mergeBotShadowDifferenceV2 struct {
-	Kind   string `json:"kind" enum:"github_only,bot_only,head,order,outcome,unknown"`
-	Number int    `json:"number"`
-	GitHub string `json:"github"`
-	Bot    string `json:"bot"`
-	Reason string `json:"reason"`
-}
-
-type mergeBotShadowFailureV2 struct {
-	Kind   string `json:"kind" enum:"no_group,no_run,memberships_unknown,bot_ran_ci,day_not_over,stage_day"`
-	Detail string `json:"detail"`
-}
-
-type mergeBotShadowDiagnosticV2 struct {
-	Kind   string `json:"kind" enum:"groups_not_tested,no_known_cause"`
-	Detail string `json:"detail"`
-}
-
 var mergeBotShadowAnswers = []routing.StatusBody{
 	{Status: http.StatusNotFound}, {Status: http.StatusGone}, {Status: http.StatusBadGateway}, {Status: http.StatusServiceUnavailable},
 }
@@ -110,46 +53,46 @@ func (s *Server) getMergeBotShadow(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if s.Deps.MergeBot == nil {
-		core.WriteError(w, r, apicode.FeatureOff, "this Dispatch holds no merge bot records")
+	query := core.V2Query[mergeBotDayQuery](r)
+	report, err := s.mergeBotShadowOfDay(r.Context(), caller, query.Repo, query.Day)
+	if err != nil {
+		s.WriteHandlerError(w, r, err)
 		return
 	}
-	repo, day, ok := parseMergeBotDay(w, r)
-	if !ok {
-		return
+	routing.WriteJSON(w, http.StatusOK, report)
+}
+
+func (s *Server) mergeBotShadowOfDay(ctx context.Context, caller model.Actor, rawRepo, rawDay string) (mergeBotShadowV2, error) {
+	repo, day, err := s.mergeBotRecordDay(rawRepo, rawDay)
+	if err != nil {
+		return mergeBotShadowV2{}, err
 	}
 	if !slices.Contains(s.Deps.MergeWindowRepos, repo) {
-		core.WriteError(w, r, apicode.NotFound, repo+" is not a repository the merge window serves in this process")
-		return
+		return mergeBotShadowV2{}, apicode.Refuse(apicode.NotFound, "%s is not a repository the merge window serves in this process", repo)
 	}
 	now := s.Clock().Now()
-	if !mergeBotKeepsDay(w, r, day, now) {
-		return
+	if refused := mergeBotDayNotKept(day, now); refused != nil {
+		return mergeBotShadowV2{}, refused
 	}
 	pool, err := s.ReadyPool()
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return mergeBotShadowV2{}, err
 	}
-	viewer, err := s.ViewerAt(r.Context(), caller)
+	viewer, err := s.ViewerAt(ctx, caller)
 	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
+		return mergeBotShadowV2{}, err
 	}
-	report, err := mergeBotShadow(r.Context(), pool, s.Deps.MergeBot, s.Deps.GitHub, viewer, repo, day, now)
+	report, err := mergeBotShadow(ctx, pool, s.Deps.MergeBot, s.Deps.GitHub, viewer, repo, day, now)
 	var unread *mergeBotGitHubUnread
 	switch {
 	case errors.Is(err, githubapp.ErrNoAppKey):
-		core.WriteError(w, r, apicode.GitHubAppUnconfigured, "the app has no private key configured")
+		return mergeBotShadowV2{}, apicode.Refuse(apicode.GitHubAppUnconfigured, "the app has no private key configured")
 	case errors.As(err, &unread):
 		s.Log().Warn("dispatch: the merge bot's shadow report could not read GitHub", append([]any{"code", apicode.GitHubUnreadable.Name(),
-			"operation", core.RouteName(r.Context()), "read", unread.what}, apirefusal.LogFields(unread.err)...)...)
-		core.WriteError(w, r, apicode.GitHubUnreadable, "Dispatch could not read "+unread.what+" from GitHub")
-	case err != nil:
-		s.WriteHandlerError(w, r, err)
-	default:
-		routing.WriteJSON(w, http.StatusOK, report)
+			"operation", core.RouteName(ctx), "read", unread.what}, apirefusal.LogFields(unread.err)...)...)
+		return mergeBotShadowV2{}, apicode.Refuse(apicode.GitHubUnreadable, "Dispatch could not read %s from GitHub", unread.what)
 	}
+	return report, err
 }
 
 type mergeBotGitHubUnread struct {
@@ -250,7 +193,7 @@ func mergeBotShadow(ctx context.Context, q store.Queryer, reads core.MergeBotSha
 	}
 	slices.SortFunc(groupRuns, oldestRunFirst)
 	for _, fetched := range groupRuns {
-		run := mergeBotShadowRunV2{mergeBotRunV2: mergeBotRunV2Of(fetched), BotVerdict: "not_tested"}
+		run := mergeBotShadowRunV2{MergeBotRunV2: mergeBotRunV2Of(fetched), BotVerdict: "not_tested"}
 		if read, ok := members.first[fetched.HeadSHA]; ok {
 			run.MembersReadAt = &read.at
 			run.Members = make([]mergeBotShadowMemberV2, 0, len(read.entries))
@@ -358,28 +301,27 @@ func shadowDayStatus(repo string, day, through, now time.Time, groups []mergeBot
 		failedCause = failedCause || (mergeBotRunFailed(run.Conclusion) && run.Cause != nil && run.Cause.Known)
 	}
 	if !nonempty {
-		failures = append(failures, mergeBotShadowFailureV2{shadowNoGroup, fmt.Sprintf("the merge bot recorded no group with members of %s on %s", repo, date)})
+		failures = append(failures, mergeBotShadowFailureV2{Kind: shadowNoGroup, Detail: fmt.Sprintf("the merge bot recorded no group with members of %s on %s", repo, date)})
 	}
 	if slices.ContainsFunc(groups, func(group mergeBotGroupV2) bool {
 		return group.Mode == mergebot.ModeStage || group.Mode == mergebot.ModeLand
 	}) {
-		failures = append(failures, mergeBotShadowFailureV2{shadowStageDay,
-			fmt.Sprintf("the merge bot recorded a stage or land group of %s on %s", repo, date)})
+		failures = append(failures, mergeBotShadowFailureV2{Kind: shadowStageDay, Detail: fmt.Sprintf("the merge bot recorded a stage or land group of %s on %s", repo, date)})
 	}
 	switch {
 	case len(runs) == 0:
-		failures = append(failures, mergeBotShadowFailureV2{shadowNoRun, fmt.Sprintf(
+		failures = append(failures, mergeBotShadowFailureV2{Kind: shadowNoRun, Detail: fmt.Sprintf(
 			"GitHub holds no merge-group run of %s created on %s, so no group of GitHub's is compared", repo, date)})
 	case !known:
-		failures = append(failures, mergeBotShadowFailureV2{shadowMembershipsUnknown, fmt.Sprintf(
+		failures = append(failures, mergeBotShadowFailureV2{Kind: shadowMembershipsUnknown, Detail: fmt.Sprintf(
 			"no queue read identifies every pull request and head in a nonempty membership for any of the %d merge-group runs of %s on %s", len(runs), repo, date)})
 	}
 	if len(runs) > 0 && !tested {
-		diagnostics = append(diagnostics, mergeBotShadowDiagnosticV2{shadowGroupsNotTested, fmt.Sprintf(
+		diagnostics = append(diagnostics, mergeBotShadowDiagnosticV2{Kind: shadowGroupsNotTested, Detail: fmt.Sprintf(
 			"none of the %d merge-group runs of %s on %s tested the proposed bot group", len(runs), repo, date)})
 	}
 	if !failedCause {
-		diagnostics = append(diagnostics, mergeBotShadowDiagnosticV2{shadowNoKnownCause, fmt.Sprintf(
+		diagnostics = append(diagnostics, mergeBotShadowDiagnosticV2{Kind: shadowNoKnownCause, Detail: fmt.Sprintf(
 			"no failed merge-group run of %s on %s has a known recorded cause", repo, date)})
 	}
 	if len(botRuns) > 0 {
@@ -387,11 +329,11 @@ func shadowDayStatus(repo string, day, through, now time.Time, groups []mergeBot
 		for i, run := range botRuns {
 			ids[i] = fmt.Sprint(run.ID)
 		}
-		failures = append(failures, mergeBotShadowFailureV2{shadowBotRanCI, fmt.Sprintf(
+		failures = append(failures, mergeBotShadowFailureV2{Kind: shadowBotRanCI, Detail: fmt.Sprintf(
 			"the merge bot started %d CI runs on its staging branches (%s*) on %s: %s", len(botRuns), conflicts.GitHubStagingRefs, date, strings.Join(ids, ", "))})
 	}
 	if end := day.Add(24 * time.Hour); now.Before(end) {
-		failures = append(failures, mergeBotShadowFailureV2{shadowDayNotOver, fmt.Sprintf(
+		failures = append(failures, mergeBotShadowFailureV2{Kind: shadowDayNotOver, Detail: fmt.Sprintf(
 			"%s ends at %s and was read at %s: its runs are read through %s", date, end.Format(time.RFC3339), now.UTC().Format(time.RFC3339), through.Format(time.RFC3339))})
 	}
 	return failures, diagnostics

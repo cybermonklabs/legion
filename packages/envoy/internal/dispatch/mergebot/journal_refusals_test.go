@@ -5,13 +5,14 @@ import (
 	"strings"
 	"testing"
 
+	wire "github.com/sjawhar/envoy/dispatchwire/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 )
 
 func TestRefusalKindsAreTheKindsOfTheTableEachOnce(t *testing.T) {
 	t.Parallel()
-	kinds := make([]string, len(mergebot.Refusals))
-	for i, refusal := range mergebot.Refusals {
+	kinds := make([]string, len(wire.Refusals))
+	for i, refusal := range wire.Refusals {
 		kinds[i] = refusal.Kind
 	}
 	if !slices.Equal(mergebot.RefusalKinds, kinds) {

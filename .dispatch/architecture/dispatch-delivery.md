@@ -34,6 +34,8 @@ paths:
   - packages/envoy/internal/dispatch/delivery
   - packages/envoy/internal/dispatch/mergewindow
   - packages/envoy/internal/dispatch/mergebot
+  - packages/envoy/dispatchops/mergebot
+  - packages/envoy/dispatchwire/mergebot
   - packages/envoy/internal/dispatch/prclose
   - packages/envoy/mergegroupcancel
   - packages/envoy/internal/dispatch/api/apicode/delivery_codes.go

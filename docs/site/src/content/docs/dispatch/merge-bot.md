@@ -1327,6 +1327,13 @@ The [HTTP API reference](/legion/dispatch/reference/api/) describes each operati
   and comment links for an issue require access to that issue's project, even if the pull request
   claimed another issue when staging began. This does not redact retry target or key fields. The operator's
   `dispatch merge-bot-staging --repo acme/widgets --day 2026-12-07 --json` prints the wire answer.
+- `GET /api/internal/merge-bot/staging`, for Dispatch's own programs alone, reads the same stagings
+  page by page. The answer is `{items, total, next}`: `limit` stagings on a page (50 unless given, at
+  most 200), the number of all the day's stagings, and the address of the next page, null on the last.
+  `GET /api/internal/merge-bot/shadow` gives the `dispatch` command the shadow report.
+- `GET /api/internal/merge-bot/groups`, `GET /api/internal/merge-bot/journal` and
+  `GET /api/internal/merge-bot/target-reports`, for `merge-bot-check` alone, read the same groups,
+  journal entries and target report batches as their `/api/v2` addresses, page by page in that form.
 - `GET /api/v2/merge-bot/journal` reads the merge journal: each row written, posted, confirmed,
   refused or whose failure was posted on that day, or a layer of which landed that day, and each
   unit row open at that day's start (written before it, and neither confirmed nor its failure
@@ -1372,12 +1379,15 @@ oldest first. Its `repository_reads` member holds three times of the window's re
 is asked: `read_at`, up to when its facts are current, by a read from GitHub or by the events that
 GitHub sent; `complete_read_at`, when the newest whole read began; and
 `github_readiness_complete_at`, when the newest sweep of the open pull requests' readiness that
-ended its full read began. Either read can have left single pull requests or checks unread. A change of an issue's design gates appends no Dispatch event, so
+ended its full read began. Either read can have left single pull requests or checks unread.
+`GET /api/internal/merge-window/decisions`, for `merge-bot-check` alone, reads the same rows as a list with pages,
+`{items, total, next}`, and gives `repository_reads` on each page. A change of an issue's design gates appends no Dispatch event, so
 `design_gate_changes` records it, and `GET /api/v2/design-gate-changes?day=YYYY-MM-DD` reads that
 UTC day's changes of the issues the caller may see, oldest first. A write of a plan or of an
 acceptance run appends none either: `GET /api/v2/workflow-changes?day=YYYY-MM-DD` reads each such
 write of that UTC day, its node, `plan` or `acceptance`, its issue and the time Dispatch stamped
-it with, for the issues the caller may see, oldest first. These routes write nothing.
+it with, for the issues the caller may see, oldest first. `GET /api/internal/design-gate-changes` and
+`GET /api/internal/workflow-changes`, for `merge-bot-check` alone, read the same changes as lists with pages. These routes write nothing.
 
 In a repository of `DISPATCH_MERGE_WINDOW_CI_GATE`, the window journals each write of
 `merge-window:held` (`merge_window_label_writes`): the pull request, the head it judged, `add` or
@@ -1389,6 +1399,7 @@ of unknown outcome, left unmatched. The last counted write of each pull request 
 other write past 30 days is deleted.
 `GET /api/v2/merge-window/labels?repo=owner/name&day=YYYY-MM-DD` reads that UTC day's writes,
 oldest first, and writes nothing.
+`GET /api/internal/merge-window/labels`, for `merge-bot-check` alone, reads them as a list with pages.
 
 ## Clean groups for a train run by hand
 

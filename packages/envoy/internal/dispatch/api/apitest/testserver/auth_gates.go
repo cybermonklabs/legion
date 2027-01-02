@@ -24,7 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/nodes"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -54,7 +54,7 @@ var UnmarkedGates = []string{
 	"select exists (select from projects p where p.key = any($1::text[])",
 	"select count(*) from issues i join readable_projects p on p.key = i.project_key",
 	"select " + access.SessionOfAnotherPersonSQL("$1", "$2"),
-	issues.GoneNodeUnderIssueQueryForTest,
+	nodes.GoneNodeUnderIssueQueryForTest,
 	core.ProjectNamedPeopleSQLForTest,
 	core.OwnedPodSessionsStatementForTest,
 	"select team_project, coalesce(task->>'team_issue', '')",
@@ -66,7 +66,8 @@ var UnmarkedGates = []string{
 	"left join check_results result on result.id = listed.id",
 	"select number from pull_request_former_heads",
 	"select project_key from issues where repo = $1 and project_key is not null",
-	"select members from merge_bot_stagings where repo=$1 and id=any($2)",
+	"select s.members from merge_bot_stagings s where s.repo=$1 and ",
+	"select distinct (pull->>'number')::int, ",
 	"select coalesce(bool_and(newest.login = $2), false) from",
 	"c.number, 1 as depth",
 	core.PullRequestIssuesSQLForTest,
@@ -217,9 +218,13 @@ func (g *GateReads) watched(by string, handler http.HandlerFunc) http.HandlerFun
 	}
 }
 
-func (g *GateReads) Serve(served *api.ServerForTest) http.Handler {
+func (g *GateReads) Serve(served *api.ServerForTest, mounted http.Handler) http.Handler {
 	mux := http.NewServeMux()
 	for _, route := range api.ServerRoutesForTest(served) {
+		if route.Ref.NamesOperation() {
+			mux.Handle(route.Method+" "+route.Pattern, mounted)
+			continue
+		}
 		if !route.HasCases() {
 			route.Handler = g.watched("its handler", route.Handler)
 		}

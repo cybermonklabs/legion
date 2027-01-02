@@ -82,7 +82,7 @@ func MergeGroupReadEntriesOfForTest(v mergeGroupRead) []mergebot.QueueEntry { re
 func MergeGroupReadsFirstForTest(v *mergeGroupReads) map[string]mergeGroupRead { return v.first }
 
 func NewMergeBotShadowRunV2ForTest(f MergeBotShadowRunV2FieldsForTest) *mergeBotShadowRunV2 {
-	return &mergeBotShadowRunV2{BotVerdict: f.BotVerdict, Cause: f.Cause, Members: f.Members, mergeBotRunV2: f.MergeBotRunV2}
+	return &mergeBotShadowRunV2{BotVerdict: f.BotVerdict, Cause: f.Cause, Members: f.Members, MergeBotRunV2: f.MergeBotRunV2}
 }
 
 const ShadowBotRanCIForTest = shadowBotRanCI

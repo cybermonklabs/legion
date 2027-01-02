@@ -19,7 +19,7 @@ func RouteFromPolicy(method, pattern string, p routing.Policy, query any, body r
 		CreatesCredentialStates: p.CreatesCredentialStates, Scope: p.Scope, ProjectOf: p.ProjectOf,
 		SessionPath: p.SessionPath, IDs: p.IDs, HidesRow: p.HidesRow, Read: p.Read, CallerIntrospection: p.CallerIntrospection,
 		CLI: p.CLI, NoCommand: p.NoCommand, DataChecks: p.DataChecks, BodyLimit: p.BodyLimit,
-		RefusesClosedOwner: p.RefusesClosedOwner, NoRequestKey: p.NoRequestKey, NoSession: p.NoSession, Resumes: p.Resumes,
+		RefusesClosedOwner: p.RefusesClosedOwner, NoRequestKey: p.NoRequestKey, SessionOwnsKey: p.SessionOwnsKey, NoSession: p.NoSession, Resumes: p.Resumes,
 		RequiresRequestKey: p.RequiresRequestKey, SharedKeysOf: p.SharedKeysOf, NoWriteRecipients: p.NoWriteRecipients, KeptAnswer: p.KeptAnswer,
 		AnswerHoldsSecret: p.AnswerHoldsSecret, DocumentOwner: p.DocumentOwner, Freshness: p.Freshness,
 		Deadline: p.Deadline, StatusChangeForm: p.StatusChangeForm,
@@ -27,7 +27,7 @@ func RouteFromPolicy(method, pattern string, p routing.Policy, query any, body r
 		ApproveOnly: p.ApproveOnly, ApproveStates: p.ApproveStates, ApproveApprovalAsks: p.ApproveApprovalAsks,
 		Delegation: p.Delegation, DelegationState: p.DelegationState, DelegationRead: p.DelegationRead,
 		Judge: p.Judge, PublisherReads: p.PublisherReads, DeploysScope: p.DeploysScope, ResultsScope: p.ResultsScope,
-		TargetsPathIssue: p.TargetsPathIssue, SendsOnLaterPost: p.SendsOnLaterPost, OutsideTeam: p.OutsideTeam, OwnProjectOnly: p.OwnProjectOnly, CacheControl: p.CacheControl,
+		TargetsPathIssue: p.TargetsPathIssue, OutsideTeam: p.OutsideTeam, OwnProjectOnly: p.OwnProjectOnly, CacheControl: p.CacheControl,
 		ProjectScopedCallers: p.ProjectScopedCallers,
 	}
 	row.BodyLimit = row.BodyLimitForAPI()

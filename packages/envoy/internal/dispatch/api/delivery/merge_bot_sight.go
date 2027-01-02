@@ -3,12 +3,14 @@ package delivery
 import (
 	"context"
 	"slices"
+	"time"
 
 	"github.com/google/uuid"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -49,20 +51,44 @@ func readMergeBotBatchSight(ctx context.Context, q store.Queryer, viewer model.V
 	return sight, err
 }
 
-func readMergeBotJournalSight(ctx context.Context, q store.Queryer, reads core.MergeBotJournalReads, viewer model.Viewer, repo string, merges []mergebot.MergeAction) (mergeBotSight, error) {
+func readMergeBotGroupPageSight(ctx context.Context, q store.Queryer, records mergebotstore.Reader, viewer model.Viewer, repo string, day time.Time, groups []mergebot.Group) (mergeBotSight, error) {
 	var numbers []int
-	var stagings []uuid.UUID
-	for _, merge := range merges {
-		stagings = append(stagings, merge.Staging)
-		for _, layer := range merge.Layers {
-			numbers = append(numbers, layer.Number)
-		}
+	for _, pull := range mergeBotGroupPulls(groups) {
+		numbers = append(numbers, pull.Number)
 	}
-	ranked, err := readMergeBotStagingMembers(ctx, reads, viewer, repo, stagings)
+	slices.Sort(numbers)
+	numbers = slices.Compact(numbers)
+	ranked, err := readMergeBotGroupRanks(ctx, records, viewer, repo, day, numbers)
 	if err != nil {
 		return mergeBotSight{}, err
 	}
 	return readMergeBotSight(ctx, q, viewer, repo, ranked, numbers)
+}
+
+func readMergeBotGroupRanks(ctx context.Context, records mergebotstore.Reader, viewer model.Viewer, repo string, day time.Time, numbers []int) ([]mergebot.Member, error) {
+	if viewer.All {
+		return nil, nil
+	}
+	defer core.AuthTimeOf(ctx).Span()()
+	return records.DayGroupRanks(ctx, repo, day, numbers)
+}
+
+func readMergeBotJournalSight(ctx context.Context, q store.Queryer, viewer model.Viewer, repo string, merges []mergebot.MergeAction, ranked []mergebot.Member) (mergeBotSight, error) {
+	var numbers []int
+	for _, merge := range merges {
+		for _, layer := range merge.Layers {
+			numbers = append(numbers, layer.Number)
+		}
+	}
+	return readMergeBotSight(ctx, q, viewer, repo, ranked, numbers)
+}
+
+func readMergeBotDayJournalMembers(ctx context.Context, records mergebotstore.Reader, viewer model.Viewer, repo string, day time.Time) ([]mergebot.Member, error) {
+	if access.SeesEveryRow(viewer) {
+		return nil, nil
+	}
+	defer core.AuthTimeOf(ctx).Span()()
+	return records.DayJournalMembers(ctx, repo, day)
 }
 
 func readMergeBotStagingMembers(ctx context.Context, reads core.MergeBotJournalReads, viewer model.Viewer, repo string, stagings []uuid.UUID) ([]mergebot.Member, error) {
@@ -71,6 +97,14 @@ func readMergeBotStagingMembers(ctx context.Context, reads core.MergeBotJournalR
 	}
 	defer core.AuthTimeOf(ctx).Span()()
 	return reads.StagingMembers(ctx, repo, stagings)
+}
+
+func readMergeBotDayMembers(ctx context.Context, records mergebotstore.Reader, viewer model.Viewer, repo string, day time.Time, byEnd bool) ([]mergebot.Member, error) {
+	if viewer.All {
+		return nil, nil
+	}
+	defer core.AuthTimeOf(ctx).Span()()
+	return records.DayStagingMembers(ctx, repo, day, byEnd)
 }
 
 func mergeBotSightOf(viewer model.Viewer, hidden map[int]bool, ranked []mergebot.Member) mergeBotSight {

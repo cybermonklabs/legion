@@ -1,0 +1,9 @@
+kind: Added
+body: |-
+  `GET /api/internal/merge-window/labels`, `GET /api/internal/design-gate-changes` and `GET /api/internal/workflow-changes` answer
+  the writes of the merge window's held label and the changes of design gates, plans and acceptance runs of a day as lists with
+  pages for `merge-bot-check`: `{items, total, next}`, 50 on a page unless `limit` says another number up to 200, and `next` is the
+  address of the next page. The same reads at `/api/v2` still answer them whole.
+time: 2027-01-02T09:04:00Z
+custom:
+  Issue: INFRA-10582

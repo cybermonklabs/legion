@@ -2,7 +2,6 @@ package delivery
 
 import (
 	"net/http"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -11,14 +10,6 @@ import (
 
 type mergeWindowLabelsV2 struct {
 	Writes []mergeWindowLabelWriteV2 `json:"writes" nullable:"false"`
-}
-
-type mergeWindowLabelWriteV2 struct {
-	Number    int       `json:"number"`
-	Head      string    `json:"head"`
-	Action    string    `json:"action" enum:"add,remove"`
-	WrittenAt time.Time `json:"written_at"`
-	Outcome   string    `json:"outcome" enum:"written,absent,failed,unknown"`
 }
 
 func (s *Server) getMergeWindowLabels(w http.ResponseWriter, r *http.Request) {
@@ -31,21 +22,28 @@ func (s *Server) getMergeWindowLabels(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	rows, err := pool.Query(r.Context(), `select number, head, action, written_at, outcome from merge_window_label_writes
-		where repo = $1 and written_at >= $2 and written_at < $3 order by written_at, id`, repo, day, day.AddDate(0, 0, 1))
+	rows, err := pool.Query(r.Context(), mergeWindowLabelsSelect+` `+mergeWindowLabelsDay+` order by written_at, id`, windowDayArguments(repo, day)...)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	writes, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (mergeWindowLabelWriteV2, error) {
-		var write mergeWindowLabelWriteV2
-		err := row.Scan(&write.Number, &write.Head, &write.Action, &write.WrittenAt, &write.Outcome)
-		write.WrittenAt = write.WrittenAt.UTC()
-		return write, err
-	})
+	writes, err := pgx.CollectRows(rows, scanMergeWindowLabelWrite)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	routing.WriteJSON(w, http.StatusOK, mergeWindowLabelsV2{Writes: writes})
+	routing.WriteJSON(w, http.StatusOK, mergeWindowLabelsV2{Writes: windowRows(writes)})
+}
+
+const (
+	mergeWindowLabelsSelect = `select id, number, head, action, written_at, outcome`
+	mergeWindowLabelsDay    = `from merge_window_label_writes where repo = $1 and written_at >= $2 and written_at < $3`
+)
+
+func scanMergeWindowLabelWrite(row pgx.CollectableRow) (windowRow[mergeWindowLabelWriteV2], error) {
+	var stored windowRow[mergeWindowLabelWriteV2]
+	write := &stored.row
+	err := row.Scan(&stored.id, &write.Number, &write.Head, &write.Action, &write.WrittenAt, &write.Outcome)
+	write.WrittenAt = write.WrittenAt.UTC()
+	return stored, err
 }

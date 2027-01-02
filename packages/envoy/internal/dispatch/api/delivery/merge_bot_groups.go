@@ -5,6 +5,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -21,7 +22,8 @@ func (s *Server) getMergeBotGroups(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if !mergeBotKeepsDay(w, r, day, s.Clock().Now()) {
+	if refused := mergeBotDayNotKept(day, s.Clock().Now()); refused != nil {
+		s.WriteHandlerError(w, r, refused)
 		return
 	}
 	pool, err := s.ReadyPool()
@@ -44,9 +46,13 @@ func (s *Server) getMergeBotGroups(w http.ResponseWriter, r *http.Request) {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	answer := mergeBotGroupsV2{Groups: make([]mergeBotGroupV2, len(groups))}
+	routing.WriteJSON(w, http.StatusOK, mergeBotGroupsV2{Groups: mergeBotGroupRows(groups, sight)})
+}
+
+func mergeBotGroupRows(groups []mergebot.Group, sight mergeBotSight) []mergeBotGroupV2 {
+	rows := make([]mergeBotGroupV2, len(groups))
 	for k, group := range groups {
-		answer.Groups[k] = mergeBotGroupV2Of(group, sight)
+		rows[k] = mergeBotGroupV2Of(group, sight)
 	}
-	routing.WriteJSON(w, http.StatusOK, answer)
+	return rows
 }

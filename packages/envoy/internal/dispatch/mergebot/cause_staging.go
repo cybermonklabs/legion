@@ -5,12 +5,11 @@ import (
 	"maps"
 	"path"
 	"slices"
+
+	wire "github.com/sjawhar/envoy/dispatchwire/mergebot"
 )
 
-type BaseRun struct {
-	Run     int64 `json:"run"`
-	Attempt int   `json:"attempt"`
-}
+type BaseRun = wire.BaseRun
 
 type BaseFile struct {
 	Run     int64

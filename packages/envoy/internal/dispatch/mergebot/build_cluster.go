@@ -6,6 +6,7 @@ import (
 	"errors"
 	"time"
 
+	wire "github.com/sjawhar/envoy/dispatchwire/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
@@ -34,11 +35,7 @@ type BuildWorkload struct {
 }
 
 // BuildContainerEnd is one container's terminated state.
-type BuildContainerEnd struct {
-	Name     string `json:"name"`
-	ExitCode int    `json:"exit_code"`
-	Message  string `json:"message"`
-}
+type BuildContainerEnd = wire.BuildContainerEnd
 
 // BuildPod is a worker Job's pod as Dispatch observed it. The journal keeps each NUL of a
 // termination message as U+FFFD, and the watch holds the pod's message as written, so the tester

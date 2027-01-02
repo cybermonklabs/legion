@@ -1,0 +1,15 @@
+load("//bazel/go:defs.bzl", "go_library")
+
+go_library(
+    name = "mergebot",
+    srcs = [
+        "journal.go",
+        "reports.go",
+        "shadow.go",
+        "staging.go",
+        "target_reports.go",
+        "window.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/dispatchwire/mergebot",
+    visibility = ["//visibility:public"],
+)

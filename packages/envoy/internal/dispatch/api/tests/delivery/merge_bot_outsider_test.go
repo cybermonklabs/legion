@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -160,6 +161,7 @@ func mergeBotOutsiderHandler(t *testing.T, broker *ciphertokentest.StubBroker) (
 		{id: 202, sha: "s2", branch: "automation/merge-bot/VAULT-1-fix", created: shadowAt(10, 30), conclusion: "success"},
 	}, func(options *testserver.TestServerOptions) {
 		options.BrokerTokens = apitest.StubBrokerTokens(t, broker)
+		options.Register = apptest.RegisterModules
 	})
 	apitest.SeedPeople(t, database, "alice", "bob")
 	apitest.CreateTestProject(t, handler, "HUB", "VAULT")
@@ -260,7 +262,8 @@ func mergeBotOutsiderHandler(t *testing.T, broker *ciphertokentest.StubBroker) (
 // prefix is not named. A visible pull request's departure keeps its words where they speak of it, of
 // the files it conflicts on or of the layer below it, and where a batch without a hidden one left
 // together; the merge window's line on one that was not ready goes from every batch. The shadow report
-// names bob no test at all, a visible pull request's included. An agent of alice's whose token names
+// names bob no test at all, a visible pull request's included. The addresses of /api/internal answer
+// each of them the same records. An agent of alice's whose token names
 // HUB alone is answered bob's bytes, though the list names alice. Alice is answered the bytes of
 // before, and so is bob while VAULT is public.
 func TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages(t *testing.T) {
@@ -285,6 +288,12 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages(t *testing.T)
 		for _, route := range routes {
 			target := "/api/v2/merge-bot/" + route + "?repo=" + shadowRepo + "&day=" + shadowDay.Format(time.DateOnly)
 			answers[route] = outsiderAnswer(t, handler, request(target))
+		}
+		day := "?repo=" + shadowRepo + "&day=" + shadowDay.Format(time.DateOnly)
+		requireSameAnswers(t, "the shadow report at its internal address", map[string]string{"shadow": outsiderAnswer(t, handler, request("/api/internal/merge-bot/shadow"+day))},
+			map[string]string{"shadow": answers["shadow"]})
+		for _, list := range recordLists {
+			apitest.RequireListPagesTheWhole(t, handler, list.address+day, list.whole+day, list.member, request)
 		}
 		return answers
 	}
@@ -351,6 +360,35 @@ func TestAnOutsiderFindsNoWordOfAPrivateProjectInTheMergeBotsPages(t *testing.T)
 
 	makeVault("public")
 	requireSameAnswers(t, "bob once VAULT is public again", read(bob), before)
+}
+
+// TestAFaultyReadOfTheMergeBotsRecordsAnswersTheSameForEachRepository sends the requests that fail on
+// their form alone, for a repository with records and for one that Dispatch does not know, as two
+// people. Each request gets one answer.
+func TestAFaultyReadOfTheMergeBotsRecordsAnswersTheSameForEachRepository(t *testing.T) {
+	t.Parallel()
+	handler, makeVault := mergeBotOutsiderHandler(t, ciphertokentest.NewStubBroker(t))
+	makeVault("private")
+	day := "day=" + shadowDay.Format(time.DateOnly)
+	for _, address := range []string{"/api/internal/merge-bot/shadow", "/api/internal/merge-bot/staging"} {
+		for _, query := range []string{
+			"repo=REPO", "repo=REPO&day=", "repo=REPO&" + day + "&" + day, "repo=REPO&repo=REPO&" + day,
+			"repo=REPO&" + day + "&x=%zz", "repo=REPO;" + day,
+		} {
+			answers := map[string]string{}
+			for _, login := range []string{"alice", "bob"} {
+				for _, repo := range []string{shadowRepo, "another/repo"} {
+					response := httptest.NewRecorder()
+					handler.ServeHTTP(response, outsiderPerson(t, login)(address+"?"+strings.ReplaceAll(query, "REPO", repo)))
+					apitest.RequireRefused(t, response, http.StatusBadRequest, "INVALID_INPUT")
+					answers[strings.ReplaceAll(response.Body.String(), repo, "REPO")] = login + " for " + repo
+				}
+			}
+			if len(answers) != 1 {
+				t.Errorf("%s?%s has %d answers, want one: %v", address, query, len(answers), answers)
+			}
+		}
+	}
 }
 
 func outsiderAnswer(t *testing.T, handler http.Handler, request *http.Request) string {

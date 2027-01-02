@@ -31,12 +31,12 @@ join merge_bot_target_report_chunks c on c.repo=s.repo and c.commit_sha=s.sha an
 order by s.id, p.n, c.chunk_index`
 
 // TargetReportBatches gives all complete accepted batches for a repository and staging commit.
-func (s *Store) TargetReportBatches(ctx context.Context, repo, commit string) ([]mergebot.BuildTargetReportBatch, error) {
+func (s Reader) TargetReportBatches(ctx context.Context, repo, commit string) ([]mergebot.BuildTargetReportBatch, error) {
 	return s.targetReportBatches(ctx, repo, commit, nil, nil)
 }
 
-func (s *Store) targetReportBatches(ctx context.Context, repo, commit string, staging *uuid.UUID, push *int) ([]mergebot.BuildTargetReportBatch, error) {
-	rows, err := s.pool.Query(ctx, acceptedTargetReports, repo, commit, staging, push)
+func (s Reader) targetReportBatches(ctx context.Context, repo, commit string, staging *uuid.UUID, push *int) ([]mergebot.BuildTargetReportBatch, error) {
+	rows, err := s.q.Query(ctx, acceptedTargetReports, repo, commit, staging, push)
 	if err != nil {
 		return nil, err
 	}

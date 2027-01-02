@@ -16,6 +16,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -53,7 +54,7 @@ func retimeWrites(t *testing.T, database *store.Store, kind, id string, times ..
 
 func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 	t.Parallel()
-	handler, database := testserver.NewTestHandlerWithStore(t)
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	apitest.SeedPeople(t, database, "alice", "bob")
 	issue := testserver.CreateTestIssue(t, handler, "WF", "A planned issue")
 	hidden := testserver.CreateTestIssue(t, handler, "PRIV", "A private planned issue")
@@ -118,6 +119,12 @@ func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 	if got, _ := read("alice", "day=2026-12-08"); !same(got, []workflowChangeRead{acceptanceEnd}) {
 		t.Fatalf("alice's changes of 2026-12-08 = %+v, want the acceptance run's end alone", got)
 	}
+	const list = "/api/internal/workflow-changes"
+	for _, login := range []string{"alice", "bob"} {
+		apitest.RequireListPagesTheWhole(t, handler, list+"?day=2026-12-07", "/api/v2/workflow-changes?day=2026-12-07", "changes", func(target string) *http.Request {
+			return apitest.NewDispatchRequest(t, http.MethodGet, target, nil, login)
+		})
+	}
 	if _, body := read("alice", "day=2026-12-09"); !bytes.Equal(bytes.TrimSpace(body), []byte(`{"changes":[]}`)) {
 		t.Fatalf("a day with no change answered %s, want {\"changes\":[]}", body)
 	}
@@ -129,6 +136,30 @@ func TestWorkflowChangesListThePlanAndAcceptanceWritesOfADay(t *testing.T) {
 		{"day=2026-12-07&issue=WF-1", "QUERY_KEY_UNKNOWN"},
 	} {
 		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/workflow-changes?"+tc.query, nil, "alice"), http.StatusBadRequest, tc.code)
+	}
+	apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, list+"?day=2026-12-07", nil, ""), http.StatusUnauthorized, "NO_IDENTITY")
+	for _, tc := range []struct{ query, code string }{
+		{"", "INVALID_INPUT"}, {"?day=bad", "INVALID_QUERY"}, {"?day=2026-12-07&limit=201", "INVALID_INPUT"}, {"?day=2026-12-07&issue=WF-1", "QUERY_KEY_UNKNOWN"},
+	} {
+		apitest.RequireRefused(t, apitest.DispatchRequest(t, handler, http.MethodGet, list+tc.query, nil, "alice"), http.StatusBadRequest, tc.code)
+	}
+}
+
+func TestTheListOfWorkflowChangesReadsItsCallerAndRowsTogether(t *testing.T) {
+	t.Parallel()
+	var issue string
+	bob, alice := testserver.RequireListReadsItsCallerAndRowsTogether(t, testserver.TestServerOptions{Register: apptest.RegisterModules}, "/api/internal/workflow-changes?day=2026-12-07",
+		func(writer http.Handler) { issue = testserver.CreateTestIssue(t, writer, "VAULT", "A planned issue") },
+		func(writer http.Handler, database *store.Store) {
+			plan := uuid.NewString()
+			apitest.PutPlanRecordOK(t, writer, issue, plan, map[string]any{
+				"actor": apitest.DaemonSessionOf("VAULT"), "generation": 1, "source": "default",
+				"tasks": []map[string]any{{"id": "a", "steps": []string{"implementer", "acceptance:owner"}, "needs": []string{}}},
+			})
+			retimeWrites(t, database, "plan", plan, time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC))
+		})
+	if bob.Total != 0 || alice.Total != 1 {
+		t.Errorf("afterwards bob reads %d changes and alice %d, want none and one", bob.Total, alice.Total)
 	}
 }
 
