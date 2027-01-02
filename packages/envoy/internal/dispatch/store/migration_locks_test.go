@@ -118,6 +118,9 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 			"delivery_pull_requests": {"AccessExclusiveLock"},
 			"issues":                 {"AccessExclusiveLock"},
 		},
+		"20270103000002_drop_projects_item_claims": {
+			"projects": {"AccessExclusiveLock"},
+		},
 		"20270101082500_drop_search_queue_notifications": {
 			"search_items_queue": {"AccessExclusiveLock"},
 		},

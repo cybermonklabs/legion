@@ -59,7 +59,7 @@ func TestTheClaimsOfTheOldDeliveryRecordStayWithTheItem(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			database := storetest.OpenWithout(t, claimsWithoutTheRecord)
+			database := storetest.OpenThrough(t, storetest.MigrationBefore(t, claimsWithoutTheRecord))
 			rig := itemProtectionRigOn(t, database)
 			claimMarkExec(t, rig.pool, `update issues set repo = 'acme/carried' where key = $1`, rig.own)
 			for _, write := range tc.writes {

@@ -133,6 +133,7 @@ var writtenAgainBy = map[string]string{
 	"20270102065900_user_threads_muted.up.sql":              "the first forms know no mute, and a row that the release before writes by them keeps muted false, the column's default, which is what that release means",
 
 	"20270102112900_item_claims_without_the_delivery_record.up.sql": "the first forms also read the old delivery record, and this file leaves what each of its rows names in the marks of the item before it writes the later forms",
+	"20270103000000_drop_delivery_record.up.sql":                    "the later form only leaves out the address and the head repository of a pull request's words, which no claim reads",
 }
 
 // writtenForDirectPosts adds what the files of the direct posts write again, by the reason that they share.
