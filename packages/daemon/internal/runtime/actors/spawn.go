@@ -94,9 +94,10 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 	}
 	defer r.lock(key)()
 	var started Owner
+	var request string
 	defer func() {
-		if started.UID != "" {
-			r.recordAgentStart(context.WithoutCancel(ctx), started, string(slot), spec.Generation, failed != nil)
+		if request != "" {
+			r.recordAgentStart(context.WithoutCancel(ctx), started, string(slot), spec.Generation, request, failed != nil)
 		}
 	}()
 
@@ -106,10 +107,12 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 	if err != nil {
 		return fail("create its actor", err)
 	}
-	started = owner
-	link, err := r.ensureRunning(provisioning, owner)
+	link, owner, err := r.ensureRunning(provisioning, owner)
 	if err != nil {
 		return fail("run its actor", err)
+	}
+	if !currentLink(link, owner) {
+		return fail("adopt its actor for "+key, fmt.Errorf("its launcher link is of the activation %s, and the record names %s", link.Activation, owner.Activation))
 	}
 	if err := r.adopt(provisioning, link, owner, spec); err != nil {
 		return fail("adopt its actor for "+key, err)
@@ -141,7 +144,9 @@ func (r *Runtime) relaunch(ctx context.Context, _ *runtime.Locator, spec runtime
 		return fail("compose its start", err)
 	}
 	loc = r.locatorFor(spec.Claim, spec.Role, owner, spec.Generation)
+	loc.Actor.Boot = r.bootOf(starting, owner)
 	issued = true
+	started, request = owner, frame.ID
 	if err := r.launchers.Start(starting, spec.Claim, session, frame); err != nil {
 		var refused launcherconn.StartRefusal
 		if errors.As(err, &refused) {
@@ -265,30 +270,31 @@ func (r *Runtime) createRecorded(ctx context.Context, owner Owner) (Owner, error
 	return bound, nil
 }
 
-// ensureRunning returns the actor's launcher link that its connection serves. It first finishes a
-// transition that the owner's record holds (settle); a rescue holds the actor until its pod's
-// removal is confirmed. An actor that its record holds running and whose launcher has a link needs
-// nothing more once its connection serves the link. Any other is resumed: the record takes the
-// resume before the call, and says the actor runs only once its launcher serves the link.
-func (r *Runtime) ensureRunning(ctx context.Context, owner Owner) (*launcherconn.Link, error) {
+// ensureRunning returns the actor's launcher link that its connection serves, and the owner's record. It
+// first finishes a transition that the owner's record holds (settle); a rescue holds the actor until its
+// pod's removal is confirmed, and a recovery until the stop of the actor's old worker is confirmed. An
+// actor that its record holds running and whose launcher has a link of the recorded activation
+// (currentLink) needs nothing more once its connection serves the link. Any other is resumed: the record
+// takes the resume before the call, and says the actor runs only once its launcher serves the link.
+func (r *Runtime) ensureRunning(ctx context.Context, owner Owner) (*launcherconn.Link, Owner, error) {
 	records, err := r.sleepRecords()
 	if err != nil {
-		return nil, err
+		return nil, owner, err
 	}
 	owner, sleep, err := r.settle(ctx, records, owner)
 	if err != nil {
-		return nil, err
+		return nil, owner, err
 	}
-	if !sleep.Suspended && r.links.Link(owner.UID, owner.UID) != nil {
+	if link := r.links.Link(owner.UID, owner.UID); !sleep.Suspended && link != nil && currentLink(link, owner) {
 		serving, cancel := context.WithTimeout(ctx, launchBound)
-		link, err := r.links.Await(serving, owner.UID, owner.UID)
+		link, err := r.awaitLink(serving, owner)
 		cancel()
 		if err == nil {
-			return link, nil
+			return link, owner, nil
 		}
 	}
-	link, _, err := r.resume(ctx, records, owner, sleep)
-	return link, err
+	link, resumed, err := r.resume(ctx, records, owner, sleep)
+	return link, resumed, err
 }
 
 // adoption is the launcher_adopt of the owner's actor for spec: every slot of the actor, no

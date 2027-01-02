@@ -93,7 +93,7 @@ func (r *Runtime) Serve(ctx context.Context, op actorrequests.Op, atespace, uid 
 		if op == actorrequests.OpSuspend {
 			return r.suspendAtRequest(bounded, current)
 		}
-		if _, err := r.ensureRunning(bounded, current); err != nil {
+		if _, _, err := r.ensureRunning(bounded, current); err != nil {
 			return nil, err
 		}
 		r.log.Info("actor runtime: resumed an actor at an operator's request", "op", op, "key", current.Key, "actor", current.Name, "uid", current.UID)

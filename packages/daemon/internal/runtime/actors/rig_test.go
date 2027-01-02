@@ -25,8 +25,11 @@ import (
 
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
+	ateapi "go.ate.dev/substrate/api/ateapi/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 
 	"github.com/sjawhar/legion/atefake"
 	"github.com/sjawhar/legion/daemon/internal/actortoken"
@@ -177,6 +180,7 @@ type rig struct {
 	holdStop         chan struct{}
 	holdRevert       map[string]chan struct{}
 	refuseStart      atomic.Bool
+	refuseResume     atomic.Bool
 	endChildren      map[string][]string
 	keepChildren     bool
 	holdSuspend      chan struct{}
@@ -280,6 +284,12 @@ func (c spyClient) UpdateActor(ctx context.Context, ref substrate.Ref, version, 
 
 func (c spyClient) ResumeActor(ctx context.Context, ref substrate.Ref) (substrate.Actor, error) {
 	c.g.called("ResumeActor")
+	if c.g.refuseResume.Load() {
+		if _, err := c.g.ate.Crash(&ateapi.ObjectRef{Atespace: ref.Atespace, Name: ref.Name}, ref.UID); err != nil {
+			return substrate.Actor{}, err
+		}
+		return substrate.Actor{}, status.Error(codes.FailedPrecondition, "the resume failed: the actor crashed")
+	}
 	actor, err := c.Client.ResumeActor(ctx, ref)
 	if err == nil {
 		c.g.launch(actor)
@@ -417,7 +427,8 @@ func (g *rig) launch(actor substrate.Actor) {
 	g.rolesUp[actor.UID] = rolesUp
 	g.mu.Unlock()
 	token := g.issuer.actorToken(g.t, actor, g.actors.LauncherAudience())
-	conn, refusal := g.hello(shimwire.LauncherHello{Token: token, Sandbox: actor.Name, PodUID: actor.UID, LauncherID: "pid1-" + actor.UID, Actor: true})
+	conn, refusal := g.hello(shimwire.LauncherHello{Token: token, Sandbox: actor.Name, PodUID: actor.UID, LauncherID: "pid1-" + actor.UID, Actor: true,
+		ActivationUID: actor.ActivationUID})
 	if refusal != "" {
 		g.t.Errorf("the actor hello of %s was refused: %s", actor.Name, refusal)
 		return

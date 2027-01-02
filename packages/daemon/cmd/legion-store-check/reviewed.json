@@ -518,7 +518,7 @@
 ,
     {
       "name": "actor_owner_recovery",
-      "sha256": "040982fbb4d43f1a5688981bbb7edb09c0ce23f5ec3341fe14e5ff3f3ca39f68",
+      "sha256": "091c29a9ab9c3232e90ce3e86064c5c90d1fd1596d057f956b297dc3c7edcdf4",
       "effect": "adds"
     }
   ],

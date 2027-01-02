@@ -36,6 +36,22 @@ const (
 	// of its turn admission, which also starts the programs beside it again. The record says that the actor runs only
 	// once each launcher has confirmed its open.
 	SleepOpening = "opening"
+	// PhaseDrainSuspending: PID 1 told the owner of a drain, and the owner calls SuspendActor by the end of the drain
+	// (finishDrain).
+	PhaseDrainSuspending = "drain-suspending"
+	// PhaseConfirming: the actor needs recovery, and the owner waits for the confirmation that the recorded worker
+	// stopped. The actor stays stopped while this phase stands (confirm).
+	PhaseConfirming = "recover-confirming"
+	// PhaseReverting: the owner calls RevertActor to start the actor cold (coldStart).
+	PhaseReverting = "cold-reverting"
+	// PhaseUpdating: the owner calls UpdateActor to point the reverted actor at a template other than the one of its
+	// latest save (coldStart).
+	PhaseUpdating = "cold-updating"
+	// PhaseColdResuming: the owner calls ResumeActor on the actor that it reverted (coldStart).
+	PhaseColdResuming = "cold-resuming"
+	// PhaseMoving: the owner calls UpdateActor to move a suspended actor to a released template, at the metadata
+	// version that the record holds (move). The actor stays suspended.
+	PhaseMoving = "move-updating"
 )
 
 // Sleep is what an owner record holds of a suspend: whether the daemon intends the actor suspended, and the
@@ -144,8 +160,9 @@ func rescuePodOf(transition string) (string, bool) {
 // settle finishes the transition that the owner's record holds, and returns the record and what it holds once no
 // transition is left. The caller holds the actor's lock. A suspend or a resume whose call may have started is sent
 // again until Agent Substrate answers, and the record takes the answer. A rescue ends once its pod's removal is
-// confirmed; until then settle refuses, so the actor does not resume. A phase this daemon does not know is refused
-// too: the writer that recorded it finishes it.
+// confirmed; until then settle refuses, so the actor does not resume. A drain, a recovery or a move goes on from its
+// recorded phase (settleOwn); a recovery refuses while the stop of the actor's old worker is not confirmed. A phase
+// this daemon does not know is refused too: the writer that recorded it finishes it.
 func (r *Runtime) settle(ctx context.Context, records SleepRecords, owner Owner) (Owner, Sleep, error) {
 	sleep, err := sleepOf(ctx, records, owner.UID)
 	if err != nil {
@@ -165,6 +182,8 @@ func (r *Runtime) settle(ctx context.Context, records SleepRecords, owner Owner)
 		return resumed, Sleep{}, err
 	case sleep.Phase == SleepRescuing:
 		return r.endRescue(ctx, records, owner, sleep)
+	case ownPhase(sleep.Phase):
+		return r.settleOwn(ctx, records, owner)
 	}
 	return owner, sleep, fmt.Errorf("the record of actor %s holds the transition %s in the phase %q, which this daemon does not finish",
 		owner.Name, sleep.Transition, sleep.Phase)
@@ -194,7 +213,12 @@ func (r *Runtime) suspend(ctx context.Context, records SleepRecords, owner Owner
 		}
 		return running, now, refused
 	}
+	return r.suspended(ctx, records, owner, sleep, answered)
+}
+
+func (r *Runtime) suspended(ctx context.Context, records SleepRecords, owner Owner, sleep Sleep, answered substrate.Actor) (Owner, Sleep, error) {
 	r.dropLinks(owner.UID)
+	saved := answered.State == substrate.StateSuspended
 	var done Sleep
 	suspended, err := r.inTransition(ctx, records, owner, sleep, func(owner Owner, now Sleep) (Owner, error) {
 		owner, err := r.recordAnswer(ctx, owner, answered)
@@ -202,7 +226,15 @@ func (r *Runtime) suspend(ctx context.Context, records SleepRecords, owner Owner
 			return owner, err
 		}
 		done = Sleep{Suspended: true, Deadline: now.Deadline, Opens: now.Opens, ResumeOwed: now.ResumeOwed}
-		recorded, err := records.RecordSleep(ctx, owner.UID, owner.Revision, done)
+		recorded, err := r.recordWith(ctx, records, owner, done, func(rec *Recovery) {
+			rec.Saved, rec.Snapshot = saved, rec.Template
+			if answered.Template != "" {
+				rec.Snapshot = answered.Template
+			}
+			if answered.Version != "" {
+				rec.Version = answered.Version
+			}
+		})
 		if err != nil {
 			return owner, fmt.Errorf("record actor %s suspended: %w", owner.Name, err)
 		}
@@ -211,7 +243,11 @@ func (r *Runtime) suspend(ctx context.Context, records SleepRecords, owner Owner
 	if err != nil {
 		return suspended, sleep, err
 	}
-	return suspended, done, nil
+	if !saved {
+		r.log.Warn("actor runtime: SuspendActor answered without the actor in SUSPENDED, so its save is not confirmed; its next start is cold",
+			"actor", owner.Name, "uid", owner.UID, "state", answered.State)
+	}
+	return r.moveSuspended(ctx, records, suspended, done)
 }
 
 // abort ends a transition whose actor runs: a quiet suspend called off before its call, a closing that a settle
@@ -317,23 +353,32 @@ func (r *Runtime) inTransition(ctx context.Context, records SleepRecords, owner 
 	}
 }
 
-// resume resumes the owner's actor and returns the launcher link that its connection serves. The record takes the
-// resume before the call, unless prior is that record already; the call goes until Agent Substrate answers; the
-// record takes what the answer said of the actor (recordAnswer), its new activation and its volumes, before the
-// launcher's link; and the record says the actor runs only once its launcher serves the link and each agent that a
-// quiet suspend closed (Opens) has confirmed its open (SleepOpening). A resume of an actor that runs can be refused
-// while its launcher reconnects, so a refusal counts only when no link comes within launchBound: the transition then
-// ends, and the record holds what prior held, also a resume that a wake owes. A launcher that does not connect after
-// a resume leaves the transition recorded, so the next settle sends the resume again. A wake that writes the record
-// during the call changes only its revision and the resume it owes, so each write reads the record again then
-// (inTransition).
+// resume resumes the owner's actor and returns the launcher link that its connection serves. A suspended actor whose
+// latest save is not confirmed on its template starts cold instead (resumesCold, resumeCold). The record takes the
+// resume before the call, with its save marked unconfirmed in the same write, unless prior is that record already:
+// the phase holds the decision to resume warm, so a replay sends the same resume. The call goes until Agent Substrate
+// answers; the record takes what the answer said of the actor (recordAnswer), its new activation and its volumes, and
+// the worker of the activation (recordStarted), before the launcher's link; and the record says the actor runs only
+// once its launcher serves the link of the recorded activation (awaitLink) and each agent that a quiet suspend closed
+// (Opens) has confirmed its open (SleepOpening). A resume of an actor that runs can be refused while its launcher
+// reconnects, so a refusal counts only when no link comes within launchBound: the transition then ends, and the
+// record holds what prior held, also a resume that a wake owes, unless the refusal says the recorded activation
+// failed, which starts its recovery (recoverRefusedResume). A launcher that does not connect after a resume leaves the
+// transition recorded, so the next settle sends the resume again. A wake that writes the record during the call
+// changes only its revision and the resume it owes, so each write reads the record again then (inTransition).
 func (r *Runtime) resume(ctx context.Context, records SleepRecords, owner Owner, prior Sleep) (*launcherconn.Link, Owner, error) {
 	resuming := prior
 	if prior.Phase != SleepResuming {
+		if cold, current, err := r.resumesCold(ctx, records, owner, prior); err != nil || cold {
+			if err != nil {
+				return nil, owner, err
+			}
+			return r.resumeCold(ctx, records, current, prior)
+		}
 		resuming = Sleep{Transition: transitionID("resume"), Phase: SleepResuming, Opens: prior.Opens}
 		recorded, err := r.inTransition(ctx, records, owner, prior, func(owner Owner, now Sleep) (Owner, error) {
 			prior = now
-			return records.RecordSleep(ctx, owner.UID, owner.Revision, resuming)
+			return r.recordWith(ctx, records, owner, resuming, func(rec *Recovery) { rec.Saved = false })
 		})
 		if err != nil {
 			return nil, owner, fmt.Errorf("record the resume of actor %s: %w", owner.Name, err)
@@ -355,8 +400,12 @@ func (r *Runtime) resume(ctx context.Context, records SleepRecords, owner Owner,
 	}
 	if resumeErr == nil {
 		// Before the launcher's link: each role's hello is checked against the activation that the record holds.
-		recorded, err := r.inTransition(ctx, records, owner, resuming, func(owner Owner, _ Sleep) (Owner, error) {
-			return r.recordAnswer(ctx, owner, answered)
+		recorded, err := r.inTransition(ctx, records, owner, resuming, func(owner Owner, now Sleep) (Owner, error) {
+			owner, err := r.recordAnswer(ctx, owner, answered)
+			if err != nil {
+				return owner, err
+			}
+			return r.recordStarted(ctx, records, owner, now, answered)
 		})
 		if err != nil {
 			return nil, owner, err
@@ -369,13 +418,16 @@ func (r *Runtime) resume(ctx context.Context, records SleepRecords, owner Owner,
 		wait, cancel = context.WithTimeout(ctx, launchBound)
 		defer cancel()
 	}
-	link, err := r.links.Await(wait, owner.UID, owner.UID)
+	link, err := r.awaitLink(wait, owner)
 	switch {
 	case err != nil && resumeErr == nil:
 		return nil, owner, fmt.Errorf("wait for the launcher of actor %s: %w", owner.Name, err)
 	case err != nil:
 		refused := fmt.Errorf("resume actor %s (uid %s): %w: %w", owner.Name, owner.UID, actorrequests.ErrRefused, resumeErr)
 		back := Sleep{Suspended: prior.Suspended, Deadline: prior.Deadline, Opens: prior.Opens, ResumeOwed: prior.ResumeOwed}
+		if recovering, recoverErr := r.recoverRefusedResume(ctx, records, owner, resuming, back, resumeErr); recovering || recoverErr != nil {
+			return nil, owner, errors.Join(refused, recoverErr)
+		}
 		ended, recordErr := r.inTransition(ctx, records, owner, resuming, func(owner Owner, _ Sleep) (Owner, error) {
 			return records.RecordSleep(ctx, owner.UID, owner.Revision, back)
 		})

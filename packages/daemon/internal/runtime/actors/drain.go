@@ -86,12 +86,13 @@ func (r *Runtime) drainActor(owner Owner, drain shimwire.LauncherDrain, recorded
 	recorded <- nil
 	r.log.Warn("actor runtime: an actor's worker drains; the owner suspends it with its memory", "actor", owner.Name, "drain", drain.ID,
 		"reason", drain.Reason, "activeTurns", drain.ActiveTurns, "transition", sleep.Transition, "drainBy", rec.Worker.DrainBy)
-	if owner, rec, err = r.finishDrain(records, owner, sleep, rec); err != nil {
+	owner, sleep, err = r.finishDrain(records, owner, sleep, rec)
+	if err != nil || !asleep(sleep) {
 		return
 	}
 	resuming, cancelResume := context.WithTimeout(context.Background(), r.provisionBound)
 	defer cancelResume()
-	if _, err := r.runSuspended(resuming, records, owner, rec); err != nil {
+	if _, _, err := r.resume(resuming, records, owner, sleep); err != nil {
 		r.log.Warn("actor runtime: an actor saved at a drain did not resume; its next start resumes it", "actor", owner.Name, "error", err)
 	}
 }
@@ -117,24 +118,20 @@ func (r *Runtime) drainEnds(ctx context.Context, owner Owner, worker Worker, not
 	return ends
 }
 
-func (r *Runtime) finishDrain(records RecoveryRecords, owner Owner, sleep Sleep, rec Recovery) (Owner, Recovery, error) {
+func (r *Runtime) finishDrain(records RecoveryRecords, owner Owner, sleep Sleep, rec Recovery) (Owner, Sleep, error) {
 	drainBy := rec.Worker.DrainBy
 	err := fmt.Errorf("the drain of its worker ended at %s", drainBy.UTC().Format(time.RFC3339Nano))
 	if r.now().Before(drainBy) {
 		draining, cancel := context.WithDeadline(substrate.Until(context.Background(), drainBy), drainBy)
-		owner, rec, err = r.drainSuspend(draining, records, owner, sleep, rec)
+		suspended, asleep, suspendErr := r.drainSuspend(draining, records, owner, sleep)
 		cancel()
+		if suspendErr == nil {
+			return suspended, asleep, nil
+		}
+		err = suspendErr
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), r.provisionBound)
 	defer cancel()
-	if err == nil {
-		moved, movedRec, err := r.move(ctx, records, owner, Sleep{Suspended: true}, rec)
-		if err != nil {
-			r.log.Warn("actor runtime: an actor saved at a drain did not move to its released template; its next start moves it", "actor", owner.Name, "error", err)
-			return owner, rec, fmt.Errorf("move the saved actor %s to its released template: %w", owner.Name, err)
-		}
-		return moved, movedRec, nil
-	}
 	r.alert(ctx, "actor-drain-unsaved", owner.Key, "actor-drain-unsaved/"+sleep.Transition,
 		fmt.Sprintf("The worker of actor %s drains, and the owner did not suspend it by the end of the drain at %s: %v. The owner recovers the actor once its old worker is confirmed stopped.",
 			owner.Name, drainBy.UTC().Format(time.RFC3339), err))
@@ -142,32 +139,22 @@ func (r *Runtime) finishDrain(records RecoveryRecords, owner Owner, sleep Sleep,
 	if recordErr == nil {
 		recordErr = r.recordLoss(ctx, records, current, currentSleep, currentRec, CauseDrain)
 	}
-	return owner, rec, errors.Join(err, recordErr)
+	return owner, sleep, errors.Join(err, recordErr)
 }
 
-func (r *Runtime) drainSuspend(ctx context.Context, records RecoveryRecords, owner Owner, sleep Sleep, rec Recovery) (Owner, Recovery, error) {
-	actor, err := r.resend(ctx, "SuspendActor", owner, func(ctx context.Context) (substrate.Actor, error) {
+func (r *Runtime) drainSuspend(ctx context.Context, records RecoveryRecords, owner Owner, sleep Sleep) (Owner, Sleep, error) {
+	answered, err := r.call(ctx, owner, "SuspendActor", func(ctx context.Context) (substrate.Actor, error) {
 		return r.substrate.SuspendActor(ctx, refOf(owner))
 	})
 	if err != nil {
-		return owner, rec, err
+		return owner, sleep, fmt.Errorf("suspend actor %s: %w", owner.Name, err)
 	}
-	rec.Saved, rec.Version = actor.State == substrate.StateSuspended, actor.Version
 	recording, cancel := context.WithTimeout(context.WithoutCancel(ctx), helloBound)
 	defer cancel()
-	if err := r.writeRecovery(recording, records, &owner, Sleep{Suspended: true}, rec); err != nil {
-		return owner, rec, err
+	suspended, asleep, err := r.suspended(recording, records, owner, sleep, answered)
+	if err != nil {
+		return suspended, sleep, err
 	}
-	r.log.Info("actor runtime: a draining actor is suspended", "actor", owner.Name, "state", actor.State, "saved", rec.Saved, "transition", sleep.Transition)
-	return owner, rec, nil
-}
-
-func (r *Runtime) runSuspended(ctx context.Context, records RecoveryRecords, owner Owner, rec Recovery) (substrate.Actor, error) {
-	if err := r.substrate.PutEgressPolicy(ctx, refOf(owner), r.rules); err != nil {
-		return substrate.Actor{}, fmt.Errorf("write the egress policy of actor %s: %w", owner.Name, err)
-	}
-	if !plainResumeIsSafe(rec) {
-		return r.coldStart(ctx, records, owner, Sleep{}, rec, CauseUnconfirmedSave)
-	}
-	return r.resume(ctx, records, owner, rec)
+	r.log.Info("actor runtime: a draining actor is suspended", "actor", owner.Name, "state", answered.State, "transition", sleep.Transition)
+	return suspended, asleep, nil
 }

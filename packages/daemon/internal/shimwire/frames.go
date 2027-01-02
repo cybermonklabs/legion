@@ -139,7 +139,9 @@ type AgentSecretsTokenResult struct {
 // actor's name, PodUID the actor's UID, and Token the actor token for the launcher audience. The
 // daemon answers it with launcher_adopt, which names the roles the actor runs; each of those roles
 // then says hello on a connection of its own with an actor token in place of a launcher token of
-// its own.
+// its own. ActivationUID is, on the actor link, the activation that Agent Substrate wrote to the
+// actor's SystemInfo directory, or empty when the launcher cannot read it: the daemon gates each
+// adoption and start on it, and takes it as proof of which activation runs.
 type LauncherHello struct {
 	Token              string   `json:"token"`
 	Sandbox            string   `json:"sandbox"`
@@ -157,6 +159,7 @@ type LauncherHello struct {
 	NestedFiles        bool     `json:"nestedFiles,omitempty"`
 	Actor              bool     `json:"actor,omitempty"`
 	AgentPrograms      []string `json:"agentPrograms,omitempty"`
+	ActivationUID      string   `json:"activationUid,omitempty"`
 	// Orders names the orders of the controller that this launcher takes, such as
 	// LauncherOrderCompact. The daemon sends no other one, because an unknown frame ends the connection.
 	Orders []string `json:"orders,omitempty"`

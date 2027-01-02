@@ -3,6 +3,7 @@ package actors
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -12,6 +13,7 @@ import (
 
 	ateapi "go.ate.dev/substrate/api/ateapi/v1"
 
+	"github.com/sjawhar/legion/daemon/internal/actorrequests"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/actors/substrate"
@@ -19,62 +21,76 @@ import (
 )
 
 type recoveryOwners struct {
-	*sleepOwners
-	recs map[string]Recovery
+	*fakeOwners
+	recMu    sync.Mutex
+	recs     map[string]Recovery
+	onRecord func(Sleep, Recovery)
 }
 
 func (o *recoveryOwners) Recovery(ctx context.Context, uid string) (Owner, Sleep, Recovery, error) {
-	owner, ok, err := o.ByUID(ctx, uid)
-	if err != nil || !ok {
-		return Owner{}, Sleep{}, Recovery{}, errors.Join(ErrNoOwner, err)
+	o.recMu.Lock()
+	defer o.recMu.Unlock()
+	f := o.fakeOwners
+	f.mu.Lock()
+	row := f.byUID(uid)
+	if row == nil || row.closed {
+		f.mu.Unlock()
+		return Owner{}, Sleep{}, Recovery{}, fmt.Errorf("%w: %s", ErrNoOwner, uid)
 	}
-	o.mu.Lock()
-	defer o.mu.Unlock()
+	owner, sleep := row.Owner, f.sleeps[uid]
+	f.mu.Unlock()
 	rec := o.recs[uid]
 	rec.Template = owner.Template
-	return owner, o.sleeps[uid], rec, nil
+	rec.Restarts = slices.Clone(rec.Restarts)
+	return owner, sleep, rec, nil
 }
 
 func (o *recoveryOwners) RecordRecovery(ctx context.Context, uid string, revision int64, sleep Sleep, rec Recovery) (Owner, error) {
-	owner, err := o.RecordSleep(ctx, uid, revision, sleep)
+	o.recMu.Lock()
+	defer o.recMu.Unlock()
+	owner, err := o.fakeOwners.RecordSleep(ctx, uid, revision, sleep)
 	if err != nil {
 		return Owner{}, err
 	}
-	o.mu.Lock()
-	if o.recs == nil {
-		o.recs = map[string]Recovery{}
-	}
 	rec.Restarts = slices.Clone(rec.Restarts)
 	o.recs[uid] = rec
-	o.mu.Unlock()
+	if o.onRecord != nil {
+		o.onRecord(sleep, rec)
+	}
 	if rec.Template == "" {
 		return owner, nil
 	}
 	f := o.fakeOwners
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	for _, row := range f.rows {
-		if !row.closed && row.UID == uid {
-			row.Template = rec.Template
-			return row.Owner, nil
-		}
+	if row := f.byUID(uid); row != nil && !row.closed {
+		row.Template = rec.Template
+		return row.Owner, nil
 	}
 	return owner, nil
 }
 
 func (o *recoveryOwners) recoveryOf(uid string) Recovery {
-	o.mu.Lock()
-	defer o.mu.Unlock()
-	return o.recs[uid]
+	o.recMu.Lock()
+	defer o.recMu.Unlock()
+	rec := o.recs[uid]
+	rec.Restarts = slices.Clone(rec.Restarts)
+	return rec
 }
 
 func (o *recoveryOwners) put(uid string, sleep Sleep, change func(*Recovery)) {
-	o.mu.Lock()
-	defer o.mu.Unlock()
+	o.recMu.Lock()
+	defer o.recMu.Unlock()
 	rec := o.recs[uid]
 	change(&rec)
 	o.recs[uid] = rec
-	o.sleeps[uid] = sleep
+	o.setSleep(uid, sleep)
+}
+
+func (o *recoveryOwners) watch(record func(Sleep, Recovery)) {
+	o.recMu.Lock()
+	defer o.recMu.Unlock()
+	o.onRecord = record
 }
 
 type stopProofSpy struct {
@@ -152,7 +168,7 @@ func newRecoveryRig(t *testing.T, opts ...func(*Options)) (*rig, *recoveryOwners
 	proof := &stopProofSpy{}
 	var owners *recoveryOwners
 	g := newRig(t, append([]func(*Options){func(o *Options) {
-		owners = &recoveryOwners{sleepOwners: &sleepOwners{fakeOwners: o.Owners.(*fakeOwners), sleeps: map[string]Sleep{}}, recs: map[string]Recovery{}}
+		owners = &recoveryOwners{fakeOwners: o.Owners.(*fakeOwners), recs: map[string]Recovery{}}
 		o.Owners = owners
 		o.StopProof = proof
 	}}, opts...)...)
@@ -171,6 +187,18 @@ func spawnTester(t *testing.T, g *rig, owners *recoveryOwners) Owner {
 	}
 	untilBoots(t, g, 1)
 	return actor
+}
+
+func spawnSaved(t *testing.T, g *rig, owners *recoveryOwners) Owner {
+	t.Helper()
+	actor := spawnTester(t, g, owners)
+	owners.put(actor.UID, owners.sleepOf(actor.UID), func(rec *Recovery) { rec.Snapshot = issueTemplate })
+	return actor
+}
+
+func wake(g *rig, actor Owner) error {
+	_, err := g.r.SettleIssue(g.ctx, actor.UID, true)
+	return err
 }
 
 func boots(t *testing.T, g *rig) []string {
@@ -242,7 +270,9 @@ func suspendAsleep(t *testing.T, g *rig, owners *recoveryOwners, actor Owner, sa
 	if suspended.State != substrate.StateSuspended {
 		t.Fatalf("the actor is %s after its suspend, not suspended", suspended.State)
 	}
-	owners.put(actor.UID, Sleep{Suspended: true}, func(rec *Recovery) { rec.Saved, rec.Version = saved, suspended.Version })
+	owners.put(actor.UID, Sleep{Suspended: true}, func(rec *Recovery) {
+		rec.Saved, rec.Version, rec.Snapshot = saved, suspended.Version, suspended.Template
+	})
 	link := g.r.links.Link(actor.UID, actor.UID)
 	if link == nil {
 		t.Fatal("the actor has no launcher link to cut")
@@ -267,7 +297,7 @@ func lastRestart(t *testing.T, rec Recovery) Restart {
 // its twin template with the restart recorded.
 func TestACrashedActorIsRevertedOnlyAfterItsOldWorkerIsConfirmedStopped(t *testing.T) {
 	g, owners, proof := newRecoveryRig(t)
-	actor := spawnTester(t, g, owners)
+	actor := spawnSaved(t, g, owners)
 	worker := owners.recoveryOf(actor.UID).Worker
 	crashAt(t, g, actor)
 	for range 3 {
@@ -277,7 +307,7 @@ func TestACrashedActorIsRevertedOnlyAfterItsOldWorkerIsConfirmedStopped(t *testi
 		if err := g.r.WorkerGone(g.ctx, WorkerLoss{PodUID: worker.PodUID}); err != nil {
 			t.Fatal(err)
 		}
-		_ = g.r.WakeIssue(g.ctx, testIssue)
+		_ = wake(g, actor)
 		untilTrue(t, "the recovery's steps", g.r.recoveries.idle)
 	}
 	if calls := slices.DeleteFunc(g.callLog(), func(call string) bool { return call != "RevertActor" }); len(calls) != 0 {
@@ -308,7 +338,7 @@ func TestACrashedActorIsRevertedOnlyAfterItsOldWorkerIsConfirmedStopped(t *testi
 // stop with no later event, and the actor starts cold.
 func TestAWorkerLossRecordsThePodsEndAndTheStopIsReadAgainWithNoEvent(t *testing.T) {
 	g, owners, proof := newRecoveryRig(t)
-	actor := spawnTester(t, g, owners)
+	actor := spawnSaved(t, g, owners)
 	worker := owners.recoveryOf(actor.UID).Worker
 	crashAt(t, g, actor)
 	finished := time.Date(2027, 1, 1, 21, 0, 0, 0, time.UTC)
@@ -361,7 +391,7 @@ func TestACrashIsPlacedByAgentSubstratesClockAndANodeByItsUID(t *testing.T) {
 	if err := g.r.ActorCrashed(g.ctx, actor.UID, "a crash during a resume", worker.Started); !errors.Is(err, ErrCrashHeld) {
 		t.Fatalf("a crash event during a cold resume answered %v, not ErrCrashHeld", err)
 	}
-	if sleep := owners.sleepOf(actor.UID); sleep != resuming {
+	if sleep := owners.sleepOf(actor.UID); sleep.Transition != resuming.Transition || sleep.Phase != resuming.Phase {
 		t.Fatalf("a held crash event changed the record to %+v", sleep)
 	}
 	owners.put(actor.UID, Sleep{}, func(*Recovery) {})
@@ -387,7 +417,7 @@ func TestARecoveryHeldOnOneActorHoldsUpNoOtherActor(t *testing.T) {
 	untilBoots(t, g, 2)
 	const shared = "uid-of-the-shared-node"
 	for _, actor := range []Owner{first, second} {
-		owners.put(actor.UID, Sleep{}, func(rec *Recovery) { rec.Worker.NodeUID = shared })
+		owners.put(actor.UID, Sleep{}, func(rec *Recovery) { rec.Worker.NodeUID, rec.Snapshot = shared, issueTemplate })
 		crashAt(t, g, actor)
 	}
 	release := make(chan struct{})
@@ -426,7 +456,7 @@ func TestARecoveryHeldOnOneActorHoldsUpNoOtherActor(t *testing.T) {
 // a watch event does, and a look that finds the worker present starts nothing.
 func TestTheBootSweepTakesTheLossOfAWorkerThatWentWhileNoDaemonWatched(t *testing.T) {
 	g, owners, proof := newRecoveryRig(t)
-	actor := spawnTester(t, g, owners)
+	actor := spawnSaved(t, g, owners)
 	worker := owners.recoveryOf(actor.UID).Worker
 	var looked []string
 	present := func(w Worker) (WorkerLoss, bool) {
@@ -462,7 +492,7 @@ func TestTheBootSweepTakesTheLossOfAWorkerThatWentWhileNoDaemonWatched(t *testin
 // While PID 1 ends none, the actor stays stopped and the owner asks again.
 func TestACrashInALiveWorkerRecoversOncePIDOneEndsTheActivationsProcesses(t *testing.T) {
 	g, owners, _ := newRecoveryRig(t)
-	actor := spawnTester(t, g, owners)
+	actor := spawnSaved(t, g, owners)
 	worker := owners.recoveryOf(actor.UID).Worker
 	g.mu.Lock()
 	g.keepChildren = true
@@ -500,7 +530,7 @@ func TestACrashInALiveWorkerRecoversOncePIDOneEndsTheActivationsProcesses(t *tes
 // once its old worker is confirmed stopped.
 func TestADrainsSuspendEndsWithTheWorkersDrainAndTheActorRecovers(t *testing.T) {
 	g, owners, proof := newRecoveryRig(t)
-	actor := spawnTester(t, g, owners)
+	actor := spawnSaved(t, g, owners)
 	activation := owners.recoveryOf(actor.UID).Worker.Activation
 	drainBy := time.Now().Add(time.Second)
 	proof.mu.Lock()
@@ -599,7 +629,7 @@ func TestASuspendWhoseSaveIsNotConfirmedResumesColdOnTheTwinTemplate(t *testing.
 	actor := spawnTester(t, g, owners)
 	suspendAsleep(t, g, owners, actor, false)
 	from := len(g.callLog())
-	if err := g.r.WakeIssue(g.ctx, testIssue); err != nil {
+	if err := wake(g, actor); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := lifecycleCalls(g, from), []string{"RevertActor", "UpdateActor " + issueColdTemplate, "ResumeActor"}; !slices.Equal(got, want) {
@@ -759,11 +789,18 @@ func TestAReleasedTemplateMovesASuspendedActorToTheCurrentTemplate(t *testing.T)
 	if template := g.owner(testIssue).Template; template != releasedTemplate {
 		t.Fatalf("the owner record names template %q after the move, not %q", template, releasedTemplate)
 	}
-	if err := g.r.WakeIssue(g.ctx, testIssue); err != nil {
+	if rec := owners.recoveryOf(actor.UID); rec.Owed != CauseRelease || slices.ContainsFunc(rec.Restarts, func(restart Restart) bool { return restart.Cause == CauseRelease }) {
+		t.Fatalf("the move recorded %+v, want the release restart owed and none recorded while the actor sleeps", rec)
+	}
+	if err := wake(g, actor); err != nil {
 		t.Fatal(err)
 	}
-	if rec := owners.recoveryOf(actor.UID); rec.Worker.Template != releasedTemplate {
+	rec := owners.recoveryOf(actor.UID)
+	if rec.Worker.Template != releasedTemplate {
 		t.Fatalf("the actor runs on template %q after the wake, not %q", rec.Worker.Template, releasedTemplate)
+	}
+	if restart := lastRestart(t, rec); restart.Cause != CauseRelease || !restart.Cold || rec.Owed != "" {
+		t.Fatalf("after the wake the record holds the restart %+v and owes %q, want a cold release restart and none owed", restart, rec.Owed)
 	}
 	untilBoots(t, g, 2)
 	if first := boots(t, g)[0]; !strings.HasSuffix(first, " "+issueTemplate) {
@@ -775,7 +812,7 @@ func TestAReleasedTemplateMovesASuspendedActorToTheCurrentTemplate(t *testing.T)
 // A release leaves a running actor on its template, and the actor's next suspend moves it to the
 // released template, which its next resume boots.
 func TestARunningActorMovesToTheReleasedTemplateAtItsNextSuspend(t *testing.T) {
-	g, owners, _ := newRecoveryRig(t, func(o *Options) { o.OwnJobWaits = func(string) bool { return false } })
+	g, owners, _ := newRecoveryRig(t)
 	actor := spawnTester(t, g, owners)
 	g.r.actors.IssueTemplate, g.r.actors.IssueColdTemplate = releasedTemplate, releasedColdTemplate
 	from := len(g.callLog())
@@ -785,10 +822,7 @@ func TestARunningActorMovesToTheReleasedTemplateAtItsNextSuspend(t *testing.T) {
 	if calls := lifecycleCalls(g, from); len(calls) != 0 {
 		t.Fatalf("the release of a template moved the running actor: %q", calls)
 	}
-	if err := g.r.RecordIssueSleep(g.ctx, testIssue, "t-1"); err != nil {
-		t.Fatal(err)
-	}
-	if err := g.r.SleepIssue(g.ctx, testIssue, runtime.SleepOrder{Transition: "t-1"}); err != nil {
+	if _, err := g.r.Serve(g.ctx, actorrequests.OpSuspend, actor.Atespace, actor.UID, nil); err != nil {
 		t.Fatal(err)
 	}
 	if got, want := lifecycleCalls(g, from), []string{"UpdateActor " + releasedTemplate}; !slices.Equal(got, want) {
@@ -800,7 +834,7 @@ func TestARunningActorMovesToTheReleasedTemplateAtItsNextSuspend(t *testing.T) {
 	g.mu.Lock()
 	g.launched[actor.UID] = false
 	g.mu.Unlock()
-	if err := g.r.WakeIssue(g.ctx, testIssue); err != nil {
+	if err := wake(g, actor); err != nil {
 		t.Fatal(err)
 	}
 	untilBoots(t, g, 2)
@@ -901,4 +935,357 @@ func TestAStaleCrashOrTheLossOfASleepingActorsWorkerStartsNoRecovery(t *testing.
 		t.Fatalf("the sleeping actor's record is %+v, want it asleep with no transition", sleep)
 	}
 	untilBoots(t, g, 1)
+}
+
+func countCalls(calls []string, call string) int {
+	n := 0
+	for _, c := range calls {
+		if c == call {
+			n++
+		}
+	}
+	return n
+}
+
+// A second crash with no save since the first recovery starts the actor cold on the template of the
+// first recovery, which differs from the template of the latest save: the owner does not point the
+// actor back at the template whose save a resume would restore.
+func TestASecondCrashWithNoSaveSinceTheFirstRecoveryKeepsItsTemplate(t *testing.T) {
+	g, owners, proof := newRecoveryRig(t)
+	proof.confirm(StopCompute)
+	actor := spawnSaved(t, g, owners)
+	crashAt(t, g, actor)
+	from := len(g.callLog())
+	if err := g.r.ActorCrashed(g.ctx, actor.UID, "the first crash", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	untilRecovered(t, g, owners, actor, from)
+	if rec := owners.recoveryOf(actor.UID); rec.Snapshot != issueTemplate || rec.Template != issueColdTemplate {
+		t.Fatalf("after the first recovery the record is %+v, want the save on %s and the template %s", rec, issueTemplate, issueColdTemplate)
+	}
+	crashAt(t, g, actor)
+	from = len(g.callLog())
+	if err := g.r.ActorCrashed(g.ctx, actor.UID, "the second crash", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"RevertActor", "ResumeActor"}
+	untilTrue(t, "the second cold start", func() bool {
+		return len(lifecycleCalls(g, from)) >= len(want) && owners.sleepOf(actor.UID).Transition == ""
+	})
+	if got := lifecycleCalls(g, from); !slices.Equal(got, want) {
+		t.Fatalf("the second recovery called %q, want %q", got, want)
+	}
+	if rec := owners.recoveryOf(actor.UID); rec.Template != issueColdTemplate || rec.Worker.Template != issueColdTemplate {
+		t.Fatalf("after the second recovery the record is %+v, want the actor on %s", rec, issueColdTemplate)
+	}
+	untilBoots(t, g, 3)
+	untilBootedOn(t, g, issueColdTemplate)
+}
+
+// A crash of an actor that has no save starts it cold on its own template: no save of it can come
+// back.
+func TestACrashOfAnActorWithNoSaveStartsItColdOnItsOwnTemplate(t *testing.T) {
+	g, owners, proof := newRecoveryRig(t)
+	proof.confirm(StopCompute)
+	actor := spawnTester(t, g, owners)
+	if rec := owners.recoveryOf(actor.UID); rec.Snapshot != "" {
+		t.Fatalf("a new actor's record names the save template %q", rec.Snapshot)
+	}
+	crashAt(t, g, actor)
+	from := len(g.callLog())
+	if err := g.r.ActorCrashed(g.ctx, actor.UID, "the activation crashed", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"RevertActor", "ResumeActor"}
+	untilTrue(t, "the cold start", func() bool {
+		return len(lifecycleCalls(g, from)) >= len(want) && owners.sleepOf(actor.UID).Transition == ""
+	})
+	if got := lifecycleCalls(g, from); !slices.Equal(got, want) {
+		t.Fatalf("the recovery called %q, want %q", got, want)
+	}
+	if restart := lastRestart(t, owners.recoveryOf(actor.UID)); restart.Cause != CauseCrashed || !restart.Cold {
+		t.Fatalf("the restart record is %+v, want a cold restart caused by %q", restart, CauseCrashed)
+	}
+	untilBoots(t, g, 2)
+	untilBootedOn(t, g, issueTemplate)
+}
+
+// A move that Agent Substrate refuses ends with the actor suspended on its template: the owner sends
+// no RevertActor, owes no restart, and raises the actor-move-refused alert.
+func TestARefusedMoveLeavesTheActorSuspendedAndRevertsNothing(t *testing.T) {
+	g, owners, _ := newRecoveryRig(t)
+	actor := spawnTester(t, g, owners)
+	suspendAsleep(t, g, owners, actor, true)
+	owners.put(actor.UID, owners.sleepOf(actor.UID), func(rec *Recovery) { rec.Version = "999999" })
+	g.r.actors.IssueTemplate, g.r.actors.IssueColdTemplate = releasedTemplate, releasedColdTemplate
+	from := len(g.callLog())
+	if err := g.r.MoveReleased(g.ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := lifecycleCalls(g, from), []string{"UpdateActor " + releasedTemplate}; !slices.Equal(got, want) {
+		t.Fatalf("the refused move called %q, want %q", got, want)
+	}
+	if sleep := owners.sleepOf(actor.UID); !sleep.Suspended || sleep.Transition != "" {
+		t.Fatalf("after the refused move the record holds %+v, want the actor asleep", sleep)
+	}
+	if template := g.owner(testIssue).Template; template != issueTemplate {
+		t.Fatalf("after the refused move the record names the template %q, not %q", template, issueTemplate)
+	}
+	if rec := owners.recoveryOf(actor.UID); rec.Owed != "" {
+		t.Fatalf("the refused move owes the restart %q", rec.Owed)
+	}
+	if alerts := alertsOf(g, "actor-move-refused"); len(alerts) != 1 {
+		t.Fatalf("the refused move raised %d actor-move-refused alerts: %q", len(alerts), g.alerts.all())
+	}
+}
+
+// A cold start ends the roles of the actor's earlier boot: the probe of a role that started before
+// it finds the role gone, so the supervisor starts it again, and the new start names the new boot.
+// A warm resume keeps the boot, so the probe of the same role finds it only not connected.
+func TestAColdStartEndsTheRolesOfTheEarlierBootAndAWarmResumeKeepsThem(t *testing.T) {
+	g, owners, proof := newRecoveryRig(t)
+	loc, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	actor := g.owner(testIssue)
+	untilBoots(t, g, 1)
+	boot := owners.recoveryOf(actor.UID).Worker.Boot
+	if boot == "" || loc.Actor.Boot != boot {
+		t.Fatalf("the spawn's locator names the boot %q, and the record %q", loc.Actor.Boot, boot)
+	}
+	suspendAsleep(t, g, owners, actor, true)
+	g.r.dropLinks(actor.UID)
+	if err := wake(g, actor); err != nil {
+		t.Fatal(err)
+	}
+	if worker := owners.recoveryOf(actor.UID).Worker; worker.Activation == boot || worker.Boot != boot {
+		t.Fatalf("after the warm resume the worker is %+v, want a new activation of the boot %s", worker, boot)
+	}
+	if obs, err := g.r.Probe(g.ctx, loc); err != nil || obs.Kind != runtime.Uncertain {
+		t.Fatalf("the probe after the warm resume = %+v, %v, want uncertain", obs, err)
+	}
+	proof.confirm(StopCompute)
+	crashAt(t, g, actor)
+	g.mu.Lock()
+	g.launched[actor.UID] = false
+	g.mu.Unlock()
+	from := len(g.callLog())
+	if err := g.r.ActorCrashed(g.ctx, actor.UID, "the activation crashed", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	untilRecovered(t, g, owners, actor, from)
+	cold := owners.recoveryOf(actor.UID).Worker
+	if cold.Boot != cold.Activation || cold.Boot == boot {
+		t.Fatalf("after the cold start the worker is %+v, want a boot of its own activation", cold)
+	}
+	if obs, err := g.r.Probe(g.ctx, loc); err != nil || obs.Kind != runtime.Gone || !strings.Contains(obs.Detail, "started cold") {
+		t.Fatalf("the probe after the cold start = %+v, %v, want gone", obs, err)
+	}
+	again, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 2))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.Actor.Boot != cold.Boot {
+		t.Fatalf("the new start's locator names the boot %q, not %q", again.Actor.Boot, cold.Boot)
+	}
+	untilTrue(t, "the new generation alive", func() bool {
+		obs, err := g.r.Probe(g.ctx, again)
+		return err == nil && obs.Kind == runtime.Alive
+	})
+}
+
+// A warm resume marks the actor's save unconfirmed in the write that records the resume, before its
+// call, and keeps the actor's boot.
+func TestAWarmResumeMarksTheSaveUnconfirmedBeforeItsCall(t *testing.T) {
+	g, owners, _ := newRecoveryRig(t)
+	actor := spawnTester(t, g, owners)
+	boot := owners.recoveryOf(actor.UID).Worker.Boot
+	suspendAsleep(t, g, owners, actor, true)
+	from := len(g.callLog())
+	var mu sync.Mutex
+	var seen []string
+	owners.watch(func(sleep Sleep, rec Recovery) {
+		if sleep.Phase != SleepResuming {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		seen = append(seen, fmt.Sprintf("saved %t, resumes %d", rec.Saved, countCalls(g.callLog()[from:], "ResumeActor")))
+	})
+	if err := wake(g, actor); err != nil {
+		t.Fatal(err)
+	}
+	owners.watch(nil)
+	mu.Lock()
+	got := slices.Clone(seen)
+	mu.Unlock()
+	if len(got) == 0 || got[0] != "saved false, resumes 0" {
+		t.Fatalf("the writes of the resume transition were %q, want the first with the save unconfirmed and no resume sent", got)
+	}
+	if calls := lifecycleCalls(g, from); !slices.Equal(calls, []string{"ResumeActor"}) {
+		t.Fatalf("the warm resume called %q", calls)
+	}
+	if rec, sleep := owners.recoveryOf(actor.UID), owners.sleepOf(actor.UID); rec.Saved || rec.Worker.Boot != boot || sleep.Suspended || sleep.Transition != "" {
+		t.Fatalf("after the warm resume the record holds %+v, %+v", rec, sleep)
+	}
+	untilBoots(t, g, 1)
+}
+
+// The owner adopts no role over a launcher link of another activation than the one its record
+// holds: it resumes the actor and waits for the link of the recorded activation.
+func TestTheOwnerAdoptsNothingOverALinkOfAnotherActivation(t *testing.T) {
+	g, owners, _ := newRecoveryRig(t)
+	actor := spawnTester(t, g, owners)
+	g.rolesConnected(actor.UID)
+	activation := g.owner(testIssue).Activation
+	g.mu.Lock()
+	g.launched[actor.UID] = false
+	g.mu.Unlock()
+	g.launch(substrate.Actor{Ref: refOf(actor), ActivationUID: "an-earlier-activation"})
+	stale := g.r.links.Link(actor.UID, actor.UID)
+	if stale == nil || stale.Activation != "an-earlier-activation" {
+		t.Fatalf("the rig's hello of another activation took no link: %+v", stale)
+	}
+	g.mu.Lock()
+	g.launched[actor.UID] = false
+	g.mu.Unlock()
+	from := len(g.callLog())
+	if _, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 2)); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Contains(lifecycleCalls(g, from), "ResumeActor") {
+		t.Fatalf("the spawn trusted the link of another activation: it called %q", lifecycleCalls(g, from))
+	}
+	if !stale.Closed() {
+		t.Fatal("the link of another activation is still open")
+	}
+	if link := g.r.links.Link(actor.UID, actor.UID); link == nil || link.Activation != activation {
+		t.Fatalf("the actor's link after the spawn is %+v, want the recorded activation %s", link, activation)
+	}
+}
+
+// While the recovery after a closed PID 1 link waits for its stop proof, a hello of PID 1 of the
+// recorded activation proves that the activation runs and ends the recovery with no lifecycle call.
+// A hello of another activation does not.
+func TestAHelloOfTheRecordedActivationEndsTheRecoveryOfAClosedLink(t *testing.T) {
+	g, owners, _ := newRecoveryRig(t, func(o *Options) { o.LinkGrace = 100 * time.Millisecond })
+	actor := spawnTester(t, g, owners)
+	recorded := owners.recoveryOf(actor.UID)
+	g.r.links.Link(actor.UID, actor.UID).Close()
+	untilTrue(t, "the recovery of the closed link", func() bool {
+		sleep := owners.sleepOf(actor.UID)
+		return sleep.Phase == PhaseConfirming && causeOf(sleep.Transition) == CauseLinkClosed
+	})
+	from := len(g.callLog())
+	hello := func(activation string) {
+		g.mu.Lock()
+		g.launched[actor.UID] = false
+		g.mu.Unlock()
+		g.launch(substrate.Actor{Ref: refOf(actor), ActivationUID: activation})
+	}
+	hello("another-activation")
+	time.Sleep(300 * time.Millisecond)
+	if sleep := owners.sleepOf(actor.UID); sleep.Phase != PhaseConfirming {
+		t.Fatalf("a hello of another activation ended the recovery: %+v", sleep)
+	}
+	hello(recorded.Worker.Activation)
+	untilTrue(t, "the end of the recovery", func() bool { return owners.sleepOf(actor.UID).Transition == "" })
+	if calls := lifecycleCalls(g, from); len(calls) != 0 {
+		t.Fatalf("the end of the recovery called %q", calls)
+	}
+	if rec := owners.recoveryOf(actor.UID); len(rec.Restarts) != len(recorded.Restarts) || rec.Worker.Activation != recorded.Worker.Activation {
+		t.Fatalf("after the hello the record is %+v, want the recorded activation and no restart", rec)
+	}
+}
+
+// The owner records an agent's restart only once it sent the launcher's start, with the start's
+// request ID, and records each request once.
+func TestAnAgentRestartIsRecordedOnlyAtASentStartAndOncePerRequest(t *testing.T) {
+	g, owners, _ := newRecoveryRig(t)
+	actor := spawnTester(t, g, owners)
+	owners.put(actor.UID, Sleep{Transition: newTransition("recover", CauseCrashed, actor.UID, time.Now()), Phase: PhaseConfirming}, func(*Recovery) {})
+	if _, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 2)); !errors.Is(err, ErrStopUnconfirmed) {
+		t.Fatalf("the spawn while the actor waits for its stop proof = %v, want ErrStopUnconfirmed", err)
+	}
+	owners.put(actor.UID, Sleep{}, func(*Recovery) {})
+	g.refuseStart.Store(true)
+	if _, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 3)); err == nil {
+		t.Fatal("the start of generation 3 succeeded, and the launcher refused it")
+	}
+	g.refuseStart.Store(false)
+	if _, err := g.r.Spawn(g.ctx, g.spec(testIssue, claim.RoleTester, 4)); err != nil {
+		t.Fatal(err)
+	}
+	agents := func() []Restart {
+		var out []Restart
+		for _, restart := range owners.recoveryOf(actor.UID).Restarts {
+			if restart.Role != "" {
+				out = append(out, restart)
+			}
+		}
+		return out
+	}
+	got := agents()
+	if len(got) != 2 || got[0].Generation != 3 || !got[0].Failed || got[1].Generation != 4 || got[1].Failed ||
+		got[0].Request == "" || got[1].Request == "" || got[0].Request == got[1].Request {
+		t.Fatalf("the agent restarts are %+v, want generation 3 failed and generation 4 started, each with its own request", got)
+	}
+	g.r.recordAgentStart(g.ctx, g.owner(testIssue), got[1].Role, 4, got[1].Request, false)
+	if again := agents(); len(again) != 2 {
+		t.Fatalf("a second write of the same request recorded %+v", again)
+	}
+}
+
+// Agent Substrate's refusal of a cold resume leaves the actor stopped in a recovery whose worker names
+// no activation, since the refused call may have started one: no proof of the old worker counts, and
+// only PID 1 on the actor's link can prove the stop. Once it ends every process of its activation, the
+// actor starts cold.
+func TestARefusedColdResumeWaitsForPIDOneOfTheAttemptedActivation(t *testing.T) {
+	g, owners, proof := newRecoveryRig(t)
+	proof.confirm(StopCompute)
+	actor := spawnSaved(t, g, owners)
+	crashAt(t, g, actor)
+	g.refuseResume.Store(true)
+	if err := g.r.ActorCrashed(g.ctx, actor.UID, "the activation crashed", time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	untilTrue(t, "the recovery of the refused cold resume", func() bool {
+		sleep := owners.sleepOf(actor.UID)
+		return sleep.Phase == PhaseConfirming && causeOf(sleep.Transition) == CauseFailedResume
+	})
+	if worker := owners.recoveryOf(actor.UID).Worker; worker.Activation != "" {
+		t.Fatalf("after the refused cold resume the record names the worker %+v", worker)
+	}
+	untilTrue(t, "the stop alert of the attempted activation", func() bool {
+		return slices.ContainsFunc(alertsOf(g, "actor-stop-unconfirmed"), func(alert string) bool { return strings.Contains(alert, string(CauseFailedResume)) })
+	})
+	reverts := countCalls(g.callLog(), "RevertActor")
+	time.Sleep(300 * time.Millisecond)
+	if now := countCalls(g.callLog(), "RevertActor"); now != reverts {
+		t.Fatalf("the owner reverted the actor %d times with no proof of the stop of the attempted activation", now-reverts)
+	}
+	g.refuseResume.Store(false)
+	g.mu.Lock()
+	g.keepChildren = false
+	g.launched[actor.UID] = false
+	g.mu.Unlock()
+	from := len(g.callLog())
+	g.launch(substrate.Actor{Ref: refOf(actor), ActivationUID: "the-attempted-activation"})
+	want := []string{"RevertActor", "ResumeActor"}
+	untilTrue(t, "the cold start after PID 1 ended its processes", func() bool {
+		return len(lifecycleCalls(g, from)) >= len(want) && owners.sleepOf(actor.UID).Transition == ""
+	})
+	if got := lifecycleCalls(g, from); !slices.Equal(got, want) {
+		t.Fatalf("the recovery called %q, want %q", got, want)
+	}
+	g.mu.Lock()
+	asked := slices.Clone(g.endChildren[actor.UID])
+	g.mu.Unlock()
+	if !slices.Contains(asked, "the-attempted-activation") {
+		t.Fatalf("the owner asked PID 1 to end the processes of %q, not of the activation on its link", asked)
+	}
+	if restart := lastRestart(t, owners.recoveryOf(actor.UID)); restart.Cause != CauseFailedResume || !restart.Cold {
+		t.Fatalf("the restart record is %+v, want a cold restart caused by %q", restart, CauseFailedResume)
+	}
 }

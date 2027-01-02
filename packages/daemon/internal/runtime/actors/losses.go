@@ -208,6 +208,24 @@ func (r *Runtime) takeWorkerLoss(listed Owner, loss WorkerLoss, tries int) {
 		return
 	case owner.Deleting() || asleep(sleep) || !loss.names(rec.Worker):
 		return
+	case suspendPhase(sleep.Phase):
+		if _, _, err := r.settle(ctx, records, owner); err != nil {
+			r.log.Info("actor runtime: the worker of an actor went during a suspend or a resume that is not finished; the loss is taken again once it is",
+				"actor", owner.Name, "phase", sleep.Phase, "tries", tries, "error", err)
+			if tries < heldLossTries {
+				r.later(tries, func() { r.takeWorkerLoss(listed, loss, tries+1) })
+			}
+			return
+		}
+		owner, sleep, rec, err = records.Recovery(ctx, listed.UID)
+		switch {
+		case err != nil:
+			r.log.Warn("actor runtime: the record of an actor whose worker went could not be read; it is read again", "actor", listed.Name, "error", err)
+			r.later(tries, func() { r.takeWorkerLoss(listed, loss, tries+1) })
+			return
+		case owner.Deleting() || asleep(sleep) || !loss.names(rec.Worker):
+			return
+		}
 	}
 	if loss.PodUID != "" && loss.PodUID == rec.Worker.PodUID && !loss.Finished.IsZero() && !loss.Finished.Equal(rec.Worker.Finished) {
 		rec.Worker.Finished = loss.Finished
@@ -234,6 +252,14 @@ func (r *Runtime) takeWorkerLoss(listed Owner, loss WorkerLoss, tries int) {
 	}
 }
 
+func suspendPhase(phase string) bool {
+	switch phase {
+	case SleepClosing, SleepSuspending, SleepResuming, SleepRescuing, SleepOpening:
+		return true
+	}
+	return false
+}
+
 func (r *Runtime) later(tries int, f func()) {
 	q := r.recoveries
 	q.mu.Lock()
@@ -246,7 +272,8 @@ func (r *Runtime) later(tries int, f func()) {
 
 func (r *Runtime) recordLoss(ctx context.Context, records RecoveryRecords, owner Owner, sleep Sleep, rec Recovery, cause RestartCause) error {
 	if sleep.Phase != PhaseConfirming {
-		sleep = Sleep{Suspended: sleep.Suspended, Transition: newTransition("recover", cause, owner.UID, r.now()), Phase: PhaseConfirming, Deadline: sleep.Deadline}
+		sleep = Sleep{Suspended: sleep.Suspended, Transition: newTransition("recover", cause, owner.UID, r.now()), Phase: PhaseConfirming, Deadline: sleep.Deadline,
+			Opens: sleep.Opens, ResumeOwed: sleep.ResumeOwed}
 		if err := r.writeRecovery(ctx, records, &owner, sleep, rec); err != nil {
 			return err
 		}
@@ -332,25 +359,17 @@ func (r *Runtime) pursueOnce(uid string) bool {
 		return false
 	}
 	defer r.lock(owner.Key)()
-	owner, sleep, rec, err := records.Recovery(ctx, uid)
+	owner, sleep, _, err := records.Recovery(ctx, uid)
 	switch {
 	case errors.Is(err, ErrNoOwner):
 		return false
 	case err != nil:
 		r.log.Warn("actor runtime: the record of an actor in recovery could not be read; it is read again", "actor", owner.Name, "error", err)
 		return true
-	}
-	switch sleep.Phase {
-	case PhaseDrainSuspending:
-		_, _, err = r.finishDrain(records, owner, sleep, rec)
-	case PhaseConfirming:
-		_, err = r.confirm(ctx, records, owner, sleep, rec)
-	case PhaseReverting, PhaseUpdating, PhaseColdResuming:
-		_, err = r.coldStart(ctx, records, owner, sleep, rec, causeOf(sleep.Transition))
-	default:
+	case !ownPhase(sleep.Phase):
 		return false
 	}
-	if err != nil {
+	if _, _, err = r.settle(ctx, records, owner); err != nil {
 		if !errors.Is(err, ErrStopUnconfirmed) {
 			r.log.Warn("actor runtime: a step of an actor's recovery failed; it is tried again", "actor", owner.Name, "phase", sleep.Phase, "error", err)
 		}

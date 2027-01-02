@@ -216,6 +216,13 @@ func (p *poolLink) serve(ctx context.Context, address string, dial transport.Dia
 func (p *poolLink) converse(ctx context.Context, conn net.Conn, address string) (acknowledged bool, err error) {
 	writer := shimwire.NewWriter(conn)
 	hello := shimwire.LauncherHello{Token: p.token, Sandbox: p.cfg.Sandbox, PodUID: p.cfg.PodUID, LauncherID: p.launcherID, Pool: !p.actor, Actor: p.actor}
+	if p.actor {
+		activation, err := p.currentActivation()
+		if err != nil {
+			p.logf("launcher: UNKNOWN: the actor's activation could not be read: %v; the hello names no activation", err)
+		}
+		hello.ActivationUID = activation
+	}
 	if err := writer.WriteFrame(hello); err != nil {
 		return false, fmt.Errorf("hello: %w", err)
 	}

@@ -59,6 +59,7 @@ func (a actorOwners) RecordRecovery(ctx context.Context, uid string, revision in
 			state.Template = recovery.Template
 		}
 		state.Saved, state.ActorVersion, state.Worker, state.Restarts = recovery.Saved, version, worker, listed
+		state.SnapshotTemplate, state.RestartOwed = recovery.Snapshot, string(recovery.Owed)
 		return state, nil
 	})
 	if err != nil {
@@ -68,7 +69,8 @@ func (a actorOwners) RecordRecovery(ctx context.Context, uid string, revision in
 }
 
 func sleepOf(owner store.ActorOwner) actors.Sleep {
-	sleep := actors.Sleep{Suspended: owner.IntendedState == store.ActorSuspended, Transition: owner.TransitionID, Phase: owner.TransitionPhase}
+	sleep := actors.Sleep{Suspended: owner.IntendedState == store.ActorSuspended, Transition: owner.TransitionID, Phase: owner.TransitionPhase,
+		Opens: owner.Opens, ResumeOwed: owner.ResumeOwed}
 	if owner.EarliestTimerAt != nil {
 		sleep.Deadline = *owner.EarliestTimerAt
 	}
@@ -76,7 +78,7 @@ func sleepOf(owner store.ActorOwner) actors.Sleep {
 }
 
 func recoveryOf(owner store.ActorOwner) (actors.Recovery, error) {
-	rec := actors.Recovery{Template: owner.Template, Saved: owner.Saved}
+	rec := actors.Recovery{Template: owner.Template, Saved: owner.Saved, Snapshot: owner.SnapshotTemplate, Owed: actors.RestartCause(owner.RestartOwed)}
 	if owner.ActorVersion > 0 {
 		rec.Version = strconv.FormatInt(owner.ActorVersion, 10)
 	}

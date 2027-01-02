@@ -49,6 +49,7 @@ type Link struct {
 	Key         string
 	PodUID      string
 	LauncherID  string
+	Activation  string
 	actorFrames bool
 
 	mu      sync.Mutex
@@ -68,7 +69,7 @@ type Link struct {
 // whether the hello's acknowledgement carries shimwire.LauncherHelloAck.ActorFrames: only then
 // does the link take launcher_saved_list_result and launcher_drain.
 func (l *Links) Accept(key string, hello shimwire.LauncherHello, actorFrames bool) *Link {
-	link := &Link{links: l, Key: key, PodUID: hello.PodUID, LauncherID: hello.LauncherID, actorFrames: actorFrames,
+	link := &Link{links: l, Key: key, PodUID: hello.PodUID, LauncherID: hello.LauncherID, Activation: hello.ActivationUID, actorFrames: actorFrames,
 		waiters: map[string]chan shimwire.Frame{}, served: make(chan struct{})}
 	l.mu.Lock()
 	old := l.links[key]

@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"google.golang.org/api/option"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
@@ -177,7 +178,8 @@ func TestTheActorFactoryGivesTheWorkerClusterAndTheCrashEventsToTheRecovery(t *t
 	seed := func(key, uid string, worker actors.Worker) {
 		putOutboxIssue(t, pool, record.NewStore(), record.Issue{Key: key, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 			Project: testpg.Project, Tree: key, Title: key, Phase: phase.Planning, Generation: 1, Status: "in_progress"})
-		reserved, _, err := owners.Reserve(ctx, actors.Owner{Atespace: "legion-test", Name: strings.ToLower(key) + "-aaaaaaaa", Kind: actors.OwnerIssue, Key: key, Template: "legion-issue"})
+		reserved, _, err := owners.Reserve(ctx, actors.Owner{Atespace: "legion-test", Name: strings.ToLower(key) + "-aaaaaaaa", RequestID: uuid.NewString(),
+			Kind: actors.OwnerIssue, Key: key, Template: "legion-issue"})
 		if err != nil {
 			t.Fatal(err)
 		}

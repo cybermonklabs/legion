@@ -207,7 +207,7 @@ func New(opts Options) (*Runtime, error) {
 	r.launchers = launcherconn.New(opts.AgentRuns, r.podReport, r.log)
 	r.launchers.Reported = r.reported
 	r.links.Drain = r.drain
-	r.links.Closed = func(link *launcherconn.Link) { r.linkClosed(link.Key) }
+	r.links.Closed = func(link *launcherconn.Link) { r.linkClosed(link.Key, link.Activation) }
 	return r, nil
 }
 
@@ -376,6 +376,9 @@ func (r *Runtime) evaluate(ctx context.Context, loc runtime.Locator) (runtime.Ob
 	switch {
 	case connected && !exited && state.Child != nil && state.Child.Generation == generation:
 		return observe(runtime.Alive, "actor %s (uid %s) role %s runs generation %d", a.Name, a.UID, a.Role, generation)
+	case r.bootEnded(ctx, a):
+		return observe(runtime.Gone, "actor %s (uid %s) role %s: the activation ended: the actor started cold after generation %d started",
+			a.Name, a.UID, a.Role, generation)
 	case !connected:
 		return observe(runtime.Uncertain, "actor %s (uid %s) role %s's launcher is not connected", a.Name, a.UID, a.Role)
 	case state.Child != nil && state.Child.Generation != generation:

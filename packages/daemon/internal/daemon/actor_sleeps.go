@@ -71,12 +71,7 @@ func (a actorOwners) Sleeps(ctx context.Context) ([]actors.OwnerSleep, error) {
 		if owner.IntendedState != store.ActorSuspended && owner.TransitionID == "" && len(owner.Opens) == 0 {
 			continue
 		}
-		sleep := actors.Sleep{Suspended: owner.IntendedState == store.ActorSuspended, Transition: owner.TransitionID, Phase: owner.TransitionPhase,
-			Opens: owner.Opens, ResumeOwed: owner.ResumeOwed}
-		if owner.EarliestTimerAt != nil {
-			sleep.Deadline = *owner.EarliestTimerAt
-		}
-		out = append(out, actors.OwnerSleep{Owner: ownerOf(owner), Sleep: sleep})
+		out = append(out, actors.OwnerSleep{Owner: ownerOf(owner), Sleep: sleepOf(owner)})
 	}
 	return out, nil
 }

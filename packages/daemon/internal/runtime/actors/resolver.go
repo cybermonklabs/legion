@@ -57,7 +57,7 @@ func (r *Runtime) LauncherResolver() stream.LauncherResolver {
 		if hello.Actor {
 			r.keep(owner)
 			link := r.links.Accept(owner.UID, hello, true)
-			go r.helloInRecovery(owner)
+			go r.helloInRecovery(owner.UID, hello.ActivationUID)
 			return link, ack, ""
 		}
 		token, issue, err := r.roleClaim(owner, claim.Agent(hello.Role))

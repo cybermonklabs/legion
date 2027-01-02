@@ -53,13 +53,17 @@ type SandboxLocator struct {
 }
 
 // ActorLocator is a role's process in an Agent Substrate actor: the actor by atespace, name and
-// UID, the role it runs, and the role's process generation in that actor.
+// UID, the role it runs, and the role's process generation in that actor. Boot is the activation
+// in which the actor last started without its memory, when the daemon started the process: a warm
+// resume keeps the actor's processes and its Boot, and a cold start ends every process of the
+// earlier Boot. Empty for a locator that an older daemon wrote.
 type ActorLocator struct {
 	Atespace       string     `json:"atespace"`
 	Name           string     `json:"name"`
 	UID            string     `json:"uid"`
 	Role           claim.Role `json:"role"`
 	RoleGeneration uint64     `json:"roleGeneration"`
+	Boot           string     `json:"boot,omitempty"`
 }
 
 const (
