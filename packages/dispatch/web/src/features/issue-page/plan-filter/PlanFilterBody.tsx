@@ -376,6 +376,7 @@ export function PlanFilterBody({
             <Timeline
               holdsEscape={tree.holdsEscape}
               issueKey={issue.key}
+              nodeOf={nodeOfRow}
               onFocusRow={focusRow}
               order={order}
             />
@@ -398,6 +399,7 @@ export function PlanFilterBody({
           holdsEscape={tree.holdsEscape}
           issueKey={issue.key}
           land={landOn}
+          nodeOf={nodeOfRow}
           onFocusRow={focusRow}
           onLand={land}
           only={only}

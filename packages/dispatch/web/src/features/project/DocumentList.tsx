@@ -7,7 +7,6 @@ import { usePageRead } from "../../api/page-error";
 import {
   documentPagesDisagree,
   documentsIn,
-  projectDocumentHolding,
   projectDocumentsQuery,
 } from "../../api/project-documents";
 import { failedRead } from "../../api/query-client";
@@ -38,7 +37,6 @@ import {
   ArtifactUploadStatus,
   useArtifactUpload,
 } from "../artifacts/ArtifactUpload";
-import { CreateDocument } from "../artifacts/CreateDocument";
 import { formatArtifactBytes } from "../artifacts/file-words";
 import { ApprovalChip } from "../doc/ApprovalChip";
 import { CopyRefButton } from "../refs/CopyRefButton";
@@ -160,11 +158,7 @@ export function DocumentList({ project }: { project: string }): ReactNode {
         reads={[read]}
         what="the documents"
       />
-      <CreateDocument
-        check={(title) => projectDocumentHolding(project, title)}
-        owner={{ project }}
-      />
-      <section className={`space-y-3 border-b py-3 ${borderDefault}`}>
+      <section className="space-y-3">
         <Field label="Summary (optional)">
           <Input
             onChange={(event) => upload.setSummary(event.target.value)}
