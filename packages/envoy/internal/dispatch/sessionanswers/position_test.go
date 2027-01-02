@@ -188,8 +188,16 @@ func TestARequestReadsAnswersWhereASessionsPlaceIsClosedToIt(t *testing.T) {
 		if _, err := List(ctx, requests.Pool, reader.viewer, hiddenSession, floor, false, false); err != nil {
 			t.Errorf("list the session's answers for %s: %v", person, err)
 		}
-		if _, err := PositionAt(ctx, requests.Pool, reader.viewer, newest, floor); err != nil {
+		position, err := PositionAt(ctx, requests.Pool, reader.viewer, newest, floor)
+		if err != nil {
 			t.Errorf("read %s's position: %v", person, err)
+			continue
+		}
+		withEmptyLogin := reader.viewer
+		withEmptyLogin.LoginProjects = []string{}
+		emptyPosition, err := PositionAt(ctx, requests.Pool, withEmptyLogin, newest, floor)
+		if err != nil || emptyPosition != position {
+			t.Errorf("read %s's position with an empty login list: got %+v, want %+v, error %v", person, emptyPosition, position, err)
 		}
 	}
 }

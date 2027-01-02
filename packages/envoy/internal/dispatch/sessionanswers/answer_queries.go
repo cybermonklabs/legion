@@ -87,12 +87,42 @@ func (s *statements) of(reader readerFlags) string {
 	return s[index]
 }
 
+type loginStatements struct {
+	withLogin, withoutLogin statements
+}
+
+func loginStatementsOf(build func(readerFlags, bool) string) loginStatements {
+	return loginStatements{
+		withLogin:    statementsOf(func(reader readerFlags) string { return build(reader, true) }),
+		withoutLogin: statementsOf(func(reader readerFlags) string { return build(reader, false) }),
+	}
+}
+
+func (s *loginStatements) of(reader readerFlags) string {
+	return s.withLogin.of(reader)
+}
+
+func (s *loginStatements) forViewer(reader readerFlags, viewer model.Viewer) string {
+	// VisibilityArgument encodes nil as JSON null, for which LoginClause is true.
+	if viewer.LoginProjects == nil {
+		return s.withoutLogin.of(reader)
+	}
+	return s.of(reader)
+}
+
+func loginCTE(checkLogin bool) string {
+	if !checkLogin {
+		return ""
+	}
+	return access.LimitedPeopleCTE + ", "
+}
+
 // presentQuery is the statement of queries for reader, as of the event id bound where bound is not
 // empty, its sources narrowed by filter.
-func presentQuery(reader readerFlags, bound string, filter sourceFilter) string {
+func presentQuery(reader readerFlags, bound string, filter sourceFilter, checkLogin bool) string {
 	return `
-	with ` + access.LimitedPeopleCTE + `, reached_by_destination as (` + recipientsArm(false, bound) + `
-	), ` + itemSources(presentAnswerEvents, reader.commandOutcomes, false, filter, bound) + itemRows("$3", false, reader, bound) + itemOrder
+	with ` + loginCTE(checkLogin) + `reached_by_destination as (` + recipientsArm(false, bound) + `
+	), ` + itemSources(presentAnswerEvents, reader.commandOutcomes, false, filter, bound) + itemRows("$3", false, reader, bound, checkLogin) + itemOrder
 }
 
 // cutQueries are queries at the cut $3, of what the viewer $4 may read. The events shadow supplies
@@ -107,7 +137,7 @@ var cutQueries = statementsOf(queryAtCut)
 func queryAtCut(reader readerFlags) string {
 	return `
 	with ` + access.LimitedPeopleCTE + `, reached_by_destination as (` + recipientsArm(true, "") + `
-	), ` + itemSources(cutAnswerEvents, reader.commandOutcomes, true, cutSources, "") + itemRows("$4", true, reader, "") + itemOrder
+	), ` + itemSources(cutAnswerEvents, reader.commandOutcomes, true, cutSources, "") + itemRows("$4", true, reader, "", true) + itemOrder
 }
 
 var cutSources = sourceFilter{taken: onAttemptedPosts("cd"), failed: onAttemptedPosts("failed")}

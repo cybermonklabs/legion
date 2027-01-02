@@ -38,7 +38,7 @@ func ownerOf(table, alias, column, id string) string {
 	left join lateral (select * from ` + table + ` where ` + table + `.` + column + ` = ` + id + ` offset 0) ` + alias + ` on true`
 }
 
-func postOwnerJoins(post, logins, viewer string, atCut bool) string {
+func postOwnerJoins(post, logins, viewer string, atCut, checkLogin bool) string {
 	id := post + ".artifact_id"
 	artifact := ownerOf("artifacts", "ar", "id", id)
 	if atCut {
@@ -48,7 +48,11 @@ func postOwnerJoins(post, logins, viewer string, atCut bool) string {
 	) current_artifact on true`
 	}
 	project, session := postOwner(atCut)
-	return issueOwnerJoin(post, atCut) + artifact + outOfSightJoin(project, session, viewer) + loginJoin(logins, project, viewer)
+	joins := issueOwnerJoin(post, atCut) + artifact + outOfSightJoin(project, session, viewer)
+	if checkLogin {
+		joins += loginJoin(logins, project, viewer)
+	}
+	return joins
 }
 
 // outOfSightJoin asks whether the viewer sees every row before the function of a hidden agent: that function's declared cost is so
@@ -88,20 +92,26 @@ func askedBy(viewer string) string {
 	return access.OthersLoginsSQL(askrows.AskersSQL("a", "null"), viewer+`::jsonb->>'session'`)
 }
 
+func loginReadable(checkLogin bool, prefix string) string {
+	if !checkLogin {
+		return ""
+	}
+	return prefix + "and not_for_login.hides is null"
+}
+
 // readablePost passes a post of postOwnerJoins where viewer may read its project or its session's file, and where an agent's
 // login gets what a limited member wrote (access.LoginClause).
-func readablePost(viewer string, atCut bool) string {
+func readablePost(viewer string, atCut, checkLogin bool) string {
 	project, session := postOwner(atCut)
-	return access.ConversationFilePostClause(project, session, viewer) + ` and out_of_sight.hides is null and not_for_login.hides is null`
+	return access.ConversationFilePostClause(project, session, viewer) + ` and out_of_sight.hides is null` + loginReadable(checkLogin, " ")
 }
 
 // readableComment judges a direct post by its parties of now, also at a cut: who may see an agent is no question of the past. A
 // case in place of the two conditions makes the planner read a whole index of issues. It judges a
 // limited member's direct post as readablePost judges another post.
-func readableComment(viewer string, atCut bool) string {
-	return `((c.issue_key is null and c.artifact_id is null or ` + readablePost(viewer, atCut) + `)
-	  and (c.issue_key is not null or c.artifact_id is not null or ` + access.EveryRowSeen(viewer) + ` or ` + access.CommentClause("c", "true", viewer) + `)
-	  and not_for_login.hides is null)`
+func readableComment(viewer string, atCut, checkLogin bool) string {
+	return `((c.issue_key is null and c.artifact_id is null or ` + readablePost(viewer, atCut, checkLogin) + `)
+	  and (c.issue_key is not null or c.artifact_id is not null or ` + access.EveryRowSeen(viewer) + ` or ` + access.CommentClause("c", "true", viewer) + `)` + loginReadable(checkLogin, "\n\t  ") + `)`
 }
 
 // commentOf joins to each item the comment c whose id is the text expression id. The offset makes that one lookup of
@@ -149,7 +159,7 @@ func postKind(reader readerFlags, bound string) string {
 // attempt, or at a cut its shadow, holds it now, and either way with its outcome as the attempt
 // holds it. A command that its own write's intent lists (comment_ids' pending_delivery) has the
 // outcome it has once its newest attempt is taken.
-func itemRows(viewer string, atCut bool, reader readerFlags, bound string) string {
+func itemRows(viewer string, atCut bool, reader readerFlags, bound string, checkLogin bool) string {
 	failedCommand := `accepted.state = 'failed' and (accepted.command_outcome is not null or accepted.stopped)`
 	if bound != "" {
 		failedCommand = failedCommandAt("c.id::text", "accepted.target", "accepted.attempt::text", "accepted.command_outcome_at", bound)
@@ -175,9 +185,9 @@ func itemRows(viewer string, atCut bool, reader readerFlags, bound string) strin
 	       false as targeted
 	from answer_ids x
 	join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.EditedAt, askrows.Question, askrows.Answer, askrows.RowAnswer) + ` a on a.id::text = x.id` +
-		postOwnerJoins("a", access.WriterLoginsSQL(answeredBy("a.answer->>'user'"), asked), viewer, atCut) + `
+		postOwnerJoins("a", access.WriterLoginsSQL(answeredBy("a.answer->>'user'"), asked), viewer, atCut, checkLogin) + `
 	where a.answer is not null and (a.answer->>'at')::timestamptz >= $2
-	  and ` + readablePost(viewer, atCut) + `
+	  and ` + readablePost(viewer, atCut, checkLogin) + `
 	union all
 	select post.kind, c.id::text, c.created_at, c.edited_at, c.deleted_at, c.deleted_by, c.author, c.body, null, null, null, false,
 	       a.id::text, a.question,
@@ -202,7 +212,7 @@ func itemRows(viewer string, atCut bool, reader readerFlags, bound string) strin
 	full join failed_receipt_ids s on s.id = x.id
 	` + commentOf("coalesce(x.id, s.id)", atCut) + `
 	left join ` + askrows.Judged(askrows.ID, askrows.Author, askrows.EditedAt, askrows.Question) + ` a on a.id = c.ask_id` +
-		postOwnerJoins("c", access.WriterLoginsSQL("c.author", asked), viewer, atCut) + `
+		postOwnerJoins("c", access.WriterLoginsSQL("c.author", asked), viewer, atCut, checkLogin) + `
 	-- offset 0 keeps the planner from repeating the receipt's read at each use of the kind.
 	cross join lateral (select ` + postKind(reader, bound) + ` as kind offset 0) post
 	cross join lateral (
@@ -266,7 +276,7 @@ func itemRows(viewer string, atCut bool, reader readerFlags, bound string) strin
 	) legacy on true
 	where c.author->>'kind' = 'user' and c.created_at >= $2
 	  and (x.id is not null or (accepted.session_id = $1 and ` + failedCommand + `))
-	  and ` + readableComment(viewer, atCut) + `
+	  and ` + readableComment(viewer, atCut, checkLogin) + `
 	union all
 	-- A decline has no answer to take a time from, so it sits at the resolution's own time, and
 	-- that time, not the event's, is what the window holds it to: the event is written moments
@@ -284,7 +294,7 @@ func itemRows(viewer string, atCut bool, reader readerFlags, bound string) strin
 	       false
 	from decline_ids x
 	join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.EditedAt, askrows.Question) + ` a on a.id::text = x.id` +
-		postOwnerJoins("a", access.WriterLoginsSQL("x.resolution->'actor'", asked), viewer, atCut) + `
+		postOwnerJoins("a", access.WriterLoginsSQL("x.resolution->'actor'", asked), viewer, atCut, checkLogin) + `
 	where (x.resolution->>'at')::timestamptz >= $2
-	  and ` + readablePost(viewer, atCut)
+	  and ` + readablePost(viewer, atCut, checkLogin)
 }

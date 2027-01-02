@@ -188,7 +188,7 @@ func list(ctx context.Context, q store.Queryer, viewer model.Viewer, session str
 	if cut, atCut := asof.CutFrom(ctx); atCut {
 		statement, arguments = cutQueries.of(reader), []any{session, since, cut.Time(), seen}
 	} else if asOf != nil {
-		statement, arguments = asOfQueries.of(reader), append(arguments, asOf.id, asOf.moved)
+		statement, arguments = asOfQueries.forViewer(reader, viewer), append(arguments, asOf.id, asOf.moved)
 	}
 	rows, err := q.Query(ctx, statement, arguments...)
 	if err != nil {

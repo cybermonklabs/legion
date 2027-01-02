@@ -1486,8 +1486,10 @@ func TestAnAfterReadRunsItsRenderUnderTheGenericPlan(t *testing.T) {
 	cursor := f.position(t)
 	f.editComment(f.items.onIssue, "The queue needs two indexes.", time.Now(), agentTopic(answersReader))
 	f.send()
+	viewer := *model.ServerViewer
+	viewer.LoginProjects = []string{}
 	for read := range 2 {
-		change, err := Changes(ctx, single.Pool, *model.ServerViewer, answersReader, false, cursor, f.newest(t), time.Now().Add(-7*24*time.Hour), false, false)
+		change, err := Changes(ctx, single.Pool, viewer, answersReader, false, cursor, f.newest(t), time.Now().Add(-7*24*time.Hour), false, false)
 		if err != nil {
 			t.Fatalf("after read %d: %v", read+1, err)
 		}
@@ -1504,6 +1506,59 @@ func TestAnAfterReadRunsItsRenderUnderTheGenericPlan(t *testing.T) {
 		if generic != 2 || custom != 0 {
 			t.Errorf("two after reads ran %s under %d generic and %d custom plans, want 2 generic and no custom", name, generic, custom)
 		}
+	}
+	for _, test := range []struct {
+		name  string
+		login []string
+	}{
+		{"a nil login list", nil},
+		{"an empty login list", []string{}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			request := storetest.SingleConnection(t, f.database)
+			viewer := *model.ServerViewer
+			viewer.LoginProjects = test.login
+			ctx := t.Context()
+			horizon, floor := f.newest(t), time.Now().Add(-7*24*time.Hour)
+			_, items, err := ListAsOf(ctx, request.Pool, viewer, answersReader, horizon, floor, floor, false, false)
+			if err != nil || len(items) == 0 {
+				t.Fatalf("read a full list with an answer: %d items, error %v", len(items), err)
+			}
+			change, err := Changes(ctx, request.Pool, viewer, answersReader, false, cursor, horizon, floor, false, false)
+			if err != nil || len(change.Changed) != 1 || change.Changed[0].ID != f.items.onIssue.ID {
+				t.Fatalf("after read must return the edited comment: changed %v, error %v", change.Changed, err)
+			}
+			var prepared []string
+			var generic, custom []int64
+			if err := request.Pool.QueryRow(ctx, `select array_agg(statement order by name),
+				array_agg(generic_plans order by name), array_agg(custom_plans order by name) from pg_prepared_statements
+				where left(ltrim(statement, E' \n\t'), 4) = 'with' and strpos(statement, 'reached_by_destination as (') > 0`).Scan(&prepared, &generic, &custom); err != nil {
+				t.Fatalf("read the session's prepared answer statements: %v", err)
+			}
+			seen := map[string]bool{}
+			for index, sql := range prepared {
+				name := "full list"
+				if strings.Contains(sql, "touched_events as materialized (") {
+					name = "delta render"
+					if strings.Contains(sql, "select 'answer' as kind, x.id") {
+						name = "prior membership"
+					}
+				}
+				if seen[name] {
+					t.Fatalf("the request used two %s variants", name)
+				}
+				seen[name] = true
+				if generic[index] != 1 || custom[index] != 0 {
+					t.Errorf("the %s used %d generic plans and %d custom plans, want 1 and 0", name, generic[index], custom[index])
+				}
+				if got, want := strings.Contains(sql, "not_for_login.hides is null"), test.login != nil; got != want {
+					t.Errorf("the %s prepared a login filter: got %t, want %t", name, got, want)
+				}
+			}
+			if len(seen) != 3 {
+				t.Fatalf("expected three distinct answer statements, got %v", seen)
+			}
+		})
 	}
 }
 
