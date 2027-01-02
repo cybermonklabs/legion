@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  `dispatch plan register --help` says that a cancellation gives the task ID and the reason, that the new version can have no tasks, and that a removed task with unmerged work needs an archive: a tag on the remote that reaches its reported commit.
+time: 2027-01-02T07:27:59Z
+custom:
+  Issue: INFRA-3570

@@ -181,6 +181,15 @@ exports_files(
 
 exports_files(
     [
+        "src/content/docs/legion/troubleshooting.md",
+    ],
+    visibility = [
+        "//packages/pi-legion:__pkg__",
+    ],
+)
+
+exports_files(
+    [
         "src/content/docs/dispatch/server/access-log.md",
     ],
     visibility = [
