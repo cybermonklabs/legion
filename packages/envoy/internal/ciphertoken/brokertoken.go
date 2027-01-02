@@ -56,6 +56,9 @@ const CacheCapacity = 44_000
 
 var DefaultAddressLimit = ratelimit.Limit{Every: 200 * time.Millisecond, Burst: 20}
 
+// MaxTokenLoginLifetime is the longest that a platform token may live with which a service signs in.
+const MaxTokenLoginLifetime = time.Hour
+
 const (
 	ProofClockSkew = time.Minute
 	ProofLifespan  = time.Second

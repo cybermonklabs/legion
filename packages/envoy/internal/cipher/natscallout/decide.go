@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/exchange"
 	"github.com/sjawhar/envoy/internal/cipher/identity"
-	"github.com/sjawhar/envoy/internal/cipher/machine"
 	"github.com/sjawhar/envoy/internal/cipher/oauthwire"
 	"github.com/sjawhar/envoy/internal/cipher/sessionlist"
 	"github.com/sjawhar/envoy/internal/cipher/sessionpath"
@@ -761,7 +760,7 @@ func (d answerDeadline) refusal(now time.Time) *Refusal {
 	return sessionRefusal(ciphertoken.Exhausted(d.answer))
 }
 
-const longestServiceToken = machine.MaxTokenLoginLifetime + ciphertoken.ProofClockSkew
+const longestServiceToken = ciphertoken.MaxTokenLoginLifetime + ciphertoken.ProofClockSkew
 
 // platformCaller is who the platform token that req carries as its password says its client is, once the
 // token verifies, is live and lives no longer than a token login may.

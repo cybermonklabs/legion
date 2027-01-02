@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"slices"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/strictjson"
 )
@@ -17,6 +18,15 @@ const SnapshotHeader = "X-Envoy-Hold-Snapshot"
 
 // SnapshotVersion is the supported verified-snapshot protocol version.
 const SnapshotVersion = "1"
+
+// Reading is the stored row's signed part as a login reads it, with what its signature covers.
+type Reading struct {
+	Gen      uint64
+	Phase    string
+	HoldID   string
+	SignedAt time.Time
+	Sig      string
+}
 
 // Row is the stored row, also used by write and conflict answers without read metadata.
 type Row struct {

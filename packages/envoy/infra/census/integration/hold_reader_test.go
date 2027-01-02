@@ -202,7 +202,7 @@ func newRig(t *testing.T) *rig {
 func (r *rig) broker(t *testing.T, holdRead bool, mutate func(map[string]json.RawMessage)) (*observedHoldHandler, string) {
 	t.Helper()
 	mux := http.NewServeMux()
-	api.Register(mux, api.Deps{Callers: r.apiCallers, Enroll: &enroll.Service{Store: &store.Store{Pool: r.pool}}, NATSHold: api.NATSHold{
+	api.Register(mux, api.Deps{Callers: r.apiCallers, Enroll: &enroll.Service{Store: store.Over(r.pool)}, NATSHold: api.NATSHold{
 		Store: natshold.Store{Pool: r.pool, Schema: r.schema}, Keys: r.verifyKeys,
 		Readers: r.readers, HoldRead: holdRead,
 		ReaderToken:   natscallout.PlatformTokens{Verifiers: r.apiCallers}.Verify,
