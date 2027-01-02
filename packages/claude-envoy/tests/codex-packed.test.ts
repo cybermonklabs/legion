@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test"
-import { mkdir, mkdtemp, readdir, readFile, rm, stat, symlink, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { dirname, join, resolve } from "node:path"
 import {
@@ -80,7 +80,9 @@ afterAll(async () => {
 
 test("the pack holds no TypeScript dispatch, and its bin still names bin/dispatch for the launcher the release's carry adds", async () => {
   const listed = await ran(["tar", "-tzf", tarball], scratch)
-  const members = listed.stdout.split("\n").filter((member) => /^package\/(bin\/|dist\/dispatch\.js$)/.test(member))
+  const members = listed.stdout
+    .split("\n")
+    .filter((member) => /^package\/(bin\/|dist\/dispatch\.js$)/.test(member))
   const installed = join(scratch, "installed")
   await mkdir(installed)
   await ran(["tar", "-xzpf", tarball, "-C", installed, "--strip-components=1"], scratch)
