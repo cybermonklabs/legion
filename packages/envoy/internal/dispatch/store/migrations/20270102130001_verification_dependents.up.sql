@@ -146,7 +146,7 @@ $$;
 create function verification_dependents(p_issues text[]) returns setof text language sql stable as $$
   with recursive reached (issue_key) as (
     select seed from unnest(p_issues) seed where seed <> ''
-    union
+    union all
     select dependent.issue_key
     from reached
     cross join lateral verification_issue_dependents(reached.issue_key) dependent (issue_key)
