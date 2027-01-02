@@ -314,6 +314,8 @@ It refuses:
   entries, that delete for its project, and a copy of the publish denies that the hub renders for
   `daemon: true`, since the hub adds no protected-consumer deny to a `permissions` user (below).
 
+  The set also publishes the state lane and the worker lane of each project, `notifications.legion.*.state` and `notifications.legion.*.worker`.
+
   The set holds nothing of the task bucket `legion_tasks`.
 - `clickHouse: true`: the user of the event store's NATS reader, Redpanda Connect, granted
   `ClickHousePermissions()`: the info, pull
@@ -1875,6 +1877,9 @@ hub with none keeps its VM. A clustered hub without accounts reloads its users i
 come in any order: an earlier daemon under the new user logs one refusal at each sign-in and works
 on. A user with a `permissions` list of its own keeps the right until that list changes: take the
 subject out of it before the first project turns private.
+The release that adds the state and worker lanes to `DaemonPermissions()` changes the rendered user of every hub with a `daemon: true` user: upgrading such a hub to it replaces its VM once, with the outage below, and a hub with none keeps its VM.
+A clustered hub without accounts reloads its users instead ([A reload, not a replacement](#a-reload-not-a-replacement)).
+A `permissions` user that holds a copy of the earlier grant lacks the two lanes until its copy is taken again.
 The release that adds the fresh consumer names (`ENVOY_CONSUMER_NAMES`) adds the selection bucket
 `envoy_session_consumers`'s calls, with no create or update of its stream, to `ListenerPermissions`,
 and so to `ListenerHostPermissions` and `WebhookListenerHostPermissions`, which changes the
@@ -2951,6 +2956,7 @@ A login that moves to another account of this layout needs a new name of the lay
 - A `daemon` user holds `natsgrant.HeldDaemon()`: it publishes only `_ENVOY_HELD.none`, a subject nothing uses, and keeps its subscribe.
 
 - A `permissions` user whose publish allow overlaps `$JS.API.>` or `$JS.ACK.>`, as an allow of `>` does, holds `natsgrant.HeldAPI` of its rules: each allow entry under either prefix removed, the denies `$JS.API.>` and `$JS.ACK.>` added after its own, and every other entry kept.
+  The lanes that a Legion daemon publishes are removed too, so a daemon configured through `permissions` is held as a `daemon` user is.
   An edge listener rendered as such a user is held too, though its supervisor could stop it: its kind does not tell it apart.
 
 - A `listener`, `machineId`, `listenerMachineId` or `dispatchMachineId` user keeps its grant, since the hold stops those clients another way, and so does a `permissions` user whose allow overlaps neither prefix.

@@ -50,7 +50,7 @@ type rig struct {
 
 func daemonGrant() natsgrant.Permissions {
 	grant := natsgrant.Daemon()
-	grant.Publish = append(slices.Clone(grant.Publish),
+	grant.Publish = append(slices.DeleteFunc(slices.Clone(grant.Publish), func(subject string) bool { return subject == contracts.LegionStateSubject("*") }),
 		contracts.LegionStateSubject(token),
 		contracts.LegionWorkerSubject(token),
 		"notifications.legion."+token+"."+native.AgentInputSegment+"."+native.AgentInputVersion+".>",
