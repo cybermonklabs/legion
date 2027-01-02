@@ -240,18 +240,28 @@ type migration struct {
 }
 
 // checkReferences refuses each change of the candidate's migrations whose risk is stated, or whose
-// column the previous daemon's Go source reads. scan says that a change needs that read: a function's
-// refusal states its risk, so it needs none, and an error reading the source refuses beside the
-// refusals that state their risk.
+// column the previous daemon's Go source reads, or whose dropped relation the previous release names
+// (previousUses, routineNames). scan says that a change needs that read: a function's refusal states its risk, so
+// it needs none, and an error reading the source refuses beside the refusals that state their risk.
 func checkReferences(out io.Writer, previous string, loaded []migration, targets []columnChange, scan bool) error {
 	var problems []error
-	var reads map[column]string
+	var reads, named map[column]string
 	if scan {
 		sources, err := daemonSources(previous)
 		if err != nil {
 			err = fmt.Errorf("read previous daemon source at %s: %w", previous, err)
 		} else {
-			reads, err = previousReads(sources, targets)
+			reads, named, err = previousUses(sources, targets)
+			routines, unread := routineNames(previous, targets)
+			if named == nil {
+				named = map[column]string{}
+			}
+			for c, where := range routines {
+				if named[c] == "" {
+					named[c] = where
+				}
+			}
+			err = errors.Join(err, unread)
 		}
 		if err != nil {
 			problems = append(problems, err)
@@ -262,6 +272,8 @@ func checkReferences(out io.Writer, previous string, loaded []migration, targets
 			problem := change.description()
 			if source := reads[change.column]; source != "" {
 				problem += fmt.Sprintf(" (previous release uses it at %s)", source)
+			} else if source := named[change.column]; source != "" && change.dropsRelation {
+				problem += fmt.Sprintf(" (previous release names it in %s)", source)
 			} else if change.risk == "" {
 				continue
 			}

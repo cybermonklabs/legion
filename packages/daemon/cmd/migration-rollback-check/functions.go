@@ -48,6 +48,10 @@ type schemaFunction struct {
 	// wayBack is the name of the previous release's migration whose way back creates the function
 	// again, or "" for a function of the schema.
 	wayBack string
+	// source holds the strings of the body's AS clause, which PostgreSQL reads only when the function
+	// runs, or the string constants of its SQL-standard body, so a relation that they name is no
+	// dependency of the function.
+	source []string
 }
 
 func (f *schemaFunction) key() string {
@@ -503,11 +507,18 @@ func readFunction(create *pgquery.CreateFunctionStmt, text string) *schemaFuncti
 			}
 		}
 	}
+	f.source = body
 	switch {
 	case create.GetSqlBody() != nil:
 		// PostgreSQL resolved an SQL-standard body's names when it created the function, but not the
-		// SQL that an EXECUTE or a DO block in it runs.
+		// SQL that an EXECUTE or a DO block in it runs, nor a string that it passes to a function that
+		// runs it as a query, such as query_to_xml.
 		f.unread = dynamic(create.GetSqlBody())
+		walkSQL(create.GetSqlBody().ProtoReflect(), func(message protoreflect.ProtoMessage) {
+			if literal, ok := message.(*pgquery.A_Const); ok && literal.GetSval() != nil {
+				f.source = append(f.source, literal.GetSval().GetSval())
+			}
+		})
 	case language == "sql" && len(body) == 1:
 		// An SQL function reads its input parameters by name, and a column of the same name comes first.
 		f.variables, f.columnFirst = parameters, true

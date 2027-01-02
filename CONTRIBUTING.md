@@ -256,9 +256,14 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   The check compares the selected source with the previous published `legion-v*` release and refuses an image built without that release's history.
   A manual run whose source lacks that release names the newest published release that the source contains in `rollback_target`; the check then compares with that one alone.
   Such a check does not cover the latest release, so do not deploy the worker image of such a run as a daemon.
-  Among new migrations, it refuses drops or renames of tables and views, column drops or renames used by the previous build, type changes, constraints that could reject earlier writes, and statements it cannot classify.
+  Among new migrations, it refuses renames of tables and views, drops of tables, views, materialized views and columns that the previous build uses or that name `CASCADE`, column renames used by the previous build, type changes, constraints that could reject earlier writes, and statements it cannot classify.
+  For a drop of a table, view or materialized view without `CASCADE`, a use is also a string constant of the previous build's Go files other than tests (a literal, or one that Go folds from several), the `AS` body or a string constant of the SQL-standard body of a function or procedure that the previous build's migrations leave in the schema, or the body of a `DO` block of those migrations that creates a function or procedure, itself or with `EXECUTE`, that holds the relation's name as a word or as a quoted identifier, in any case and in any schema.
+  An import path, a struct tag and a Go comment are not read, but an SQL comment inside a string or a body is.
+  The name alone counts, since the check cannot know a deployment's search path, so a use of another relation of the same name, or a migration's own temporary table of that name, also refuses.
+  The static check passes such a plain drop when it finds no use; PostgreSQL itself refuses it while a view, a foreign key or an SQL-standard function body outside the dropped relations depends on the relation.
+  It cannot find a name that the previous build puts together at run time from parts, and it assumes no table has a partition or an inheritance child, as no table of the daemon's schema has (see below).
   It reports the migration and affected object, earlier query, or unsupported statement.
-  The static check reads SQL string literals and Go constant expressions it can resolve within each package.
+  The static check reads the SQL string literals and Go constant expressions that it can resolve within each package of the previous build's Go files other than tests, so a name in a Go comment, in a struct tag or in a test file is not a use.
   It refuses data writes in new migrations because replay applies the migrations before the tests seed their rows.
   It accepts only literal defaults when adding columns because evaluating an expression can change existing state.
   It refuses expression and partial indexes in new migrations because the key or predicate can reject an earlier write.

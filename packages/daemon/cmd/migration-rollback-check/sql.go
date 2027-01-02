@@ -46,6 +46,8 @@ type columnChange struct {
 	undecided bool
 	// statementFinding says the change takes its statement's finding, which a record can accept.
 	statementFinding bool
+	// dropsRelation says the change drops the whole relation, a table, view or materialized view.
+	dropsRelation bool
 }
 
 type statementRefusal struct {
@@ -805,11 +807,25 @@ func classifyDDL(node *pgquery.Node) ([]columnChange, bool) {
 				case 2:
 					table.schema = names[0].GetString_().GetSval()
 					table.table = names[1].GetString_().GetSval()
+				case 3:
+					// PostgreSQL takes a database name before the schema only where it names the current
+					// database.
+					table.schema = names[1].GetString_().GetSval()
+					table.table = names[2].GetString_().GetSval()
 				default:
 					return changes, false
 				}
+				// A plain drop refuses only where the previous release uses the relation: where its Go
+				// source reads or writes it, as a plain DROP COLUMN does, or names it (relationNames).
+				// PostgreSQL refuses a plain drop while a view, a foreign key or an SQL-standard function
+				// body of another object depends on the relation. CASCADE also drops those, which the
+				// previous release can use under their own names, so a drop with CASCADE refuses.
 				c := column{relation: table}
-				changes = append(changes, columnChange{column: c, risk: "drops " + c.String()})
+				change := columnChange{column: c, dropsRelation: true}
+				if drop.GetBehavior() == pgquery.DropBehavior_DROP_CASCADE {
+					change.risk = "drops " + c.String() + " and dependent objects"
+				}
+				changes = append(changes, change)
 			}
 			return changes, len(changes) > 0
 		}
