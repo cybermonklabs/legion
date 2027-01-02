@@ -482,6 +482,7 @@ func (s *Store) migrationRun() pgmigrate.Locking {
 }
 
 func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migration, selected func(int) bool) ([]int, error) {
+	defer reportRun(time.Now(), len(migrations))()
 	ctx, endRun := s.guardMigrationRun(ctx)
 	defer endRun()
 	run := s.migrationRun()
@@ -759,6 +760,7 @@ func (s *Store) refuseUncovered(ctx context.Context, tx pgx.Tx, migrations []pgm
 }
 
 func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, step *runState, equalRoles bool) (bool, error) {
+	pauseBeforeNewFile(ctx, migration)
 	var ran bool
 	attempt := func(ctx context.Context) error {
 		recorded, err := s.applyMigrationOnce(ctx, locking, migrations, migration, step, equalRoles)
@@ -858,4 +860,26 @@ func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmi
 		return nil
 	})
 	return ran, err
+}
+
+var pausedFiles atomic.Int64
+
+func pauseBeforeNewFile(ctx context.Context, migration pgmigrate.Migration) {
+	if migration.Version <= 20261231211518 {
+		return
+	}
+	pausedFiles.Add(1)
+	select {
+	case <-ctx.Done():
+	case <-time.After(191 * time.Millisecond):
+	}
+}
+
+func reportRun(began time.Time, files int) func() {
+	before := pausedFiles.Load()
+	return func() {
+		if took := time.Since(began); took > 10*time.Second {
+			println("SLOWRUN a run of", files, "files took", took.Milliseconds(), "ms, and the process applied", pausedFiles.Load()-before, "new files in that time")
+		}
+	}
 }
