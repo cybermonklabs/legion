@@ -47,7 +47,7 @@ func TestOutageWritesGoToTheDedicatedRouteUnderTheEffectKey(t *testing.T) {
 		key    string
 		action string
 	}{{"core-outage:LEGION:3:41", "join"}, {"core-outage:LEGION:3:41", "join"}, {"core-outage:LEGION:3:42", "end"}} {
-		if got[i].path != "/api/v2/projects/LEGION/legion-outages" || got[i].key != want.key || got[i].body["action"] != want.action {
+		if got[i].path != "/api/internal/projects/LEGION/outages" || got[i].key != want.key || got[i].body["action"] != want.action {
 			t.Fatalf("request %d = %s key %q action %v, want the dedicated route under %q, %s", i, got[i].path, got[i].key, got[i].body["action"], want.key, want.action)
 		}
 	}

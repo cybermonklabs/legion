@@ -1,16 +1,8 @@
-import {
-  Button,
-  ButtonLink,
-  CONTROL_ROW,
-  IconButton,
-  PaletteScope,
-  Skeleton,
-} from "@legion/design/ui";
+import { Button, ButtonLink, CONTROL_ROW, IconButton, PaletteScope } from "@legion/design/ui";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ComponentProps,
   lazy,
-  memo,
   type ReactNode,
   type RefObject,
   Suspense,
@@ -24,15 +16,12 @@ import {
 } from "react";
 import {
   createPath,
-  createRoutesFromElements,
   Link,
   matchRoutes,
   NavigationType,
-  Route,
   useLocation,
   useNavigate,
   useNavigationType,
-  useRoutes,
 } from "react-router-dom";
 
 import { ApiError, api, isNoIdentity, isUnauthorized, type WriteBounds } from "./api/client";
@@ -72,7 +61,7 @@ import { ChoiceSwapRange } from "./features/issue-page/ChoiceSwapRange";
 import { useIssuePageChoice } from "./features/issue-page/choice";
 import { PageDrawings } from "./features/issue-page/drawing";
 import { IconRail } from "./features/issue-page/IconRail";
-import { IssueLoadingStatus, IssuePageFrame } from "./features/issue-page/IssuePageFrame";
+import { IssueLoadingStatus } from "./features/issue-page/IssuePageFrame";
 import {
   type MarginDrawer,
   MarginSlotProvider,
@@ -103,7 +92,7 @@ import {
 import { RefPreviewHost } from "./features/refs/RefPreview";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./features/refs/ref-preview-card";
 import { ReferenceNamesProvider } from "./features/refs/reference-names";
-import { PageReadTogether, usePageReadsPending } from "./features/refs/reference-reads-together";
+import { PageReadTogether } from "./features/refs/reference-reads-together";
 import { StandaloneParagraphClassifier } from "./features/refs/standalone-paragraphs";
 import { AgentWorkspaceNavigation, useWorkspaceDocumentLinks } from "./features/refs/WorkspaceLink";
 import { useRecordRecents } from "./features/search/recents";
@@ -167,9 +156,9 @@ import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
 import { type BrowserScreen, identifyBrowserUser, startBrowserVisit } from "./lib/browser-timings";
 import { addressPath, copyAddress } from "./lib/page-address";
 import { rumTracking } from "./lib/rum";
-import { ROUTES } from "./route-data";
+import { IssueFrameFallback, PageFallback, ShellSkeleton } from "./loading-frames";
 import { routeAt } from "./route-loaders";
-import { ROUTE_COMPONENTS } from "./route-table";
+import { DASHBOARD_ROUTES, ShellRoutes } from "./route-table";
 import { pagePaperBg } from "./theme/classes";
 import {
   badgeBlocking,
@@ -232,43 +221,6 @@ async function signOutWithDeviceCleanup(
   }
 }
 
-type ScreenHandle = { screen: BrowserScreen };
-
-export const DASHBOARD_ROUTES = createRoutesFromElements(
-  ROUTES.flatMap((route) => {
-    const Page = ROUTE_COMPONENTS[route.id];
-    const handle =
-      "screen" in route ? ({ screen: route.screen } satisfies ScreenHandle) : undefined;
-    return route.paths.map((path) => (
-      <Route element={<Page route={route} />} handle={handle} key={path} path={path} />
-    ));
-  })
-);
-
-const ShellRoutes = memo(function ShellRoutes(): ReactNode {
-  return useRoutes(DASHBOARD_ROUTES);
-});
-
-function LoadingLines({ rows }: { rows: readonly number[] }): ReactNode {
-  return rows.map((row) => <Skeleton key={row} />);
-}
-
-function PageFallback(): ReactNode {
-  usePageReadsPending(true);
-  return (
-    <div aria-busy="true" className="space-y-4">
-      <Skeleton className="w-16" />
-      <Skeleton className="w-2/3" line="title" />
-      <LoadingLines rows={[0, 1, 2, 3]} />
-    </div>
-  );
-}
-
-function IssueFrameFallback(): ReactNode {
-  usePageReadsPending(true);
-  return <IssuePageFrame />;
-}
-
 function ShellMessagePage({ children, title }: { children?: ReactNode; title: string }): ReactNode {
   return (
     <main className={`grid min-h-dvh place-items-center px-6 ${canvasText}`}>
@@ -319,36 +271,6 @@ function ConnectionErrorPage({ onRetry }: { onRetry: () => void }): ReactNode {
         </Button>
       </div>
     </ShellMessagePage>
-  );
-}
-
-function ShellSkeleton(): ReactNode {
-  return (
-    <div aria-busy="true" className={`xl:flex ${canvasText}`}>
-      <header
-        className={`flex items-center px-3 xl:hidden ${railBorder} ${railBg} ${railText} border-b`}
-      >
-        <span className="flex min-h-9 items-center text-sm font-semibold any-pointer-coarse:min-h-11">
-          Dispatch
-        </span>
-      </header>
-      <PaletteScope name="rail">
-        <aside
-          // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-          className={`hidden ${NAV_INSET} xl:block xl:min-h-dvh ${NAV_WIDTH} xl:border-r ${railBorder} ${railBg} ${railText}`}
-        >
-          <span className="flex h-7 items-center pr-2 pl-8 text-sm font-medium">Dispatch</span>
-          <div aria-label="Loading navigation" className="mt-4 space-y-2" role="status">
-            <LoadingLines rows={[0, 1, 2, 3]} />
-          </div>
-        </aside>
-      </PaletteScope>
-      <main className="min-w-0 flex-1 p-6">
-        <div aria-label="Loading Dispatch" className="space-y-3" role="status">
-          <LoadingLines rows={[0, 1, 2]} />
-        </div>
-      </main>
-    </div>
   );
 }
 
@@ -1109,7 +1031,11 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
         </PageReadTogether>
         <ShellSearch onClose={() => setBarOpen(false)} open={barOpen} />
         {inboxDrawer !== "unopened" ? (
-          <ErrorBoundary region="the Inbox drawer" resetKey={location.pathname}>
+          <ErrorBoundary
+            onDismiss={() => setInboxDrawer("unopened")}
+            region="the Inbox drawer"
+            resetKey={`${inboxDrawer} ${location.pathname}`}
+          >
             <Suspense fallback={null}>
               <LazyInboxDrawer onClose={closeInboxDrawer} open={inboxDrawer === "open"} />
             </Suspense>
@@ -1123,9 +1049,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
         />
         <LinkClickHost />
         <RefPreviewHost surface="reference-hover-card" />
-        <ErrorBoundary region="the picture" resetKey={location.pathname}>
-          <PictureViewerHost />
-        </ErrorBoundary>
+        <PictureViewerHost />
         <SelectedWordsBar />
       </div>
     </ShellProviders>

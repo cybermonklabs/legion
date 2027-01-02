@@ -1,7 +1,6 @@
 import { expect } from "bun:test";
+import type { Ask } from "@legion/contracts";
 import type { ReactNode } from "react";
-
-import type { Ask } from "../../api/types";
 import type { AgentNames } from "../conversation/CachedAuthor";
 import { answeredAsk } from "../inbox/ask-card-fixture";
 import { useAskAnswerForm } from "../inbox/useAskAnswerForm";

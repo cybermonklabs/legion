@@ -2289,9 +2289,10 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		member{"edit_load_ms", number}, member{"edit_servers_wait_ms", number},
 		member{"edit_document_open", truth}, member{"edit_history_bytes", number},
 		member{"edit_operations", number}, member{"edit_document_bytes", number},
-		member{"edit_again_under_lock", text}, member{"edit_loaded_twice", truth},
+		member{"edit_again_under_lock", text}, member{"edit_runs", number}, member{"edit_loaded_twice", truth},
 	)
 	continued := append(slices.Clip(every), member{"query_keys", text}, member{"continuation", text})
+	tried := append(slices.Clip(every), member{"dry_run", truth}, member{"embed_ms", number}, member{"search_ms", number}, member{"model_ms", number})
 	memberOf := append(slices.Clip(every[:12]), member{"commit", text}, member{"member_of", text}, member{"credential", text})
 	check := func(t *testing.T, got string, rows []member) {
 		t.Helper()
@@ -2363,6 +2364,14 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 		}()
 		check(t, line(t, logged), aborted)
 	})
+	t.Run("a dry run of a new question", func(t *testing.T) {
+		logged := capture(t)
+		Handler("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			NoteDryRun(r.Context())
+			NoteComparison(r.Context(), []slog.Attr{slog.Int64("embed_ms", 90), slog.Int64("search_ms", 210), slog.Int64("model_ms", 4100)})
+		}), nil).ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodPost, "/r", nil))
+		check(t, line(t, logged), tried)
+	})
 	t.Run("a person's created request that notes everything it can", func(t *testing.T) {
 		logged := capture(t)
 		const route = "/api/v1/agents/{session_id}/messages"
@@ -2394,6 +2403,7 @@ func TestEveryFieldOfTheLineIsAMember(t *testing.T) {
 	t.Run("a document edit that reached every step", func(t *testing.T) {
 		logged := capture(t)
 		Handler("/r", http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+			StartEdit(r.Context())
 			edit := StartEdit(r.Context())
 			edit.AskOperations(2)
 			edit.AwaitTurn()()
