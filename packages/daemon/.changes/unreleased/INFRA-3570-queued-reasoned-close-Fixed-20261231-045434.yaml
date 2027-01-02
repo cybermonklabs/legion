@@ -1,0 +1,6 @@
+kind: Fixed
+body: >-
+  Legion preserves an architect's queued Close and its reason when the last task settles.
+time: 2026-12-31T04:54:34Z
+custom:
+  Issue: INFRA-3570
