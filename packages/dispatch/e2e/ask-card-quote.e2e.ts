@@ -2570,3 +2570,187 @@ test("the shortcut help lists q on the ask card and on the page", async ({ page 
   await expect(help).toBeVisible();
   await expect(helpKey(help, "Issue", "Quote selected words in a reply")).toHaveText("q");
 });
+
+for (const slow of [1]) for (const boundary of ["both with empty paragraphs"] as ("start" | "end" | "both" | "both with empty paragraphs")[]) {
+  // SLOW(>=2s): select at an editor boundary, submit the exact range and follow its source.
+  test(`PROBE11 slow ${slow} ${boundary} @phone`, async ({
+    page,
+  }) => {
+    await seedProject();
+    const { artifact } = await createProjectDocument(PROJECT, {
+      content: "Unselected before.\n\nThe **ledger** moves first.\n\nUnselected after.",
+      name: "Single quote boundary.md",
+    });
+    const path = `/projects/${PROJECT}/documents/${artifact.slug}`;
+    const pulses = await watchPulses(page);
+    await page.goto(path);
+    const editor = page.locator(".ProseMirror:visible", { hasText: "Unselected before." });
+    const paragraph = editor.getByText("The ledger moves first.", { exact: true });
+    await expect(paragraph).toBeVisible();
+    if (boundary === "both with empty paragraphs") {
+      await paragraph.click();
+      await page.keyboard.press("Home");
+      await page.keyboard.press("Enter");
+      await page.keyboard.press("End");
+      await page.keyboard.press("Enter");
+      await expect(editor.locator("p").nth(1)).toHaveText("");
+      await expect(editor.locator("p").nth(3)).toHaveText("");
+    }
+    const block = await paragraph.getAttribute("data-block-id");
+    if (block === null) throw new Error("Expected the selected block ID");
+    const selection = await editor.evaluate(
+      (root, { block, boundary }) => {
+        const paragraph = root.querySelector(`[data-block-id="${block}"]`);
+        const word = paragraph?.querySelector("strong")?.firstChild;
+        if (paragraph === null || word == null) throw new Error("Expected the selected text");
+        const index = Array.from(root.childNodes).indexOf(paragraph);
+        if (index <= 0 || index >= root.childNodes.length - 1) {
+          throw new Error("Expected unselected paragraphs on both sides");
+        }
+        const includesEmpty = boundary === "both with empty paragraphs";
+        const startIndex = index - (includesEmpty ? 1 : 0);
+        const endIndex = index + (includesEmpty ? 2 : 1);
+        const document = root.ownerDocument;
+        const selection = document.getSelection();
+        if (selection === null) throw new Error("Expected a browser selection");
+        const textOffset = (node: Node, offset: number) => {
+          if (!root.contains(node)) return null;
+          const prefix = document.createRange();
+          prefix.setStart(root, 0);
+          prefix.setEnd(node, offset);
+          return prefix.toString().length;
+        };
+        const describe = (actual: Range) => ({
+          startsAtRoot: actual.startContainer === root && actual.startOffset === startIndex,
+          endsAtRoot: actual.endContainer === root && actual.endOffset === endIndex,
+          from: textOffset(actual.startContainer, actual.startOffset),
+          to: textOffset(actual.endContainer, actual.endOffset),
+          text: actual.toString(),
+        });
+        const range = document.createRange();
+        range.setStart(boundary === "end" ? word : root, boundary === "end" ? 0 : startIndex);
+        range.setEnd(
+          boundary === "start" ? word : root,
+          boundary === "start" ? "ledger".length : endIndex
+        );
+        selection.removeAllRanges();
+        selection.addRange(range);
+        const initial = describe(selection.getRangeAt(0));
+        const beforeQuote = (event: MouseEvent) => {
+          if (
+            !(event.target instanceof Element) ||
+            !event.target
+              .closest(".dispatch-action-bar button")
+              ?.textContent?.startsWith("Quote reply")
+          ) {
+            return;
+          }
+          document.removeEventListener("click", beforeQuote, true);
+          const actual = selection.rangeCount === 1 ? describe(selection.getRangeAt(0)) : null;
+          console.log(`single-block-quote:${JSON.stringify(actual)}`);
+        };
+        document.addEventListener("click", beforeQuote, true);
+        return initial;
+      },
+      { block, boundary }
+    );
+    expect(selection).toMatchObject({
+      startsAtRoot: boundary !== "end",
+      endsAtRoot: boundary !== "start",
+      text:
+        boundary === "start"
+          ? "The ledger"
+          : boundary === "end"
+            ? "ledger moves first."
+            : "The ledger moves first.",
+    });
+    const from = boundary === "end" ? 4 : 0;
+    expect(selection.from).toBe("Unselected before.".length + from);
+    expect(selection.to).toBe("Unselected before.".length + from + selection.text.length);
+    const atClick = page.waitForEvent("console", {
+      predicate: (message) => message.text().startsWith("single-block-quote:"),
+    });
+    await page
+      .locator(".dispatch-action-bar:visible")
+      .getByRole("button", { name: "Quote reply" })
+      .dispatchEvent("click");
+    const actionSelection = JSON.parse((await atClick).text().slice("single-block-quote:".length));
+    expect(actionSelection).toMatchObject({
+      from: selection.from,
+      text: selection.text,
+      to: selection.to,
+    });
+    const form = page.locator("[data-margin-composer]");
+    const field = form.getByRole("textbox", { name: "Comment", exact: true });
+    const markdown = selection.text.replace("ledger", "**ledger**");
+    const reference = `dispatch://${PROJECT}/artifact/${artifact.slug}#b-${block}`;
+    const quote = `> ${markdown}\n>\n> [Source document](${reference})\n\n`;
+    const reply = "What moves next?";
+    await expectQuoted(field, quote);
+    await expect(form.getByRole("button", { name: /^(Ask|Suggest)$/ })).toHaveCount(0);
+    await page.keyboard.insertText(reply);
+    const sent = page.waitForResponse(
+      (response) =>
+        response.request().method() === "POST" &&
+        new URL(response.url()).pathname.endsWith(`/artifacts/${artifact.id}/comments`)
+    );
+    await page.evaluate(() => {
+      const from = performance.now();
+      const log: string[] = [];
+      (window as unknown as { probe: string[] }).probe = log;
+      const say = (words: string) => log.push(`${Math.round(performance.now() - from)} ${words}`);
+      const name = (node: EventTarget | null) => {
+        if (!(node instanceof Element)) return String(node);
+        const near = node.closest("[data-testid^=margin-comment-]") !== null ? "CARD " : node.closest("[data-margin-composer]") !== null ? "FORM " : node.closest(".ProseMirror") !== null ? "EDITOR " : "";
+        return `${near}${node.tagName.toLowerCase()} ${node.getAttribute("aria-label") ?? node.getAttribute("role") ?? ""} ${(node.textContent ?? "").slice(0, 24).replace(/\n/g, " ")}`;
+      };
+      for (const kind of ["focusin", "focusout", "keydown", "click"] as const)
+        document.addEventListener(kind, (event) => say(`${kind} ${event instanceof KeyboardEvent ? event.key : ""} ${name(event.target)}`), true);
+      let was = "";
+      new MutationObserver(() => {
+        const card = [...document.querySelectorAll("[data-testid^=margin-comment-]")].map((node) => `${node.getAttribute("aria-expanded")} w=${Math.round(node.getBoundingClientRect().width)}`).join("; ");
+        const now = `cards[${card}] form=${document.querySelector("[data-margin-composer]") !== null}`;
+        if (now !== was) say(now);
+        was = now;
+      }).observe(document.body, { attributes: true, childList: true, subtree: true });
+    });
+    if (slow > 1) {
+      const cdp = await page.context().newCDPSession(page).catch(() => undefined);
+      await cdp?.send("Emulation.setCPUThrottlingRate", { rate: slow });
+    }
+    await form.getByRole("button", { name: "Send", exact: true }).click();
+    const response = await sent;
+    expect(response.status()).toBe(201);
+    const stored = await response.json();
+    expect(stored.body).toBe(quote + reply);
+    const expected = {
+      block_id: block,
+      from,
+      to: from + selection.text.length,
+      quote: selection.text,
+    };
+    const submitted = response.request().postDataJSON();
+    console.log(
+      JSON.stringify({
+        singleBoundary: boundary,
+        submitted: submitted.anchor,
+        stored: stored.anchor,
+      })
+    );
+    expect(submitted.anchor).toMatchObject({ artifact: artifact.id, block_range: expected });
+    expect(stored.anchor).toMatchObject({ block_id: block, quote: selection.text });
+    expect(stored.anchor.mark_id).toEqual(expect.any(String));
+    const mark = paragraph.locator(`[data-id="${stored.anchor.mark_id}"]`);
+    await expect.poll(async () => (await mark.allTextContents()).join("")).toBe(selection.text);
+    const link = await postedSourceLink(page, stored.id);
+    const shown = await expect(link).toHaveAttribute("href", `${path}#b-${block}`, { timeout: 8_000 }).then(() => true, () => false);
+    const log = await page.evaluate(() => (window as unknown as { probe: string[] }).probe);
+    const texts = await editor.locator("p").allTextContents();
+    if (!shown) console.log(`PROBE11 PAGE ${await page.getByTestId(`margin-comment-${stored.id}`).first().evaluate((node) => node.outerHTML.slice(0, 2500)).catch(() => "no card")}`);
+    console.log(`PROBE11 ${shown ? "shown" : "MISSING"} slow=${slow} ${boundary} ${JSON.stringify({ focus: await page.evaluate(() => document.activeElement?.outerHTML.slice(0, 160)), texts, log })}`);
+    expect(shown).toBe(true);
+    await pulses.forget();
+    await link.click();
+    await pulses.expectOn(block);
+  });
+}
