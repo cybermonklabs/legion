@@ -255,6 +255,37 @@ func TestAnEditThatEndsInTheMiddleOfItsWriteLeavesNothing(t *testing.T) {
 	}
 }
 
+// TestAnEditThatNamesNoneOfItsBlocksIsRefused takes the record of the changed blocks from an edit that wrote. The last
+// look at the document before the COMMIT has nothing to compare then, so the edit must end in an error.
+func TestAnEditThatNamesNoneOfItsBlocksIsRefused(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name  string
+		named func(read *pmdoc.WrittenBlocks) *pmdoc.WrittenBlocks
+	}{
+		{name: "no record", named: func(*pmdoc.WrittenBlocks) *pmdoc.WrittenBlocks { return nil }},
+		{name: "the record of its reading", named: func(read *pmdoc.WrittenBlocks) *pmdoc.WrittenBlocks { return read }},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newOpenPageRig(t, foxText)
+			rows := len(storedUpdatesInOrder(t, rig.service.store, rig.id))
+			around := func(step *liveStep) func() {
+				read := step.blocks
+				return func() { step.blocks = row.named(read) }
+			}
+			rig.service.commitHooks.aroundStep.Store(&around)
+			if err := rig.edit(context.Background(), nil, []model.EditOp{replaced("red fox", "blue fox")}); !errors.Is(err, pmdoc.ErrUnreadBlocks) {
+				t.Errorf("the edit ended with %v, want %v", err, pmdoc.ErrUnreadBlocks)
+			}
+			if now := len(storedUpdatesInOrder(t, rig.service.store, rig.id)); now != rows {
+				t.Errorf("the store holds %d rows after the edit, and %d before it", now, rows)
+			}
+			rig.requireText(foxText)
+		})
+	}
+}
+
 // TestAnOpenDocumentThatAFailedEditChangedIsLoadedAgain holds the server's own look at a document after an edit that
 // failed in its write. Where the document is not as before, the server drops it and logs its id, and none of its text.
 func TestAnOpenDocumentThatAFailedEditChangedIsLoadedAgain(t *testing.T) {
@@ -489,4 +520,96 @@ func TestTwoEditsAtOnceShareTheKeptBlockIDs(t *testing.T) {
 	}
 	rig.requireText("Opening line.\n\nA line of the page.\n\n" + foxBlock + "\n\nClosing line.\n\nThe last line.\n")
 	requireOwn("the edit after the added block", load())
+}
+
+type editedBesideAPage struct {
+	text     string
+	changes  []bool
+	versions int
+}
+
+func editsBesideAPage(t *testing.T, change pageChange, copies bool) editedBesideAPage {
+	t.Helper()
+	ctx := context.Background()
+	rig := newOpenPageRig(t, foxText)
+	rig.service.settle = time.Hour
+	rows := len(storedContentChanges(t, rig.service.store, rig.id))
+	typed := false
+	rig.service.afterLiveCommit = onFirst(rig.id, func() {
+		typed = true
+		change(rig.page)
+	})
+	loaded, err := loadEdit(ctx, rig.service, rig.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := joinedWriteContext(loaded, rig.service, func(joined context.Context) error {
+		write, err := rig.service.joinLiveWrite(joined, ledgerFrom(joined), rig.id)
+		if err != nil {
+			return err
+		}
+		if copies {
+			if _, err := rig.service.joinRead(joined, rig.id); err != nil {
+				return err
+			}
+		}
+		if _, err := rig.service.ApplyOps(joined, rig.id, []model.EditOp{replaced("red fox", "blue fox")}, preloadedAgent, nil); err != nil {
+			return err
+		}
+		if (write.fork != nil) != copies {
+			t.Errorf("the edit wrote in a copy: %t, want %t", write.fork != nil, copies)
+		}
+		_, err = rig.service.SnapshotVersion(joined, rig.id, preloadedAgent)
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rig.service.afterLiveCommit = nil
+	if !typed {
+		t.Fatal("the page changed nothing after the edit's last look")
+	}
+	waitForLandedAppends(t, rig.service, rig.id)
+	settleNow(rig.service, rig.id)
+	rig.requireOneDocument()
+	text, err := rig.service.Text(ctx, rig.id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rig.requireText(text)
+	return editedBesideAPage{
+		text: text, changes: storedContentChanges(t, rig.service.store, rig.id)[rows:], versions: len(documentVersions(t, rig.service, rig.id)),
+	}
+}
+
+// TestAPagesChangeAfterAnEditsLastLookCostsAtMostOneVersionMore lets a page change the document between the COMMIT of an
+// edit and its publishing, where nothing can refuse the edit any more. The same is done beside an edit that wrote in a
+// copy of the open document. Both end with one text. Where the page changed the block of the edit, the edit without a
+// copy may count the page's change as a new text though it is none, and so leave one version more, and never one less.
+func TestAPagesChangeAfterAnEditsLastLookCostsAtMostOneVersionMore(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		change pageChange
+		more   int
+	}{
+		{name: "another block", change: pageSwaps("Closing", "", "x")},
+		{name: "another place of the block", change: pageSwaps("The ", "A second", "One more")},
+		{name: "the words that the edit takes out", change: pageSwaps("The ", "red", ""), more: 1},
+		{name: "the same words for the same ones", change: pageSwaps("The ", "red", "blue")},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			copied, written := editsBesideAPage(t, row.change, true), editsBesideAPage(t, row.change, false)
+			if written.text != copied.text {
+				t.Errorf("the document reads\n%s\nand with a copy\n%s", written.text, copied.text)
+			}
+			if more := written.versions - copied.versions; more < 0 || more > row.more {
+				t.Errorf("the document has %d versions, and with a copy %d, want at most %d more", written.versions, copied.versions, row.more)
+			}
+			if len(written.changes) != 2 || len(copied.changes) != 2 || !written.changes[0] || copied.changes[1] && !written.changes[1] || row.more == 0 && written.changes[1] != copied.changes[1] {
+				t.Errorf("the stored updates of the edit and the page change the text: %v, and with a copy: %v", written.changes, copied.changes)
+			}
+			t.Logf("SHADOW|%s|%d versions, and %d with a copy|%v, and %v with a copy", row.name, written.versions, copied.versions, written.changes, copied.changes)
+		})
+	}
 }
