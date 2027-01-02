@@ -482,7 +482,7 @@ func RowSecurityMilestoneEventsDownSQL() (string, error) {
 	return eventsStampSQL(head, beforeEventTypes(contentNewestRegistry(), milestoneRecordType, claimPlanEventType))
 }
 
-const claimPlanEventsMigration = "20270102045244_events_claim_plan_judged"
+const claimPlanEventsMigration = "20270102055254_events_claim_plan_judged"
 
 func rowSecurityClaimPlanEventsSQL() (string, error) {
 	const head = "-- Use the issue's project for claim plan changes so its readers can refresh the plan.\n"
