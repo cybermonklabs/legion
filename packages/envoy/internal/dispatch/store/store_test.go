@@ -1492,14 +1492,25 @@ func requireNoOwableIndexStands(t *testing.T, database *Store, template string) 
 	}
 }
 
+func readinessFixturePhase(t *testing.T, version int, phase string, from int, started time.Time) {
+	t.Helper()
+	if version == 20270101190417 {
+		t.Logf("STORE_READINESS_FIXTURE name=%s phase=%s version=%d from=%d ns=%d", t.Name(), phase, version, from, time.Since(started).Nanoseconds())
+	}
+}
+
 // openMigratedTestStore returns a store on a database of the test's own, dropped when the test
 // ends, carrying the newest baseline and the other shipped migrations numbered up to version, as a
 // clone of a template rather than by applying them again.
 func openMigratedTestStore(t *testing.T, version int) *Store {
 	t.Helper()
 	admin := adminDatabaseURL(t)
+	start := time.Now()
 	template := migratedTemplates.template(t, admin, version)
+	readinessFixturePhase(t, version, "template", 0, start)
+	start = time.Now()
 	store := openTemplateCopy(t, admin, template)
+	readinessFixturePhase(t, version, "clone_pool", 0, start)
 	requireNoOwableIndexStands(t, store, template)
 	return store
 }
@@ -1562,7 +1573,9 @@ func (l *templateLadder) template(t *testing.T, admin url.URL, version int) stri
 	l.mu.Lock()
 	if rung, ok := l.rungs[version]; ok {
 		l.mu.Unlock()
+		start := time.Now()
 		testwait.Receive(t, fmt.Sprintf("the build of the template migrated through version %d", version), rung.built)
+		readinessFixturePhase(t, version, "rung_wait", 0, start)
 		if rung.failed {
 			t.Fatalf("the build of the template migrated through version %d failed in the test that started it", version)
 		}
@@ -1588,6 +1601,7 @@ func (l *templateLadder) template(t *testing.T, admin url.URL, version int) stri
 // to rung's, then closed to connections and published. The deferred publish marks a failed build
 // before its caller fails the test, so no ask waiting for it hangs.
 func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *templateRung, useBaseline bool) (err error) {
+	start := time.Now()
 	t.Helper()
 	published := false
 	defer func() {
@@ -1608,6 +1622,8 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 		from = base.version
 		statement = "create database " + rung.name + " template " + base.name + " strategy file_copy"
 	}
+	readinessFixturePhase(t, rung.version, "predecessor_wait", from, start)
+	start = time.Now()
 	if err := execOnAdmin(context.Background(), admin, statement); err != nil {
 		return fmt.Errorf("%s: %w", statement, err)
 	}
@@ -1617,6 +1633,8 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	if err := execOnAdmin(context.Background(), admin, testdb.WithoutJIT(rung.name)); err != nil {
 		return fmt.Errorf("%s: %w", testdb.WithoutJIT(rung.name), err)
 	}
+	readinessFixturePhase(t, rung.version, "create", from, start)
+	start = time.Now()
 	ctx := context.Background()
 	database, err := Open(ctx, databaseOn(admin, rung.name))
 	if err != nil {
@@ -1628,6 +1646,8 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	if l.opened != nil {
 		l.opened(t, database)
 	}
+	readinessFixturePhase(t, rung.version, "open_pool", from, start)
+	start = time.Now()
 	if l.migrateHead != nil && rung.version == latestVersion {
 		if err := l.migrateHead(migrationCtx, database); err != nil {
 			return err
@@ -1656,6 +1676,8 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 			return err
 		}
 	}
+	readinessFixturePhase(t, rung.version, "replay", from, start)
+	start = time.Now()
 	if l.atEach != nil {
 		l.atEach(t, database)
 	}
@@ -1666,6 +1688,7 @@ func (l *templateLadder) build(t *testing.T, admin url.URL, rung, base *template
 	if err := execOnAdmin(context.Background(), admin, disallow); err != nil {
 		return fmt.Errorf("%s: %w", disallow, err)
 	}
+	readinessFixturePhase(t, rung.version, "publish", from, start)
 	published = true
 	return nil
 }

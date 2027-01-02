@@ -1,6 +1,9 @@
 package store
 
 import (
+	"context"
+	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -60,4 +63,20 @@ func BackendPID(tx pgx.Tx) uint32 {
 		return conn.PgConn().PID()
 	}
 	return 0
+}
+
+func MeasureReleaseMigrationForTest(t *testing.T, ctx context.Context, call string) context.Context {
+	t.Helper()
+	timing := directPostTiming{}
+	var versions []int
+	t.Cleanup(func() {
+		var clocks []string
+		for _, phase := range []string{"planning", "migration", "ledger", "sql", "roles", "nontransactional", "finish"} {
+			clock := timing[phase]
+			clocks = append(clocks, fmt.Sprintf("%s=%d,%d", phase, clock.calls, clock.total.Nanoseconds()))
+		}
+		t.Logf("STORE_RELEASE_REPLAY name=%s call=%s versions=%v %s", t.Name(), call, versions, strings.Join(clocks, " "))
+	})
+	ctx = context.WithValue(ctx, directPostTimingKey{}, timing)
+	return context.WithValue(ctx, releaseMigrationVersionsKey{}, &versions)
 }

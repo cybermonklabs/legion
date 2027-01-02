@@ -411,7 +411,10 @@ func declaredParams(databaseURL string) (map[string]string, error) {
 // ANALYZE: at most the rows that the newest baseline rewrites. No answer changes by it, and a later
 // autovacuum or the VACUUM above removes them.
 func (s *Store) Migrate(ctx context.Context) error {
-	_, err := s.MigrateLoaded(ctx, s.migrationSet, pgmigrate.Through(math.MaxInt))
+	applied, err := s.MigrateLoaded(ctx, s.migrationSet, pgmigrate.Through(math.MaxInt))
+	if versions, ok := ctx.Value(releaseMigrationVersionsKey{}).(*[]int); ok {
+		*versions = applied
+	}
 	return err
 }
 
@@ -482,6 +485,7 @@ func (s *Store) migrationRun() pgmigrate.Locking {
 }
 
 func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migration, selected func(int) bool) ([]int, error) {
+	endPlanning := directPostClock(ctx, "planning")
 	ctx, endRun := s.guardMigrationRun(ctx)
 	defer endRun()
 	run := s.migrationRun()
@@ -501,6 +505,7 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 	migrations = withVectorUpdate(migrations)
 	var applied []int
 	plan := pgmigrate.PlanRun(migrations, recorded, selected)
+	endPlanning()
 	for plan.Baseline != nil {
 		s.beforeBaselineRun(ctx)
 		rewritten, versions, err := s.executeBaselineWith(ctx, run, migrations, *plan.Baseline)
@@ -531,6 +536,7 @@ func (s *Store) applyPending(ctx context.Context, migrations []pgmigrate.Migrati
 			return applied, fmt.Errorf("apply migration %d: %w", migration.Version, err)
 		}
 	}
+	defer directPostClock(ctx, "finish")()
 	if err := s.grantRunnerTables(ctx, run); err != nil {
 		return applied, err
 	}
@@ -758,7 +764,31 @@ func (s *Store) refuseUncovered(ctx context.Context, tx pgx.Tx, migrations []pgm
 	return nil
 }
 
+type directPostTimingKey struct{}
+
+type releaseMigrationVersionsKey struct{}
+
+type directPostPhase struct {
+	calls int
+	total time.Duration
+}
+
+type directPostTiming map[string]directPostPhase
+
+func directPostClock(ctx context.Context, phase string) func() {
+	timing, _ := ctx.Value(directPostTimingKey{}).(directPostTiming)
+	if timing == nil {
+		return func() {}
+	}
+	started := time.Now()
+	return func() {
+		previous := timing[phase]
+		timing[phase] = directPostPhase{calls: previous.calls + 1, total: previous.total + time.Since(started)}
+	}
+}
+
 func (s *Store) applyMigrationWith(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, step *runState, equalRoles bool) (bool, error) {
+	defer directPostClock(ctx, "migration")()
 	var ran bool
 	attempt := func(ctx context.Context) error {
 		recorded, err := s.applyMigrationOnce(ctx, locking, migrations, migration, step, equalRoles)
@@ -779,7 +809,9 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		if err := locking.Pin(ctx, tx); err != nil {
 			return fmt.Errorf("pin the runner's settings: %w", err)
 		}
+		endLedger := directPostClock(ctx, "ledger")
 		applied, recorded, err := pgmigrate.RecheckRecordedSince(ctx, tx, versionTable, migrations, migration, step.judgedTable())
+		endLedger()
 		if err != nil {
 			return fmt.Errorf("check migration: %w", err)
 		}
@@ -794,13 +826,19 @@ func (s *Store) applyMigrationOnce(ctx context.Context, locking pgmigrate.Lockin
 		if _, err := tx.Exec(ctx, "select pg_current_xact_id()", pgx.QueryExecModeExec); err != nil {
 			return fmt.Errorf("take the migration's transaction id: %w", err)
 		}
-		if err := quietly(ctx, tx, migration.Version, func() error {
+		endSQL := directPostClock(ctx, "sql")
+		err = quietly(ctx, tx, migration.Version, func() error {
 			return locking.Exec(ctx, tx, migration, s.Pool.Config().BeforeConnect)
-		}); err != nil {
+		})
+		endSQL()
+		if err != nil {
 			return executeError{err}
 		}
 		if equalRoles && changesRights.MatchString(migration.SQL) {
-			if err := equalRequestRoles(ctx, tx); err != nil {
+			endRoles := directPostClock(ctx, "roles")
+			err := equalRequestRoles(ctx, tx)
+			endRoles()
+			if err != nil {
 				if ReadSQLState(err).Is(pgerrcode.LockNotAvailable) {
 					return &pgmigrate.LockTimeoutError{Migration: migration.Name, Timeout: s.lockTimeout(), Err: err}
 				}
@@ -826,13 +864,16 @@ func (e executeError) Error() string { return "execute migration: " + e.err.Erro
 func (e executeError) Unwrap() error { return e.err }
 
 func (s *Store) applyNonTransactionalMigration(ctx context.Context, locking pgmigrate.Locking, migrations []pgmigrate.Migration, migration pgmigrate.Migration, step *runState) (bool, error) {
+	defer directPostClock(ctx, "nontransactional")()
 	var ran bool
 	err := s.withSessionKey(ctx, migrationLockKey, migrationLockName, func(ctx context.Context, pooled *pgxpool.Conn) error {
 		conn := pooled.Conn()
 		if err := locking.PinSession(ctx, conn); err != nil {
 			return fmt.Errorf("pin the runner's settings: %w", err)
 		}
+		endLedger := directPostClock(ctx, "ledger")
 		applied, fixes, err := pgmigrate.RecheckRecordedSince(ctx, conn, versionTable, migrations, migration, step.judgedTable())
+		endLedger()
 		if err != nil {
 			return fmt.Errorf("check migration: %w", err)
 		}

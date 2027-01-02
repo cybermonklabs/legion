@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"reflect"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -14,8 +15,20 @@ import (
 
 func TestMergeBotFirstReadinessMigrationKeepsOnlyEffectiveHistory(t *testing.T) {
 	t.Parallel()
+	phaseStart := time.Now()
+	var phases []string
+	phase := func(name string) {
+		now := time.Now()
+		phases = append(phases, fmt.Sprintf("%s=%d", name, now.Sub(phaseStart).Nanoseconds()))
+		phaseStart = now
+	}
+	t.Cleanup(func() {
+		phase("cleanup")
+		t.Logf("STORE_CUT_PHASES name=%s %s", t.Name(), strings.Join(phases, " "))
+	})
 	const before, version = 20270101190417, 20270101190419
 	db := openMigratedTestStore(t, before)
+	phase("open_before")
 	ctx := t.Context()
 	const (
 		repo      = "acme/widgets"
@@ -46,9 +59,11 @@ func TestMergeBotFirstReadinessMigrationKeepsOnlyEffectiveHistory(t *testing.T) 
 		  '[{"number":8,"head":"0123456789abcdef0123456789abcdef01234567","rank":{"board_rank":"staging"}}]','[]',$3)`, repo, unknownID, stageAt); err != nil {
 		t.Fatal(err)
 	}
+	phase("seed_history")
 	if err := db.migrate(ctx, migrationsThrough(t, version)); err != nil {
 		t.Fatalf("apply first-readiness migration: %v", err)
 	}
+	phase("backfill")
 	var firstGroup, seenReady, seenUnknown time.Time
 	var seenReadyID, seenUnknownID, rank, reason string
 	if err := db.Pool.QueryRow(ctx, `select j.first_group_at,r.first_ready_at,r.first_ready_group::text,r.rank->>'board_rank',
@@ -69,6 +84,7 @@ func TestMergeBotFirstReadinessMigrationKeepsOnlyEffectiveHistory(t *testing.T) 
 		Scan(&stalePresent); err != nil || stalePresent {
 		t.Fatalf("backfill from lower judgement = %t, %v, want absent", stalePresent, err)
 	}
+	phase("check_history")
 	laterAt := readyAt.Add(time.Hour)
 	writeGroup(laterID, laterAt, 12, `[{"number":7},{"number":9}]`, `[]`)
 	for _, want := range []struct {
@@ -82,6 +98,7 @@ func TestMergeBotFirstReadinessMigrationKeepsOnlyEffectiveHistory(t *testing.T) 
 			t.Errorf("first readiness of #%d after old writer's insert = %v %s %v, want %v %s", want.number, seenReady, seenReadyID, err, want.at, want.id)
 		}
 	}
+	phase("write_and_check_later_group")
 }
 
 func TestMergeBotFirstReadinessTriggerMatchesBackfill(t *testing.T) {
