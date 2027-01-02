@@ -3851,7 +3851,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Where the record cannot be read, a broker token that the entry names still has the session's entry and roles renewed.
   Where the entry cannot be read either, a caller without a broker token whose request needs the list changes nothing (`subscribeHandler`).
   The missed renewals are recorded then, for such a caller only where the listener's own copy of the entry does not refuse it (`listenerDeps.copiedEntryRefuses`).
-  Every other `503` of the route that comes before the renewal of the session's roles records the missed renewals too, at the one place that writes it (`registrationRefusals.refuse`).
+  Every other `503` of the route that comes before the renewal of the session's roles records the missed renewals too, but not for a caller whom the listener's own copy of the entry refuses, at the one place that writes it (`registrationRefusals.refuse`).
   An answer to that outage renews nothing for a caller without the session's own broker token, the shared key included, whose request itself needs the list, for a topic or a holder epoch that it states, while the session's known-session record cannot be read either.
   That check reads the session's record and then its entry, and each read takes at most a quarter of the time that the request has left when it starts (`outageReadShare`), so the session's own token still gets its renewals after a read that nobody answers.
 
