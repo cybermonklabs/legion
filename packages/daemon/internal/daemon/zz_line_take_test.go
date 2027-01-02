@@ -96,6 +96,8 @@ var lineRows = []lineRow{
 	{"n10", "parkedicebox", "merged, with an open production check, and the controller moved the issue to icebox, which left it in verifying; later a person moves it to todo", ""},
 	{"n11", "parkedbacklog", "as n10, and the controller moved it to backlog", ""},
 	{"n10r", "releasedicebox", "as n10, and the agents were released before the controller's move", ""},
+	{"n12", "retiredicebox", "as n10r, and the tester that owes the next look was retired", ""},
+	{"n12b", "retiredbacklog", "as n12, and the controller moved the issue to backlog", ""},
 	{"s2", "stoppedmerged", "the owner stopped the only task at its acceptance, and then its pull request merged", ""},
 	{"n9", "todountaken", "as n8, and a person moved the issue to todo, which the old daemon never read", ""},
 }
