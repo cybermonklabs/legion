@@ -1210,14 +1210,14 @@ func TestAKeptEventWhoseHandOverOutlastsItsWaitIsAnsweredMaybeStored(t *testing.
 	rig.one(t, contracts.LegacyAgentSubject(passHolder))
 }
 
-type bucketOfTwoClaims struct {
+type bucketOfClaims struct {
 	natsgo.KeyValue
-	claims [2]natsgo.KeyValueEntry
+	claims []natsgo.KeyValueEntry
 	reads  *atomic.Int64
 }
 
-func (kv bucketOfTwoClaims) NewestFromLeader(context.Context, string) (natsgo.KeyValueEntry, error) {
-	return kv.claims[kv.reads.Add(1)%2], nil
+func (kv bucketOfClaims) NewestFromLeader(context.Context, string) (natsgo.KeyValueEntry, error) {
+	return kv.claims[kv.reads.Add(1)%int64(len(kv.claims))], nil
 }
 
 func TestAKeptEventWhoseHolderIsNotSettledIsAnsweredMaybeStored(t *testing.T) {
@@ -1240,13 +1240,15 @@ func TestAKeptEventWhoseHolderIsNotSettledIsAnsweredMaybeStored(t *testing.T) {
 	}{
 		{"no read of the claim succeeds", passHolder, "listener kept role drain left the lane to the role's next claim",
 			func(t *testing.T, rig *passRig, _ natsgo.KeyValue) { failRoleClaimReads(t, rig.deps.registry) }},
-		{"each read of the claim names another holder than the last", passOther, "listener kept role drain left the lane: the role's claim no longer names its holder",
+		{"each read of the claim names another holder than the last, also where a read is given up", passOther, "listener kept role drain left the lane: the role's claim no longer names its holder",
 			func(t *testing.T, rig *passRig, bucket natsgo.KeyValue) {
-				first := storedClaim(t, bucket)
-				rig.released(t, passHolder, passRole)
-				rig.claimed(t, passOther, passRole, "INFRA")
-				setRegistryRoleKV(t, rig.deps.registry, bucketOfTwoClaims{KeyValue: bucket,
-					claims: [2]natsgo.KeyValueEntry{storedClaim(t, bucket), first}, reads: &atomic.Int64{}})
+				claims, holder := []natsgo.KeyValueEntry{storedClaim(t, bucket)}, passHolder
+				for _, next := range []string{"ses_pass_second", "ses_pass_third", passOther} {
+					rig.released(t, holder, passRole)
+					rig.claimed(t, next, passRole, "INFRA")
+					claims, holder = append(claims, storedClaim(t, bucket)), next
+				}
+				setRegistryRoleKV(t, rig.deps.registry, bucketOfClaims{KeyValue: bucket, claims: claims, reads: &atomic.Int64{}})
 			}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
