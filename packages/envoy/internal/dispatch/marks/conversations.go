@@ -75,3 +75,40 @@ func RestoreConversations(ctx context.Context, tx pgx.Tx, login string, through 
 	}
 	return restored, nil
 }
+
+// MuteConversations mutes each conversation that one of the posts roots begins, and answers each first post that it
+// changed: the conversation stays dismissed while its agent replies, and each reply is read as it comes. A conversation that
+// is dismissed keeps the time of its dismissal; one that is not is dismissed up to through, or up to now.
+func MuteConversations(ctx context.Context, tx pgx.Tx, login string, through *string, roots []string) ([]string, error) {
+	rows, err := tx.Query(ctx, `
+		insert into user_threads as held (login, thread_id, kind, agent_session_id, read_through, dismissed_at, muted)
+		select $1, root.id, 'comment', root.direct_session_id, root.created_at, least($2::text::timestamptz, now()), true
+		from comments root
+		where root.id = any($3::uuid[]) and root.direct_session_id is not null
+		order by root.id
+		on conflict (login, thread_id) do update
+		  set dismissed_at = coalesce(held.dismissed_at, excluded.dismissed_at), muted = true
+		  where held.agent_session_id is not null and not held.muted
+		returning thread_id::text
+	`, login, through, roots)
+	if err != nil {
+		return nil, fmt.Errorf("mute conversations with agents: %w", err)
+	}
+	muted, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("mute conversations with agents: %w", err)
+	}
+	return muted, nil
+}
+
+// UnmuteConversation ends the person's mute of the conversation that the post root begins, and answers if the row moved.
+// The conversation stays dismissed until its agent replies or the person restores it.
+func UnmuteConversation(ctx context.Context, tx pgx.Tx, login, root string) (bool, error) {
+	moved, err := tx.Exec(ctx, `
+		update user_threads set muted = false
+		where login = $1 and thread_id = $2 and agent_session_id is not null and muted`, login, root)
+	if err != nil {
+		return false, fmt.Errorf("unmute a conversation with an agent: %w", err)
+	}
+	return moved.RowsAffected() > 0, nil
+}
