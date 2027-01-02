@@ -12,5 +12,6 @@ agent-messages.sh --program omp --case after-last-request --spec-file agent-mess
 agent-messages.sh --program claude-code --case after-last-request --spec-file agent-messages-texts/after-last.md
 agent-messages.sh --program omp --case turn-cancelled --spec-file agent-messages-texts/message.md
 agent-messages.sh --program claude-code --case turn-cancelled --spec-file agent-messages-texts/message.md
+agent-messages.sh --program codex --case turn-cancelled --spec-file agent-messages-texts/message.md
 agent-messages.sh --program omp --case not-running --spec-file agent-messages-texts/message.md
 agent-messages.sh --program claude-code --case not-running --spec-file agent-messages-texts/message.md

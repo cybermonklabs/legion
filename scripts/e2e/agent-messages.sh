@@ -2,13 +2,13 @@
 # shellcheck disable=SC2329 # within and soon call the helpers
 # One case of "a message reaches a real agent once" on a copy of the whole system or on staging.
 #
-#   agent-messages.sh --program omp|claude-code --case CASE --spec-file FILE --run-dir DIR
+#   agent-messages.sh --program omp|claude-code|codex --case CASE --spec-file FILE --run-dir DIR
 #   agent-messages.sh --self-test
 #
 # CASE is cut-before, cut-after, envoy-agent-killed, model-error, model-error-body, after-last-request, turn-cancelled or
 # not-running; the guide scripts/e2e/docs/agent-messages.md says what each does. after-last-request takes the text
 # agent-messages-texts/after-last.md, and each other case agent-messages-texts/message.md. Only the conversations of
-# Oh My Pi and of Claude Code can be read.
+# Oh My Pi, Claude Code and Codex can be read.
 #
 # The issue is made, started, read and cleaned up by staging-run.ts, with its STAGING_RUN_* settings. turn-cancelled
 # writes as a person in Dispatch's live view, with agent-view-person.ts and its AGENT_VIEW_* settings.
@@ -225,7 +225,7 @@ case $case in
   *) unknown "case '$case'" ;;
 esac
 [ -n "$program" ] && [ -n "$dir" ] && [ -r "$spec" ] || unknown "--program, --spec-file and --run-dir are needed"
-case $program in omp | claude-code) ;; *) unknown "only the conversations of omp and claude-code can be read, not those of $program" ;; esac
+case $program in omp | claude-code | codex) ;; *) unknown "only the conversations of omp, claude-code and codex can be read, not those of $program" ;; esac
 [ -x "${AGENT_STAGING:-}" ] || unknown "AGENT_STAGING names no executable"
 self_test >/dev/null || unknown "the judge does not see its own faults"
 
