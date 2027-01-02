@@ -1,5 +1,7 @@
 """Millisecond graph-control fixtures; no Bazel process or real test runs."""
 
+import contextlib
+import io
 import json
 import os
 import re
@@ -13,6 +15,7 @@ from unittest import mock
 
 from bazel_patterns import RuleGraph
 from casecap.go_census import go_request
+from casecap import graph as case_graph
 from casecap import stale
 from casecap.graph import (
     cap_inputs_changed,
@@ -167,22 +170,23 @@ def stale_error(name):
 RIG = "//r:rig_test"
 
 
-def rule(name, kind, inputs, **attributes):
+def rule(name, kind, inputs, outputs=(), **attributes):
     return json.dumps({"type": "RULE", "rule": {
         "name": name,
         "ruleClass": kind,
         "ruleInput": list(inputs),
+        "ruleOutput": list(outputs),
         "attribute": [{"name": key, "stringListValue": list(value)} for key, value in attributes.items()],
     }})
 
 
-def rig_graph(*packages, provider="go_srcs", extra=()):
-    """The graph of RIG, a custom rig that builds the Go test binary of each package, whose test file
+def rig_graph(*packages, provider="go_srcs", extra=(), rig=RIG):
+    """The graph of rig, a custom rig that builds the Go test binary of each package, whose test file
     is <package>/<package>_test.go, through a go_srcs (or a rig_binaries) over its go_test."""
     inputs = [f"//{package}:compilable_test" for package in packages]
     return RuleGraph([
-        rule(RIG, "sh_test", ["//r:rig.sh", "//r:go_sources"], srcs=["//r:rig.sh"], data=["//r:go_sources"], tags=[]),
-        rule("//r:go_sources", provider, inputs),
+        rule(rig, "sh_test", ["//r:rig.sh", f"{rig}_sources"], srcs=["//r:rig.sh"], data=[f"{rig}_sources"], tags=[]),
+        rule(f"{rig}_sources", provider, inputs),
         *(rule(f"//{package}:compilable_test", "go_test", [f"//{package}:{package}_test.go"],
                srcs=[f"//{package}:{package}_test.go"]) for package in packages),
         *extra,
@@ -198,6 +202,17 @@ def cap_error(label, name, cap=300):
         f"{label} go {json.dumps([name])}: no case at the change base for cap {cap}; "
         f"use at most {stale.DEFAULT} seconds"
     )
+
+
+def rig_check(graph, root, head, changes, base, before, base_graph):
+    """check_go's problems and warnings for a change from base, and the UNKNOWN lines it prints."""
+    problems, warnings, shown = [], [], io.StringIO()
+    with contextlib.redirect_stdout(shown):
+        stale.check_go(
+            graph, root, head, changes, set(), {}, problems, warnings,
+            base=base, before=before, base_graph=base_graph,
+        )
+    return problems, warnings, [line for line in shown.getvalue().splitlines() if "UNKNOWN" in line]
 
 
 class CaseGraphTests(unittest.TestCase):
@@ -577,7 +592,7 @@ class CaseGraphTests(unittest.TestCase):
             problems, warnings = [], []
             stale.check_go(
                 rig_graph("a"), root, retained, {"a/a_test.go": "M"}, set(), {}, problems, warnings,
-                base=base, before=retained,
+                base=base, before=retained, base_graph=rig_graph("a"),
             )
         self.assertEqual((problems, warnings), ([], [f'{RIG} go ["TestReused"]: stale row: remove it']))
 
@@ -634,7 +649,7 @@ class CaseGraphTests(unittest.TestCase):
                 # Only a test file changes, so the rig is selected through the go_srcs it reads.
                 stale.check_go(
                     rig_graph(*packages), root, retained, {"a/a_test.go": "M"}, set(), {}, problems, warnings,
-                    base=base, before=retained,
+                    base=base, before=retained, base_graph=rig_graph(*packages),
                 )
                 self.assertEqual((problems, warnings), want)
 
@@ -661,7 +676,7 @@ class CaseGraphTests(unittest.TestCase):
                 stale.check_go(
                     RuleGraph([test_rule(rig, source="//r:rig.sh")]), root, retained,
                     {"a/a_test.go": "M"}, {rig}, {}, problems, warnings,
-                    base=base, before=retained,
+                    base=base, before=retained, base_graph=RuleGraph([test_rule(rig, source="//r:rig.sh")]),
                 )
                 self.assertEqual((problems, warnings), (want, []))
 
@@ -688,9 +703,155 @@ class CaseGraphTests(unittest.TestCase):
                 problems, warnings = [], []
                 stale.check_go(
                     rig_graph("c", extra=extra), root, head, {"c/c_test.go": "A"}, set(), {}, problems, warnings,
-                    base=base, before=before,
+                    base=base, before=before, base_graph=rig_graph("c", extra=(native_rule,)),
                 )
                 self.assertEqual((problems, warnings), (want, []))
+
+    def test_a_custom_rig_reads_the_test_files_that_its_build_compiled_at_the_change_base(self):
+        # The rule graph at the change base says which test files the build of the row's source target
+        # compiled then, whichever files its build compiles now.
+        old_rig = "//r:old_rig_test"
+        moved = rows(row(RIG, NEW, 300, f'[{json.dumps(old_rig)},"go",{OLD}]'))
+        for name, base_graph, graph, base_files, head_files, head, before, want in (
+            ("the rig's test file moved from a to b with the case", rig_graph("a"), rig_graph("b"),
+             {"a/a_test.go": go_file(["TestKept", "TestOld"])},
+             {"b/b_test.go": package_file("b", ["TestKept", "TestOld"])},
+             rows(row(RIG, OLD, 300)), rows(row(RIG, OLD, 300)), []),
+            ("the rig compiled a, and only b declared the case, at the base", rig_graph("a"), rig_graph("b"),
+             {"a/a_test.go": go_file(["TestKept"]), "b/b_test.go": package_file("b", ["TestOld"])},
+             {"b/b_test.go": package_file("b", ["TestOld", "TestNew"])},
+             rows(row(RIG, OLD, 300)), rows(row(RIG, OLD, 300)), [cap_error(RIG, "TestOld")]),
+            ("the row moved from a deleted rig whose compiled file declared the case at the base",
+             rig_graph("a", rig=old_rig), rig_graph("c"),
+             {"a/a_test.go": go_file(["TestKept", "TestOld"])}, {"c/c_test.go": package_file("c", ["TestNew"])},
+             moved, rows(row(old_rig, OLD, 300)), []),
+            ("the row moved from a deleted rig whose compiled file lacked the case at the base",
+             rig_graph("a", rig=old_rig), rig_graph("c"),
+             {"a/a_test.go": go_file(["TestKept"]), "c/c_test.go": package_file("c", ["TestOld"])},
+             {"c/c_test.go": package_file("c", ["TestNew"])},
+             moved, rows(row(old_rig, OLD, 300)), [cap_error(RIG, "TestNew")]),
+        ):
+            with self.subTest(name), TemporaryDirectory() as temp:
+                root = Path(temp)
+                base = commit_base(root, base_files)
+                with_census(root)
+                for path, text in head_files.items():
+                    (root / path).parent.mkdir(parents=True, exist_ok=True)
+                    (root / path).write_text(text)
+                changes = {path: "M" if path in base_files else "A" for path in head_files}
+                self.assertEqual(rig_check(graph, root, head, changes, base, before, base_graph), (want, [], []))
+
+    def test_a_custom_rig_keeps_no_cap_for_a_case_that_only_a_file_its_build_does_not_compile_declares(self):
+        # A go_test compiles its srcs: a test file beside them, or in its data, adds no case.
+        graph = RuleGraph([
+            rule(RIG, "sh_test", ["//r:rig.sh", "//r:go_sources"], srcs=["//r:rig.sh"], data=["//r:go_sources"]),
+            rule("//r:go_sources", "go_srcs", ["//a:compilable_test"]),
+            rule("//a:compilable_test", "go_test", ["//a:used_test.go", "//d:fixture_test.go"],
+                 srcs=["//a:used_test.go"], data=["//d:fixture_test.go"]),
+        ])
+        retained = rows(row(RIG, OLD, 300))
+        for name, base_files, head_text, want in (
+            ("a test file beside the compiled one declared the case at the base",
+             {"a/used_test.go": go_file(["TestKept"]), "a/unused_test.go": go_file(["TestOld"])},
+             go_file(["TestKept", "TestOld"]), ([cap_error(RIG, "TestOld")], [], [])),
+            ("the compiled test file declared the case at the base",
+             {"a/used_test.go": go_file(["TestKept", "TestOld"])},
+             go_file(["TestKept", "TestOld", "TestNew"]), ([], [], [])),
+            ("only a test file in the data of the go_test declares the case",
+             {"a/used_test.go": go_file(["TestKept"]), "d/fixture_test.go": package_file("d", ["TestOld"])},
+             go_file(["TestKept", "TestNew"]), ([], [f"{RIG} go {OLD}: stale row: remove it"], [])),
+        ):
+            with self.subTest(name), TemporaryDirectory() as temp:
+                root = Path(temp)
+                base = commit_base(root, base_files)
+                with_census(root)
+                (root / "a/used_test.go").write_text(head_text)
+                self.assertEqual(
+                    rig_check(graph, root, retained, {"a/used_test.go": "M"}, base, retained, graph), want,
+                )
+
+    def test_a_custom_rig_whose_launcher_picks_its_cases_keeps_a_cap_and_says_why(self):
+        # A launcher that picks cases by name could have left the case out at the change base, which no
+        # file list shows, so the cap stays and one line says why.
+        retained = rows(row(RIG, OLD, 300))
+        picks = 'exec "$1" -test.run "$2"\n'
+        for name, launcher, base_cases, want, shown in (
+            ("the launcher picks cases", picks, ["TestKept", "TestOld"], [], 1),
+            ("the launcher runs every case", 'exec "$1"\n', ["TestKept", "TestOld"], [], 0),
+            ("the launcher picks cases, and no compiled file declared the case", picks, ["TestKept"],
+             [cap_error(RIG, "TestOld")], 0),
+        ):
+            with self.subTest(name), TemporaryDirectory() as temp:
+                root = Path(temp)
+                base = commit_base(root, {"r/rig.sh": launcher, "a/a_test.go": go_file(base_cases)})
+                with_census(root)
+                (root / "a/a_test.go").write_text(go_file(["TestKept", "TestOld", "TestNew"]))
+                problems, warnings, lines = rig_check(
+                    rig_graph("a"), root, retained, {"a/a_test.go": "M"}, base, retained, rig_graph("a"),
+                )
+                self.assertEqual((problems, warnings, len(lines)), (want, [], shown), lines)
+                if shown:
+                    self.assertIn(f"{RIG} go {OLD} keeps its cap", lines[0])
+                    self.assertIn("r/rig.sh can pick the cases it runs", lines[0])
+
+    def test_a_change_to_a_custom_rigs_launcher_alone_selects_the_rig_for_the_case_check(self):
+        graph, base_graph = rig_graph("a"), rig_graph("a")
+        self.assertEqual(stale.changed_go_actions(graph, {RIG: {"TestOld"}}, {"r/rig.sh": "M"}), {RIG})
+        with TemporaryDirectory() as temp:
+            root, files = Path(temp) / "head", Path(temp) / "base"
+            for side in (root, files):
+                (side / "bazel/casecap").mkdir(parents=True)
+                (side / "bazel/test-case-exceptions.tsv").write_text(HEADER_LINE + row(RIG, OLD, 300))
+            (files / "bazel/casecap/graph.py").write_text("")
+            with mock.patch.object(stale, "check_go") as check_go:
+                case_graph.check(
+                    graph, root, {RIG: 300}, "base", files, [], [], changes={"r/rig.sh": "M"}, base_graph=base_graph,
+                )
+        self.assertIsNotNone(check_go.call_args)
+        self.assertEqual(check_go.call_args.args[4], {RIG})
+        self.assertIs(check_go.call_args.kwargs["base_graph"], base_graph)
+
+    def test_a_custom_rig_that_compiles_a_generated_go_file_may_run_any_case_of_its_rows(self):
+        # No file list shows the cases of a generated file: the rig's row stays, one line says why, and
+        # its cap is held to the base.
+        def graph(*srcs):
+            return RuleGraph([
+                rule(RIG, "sh_test", ["//r:rig.sh", "//r:go_sources"], srcs=["//r:rig.sh"], data=["//r:go_sources"]),
+                rule("//r:go_sources", "go_srcs", ["//a:compilable_test"]),
+                rule("//a:compilable_test", "go_test", list(srcs), srcs=list(srcs)),
+                rule("//a:generate", "genrule", [], outputs=["//a:generated_test.go"]),
+            ])
+        plain, generated = graph("//a:a_test.go"), graph("//a:a_test.go", "//a:generated_test.go")
+        retained = rows(row(RIG, OLD, 300))
+        for name, base_graph, want, shown in (
+            ("the change adds the generated file, and no compiled file declared the case at the base",
+             plain, [cap_error(RIG, "TestOld")], 1),
+            ("the rig compiled the generated file at the base too", generated, [], 2),
+        ):
+            with self.subTest(name), TemporaryDirectory() as temp:
+                root = Path(temp)
+                base = commit_base(root, {
+                    "a/a_test.go": go_file(["TestKept"]), "b/b_test.go": package_file("b", ["TestOld"]),
+                })
+                with_census(root)
+                (root / "a/a_test.go").write_text(go_file(["TestKept", "TestNew"]))
+                problems, warnings, lines = rig_check(
+                    generated, root, retained, {"a/a_test.go": "M", "a/BUILD.bazel": "M"}, base, retained, base_graph,
+                )
+                self.assertEqual((problems, warnings, len(lines)), (want, [], shown), lines)
+                self.assertIn("//a:generated_test.go", lines[0])
+
+    def test_a_change_to_a_go_srcs_selects_a_custom_rig_but_not_a_test_with_a_census_that_reads_it_as_data(self):
+        graph = RuleGraph([
+            rule(A, "sh_test", ["//bazel/go:wrapper.sh", "//p:go_sources"],
+                 srcs=["//bazel/go:wrapper.sh"], data=["//p:go_sources"]),
+            rule(RIG, "sh_test", ["//r:rig.sh", "//p:go_sources"], srcs=["//r:rig.sh"], data=["//p:go_sources"]),
+            rule("//p:go_sources", "go_srcs", ["//p:compilable_test"]),
+            rule("//p:compilable_test", "go_test", ["//p:p_test.go"], srcs=["//p:p_test.go"]),
+        ])
+        self.assertEqual(
+            stale.changed_go_actions(graph, {A: {"TestKept"}, RIG: {"TestOld"}}, {"p/p_test.go": "M"}), {RIG},
+        )
 
     def test_a_case_that_only_a_data_file_declared_at_the_base_keeps_no_cap(self):
         # At the change base //a:test compiled a generated source, which the base commit lacks, and
