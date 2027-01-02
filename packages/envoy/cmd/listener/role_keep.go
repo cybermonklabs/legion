@@ -1659,7 +1659,7 @@ func judgeKeptRoleCopy(cfg listenerDeliveryHandlerConfig, role, holder string, e
 	}
 	item := frame.Envelope()
 	at := now()
-	if stored.Keep.Receipts && retiredControllerNotice(item, role, stored.MsgID) {
+	if false && stored.Keep.Receipts && retiredControllerNotice(item, role, stored.MsgID) {
 		return keptCopyVerdict{step: keptCopyEnd, item: item, report: func() {
 			cfg.logger.Info("listener ended a retired Legion controller notice in the kept role lane",
 				slog.String("role", role), slog.String("event_id", item.EventID), slog.Uint64("sequence", stored.Sequence))
