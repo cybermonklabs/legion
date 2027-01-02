@@ -87,7 +87,7 @@ async function expectNewPageAlone(page: Page, issue: Seeded): Promise<void> {
   await expect(newPage.getByRole("tab")).toHaveCount(0);
   const footSlot =
     '[data-testid="issue-composer"], [data-outline-end], [data-testid="issue-foot-references"]';
-  const filled = `[data-issue-header], [data-filter-row], [data-dashboard], [data-testid="issue-contents"], [data-spec-body], ${footSlot}`;
+  const filled = `[data-issue-header], [data-filter-row], [data-dashboard], [data-testid="issue-contents"], [data-spec-body], aside[data-details], ${footSlot}`;
   const header = newPage.locator("[data-issue-header]");
   const row = newPage.locator("[data-filter-row]");
   const dashboard = newPage.locator("[data-dashboard]");
@@ -110,7 +110,7 @@ async function expectNewPageAlone(page: Page, issue: Seeded): Promise<void> {
         }, filled),
       {
         message:
-          "the new page draws text outside its header, its view row, Dashboard, the Contents pane, the Spec view and its foot",
+          "the new page draws text outside its header, its view row, Dashboard, the Contents pane, the Spec view, Details and its foot",
       }
     )
     .toBe("");

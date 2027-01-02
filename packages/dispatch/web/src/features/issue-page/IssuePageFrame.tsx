@@ -1,12 +1,15 @@
 import { PaletteScope, Skeleton } from "@legion/design/ui";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import { useLocation } from "react-router-dom";
 
 import { pagePaneBg } from "../../theme/classes";
 import { pageLineBorder } from "../../theme/shell-classes";
 import { parseIssuePath } from "../refs/page-routes";
 import { addressPreset } from "./address-preset";
+import { useContentsPaneWidth } from "./contents-pane-fit";
+import { DETAILS_DOCK_ATTRIBUTE } from "./DrawerDock";
 import { useFrameShown, useLoadingHold } from "./issue-loading";
+import { useMarginDrawer } from "./margin-slot";
 import { PAGE_INSET } from "./page-inset";
 
 const HEAD_INSET = "px-3 min-[761px]:px-6";
@@ -42,6 +45,10 @@ function FrameBars(): ReactNode {
   const { hash, pathname, search } = useLocation();
   const route = parseIssuePath(pathname, search);
   const contents = route !== undefined && addressPreset(route, search, hash) === "conversation";
+  const [body, setBody] = useState<HTMLDivElement | null>(null);
+  const pane = useContentsPaneWidth(body);
+  const outlined = contents && pane === undefined;
+  const dock = useDetailsDockWidth();
   return (
     <div className="flex min-h-dvh flex-col">
       <div className={`pt-2 pb-1 min-[761px]:pb-0 ${HEAD_INSET}`}>
@@ -62,30 +69,33 @@ function FrameBars(): ReactNode {
         </div>
       </div>
       <div
-        className={`box-content flex h-11 items-center gap-3 border-b any-pointer-coarse:h-12 md:h-9 md:any-pointer-coarse:h-14 md:any-pointer-coarse:pb-2 ${HEAD_INSET} ${pageLineBorder}`}
+        className={`flex items-center border-b py-1 md:any-pointer-coarse:pt-2 md:any-pointer-coarse:pb-4 ${HEAD_INSET} ${pageLineBorder}`}
       >
-        <Skeleton className="w-12 max-[761px]:hidden" />
-        <Skeleton className="w-32 max-[761px]:hidden" />
-        <Skeleton className="w-14" />
-        <Skeleton className="w-24" />
+        <div className="flex h-7 items-center gap-3 any-pointer-coarse:h-9 max-[761px]:hidden">
+          <Skeleton className="w-24" />
+          <Skeleton className="w-14" />
+        </div>
       </div>
       <div
-        className={`box-content flex h-13 items-center gap-2 border-b md:h-11 xl:h-8.25 ${PAGE_INSET} ${pageLineBorder}`}
+        className={`box-content flex h-13 items-center gap-2 border-b md:h-11 ${outlined ? "" : "xl:h-8.25"} ${PAGE_INSET} ${pageLineBorder}`}
       >
-        <Skeleton className="flex-1 md:max-w-36 xl:hidden" line="title" />
-        {contents ? <Skeleton className="w-20 lg:hidden" line="title" /> : null}
-        <div className="flex min-w-0 gap-6 overflow-hidden pl-3 max-xl:hidden">
-          {TABS.map((tab) => (
-            <Skeleton className="w-20 shrink-0" key={tab} />
-          ))}
-        </div>
+        <Skeleton className={`flex-1 md:max-w-36 ${outlined ? "" : "xl:hidden"}`} line="title" />
+        {outlined ? <Skeleton className="w-20" line="title" /> : null}
+        {outlined ? null : (
+          <div className="flex min-w-0 gap-6 overflow-hidden pl-3 max-xl:hidden">
+            {TABS.map((tab) => (
+              <Skeleton className="w-20 shrink-0" key={tab} />
+            ))}
+          </div>
+        )}
         <Skeleton className="w-18 min-[480px]:hidden" line="title" />
         <Skeleton className="ml-auto w-12 max-md:hidden" />
       </div>
-      <div className="flex min-w-0 flex-1">
-        {contents ? (
+      <div className="flex min-w-0 flex-1" ref={setBody}>
+        {contents && pane !== undefined ? (
           <div
-            className={`w-[25vw] max-w-105 min-w-70 shrink-0 border-r p-3 max-lg:hidden ${pageLineBorder} ${pagePaneBg}`}
+            className={`shrink-0 border-r p-3 ${pageLineBorder} ${pagePaneBg}`}
+            style={{ width: pane }}
           >
             {ENTRIES.map((width) => (
               <div className="flex h-8 items-center" key={width}>
@@ -104,7 +114,13 @@ function FrameBars(): ReactNode {
             ))}
           </div>
         </div>
+        <div className="shrink-0" style={{ width: dock }} {...{ [DETAILS_DOCK_ATTRIBUTE]: "" }} />
       </div>
     </div>
   );
+}
+
+function useDetailsDockWidth(): number {
+  const drawer = useMarginDrawer();
+  return drawer?.docks === true ? (drawer.dockWidth ?? 0) : 0;
 }

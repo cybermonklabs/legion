@@ -1,8 +1,10 @@
 import { DragHandle, IconButton } from "@legion/design/ui";
-import type { ColumnDef } from "@tanstack/react-table";
 import { createContext, Fragment, type ReactNode, useContext, useMemo } from "react";
 import { Link } from "react-router-dom";
+import { listTable } from "../../components/ListTable";
 import { Timestamp } from "../../components/list/age";
+import { ALL_ROWS } from "../../components/page-sizes";
+import type { DrawnColumn } from "../../components/table-columns";
 import { textMutedOnCanvas } from "../../theme/classes";
 import {
   linkHoverText,
@@ -16,13 +18,14 @@ import { plainReferenceNames } from "./description-titles";
 import type { WriteAnswer } from "./field-arrival";
 import { PriorityDescription } from "./PriorityDescription";
 import {
+  matchesPrioritySearch,
   NEVER_MOVED,
+  PRIORITY_ADDRESS,
   PRIORITY_COLUMNS,
-  PRIORITY_COLUMNS_BY_ID,
+  type PriorityColumnId,
   type PriorityItem,
 } from "./priorities-model";
 import { priorityPath } from "./priority-routes";
-import { columnDefs } from "./priority-table-model";
 
 export interface PriorityRowActions {
   readonly canWrite: boolean;
@@ -98,7 +101,11 @@ const PHONE_COUNTS = (
     ["waiting", "waiting"],
     ["backlog", "backlog"],
   ] as const
-).map(([column, field]) => ({ column, field, header: PRIORITY_COLUMNS_BY_ID.get(column)?.header }));
+).map(([column, field]) => ({
+  column,
+  field,
+  header: PRIORITY_COLUMNS.find(({ id }) => id === column)?.header,
+}));
 
 function TitleCell({ item }: { item: PriorityItem }) {
   const actions = useRowActions();
@@ -203,41 +210,36 @@ const countCell = (value: number): ReactNode => (
   <span className={`block text-right ${countTone(value)}`}>{value}</span>
 );
 
-export const PRIORITY_COLUMN_DEFS: ColumnDef<PriorityItem>[] = columnDefs<PriorityItem>(
-  PRIORITY_COLUMNS,
-  {
-    order: {
-      accessorFn: (item) => item.place,
-      cell: ({ row }) => <OrderCell item={row.original} />,
-    },
-    title: {
-      accessorFn: (item) => item.priority.title,
-      cell: ({ row }) => <TitleCell item={row.original} />,
-    },
-    owner: {
-      accessorFn: (item) => item.priority.owner,
-      cell: ({ row }) => <OwnerCell owner={row.original.priority.owner} />,
-    },
-    "in-flight": {
-      accessorFn: (item) => item.inFlight,
-      cell: ({ row }) => countCell(row.original.inFlight),
-    },
-    waiting: {
-      accessorFn: (item) => item.waiting,
-      cell: ({ row }) => countCell(row.original.waiting),
-    },
-    backlog: {
-      accessorFn: (item) => item.backlog,
-      cell: ({ row }) => countCell(row.original.backlog),
-    },
-    closed: {
-      accessorFn: (item) => item.closed,
-      cell: ({ row }) => countCell(row.original.closed),
-    },
-    newest: {
-      accessorFn: (item) => item.newest ?? "",
-      cell: ({ row }) => <NewestEvent at={row.original.newest} />,
-    },
+const PRIORITY_CELLS: Readonly<
+  Record<PriorityColumnId, Pick<DrawnColumn<PriorityItem>, "by" | "cell">>
+> = {
+  order: { by: (item) => item.place, cell: ({ row }) => <OrderCell item={row.original} /> },
+  title: {
+    by: (item) => item.priority.title,
+    cell: ({ row }) => <TitleCell item={row.original} />,
   },
-  PRIORITY_COLUMNS_BY_ID
-);
+  owner: {
+    by: (item) => item.priority.owner,
+    cell: ({ row }) => <OwnerCell owner={row.original.priority.owner} />,
+  },
+  "in-flight": { by: (item) => item.inFlight, cell: ({ row }) => countCell(row.original.inFlight) },
+  waiting: { by: (item) => item.waiting, cell: ({ row }) => countCell(row.original.waiting) },
+  backlog: { by: (item) => item.backlog, cell: ({ row }) => countCell(row.original.backlog) },
+  closed: { by: (item) => item.closed, cell: ({ row }) => countCell(row.original.closed) },
+  newest: {
+    by: (item) => item.newest ?? "",
+    cell: ({ row }) => <NewestEvent at={row.original.newest} />,
+  },
+};
+
+export const PRIORITIES = listTable<PriorityItem>({
+  address: PRIORITY_ADDRESS,
+  allRows: ALL_ROWS,
+  columns: PRIORITY_COLUMNS.map((column) => ({ ...column, ...PRIORITY_CELLS[column.id] })),
+  fills: "title",
+  getRowId: (item) => item.priority.id,
+  id: "priorities",
+  many: "priorities",
+  matches: matchesPrioritySearch,
+  one: "priority",
+});

@@ -5,6 +5,7 @@ import { createIssue, createProject, patchIssue } from "./api";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { detailsClose, gotoIssue, marginShell, openDetails, phase } from "./issue-page";
 import { detailsRow } from "./issue-page-h";
+import { showWholeHistory } from "./issue-page-m";
 import { pressChord } from "./keyboard";
 import { expect, type Page, test } from "./test";
 
@@ -69,6 +70,7 @@ test("tester probe a deferred History chord leaves focus on the body after a liv
     async (page, seeded) => {
       await gotoIssue(page, `/issues/${seeded.key}`);
       await openDetails(page);
+      await showWholeHistory(page);
       const history = marginShell(page).getByTestId("issue-history");
       await expect(history).toBeVisible();
       const parent = detailsRow(page, "Parent").getByRole("link", {

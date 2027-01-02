@@ -7,8 +7,8 @@ import { CONTROL_LABELS } from "../web/src/features/issue-page/page-words";
 import { PROPERTY_LABELS } from "../web/src/features/issue-page/property-labels";
 import { createIssue, createProject, getIssue } from "./api";
 import { issueDetailsRow, openIssueDetails } from "./issue-details";
-import { gotoIssue, openDetails, openMenu, phase } from "./issue-page";
-import { addControl, detailsRow } from "./issue-page-h";
+import { gotoIssue, openDetails, phase } from "./issue-page";
+import { detailsRow } from "./issue-page-h";
 import { expect, type Page, type Response, test } from "./test";
 import { type ApiRequests, watchApiRequests } from "./traffic";
 import { asUser } from "./users";
@@ -128,11 +128,9 @@ test("the new issue page sets, changes and clears the due date in its Details ro
     const row = detailsRow(page, PROPERTY_LABELS.due_date);
     await expect(row).toHaveCount(1);
     await expect(
-      row
-        .locator("xpath=following-sibling::div[1]")
-        .locator(":scope > div:first-child > span[data-page-chrome]"),
-      "Details does not draw Due date directly before Blocked by"
-    ).toHaveText(PROPERTY_LABELS.blocked_by);
+      row.locator("xpath=following-sibling::div[1]").locator(":scope > dt"),
+      "Details does not draw Due date directly before Checklist"
+    ).toHaveText(PROPERTY_LABELS.tasks);
     const box = row.getByLabel(`Due date of ${key}`, { exact: true });
     const none = row.getByRole("button", { exact: true, name: `None, Due date of ${key}` });
     const dayText = (day: string) =>
@@ -238,44 +236,5 @@ test("the new issue page says DUE_DATE_INPUT in its own words and keeps its day"
     await expect(row.getByRole("button", { name: CONTROL_LABELS.retry })).toHaveCount(0);
     await expect(day).toHaveText(DAY);
     expect((await getIssue(key)).due_date).toBe(DAY);
-  });
-});
-
-// SLOW(>=2s): the menu is opened twice, around a write answered by the server and read back.
-test("Add on the new issue page lists Due date and opens its box", async ({ browser }) => {
-  await phase(browser, seedIssue(null), async (page, key) => {
-    await gotoIssue(page, `/issues/${key}/conversation`);
-    await openDetails(page);
-    const row = detailsRow(page, PROPERTY_LABELS.due_date);
-    const box = row.getByLabel(`Due date of ${key}`, { exact: true });
-    const entry = openMenu(page).getByRole("menuitem", {
-      exact: true,
-      name: PROPERTY_LABELS.due_date,
-    });
-    const parentEntry = openMenu(page).getByRole("menuitem", {
-      exact: true,
-      name: PROPERTY_LABELS.parent,
-    });
-    await expect(box, "the row draws its box before Add opens it").toHaveCount(0);
-
-    await addControl(page).click();
-    await expect(parentEntry).toBeVisible();
-    await expect(entry, "Add does not list Due date for an issue without one").toHaveCount(1);
-    await entry.click();
-    await expect(box, "Due date in Add opened no box").toBeFocused();
-    await expect(box).toHaveValue("");
-
-    const written = nextWrite(page, key);
-    await box.fill(DAY);
-    await box.press("Enter");
-    await expectTaken(written, { due_date: DAY });
-    expect((await getIssue(key)).due_date).toBe(DAY);
-    await expect(
-      row.getByRole("button", { exact: true, name: `${DAY}, Due date of ${key}` })
-    ).toHaveText(DAY);
-
-    await addControl(page).click();
-    await expect(parentEntry).toBeVisible();
-    await expect(entry, "Add lists Due date for an issue that has one").toHaveCount(0);
   });
 });

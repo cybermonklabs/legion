@@ -497,6 +497,22 @@ test("below 640 px Filter, the display menu, More and the main action show their
   }
 });
 
+test("the line after the switch parts it from a filter or a chip, and goes where neither follows", () => {
+  const restore = layOutBar({ width: 1280 });
+  const view = render(<Bar />);
+  const lines = () => row().querySelectorAll("[data-bar-divider]").length;
+  try {
+    expect(lines()).toBe(1);
+    view.rerender(<Bar trigger={undefined} />);
+    expect(lines()).toBe(1);
+    view.rerender(<Bar chips={[]} trigger={undefined} />);
+    expect(lines()).toBe(0);
+  } finally {
+    view.unmount();
+    restore();
+  }
+});
+
 test("below 640 px a part of the switch given a short label draws it, and keeps its name", () => {
   const sizes = installResizeObserver();
   const bar = { width: 1280 };

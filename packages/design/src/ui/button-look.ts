@@ -7,7 +7,9 @@ export type StandardButtonVariant =
   | "success-outline"
   | "danger-outline";
 
-export type SharedLook = StandardButtonVariant | "plain";
+export type BareButtonVariant = "plain" | "row";
+
+export type SharedLook = StandardButtonVariant | BareButtonVariant;
 
 const VARIANT: Readonly<Record<StandardButtonVariant, string>> = {
   primary: "border-transparent bg-primary text-on-primary",
@@ -23,19 +25,26 @@ const BASE = `${CONTROL_TARGET} inline-flex shrink-0 cursor-pointer select-none 
 
 const BARE = `${CONTROL_FACE} bg-transparent px-2 not-aria-disabled:hover:bg-surface-hover`;
 
+const BARE_INK: Readonly<Record<BareButtonVariant, string>> = {
+  plain: "text-text",
+  row: "text-text-muted group-hover:text-text group-focus-within:text-text any-pointer-coarse:min-w-11",
+};
+
 export const CARD_HEAD_LOOK =
   "inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-2 text-sm font-medium pointer-coarse:h-9";
 
 export const HELD =
   "aria-disabled:not-data-palette:opacity-60 aria-disabled:data-palette:text-text-disabled";
 
-export const COMPACT_SECONDARY = `${CONTROL_TARGET} inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent ${HELD}`;
+export const COMPACT_SECONDARY = `${CONTROL_TARGET} any-pointer-coarse:before:box-content any-pointer-coarse:before:border any-pointer-coarse:before:border-transparent inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent ${HELD}`;
 
 export function hasSharedLook(variant: string): variant is SharedLook {
-  return variant === "plain" || variant in VARIANT;
+  return variant in BARE_INK || variant in VARIANT;
 }
 
 export const HEADING_LOOK = `${BASE} ${BARE} max-w-full text-left text-xs text-text-muted`;
+
+export const PROPERTY_HEADING_LOOK = `${BASE} ${CONTROL_FACE} max-w-full bg-transparent text-left text-xs text-text`;
 
 export const LINK_ROW_LOOK = `${CONTROL_TARGET} flex! min-h-9! min-w-0 flex-auto flex-wrap items-center gap-x-2 rounded-md px-2 py-1 text-sm text-text md:min-h-7! hover:bg-surface-hover focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus aria-[current=page]:bg-surface-hover aria-[current=page]:text-accent forced-colors:aria-[current=page]:underline`;
 
@@ -57,7 +66,9 @@ export function buttonLook(
   fill: boolean = false,
   size?: "compact"
 ): string {
-  if (variant === "plain") return `${BASE} whitespace-nowrap text-sm ${BARE} text-text`;
+  if (variant === "plain" || variant === "row") {
+    return `${BASE} whitespace-nowrap text-sm ${BARE} ${BARE_INK[variant]}`;
+  }
   const [sides, letters] = size === "compact" ? ["px-2", "text-xs"] : ["px-3", "text-sm"];
   const words = `${BASE} whitespace-nowrap ${letters}`;
   const face = square ? (fill ? "size-full" : CONTROL_SQUARE) : `${CONTROL_FACE} ${sides}`;

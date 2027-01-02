@@ -2,6 +2,7 @@ import type { Actor, IssueSummary, UpdateIssueInput } from "@legion/contracts";
 import { rankItem, rankings } from "@tanstack/match-sorter-utils";
 import type { ColumnFiltersState, SortingState } from "@tanstack/react-table";
 import { carriesEveryLabel } from "../../components/list/label-match";
+import { PAGE_SIZES_AND_ALL } from "../../components/page-sizes";
 import type { LayoutColumns } from "../../components/table-layout";
 import { inWindow, readWindow } from "../../lib/closed-window";
 import {
@@ -29,8 +30,6 @@ export const ISSUE_GROUP_ATTRIBUTE = "data-issue-group";
 export const ISSUE_LINK_ATTRIBUTE = "data-issue-link";
 
 export const AGES = ["Today", "This week", "This month", "Older"] as const;
-export const ALL_ROWS = Number.MAX_SAFE_INTEGER;
-export const PAGE_SIZES = [25, 50, 100, 250, ALL_ROWS];
 export const runningIssueStatuses: readonly IssueStatus[] = [
   "in_progress",
   "testing",
@@ -557,7 +556,7 @@ export function readUrl(
     filters,
     search: start === undefined ? (params.get(key("q")) ?? "") : "",
     page: Number.isSafeInteger(page) && page > 0 ? page - 1 : 0,
-    pageSize: PAGE_SIZES.includes(size) ? size : defaultView.pageSize,
+    pageSize: PAGE_SIZES_AND_ALL.includes(size) ? size : defaultView.pageSize,
     selection: start === undefined ? readSelection(params) : null,
   };
 }

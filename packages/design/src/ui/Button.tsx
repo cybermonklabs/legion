@@ -1,5 +1,6 @@
 import { type ComponentPropsWithRef, type ReactNode, useId } from "react";
 import {
+  type BareButtonVariant,
   buttonControlLook,
   buttonLook,
   COMPACT_SECONDARY,
@@ -120,7 +121,7 @@ type PressButtonProps = Omit<PressProps, "type"> & { readonly children: ReactNod
         readonly type?: "button" | "submit";
       } & (
         | { readonly variant?: StandardButtonVariant; readonly size?: "compact" }
-        | { readonly variant: "plain" | OwnLookVariant; readonly size?: never }
+        | { readonly variant: BareButtonVariant | OwnLookVariant; readonly size?: never }
       ))
     | {
         readonly square: false;
@@ -255,7 +256,7 @@ export type ButtonProps = PressProps &
     | {
         readonly children: string;
         readonly count?: ButtonCount;
-        readonly variant: "plain";
+        readonly variant: BareButtonVariant;
         readonly size?: never;
         readonly icon?: IconName;
         readonly wrap?: boolean;

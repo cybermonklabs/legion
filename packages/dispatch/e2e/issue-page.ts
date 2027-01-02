@@ -13,7 +13,7 @@ import {
   PRESET_NAMES,
   type Preset,
 } from "../web/src/features/issue-page/page-words";
-import { withIssuePage } from "./issue-page-option";
+import { openDetailsDrawer, withDetailsShut, withIssuePage } from "./issue-page-option";
 import { resetDatabase } from "./reset";
 import { asUser } from "./users";
 
@@ -28,7 +28,8 @@ const phasedRows = new WeakSet<TestInfo>();
 export async function phase<T>(
   browser: Browser,
   seed: () => Promise<T>,
-  body: (page: Page, seeded: T) => Promise<void>
+  body: (page: Page, seeded: T) => Promise<void>,
+  options: { readonly details?: "shut" } = {}
 ): Promise<void> {
   const row = test.info();
   if (phasedRows.has(row)) {
@@ -39,6 +40,7 @@ export async function phase<T>(
   const context = await asUser(browser, "alice");
   try {
     await withIssuePage(context, "alice");
+    if (options.details === "shut") await withDetailsShut(context, "alice");
     const page = await context.newPage();
     await page.setViewportSize(DESKTOP);
     await body(page, seeded);
@@ -134,9 +136,7 @@ export function detailsClose(page: Page): Locator {
 }
 
 export async function openDetails(page: Page): Promise<void> {
-  if (await marginShell(page).isVisible()) return;
-  await page.keyboard.press("Shift+M");
-  await expect(marginShell(page), "Shift+M did not open Details").toBeVisible();
+  await openDetailsDrawer(page);
 }
 
 export async function closeDetails(page: Page): Promise<void> {

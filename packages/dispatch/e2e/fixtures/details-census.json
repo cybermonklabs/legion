@@ -1,0 +1,417 @@
+[
+  {
+    "id": "status",
+    "label": "Status",
+    "pages": ["new"],
+    "controls": true,
+    "place": {
+      "kind": "head",
+      "name": "Status"
+    },
+    "row": "Escape closes the head's Status and Priority lists and the drawer's Assignee list, gives the focus back to each opener and leaves the drawer open"
+  },
+  {
+    "id": "priority",
+    "label": "Priority",
+    "pages": ["new"],
+    "controls": true,
+    "place": {
+      "kind": "head",
+      "name": "Priority of {key}"
+    },
+    "row": "Escape closes the head's Status and Priority lists and the drawer's Assignee list, gives the focus back to each opener and leaves the drawer open"
+  },
+  {
+    "id": "assignee",
+    "label": "Assignee",
+    "pages": ["new"],
+    "controls": true,
+    "place": {
+      "kind": "group",
+      "group": "people",
+      "row": "Assignee"
+    },
+    "row": "each drawer control writes and the server holds what it wrote",
+    "value": "alice"
+  },
+  {
+    "id": "claim",
+    "label": "Claimed by",
+    "pages": ["new"],
+    "controls": true,
+    "place": {
+      "kind": "group",
+      "group": "people",
+      "row": "Claimed by"
+    },
+    "row": "each drawer control writes and the server holds what it wrote",
+    "value": "{claimTitle}"
+  },
+  {
+    "id": "route",
+    "label": "Messages go to",
+    "pages": ["today", "new"],
+    "controls": true,
+    "place": {
+      "kind": "group",
+      "group": "people",
+      "row": "Messages go to"
+    },
+    "row": "each drawer control writes and the server holds what it wrote",
+    "was": "Message route"
+  },
+  {
+    "id": "subscribers",
+    "label": "Subscribers",
+    "pages": ["today", "new"],
+    "controls": true,
+    "place": {
+      "kind": "menu",
+      "name": "Agents following"
+    },
+    "row": "a failed read and a failed unsubscribe each draw their own line with their own Retry, and each Retry does its act again"
+  },
+  {
+    "id": "collaborators",
+    "label": "Collaborators",
+    "pages": ["new"],
+    "controls": true,
+    "place": {
+      "kind": "group",
+      "group": "people",
+      "row": "Collaborators"
+    },
+    "row": "every control, value and link of both pages' old Details reads in its place"
+  },
+  {
+    "id": "labels",
+    "label": "Labels",
+    "pages": ["new"],
+    "controls": true,
+    "place": {
+      "kind": "group",
+      "group": "labels",
+      "row": "Labels"
+    },
+    "row": "each drawer control writes and the server holds what it wrote",
+    "value": "api"
+  },
+  {
+    "id": "advances",
+    "label": "Advances",
+    "pages": ["today", "new"],
+    "controls": true,
+    "place": {
+      "kind": "group",
+      "group": "where",
+      "row": "Advances"
+    },
+    "row": "every control, value and link of both pages' old Details reads in its place"
+  },
+  {
+    "id": "parent",
+    "label": "Parent",
+    "pages": ["today", "new"],
+    "controls": true,
+    "place": {
+      "kind": "group",
+      "group": "where",
+      "row": "Parent"
+    },
+    "row": "each drawer control writes and the server holds what it wrote",
+    "value": "{parent}"
+  },
+  {
+    "id": "due-date",
+    "label": "Due date",
+    "pages": ["today", "new"],
+    "controls": true,
+    "place": {
+      "kind": "group",
+      "group": "where",
+      "row": "Due date"
+    },
+    "row": "each drawer control writes and the server holds what it wrote",
+    "value": "2026-12-31"
+  },
+  {
+    "id": "checklist",
+    "label": "Checklist",
+    "pages": ["new"],
+    "controls": false,
+    "place": {
+      "kind": "group",
+      "group": "where",
+      "row": "Checklist"
+    },
+    "row": "every control, value and link of both pages' old Details reads in its place",
+    "value": "1/2"
+  },
+  {
+    "id": "blocked-by",
+    "label": "Blocked by",
+    "pages": ["new"],
+    "controls": true,
+    "place": {
+      "kind": "group",
+      "group": "where",
+      "row": "Blocked by"
+    },
+    "row": "through Blocked by's one editor a third blocker is added and one removed, and a key with no issue is refused with the typed keys kept",
+    "value": "{blocker}"
+  },
+  {
+    "id": "blocks",
+    "label": "Blocks",
+    "pages": ["new"],
+    "controls": true,
+    "place": {
+      "kind": "group",
+      "group": "where",
+      "row": "Blocks"
+    },
+    "row": "Blocked by and Blocks draw each issue as a link named by its key, after its status as an image named by the status word, with its whole title, and Blocked by keeps one editor control",
+    "value": "{blocked}"
+  },
+  {
+    "id": "approval",
+    "label": "Approval",
+    "pages": ["new"],
+    "controls": true,
+    "place": {
+      "kind": "group",
+      "group": "review",
+      "row": "Approval"
+    },
+    "row": "the Review group keeps Approve and Request changes in each approval state, and its chip names the state"
+  },
+  {
+    "id": "pull-request",
+    "label": "Pull requests",
+    "pages": ["today", "new"],
+    "controls": true,
+    "place": {
+      "kind": "group",
+      "group": "code",
+      "row": "Pull requests"
+    },
+    "row": "every control, value and link of both pages' old Details reads in its place",
+    "value": "41",
+    "was": "Pull requests"
+  },
+  {
+    "id": "links",
+    "label": "Links",
+    "pages": ["today", "new"],
+    "controls": true,
+    "place": {
+      "kind": "group",
+      "group": "code",
+      "row": "Links"
+    },
+    "row": "every control, value and link of both pages' old Details reads in its place",
+    "value": "example.com/drawer-notes"
+  },
+  {
+    "id": "repository",
+    "label": "Repository",
+    "pages": ["today", "new"],
+    "controls": true,
+    "place": {
+      "kind": "group",
+      "group": "code",
+      "row": "Repository"
+    },
+    "row": "each drawer control writes and the server holds what it wrote"
+  },
+  {
+    "id": "components",
+    "label": "Components",
+    "pages": ["today", "new"],
+    "controls": false,
+    "place": {
+      "kind": "group",
+      "group": "code",
+      "row": "Components"
+    },
+    "row": "every control, value and link of both pages' old Details reads in its place"
+  },
+  {
+    "id": "files",
+    "label": "Files and documents",
+    "pages": ["new"],
+    "controls": true,
+    "place": {
+      "kind": "group",
+      "group": "code",
+      "row": "Files and documents"
+    },
+    "row": "every control, value and link of both pages' old Details reads in its place",
+    "value": "2"
+  },
+  {
+    "id": "opened-by",
+    "label": "Opened by",
+    "pages": ["today", "new"],
+    "controls": false,
+    "place": {
+      "kind": "group",
+      "group": "about",
+      "row": "Opened by"
+    },
+    "row": "About gives Opened by with its time",
+    "value": "{openerTitle}"
+  },
+  {
+    "id": "referenced-by",
+    "label": "Referenced by",
+    "pages": ["today", "new"],
+    "controls": true,
+    "place": {
+      "kind": "foot",
+      "testid": "issue-foot-references"
+    },
+    "row": "every control, value and link of both pages' old Details reads in its place"
+  },
+  {
+    "id": "focused-row",
+    "label": "The row you are on",
+    "pages": ["new"],
+    "controls": false,
+    "place": {
+      "kind": "drawer",
+      "testid": "focused-node-facts"
+    },
+    "row": "the drawer draws The row you are on once and no heading twice"
+  },
+  {
+    "id": "pinned",
+    "label": "Pinned",
+    "pages": ["new"],
+    "controls": false,
+    "place": {
+      "kind": "drawer",
+      "testid": "issue-pins"
+    },
+    "row": "the drawer draws The row you are on once and no heading twice"
+  },
+  {
+    "id": "history",
+    "label": "History",
+    "pages": ["new"],
+    "controls": true,
+    "place": {
+      "kind": "drawer",
+      "testid": "issue-history-newest"
+    },
+    "row": "every control, value and link of both pages' old Details reads in its place"
+  },
+  {
+    "id": "add-menu-parent",
+    "label": "Add: Parent",
+    "pages": ["new"],
+    "controls": true,
+    "place": {
+      "kind": "group",
+      "group": "where",
+      "row": "Parent"
+    },
+    "row": "each drawer control writes and the server holds what it wrote"
+  },
+  {
+    "id": "add-menu-assignee",
+    "label": "Add: Assignee",
+    "pages": ["new"],
+    "controls": true,
+    "place": {
+      "kind": "group",
+      "group": "people",
+      "row": "Assignee"
+    },
+    "row": "each drawer control writes and the server holds what it wrote"
+  },
+  {
+    "id": "add-menu-labels",
+    "label": "Add: Labels",
+    "pages": ["new"],
+    "controls": true,
+    "place": {
+      "kind": "group",
+      "group": "labels",
+      "row": "Labels"
+    },
+    "row": "each drawer control writes and the server holds what it wrote"
+  },
+  {
+    "id": "add-menu-route",
+    "label": "Add: Messages go to",
+    "pages": ["new"],
+    "controls": true,
+    "place": {
+      "kind": "group",
+      "group": "people",
+      "row": "Messages go to"
+    },
+    "row": "each drawer control writes and the server holds what it wrote"
+  },
+  {
+    "id": "add-menu-due-date",
+    "label": "Add: Due date",
+    "pages": ["new"],
+    "controls": true,
+    "place": {
+      "kind": "group",
+      "group": "where",
+      "row": "Due date"
+    },
+    "row": "each drawer control writes and the server holds what it wrote"
+  },
+  {
+    "id": "add-menu-blocked-by",
+    "label": "Add: Blocked by",
+    "pages": ["new"],
+    "controls": true,
+    "place": {
+      "kind": "group",
+      "group": "where",
+      "row": "Blocked by"
+    },
+    "row": "through Blocked by's one editor a third blocker is added and one removed, and a key with no issue is refused with the typed keys kept"
+  },
+  {
+    "id": "add-menu-repository",
+    "label": "Add: Repository",
+    "pages": ["new"],
+    "controls": true,
+    "place": {
+      "kind": "group",
+      "group": "code",
+      "row": "Repository"
+    },
+    "row": "each drawer control writes and the server holds what it wrote"
+  },
+  {
+    "id": "add-menu-components",
+    "label": "Add: Components",
+    "pages": ["new"],
+    "controls": false,
+    "place": {
+      "kind": "group",
+      "group": "code",
+      "row": "Components"
+    },
+    "row": "every control, value and link of both pages' old Details reads in its place"
+  },
+  {
+    "id": "add-menu-advances",
+    "label": "Add: Advances",
+    "pages": ["new"],
+    "controls": true,
+    "place": {
+      "kind": "group",
+      "group": "where",
+      "row": "Advances"
+    },
+    "row": "every control, value and link of both pages' old Details reads in its place"
+  }
+]

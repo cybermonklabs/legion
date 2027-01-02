@@ -48,7 +48,7 @@ import {
 import { asPlanner } from "./issue-page-h";
 import { focusBranchControl } from "./issue-page-j";
 import { composer, composerField, composerKind } from "./issue-page-l";
-import { focusedRowFacts } from "./issue-page-m";
+import { focusedRowFacts, showWholeHistory } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { issueHeader } from "./issue-page-p";
 import {
@@ -272,6 +272,7 @@ test("on a touch screen the issue page's small controls hold a 44 px press squar
       await expectPickTint(at, face);
 
       if (phone) await outlineControl(page).tap();
+      else await closeDetails(page);
       const branch = focusBranchControl(phone ? outlineSheet(page) : contentsPane(page));
       await expectSharedSquare(
         branch,
@@ -636,6 +637,7 @@ test("on a touch screen each Retry of the failed reads that stand under each oth
     await gotoIssue(page, presetPath(key, "conversation"));
     await expectIssuePageDrawn(page);
     await openDetails(page);
+    await showWholeHistory(page);
     for (const [where, lines] of [
       ["the outline", issuePage(page).locator("[data-failed-read]")],
       ["History", page.getByTestId("issue-history")],
@@ -669,14 +671,15 @@ test("on a touch screen the controls of Details' parent, claim, route and commen
   });
   await touchPage(browser, async (page) => {
     await gotoIssue(page, presetPath(child.key, "conversation"));
+    await expectOpeningLanded(page);
     await openDetails(page);
     const details = marginShell(page);
     const control = (name: string) => details.getByRole("button", { exact: true, name });
     const edit = await control(CONTROL_LABELS.edit_parent).boundingBox();
     const key = await details.getByRole("link", { exact: true, name: parent.key }).boundingBox();
     expect(
-      (key?.y ?? 0) - ((edit?.y ?? 0) + (edit?.height ?? 0)),
-      "the parent's key does not stand under its Edit"
+      (edit?.y ?? 0) - ((key?.y ?? 0) + (key?.height ?? 0)),
+      "the parent's Edit does not stand under its key"
     ).toBeGreaterThan(0);
     for (const name of [
       CONTROL_LABELS.edit_parent,
@@ -722,6 +725,7 @@ test("on a touch screen Unfollow and Unpin of a question in Details press apart"
   await touchPage(browser, async (page) => {
     await gotoIssue(page, presetPath(key, "conversation"));
     await expectIssuePageDrawn(page);
+    await expectOpeningLanded(page);
     await openDetails(page);
     const facts = await focusedRowFacts(page, ask.id);
     await facts.getByRole("button", { exact: true, name: CONTROL_LABELS.pin }).click();

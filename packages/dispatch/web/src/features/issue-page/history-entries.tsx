@@ -32,7 +32,8 @@ import { WHOLE_TEXT } from "../refs/task-comments";
 import { textSourceOf } from "../refs/text-references";
 import { Identifier, RunAgent, Time } from "../steps/StepsTab";
 import type { ShownState, StepRow } from "../steps/steps-model";
-import { type HandoffFold, HistoryHandoff, NoValue } from "./HistoryHandoff";
+import { NoValue } from "./details-leaves";
+import { type HandoffFold, HistoryHandoff } from "./HistoryHandoff";
 import type { HandoffBodyReads } from "./handoff-band";
 import type {
   HistoryBlock,

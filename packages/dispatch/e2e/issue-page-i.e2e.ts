@@ -102,6 +102,7 @@ import {
   specBlockRef,
 } from "./issue-layout-seed-text";
 import {
+  closeDetails,
   detailsClose,
   filterRow,
   gotoIssue,
@@ -4706,6 +4707,7 @@ test("the keys of a row's editor move its caret and edit inside the node's own b
   const { context, page, seeded } = await openTree(browser);
   try {
     await expectTreeDrawn(page);
+    await closeDetails(page);
     const specSlug = (await getArtifact(seeded.specArtifactId)).slug;
     const statementBlock = requirementBlockId(2);
     const statement = blockNodeId(specSlug, statementBlock);

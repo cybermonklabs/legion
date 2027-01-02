@@ -4,6 +4,7 @@ import { type ReactNode, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../../api/client";
 import { projectArchitectureSourcesQuery } from "../../api/queries";
+import { useFailedRead } from "../../api/query-client";
 import { CappedGroup } from "../../components/CappedGroup";
 import { QueryError } from "../../components/QueryError";
 import {
@@ -31,16 +32,16 @@ import {
 } from "../../theme/shell-classes";
 import { ComponentPicker } from "../architecture/ComponentPicker";
 import { MarkdownBody } from "../refs/MarkdownBody";
-import { buildIssuePath } from "../refs/page-routes";
+import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { WHOLE_TEXT } from "../refs/task-comments";
-import { ARCHITECTURE_SOURCES_HEADING_ID } from "../settings/ArchitectureSourcesSection";
 import { useDetailsRefusal } from "./HeaderDetails";
 import { useIssueComponents } from "./useIssueComponents";
 
 export const SOURCES_LOADING = "Loading architecture sources…";
 export const NO_SOURCE = "This project has no architecture source to take components from.";
 export const ADD_SOURCE = "Add one in Settings";
-export const ADD_SOURCE_PATH = `/settings#${ARCHITECTURE_SOURCES_HEADING_ID}`;
+export const addSourcePath = (project: string): string =>
+  buildProjectPath({ kind: "settings", project });
 
 function editsOwnSet(components: Pick<IssueComponents, "inherited_from" | "mode">): boolean {
   return components.mode === "explicit" && components.inherited_from === null;
@@ -74,17 +75,31 @@ export function componentChipIds(
 
 export const COMPONENT_CHIP = "[data-component-chip]";
 
+export type ComponentSources =
+  | { readonly state: "none" }
+  | {
+      readonly error: unknown;
+      readonly failure: number;
+      readonly retry: () => void;
+      readonly retrying: boolean;
+      readonly state: "failed";
+    };
+
 export function IssueComponentsLine({
+  children: saySources,
   inRow = false,
   issue,
   limit,
+  onAdd,
 }: {
+  children?: (sources: ComponentSources) => ReactNode;
   inRow?: boolean;
   issue: Pick<
     IssueDetails,
     "components" | "components_reason_tree" | "key" | "project" | "status" | "title"
   >;
   limit?: number;
+  onAdd?: (count: number) => void;
 }): ReactNode {
   const tooltips = useTooltips();
   const page = usePageWords();
@@ -92,8 +107,11 @@ export function IssueComponentsLine({
   const { components } = issue;
   const drawnChips =
     limit === undefined ? undefined : new Set(componentChipIds(components).slice(0, limit));
-  const sources = useQuery(projectArchitectureSourcesQuery(issue.project));
+  const sourcesQuery = projectArchitectureSourcesQuery(issue.project);
+  const sources = useQuery(sourcesQuery);
+  const failedSources = useFailedRead(sourcesQuery.queryKey);
   const [pickerOpen, setPickerOpen] = useState(false);
+  const chosen = editsOwnSet(components) ? (components.ids ?? []) : [];
   const namesComponents = components.mode === "explicit" && (components.ids ?? []).length > 0;
   const tree = useQuery({
     queryKey: ["architecture", issue.project],
@@ -199,7 +217,21 @@ export function IssueComponentsLine({
         chips
       )}
       {inheritedFrom}
-      {}
+      {page === null || saySources === undefined
+        ? null
+        : sources.data === undefined
+          ? failedSources === undefined
+            ? null
+            : saySources({
+                error: failedSources.error,
+                failure: sources.errorUpdateCount,
+                retry: () => void sources.refetch({ cancelRefetch: false }),
+                retrying: sources.isFetching,
+                state: "failed",
+              })
+          : sources.data.length === 0
+            ? saySources({ state: "none" })
+            : null}
       {page !== null ? null : sources.isPending ? (
         <span className={`${part} text-xs ${quiet}`} role="status">
           {SOURCES_LOADING}
@@ -216,7 +248,7 @@ export function IssueComponentsLine({
           {NO_SOURCE}{" "}
           <Link
             className={`dispatch-inline-link underline ${linkText} ${linkHoverText}`}
-            to={ADD_SOURCE_PATH}
+            to={addSourcePath(issue.project)}
           >
             {ADD_SOURCE}
           </Link>
@@ -228,11 +260,12 @@ export function IssueComponentsLine({
           error={tree.error === null ? null : tree.error.message}
           loading={tree.data === undefined && tree.error === null}
           onOpenChange={setPickerOpen}
-          onSave={(ids) =>
-            void write.submit(ids.length === 0 ? { mode: "inherit" } : { ids, mode: "explicit" })
-          }
+          onSave={(ids) => {
+            if (ids.some((id) => !chosen.includes(id))) onAdd?.(ids.length);
+            void write.submit(ids.length === 0 ? { mode: "inherit" } : { ids, mode: "explicit" });
+          }}
           saving={write.pending}
-          selected={editsOwnSet(components) ? (components.ids ?? []) : []}
+          selected={chosen}
           triggerAriaLabel={componentsControlName(
             issue.key,
             page === null ? null : { components, saving: write.pending, words: page }

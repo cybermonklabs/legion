@@ -1,16 +1,5 @@
 import type { IssueDetails, UserState } from "@legion/contracts";
-import { PaletteScope, TextButton } from "@legion/design/ui";
-import {
-  type FocusEvent,
-  memo,
-  type ReactNode,
-  type Ref,
-  useCallback,
-  useContext,
-  useEffect,
-  useRef,
-  useState,
-} from "react";
+import { type ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react";
 import { UNSAFE_NavigationContext, useLocation, useNavigate } from "react-router-dom";
 import { primarySpec } from "../../api/issue-cache";
 import { useDelayedFocus } from "../../components/reader-acts";
@@ -19,34 +8,28 @@ import { PHONE_VIEWPORT_QUERY } from "../../hooks/useDialog";
 import { moveTheBox, nearestScroll, placeInView, whereTheReaderIs } from "../../lib/readers-place";
 import { isPageMainFocus } from "../../lib/roving";
 import { claimBox, overlaps, ownScrollMark, rewatch, watchedIn } from "../../lib/viewport-watch";
-import { pageRowBorder } from "../../theme/classes";
-import { pageInkText } from "../../theme/shell-classes";
 import { stateForIssue } from "../issue/pins";
 import { buildIssuePath, type IssueRoute, parseIssuePath } from "../refs/page-routes";
 import { outlineItemRoute, useAddressFallback, useAddressTarget } from "./address-target";
-import { DETAILS_ROW_ATTRIBUTE, type DetailsRow, useOpenDetailsAt } from "./details-rows";
+import { DETAILS_ROW_ATTRIBUTE, useOpenDetailsAt } from "./details-rows";
 import { FocusedNodeFacts } from "./FocusedNodeFacts";
 import { type FocusedNode, useFocusedNode } from "./focused-node";
 import { useHandoffFold } from "./HistoryHandoff";
+import { HistoryNewest } from "./HistoryNewest";
 import {
   type AddressedHistory,
   type AddressedTurn,
   HISTORY_HEADING_LANDED_EVENT,
 } from "./history-landing";
-import { IssueCollaboratorList } from "./IssueCollaboratorList";
 import { IssueHistory } from "./IssueHistory";
 import { type IssueAddress, issueAddress } from "./issue-address";
 import { LegionBlock, LegionRunsFollower } from "./LegionBlock";
 import { DETAILS_ATTRIBUTE, useMarginDrawer } from "./margin-slot";
 import { useOutlineReads } from "./outline-reads";
-import { authorText, pageChrome } from "./page-structure";
 import { CONTROL_LABELS } from "./page-words";
-import { PROPERTY_LABELS } from "./property-labels";
 import { detailsDialogOpeningFocus, useFollowingReaderActs } from "./reader-acts";
 import { scrollingAncestor } from "./scroll-box";
 import { useFollowing } from "./slots/following";
-import { SubscribersList } from "./subscribers-list";
-import { useIssueSubscribers } from "./useIssueSubscribers";
 
 export interface DetailsMoreProps {
   readonly issue: IssueDetails;
@@ -62,84 +45,6 @@ const FOCUS_FRAMES = 4;
 const COLLABORATORS_ROW = `aside[${DETAILS_ATTRIBUTE}] [${DETAILS_ROW_ATTRIBUTE}="collaborators"]`;
 
 const HISTORY_IN_DETAILS = `aside[${DETAILS_ATTRIBUTE}] ${HISTORY}`;
-
-export function DetailsPeople({ issue }: DetailsMoreProps): ReactNode {
-  const { pathname } = useLocation();
-  const following = useFollowing();
-  const opensCollaborators = parseIssuePath(pathname)?.kind === "collaborators";
-  const collaboratorsFollowing = opensCollaborators ? following : undefined;
-  return <PeopleRows collaboratorsFollowing={collaboratorsFollowing} issue={issue} />;
-}
-
-const PeopleRows = memo(function PeopleRows({
-  collaboratorsFollowing,
-  issue,
-}: {
-  readonly collaboratorsFollowing: string | undefined;
-  readonly issue: IssueDetails;
-}): ReactNode {
-  const subscribers = useIssueSubscribers(issue.key);
-  const [subscribersOpen, setSubscribersOpen] = useState(false);
-  const [collaboratorsOpen, setCollaboratorsOpen] = useState(collaboratorsFollowing !== undefined);
-  useEffect(() => {
-    if (collaboratorsFollowing !== undefined) setCollaboratorsOpen(true);
-  }, [collaboratorsFollowing]);
-  const subscribersControl = useRef<HTMLButtonElement>(null);
-  const collaboratorsControl = useRef<HTMLButtonElement>(null);
-  return (
-    <>
-      <WideRow>
-        <PaletteScope name="page">
-          <span className="flex min-h-9 md:min-h-7">
-            <TextButton
-              aria-expanded={subscribersOpen}
-              onClick={() => setSubscribersOpen((open) => !open)}
-              ref={subscribersControl}
-              wrap
-              {...pageChrome}
-            >
-              <span className="flex items-center gap-2">
-                <span>
-                  {subscribers.counted
-                    ? `${PROPERTY_LABELS.subscribers}:`
-                    : PROPERTY_LABELS.subscribers}
-                </span>
-                {subscribers.counted ? (
-                  <span {...authorText}>{subscribers.rows.length}</span>
-                ) : null}
-              </span>
-            </TextButton>
-          </span>
-        </PaletteScope>
-        <SubscribersList
-          issueKey={issue.key}
-          open={subscribersOpen}
-          opener={subscribersControl}
-          subscribers={subscribers}
-        />
-      </WideRow>
-      <WideRow row="collaborators">
-        <PaletteScope name="page">
-          <span className="flex min-h-9 md:min-h-7">
-            <TextButton
-              aria-expanded={collaboratorsOpen}
-              onClick={() => setCollaboratorsOpen((open) => !open)}
-              ref={collaboratorsControl}
-              {...pageChrome}
-            >
-              {PROPERTY_LABELS.collaborators}
-            </TextButton>
-          </span>
-        </PaletteScope>
-        {collaboratorsOpen ? (
-          <div className="w-full" {...authorText}>
-            <IssueCollaboratorList issueKey={issue.key} owner={collaboratorsControl} />
-          </div>
-        ) : null}
-      </WideRow>
-    </>
-  );
-});
 
 export function DetailsFocusedNode({ issue, state }: DetailsMoreProps): ReactNode {
   const focusedNode = useFocusedNode();
@@ -261,6 +166,15 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
     visitMark.current = { issue: issue.key, seq: lastReadSeq };
   }
   const fold = useHandoffFold(issue.key, handoff);
+  const [shownWhole, setShownWhole] = useState<string | undefined>(undefined);
+  if (opensHistory && shownWhole !== issue.key) setShownWhole(issue.key);
+  const showAll = opensHistory || shownWhole === issue.key;
+  const showWholeHistory = () => {
+    setShownWhole(issue.key);
+    requestAnimationFrame(() =>
+      document.querySelector<HTMLElement>(`${HISTORY_IN_DETAILS} h2`)?.focus()
+    );
+  };
   useKeymap("issue", [
     {
       effect: "moves the reader",
@@ -304,25 +218,25 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
           search={search}
         />
       ) : null}
-      {drawsHistory ? (
+      {drawsHistory && open ? (
         <>
-          {open ? (
-            <>
-              <LegionBlock issueKey={issue.key} />
-              <LegionRunsFollower issueKey={issue.key} />
-            </>
-          ) : null}
-          <IssueHistory
-            activityFollowing={route?.kind === "activity" ? following : undefined}
-            addressed={inHistory}
-            fold={fold}
-            issue={issue}
-            item={item}
-            open={open}
-            state={state}
-            visitMark={visitMark.current?.issue === issue.key ? visitMark.current.seq : lastReadSeq}
-          />
+          <LegionBlock issueKey={issue.key} />
+          <LegionRunsFollower issueKey={issue.key} />
         </>
+      ) : null}
+      {drawsHistory && !showAll ? (
+        <HistoryNewest fold={fold} issue={issue} onShowAll={showWholeHistory} state={state} />
+      ) : drawsHistory ? (
+        <IssueHistory
+          activityFollowing={route?.kind === "activity" ? following : undefined}
+          addressed={inHistory}
+          fold={fold}
+          issue={issue}
+          item={item}
+          open={open}
+          state={state}
+          visitMark={visitMark.current?.issue === issue.key ? visitMark.current.seq : lastReadSeq}
+        />
       ) : null}
     </>
   );
@@ -518,32 +432,4 @@ function holdLandedPlace(target: string, frames: number): () => void {
     frame = requestAnimationFrame(() => findFocus(frames));
   });
   return release;
-}
-
-function WideRow({
-  children,
-  onFocus,
-  ref,
-  row,
-}: {
-  children: ReactNode;
-  onFocus?: (event: FocusEvent<HTMLDivElement>) => void;
-  ref?: Ref<HTMLDivElement>;
-  row?: DetailsRow;
-}): ReactNode {
-  return (
-    // biome-ignore lint/a11y/noStaticElementInteractions: nothing here is made interactive - the handler only notes which of the row's controls the focus is on, so the row needs no role of its own.
-    <div
-      className={`grid min-w-0 grid-cols-1 gap-2 border-b py-2 text-sm ${pageRowBorder}`}
-      onFocus={onFocus}
-      ref={ref}
-      {...(row === undefined ? {} : { [DETAILS_ROW_ATTRIBUTE]: row })}
-    >
-      <div
-        className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 [overflow-wrap:break-word] ${pageInkText}`}
-      >
-        {children}
-      </div>
-    </div>
-  );
 }

@@ -314,6 +314,7 @@ BROWSER_REAL_GROUPS = [
         "specs": [
             "e2e/ask-blocks.e2e.ts",
             "e2e/poll-cut-quiet-tab.e2e.ts",
+            "e2e/project-settings.e2e.ts",
             "e2e/settings.e2e.ts",
         ],
     },
@@ -763,7 +764,7 @@ BROWSER_STUB_GROUPS = [
             "e2e/inbox-approval-layout.stub.e2e.ts",
             "e2e/inbox-drawer.stub.e2e.ts",
             "e2e/layout.stub.e2e.ts",
-            "e2e/project-access.stub.e2e.ts",
+            "e2e/project-settings.stub.e2e.ts",
             "e2e/text-typed-blocks.stub.e2e.ts",
             "e2e/threads-order.stub.e2e.ts",
             "e2e/unknown-directive.stub.e2e.ts",

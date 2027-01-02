@@ -48,6 +48,7 @@ import {
 import { listRow } from "./list/list-row";
 import { WINDOW_OVERSCAN } from "./list/overscan";
 import { Pager, type PagerOptions } from "./Pager";
+import { QueryError, type QueryErrorProps } from "./QueryError";
 import { type FocusRow, type RowKeymap, useRowKeymap } from "./table-keys";
 import { reorder, type TableLayoutModel } from "./table-layout";
 import { ViewportAnchor } from "./ViewportAnchor";
@@ -323,6 +324,7 @@ export interface DataTableProps<Row> {
   readonly label: string;
   readonly scrollTestId: string;
   readonly empty: string;
+  readonly failed?: QueryErrorProps | undefined;
   readonly openFilter: string | undefined;
   readonly onOpenFilterChange: (id: string | undefined) => void;
   readonly filterCounts: ReadonlyMap<string, number>;
@@ -336,6 +338,7 @@ export interface DataTableProps<Row> {
   readonly stackColumns?: readonly string[];
   readonly sortOnlyOnPhone?: string;
   readonly fitRows?: boolean;
+  readonly pageScrolls?: boolean;
   readonly trailingWidth?: number;
   readonly leaving?: (id: string) => boolean;
   readonly unread?: string;
@@ -469,6 +472,7 @@ function headingAtPlace(
 export function DataTable<Row>({
   children,
   empty,
+  failed,
   fillColumn,
   filterCounted,
   filterCounts,
@@ -481,6 +485,7 @@ export function DataTable<Row>({
   onOpenFilterChange,
   openFilter,
   pager,
+  pageScrolls = false,
   renderFilter,
   scrollTestId,
   size = "comfortable",
@@ -550,8 +555,8 @@ export function DataTable<Row>({
           ref: layout.attachBox,
           style: {
             overflowAnchor: "none",
-            height: fitRows ? undefined : layout.boxHeight,
-            maxHeight: fitRows ? layout.boxHeight : undefined,
+            height: fitRows || pageScrolls ? undefined : layout.boxHeight,
+            maxHeight: fitRows && !pageScrolls ? layout.boxHeight : undefined,
             // biome-ignore lint/plugin/literal-style: a measured height, not a gap: a row that the browser or the row keys scroll into view stops below a sticky head of one line, which at the usual text size is 49 px high, or 61 px in a window under 768 px
             scrollPaddingTop: 64,
           },
@@ -624,7 +629,13 @@ export function DataTable<Row>({
           </table>
         </ViewportAnchor>
         {table.getFilteredRowModel().rows.length === 0 ? (
-          <p className={`p-6 text-center text-sm ${textMutedOnCanvas}`}>{empty}</p>
+          failed === undefined ? (
+            <p className={`p-6 text-center text-sm ${textMutedOnCanvas}`}>{empty}</p>
+          ) : (
+            <div className="flex justify-center p-6 text-center">
+              <QueryError {...failed} />
+            </div>
+          )
         ) : null}
       </ListFrame>
 

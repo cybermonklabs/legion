@@ -1,68 +1,17 @@
 import type { PriorityRow } from "@legion/contracts/dispatch-api-v2";
 import { type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import {
-  DataTable,
-  type DataTableNames,
-  type RowNoun,
-  useDataTable,
-} from "../../components/DataTable";
-import { ListGroupRow } from "../../components/list/ListFrame";
-import type { PagerOptions } from "../../components/Pager";
-import { useTableLayout } from "../../components/table-layout";
-import { useTableAddress } from "../../lib/page-address";
-import { ALL_ROWS, PAGE_SIZES } from "../project/issues-table-model";
+import { DataTable } from "../../components/DataTable";
+import { ListTableGroup, useListTable } from "../../components/ListTable";
+import { TableToolbar } from "../../components/TableToolbar";
 import { NOTHING_KEPT, usedOn } from "./field-arrival";
 import { ChangedMeanwhile } from "./InPlaceField";
 import { NewPriorityForm, newPriorityActionIn, useNewPriority } from "./NewPriority";
-import { PRIORITY_COLUMN_DEFS, PriorityRowActionsContext } from "./priorities-columns";
-import {
-  buildPriorityItems,
-  matchesPrioritySearch,
-  PRIORITY_COLUMNS,
-  PRIORITY_COLUMNS_BY_ID,
-  PRIORITY_GROUP_ATTRIBUTE,
-  PRIORITY_LAYOUT,
-  PRIORITY_LINK_ATTRIBUTE,
-  PRIORITY_PHONE_HIDDEN,
-  PRIORITY_ROW_ATTRIBUTE,
-  PRIORITY_SORTING,
-  type PriorityItem,
-  rankMove,
-} from "./priorities-model";
-import { TableToolbar } from "./priority-table-controls";
-import { compareHeadings, facetCounts, headingOf } from "./priority-table-model";
+import { PRIORITIES, PriorityRowActionsContext } from "./priorities-columns";
+import { buildPriorityItems, type PriorityItem, rankMove } from "./priorities-model";
 import { TableBodyRow } from "./priority-table-rows";
-import { priorityTableGrammar } from "./priority-table-view";
 import type { EditedText } from "./priority-write-kinds";
 import { textWriteLabel, usePriorityWrites } from "./priority-writes";
 
-const EMPTY_FACETS: ReadonlyMap<string, number> = new Map();
-const NOUN: RowNoun = {
-  group: { one: "group", many: "groups" },
-  line: { one: "row", many: "rows" },
-  many: "priorities",
-  one: "priority",
-};
-const NAMES: DataTableNames = {
-  groupAttribute: PRIORITY_GROUP_ATTRIBUTE,
-  keymap: {
-    next: { id: "priorities-next", keys: "j", label: "Next priority" },
-    open: { id: "priorities-open", keys: "o", label: "Open priority" },
-    openOnEnter: { id: "priorities-open-enter", keys: "Enter", label: "Open the focused priority" },
-    previous: { id: "priorities-previous", keys: "k", label: "Previous priority" },
-    scope: "project",
-  },
-  linkAttribute: PRIORITY_LINK_ATTRIBUTE,
-  rowAttribute: PRIORITY_ROW_ATTRIBUTE,
-};
-const PAGER: PagerOptions = {
-  allRows: ALL_ROWS,
-  pageSizes: PAGE_SIZES,
-  testId: "priorities-table-pager",
-};
-const LAYOUT_KEY = "dispatch.project-table.priorities";
-const VIEW_PREFIX = "p";
-const VIEW_ADDRESS = priorityTableGrammar(VIEW_PREFIX, PRIORITY_COLUMNS, PRIORITY_SORTING);
 const NONE_DRAWN: readonly string[] = [];
 const ROW_TEXTS: readonly EditedText[] = ["description"];
 
@@ -73,19 +22,8 @@ export function PrioritiesTable({
   onReady: (table: HTMLElement) => void;
   rows: readonly PriorityRow[];
 }): ReactNode {
-  const { params, view, setFilters, setGrouping, setPagination, setSearch, setSorting } =
-    useTableAddress(VIEW_ADDRESS);
-  const stored = useTableLayout(LAYOUT_KEY, PRIORITY_LAYOUT);
-  const { compact } = stored.responsive;
-  const visibility = useMemo(
-    () => (compact ? { ...stored.visibility, ...PRIORITY_PHONE_HIDDEN } : stored.visibility),
-    [compact, stored.visibility]
-  );
-  const layout = { ...stored, visibility };
-  const { attachAbove, boxWidth } = layout;
   const [openId, setOpenId] = useState<string>();
   const [dragging, setDragging] = useState<string>();
-  const [openFilter, setOpenFilter] = useState<string>();
   const section = useRef<HTMLElement>(null);
   useEffect(() => {
     if (section.current !== null) onReady(section.current);
@@ -93,11 +31,17 @@ export function PrioritiesTable({
   const newPriority = useNewPriority({ opener: () => newPriorityActionIn(section.current) });
   const items = useMemo(() => buildPriorityItems(rows), [rows]);
   const order = useMemo(() => items.map((item) => item.priority.id), [items]);
+  const { compact, filterCounts, layout, model, openFilter, setOpenFilter } = useListTable(
+    PRIORITIES,
+    items
+  );
+  const { table } = model;
+  const { grouping, sorting } = table.getState();
   const canReorder =
-    view.grouping.length === 0 &&
-    view.sorting.length === 1 &&
-    view.sorting[0]?.id === "order" &&
-    view.sorting[0]?.desc === false;
+    grouping.length === 0 &&
+    sorting.length === 1 &&
+    sorting[0]?.id === "order" &&
+    sorting[0]?.desc === false;
 
   const onDragEnd = useCallback(() => setDragging(undefined), []);
   const onOpen = useCallback(
@@ -105,35 +49,6 @@ export function PrioritiesTable({
       setOpenId((was) => (was === item.priority.id ? undefined : item.priority.id)),
     []
   );
-  const model = useDataTable<PriorityItem>({
-    rows: items,
-    columns: PRIORITY_COLUMN_DEFS,
-    getRowId: (item) => item.priority.id,
-    layout,
-    names: NAMES,
-    state: {
-      sorting: view.sorting,
-      grouping: view.grouping,
-      columnFilters: view.filters,
-      globalFilter: view.search,
-      pagination: { pageIndex: view.page, pageSize: view.pageSize },
-    },
-    onSortingChange: setSorting,
-    onGroupingChange: setGrouping,
-    onColumnFiltersChange: setFilters,
-    onGlobalFilterChange: setSearch,
-    onPaginationChange: setPagination,
-    viewKey: params.toString(),
-    search: {
-      column: "title",
-      filterFn: (row, _id, search: string) => matchesPrioritySearch(row.original, search),
-    },
-    groupOrder: {
-      compare: (id, a, b) => compareHeadings(PRIORITY_COLUMNS_BY_ID, id, a, b),
-      heading: (id, item) => headingOf(PRIORITY_COLUMNS_BY_ID, id, item),
-    },
-  });
-  const { table } = model;
   const drawnKey = model.displayRows
     .filter(({ row }) => !row.getIsGrouped())
     .map(({ row }) => row.original.priority.id)
@@ -223,28 +138,13 @@ export function PrioritiesTable({
     const mine = keptDescription(id, item.priority.description);
     return mine.length === 0 ? [] : [{ item, mine }];
   });
-  const facets = useMemo(
-    () =>
-      openFilter === undefined
-        ? EMPTY_FACETS
-        : facetCounts(
-            items,
-            PRIORITY_COLUMNS_BY_ID,
-            openFilter,
-            view.filters,
-            view.search,
-            matchesPrioritySearch
-          ),
-    [items, openFilter, view.filters, view.search]
-  );
-  const visibleColumns = table.getVisibleLeafColumns().length;
 
   return (
     <section aria-label="Priorities" className="space-y-3" ref={section}>
-      <div className="space-y-3" ref={attachAbove}>
+      <div className="space-y-3" ref={layout.attachAbove}>
         <TableToolbar
           actions={newPriority.action === undefined ? undefined : [newPriority.action]}
-          compact={compact}
+          columnsMenu={!compact}
           searchLabel="Search priorities"
           table={table}
         />
@@ -269,56 +169,43 @@ export function PrioritiesTable({
       <PriorityRowActionsContext.Provider value={actions}>
         <DataTable
           empty="No priorities match these filters."
-          filterCounts={facets}
+          filterCounts={filterCounts}
           fitRows
           label="Priorities table"
           model={model}
-          noun={NOUN}
-          pager={PAGER}
+          noun={PRIORITIES.noun}
+          pager={PRIORITIES.pager}
           onOpenFilterChange={setOpenFilter}
           openFilter={openFilter}
           scrollTestId="priorities-table-scroll"
           size="compact"
           sortOnlyOnPhone="order"
         >
-          {({ group, index, measure, row }) => {
-            if (row !== undefined) {
-              return (
-                <TableBodyRow
-                  dragging={dragging}
-                  index={index}
-                  measure={measure}
-                  onDrop={(onto) => {
-                    const item = items.find((candidate) => candidate.priority.id === dragging);
-                    setDragging(undefined);
-                    if (item !== undefined) move(item, onto);
-                  }}
-                  label={`${row.original.order} ${row.original.priority.title}`}
-                  row={row}
-                />
-              );
-            }
-            const { continued, row: grouped, shown } = group;
-            const heading = String(grouped.groupingValue ?? "");
-            const leaves = grouped.getLeafRows().filter((leaf) => !leaf.getIsGrouped()).length;
-            const counted = `${leaves} ${leaves === 1 ? NOUN.one : NOUN.many}`;
-            const count = (shown ?? leaves) === leaves ? counted : `${shown} of ${counted}`;
-            return (
-              <ListGroupRow
-                columns={visibleColumns}
-                continued={continued === true}
-                count={count}
-                expanded={grouped.getIsExpanded()}
-                form="table"
+          {({ group, index, measure, row }) =>
+            row === undefined ? (
+              <ListTableGroup
+                columns={table.getVisibleLeafColumns().length}
+                group={group}
                 index={index}
-                label={`${grouped.getIsExpanded() ? "Collapse" : "Expand"} ${heading}, ${count}${continued ? ", continued" : ""}`}
                 measure={measure}
-                onToggle={grouped.getToggleExpandedHandler()}
-                title={heading}
-                width={Math.max(180, boxWidth - 20)}
+                noun={PRIORITIES.noun}
+                width={layout.boxWidth}
               />
-            );
-          }}
+            ) : (
+              <TableBodyRow
+                dragging={dragging}
+                index={index}
+                measure={measure}
+                onDrop={(onto) => {
+                  const item = items.find((candidate) => candidate.priority.id === dragging);
+                  setDragging(undefined);
+                  if (item !== undefined) move(item, onto);
+                }}
+                label={`${row.original.order} ${row.original.priority.title}`}
+                row={row}
+              />
+            )
+          }
         </DataTable>
       </PriorityRowActionsContext.Provider>
     </section>

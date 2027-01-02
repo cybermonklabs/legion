@@ -20,7 +20,7 @@ test("a compact secondary button keeps the narrow-screen target and the shared f
   render(<Button variant="secondary-compact">Stop</Button>);
   const button = screen.getByRole("button", { name: "Stop" });
   expect(button.className).toBe(
-    `${CONTROL_TARGET} inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent aria-disabled:not-data-palette:opacity-60 aria-disabled:data-palette:text-text-disabled`
+    `${CONTROL_TARGET} any-pointer-coarse:before:box-content any-pointer-coarse:before:border any-pointer-coarse:before:border-transparent inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent aria-disabled:not-data-palette:opacity-60 aria-disabled:data-palette:text-text-disabled`
   );
   expect(button.hasAttribute("data-design-focus")).toBe(true);
 });
@@ -327,6 +327,25 @@ test("a plain button, a plain menu trigger and a navigation heading have one loo
       name
     ).toEqual([]);
   }
+});
+
+test("the act of a row has the plain look in quieter ink, which is full in the row under the mouse or with the focus, and is 44 px wide by touch", () => {
+  render(
+    <>
+      <Button variant="plain">Peek</Button>
+      <Button variant="row">Revoke</Button>
+    </>
+  );
+  const words = (name: string) => [...screen.getByRole("button", { name }).classList];
+  const plain = words("Peek");
+  const act = words("Revoke");
+  expect(plain.filter((word) => !act.includes(word))).toEqual(["text-text"]);
+  expect(act.filter((word) => !plain.includes(word))).toEqual([
+    "text-text-muted",
+    "group-hover:text-text",
+    "group-focus-within:text-text",
+    "any-pointer-coarse:min-w-11",
+  ]);
 });
 
 test("a button draws a count after its label, with the number's text, the unit and the marks it is given, and its label as a text of its own", () => {
