@@ -61,10 +61,10 @@ func (r *controllerInboundRig) keepAddressedContact() {
 	deliver := func(name string, send func(*testing.T, string)) bool {
 		marker := prefix + name
 		markers = append(markers, marker)
-		return t.Run(name, func(t *testing.T) {
+		return r.passedStep(name, func() {
 			r.awaitInboundIdle(r.controller)
-			send(t, marker)
-			observer.await(t, controllerInboundTurnWith(marker))
+			send(r.t, marker)
+			observer.await(r.t, controllerInboundTurnWith(marker))
 		})
 	}
 	for _, tc := range []struct {
@@ -90,37 +90,37 @@ func (r *controllerInboundRig) keepAddressedContact() {
 		deliver(tc.name, tc.send)
 	}
 	var probes [2]string
-	staged := t.Run("settle-dispatch-copy-probes", func(t *testing.T) {
-		probes = r.stageDispatchCopyProbes(t, session, agent, prefix)
+	staged := r.passedStep("settle-dispatch-copy-probes", func() {
+		probes = r.stageDispatchCopyProbes(r.t, session, agent, prefix)
 	})
 	directTurn := deliver("dispatch-person-direct", func(t *testing.T, marker string) {
 		r.person.request(t, http.MethodPost, direct,
 			map[string]string{"body": marker, "delivery": "steer"}, http.StatusCreated, nil)
 	})
-	t.Run("no-dispatch-automatic-copies", func(t *testing.T) {
+	r.step("no-dispatch-automatic-copies", func() {
 		if !staged || !directTurn {
-			t.Fatal("silence requires both settled copy probes and a subsequent direct message that starts a turn")
+			r.t.Fatal("silence requires both settled copy probes and a subsequent direct message that starts a turn")
 		}
-		r.checkDispatchCopySilence(t, observer, session, probes[:]...)
+		r.checkDispatchCopySilence(r.t, observer, session, probes[:]...)
 	})
-	t.Run("controller-search-intake", func(t *testing.T) {
+	r.step("controller-search-intake", func() {
 		const path = "/api/v2/settings/new-issue"
 		const label = "from-the-bar"
 		for _, tc := range []struct{ configured, usable string }{
 			{architect, architect},
 			{session, ""},
 		} {
-			r.person.request(t, http.MethodPut, path, map[string]string{
+			r.person.request(r.t, http.MethodPut, path, map[string]string{
 				"label": label, "session": tc.configured,
 			}, http.StatusOK, nil)
 			var settings struct{ Label, Session string }
-			r.person.request(t, http.MethodGet, "/api/v1/settings/new-issue", nil, http.StatusOK, &settings)
+			r.person.request(r.t, http.MethodGet, "/api/v1/settings/new-issue", nil, http.StatusOK, &settings)
 			if settings.Label != label || settings.Session != tc.usable {
-				t.Errorf("search intake configured for %q reads %+v, want label %q and session %q",
+				r.t.Errorf("search intake configured for %q reads %+v, want label %q and session %q",
 					tc.configured, settings, label, tc.usable)
 			}
 		}
-		r.person.request(t, http.MethodDelete, path, nil, http.StatusNoContent, nil)
+		r.person.request(r.t, http.MethodDelete, path, nil, http.StatusNoContent, nil)
 	})
 	r.step("keep-copies-are-not-repeated", func() {
 		const want = 8
@@ -169,6 +169,18 @@ func (r *controllerInboundRig) keepAddressedContact() {
 		}
 		r.t.Logf("%s received exactly %d addressed inputs and started one turn for each", session, want)
 	})
+}
+
+// passedStep runs body as a step of its own (rig.step), which points r.t and the rig's daemon, runtime and
+// NATS helpers at the step's test, so a helper that fails, such as awaitInboundIdle at its timeout, fails
+// the step and not the test around it. It reports whether the step passed, as t.Run does.
+func (r *controllerInboundRig) passedStep(name string, body func()) bool {
+	passed := false
+	r.step(name, func() {
+		body()
+		passed = !r.t.Failed()
+	})
+	return passed
 }
 
 func (r *controllerInboundRig) searchIntakeSendTime() {
