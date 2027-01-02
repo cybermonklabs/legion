@@ -79,5 +79,5 @@
 20270101222820_search_tables_closed.up.sql
 20270101230812_events_delivery_columns_gone.up.sql
 20270101230813_drop_event_delivery_rollout.up.sql
-20270102032358_comments_check_in_report.up.sql
-20270102032359_comments_check_in_report_check_in.up.sql
+20270102042547_comments_check_in_report.up.sql
+20270102042548_comments_check_in_report_check_in.up.sql
