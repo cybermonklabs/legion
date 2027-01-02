@@ -1,3 +1,4 @@
+import type { SessionToolCall, SpanTime, ToolTime } from "@legion/contracts/dispatch-api-v2";
 import { type ReactNode, useId } from "react";
 import { Link } from "react-router-dom";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -10,7 +11,6 @@ import {
   spanWords,
   utcDayClock,
 } from "../activity-strip/design-words";
-import type { SessionToolCall, SpanTime, ToolTime } from "./activity-contract";
 import { workSplit } from "./issue-facts";
 
 const MINUTE = 60_000;

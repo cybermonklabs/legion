@@ -1,24 +1,21 @@
 import type {
-  PageOfIssuePullRequestV2,
-  PageOfIssueRow,
-  StuckLine,
-} from "@legion/contracts/dispatch-api-v2";
-
-import type {
-  ActivityWindow,
   IssueAgent,
   IssueSessions,
+  PageOfIssuePullRequestV2,
+  PageOfIssueRow,
   SessionDetail,
   SessionStep,
   SessionSubagent,
   SessionToolCall,
   SpanBucket,
   SpanTime,
+  StuckLine,
   SubagentBucket,
   SubagentSum,
   TimelineMark,
   ToolTime,
-} from "./activity-contract";
+  Window,
+} from "@legion/contracts/dispatch-api-v2";
 
 export const FIXTURE_ISSUE = "INFRA-9412";
 
@@ -277,13 +274,13 @@ function clipped(run: Run, from: number, to: number, now: number): number {
   return Math.max(0, Math.min(to, now - toAgo * MINUTE) - Math.max(from, now - fromAgo * MINUTE));
 }
 
-function windowEnd(window: ActivityWindow, now: number): number {
+function windowEnd(window: Window, now: number): number {
   return Math.min(Date.parse(window.to), now);
 }
 
 function bucketsOf(
   agent: FixtureAgent,
-  window: ActivityWindow,
+  window: Window,
   bucketMs: number,
   now: number
 ): SpanBucket[] {
@@ -329,7 +326,7 @@ function byTool(agent: FixtureAgent): Record<string, ToolTime> {
 function timeOf(
   agent: FixtureAgent,
   buckets: readonly SpanBucket[],
-  window: ActivityWindow,
+  window: Window,
   now: number
 ): SpanTime {
   const start = Date.parse(window.from);
@@ -352,7 +349,7 @@ function timeOf(
   };
 }
 
-function windowOf(window: ActivityWindow, bucketMs: number) {
+function windowOf(window: Window, bucketMs: number) {
   return {
     bucket_ms: bucketMs,
     buckets: Math.ceil((Date.parse(window.to) - Date.parse(window.from)) / bucketMs),
@@ -360,7 +357,7 @@ function windowOf(window: ActivityWindow, bucketMs: number) {
   };
 }
 
-export function fixtureBucketMs(window: ActivityWindow): number {
+export function fixtureBucketMs(window: Window): number {
   const span = Date.parse(window.to) - Date.parse(window.from);
   return span <= 8 * 60 * MINUTE ? 5 * MINUTE : 60 * MINUTE;
 }
@@ -388,7 +385,7 @@ function lastStep(agent: FixtureAgent, now: number): SessionStep {
 function figures(
   agent: FixtureAgent,
   subagent: boolean,
-  window: ActivityWindow,
+  window: Window,
   now: number
 ): Omit<IssueAgent, "longest_tool_calls" | "subagents"> {
   const start = Date.parse(window.from);
@@ -428,7 +425,7 @@ function figures(
   };
 }
 
-function inWindow(agent: FixtureAgent, window: ActivityWindow, now: number): boolean {
+function inWindow(agent: FixtureAgent, window: Window, now: number): boolean {
   const started = now - agent.startedMin * MINUTE;
   const ended = agent.endedMin === null ? now : now - agent.endedMin * MINUTE;
   return started < Date.parse(window.to) && ended > Date.parse(window.from);
@@ -443,7 +440,7 @@ function addTime(into: { -readonly [K in keyof SpanTime]: SpanTime[K] }, time: S
   into.work_ms += time.work_ms;
 }
 
-function subagentSum(window: ActivityWindow, now: number, parent: string | null): SubagentSum {
+function subagentSum(window: Window, now: number, parent: string | null): SubagentSum {
   const bucketMs = fixtureBucketMs(window);
   const shown = FIXTURE_SUBAGENTS.filter(
     (agent) => agent.parent === parent && inWindow(agent, window, now)
@@ -488,11 +485,7 @@ function subagentSum(window: ActivityWindow, now: number, parent: string | null)
   };
 }
 
-export function fixtureIssueSessions(
-  window: ActivityWindow,
-  now: number,
-  role?: string
-): IssueSessions {
+export function fixtureIssueSessions(window: Window, now: number, role?: string): IssueSessions {
   const bucketMs = fixtureBucketMs(window);
   const items = FIXTURE_AGENTS.filter(
     (agent) => inWindow(agent, window, now) && (role === undefined || agent.role === role)
@@ -526,7 +519,7 @@ function toolCalls(agent: FixtureAgent, now: number): SessionToolCall[] {
     }));
 }
 
-function sessionMarks(agent: FixtureAgent, window: ActivityWindow, now: number): TimelineMark[] {
+function sessionMarks(agent: FixtureAgent, window: Window, now: number): TimelineMark[] {
   const bucketMs = fixtureBucketMs(window);
   const start = Date.parse(window.from);
   const mark = (
@@ -575,7 +568,7 @@ function sessionMarks(agent: FixtureAgent, window: ActivityWindow, now: number):
 
 export function fixtureSessionDetail(
   id: string,
-  window: ActivityWindow,
+  window: Window,
   now: number
 ): SessionDetail | undefined {
   const main = FIXTURE_AGENTS.find((one) => one.id === id);
@@ -596,6 +589,9 @@ export function fixtureSessionDetail(
     ).map((child): SessionSubagent => {
       const shown = figures(child, true, window, now);
       return {
+        active_buckets: shown.activity
+          .filter((bucket) => bucket.active_ms > 0 || bucket.compactions > 0)
+          .map((bucket) => bucket.bucket),
         activity: shown.activity,
         agent_name: child.role,
         compactions: shown.compactions,
@@ -672,7 +668,7 @@ function pullLine(now: number): StuckLine {
   };
 }
 
-export function fixtureStuckPage(window: ActivityWindow, now: number): PageOfIssueRow {
+export function fixtureStuckPage(window: Window, now: number): PageOfIssueRow {
   return {
     items: [
       {
@@ -714,9 +710,15 @@ export function fixtureStuckPage(window: ActivityWindow, now: number): PageOfIss
 export function fixturePulls(): PageOfIssuePullRequestV2 {
   return {
     items: [
-      { number: FIXTURE_PULL.number, repo: FIXTURE_PULL.repo, state: "open" },
-      { number: 22597, repo: FIXTURE_PULL.repo, state: "merged" },
-      { number: 22561, repo: FIXTURE_PULL.repo, state: "closed" },
+      {
+        draft: false,
+        failed_checks: [],
+        number: FIXTURE_PULL.number,
+        repo: FIXTURE_PULL.repo,
+        state: "open",
+      },
+      { draft: false, failed_checks: [], number: 22597, repo: FIXTURE_PULL.repo, state: "merged" },
+      { draft: null, failed_checks: [], number: 22561, repo: FIXTURE_PULL.repo, state: "closed" },
     ],
     limit: 200,
     offset: 0,

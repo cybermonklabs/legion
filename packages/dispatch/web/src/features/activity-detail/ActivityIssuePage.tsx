@@ -1,7 +1,11 @@
-import type { StuckPull } from "@legion/contracts/dispatch-api-v2";
+import type {
+  IssuePullRequestV2,
+  IssueSessions,
+  StuckPull,
+} from "@legion/contracts/dispatch-api-v2";
 import { Button } from "@legion/design/ui";
 import { type ReactNode, useEffect, useMemo } from "react";
-import { useParams } from "react-router-dom";
+import { Link, useParams } from "react-router-dom";
 import { isReadRefusal } from "../../api/client";
 import type { DispatchEvent } from "../../api/types";
 import { focusableIn } from "../../components/focus-place";
@@ -12,9 +16,8 @@ import { useNextPageFocus } from "../../hooks/useNextPageFocus";
 import { safeExternalHref } from "../../lib/external-href";
 import { ActivityChart } from "../activity-strip/ActivityChart";
 import { type DesignTone, TONE_TEXT } from "../activity-strip/design-tone";
-import { agoWords, figureWords, utcDay } from "../activity-strip/design-words";
+import { agoWords, figureWords, utcDay, utcDayClock } from "../activity-strip/design-words";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
-import type { IssueSessions } from "./activity-contract";
 import {
   anyTimeSplit,
   DetailCard,
@@ -26,6 +29,7 @@ import {
   TimeRows,
 } from "./DetailCards";
 import {
+  activityIssueAddress,
   activitySessionAddress,
   type DetailScope,
   projectOfKey,
@@ -56,10 +60,13 @@ function IssueChart({
   readonly issueKey: string;
   readonly scope: DetailScope;
 }): ReactNode {
-  const { bounded, facts, names, now, rule, sessions } = useIssueView(issueKey, scope);
+  const { bounded, facts, names, now, rule, sessions, sessionsData } = useIssueView(
+    issueKey,
+    scope
+  );
   const rows = useMemo(() => {
-    if (sessions.data === undefined) return null;
-    const span = chartSpan(facts, subagentSums(sessions.data), sessions.data, now);
+    if (sessionsData === undefined) return null;
+    const span = chartSpan(facts, subagentSums(sessionsData), sessionsData, now);
     return {
       rows: issueChartRows({
         events: bounded,
@@ -69,14 +76,14 @@ function IssueChart({
         names,
         now,
         scope,
-        sessions: sessions.data,
+        sessions: sessionsData,
         words: (event) => dispatchEventWords(event, issueKey),
       }),
       span,
     };
-  }, [bounded, facts, issueKey, names, now, scope, sessions.data]);
+  }, [bounded, facts, issueKey, names, now, scope, sessionsData]);
   if (sessions.isPending) return <LoadingLine>Loading the agents…</LoadingLine>;
-  if (sessions.isError || rows === null) {
+  if (sessionsData === undefined || rows === null) {
     return (
       <QueryError
         error={sessions.error}
@@ -87,24 +94,35 @@ function IssueChart({
     );
   }
   const tone: DesignTone = rule === null ? "plain" : waitsTone(rule);
-  const unknown = sessions.data.spans_unknown;
+  const unknown = sessionsData.spans_unknown;
   return (
-    <ActivityChart
-      label={CHART_LABEL}
-      rows={rows.rows}
-      window={{
-        amber: tone === "still" || tone === "bad",
-        first: rows.span.first,
-        last: rows.span.last,
-        now,
-      }}
-    >
-      {unknown !== null
-        ? `no agent data: ${unknown.detail}`
-        : facts.length === 0 && rows.rows.length <= 1
-          ? "no agent data in these days"
-          : undefined}
-    </ActivityChart>
+    <>
+      {sessions.isError ? (
+        <QueryError
+          error={sessions.error}
+          message="Could not refresh the agents."
+          onRetry={() => sessions.refetch()}
+          retryLabel="Retry refresh"
+          retrying={sessions.fetchStatus !== "idle"}
+        />
+      ) : null}
+      <ActivityChart
+        label={CHART_LABEL}
+        rows={rows.rows}
+        window={{
+          amber: tone === "still" || tone === "bad",
+          first: rows.span.first,
+          last: rows.span.last,
+          now,
+        }}
+      >
+        {unknown !== null
+          ? `no agent data: ${unknown.detail}`
+          : facts.length === 0 && rows.rows.length <= 1
+            ? "no agent data in these days"
+            : undefined}
+      </ActivityChart>
+    </>
   );
 }
 
@@ -178,12 +196,12 @@ function IssueTimeCard({
   readonly issueKey: string;
   readonly scope: DetailScope;
 }): ReactNode {
-  const { facts, now, sessions } = useIssueView(issueKey, scope);
-  if (sessions.data === undefined) return null;
-  if (sessions.data.spans_unknown !== null) return null;
-  const rows = issueTimeRows(facts, sessions.data, scope, issueKey);
+  const { facts, now, sessionsData } = useIssueView(issueKey, scope);
+  if (sessionsData === undefined) return null;
+  if (sessionsData.spans_unknown !== null) return null;
+  const rows = issueTimeRows(facts, sessionsData, scope, issueKey);
   if (!anyTimeSplit(rows)) return null;
-  const span = chartSpan(facts, subagentSums(sessions.data), sessions.data, now);
+  const span = chartSpan(facts, subagentSums(sessionsData), sessionsData, now);
   return (
     <DetailCard sub={`${utcDay(span.first)} to ${utcDay(now)} · hours`} title="Where the time went">
       <TimeRows max={rowsMax(rows)} rows={rows} />
@@ -226,19 +244,32 @@ const KNOWN_STATES = new Set(["closed", "draft", "merged", "open"]);
 
 const WAIT_WORDS: Readonly<Record<string, string>> = { changes_requested: "changes" };
 
-function pullHold(held: StuckPull | undefined, holdsRead: boolean, now: number): PullView["hold"] {
+function checksHold(pull: IssuePullRequestV2, now: number): PullView["hold"] {
+  const failing = [...pull.failed_checks].sort(
+    (a, b) => (b.at === null ? 0 : Date.parse(b.at)) - (a.at === null ? 0 : Date.parse(a.at))
+  );
+  const [first, ...rest] = failing;
+  if (first === undefined) return null;
+  return {
+    text: `check ${first.name} failed${rest.length > 0 ? ` (and ${figureWords(rest.length)} more)` : ""}${first.at === null ? "" : ` · ${agoWords(now - Date.parse(first.at))} ago`}`,
+    title: failing.map((check) => check.name).join(", "),
+    tone: "bad",
+  };
+}
+
+function pullHold(
+  pull: IssuePullRequestV2,
+  held: StuckPull | undefined,
+  holdsRead: boolean,
+  now: number
+): PullView["hold"] {
+  const checks = checksHold(pull, now);
+  if (checks !== null) return checks;
   if (!holdsRead) return { text: "no record", tone: "muted" };
   if (held === undefined) return null;
   const wait = held.line.waits_on;
-  if (wait.kind === "none") return null;
+  if (wait.kind === "none" || wait.kind === "check") return null;
   const since = wait.since === null ? null : Date.parse(wait.since);
-  if (wait.kind === "check") {
-    return {
-      text: `check ${wait.label} failed${since === null ? "" : ` · ${agoWords(now - since)} ago`}`,
-      title: wait.label,
-      tone: "bad",
-    };
-  }
   const actor = held.line.next_actor.label;
   return {
     text: `waits for ${WAIT_WORDS[wait.kind] ?? wait.kind}${actor === null ? "" : ` ${actor}`}${since === null ? "" : ` · ${agoWords(now - since)}`}`,
@@ -323,12 +354,13 @@ function PullCard({
     .map((pull) => {
       const id = `${pull.repo}#${pull.number}`;
       const held = ownPulls.get(id);
+      const live = pull.state === "open";
       return {
-        hold: LIVE.has(pull.state) ? pullHold(held, holdsRead, now) : null,
+        hold: live ? pullHold(pull, held, holdsRead, now) : null,
         id,
         number: pull.number,
         repo: pull.repo,
-        state: pull.state,
+        state: live && pull.draft === true ? "draft" : pull.state,
         title: held?.title ?? pull.repo,
         url: held?.url ?? `https://github.com/${pull.repo}/pull/${pull.number}`,
       };
@@ -340,6 +372,18 @@ function PullCard({
     rowAttribute: "data-pull",
     stopIn: (row) => focusableIn(row).at(-1),
   });
+  if (scope.pinned) {
+    return (
+      <DetailCard title="Pull requests">
+        <p className="m-0 px-3 pb-2 text-sm text-ink-secondary" data-testid="activity-pulls-pinned">
+          Dispatch keeps no past record of pull requests.{" "}
+          <Link to={activityIssueAddress(issueKey, { ...scope, cut: "", pinned: false })}>
+            See them now
+          </Link>
+        </p>
+      </DetailCard>
+    );
+  }
   if (pulls.isPending) return null;
   if (
     pulls.isError &&
@@ -466,16 +510,10 @@ function IssueEventsCard({
   readonly issueKey: string;
   readonly scope: DetailScope;
 }): ReactNode {
-  const { names, ordered, record, sessions } = useIssueView(issueKey, scope);
+  const { names, ordered, record } = useIssueView(issueKey, scope);
   const entries = useMemo(
-    () =>
-      issueLogEntries(
-        ordered,
-        issueKey,
-        names,
-        sessions.data === undefined ? scope : { ...scope, cut: sessions.data.observed_at }
-      ),
-    [issueKey, names, ordered, scope, sessions.data]
+    () => issueLogEntries(ordered, issueKey, names, scope),
+    [issueKey, names, ordered, scope]
   );
   return (
     <DetailCard sub="newest first" title="What happened">
@@ -507,7 +545,7 @@ function IssueBody({
   readonly issueKey: string;
   readonly scope: DetailScope;
 }): ReactNode {
-  const { issue, refused } = useIssueView(issueKey, scope);
+  const { empty, issue, refused } = useIssueView(issueKey, scope);
   if (refused !== null) {
     return (
       <QueryError
@@ -519,6 +557,17 @@ function IssueBody({
     );
   }
   if (issue.data === undefined) return <IssueHead issueKey={issueKey} scope={scope} />;
+  if (empty) {
+    return (
+      <>
+        <IssueHead issueKey={issueKey} scope={scope} />
+        <p className="text-sm text-ink-muted" data-testid="activity-issue-empty">
+          No agent data: these days start after the page's time, {utcDayClock(scope.cut)} UTC.
+        </p>
+        <IssueEventsCard issueKey={issueKey} scope={scope} />
+      </>
+    );
+  }
   return (
     <>
       <IssueHead issueKey={issueKey} scope={scope} />

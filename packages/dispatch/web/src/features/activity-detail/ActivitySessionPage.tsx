@@ -1,4 +1,5 @@
-import { type UseQueryResult, useQueries, useQuery } from "@tanstack/react-query";
+import type { SessionDetail, TimelineMark } from "@legion/contracts/dispatch-api-v2";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import { Fragment, type ReactNode, useMemo } from "react";
 import { Link, useParams } from "react-router-dom";
 import type { DispatchEvent } from "../../api/types";
@@ -21,7 +22,6 @@ import {
   whenWords,
 } from "../activity-strip/design-words";
 import { useDocumentTitle } from "../shell/useDocumentTitle";
-import type { SessionDetail, TimelineMark } from "./activity-contract";
 import { DetailCard, LongestCalls, rowsMax, TimeLegend, TimeRows, ToolRows } from "./DetailCards";
 import {
   activityIssueAddress,
@@ -31,9 +31,13 @@ import {
   useDetailScope,
 } from "./detail-address";
 import {
+  emptyWindow,
+  issueAtQuery,
+  issueMoment,
   issueRecordQuery,
   issueSessionsQuery,
   markEventsQuery,
+  readableData,
   sessionActivityQuery,
 } from "./detail-read";
 import { EventLog } from "./EventLog";
@@ -42,11 +46,14 @@ import { dispatchEventWords, markWords } from "./event-words";
 import {
   AT_WORK_MS,
   agentNames,
+  bySession,
   type CheckResult,
   checkResults,
   compactionTimes,
   endedOf,
   eventsUntil,
+  newestEventAt,
+  newestFirst,
   noStepWords,
   resultDots,
   subagentCounts,
@@ -56,6 +63,7 @@ import {
   workBuckets,
   workSplit,
 } from "./issue-facts";
+import { type EventReads, eventReads, useAncestorRecords } from "./result-records";
 
 const MARK_EVENT = /^dispatch-(\d+)$/;
 
@@ -84,7 +92,9 @@ interface SessionFacts {
 function sessionFacts(
   detail: SessionDetail,
   events: readonly DispatchEvent[],
-  name: string
+  name: string,
+  recording: ReadonlySet<string>,
+  until: number
 ): SessionFacts {
   const now = Date.parse(detail.observed_at);
   const last = timeOf(detail.last_step?.at);
@@ -92,7 +102,7 @@ function sessionFacts(
   const open = detail.alive === true;
   const unknown = detail.alive === null;
   const atWork = (open || unknown) && last !== null && now - last < AT_WORK_MS;
-  const checks = checkResults(events, detail.session_id, now);
+  const checks = checkResults(events, detail.session_id, until, recording);
   const stop = ended === null ? null : timeOf(ended.at);
   return {
     atWork,
@@ -112,9 +122,11 @@ function sessionFacts(
 function EndLine({
   detail,
   facts,
+  resultsUnread,
 }: {
   readonly detail: SessionDetail;
   readonly facts: SessionFacts;
+  readonly resultsUnread: boolean;
 }): ReactNode {
   const now = Date.parse(detail.observed_at);
   let tone: DesignTone = "plain";
@@ -149,6 +161,7 @@ function EndLine({
       );
     }
     if (facts.failed) rest.push(`checks failed: ${facts.failedChecks.join(", ")}`);
+    else if (resultsUnread) rest.push("its results could not be read");
   }
   const step = detail.last_step;
   return (
@@ -258,14 +271,6 @@ function sessionState(facts: SessionFacts, now: number, noStep: string): ChartSt
   return facts.failed ? { lead: "failed", text, tone: "bad" } : { text, tone: "plain" };
 }
 
-function readsOf(reads: readonly UseQueryResult<readonly DispatchEvent[]>[]) {
-  return {
-    events: reads.flatMap((read) => read.data ?? []),
-    failed: reads.find((read) => read.isError) ?? null,
-    pending: reads.some((read) => read.isPending),
-  };
-}
-
 function markEventId(mark: TimelineMark): number | null {
   const id = MARK_EVENT.exec(mark.id)?.[1];
   return id === undefined ? null : Number(id);
@@ -316,7 +321,7 @@ function markText(
 function sessionRows(
   detail: SessionDetail,
   facts: SessionFacts,
-  wordsOf: (mark: TimelineMark) => LogWords | null
+  entries: readonly LogEntry[]
 ): ChartRow[] {
   const now = Date.parse(detail.observed_at);
   const rows: ChartRow[] = [
@@ -335,7 +340,11 @@ function sessionRows(
     },
   ];
   if (detail.subagents.length > 0) {
-    const counts = subagentCounts(detail.subagents, detail.bucket_ms);
+    const counts = subagentCounts(
+      detail.subagents,
+      Date.parse(detail.window.from),
+      detail.bucket_ms
+    );
     const time = sumTimes(detail.subagents.map((one) => one.time_by_part));
     rows.push({
       cap: Math.max(1, ...counts.map((bucket) => bucket.count)),
@@ -352,18 +361,13 @@ function sessionRows(
     });
   }
   const marks: ChartMark[] = [
-    ...detail.events.flatMap((mark): ChartMark[] => {
-      const words = wordsOf(mark);
-      return words === null
-        ? []
-        : [
-            {
-              at: Date.parse(mark.at),
-              kind: "event",
-              title: `${utcDayClock(mark.at)} ${words.text.slice(0, 120)}`,
-            },
-          ];
-    }),
+    ...entries
+      .filter((entry) => entry.kind !== "result.recorded")
+      .map((entry) => ({
+        at: Date.parse(entry.at),
+        kind: "event" as const,
+        title: `${utcDayClock(entry.at)} ${entry.words.text.slice(0, 120)}`,
+      })),
     ...facts.results
       .filter((one) => !one.passed)
       .map((one) => ({
@@ -443,51 +447,84 @@ function SessionTime({
   );
 }
 
-function resultEntries(found: readonly CheckResult[], name: string): LogEntry[] {
-  return found.map((one) => ({
-    at: new Date(one.at).toISOString(),
+function sessionEntries(input: {
+  readonly detail: SessionDetail;
+  readonly events: readonly DispatchEvent[];
+  readonly issueKey: string;
+  readonly name: string;
+  readonly recording: ReadonlySet<string>;
+  readonly until: number;
+  readonly wordsOf: (mark: TimelineMark) => LogWords | null;
+}): LogEntry[] {
+  const { detail, events, name, recording, until } = input;
+  const from = Date.parse(detail.window.from);
+  const fetched = new Set(events.map((event) => event.id));
+  const withdrawn = new Set(
+    events.flatMap((event) => (event.type === "result.retracted" ? [event.payload.result_id] : []))
+  );
+  const entry = (at: string, id: string, kind: string, words: LogWords): LogEntry => ({
+    at,
     author: name,
-    id: `result-${one.at}-${one.check}`,
-    kind: "result.recorded",
+    id,
+    kind,
     person: false,
     who: { label: name },
-    words: {
-      text: `result: ${one.check} ${one.passed ? "pass" : "fail"}`,
-      tone: one.passed ? "done" : "bad",
-    },
-  }));
+    words,
+  });
+  const entries: LogEntry[] = [];
+  for (const event of events) {
+    const at = Date.parse(event.created_at);
+    if (!bySession(event, detail.session_id) || at < from || at > until) continue;
+    const listed =
+      event.type === "result.recorded"
+        ? recording.has(event.payload.issue ?? event.issue_key ?? "") &&
+          !withdrawn.has(event.payload.result_id)
+        : recording.has(event.issue_key ?? "");
+    const words = listed ? dispatchEventWords(event, input.issueKey) : null;
+    if (words !== null)
+      entries.push(entry(event.created_at, `dispatch-${event.id}`, event.type, words));
+  }
+  for (const mark of detail.events) {
+    const id = markEventId(mark);
+    if (id !== null && fetched.has(id)) continue;
+    const words = input.wordsOf(mark);
+    if (words !== null) entries.push(entry(mark.at, mark.id, mark.kind, words));
+  }
+  return entries.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
 }
 
-function sessionEntries(
-  detail: SessionDetail,
-  name: string,
-  found: readonly CheckResult[],
-  wordsOf: (mark: TimelineMark) => LogWords | null
-): LogEntry[] {
-  const from = Date.parse(detail.window.from);
-  const marks = detail.events.flatMap((mark): LogEntry[] => {
-    const words = wordsOf(mark);
-    return words === null
-      ? []
-      : [
-          {
-            at: mark.at,
-            author: name,
-            id: mark.id,
-            kind: mark.kind,
-            person: false,
-            who: { label: name },
-            words,
-          },
-        ];
-  });
-  return [
-    ...marks,
-    ...resultEntries(
-      found.filter((one) => one.at >= from),
-      name
-    ),
-  ].sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+function SessionLog({
+  entries,
+  failed,
+  pending,
+}: {
+  readonly entries: readonly LogEntry[];
+  readonly failed: EventReads["failed"];
+  readonly pending: boolean;
+}): ReactNode {
+  return (
+    <DetailCard sub="its events, newest first" title="What it did">
+      {pending ? (
+        <div className="px-3 pb-2">
+          <LoadingLine>Loading the events…</LoadingLine>
+        </div>
+      ) : (
+        <>
+          {failed === null ? null : (
+            <div className="px-3 pb-2">
+              <QueryError
+                error={failed.error}
+                message="Could not load the issue's events."
+                onRetry={() => failed.refetch()}
+                retrying={failed.isFetching}
+              />
+            </div>
+          )}
+          <EventLog empty="No events in these days." entries={entries} />
+        </>
+      )}
+    </DetailCard>
+  );
 }
 
 function SessionBody({
@@ -499,30 +536,26 @@ function SessionBody({
   readonly issueKey: string;
   readonly scope: DetailScope;
 }): ReactNode {
-  const resultKey = issueKey || detail.issues[0]?.key || "";
-  const at = detail.observed_at;
-  const recordKeys = [...new Set([issueKey, ...detail.issues.map((one) => one.key)])].filter(
-    (key) => key !== ""
-  );
+  const moment = issueMoment(scope);
+  const listed = useMemo(() => detail.issues.map((one) => one.key), [detail.issues]);
+  const issue = detail.issues.find((one) => one.key === issueKey) ?? detail.issues[0];
+  const resultKey = issue?.key ?? "";
   const records = useQueries({
-    combine: readsOf,
-    queries: recordKeys.map((key) => issueRecordQuery(key, at)),
+    combine: eventReads,
+    queries: listed.map((key) => issueRecordQuery(key, moment)),
   });
-  const issueAgents = useQuery({
-    ...issueSessionsQuery(resultKey, scope),
-    enabled: resultKey !== "" && scope.project !== "",
-  });
-  const now = Date.parse(at);
-  const windowStart = Date.parse(detail.window.from);
+  const inherited = useAncestorRecords(listed, moment);
+  const heading = useQuery(issueAtQuery(issue?.key ?? null, moment));
+  const agentsRead = issueSessionsQuery(resultKey, scope);
+  const issueAgents = useQuery({ ...agentsRead, enabled: resultKey !== "" && agentsRead.enabled });
+  const until = Math.max(
+    Date.parse(detail.observed_at),
+    newestEventAt(records.events),
+    newestEventAt(inherited.events)
+  );
   const recorded = useMemo(
-    () =>
-      eventsUntil(
-        [...records.events].sort(
-          (a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.id - a.id
-        ),
-        now
-      ),
-    [now, records.events]
+    () => eventsUntil(newestFirst(records.events), until),
+    [records.events, until]
   );
   const recordedById = useMemo(
     () => new Map(recorded.map((event) => [event.id, event])),
@@ -530,38 +563,46 @@ function SessionBody({
   );
   const unread = unreadMarks(detail.events, recordedById);
   const markReads = useQueries({
-    combine: readsOf,
-    queries: unread.map(([key, ids]) => markEventsQuery(key, ids, at)),
+    combine: eventReads,
+    queries: unread.map(([key, ids]) => markEventsQuery(key, ids, moment)),
   });
   const byId = useMemo(() => {
     const found = new Map(recordedById);
     for (const event of markReads.events) found.set(event.id, event);
     return found;
   }, [recordedById, markReads.events]);
+  const recording = useMemo(() => new Set(listed), [listed]);
+  const events = useMemo(
+    () => [...recorded, ...eventsUntil(inherited.events, until)],
+    [inherited.events, recorded, until]
+  );
   const name =
-    agentNames(issueAgents.data?.items ?? []).get(detail.session_id) ?? sessionName(detail);
-  const facts = useMemo(() => sessionFacts(detail, recorded, name), [detail, name, recorded]);
+    agentNames(readableData(issueAgents)?.items ?? []).get(detail.session_id) ??
+    sessionName(detail);
+  const facts = useMemo(
+    () => sessionFacts(detail, events, name, recording, until),
+    [detail, events, name, recording, until]
+  );
   const wordsOf = useMemo(
     () => (mark: TimelineMark) => markText(mark, byId, resultKey),
     [byId, resultKey]
   );
-  const issue = detail.issues.find((one) => one.key === issueKey) ?? detail.issues[0];
-  const rows = useMemo(() => sessionRows(detail, facts, wordsOf), [detail, facts, wordsOf]);
+  const entries = useMemo(
+    () =>
+      sessionEntries({
+        detail,
+        events,
+        issueKey: resultKey,
+        name: facts.name,
+        recording,
+        until,
+        wordsOf,
+      }),
+    [detail, events, facts.name, recording, resultKey, until, wordsOf]
+  );
+  const rows = useMemo(() => sessionRows(detail, facts, entries), [detail, entries, facts]);
   const counts = countParts(detail, facts);
-  const failed = records.failed ?? markReads.failed;
-  if (failed !== null) {
-    return (
-      <QueryError
-        error={failed.error}
-        message="Could not load the issue's events."
-        onRetry={() => failed.refetch()}
-        retrying={failed.isFetching}
-      />
-    );
-  }
-  if (records.pending || markReads.pending) {
-    return <LoadingLine>Loading the events…</LoadingLine>;
-  }
+  const title = readableData(heading)?.title ?? (scope.pinned ? null : (issue?.title ?? null));
   return (
     <>
       <h1 className="m-0 mt-3 flex min-w-0 flex-wrap items-baseline gap-x-2 text-xl font-semibold">
@@ -574,12 +615,16 @@ function SessionBody({
               to={activityIssueAddress(issue.key, { ...scope, project: projectOfKey(issue.key) })}
             >
               {issue.key}
-            </Link>{" "}
-            {issue.title}
+            </Link>
+            {title === null ? null : ` ${title}`}
           </span>
         )}
       </h1>
-      <EndLine detail={detail} facts={facts} />
+      <EndLine
+        detail={detail}
+        facts={facts}
+        resultsUnread={(records.failed ?? inherited.failed) !== null}
+      />
       <p
         className="m-0 mb-4 text-sm text-ink-secondary [&_b]:font-semibold [&_b]:text-ink-primary"
         data-testid="activity-session-counts"
@@ -596,9 +641,12 @@ function SessionBody({
         rows={rows}
         window={{
           amber: facts.open && !facts.atWork,
-          first: Math.max(windowStart, timeOf(detail.started_at) ?? windowStart),
-          last: facts.end ?? facts.last ?? now,
-          now,
+          first: Math.max(
+            Date.parse(detail.window.from),
+            timeOf(detail.started_at) ?? Date.parse(detail.window.from)
+          ),
+          last: facts.end ?? facts.last ?? Date.parse(detail.observed_at),
+          now: Date.parse(detail.observed_at),
         }}
       >
         {detail.spans_unknown === null
@@ -607,12 +655,63 @@ function SessionBody({
       </ActivityChart>
       <SessionTime detail={detail} facts={facts} />
       <LongestCalls calls={detail.longest_tool_calls.map((call) => ({ call, who: facts.name }))} />
-      <DetailCard sub="its events, newest first" title="What it did">
-        <EventLog
-          empty="No events in these days."
-          entries={sessionEntries(detail, facts.name, facts.results, wordsOf)}
+      <SessionLog
+        entries={entries}
+        failed={records.failed ?? markReads.failed}
+        pending={records.pending || markReads.pending}
+      />
+    </>
+  );
+}
+
+function SessionRead({
+  id,
+  issueKey,
+  scope,
+}: {
+  readonly id: string;
+  readonly issueKey: string;
+  readonly scope: DetailScope;
+}): ReactNode {
+  const read = useQuery(sessionActivityQuery(id, scope));
+  const detail = readableData(read);
+  if (scope.project === "") {
+    return (
+      <p className="text-sm text-ink-muted">
+        This address names no project. Open the session from its issue.
+      </p>
+    );
+  }
+  if (emptyWindow(scope)) {
+    return (
+      <p className="text-sm text-ink-muted">
+        No data: these days start after the page's time, {utcDayClock(scope.cut)} UTC.
+      </p>
+    );
+  }
+  if (read.isPending) return <LoadingLine>Loading the session…</LoadingLine>;
+  if (detail === undefined) {
+    return (
+      <QueryError
+        error={read.error}
+        message="Could not load the session."
+        onRetry={() => read.refetch()}
+        retrying={read.fetchStatus !== "idle"}
+      />
+    );
+  }
+  return (
+    <>
+      {read.isError ? (
+        <QueryError
+          error={read.error}
+          message="Could not refresh the session."
+          onRetry={() => read.refetch()}
+          retryLabel="Retry refresh"
+          retrying={read.fetchStatus !== "idle"}
         />
-      </DetailCard>
+      ) : null}
+      <SessionBody detail={detail} issueKey={issueKey} scope={scope} />
     </>
   );
 }
@@ -623,7 +722,8 @@ export function ActivitySessionPage(): ReactNode {
   const issueKey = useDetailIssue();
   const read = useQuery(sessionActivityQuery(id, scope));
   useDocumentTitle("Session · Activity · Dispatch");
-  const backKey = issueKey || read.data?.issues[0]?.key || "";
+  const detail = readableData(read);
+  const backKey = issueKey || detail?.issues[0]?.key || "";
   return (
     <article aria-label="Session activity" className="min-w-0 pb-8" data-testid="activity-session">
       <div className="flex min-w-0 items-center gap-3">
@@ -635,28 +735,13 @@ export function ActivitySessionPage(): ReactNode {
             ← {backKey}
           </Link>
         )}
-        {read.data === undefined ? null : (
+        {detail === undefined ? null : (
           <span className="ml-auto whitespace-nowrap text-xs text-ink-muted">
-            Data to {utcDayClock(read.data.observed_at)} UTC
+            Data to {utcDayClock(detail.observed_at)} UTC
           </span>
         )}
       </div>
-      {scope.project === "" ? (
-        <p className="text-sm text-ink-muted">
-          This address names no project. Open the session from its issue.
-        </p>
-      ) : read.isPending ? (
-        <LoadingLine>Loading the session…</LoadingLine>
-      ) : read.isError ? (
-        <QueryError
-          error={read.error}
-          message="Could not load the session."
-          onRetry={() => read.refetch()}
-          retrying={read.fetchStatus !== "idle"}
-        />
-      ) : (
-        <SessionBody detail={read.data} issueKey={issueKey} scope={scope} />
-      )}
+      <SessionRead id={id} issueKey={issueKey} scope={scope} />
     </article>
   );
 }

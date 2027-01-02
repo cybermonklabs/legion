@@ -1,13 +1,3 @@
-import type { DispatchEvent } from "../../api/types";
-import type {
-  ChartMark,
-  ChartState,
-  CountBucket,
-  MarkKind,
-  StageDot,
-  WorkBucket,
-} from "../activity-strip/chart-model";
-import { agoWords, roleName, utcDayClock, whenWords } from "../activity-strip/design-words";
 import type {
   IssueAgent,
   IssueSessions,
@@ -18,7 +8,17 @@ import type {
   SubagentBucket,
   SubagentSum,
   ToolTime,
-} from "./activity-contract";
+} from "@legion/contracts/dispatch-api-v2";
+import type { DispatchEvent } from "../../api/types";
+import type {
+  ChartMark,
+  ChartState,
+  CountBucket,
+  MarkKind,
+  StageDot,
+  WorkBucket,
+} from "../activity-strip/chart-model";
+import { agoWords, roleName, utcDayClock, whenWords } from "../activity-strip/design-words";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -40,6 +40,19 @@ export function timeOf(at: string | null | undefined): number | null {
   return Number.isNaN(parsed) ? null : parsed;
 }
 
+export function newestFirst(events: readonly DispatchEvent[]): DispatchEvent[] {
+  return [...events].sort(
+    (a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.id - a.id
+  );
+}
+
+export function newestEventAt(events: readonly DispatchEvent[]): number {
+  return events.reduce(
+    (newest, event) => Math.max(newest, Date.parse(event.created_at)),
+    Number.NEGATIVE_INFINITY
+  );
+}
+
 export function eventsUntil(events: readonly DispatchEvent[], until: number): DispatchEvent[] {
   return events.filter((event) => Date.parse(event.created_at) <= until);
 }
@@ -59,10 +72,17 @@ function checkLabel(blockId: string): string {
   return blockId.replace(/^b-/, "") || "check";
 }
 
+export function bySession(event: DispatchEvent, session: string): boolean {
+  const { actor } = event;
+  if (actor.kind === "session" && actor.id === session) return true;
+  return "act" in actor && actor.act?.session === session && actor.act.session_proven === true;
+}
+
 export function checkResults(
   events: readonly DispatchEvent[],
   session: string,
-  until: number
+  until: number,
+  recording: ReadonlySet<string>
 ): CheckResults {
   const retracted = new Set<string>();
   for (const event of events) {
@@ -70,34 +90,44 @@ export function checkResults(
       retracted.add(event.payload.result_id);
     }
   }
-  const found: (CheckResult & { readonly commit: string | null; readonly key: string })[] = [];
+  const seen = new Set<string>();
+  const found: (CheckResult & {
+    readonly commit: string | null;
+    readonly key: string;
+    readonly request: string | null;
+  })[] = [];
   for (const event of events) {
-    if (event.type !== "result.recorded") continue;
-    if (event.actor.kind !== "session" || event.actor.id !== session) continue;
-    const { check_block_id, check_issue, commit_sha, result_id, verdict } = event.payload;
+    if (event.type !== "result.recorded" || !bySession(event, session)) continue;
+    const { check_block_id, check_issue, commit_sha, issue, request_id, result_id, verdict } =
+      event.payload;
     const at = Date.parse(event.created_at);
-    if (verdict === undefined || at > until || retracted.has(result_id)) continue;
+    if (verdict === undefined || at > until || retracted.has(result_id) || seen.has(result_id)) {
+      continue;
+    }
+    if (!recording.has(issue ?? event.issue_key ?? "")) continue;
+    seen.add(result_id);
     found.push({
       at,
       check: checkLabel(check_block_id),
       commit: commit_sha ?? null,
       key: `${check_issue}/${check_block_id}`,
       passed: verdict === "pass",
+      request: request_id ?? null,
     });
   }
   found.sort((a, b) => b.at - a.at);
   const newest = found[0];
-  const seen = new Set<string>();
+  const inRound = (one: (typeof found)[number]): boolean => {
+    if (newest === undefined) return false;
+    if (newest.request !== null) return one.request === newest.request;
+    if (newest.commit !== null) return one.commit === newest.commit;
+    return newest.at - one.at < RESULT_ROUND_MS;
+  };
+  const checked = new Set<string>();
   const failed: string[] = [];
   for (const one of found) {
-    if (newest === undefined) break;
-    if (
-      newest.commit === null ? newest.at - one.at >= RESULT_ROUND_MS : one.commit !== newest.commit
-    ) {
-      continue;
-    }
-    if (seen.has(one.key)) continue;
-    seen.add(one.key);
+    if (!inRound(one) || checked.has(one.key)) continue;
+    checked.add(one.key);
     if (!one.passed && !failed.includes(one.check)) failed.push(one.check);
   }
   return { failed, results: found.map(({ at, check, passed }) => ({ at, check, passed })) };
@@ -159,13 +189,15 @@ function running(facts: AgentFacts): boolean {
 export function agentFacts(
   agents: readonly IssueAgent[],
   events: readonly DispatchEvent[],
-  until: number
+  until: number,
+  issueKey: string
 ): AgentFacts[] {
   const names = agentNames(agents);
+  const recording = new Set([issueKey]);
   return agents
     .map((agent): AgentFacts => {
       const ended = endedOf(agent);
-      const checks = checkResults(events, agent.session_id, until);
+      const checks = checkResults(events, agent.session_id, until, recording);
       return {
         agent,
         failed: checks.failed.length > 0,
@@ -236,18 +268,18 @@ export function countBuckets(activity: readonly SubagentBucket[], bucketMs: numb
 }
 
 export function subagentCounts(
-  subagents: readonly { readonly activity: readonly SpanBucket[] }[],
+  subagents: readonly { readonly active_buckets: readonly number[] }[],
+  from: number,
   bucketMs: number
 ): CountBucket[] {
-  const counts = new Map<string, number>();
+  const counts = new Map<number, number>();
   for (const subagent of subagents) {
-    for (const bucket of subagent.activity) {
-      if (bucket.active_ms <= 0 && bucket.compactions <= 0) continue;
-      counts.set(bucket.at, (counts.get(bucket.at) ?? 0) + 1);
+    for (const bucket of new Set(subagent.active_buckets)) {
+      counts.set(bucket, (counts.get(bucket) ?? 0) + 1);
     }
   }
   return [...counts]
-    .map(([at, count]) => ({ count, ms: bucketMs, start: Date.parse(at) }))
+    .map(([bucket, count]) => ({ count, ms: bucketMs, start: from + bucket * bucketMs }))
     .sort((a, b) => a.start - b.start);
 }
 

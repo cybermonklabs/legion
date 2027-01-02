@@ -297,15 +297,20 @@ test.each(["access_group.changed", "project.access_changed"] as const)(
   }
 );
 
-test("an issue's event reads the live Activity issue and record of that issue again, and no pinned one", () => {
+test("an issue's event reads the live Activity issue, record, agents and stuck list of that issue again, and no pinned one", () => {
   const client = new QueryClient();
+  const pinned = ["INFRA", "2026-12-12T00:00:00Z", "2026-12-19T00:00:00Z", "2026-12-19T00:00:00Z"];
   const live: QueryKey[] = [
     ["activity", "issue", "CORE-1", null],
     ["activity", "record", "CORE-1", null],
+    ["activity", "issue-sessions", "CORE-1", "INFRA", null, null, null],
+    ["activity", "issue-stuck", "CORE-1", "INFRA", null, null, null],
   ];
   const kept: QueryKey[] = [
     ["activity", "issue", "CORE-1", "2026-12-19T00:00:00Z"],
     ["activity", "record", "CORE-1", "2026-12-19T00:00:00Z"],
+    ["activity", "issue-sessions", "CORE-1", ...pinned],
+    ["activity", "issue-stuck", "CORE-1", ...pinned],
     ["activity", "issue", "CORE-2", null],
   ];
   for (const queryKey of [...live, ...kept]) client.setQueryData(queryKey, { held: true });

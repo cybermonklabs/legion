@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
+import type { IssueAgent, IssueSessions, SpanTime } from "@legion/contracts/dispatch-api-v2";
 import type { DispatchEvent } from "../../api/types";
 import { dollarWords } from "../activity-strip/design-words";
-import type { IssueAgent, IssueSessions, SpanTime } from "./activity-contract";
 import { FIXTURE_AGENTS, fixtureIssueSessions } from "./activity-fixture";
 import {
   agentFacts,
@@ -25,6 +25,7 @@ const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
 const [, , TESTER] = FIXTURE_AGENTS;
 const TESTER_ID = TESTER?.id ?? "";
+const ISSUE = "INFRA-9412";
 
 function agents(): IssueAgent[] {
   return [...fixtureIssueSessions(WINDOW, NOW).items];
@@ -70,7 +71,9 @@ function retracted(seq: number, minutesAgo: number, resultId: string): DispatchE
 }
 
 function tester(events: readonly DispatchEvent[], until = NOW) {
-  return agentFacts(agents(), events, until).find((one) => one.agent.session_id === TESTER_ID);
+  return agentFacts(agents(), events, until, ISSUE).find(
+    (one) => one.agent.session_id === TESTER_ID
+  );
 }
 
 function time(parts: Partial<SpanTime>): SpanTime {
@@ -103,7 +106,7 @@ test("agents take their role in lower case, numbered by start only when a role r
 });
 
 test("open agents come first, newest step first, and stopped ones follow", () => {
-  const facts = agentFacts(agents(), [], NOW);
+  const facts = agentFacts(agents(), [], NOW, ISSUE);
   expect(facts.map((one) => one.name)).toEqual([
     "reviewer",
     "architect",
@@ -114,7 +117,7 @@ test("open agents come first, newest step first, and stopped ones follow", () =>
   expect(facts.map((one) => one.open)).toEqual([true, true, true, false, false]);
 });
 
-test("an agent failed when the newest result of a check in its newest 15-minute round failed", () => {
+test("an agent failed when the newest result of a check in its newest 15-minute round failed, with no commit or request", () => {
   const failedLast = tester([result(2, 100, "fail"), result(1, 300, "pass")]);
   expect(failedLast?.failed).toBe(true);
   expect(failedLast?.results.map((dot) => dot.passed)).toEqual([false, true]);
@@ -136,18 +139,75 @@ test("results at the newest result's commit form its round, however far apart in
   ).toBe(false);
 });
 
+test("results of one verification request form its round, so an older request's failure at the same commit does not count", () => {
+  const head = "a".repeat(40);
+  const asked = (event: DispatchEvent, request: string): DispatchEvent =>
+    ({ ...event, payload: { ...event.payload, request_id: request } }) as DispatchEvent;
+  expect(
+    tester([
+      asked(result(3, 10, "pass", "grading-suite", head), "req-2"),
+      asked(result(2, 30, "fail", "notify", head), "req-1"),
+    ])?.failed
+  ).toBe(false);
+  expect(
+    tester([
+      asked(result(3, 10, "pass", "grading-suite", head), "req-2"),
+      asked(result(2, 300, "fail", "notify", "b".repeat(40)), "req-2"),
+    ])?.failed
+  ).toBe(true);
+});
+
+test("a result on an ancestor's record counts for the issue it was recorded on, and for no other", () => {
+  const onParent = (seq: number, minutesAgo: number, issue: string): DispatchEvent => {
+    const own = result(seq, minutesAgo, "fail", "parent-suite");
+    return {
+      ...own,
+      issue_key: "INFRA-9300",
+      payload: { ...own.payload, check_issue: "INFRA-9300", issue },
+    } as DispatchEvent;
+  };
+  expect(tester([onParent(2, 10, ISSUE), result(1, 100, "pass")])?.failed).toBe(true);
+  expect(tester([onParent(2, 10, "INFRA-9413"), result(1, 100, "pass")])?.failed).toBe(false);
+  const unnamed = onParent(3, 5, ISSUE);
+  expect(
+    tester([
+      { ...unnamed, payload: { ...unnamed.payload, issue: undefined } } as DispatchEvent,
+      result(1, 100, "pass"),
+    ])?.failed
+  ).toBe(false);
+});
+
+test("a person's result made for a proven session counts as that session's", () => {
+  const own = result(1, 10, "fail");
+  const acting = {
+    ...own,
+    actor: { act: { session: TESTER_ID, session_proven: true }, id: "sami", kind: "user" },
+  } as DispatchEvent;
+  expect(tester([acting])?.failed).toBe(true);
+  const unproven = {
+    ...own,
+    actor: { act: { session: TESTER_ID }, id: "sami", kind: "user" },
+  } as DispatchEvent;
+  expect(tester([unproven])?.failed).toBe(false);
+});
+
 test("a withdrawn result and a result after the page's time count for nothing", () => {
   const events = [retracted(3, 90, "r-2"), result(2, 100, "fail"), result(1, 300, "pass")];
   const withdrawn = tester(events);
   expect(withdrawn?.failed).toBe(false);
   expect(withdrawn?.results).toHaveLength(1);
 
-  const later = checkResults([result(1, 10, "fail")], TESTER_ID, NOW - 20 * MINUTE);
+  const later = checkResults(
+    [result(1, 10, "fail")],
+    TESTER_ID,
+    NOW - 20 * MINUTE,
+    new Set([ISSUE])
+  );
   expect(later).toEqual({ failed: [], results: [] });
 });
 
 test("the state reads blue while the last step is under 30 minutes old, amber when open and quiet, red when it failed", () => {
-  const facts = agentFacts(agents(), [result(1, 390, "fail")], NOW);
+  const facts = agentFacts(agents(), [result(1, 390, "fail")], NOW, ISSUE);
   const byName = new Map(facts.map((one) => [one.name, agentState(one, NOW)]));
   expect(byName.get("reviewer")).toMatchObject({ text: "last step 1 min ago", tone: "work" });
   expect(byName.get("implementer")).toMatchObject({
@@ -165,7 +225,12 @@ test("an agent with no record of its hold stays neither open nor stopped, and a 
   const lastStep = first.last_step;
   if (lastStep === null) throw new Error("the fixture agent has a step");
   const quiet = { ...lastStep, at: new Date(NOW - 3 * HOUR).toISOString() };
-  const [unknown] = agentFacts([{ ...first, alive: null, ended: null, last_step: quiet }], [], NOW);
+  const [unknown] = agentFacts(
+    [{ ...first, alive: null, ended: null, last_step: quiet }],
+    [],
+    NOW,
+    ISSUE
+  );
   if (unknown === undefined) throw new Error("one agent");
   expect(unknown.open).toBe(false);
   expect(agentState(unknown, NOW)).toMatchObject({
@@ -175,7 +240,8 @@ test("an agent with no record of its hold stays neither open nor stopped, and a 
   const [stopped] = agentFacts(
     [{ ...first, alive: false, ended: null, last_step: quiet }],
     [],
-    NOW
+    NOW,
+    ISSUE
   );
   if (stopped === undefined) throw new Error("one agent");
   expect(agentState(stopped, NOW).text).toMatch(/^stopped · last step /u);
@@ -227,20 +293,17 @@ test("a bucket draws its work and its active time less its work as waiting, with
     { ms: HOUR, start: NOW - HOUR, waitMs: 10 * MINUTE, workMs: 50 * MINUTE },
   ]);
   expect(workBuckets([{ ...bucket, active_ms: 55 * MINUTE }], HOUR)[0]?.waitMs).toBe(5 * MINUTE);
-  const compactionOnly = {
-    ...bucket,
-    active_ms: 0,
-    compactions: 1,
-    model_ms: 0,
-    tool_ms: 0,
-    waiting_ms: 0,
-    work_ms: 0,
-  };
-  expect(subagentCounts([{ activity: [bucket] }, { activity: [compactionOnly] }], HOUR)).toEqual([
-    { count: 2, ms: HOUR, start: NOW - HOUR },
+});
+
+test("subagents count once in each bucket the session read names them active in, from the window's start", () => {
+  const from = NOW - 24 * HOUR;
+  expect(
+    subagentCounts([{ active_buckets: [23, 23] }, { active_buckets: [20, 23] }], from, HOUR)
+  ).toEqual([
+    { count: 1, ms: HOUR, start: from + 20 * HOUR },
+    { count: 2, ms: HOUR, start: from + 23 * HOUR },
   ]);
-  const idle = { ...compactionOnly, compactions: 0 };
-  expect(subagentCounts([{ activity: [idle] }], HOUR)).toEqual([]);
+  expect(subagentCounts([{ active_buckets: [] }], from, HOUR)).toEqual([]);
 });
 
 test("subagents read 'at work this hour' only while their newest hour holds now, with a peak per hour", () => {
@@ -289,7 +352,7 @@ test("the subagents' last step is the newest step any of them ended", () => {
 
 test("the chart ends at the newest step of an open agent, so the quiet time folds", () => {
   const sessions = fixtureIssueSessions(WINDOW, NOW);
-  const facts = agentFacts(sessions.items, [], NOW);
+  const facts = agentFacts(sessions.items, [], NOW, ISSUE);
   const span = chartSpan(facts, [], sessions, NOW);
   expect(span.first).toBe(Date.parse(WINDOW.from));
   const newest = Math.max(...facts.map((one) => one.last ?? 0));
@@ -305,7 +368,7 @@ test("a claim does not set where the chart starts; the first step does", () => {
     claimed_at: new Date(NOW - 20 * HOUR).toISOString(),
     started_at: new Date(started).toISOString(),
   }));
-  const span = chartSpan(agentFacts(items, [], NOW), [], { ...sessions, items }, NOW);
+  const span = chartSpan(agentFacts(items, [], NOW, ISSUE), [], { ...sessions, items }, NOW);
   expect(span.first).toBe(started);
 });
 

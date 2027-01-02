@@ -1,4 +1,9 @@
-import type { IssueReadV2, IssueRow, StuckPull } from "@legion/contracts/dispatch-api-v2";
+import type {
+  IssuePullRequestV2,
+  IssueReadV2,
+  IssueRow,
+  StuckPull,
+} from "@legion/contracts/dispatch-api-v2";
 import type { DispatchEvent } from "../../api/types";
 import type { DesignTone } from "../activity-strip/design-tone";
 import { roleName } from "../activity-strip/design-words";
@@ -117,8 +122,7 @@ function agentWriter(event: DispatchEvent, names: ReadonlyMap<string, string>): 
   return who.kind === "agent" || who.kind === "other" ? who : null;
 }
 
-export function waitsRule(input: WaitsInput): WaitsRule {
-  const { events, facts, issue, names, now } = input;
+function earlyRule(issue: WaitsIssue, blockers: readonly Blocker[]): WaitsRule | null {
   if (issue.status === "done") {
     return {
       closedAt: issue.closed_at === null ? null : Date.parse(issue.closed_at),
@@ -129,7 +133,26 @@ export function waitsRule(input: WaitsInput): WaitsRule {
     .filter((ask) => ask.waiting_on !== "agent")
     .sort((a, b) => Date.parse(a.created_at) - Date.parse(b.created_at));
   if (asks.length > 0) return { asks, kind: "ask" };
-  if (input.blockers.length > 0) return { blockers: input.blockers, kind: "blocker" };
+  if (blockers.length > 0) return { blockers, kind: "blocker" };
+  return null;
+}
+
+export interface HeadInput extends Omit<WaitsInput, "events" | "facts"> {
+  readonly events: readonly DispatchEvent[] | null;
+  readonly facts: readonly AgentFacts[] | null;
+}
+
+export function headRule(input: HeadInput): WaitsRule | null {
+  const early = earlyRule(input.issue, input.blockers);
+  if (early !== null) return early;
+  const { events, facts } = input;
+  return events === null || facts === null ? null : waitsRule({ ...input, events, facts });
+}
+
+export function waitsRule(input: WaitsInput): WaitsRule {
+  const { events, facts, issue, names, now } = input;
+  const early = earlyRule(issue, input.blockers);
+  if (early !== null) return early;
   const shown = events.filter(input.visible);
   const newest = shown[0];
   const working = facts.filter((one) => atWork(one, now));
@@ -222,6 +245,19 @@ export function issuePulls(items: readonly IssueRow[], issueKey: string): Map<st
     }
   }
   return pulls;
+}
+
+export function pullChecks(pulls: readonly IssuePullRequestV2[]): FailedCheck[] {
+  return pulls
+    .filter((pull) => pull.state === "open")
+    .flatMap((pull) =>
+      pull.failed_checks.map((check) => ({
+        label: check.name,
+        number: pull.number,
+        since: check.at === null ? null : Date.parse(check.at),
+      }))
+    )
+    .sort((a, b) => (b.since ?? 0) - (a.since ?? 0));
 }
 
 export function failedChecks(pulls: Iterable<StuckPull>): FailedCheck[] {

@@ -1,9 +1,8 @@
 import { WITHHELD_EVENT_TYPE } from "@legion/contracts/dispatch-api-constants";
-
+import type { TimelineMark } from "@legion/contracts/dispatch-api-v2";
 import type { DispatchEvent } from "../../api/types";
 import { statusText } from "../../lib/issue-status";
 import { roleName, utcDay } from "../activity-strip/design-words";
-import type { TimelineMark } from "./activity-contract";
 import type { LogTone, LogWords } from "./event-log-model";
 
 type EventOf<T extends DispatchEvent["type"]> = Extract<DispatchEvent, { readonly type: T }>;

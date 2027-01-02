@@ -1,7 +1,7 @@
+import type { IssueSessions, SubagentSum } from "@legion/contracts/dispatch-api-v2";
 import type { DispatchEvent } from "../../api/types";
 import type { ChartMark, ChartRow, ChartState, CountBucket } from "../activity-strip/chart-model";
 import { figureWords, hoursFigure, pluralWords, whenWords } from "../activity-strip/design-words";
-import type { IssueSessions, SubagentSum } from "./activity-contract";
 import { activitySessionAddress, type DetailScope } from "./detail-address";
 import type { LogWords } from "./event-log-model";
 import { type EventWho, eventWho } from "./event-who";

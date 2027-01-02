@@ -1,9 +1,8 @@
-import type { IssueReadV2 } from "@legion/contracts/dispatch-api-v2";
+import type { IssueReadV2, IssueSessions } from "@legion/contracts/dispatch-api-v2";
 import { useInfiniteQuery, useQueries, useQuery } from "@tanstack/react-query";
 import { Fragment, type ReactNode, useMemo } from "react";
 import { Link } from "react-router-dom";
 import { isReadRefusal } from "../../api/client";
-import type { DispatchEvent } from "../../api/types";
 import { LoadingLine } from "../../components/LoadingLine";
 import { QueryError } from "../../components/QueryError";
 import { TruncatedText } from "../../components/TruncatedText";
@@ -18,7 +17,6 @@ import {
   utcDayClock,
   whenWords,
 } from "../activity-strip/design-words";
-import type { IssueSessions } from "./activity-contract";
 import {
   activityIssueAddress,
   activitySessionAddress,
@@ -27,12 +25,14 @@ import {
 } from "./detail-address";
 import {
   accessRefusal,
+  emptyWindow,
   issueAtQuery,
   issueMoment,
   issuePullsQuery,
   issueRecordQuery,
   issueSessionsQuery,
   issueStuckQuery,
+  pageMoment,
   readableData,
 } from "./detail-read";
 import { dispatchEventWords } from "./event-words";
@@ -42,17 +42,21 @@ import {
   agentNames,
   eventsUntil,
   lastSubagentStep,
+  newestEventAt,
+  newestFirst,
   subagentSums,
 } from "./issue-facts";
 import {
   type Blocker,
   type FailedCheck,
   failedChecks,
+  headRule,
   issuePulls,
+  pullChecks,
   type WaitsRule,
-  waitsRule,
   waitsTone,
 } from "./issue-waits";
+import { useAncestorRecords } from "./result-records";
 
 const QUOTE_CHARS = 140;
 
@@ -64,12 +68,6 @@ const BOLD: Readonly<Record<DesignTone, string>> = {
   still: "[&_b]:text-attention-text",
   work: "[&_b]:text-link",
 };
-
-export function newestFirst(events: readonly DispatchEvent[]): DispatchEvent[] {
-  return [...events].sort(
-    (a, b) => Date.parse(b.created_at) - Date.parse(a.created_at) || b.id - a.id
-  );
-}
 
 function plainQuote(text: string): string {
   const flat = text
@@ -112,15 +110,18 @@ function ChecksWords({
 }): ReactNode {
   const [first, ...rest] = checks;
   if (first === undefined) return null;
+  const others = [
+    ...new Set(rest.map((one) => one.number).filter((number) => number !== first.number)),
+  ];
   return (
     <span className={TONE_TEXT.bad}>
       {" · "}check {first.label} failed on #{first.number}
       {first.since === null ? "" : ` ${agoWords(now - first.since)} ago`}
-      {rest.length === 0
+      {others.length === 0
         ? ""
-        : ` (and on ${rest
+        : ` (and on ${others
             .slice(0, 2)
-            .map((one) => `#${one.number}`)
+            .map((number) => `#${number}`)
             .join(", ")})`}
     </span>
   );
@@ -275,17 +276,10 @@ function RuleWords({
   }
 }
 
-function countsWords({
-  facts,
-  issue,
-  pulls,
-  sessions,
-}: {
-  readonly facts: readonly AgentFacts[];
-  readonly issue: Pick<IssueReadV2, "assignee" | "progress">;
-  readonly pulls: { readonly open: number; readonly total: number } | null;
-  readonly sessions: IssueSessions | undefined;
-}): ReactNode[] {
+function agentParts(
+  facts: readonly AgentFacts[],
+  sessions: IssueSessions | undefined
+): ReactNode[] {
   const parts: ReactNode[] = [];
   const sums = sessions === undefined ? [] : subagentSums(sessions);
   const subagents = sums.reduce((total, sum) => total + sum.count, 0);
@@ -334,6 +328,23 @@ function countsWords({
       );
     }
   }
+  return parts;
+}
+
+function countsWords({
+  agentsKnown,
+  facts,
+  issue,
+  pulls,
+  sessions,
+}: {
+  readonly agentsKnown: boolean;
+  readonly facts: readonly AgentFacts[];
+  readonly issue: Pick<IssueReadV2, "assignee" | "progress">;
+  readonly pulls: { readonly open: number; readonly total: number } | null;
+  readonly sessions: IssueSessions | undefined;
+}): ReactNode[] {
+  const parts: ReactNode[] = agentsKnown ? agentParts(facts, sessions) : [];
   const children = issue.progress?.children;
   if (children !== null && children !== undefined && children.total > 0) {
     parts.push(`${figureWords(children.done)} of ${figureWords(children.total)} child issues done`);
@@ -351,23 +362,35 @@ function countsWords({
 
 export function useIssueView(issueKey: string, scope: DetailScope) {
   const moment = issueMoment(scope);
+  const empty = emptyWindow(scope);
   const issue = useQuery(issueAtQuery(issueKey, moment));
   const parent = useQuery(issueAtQuery(issue.data?.parent ?? null, moment));
   const unmet = issue.data?.unmet_blockers ?? [];
   const blockerReads = useQueries({ queries: unmet.map((key) => issueAtQuery(key, moment)) });
   const record = useQuery(issueRecordQuery(issueKey, moment));
+  const inherited = useAncestorRecords([issueKey], moment);
   const sessions = useQuery(issueSessionsQuery(issueKey, scope));
   const stuck = useQuery(issueStuckQuery(issueKey, scope));
-  const pulls = useInfiniteQuery(issuePullsQuery(issueKey));
+  const pulls = useInfiniteQuery({ ...issuePullsQuery(issueKey), enabled: !scope.pinned });
   const stuckData = readableData(stuck);
-  const now = Date.parse(sessions.data?.observed_at ?? stuckData?.stuck?.as_of ?? scope.to);
+  const sessionsData = readableData(sessions);
+  const agentsKnown = empty || sessionsData !== undefined || !sessions.isPending;
   const ordered = useMemo(() => newestFirst(record.data ?? []), [record.data]);
-  const bounded = useMemo(() => eventsUntil(ordered, now), [now, ordered]);
-  const facts = useMemo(
-    () => agentFacts(sessions.data?.items ?? [], bounded, now),
-    [bounded, now, sessions.data]
+  const now = Math.max(
+    Date.parse(sessionsData?.observed_at ?? stuckData?.stuck?.as_of ?? pageMoment(scope)),
+    newestEventAt(ordered),
+    newestEventAt(inherited.events)
   );
-  const names = useMemo(() => agentNames(sessions.data?.items ?? []), [sessions.data]);
+  const bounded = useMemo(() => eventsUntil(ordered, now), [now, ordered]);
+  const resultEvents = useMemo(
+    () => [...bounded, ...eventsUntil(inherited.events, now)],
+    [bounded, inherited.events, now]
+  );
+  const facts = useMemo(
+    () => agentFacts(sessionsData?.items ?? [], resultEvents, now, issueKey),
+    [issueKey, now, resultEvents, sessionsData]
+  );
+  const names = useMemo(() => agentNames(sessionsData?.items ?? []), [sessionsData]);
   const blockers: Blocker[] = unmet.map((key, index) => {
     const read = blockerReads[index];
     const held = read === undefined ? undefined : readableData(read);
@@ -378,32 +401,37 @@ export function useIssueView(issueKey: string, scope: DetailScope) {
   if (issue.data?.eligible === false && unmet.length === 0) {
     blockers.push({ key: null, status: null, title: null });
   }
-  const sums = sessions.data === undefined ? [] : subagentSums(sessions.data);
+  const sums = sessionsData === undefined ? [] : subagentSums(sessionsData);
   const subagentsLastStep = lastSubagentStep(sums);
   const rule =
-    issue.data === undefined ||
-    record.data === undefined ||
-    blockerReads.some((read) => read.isPending)
+    issue.data === undefined
       ? null
-      : waitsRule({
+      : headRule({
           blockers,
-          events: bounded,
-          facts,
+          events: record.data === undefined ? null : bounded,
+          facts: agentsKnown ? facts : null,
           issue: issue.data,
           names,
           now,
           subagentsLastStep,
           visible: (event) => dispatchEventWords(event, issueKey) !== null,
         });
-  const pullData = readableData(pulls);
+  const pullData = scope.pinned ? undefined : readableData(pulls);
   const pullPages = pullData?.pages ?? [];
   const pullsMixed = pullPages.some((page) => page.revision !== pullPages[0]?.revision);
   const pullsWhole = pullData !== undefined && !pulls.hasNextPage && !pullsMixed;
   const ownPulls = issuePulls(stuckData?.items ?? [], issueKey);
+  const checks = pullsWhole
+    ? pullChecks(pullPages.flatMap((page) => page.items ?? []))
+    : failedChecks(ownPulls.values());
   const refused = [issue, record].find((read) => accessRefusal(read.error));
   return {
+    agentsKnown,
     bounded,
+    checks,
+    empty,
     facts,
+    inherited,
     issue,
     names,
     now,
@@ -418,6 +446,7 @@ export function useIssueView(issueKey: string, scope: DetailScope) {
     refused: refused ?? null,
     rule,
     sessions,
+    sessionsData,
     stuck,
     stuckData,
   };
@@ -430,8 +459,19 @@ export function IssueHead({
   readonly issueKey: string;
   readonly scope: DetailScope;
 }): ReactNode {
-  const { facts, issue, now, ownPulls, parent, pullPages, pullsWhole, record, rule, sessions } =
-    useIssueView(issueKey, scope);
+  const {
+    agentsKnown,
+    checks,
+    facts,
+    issue,
+    now,
+    parent,
+    pullPages,
+    pullsWhole,
+    record,
+    rule,
+    sessionsData,
+  } = useIssueView(issueKey, scope);
   const parentKey = issue.data?.parent ?? null;
   if (issue.isError && (issue.data === undefined || isReadRefusal(issue.error))) {
     return (
@@ -446,7 +486,6 @@ export function IssueHead({
   const details = issue.data;
   if (details === undefined) return <header className="min-h-16" />;
   const tone = rule === null ? "plain" : waitsTone(rule);
-  const checks = failedChecks(ownPulls.values());
   const pullItems = pullPages.flatMap((page) => page.items ?? []);
   const pullCounts = pullsWhole
     ? {
@@ -454,7 +493,13 @@ export function IssueHead({
         total: pullItems.length,
       }
     : null;
-  const counts = countsWords({ facts, issue: details, pulls: pullCounts, sessions: sessions.data });
+  const counts = countsWords({
+    agentsKnown,
+    facts,
+    issue: details,
+    pulls: pullCounts,
+    sessions: sessionsData,
+  });
   const parentTitle = readableData(parent)?.title;
   return (
     <header className="min-w-0" data-testid="activity-issue-head">

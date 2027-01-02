@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
-import type { IssueRow, StuckPull } from "@legion/contracts/dispatch-api-v2";
+import type { IssueAgent, IssueRow, StuckPull } from "@legion/contracts/dispatch-api-v2";
 import type { DispatchEvent } from "../../api/types";
-import type { IssueAgent } from "./activity-contract";
 import { fixtureIssueSessions } from "./activity-fixture";
 import { eventWho } from "./event-who";
 import { agentFacts, agentNames } from "./issue-facts";
@@ -50,7 +49,7 @@ function input(
   return {
     blockers: given.blockers ?? [],
     events,
-    facts: agentFacts(agents, events, NOW),
+    facts: agentFacts(agents, events, NOW, "INFRA-9412"),
     issue: {
       closed_at: null,
       key: "INFRA-9412",
@@ -142,7 +141,7 @@ test("with no recent step, the issue waits for an agent and says when the last s
 });
 
 test("the working line names the newest step of the agents and their subagents", () => {
-  const facts = agentFacts(fixtureIssueSessions(WINDOW, NOW).items, [], NOW);
+  const facts = agentFacts(fixtureIssueSessions(WINDOW, NOW).items, [], NOW, "INFRA-9412");
   const root = facts.find((one) => one.open && one.last !== null && NOW - one.last < 30 * MINUTE);
   if (root?.last === undefined || root.last === null)
     throw new Error("the fixture has an agent at work");

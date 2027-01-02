@@ -1,37 +1,67 @@
-import type { IssueReadV2, PageOfIssuePullRequestV2 } from "@legion/contracts/dispatch-api-v2";
+import type {
+  IssueReadV2,
+  PageOfIssuePullRequestV2,
+  PageOfIssueRow,
+} from "@legion/contracts/dispatch-api-v2";
 import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 import { ApiError, api, isNoRoute, isNotOfferedYet, isReadRefusal } from "../../api/client";
 import { queryRetry } from "../../api/query-client";
 import type { DispatchEvent } from "../../api/types";
-import { ISSUE_SESSIONS_ROUTE, SESSION_ACTIVITY_ROUTE } from "./activity-contract";
-import type { DetailScope } from "./detail-address";
+import { type DetailScope, detailWindow } from "./detail-address";
+
+const LIVE_REREAD_MS = 60_000;
+
+export function pageMoment(scope: DetailScope): string {
+  return scope.cut === "" ? scope.to : scope.cut;
+}
+
+export function emptyWindow(scope: DetailScope): boolean {
+  return scope.cut !== "" && Date.parse(scope.cut) <= Date.parse(scope.from);
+}
+
+function readWindow(scope: DetailScope) {
+  return scope.pinned ? { from: scope.from, to: scope.to } : detailWindow("", "", "", Date.now());
+}
 
 function readQuery(scope: DetailScope) {
   return {
-    from: scope.from,
+    ...readWindow(scope),
     project: scope.project,
-    to: scope.to,
     ...(scope.pinned ? { cut: pageMoment(scope) } : {}),
   };
 }
 
 function scopeKey(scope: DetailScope) {
-  return [scope.project, scope.from, scope.to, scope.cut] as const;
+  return scope.pinned
+    ? ([scope.project, scope.from, scope.to, pageMoment(scope)] as const)
+    : ([scope.project, null, null, null] as const);
+}
+
+function liveReread(scope: DetailScope): number | false {
+  return scope.pinned ? false : LIVE_REREAD_MS;
+}
+
+function readsWindow(scope: DetailScope): boolean {
+  return scope.project !== "" && !emptyWindow(scope);
 }
 
 export function sessionActivityQuery(id: string, scope: DetailScope) {
   return queryOptions({
-    enabled: scope.project !== "",
-    queryFn: ({ signal }) => api.get(SESSION_ACTIVITY_ROUTE, { id }, readQuery(scope), { signal }),
+    enabled: readsWindow(scope),
+    queryFn: ({ signal }) =>
+      api.get("/api/v2/sessions/{id}/activity", { id }, readQuery(scope), { signal }),
     queryKey: ["activity", "session", id, ...scopeKey(scope)] as const,
+    refetchInterval: liveReread(scope),
   });
 }
 
 export function issueSessionsQuery(key: string, scope: DetailScope) {
   return queryOptions({
-    enabled: scope.project !== "",
-    queryFn: ({ signal }) => api.get(ISSUE_SESSIONS_ROUTE, { key }, readQuery(scope), { signal }),
+    enabled: readsWindow(scope),
+    queryFn: ({ signal }) =>
+      api.get("/api/v2/issues/{key}/activity/sessions", { key }, readQuery(scope), { signal }),
     queryKey: ["activity", "issue-sessions", key, ...scopeKey(scope)] as const,
+    refetchInterval: liveReread(scope),
   });
 }
 
@@ -42,17 +72,14 @@ export function accessRefusal(error: unknown): error is ApiError {
   );
 }
 
-export function pageMoment(scope: DetailScope): string {
-  const cut = Date.parse(scope.cut);
-  return cut > Date.parse(scope.from) && cut < Date.parse(scope.to) ? scope.cut : scope.to;
-}
-
 export function issueMoment(scope: DetailScope): string | null {
   return scope.pinned ? pageMoment(scope) : null;
 }
 
 export function stuckWindow(scope: DetailScope) {
-  return { from: scope.from, project: scope.project, to: pageMoment(scope) };
+  return scope.pinned
+    ? detailWindow(scope.from, pageMoment(scope), "", 0)
+    : detailWindow("", "", "", Date.now());
 }
 
 function noRefusalRetry(count: number, error: Error): boolean {
@@ -87,17 +114,37 @@ export function issueAtQuery(key: string | null, at: string | null) {
   });
 }
 
+const STUCK_PAGE = 200;
+
 export function issueStuckQuery(key: string, scope: DetailScope) {
   return queryOptions({
-    enabled: scope.project !== "",
-    queryFn: ({ signal }) =>
-      api.get(
-        "/api/v2/activity",
-        {},
-        { ...stuckWindow(scope), by: "issue", limit: 200, root: key, state: "stuck" },
-        { signal }
-      ),
+    enabled: readsWindow(scope),
+    queryFn: async ({ signal }): Promise<PageOfIssueRow> => {
+      const query = {
+        ...stuckWindow(scope),
+        by: "issue",
+        limit: STUCK_PAGE,
+        project: scope.project,
+        root: key,
+        state: "stuck",
+      } as const;
+      const first = await api.get("/api/v2/activity", {}, { ...query, offset: 0 }, { signal });
+      const items = [...(first.items ?? [])];
+      let last = items.length;
+      while (last === STUCK_PAGE && !items.some((row) => row.key === key)) {
+        const page = await api.get(
+          "/api/v2/activity",
+          {},
+          { ...query, offset: items.length },
+          { signal }
+        );
+        last = page.items?.length ?? 0;
+        items.push(...(page.items ?? []));
+      }
+      return { ...first, items };
+    },
     queryKey: ["activity", "issue-stuck", key, ...scopeKey(scope)] as const,
+    refetchInterval: liveReread(scope),
   });
 }
 
@@ -132,7 +179,7 @@ export function issueRecordQuery(issueKey: string, at: string | null) {
   });
 }
 
-export function markEventsQuery(issueKey: string, ids: readonly number[], at: string) {
+export function markEventsQuery(issueKey: string, ids: readonly number[], at: string | null) {
   return queryOptions({
     enabled: ids.length > 0,
     queryFn: async ({ signal }): Promise<readonly DispatchEvent[]> => {
@@ -141,7 +188,10 @@ export function markEventsQuery(issueKey: string, ids: readonly number[], at: st
         found.push(
           ...(await api.getIssueEvents(
             issueKey,
-            { as_of: at, ids: ids.slice(start, start + IDS_PER_READ).join(",") },
+            {
+              ids: ids.slice(start, start + IDS_PER_READ).join(","),
+              ...(at === null ? {} : { as_of: at }),
+            },
             signal
           ))
         );

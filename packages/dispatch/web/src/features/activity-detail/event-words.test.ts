@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
-
+import type { TimelineMark } from "@legion/contracts/dispatch-api-v2";
 import type { DispatchEvent } from "../../api/types";
-import type { TimelineMark } from "./activity-contract";
 import { dispatchEventWords, markWords } from "./event-words";
 
 const KEY = "OSSV-472";
