@@ -11,7 +11,7 @@ import (
 )
 
 type approvalRequestQuery struct {
-	AskedOf *string `query:"asked_of" allowEmptyValue:"false" doc:"A signed-in person's email for a new approval request. Omit it to use the issue assignee or project default, or to keep an open request's recipient."`
+	AskedOf *string `query:"asked_of" allowEmptyValue:"false"`
 }
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
@@ -22,8 +22,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"any authenticated caller: include_verification puts the issue's Verification document beside the spec, each " +
 			"at its own current version (409 NO_VERIFICATION_DOCUMENT when it has none, 409 NOT_SPEC_DOCUMENT on any document " +
 			"but the issue's spec). A document a person approved before carries that approval on the ask. " +
-			"Use the asked_of query parameter to choose who receives a new request. Omit it to use the issue assignee or the project's default assignee. " +
-			"An open request keeps its recipient. Naming a different person returns 409 ASK_NOT_OPEN. " +
+			"Use the asked_of query parameter to choose who receives a new request. A card without an explicit recipient follows the current issue assignee or, when there is no issue assignee, the current project default. " +
+			"A repeat request cannot set or change the card's explicit recipient. Naming a different eligible person for an open card returns 409 ASK_NOT_OPEN. " +
 			"A person with access can hand it on with PATCH /api/v2/asks/{id} and asked_of. " +
 			"An asked_of member in the JSON body returns 400 INVALID_BODY. " +
 			"An open request over a document it names is renewed or handed back to its person. An open request " +

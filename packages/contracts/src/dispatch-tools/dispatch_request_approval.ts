@@ -17,9 +17,9 @@ export function dispatch_request_approval() {
     },
     description:
       "Ask a person to approve the current document version. Call once per complete revision. " +
-      "Use --asked-of to choose the recipient of a new card. Omit it to use the issue's assignee or the project's default assignee. " +
-      "An open card keeps its recipient. A person with access can transfer it using the ask's hand-on action. " +
-      "The result names the recipient. " +
+      "Use --asked-of to choose the recipient of a new card. A card without an explicit recipient follows the current issue assignee or, when there is no issue assignee, the current project default. " +
+      "A repeat request cannot set or change the card's explicit recipient. A person with access can transfer it using the ask's hand-on action. " +
+      "The result names the current recipient. " +
       "Approve and Request changes each record a review at the requested version and close the ask. A later request opens a new card. " +
       "Watch for artifact.approved or artifact.changes_requested.\n\n" +
       "A new edit or upload version moves the open request to that version and returns it to you. " +
