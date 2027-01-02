@@ -8,6 +8,7 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
+	"fmt"
 	"io"
 	"math/big"
 	"net/http"
@@ -345,28 +346,40 @@ func TestBrokerTokensUnansweredTellsAnOutageFromARefusal(t *testing.T) {
 // TestBrokerTokensDeniedTellsTheBrokersDenialFromEveryOtherFailure: a Grant can fail where the
 // broker decided nothing about the profile, as where it refuses the caller's session, holds the
 // request for an approver or does not answer, and the same ask can succeed later. Denied reports
-// only a request the broker denied, which asking again will not change.
+// only a request the broker's policy refused, which asking again will not change: a denied request,
+// or a profile its policy does not serve or does not know. Each failure comes at the request for
+// the grant, after the client holds a live session.
 //
 // It fails where a refused session, a held request or an outage reads as a denial, or where the
-// broker's denial does not.
+// policy's refusal does not.
 func TestBrokerTokensDeniedTellsTheBrokersDenialFromEveryOtherFailure(t *testing.T) {
 	const profile = brokertokens.GITHUB_MERGE_BOT_STAGE_WORKFLOWS
-	brokerAnswers := func(status int) func(*ciphertest.AccountSessionRig) {
+	requestAnswers := func(status int, code string) func(*ciphertest.AccountSessionRig) {
 		return func(rig *ciphertest.AccountSessionRig) {
-			rig.StopAnswering(func(w http.ResponseWriter) { w.WriteHeader(status) })
+			rig.StopRequests(func(w http.ResponseWriter) {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(status)
+				if code != "" {
+					_, _ = fmt.Fprintf(w, `{"code":%q,"error":"the policy's answer for %s"}`, code, profile)
+				}
+			})
 		}
 	}
 	for name, tc := range map[string]struct {
 		arrange func(*ciphertest.AccountSessionRig)
 		want    bool
 	}{
-		"the broker denies the profile":                {func(rig *ciphertest.AccountSessionRig) { rig.Refuse(profile, "requester-not-listed") }, true},
-		"the broker holds the request for an approver": {func(rig *ciphertest.AccountSessionRig) { rig.Hold(profile) }, false},
-		"the broker answers 401":                       {brokerAnswers(http.StatusUnauthorized), false},
-		"the broker answers 403":                       {brokerAnswers(http.StatusForbidden), false},
-		"the broker answers 503":                       {brokerAnswers(http.StatusServiceUnavailable), false},
-		"the broker closes the connection": {func(rig *ciphertest.AccountSessionRig) {
-			rig.StopAnswering(func(http.ResponseWriter) { panic(http.ErrAbortHandler) })
+		"the broker denies the request":                   {func(rig *ciphertest.AccountSessionRig) { rig.Refuse(profile, "requester-not-listed") }, true},
+		"the broker's policy refuses the profile":         {requestAnswers(http.StatusForbidden, "PROFILE_REFUSED"), true},
+		"the broker's policy serves the name as profiles": {requestAnswers(http.StatusForbidden, "SERVED_ONLY_AS_PROFILES"), true},
+		"the broker's policy does not know the profile":   {requestAnswers(http.StatusBadRequest, "UNKNOWN_SECRET"), true},
+		"the broker holds the request for an approver":    {func(rig *ciphertest.AccountSessionRig) { rig.Hold(profile) }, false},
+		"the broker answers 401":                          {requestAnswers(http.StatusUnauthorized, ""), false},
+		"the broker answers 403 with no policy's refusal": {requestAnswers(http.StatusForbidden, ""), false},
+		"the broker answers 403 PROOF_INVALID":            {requestAnswers(http.StatusForbidden, "PROOF_INVALID"), false},
+		"the broker answers 503":                          {requestAnswers(http.StatusServiceUnavailable, ""), false},
+		"the broker closes the connection at the request": {func(rig *ciphertest.AccountSessionRig) {
+			rig.StopRequests(func(http.ResponseWriter) { panic(http.ErrAbortHandler) })
 		}, false},
 	} {
 		t.Run(name, func(t *testing.T) {

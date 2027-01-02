@@ -489,7 +489,7 @@ func TestEndStagingWaitsForAPushsStoredLostWork(t *testing.T) {
 //
 // It fails where a staging whose build was refused its grant cannot end until it stalls, or where
 // the end of an unbuilt staging lands after another pod built it.
-func TestEndWorkflowsRefusedStagingEndsOnlyAnUnsentPush(t *testing.T) {
+func TestEndWorkflowsRefusedStagingEndsOnlyAnUnbuiltStagingOrAnUnsentPush(t *testing.T) {
 	t.Parallel()
 	for _, state := range []string{"unsent", "sent by another pod", "known sent", "no push", "not built", "built by another pod"} {
 		t.Run(state, func(t *testing.T) {

@@ -69,6 +69,7 @@ type stagingReads struct {
 	mainHead        string
 	workflowsTrees  map[string]string
 	refHeads        map[string]string
+	refErr          error
 }
 
 func (g *stagingReads) BranchHead(_ context.Context, _ string, branch string) (string, error) {
@@ -76,6 +77,9 @@ func (g *stagingReads) BranchHead(_ context.Context, _ string, branch string) (s
 	defer g.mu.Unlock()
 	if head, held := g.refHeads[branch]; held {
 		return head, nil
+	}
+	if g.refErr != nil && strings.HasPrefix(branch, "automation/") {
+		return "", g.refErr
 	}
 	return cmp.Or(g.mainHead, "base"), nil
 }
