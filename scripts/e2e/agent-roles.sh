@@ -263,6 +263,7 @@ judge_role_mail() {
 
 judge_fourth_program() {
   judged "$1" '
+    must(.refused == null; "the program did not start: \(.refused)"),
     one_agent,
     rule((.ours.looked // 0) > 0; .ours.found == []; "nobody looked for the program in our files"; "our file \(.ours.found[0]) names the program"),
     need(.file.without.takes == false; "the daemon does not refuse the program without its configuration file, so the file shows nothing: \(.file.without.said // "nobody tried")"),
@@ -581,6 +582,17 @@ records_fourth_program() {
   expect 2 'UNKNOWN nobody wrote to the agent in the live view' 'del(.view.said)'
   expect 1 'the turn that the person stopped ended as end_turn' '.view.stopped = "end_turn"'
   expect 2 'UNKNOWN nobody stopped a turn in the live view' 'del(.view.stopped)'
+  expect 1 'the program did not start: this launcher runs no agent program "from-file"
+UNKNOWN nobody read which program the agent runs
+UNKNOWN nobody saw a report of the task
+UNKNOWN nobody watched the live view
+UNKNOWN nobody wrote to the agent in the live view
+UNKNOWN nobody stopped a turn in the live view' 'del(.runs_on, .report, .view) | .refused = "this launcher runs no agent program \"from-file\""'
+  expect 2 'UNKNOWN nobody read which program the agent runs
+UNKNOWN nobody saw a report of the task
+UNKNOWN nobody watched the live view
+UNKNOWN nobody wrote to the agent in the live view
+UNKNOWN nobody stopped a turn in the live view' 'del(.runs_on, .report, .view)'
 }
 
 client=$root/scripts/e2e/agent-roles-client.ts
@@ -1691,14 +1703,22 @@ sent_unless_busy() {
   error=$(<"$at/say-error") && printf '%s\n' "$error" >&2
   sent='' && [[ $error != *'"reason":"session_busy"'* ]]
 }
+start_refused() {
+  operator claims list --issue "$issue" --json | jq -er '[.claims[] | select(.role == "implementer" and .state == "exhausted" and .failure.cause == "launch_refused")
+    | .failure.detail | sub("^.*start generation [0-9]+: "; "")][-1] | strings'
+}
+started_or_refused() { read_of implementer || start_refused >/dev/null; }
 drive_fourth_program() {
-  local file session word=word-$RANDOM$RANDOM rows
+  local file session word=word-$RANDOM$RANDOM rows refused
   program_file || return 0
   keep .file "$(jq -nc --argjson with "$(with_role implementer with | takes "$file")" --argjson without "$(with_role implementer without | takes)" \
     --argjson installed "$(has_file)" '$ARGS.named')"
   jq -e '.file | .with.takes and .installed' "$at/evidence.json" >/dev/null || return 0
   begin talk || return 0
   keep .ours "$(in_pod "$pod" sh -c 'n=$(find /opt/legion -type f | wc -l); grep -rlF -- "$1" /opt/legion 2>/dev/null; echo "$n"' sh "$program" | jq -Rsc 'rtrimstr("\n") | split("\n") | {looked: (.[-1] | tonumber), found: .[:-1]}')"
+  within 3600 "the implementer runs, or the daemon ended its claim for a refused start" started_or_refused ||
+    lack "no implementer takes an ACP client, so nobody can read its conversation" || return 0
+  if refused=$(start_refused 2>>"$at/errors"); then keep_text .refused "$refused" && return 0; fi
   join_agent || return 0
   within 5400 "the task has a report" in_workflow 'any(.attempts[]; .definition.role == "implementer" and .report != null)' || true
   workflow && keep .report "$(jq '[.attempts[] | select(.definition.role == "implementer" and .report != null) | .report.status][-1]' "$at/workflow.json")"
