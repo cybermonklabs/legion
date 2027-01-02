@@ -21,15 +21,35 @@ import (
 var embeddingsAlias = regexp.MustCompile(`(?i)\b(?:from|join)\s+(?:public\.)?embeddings\s+(?:as\s+)?([a-z_][a-z0-9_]*)`)
 
 func readsAVectorOfEmbeddings(statement string) bool {
-	if strings.Contains(strings.ToLower(statement), "embeddings.embedding") {
+	lowered := strings.ToLower(statement)
+	if strings.Contains(lowered, "embeddings.embedding") {
 		return true
 	}
-	for _, named := range embeddingsAlias.FindAllStringSubmatch(statement, -1) {
-		if regexp.MustCompile(`(?i)\b` + regexp.QuoteMeta(named[1]) + `\.embedding\b`).MatchString(statement) {
-			return true
+	seen := map[string]bool{}
+	for _, named := range embeddingsAlias.FindAllStringSubmatch(lowered, -1) {
+		if seen[named[1]] {
+			continue
+		}
+		seen[named[1]] = true
+		needle := named[1] + ".embedding"
+		for from := 0; ; {
+			at := strings.Index(lowered[from:], needle)
+			if at < 0 {
+				break
+			}
+			at += from
+			end := at + len(needle)
+			if (at == 0 || !identifierByte(lowered[at-1])) && (end == len(lowered) || !identifierByte(lowered[end])) {
+				return true
+			}
+			from = at + 1
 		}
 	}
 	return false
+}
+
+func identifierByte(b byte) bool {
+	return b == '_' || b >= 'a' && b <= 'z' || b >= '0' && b <= '9'
 }
 
 func functionsReadingAVectorOfEmbeddings(statements []string, definitions map[string][]string) (map[string]bool, []string) {
