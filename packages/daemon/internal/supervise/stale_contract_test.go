@@ -1,6 +1,7 @@
 package supervise
 
 import (
+	"fmt"
 	"testing"
 )
 
@@ -57,35 +58,98 @@ func TestAStalePluginBelowTheUpdateContractIsRelaunchedWhenItsTurnEnds(t *testin
 	})
 
 	t.Run("the reconnected shim replays the end of a turn a restart left open", func(t *testing.T) {
-		h := updateHarness(t, podUpdateContract-1)
-		h.reach(StateIdle)
-		h.must(StreamTurnStart{Claim: h.token})
-		h.wantState(StateWorking)
-		h.restart()
-		h.wantState(StateWorking)
-		if !h.m.restoredTurn {
-			t.Fatal("the restored claim does not hold the turn a restart left open; this test needs that open turn")
+		h := restartStalePluginTurn(t)
+		if err := restoredTurnPrecondition(h, h.m.restoredTurn); err != nil {
+			t.Fatal(err)
 		}
-		h.m.deps.PluginContract = podUpdateContract
-		h.must(StalePlugin{Claim: h.token, Trigger: "boot"})
-		if h.m.staleRelaunch == nil {
-			t.Fatal("no relaunch is held for the turn")
-		}
+		holdStalePluginForTurn(h)
 
 		if err := h.handle(StreamHello{Claim: h.token, Generation: h.generation(), TurnEnds: true}); err != nil {
 			t.Fatalf("the reconnected shim's hello = %v, want nil", err)
 		}
-		h.wantState(StateWorking)
-		h.wantCalls("Resume", 0)
+		if err := checkRestoredTurnProgress(h, StateWorking, 0); err != nil {
+			t.Fatal(err)
+		}
 
 		h.mustQuiet(StreamTurnEnd{Claim: h.token, Generation: h.generation(), Number: 1})
 
-		h.wantState(StateLaunching)
-		h.wantCalls("Resume", 1)
+		if err := checkRestoredTurnProgress(h, StateLaunching, 1); err != nil {
+			t.Fatal(err)
+		}
 		if c := h.claim(); c.PluginRelaunchFor != podUpdateContract {
 			t.Errorf("PluginRelaunchFor after the turn ended = %d, want this daemon's %d", c.PluginRelaunchFor, podUpdateContract)
 		}
 	})
+
+	t.Run("earlier question precondition is false before relaunch", func(t *testing.T) {
+		h := restartStalePluginTurn(t)
+		if err := restoredTurnPrecondition(h, h.m.askFirst); err == nil {
+			t.Fatal("the restored-turn check accepted the earlier question precondition")
+		}
+	})
+
+	t.Run("early replacement violates the open-turn check", func(t *testing.T) {
+		h := restartStalePluginTurn(t)
+		holdStalePluginForTurn(h)
+		h.must(StreamHello{Claim: h.token, Generation: h.generation(), TurnEnds: true})
+		h.m.mu.Lock()
+		err := h.m.relaunchStale(h.ctx, WakePluginRefresh, "control")
+		h.m.mu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		h.wantCalls("Resume", 1)
+		if err := checkRestoredTurnProgress(h, StateWorking, 0); err == nil {
+			t.Fatal("the open-turn check accepted a real early replacement")
+		}
+	})
+
+	t.Run("omitted replacement violates the turn-end check", func(t *testing.T) {
+		h := restartStalePluginTurn(t)
+		holdStalePluginForTurn(h)
+		h.must(StreamHello{Claim: h.token, Generation: h.generation(), TurnEnds: true})
+		h.m.mu.Lock()
+		h.m.staleRelaunch = nil
+		h.m.mu.Unlock()
+		h.mustQuiet(StreamTurnEnd{Claim: h.token, Generation: h.generation(), Number: 1})
+		if err := checkRestoredTurnProgress(h, StateLaunching, 1); err == nil {
+			t.Fatal("the turn-end check accepted an omitted replacement")
+		}
+	})
+}
+
+func restartStalePluginTurn(t *testing.T) *harness {
+	t.Helper()
+	h := updateHarness(t, podUpdateContract-1)
+	h.reach(StateIdle)
+	h.must(StreamTurnStart{Claim: h.token})
+	h.wantState(StateWorking)
+	h.restart()
+	h.wantState(StateWorking)
+	return h
+}
+
+func restoredTurnPrecondition(h *harness, restored bool) error {
+	if resumes := len(h.calls("Resume")); !restored || resumes != 0 {
+		return fmt.Errorf("restored turn = %t, Resume calls = %d; want the open turn before any Resume", restored, resumes)
+	}
+	return nil
+}
+
+func checkRestoredTurnProgress(h *harness, wantState ClaimState, wantResumes int) error {
+	if state, resumes := h.state(), len(h.calls("Resume")); state != wantState || resumes != wantResumes {
+		return fmt.Errorf("state = %s, Resume calls = %d; want %s and %d", state, resumes, wantState, wantResumes)
+	}
+	return nil
+}
+
+func holdStalePluginForTurn(h *harness) {
+	h.t.Helper()
+	h.m.deps.PluginContract = podUpdateContract
+	h.must(StalePlugin{Claim: h.token, Trigger: "boot"})
+	if h.m.staleRelaunch == nil {
+		h.t.Fatal("no relaunch is held for the turn")
+	}
 }
 
 func TestAStalePluginBelowTheUpdateContractRetiresTheFinishedTaskBeforeItRelaunches(t *testing.T) {

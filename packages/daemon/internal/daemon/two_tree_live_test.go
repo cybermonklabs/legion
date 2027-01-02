@@ -49,6 +49,7 @@ type twoTreeBuild struct {
 	SourceEvidence string              `json:"sourceEvidence"`
 	SeedSources    *twoTreeSeedSources `json:"seedSources,omitempty"`
 	Digests        map[string]string   `json:"digests"`
+	pluginArchives string
 }
 
 type twoTreeSeedSources struct {
@@ -70,6 +71,8 @@ type twoTreeInputs struct {
 	ExpectedOldCommit, ExpectedOldTree       string
 	Controls                                 map[string]string
 	ObservedBuilds                           []map[string]any `json:"-"`
+	coldStart                                bool
+	oldOmpRPC                                string
 }
 
 func loadTwoTreeInputs(t *testing.T) *twoTreeInputs {
@@ -266,6 +269,7 @@ type twoTreeHarness struct {
 	profiles                       map[string]twoTreeProfile
 	ompLauncher, claudeLauncher    string
 	initialPause                   bool
+	oldOmpRPC                      string
 	claude                         tmux.ClaudeLaunch
 	bootCount, logCursor           int
 	subcase                        string

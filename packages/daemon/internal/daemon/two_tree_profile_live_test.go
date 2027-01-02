@@ -49,7 +49,12 @@ func (h *twoTreeHarness) prepareProfile(build twoTreeBuild) twoTreeProfile {
 		h.t.Fatal(err)
 	}
 	installHome := filepath.Join(work, "install-home")
-	installProofPlugins(h.t, build.Root, work, installHome, name, os.Getenv(liveOmpPathEnv))
+	if build.pluginArchives == "" {
+		installProofPlugins(h.t, build.Root, work, installHome, name, os.Getenv(liveOmpPathEnv))
+	} else {
+		h.t.Cleanup(func() { takeDownOmpHome(h.t, installHome) })
+		packProofPluginsFrom(h.t, build.Root, work, installHome, name, os.Getenv(liveOmpPathEnv), build.pluginArchives)
+	}
 	profile := filepath.Join(h.home, ".omp", "profiles", name)
 	if err := os.Rename(filepath.Join(installHome, ".omp", "profiles", name), profile); err != nil {
 		h.t.Fatalf("install immutable profile %s into the runtime HOME: %v", name, err)
@@ -181,7 +186,20 @@ func (h *twoTreeHarness) prepareLaunchers() {
 	omp := `#!/usr/bin/env bash
 set -euo pipefail
 profile=$(realpath -e -- "$HOME/.omp/profiles/$OMP_PROFILE")
-export OMP_PROFILE=${profile##*/}
+profile=${profile##*/}
+`
+	if h.oldOmpRPC != "" {
+		driver := filepath.Join(h.work, "observe-legacy-rpc.mjs")
+		if err := os.WriteFile(driver, []byte(restoredTurnRPCDriver), 0600); err != nil {
+			h.t.Fatal(err)
+		}
+		omp += `if [[ $profile == two-tree-` + restoredTurnEarlier + `-* ]]; then
+  unset OMP_PROFILE
+  exec bun ` + shellQuote(driver) + ` ` + shellQuote(h.oldOmpRPC) + ` "$profile" ` + shellQuote(os.Getenv(liveOmpPathEnv)) + ` "$@"
+fi
+`
+	}
+	omp += `export OMP_PROFILE=$profile
 exec ` + shellQuote(os.Getenv(liveOmpPathEnv)) + ` "$@"
 `
 	if err := execfile.Write(h.ompLauncher, []byte(omp), 0700); err != nil {
@@ -387,7 +405,8 @@ func (r *lateCompletionLive) bootTwoTree(work string, backend runtime.Backend, c
 		r.twoTree.subcase = r.rollbackSubcase
 	}
 	r.twoTree.claude = claude
-	r.twoTree.initialPause = true
+	r.twoTree.initialPause = !inputs.coldStart
+	r.twoTree.oldOmpRPC = inputs.oldOmpRPC
 	r.d = r.twoTree.boot(server, helpers, nil)
 }
 
