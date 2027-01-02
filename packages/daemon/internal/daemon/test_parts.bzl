@@ -130,6 +130,10 @@ _ADMISSION_GRANT = [
     "TestProductionOutsideTaskUsesExecutingAdmission",
 ]
 
+_MERGE_ORDINARY_JOINED = [
+    "TestANamedMergeHoldsOnlyItsConsumersAndEachConsumerStartsOnceOnTheResultItNames",
+]
+
 _POD_UPDATE_ORDERS = [
     "TestPodUpdateEndsTheRoundForEachPodAndMemberOrder",
 ]
@@ -189,6 +193,7 @@ PART_TESTS = (
     + _RETRO_WAIT
     + _TASK_AGENTS
     + _ADMISSION_GRANT
+    + _MERGE_ORDINARY_JOINED
     + _POD_UPDATE_ORDERS
     + _DELIVERED_END_TIMEOUT
     + _MARK_LAUNCH
@@ -251,6 +256,27 @@ def _composed_workflow_test_part(name, case, run, daemon_test_env, daemon_test_d
 
 def daemon_test_parts(daemon_test_env):
     """Declares the parts, after daemon_test, whose env daemon_test_env is."""
+    go_test_part(
+        name = "daemon_merge_ordinary_joined_test",
+        size = "medium",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_MERGE_ORDINARY_JOINED),
+        ],
+        deadline = 120,
+        services = [
+            "nats_jetstream",
+            "postgres",
+        ],
+        shared = True,
+        tags = ["x86_64"],
+        tools = [
+            "jj",
+            "tmux",
+        ],
+    )
+
     go_test_part(
         name = "daemon_kept_property_test",
         case_caps = "//bazel/casecap/fragments:packages/daemon/internal/daemon/daemon_kept_property_test.tsv",
