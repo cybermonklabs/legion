@@ -1,0 +1,21 @@
+{
+  "issue": "OLDNOTICE",
+  "id": 6,
+  "payload": {
+    "kind": "project-paused",
+    "pause": {
+      "at": "2026-12-29T13:06:19.307242Z",
+      "by": {
+        "kind": "operator"
+      },
+      "id": 1,
+      "reason": "previous-controller-notice-FBD1834BC658"
+    }
+  },
+  "created_at": "2026-12-29T13:06:19.309125Z",
+  "next_at": "2026-12-29T13:06:20.368289Z",
+  "attempts": 1,
+  "last_error": "the controller notice for OLDNOTICE waits for controller session previous-build-no-holder to hold legion-oldnotice-controller live (no holder): sent before then, it reaches no live controller",
+  "previous_registration": "previous-build-no-holder",
+  "pause_marker": "previous-controller-notice-FBD1834BC658"
+}
