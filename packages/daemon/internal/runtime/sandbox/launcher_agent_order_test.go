@@ -2,7 +2,6 @@ package sandbox
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -325,24 +324,22 @@ func TestAnUnsupportedAgentProgramIsRefusedBeforeTaskConfirmation(t *testing.T) 
 	}
 }
 
-// waitingAgentRuns is a daemon side of agent runs that asks each task start to wait. The route
-// test needs only a launch of the new way, not what the run answers.
+// waitingAgentRuns is a daemon side of agent runs that takes what the launcher says and answers
+// nothing of its own. The route test needs only a launch of the new way, not what the run answers.
 type waitingAgentRuns struct{}
 
 func (waitingAgentRuns) Ordered(context.Context, claim.Token, string, uint64, string) error {
 	return nil
 }
 
-func (waitingAgentRuns) StartTask(context.Context, claim.Token, string, shimwire.LauncherStartTask) shimwire.LauncherStartTaskAnswer {
-	return shimwire.LauncherStartTaskAnswer{State: shimwire.StartTaskWait}
-}
-
 func (waitingAgentRuns) TurnEnded(context.Context, claim.Token, string, shimwire.LauncherTurnEnded) error {
 	return nil
 }
 
-func (waitingAgentRuns) SendReport(context.Context, claim.Token, json.RawMessage) (int, string, error) {
-	return 0, "", errors.New("this test sends no reports")
+func (waitingAgentRuns) AgentStateTold(claim.Token, string, uint64, shimwire.LauncherChild) {}
+
+func (waitingAgentRuns) CallLimits() shimwire.LauncherCallLimits {
+	return shimwire.LauncherCallLimits{}
 }
 
-func (waitingAgentRuns) AgentStateTold(claim.Token, string, uint64, shimwire.LauncherChild) {}
+func (waitingAgentRuns) ReportsLate(claim.Token, []shimwire.LauncherLateReport) {}

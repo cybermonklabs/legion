@@ -387,7 +387,7 @@ func wantReopenedArchitectRetry(r *tasksRig, architect *stepClaimant, assertNoCl
 	startFailure := fake.SpawnResult{Err: errors.New(refused)}
 	r.rt.ScriptResume(startFailure, startFailure, startFailure)
 	r.rt.ScriptSpawn(startFailure, startFailure, startFailure)
-	r.rt.Emit(runtime.Observation{Locator: *process.Locator, Kind: runtime.Gone, Detail: "the architect process ended"})
+	r.rt.Emit(runtime.Observation{Locator: *locatorFromView(process.Locator), Kind: runtime.Gone, Detail: "the architect process ended"})
 	testwait.WithinPolling(t, 8*time.Second, testwait.Poll, "the daemon to retry the dead architect without starting it", func() bool {
 		assertNoClose()
 		current, found, err := r.st.ReadClaim(t.Context(), architect.token)
