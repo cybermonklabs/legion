@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+	"github.com/sjawhar/envoy/internal/dispatch/marks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -187,7 +188,7 @@ func TestAV2MessageDismissalOfAThreadBackInTheInboxAfterItsWriteTookItsRootsWrit
 		t.Fatalf("read alice's version of thread %s: %v", thread, err)
 	}
 
-	selected := trace.HoldStart(t, inbox.InboxReadLockThreadsForTest+" nowait")
+	selected := trace.HoldStart(t, marks.LockThreadsForTest+" nowait")
 	answered := serveMarksWrite(t, handler, "alice", []map[string]any{
 		{"kind": "thread", "id": thread, "dismissed": true, "version": version},
 		{"kind": "message", "id": root.ID, "dismissed": true, "newest_reply": reply.ID, "unread_replies": []string{}},

@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+	"github.com/sjawhar/envoy/internal/dispatch/marks"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -157,7 +158,7 @@ func markOverOneConnection(
 			return fmt.Sprintf("status=%d body=%s", answer.Code, answer.Body.String())
 		},
 		Wrote: func(t *testing.T) { wrote(t, answer) },
-		Tried: func(t *testing.T) { apitest.AwaitInboxRowAttempt(t, trace, inbox.InboxReadLockThreadsForTest) },
+		Tried: func(t *testing.T) { apitest.AwaitInboxRowAttempt(t, trace, marks.LockThreadsForTest) },
 	}
 }
 
