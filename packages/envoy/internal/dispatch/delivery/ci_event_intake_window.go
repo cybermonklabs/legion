@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"slices"
-	"strconv"
 
 	"github.com/jackc/pgx/v5"
 
@@ -73,13 +72,7 @@ func (w CIWindow) RecordHead(ctx context.Context, pool *store.Pool, reader cieve
 	ctx = withWindowReadAt(ctx, windowObservedAt(ctx))
 	var errs []error
 	for _, number := range numbers {
-		checks := windowSource{repo: repo, p: map[string]string{"kind": "checks", "number": strconv.Itoa(number), "sha": sha}}
-		if _, err := recordWindowObservation(ctx, pool, repo, number, sha, view, func(tx pgx.Tx) error {
-			if err := invalidateWindowReadiness(ctx, tx, checks); err != nil {
-				return fmt.Errorf("mark the readiness read of %s#%d at %s unread: %w", repo, number, sha, err)
-			}
-			return nil
-		}); err != nil {
+		if _, err := recordWindowObservation(ctx, pool, repo, number, sha, view, nil); err != nil {
 			errs = append(errs, fmt.Errorf("record the window's view of %s#%d at %s: %w", repo, number, sha, err))
 		}
 		if err := journalWindowCheckRuns(ctx, pool, repo, number, sha, record); err != nil {
