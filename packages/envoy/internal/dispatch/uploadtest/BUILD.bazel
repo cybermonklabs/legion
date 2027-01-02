@@ -1,0 +1,21 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "uploadtest",
+    srcs = ["uploads.go"],
+    embedsrcs = ["testdata/uploads.json"],
+    importpath = "github.com/sjawhar/envoy/internal/dispatch/uploadtest",
+    visibility = ["//packages/envoy:__subpackages__"],
+)
+
+go_test(
+    name = "uploadtest_test",
+    size = "small",  # keep
+    srcs = ["uploads_test.go"],
+    data = glob(["testdata/**"]),
+    deps = [
+        ":uploadtest",
+        "//packages/envoy/internal/dispatch/pmdoc",
+        "@com_github_pmezard_go_difflib//difflib",
+    ],
+)
