@@ -1,6 +1,8 @@
 // c-r32's tool arms: the count of running consumers by engine, against a fake kubectl and a fake crane. A population
 // with one known E1 pod shows 1; a count that reads no pod, a place it cannot list, or a pod whose engine it cannot
-// read is UNKNOWN, never 0; the removal check for an engine passes only at 0 with nothing UNKNOWN.
+// read is UNKNOWN, never 0; so is a consumer pod that the same pass finds outside the places, in any namespace of their
+// clusters. A place that lists without error and holds no consumer pod counts 0 and is named as listed. The removal
+// check for an engine passes only at 0 with nothing UNKNOWN.
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
@@ -16,7 +18,8 @@ const D3 = `sha256:${"c".repeat(64)}`;
 const SIDECAR = `sha256:${"d".repeat(64)}`;
 
 // A fake kubectl that prints <dir>/<context>__<namespace>.tsv for `get pods` (and fails for a place with no file),
-// logging its arguments; and a fake crane that prints <dir>/<digest>.json.
+// logging its arguments; for `get pods --all-namespaces`, every <context>__*.tsv (it fails when
+// <dir>/<context>__ALL.forbidden exists); and a fake crane that prints <dir>/<digest>.json.
 function fakes() {
   const dir = tmpdir("cgb-kube.");
   const log = path.join(dir, "kubectl.log");
@@ -28,6 +31,12 @@ const fs = require("fs"), path = require("path");
 const a = process.argv.slice(2);
 fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(a) + "\\n");
 const ctx = a[a.indexOf("--context") + 1], ns = a[a.indexOf("--namespace") + 1];
+if (a.includes("--all-namespaces")) {
+  if (fs.existsSync(path.join(${JSON.stringify(dir)}, ctx + "__ALL.forbidden"))) { console.error("Error from server (Forbidden): pods is forbidden: cannot list resource pods at the cluster scope"); process.exit(1); }
+  const files = fs.readdirSync(${JSON.stringify(dir)}).filter((f) => f.startsWith(ctx + "__") && f.endsWith(".tsv"));
+  process.stdout.write(files.map((f) => fs.readFileSync(path.join(${JSON.stringify(dir)}, f), "utf8")).join(""));
+  return;
+}
 const file = path.join(${JSON.stringify(dir)}, ctx + "__" + ns + ".tsv");
 if (fs.existsSync(file + ".hang")) { setTimeout(() => {}, 60000); return; }
 if (!fs.existsSync(file)) { console.error("Error from server (Forbidden): pods is forbidden"); process.exit(1); }
@@ -136,7 +145,10 @@ test("a place that lists no pod, or does not answer within --timeout, is UNKNOWN
   const grade = empty.json.places.find((p) => p.context === "grade-cluster");
   assert.deepEqual(
     [grade.state, grade.reason],
-    ["UNKNOWN", "the place lists no Pending or Running pod"]
+    [
+      "UNKNOWN",
+      "the place lists no Pending or Running pod, and no list of its consumer label in every namespace guards it",
+    ]
   );
   f.pods("grade-cluster", "agent-sessions", [["j1", "Running", [D2]]]);
   fs.writeFileSync(path.join(f.dir, "session-cluster__agent-sessions.tsv.hang"), "");
@@ -145,6 +157,80 @@ test("a place that lists no pod, or does not answer within --timeout, is UNKNOWN
   const session = hung.json.places.find((p) => p.context === "session-cluster");
   assert.equal(session.state, "UNKNOWN");
   assert.match(session.reason, /timed out after 6 s/);
+});
+
+// The fixture's places with their consumer labels, so that the count also lists each label in every namespace.
+function labelled(f) {
+  fs.writeFileSync(
+    f.consumers,
+    JSON.stringify([
+      {
+        context: "issue-cluster",
+        namespace: "legion",
+        kind: "legion-issue",
+        selector: "legion.dev/issue",
+      },
+      {
+        context: "session-cluster",
+        namespace: "agent-sessions",
+        kind: "session",
+        selector: "agent-session/type",
+      },
+      {
+        context: "grade-cluster",
+        namespace: "agent-sessions",
+        kind: "session-job",
+        selector: "agent-session/type",
+      },
+    ])
+  );
+  f.pods("issue-cluster", "legion", [["p1", "Running", [D2]]]);
+  f.pods("session-cluster", "agent-sessions", [["s1", "Running", [D2]]]);
+  f.pods("grade-cluster", "agent-sessions", [["done", "Succeeded", [D1]]]);
+  return f;
+}
+
+test("a place that lists without error and holds no consumer pod counts 0, named as listed", () => {
+  const f = labelled(fakes());
+  const r = count(f, ["--engine", E1]);
+  assert.equal(r.code, 0, r.stdout + r.stderr);
+  assert.equal(r.json.state, "complete");
+  assert.deepEqual(r.json.empty, ["grade-cluster/agent-sessions: listed, 0 consumer pods"]);
+  assert.equal(r.json.places.find((p) => p.context === "grade-cluster").state, "empty");
+  assert.deepEqual(r.json.outside, []);
+  assert.equal(r.json.engine.count, 0);
+});
+
+test("a consumer pod outside the places makes the count UNKNOWN and names its cluster and namespace", () => {
+  const f = labelled(fakes());
+  f.pods("session-cluster", "stray", [
+    ["e1", "Running", [D1]],
+    ["old", "Failed", [D1]],
+  ]);
+  const r = count(f, ["--engine", E1]);
+  assert.equal(r.code, 3, r.stdout);
+  assert.equal(r.json.state, "UNKNOWN");
+  assert.deepEqual(
+    r.json.outside.map((o) => [o.pod, o.cluster, o.namespace]),
+    [["session-cluster/stray/e1", "session-cluster", "stray"]]
+  );
+  assert.ok(
+    r.json.reasons.includes("consumer pods outside the places: session-cluster/stray (1)"),
+    r.stdout
+  );
+});
+
+test("an empty place stays UNKNOWN when its label cannot be listed in every namespace", () => {
+  const f = labelled(fakes());
+  fs.writeFileSync(path.join(f.dir, "grade-cluster__ALL.forbidden"), "");
+  const r = count(f, ["--engine", E1]);
+  assert.equal(r.code, 3, r.stdout);
+  const grade = r.json.places.find((p) => p.context === "grade-cluster");
+  assert.equal(grade.state, "UNKNOWN");
+  assert.deepEqual(r.json.empty, []);
+  const cover = r.json.covers.find((c) => c.context === "grade-cluster");
+  assert.equal(cover.state, "UNKNOWN");
+  assert.match(cover.reason, /Forbidden/);
 });
 
 test("a place that cannot be listed makes the count UNKNOWN, and names the place", () => {
@@ -197,10 +283,30 @@ test("the pod list reads name, phase, start time, labels and image IDs only, nev
     .trim()
     .split("\n")
     .map((l) => JSON.parse(l));
-  assert.equal(calls.length, 3);
+  assert.equal(calls.length, 3, "three places with no label: no list in every namespace");
   for (const args of calls) {
     const output = args[args.indexOf("-o") + 1];
     assert.match(output, /^jsonpath=/);
     assert.doesNotMatch(output, /env|spec/);
   }
+});
+
+test("the list in every namespace reads the same fields, once per cluster and consumer label", () => {
+  const f = labelled(fakes());
+  count(f);
+  const calls = fs
+    .readFileSync(f.log, "utf8")
+    .trim()
+    .split("\n")
+    .map((l) => JSON.parse(l));
+  const all = calls.filter((a) => a.includes("--all-namespaces"));
+  assert.deepEqual(
+    all.map((a) => `${a[a.indexOf("--context") + 1]} ${a[a.indexOf("--selector") + 1]}`).sort(),
+    [
+      "grade-cluster agent-session/type",
+      "issue-cluster legion.dev/issue",
+      "session-cluster agent-session/type",
+    ]
+  );
+  for (const args of all) assert.doesNotMatch(args[args.indexOf("-o") + 1], /env|spec/);
 });

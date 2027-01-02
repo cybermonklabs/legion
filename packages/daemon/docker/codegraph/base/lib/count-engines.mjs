@@ -9,9 +9,16 @@
 // the kube contexts this machine has. It lists each place on its own (kubectl, which pages the whole list) within
 // --timeout seconds (60 by default), and reads only each pod's name, phase, start time, labels and container image
 // IDs: never its environment. A pod's engine is the `dev.legion.codegraph-engine-hash` label of a container's image
-// (read with `crane config`), or --engine-map's entry for its digest. Pending and Running pods count. A place that
-// cannot be listed in time, a place that lists no Pending or Running pod, and a pod whose engine cannot be read make
-// the count UNKNOWN, never 0.
+// (read with `crane config`), or --engine-map's entry for its digest. Pending and Running pods count.
+//
+// In the same pass, the cover list: in each cluster of the places, the Pending and Running pods that carry a place's
+// consumer label (its selector), in every namespace. A consumer pod in a namespace that no place of that cluster and
+// label names makes the count UNKNOWN, and the output names its cluster and namespace ("outside"). So a place list
+// that misses a namespace fails closed when the count runs. A place that lists without error and holds no consumer
+// pod counts 0 and is named "<cluster>/<namespace>: listed, 0 consumer pods" ("empty"), when its label's cover list
+// was read; a place with no selector, or whose cover list cannot be read, stays UNKNOWN when it holds no pod. A place
+// that cannot be listed in time, a cover list that cannot be read, a pod whose engine cannot be read, and a count that
+// enumerates no consumer pod at all make the count UNKNOWN, never 0.
 //
 // Exit 0: the count is complete (and with --engine, that engine has no consumer); 1: --engine has consumers;
 // 3: UNKNOWN; 2: usage error.
@@ -94,6 +101,66 @@ export async function kubectlPods(
   return parsePodLines(await exec(kubectl, args, (timeoutS + 5) * 1000));
 }
 
+export async function kubectlLabelled({ context, selector }, kubectl = "kubectl", timeoutS = 60) {
+  const args = [
+    "--context",
+    context,
+    "get",
+    "pods",
+    "--all-namespaces",
+    "--selector",
+    selector,
+    `--request-timeout=${timeoutS}s`,
+    "-o",
+    `jsonpath=${JSONPATH}`,
+  ];
+  return parsePodLines(await exec(kubectl, args, (timeoutS + 5) * 1000));
+}
+
+// The cover list of each cluster and consumer label of the places: { covers, outside, read }, where read(place) says
+// whether the place's label was listed in every namespace of its cluster.
+async function coverLists(consumers, listLabelled) {
+  const groups = new Map();
+  for (const place of consumers) {
+    if (!place.selector) continue;
+    const key = `${place.context}\0${place.selector}`;
+    if (!groups.has(key))
+      groups.set(key, { context: place.context, selector: place.selector, namespaces: new Set() });
+    groups.get(key).namespaces.add(place.namespace);
+  }
+  const covers = [];
+  const outside = [];
+  const readKeys = new Set();
+  for (const [key, { context, selector, namespaces }] of groups) {
+    let list;
+    try {
+      list = await listLabelled({ context, selector });
+    } catch (error) {
+      covers.push({
+        context,
+        selector,
+        state: "UNKNOWN",
+        reason: `cannot list the label in every namespace: ${String(error.message || error).split("\n")[0]}`,
+      });
+      continue;
+    }
+    readKeys.add(key);
+    const counted = list.filter((p) => COUNTED.has(p.phase));
+    covers.push({ context, selector, state: "read", pods: counted.length });
+    for (const pod of counted)
+      if (!namespaces.has(pod.namespace))
+        outside.push({
+          pod: `${context}/${pod.namespace}/${pod.name}`,
+          cluster: context,
+          namespace: pod.namespace,
+          selector,
+        });
+  }
+  const read = (place) =>
+    Boolean(place.selector) && readKeys.has(`${place.context}\0${place.selector}`);
+  return { covers, outside, read };
+}
+
 // The image reference of an image ID: kubelet may prefix docker-pullable:// or docker://.
 export function imageRef(imageID) {
   return imageID.replace(/^[a-z-]+:\/\//, "");
@@ -105,12 +172,19 @@ export async function craneEngine(ref, crane = "crane") {
   return hash && validEngineHash(hash) ? hash : null;
 }
 
-export async function countEngines({ consumers, engineMap = new Map(), listPods, imageEngine }) {
+export async function countEngines({
+  consumers,
+  engineMap = new Map(),
+  listPods,
+  listLabelled,
+  imageEngine,
+}) {
   const places = [];
   const engines = {};
   const unknown = [];
   const cache = new Map();
   let pods = 0;
+  const listed = [];
   for (const place of consumers) {
     let list;
     try {
@@ -123,14 +197,25 @@ export async function countEngines({ consumers, engineMap = new Map(), listPods,
       });
       continue;
     }
+    listed.push({ place, list });
+  }
+  const { covers, outside, read } = await coverLists(consumers, listLabelled);
+  const empty = [];
+  for (const { place, list } of listed) {
     const counted = list.filter((p) => COUNTED.has(p.phase));
     if (counted.length === 0) {
-      places.push({
-        ...place,
-        state: "UNKNOWN",
-        pods: 0,
-        reason: "the place lists no Pending or Running pod",
-      });
+      if (read(place)) {
+        const line = `${place.context}/${place.namespace}: listed, 0 consumer pods`;
+        empty.push(line);
+        places.push({ ...place, state: "empty", pods: 0, reason: line });
+      } else
+        places.push({
+          ...place,
+          state: "UNKNOWN",
+          pods: 0,
+          reason:
+            "the place lists no Pending or Running pod, and no list of its consumer label in every namespace guards it",
+        });
       continue;
     }
     places.push({ ...place, state: "read", pods: counted.length });
@@ -173,7 +258,16 @@ export async function countEngines({ consumers, engineMap = new Map(), listPods,
   }
   const reasons = [];
   if (places.some((p) => p.state === "UNKNOWN"))
-    reasons.push("a place could not be listed or lists no pod");
+    reasons.push("a place could not be listed, or lists no pod with no cover list to guard it");
+  for (const c of covers.filter((x) => x.state === "UNKNOWN"))
+    reasons.push(
+      `the cover list of ${c.selector} in every namespace of ${c.context} could not be read`
+    );
+  const strays = new Map();
+  for (const o of outside)
+    strays.set(`${o.cluster}/${o.namespace}`, (strays.get(`${o.cluster}/${o.namespace}`) ?? 0) + 1);
+  for (const [where, n] of strays)
+    reasons.push(`consumer pods outside the places: ${where} (${n})`);
   if (unknown.length) reasons.push(`${unknown.length} pods with no readable engine`);
   if (pods === 0) reasons.push("no consumer pod was enumerated");
   return {
@@ -181,6 +275,9 @@ export async function countEngines({ consumers, engineMap = new Map(), listPods,
     reasons,
     pods,
     places,
+    empty,
+    covers,
+    outside,
     engines,
     unknown,
   };
@@ -232,6 +329,8 @@ export async function main(args, env = process.env) {
     engineMap: opts.engineMap,
     listPods: (place) =>
       kubectlPods(place, env.CODEGRAPH_BASES_KUBECTL || "kubectl", opts.timeoutS),
+    listLabelled: (group) =>
+      kubectlLabelled(group, env.CODEGRAPH_BASES_KUBECTL || "kubectl", opts.timeoutS),
     imageEngine: (ref) => craneEngine(ref, env.CODEGRAPH_BASES_CRANE || "crane"),
   });
   const output = { ...result };
