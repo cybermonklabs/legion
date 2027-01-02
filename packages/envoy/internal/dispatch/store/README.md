@@ -1180,8 +1180,8 @@ The newest baseline creates them.
 
 Deploy the retiring release in this order:
 
-1. Use the [shared scope and process-exit evidence](#index-retirement-evidence-scope) to confirm that every process has stopped whose build writes `graph_tuples` with a conflict target.
-   `92a17173` is the first commit whose writes name none.
+1. Use the [shared scope and process-exit evidence](#index-retirement-evidence-scope) to confirm that every process has stopped whose build writes `graph_tuples` with a conflict target other than `seq`, its primary key.
+   `92a17173` is the first commit whose writes name no other.
    No controller template or rollback target may name an earlier build.
    Beside the new index such a build's write can fail with SQLSTATE `23505`, and after the drop each of its writes fails with `42P10`.
 
@@ -1196,7 +1196,7 @@ Deploy the retiring release in this order:
 
 4. On the primary, check that both older indexes are absent, and that `graph_tuples_repeat_key` is valid, ready and live.
 
-A rollback to a build whose writes name no conflict target needs neither index back.
+A rollback to a build whose writes name no conflict target other than `seq` needs neither index back.
 The migration's down file refuses to drop `graph_tuples_repeat_key` until both older indexes stand again, because no other index keeps a repeated fact out.
 It also refuses while a server drops retired indexes or builds a search index: run it again after that.
 
