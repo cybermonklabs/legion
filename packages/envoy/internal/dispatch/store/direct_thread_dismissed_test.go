@@ -10,9 +10,11 @@ import (
 
 // A direct conversation whose root is a comment comes back to the Inbox of each person who
 // dismissed it when its session replies, as one whose root is a message does
-// (user_agent_thread_dismissed_clear): the session's reply deletes every mark of its root in the
-// reply's own transaction, wherever in the thread it replies. A reply by the person, the root's own
-// insert, and a session's reply in another conversation leave the marks where they are.
+// (user_agent_thread_dismissed_clear): while no project is private, the session's reply deletes
+// every mark of its root in the reply's own transaction, wherever in the thread it replies. The
+// mark of a limited member stays and names the reply, since only a read can tell whether they may
+// read it. A reply by the person, the root's own insert, and a session's reply in another
+// conversation leave the marks where they are.
 func TestASessionsReplyClearsItsDirectThreadsDismissal(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -60,6 +62,7 @@ func TestASessionsReplyClearsItsDirectThreadsDismissal(t *testing.T) {
 			id, author, what, replyTo)
 	}
 
+	exec("limit carol", `insert into people (email, member_kind) values ('alice', 'full'), ('carol', 'restricted')`)
 	root, other := uuid.NewString(), uuid.NewString()
 	post("alice's direct post", root, alice, nil)
 	post("alice's other direct post", other, alice, nil)
@@ -90,5 +93,21 @@ func TestASessionsReplyClearsItsDirectThreadsDismissal(t *testing.T) {
 		if got := dismissed(other); !slices.Equal(got, step.rest) {
 			t.Errorf("after %s the other thread is dismissed for %v, want %v", step.name, got, step.rest)
 		}
+	}
+
+	dismiss(other, "bob", "carol")
+	replies := []string{uuid.NewString(), uuid.NewString()}
+	for _, reply := range replies {
+		post("the session's reply to a limited member", reply, session, &other)
+	}
+	if got := dismissed(other); !slices.Equal(got, []string{"carol"}) {
+		t.Errorf("after two replies the thread is dismissed for %v, want carol, a limited member", got)
+	}
+	var uncovered []string
+	if err := store.Pool.QueryRow(ctx, `select uncovered::text[] from user_agent_comment_thread_dismissed where comment_id = $1 and login = 'carol'`, other).Scan(&uncovered); err != nil {
+		t.Fatalf("read the mark of a limited member: %v", err)
+	}
+	if !slices.Equal(uncovered, replies) {
+		t.Errorf("the mark of a limited member leaves out %v, want the two replies %v", uncovered, replies)
 	}
 }
