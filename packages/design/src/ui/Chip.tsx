@@ -200,6 +200,7 @@ export function ChipText({
   const weight = tone === "status" ? "font-semibold" : "font-medium";
   return (
     <span
+      data-chip=""
       {...marks}
       {...palette}
       className={`${face} text-xs ${weight} ${coloursOf(TEXT_LOOKS[tone])}`}
@@ -274,6 +275,7 @@ export function Chip(chip: ChipProps) {
       aria-disabled={held}
       aria-pressed={removable ? undefined : selected}
       className={`${CONTROL_TARGET} any-pointer-coarse:before:h-[calc(100%+2px)] any-pointer-coarse:before:w-[calc(100%+2px)] ${SHAPE} *:relative cursor-pointer not-disabled:not-aria-disabled:hover:border-accent disabled:cursor-default aria-disabled:cursor-default ${lookOf(chip)}`}
+      data-chip=""
       data-design-focus=""
       onClick={held ? undefined : onClick}
       onKeyDown={pressOnce(onKeyDown)}
