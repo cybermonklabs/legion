@@ -358,8 +358,8 @@ func TestUploadDocumentWritesTheNextVersionOfItsOwnersDocument(t *testing.T) {
 	ofIssue, ofProject := apitest.IssueOwner(issue.Key), apitest.ProjectOwner("TEST")
 
 	first := map[apitest.DocumentOwner]apitest.UploadedArtifact{
-		ofIssue:   apitest.UploadDocument(t, handler, ofIssue, "notes.md", "# Notes\n\nbefore\n"),
-		ofProject: apitest.UploadDocument(t, handler, ofProject, "notes.md", "# Notes\n\nbefore\n"),
+		ofIssue:   apitest.UploadDocument(t, handler, ofIssue, "notes.md", "# Notes\n\nbefore, of the issue\n"),
+		ofProject: apitest.UploadDocument(t, handler, ofProject, "notes.md", "# Notes\n\nbefore, of the project\n"),
 	}
 	if key := first[ofIssue].Artifact.IssueKey; key == nil || *key != issue.Key {
 		t.Fatalf("the document uploaded to %s = %+v, want one that the issue holds", ofIssue, first[ofIssue].Artifact)

@@ -16,7 +16,7 @@ type UploadedArtifact struct {
 
 func UploadImage(t *testing.T, handler http.Handler, issueKey, name, pixels string) UploadedArtifact {
 	t.Helper()
-	response := MultipartRequest(t, handler, "/api/v1/issues/"+issueKey+"/artifacts", map[string]string{"name": name}, name, "image/png", PngBytes(pixels), "alice")
+	response := MultipartRequest(t, handler, uploadTarget(IssueOwner(issueKey)), map[string]string{"name": name}, name, "image/png", PngBytes(pixels), "alice")
 	if response.Code != http.StatusCreated {
 		t.Fatalf("upload %s: status=%d body=%s", name, response.Code, response.Body.String())
 	}
@@ -36,13 +36,16 @@ func uploadTarget(owner DocumentOwner) string {
 	return "/api/v1/" + owner.kind + "s/" + owner.key + "/artifacts"
 }
 
+func documentsTarget(owner DocumentOwner) string {
+	return "/api/v1/" + owner.kind + "s/" + owner.key + "/artifacts"
+}
+
 // UploadDocument writes the first version of the owner's document of that name, or its next one.
 func UploadDocument(t *testing.T, handler http.Handler, owner DocumentOwner, name, content string) UploadedArtifact {
 	t.Helper()
-	target := uploadTarget(owner)
-	response := DispatchRequest(t, handler, http.MethodPost, target, map[string]any{
+	response := DispatchRequest(t, handler, http.MethodPost, uploadTarget(owner), map[string]any{
 		"name": name, "content": content,
-		"precondition": UploadBaseNamed(t, handler, target, name),
+		"precondition": UploadBaseNamed(t, handler, documentsTarget(owner), name),
 	}, "alice")
 	if response.Code != http.StatusCreated {
 		t.Fatalf("upload %s to %s: status=%d body=%s", name, owner, response.Code, response.Body.String())

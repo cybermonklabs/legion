@@ -78,7 +78,7 @@ func UploadedVersionCount(t *testing.T, database *store.Store, artifactID string
 
 func PostUpload(t *testing.T, handler http.Handler, issueKey string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
-	return DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+issueKey+"/artifacts", body, "alice")
+	return DispatchRequest(t, handler, http.MethodPost, uploadTarget(IssueOwner(issueKey)), body, "alice")
 }
 
 func CounterSampleLine(t *testing.T, registry *metrics.Registry, name string) string {

@@ -27,10 +27,10 @@ func ReadBlockLinks(t *testing.T, handler http.Handler, from, to string) model.B
 
 func IssueDocumentUpload(t testing.TB, handler http.Handler, key, name, markdown string) *httptest.ResponseRecorder {
 	t.Helper()
-	owner := "/api/v1/issues/" + key + "/artifacts"
+	owner := IssueOwner(key)
 	fields := map[string]string{"name": name}
-	if base := UploadBaseNamed(t, handler, owner, name); base != nil {
+	if base := UploadBaseNamed(t, handler, documentsTarget(owner), name); base != nil {
 		fields["precondition"] = EncodeUploadBase(t, base)
 	}
-	return MultipartRequest(t, handler, owner, fields, name, "text/markdown", []byte(markdown), "alice")
+	return MultipartRequest(t, handler, uploadTarget(owner), fields, name, "text/markdown", []byte(markdown), "alice")
 }

@@ -37,9 +37,9 @@ func ReadDecisionDocument(t *testing.T, database *store.Store, issueKey, slug st
 
 func UploadAs(t *testing.T, handler http.Handler, issueKey, name, content, login string) {
 	t.Helper()
-	path := "/api/v1/issues/" + issueKey + "/artifacts"
-	response := DispatchRequest(t, handler, http.MethodPost, path, map[string]any{
-		"name": name, "content": content, "precondition": UploadBaseNamed(t, handler, path, name),
+	owner := IssueOwner(issueKey)
+	response := DispatchRequest(t, handler, http.MethodPost, uploadTarget(owner), map[string]any{
+		"name": name, "content": content, "precondition": UploadBaseNamed(t, handler, documentsTarget(owner), name),
 	}, login)
 	if response.Code != http.StatusCreated {
 		t.Fatalf("upload %s as %s: status=%d body=%s", name, login, response.Code, response.Body.String())

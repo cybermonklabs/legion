@@ -20,15 +20,15 @@ import (
 
 func AgentUploadAs(t *testing.T, handler http.Handler, issueKey, name, content string, body map[string]any) {
 	t.Helper()
-	path := "/api/v1/issues/" + issueKey + "/artifacts"
+	owner := IssueOwner(issueKey)
 	request := map[string]any{
 		"name": name, "content": content, "actor": SessionActor(),
-		"precondition": UploadBaseNamed(t, handler, path, name),
+		"precondition": UploadBaseNamed(t, handler, documentsTarget(owner), name),
 	}
 	for member, value := range body {
 		request[member] = value
 	}
-	RequireAgentWrite(t, "the agent's "+name, SessionRequest(t, handler, http.MethodPost, path, request), http.StatusCreated)
+	RequireAgentWrite(t, "the agent's "+name, SessionRequest(t, handler, http.MethodPost, uploadTarget(owner), request), http.StatusCreated)
 }
 
 func RowChangedVersion(t *testing.T, database *store.Store, document DecisionDocument, block string) int {
