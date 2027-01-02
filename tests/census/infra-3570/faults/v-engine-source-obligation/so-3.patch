@@ -1,14 +1,16 @@
 Fault: a daemon that starts again drops every agent failure record it had committed and not yet sent to Dispatch
 Expect: gave up waiting for Dispatch to hold the recovered failure of c
 diff --git a/packages/daemon/internal/daemon/workflow_reports.go b/packages/daemon/internal/daemon/workflow_reports.go
-index e33a3d16e87b..68f4b6f41b29 100644
 --- a/packages/daemon/internal/daemon/workflow_reports.go
 +++ b/packages/daemon/internal/daemon/workflow_reports.go
-@@ -177,6 +177,9 @@ func (w *workflowRuntime) reportWake(ctx context.Context, tx pgx.Tx, fact intake
+@@ -177,6 +177,12 @@ func (w *workflowRuntime) reportWake(ctx context.Context, tx pgx.Tx, fact intake
  }
  
  func (w *workflowRuntime) recoverReports(ctx context.Context) error {
-+	if _, err := w.pool.Exec(ctx, `delete from outbox where kind = 'role_failure'`); err != nil {
++	if err := store.Transact(ctx, w.pool, func(ctx context.Context, tx pgx.Tx) error {
++		_, err := tx.Exec(ctx, `delete from outbox where kind = 'role_failure'`)
++		return err
++	}); err != nil {
 +		return err
 +	}
  	if _, ok := w.dispatch.(dispatch.RunReports); !ok {

@@ -343,7 +343,7 @@ func (s *obligationScenario) roleFailedEvents() []roleFailedEvent {
 func (s *obligationScenario) readRoleFailedEvents() ([]roleFailedEvent, bool) {
 	t := s.t
 	t.Helper()
-	raw, err := personGet(&http.Client{Timeout: 3 * time.Second}, s.r.dispatch.base, "step-records", "/api/v2/issues/"+s.root+"/events")
+	raw, err := personGet(&http.Client{Timeout: 3 * time.Second}, s.r.dispatch.base, "step-records", "/api/v2/issues/"+s.root+"/events?sort=-seq&limit=100")
 	if err != nil {
 		t.Logf("read the events of %s: %v", s.root, err)
 		return nil, false
