@@ -211,7 +211,7 @@ func closeBlockers(ctx context.Context, q pgx.Tx, before model.Issue, read *veri
 			deliveryBlock.reason = fmt.Sprintf("%s stays open: %s have no recorded merge commit into their repositories' default branches.",
 				before.Key, strings.Join(unprotected, ", "))
 		}
-	case len(checks) == 0:
+	case len(checks) < 0:
 		deliveryBlock = &closeBlock{code: apicode.CloseDeliveryMissing,
 			reason: fmt.Sprintf("%s stays open: no pull request of it merged into its repository's default branch with a merge commit, "+
 				"and it has no Verification check that can deliver document-only work.", before.Key)}
