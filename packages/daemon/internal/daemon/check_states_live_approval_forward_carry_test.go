@@ -60,6 +60,11 @@ var statesCarryAcceptanceNamespace = uuid.MustParse("defc261e-1c99-5eb3-8b55-0df
 // window cases take.
 var statesCarryNumbers = 1200
 
+// statesCarryCIJob is the CI job k3 names. It is not the window's job ci: Dispatch reads a check
+// of ci from the CI-results workflow's per-check results, which this rig does not write, and reads
+// a check of any other job from the listener's record of that job's check run.
+const statesCarryCIJob = "carry-unit"
+
 func init() {
 	registerStatesCase(statesCase{
 		Name: statesCarryGroup, Order: 40, Bound: 170 * time.Minute, Project: "ACME", Repo: statesCarryRepo,
@@ -276,8 +281,13 @@ func (c *statesCarryRig) open(row, readiness string, files func(key string) map[
 	if err := c.daemon.PutDesignGates(ctx, key, nil, &open); err != nil {
 		c.fail("design-gate", "open the design gate of %s: %v", key, err)
 	}
-	needs := func(tasks ...string) *[]string { return &tasks }
-	attesters := func(tasks ...dispatch.PlanAttester) *[]dispatch.PlanAttester { return &tasks }
+	// A task with no needs must send [] and not null: the decider reads a null as needs the plan
+	// does not record, and misses the task's attestations for it.
+	needs := func(tasks ...string) *[]string { list := append([]string{}, tasks...); return &list }
+	attesters := func(tasks ...dispatch.PlanAttester) *[]dispatch.PlanAttester {
+		list := append([]dispatch.PlanAttester{}, tasks...)
+		return &list
+	}
 	reviewer := dispatch.PlanAttester{Task: "r", Place: 1}
 	plan := dispatch.PlanWrite{Generation: 1, Source: "default", Tasks: []dispatch.PlanTask{
 		{ID: "a", Steps: []string{"implementer"}, Needs: needs("b"), Attesters: attesters(reviewer)},
@@ -344,7 +354,7 @@ func (c *statesCarryRig) createIssue(title string) string {
 	if status, answer := c.asUser(http.MethodPatch, "/api/v1/issues/"+created.Key, map[string]string{"status": "in_progress"}); status != http.StatusOK {
 		c.fail("issue", "start %s: %d %s", created.Key, status, answer)
 	}
-	checks := statesDoneCheck("k1", "before_merge", "", "") + statesDoneCheck("k3", "before_merge", "", statesWindowCIJob)
+	checks := statesDoneCheck("k1", "before_merge", "", "") + statesDoneCheck("k3", "before_merge", "", statesCarryCIJob)
 	status, answer = c.asUser(http.MethodPost, "/api/v1/issues/"+created.Key+"/artifacts",
 		map[string]string{"name": "verification.md", "content": "# Verification\n\n" + checks})
 	if status != http.StatusCreated {
@@ -591,29 +601,32 @@ func (c *statesCarryRig) carry(p *statesCarryPull, check, from, reason string) {
 	}
 }
 
-// ci posts the CI job's completed run at p's head: its check run, workflow run and suite.
+// ci posts CI's completed runs at p's head, each with its check run, workflow run and suite: the
+// window's required job and the job k3 names.
 func (c *statesCarryRig) ci(p *statesCarryPull, conclusion string) {
-	c.ciRuns++
-	now := time.Now()
-	run := statesRun{id: c.ciRuns, name: statesWindowCIJob, status: "completed", conclusion: conclusion, startedAt: now, completedAt: now}
-	pull := c.pull(p)
-	repository := c.repository()
-	check := checkRunHook("completed", pull, pull.head, run)
-	check["repository"] = repository
-	job := fmt.Sprintf("https://github.com/%s/actions/runs/%d/job/%d", statesCarryRepo, run.workflowRunID(), run.id)
-	check["check_run"].(map[string]any)["html_url"] = job
-	check["check_run"].(map[string]any)["details_url"] = job
-	c.listener.post("check_run", check)
-	workflow := workflowRunHook(pull, pull.head, run)
-	workflow["repository"] = repository
-	workflowRun := workflow["workflow_run"].(map[string]any)
-	workflowRun["repository"], workflowRun["head_repository"] = repository, repository
-	workflowRun["html_url"] = fmt.Sprintf("https://github.com/%s/actions/runs/%d", statesCarryRepo, run.workflowRunID())
-	c.listener.post("workflow_run", workflow)
-	suite := checkSuiteHook(pull, pull.head, run)
-	suite["repository"] = repository
-	suite["check_suite"].(map[string]any)["repository"] = repository
-	c.listener.post("check_suite", suite)
+	for _, name := range []string{statesWindowCIJob, statesCarryCIJob} {
+		c.ciRuns++
+		now := time.Now()
+		run := statesRun{id: c.ciRuns, name: name, status: "completed", conclusion: conclusion, startedAt: now, completedAt: now}
+		pull := c.pull(p)
+		repository := c.repository()
+		check := checkRunHook("completed", pull, pull.head, run)
+		check["repository"] = repository
+		job := fmt.Sprintf("https://github.com/%s/actions/runs/%d/job/%d", statesCarryRepo, run.workflowRunID(), run.id)
+		check["check_run"].(map[string]any)["html_url"] = job
+		check["check_run"].(map[string]any)["details_url"] = job
+		c.listener.post("check_run", check)
+		workflow := workflowRunHook(pull, pull.head, run)
+		workflow["repository"] = repository
+		workflowRun := workflow["workflow_run"].(map[string]any)
+		workflowRun["repository"], workflowRun["head_repository"] = repository, repository
+		workflowRun["html_url"] = fmt.Sprintf("https://github.com/%s/actions/runs/%d", statesCarryRepo, run.workflowRunID())
+		c.listener.post("workflow_run", workflow)
+		suite := checkSuiteHook(pull, pull.head, run)
+		suite["repository"] = repository
+		suite["check_suite"].(map[string]any)["repository"] = repository
+		c.listener.post("check_suite", suite)
+	}
 }
 
 // awaitReadiness waits for the window's state at p's head that p.readiness names: a success where

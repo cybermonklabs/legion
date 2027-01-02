@@ -7,9 +7,9 @@ Every commit of a row is a real commit in that origin: clean merges of `main`, a
 The group's project is `ACME`.
 
 Each run files an issue of its own and opens its Legion pull request (`legion/<key>`) at H1.
-The issue's Verification document holds `k1`, a manual check, and `k3`, a check the CI job `ci` proves.
+The issue's Verification document holds `k1`, a manual check, and `k3`, a check the CI job `carry-unit` proves.
 The daemon's records go through Dispatch's routes under the daemon's credential: the open design gate, a plan of steps whose tasks `a` and `b` the reviewer's step of task `r` attests, the implementer's run of task `a` naming the pull request, the reviewer's attestations of `a` and `b`, and the architect's acceptance (task `accept`, role `acceptance`, acting through the architect's session, end commit H1).
-An agent records `k1`'s pass at H1 with `dispatch result`, and CI's run of `ci` at H1 passes.
+An agent records `k1`'s pass at H1 with `dispatch result`, and CI's runs of `ci` (the window's required job) and `carry-unit` at H1 pass.
 Each run starts with a stored decision at H1 that passes with every record at H1, and a `Dispatch verification` success at H1 whose summary names that decision's revision.
 
 Each row runs three times, with the window's readiness:
