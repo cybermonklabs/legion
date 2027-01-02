@@ -1,0 +1,11 @@
+kind: Fixed
+body: >-
+  A worker that hears of its next task during a turn, and ends that turn without `dispatch task start`, is asked once more
+  to start it, and the architect hears of it once when the next turn ends the same way. The daemon's notice that a launch
+  waits reaches Oh My Pi, Claude Code and Codex through the program's own Envoy plugin, past the launcher, so the launcher
+  never knew of that launch and asked nothing. The daemon now tells the launcher, with the new order `task-waits`, of each
+  launch whose notice Envoy took, and again after the session registers anew or the daemon starts anew; it sends the notice
+  itself no second time. A launcher that does not list the order keeps the old behaviour.
+time: 2027-01-02T07:39:58Z
+custom:
+  Issue: INFRA-8609

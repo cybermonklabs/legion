@@ -1676,6 +1676,10 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherAdmission](trimmed)
 	case TypeLauncherAdmissionAnswer:
 		return decodeInto[LauncherAdmissionAnswer](trimmed)
+	case TypeLauncherTaskWaits:
+		return decodeInto[LauncherTaskWaits](trimmed)
+	case TypeLauncherTaskWaitsAnswer:
+		return decodeInto[LauncherTaskWaitsAnswer](trimmed)
 	default:
 		return Raw{Type: head.Type, JSON: bytes.Clone(trimmed)}, nil
 	}
