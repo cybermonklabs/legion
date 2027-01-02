@@ -254,22 +254,12 @@ func TestTheSessionFunctionsAnswerForTheViewerOfTheTransaction(t *testing.T) {
 	database := openTestStore(t)
 	seedContentProjects(t, database)
 	changeRow(t, database, `update projects set visibility = 'private' where key = 'SEEDB'`)
-	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
-		for _, statement := range []string{
-			`set local session_replication_role = replica`,
-			`insert into agent_sessions (id, project_key, placed_by_broker, person, owner, parties) values
+	withoutTriggers(t, t.Context(), database,
+		`insert into agent_sessions (id, project_key, placed_by_broker, person, owner, parties) values
 				('carols', null, null, 'carol', 'session:carols', '{person:carol}'), ('hidden', 'SEEDB', true, 'erin', null, null), ('open', 'SEEDA', true, 'erin', null, null)`,
-			`insert into session_titles (session_id, title, titled_at, project_key, owner, parties) values
-				('carols', 'Her own', now(), null, 'session:carols', '{person:carol}'), ('hidden', 'A secret', now(), 'SEEDB', null, null), ('open', 'A plan', now(), 'SEEDA', null, null)`,
-		} {
-			if _, err := tx.Exec(t.Context(), statement); err != nil {
-				return err
-			}
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
-	}
+		`insert into session_owners (session_id, login) values ('carols', 'carol')`,
+		`insert into session_titles (session_id, title, titled_at, project_key, owner, parties) values
+				('carols', 'Her own', now(), null, 'session:carols', '{person:carol}'), ('hidden', 'A secret', now(), 'SEEDB', null, null), ('open', 'A plan', now(), 'SEEDA', null, null)`)
 	for _, reader := range []struct {
 		name                        string
 		viewer                      Viewer
@@ -667,7 +657,7 @@ func contentPolicyProofManifest(t *testing.T) (map[string]bool, map[string]bool)
 		"artifacts artifact_versions artifact_version_counts artifact_version_forms artifact_reviews artifact_deletions artifact_retirements file_text document_blocks document_block_texts document_block_versions document_edit_notices document_indexed_versions document_search decision_keeps user_document_reads question_document_revisions question_owner_revisions question_project_revisions question_version_revisions",
 		"question_document_removals",
 		"doc_ask_block_authors doc_checkpoints doc_closed_edit_sources doc_conditional_edit_queue doc_guarded_ranges doc_pending_authors doc_refused_clients doc_retired_clients doc_room_state doc_snapshots doc_updates",
-		"asks answer_agreements ask_block_state ask_block_texts ask_blocks ask_followers ask_rewrites definitions user_ask_snooze user_threads word_questions item_person_mentions",
+		"agreements asks ask_block_state ask_block_texts ask_blocks ask_followers ask_rewrites definitions user_ask_snooze user_threads word_questions item_person_mentions",
 		"projects project_access project_access_changes project_controllers project_privacy_acks project_privacy_preparations project_rank_orders project_role_holder_marks",
 		"legion_current legion_event_cursors legion_event_parts legion_fences legion_observations legion_reads legion_settings",
 		"design_gates design_gate_changes design_gate_publications",
@@ -694,7 +684,7 @@ func contentPolicyProofManifest(t *testing.T) (map[string]bool, map[string]bool)
 		}
 	}
 	infrastructure := map[string]bool{}
-	for _, name := range strings.Fields("block_index_event_cursors embedder_active embeddings_rate_limit embeddings_write_counts event_delivery_rollout event_horizon meaning_vectors_residency_epochs search_text_versions_fill search_upkeep_switched search_upkeep_window_slots server_process_fence_protocols server_process_keyword_spec_vectors server_process_search_upkeep server_process_version_forms suggestion_outcome_cursor text_tree_builds session_projects_filled") {
+	for _, name := range strings.Fields("block_index_event_cursors embedder_active embeddings_rate_limit embeddings_write_counts event_horizon meaning_vectors_residency_epochs search_text_versions_fill search_upkeep_switched search_upkeep_window_slots server_process_fence_protocols server_process_keyword_spec_vectors server_process_search_upkeep server_process_version_forms suggestion_outcome_cursor text_tree_builds session_projects_filled") {
 		required[name], infrastructure[name] = true, true
 	}
 	return required, infrastructure
@@ -771,6 +761,7 @@ func contentPolicyDifferences(ctx context.Context, tx pgx.Tx, name string, polic
 
 // viewProofs names the test that reads a view of content as a request does.
 var viewProofs = map[string]string{
+	"answer_agreements":             "TestAnAgreementIsReadByThoseWhoMayReadItsThing",
 	"document_block_history":        "TestEachViewOfBlockTextsIsReadByTheRuleOfItsDocument",
 	"document_block_text_store":     "TestEachViewOfBlockTextsIsReadByTheRuleOfItsDocument",
 	"event_delivery":                "TestTheDeliveryViewsReadTheEventLogByItsRule",

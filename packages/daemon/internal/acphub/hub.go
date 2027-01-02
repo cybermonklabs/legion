@@ -52,13 +52,17 @@ const (
 //
 // Steer puts a message into the turn that runs.
 // Prompt starts a turn for a message, and returns when that turn ends. A message whose ID went in
-// before does not go in again. A line that Hub got before one of them returns reaches the client before
-// the answer. While turn admission is closed, both refuse each new message with AdmissionClosed; a message
+// before does not go in again. Shell runs a command, and returns when it has ended. A command whose ID
+// ran before does not run again.
+//
+// A line that Hub got before one of them returns reaches the client before the answer. While turn admission
+// is closed, Steer, Prompt and Shell refuse each new request with AdmissionClosed; a message or a command
 // that went in before gets the answer it would get while admission is open, and a stop still works.
 type Agent interface {
 	Stop(turn string)
 	Steer(ctx context.Context, message Message) (legionacp.SteeringResult, *acp.RequestError)
 	Prompt(ctx context.Context, message Message) (acp.StopReason, *acp.RequestError)
+	Shell(ctx context.Context, command Command) (legionacp.ShellResult, *acp.RequestError)
 }
 
 // Message is a message of a client. Actor is who wrote it, and is empty when the client does not say. Key is the
@@ -68,6 +72,13 @@ type Message struct {
 	Actor  string
 	Key    string
 	Blocks []acp.ContentBlock
+}
+
+// Command is a shell command of a client. Actor is the person who gave it, and is never empty.
+type Command struct {
+	ID    string
+	Actor string
+	Line  string
 }
 
 // Hub is the hub of one run of an agent program.
@@ -214,6 +225,24 @@ func (h *Hub) MessageState(message, state string) {
 		h.told = slices.DeleteFunc(h.told, func(told string) bool { return told == message })
 	}
 	h.say(legionacp.MessageState{SessionUpdate: legionacp.UpdateMessageState, Message: message, State: state})
+}
+
+// ShellStarted adds the start of a command.
+func (h *Hub) ShellStarted(command Command) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.say(legionacp.ShellStarted{
+		SessionUpdate: legionacp.UpdateShellStarted, Message: command.ID, Command: command.Line, Meta: writtenBy(command.Actor),
+	})
+}
+
+// ShellEnded adds the end of a command.
+func (h *Hub) ShellEnded(command Command, result legionacp.ShellResult) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.say(legionacp.ShellEnded{
+		SessionUpdate: legionacp.UpdateShellEnded, Message: command.ID, Command: command.Line, ShellResult: result, Meta: writtenBy(command.Actor),
+	})
 }
 
 // TurnEnded adds the end of the turn that runs. When the program is gone, a compaction whose end it did

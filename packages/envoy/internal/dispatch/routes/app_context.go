@@ -12,6 +12,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	"github.com/sjawhar/envoy/internal/dispatch/acpview"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/checks"
@@ -99,12 +100,14 @@ type AppContextOptions struct {
 	PushEndpointOrigins      []string
 	InsecureCookie           bool
 	EnvoyURL                 string
+	AgentRelay               acpview.Dial
 	EnvoyToken               string
 	EnvoyAccountTokenFile    string
 	EnvoyGoogleAudience      string
 	EnvoyCallDeadline        clock.Deadline
 	Docs                     docs.API
 	RewriteDefine            *core.RewriteDefine
+	AskCompare               *core.AskCompare
 	Events                   *events.Broker
 	Notices                  *pglisten.Hub
 	ResolveWriteDestinations core.WriteDestinationResolver
@@ -204,12 +207,14 @@ func BuildAppContext(opts AppContextOptions) (*AppContext, error) {
 		PushPublicKey:            opts.PushPublicKey,
 		PushEndpointOrigins:      opts.PushEndpointOrigins,
 		EnvoyURL:                 opts.EnvoyURL,
+		AgentRelay:               opts.AgentRelay,
 		EnvoyToken:               opts.EnvoyToken,
 		EnvoyAccountTokenFile:    opts.EnvoyAccountTokenFile,
 		EnvoyGoogleAudience:      opts.EnvoyGoogleAudience,
 		EnvoyCallDeadline:        opts.EnvoyCallDeadline,
 		Docs:                     opts.Docs,
 		RewriteDefine:            opts.RewriteDefine,
+		AskCompare:               opts.AskCompare,
 		Events:                   opts.Events,
 		Notices:                  opts.Notices,
 		ResolveWriteDestinations: opts.ResolveWriteDestinations,

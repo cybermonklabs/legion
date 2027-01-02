@@ -35,8 +35,8 @@ access_losses delivery | each loss of access that the secrets broker has still t
 agent_read_tokens actor | the personal tokens that can only read | until agent_tokens holds its rows, then INFRA-10507 deletes it | into agent_tokens
 agent_sessions actor | the agent sessions: the project of each, the projects that its tokens listed, and its person while nobody else has used it
 agent_tokens actor | the personal tokens with which a person's programs act
+agreements judgement | that a person, or an agent for them, agrees with one answer or with one decision as its text was then | replaces decision_keeps
 anchor_artifact_spelling_fill duty | how far the older places of comments and questions are brought to one spelling | until that is done in every database, then INFRA-10507 deletes it
-answer_agreements judgement | that a person, or an agent for them, says that one answer to a question was right | until one table holds who agrees with an answer or a decision, then INFRA-10505 deletes it
 applied_deliveries event | the deliveries from GitHub and Envoy whose effect was applied, so that none is applied twice
 architecture_snapshots observation | the architecture notes of a repository as one commit holds them
 architecture_sources setting | the repositories from which the architecture notes are read, and the last reading of each
@@ -123,7 +123,7 @@ core_outage_items node | each outage that the Legion daemon of a project reporte
 dashboard_assets text | the files of the web app
 dashboard_build_assets link | which files belong to which build of the web app
 dashboard_builds node | the builds of the web app that are or were in use
-decision_keeps judgement | that a person keeps a decision, and the digest of the text that the decision had then | until one table holds who agrees with an answer or a decision, then INFRA-10505 deletes it
+decision_keeps judgement | that a person keeps a decision, and the digest of the text that the decision had then | until no server that reads it can start any more, then INFRA-10514 deletes it | into agreements
 definitions text | each explanation of words that a person asked the model for
 delivery_changes event | each recent change of a pull request, a CI run, an evaluation or another fact that an open delivery page shows | until no release reads or writes the delivery record, then INFRA-10519 deletes it
 delivery_changes_pending duty | the changes of facts about issues and evaluations that still wait for their place in delivery_changes | until no release reads or writes the delivery record, then INFRA-10519 deletes it
@@ -180,13 +180,12 @@ embeddings_rate_limit duty | how much more may be asked at this moment of the mo
 embeddings_write_counts event | how many rows each write of meaning numbers added, changed, left as they were or deleted, for a measurement
 event_delivery_publications view | when each event with a person's words went out, in the order by which a session goes on reading its answers | from events, event_delivery_state | nearest event_delivery_state: it has neither the type of an event nor its author, so an index there would hold every event
 event_delivery_queue view | the events still to be sent, in the order of sending | from events, event_delivery_state | nearest event_delivery_state: it has neither the owner of an event nor its time, and with an index on the next try PostgreSQL could not update its rows in place
-event_delivery_rollout duty | how far the older events have their row in event_delivery_state, and whether the old columns of events are still written | until those columns are dropped, then INFRA-7177 deletes it | nearest release_pass_receipts: it holds only that a pass is done, not how far it is
 event_delivery_state delivery | how far the outbox is with each event: where it was sent, where it is still owed, and when the next try is | nearest events: each try changes these values, and a change there writes the whole event again
 event_horizon duty | the newest event up to which no earlier one can still appear
 event_recipients link | the addressees of each event, and why each gets it
 event_recipients_catch_up duty | how far the addressees of older events are filled in | until that filling is done in every database, then INFRA-10507 deletes it
 event_recipients_written duty | the events whose addressees are written | until one table holds every delivery of a post, then INFRA-10505 deletes it
-event_write_ids event | which event a daemon's write with a given name made, so that its repeat is refused | until request_keys answers the repeats, then INFRA-10507 deletes it | into request_keys
+event_write_ids event | which event a daemon's write with a given name made, so that its repeat is refused | until the index events_write_id is valid in every database and no running build writes it, then INFRA-10507 deletes it | into events
 events event | the changes that Dispatch recorded, in order: what happened, to what, who did it, and where Envoy was sent it
 file_text text | the text of an uploaded text file, such as a log, up to a limit, and the state of its reading
 file_text_backlog_turn duty | when the next older files may be read for the search
@@ -199,7 +198,7 @@ github_read_claims duty | which reading of a quoted piece of a file at GitHub ru
 github_reader_proofs observation | GitHub's answer whether a linked account may read a repository
 github_repository_generations duty | a number for each repository that, raised by one, makes every earlier answer about its access invalid
 github_repository_visibility observation | whether a repository is public or private
-github_send_allowances duty | how many requests to GitHub each share of them used in each minute, as far back as the window of that share, for all processes of Dispatch | nearest github_rate_limits: it holds until when GitHub refuses requests, not how many Dispatch has sent
+github_send_allowances duty | how many requests to GitHub, or passes of the CI repair that send them, each share used in each minute, as far back as the window of that share, for all processes of Dispatch | nearest github_rate_limits: it holds until when GitHub refuses requests, not how many Dispatch has sent
 github_snippet_files observation | the contents of files at GitHub that a page showed a part of
 github_snippet_refs observation | the commit that a branch name in a link to a file meant when it was read
 going_events event | what the first form of the command bar showed while it worked, in order | until going_run_events holds its rows, then INFRA-10253 deletes it | into going_run_events
@@ -319,7 +318,7 @@ message_blocks text | the blocks into which a message's text divides, also those
 message_deliveries delivery | each sending of a message to a session or a role, and how it ended | until the messages are comments, then INFRA-187 deletes it
 message_send_request_keys link | the repeat key with which a message was sent | until the messages are comments, then INFRA-187 deletes it
 messages text | the messages to sessions and on issues, written before they become comments | until the messages are comments, then INFRA-187 deletes it | into comments
-near_copy_checks event | each answer to the question whether a new issue is nearly a copy of another one: refused, forced, warned, passed or not checked, with the issues that came closest
+near_copy_checks event | each answer to the question whether a new issue is nearly a copy of another one, or a new question repeats one that a person already answered: refused, forced, warned, passed or not checked, with the issues or the questions that came closest
 new_issue_settings setting | the label and the session that the search bar offers for a new issue
 outbox_kept_expiry_cursor duty | how far in Envoy's stream the kept messages that ran out are read
 outbox_role_copy_expiries delivery | each copy of an event that Envoy kept for a role until its time ran out, and what the outbox did then
@@ -444,6 +443,8 @@ spec_check_results observation | the results of tests that CI reported for the c
 spec_check_run_reads event | each CI run that was read for results of the specification's checks, and how the reading ended | until no running release reads it, then INFRA-10507 deletes it
 spec_sources setting | the repositories whose specification is read | until no running build reads it, then INFRA-10507 deletes it
 suggestion_outcome_cursor duty | how far in the event log it is judged whether authors took their hints
+table_copies duty | how far each one-time copy from an old table into a new one is, and whether both were equal at its end | nearest key_fills: each row there is a step of the key fill, so a copy there would keep that fill open
+table_copy_open duty | each text or row that such a copy does not have right yet, and why | nearest refs_forms_owed: it asks for a text to be read again, and a copy that differs must wait for a person
 task_progress_owed duty | the issues whose count of done tasks has to be made again
 task_run_starts_fill_unreadable duty | the versions in which no reading found where the runs of tasks start, with the error | until no running release asks it, then INFRA-7175 deletes it
 text_tree_builds actor | the builds that read parsed texts, and the form that each reads
@@ -462,12 +463,13 @@ user_threads mark | how far a person read a thread that they wrote in or are nam
 word_questions event | each time that a person asked what words mean, with those words, so that a model that writes for the person knows them
 workflow_launch_task_texts text | the task text that an agent was given at a start | until one run node and its report hold it, then INFRA-10506 deletes it
 workflow_merge_inclusions observation | GitHub's answer whether a merge contains the commit that an agent reported
-workflow_nodes node | the runs of workflow steps, the plans that they ran from, and the attestations, as things of the graph | until graph_nodes holds its rows, then INFRA-10503 deletes it | into graph_nodes
+workflow_nodes node | the runs of workflow steps, the plans that they ran from, the attestations, and the milestones of an issue, as things of the graph | until graph_nodes holds its rows, then INFRA-10503 deletes it | into graph_nodes
 workflow_people_waits event | each declaration of an agent that an issue waits for a person's answer to one revision of a question, and the receipt of that answer
 workflow_plan_cancellation_answers event | the answer that a repeated cancellation of a plan gets again
 workflow_run_launch_seals judgement | that a start number of a run was given up before an agent started, so that no start takes it
 workflow_run_launches event | each start of an agent on a step of a task
 workflow_run_report_acceptances event | the answer that a repeat of an accepted report gets again | until workflow_run_report_answers holds the answers to a report, then INFRA-10506 deletes it
+workflow_run_report_notices delivery | the notices Dispatch owes after a final worker report refusal and the pending report identities that owe no notice | nearest workflow_run_report_refusals: it holds the reply to the worker, with no delivery state or pending report
 workflow_run_report_refusals event | the refusal that a repeat of a refused report gets again | until workflow_run_report_answers holds the answers to a report, then INFRA-10506 deletes it
 workflow_run_reports event | what an agent reported at the end of a step: the verdict, the summary and the commit
 workflow_step_fill duty | how far the first filling of the order of steps is | until that filling is done in every database, then INFRA-10507 deletes it
@@ -485,12 +487,12 @@ workflow_task_import_continuations event | each older start of an agent that wen
 workflow_task_imports event | each taking over of an issue's work from the workflow before tasks, with its contents
 workflow_task_pending_ci_failures observation | the failed CI result on a task attempt while its holder has yet to request a fix | nearest workflow_task_ci_failures: it records which attempt fixes the failure, which is not known before the holder requests it
 workflow_task_pull_requests link | the pull requests that belong to a task
-workflow_task_readiness_base_tips observation | the newest commit that Dispatch knows of each branch in the repositories that it watches for readiness
+workflow_task_readiness_base_tips observation | the newest commit that Dispatch knows of each branch in the repositories that it watches for readiness, and of the default branch of each repository outside the merge window where it settles a joined delivery
 workflow_task_readiness_repositories setting | the repositories for which Dispatch works out the readiness of tasks itself
 workflow_task_return_refusals event | each refused request to return a task when no attempt can hold its saved answer | nearest workflow_task_take_requests: it requires an attempt to exist
 workflow_task_slots node | the place that a task of a plan holds on an issue, and its present attempt
 workflow_task_take_requests event | each request to take a task, and the grant that its repeat gets again | nearest request_keys: it forgets an answer after 24 hours unless the issue is in progress
 workflow_task_waits event | each statement of an agent about what it waits for and when it looks again, and when that wait ended
-workflow_tuples link | the links from a run or a plan to its issue and from a run to its handoff, and each value that they were given | until graph_tuples holds its rows, then INFRA-10503 deletes it | into graph_tuples
+workflow_tuples link | the links from a run, plan or milestone to its issue and from a run to its handoff, and each value that they were given | until graph_tuples holds its rows, then INFRA-10503 deletes it | into graph_tuples
 write_suggestions event | each similar item or earlier decision that Dispatch offered when somebody filed an issue or a question, and whether its author then acted on it
 writing_check_events event | each check of a text for plain writing, and how it ended

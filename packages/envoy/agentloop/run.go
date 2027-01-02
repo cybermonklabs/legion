@@ -900,8 +900,11 @@ func SumUsage(a, b Usage) Usage {
 }
 
 func openaiEffort(effort string) string {
-	if effort == "off" || effort == EffortThinkingOff {
+	switch effort {
+	case "off", EffortThinkingOff:
 		return "none"
+	case EffortUnset:
+		return ""
 	}
 	return effort
 }

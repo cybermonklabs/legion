@@ -5,7 +5,7 @@
 +++ b/packages/envoy/internal/catchup/mailrules/reconcile.go
 @@ -281,6 +281,9 @@
  	} else if restored {
- 		gap = gap.join(unknownListGap(f.Now))
+ 		gap = gap.join(restoredListGap(f))
  	}
 +	if f.WholeWanted != nil && f.WholeWanted.Every {
 +		gap = owedListGap{}
