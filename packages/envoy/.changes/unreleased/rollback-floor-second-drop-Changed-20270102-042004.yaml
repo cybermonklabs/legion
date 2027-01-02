@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The rollback floor of Dispatch is `legion-envoy-v9990.0.0`. Run that release or a later one on every server before this one, and do not roll back past it: this release drops tables and columns that earlier releases use.
+time: 2027-01-02T04:20:04Z
+custom:
+  Issue: rollback-floor-second-drop

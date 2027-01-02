@@ -8,12 +8,12 @@
 set local lock_timeout = '500ms';
 
 alter table public.block_index_event_cursors
-  -- legion-envoy-v999.0.0 does not use block_index_event_cursors.object_nodes_owed_at.
+  -- legion-envoy-v9990.0.0 does not use block_index_event_cursors.object_nodes_owed_at.
   -- squawk-ignore ban-drop-column
   drop column object_nodes_owed_at,
-  -- legion-envoy-v999.0.0 does not use block_index_event_cursors.object_nodes_finished_at.
+  -- legion-envoy-v9990.0.0 does not use block_index_event_cursors.object_nodes_finished_at.
   -- squawk-ignore ban-drop-column
   drop column object_nodes_finished_at,
-  -- legion-envoy-v999.0.0 does not use block_index_event_cursors.another_build_seen.
+  -- legion-envoy-v9990.0.0 does not use block_index_event_cursors.another_build_seen.
   -- squawk-ignore ban-drop-column
   drop column another_build_seen;

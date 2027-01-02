@@ -7,6 +7,6 @@
 set local lock_timeout = '500ms';
 
 alter table public.server_processes
-  -- legion-envoy-v999.0.0 does not use server_processes.legion_state_intake.
+  -- legion-envoy-v9990.0.0 does not use server_processes.legion_state_intake.
   -- squawk-ignore ban-drop-column
   drop column legion_state_intake;

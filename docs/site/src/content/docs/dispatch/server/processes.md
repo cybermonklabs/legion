@@ -15,11 +15,11 @@ Keep `DISPATCH_SERVER_URL` and `DISPATCH_SERVED_ORIGINS` consistent across proce
 **A release keeps the previous build working on the surfaces in [Two builds at once](#two-builds-at-once), except where that section or a stop-first migration needs the earlier build stopped.**
 Cross a stop-first migration, which the store's rules call stop-the-world, only with every server of the earlier release stopped ([store upgrade rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
 
-Before deploying this version, deploy `legion-envoy-v92.0.0` or a later release to every serving Dispatch process, and confirm each process's commit through `/healthz`.
+Before deploying this version, deploy `legion-envoy-v9990.0.0` or a later release to every serving Dispatch process, and confirm each process's commit through `/healthz`.
 An earlier release uses tables and columns that this version's migrations drop.
 An open page shows a change made by the parent status repair in `migrate` within 15 seconds through the periodic reread.
 
-Do not roll Dispatch back past `legion-envoy-v92.0.0` (`0d59cc50fb99`), the deployment's rollback floor; fix forward instead.
+Do not roll Dispatch back past `legion-envoy-v9990.0.0` (`999099909990`), the deployment's rollback floor; fix forward instead.
 An earlier build fails where it uses a table or a column that this version's migrations drop.
 A build without cybermonklabs/legion#20100 and cybermonklabs/legion#20803 cannot read a row of `graph_tuples` that leaves out its writer, and this version stores such rows.
 Those rows stay as they are after a rollback.
