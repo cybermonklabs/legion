@@ -571,7 +571,7 @@ func (s *Server) recordResultUnderOwnerLocks(
 	if err != nil {
 		return recordedCheckResult{}, err
 	}
-	attemptID, err := checkResultAttempt(ctx, tx, check, input.RequestID)
+	attemptID, err := checkResultAttempt(ctx, tx, issueKey, check, input.RequestID)
 	if err != nil {
 		return recordedCheckResult{}, err
 	}
@@ -617,20 +617,20 @@ func (s *Server) recordResultUnderOwnerLocks(
 	}, nil
 }
 
-func checkResultAttempt(ctx context.Context, tx pgx.Tx, check CheckBlockRef, request string) (string, error) {
+func checkResultAttempt(ctx context.Context, tx pgx.Tx, issueKey string, check CheckBlockRef, request string) (string, error) {
 	if request == "" {
 		return "", nil
 	}
-	var before int
+	var newest int64
 	if err := store.AsOwnerIn(ctx, tx, store.OwnerJudgesChecks, func(q store.Queryer) error {
 		return q.QueryRow(ctx, `
-			select count(*) from check_results
-			where check_artifact_id = $1::uuid and check_block_id = $2 and request_id = $3
-		`, check.ArtifactID, check.BlockID, request).Scan(&before)
+			select coalesce(max(substring(attempt_id from '/([0-9]+)$')::bigint), 0) from check_results
+			where check_artifact_id = $1::uuid and check_block_id = $2 and request_id = $3 and issue_key = $4
+		`, check.ArtifactID, check.BlockID, request, issueKey).Scan(&newest)
 	}); err != nil {
-		return "", fmt.Errorf("count the attempts of request %s at check %s: %w", request, check.BlockID, err)
+		return "", fmt.Errorf("read the newest attempt of request %s at check %s on %s: %w", request, check.BlockID, issueKey, err)
 	}
-	return fmt.Sprintf("%s/%s/%s/%d", request, check.IssueKey, check.BlockID, before+1), nil
+	return fmt.Sprintf("%s/%s/%s/%d", request, check.IssueKey, check.BlockID, newest+1), nil
 }
 
 func (s *Server) listCheckResults(w http.ResponseWriter, r *http.Request) {

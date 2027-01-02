@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  `GET /api/v1/issues/{key}/results` and `GET /api/v2/issues/{key}/checks` list a carried pass for a
+  reader with limited sight where the answer also holds the pass that it repeats, with the same run,
+  surface and negative control.
+time: 2027-01-02T09:00:00Z
+custom:
+  Issue: INFRA-10471
