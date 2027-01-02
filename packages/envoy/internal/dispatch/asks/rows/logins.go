@@ -3,6 +3,7 @@ package rows
 import (
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // AskersSQL is access.WordsSQL of the question of the ask that a select of ID, Author and EditedAt, aliased ask, writes.
@@ -12,7 +13,7 @@ func AskersSQL(ask, before string) string {
 
 // AskersOfSQL is AskersSQL of the ask whose id, a text, the expression askID gives.
 func AskersOfSQL(askID, before string) string {
-	return `(select ` + AskersSQL(`k`, before) + ` from ` + Unchecked(ID, Author, EditedAt) + ` k where k.id::text = ` + askID + `)`
+	return `(select ` + AskersSQL(`k`, before) + ` from ` + store.RowByKey(Unchecked(ID, Author, EditedAt), `k`, `id`, store.CanonicalUUID(`(`+askID+`)`)) + `)`
 }
 
 // QuotedSQL is access.WordsSQL of the block of a comment or of an ask whose node id the expression node gives. It hides the
@@ -47,6 +48,6 @@ var (
 			when e.type like 'ask.%' then ` +
 		access.WriterLoginsSQL("e.payload->'resolution'->'actor'", "array[public.user_threads_login(e.payload->'answer'->>'user')]") + `
 			when e.type = '` + model.ControllerFeedEventType + `' then (
-				select ` + access.WriterLoginsSQL("told.actor", "told.caused_by") + ` from events told where told.id = (e.payload->'write'->>'event_id')::bigint)
+				select ` + access.WriterLoginsSQL("told.actor", "told.caused_by") + ` from ` + store.RowByKey(`events`, `told`, `id`, `(e.payload->'write'->>'event_id')::bigint`) + `)
 			else '{}'::text[] end`
 )

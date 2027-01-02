@@ -569,54 +569,92 @@ func TestACursorParsesBackToItsPosition(t *testing.T) {
 	}
 }
 
-// touchedItemIndexes are the indexes an after read's render may read events through: each kind's
-// index of its events' payload ids (touchedEvents), the asks' own for answer_events too, and the
-// message events' for the events of a message that an older build writes. The comment arm's type
-// matches events_comment_state's predicate as well as events_comment_created_id's, so it may take
-// either.
-var touchedItemIndexes = []string{
-	askPayloadIndex, "events_comment_created_id", "events_comment_state", "events_message_state",
-}
-
 // readsTheTouchedItemsByID holds plan, a plan of an after read's render or of its reach, to reading
-// events only by the ids of the touched items (touchedItemIndexes), the event of each of their
-// intents by its id (isOwnWriteProbe), and the receipts of the touched posts at or below the
-// position and after it by their posts (isReceiptLookup, isMovedReceiptLookup), never the session's
-// window through its rows nor the events after the position along the primary key, and every
-// relation under an index condition. Each failure names subject and prints the plan through
+// events only by the ids that the store's key functions find for the touched items and posts
+// (foundRead) and the event of each of their intents by its id (isOwnWriteProbe), never the
+// session's window through its rows nor the events after the position along the primary key, and
+// every relation under an index condition. Each failure names subject and prints the plan through
 // t.Errorf, which is what a control reads (explaintest.RequireControlFails).
 func readsTheTouchedItemsByID(t testing.TB, plan json.RawMessage, subject string) {
 	t.Helper()
-	for _, node := range explaintest.Nodes(t, plan) {
+	nodes := explaintest.Nodes(t, plan)
+	for at, node := range nodes {
 		// A Bitmap Index Scan names its index and no relation; each index of events is named events_.
 		onEvents := node.Relation == "events" || strings.HasPrefix(node.Index, "events_")
 		if node.Index == "" || !onEvents {
 			continue
 		}
-		if !slices.Contains(touchedItemIndexes, node.Index) && !isOwnWriteProbe(node) && !isReceiptLookup(node) && !isMovedReceiptLookup(node) {
-			t.Errorf("%s reads events by %s, want a read by the touched items' ids through one of %v:\n%s",
-				subject, node, touchedItemIndexes, plan)
+		if _, functions := foundRead(nodes, at); len(functions) == 0 && !isOwnWriteProbe(node) {
+			t.Errorf("%s reads events by %s on `%s`, want a read by the ids that a key function found:\n%s",
+				subject, node, node.IndexCond, plan)
 		}
 	}
 	requireKeyedAnswersPlan(t, plan, subject)
 }
 
-// receiptsIndex is the index the reach reads the touched posts' receipts through: by the post the
-// receipt's attempt delivers, then the receipt's id.
-const receiptsIndex = "events_delivery_receipts"
-
-// isReceiptLookup is whether node is a read of the receipts of a post at or below the position
-// (unsettled, takenAt, failedCommandAt, deliveredAsMessage): a read of receiptsIndex whose condition
-// names the post and bounds the id from above.
-func isReceiptLookup(node explaintest.Node) bool {
-	return node.Index == receiptsIndex && strings.Contains(node.IndexCond, "COALESCE") && strings.Contains(node.IndexCond, "id <=")
+// foundRead is the read that nodes[at] serves where it looks events up by the ids that the store's
+// key functions found (eventsFound): the scan of the subquery above it, which holds the read's
+// alias and its conditions, and the functions. It names no function for another node.
+func foundRead(nodes []explaintest.Node, at int) (read explaintest.Node, functions []string) {
+	scan := at
+	if nodes[at].Type == "Bitmap Index Scan" {
+		scan = nodes[at].Parent
+	}
+	byID := nodes[at].Index == eventsKey && strings.HasPrefix(nodes[at].IndexCond, "(id = ANY (")
+	if !byID || scan < 0 {
+		return explaintest.Node{}, nil
+	}
+	for _, node := range nodes {
+		if !strings.HasSuffix(node.FunctionName, "_event_keys") {
+			continue
+		}
+		above := node.Parent
+		for above >= 0 && nodes[above].Relation != "events" {
+			above = nodes[above].Parent
+		}
+		if above == scan {
+			functions = append(functions, node.FunctionName)
+		}
+	}
+	for above := nodes[scan].Parent; above >= 0; above = nodes[above].Parent {
+		if nodes[above].Type == "Subquery Scan" {
+			return nodes[above], functions
+		}
+	}
+	return explaintest.Node{}, functions
 }
 
-// isMovedReceiptLookup is whether node is a read of the receipts of a post after the position
-// (movedAttempts): a read of receiptsIndex whose condition names the post and bounds its whole key,
-// the post and the id, from below.
-func isMovedReceiptLookup(node explaintest.Node) bool {
-	return node.Index == receiptsIndex && strings.Contains(node.IndexCond, "COALESCE") && strings.Contains(node.IndexCond, "> ROW(")
+// receiptKeys are the key functions that find the receipts of a post (postReceipts).
+var receiptKeys = []string{"dispatch_comment_receipt_event_keys", "dispatch_message_copy_event_keys"}
+
+// receiptsRead is foundRead of the receipts of a post.
+func receiptsRead(nodes []explaintest.Node, at int) (read explaintest.Node, found bool) {
+	read, functions := foundRead(nodes, at)
+	return read, slices.Equal(functions, receiptKeys)
+}
+
+// isReceiptLookup is whether nodes[at] is a read of the receipts of a post at or below the position
+// (unsettled, takenAt, failedCommandAt, deliveredAsMessage).
+func isReceiptLookup(nodes []explaintest.Node, at int) bool {
+	read, found := receiptsRead(nodes, at)
+	return found && strings.Contains(read.Filter, "id <=")
+}
+
+// isMovedReceiptLookup is whether nodes[at] is a read of the receipts of a post after the position
+// (movedAttempts).
+func isMovedReceiptLookup(nodes []explaintest.Node, at int) bool {
+	read, found := receiptsRead(nodes, at)
+	return found && strings.Contains(read.Filter, "id >")
+}
+
+// holdsARead is whether is holds of one of nodes.
+func holdsARead(nodes []explaintest.Node, is func([]explaintest.Node, int) bool) bool {
+	for at := range nodes {
+		if is(nodes, at) {
+			return true
+		}
+	}
+	return false
 }
 
 // isReceiptsAfterScan is whether node is a read of the events after the position along eventsKey,
@@ -643,10 +681,9 @@ func receiptsAfterThePosition(bound string) string {
 // rather than the session's window or the log above its positions: under the generic plan a
 // prepared statement settles on and under the plan made for its values, both run, the render as of
 // the newest event and the reach as of a cursor as far back as an after read walks, from no window's
-// start, read events only through the indexes of the touched items' payload ids, the event of each
-// of their intents by its id, and the receipts of a touched post by its post
-// (readsTheTouchedItemsByID), and each reads the receipts at or below its position and after it
-// by their post (isReceiptLookup, isMovedReceiptLookup) and the touched events' rows of
+// start, read events only by the ids of the touched items' own events, and the event of each of their
+// intents by its id (readsTheTouchedItemsByID), and each reads the receipts at or below its position
+// and after it by their post (isReceiptLookup, isMovedReceiptLookup) and the touched events' rows of
 // event_recipients by event (readsTheTouchedEventsRecipientsByEvent), over the answers fixture, whose window
 // holds 4,000 events delivered to other sessions and the reader's own deliveries of a week. The
 // controls must fail the same check: the full read (queries), which reads the session's window
@@ -699,9 +736,9 @@ func TestAnAfterReadRendersTheTouchedItemsByTheirIDs(t *testing.T) {
 			readsTheTouchedItemsByID(t, plan.plan, subject)
 			readsTheTouchedEventsRecipientsByEvent(t, plan.plan, subject, 16)
 			nodes := explaintest.Nodes(t, plan.plan)
-			if !slices.ContainsFunc(nodes, isReceiptLookup) || !slices.ContainsFunc(nodes, isMovedReceiptLookup) {
-				t.Errorf("%s reads the touched posts' receipts by no read of %s that names the post and bounds the id from above and one from below:\n%s",
-					subject, receiptsIndex, plan.plan)
+			if !holdsARead(nodes, isReceiptLookup) || !holdsARead(nodes, isMovedReceiptLookup) {
+				t.Errorf("%s reads the touched posts' receipts by no read of %v that bounds the id from above and one from below:\n%s",
+					subject, receiptKeys, plan.plan)
 			}
 		}
 	}
@@ -817,7 +854,7 @@ func TestAnAfterReadProbesTheTouchedEventsRecipientsByEvent(t *testing.T) {
 
 // readsTheMovedPostsByKey holds plan, a plan of the full read as of a position, to reading the
 // attempts that receipts after the position name by the posts that movedPostsQuery passes: their
-// receipts through receiptsIndex by the post and the position (isMovedReceiptLookup), and never the
+// receipts by the post and the position (isMovedReceiptLookup), and never the
 // events after the position along eventsKey (isReceiptsAfterScan). Each failure names subject and
 // prints the plan through t.Errorf, which is what a control reads (explaintest.RequireControlFails).
 func readsTheMovedPostsByKey(t testing.TB, plan json.RawMessage, subject string) {
@@ -829,8 +866,8 @@ func readsTheMovedPostsByKey(t testing.TB, plan json.RawMessage, subject string)
 				subject, node, node.IndexCond, plan)
 		}
 	}
-	if !slices.ContainsFunc(nodes, isMovedReceiptLookup) {
-		t.Errorf("%s reads no moved post's receipts through %s by the post and the position:\n%s", subject, receiptsIndex, plan)
+	if !holdsARead(nodes, isMovedReceiptLookup) {
+		t.Errorf("%s reads no moved post's receipts through %v by the post and the position:\n%s", subject, receiptKeys, plan)
 	}
 }
 
@@ -997,8 +1034,7 @@ func scanAlias(nodes []explaintest.Node, at int) string {
 
 // readsTheTouchedPostsFailedReceipts holds plan, an after read's with command outcomes, to finding
 // the session's failed commands by the touched posts alone: their receipts under failedReceiptAlias,
-// through receiptsIndex by an index condition that names the post and bounds the id from above
-// (isReceiptLookup), at most maxRows rows in all, and no read of the session's failed attempts
+// by the post, at or below the position (isReceiptLookup), at most maxRows rows in all, and no read of the session's failed attempts
 // (failedPosts' failed), which from no window's start is every attempt the session failed. Each
 // failure names subject and prints the plan through t.Errorf, which is what a control reads
 // (explaintest.RequireControlFails).
@@ -1008,26 +1044,22 @@ func readsTheTouchedPostsFailedReceipts(t testing.TB, plan json.RawMessage, subj
 	lookups, rows := 0, 0.0
 	for at, node := range nodes {
 		if node.Relation == "comment_deliveries" && node.Alias == "failed" {
-			t.Errorf("%s reads the session's failed attempts by %s on `%s`, want the touched posts' receipts read through %s:\n%s",
-				subject, node, node.IndexCond, receiptsIndex, plan)
+			t.Errorf("%s reads the session's failed attempts by %s on `%s`, want the touched posts' receipts read through %v:\n%s",
+				subject, node, node.IndexCond, receiptKeys, plan)
 		}
-		if scanAlias(nodes, at) != failedReceiptAlias {
+		read, _ := foundRead(nodes, at)
+		if read.Alias != failedReceiptAlias {
 			continue
 		}
-		if node.Relation != "" {
-			rows += node.Loops * (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck)
-		}
-		if node.Index == "" {
-			continue
-		}
+		rows += node.Loops * (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck)
 		lookups++
-		if !isReceiptLookup(node) {
-			t.Errorf("%s reads the touched posts' failed receipts by %s on `%s`, want a read of %s whose condition names the post and bounds the id from above:\n%s",
-				subject, node, node.IndexCond, receiptsIndex, plan)
+		if !isReceiptLookup(nodes, at) {
+			t.Errorf("%s reads the touched posts' failed receipts by %s on `%s`, want a read of %v that bounds the id from above:\n%s",
+				subject, node, read.Filter, receiptKeys, plan)
 		}
 	}
 	if lookups == 0 {
-		t.Errorf("%s reads no failed receipt through an index under the alias %s:\n%s", subject, failedReceiptAlias, plan)
+		t.Errorf("%s reads no failed receipt by the ids of a post's receipts under the alias %s:\n%s", subject, failedReceiptAlias, plan)
 	}
 	if rows > maxRows {
 		t.Errorf("%s reads %.0f rows of the touched posts' receipts, want at most %.0f:\n%s", subject, rows, maxRows, plan)
@@ -1039,7 +1071,7 @@ func readsTheTouchedPostsFailedReceipts(t testing.TB, plan json.RawMessage, subj
 // from one to five months ago, before any window, and one touched command whose attempt the reader
 // failed with the stopped error, the render as of the newest event and the reach as of it from no
 // window's start, under the generic plan and under the plan for its values, both run, read failed
-// receipts only through receiptsIndex by the touched post and at or below the position, a few rows in
+// receipts only by the touched post and at or below the position, a few rows in
 // all (readsTheTouchedPostsFailedReceipts). The control, the reach with the full read's read of the
 // session's failed attempts by the session and their time, which from no window's start reads every
 // attempt the session failed, must fail the same check.

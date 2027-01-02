@@ -44,6 +44,7 @@ go_test(
         "limited_member_test.go",
         "main_query_test.go",
         "position_test.go",
+        "request_role_indexes_test.go",
         "sessionanswers_test.go",
         "statement_timing_test.go",
         "subject_names_test.go",

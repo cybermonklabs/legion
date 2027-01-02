@@ -99,19 +99,22 @@ func ShownJoin(authors ...string) string {
 // events that tell of such a change. For a comment the changes of the message with its id count too. Of the changes only those
 // before the event whose id the expression before gives count, and all where before is null.
 func WordsSQL(id, author, editedAt, edited, before string) string {
-	types := []string{edited}
+	type change struct{ of, function string }
+	changes := []change{{edited, "dispatch_ask_event_keys"}}
 	if edited == model.CommentEdited.Type() {
-		types = append(types, model.MessageEdited.Type())
+		changes = []change{{edited, "dispatch_comment_state_event_keys"}, {model.MessageEdited.Type(), "dispatch_message_state_event_keys"}}
 	}
-	changes := make([]string, len(types))
-	for index, changed := range types {
-		changes[index] = `select edited.id, edited.actor, edited.caused_by from events edited
-				where edited.type = '` + changed + `' and edited.payload->>'id' = ` + id + ` and edited.id < coalesce(` + before + `, 9223372036854775807)`
+	reads := make([]string, len(changes))
+	for index, change := range changes {
+		reads[index] = `select edited.id, edited.actor, edited.caused_by from (
+					select one.id, one.type, one.actor, one.caused_by from events one
+					where one.id = any(array(select found.id from public.` + change.function + `(array[` + id + `]) found)) offset 0) edited
+				where edited.type = '` + change.of + `' and edited.id < coalesce(` + before + `, 9223372036854775807)`
 	}
 	return fragment("WordsSQL", `(array[`+author+`] || case when `+editedAt+` is not null then (
 			select array[edit.actor] || array(select jsonb_build_object('kind', 'user', 'id', cause.login) from unnest(edit.caused_by) cause (login))
 			from (
-				`+strings.Join(changes, `
+				`+strings.Join(reads, `
 				union all
 				`)+`
 				offset 0
