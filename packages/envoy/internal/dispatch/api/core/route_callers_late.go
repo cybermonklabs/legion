@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 
+	"github.com/sjawhar/envoy/dispatchops/supersessions"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -311,7 +312,7 @@ func (s *Server) gateResultSupersession(route ApiRoute, next http.HandlerFunc) h
 			s.RefuseCaller(w, r, route.Caller)
 			return
 		}
-		if !human && V2Body[CheckResultSupersessionInput](r).AttestLegacyBranches {
+		if !human && V2Body[supersessions.CheckResultSupersessionInput](r).AttestLegacyBranches {
 			echoSupersessionRefusalKey(w, r)
 			WriteError(w, r, apicode.ResultSupersessionForbidden, "only a signed-in person can attest to missing historical run branches")
 			return

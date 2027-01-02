@@ -5,6 +5,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchops/knownsessions"
 	"github.com/sjawhar/envoy/dispatchops/priorities"
 	"github.com/sjawhar/envoy/dispatchops/speccheckresults"
+	"github.com/sjawhar/envoy/dispatchops/supersessions"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
@@ -12,5 +13,5 @@ import (
 // the operations of these sets, and the server refuses to start with one that no handler binds. A
 // module adds its line here with its operation package.
 func Sets() []*routing.Set {
-	return []*routing.Set{askcounts.Operations, knownsessions.Operations, priorities.Operations, speccheckresults.Operations}
+	return []*routing.Set{askcounts.Operations, knownsessions.Operations, priorities.Operations, speccheckresults.Operations, supersessions.Operations}
 }
