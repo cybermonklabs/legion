@@ -27,7 +27,7 @@ GO_CONTINUATION = " " * 8
 CRASH = re.compile(r"(?mi)^(?:panic:|fatal error:|runtime error:|signal:|SIG(?:SEGV|ABRT|KILL|BUS)\b|Test timed out\b|error:.*timed out\b)")
 BUN_ASSERTION = re.compile(r"\bAssertionError\b|^error: expect\(|\bExpected (?:number of calls|asymmetric matcher):|\bExpected:.*\bReceived:", re.M | re.S)
 ABSENCE = {"UNMAPPED", "ABSENT", "SKIPPED", "CACHED_RESULT", "CONTROL_NOT_APPLIED", "NOT_RUNNABLE_HERE", "CONTROLS_MISSING"}
-SUBTEST_NAME_LIMIT = 300
+CASE_NAME_LIMIT = 300
 
 
 class Refusal(ValueError):
@@ -191,13 +191,14 @@ def go_cases(log):
 
 def xml_cases(xml):
     if not xml:
-        return {}, False
+        return {}, False, None
     root = ElementTree.fromstring(xml)
     results = defaultdict(list)
     crashed = False
+    first_failed = None
 
     def collect(node, suites):
-        nonlocal crashed
+        nonlocal crashed, first_failed
         if node.tag == "testsuite" and node.get("name"):
             suites = [*suites, node.get("name")]
         if node.tag != "testcase":
@@ -219,14 +220,16 @@ def xml_cases(xml):
             result = ("skip", ())
         else:
             result = ("pass", ())
-        titles = {name, " > ".join([*suites, name]), " ".join([*suites, name])}
-        if suites and suites[0] == node.get("file"):
-            titles.add(" > ".join([*suites[1:], name]))
+        display_suites = suites[1:] if suites and suites[0] == node.get("file") else suites
+        display_name = " > ".join([*display_suites, name])
+        if first_failed is None and result[0] == "fail":
+            first_failed = display_name
+        titles = {name, display_name, " > ".join([*suites, name]), " ".join([*suites, name])}
         for title in titles:
             results[title].append(result)
 
     collect(root, [])
-    return {name: items[0] for name, items in results.items() if len(items) == 1}, crashed
+    return {name: items[0] for name, items in results.items() if len(items) == 1}, crashed, first_failed
 
 
 @dataclass
@@ -243,6 +246,13 @@ class TestRun:
     @property
     def cached(self):
         return any(self.cached_locally) or any(self.cached_remotely)
+
+
+def diagnostic_case_name(name):
+    name = redact_output(name)
+    if len(name) > CASE_NAME_LIMIT:
+        return name[:CASE_NAME_LIMIT - 1] + "…"
+    return name
 
 
 def target_failure_line(log):
@@ -279,17 +289,19 @@ def read_attempts(events, target, go, code):
                     if path.is_file():
                         reports[item["name"]] = path.read_text(encoding="utf-8", errors="replace")
             log = reports.get("test.log", "")
-            if observed.statuses[-1] == "FAILED":
-                observed.diagnostic = observed.diagnostic or target_failure_line(log)
             observed.crash |= bool(CRASH.search(log))
             if go:
+                if observed.statuses[-1] == "FAILED":
+                    observed.diagnostic = observed.diagnostic or target_failure_line(log)
                 reported, terminal = go_cases(log)
                 required = {"PASSED": "PASS", "FAILED": "FAIL"}.get(observed.statuses[-1])
                 if required is not None and terminal != required and reported:
                     observed.crash = True
             else:
-                reported, crashed = xml_cases(reports.get("test.xml"))
+                reported, crashed, first_failed = xml_cases(reports.get("test.xml"))
                 observed.crash |= crashed
+                if observed.statuses[-1] == "FAILED" and first_failed and not observed.diagnostic:
+                    observed.diagnostic = f"Bun case failed: {diagnostic_case_name(first_failed)}"
             for name, finding in reported.items():
                 cases[name].append(finding)
     if observed.cached:
@@ -374,10 +386,7 @@ def no_own_failure_detail(observed, names, go):
                       if end == "fail" and case.startswith(f"{name}/"))
             subtest = min(failed, key=lambda case: not observed.cases[case][1], default=None)
             if subtest is not None:
-                subtest = redact_output(subtest)
-                if len(subtest) > SUBTEST_NAME_LIMIT:
-                    subtest = subtest[:SUBTEST_NAME_LIMIT - 1] + "…"
-                detail += f" {subtest} failed."
+                detail += f" {diagnostic_case_name(subtest)} failed."
         details.append(detail)
     return " ".join(details)
 
