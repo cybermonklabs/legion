@@ -49,7 +49,9 @@ const fillReserveMs = 20_000;
  * The sessions of `{hosts}` that a batch loaded from `{previous}` to `{observedAt}` changes: each
  * session the batch holds (`events.session_batches`), and each session a reset of it names, other
  * than a reset of usage alone. Their earlier messages can change or disappear, so their history
- * is read again.
+ * is read again. The reset read takes every row, without FINAL: the memory of FINAL grows with the
+ * table, and with no version column FINAL only keeps the last row written for a key, so every row
+ * finds each reset that FINAL finds.
  */
 export const changedMessageSessionsSql = `/* experiment:messages:changed */
   WITH loaded AS (
@@ -62,7 +64,7 @@ export const changedMessageSessionsSql = `/* experiment:messages:changed */
     SELECT host, session_id FROM events.session_batches
     WHERE host IN {hosts:Array(String)} AND (host, batch) IN (SELECT host, batch FROM loaded)
     UNION ALL
-    SELECT host, session_id FROM transcripts.resets FINAL
+    SELECT host, session_id FROM transcripts.resets
     WHERE host IN {hosts:Array(String)} AND (host, batch) IN (SELECT host, batch FROM loaded)
       AND ifNull(scope, '') != 'usage'
   )

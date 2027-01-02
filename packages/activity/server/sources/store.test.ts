@@ -12,6 +12,7 @@ import {
   createReader,
   formFieldLimitBytes,
   isRecoveryReadFailure,
+  nameStatements,
   operatorCause,
   type Params,
   partsWithinFieldLimit,
@@ -21,6 +22,7 @@ import {
   type StoreReader,
   StoreResponseError,
   StoreUnavailableError,
+  statementLabel,
   UnreadSessionsError,
   visibleSince,
 } from "./store";
@@ -604,6 +606,84 @@ test("a read the store refuses keeps the start of the store's own error text in 
   }
 });
 
+test("a refused read names its statement and the store's query ID, and the operator's cause carries them and none of the read's text", async () => {
+  const requested: (string | null)[] = [];
+  const store = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: (request) => {
+      requested.push(new URL(request.url).searchParams.get("query_id"));
+      return new Response("Code: 241. DB::Exception: Query memory limit exceeded\n", {
+        status: 500,
+        headers: { "X-ClickHouse-Exception-Code": "241", "X-ClickHouse-Query-Id": "5f0c3b5e-q1" },
+      });
+    },
+  });
+  const read = createReader({ TRANSCRIPT_STORE_URL: store.url.href });
+  const refusal = async (sql: string) => {
+    const error = await Array.fromAsync(
+      read(sql, { hosts: ["private-host"] }, decode, new AbortController().signal)
+    ).catch((cause: unknown) => cause);
+    if (!(error instanceof StoreResponseError)) throw new Error("The store read did not fail.");
+    return error;
+  };
+  const named = "SELECT value FROM fixture_named WHERE host IN {hosts:Array(String)}";
+  nameStatements([["fixtureNamed", named]]);
+  try {
+    const refused = await refusal(named);
+    expect(refused.statement).toBe("fixtureNamed");
+    expect(refused.queryId).toBe("5f0c3b5e-q1");
+    const line = operatorCause(refused);
+    expect(line).toBe(
+      "StoreResponseError (ClickHouse 241, statement fixtureNamed, query id 5f0c3b5e-q1)"
+    );
+    for (const text of ["SELECT", "fixture_named", "private-host", "DB::Exception", "memory"])
+      expect(line).not.toContain(text);
+    // A statement with no name takes its leading comment's label, else a hash of its text.
+    expect((await refusal("/* pulls:credits */ SELECT 1 AS value")).statement).toBe(
+      "pulls:credits"
+    );
+    const hashed = (await refusal("SELECT 2 AS value")).statement;
+    expect(hashed).toMatch(/^sql-[0-9a-f]{12}$/);
+    expect(statementLabel("SELECT 2 AS value")).toBe(hashed as string);
+    expect(statementLabel("SELECT 3 AS value")).not.toBe(hashed as string);
+    expect(requested).toEqual([null, null, null]);
+  } finally {
+    await store.stop(true);
+  }
+});
+
+test("a refused read keeps a query ID the reader set when the store's answer names none, and drops an ID of another shape", async () => {
+  let id: string | undefined;
+  const store = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch: () =>
+      new Response("Code: 241.\n", {
+        status: 500,
+        headers: {
+          "X-ClickHouse-Exception-Code": "241",
+          ...(id === undefined ? {} : { "X-ClickHouse-Query-Id": id }),
+        },
+      }),
+  });
+  const read = createReader({ TRANSCRIPT_STORE_URL: store.url.href });
+  const refusal = async () => {
+    const error = await Array.fromAsync(
+      read("SELECT 1 AS value", {}, decode, new AbortController().signal, undefined, "refresh-7")
+    ).catch((cause: unknown) => cause);
+    if (!(error instanceof StoreResponseError)) throw new Error("The store read did not fail.");
+    return error;
+  };
+  try {
+    expect((await refusal()).queryId).toBe("refresh-7");
+    id = "a b; SELECT secret";
+    expect((await refusal()).queryId).toBeUndefined();
+  } finally {
+    await store.stop(true);
+  }
+});
+
 test("a refusal whose body never ends is still tried again, and keeps the text that came first", async () => {
   let requests = 0;
   const store = Bun.serve({
@@ -1141,6 +1221,23 @@ test("the operator's cause names the error's class and its code, and no query or
   expect(operatorCause(new UnreadSessionsError([{ host: "a", sessionId: "b" }], 241))).toBe(
     "UnreadSessionsError (ClickHouse 241, 1 session)"
   );
+  expect(
+    operatorCause(
+      new UnreadSessionsError([{ host: "a", sessionId: "b" }], 241, {
+        statement: "memberRangeIntervalRevisions",
+        queryId: "q-2",
+      })
+    )
+  ).toBe(
+    "UnreadSessionsError (ClickHouse 241, 1 session, statement memberRangeIntervalRevisions, query id q-2)"
+  );
+  expect(
+    operatorCause(
+      new StoreUnavailableError(
+        new StoreResponseError(503, undefined, "", undefined, "q-3", "changes")
+      )
+    )
+  ).toBe("StoreUnavailableError (HTTP 503, statement changes, query id q-3)");
   expect(
     operatorCause(
       new UnreadSessionsError(
