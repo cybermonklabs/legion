@@ -8,9 +8,6 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// searchCandidateFunctions found a keyword search's candidates in search_items with the access rule of search_items
-// written into them, or only served those that did. The server picks a search's candidates by project as the owner and
-// judges each hit at its source row, so no program calls them.
 var searchCandidateFunctions = []string{
 	"dispatch_search_builtin_candidates", "dispatch_search_condition_words", "dispatch_search_items",
 	"dispatch_search_items_policy", "dispatch_search_items_statement", "dispatch_search_items_terms",

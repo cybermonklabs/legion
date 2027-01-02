@@ -663,7 +663,7 @@ func TestAStopTakesNoNewHandOverAndAnswersEachThatRuns(t *testing.T) {
 			t.Parallel()
 			rig := newPassRig(t)
 			reports := rig.deps.delivery.reports
-			rig.deps.wakes = newWakeReporter(reports, rig.harness.client)
+			rig.deps.wakes = newWakeReporter(reports, rig.harness.client, wakeStore{})
 			held, release := row.hold(t, rig)
 			caller := passSession(passSender, "INFRA")
 			running := rig.start(t, passOf(t, caller, passEnvelope(passRole, "agent", passSender, "running-"+id.New(), runs)))

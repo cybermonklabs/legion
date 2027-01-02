@@ -566,6 +566,25 @@ test("a line that a person leaves in one tab is not sent by the other tab while 
   });
 });
 
+test("a line typed in one tab is sent by the other tab as soon as the first says that it left the line", async () => {
+  await onIssue([line()], async ({ grant, out }) => {
+    const first = openTab(true);
+    first.type(MORE);
+    openTab(true);
+    await grant();
+    await tick(20_000);
+    expect(out, "the line was sent in the pause of its last letter").toHaveLength(0);
+    const marked = readLines(READER, KEY).map((each) =>
+      each.typed === undefined ? each : { ...each, typed: { ...each.typed, left: true as const } }
+    );
+    first.close();
+    keepLines(READER, KEY, marked);
+    hearStorage();
+    await tick(AFTER_ANSWER_MS);
+    expect(out.map(({ words }) => words)).toEqual([MORE]);
+  });
+});
+
 test("a line that stands after another is sent in the same turn", async () => {
   const after = line({ after: bait.key });
   await onIssue([bait, after], async ({ answerAll, grant, isFree, out }) => {

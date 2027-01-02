@@ -229,6 +229,22 @@ test("stepVariant names the experiment and the variant the newest run's records 
       ],
     })
   ).toBe("Experiment planning: variant b");
+  expect(
+    stepVariant({
+      issue: "CORE-1",
+      tasks: [
+        {
+          document: null,
+          needs: null,
+          steps: [
+            record({ experiment: "planning", generation: null, id: "planning", variant: "a" }),
+            record({ id: "with-a-plan", ...named }),
+          ],
+          task: "default",
+        },
+      ],
+    })
+  ).toBe("Experiment planning: variant b");
   const older = record({ id: "no-fields" }) as Partial<StepRecord>;
   delete older.experiment;
   delete older.variant;

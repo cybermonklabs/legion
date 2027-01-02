@@ -17,6 +17,7 @@ interface Schema {
   readonly enum?: readonly string[];
   readonly anyOf?: readonly Schema[];
   readonly oneOf?: readonly Schema[];
+  readonly allOf?: readonly Schema[];
   readonly properties?: Readonly<Record<string, Schema>>;
   readonly additionalProperties?: boolean | Schema;
   readonly required?: readonly string[];
@@ -80,14 +81,18 @@ function declaredRoutes(version: Version): RouteMatch {
     schema.$ref === undefined
       ? schema
       : resolved(components.schemas[schema.$ref.replace("#/components/schemas/", "")]);
-  const membersOf = (schema: Schema | undefined) => {
-    const { properties } = resolved(schema);
-    return properties && Object.keys(properties);
+  const membersOf = (given: Schema | undefined): string[] | undefined => {
+    const schema = resolved(given);
+    const parts = [...(schema.anyOf ?? schema.oneOf ?? []), ...(schema.allOf ?? [])];
+    const held = [schema.properties && Object.keys(schema.properties), ...parts.map(membersOf)];
+    const named = held.filter((members) => members !== undefined);
+    return named.length === 0 ? undefined : [...new Set(named.flat())];
   };
   const whole = (given: Schema | undefined, value: unknown): boolean => {
     const schema = resolved(given);
     const branches = schema.anyOf ?? schema.oneOf;
-    if (branches !== undefined) return branches.some((branch) => whole(branch, value));
+    if (branches?.some((branch) => whole(branch, value)) === false) return false;
+    if (schema.allOf?.every((part) => whole(part, value)) === false) return false;
     const kind = value === null ? "null" : Array.isArray(value) ? "array" : typeof value;
     const types = schema.type === undefined ? [kind] : [schema.type].flat();
     if (!types.includes(kind) && !(kind === "number" && types.includes("integer"))) return false;
@@ -308,6 +313,7 @@ export function picked(value: Json, members: readonly string[]): Json {
 
 export const STAND_INS = {
   adminOfRun: false,
+  agreementOfAnswer: null,
   conversationNodesOfIssue: false,
   fileBytes: 25 * 2 ** 20,
   fileTooLarge:

@@ -105,13 +105,17 @@ func (run *runningKeyFill) finish(t *testing.T) {
 func requireAKeyFillThatOnlyMarked(t *testing.T, database *Store, run *runningKeyFill) {
 	t.Helper()
 	var marked bool
-	var next, filled, locks int64
-	if err := database.Pool.QueryRow(t.Context(), `select started_at is not null, next_block, filled, (select count(*) from pg_locks where pid = $2)
-		from key_fills where table_name = $1`, fillStartChild, int32(run.pid)).Scan(&marked, &next, &filled, &locks); err != nil {
-		t.Fatalf("read the mark of the waiting fill: %v", err)
-	}
-	if !marked || next != 0 || filled != 0 || locks != 0 {
-		t.Errorf("the waiting fill has marked=%t block=%d filled=%d locks=%d, want its mark committed, no block and no lock", marked, next, filled, locks)
+	var next, filled int64
+	testwait.Until(t, "the waiting fill to hold no lock, once PostgreSQL has let its idle connection catch up", func() (int64, bool) {
+		var locks int64
+		if err := database.Pool.QueryRow(t.Context(), `select started_at is not null, next_block, filled, (select count(*) from pg_locks where pid = $2)
+			from key_fills where table_name = $1`, fillStartChild, int32(run.pid)).Scan(&marked, &next, &filled, &locks); err != nil {
+			t.Fatalf("read the mark of the waiting fill: %v", err)
+		}
+		return locks, locks == 0
+	})
+	if !marked || next != 0 || filled != 0 {
+		t.Errorf("the waiting fill has marked=%t block=%d filled=%d, want its mark committed and no block", marked, next, filled)
 	}
 }
 

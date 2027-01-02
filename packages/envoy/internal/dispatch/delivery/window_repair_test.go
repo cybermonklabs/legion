@@ -273,6 +273,39 @@ func TestAPushToTheBaseHasEveryMergeableReadAtTheNextRepairPass(t *testing.T) {
 	}
 }
 
+// A pass that finds the base moved asks GitHub's compare of the new tip with the stored one, and
+// GitHub sends the stored tip's commit object whole in that answer, as the merge base, with its
+// signed text. A stored tip with a long message puts the answer past the client's 1 MiB limit: on
+// 2027-01-02 at 06:20:02Z theorem-labs/agent-infra's read stopped at "base moves: GET
+// .../compare/9ed3e15d...22bfed92?per_page=1&page=2: GitHub response body ... exceeds the
+// 1048576-byte limit". The pass moves the base there and reads every pull request, as it does at
+// any other base.
+//
+// Fails where the compare read holds GitHub's whole answer within the 1 MiB limit: the pass fails at
+// the base moves, keeps the stored base and reads no list.
+func TestAPassMovesTheBaseFromATipWithALongMessage(t *testing.T) {
+	t.Parallel()
+	r, fake, _ := windowRepairTestRig(t)
+	ctx := t.Context()
+	lists := windowGitHubReadsOf(fake).lists
+	fake.mu.Lock()
+	fake.base, fake.comparison = "base-2", windowComparisonPastTheLimit
+	fake.mu.Unlock()
+	if err := r.Repair(ctx); err != nil {
+		t.Fatalf("the pass that finds the base moved from a tip with a long message: %v", err)
+	}
+	var base string
+	if err := r.pool.QueryRow(ctx, `select base_sha from merge_window_repositories where repo = 'acme/widgets'`).Scan(&base); err != nil {
+		t.Fatal(err)
+	}
+	fake.mu.Lock()
+	compared := slices.Contains(fake.comparisons, "base-2...base")
+	fake.mu.Unlock()
+	if got := windowGitHubReadsOf(fake).lists; base != "base-2" || got != lists+1 || !compared {
+		t.Errorf("after the pass the stored base is %q, the list was read %d times and base-2...base compared %t; want base-2, once and true", base, got-lists, compared)
+	}
+}
+
 // A repair read that moves a pull request's head forgets the change counts of the old head, which
 // key the head's files (windowFilesCounted): a body gave #7's counts at head-7; its synchronize is
 // lost, and a read through the App moves the head row to head-7b; the repair pass reads #7, and the

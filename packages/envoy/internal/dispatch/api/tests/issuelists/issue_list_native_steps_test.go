@@ -3,6 +3,7 @@
 package issuelists_test
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"maps"
@@ -115,22 +116,25 @@ func checkHistoricalStepPlan(t *testing.T, path string, plan json.RawMessage, ex
 
 var nativeAttemptBodyColumn = regexp.MustCompile(`\b([a-zA-Z_][a-zA-Z_0-9]*)\.(task|fix_check)\b`)
 
-func checkNativeStepMetadataReads(t *testing.T, path, phase string, read returnedStatement, nodes []explaintest.Node, payloadAlias string, minimum int) {
+func checkNativeStepMetadataReads(t *testing.T, path, phase string, read returnedStatement, nodes []explaintest.Node, payloadAlias string, indexOnly bool, minimum int) {
 	t.Helper()
 	metadata := map[string]bool{}
 	var visits float64
 	for _, node := range nodes {
 		switch {
 		case node.Relation == "workflow_task_attempt_keys":
+			t.Errorf("%s %s plan reads the copied attempt keys as %s", path, phase, node.Alias)
+		case node.Relation == "workflow_task_attempts" && node.Alias != payloadAlias:
 			visits += node.Loops * (node.Rows + node.RowsRemovedByFilter + node.RowsRemovedByIndexRecheck)
 			metadata[node.Alias] = true
-		case node.Relation == "workflow_task_attempts" && node.Alias != payloadAlias:
-			t.Errorf("%s %s plan scans the attempt body table as %s before the bound", path, phase, node.Alias)
-			metadata[node.Alias] = true
+			if indexOnly && (node.Type != "Index Only Scan" || node.Index != "workflow_task_attempts_steps") {
+				t.Errorf("%s %s plan reads the attempts as %s before the bound by a %s of %q, want an index-only scan of workflow_task_attempts_steps",
+					path, phase, node.Alias, node.Type, node.Index)
+			}
 		}
 	}
 	if visits < float64(minimum) {
-		t.Errorf("%s %s plan visited %.0f narrow attempt rows, want at least %d", path, phase, visits, minimum)
+		t.Errorf("%s %s plan visited %.0f attempt rows, want at least %d", path, phase, visits, minimum)
 	}
 	for _, ref := range nativeAttemptBodyColumn.FindAllStringSubmatch(read.sql, -1) {
 		if metadata[ref[1]] {
@@ -145,6 +149,9 @@ func checkNativeStepMetadataReads(t *testing.T, path, phase string, read returne
 			t.Errorf("%s %s plan wrote %.0f temporary blocks at %s", path, phase, node.TempWrittenBlocks, node.Type)
 		}
 		for _, expr := range node.Output {
+			if !indexOnly && node.Relation == "workflow_task_attempts" {
+				break
+			}
 			for _, ref := range nativeAttemptBodyColumn.FindAllStringSubmatch(expr, -1) {
 				if metadata[ref[1]] {
 					t.Errorf("%s %s plan exposes attempt payload %s in %s Output before the bound", path, phase, ref[0], node.Type)
@@ -167,7 +174,7 @@ func checkNativeStepPayloadRead(t *testing.T, path string, read returnedStatemen
 	scans := 0
 	indexed := true
 	nodes := explaintest.Nodes(t, plan)
-	checkNativeStepMetadataReads(t, path, "picker", read, nodes, "a", 200)
+	checkNativeStepMetadataReads(t, path, "picker", read, nodes, "a", true, 200)
 	var picked, limited, keysRead float64
 	for _, node := range nodes {
 		inPicker := node.SubplanName == "CTE picked"
@@ -680,7 +687,9 @@ func TestIssueListsExcludePrivatePositionalStepsBeforeCounting(t *testing.T) {
 // For each reader, the steps that an issue list gives of an issue are the ones that the issue's own
 // page gives the same reader. A positional record that a daemon of a project the reader does not see
 // wrote neither hides the native run that shares its id nor counts, and a record that the reader
-// sees still stands in for its native twin.
+// sees still stands in for its native twin. Both take the end that the record lacks from a twin that
+// the reader sees, with the session of the start that ended, and count a run from its first start with
+// a session.
 func TestIssueListStepsAreTheIssuePagesForEachReader(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
@@ -714,7 +723,53 @@ func TestIssueListStepsAreTheIssuePagesForEachReader(t *testing.T) {
 	apitest.SeedExec(t, rig.Database, "retain the records of the foreign daemon",
 		`update workflow_nodes set made_by = '{"kind":"session","id":"legion-daemon:HID"}' where kind = 'step' and id = any($1)`,
 		[]string{work, privateSiblingRun})
+
+	ended := time.Date(2026, 11, 20, 12, 0, 0, 0, time.UTC)
+	node := func(kind, role, task, session string, more map[string]any) string {
+		t.Helper()
+		id, place := uuid.NewString(), 1
+		if kind == "merge" {
+			place = 0
+		}
+		apitest.WantStatus(t, "store "+session, rig.Call(t, http.MethodPut, "/steps/"+id, rig.Daemon, apitest.WithFields(map[string]any{
+			"task": task, "step": place, "kind": kind, "role": role, "generation": 1, "started_at": apitest.StepStart, "session": session,
+		}, more)), http.StatusOK)
+		return id
+	}
+	attempt := func(one listedAttempt) string {
+		t.Helper()
+		return one.seed(t, rig, work)
+	}
+	planning := attempt(listedAttempt{task: "@plan", role: "planner", plan: new(""), sessions: []string{"planning-worker"}})
+	again := attempt(listedAttempt{task: "default/again", role: "implementer", sessions: []string{"worker-of-the-first-start", ""}})
+	attempt(listedAttempt{task: "default/silent", role: "implementer", sessions: []string{""}})
+	openRecord := node("step", "tester", "open", "record-without-an-end", nil)
+	attempt(listedAttempt{id: openRecord, task: "default/open", role: "tester", sessions: []string{"native-worker"}, ended: &ended})
+	merged := node("merge", "merger", "merged", "record-without-a-pull-request", map[string]any{"ended_at": apitest.StepEnd, "result": "passed"})
+	attempt(listedAttempt{id: merged, task: "generated/merger/1/default/merged", role: "merger", sessions: []string{"native-worker"}, ended: &ended, pull: 12})
+	borrowed := node("step", "acceptance", "borrowed", "record-under-the-id-of-a-private-run", nil)
+	attempt(listedAttempt{id: borrowed, team: "HID", task: "default/borrowed", role: "acceptance", sessions: []string{"private-native-worker"}, ended: &ended, pull: 13})
+	unplanned := node("step", "tester", "unplanned", "record-of-a-plan-that-is-gone", nil)
+	attempt(listedAttempt{id: unplanned, task: "default/unplanned", role: "tester", plan: new("gone"), sessions: []string{"native-worker"}})
+	replanned := attempt(listedAttempt{task: "default/unplanned", role: "tester", sessions: []string{"worker-of-the-newer-run"}})
 	apitest.SeedExec(t, rig.Database, "make the foreign project private", `update projects set visibility = 'private' where key = 'HID'`)
+
+	seen := func(session string, end *time.Time) string {
+		if end == nil {
+			return session + " runs"
+		}
+		return session + " ended " + end.UTC().Format(time.RFC3339)
+	}
+	both := map[string]string{
+		check: seen(ownRecord, nil), publicSiblingRun: seen(publicSibling, nil),
+		planning: seen("planning-worker", nil), again: seen("worker-of-the-first-start", nil),
+		openRecord: seen("native-worker", &ended), merged: seen("record-without-a-pull-request", &apitest.StepEnd),
+		unplanned: seen("record-of-a-plan-that-is-gone", nil), replanned: seen("worker-of-the-newer-run", nil),
+	}
+	with := func(more map[string]string) map[string]string {
+		maps.Copy(more, both)
+		return more
+	}
 
 	normalized := func(t *testing.T, raw json.RawMessage) (string, model.StepRecord) {
 		t.Helper()
@@ -733,8 +788,9 @@ func TestIssueListStepsAreTheIssuePagesForEachReader(t *testing.T) {
 		login string
 		want  map[string]string
 	}{
-		{"alice", map[string]string{work: privateRecord, privateSiblingRun: privateSibling, check: ownRecord, publicSiblingRun: publicSibling}},
-		{"bob", map[string]string{work: hiddenTwinWorker, check: ownRecord, publicSiblingRun: publicSibling}},
+		{"alice", with(map[string]string{work: seen(privateRecord, nil), privateSiblingRun: seen(privateSibling, nil),
+			borrowed: seen("private-native-worker", &ended)})},
+		{"bob", with(map[string]string{work: seen(hiddenTwinWorker, nil), borrowed: seen("record-under-the-id-of-a-private-run", nil)})},
 	} {
 		t.Run(reader.login, func(t *testing.T) {
 			read := apitest.WantStatus(t, "read the issue's steps as "+reader.login, apitest.DispatchRequest(t, rig.Handler,
@@ -748,16 +804,16 @@ func TestIssueListStepsAreTheIssuePagesForEachReader(t *testing.T) {
 				t.Fatal(err)
 			}
 			var page []string
-			sessions := map[string]string{}
+			runs := map[string]string{}
 			for _, task := range issuePage.Tasks {
 				for _, raw := range task.Steps {
 					fields, record := normalized(t, raw)
 					page = append(page, fields)
-					sessions[record.ID] = record.Session
+					runs[record.ID] = seen(record.Session, record.EndedAt)
 				}
 			}
-			if !maps.Equal(sessions, reader.want) {
-				t.Errorf("the issue page gives %s the runs and sessions %v, want %v", reader.login, sessions, reader.want)
+			if !maps.Equal(runs, reader.want) || len(page) != len(runs) {
+				t.Errorf("the issue page gives %s %d runs, with the sessions and ends\n%v\nwant\n%v", reader.login, len(page), runs, reader.want)
 			}
 			for _, path := range lists {
 				target := path + "?" + url.Values{"include": {"steps"}, "key": {rig.Issue.Key}}.Encode()
@@ -782,6 +838,34 @@ func TestIssueListStepsAreTheIssuePagesForEachReader(t *testing.T) {
 			}
 		})
 	}
+}
+
+type listedAttempt struct {
+	id, team, task, role string
+	plan                 *string
+	sessions             []string
+	ended                *time.Time
+	pull                 int
+}
+
+func (one listedAttempt) seed(t *testing.T, rig testserver.TaskWorkflowRig, beside string) string {
+	t.Helper()
+	id := cmp.Or(one.id, uuid.NewString())
+	apitest.SeedExec(t, rig.Database, "the slot of "+one.task, `insert into workflow_task_slots (issue_key, task_key, task_id)
+		values ($1, $2, $2) on conflict do nothing`, rig.Issue.Key, one.task)
+	apitest.SeedExec(t, rig.Database, "the attempt of "+one.task, `
+		insert into workflow_task_attempts (issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task, started_at)
+		select issue_key, $2::uuid, $3, $3, gen_random_uuid(), $4, coalesce($5, plan_id), plan_version, jsonb_build_object('id', $3::text, 'role', $6::text), now()
+		from workflow_task_attempts where issue_key = $1 and id = $7::uuid`,
+		rig.Issue.Key, id, one.task, cmp.Or(one.team, core.LegionProjectOfForTest(rig.Issue.Key)), one.plan, one.role, beside)
+	for i, session := range one.sessions {
+		apitest.SeedExec(t, rig.Database, "a start of "+one.task, `
+			insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, placement, ended_at)
+			values ($1, $2::uuid, $3, $2, 'task', 0, $3, $4, gen_random_uuid(),
+				jsonb_strip_nulls(jsonb_build_object('repository', 'acme/widgets', 'pull_request', nullif($5::int, 0))), $6)`,
+			rig.Issue.Key, id, i+1, session, one.pull, one.ended)
+	}
+	return id
 }
 
 type nativeStepViewerReadKey struct{}
@@ -1213,7 +1297,7 @@ func TestIssueListsReadMixedPagesInAFixedNumberOfStatements(t *testing.T) {
 func TestIssueListsKeepCountingHistoryWhenNativeAttemptsFillThePage(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewTaskWorkflowRig(t)
-	tables := []string{"workflow_task_attempts", "workflow_task_attempt_keys", "workflow_run_launches", "workflow_run_reports", "workflow_step_order"}
+	tables := []string{"issues", "workflow_task_attempts", "workflow_run_launches", "workflow_run_reports", "workflow_step_order"}
 	for _, table := range tables {
 		apitest.SeedExec(t, rig.Database, "keep the fixture unvacuumed", "alter table "+table+" set (autovacuum_enabled = false)")
 	}
@@ -1261,6 +1345,27 @@ func TestIssueListsKeepCountingHistoryWhenNativeAttemptsFillThePage(t *testing.T
 			a.task, a.started_at - interval '1 day'
 		from workflow_task_attempts a cross join generate_series(1, 320) n
 		where a.issue_key = $1 and a.id = $2::uuid`, rig.Issue.Key, first)
+	apitest.SeedExec(t, rig.Database, "seed attempts of other issues without launches", `
+		with others as (
+			insert into issues (key, project_key, number, title, status, closed_at, rank, created_by)
+			select i.project_key || '-' || n, i.project_key, n, 'Other issue ' || n, 'done', now(),
+				'U' || lpad(n::text, 6, '0'), i.created_by
+			from issues i cross join generate_series(1001, 1300) n
+			where i.key = $1
+			returning key
+		), slots as (
+			insert into workflow_task_slots (issue_key, task_key, task_id)
+			select o.key, a.task_key, a.task_id
+			from others o cross join workflow_task_attempts a
+			where a.issue_key = $1 and a.id = $2::uuid
+			returning issue_key
+		)
+		insert into workflow_task_attempts
+			(issue_key, task_key, task_id, team_run, team_project, plan_id, plan_version, task, started_at)
+		select s.issue_key, a.task_key, a.task_id, a.team_run, a.team_project, a.plan_id, a.plan_version,
+			a.task, a.started_at + n * interval '1 second'
+		from slots s cross join generate_series(1, 15) n cross join workflow_task_attempts a
+		where a.issue_key = $1 and a.id = $2::uuid`, rig.Issue.Key, first)
 	reader := testserver.TourPerson("alice")
 	before := nativeParitySteps(t, rig, reader)
 	if ids := runIDs(t, "dedicated steps before writing history", before.Items); before.Total != copies+1 ||
@@ -1285,21 +1390,20 @@ func TestIssueListsKeepCountingHistoryWhenNativeAttemptsFillThePage(t *testing.T
 		}
 		var visiblePages int
 		if err := rig.Database.Pool.QueryRow(t.Context(),
-			`select relallvisible from pg_class where oid = 'workflow_task_attempt_keys'::regclass`).Scan(&visiblePages); err != nil {
-			t.Fatalf("read the attempt projection's visibility map summary: %v", err)
+			`select relallvisible from pg_class where oid = 'workflow_task_attempts'::regclass`).Scan(&visiblePages); err != nil {
+			t.Fatalf("read the attempts' visibility map summary: %v", err)
 		}
-		t.Logf("%s native attempt projection has %d all-visible pages", regime, visiblePages)
+		t.Logf("%s native attempts have %d all-visible pages", regime, visiblePages)
 		if (visiblePages > 0) != (regime == "vacuumed") {
-			t.Fatalf("%s native attempt projection has an unexpected %d all-visible pages", regime, visiblePages)
+			t.Fatalf("%s native attempts have an unexpected %d all-visible pages", regime, visiblePages)
 		}
 		t.Run(regime, func(t *testing.T) {
 			for _, shape := range []struct {
 				name  string
 				tasks json.RawMessage
-				twins int
 			}{
-				{"task", taskForm, 1},
-				{"positional", json.RawMessage(`[{"id":"native","steps":["implementer"]}]`), 0},
+				{"task", taskForm},
+				{"positional", json.RawMessage(`[{"id":"native","steps":["implementer"]}]`)},
 			} {
 				t.Run(shape.name, func(t *testing.T) {
 					apitest.SeedExec(t, rig.Database, "select the plan form while preserving saved task versions", `
@@ -1311,13 +1415,13 @@ func TestIssueListsKeepCountingHistoryWhenNativeAttemptsFillThePage(t *testing.T
 						t.Fatalf("dedicated steps returned %d rows of %d, want the first 200 later attempts of %d steps", len(ids), steps.Total, copies+2)
 					}
 					for index, item := range steps.Items {
-						want := index + 1 + shape.twins
+						want := index + 2
 						var record model.StepRecord
 						if err := json.Unmarshal(item, &record); err != nil || record.Attempt != want {
 							t.Fatalf("dedicated native record %d has attempt %d, want %d: %v", index, record.Attempt, want, err)
 						}
 					}
-					checkMountedNativeStepPlans(t, rig, steps, copies+1, shape.twins)
+					checkMountedNativeStepPlans(t, rig, steps, regime == "vacuumed", copies+1)
 				})
 			}
 		})

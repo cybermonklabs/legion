@@ -291,7 +291,8 @@ func validateTaskPlan(issue string, tasks []PlanTask) error {
 			return err
 		}
 	}
-	return validateTaskMergeWaits(issue, tasks)
+	plan := &Plan{Issue: issue, Tasks: tasks}
+	return validateTaskMergeWaits(plan, plan.SeparatelyMerges, nil)
 }
 
 // ValidateTaskPlanModels refuses two named models for the same explicit agent key.
@@ -539,22 +540,98 @@ func (w *TaskWorkflow) needsTaskDelivery(task, input PlanTask) bool {
 	return !task.Checking() && !task.Joins() && w.sourceSeparatelyMerges(input)
 }
 
-func validateTaskMergeWaits(issue string, tasks []PlanTask) error {
-	workflow := TaskWorkflow{Plan: &Plan{Issue: issue, Tasks: tasks}}
-	graph := make(map[taskWait][]taskWait, len(tasks))
-	for _, task := range tasks {
+// ValidateRecordedMergeWaits refuses the selected plan of w, a workflow read after the plan was
+// written, when the gate would hold a merge for a check that waits for that merge. For each task, it
+// first asks whether the report of the task's current attempt can still stand, so that the attempt
+// gives the task's result, or whether the task is taken again (readyForTaskInputs). A report can
+// stand while each recorded input, down the chain, stands or can stand again: an input can stand
+// again while its task waits for a CI fix or the fix has not reported, because a fix that passes at
+// the same commit restores the old pass (inputStillStands). A reported attempt also needs a pass, or
+// a reported pass that waits for its checks (SettleReviewChecks), and no current failure round that
+// returns it, since the return takes the plan's definition (RetryTask). An attempt that has not
+// reported also needs a confirmed launch that runs, or a launch that it may confirm. A delivered
+// attempt gave its result. An attempt that gives the result gives the work that the merge holds, the
+// work of its recorded inputs (MergeEvidence). Where the plan's task attests work, it also gives the
+// duty to merge that its report will give (EffectiveSeparatelyMerges); otherwise that duty comes from
+// the plan. For a task that is taken again or not taken yet, both come from the plan: from the task's
+// definition, and from its inputs, each of which that does not merge on its own answers the same
+// question. A plan version can drop recorded work from a task's inputs, or change the definition that
+// gives the task its merge, so the plan's own graph does not show those waits.
+func (w *TaskWorkflow) ValidateRecordedMergeWaits() error {
+	if w.Plan == nil {
+		return nil
+	}
+	duty := make(map[string]bool, len(w.Plan.Tasks))
+	recorded := make(map[string][]PlanTask)
+	for _, task := range w.Plan.Tasks {
+		duty[task.ID] = w.mergesOnItsOwn(task)
+		slot := w.Slot(task.TaskKey())
+		if !duty[task.ID] || slot == nil || slot.Cancelled || slot.DeliveryReady != nil && *slot.DeliveryReady {
+			continue
+		}
+		var checks []PlanTask
+		switch source := w.TaskResultAttempt(slot); {
+		case source != nil && source.Delivered:
+			continue
+		case w.givesResult(source):
+			checks = w.sourceMergeChecks(task, source)
+		default:
+			checks = w.mergeEvidenceChecks(task, w.plannedContributors(task, make(map[string]*TaskAttempt)), "", 0)
+		}
+		if len(checks) != 0 {
+			recorded[task.ID] = checks
+		}
+	}
+	if len(recorded) == 0 {
+		return nil
+	}
+	merges := func(task PlanTask) bool { return duty[task.ID] }
+	if err := validateTaskMergeWaits(w.Plan, merges, recorded); err != nil {
+		return fmt.Errorf("%w. A task that has not merged waits also for the checks of the work that its result holds or will hold", err)
+	}
+	return nil
+}
+
+func (w *TaskWorkflow) givesResult(a *TaskAttempt) bool {
+	switch {
+	case a == nil:
+		return false
+	case a.Delivered:
+		return true
+	case !w.inputsCanStand(a):
+		return false
+	case a.Report != nil:
+		return (a.PassStands || w.passStandsOn(a, w.inputsCanStand) || w.reviewAwaitsChecks(a)) && !w.roundReturns(a)
+	}
+	launch := a.LatestLaunch()
+	return a.Current && (launch != nil && launch.Session != "" && !launch.Retired || w.LaunchAllowed(a))
+}
+
+func (w *TaskWorkflow) mergesOnItsOwn(task PlanTask) bool {
+	switch a := w.TaskResultAttempt(w.Slot(task.TaskKey())); {
+	case !w.givesResult(a):
+		return w.plannedSeparatelyMerges(task)
+	case a.Report == nil && len(task.Attests) != 0:
+		return w.SeparatelyMerges(w.attemptMergeTask(a, task))
+	}
+	return w.EffectiveSeparatelyMerges(task)
+}
+
+func validateTaskMergeWaits(plan *Plan, merges func(PlanTask) bool, recorded map[string][]PlanTask) error {
+	graph := make(map[taskWait][]taskWait, len(plan.Tasks))
+	for _, task := range plan.Tasks {
 		ready := taskWait{id: task.ID}
-		for _, input := range workflow.Plan.sameIssueNeeds(task) {
-			graph[ready] = append(graph[ready], taskWait{id: input.ID, delivered: !task.Checking() && !task.Joins() && workflow.SeparatelyMerges(input)})
+		for _, input := range plan.sameIssueNeeds(task) {
+			graph[ready] = append(graph[ready], taskWait{id: input.ID, delivered: !task.Checking() && !task.Joins() && merges(input)})
 		}
 		for _, id := range task.Attests {
 			graph[ready] = append(graph[ready], taskWait{id: id})
 		}
-		if workflow.SeparatelyMerges(task) {
+		if merges(task) {
 			delivered := taskWait{id: task.ID, delivered: true}
-			_, checks := mergePlanTasks(workflow.Plan, task)
+			_, checks := mergePlanTasks(plan, task)
 			graph[delivered] = append(graph[delivered], ready)
-			for _, check := range checks {
+			for _, check := range slices.Concat(checks, recorded[task.ID]) {
 				graph[delivered] = append(graph[delivered], taskWait{id: check.ID})
 			}
 		}
@@ -587,7 +664,7 @@ func validateTaskMergeWaits(issue string, tasks []PlanTask) error {
 		visited[wait] = true
 		return nil
 	}
-	for _, task := range tasks {
+	for _, task := range plan.Tasks {
 		if err := visit(taskWait{id: task.ID}); err != nil {
 			return err
 		}
@@ -605,6 +682,8 @@ func taskWaitName(wait taskWait) string {
 // SyncTaskPlan updates task slots for a selected plan while the caller holds the issue lock.
 // It preserves attempts, reports and archives, and refuses to reopen custody that has not ended.
 // reasons gives the cancel reason of each removed task by its id.
+// It answers the tasks whose run it changed: one whose start it retired, or whose passed report it
+// made stale.
 //
 // Each slot this sync cancels is stamped with the write that cancelled it: the selected plan and
 // its version, zero for a plan with no document (report.TaskCancellation). A plan node changes its
@@ -618,15 +697,15 @@ func taskWaitName(wait taskWait) string {
 // The stamp is set only here, where the slot is cancelled, so a slot already cancelled keeps the one
 // it has whatever later plan versions say. A restore clears it: the trigger of migration
 // 20261229185330 clears it on every write that leaves a slot not cancelled.
-func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, selected *Plan, reasons map[string]string) error {
+func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, selected *Plan, reasons map[string]string) ([]string, error) {
 	if !selected.TaskForm() {
-		return nil
+		return nil, nil
 	}
 	workflow := &TaskWorkflow{Plan: selected}
 	if previous.TaskForm() && slices.ContainsFunc(selected.Tasks, defaultMergeNeedsAttempt) {
 		retained, err := readTaskWorkflowFacts(ctx, tx, issue)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		workflow = retained
 		workflow.Plan = selected
@@ -645,9 +724,9 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 		keys, slugs, defects = append(keys, key), append(slugs, key), append(defects, "")
 		merges = append(merges, false)
 	}
-	reopened, err := reopenCancelledTasks(ctx, tx, issue, keys)
+	reopened, runs, err := reopenCancelledTasks(ctx, tx, issue, keys)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	changed := make([]string, 0, len(selected.Tasks))
 	old := make(map[string]string)
@@ -655,7 +734,7 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 		for _, task := range previous.Tasks {
 			body, err := json.Marshal(task)
 			if err != nil {
-				return err
+				return nil, err
 			}
 			old[task.TaskKey()] = string(body)
 		}
@@ -664,7 +743,7 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 		key := keys[i]
 		body, err := json.Marshal(task)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		if reopened[key] || old[key] != string(body) {
 			changed = append(changed, task.ID)
@@ -672,7 +751,7 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 			if before != nil && len(task.Attests) != 0 && !task.ProducesWork() &&
 				(before.PullRequest != task.PullRequest || !strings.EqualFold(before.Repository, task.Repository)) {
 				if err := updateUnstartedCheckPull(ctx, tx, issue, task); err != nil {
-					return err
+					return nil, err
 				}
 			}
 		}
@@ -682,7 +761,7 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 	// The trigger, not this statement, clears it, so the release before, whose restore names no
 	// stamp column, clears it too.
 	if err := upsertTaskPlanSlots(ctx, tx, issue, keys, slugs, defects, merges); err != nil {
-		return err
+		return nil, err
 	}
 	if len(old) > 0 {
 		removed := make([]string, 0, len(old))
@@ -691,7 +770,7 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 		}
 		given, err := json.Marshal(reasons)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		version := 0
 		if selected.Document != nil {
@@ -703,17 +782,20 @@ func SyncTaskPlan(ctx context.Context, tx pgx.Tx, issue string, previous, select
 			where issue_key = $1 and not cancelled and task_key = any($2::text[])
 		`, issue, removed, given, selected.ID, version)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		workflow, err := ReadTaskWorkflow(ctx, tx, issue)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if err := workflow.FinishFailureRounds(ctx, tx); err != nil {
-			return err
+		staled, err := workflow.FinishFailureRounds(ctx, tx)
+		if err != nil {
+			return nil, err
 		}
+		runs = append(runs, staled...)
 	}
-	return TaskReadinessChanged(ctx, tx, selected, changed)
+	slices.Sort(runs)
+	return slices.Compact(runs), TaskReadinessChanged(ctx, tx, selected, changed)
 }
 
 func (w *TaskWorkflow) syncMergeDutySlots(ctx context.Context, tx pgx.Tx, attempt *TaskAttempt) error {
@@ -773,15 +855,15 @@ func updateUnstartedCheckPull(ctx context.Context, tx pgx.Tx, issue string, task
 // A plan edit is not proof that a worker has stopped. An exact launch end (or
 // completed release) must precede new custody. Retire ended launches so any later
 // report from the original binding is kept as history, not a current result.
-func reopenCancelledTasks(ctx context.Context, tx pgx.Tx, issue string, keys []string) (map[string]bool, error) {
+func reopenCancelledTasks(ctx context.Context, tx pgx.Tx, issue string, keys []string) (map[string]bool, []string, error) {
 	rows, err := tx.Query(ctx, `select task_key from workflow_task_slots
 		where issue_key = $1 and cancelled and task_key = any($2::text[])`, issue, keys)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	cancelled, err := pgx.CollectRows(rows, pgx.RowTo[string])
 	if err != nil || len(cancelled) == 0 {
-		return nil, err
+		return nil, nil, err
 	}
 	reopening := make(map[string]bool, len(cancelled))
 	for _, key := range cancelled {
@@ -789,7 +871,7 @@ func reopenCancelledTasks(ctx context.Context, tx pgx.Tx, issue string, keys []s
 	}
 	workflow, err := ReadTaskWorkflow(ctx, tx, issue)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, attempt := range workflow.Attempts {
 		if !reopening[attempt.TaskKey] {
@@ -797,7 +879,7 @@ func reopenCancelledTasks(ctx context.Context, tx pgx.Tx, issue string, keys []s
 		}
 		for _, launch := range attempt.Launches {
 			if !launch.Retired && launch.EndedAt == nil {
-				return nil, refusal(ErrPlanInput, "task %s cannot be re-added before launch %d of attempt %s ends", attempt.TaskKey, launch.Number, attempt.ID)
+				return nil, nil, refusal(ErrPlanInput, "task %s cannot be re-added before launch %d of attempt %s ends", attempt.TaskKey, launch.Number, attempt.ID)
 			}
 		}
 	}
@@ -808,12 +890,21 @@ func reopenCancelledTasks(ctx context.Context, tx pgx.Tx, issue string, keys []s
 			// as its slot is cancelled, so the other members can settle it.
 			if a != nil && reopening[a.TaskKey] && !slices.Contains(round.Released, id) &&
 				(a.Report == nil || a.Decision == "waiting") {
-				return nil, refusal(ErrPlanInput, "task %s cannot be re-added before failure round %s settles", a.TaskKey, round.ID)
+				return nil, nil, refusal(ErrPlanInput, "task %s cannot be re-added before failure round %s settles", a.TaskKey, round.ID)
 			}
 		}
 	}
-	_, err = tx.Exec(ctx, retireLaunchesSQL, issue, cancelled)
-	return reopening, err
+	rows, err = tx.Query(ctx, `
+		with retired as (`+retireLaunchesSQL+`
+			returning a.id, a.task_id)
+		select distinct r.task_id from retired r
+		where `+AttemptStarted("$1", "r.id"),
+		issue, cancelled)
+	if err != nil {
+		return nil, nil, err
+	}
+	runs, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	return reopening, runs, err
 }
 
 func TaskReadinessChanged(ctx context.Context, tx pgx.Tx, plan *Plan, changed []string) error {

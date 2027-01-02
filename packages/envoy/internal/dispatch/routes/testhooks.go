@@ -3,8 +3,8 @@
 package routes
 
 import (
+	"github.com/sjawhar/envoy/dispatchsettings/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
 )
 
 // MountOn mounts every route New's router serves for the roles of set on mux, the API's by mount,

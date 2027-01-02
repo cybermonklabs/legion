@@ -436,6 +436,14 @@ describe("dispatch plans", () => {
     expect(result.details).toEqual({ project: "INFRA", issues });
   });
 
+  test("an issue prints each run that failed, one that no step record holds among them", async () => {
+    const { result } = await readPlans({ project: "INFRA" }, [
+      { ...unrated, failed_steps: 0, failures: 2 },
+    ]);
+
+    expect(result.text.split("\n")[1]).toContain(" failed steps 2 ");
+  });
+
   test("an answer with no set_model_steps prints - for each of the three counts", async () => {
     const { set_model_steps: _counts, ...older } = unrated;
 
@@ -506,7 +514,7 @@ describe("dispatch plans", () => {
         "ratings left out by Dispatch",
       ],
       ["duration_seconds", "time 1h30m", "time left out by Dispatch"],
-      ["failed_steps", "failed steps 1", "failed steps left out by Dispatch"],
+      ["failures", "failed steps 1", "failed steps left out by Dispatch"],
       ["set_model_steps", "on set model 0 off 0 unknown 0", "on set model - off - unknown -"],
       ["fixes", " fixes 2", ""],
       ["experiment", " variant planning/b", ""],

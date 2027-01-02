@@ -1645,8 +1645,8 @@ func TestAQueuedIssueMessageReachesItsSessionWhenItRegisters(t *testing.T) {
 
 // A base issue message to a session the listener holds no record of, with its attempt still owed,
 // is queued for that session under the message's key once release 1 relays it, whether the copy
-// made its comment (written on a store migrated through the base) or a trigger did (written after
-// every migration), as the base queued every message. Production change that fails it: a bridge
+// made its comment (written before the bridge stood) or a trigger did (written after every
+// migration), as the base queued every message. Production change that fails it: a bridge
 // that leaves the attempt's queue mark false where it makes the comment (the copied row), or where
 // it carries an attempt (the other).
 func TestACarriedBaseMessageToAnUnknownSessionIsQueued(t *testing.T) {
@@ -1659,11 +1659,9 @@ func TestACarriedBaseMessageToAnUnknownSessionIsQueued(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			ctx := context.Background()
-			var database *store.Store
+			database, carry := storetest.Open(t), func() {}
 			if copied {
-				database = apitest.OpenMovedPostsBase(t)
-			} else {
-				database = storetest.Open(t)
+				carry = storetest.BeforeTheBridge(t, database)
 			}
 			for _, statement := range []string{
 				`insert into projects (key, name, default_assignee) values ('CARRY', 'A carried queue', 'alice')`,
@@ -1691,12 +1689,7 @@ func TestACarriedBaseMessageToAnUnknownSessionIsQueued(t *testing.T) {
 				values ('message', $1, 'session:s1', 1, 'issue:CARRY-1', 's1', 'direct', 'steer', $2)`, id, id+":steer"); err != nil {
 				t.Fatalf("write the base's committed intent: %v", err)
 			}
-			if copied {
-				if err := database.Migrate(ctx); err != nil {
-					t.Fatalf("carry the base's message through release one's migrations: %v", err)
-				}
-				storetest.CopyMovedPosts(t, database)
-			}
+			carry()
 			live := false
 			sent := []map[string]any{}
 			listener := apitest.SessionListener(t, &live, &sent)

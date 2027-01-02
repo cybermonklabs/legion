@@ -102,7 +102,7 @@ func (c *Context) Answers(left, right Answer) ([]Difference, error) {
 		}
 	}
 	c.values(fields{prefix: bodyPrefix, leftOut: out, differ: differ}, "", lv, rv)
-	writing(bodyPrefix, left.Body, right.Body, into.named, differ)
+	c.writing(bodyPrefix, left.Body, right.Body, into.named, differ)
 	return into.differences, nil
 }
 

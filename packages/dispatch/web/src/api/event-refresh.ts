@@ -17,6 +17,7 @@ import type {
   MyReplyRow,
   ReferenceQuestions,
 } from "@legion/contracts";
+import { isLegionDaemonSession } from "@legion/contracts/actor-label";
 import type {
   ArchitectureTree,
   ArchitectureTreeComponent,
@@ -931,6 +932,20 @@ function issueMapTargets(ancestors: readonly string[], key: string): RefreshTarg
   return [...ancestors, key].map((owner) => ({ exact: true, queryKey: ["issue-map", owner] }));
 }
 
+const PRIORITY_ISSUES_LIST = ["priority-issues", "list"];
+
+function listsIssue(key: string): (data: unknown) => boolean {
+  return (data) =>
+    ((data as { issues?: readonly { key: string }[] } | undefined)?.issues ?? []).some(
+      (issue) => issue.key === key
+    );
+}
+
+function listIsCut(data: unknown): boolean {
+  const read = data as { issues?: readonly unknown[]; total?: number } | undefined;
+  return (read?.total ?? 0) > (read?.issues?.length ?? 0);
+}
+
 function issueWriteTargets(
   event: DispatchEvent,
   key: string,
@@ -1063,6 +1078,23 @@ function issueWriteTargets(
     targets.push({ queryKey: ["priorities"] }, { queryKey: ["issues", "advances"] });
   } else if (moved("rank")) {
     targets.push({ queryKey: ["issues", "advances"] });
+  }
+  const priority = payloadStrings(event, "labels")?.includes("priority");
+  const shown = closed || moved("rank") || moved("title") || moved("status") || moved("closed_at");
+  if (created ? priority !== false : moved("labels") && priority === undefined) {
+    targets.push({ queryKey: PRIORITY_ISSUES_LIST });
+  } else if (moved("labels") || shown) {
+    targets.push({
+      queryKey: PRIORITY_ISSUES_LIST,
+      when: (data) => {
+        const listed = listsIssue(key)(data);
+        return (
+          (moved("labels") && listed !== priority) ||
+          (shown && listed) ||
+          (moved("rank") && priority === true && listIsCut(data))
+        );
+      },
+    });
   }
 
   if (moved("parent") || moved("blocked_by")) {
@@ -1337,6 +1369,12 @@ function timelinesListing(keys: readonly string[]): RefreshTarget {
   };
 }
 
+// The timeline counts the writes of sessions that Legion did not launch, and the server counts
+// nearly every kind a session writes on an issue (timeline_write_types.go), so each reads again.
+function writtenBySession(event: DispatchEvent): boolean {
+  return event.actor.kind === "session" && !isLegionDaemonSession(event.actor.id);
+}
+
 function changesTimeline(event: DispatchEvent): boolean {
   if (movesChild(event)) return true;
   switch (event.type) {
@@ -1478,6 +1516,7 @@ function rankOrderOnly(event: Extract<DispatchEvent, { type: "project.updated" }
 
 export const lostConnectionReads: readonly RefreshTarget[] = [
   { queryKey: issueQueryListKey, discardData: true },
+  { queryKey: ["priority-issues"], discardData: true },
   {
     queryKey: ["issues", "project"],
     matchesKey: (key) => key[3] === "done" || key[3] === "count",
@@ -1739,11 +1778,12 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   if (changesSteps(event)) {
     targets.push({ exact: true, queryKey: ["issue", key, "steps"] });
   }
-  if (changesTimeline(event)) {
+  const written = writtenBySession(event);
+  if (changesTimeline(event) || written) {
     targets.push({ exact: true, queryKey: ["issue", key, "timeline"] });
   }
   if (movesChild(event)) targets.push(timelinesListing([key, event.payload.child_key]));
-  else if (changesListedTimeline(event)) targets.push(timelinesListing([key]));
+  else if (changesListedTimeline(event) || written) targets.push(timelinesListing([key]));
   if (event.type === "decision.kept") {
     targets.push({ queryKey: ["decisions", key] });
     return targets;
@@ -1768,7 +1808,11 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
     if (event.type === "issue.claimed" || event.type === "issue.released") {
       const ancestors = payloadStrings(event, "ancestors");
       targets.push(
-        ...(ancestors === undefined ? [EVERY_ISSUE_MAP] : issueMapTargets(ancestors, key))
+        ...(ancestors === undefined ? [EVERY_ISSUE_MAP] : issueMapTargets(ancestors, key)),
+        {
+          queryKey: ["priority-issues", "members"],
+          when: (data) => data instanceof Map && data.has(key),
+        }
       );
     }
     return targets;
@@ -1910,6 +1954,14 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   if (isCommentLikeEvent(event)) {
     targets.push({ queryKey: ["comments", key] }, conversationTree(key));
+    const thread = payloadString(event, "reply_to");
+    if (thread !== undefined) {
+      targets.push({
+        exact: true,
+        queryKey: issueCheckInQuery(key).queryKey,
+        when: (data) => field(field(data, "check_in"), "thread_id") === thread,
+      });
+    }
     const askId = payloadString(event, "ask_id");
     if (askId !== undefined) {
       targets.push({ queryKey: ["asks", key] }, inboxRowOfAsk(askId), ASK_COUNTS);

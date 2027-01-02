@@ -42,7 +42,7 @@ func searchExactNumberSourcesSQL() string {
                   order by v.number desc limit 1)`
 	body := `coalesce((select ` + versions.TextOf("v") + ` from public.artifact_versions v
                   where v.artifact_id = a.id order by v.number desc limit 1),
-                 (select f.text from public.file_text f where f.artifact_id = a.id and f.state = 'text'), '')`
+                 (select ` + store.SearchedFileText("f.text") + ` from public.file_text f where f.artifact_id = a.id and f.state = 'text'), '')`
 	return `with selected as materialized (
   select c.kind, c.id
     from jsonb_to_recordset($3::jsonb) as c(kind text, id text)

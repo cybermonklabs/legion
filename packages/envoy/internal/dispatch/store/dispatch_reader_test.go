@@ -56,6 +56,9 @@ var dispatchReaderNeverRead = slices.Concat([]string{
 	"github_connections.access_token",
 	"github_connections.refresh_token",
 	"github_pending_links.nonce",
+	"issue_role_failure_occurrences.event_id",
+	"issue_role_failure_occurrences.issue_key",
+	"issue_role_failure_occurrences.occurrence_id",
 	"merge_bot_build_journal.payload",
 	"merge_bot_stagings.first_failure",
 	"messages.send_request_key",
@@ -68,23 +71,21 @@ var dispatchReaderNeverRead = slices.Concat([]string{
 	"qualified_need_activation.fence",
 	"search_records.acting_session",
 	"session_moves.prior_registration_key_thumbprint",
-	"workflow_launch_task_texts.text",
 	"workflow_run_launches.binding_id",
-	"workflow_run_report_acceptances.original_reply",
-	"workflow_run_report_acceptances.request_digest",
-	"workflow_run_report_acceptances.request_key",
-	"workflow_run_report_refusals.request_digest",
-	"workflow_run_report_refusals.request_key",
+	"workflow_run_launches.task_text",
+	"workflow_run_report_answers.original_reply",
+	"workflow_run_report_answers.request_digest",
+	"workflow_run_report_answers.request_key",
 	"workflow_task_import_continuations.contents",
 	"workflow_task_imports.contents",
 	"workflow_task_slots.release_id",
 	"workflow_task_waits.worker_reply",
 	"workflow_task_waits.worker_request_digest",
-}, readerFormerReplayGrants, readerFormerInvocationGrants, readerTaskTakeReplayWithheld, readerPendingCIWithheld, readerWorkerReportWithheld)
+}, readerFormerReplayGrants, readerFormerInvocationGrants, readerTaskTakeReplayWithheld, readerPendingCIWithheld, readerWorkerReportWithheld, readerColumnsOfTheOldNames)
 
 var readerWorkerReportWithheld = []string{
 	"workflow_run_launches.worker_key_thumbprint",
-	"workflow_run_report_acceptances.submission_digest",
+	"workflow_run_report_answers.submission_digest",
 	"workflow_run_report_notices.after_receipt",
 	"workflow_run_report_notices.code",
 	"workflow_run_report_notices.due_at",
@@ -99,7 +100,6 @@ var readerWorkerReportWithheld = []string{
 	"workflow_run_report_notices.settled_at",
 	"workflow_run_report_notices.submission_digest",
 	"workflow_run_report_notices.submitter_session",
-	"workflow_run_report_refusals.submission_digest",
 }
 
 var readerFormerInvocationGrants = []string{
@@ -111,17 +111,33 @@ var readerFormerInvocationGrants = []string{
 
 var readerTaskWorkflowWithheld = slices.Concat([]string{
 	"qualified_need_activation.fence",
-	"workflow_run_report_acceptances.original_reply",
-	"workflow_run_report_acceptances.request_digest",
-	"workflow_run_report_acceptances.request_key",
-	"workflow_run_report_refusals.request_digest",
-	"workflow_run_report_refusals.request_key",
+	"workflow_run_launches.task_text",
+	"workflow_run_report_answers.original_reply",
+	"workflow_run_report_answers.request_digest",
+	"workflow_run_report_answers.request_key",
 	"workflow_task_import_continuations.contents",
 	"workflow_task_imports.contents",
 	"workflow_task_slots.release_id",
 	"workflow_task_waits.worker_reply",
 	"workflow_task_waits.worker_request_digest",
 }, readerTaskTakeReplayWithheld, readerPendingCIWithheld)
+
+var readerColumnsOfTheOldNames = []string{
+	"workflow_launch_task_texts.bound_at", "workflow_launch_task_texts.issue_key",
+	"workflow_launch_task_texts.launch", "workflow_launch_task_texts.plan_id",
+	"workflow_launch_task_texts.plan_version", "workflow_launch_task_texts.read_at",
+	"workflow_launch_task_texts.run_id", "workflow_launch_task_texts.text",
+	"workflow_run_report_acceptances.key_owner", "workflow_run_report_acceptances.original_reply",
+	"workflow_run_report_acceptances.receipt_id", "workflow_run_report_acceptances.request_digest",
+	"workflow_run_report_acceptances.request_key", "workflow_run_report_acceptances.submission_digest",
+	"workflow_run_report_acceptances.submitter_session",
+	"workflow_run_report_refusals.code", "workflow_run_report_refusals.issue_key",
+	"workflow_run_report_refusals.key_owner", "workflow_run_report_refusals.launch",
+	"workflow_run_report_refusals.reason", "workflow_run_report_refusals.request_digest",
+	"workflow_run_report_refusals.request_key", "workflow_run_report_refusals.run_id",
+	"workflow_run_report_refusals.status", "workflow_run_report_refusals.submission_digest",
+	"workflow_run_report_refusals.submitter_session",
+}
 
 const readerColumnCensus = `
 select c.relname || '.' || a.attname, has_column_privilege('dispatch_reader', c.oid, a.attnum, 'SELECT')
@@ -380,8 +396,8 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 		"select verified_cross_repository, verified_pull_repository_id, verified_pull_request_id, verified_repository_head_sha, verified_repository_event_at, verified_repository_received_at from public.pull_request_window_facts limit 1",
 		"select verified_pull_repository_id, verified_pull_request_id from public.merge_bot_pull_request_claims limit 1",
 		"select activated_at, singleton from public.qualified_need_activation",
-		"select key_owner, receipt_id, submitter_session from public.workflow_run_report_acceptances limit 1",
-		"select code, issue_key, key_owner, launch, reason, run_id, status, submitter_session from public.workflow_run_report_refusals limit 1",
+		"select task_text_plan_id, task_text_plan_version, task_text_bound_at, task_text_read_at from public.workflow_run_launches limit 1",
+		"select code, issue_key, key_owner, launch, reason, receipt_id, run_id, status, submitter_session from public.workflow_run_report_answers limit 1",
 		"select issue_key, run_id from public.workflow_task_import_continuations limit 1",
 		"select import_id, imported_at, issue_key, plan_id from public.workflow_task_imports limit 1",
 		"select original_repository_id, original_pull_request_id from public.workflow_task_pull_requests limit 1",
@@ -445,7 +461,7 @@ func TestTheReadRoleReadsNoWithheldColumnOnTheNewestSchema(t *testing.T) {
 		"pull_request_window_facts.verified_repository_event_at",
 		"pull_request_window_facts.verified_repository_received_at",
 		"workflow_run_launches.placement",
-		"workflow_run_report_refusals.submitter_session",
+		"workflow_run_report_answers.submitter_session",
 		"workflow_task_pull_requests.original_repository_id",
 		"workflow_task_pull_requests.original_pull_request_id",
 	} {

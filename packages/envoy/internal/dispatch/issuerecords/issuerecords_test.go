@@ -101,11 +101,20 @@ func newPrivateFixture(t *testing.T) *store.Store {
 	database := newFixture(t)
 	seed(t, database,
 		`insert into projects (key, name, default_assignee) values ('MORE', 'More', 'alice')`,
-		`insert into agent_sessions (id, project_key) values ('shut-session', 'SHUT'), ('more-session', 'MORE'), ('unplaced-session', null)`)
+		`insert into agent_sessions (id, project_key) values ('shut-session', 'SHUT'), ('more-session', 'MORE'), ('unplaced-session', null)`,
+		`insert into agent_sessions (id, project_key, target_project_keys) values
+			('listed-session', 'MORE', '{MORE,SHUT}'), ('listed-open-session', 'MORE', '{MORE,OPEN}'), ('listed-gone-session', 'MORE', '{GONE,MORE}'), ('placed-session', 'MORE', '{MORE}'), ('reached-session', null, '{}')`,
+		`insert into session_projects (session_id, project_key) values ('placed-session', 'SHUT')`,
+		`insert into session_reached_projects (session_id, project_key) values ('reached-session', 'SHUT')`)
 	return database
 }
 
 func putStep(t *testing.T, database *store.Store, issue, agent, session string, started, written time.Time) {
+	t.Helper()
+	putStepAt(t, database, uuid.NewString(), issue, agent, session, started, written)
+}
+
+func putStepAt(t *testing.T, database *store.Store, id, issue, agent, session string, started, written time.Time) {
 	t.Helper()
 	ctx := context.Background()
 	tx, err := database.Pool.Begin(ctx)
@@ -114,7 +123,7 @@ func putStep(t *testing.T, database *store.Store, issue, agent, session string, 
 	}
 	defer tx.Rollback(ctx)
 	if _, _, err := workflowstore.PutStep(ctx, tx, workflowstore.StepWrite{
-		ID: uuid.NewString(), Issue: issue, Task: new("default"), Place: new(1), Kind: new(workflowstore.StepKindStep),
+		ID: id, Issue: issue, Task: new("default"), Place: new(1), Kind: new(workflowstore.StepKindStep),
 		Role: new("planner"), Type: new("planning"), Agent: new(agent), Generation: new(int64(1)),
 		Session: new(session), StartedAt: new(started),
 	}, model.Actor{Kind: "session", ID: "legion-daemon:OPEN"}, written); err != nil {
@@ -458,6 +467,31 @@ func TestAnEventNamesNoPrivateProjectTheReadDoesNotName(t *testing.T) {
 			actor:  `{"kind":"session","id":"more-session"}`,
 		},
 		{
+			name: "an issue that a session with a login for a hidden project too moved", eventType: "issue.updated",
+			stored: `{"key":"OPEN-2","status":"todo"}`,
+			actor:  `{"kind":"session","id":"listed-session"}`, hiddenActor: dispatch,
+		},
+		{
+			name: "an issue that a session with logins for visible projects moved", eventType: "issue.updated",
+			stored: `{"key":"OPEN-2","status":"todo"}`,
+			actor:  `{"kind":"session","id":"listed-open-session"}`,
+		},
+		{
+			name: "an issue that a session with a login for a project that is gone moved", eventType: "issue.updated",
+			stored: `{"key":"OPEN-2","status":"todo"}`,
+			actor:  `{"kind":"session","id":"listed-gone-session"}`,
+		},
+		{
+			name: "an issue that a session placed in a hidden project too moved", eventType: "issue.updated",
+			stored: `{"key":"OPEN-2","status":"todo"}`,
+			actor:  `{"kind":"session","id":"placed-session"}`, hiddenActor: dispatch,
+		},
+		{
+			name: "an issue that a session that reached a hidden project moved", eventType: "issue.updated",
+			stored: `{"key":"OPEN-2","status":"todo"}`,
+			actor:  `{"kind":"session","id":"reached-session"}`, hiddenActor: dispatch,
+		},
+		{
 			name: "an issue that a session of no project moved", eventType: "issue.updated",
 			stored: `{"key":"OPEN-2","status":"todo"}`,
 			actor:  `{"kind":"session","id":"unplaced-session"}`,
@@ -596,8 +630,8 @@ func TestAHandOffNamesNoPrivateProjectTheReadDoesNotName(t *testing.T) {
 		('OPEN-2', 'implementer', 2, 'Done.', '{"kind":"session","id":"legion-daemon:MORE"}', '2026-12-17T12:31:00Z', 'shut-session'),
 		('OPEN-2', 'implementer', 3, 'Done.', '{"kind":"session","id":"shut-session"}', '2026-12-17T12:32:00Z', 'unplaced-session'),
 		('OPEN-2', 'implementer', 4, 'Done.', '{"kind":"session","id":"more-session"}', '2026-12-17T12:33:00Z', 'legion-daemon:SHUT')`)
-	hidden := []string{"system dispatch for more-session", "session legion-daemon:MORE for dispatch",
-		"system dispatch for unplaced-session", "session more-session for dispatch"}
+	hidden := []string{"system dispatch for ", "session legion-daemon:MORE for dispatch",
+		"system dispatch for ", "session more-session for dispatch"}
 	whole := []string{"session legion-daemon:SHUT for more-session", "session legion-daemon:MORE for shut-session",
 		"session shut-session for unplaced-session", "session more-session for legion-daemon:SHUT"}
 	for _, read := range []struct {
@@ -662,14 +696,107 @@ func TestAStepNamesNoPrivateProjectTheReadDoesNotName(t *testing.T) {
 	}
 }
 
+func seedAttempt(t *testing.T, database *store.Store, id, team string, started time.Time, sessions ...string) {
+	t.Helper()
+	exec := func(query string, args ...any) {
+		t.Helper()
+		if _, err := database.Pool.Exec(context.Background(), query, args...); err != nil {
+			t.Fatalf("add the run %s to the fixture: %v", id, err)
+		}
+	}
+	exec(`insert into workflow_task_slots (issue_key, task_key, task_id) values ('OPEN-2', 'default/work', 'work') on conflict do nothing`)
+	exec(`insert into workflow_task_attempts
+		(issue_key, id, task_key, task_id, team_run, team_project, plan_id, plan_version, task, started_at)
+		values ('OPEN-2', $1::uuid, 'default/work', 'work', gen_random_uuid(), $2, '', 0, '{"id": "work", "role": "prober", "type": "testing"}', $3)`,
+		id, team, started)
+	for i, session := range sessions {
+		exec(`insert into workflow_run_launches
+			(issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, ended_at, agent_key)
+			values ('OPEN-2', $1::uuid, $2::int, $1, 'task', 0, $2::int, $3, gen_random_uuid(), $4, 'prober-of-the-team')`,
+			id, i+1, session, started.Add(time.Duration(i+1)*time.Minute))
+	}
+}
+
+func stepLines(t *testing.T, database *store.Store, projects ...string) []string {
+	t.Helper()
+	out, _, _ := write(t, database, Options{Projects: projects})
+	var steps []string
+	for text := range strings.Lines(out) {
+		if !strings.HasPrefix(text, `{"record":"step"`) {
+			continue
+		}
+		var step struct{ ID, Issue, Role, Agent, Session string }
+		if err := json.Unmarshal([]byte(text), &step); err != nil {
+			t.Fatalf("line %q is not JSON: %v", text, err)
+		}
+		if step.Issue == "OPEN-2" {
+			steps = append(steps, step.ID+" "+step.Role+" "+step.Agent+" in "+step.Session)
+		}
+	}
+	return steps
+}
+
+func TestEachRunOfTheNewFormIsOneLine(t *testing.T) {
+	t.Parallel()
+	database := newFixture(t)
+	day := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	ran, unstarted, imported := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	seedAttempt(t, database, ran, "OPEN", day, "s-first", "s-second")
+	seedAttempt(t, database, unstarted, "OPEN", day.Add(time.Hour), "")
+	seedAttempt(t, database, imported, "OPEN", day.Add(2*time.Hour), "s-third")
+	putStepAt(t, database, imported, "OPEN-2", "planner-of-the-node", "s-node", day.Add(2*time.Hour), day.Add(2*time.Hour))
+	want := []string{
+		ran + " prober prober-of-the-team in s-second",
+		imported + " planner prober-of-the-team in s-third",
+	}
+	if got := stepLines(t, database); !slices.Equal(got, want) {
+		t.Errorf("the steps of OPEN-2 are %q, want each run that a session started once: %q", got, want)
+	}
+}
+
+func TestARunOfAPrivateTeamNamesNoAgent(t *testing.T) {
+	t.Parallel()
+	database := newPrivateFixture(t)
+	day := time.Date(2026, 12, 17, 12, 0, 0, 0, time.UTC)
+	hidden, shown := uuid.NewString(), uuid.NewString()
+	seedAttempt(t, database, hidden, "SHUT", day, "unrecorded-session")
+	seedAttempt(t, database, shown, "OPEN", day.Add(time.Hour), "another-session")
+	seed(t, database,
+		`insert into handoffs (issue_key, phase, version, body, author, created_at, step_session) values
+			('OPEN-2', 'test', 1, 'Done.', '{"kind":"session","id":"legion-daemon:OPEN"}', '2026-12-17T12:05:00Z', 'unrecorded-session')`,
+		`insert into events (issue_key, seq, type, actor, payload, notify, created_at) values
+			('OPEN-2', 3, 'handoff.recorded', '{"kind":"session","id":"unrecorded-session"}', '{}', false, '2026-12-17T12:05:00Z')`)
+	open := shown + " prober prober-of-the-team in another-session"
+	for _, read := range []struct {
+		projects []string
+		want     string
+	}{
+		{nil, hidden + " prober dispatch in dispatch"},
+		{[]string{"OPEN", "SHUT"}, hidden + " prober prober-of-the-team in unrecorded-session"},
+	} {
+		if got, want := stepLines(t, database, read.projects...), []string{read.want, open}; !slices.Equal(got, want) {
+			t.Errorf("the read of %q writes the steps %q, want %q", read.projects, got, want)
+		}
+		out, _, _ := write(t, database, Options{Projects: read.projects})
+		for text := range strings.Lines(out) {
+			if read.projects == nil && strings.Contains(text, "unrecorded-session") {
+				t.Errorf("the read without the project SHUT names the session of its run: %s", text)
+			}
+		}
+		if named := strings.Count(out, "unrecorded-session"); read.projects != nil && named != 3 {
+			t.Errorf("the read of %q names the session %d times, want it in the event, the hand-off and the step", read.projects, named)
+		}
+	}
+}
+
 func TestAnEditedPostsEventsCarryItsLastEdit(t *testing.T) {
 	database := newFixture(t)
 	lastEdit := time.Date(2026, 12, 17, 11, 0, 0, 0, time.UTC)
 	seed(t, database,
 		`insert into comments (id, issue_key, author, body, edited_at) values
 			('`+editedComment+`', 'OPEN-2', '{"kind":"user","id":"alice"}', 'Second words.', '2026-12-17T11:00:00Z')`,
-		`insert into messages (id, issue_key, author, body, edited_at) values
-			('`+editedMessage+`', 'OPEN-2', '{"kind":"user","id":"alice"}', 'Second note.', '2026-12-17T11:00:00Z')`,
+		`insert into comments (id, issue_key, author, body, edited_at, moved) values
+			('`+editedMessage+`', 'OPEN-2', '{"kind":"user","id":"alice"}', 'Second note.', '2026-12-17T11:00:00Z', true)`,
 		`insert into events (issue_key, seq, type, actor, payload, notify, created_at) values
 			('OPEN-2', 3, 'comment.created', '{"kind":"user","id":"alice"}', '{"id":"`+editedComment+`","body":"First words.","edited_at":null}', false, '2026-12-17T10:00:00Z'),
 			('OPEN-2', 4, 'message.created', '{"kind":"user","id":"alice"}', '{"id":"`+editedMessage+`","body":"First note.","edited_at":null}', false, '2026-12-17T10:10:00Z')`)
@@ -707,8 +834,8 @@ func TestADeletedPostsWordsAreInNoLine(t *testing.T) {
 		`insert into comments (id, issue_key, author, body, deleted_at, deleted_by) values
 			('`+deletedComment+`', 'OPEN-2', '{"kind":"user","id":"alice"}', '', '2026-12-17T10:30:00Z', '{"kind":"user","id":"alice"}'),
 			('`+standingComment+`', 'OPEN-2', '{"kind":"user","id":"alice"}', 'Standing words.', null, null)`,
-		`insert into messages (id, issue_key, author, body, deleted_at, deleted_by) values
-			('`+deletedMessage+`', 'OPEN-2', '{"kind":"user","id":"alice"}', '', '2026-12-17T10:40:00Z', '{"kind":"user","id":"alice"}')`,
+		`insert into comments (id, issue_key, author, body, deleted_at, deleted_by, moved) values
+			('`+deletedMessage+`', 'OPEN-2', '{"kind":"user","id":"alice"}', '', '2026-12-17T10:40:00Z', '{"kind":"user","id":"alice"}', true)`,
 		`insert into events (issue_key, seq, type, actor, payload, notify, created_at) values
 			('OPEN-2', 3, 'comment.created', '{"kind":"user","id":"alice"}', '{"id":"`+deletedComment+`","body":"pasted by mistake: zarquon-comment","body_truncated":false,"deleted_at":null,"deleted_by":null}', false, '2026-12-17T10:00:00Z'),
 			('OPEN-2', 4, 'message.created', '{"kind":"user","id":"alice"}', '{"id":"`+deletedMessage+`","body":"pasted by mistake: zarquon-message","deleted_at":null,"deleted_by":null}', false, '2026-12-17T10:10:00Z'),

@@ -113,6 +113,8 @@ func (c *Context) leave(table, place, why string) {
 var (
 	aGeneratedID = Rule{Name: "a generated id", Why: "a UUID, a token <prefix>_<20 or more characters> or 32 or more hex digits is matched, with one of the same form, " +
 		"through one map from the base's value to the head's, learned where it first appears; a value both sides name alike pairs with itself"}
+	aPathValue = Rule{Name: "a path value in another form", Why: "each side was sent its own id, cut short or with a character put into it, so that it reads as an id no more: an answer or a row " +
+		"that repeats it is held to what its own side was sent"}
 	aPageToken = Rule{Name: "a page token", Why: "it is decoded: the place in the list must be equal, the continuation's id is matched as a generated id and its expiry as a time"}
 	aCursor    = Rule{Name: "a cursor", Why: "it is a JSON object in base64: it is decoded, and the two objects are compared as two bodies are"}
 	aTime      = Rule{Name: "a time within the run", Why: "each side made it within the same request and its settle, or after the same request and before the next, or at its boot"}

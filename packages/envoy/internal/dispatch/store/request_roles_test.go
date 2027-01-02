@@ -192,14 +192,23 @@ func TestTheReadRoleReadsEveryIssueAndEveryViewBesideThePolicy(t *testing.T) {
 	if len(views) == 0 {
 		t.Fatal("no view was read")
 	}
+	unread := []string{"workflow_launch_task_texts", "workflow_run_report_acceptances", "workflow_run_report_refusals"}
+	var left []string
 	for _, read := range views {
 		if read.Columns == nil {
+			if slices.Contains(unread, read.Name) {
+				left = append(left, read.Name)
+				continue
+			}
 			t.Errorf("the read role reads no column of the view %s", read.Name)
 			continue
 		}
 		if err := readAs(t, tx, role, "select "+*read.Columns+" from public."+pgx.Identifier{read.Name}.Sanitize()); err != nil {
 			t.Errorf("read the view %s as a member of the read role: %v", read.Name, err)
 		}
+	}
+	if !slices.Equal(left, unread) {
+		t.Errorf("the read role reads no column of the views %v, want %v alone, each over a column that this role may not read", left, unread)
 	}
 	readerSQL(t, tx, "set local role "+role)
 	policyIssueKeys(t, ctx, tx, []string{"PRIV-1", "PUB-1"})

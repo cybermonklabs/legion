@@ -378,6 +378,35 @@ func TestAnExemptStartOfAWaitingClaimLaunchesAtOnce(t *testing.T) {
 	h.wantWakeLine(thirdToken, "waitedFor="+(wakeInterval+wakePart).String())
 }
 
+func TestControllerAndOperatorStartsBypassProviderCapacityHold(t *testing.T) {
+	t.Parallel()
+	h := pacedHarness(t, wakeRate)
+	operator := h.machineFor(endedClaim(secondToken))
+	controller := h.machineFor(controllerClaim())
+	pacer := h.deps.WakePace.Pacer
+	for _, token := range []claim.Token{testToken, secondToken, testToken} {
+		pacer.ReportReceivedCapacityRefusal(wakepace.CapacityRefusal{
+			Claim: string(token), Status: 429, At: h.clock.Now(),
+		})
+	}
+	h.must(RequestSpawn{Claim: h.token})
+	h.mustPostTo(operator, RequestSpawn{Claim: secondToken})
+	h.wantStarts(h.token, 0)
+	h.wantStarts(secondToken, 0)
+
+	controllerToken := controller.Claim().Token
+	h.mustPostTo(controller, RequestSpawn{Claim: controllerToken})
+	h.mustPostTo(operator, RequestAskedRetry{Claim: secondToken, By: AskedByOperator})
+	h.wantStarts(controllerToken, 1)
+	h.wantStarts(secondToken, 1)
+	h.wantStarts(h.token, 0)
+	h.wantWakeLine(controllerToken, "paced=false")
+	h.wantWakeLine(secondToken, "paced=false")
+	if hold := pacer.CapacityHold(); hold == nil || hold.HeldWakes != 1 {
+		t.Fatalf("exempt starts left hold %+v; want the ordinary wake still held", hold)
+	}
+}
+
 func TestAMessageWakeLetOutLongAfterItsMarkSaysItCameLate(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {

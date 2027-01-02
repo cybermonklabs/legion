@@ -42,7 +42,7 @@ func TestANoticeCountsOnceAtBothItsAddresses(t *testing.T) {
 
 			posted := apitest.WantStatus(t, "the notice", tour.Serve(post(daemon, 7, key)(first)), http.StatusCreated)
 			again := apitest.WantStatus(t, "its repeat at the other address", tour.Serve(post(daemon, 7, key)(other)), http.StatusCreated)
-			if kept, sent := withoutRecipients(t, again), withoutRecipients(t, posted); !apitest.Replayed(again) || kept != sent {
+			if kept, sent := apitest.WithoutRecipients(t, again), apitest.WithoutRecipients(t, posted); !apitest.Replayed(again) || kept != sent {
 				t.Errorf("the repeat at the other address answered %s (replayed: %t), want the first answer again: %s", kept, apitest.Replayed(again), sent)
 			}
 			if comments := apitest.CountRows(t, tour.Database, `select count(*) from comments where issue_key = $1`, issue.Key); comments != 1 {

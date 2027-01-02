@@ -1,4 +1,5 @@
 import {
+  InvalidArgumentError,
   type Msg,
   type MsgHdrs,
   type NatsConnection,
@@ -16,6 +17,7 @@ export class MemoryHub {
   readonly #clock: NativeClock;
   readonly #connections = new Set<MemoryConnection>();
   refuses: (subject: string) => boolean = () => false;
+  refusesPublish: (subject: string) => boolean = () => false;
   dials = 0;
   mostBytes = Number.POSITIVE_INFINITY;
   readonly published: { subject: string; data: Uint8Array; reply?: string; headers?: MsgHdrs }[] =
@@ -93,7 +95,18 @@ export class MemoryConnection {
     if (this.#isClosed) throw new Error("the connection is closed");
     if (!this.#isUp) return;
     const data = typeof payload === "string" ? new TextEncoder().encode(payload) : payload;
-    if (data.length > this.#hub.mostBytes) throw new Error("the payload is too large");
+    if (data.length > this.#hub.mostBytes)
+      throw new InvalidArgumentError("the payload is too large");
+    if (this.#hub.refusesPublish(subject)) {
+      const quoted = JSON.stringify(subject);
+      const error = new PermissionViolationError(
+        `Permissions Violation for Publish to ${quoted}`,
+        "publish",
+        quoted.slice(1, -1)
+      );
+      this.#hub.later(() => this.#say({ type: "error", error }));
+      return;
+    }
     this.#hub.deliver(subject, data, options?.reply, options?.headers);
   }
 

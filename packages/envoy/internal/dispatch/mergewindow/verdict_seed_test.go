@@ -122,28 +122,13 @@ func (s *verdictSeed) fill(t *testing.T, numbers []int) {
 		s.h.Exec(verdictSeedInputs+statement, s.bulk, s.reference, repo, bulkRunIDs)
 	}
 	s.h.ReadGitHub(s.bulk...)
+	if err := s.h.Store.SettleItemClaimMarks(t.Context(), ""); err != nil {
+		t.Fatal(err)
+	}
 
-	var firstRead string
-	if err := s.h.Store.Pool.QueryRow(t.Context(), `select records #>> '{runs,ci-ok,15368}'
-		from pull_request_window_check_first_reads where repo = $1 and number = $2`, repo, s.reference).Scan(&firstRead); err != nil {
-		t.Fatal(err)
-	}
-	readAt, err := time.Parse(time.RFC3339Nano, firstRead)
-	if err != nil {
-		t.Fatal(err)
-	}
-	readTimes := make([]string, 0, len(s.bulk))
 	for _, n := range s.bulk {
-		shift := time.Duration(n-s.reference) * time.Microsecond
-		readTimes = append(readTimes, readAt.Add(shift).Format(time.RFC3339Nano))
-		setVerdictApproval(s.h, n, fmt.Sprintf("%040x", n), s.approvedAt.Add(shift))
+		setVerdictApproval(s.h, n, fmt.Sprintf("%040x", n), s.approvedAt.Add(time.Duration(n-s.reference)*time.Microsecond))
 	}
-	s.h.Exec(verdictSeedInputs+`insert into pull_request_window_check_first_reads
-		(repo, number, head_sha, records, updated_at, required_check_started_at)
-		select f.repo, p.n, head, jsonb_set(f.records, '{runs,ci-ok,15368}', to_jsonb(times.first_read)),
-			f.updated_at + shift, f.required_check_started_at + shift
-		from pulls p join unnest($1::int[], $5::text[]) times(n, first_read) using (n)
-		cross join pull_request_window_check_first_reads f where f.repo = $3 and f.number = $2 order by p.n`, s.bulk, s.reference, repo, bulkRunIDs, readTimes)
 }
 
 type verdictSeedRows map[string]map[string]int
@@ -235,8 +220,9 @@ func (s *verdictSeed) requireTable(t *testing.T, table string, before, after map
 		switch table {
 		case "public.check_state_pull_scope_owed", "public.check_states_owed", "public.issue_external_links":
 			owner = strings.TrimPrefix(fmt.Sprint(row["issue_key"]), "ACME-")
-		case "public.pull_request_heads", "public.pull_request_window_facts", "public.merge_window_events",
-			"public.pull_request_event_window_checks", "public.pull_request_window_check_first_reads", "public.pull_request_reviews":
+		case "public.pull_request_heads", "public.pull_request_items", "public.pull_request_item_heads",
+			"public.pull_request_window_facts", "public.merge_window_events",
+			"public.pull_request_event_window_checks", "public.pull_request_reviews":
 			owner = fmt.Sprint(row["number"])
 		default:
 			t.Fatalf("verdict seed: new row in unaccounted catalog table %s: %s", table, encoded)
@@ -342,6 +328,13 @@ func (s *verdictSeed) shape(t *testing.T, table string, number int, shift *time.
 			}
 			fields[key] = at.Add(-*shift).UTC().Format(time.RFC3339Nano)
 		}
+		matchClaims := func() {
+			t.Helper()
+			if keys, _ := row["item_claim_issue_keys"].([]any); !slices.Equal(keys, []any{"ACME-" + n}) {
+				t.Fatalf("verdict seed: %s pull request #%d is claimed by %v, want its linked issue alone", table, number, row["item_claim_issue_keys"])
+			}
+			delete(row, "item_claim_issue_keys")
+		}
 		if row["number"] != nil {
 			match(row, "number", json.Number(n))
 			match(row, "repo", mergewindowtest.Repo)
@@ -357,8 +350,15 @@ func (s *verdictSeed) shape(t *testing.T, table string, number int, shift *time.
 			match(row, "title", "feat: pull request "+n)
 			match(row, "pull_request_id", json.Number(strconv.FormatInt(mergewindowtest.PullRequestID(number), 10)))
 			match(row, "verified_repository_pull_request_id", json.Number(strconv.FormatInt(mergewindowtest.PullRequestID(number), 10)))
+			matchClaims()
 			moveTime(row, "checked_at")
 			moveTime(row, "facts_at")
+		case "public.pull_request_items":
+			matchClaims()
+			readTime(row, "first_unread_at")
+		case "public.pull_request_item_heads":
+			match(row, "head_sha", head)
+			match(row, "head_ref", "b"+n)
 		case "public.issue_external_links":
 			match(row, "issue_key", "ACME-"+n)
 			match(row, "url", url)
@@ -412,14 +412,6 @@ func (s *verdictSeed) shape(t *testing.T, table string, number int, shift *time.
 				run, _ := runs[0].(map[string]any)
 				match(run, "id", json.Number(strconv.FormatInt(s.runIDs[number], 10)))
 			}
-		case "public.pull_request_window_check_first_reads":
-			match(row, "head_sha", head)
-			moveTime(row, "updated_at")
-			moveTime(row, "required_check_started_at")
-			records, _ := row["records"].(map[string]any)
-			runs, _ := records["runs"].(map[string]any)
-			ciOK, _ := runs["ci-ok"].(map[string]any)
-			moveTime(ciOK, "15368")
 		case "public.pull_request_reviews":
 			match(row, "commit_sha", head)
 			match(row, "review_id", json.Number(n))

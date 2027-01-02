@@ -16,7 +16,7 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
 
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/dispatchsettings/roles"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/poolguard"
 )
@@ -356,7 +356,7 @@ func (p *Pool) begin(ctx context.Context, options BeginOptions, viewer *viewerSe
 func (p *Pool) beginAttempt(ctx context.Context, options BeginOptions, viewer *viewerSettings, source TransactionViewerSource, committed func()) (pgx.Tx, error) {
 	state := &transactionState{
 		fenceStep: FenceStepOf(ctx), beforeCommit: beforeCommitOf(ctx), turnRequest: turnRequestOf(ctx),
-		committed: committed, readOnly: options.AccessMode == pgx.ReadOnly, snapshot: options.Snapshot,
+		committed: committed, readOnly: options.AccessMode == pgx.ReadOnly, snapshot: options.Snapshot, itemClaims: p.itemClaimCommit(),
 	}
 	state.runUnder(p.request, viewer)
 	class, err := state.admittedSettings(options.Settings)
@@ -411,6 +411,7 @@ func beginOn(ctx context.Context, conn *pgxpool.Conn, options pgx.TxOptions, sta
 		conn.Release()
 		return nil, err
 	}
+	takeItemClaimWriter(conn.Conn())
 	state.releaseConn = conn.Release
 	return newClassedTx(ctx, inner, state), nil
 }
@@ -789,14 +790,16 @@ func (p *Pool) SendBatch(ctx context.Context, batch *pgx.Batch) pgx.BatchResults
 // QueueExec queues sql with args into b; its error, wrapped in what as a statement sent alone
 // would wrap it, is what b's Close returns when the statement is the first of b's to fail. One
 // helper for every caller that pipelines statements, so a batch's statements report their errors
-// alike.
-func QueueExec(b *pgx.Batch, what, sql string, args ...any) {
-	b.Queue(sql, args...).Fn = func(results pgx.BatchResults) error {
+// alike. It returns the queued query so callers can track a take in the same batch.
+func QueueExec(b *pgx.Batch, what, sql string, args ...any) *pgx.QueuedQuery {
+	queued := b.Queue(sql, args...)
+	queued.Fn = func(results pgx.BatchResults) error {
 		if _, err := results.Exec(); err != nil {
 			return fmt.Errorf("%s: %w", what, err)
 		}
 		return nil
 	}
+	return queued
 }
 
 // Begin opens a transaction and marks the request as holding one. Under the context of a request

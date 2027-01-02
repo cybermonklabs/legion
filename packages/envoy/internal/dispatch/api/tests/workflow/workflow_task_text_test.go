@@ -257,6 +257,17 @@ func confirmTaskTextWorkerKey(t *testing.T, rig testserver.TaskTextRig, session 
 			ReadinessRevision: rig.LaunchRevision(t, rig.Attempt), WorkerKey: key, TaskText: text})
 }
 
+func confirmationWithoutRecipients(t *testing.T, answer *httptest.ResponseRecorder) string {
+	t.Helper()
+	members := apitest.DecodeBody[map[string]json.RawMessage](t, answer)
+	delete(members, "write_recipients")
+	text, err := json.Marshal(members)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(text)
+}
+
 func replacementTaskTextCaller(t *testing.T, rig testserver.TaskTextRig) testserver.TourCaller {
 	t.Helper()
 	key := testserver.NewBrokerCaller(t)
@@ -291,8 +302,8 @@ func TestAReplacementKeyCannotReadTheOriginalTaskTextFirst(t *testing.T) {
 			}
 			again := apitest.WantStatus(t, "repeat the exact confirmation",
 				confirmTaskTextWorkerKey(t, rig, rig.Bound.Token, &key, taskText), http.StatusOK)
-			if again.Body.String() != bound.Body.String() {
-				t.Fatal("the repeat changed the confirmation answer")
+			if first, repeated := confirmationWithoutRecipients(t, bound), confirmationWithoutRecipients(t, again); repeated != first {
+				t.Fatalf("the repeat changed the confirmation answer from %s to %s", first, repeated)
 			}
 			replacement := replacementTaskTextCaller(t, rig)
 			requireTextRefusal(t, "a confirmation cannot replace the fixed key",

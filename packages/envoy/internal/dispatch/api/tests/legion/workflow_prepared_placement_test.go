@@ -696,7 +696,7 @@ func TestPreparedPlacementKeepsTheIdentityOfItsFirstConfirmation(t *testing.T) {
 				t.Helper()
 				var receipts, acceptances int64
 				err := f.Database.Pool.QueryRow(t.Context(), `select count(distinct r.id), count(a.receipt_id)
-					from workflow_run_reports r left join workflow_run_report_acceptances a on a.receipt_id = r.id
+					from workflow_run_reports r left join workflow_run_report_answers a on a.receipt_id = r.id
 					where r.issue_key = $1 and r.run_id = $2`, f.Issue.Key, f.attempt).Scan(&receipts, &acceptances)
 				if err != nil {
 					t.Fatalf("%s: read prepared report effects: %v", step, err)

@@ -83,6 +83,7 @@ func (w *Writer) put(ctx context.Context, route, path, session string, body any)
 	if w.token != "" {
 		request.Header.Set("Authorization", "Bearer "+w.token)
 	}
+	// arch: sends id=daemon-envoy-roles in="Legion daemon" to="Envoy listener" via="HTTP or HTTPS" crosses="Agent session and role registry writes, role holder and registration reads, project heartbeats, and conditional session removal" direction="two-way"
 	response, err := w.client.Do(request)
 	if err != nil {
 		if ctx.Err() == nil {
