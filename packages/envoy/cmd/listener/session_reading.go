@@ -412,7 +412,7 @@ func knownNeverOpened(err error) bool {
 }
 
 func knownRecordOf(records session.KnownLook, sessionID string) (session.KnownRead, error) {
-	read, err := records.LookupUnread(sessionID)
+	read, err := records.Lookup(sessionID)
 	if knownNeverOpened(err) {
 		err = nil
 	}

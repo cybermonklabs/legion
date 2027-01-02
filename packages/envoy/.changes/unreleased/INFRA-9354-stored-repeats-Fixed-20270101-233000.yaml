@@ -3,8 +3,9 @@ body: |-
   At `DISPATCH_SESSION_DELIVERY=envoy`, a message that an earlier try stored counts as sent at the next try, as
   it does at `listener`. Where the acknowledgement of the first try was lost and the session stopped before the
   next one, a command for a running session, such as `/model`, was recorded as failed though the session could
-  still get it, and so was a message whose time had run out. The answer of the listener's endpoint
-  `sends_resolve` now says `stored` for such a message, and Dispatch then stores nothing again.
+  still get it, and so was a message whose time ran out while the endpoint answered. The answer of the
+  listener's endpoint `sends_resolve` now says `stored` for such a message, and Dispatch then stores nothing
+  again.
 time: 2027-01-01T23:30:00Z
 custom:
   Issue: INFRA-9354

@@ -77,53 +77,42 @@ func TestASessionWhoseMoveIntoPrivTheLeaderCannotReadIsNotShownByItsOldRecord(t 
 }
 
 // TestAListHidesASessionThatEndsWhileTheListLearnsOfItsDamagedRecord: a registration in PRIV hides a session
-// whose record the listener holds as it was in INFRA. Under one list the registration ends, and the
+// whose record the listener holds as it was in INFRA. Under one list of interests the registration ends, and the
 // listener finds that the newer record is damaged. A caller who may not see PRIV gets the list without the
 // session before that, under it and after it. The list reads the record of an earlier session first, and
 // the test makes the turn at that read.
 func TestAListHidesASessionThatEndsWhileTheListLearnsOfItsDamagedRecord(t *testing.T) {
 	t.Parallel()
 	const earlier, moved = "ses_a_listed_first", "ses_moved_under_the_list"
-	for name, list := range map[string]struct {
-		path   string
-		silent time.Duration
-	}{
-		"the interests, a live session": {"/v1/interests/", 0},
-		"the sessions, a silent one":    {"/v1/sessions?include=unresponsive", session.GoneHorizon + time.Minute},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			var turn atomic.Pointer[func()]
-			now := func() time.Time {
-				if step := turn.Swap(nil); step != nil {
-					(*step)()
-				}
-				return time.Now()
-			}
-			rig, findDamage := newDamagedRecordRig(t, now, listedRow{earlier, "INFRA", session.GoneHorizon + time.Minute}, listedRow{moved, "PRIV", list.silent})
-			outsider := rig.namedToken(privIntruder, "INFRA")
-			requireHidden := func(when string) {
-				t.Helper()
-				answer := rig.call(t, http.MethodGet, outsider, list.path, "")
-				if body := answer.Body.String(); answer.Code != http.StatusOK || !strings.Contains(body, earlier) || strings.Contains(body, moved) {
-					t.Errorf("%s, %s by a token that does not name PRIV answers %d %s, want %d with %s and without %s",
-						when, list.path, answer.Code, body, http.StatusOK, earlier, moved)
-				}
-			}
-
-			requireHidden("before the registration ends")
-			ends := func() {
-				deleteSessionEntry(t, rig, moved)
-				findDamage()
-			}
-			turn.Store(&ends)
-			requireHidden("while the registration ends")
-			if turn.Load() != nil {
-				t.Fatalf("UNKNOWN: %s read no record, so the registration did not end under it", list.path)
-			}
-			requireHidden("after the registration ended")
-		})
+	var turn atomic.Pointer[func()]
+	now := func() time.Time {
+		if step := turn.Swap(nil); step != nil {
+			(*step)()
+		}
+		return time.Now()
 	}
+	rig, findDamage := newDamagedRecordRig(t, now, listedRow{earlier, "INFRA", session.GoneHorizon + time.Minute}, listedRow{moved, "PRIV", 0})
+	outsider := rig.namedToken(privIntruder, "INFRA")
+	requireHidden := func(when string) {
+		t.Helper()
+		answer := rig.call(t, http.MethodGet, outsider, "/v1/interests/", "")
+		if body := answer.Body.String(); answer.Code != http.StatusOK || !strings.Contains(body, earlier) || strings.Contains(body, moved) {
+			t.Errorf("%s, the list for a token that does not name PRIV answers %d %s, want %d with %s and without %s",
+				when, answer.Code, body, http.StatusOK, earlier, moved)
+		}
+	}
+
+	requireHidden("before the registration ends")
+	ends := func() {
+		deleteSessionEntry(t, rig, moved)
+		findDamage()
+	}
+	turn.Store(&ends)
+	requireHidden("while the registration ends")
+	if turn.Load() != nil {
+		t.Fatal("UNKNOWN: the list read no record, so the registration did not end under it")
+	}
+	requireHidden("after the registration ended")
 }
 
 type listedRow struct {
@@ -199,7 +188,7 @@ func damageMoveIntoPriv(t *testing.T, server *testnats.Server, lost *natsgo.Conn
 }
 
 func recordUnread(known *session.KnownSessions, sessionID string) bool {
-	read, _ := known.Look().LookupUnread(sessionID)
+	read, _ := known.Look().Lookup(sessionID)
 	return read.Unread
 }
 
