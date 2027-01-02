@@ -6,6 +6,8 @@ import {
   instance,
   leastAnswerFor,
   milestonePatchBody,
+  requestErrors,
+  routeAnswer,
   routeOf,
 } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
@@ -47,6 +49,7 @@ const KEYED_PUTS_AND_DELETES: readonly string[] = [
   "writePersonWait",
 ] satisfies ClientMethod[];
 const PATCH_ISSUE = "PATCH /api/v2/issues/{key}";
+const REPORT_RUN = "POST /api/internal/issues/{key}/runs/{run}/reports";
 
 function issuePatchResponse(path: string, body: RequestInit["body"]): Response {
   if (typeof body !== "string") throw new Error(`${PATCH_ISSUE} needs a JSON body`);
@@ -85,11 +88,12 @@ function issuePatchResponse(path: string, body: RequestInit["body"]): Response {
 }
 
 // If this test fails because it is brittle, delete it.
-test("every DispatchClient method reaches Dispatch through its one request function, every POST and PATCH and each PUT and DELETE that Dispatch keys under a key, every POST, PATCH, ask state and claim answered", async () => {
+test("every DispatchClient method reaches Dispatch through its one request function, every POST and PATCH and each PUT and DELETE that Dispatch keys under a key, every POST, PATCH, ask state and claim answered, every call to a route that Dispatch's documents hold", async () => {
   expect(clientMethodNames().sort()).toEqual(Object.keys(CALLS).sort());
   const global = spyOn(globalThis, "fetch");
   const keys: string[] = [];
   const unanswered: { readonly name: string; readonly error: string }[] = [];
+  const undocumented: string[] = [];
   try {
     for (const [name, call] of Object.entries(CALLS)) {
       const requests: {
@@ -99,25 +103,30 @@ test("every DispatchClient method reaches Dispatch through its one request funct
         readonly body: unknown;
       }[] = [];
       const isAnswered = (method: string, path: string) =>
-        !path.startsWith("/api/internal/") &&
-        (method === "POST" ||
-          method === "PATCH" ||
-          (method === "PUT" && ANSWERED_PUTS.includes(name)));
+        method === "POST" ||
+        method === "PATCH" ||
+        (method === "PUT" && ANSWERED_PUTS.includes(name));
       const recording = keyedLayer(async (url: RequestInfo | URL, init?: RequestInit) => {
         const method = init?.method ?? "GET";
-        const path = new URL(String(url)).pathname;
+        const { pathname: path, searchParams } = new URL(String(url));
+        const body = typeof init?.body === "string" ? JSON.parse(init.body) : undefined;
         requests.push({
           method,
           path,
           key: new Headers(init?.headers).get(IDEMPOTENCY_KEY_HEADER),
-          body:
-            BODY_KEYED.includes(name) && typeof init?.body === "string"
-              ? JSON.parse(init.body)
-              : undefined,
+          body: BODY_KEYED.includes(name) ? body : undefined,
         });
+        const route = routeOf(method, path);
+        if (route === undefined) undocumented.push(`${name}: ${method} ${path}`);
+        else if (path.startsWith("/api/internal/")) {
+          const errors = requestErrors(route, searchParams.keys(), body);
+          undocumented.push(...errors.map((error) => `${name}: ${route}: ${error}`));
+        }
         if (!isAnswered(method, path)) return Response.json({});
-        if (method === "PATCH" && routeOf(method, path) === PATCH_ISSUE) {
-          return issuePatchResponse(path, init?.body);
+        if (route === PATCH_ISSUE) return issuePatchResponse(path, init?.body);
+        if (route === REPORT_RUN) {
+          const [, , , , issue, , run] = path.split("/");
+          return Response.json(routeAnswer(route, { id: run, issue, run, launch: 1 }));
         }
         const written = leastAnswerFor(method, path);
         return written === undefined
@@ -171,6 +180,7 @@ test("every DispatchClient method reaches Dispatch through its one request funct
     }
     expect(global).not.toHaveBeenCalled();
     expect(unanswered).toEqual([]);
+    expect(undocumented).toEqual([]);
   } finally {
     global.mockRestore();
   }

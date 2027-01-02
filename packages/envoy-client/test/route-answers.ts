@@ -42,21 +42,25 @@ function holding(id: string, held: OpenApiDocument): Version {
 
 const V1 = holding("dispatch", document);
 
-let v2: Version | undefined;
+const LATER = new Map<string, Version>();
 
 function versionOf(route: string): Version {
   const [, path = ""] = route.split(" ");
-  if (!path.startsWith("/api/v2/")) return V1;
-  v2 ??= holding(
-    "dispatch-v2",
-    JSON.parse(
-      readFileSync(
-        new URL("../../contracts/schemas/dispatch-openapi-v2.json", import.meta.url),
-        "utf8"
-      )
-    ) as OpenApiDocument
-  );
-  return v2;
+  const [, root] = /^\/api\/(v2|internal)\//.exec(path) ?? [];
+  if (root === undefined) return V1;
+  const read =
+    LATER.get(root) ??
+    holding(
+      `dispatch-${root}`,
+      JSON.parse(
+        readFileSync(
+          new URL(`../../contracts/schemas/dispatch-openapi-${root}.json`, import.meta.url),
+          "utf8"
+        )
+      ) as OpenApiDocument
+    );
+  LATER.set(root, read);
+  return read;
 }
 
 function resolved(schema: Schema, held = document): Schema {
