@@ -3,9 +3,9 @@ import { join } from "node:path";
 import type { PiHost, SaveHold } from "./host-records-pi-host";
 import { piTag, saysItMayBeARepeat } from "./host-records-pi-rows";
 import type { PiScenarios } from "./host-records-pi-scenarios";
+import { holdRecordBehindRow } from "./host-records-pi-sql-row-freeze";
 import { type Json, record, rowText, until } from "./host-records-runtime";
 
-const TRIES = 6;
 const QUIET_MS = 15_000;
 
 type Moment = "line" | "line-after-the-wait" | "commit" | "record";
@@ -19,6 +19,7 @@ const kills: readonly (readonly ["session" | "person", Moment])[] = [
   ["session", "commit"],
 ];
 
+/** Runs `work` while PostgreSQL holds a save, and lets that save go at its end, also when `work` fails. */
 export async function whileHeld<Result>(
   hold: SaveHold,
   work: () => Promise<Result>
@@ -30,6 +31,7 @@ export async function whileHeld<Result>(
   }
 }
 
+/** Waits until PostgreSQL holds the save. */
 export async function untilHeld(hold: SaveHold): Promise<void> {
   await until(
     "PostgreSQL to hold the save",
@@ -73,15 +75,27 @@ async function killedInTheSave(
   const { relay } = scenarios;
   const [from, moment] = kill;
   const words = piTag(`killed-in-the-save-${moment}-${from}`);
-  const hold = await host.holdSave(
-    moment === "record" ? ["envoy-host-record", '"kind":"completion"'] : [words],
-    moment === "commit" ? "commit" : "insert"
-  );
-  const { delivery, savedAtKill } = await whileHeld(hold, () =>
-    killWhileHeld(scenarios, host, hold, words, kill)
-  );
+  const recordHold = moment === "record" ? await holdRecordBehindRow(host, words) : undefined;
+  const hold =
+    recordHold ?? await host.holdSave([words], moment === "commit" ? "commit" : "insert");
+  const { delivery, savedAtKill } = await whileHeld(hold, async () => {
+    const killed = await killWhileHeld(scenarios, host, hold, words, kill);
+    await recordHold?.endConnections();
+    return killed;
+  });
   relay.assertHeld(delivery);
   const kept = (await scenarios.rows(host, words)).length;
+  const { event_id: eventId } = JSON.parse(delivery.data) as Json;
+  const completionsAfterRelease = (await scenarios.records(host, "completion")).filter(
+    ({ payload }) => payload.identity.eventId === eventId
+  ).length;
+  record(join(dir, "killed-in-the-save.jsonl"), {
+    stage: "released-before-restart", words, from, moment, savedAtKill, kept, completionsAfterRelease,
+  });
+  if (moment === "record")
+    assert.equal(
+      completionsAfterRelease, 0, "PostgreSQL saved the record of the killed program"
+    );
   const floor = relay.deliveries.length;
   await host.start(true);
   await until(
@@ -107,16 +121,14 @@ async function killedInTheSave(
     : savedAtKill === 0 && kept === (moment === "commit" ? 1 : 0);
 }
 
+/** The program is killed while PostgreSQL holds the save or the commit of a message's line, or the save of its record. */
 export async function killInTheSave(scenarios: PiScenarios, dir: string): Promise<void> {
   const host = scenarios.pi(dir, { storage: "sql" });
   await host.start();
   for (const kill of kills) {
-    let isThere = false;
-    for (let count = 1; count <= TRIES && !isThere; count += 1)
-      isThere = await killedInTheSave(scenarios, host, dir, kill);
     assert(
-      isThere,
-      `None of ${TRIES} kills came at the moment that was wanted: ${kill.join(", ")}`
+      await killedInTheSave(scenarios, host, dir, kill),
+      `The kill did not come at the moment that was wanted: ${kill.join(", ")}`
     );
   }
 }
