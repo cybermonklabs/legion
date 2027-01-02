@@ -52,7 +52,8 @@ export function IssuePropertyGroups({
   const folds = usePropertyFolds(drawerBox);
   const painted = usePainted();
   const reading = useMarginDrawer()?.open === true && painted;
-  const titlesSettled = useRelationTitlesSettled(issue, reading && folds.isOpen("where"));
+  const where = useRef<HTMLDivElement>(null);
+  const titlesSettled = useRelationTitlesSettled(issue, reading && folds.isOpen("where"), where);
   const parentControl = useRef<HTMLButtonElement>(null);
   const routeControl = useRef<HTMLButtonElement>(null);
   const leftEditor = useRef<IssueField | null>(null);
@@ -98,7 +99,7 @@ export function IssuePropertyGroups({
           writes={writes}
         />
       </div>
-      <div className={line}>
+      <div className={line} ref={where}>
         <WhereItSitsGroup
           editingParent={editingField === "parent"}
           fold={folds.fold("where")}
