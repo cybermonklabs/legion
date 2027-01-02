@@ -143,7 +143,7 @@ func TestCommandBarRecordsTheCommitsOfTheAssigneesAcceptance(t *testing.T) {
 	apitest.RequireCommandStatus(t, "record an acceptance", apitest.DispatchRequest(t, w.Alice, http.MethodPut, "/api/v2/issues/"+issue+"/steps/"+run,
 		map[string]any{"task": "assignee-acceptance", "step": 1, "kind": "step", "role": "acceptance", "generation": 1, "result": "passed", "ended_at": goingAcceptanceEnded}, ""), http.StatusOK)
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{
-		Yes:   []string{"instructs", "touch:end_commit"},
+		Yes:   []string{"instructs", "fits:path:id", "touch:end_commit"},
 		Picks: map[string]string{"group": "issues", "route": goingStepCommits, "path:key": issue, "path:id": run},
 	}, `{"end_commit":"`+commit+`"}`)
 	path := w.Ask(t, going.GoingRunInputForTest{Words: "my acceptance of " + issue + " accepts commit " + commit, Line: "do"})
@@ -170,7 +170,7 @@ func TestCommandBarRecordsNoCommitOverTheOneAnAcceptanceHolds(t *testing.T) {
 	apitest.RequireCommandStatus(t, "record an acceptance", apitest.DispatchRequest(t, w.Alice, http.MethodPut, "/api/v2/issues/"+issue+"/steps/"+run,
 		map[string]any{"task": "assignee-acceptance", "step": 1, "kind": "step", "role": "acceptance", "generation": 1, "result": "passed", "ended_at": goingAcceptanceEnded, "end_commit": held}, ""), http.StatusOK)
 	testserver.StartChangePlanner(t, w.Server, &apitest.ScriptedDecisions{
-		Yes:   []string{"instructs", "touch:end_commit"},
+		Yes:   []string{"instructs", "fits:path:id", "touch:end_commit"},
 		Picks: map[string]string{"group": "issues", "route": goingStepCommits, "path:key": issue, "path:id": run},
 	}, `{"end_commit":"`+asked+`"}`)
 	path := w.Ask(t, going.GoingRunInputForTest{Words: "my acceptance of " + issue + " accepts commit " + asked, Line: "do"})
