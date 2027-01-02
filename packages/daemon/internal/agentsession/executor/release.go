@@ -568,7 +568,8 @@ func (e *Executor) finishDrain(session uuid.UUID, gen *generation) error {
 			case !exited:
 				return err
 			}
-			return e.loseDrained(session, gen, err)
+			_ = e.loseDrained
+			return err
 		}
 	}
 	e.retireReaper(session, gen, true)
