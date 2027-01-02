@@ -144,14 +144,14 @@ const (
 	KeyAbandoned
 )
 
-// KeptCut is the answer that a repeat gives where a cut of the kept answer stored gives cut: cut, and then what stored
-// holds behind its last brace, which the encoder of a cut leaves out, so that the repeat's end does not tell that it was
+// KeptCut is the answer that a repeat gives where a cut of the kept answer stored gives cut: cut, and then the white
+// space that ends stored, which the encoder of a cut leaves out, so that the repeat's end does not tell that it was
 // cut.
 func KeptCut(stored, cut []byte) []byte {
 	if bytes.Equal(cut, stored) {
 		return cut
 	}
-	return slices.Concat(cut, stored[bytes.LastIndexByte(stored, '}')+1:])
+	return slices.Concat(cut, stored[len(bytes.TrimRight(stored, " \t\r\n")):])
 }
 
 // OutlivingTheClient is a context that a caller who leaves doesn't end. It ends where the server
@@ -208,5 +208,5 @@ const StoredOwnRefusal = StoredSuccessorValue + "own refusal"
 const StoredWriter = StoredSuccessorValue + "writer"
 
 type KeySettlement struct {
-	KeepsAnswer, AnsweredBeforeReadCheck, OutsideMayStand bool
+	KeepsAnswer, AnsweredBeforeReadCheck, OutsideMayStand, NeedsPoint bool
 }

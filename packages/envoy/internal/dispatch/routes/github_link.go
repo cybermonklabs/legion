@@ -154,6 +154,7 @@ func (r *router) authGitHubStart(w http.ResponseWriter, req *http.Request) {
 	}
 	http.SetCookie(w, githubLinkCookieFor(flow, githubLinkMaxAge, !r.ctx.InsecureCookie))
 	slog.Info("dispatch: GitHub account link started", "email", email, "origin", origin)
+	// arch: sends id=web-github-oauth in="Dispatch web page" to="GitHub" via="HTTP or HTTPS OAuth redirect" crosses="Browser-based GitHub account consent and authorization code" direction="two-way" when="DISPATCH_GITHUB_LINK_CLIENT_SECRET"
 	writeOnwardPage(w, req.Host, link.WebOrigin+"/login/oauth/authorize?"+authorize.Encode(), "Continue to GitHub")
 }
 

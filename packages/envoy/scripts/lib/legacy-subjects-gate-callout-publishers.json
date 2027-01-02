@@ -11,7 +11,7 @@
     "consumer-age": false,
     "consumer-drill": false,
     "cutover-operator": false,
-    "daemon": false,
+    "daemon": true,
     "dispatch": true,
     "dispatch-listener": true,
     "edge-listener": true,

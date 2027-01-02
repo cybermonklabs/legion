@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -261,4 +262,27 @@ func awaitSeed(t testing.TB, uri, seed string) {
 		conn.Close()
 		return nil, true
 	})
+}
+
+// WithCalloutKeys is the configuration file at path, which the hub component rendered, with keys in place of the
+// one service, issuer and xkey that stand in it.
+func WithCalloutKeys(t testing.TB, path string, keys CalloutKeys) string {
+	t.Helper()
+	rendered, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(rendered)
+	for pattern, key := range map[string]string{
+		`"nkey": "(U[A-Z2-7]{55})"`: keys.ServicePublic,
+		`issuer: "(A[A-Z2-7]{55})"`: keys.IssuerPublic,
+		`xkey: "(X[A-Z2-7]{55})"`:   keys.XKeyPublic,
+	} {
+		found := regexp.MustCompile(pattern).FindAllStringSubmatch(text, -1)
+		if len(found) != 1 {
+			t.Fatalf("%s holds %d keys of the form %s, want 1", path, len(found), pattern)
+		}
+		text = strings.ReplaceAll(text, found[0][1], key)
+	}
+	return text
 }

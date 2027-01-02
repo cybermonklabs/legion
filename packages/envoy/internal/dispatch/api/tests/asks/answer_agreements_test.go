@@ -218,6 +218,30 @@ func TestTheAnswersReadNamesThePersonalTokenAnAnswerWasMadeThrough(t *testing.T)
 			filteredRow.Project, filteredRow.Root, issue.Key)
 	}
 
+	items, _ := v2AnswerPage(t, v2AnswersRead(t, handler, "alice", "?limit=200"))
+	if len(items) != len(page.Rows) {
+		t.Fatalf("/api/v2 lists %d of alice's answers and replies, want the %d /api/v1 lists", len(items), len(page.Rows))
+	}
+	for _, item := range items {
+		kind, askID := itemMember[string](t, item, "kind"), itemMember[string](t, item, "ask_id")
+		v1 := doneRowOf(t, page, askID, kind)
+		if waiting := itemMember[*string](t, item, "waiting_on_person"); (waiting == nil) != (v1.WaitingOnPerson == nil) ||
+			(waiting != nil && *waiting != *v1.WaitingOnPerson) {
+			t.Fatalf("/api/v2's %s on ask %s waits on %s, want /api/v1's %s", kind, askID, personOrNone(waiting), personOrNone(v1.WaitingOnPerson))
+		}
+		if kind == "reply" {
+			continue
+		}
+		event, token := itemMember[int64](t, item, "event_id"), itemMember[*doneToken](t, item, "through_token")
+		if event != *v1.EventID || !sameDoneToken(token, v1.ThroughToken) {
+			t.Fatalf("/api/v2's answer to ask %s carries event_id %d and through_token %+v, want /api/v1's %d and %+v",
+				askID, event, token, *v1.EventID, v1.ThroughToken)
+		}
+		if old := itemMember[int64](t, item, "answer_event_id"); old != event {
+			t.Fatalf("/api/v2's answer to ask %s carries answer_event_id %d, want its event_id %d", askID, old, event)
+		}
+	}
+
 	v2 := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/answers?token_name=legacy", nil, "alice")
 	if v2.Code != http.StatusOK {
 		t.Fatalf("read alice's answers on /api/v2: status=%d body=%s", v2.Code, v2.Body.String())
@@ -228,7 +252,8 @@ func TestTheAnswersReadNamesThePersonalTokenAnAnswerWasMadeThrough(t *testing.T)
 			AnswerEventID *int64 `json:"answer_event_id"`
 		} `json:"items"`
 	}](t, v2)
-	if len(v2Page.Items) != 1 || v2Page.Items[0].AskID != legacyAsk || v2Page.Items[0].AnswerEventID == nil || *v2Page.Items[0].AnswerEventID != *legacyRow.EventID {
+	if len(v2Page.Items) != 1 || v2Page.Items[0].AskID != legacyAsk || v2Page.Items[0].AnswerEventID == nil || *v2Page.Items[0].AnswerEventID != *legacyRow.EventID ||
+		v2Page.Items[0].EventID == nil || *v2Page.Items[0].EventID != *legacyRow.EventID {
 		t.Fatalf("/api/v2 lists %s, want the answer of event %d alone", v2.Body.String(), *legacyRow.EventID)
 	}
 	requireThroughToken(t, "the answer whose act recorded no scopes, on /api/v2", v2Page.Items[0].doneRow, "session-legacy", "legacy",
@@ -703,14 +728,17 @@ func normalizeMyAnswers(t *testing.T, encoded []byte) []byte {
 	return append(normalized, encoded[last:]...)
 }
 
-// If this test fails because it is brittle, delete it.
-func TestTheAnswersReadRecordsTheRowsTheDoneViewDraws(t *testing.T) {
-	t.Parallel()
-	handler, _ := testserver.NewTestHandlerWithStore(t)
+func recordDoneAnswers(t *testing.T, replace bool) (http.Handler, string, string, string) {
+	t.Helper()
+	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "DONE", "The rows the Done view draws", "A spec")
 	proxy := apitest.MintPersonalToken(t, handler, "alice", "owner-proxy", []string{model.ScopePerson, model.ScopeApprove})
 	browserAsk := testserver.OpenAskAs(t, handler, issue.Key, "session-asking", "Which transport?")
 	browserAnswer(t, handler, browserAsk, "alice", "Yes", nil)
+	if replace {
+		tokenMarks(t, handler, proxy.Token, "session-owner-proxy", browserAsk, apitest.AnswerEventIDsOf(t, database, browserAsk)[0], true)
+		browserAnswer(t, handler, browserAsk, "alice", "No", &doneRowOf(t, doneAnswers(t, handler, "alice"), browserAsk, "answer").Answer.At)
+	}
 	proxyAsk := testserver.OpenAskAs(t, handler, issue.Key, "session-asking", "Which region?")
 	apitest.HandAskOn(t, handler, proxyAsk, "bob", "alice")
 	if answered := apitest.AnswerAsToken(t, handler, proxyAsk, proxy.Token, "session-owner-proxy", map[string]any{
@@ -724,22 +752,43 @@ func TestTheAnswersReadRecordsTheRowsTheDoneViewDraws(t *testing.T) {
 	}, "alice"); replied.Code != http.StatusCreated {
 		t.Fatalf("alice replies: status=%d body=%s", replied.Code, replied.Body.String())
 	}
+	return handler, browserAsk, proxyAsk, replyAsk
+}
 
+func TestTheAnswersReadRecordsTheRowsTheDoneViewDraws(t *testing.T) {
+	t.Parallel()
+	t.Run("v1", func(t *testing.T) {
+		readDoneAnswersFixture(t, false)
+	})
+	t.Run("v2", func(t *testing.T) {
+		readDoneAnswersFixture(t, true)
+	})
+}
+
+func readDoneAnswersFixture(t *testing.T, v2Fixture bool) {
+	t.Helper()
+	handler, browserAsk, proxyAsk, replyAsk := recordDoneAnswers(t, v2Fixture)
+	browserAnswerCount := 1
+	if v2Fixture {
+		browserAnswerCount++
+	}
 	response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/me/answers", nil, "alice")
 	if response.Code != http.StatusOK {
 		t.Fatalf("read alice's answers: status=%d body=%s", response.Code, response.Body.String())
 	}
 	page := apitest.DecodeBody[donePage](t, response)
-	if len(page.Rows) != 3 {
-		t.Fatalf("alice's answers = %+v, want the reply, the owner proxy's answer and her own", page.Rows)
+	if want := browserAnswerCount + 2; len(page.Rows) != want {
+		t.Fatalf("alice's answers = %+v, want %d rows including her own %d answers", page.Rows, want, browserAnswerCount)
 	}
 	requireThroughToken(t, "the owner proxy's answer", doneRowOf(t, page, proxyAsk, "answer"), "session-owner-proxy", "owner-proxy",
 		[]string{model.ScopePerson, model.ScopeApprove})
 	if row := doneRowOf(t, page, proxyAsk, "answer"); row.EventID == nil || row.WaitingOnPerson == nil || *row.WaitingOnPerson != "bob" {
 		t.Fatalf("the owner proxy's answer = %+v, want its event_id and bob as the person its ask waits on", row)
 	}
-	if row := doneRowOf(t, page, browserAsk, "answer"); row.EventID == nil || row.ThroughToken != nil {
-		t.Fatalf("alice's own answer = %+v, want its event_id and no through_token", row)
+	if rows := doneRowsOf(page, browserAsk, "answer"); len(rows) != browserAnswerCount || slices.ContainsFunc(rows, func(row doneRow) bool {
+		return row.EventID == nil || row.ThroughToken != nil
+	}) {
+		t.Fatalf("alice's own answers = %+v, want %d, each with its event_id and no through_token", rows, browserAnswerCount)
 	}
 	doneRowOf(t, page, replyAsk, "reply")
 	v1 := recordedAnswersRead(t, response)
@@ -747,18 +796,29 @@ func TestTheAnswersReadRecordsTheRowsTheDoneViewDraws(t *testing.T) {
 		t.Fatalf("the recorded answers read names through_token %d times, want once, on the owner proxy's answer:\n%s",
 			strings.Count(string(v1), `"through_token"`), v1)
 	}
+	if !v2Fixture {
+		requireRecordedAnswersRead(t, myAnswersHeadFixture, v1)
+		return
+	}
 
 	v2Response := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/me/answers", nil, "alice")
 	if v2Response.Code != http.StatusOK {
 		t.Fatalf("read alice's answers on /api/v2: status=%d body=%s", v2Response.Code, v2Response.Body.String())
 	}
 	v2 := recordedAnswersRead(t, v2Response)
-	if strings.Count(string(v2), `"ask_id"`) != 3 {
-		t.Fatalf("the recorded /api/v2 answers read holds %d items, want the three /api/v1 lists:\n%s",
+	if answers, replies := strings.Count(string(v2), `"kind": "answer"`), strings.Count(string(v2), `"kind": "reply"`); answers != 3 || replies != 1 {
+		t.Fatalf("the recorded /api/v2 answers read holds %d answers and %d replies, want the owner proxy's answer, alice's own two and her reply:\n%s",
+			answers, replies, v2)
+	}
+	if strings.Count(string(v2), `"ask_id"`) != 4 {
+		t.Fatalf("the recorded /api/v2 answers read holds %d items, want the four /api/v1 lists:\n%s",
 			strings.Count(string(v2), `"ask_id"`), v2)
 	}
+	if strings.Count(string(v2), `"agreement": {`) != 1 {
+		t.Fatalf("the recorded /api/v2 answers read holds %d marks, want the one the owner proxy made on alice's first answer:\n%s",
+			strings.Count(string(v2), `"agreement": {`), v2)
+	}
 
-	requireRecordedAnswersRead(t, myAnswersHeadFixture, v1)
 	requireRecordedAnswersRead(t, myAnswersHeadV2Fixture, v2)
 }
 
@@ -791,7 +851,7 @@ func requireRecordedAnswersRead(t *testing.T, path string, got []byte) {
 		t.Logf("wrote %s", path)
 		return
 	}
-	const rewrite = "go test ./internal/dispatch/api -run '^TestTheAnswersReadRecordsTheRowsTheDoneViewDraws$' -update"
+	const rewrite = "go test -tags testhooks ./internal/dispatch/api/tests/asks -run '^TestTheAnswersReadRecordsTheRowsTheDoneViewDraws$' -update"
 	want, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatalf("read %s (%s writes it): %v", path, rewrite, err)

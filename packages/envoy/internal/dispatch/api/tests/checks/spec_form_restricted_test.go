@@ -27,7 +27,7 @@ func TestARestrictedMembersSpecFormNamesNoUninvitedPerson(t *testing.T) {
 		t.Fatalf("upload document: %d %s", created.Code, created.Body.String())
 	}
 	id := apitest.DecodeBody[documents.ArtifactUploadResponseForTest](t, created).Artifact.ID
-	path := "/api/v1/artifacts/" + id + "/spec-form?version=1"
+	path := "/api/v2/artifacts/" + id + "/spec-form?version=1"
 	check := func(login string, want []string) {
 		t.Helper()
 		read := f.Send(t, http.MethodGet, path, nil, login)
@@ -72,7 +72,7 @@ func TestARestrictedMembersSpecFormDoesNotRecognizeHiddenProjectKeys(t *testing.
 		{apitest.AccessOwner, []string{"hidden", "visible"}},
 		{apitest.AccessRestricted, []string{"visible"}},
 	} {
-		read := f.Send(t, http.MethodGet, "/api/v1/artifacts/"+id+"/spec-form?version=1", nil, tc.login)
+		read := f.Send(t, http.MethodGet, "/api/v2/artifacts/"+id+"/spec-form?version=1", nil, tc.login)
 		apitest.NamedPersonStatus(t, "read reference findings", read, http.StatusOK)
 		var got []string
 		for _, finding := range apitest.DecodeBody[documents.SpecFormReadForTest](t, read).Findings {

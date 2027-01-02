@@ -20,7 +20,7 @@ const server = Bun.serve({
       Buffer.from(dpop.split(".")[1] ?? "e30", "base64url").toString("utf8")
     );
     heard.push({ path: url.pathname, htu: String(claims.htu) });
-    if (url.pathname === "/api/v1/whoami") return Response.json(WHOAMI_NO_CUT);
+    if (url.pathname === "/api/v2/me") return Response.json(WHOAMI_NO_CUT);
     if (url.pathname === "/api/v2/projects") {
       return Response.json(
         pageOf([{ key: "CORE", name: "Core", created_at: "2026-09-01T00:00:00Z" }], url)

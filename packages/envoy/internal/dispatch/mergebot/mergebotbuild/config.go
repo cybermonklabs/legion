@@ -22,33 +22,37 @@ import (
 // Config is the build-service tester's settings file, which the deployment writes and
 // DISPATCH_MERGE_BOT_BUILD_TESTER_FILE names. Every name of the build service comes from it.
 // Workers holds each worker cluster where the Job templates place Dispatch's Jobs, by its name
-// as the manager's Workloads give it.
+// as the manager's Workloads give it. RemoteCAFile names the file of the build service's
+// certificate authority, whose PEM text each Job's command carries.
 type Config struct {
-	Namespace             string                        `json:"namespace"`
-	TokenLabel            string                        `json:"token_label"`
-	Bucket                string                        `json:"bucket"`
-	Prefix                string                        `json:"prefix"`
-	Parts                 int                           `json:"parts"`
-	AdmitLimit            string                        `json:"admit_limit"`
-	EndGrace              string                        `json:"end_grace"`
-	Deadline              string                        `json:"deadline"`
-	MaxObjectBytes        int64                         `json:"max_object_bytes"`
-	MaxRunBytes           int64                         `json:"max_run_bytes"`
-	NativePlatform        string                        `json:"native_platform"`
-	ArmPlatform           string                        `json:"arm_platform"`
-	BazelOptions          []string                      `json:"bazel_options"`
-	RemoteCache           string                        `json:"remote_cache"`
-	CacheCredentialHelper string                        `json:"cache_credential_helper"`
-	LegacyCacheKeyRef     string                        `json:"cache_key_ref"`
-	WriterPin             map[string]mergebot.WriterPin `json:"writer_pin"`
-	NativeJobFile         string                        `json:"native_job_file"`
-	ArmJobFile            string                        `json:"arm_job_file"`
-	KataJobFile           string                        `json:"kata_job_file"`
-	Manager               EndpointFile                  `json:"manager"`
-	Workers               map[string]EndpointFile       `json:"workers"`
-	LegacyKataWorker      json.RawMessage               `json:"kata_worker"`
-	GoogleServiceAccount  string                        `json:"google_service_account"`
-	WorkloadAPIVersion    string                        `json:"workload_api_version"`
+	Namespace            string                        `json:"namespace"`
+	TokenLabel           string                        `json:"token_label"`
+	Bucket               string                        `json:"bucket"`
+	Prefix               string                        `json:"prefix"`
+	Parts                int                           `json:"parts"`
+	AdmitLimit           string                        `json:"admit_limit"`
+	EndGrace             string                        `json:"end_grace"`
+	Deadline             string                        `json:"deadline"`
+	MaxObjectBytes       int64                         `json:"max_object_bytes"`
+	MaxRunBytes          int64                         `json:"max_run_bytes"`
+	NativePlatform       string                        `json:"native_platform"`
+	ArmPlatform          string                        `json:"arm_platform"`
+	BazelOptions         []string                      `json:"bazel_options"`
+	RemoteExecutor       string                        `json:"remote_executor"`
+	RemoteInstanceName   string                        `json:"remote_instance_name"`
+	RemoteAudience       string                        `json:"remote_audience"`
+	RemoteCAFile         string                        `json:"remote_ca_file"`
+	RemoteExecImage      string                        `json:"remote_exec_image"`
+	MaxRunningParts      int                           `json:"max_running_parts"`
+	WriterPin            map[string]mergebot.WriterPin `json:"writer_pin"`
+	NativeJobFile        string                        `json:"native_job_file"`
+	ArmJobFile           string                        `json:"arm_job_file"`
+	KataJobFile          string                        `json:"kata_job_file"`
+	Manager              EndpointFile                  `json:"manager"`
+	Workers              map[string]EndpointFile       `json:"workers"`
+	LegacyKataWorker     json.RawMessage               `json:"kata_worker"`
+	GoogleServiceAccount string                        `json:"google_service_account"`
+	WorkloadAPIVersion   string                        `json:"workload_api_version"`
 }
 
 // EndpointFile is one cluster's API server and the file of its certificate authority.
@@ -80,13 +84,18 @@ func LoadConfig(path string) (Loaded, error) {
 	if err := dec.Decode(&c); err != nil {
 		return Loaded{}, fmt.Errorf("%s: %w", path, err)
 	}
-	if c.LegacyCacheKeyRef != "" && c.RemoteCache == "" {
-		return Loaded{}, fmt.Errorf("%s: cache_key_ref does not configure a cache: give remote_cache", path)
-	}
 	s := mergebot.BuildSettings{
 		Namespace: c.Namespace, TokenLabel: c.TokenLabel, Bucket: c.Bucket, Prefix: c.Prefix,
 		Parts: c.Parts, MaxObjectBytes: c.MaxObjectBytes, MaxRunBytes: c.MaxRunBytes, NativePlatform: c.NativePlatform, ArmPlatform: c.ArmPlatform,
-		BazelOptions: c.BazelOptions, RemoteCache: c.RemoteCache, CacheCredentialHelper: c.CacheCredentialHelper, WriterPin: c.WriterPin,
+		BazelOptions: c.BazelOptions, RemoteExecutor: c.RemoteExecutor, RemoteInstanceName: c.RemoteInstanceName,
+		RemoteAudience: c.RemoteAudience, RemoteExecImage: c.RemoteExecImage, MaxRunningParts: c.MaxRunningParts, WriterPin: c.WriterPin,
+	}
+	if c.RemoteCAFile != "" {
+		ca, err := os.ReadFile(c.RemoteCAFile)
+		if err != nil {
+			return Loaded{}, fmt.Errorf("%s: remote_ca_file: %w", path, err)
+		}
+		s.RemoteCA = string(ca)
 	}
 	for name, d := range map[string]struct {
 		text string
