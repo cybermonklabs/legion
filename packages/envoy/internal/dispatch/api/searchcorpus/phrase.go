@@ -26,7 +26,7 @@ import (
 // PhraseKey is the Key of the phrase corpus's template (PhraseFilled). It names the corpus's
 // sizes, so a change to them is a new template on every server, and a server restored from an
 // archive made before the change holds none of that name.
-const PhraseKey = "searchcorpus phrase: 100 fillers of 1,500 characters, 20 posts and 1 needle of 30,000, 1 in 4 edited before the cut, 2 edits after (v1)"
+const PhraseKey = "searchcorpus phrase: 200 fillers of 1,500 characters, 40 posts and 1 needle of 30,000, 1 in 4 edited before the cut, 3 edits after (v1)"
 
 // The phrase corpus's sizes (PhraseFull). A post's text holds the three words of PhraseWords:
 // apart in each of the chaff, together in the needle. A post edited before the cut
@@ -35,12 +35,12 @@ const PhraseKey = "searchcorpus phrase: 100 fillers of 1,500 characters, 20 post
 // version at the cut.
 // Each word-bearing version is long enough to store its search vector out of line.
 const (
-	PhraseChaff         = 20
+	PhraseChaff         = 40
 	PhraseNeedles       = 1
 	PhraseChars         = 30000
 	PhraseReplacedEvery = 4
-	PhraseEditsAfter    = 2
-	PhraseFiller        = 100
+	PhraseEditsAfter    = 3
+	PhraseFiller        = 200
 	PhraseFillerChars   = 1500
 	PhraseSeed          = 3786
 )
