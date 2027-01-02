@@ -175,7 +175,7 @@ func TestImportFence(t *testing.T) {
 	dir := writeProject(t, map[string]string{
 		"Cores/A.lean":        "",
 		"Cores/Workflow.lean": "",
-		"entries/step-x.json": stepEntry,
+		"entries/step-x.json": strings.Replace(stepEntry, `"archive": "Cores.A"`, `"archive": "Cores.A", "forbidden": ["Workflow"]`, 1),
 	})
 	source := filepath.Join(dir, "Cores", "A.lean")
 	if err := os.WriteFile(source, []byte("/- header -/\nimport Cores.Workflow\n"), 0o644); err != nil {
@@ -192,6 +192,14 @@ func TestImportFence(t *testing.T) {
 	}
 	if _, err := readProject(dir); err != nil {
 		t.Fatalf("standalone project: %v", err)
+	}
+	own := writeProject(t, map[string]string{
+		"Cores/A.lean":        "import Cores.Workflow\n",
+		"Cores/Workflow.lean": "",
+		"entries/step-x.json": stepEntry,
+	})
+	if _, err := readProject(own); err != nil {
+		t.Fatalf("a project whose entry forbids no module: %v", err)
 	}
 }
 

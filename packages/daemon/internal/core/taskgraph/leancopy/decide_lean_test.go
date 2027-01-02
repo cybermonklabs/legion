@@ -199,17 +199,17 @@ func returnIssues(yield func([]taskgraph.Issue) bool) {
 	failed := taskgraph.FailureAttempt{Receipt: "finding", Decision: "fail", Failed: []string{"1"}}
 	named := taskgraph.FailureRound{ID: "round", Members: []string{"m"}, Failed: []string{"1"}, Reports: []string{"finding"}}
 	group := []taskgraph.Issue{running}
-	add := func(result, member taskgraph.FailureAttempt, round taskgraph.FailureRound) {
+	add := func(round taskgraph.FailureRound, attempts map[string]taskgraph.FailureAttempt) {
 		for _, failures := range []map[string][]string{nil, {"1": {"build"}}} {
 			issue := running
-			issue.FailureAttempts = map[string]taskgraph.FailureAttempt{"1": result, "m": member}
+			issue.FailureAttempts = attempts
 			issue.FailureRounds = []taskgraph.FailureRound{round}
 			issue.CIFailures = failures
 			group = append(group, issue)
 		}
 	}
 	for _, result := range everyFlag(taskgraph.FailureAttempt{}, taskgraph.FailureAttempt{Receipt: "result"}) {
-		add(result, failed, named)
+		add(named, map[string]taskgraph.FailureAttempt{"1": result, "m": failed})
 	}
 	if !yield(group) {
 		return
@@ -234,7 +234,10 @@ func returnIssues(yield func([]taskgraph.Issue) bool) {
 					for _, names := range [][]string{nil, {"1"}} {
 						for _, member := range []taskgraph.FailureAttempt{{}, {Excused: true}, {LeftHead: true}} {
 							member.Receipt, member.Decision, member.Selected, member.Failed = receipt, decision, next, names
-							add(stands, member, round)
+							add(round, map[string]taskgraph.FailureAttempt{"1": stands, "m": member})
+							if slices.Contains(round.Members, "next") {
+								add(round, map[string]taskgraph.FailureAttempt{"1": stands, "m": member, "next": failed})
+							}
 						}
 					}
 				}
@@ -273,6 +276,8 @@ func fill(v reflect.Value, draw func(n int) int) {
 			}
 			fill(v.Field(i), draw)
 		}
+	default:
+		panic(fmt.Sprintf("no value is drawn for Go type %s", v.Type()))
 	}
 }
 
@@ -350,7 +355,7 @@ func requireLean(tb testing.TB) {
 // Decide and its Lean copy give the same actions in the same order for the issues of smallIssues,
 // which hold each slot over the values that Decide tells apart, for those of returnIssues, which hold one
 // result that may go back over its own facts and those of a round that names it, and for drawn issues with
-// up to five of each list. Each planted change of Decide makes the two differ.
+// up to five of each list and up to six attempts. Each planted change of Decide makes the two differ.
 func TestDecideAgreesWithLean(t *testing.T) {
 	requireLean(t)
 	for name, issues := range map[string]iter.Seq[[]taskgraph.Issue]{

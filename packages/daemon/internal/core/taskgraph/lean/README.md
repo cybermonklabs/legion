@@ -23,8 +23,8 @@ The default selection is due when the issue is runnable and admitted, has no sel
 The failed work of a slot is due back when the slot has a key, the issue's own team run holds the slot, its work is not over, and the issue is runnable and admitted, or is closed and the slot is a retro or is marked to continue after the close.
 The attempt of the slot must also have a current result that is not delivered, that no merger holds, and whose inputs have not changed.
 The first round that names the attempt and is not superseded must have an id and give a reason: a finding against the attempt, or a failed CI check of it.
-Findings are a reason only when each member of the round is settled.
-A failed CI check waits for no member.
+Without a failed CI check, findings are a reason only when each member of the round is settled.
+With one, the findings that are there go back at once.
 `Returns` and `Settled` in `Props.lean` say this in full.
 
 - `actionsNameSlots`: each action is a default selection, a close request, or the launch, release or return of one of the issue's slots with that slot's attempt.
@@ -94,10 +94,10 @@ bazel test //packages/daemon/internal/core/taskgraph/lean:step_taskgraph_test
 
 The test builds each module, checks that each theorem rests only on Lean's three standard axioms, and compares `Decide` with the copy.
 The comparison covers each slot over the values that `Decide` tells apart, pairs of slots, up to two selected tasks, and one result that may go back over its own facts and those of a round that names it.
-It also covers 200,000 drawn issues with up to five of each list, and the checked-in fuzz corpus.
+It also covers 200,000 drawn issues with up to five of each list and up to six attempts, and the checked-in fuzz corpus.
 It plants three changes in the Go side and requires a difference for each.
 A change of the fields of the issue, or of what `Decide` answers for one of these issues, fails the test until the copy and its proofs follow.
-The test does not see a branch that only an issue with more than five slots, selected tasks, rounds or attempts reaches.
+The test does not see a branch that only an issue with more than five slots, selected tasks or rounds, or more than six attempts, reaches.
 
 The Bazel rules, the runner and the Go link are those of [every Lean copy](../../lean/README.md).
 After changing a Lean module's imports or the entry, regenerate `modules.bzl` from `packages/daemon`:

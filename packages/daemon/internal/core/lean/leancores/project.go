@@ -23,8 +23,9 @@ type entry struct {
 	ID    string `json:"id"`
 	Limit string `json:"limit"`
 	Lean  struct {
-		Modules []string `json:"modules"`
-		Archive string   `json:"archive"`
+		Modules   []string `json:"modules"`
+		Archive   string   `json:"archive"`
+		Forbidden []string `json:"forbidden"`
 	} `json:"lean"`
 	Go struct {
 		Packages []string `json:"packages"`
@@ -143,11 +144,12 @@ func limitSeconds(limit string) (int, error) {
 	return total, nil
 }
 
-func engineModule(module string) bool {
+func (p project) forbids(module string) bool {
 	namespace, _, _ := strings.Cut(strings.TrimPrefix(module, library+"."), ".")
-	switch namespace {
-	case "Acceptance", "Close", "Codec", "Core", "Daemon", "Tree", "Workflow":
-		return true
+	for _, e := range p.entries {
+		if slices.Contains(e.Lean.Forbidden, namespace) {
+			return true
+		}
 	}
 	return false
 }
@@ -176,9 +178,6 @@ func readProject(dir string) (project, error) {
 			root, _, _ := strings.Cut(imported, ".")
 			switch root {
 			case library:
-				if engineModule(imported) {
-					return fmt.Errorf("%s imports forbidden module %s", module, imported)
-				}
 				own = append(own, imported)
 			case "Init", "Lean", "Std":
 			default:
@@ -194,9 +193,6 @@ func readProject(dir string) (project, error) {
 	}
 	var problems []string
 	for module, imports := range p.modules {
-		if engineModule(module) {
-			problems = append(problems, fmt.Sprintf("forbidden engine module %s", module))
-		}
 		for _, imported := range imports {
 			if _, ok := p.modules[imported]; !ok {
 				problems = append(problems, fmt.Sprintf("%s imports %s, and %s holds no file of it", module, imported, library))
@@ -246,6 +242,16 @@ func readProject(dir string) (project, error) {
 		}
 		problems = append(problems, p.unbuilt(filepath.Base(file), e)...)
 		p.entries[e.ID] = e
+	}
+	for module, imports := range p.modules {
+		if p.forbids(module) {
+			problems = append(problems, fmt.Sprintf("forbidden module %s", module))
+		}
+		for _, imported := range imports {
+			if p.forbids(imported) {
+				problems = append(problems, fmt.Sprintf("%s imports forbidden module %s", module, imported))
+			}
+		}
 	}
 	if len(problems) == 0 {
 		problems = p.unreached()

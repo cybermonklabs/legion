@@ -46,8 +46,8 @@ abbrev Finds (i : Issue) (round : FailureRound) (id finding : String) : Prop :=
     (attemptOf i m).receipt = finding ∧ finding ∈ round.reports
 
 /-- The result of the attempt goes back to its agent: it stands, nothing holds it, and the first round
-that is not superseded and names it gives each finding and CI failure against it. Findings wait until
-every member is settled. A CI failure waits for none. -/
+that is not superseded and names it gives each finding and CI failure against it. Without a CI failure,
+the findings wait until every member is settled. With one, those that are there go back at once. -/
 structure Returns (i : Issue) (id : String) (r : Retry) : Prop where
   stands : (attemptOf i id).current = true ∧ (attemptOf i id).receipt ≠ ""
   free : (attemptOf i id).delivered = false ∧ (attemptOf i id).returnHeld = false ∧

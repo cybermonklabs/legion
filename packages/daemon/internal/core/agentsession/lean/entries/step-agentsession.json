@@ -23,7 +23,8 @@
       "Cores.AgentSession.Faults.RunInDoubt",
       "Cores.AgentSession.Wire"
     ],
-    "archive": "Cores.AgentSession.Link"
+    "archive": "Cores.AgentSession.Link",
+    "forbidden": ["Acceptance", "Close", "Codec", "Core", "Daemon", "Tree", "Workflow"]
   },
   "go": {
     "packages": ["./internal/core/agentsession/leancopy/..."],
