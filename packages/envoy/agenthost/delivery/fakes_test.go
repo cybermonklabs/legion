@@ -178,6 +178,16 @@ func (r *rig) start() *rig {
 	return r
 }
 
+func (r *rig) receive(f abi.Frame) {
+	r.t.Helper()
+	r.engine.Receive(f)
+}
+
+func (r *rig) registered(answer abi.Answer) {
+	r.t.Helper()
+	r.engine.Registered(answer)
+}
+
 func diskStore(t *testing.T, dir string) *records.Store {
 	t.Helper()
 	store, err := records.Open(dir, session)

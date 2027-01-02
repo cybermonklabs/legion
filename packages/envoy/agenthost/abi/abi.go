@@ -97,7 +97,18 @@ func (a *ReplyAddress) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-type Message agentsocket.Message
+// Message is one message for the host and one row of the session's inbox. Its JSON is that of
+// agentsocket.Message. Quiet marks a message that starts no turn of the agent: the host puts it into
+// the turn that runs, or else into the next one. Quiet is not in the JSON.
+type Message struct {
+	ID    string `json:"id"`
+	At    string `json:"at"`
+	From  string `json:"from"`
+	Topic string `json:"topic"`
+	Text  string `json:"text"`
+	State string `json:"state"`
+	Quiet bool   `json:"-"`
+}
 
 const (
 	Applied        = "applied"

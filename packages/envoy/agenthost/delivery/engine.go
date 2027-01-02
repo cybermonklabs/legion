@@ -244,7 +244,7 @@ func (e *Engine) take(d *frame, data []byte) []func() {
 	case env.SourceSession != "":
 		writer = "agent:" + env.SourceSession
 	}
-	message := abi.Message{ID: e.names.id(env, firstOf(env.EventID, d.key), e.cfg.Now()), Text: cardText(env, d.topic)}
+	message := abi.Message{ID: e.names.id(env, firstOf(env.EventID, d.key), e.cfg.Now()), Text: cardText(env, d.topic), Quiet: d.event.Type == "subscription.removed"}
 	return append(work, e.put(d, message, writer)...)
 }
 
@@ -609,7 +609,7 @@ func (e *Engine) tellGap(gap listenerwire.GapKey, named bool) []func() {
 	if len(e.follows) > 0 {
 		text += " This session follows: " + strings.Join(e.follows, ", ") + "."
 	}
-	message := abi.Message{ID: id, At: e.cfg.Now().UTC().Format(time.RFC3339), From: "envoy", Text: text, State: "waiting"}
+	message := abi.Message{ID: id, At: e.cfg.Now().UTC().Format(time.RFC3339), From: "envoy", Text: text, State: "waiting", Quiet: true}
 	ctx := e.ctx
 	return []func(){func() {
 		err := e.cfg.Sink.Deliver(ctx, message, func(evidence abi.Evidence) {
