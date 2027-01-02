@@ -75,7 +75,7 @@ func (s *Server) answerDeliveryRankIssueListV2(w http.ResponseWriter, r *http.Re
 
 func (s *Server) readDeliveryRankPage(ctx context.Context, tx pgx.Tx, read v2IssueListRead, candidates []v2IssueRouteCandidate, readable deliveryrank.Readable) (deliveryRankPage, error) {
 	page := deliveryRankPage{total: len(candidates)}
-	if page.total > deliveryrank.MaxCandidates {
+	if page.total > deliveryrank.MaxCandidates+1 {
 		return deliveryRankPage{}, apiform.CountExceeded(apicode.CapExceeded, "the list that sort=delivery_rank orders", page.total, deliveryrank.MaxCandidates)
 	}
 	loaded, readAt, err := apiissues.ReadDeliveryRank(ctx, tx, routeCandidateKeys(candidates), readable)

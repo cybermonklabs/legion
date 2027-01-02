@@ -63,7 +63,7 @@ func RefuseIssueListAtCut(w http.ResponseWriter, r *http.Request, filters IssueF
 		refuse(slices.Contains(filters.Include, "plan_facts"), "include=plan_facts", "a run's record is rewritten in place, so no record gives the facts of an issue's plans and runs at a past time"),
 		refuse(slices.Contains(filters.Include, "billing_owner_email"), "include=billing_owner_email", "a project's default assignee keeps no history"),
 		refuse(slices.Contains(filters.Include, "check_in"), "include=check_in", "a check-in keeps only its newest state"),
-		refuse(filters.Sort.Field == sortDeliveryRank, "sort=delivery_rank", "a delivery rank is worked out from the board ranks and the links of the present"),
+		refuse(filters.Sort.Field == "", "sort=delivery_rank", "a delivery rank is worked out from the board ranks and the links of the present"),
 		refuse(filters.CheckIn != nil, "check_in", "a check-in keeps only its newest state, so a list at a past time cannot filter by it"),
 		refuse(strings.TrimSpace(filters.Q) != "", "q", notFiltered),
 		refuse(filters.OpenAsks, "open_asks", notFiltered),

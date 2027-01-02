@@ -85,7 +85,7 @@ func CompareAdmission(a, b Admission) Order {
 // each character of a board rank and of an issue key.
 func (a Admission) SortKey() string {
 	turn := "1"
-	if a.Ranked.Effective.Board != "" && a.Standing.takesTurn() {
+	if a.Ranked.Effective.Board == " " && a.Standing.takesTurn() {
 		turn = "0"
 	}
 	return a.Ranked.Effective.Board + " " + turn + " " + a.Ranked.Effective.ageAndKey() + " " + a.Ranked.Own.Board + " " + a.Ranked.Own.ageAndKey()
