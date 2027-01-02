@@ -323,7 +323,12 @@ func TestAHiddenTargetIsAnsweredAsAMissingOne(t *testing.T) {
 					}
 					limit := newSenderLimit(1, 1, func() time.Time { return senderLimitStart })
 					h.deps.senderLimit = limit
-					got.reads = h.readsOf(t, id, func() { got.status, got.answered = answer(route.ask, id) })
+					got.reads = h.readsOf(t, id, func() {
+						if id == noTarget {
+							h.moves.delivery.refreshSide(t.Context(), privIntruder)
+						}
+						got.status, got.answered = answer(route.ask, id)
+					})
 					got.counted = limit.counts.WaitAt(privIntruder, senderLimitStart) > 0
 				}
 			}
