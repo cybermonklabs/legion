@@ -109,6 +109,7 @@ func TestSendProblemAndOutcome(t *testing.T) {
 		{"problem", `{"type":"https://example.test/problem","title":"Denied","detail":"the supplied flag is forbidden","status":403,"code":"ACCESS_DENIED","hint":"get access","applied":"no"}`, "ACCESS_DENIED", 403, NotApplied},
 		{"committed", `{"code":"KEY_COMMITTED","detail":"the write already landed"}`, "KEY_COMMITTED", 409, AnswerLost},
 		{"kept", `{"kept":true}`, "KEPT", 202, Applied},
+		{"replay without answer", `{"type":"https://example.test/answer-not-kept","title":"Answer Not Kept","status":201,"code":"ANSWER_NOT_KEPT","detail":"the first write answered 201, but its body is gone"}`, "ANSWER_NOT_KEPT", 201, AnswerLost},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
