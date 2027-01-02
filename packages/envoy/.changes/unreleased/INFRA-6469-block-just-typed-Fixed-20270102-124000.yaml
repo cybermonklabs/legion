@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  In Dispatch, the link Source document under a quote opens the quoted block also when a person quotes words just typed. Before, the page asked for the block once, before the server had stored it, and showed plain text in place of the link until the person loaded the page again.
+time: 2027-01-02T12:40:00.000000000Z
+custom:
+  Issue: INFRA-6469

@@ -577,6 +577,22 @@ function documentAddressReads(document: string): RefreshTarget {
   };
 }
 
+function missingBlocks(within: string): RefreshTarget {
+  return {
+    queryKey: ["references", "to"],
+    when: (_data, query) => {
+      const [, , reference, view] = query.queryKey;
+      return (
+        view === "node" &&
+        typeof reference === "string" &&
+        reference.startsWith(within) &&
+        reference.includes("#b-") &&
+        answeredNotFound(query)
+      );
+    },
+  };
+}
+
 const BLOCK_READS: ReadonlySet<unknown> = new Set(["coverage", "references", "results"]);
 
 /** The reads that can still show the blocks a document had before its newest text was indexed. An answer that was
@@ -1418,6 +1434,9 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
         (data as DocumentReferenceSummary | undefined)?.id === id,
     });
   }
+  if (event.type === "artifact.version") {
+    targets.push(missingBlocks(`dispatch://${event.project}/`));
+  }
   if (event.type === "artifact.removed" || event.type === "artifact.restored") {
     targets.push({ queryKey: ["subscribers", id] }, ...readsHoldingDocument(id));
     const { slug } = event.payload.artifact;
@@ -1607,7 +1626,9 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
   }
   if (event.type === "references.published") {
     const document = payloadString(event, "artifact_id");
-    return document === undefined ? [] : indexedDocumentTargets(document);
+    return document === undefined
+      ? []
+      : [...indexedDocumentTargets(document), missingBlocks("dispatch://")];
   }
   if (event.type === "check_in.reminded") {
     const { issue, thread_id: thread } = event.payload;
@@ -1802,7 +1823,7 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
         queryKey: ["comment"],
         when: (_data, query) => query.meta?.positionArtifactId === artifactId,
       });
-      targets.push({ queryKey: ["decisions", key] });
+      targets.push({ queryKey: ["decisions", key] }, missingBlocks(`${issueReference}/`));
     } else {
       targets.push(...referencePanel(issueReference));
     }
