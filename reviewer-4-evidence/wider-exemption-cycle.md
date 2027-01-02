@@ -1,0 +1,7 @@
+Status: withdrawn proposal; never pushed to the PR. Static finding on dispatch://INFRA-10507/comment/c11ee06c-8984-454e-8d8a-39127f87275c, recorded at dispatch://INFRA-10507/comment/a9b4d52f-25fe-4c56-87ce-f9ae21cab7f3. Builder reported 9 deadlocks in 2340 transactions; reviewer did not observe that run or establish the exact interleaving used. The current column-based exemption is a different design and needs its own review.
+
+The proposed wider lease exemption let old recovery update merge_window_post_attempts without the common journal lock while a newer late pool receipt updated check_run_post_attempts for the same ID. Interleave source tuple locks before AFTER mirrors: old recovery holds the old tuple; newer receipt holds the new tuple and advisory lock. Each mirror upsert needs the other's tuple. If the nested old mirror takes the advisory lock instead, it still cycles with the new writer waiting for the old tuple.
+
+The baseline legion-envoy-v102.0.0 (328134a6d8) updates one old row for both recovery and receipt, so those two writes serialize. Opposite source copies introduce the cycle. An old recovery chosen as the deadlock victim rolls back only its transaction, retains the lease session and can plan another failure because unread suppresses only success.
+
+Exact source anchors are in mirror-cycle-source.json. This historical proposal finding does not assert that the current trigger has the same fault.

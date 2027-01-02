@@ -1,0 +1,55 @@
+{
+  "issue": "INFRA-10507",
+  "task": "check-journal",
+  "pull_request": "https://github.com/cybermonklabs/legion/pull/20257",
+  "reviewed_head": "ed48b3d291cd446442bca16518c937e836cdbf44",
+  "reviewed_base": "f4b718303a0ec373d817dfc78b3c3356a7c39043",
+  "formal_review_submitted": false,
+  "formal_review_hold": "Architect requested combined repairs and main merge before verdict. No approval or handoff is claimed.",
+  "taken_findings": [
+    {
+      "subject": "App ID is not filled or a known value is replaced with zero",
+      "url": "https://github.com/cybermonklabs/legion/pull/20257#issuecomment-8299894792"
+    },
+    {
+      "subject": "One-second idle timeout permits duplicate failure during an earlier lost-success hold",
+      "url": "https://github.com/cybermonklabs/legion/pull/20257#issuecomment-8299925689"
+    }
+  ],
+  "withdrawn_proposals": [
+    {
+      "subject": "Proceed without journal lock after two-second wait",
+      "baseline_qualification": "The late-receipt same-row wait also occurs in legion-envoy-v102.0.0; that trace alone is not a regression."
+    },
+    {
+      "subject": "Exempt every write on the window-lease session",
+      "finding": "dispatch://INFRA-10507/comment/a9b4d52f-25fe-4c56-87ce-f9ae21cab7f3",
+      "builder_report": "9 deadlocks in 2340 transactions",
+      "qualification": "Reviewer did not observe that run or establish that it used the exact traced interleaving. Proposal was never pushed to the PR."
+    }
+  ],
+  "scratch_review": {
+    "head": "33e0c537aab09321cc485493713a0c81d89c8cc9",
+    "replacement_tests": "b2d21a6797887b9023d16a4992cce6be7d6a722e",
+    "status": "source review done at b2d21a67; builder took both findings at 2027-01-02T06:10Z; fixing commit and tests not yet verified; see scratch-findings.md; next repair branch scratch/INFRA-10507-journal-answer-2",
+    "findings_sent_to_builder": [
+      "Two store-test inserts omit required summary_sha256",
+      "App identity may be read twice; second unbudgeted failure can discard known identity"
+    ]
+  },
+  "evidence": {
+    "runtime_tests_by_reviewer": "none",
+    "final_head_tester_result": "not yet qualified",
+    "ci_read_at": "2027-01-02T05:26Z",
+    "ci": "failed at ed48b3d2 on stale web-test budget exception",
+    "ci_url": "https://github.com/cybermonklabs/legion/actions/runs/53253006148/job/164914388675",
+    "mergeability_read_at": "2027-01-02T05:26Z",
+    "mergeability": "conflicting at that read"
+  },
+  "older_build": {
+    "tag": "legion-envoy-v102.0.0",
+    "short_commit": "328134a6d8"
+  },
+  "artifact_status": "Evidence only; no repository behavior changed by this reviewer. Re-read current PR head, decisions and results before a verdict.",
+  "current_design": "dispatch://INFRA-10507/comment/20f155af-146d-44f1-a00e-1cf51945f5c4"
+}

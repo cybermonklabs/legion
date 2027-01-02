@@ -1,0 +1,14 @@
+{
+  "status": "withdrawn proposal only; not the current column-based exemption",
+  "proposal": "dispatch://INFRA-10507/comment/c11ee06c-8984-454e-8d8a-39127f87275c",
+  "finding": "dispatch://INFRA-10507/comment/a9b4d52f-25fe-4c56-87ce-f9ae21cab7f3",
+  "assessment": "static source trace; reviewer observed no runtime test",
+  "builder_report": "9 deadlocks in 2340 transactions; exact interleaving not independently confirmed",
+  "older_tag": "legion-envoy-v102.0.0",
+  "older_short_commit": "328134a6d8",
+  "old_recovery": "packages/envoy/internal/dispatch/mergewindow/evaluator_state.go:521-525 finds external_id;530-538 starts transaction and updates old attempt at536;545 stores verdict after success",
+  "old_error_path": "same evaluator_state.go:464-468 marks unread; packages/envoy/internal/dispatch/mergewindow/evaluator.go:1354-1359 calls planPosts;1289 skips only success;1195-1198 and1293-1297 schedule failure;1428 sends it",
+  "baseline": "same evaluator_state.go:329-334 receipt and536 recovery target one old row",
+  "mirror_at_ed48b3d2": "packages/envoy/internal/dispatch/store/migrations/20270101063133_check_run_journal_mirror.up.sql:151-160,173-183",
+  "lease_identity": "packages/envoy/internal/dispatch/store/advisorystore/rows.go:156,243 in older tag"
+}

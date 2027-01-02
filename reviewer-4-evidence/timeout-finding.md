@@ -1,0 +1,7 @@
+Status: taken at ed48b3d2; repair reviewed at scratch b2d21a67; see scratch-findings.md; next fixing commit and tests not yet verified.
+
+The one-second idle-transaction timeout can roll back an acknowledged failure while an earlier success remains held. A success answers 502 and holds its head for fifteen seconds. Before that hold ends, facts change and GitHub accepts failure F. If the writer pauses for 1.3 seconds between the verdict upsert and the attempt update, or before commit, the new timeout ends the session and rolls back F's confirmation. The next pass must run before the earlier hold expires. Recovery adopts F unconfirmed because that success is held, and the failure-posting path can create F again.
+
+A lost confirmation could already cause this recovery behavior. The change lowers the pause that triggers it from fifteen seconds to one; the older idle timeout would also outlast the fifteen-second success hold. The accepted timeout change and c-values-kept still require no second check run caused by the move. References: evaluator_state.go:330–353,395–405,535–568; post_plan.go:190–198; publication_observation_test.go:673–689; publication_adoption_test.go:15–21, all under packages/envoy/internal/dispatch/mergewindow at ed48b3d2.
+
+The fix must retain protection against a late success overtaking a failure and cover permitted older builds. The current scratch design exempts verdict writes and updates of unresolved alone from the new lock/timeout, while serializing other direct attempt writes.
