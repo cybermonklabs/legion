@@ -379,7 +379,7 @@ class RequiredTest(RequiredFixture):
     def test_a_live_test_or_its_selection_selects_the_proof_selection_check(self):
         inputs = runpy.run_path(str(SCRIPT))['changed_inputs']
         cases = (
-            ('packages/daemon/internal/daemon/child_adoption_live_test.go', True),
+            ('packages/daemon/internal/daemon/parent_waits_live_test.go', True),
             ('packages/daemon/internal/daemon/test_parts.bzl', True),
             ('packages/daemon/internal/daemon/BUILD.bazel', True),
             ('packages/daemon/internal/runtime/tmux/shared_review_live_test.go', True),

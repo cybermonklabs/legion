@@ -1,4 +1,3 @@
-import { Database } from "bun:sqlite"
 import { expect, test } from "bun:test"
 import { createHash } from "node:crypto"
 import {
@@ -20,7 +19,6 @@ import { codexHostRecordsFile, createCodexHostRecords } from "../src/codex/codex
 import { codexInboxDirectory, inboxContext } from "../src/codex/codex-inbox"
 import { takeOverCodexRecords } from "../src/codex/codex-record-takeover"
 import { hostFileSteps } from "../src/host-file-records"
-import { codexPhaseNewsDirectory, prepareManagedCodexHandoff } from "../src/legion/codex-phase-news"
 import { replayStateFile, writeReplayState } from "../src/replay-state"
 import { recordTakenMessage, takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
 import { userTurnStateFile } from "../src/user-turn-state"
@@ -149,56 +147,6 @@ test("a legacy reader without an attempt index cannot give one take to every rec
   } finally {
     await records.close()
   }
-})
-
-test("a confirmed old managed handoff with its own event does not trap a Retry after 72 hours", async () => {
-  const run = open(THREAD, { managed: true })
-  const journal = run.rollout({ made: 1 })
-  const at = Date.now() - 73 * HOUR
-  attempts(run.state, [1])
-  await mark(run.state, at)
-  const original = run.person(MESSAGE, WORDS)
-  run.dispatch.storesAccepted(original.payload)
-  run.dispatch.oncePerMessage = true
-  const item = {
-    content: WORDS,
-    dispatchMessageId: MESSAGE,
-    dispatchAttempt: 1,
-    eventId: `event-${MESSAGE}`,
-  }
-  journal.append({ ...hookContextRow(inboxContext([item])), at }, turnStarted)
-  const env = { ...run.managedRole(journal), ...run.nativeQueue() }
-  const source = {
-    home: run.home,
-    sessionID: THREAD,
-    claimToken: "managed-codex-role",
-    generation: 1,
-    retryLockedUntil: new AbortController().signal,
-  }
-  await prepareManagedCodexHandoff(source, codexInboxDirectory(run.state, THREAD), "1.json", item)
-  const database = new Database(
-    join(codexPhaseNewsDirectory(run.home, THREAD), "phase-inputs.sqlite"),
-  )
-  try {
-    database.run("ALTER TABLE managed_handoff DROP COLUMN attempt")
-    database.run("UPDATE phase_input SET host_confirmed=1, settled=1")
-  } finally {
-    database.close()
-  }
-  await run.start(journal, { env })
-  const retry = run.person(MESSAGE, WORDS, { attempt: 2 })
-  const sent = run.send(retry)
-  const card = await run.nextNativeRun()
-  expect(card.message).toContain("envoy:\n")
-  expect(card.message).toContain(WORDS)
-  journal.append(...inputRows(card.message, card.clientId))
-  await run.until("the retry's card to answer its frame", () => sent.answers().includes("done"))
-  expect(run.dispatch.accepts).toEqual([])
-  expect(await run.relay(retry)).toBe("done")
-  await run.kill()
-  await run.start(journal, { env })
-  expect(await run.relay(retry)).toBe("done")
-  expect(run.waiting()).toBe(0)
 })
 
 test("a Retry hidden by an imported line without a take mark tells its sender once across restarts", async () => {

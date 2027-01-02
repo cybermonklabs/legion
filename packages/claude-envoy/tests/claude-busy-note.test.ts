@@ -472,8 +472,6 @@ function busyProcess(at: Conversation, options: ProcessOptions = {}) {
       })
       session.observe({ kind: "turn-start", turnId: TURN })
       const stopping = createClaudeStop({
-        inboxSocket: undefined,
-        stopSocket: undefined,
         tmux: {
           mod: session,
           pane: {

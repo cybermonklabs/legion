@@ -430,14 +430,6 @@ func (g *liveGitHub) write(w http.ResponseWriter, value any) {
 	}
 }
 
-func firstLine(task string) string {
-	line, _, _ := strings.Cut(task, "\n")
-	if len(line) > 120 {
-		line = line[:120] + "…"
-	}
-	return line
-}
-
 func liveBatchQuery(req *http.Request) ([]int, bool) {
 	var sent struct {
 		Query string `json:"query"`

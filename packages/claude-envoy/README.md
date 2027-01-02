@@ -4,8 +4,7 @@ Claude Code plugin for Legion's Envoy subsystem. One MCP stdio server consumes E
 and puts them into the current Claude Code session's own conversation, and takes a person's
 message from Dispatch's Agents page as that person's own turn.
 
-Legion loads each built-in role's plugins under `legion/roles/<role>/`.
-Every role and ordinary install with Dispatch gets the dispatch-first startup text.
+An install with Dispatch gets the dispatch-first startup text.
 
 ## Architecture
 
@@ -102,9 +101,8 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   write them. A prompt delivery that returns no row is not evidence by itself.
   Each confirmed terminal row also writes a marker, so the rows list's size bound loses no take.
   On restoration the server also copies retained legacy row ids into markers.
-  The pane writes a take after the bridge reports that Claude Code took the step.
   The card of each Dispatch delivery, a comment that mentions the session included, counts after
-  the mod confirms its row or taken prompt, or the pane confirms its step.
+  the mod confirms its row or taken prompt.
   In Codex, takes come from the session's host-record file,
   `PLUGIN_DATA/codex-host-records/<session>.jsonl`, and from the markers of an earlier release.
   A BTW counts only after its side answer is posted, not after a failed question's error reply.
@@ -139,8 +137,7 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   Envoy's notification stream and relays on `notifications.envoy.deliver.<session_id>`, which
   the server subscribes before it registers: the session's own subject, the stored copies of role
   messages to a role it holds, and every followed topic, in stream order. The
-  server answers each frame `received` as it decodes and `done` once the session has it: in a Legion
-  pane once the bridge reports that Claude Code took the delivery, and in a terminal session once
+  server answers each frame `received` as it decodes and `done` once the session has it: once
   the message is in a request of the model, or in the conversation that Claude Code stored (below,
   "How a message reaches the model"): the prompt of a turn that an idle session starts
   (`$.prompt.submit`), a person's message that entered the running turn, or a row
@@ -221,9 +218,8 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
 - The server registers the session as self-subscribed with what it can take now
   (`sessionCapabilities` in `src/envoy-channel-server.ts`), read again at every registration. A
   terminal session reaches the model only through its mod (`hooks/mod.ts`, `src/mod-session.ts`),
-  so it advertises nothing until the mod connects and `aside`, `btw` and `steer` once it has; a
-  Legion pane, whose deliveries go to the bridge's inbox (below), advertises `aside` and `steer`
-  from the start and gains `btw` with the mod. It registers again as soon as the link hears from
+  so it advertises nothing until the mod connects and `aside`, `btw` and `steer` once it has.
+  It registers again as soon as the link hears from
   the mod - its hello, or its first poll, since a mod says hello once per Claude Code process -
   so Dispatch learns what the session takes without waiting for a heartbeat. With no capability
   the listener refuses every targeted delivery (`session … does not advertise aside`) and
@@ -267,7 +263,7 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   that id registered, and this process ends the registration that is left under it. Where another
   terminal has resumed that session, the role stays there, and this session loses it as it would to
   any other. Every claim
-  that lands, the tool's, a restore's, a heartbeat's or a Legion pane's, writes each warning the
+  that lands, the tool's, a restore's or a heartbeat's, writes each warning the
   listener answers it with to stderr, naming the role and the session, such as that it handed over
   no message of the replaced session and why; `envoy_role_set` also returns them beside the
   interest row, as `warnings`. Every healthy
@@ -290,10 +286,9 @@ Every role and ordinary install with Dispatch gets the dispatch-first startup te
   yet waits in `${CLAUDE_PLUGIN_DATA}/roles/<session-id>.left.json`, and each heartbeat and the next
   process of the session try again. A role whose request got no answer waits there too, and is given
   back for five minutes, in case the listener granted it. Roles asked for at once are taken one after
-  the other. If the session id changes or Legion gives a role before the answer comes, or the new
+  the other. If the session id changes before the answer comes, or the new
   role cannot be saved, `envoy_role_set` fails, the session keeps the role it has, and this process
-  gives the new one back. In an agent to which Legion gave a role, `envoy_role_set` refuses another
-  one and sends nothing.
+  gives the new one back.
 - The SessionStart hook writes `<session-id>.envoy-sources.ndjson` beside the session's transcript in
   `~/.claude/projects/<project>/`, and the Codex hook writes the same file beside a rollout. It holds
   session ids alone, one JSON object per line for each start that says something new: which Envoy
@@ -421,10 +416,7 @@ leave open each due ask (`@legion/envoy-client/stale-asks`).
   another full span has passed.
 - **When the hook stays quiet:** it exits 0 with empty stdout and skips Dispatch resolution, `!`
   token commands, and HTTP whenever `stop_hook_active` is `true` (so a continued turn never loops),
-  whenever `ENVOY_STALE_ASK_HOURS` is `0`, and whenever the session's state directory holds the
-  `update-answered` marker that a Claude Code Legion pane writes after its `legion` tool's
-  `ready_for_update` answers (`src/update-answered-marker.ts`, cleared at the next
-  `UserPromptSubmit` before the claim gate). Dispatch outages and read timeouts (`3 s`) print one
+  and whenever `ENVOY_STALE_ASK_HOURS` is `0`. Dispatch outages and read timeouts (`3 s`) print one
   `envoy:` line to stderr and exit 0 with empty stdout; a pending secrets-broker credential trade
   with no device-login lock held is cut once output drains (`endOnceWritten`), so the hook never
   stalls past its 20 s timeout.
@@ -684,8 +676,6 @@ its log names the file.
   because it reads the calling session's local identity. Direct messages remain writes.
   [Envoy tool approvals](codex/README.md#envoy-tool-approvals) explains how to allow them for
   selected sessions and what a refusal under `approval_policy = "never"` means.
-  A Legion worker has nobody to ask, so the configuration Legion writes for it approves the Envoy
-  tools its role uses.
   The `dispatch` command itself takes host
   `codex` from `CODEX_THREAD_ID`, for a shell that can reach Dispatch.
   Since the tool runs outside the sandbox with no approval, it runs only the subcommands that
@@ -756,7 +746,7 @@ Each file installs the plugin into its own Codex home so terminal and `exec` cas
 In CI, `bun_test_alone` declares the `codex` tool (`bazel/tools/defs.bzl`) and sets `LEGION_TEST_CODEX` to its verified executable.
 The root `.codex-pin` holds the version and the `linux-arm64` integrity. `bazel/tools/tools.MODULE.bazel` holds the `linux-x64` integrity keyed by version.
 Bazel and the worker image both use those pinned npm `dist.integrity` values.
-`bun_test_codex` also supplies `LEGION_TEST_CODEX` to the role server test for parent approval and delegated caller refusal.
+`bun_test_codex` also supplies `LEGION_TEST_CODEX` to `tests/codex-native-hook-completion.test.ts`.
 The tool controls `//bazel/tools:tool_codex_test` and `//bazel/tools:tool_codex_x86_64_test` use the same variable.
 Without `LEGION_TEST_CODEX`, the two real plugin test files fail on GitHub Actions and skip in a local run.
 Their reference cases also need a NATS server: the one at `LEGION_TEST_NATS_URL`, or, with that variable unset, a test-owned server they start with Docker.
@@ -996,58 +986,7 @@ With Dispatch configured, the `dispatch-first` hook puts its routing text into e
 The `hooks/hooks.json` bullet of "Architecture" describes the events.
 
 The other root skills stay out of this plugin because they belong to Legion's roles (`packages/pi-shared/src/role-skills.json` names each role's).
-A phase worker on Claude Code loads this plugin alongside its role's generated plugins under `legion/` (below).
 Link another root skill here only when a standalone Claude Code session needs it.
-
-## Legion phase workers
-
-A Legion daemon can run a phase worker (planner, implementer, tester, reviewer or merger) on
-Claude Code when `legion.yaml` sets `worker_backends: {<role>: claude}`,
-under either runtime. The daemon launches
-`legion claude-bridge -- claude -p …` with this package and, as plugin directories, the
-role's three generated plugins under `legion/roles/<role>/`, and a per-claim
-`CLAUDE_CONFIG_DIR`. In that pane the MCP server:
-
-- registers the session with the daemon once its transcript exists, reports ready and claims the
-  issue's Envoy role at the first turn or its configured bound (`src/legion-claim.ts`, over the
-  claim boot `@sjawhar/pi-legion` shares); with `ENVOY_LAUNCHER_SOCKET`, registers without a
-  transcript path and reports ready before the first message, while keeping the role claim's wait;
-- serves the `legion` tool: `read_record`, `handoff_complete` and `request_backward_move`, the
-  phase ops `@sjawhar/pi-legion`'s tool serves, on the same schema and executor
-  (`src/legion-tool.ts`);
-- hands each Envoy delivery to the bridge's socket (`LEGION_CLAUDE_INBOX`), which sends it to
-  Claude Code as a user turn (`src/legion-inbox.ts`): the bridge
-  starts a turn with it when Claude Code is idle, and sends it as the next user message of the
-  running turn otherwise. So the session advertises `steer` (Dispatch's Send) beside `aside`, and
-  the bridge handles both alike. The bridge runs Claude Code with `--replay-user-messages` and
-  answers a delivery only once Claude Code re-emits it as the user message it took, or with an
-  error once Claude Code ended a step without taking it or exited; a relayed frame is `done` on
-  that answer.
-
-`legion/` is generated by `scripts/build.ts`. Every role loads three plugins at
-`legion/roles/<role>/<plugin>`, which together hold the skills of that role's row of the role
-skill table (`packages/pi-shared/src/role-skills.json`) and nothing of another row. `legion` holds
-Legion's own skills from the repository's `skills/`, `@sjawhar/pi-legion`'s task agents
-(`packages/pi-legion/agents/`) in Claude Code's
-agent format and the phase reminder's hooks (`legion/roles/<role>/legion/hooks/hooks.json`).
-`legion/roles/<role>/agents` holds the same task agents once more, for a Claude Code that loads none of these
-plugins: a `skills:` line there names the role's skills without a prefix.
-Claude Code loads no skill into an agent if only a person may start that skill. For such a skill, both
-copies hold the skill's whole text in place of its name.
-`superpowers` and `compound-engineering` each hold the row's skills of that community package,
-copied whole from the release this package pins in its `devDependencies`, with its LICENSE, under
-the plugin name the package gives itself: a community skill calls its siblings by that name
-(`superpowers:writing-plans`), and Claude Code names a plugin's skill `<plugin>:<skill>`. No other
-file of a community package is copied, so neither its start hook nor its commands reach a role.
-Every copied file is 0644 but the scripts a skill runs by their path rather than through an
-interpreter (`SKILL_EXECUTABLES` in `scripts/build.ts`), which stay executable. A skill the role
-prompts load whose release keeps it for a person's command (`MODEL_INVOKED` in
-`@legion/pi-shared/role-skills`, the policy pi-legion applies too: compound-engineering's
-`ce-dogfood`) loses its `disable-model-invocation` line, which Claude Code's `Skill` tool would
-otherwise take to refuse it to the role.
-Each role loads its own row.
-The release builds `legion/` with the bundle and packs it into the published package.
-A standalone Claude Code session does not load it.
 
 ## The bundle
 
@@ -1068,8 +1007,8 @@ so the MCP server reports `package.json`'s version, which
 every third-party package they inline, written from Bun's metafile by
 `scripts/third-party-notices.ts` at the repository root.
 
-- The published tarball carries the bundles and `legion/`; nothing commits them, and `.gitignore`
-  names both. `release.yaml` first tags the release `claude-envoy-v<version>`, when a commit since
+- The published tarball carries the bundles; nothing commits them, and `.gitignore`
+  names `dist/`. `release.yaml` first tags the release `claude-envoy-v<version>`, when a commit since
   the newest release touches one of the `claude_envoy` paths in `.github/release-version-args.json`;
   commits outside them release nothing and leave the newest release standing. A run that finds an
   unfinished run of a newer push releases nothing and leaves its commits to that run. Then
@@ -1081,25 +1020,25 @@ every third-party package they inline, written from Bun's metafile by
   as the build beside them, so a change that makes one of them name a new or renamed bundle ships
   with that bundle in one release.
   `scripts/build.ts` takes its one mode and refuses a run that names none (exit 2); it never
-  writes the package's own `dist/` or `legion/`. `--out <dir>` makes a new
+  writes the package's own `dist/`. `--out <dir>` makes a new
   or empty directory outside the repository a runnable copy of the plugin built from the tree (its
   manifests, `.mcp.json`, `bin/`, `hooks/`, `package.json` and skills, the skill links
-  dereferenced and the front-matter skills copied, with a fresh `dist/` and `legion/`), which is
+  dereferenced and the front-matter skills copied, with a fresh `dist/`), which is
   how to run an unmerged tree.
   `--out` accepts a read-only source `package.json`.
 - `bun run verify-build <tar>` (`scripts/verify-build.sh`) is that job's build step: it builds
   the plugin twice into a scratch directory outside the repository and says so when the two builds
-  differ, packs the two directories into `<tar>`, which must be outside the repository, and runs
+  differ, packs `dist/` into `<tar>`, which must be outside the repository, and runs
   `release-push.sh check-built` over it, the member checks a build must pass before the job
   extracts it into the checkout it packs. It writes no file of the checkout, so running it on a
   pull request's tree changes
-  nothing jj records; nothing a person runs locally writes `dist/` or `legion/`.
+  nothing jj records; nothing a person runs locally writes `dist/`.
   Pull-request CI runs `//packages/claude-envoy:verify_build`. The release job extracts the
-  checked tar with `release-push.sh extract-built`. This means a skill
-  file that is executable but no script a skill runs by its path, a symlink or a file named with a
+  checked tar with `release-push.sh extract-built`. This means a built
+  file that is executable, a symlink or a file named with a
   space, or a bundle `BUNDLE_ENTRYPOINTS` no longer names, fails there instead of failing every
   release on main. The `//packages/claude-envoy:pack` target checks that the Claude Code tarball
-  carries the build and daemon API version and that the Codex tarball carries its skills.
+  carries the build and that the Codex tarball carries its skills.
 - The build is `Bun.build`, target `bun`, `minify: false`, no sourcemap, notices included. Minification is off entirely, not case by case: the partial-disable form (`{whitespace: false, identifiers: false, syntax: false}`) still routes through Bun 1.3.14's minifying code-generation path, which picks a non-deterministic CJS/ESM interop check on repeated builds of this exact module graph — on top of the syntax minifier's own separate bug, truncating constant-folded multi-operand string concatenation in CI builds, that made the partial form necessary before this. A plain `false` bypasses that whole path; whitespace and identifiers stay readable as a side effect, so independent changes still merge at line level.
 - The build runs only on the Bun version pinned in the repo-root `.bun-version`, because
   the bundler's own output depends on the exact Bun build, not only the declared version. Two
@@ -1191,16 +1130,11 @@ and submit prompts as the person. The server also refuses a directory that is an
 open to anyone else, rather than binding in it, and a session whose environment names no base of
 its own gets no link at all, with the reason on stderr. The name is the session id's hash
 because the whole path has 100 bytes to fit in (Claude Code's bound on `HttpInit.socketPath`):
-a macOS `/Users/<name>/.claude` comes to 62 bytes and a Legion pod's `CLAUDE_CONFIG_DIR` to 78,
-where the id spelled out passed 100 on a macOS temp directory. In a Legion issue pod the base is
-the first of the three: the runtime tells a role on Claude Code
-`XDG_RUNTIME_DIR=/var/run/legion/state/claude-run`, a directory of the role's own off the issue
-volume, whose 9p reports two links for every socket where Claude Code binds one and holds to one.
+a macOS `/Users/<name>/.claude` comes to 62 bytes,
+where the id spelled out passed 100 on a macOS temp directory.
 A base whose path passes that bound
 is passed over for the next, and the server says on stderr which path it passed over and where
-the socket is: a Legion pane under tmux, whose `CLAUDE_CONFIG_DIR` is
-`<state_dir>/claude/<claim token>`, passes the bound once the state directory and the claim token
-together are longer than 54 bytes, and its socket goes under its home's `.claude`. A session
+the socket is. A session
 whose every base passes the bound gets no link, with the reason on stderr, never a base other
 users share. One link serves one mod: the first mod instance to name itself holds it, and a
 second Claude Code process on the same session id is refused, so a server shows its messages in one
@@ -1414,13 +1348,12 @@ alone. A card of another agent's message is a row on every version, under Claude
 A `/` message runs as the command it is and its output is the reply on Dispatch; `/model` and `/effort` set what they
 name; a BTW is answered off to the side and adds nothing to the conversation. When Dispatch
 stored no try of such an answer or outcome in a direct post, the session
-gets a row with its text and the command that sends it again, and the row starts no turn. A Legion pane
-gets it as a queued card instead, which starts a turn in an idle session. For a
+gets a row with its text and the command that sends it again, and the row starts no turn. For a
 message on an issue only the log says so. Every other frame
 arrives as the rendered card that names its sender. A person's Send that arrives as a card, its
 Dispatch attempt already spent (the copy Envoy sends again after the session's relay closed), names
 its Dispatch message from the card's delivery, never from its words: the mod stamps that id on the
-card's row, or the pane's inbox keeps it beside the card it wrote, and the live view draws that row
+card's row, and the live view draws that row
 as the person's own, in the words the card delivered, so the Agents page places the stored message
 where the session took it.
 
@@ -1635,8 +1568,6 @@ Dispatch off, or under the QA override `ENVOY_SESSION_ID`.
 
 `claude -p` can run a session with this plugin, but it disables features that need terminal
 input, including multiple-choice questions and plan approval.
-Production Legion workers must have
-MCP consent preconfigured and must not depend on local dialogs.
 
 ## Intentionally omitted
 
@@ -1732,8 +1663,6 @@ names the pin.
 
 The reference cases (`real references: …`) need a NATS server: the one at `LEGION_TEST_NATS_URL`, or, with that variable unset, a test-owned server they start with Docker.
 The startup, resume, compaction and subagent cases need neither.
-The Legion bridge case also needs `LEGION_TEST_LEGION` to name a `legion` built from this checkout: the one installed in the machine's image is not this checkout's.
-Without the variable only that case skips; a value that resolves to no executable fails the file.
 
 `tests/envoy-channel-stall.test.ts` runs a real NATS server and Envoy listener, so it runs only
 with `LEGION_E2E_ENVOY_STACK=1`, and then builds both with `go` on `PATH`, or starts them from the

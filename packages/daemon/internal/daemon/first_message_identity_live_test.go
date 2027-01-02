@@ -17,7 +17,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/testbuild"
 	"github.com/sjawhar/legion/daemon/internal/testport"
 )
@@ -52,16 +51,6 @@ func firstMessageIssue(t *testing.T, r *rig, title string, legion bool) string {
 		t.Fatalf("scratch issue %q is not in daemon project %s", created.Key, r.cfg.Project)
 	}
 	return created.Key
-}
-
-func firstMessagePauseRuntime(t *testing.T, r *rig) {
-	t.Helper()
-	r.cfg.Runtime = config.Runtime{Name: "kubernetes", Kubernetes: &config.Kubernetes{
-		Namespace: "legion", Image: idleRigImage, StorageClass: "standard", IssueVolume: "1Gi",
-		Kubeconfig: writeKubeconfig(t, "https://127.0.0.1:1", "test"), Resources: config.DefaultResources(),
-		RepositoryCache: config.DefaultRepositoryCache(),
-	}}
-	r.cfg.WorkerWakesPerMinute, r.cfg.WorkerWakeBurst = 8, 1
 }
 
 const firstMessageDispatchPrincipal = "system:serviceaccount:dispatch:first-message"

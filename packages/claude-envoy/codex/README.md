@@ -144,7 +144,7 @@ counts after its final reply posts.
 A `!` line is plain input, not a shell command.
 An earlier release kept takes as empty files in `turns/<encoded-session>.taken/` and queue runs in the inbox's `sent/`; the hook still reads those marker files.
 The first start with host records imports the messages that the rollouts show, the old queue runs, and each marked take whose attempt the old `turns/<encoded-session>.json` names.
-A managed Legion worker writes a marker only when no host-record file exists for the thread. This version still writes a `sent/` entry for each queue run: the live view names a queued input's message by it, and each opening of the records imports the runs that they lack.
+This version still writes a `sent/` entry for each queue run: the live view names a queued input's message by it, and each opening of the records imports the runs that they lack.
 Every reader and writer falls back to `CLAUDE_PLUGIN_DATA` when `PLUGIN_DATA` is unset or blank.
 The server also derives the installed plugin's data directory when both values are unset or blank.
 The hook reads no handled attempt or old inbox rename as proof.

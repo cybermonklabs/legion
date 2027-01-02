@@ -21,12 +21,6 @@ import (
 
 type oldSubcase string
 
-const (
-	oldEarlyRetro       oldSubcase = "old-early-retro"
-	oldRetroBeforeMerge oldSubcase = "old-retro-before-merge"
-	oldHeldMerger       oldSubcase = "old-held-merger"
-)
-
 const oldTurnHoldLog = "supervise: a claim of this issue is in a turn; the phase task waits rather than adopt the working copy they share"
 
 type twoTreeOldTurn struct {
@@ -34,19 +28,6 @@ type twoTreeOldTurn struct {
 	held, idle    twoTreePane
 	turn          map[string]any
 	call          *paneCall
-}
-
-func (r *lateCompletionLive) armOldRetro() *paneCall {
-	if r.oldSubcase == "" {
-		return nil
-	}
-	summary := "The early retro is complete."
-	if r.twoTreeInputs.ViaSupport && r.twoTreeInputs.Old.Contract < 312 {
-		summary = "The retro before merge is complete."
-	}
-	return r.panes[r.token(claim.RoleImplementer)].arm("Phase: retro.", map[string]any{"op": "handoff_complete",
-		"summary": summary, "plan_rating": 5, "plan_reason": "The plan kept the review and merge on their own stored work."},
-		r.oldSubcase == oldEarlyRetro || r.oldSubcase == oldRetroBeforeMerge || r.twoTreeInputs.ViaSupport)
 }
 
 func (r *lateCompletionLive) swapOverOldRetro(retro *paneCall) *twoTreeOldTurn {

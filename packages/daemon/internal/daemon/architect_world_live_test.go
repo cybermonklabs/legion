@@ -13,10 +13,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"slices"
 	"strings"
 	"sync"
-	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -65,24 +63,6 @@ type archWorld struct {
 	architectModel      string
 	mu                  sync.Mutex
 	routes              map[claim.Token]string
-}
-
-func startArchWorld(t *testing.T, opts archOptions) *archWorld {
-	t.Helper()
-	r := startRig(t, rigOptions{script: opts.script, model: rigModelStandin})
-	w := &archWorld{rig: r, opts: opts, arm: os.Getenv(opts.armEnv), routes: map[claim.Token]string{}}
-	if !slices.Contains(opts.arms, w.arm) {
-		t.Fatalf("%s is %q: it takes one of %v, and %s sets it", opts.armEnv, w.arm, opts.arms, opts.script)
-	}
-	work := filepath.Dir(w.home)
-	w.stand = newArchStandin(t, filepath.Join(w.evidence, "model-requests"))
-	w.setupRepositories()
-	w.setupDispatch(work)
-	w.setupModels(work)
-	w.cfg.AdmissionCap = 4
-	w.note("arm %s; project %s; the architect's pane runs on %s; repositories %v; GitHub %s; Dispatch %s, its person %s signed in through %s",
-		w.arm, w.cfg.Project, w.architectModel, w.repoNames(), w.github, w.scratch.base, archPersonEmail, w.issuer)
-	return w
 }
 
 func (w *archWorld) repoNames() []string {
@@ -369,47 +349,6 @@ func (w *archWorld) keepJSON(name string, value any) {
 		w.t.Fatalf("make %s: %v", filepath.Dir(path), err)
 	}
 	writeProofFile(w.t, path, string(encoded)+"\n")
-}
-
-func (w *archWorld) setupModels(work string) {
-	t := w.t
-	agent := filepath.Join(w.home, ".omp", "profiles", w.profile, "agent")
-	models, err := os.ReadFile(filepath.Join(agent, "models.yml"))
-	if err != nil {
-		t.Fatalf("read the rig's models.yml: %v", err)
-	}
-	panes := append([]string{"worker"}, w.opts.panes...)
-	providers := w.stand.provider(archArchitectAPI, "architect")
-	for _, pane := range panes {
-		providers += w.stand.provider(archPaneAPI(pane), pane)
-	}
-	text := string(models)
-	w.architectModel = standinModel(archArchitectAPI)
-	writeProofFile(t, filepath.Join(agent, "models.yml"), text+providers)
-	enabled := "  - " + w.model + "\n  - " + standinModel(archArchitectAPI) + "\n"
-	for _, pane := range panes {
-		enabled += "  - " + standinModel(archPaneAPI(pane)) + "\n"
-	}
-	writeProofFile(t, filepath.Join(agent, "config.yml"), "# Written by architect_world_live_test.go.\nenabledModels:\n"+enabled+"startup:\n  setupWizard: false\n")
-	overlays := filepath.Join(work, "arch-overlays")
-	if err := os.MkdirAll(overlays, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	architect := filepath.Join(overlays, "architect.yml")
-	writeRoleOverlay(t, architect, w.architectModel)
-	files := map[string]string{}
-	for _, pane := range panes {
-		files[pane] = filepath.Join(overlays, pane+".yml")
-		writeRoleOverlay(t, files[pane], standinModel(archPaneAPI(pane)))
-	}
-	w.rt.overlays = func(token claim.Token) []string {
-		w.mu.Lock()
-		defer w.mu.Unlock()
-		if pane, ok := w.routes[token]; ok {
-			return []string{files[pane]}
-		}
-		return []string{architect}
-	}
 }
 
 func archPaneAPI(pane string) string {

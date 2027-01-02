@@ -106,11 +106,7 @@ import type {
   MessageRendererTheme,
   UserInputResult,
 } from "@legion/pi-shared/pi-types";
-import {
-  claimEnvoyRole,
-  onEnvoyRoleRegained,
-  subscribeLegionNotice,
-} from "@legion/pi-shared/role-claim-bridge";
+import { claimEnvoyRole, subscribeLegionNotice } from "@legion/pi-shared/role-claim-bridge";
 import { CONTROLLER_START_TAG } from "@legion/pi-shared/startup-turn";
 import { testAgentRoster } from "@legion/pi-shared/test/host-registry";
 import { shellQuote } from "@legion/pi-shared/test/test-paths";
@@ -9466,46 +9462,6 @@ describe("envoy OMP extension", () => {
       );
     });
 
-    test("envoy.json: a rebuilt role the daemon launched carries the dispatch-first text", async () => {
-      delete process.env.ENVOY_URL;
-      delete process.env.ENVOY_NATS_URL;
-      const handed = join(configDirectory, "daemon-launched.json");
-      writeFileSync(
-        handed,
-        JSON.stringify({
-          dispatch: {
-            enabled: true,
-            serverUrl: "https://dispatch.example",
-            token: FILE_DISPATCH_TOKEN,
-          },
-        })
-      );
-      process.env.ENVOY_CONFIG_FILE = handed;
-      process.env.LEGION_ROLE_PROFILE = "rebuilt";
-      process.env.LEGION_BOOT_TOKEN = "boot-token";
-      process.env.LEGION_ROLE = "tester";
-      const request = async (query: string): Promise<string> => {
-        const { default: extension }: EnvoyModule = await import(`./envoy.ts?${query}`);
-        const fixture = createPi();
-        await extension(fixture.pi);
-        const context = fixture.handlers.get("context");
-        if (context === undefined) throw new Error(`the Dispatch of ${query} was not read`);
-        return JSON.stringify((await context(userTurn, sessionContext())) ?? null);
-      };
-      expect(await request("envoy-json-role")).toContain("<dispatch-first-skill>");
-
-      delete process.env.LEGION_ROLE_PROFILE;
-      expect(await request("envoy-json-legacy-role")).toContain("<dispatch-first-skill>");
-      process.env.LEGION_ROLE_PROFILE = "legacy";
-      expect(await request("envoy-json-ignored-legacy-profile")).toContain(
-        "<dispatch-first-skill>"
-      );
-
-      delete process.env.LEGION_BOOT_TOKEN;
-      delete process.env.LEGION_ROLE;
-      expect(await request("envoy-json-person")).toContain("<dispatch-first-skill>");
-    });
-
     test("envoy.json: a relative XDG_CONFIG_HOME still loads the plugin, with both sections off and said once", async () => {
       delete process.env.ENVOY_CONFIG_FILE;
       process.env.XDG_CONFIG_HOME = "relative/config";
@@ -11893,10 +11849,6 @@ describe("envoy OMP extension", () => {
       "ses_hm",
       { claimAtStart: "by the model" }
     );
-    const regained: string[] = [];
-    onEnvoyRoleRegained(async (role: string, reason: string) => {
-      regained.push(`${role}:${reason}`);
-    });
     holders.delete("legion-controller");
     const before = claims.length;
     const held = gate("release-captain");
@@ -11913,73 +11865,11 @@ describe("envoy OMP extension", () => {
     });
     await roleTool.execute("", { role: "release-captain" });
     expect(claims.slice(before)).toEqual(["release-captain", "release-captain"]);
-    expect(regained).toEqual([]);
   });
 
-  test("a role taken after an outage fires no regain at the next heartbeat", async () => {
-    const { roleTool, refuseRegistrations, tick, nextRegistration } = await gatedRoleFixture(
-      "role-taken-after-outage",
-      "ses_ta",
-      { claimAtStart: "by the model" }
-    );
-    const regained: string[] = [];
-    onEnvoyRoleRegained(async (role: string, reason: string) => {
-      regained.push(`${role}:${reason}`);
-    });
-    const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
-    const refused = refuseRegistrations(2);
-    tick();
-    await refused;
-    await drain();
-    await roleTool.execute("", { role: "release-captain" });
-    const recovered = nextRegistration("ses_ta");
-    tick();
-    await recovered;
-    await drain();
-    await roleTool.execute("", { role: "release-captain" });
-    await drain();
-    expect(regained).toEqual([]);
-  });
-
-  test("a regain an outage owes is made once, by the first pass that decides after it", async () => {
-    const { fixture, live, roleTool, refuseRegistrations, tick, gate } = await gatedRoleFixture(
-      "heartbeat-owed-regain",
-      "ses_or"
-    );
-    const regained: string[] = [];
-    onEnvoyRoleRegained(async (role: string, reason: string) => {
-      regained.push(`${role}:${reason}`);
-    });
-    const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
-    const refused = refuseRegistrations(2);
-    tick();
-    await refused;
-    await drain();
-    const held = gate("legion-controller");
-    const reclaimed = roleTool.execute("", { role: "legion-controller" });
-    await held.reached;
-    tick();
-    await drain();
-    const rebound = fixture.handlers.get("session_tree")?.({ newLeafId: "leaf" }, live("ses_or"));
-    await drain();
-    held.release();
-    await reclaimed;
-    await rebound;
-    for (let step = 0; step < 10; step += 1) await drain();
-    tick();
-    for (let step = 0; step < 10; step += 1) await drain();
-    await roleTool.execute("", { role: "legion-controller" });
-    await drain();
-    expect(regained).toEqual(["legion-controller:reregistered"]);
-  });
-
-  test("a heartbeat's role check whose read a /new outlasts fires no regain for the role the switch ended", async () => {
+  test("a heartbeat's role check whose read a /new outlasts claims nothing for the new session", async () => {
     const { fixture, live, claimSessions, refuseRegistrations, tick, gateRoleRead } =
       await gatedRoleFixture("heartbeat-read-across-new", "ses_rr");
-    const regained: string[] = [];
-    onEnvoyRoleRegained(async (role: string, reason: string) => {
-      regained.push(`${role}:${reason}`);
-    });
     const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
     const refused = refuseRegistrations(2);
     tick();
@@ -11996,7 +11886,6 @@ describe("envoy OMP extension", () => {
     read.release();
     await switched;
     await drain();
-    expect(regained).toEqual([]);
     expect(claimSessions.filter((claim) => claim.endsWith("@ses_rr_new"))).toEqual([]);
   });
 
@@ -12307,7 +12196,7 @@ describe("envoy OMP extension", () => {
   }
 
   for (const phase of ["read", "claim"] as const) {
-    test(`a heartbeat's role check whose ${phase} a /fork outlasts leaves the regain an outage owes to the fork`, async () => {
+    test(`a heartbeat's role check whose ${phase} a /fork outlasts leaves the role with the fork`, async () => {
       const {
         fixture,
         live,
@@ -12319,10 +12208,6 @@ describe("envoy OMP extension", () => {
         gateRoleRead,
         nextRegistration,
       } = await gatedRoleFixture(`heartbeat-${phase}-across-fork`, `ses_${phase}f`);
-      const regained: string[] = [];
-      onEnvoyRoleRegained(async (role: string, reason: string) => {
-        regained.push(`${role}:${reason}`);
-      });
       const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
       const refused = refuseRegistrations(2);
       tick();
@@ -12340,14 +12225,12 @@ describe("envoy OMP extension", () => {
       held.release();
       await forked;
       for (let step = 0; step < 10; step += 1) await drain();
-      expect(regained).toEqual([]);
       expect(holders.get("legion-controller")).toBe(`ses_${phase}f_fork`);
       const nextTick = nextRegistration(`ses_${phase}f_fork`);
       tick();
       await nextTick;
       await roleTool.execute("", { role: "legion-controller" });
       await drain();
-      expect(regained).toEqual(["legion-controller:reregistered"]);
     });
   }
 
@@ -14633,32 +14516,6 @@ describe("envoy OMP extension", () => {
     expect(claimSessions.filter((claim) => claim.startsWith("reviewer@"))).toEqual([]);
   });
 
-  for (const phase of ["read", "claim"] as const) {
-    test(`a heartbeat's role check whose ${phase} the host's move to a /new outlasts fires no regain`, async () => {
-      const { fixture, live, context, holders, refuseRegistrations, tick, gate, gateRoleRead } =
-        await gatedRoleFixture(`heartbeat-${phase}-in-host-window`, `ses_${phase}w`);
-      const regained: string[] = [];
-      onEnvoyRoleRegained(async (role: string, reason: string) => {
-        regained.push(`${role}:${reason}`);
-      });
-      const drain = () => new Promise<void>((resolve) => setImmediate(resolve));
-      const refused = refuseRegistrations(2);
-      tick();
-      await refused;
-      await drain();
-      if (phase === "claim") holders.delete("legion-controller");
-      const held = phase === "read" ? gateRoleRead("legion-controller") : gate("legion-controller");
-      tick();
-      await held.reached;
-      const moved = await hostMoves(fixture, live, context, `ses_${phase}w_new`);
-      held.release();
-      await drain();
-      await fixture.handlers.get("session_switch")?.({ reason: "new" }, moved);
-      await drain();
-      expect(regained).toEqual([]);
-    });
-  }
-
   test("a reclaim whose turn comes between the host's move and its switch event does nothing", async () => {
     const { fixture, live, context, roleTool, claimSessions, gate, nextRegistration } =
       await gatedRoleFixture("reclaim-in-host-window", "ses_rw", { claimAtStart: "by the model" });
@@ -16380,10 +16237,6 @@ describe("envoy OMP extension", () => {
       return responseWithRegistration(input, init, {});
     });
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?heartbeat-reassert");
-    const regained: { readonly role: string; readonly reason: string }[] = [];
-    onEnvoyRoleRegained(async (regainedRole: string, reason: string) => {
-      regained.push({ role: regainedRole, reason });
-    });
     const fixture = createPi();
     const intervals: (() => void)[] = [];
     const context: SessionContext = {
@@ -16400,7 +16253,7 @@ describe("envoy OMP extension", () => {
     listenerHoldsClaim = false;
     plainIntervals()[0]?.();
     await reasserted.promise;
-    await until("the regain hook to hear the soft re-assertion", () => regained.length > 0);
+    await settle();
 
     expect(roleReads).toEqual([`/v1/roles/${role}`]);
     expect(roleClaims).toEqual([
@@ -16410,7 +16263,6 @@ describe("envoy OMP extension", () => {
     expect(fixture.entries.filter((entry) => entry.customType === "envoy-role-claim")).toEqual([
       roleClaimRecord(role, "ses_reassert"),
     ]);
-    expect(regained).toEqual([{ role, reason: "reclaimed" }]);
   });
 
   test("the role read's 404 still means no live holder: the kept lane changed only the publish route", async () => {
@@ -16444,12 +16296,6 @@ describe("envoy OMP extension", () => {
       return responseWithRegistration(input, init, {});
     });
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?role-read-404");
-    const regained: { readonly role: string; readonly reason: string }[] = [];
-    const regainFired = Promise.withResolvers<void>();
-    onEnvoyRoleRegained(async (regainedRole: string, reason: string) => {
-      regained.push({ role: regainedRole, reason });
-      regainFired.resolve();
-    });
     const fixture = createPi();
     const intervals: (() => void)[] = [];
     const context: SessionContext = {
@@ -16464,13 +16310,11 @@ describe("envoy OMP extension", () => {
 
     plainIntervals()[0]?.();
     await reasserted.promise;
-    await regainFired.promise;
 
     expect(roleClaims).toEqual([
       roleClaimBody("ses_lapsed_read", role),
       roleClaimBody("ses_lapsed_read", role, { soft: true }),
     ]);
-    expect(regained).toEqual([{ role, reason: "reclaimed" }]);
   });
 
   test("heartbeat ticks while this session is the live holder issue no claim and append no transcript entry", async () => {
@@ -16497,10 +16341,6 @@ describe("envoy OMP extension", () => {
       return responseWithRegistration(input, init, {});
     });
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?heartbeat-quiet");
-    const regained: unknown[] = [];
-    onEnvoyRoleRegained(async (regainedRole: string, reason: string) => {
-      regained.push({ role: regainedRole, reason });
-    });
     const fixture = createPi();
     const intervals: (() => void)[] = [];
     const context: SessionContext = {
@@ -16528,7 +16368,6 @@ describe("envoy OMP extension", () => {
     expect(roleReads).toBe(3);
     expect(roleClaims).toEqual([roleClaimBody("ses_quiet", role)]);
     expect(claimEntries()).toHaveLength(1);
-    expect(regained).toEqual([]);
   });
 
   test("a 409 on re-assertion drops the local claim, warns once, and ends re-assertion for that role, even once the newer holder leaves", async () => {
@@ -16564,10 +16403,6 @@ describe("envoy OMP extension", () => {
       return responseWithRegistration(input, init, {});
     });
     const { default: envoyExtension }: EnvoyModule = await import("./envoy.ts?heartbeat-409");
-    const regained: unknown[] = [];
-    onEnvoyRoleRegained(async (regainedRole: string, reason: string) => {
-      regained.push({ role: regainedRole, reason });
-    });
     const fixture = createPi();
     const intervals: (() => void)[] = [];
     const notifications: string[] = [];
@@ -16613,13 +16448,12 @@ describe("envoy OMP extension", () => {
     expect(fixture.messages.filter((message) => message.includes(role))).toEqual([
       `This session no longer has the role ${role}: ses_newer holds it.`,
     ]);
-    expect(regained).toEqual([]);
     expect(fixture.entries.filter((entry) => entry.customType === "envoy-role-claim")).toEqual([
       roleClaimRecord(role, "ses_refused"),
     ]);
   });
 
-  test("the first healthy heartbeat after a registry outage fires the regain hook even though the claim survived", async () => {
+  test("the first healthy heartbeat after a registry outage registers again and claims no role the listener still names", async () => {
     const role = "legion-controller";
     let registryDown = false;
     const roleClaims: unknown[] = [];
@@ -16645,12 +16479,6 @@ describe("envoy OMP extension", () => {
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?heartbeat-outage-regain"
     );
-    const regained: { readonly role: string; readonly reason: string }[] = [];
-    const hooked = Promise.withResolvers<void>();
-    onEnvoyRoleRegained(async (regainedRole: string, reason: string) => {
-      regained.push({ role: regainedRole, reason });
-      hooked.resolve();
-    });
     const fixture = createPi();
     const intervals: (() => void)[] = [];
     const logged: string[] = [];
@@ -16677,20 +16505,13 @@ describe("envoy OMP extension", () => {
       plainIntervals()[0]?.();
       await warned.promise;
       await settle();
-      expect(regained).toEqual([]);
 
       registryDown = false;
-      plainIntervals()[0]?.();
-      await hooked.promise;
-      expect(regained).toEqual([{ role, reason: "reregistered" }]);
-      expect(roleClaims).toEqual([roleClaimBody("ses_outage", role)]);
-
-      await settle();
       const beforeQuiet = registrations;
       plainIntervals()[0]?.();
       await until("the healthy tick's registration", () => registrations > beforeQuiet);
       await settle();
-      expect(regained).toHaveLength(1);
+      expect(roleClaims).toEqual([roleClaimBody("ses_outage", role)]);
       expect(
         logged.filter((message) => message.includes("registry heartbeat failed"))
       ).toHaveLength(1);
@@ -16763,7 +16584,7 @@ describe("envoy OMP extension", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("the first healthy tick after a stall re-asserts the role once as a re-registration", async () => {
+  test("the first healthy tick after a stall registers again and claims no role the listener still names", async () => {
     await withEnvoyTimings({ heartbeatMs: 25, passDeadlineMs: UNDER_ONE_ATTEMPT_MS }, async () => {
       capAttemptTimeout(HELD_ATTEMPT_MS);
       const role = "legion-controller";
@@ -16796,12 +16617,6 @@ describe("envoy OMP extension", () => {
       const { default: envoyExtension }: EnvoyModule = await import(
         "./envoy.ts?heartbeat-stall-regain"
       );
-      const regained: { readonly role: string; readonly reason: string }[] = [];
-      const hooked = Promise.withResolvers<void>();
-      onEnvoyRoleRegained(async (regainedRole: string, reason: string) => {
-        regained.push({ role: regainedRole, reason });
-        hooked.resolve();
-      });
       const fixture = createPi();
       const intervals: (() => void)[] = [];
       const notifications: string[] = [];
@@ -16824,18 +16639,11 @@ describe("envoy OMP extension", () => {
       await settled("the pass abandoned at its deadline, logged as a stall", stallLogged3.promise);
       stopStallSink3();
       await settle();
-      expect(regained).toEqual([]);
 
-      plainIntervals()[0]?.();
-      await hooked.promise;
-      expect(regained).toEqual([{ role, reason: "reregistered" }]);
-
-      await settle();
       const beforeQuiet = registrations;
       plainIntervals()[0]?.();
       await until("the next tick's registration", () => registrations > beforeQuiet);
       await settle();
-      expect(regained).toHaveLength(1);
       expect(roleClaims).toEqual([roleClaimBody("ses_stall_regain", role)]);
 
       answered.resolve();
@@ -17004,7 +16812,7 @@ describe("envoy OMP extension", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("a failed role read does not make the next healthy heartbeat report a regain", async () => {
+  test("a failed role read is logged once, and the next healthy heartbeat claims nothing", async () => {
     const role = "legion-controller";
     let roleReadBroken = false;
     const roleClaims: unknown[] = [];
@@ -17030,10 +16838,6 @@ describe("envoy OMP extension", () => {
     const { default: envoyExtension }: EnvoyModule = await import(
       "./envoy.ts?heartbeat-role-read-failure"
     );
-    const regained: unknown[] = [];
-    onEnvoyRoleRegained(async (regainedRole: string, reason: string) => {
-      regained.push({ role: regainedRole, reason });
-    });
     const fixture = createPi();
     const intervals: (() => void)[] = [];
     const logged: string[] = [];
@@ -17066,99 +16870,10 @@ describe("envoy OMP extension", () => {
       plainIntervals()[0]?.();
       await until("the healthy tick's role read", () => roleReads > readsBefore);
       await settle();
-      expect(regained).toEqual([]);
       expect(roleClaims).toEqual([roleClaimBody("ses_role_read", role)]);
       expect(
         logged.filter((message) => message.includes("registry heartbeat failed"))
       ).toHaveLength(1);
-    } finally {
-      stopSink();
-    }
-  });
-
-  // If this test fails because it is brittle, delete it.
-  test("a failed registration's regain survives a role-read failure on the recovery tick", async () => {
-    const role = "legion-controller";
-    let registryDown = false;
-    let roleReadBroken = false;
-    let registrations = 0;
-    const roleClaims: unknown[] = [];
-    globalThis.fetch = standInFetch(async (input, init) => {
-      const url = new URL(input.toString());
-      if (url.pathname === "/v1/interests/subscribe") {
-        if (registryDown) throw new Error("network unreachable");
-        registrations += 1;
-      }
-      if (url.pathname === `/v1/roles/${role}`) {
-        if (roleReadBroken) return response({});
-        return response({ role, holder: "ses_late_regain", last_seen: 1 });
-      }
-      if (url.pathname === "/v1/roles/set") {
-        roleClaims.push(JSON.parse(init?.body?.toString() ?? "{}"));
-        return response({
-          session_id: "ses_late_regain",
-          machine_id: "test",
-          dir: "/tmp/envoy-omp-test",
-          topics: [`notifications.role.${role}`],
-        });
-      }
-      return responseWithRegistration(input, init, {});
-    });
-    const { default: envoyExtension }: EnvoyModule = await import(
-      "./envoy.ts?heartbeat-late-regain"
-    );
-    const regained: { readonly role: string; readonly reason: string }[] = [];
-    const hooked = Promise.withResolvers<void>();
-    onEnvoyRoleRegained(async (regainedRole: string, reason: string) => {
-      regained.push({ role: regainedRole, reason });
-      hooked.resolve();
-    });
-    const fixture = createPi();
-    const intervals: (() => void)[] = [];
-    const warned = Promise.withResolvers<void>();
-    const stopSink = logger.registerLogSink((entry) => {
-      if (
-        entry.level === "warn" &&
-        entry.message.startsWith("envoy: registry heartbeat failed (")
-      ) {
-        warned.resolve();
-      }
-    });
-    const context: SessionContext = {
-      ...sessionContext("ses_late_regain"),
-      setInterval: (callback) => intervals.push(callback),
-    };
-    try {
-      await envoyExtension(fixture.pi);
-      await fixture.handlers.get("session_start")?.({}, context);
-      await fixture.tools.find((tool) => tool.name === "envoy_role_set")?.execute("", { role });
-      expect(registrations).toBe(1);
-
-      registryDown = true;
-      plainIntervals()[0]?.();
-      await warned.promise;
-      await settle();
-
-      registryDown = false;
-      roleReadBroken = true;
-      plainIntervals()[0]?.();
-      await until("the recovery tick's registration", () => registrations === 2);
-      await settle();
-      expect(registrations).toBe(2);
-      expect(regained).toEqual([]);
-
-      roleReadBroken = false;
-      plainIntervals()[0]?.();
-      await hooked.promise;
-      await settle();
-      expect(regained).toEqual([{ role, reason: "reregistered" }]);
-      expect(roleClaims).toEqual([roleClaimBody("ses_late_regain", role)]);
-
-      plainIntervals()[0]?.();
-      await until("the further tick's registration", () => registrations === 4);
-      await settle();
-      expect(registrations).toBe(4);
-      expect(regained).toHaveLength(1);
     } finally {
       stopSink();
     }
@@ -21711,11 +21426,6 @@ describe("envoy OMP extension", () => {
           id: "21c4a3d5",
         },
         {
-          content: "The workspace was recreated.",
-          customType: "legion-workspace-recreated",
-          id: "1a503345",
-        },
-        {
           content: "The tool roster changed.",
           customType: "tool-roster-notice",
           id: "99327c11",
@@ -21730,11 +21440,6 @@ describe("envoy OMP extension", () => {
           content: "This message was too large for the guest.",
           customType: "collab-entry-too-large",
           id: "3c5e6d7b",
-        },
-        {
-          content: "The workflow has completed.",
-          customType: "legion-watched-workflows",
-          id: "3c5e6d7c",
         },
         {
           attribution: "agent",
@@ -21910,14 +21615,12 @@ describe("envoy OMP extension", () => {
         );
       const expected = [
         ["e:omp:21c4a3d5", ["Oh My Pi background result:", "Background job finished.", "[image]"]],
-        ["e:omp:1a503345", ["Legion workspace notice:", "The workspace was recreated."]],
         ["e:omp:99327c11", ["Oh My Pi tool roster notice:", "The tool roster changed."]],
         [
           "e:omp:3c5e6d7a",
           ["FixtureCollaborator:", "Keep the guest's <fixture> and &lt; literally."],
         ],
         ["e:omp:3c5e6d7b", ["Oh My Pi runtime:", "This message was too large for the guest."]],
-        ["e:omp:3c5e6d7c", ["Legion watched workflows:", "The workflow has completed."]],
         ["e:omp:3c5e6d7d", ["Oh My Pi runtime:", "The system prompt changed."]],
         ["e:omp:3c5e6d7e", ["Oh My Pi runtime:", "Added tools: zebra_tool, alpha_tool."]],
         ["e:omp:c1269466", ["Envoy notice:", "A hidden notice entered the conversation."]],

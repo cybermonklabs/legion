@@ -1,7 +1,6 @@
 import { expect, test } from "bun:test";
 import { LISTENER_CALL_RETRY_DELAY_MS } from "@legion/contracts";
 import { projectRefusal } from "@legion/envoy-client/test/subscribe-answer";
-import { onEnvoyRoleRegained } from "@legion/pi-shared/role-claim-bridge";
 import { settled, until } from "@legion/test-fixtures/wait";
 import { SHUTDOWN_DEADLINE_MS } from "../src/session-shutdown";
 import type { EnvoyModule } from "../test/envoy-module";
@@ -228,10 +227,6 @@ async function roleSession(query: string, session: string) {
     return responseWithRegistration(input, init, {});
   };
   const { default: envoyExtension }: EnvoyModule = await import(`./envoy.ts?${query}`);
-  const regained: string[] = [];
-  onEnvoyRoleRegained(async (role, reason) => {
-    regained.push(`${role}:${reason}`);
-  });
   const { fixture, intervals, notifications, context } = stoppingHost(session);
   await envoyExtension(fixture.pi);
   await fixture.handlers.get("session_start")?.({}, context);
@@ -244,7 +239,6 @@ async function roleSession(query: string, session: string) {
     notifications,
     requests,
     claims,
-    regained,
     held,
     registrations: () => registrations,
     handedBack: () => handedBack,
@@ -301,7 +295,6 @@ test(
       expect(
         run.requests.slice(beforeStop).filter((request) => request.includes("/v1/roles/"))
       ).toEqual([]);
-      expect(run.regained).toEqual([]);
       expect(run.notifications.slice(notified)).toEqual([]);
     } finally {
       await run.end();
@@ -311,7 +304,7 @@ test(
 
 // If this test fails because it is brittle, delete it.
 test(
-  "control: a heartbeat's registration accepted with no stop begun after the listener lost the claim claims the role back and fires the regain hook",
+  "control: a heartbeat's registration accepted with no stop begun after the listener lost the claim claims the role back",
   inRow(async () => {
     const run = await roleSession("accepted-no-stop", "ses_accepted_no_stop");
     try {
@@ -327,15 +320,14 @@ test(
       run.loseClaim();
       for (const answer of run.held.registrations.splice(0)) answer();
       await until(
-        "the regain hook",
-        rowProbe(() => run.regained.length > 0)
+        "the heartbeat's role claim",
+        rowProbe(() => run.requests.slice(before).includes("POST /v1/roles/set"))
       );
       await settle();
 
       expect(
         run.requests.slice(before).filter((request) => request.includes("/v1/roles/"))
       ).toEqual([`GET /v1/roles/${ROLE}`, "POST /v1/roles/set"]);
-      expect(run.regained).toEqual([`${ROLE}:reclaimed`]);
     } finally {
       await run.end();
     }
@@ -535,7 +527,7 @@ test(
 
 // If this test fails because it is brittle, delete it.
 test(
-  "a heartbeat's role claim granted after the stop began fires no regain hook and tells nothing",
+  "a heartbeat's role claim granted after the stop began tells nothing",
   inRow(async () => {
     const run = await roleSession("reclaimed-while-stopping", "ses_reclaimed_while_stopping");
     try {
@@ -558,39 +550,9 @@ test(
       for (const answer of run.held.claims.splice(0)) answer();
       await settle();
 
-      expect(run.regained).toEqual([]);
       expect(run.notifications.slice(notified)).toEqual([]);
       for (const answer of run.held.deletes.splice(0)) answer();
       await settled("the session's stop to end", Promise.resolve(stopping));
-    } finally {
-      await run.end();
-    }
-  })
-);
-
-// If this test fails because it is brittle, delete it.
-test(
-  "control: a heartbeat's role claim granted with no stop begun fires the regain hook",
-  inRow(async () => {
-    const run = await roleSession("reclaimed-no-stop", "ses_reclaimed_no_stop");
-    try {
-      expect((await run.claimRole()).isError).toBeFalsy();
-      run.loseClaim();
-      run.holdClaim();
-      plainIntervals()[0]?.();
-      await until(
-        "the heartbeat's role claim on the wire",
-        rowProbe(() => run.held.claims.length === 1)
-      );
-
-      for (const answer of run.held.claims.splice(0)) answer();
-      await until(
-        "the regain hook",
-        rowProbe(() => run.regained.length > 0)
-      );
-      await settle();
-
-      expect(run.regained).toEqual([`${ROLE}:reclaimed`]);
     } finally {
       await run.end();
     }
@@ -632,7 +594,6 @@ test(
       await settle();
 
       expect(run.claims.slice(claimsBeforeStop)).toEqual([]);
-      expect(run.regained).toEqual([]);
       expect(run.notifications.slice(notified)).toEqual([]);
       expect(claimed).toMatchObject({
         isError: true,
@@ -653,7 +614,7 @@ test(
 
 // If this test fails because it is brittle, delete it.
 test(
-  "control: a role move that waits its turn with no stop begun claims the role back and fires the regain hook",
+  "control: a role move that waits its turn with no stop begun claims the role back",
   inRow(async () => {
     const run = await roleSession("queued-no-stop", "ses_queued_no_stop");
     try {
@@ -677,13 +638,11 @@ test(
       for (const answer of run.held.claims.splice(0)) answer();
       const claimed = await settled("the tool's claim to end", claiming);
       await until(
-        "the regain hook",
-        rowProbe(() => run.regained.length > 0)
+        "the heartbeat's role claim",
+        rowProbe(() => run.claims.length > claimsBefore)
       );
       await settle();
 
-      expect(run.claims.slice(claimsBefore)).not.toEqual([]);
-      expect(run.regained).toEqual([`${ROLE}:reclaimed`]);
       expect(claimed.isError).toBeFalsy();
     } finally {
       await run.end();

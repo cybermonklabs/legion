@@ -1,8 +1,7 @@
 kind: Fixed
 body: |-
   When an agent takes a role after Envoy did not answer for a time, the next
-  heartbeat no longer reports that role as regained. For a role from Legion, the
-  plugin tells the Legion daemon once that the agent is ready, not twice.
+  heartbeat no longer reports that role as regained.
 time: 2026-12-31T20:11:00Z
 custom:
     Issue: INFRA-8612

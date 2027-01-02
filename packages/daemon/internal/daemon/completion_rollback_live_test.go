@@ -276,20 +276,6 @@ func (r *lateCompletionLive) rollbackReleaseCompletion(call *paneCall, role clai
 	return handoff
 }
 
-func (r *lateCompletionLive) rollbackDelivered(role claim.Role, want phase.Phase) {
-	r.t.Helper()
-	c := r.claim(r.token(role))
-	if c.Pending == nil || c.Pending.Phase != want || c.Pending.QueuedAt.IsZero() || c.Pending.ConfirmedAt == nil {
-		r.t.Fatalf("next-start-queued-and-confirmed: %s session %s pending=%+v, want %s queued and confirmed by the turn it started", c.Token, c.Session, c.Pending, want)
-	}
-	r.note("next start claim=%s session=%s generation=%d delivery=%s phase=%s queued=%s acknowledged=%v confirmed=%s", c.Token, c.Session, c.Generation,
-		c.Pending.ID, c.Pending.Phase, c.Pending.QueuedAt, c.Pending.DeliveredAt, c.Pending.ConfirmedAt)
-	r.twoTree.observe("rollback-next-start", map[string]any{
-		"claim": twoTreeClaimEvidence(c), "phase": want, "delivery": c.Pending.ID,
-		"queuedAt": c.Pending.QueuedAt, "deliveredAt": c.Pending.DeliveredAt, "confirmedAt": c.Pending.ConfirmedAt,
-	})
-}
-
 func (r *lateCompletionLive) rollbackRows(query string) []string {
 	r.t.Helper()
 	rows, err := r.st.Pool().Query(context.Background(), query)

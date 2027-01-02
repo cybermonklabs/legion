@@ -311,31 +311,6 @@ test("Codex takes over a direct post that an earlier release queued, and one tha
   })
 })
 
-test("Codex takes over a message that today's release queued for a managed session, whose run names no take", async () => {
-  const run = open(THREAD)
-  const journal = run.rollout({ made: 1 })
-  const words = "The words of the managed queue run."
-  const frames = { managed: run.person(ATTRIBUTED, words) }
-  mkdirSync(join(run.state, "turns"))
-  writeFileSync(
-    userTurnStateFile(run.state, THREAD),
-    JSON.stringify({ handled: [`${ATTRIBUTED}#1`], commands: [], rows: [] }),
-  )
-  const queuedAt = Date.now() - 2_000
-  const clientId = Bun.randomUUIDv7("hex", queuedAt + 50)
-  recordQueued(
-    codexInboxDirectory(run.state, THREAD),
-    words,
-    { content: words, eventId: `event-${ATTRIBUTED}`, dispatchMessageId: ATTRIBUTED },
-    queuedAt,
-    clientId,
-  )
-  journal.append(...inputRows(words, clientId, queuedAt + 100))
-
-  await run.start(journal)
-  expect(await run.fates(frames)).toEqual({ managed: "done" })
-})
-
 test.each([
   ["can be read", "done"],
   ["cannot be read at the first start", "done"],

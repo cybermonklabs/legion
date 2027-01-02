@@ -17,11 +17,7 @@ import {
   moveOwedCards,
   recordClaudeGap,
 } from "../src/claude-record-delivery"
-import type {
-  ChannelNotification,
-  ChannelNotificationOutcome,
-  ChannelNotifier,
-} from "../src/envoy-channel-server"
+import type { ChannelNotification, ChannelNotifier } from "../src/envoy-channel-server"
 import type { MessageEnd } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
 import type { UserTurnRouter } from "../src/user-turn-router"
@@ -62,18 +58,13 @@ function runtimeOn(
   runtimes.add(runtime)
   return runtime
 }
-function deliveryOn(
-  runtime: ClaudeRecordRuntime,
-  notifier: ChannelNotifier,
-  bridgeQueue?: boolean,
-) {
+function deliveryOn(runtime: ClaudeRecordRuntime, notifier: ChannelNotifier) {
   return createClaudeRecordDelivery({
     identity: new SessionIdentity(sessionId, "/tmp"),
     runtime: () => runtime,
     notifier,
     router: () => undefined,
     reply: async () => undefined,
-    bridgeQueue,
     stderr: () => undefined,
   })
 }
@@ -285,131 +276,6 @@ test("the card of a direct post names the post to Claude Code, and a mention's c
   expect(named).toEqual([post, undefined])
 })
 
-test.each([
-  { line: "is in the transcript", isWritten: true, sent: 1 },
-  { line: "is not in the transcript", isWritten: false, sent: 2 },
-])(
-  "a person's card whose input the bridge already has shows once where the line of that input $line",
-  async ({ isWritten, sent }) => {
-    const f = await fixture()
-    const lines: Pick<ChannelNotification, "inputUuid" | "repeats">[] = []
-    const notification = async ({
-      content,
-      inputUuid,
-      repeats,
-    }: ChannelNotification): Promise<ChannelNotificationOutcome> => {
-      lines.push({
-        ...(inputUuid === undefined ? {} : { inputUuid }),
-        ...(repeats === undefined ? {} : { repeats }),
-      })
-      if (inputUuid === undefined) {
-        await f.row("another-input", content)
-        return "taken"
-      }
-      if (isWritten) await f.row(inputUuid, content)
-      return { outcome: "repeat-pending", reason: "the bridge has it", inputUuid }
-    }
-    const delivery = deliveryOn(f.runtime, { notification }, true)
-    const postId = "44444444-4444-4444-8444-444444444444"
-    const raw = personPostFrame({
-      session: sessionId,
-      eventId: "event-1",
-      postId,
-      body: "Look at the build.",
-    })
-    await expect(delivery.enqueue({ subject, raw }, openDelivery)).rejects.toThrow("already has")
-    expect(await delivery.enqueue({ subject, raw }, openDelivery)).toBe(true)
-    const inputUuid = lines[0]?.inputUuid ?? "no input"
-    expect(lines).toEqual([{ inputUuid }, { repeats: inputUuid }].slice(0, sent))
-    expect((await f.runtime.read()).completions.map(({ outcome }) => outcome.kind)).toEqual([
-      "conversation",
-    ])
-  },
-)
-
-test("a copy of a person's card names the input of the same words to the bridge, and corrected words go in as their own", async () => {
-  const f = await fixture()
-  const lines: Pick<ChannelNotification, "inputUuid" | "repeats">[] = []
-  const delivery = deliveryOn(
-    f.runtime,
-    {
-      async notification({ inputUuid, repeats }) {
-        lines.push({
-          ...(inputUuid === undefined ? {} : { inputUuid }),
-          ...(repeats === undefined ? {} : { repeats }),
-        })
-        throw new Error("the Legion inbox closed before it answered")
-      },
-    },
-    true,
-  )
-  const post = {
-    session: sessionId,
-    eventId: "event-1",
-    postId: "44444444-4444-4444-8444-444444444444",
-    body: "Look at the build.",
-  }
-  const corrected = {
-    ...post,
-    eventId: "event-3",
-    dedupeKey: "corrected",
-    body: "Look at the tests.",
-    editedAt: "2026-09-30T00:01:00Z",
-  }
-  for (const copy of [post, { ...post, eventId: "event-2", mode: "aside" as const }, corrected]) {
-    const mail = { subject, raw: personPostFrame(copy) }
-    await expect(delivery.enqueue(mail, openDelivery)).rejects.toThrow("closed before it answered")
-  }
-  const [first, , last] = lines
-  expect(lines).toEqual([
-    { inputUuid: expect.any(String) },
-    { repeats: first?.inputUuid ?? "no input" },
-    { inputUuid: expect.any(String) },
-  ])
-  expect(last?.inputUuid).not.toBe(first?.inputUuid)
-})
-
-test("a Stop takes a person's first card back while the records save its input", async () => {
-  const f = await fixture()
-  const saving = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
-  const runtime = runtimeOn({
-    ...f.records,
-    async recordPersonAttribution(...input) {
-      saving.resolve()
-      await release.promise
-      return await f.records.recordPersonAttribution(...input)
-    },
-  })
-  const sent: string[] = []
-  const delivery = deliveryOn(
-    runtime,
-    {
-      async notification({ content }) {
-        sent.push(content)
-      },
-    },
-    true,
-  )
-  const postId = "44444444-4444-4444-8444-444444444444"
-  const raw = personPostFrame({
-    session: sessionId,
-    eventId: "event-1",
-    postId,
-    body: "Look at the build.",
-  })
-  const pending = delivery.enqueue({ subject, raw }, openDelivery)
-  await saving.promise
-  const waiting = delivery.markWaitingPersonMessages().finish([])
-  release.resolve()
-  expect(await delivery.savedWithdrawals(waiting)).toEqual([postId])
-  expect(await pending).toBe(true)
-  expect(sent).toEqual([])
-  expect((await runtime.read()).completions.map(({ outcome }) => outcome.kind)).toEqual([
-    "withdrawn",
-  ])
-})
-
 const attemptOfPost = (attempt: number) => ({
   subject,
   raw: personPostFrame({
@@ -552,57 +418,11 @@ test("two copies of a Retry whose first attempt was lost are prepared once and s
   const first = delivery.enqueue(attemptOfPost(1), openDelivery)
   await until("the first attempt to go to Claude Code", () => sent === 1)
   const again = [2, 2].map((attempt) => delivery.enqueue(attemptOfPost(attempt), openDelivery))
-  lost.reject(new Error("the Legion inbox closed before it answered"))
+  lost.reject(new Error("the mod closed before it answered"))
   await expect(first).rejects.toThrow("closed before it answered")
   expect(await Promise.all(again)).toEqual([true, true])
   expect(prepared).toEqual([1, 2])
   expect(sent).toBe(2)
-})
-
-test("a Stop that withdraws a Retry at the bridge calls a first attempt that comes again not known", async () => {
-  const f = await fixture()
-  const inputs: (string | undefined)[] = []
-  const atBridge = Promise.withResolvers<ChannelNotificationOutcome>()
-  const delivery = deliveryOn(
-    f.runtime,
-    {
-      async notification({ inputUuid }) {
-        inputs.push(inputUuid)
-        if (inputs.length === 1) throw new Error("the Legion inbox closed before it answered")
-        return await atBridge.promise
-      },
-    },
-    true,
-  )
-  const postId = "44444444-4444-4444-8444-444444444444"
-  const mail = (attempt: number) => ({
-    subject,
-    raw: personPostFrame({
-      session: sessionId,
-      eventId: `event-${attempt}`,
-      postId,
-      body: "Look at the build.",
-      attempt,
-    }),
-  })
-  await expect(delivery.enqueue(mail(1), openDelivery)).rejects.toThrow("closed before it answered")
-  const retry = delivery.enqueue(mail(2), openDelivery)
-  await until("the bridge to get the Retry", () => inputs.length === 2)
-  const again = delivery.enqueue(mail(1), openDelivery)
-  const waiting = delivery.markWaitingPersonMessages().finish(
-    [postId],
-    inputs.slice(1).filter((input) => input !== undefined),
-  )
-  atBridge.resolve({ outcome: "withdrawn", reason: "a Stop" })
-  expect(await delivery.savedWithdrawals(waiting)).toEqual([postId])
-  await Promise.all([retry, again])
-  expect(inputs).toHaveLength(2)
-  const { completions } = await f.runtime.read()
-  expect(
-    completions
-      .map(({ identity, outcome }) => `${identity.person?.attempt} ${outcome.kind}`)
-      .sort(),
-  ).toEqual(["1 stop-not-known", "2 withdrawn"])
 })
 
 const POST = "44444444-4444-4444-8444-444444444444"
@@ -611,68 +431,68 @@ const OTHER_POST = "55555555-5555-4555-8555-555555555555"
 test.each([
   { native: "takes back at that Stop", isBefore: false, named: [OTHER_POST] },
   { native: "gave back before it", isBefore: true, named: [OTHER_POST, POST] },
-])("a Stop counts the relay's copy of a message, behind another with a slow start, where the native path $native", async ({
-  isBefore,
-  named,
-}) => {
-  const f = await fixture()
-  const copy = attemptOfPost(1)
-  const slow = Promise.withResolvers<void>()
-  const ended = Promise.withResolvers<void>()
-  let isOnNative = true
-  const endsNatively = async (): Promise<void> => {
-    isOnNative = false
-    ended.resolve()
-    await settled()
-  }
-  const told: (string | undefined)[] = []
-  const delivery = createClaudeRecordDelivery({
-    identity: new SessionIdentity(sessionId, "/tmp"),
-    runtime: () => f.runtime,
-    notifier: { notification: async () => undefined },
-    router: () => ({
-      async prepareRecorded({ identity }) {
-        if (identity.person?.id === OTHER_POST) await slow.promise
-        return undefined
+])(
+  "a Stop counts the relay's copy of a message, behind another with a slow start, where the native path $native",
+  async ({ isBefore, named }) => {
+    const f = await fixture()
+    const copy = attemptOfPost(1)
+    const slow = Promise.withResolvers<void>()
+    const ended = Promise.withResolvers<void>()
+    let isOnNative = true
+    const endsNatively = async (): Promise<void> => {
+      isOnNative = false
+      ended.resolve()
+      await settled()
+    }
+    const told: (string | undefined)[] = []
+    const delivery = createClaudeRecordDelivery({
+      identity: new SessionIdentity(sessionId, "/tmp"),
+      runtime: () => f.runtime,
+      notifier: { notification: async () => undefined },
+      router: () => ({
+        async prepareRecorded({ identity }) {
+          if (identity.person?.id === OTHER_POST) await slow.promise
+          return undefined
+        },
+        observe: () => undefined,
+        idle: async () => undefined,
+      }),
+      reply: async (_, { error }) => {
+        told.push(error)
       },
-      observe: () => undefined,
-      idle: async () => undefined,
-    }),
-    reply: async (_, { error }) => {
-      told.push(error)
-    },
-    endsOnNative: ({ person }) => (isOnNative && person?.id === POST ? ended.promise : undefined),
-    stderr: () => undefined,
-  })
-  const other = personPostFrame({
-    session: sessionId,
-    eventId: "event-other",
-    postId: OTHER_POST,
-    body: "Look at the tests.",
-  })
-  const both = [{ subject, raw: other }, copy].map((mail) => delivery.enqueue(mail, openDelivery))
-  await settled()
-  if (isBefore) await endsNatively()
+      endsOnNative: ({ person }) => (isOnNative && person?.id === POST ? ended.promise : undefined),
+      stderr: () => undefined,
+    })
+    const other = personPostFrame({
+      session: sessionId,
+      eventId: "event-other",
+      postId: OTHER_POST,
+      body: "Look at the tests.",
+    })
+    const both = [{ subject, raw: other }, copy].map((mail) => delivery.enqueue(mail, openDelivery))
+    await settled()
+    if (isBefore) await endsNatively()
 
-  const withdrawn = delivery.markWaitingPersonMessages().finish([])
-  if (!isBefore) {
-    const identity = frameIdentity(sessionId, renderInbound(copy.raw, sessionId, subject))
-    await f.runtime.complete(identity, { kind: "withdrawn", shown: false, reason: "a Stop" })
-    await endsNatively()
-  }
-  expect(await delivery.savedWithdrawals([...new Set([...withdrawn, POST])])).toEqual(named)
-  slow.resolve()
-  await Promise.all(both)
-  expect(told).toEqual([])
-  const { completions } = await f.runtime.read()
-  expect(completions.map(({ identity, outcome }) => [identity.person?.id, outcome.kind])).toEqual(
-    expect.arrayContaining([
-      [POST, "withdrawn"],
-      [OTHER_POST, "withdrawn"],
-    ]),
-  )
-  expect(completions).toHaveLength(2)
-})
+    const withdrawn = delivery.markWaitingPersonMessages().finish([])
+    if (!isBefore) {
+      const identity = frameIdentity(sessionId, renderInbound(copy.raw, sessionId, subject))
+      await f.runtime.complete(identity, { kind: "withdrawn", shown: false, reason: "a Stop" })
+      await endsNatively()
+    }
+    expect(await delivery.savedWithdrawals([...new Set([...withdrawn, POST])])).toEqual(named)
+    slow.resolve()
+    await Promise.all(both)
+    expect(told).toEqual([])
+    const { completions } = await f.runtime.read()
+    expect(completions.map(({ identity, outcome }) => [identity.person?.id, outcome.kind])).toEqual(
+      expect.arrayContaining([
+        [POST, "withdrawn"],
+        [OTHER_POST, "withdrawn"],
+      ]),
+    )
+    expect(completions).toHaveLength(2)
+  },
+)
 
 test.each([
   ["before the Stop", -3_000, false],
@@ -915,15 +735,15 @@ test("a saved card shows only in its own session, also when a try of it comes af
   expect(shown).toEqual([sessionId])
 })
 
-test("a host without the bridge, whose records name no row by an input, shows a person's card", async () => {
+test("a host whose records name no row by an input shows a person's card", async () => {
   const f = await fixture()
   const { recordPersonAttribution: _, ...records } = f.records
   const runtime = createClaudeRecordRuntime({ binding, records, storeRetryMs: 1, rowPollMs: 1 })
   runtimes.add(runtime)
-  const inputs: (string | undefined)[] = []
+  const shown: string[] = []
   const delivery = deliveryOn(runtime, {
-    async notification({ content, inputUuid }) {
-      inputs.push(inputUuid)
+    async notification({ content }) {
+      shown.push(content)
       await f.row("the-card", content)
     },
   })
@@ -934,7 +754,7 @@ test("a host without the bridge, whose records name no row by an input, shows a 
     body: "Look at the build.",
   })
   expect(await delivery.enqueue({ subject, raw }, openDelivery)).toBe(true)
-  expect(inputs).toEqual([undefined])
+  expect(shown).toEqual([expect.stringContaining("Look at the build.")])
 })
 
 test.each([

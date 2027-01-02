@@ -296,7 +296,6 @@ go_test(
         "//packages/daemon/internal/runreport",
         "//packages/daemon/internal/runtime",
         "//packages/daemon/internal/runtime/fake",
-        "//packages/daemon/internal/runtime/omprules",
         "//packages/daemon/internal/runtime/rolestart",
         "//packages/daemon/internal/runtime/sandbox",
         "//packages/daemon/internal/runtime/shellprefix",
@@ -320,7 +319,6 @@ go_test(
         "//packages/daemon/internal/testenvoy",
         "//packages/daemon/internal/testgolden",
         "//packages/daemon/internal/testkernel",
-        "//packages/daemon/internal/testlaunch",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testnats",
         "//packages/daemon/internal/testnkeys",
@@ -359,8 +357,6 @@ go_test(
         "//packages/envoy/dispatchwire/legion",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/envoybus/envoybustest",
-        "//packages/envoy/eventline",
-        "//packages/envoy/eventline/eventlinetest",
         "//packages/envoy/fixtureenv",
         "//packages/envoy/githubrate",
         "//packages/envoy/githubrateevents",
@@ -400,9 +396,6 @@ go_test(
         "@com_github_nats_io_nats_go//:nats_go",
         "@com_github_nats_io_nats_go//jetstream",
         "@com_github_nats_io_nkeys//:nkeys",
-        "@com_github_reearth_ygo//crdt",
-        "@com_github_reearth_ygo//encoding",
-        "@com_github_reearth_ygo//sync",
         "@com_github_yuin_goldmark//:goldmark",
         "@in_gopkg_yaml_v3//:yaml_v3",
         "@io_k8s_api//admissionregistration/v1:admissionregistration",
@@ -425,7 +418,6 @@ go_test(
         "@io_k8s_client_go//tools/watch",
         "@io_k8s_client_go//util/flowcontrol",
         "@org_golang_google_api//option",
-        "@org_golang_x_net//websocket",
         "@org_golang_x_sync//errgroup",
         "@org_uber_go_goleak//:goleak",
     ] + select({
@@ -597,13 +589,6 @@ filegroup(
         "approved_version_news_seed_live_test.go",
     ],
     visibility = ["//scripts/e2e/lib:__pkg__"],
-)
-
-# keep
-filegroup(
-    name = "launch_adapter_frames",
-    srcs = glob(["testdata/launch-adapter/*.json"]),
-    visibility = ["//packages/daemon/internal/runtime/sandbox:__pkg__"],
 )
 
 # keep

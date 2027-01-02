@@ -605,8 +605,7 @@ for key, entry in projects.items():
         if "image" not in images:
             print(f"{key}\tNOWORKER")
         else:
-            pin_kind = "daemonImage" if "daemonImage" in images else "image"
-            print(f"{key}\tCLIENTS\t{images['image']}\t{images[pin_kind]}\t{pin_kind}")
+            print(f"{key}\tCLIENTS\t{images['image']}")
     else:
         print(f"{key}\tREAD\t{images.get('daemonImage') or images['image']}")
 PY
@@ -930,14 +929,14 @@ else
     unknown=$((unknown + 1))
   fi
   listed=0
-  while IFS=$'\t' read -r key what detail daemon_pin pin_kind; do
+  while IFS=$'\t' read -r key what detail; do
     if [ -n "$target_project" ] && [ "$key" != "$target_project" ]; then
       continue
     fi
     listed=1
     case "$what:$mode" in
       SKIP:*) printf 'SKIPPED: %s runs no daemon (%s)\n' "$key" "$detail" ;;
-      CLIENTS:clients) project_clients "$key" "$detail" "$daemon_pin" "$pin_kind" ;;
+      CLIENTS:clients) project_clients "$key" "$detail" ;;
       NOWORKER:clients)
         printf 'UNKNOWN: %s needs a manifest image to check runtime.kubernetes.image\n' "$key"
         unknown=$((unknown + 1))

@@ -10,10 +10,7 @@ import {
   type RoleClaimRetryState,
 } from "@legion/envoy-client/transport";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
-import { settled } from "@legion/test-fixtures/wait";
-import { claimAnswered503, claimHost, claimToken } from "../test/legion-claim-host";
 import {
-  bootLegionClaim,
   claimRoleAgainOnBusy,
   claimStandsWithoutHandover,
   roleClaimWords,
@@ -23,113 +20,12 @@ afterEach(() => {
   jest.useRealTimers();
 });
 
-// If this test fails because it is brittle, delete it.
-test("a claim the listener answers 503 is claimed again after a growing wait, and the session is not stopped; the claim lands on the try after the 503s end", async () => {
-  let answered503 = 0;
-  const { host, steps, lines, firstTurn } = claimHost({
-    overrides: {
-      roleClaimRetryFirstDelayMs: 1,
-      claimRole: async (role) => {
-        steps.push(`claimRole ${role}`);
-        if (answered503 < 3) {
-          answered503++;
-          throw claimAnswered503();
-        }
-      },
-    },
+const claimToken = "legion-legion-controller";
+
+const claimAnswered503 = (): EnvoyApiError =>
+  claimAnswered503With({
+    error: "envoy: the message bus refused the message because its stream is full",
   });
-  const booted = await bootLegionClaim(host);
-
-  firstTurn()?.();
-  await booted.claimed;
-
-  expect(steps).not.toContain("stop");
-  expect(steps.filter((step) => step === `claimRole ${claimToken}`)).toHaveLength(4);
-  expect(lines.map((line) => line.replace(/: .*$/, ""))).toEqual([
-    `claim of Envoy role ${claimToken} was answered 503 at attempt 1; claiming it again in 1 ms`,
-    `claim of Envoy role ${claimToken} was answered 503 at attempt 2; claiming it again in 2 ms`,
-    `claim of Envoy role ${claimToken} was answered 503 at attempt 3; claiming it again in 4 ms`,
-  ]);
-  for (const line of lines) {
-    expect(line).toContain("the message bus refused the message because its stream is full");
-  }
-});
-
-test("a worker stops when a conditional claim answers 500 for an unreadable role", async () => {
-  jest.useFakeTimers();
-  const started = performance.now();
-  const paths: string[] = [];
-  const retryState = { conditioned: false, legacy: false };
-  const client = createEnvoyClient({
-    baseUrl: "http://listener.test",
-    fetch: async (input) => {
-      paths.push(new URL(input.toString()).pathname);
-      if (paths.length === 1) throw new Error("connection reset");
-      return Response.json(
-        {
-          error: `envoy: the claim record of role ${claimToken} is unreadable: malformed role claim`,
-        },
-        { status: 500 }
-      );
-    },
-  });
-  const { host, steps, lines, firstTurn } = claimHost({
-    overrides: {
-      roleClaimRetryFirstDelayMs: 1,
-      claimRole: async (role) => {
-        steps.push(`claimRole ${role}`);
-        await client.setRole({
-          sessionID: "ses_claim",
-          role,
-          retryUnansweredConditionally: true,
-          retryState,
-        });
-      },
-    },
-  });
-  const booted = await bootLegionClaim(host);
-  firstTurn()?.();
-  await turnsUntil("the worker to stop", () => steps.includes("stop"), {
-    state: () => `${steps.filter((step) => step === `claimRole ${claimToken}`).length} claims`,
-    each: () => jest.advanceTimersToNextTimer(),
-  });
-  await booted.claimed;
-  expect(performance.now() - started).toBeLessThanOrEqual(35_000);
-  expect(paths[0]).toBe("/v1/roles/set");
-  expect(paths.length).toBeGreaterThanOrEqual(2);
-  expect(paths.slice(1).every((path) => path === "/v1/roles/set-if-holder")).toBe(true);
-  expect(steps.filter((step) => step === `claimRole ${claimToken}`)).toHaveLength(1);
-  expect(steps.filter((step) => step === "stop")).toHaveLength(1);
-  expect(lines.some((line) => line.includes("malformed role claim"))).toBe(true);
-  expect(lines.some((line) => line.includes("was answered 503"))).toBe(false);
-});
-
-test("a host that stops while a 503 claim waits to be made again claims no more and stops nothing", async () => {
-  const stopping = new AbortController();
-  const firstClaim = Promise.withResolvers<void>();
-  let claims = 0;
-  const { host, steps, firstTurn } = claimHost({
-    overrides: {
-      roleClaimRetryFirstDelayMs: 600_000,
-      signal: stopping.signal,
-      claimRole: async (role) => {
-        steps.push(`claimRole ${role}`);
-        claims++;
-        firstClaim.resolve();
-        throw claimAnswered503();
-      },
-    },
-  });
-  const booted = await bootLegionClaim(host);
-
-  firstTurn()?.();
-  await settled("the first role claim to reach claimRole", firstClaim.promise);
-  stopping.abort();
-  await booted.claimed;
-
-  expect(claims).toBe(1);
-  expect(steps).not.toContain("stop");
-});
 
 const refusedConnection = (): Error =>
   Object.assign(new TypeError("Unable to connect. Is the computer able to access the url?"), {
@@ -426,7 +322,7 @@ for (const [where, refused] of [
 }
 
 // If this test fails because it is brittle, delete it.
-test("the daemon-launched controller's claim is made again on a 503 with the same helper, and any other refusal is thrown at once", async () => {
+test("the controller's claim is made again on a 503 with the same helper, and any other refusal is thrown at once", async () => {
   const lines: string[] = [];
   let tries = 0;
   await claimRoleAgainOnBusy(

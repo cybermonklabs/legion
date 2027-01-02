@@ -12,8 +12,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"reflect"
-	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -32,7 +30,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime/tmux"
 	"github.com/sjawhar/legion/daemon/internal/runtime/workerbin"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
 
@@ -67,7 +64,7 @@ type twoTreeInputs struct {
 	Server, Client                           twoTreeBuild
 	Old                                      *twoTreeBuild
 	ViaSupport                               bool `json:"viaSupport"`
-	Row, Backend, Receipts                   string
+	Row, Backend                             string
 	ExpectedServerCommit, ExpectedServerTree string
 	ExpectedClientCommit, ExpectedClientTree string
 	ExpectedOldCommit, ExpectedOldTree       string
@@ -419,11 +416,7 @@ func (h *twoTreeHarness) boot(server, helpers twoTreeBuild, extraEnvironment []s
 	if err := os.WriteFile(cfg, body, 0600); err != nil {
 		h.t.Fatal(err)
 	}
-	env := slices.DeleteFunc(fixtureenv.Isolated(h.home), func(entry string) bool {
-		key, _, _ := strings.Cut(entry, "=")
-		return key == "LATE_COMPLETION_PROMISE_RESOLUTIONS"
-	})
-	env = append(env, "PATH="+strings.Join([]string{workerbin.LauncherDir(h.cfg.StateDir), h.tmuxLinkDir, bin, os.Getenv("PATH")}, string(os.PathListSeparator)),
+	env := append(fixtureenv.Isolated(h.home), "PATH="+strings.Join([]string{workerbin.LauncherDir(h.cfg.StateDir), h.tmuxLinkDir, bin, os.Getenv("PATH")}, string(os.PathListSeparator)),
 		"HOME="+h.home, "OMP_PROFILE="+h.profile, "TMUX_TMPDIR="+h.cfg.StateDir, "TMUX=",
 		"HTTPS_PROXY="+h.proxy, "HTTP_PROXY="+h.proxy, "NO_PROXY=127.0.0.0/8,localhost,::1", "SSL_CERT_FILE="+h.ca,
 		"GIT_SSL_CAINFO="+h.ca, "LEGION_OMP_PATH="+h.ompLauncher)
@@ -776,168 +769,4 @@ func (h *twoTreeHarness) captureServerObservations() {
 		h.observe(kind, fields)
 	}
 	h.logCursor = len(lines)
-}
-
-type twoTreeRun struct {
-	Subcase            string                    `json:"subcase,omitempty"`
-	DaemonLog          string                    `json:"daemonLog"`
-	ClientPackages     map[string]twoTreePackage `json:"clientPackages"`
-	NextClientPackages map[string]twoTreePackage `json:"nextClientPackages"`
-	NextClient         twoTreeBuild              `json:"nextClient"`
-	events             []twoTreeObservation
-}
-
-func (r *lateCompletionLive) recordTwoTreePairing() {
-	if r.twoTreeInputs == nil {
-		return
-	}
-	writeTwoTreePairing(r.t, r.twoTreeInputs, r.twoTreeRun())
-}
-
-func (r *lateCompletionLive) twoTreeRun() twoTreeRun {
-	input, h := r.twoTreeInputs, r.twoTree
-	controls := twoTreeControls(input)
-	h.captureServerObservations()
-	if len(controls) != 0 {
-		h.observe("control-unexpected-pass", controls)
-		r.t.Fatalf("control-unexpected-pass: %v reached the receipt boundary; no compatibility pass receipt written", controls)
-	}
-	if r.t.Failed() {
-		r.t.Fatal("pairing-receipt: a failed proof cannot write a pass receipt")
-	}
-	r.observeTwoTreeRuntimeBuild()
-	var claims []map[string]any
-	for _, c := range h.daemon.claims() {
-		claims = append(claims, twoTreeClaimEvidence(c))
-	}
-	h.observe("claims-snapshot", claims)
-	h.captureServerObservations()
-	client := input.Client
-	if input.Old != nil {
-		client = *input.Old
-	}
-	return twoTreeRun{Subcase: h.subcase, DaemonLog: os.Getenv(liveDaemonLogEnv),
-		ClientPackages:     h.profiles[client.Digests["legion"]].packages,
-		NextClientPackages: h.profiles[h.helper.Digests["legion"]].packages, NextClient: h.helper, events: h.observations}
-}
-
-func twoTreeControls(input *twoTreeInputs) map[string]string {
-	controls := map[string]string{}
-	for name, value := range input.Controls {
-		if value != "" {
-			controls[name] = value
-		}
-	}
-	for _, name := range []string{"TWO_TREE_CONTROL", "COMPLETION_ROLLBACK_CONTROL"} {
-		if value := os.Getenv(name); value != "" {
-			controls[name] = value
-		}
-	}
-	return controls
-}
-
-func writeTwoTreePairing(t *testing.T, input *twoTreeInputs, runs ...twoTreeRun) {
-	t.Helper()
-	if t.Failed() {
-		t.Fatal("pairing-receipt: a failed proof cannot write a pass receipt")
-	}
-	var events []twoTreeObservation
-	for _, run := range runs {
-		events = append(events, run.events...)
-	}
-	resolutions := json.RawMessage("[]")
-	if supplied := os.Getenv("LATE_COMPLETION_PROMISE_RESOLUTIONS"); supplied != "" {
-		resolutions = json.RawMessage(supplied)
-	}
-	client := input.Client
-	if input.Old != nil {
-		client = *input.Old
-	}
-	nextClient := input.Client
-	if strings.HasPrefix(input.Row, "rollback:") {
-		nextClient = input.Server
-	}
-	server := input.Server
-	if input.ViaSupport {
-		server = input.Client
-	}
-	receipt := map[string]any{"row": input.Row, "status": "pass", "backend": input.Backend,
-		"server": server, "client": client, "nextClient": nextClient, "resolutions": resolutions,
-		"evidenceKind": "source-rebuild", "runs": runs,
-		"pluginDigestEvidence": "launch-selected package files; no runtime bundle digest surface", "controls": twoTreeControls(input),
-		"expectedBuilds": map[string]any{
-			"server": map[string]string{"commit": input.ExpectedServerCommit, "tree": input.ExpectedServerTree},
-			"client": map[string]string{"commit": input.ExpectedClientCommit, "tree": input.ExpectedClientTree},
-			"old":    map[string]string{"commit": input.ExpectedOldCommit, "tree": input.ExpectedOldTree},
-		},
-		"observations": map[string]any{"schemaVersion": 1, "executables": input.ObservedBuilds, "events": events}}
-	if input.ViaSupport {
-		receipt["viaSupport"], receipt["intermediateSupport"] = true, input.Server
-	}
-	body, err := json.Marshal(receipt)
-	if err != nil {
-		t.Fatal(err)
-	}
-	file, err := os.OpenFile(input.Receipts, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	_, err = file.Write(append(body, '\n'))
-	closeErr := file.Close()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if closeErr != nil {
-		t.Fatal(closeErr)
-	}
-	fmt.Printf("   receipt %s of %d run(s) appended to %s\n", input.Row, len(runs), input.Receipts)
-}
-
-func (r *lateCompletionLive) observeTwoTreeRuntimeBuild() {
-	h := r.twoTree
-	token := r.token(claim.RoleImplementer)
-	r.await("the implementer to register on the current helpers", 2*time.Minute, func() bool {
-		return slices.ContainsFunc(h.daemon.claims(), func(c api.OperatorClaim) bool {
-			return c.Token == token && c.Session != "" && c.Locator != nil && c.Locator.Tmux != nil &&
-				c.PluginContract == h.helper.Contract &&
-				(twoTreeClaimHeldIn(c, supervise.StateIdle) || twoTreeClaimHeldIn(c, supervise.StateReady))
-		})
-	})
-	before := h.pane(token)
-	result, _ := r.repeatCompletion(claim.RoleImplementer, "record the actual plugin runtime build for this pairing", map[string]any{"op": "read_build"})
-	h.observe("read-build-result", map[string]any{"claim": twoTreeClaimEvidence(before.Claim),
-		"hostPID": before.HostPID, "hostStart": before.HostStart, "toolError": result.isError, "raw": result.text})
-	pane := h.pane(r.token(claim.RoleImplementer))
-	if pane.Session != before.Session || pane.PanePID != before.PanePID || pane.ShimPID != before.ShimPID ||
-		pane.BridgePID != before.BridgePID || pane.HostPID != before.HostPID || pane.HostStart != before.HostStart ||
-		pane.ShimDigest != before.ShimDigest || pane.BridgeDigest != before.BridgeDigest ||
-		!reflect.DeepEqual(pane.PluginPaths, before.PluginPaths) || !reflect.DeepEqual(pane.PluginDigests, before.PluginDigests) {
-		r.t.Fatalf("runtime-build-identity: the pane changed while read_build ran: before %+v after %+v", before, pane)
-	}
-	var read struct {
-		Plugin         string `json:"plugin"`
-		Version        string `json:"version"`
-		PluginContract int    `json:"pluginContract"`
-		DaemonContract *int   `json:"daemonContract"`
-	}
-	if result.isError {
-		r.t.Fatalf("runtime-build-identity: read_build failed: %s", result.text)
-	}
-	if err := json.Unmarshal([]byte(result.text), &read); err != nil {
-		r.t.Fatalf("runtime-build-identity: decode captured read_build result: %v", err)
-	}
-	pkg := "pi-legion"
-	if pane.BridgePID != 0 {
-		pkg = "claude-envoy"
-	}
-	installed := pane.Packages[pkg]
-	if read.Plugin != installed.Name || read.Version != installed.Version ||
-		read.PluginContract != pane.Claim.PluginContract || installed.ManifestContract == nil ||
-		read.PluginContract != *installed.ManifestContract || read.DaemonContract == nil || *read.DaemonContract != h.currentServer.Contract {
-		r.t.Fatalf("runtime-build-identity: actual read_build %+v, launch-selected manifest %+v, registered contract %d, server contract %d",
-			read, installed, pane.Claim.PluginContract, h.currentServer.Contract)
-	}
-	h.observe("runtime-build-identity", map[string]any{"claim": twoTreeClaimEvidence(pane.Claim),
-		"plugin": read.Plugin, "version": read.Version, "pluginContract": read.PluginContract,
-		"daemonContract": *read.DaemonContract, "launchSelectedPackage": installed, "loadedBundleSha256": nil})
 }

@@ -1,27 +1,19 @@
 # Pi Legion Extension
 
-`@sjawhar/pi-legion` is the Oh My Pi plugin a Legion pane loads beside `@sjawhar/pi-envoy`
-(`packages/pi-envoy`).
+`@sjawhar/pi-legion` is the Oh My Pi plugin of the session that a person starts as a Legion
+project's controller, loaded beside `@sjawhar/pi-envoy` (`packages/pi-envoy`).
 
-## Installing both into the daemon's profile
+## Installing both
 
-The Legion daemon's boot gate (`packages/daemon/internal/daemon/bootgate.go`) refuses to start
-unless the Oh My Pi a pane will run loads this plugin at the daemon's contract (the
-`legion.daemonApiVersion` its pack wrote into the installed `package.json`, which must be the
-number on the first line of the daemon's `legion version --contracts`) and loads
-`@sjawhar/pi-envoy` with it, so both go into the Oh My Pi profile the daemon's panes use:
+The operator's own machine, where `legion controller start` runs the controller, installs both
+plugins into the Oh My Pi profile that the session uses:
 
 ```sh
 omp plugin install @sjawhar/pi-envoy && omp plugin install @sjawhar/pi-legion
 ```
 
-The two plugins have separate version lines, and the gate refuses a pair whose interface versions
-differ, so upgrade them together. A daemon on the Kubernetes runtime needs no install on the daemon
-host for its pods: the worker image carries both, packed from the same checkout as the `legion`
-binary, at `/opt/legion/pi-envoy` and `/opt/legion/pi-legion`, and a pod loads each by path as an
-explicit extension, linked into no profile (`packages/daemon/docker/worker.Dockerfile`). The
-operator's own machine, where `legion controller start` runs the
-controller, installs both the same way as the daemon's profile.
+The two plugins have separate version lines, and their interface versions must match, so upgrade
+them together. The worker image carries neither.
 
 ## Published package
 
@@ -42,8 +34,8 @@ group and other write from every path the pack ships (each `files` entry, each b
 the manifest and the root's README and licence files), so the tarball's modes do not depend on
 the packer's umask. It refuses to pack
 with the committed manifest, whose `omp.extensions` names `extensions/legion.ts`; the release
-workflow's `pi_legion_build` job (`.github/workflows/release.yaml`) and the worker image rewrite it
-to `["dist/legion.js"]` before `bun pm pack`, in a tree they then discard, and the e2e pack step
+workflow's `pi_legion_build` job (`.github/workflows/release.yaml`) rewrites it
+to `["dist/legion.js"]` before `bun pm pack`, in a tree it then discards, and the e2e pack step
 (`scripts/e2e/lib/pack-plugin.sh`) rewrites a staged copy of the package and never writes the
 checkout's. Nothing commits a version — the committed manifest's `.version` stays where it last
 was, and the `pi-legion-v` tag the release makes records the release. The same three steps write
@@ -62,7 +54,7 @@ each function, but its line and column point into the minified `dist/legion.js`.
 ## Development install
 
 The repository root `package.json` loads `../pi-envoy/extensions/envoy.ts` for dev sessions inside
-this checkout and not this entry: `legion.ts` is inert outside a Legion pane, and a Legion pane runs
+this checkout and not this entry: `legion.ts` is inert outside the controller, and the controller runs
 the installed packages. To run this entry from the checkout, link it into an Oh My Pi profile beside
 the Envoy entry:
 
@@ -70,10 +62,6 @@ the Envoy entry:
 ln -sfn "$PWD/packages/pi-envoy/extensions/envoy.ts" ~/.omp/agent/extensions/envoy.ts
 ln -sfn "$PWD/packages/pi-legion/extensions/legion.ts" ~/.omp/agent/extensions/legion.ts
 ```
-
-The two cross-entry tests (`extensions/legion-role-claim.test.ts`,
-`extensions/legion-phase-stall-omp.test.ts`) load both entries in one process; the second needs
-the pinned Oh My Pi (`LEGION_TEST_OMP`).
 
 ## Local checks
 

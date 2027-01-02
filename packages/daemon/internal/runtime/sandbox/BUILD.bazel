@@ -193,7 +193,6 @@ go_test(
         "kept_round_volume_test.go",
         "keptlimit_cases_test.go",
         "keptlimit_test.go",
-        "launch_adapter_fixtures_test.go",
         "launch_baseline_test.go",
         "launch_bound_test.go",
         "launch_credential_test.go",
@@ -326,7 +325,6 @@ go_test(
         "//packages/daemon:docker/bazel.bazelrc",  # keep
         "//packages/daemon:docker/worker.Dockerfile",  # keep
         "//packages/daemon/cmd/legion",  # keep
-        "//packages/daemon/internal/daemon:launch_adapter_frames",  # keep
     ],
     embed = [":sandbox"],
     env = {
@@ -392,7 +390,6 @@ go_test(
         "//packages/daemon/internal/testbin",
         "//packages/daemon/internal/testbuild",
         "//packages/daemon/internal/testcapture",
-        "//packages/daemon/internal/testlaunch",
         "//packages/daemon/internal/testlog",
         "//packages/daemon/internal/testpg",
         "//packages/daemon/internal/testpg/testdb",

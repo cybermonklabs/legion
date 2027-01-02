@@ -1,0 +1,10 @@
+kind: Removed
+body: |-
+  The worker image and the distribution image no longer hold the plugins `pi-envoy`, `pi-legion`,
+  `claude-envoy` and `codex-envoy` under `/opt/legion`. A role gets its skills and task agents from
+  `/opt/legion/role-files/<role>/<program>`, which the image build makes from the same commit. The
+  `dispatch` command stays at `/opt/legion/bin/dispatch`. An image that copies one of the four
+  directories must stop that copy, and a terminal session installs the plugins from npm.
+time: 2027-01-02T05:41:36Z
+custom:
+  Issue: INFRA-8609

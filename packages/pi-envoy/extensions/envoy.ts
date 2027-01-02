@@ -431,7 +431,6 @@ import {
   type SessionIdentityContext,
   subagentSessionCheck,
 } from "@legion/pi-shared/subagent-session";
-import { TaskReportStore } from "@legion/pi-shared/task-report-store";
 import { toolFailure, toolSuccess } from "@legion/pi-shared/tool-result";
 import { connect } from "@nats-io/transport-node";
 import type { UserInputBuiltinCommand } from "@oh-my-pi/pi-coding-agent/extensibility/extensions/send-user-input-handler";
@@ -939,13 +938,7 @@ class SessionLeftError extends Error {}
 
 class RegistrationError extends Error {}
 
-class InboundError extends Error {
-  readonly decided: boolean;
-  constructor(message: string, decided: boolean, options?: ErrorOptions) {
-    super(message, options);
-    this.decided = decided;
-  }
-}
+class InboundError extends Error {}
 
 class RecordsUnavailableError extends LoggableError {}
 
@@ -10178,21 +10171,14 @@ function installReconcile(
   const carriesSession: EnvoyExtensionLater["carriesSession"] = (...args) =>
     later.carriesSession(...args);
   let cancelHeartbeat: (() => void) | undefined;
-  let followReports: (() => void) | undefined;
   const stopHeartbeat = (): void => {
     cancelHeartbeat?.();
     cancelHeartbeat = undefined;
-    followReports = undefined;
     vars.extraTick = undefined;
   };
   const ensureHeartbeat = (context: SessionContext): void => {
-    if (vars.shuttingDown) return;
-    if (followReports !== undefined) {
-      followReports();
-      return;
-    }
+    if (vars.shuttingDown || cancelHeartbeat !== undefined) return;
     let stallNotified = false;
-    let heldInOutage: string | undefined;
     let healing = false;
     let refreshing = false;
     const writeHeartbeatTitle = dispatchTitleWriter();
@@ -10242,15 +10228,14 @@ function installReconcile(
       healing = true;
       const settleHeartbeat = registrations.heartbeatBegan();
       let registrationReachedNothing = false;
-      const settled = (decided: boolean) => {
-        if (decided) heldInOutage = undefined;
+      const settled = () => {
         stallNotified = false;
         settleHeartbeat();
       };
-      void reconcile(context, { heartbeat: true, heldInOutage })
+      void reconcile(context, { heartbeat: true })
         .then(
-          async (decided) => {
-            settled(decided);
+          async () => {
+            settled();
             if (pendingSubagentRemovals.size === 0) return;
             const parentID = vars.sessionID;
             const topics = [...pendingSubagentRemovals];
@@ -10265,9 +10250,8 @@ function installReconcile(
             );
           },
           (error: unknown) => {
-            if (error instanceof InboundError) return settled(error.decided);
+            if (error instanceof InboundError) return settled();
             if (taskWasAbandoned(error)) {
-              heldInOutage = registrationState.heldRole();
               noteStall(messageFor(error));
               return;
             }
@@ -10275,7 +10259,6 @@ function installReconcile(
               throw error;
             }
             if (error instanceof RegistrationError) {
-              heldInOutage = registrationState.heldRole();
               registrationReachedNothing = error.cause instanceof EnvoyUnreachedError;
             }
             throw error instanceof RegistrationError ? error.cause : error;
@@ -10296,70 +10279,17 @@ function installReconcile(
         });
     };
     const heartbeatMs = requireEnvoy().settings.heartbeatMs;
-    let reports:
-      | {
-          readonly session: string;
-          readonly store: TaskReportStore | undefined;
-          readonly unwatch: (() => void) | undefined;
-        }
-      | undefined;
-    let cancelTick: (() => void) | undefined;
-    let countsForReport: boolean | undefined;
     // The heartbeat keeps the registration fresh and owes nothing, so it runs on a plain timer that
-    // Oh My Pi's pendingWork() does not count. While a saved task report of the session can be
-    // replayed, its tick is owed: the registration recovers the role whose regain replays the
-    // report, so it counts then.
-    const schedule = (pending: boolean): void => {
-      if (countsForReport === pending) return;
-      const beat = (): void => {
-        update();
-        tick(false);
-      };
-      const stop = pending
-        ? countedInterval(context, beat, heartbeatMs)
-        : passiveInterval(beat, heartbeatMs, (error) =>
-            logger.warn("envoy: the registry heartbeat failed", {
-              sessionID: context.sessionManager.getSessionId(),
-              error: messageFor(error),
-            })
-          );
-      cancelTick?.();
-      cancelTick = stop;
-      countsForReport = pending;
-    };
-    const update = (): void => {
-      const session = context.sessionManager.getSessionId();
-      if (reports?.session !== session) {
-        reports?.unwatch?.();
-        let store: TaskReportStore | undefined;
-        try {
-          store = session === "" ? undefined : new TaskReportStore(process.env, session);
-        } catch (error) {
-          logger.warn("envoy: could not find the session's saved task reports", {
-            sessionID: session,
-            error: messageFor(error),
-          });
-        }
-        reports = { session, store, unwatch: store?.onPendingChange(update) };
-      }
-      let pending: boolean;
-      try {
-        pending = reports.store?.hasReplayablePending() ?? false;
-      } catch (error) {
-        logger.warn("envoy: could not read pending task reports", {
-          sessionID: session,
+    // Oh My Pi's pendingWork() does not count.
+    cancelHeartbeat = passiveInterval(
+      () => tick(false),
+      heartbeatMs,
+      (error) =>
+        logger.warn("envoy: the registry heartbeat failed", {
+          sessionID: context.sessionManager.getSessionId(),
           error: messageFor(error),
-        });
-        pending = true;
-      }
-      schedule(pending);
-    };
-    update();
-    cancelHeartbeat = () => {
-      reports?.unwatch?.();
-      cancelTick?.();
-    };
-    followReports = update;
+        })
+    );
     vars.extraTick = () => tick(true);
   };
   later.ensureHeartbeat = ensureHeartbeat;
@@ -10763,14 +10693,11 @@ function installReconcile(
 
   interface PassCause {
     readonly heartbeat?: boolean;
-    readonly heldInOutage?: string;
     readonly registeredSince?: number;
   }
 
-  const reconcile = (context: SessionContext, cause: PassCause = {}): Promise<boolean> =>
-    registrationState.passes
-      .run((handle) => reconcileNow(context, cause, handle))
-      .then((decided) => decided ?? false);
+  const reconcile = (context: SessionContext, cause: PassCause = {}): Promise<void> =>
+    registrationState.passes.run((handle) => reconcileNow(context, cause, handle));
 
   later.pathMoved = async (context) => {
     await reconcile(context, { heartbeat: true });
@@ -10780,8 +10707,8 @@ function installReconcile(
     context: SessionContext,
     cause: PassCause,
     handle: TaskHandle
-  ): Promise<boolean> => {
-    if (vars.shuttingDown) return false;
+  ): Promise<void> => {
+    if (vars.shuttingDown) return;
     const host = context.sessionManager.getSessionId();
     noteMove(host);
     if (vars.sessionID !== host) restoreLocalSessionState(context);
@@ -10806,7 +10733,7 @@ function installReconcile(
       forgetWay(host);
       handle.markEstablished(host);
       ensureHeartbeat(context);
-      return true;
+      return;
     }
     const way = brokerServers === undefined ? undefined : await wayFor(context, handle);
     const native = nativeOf(vars);
@@ -10814,7 +10741,7 @@ function installReconcile(
     if (way !== undefined && path === undefined) {
       sessionBack(host);
       ensureHeartbeat(context);
-      return false;
+      return;
     }
     if (inbound && ledger !== undefined && native === undefined && vars.relay?.sessionID !== host) {
       closeRelay();
@@ -10899,14 +10826,13 @@ function installReconcile(
       );
     if (registration !== undefined && stepWasRefused(registration.error)) throw registration.error;
     handle.check();
-    if (vars.shuttingDown) return false;
+    if (vars.shuttingDown) return;
     if (registration === undefined) handle.markEstablished(host);
     ensureHeartbeat(context);
 
     const moved = await registrationState.roleMoves.run((move) =>
       settleRole(context, host, cause, registration === undefined, move)
     );
-    const decided = moved?.decided ?? false;
     handle.check();
     await settleRoleTopics(
       handle,
@@ -10929,9 +10855,8 @@ function installReconcile(
       );
     }
     if (failureText !== undefined) {
-      throw new InboundError(failureText, decided, { cause: inboundFailure });
+      throw new InboundError(failureText, { cause: inboundFailure });
     }
-    return decided;
   };
 
   let unsettledPredecessor:
@@ -11343,23 +11268,11 @@ function installReconcile(
     ) {
       handle.markRoleSettled(host);
       if (cause.heartbeat !== true) return { decided: true, role: desired };
-      const checked = await handle.reassertRole(desired, cause.heldInOutage === desired);
-      const { regain, lostTo } = checked;
+      const checked = await handle.reassertRole(desired);
+      const { lostTo } = checked;
       if (vars.shuttingDown) return { decided: false, role: desired };
       if (lostTo !== undefined && nativeOf(vars) === undefined)
         sendNotice(lostRoleText(desired, lostTo));
-      const regained = regain === undefined ? undefined : legionRoleClaimBridge().regained;
-      if (regain !== undefined && regained !== undefined) {
-        void Promise.resolve()
-          .then(() => regained(desired, regain))
-          .catch((error: unknown) => {
-            logger.warn("envoy: role regain hook failed", {
-              role: desired,
-              reason: regain,
-              error: messageFor(error),
-            });
-          });
-      }
       return { decided: checked.decided, role: desired };
     }
     if (!inbound) {
@@ -12293,11 +12206,12 @@ function installSessionLifecycle(
     const began = registrations.sent();
     let failedAtRegistration = false;
     try {
-      const completed = await registrationState.passes.run((handle) => {
+      const completed = await registrationState.passes.run(async (handle) => {
         handle.onStartReleased(released);
-        return reconcileNow(context, {}, handle);
+        await reconcileNow(context, {}, handle);
+        return true;
       });
-      if (completed !== undefined || registrations.acceptedAfter(began)) return;
+      if (completed === true || registrations.acceptedAfter(began)) return;
       failedAtRegistration = true;
     } catch (error) {
       if (vars.shuttingDown || registrations.visit().session !== session) return;
@@ -12327,11 +12241,16 @@ function installSessionLifecycle(
         }
         attempting = true;
         void registrationState.passes
-          .run((handle) =>
-            reconcileNow(context, failedAtRegistration ? { registeredSince: began } : {}, handle)
-          )
+          .run(async (handle) => {
+            await reconcileNow(
+              context,
+              failedAtRegistration ? { registeredSince: began } : {},
+              handle
+            );
+            return true;
+          })
           .then((completed) => {
-            if (failedAtRegistration ? accepted() : completed !== undefined) {
+            if (failedAtRegistration ? accepted() : completed === true) {
               registered();
             }
           })

@@ -183,7 +183,6 @@ const ROUTED_STORES: readonly symbol[] = [
   Symbol.for("legion.pi-envoy.envoy-session.record-owners"),
   Symbol.for("legion.pi-envoy.envoy-session.main-thread"),
   Symbol.for("legion.pi-envoy.stale-asks-stop.v1"),
-  Symbol.for("legion.pi-shared.update-answered-sessions"),
 ];
 
 type Stores = Map<symbol, unknown>;

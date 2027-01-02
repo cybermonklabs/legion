@@ -1,12 +1,9 @@
 import { expect, jest, test } from "bun:test"
-import { once } from "node:events"
-import { createServer, type Socket } from "node:net"
 import { join } from "node:path"
 import { legacyAgentSubject } from "@legion/contracts"
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
 import { restoreEnvironment } from "@legion/test-fixtures/environment"
 import { settledInRealTime, turnsUntil } from "@legion/test-fixtures/fake-clock"
-import { socketPathRefusal, socketRoot } from "@legion/test-fixtures/socket-root"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { settled as waitSettled } from "@legion/test-fixtures/wait"
 import type {
@@ -17,7 +14,6 @@ import type {
 } from "../hooks/mod-protocol"
 import { createClaudeStop, type StopQueueMark } from "../src/claude-stop"
 import { createChannelDelivery } from "../src/envoy-channel-server"
-import { createInboxNotifier } from "../src/legion-inbox"
 import { type ModStopEvent, type ModStopSession, modSession } from "../src/mod-session"
 import { SessionIdentity } from "../src/session-identity"
 import type { TmuxPaneInput } from "../src/session-title"
@@ -27,132 +23,10 @@ import { openDelivery, settled, waitFor } from "./channel-session-harness"
 import { NO_TRANSCRIPT } from "./no-transcript"
 
 restoreEnvironment(["TMUX", "TMUX_PANE"])
-const prefix = "claude-stop"
-const scratch = temporaryDirectories(prefix, {
-  root: socketRoot("claude-stop.test.ts's inbox", (root) =>
-    socketPathRefusal(join(root, `${prefix}-XXXXXX`, "inbox.sock")),
-  ),
-})
+const scratch = temporaryDirectories("claude-stop")
 const SESSION = "ses_claude"
 const SUBJECT = legacyAgentSubject(SESSION)
-const TURN = "bridge-turn"
-
-interface Request {
-  readonly id: string
-  readonly kind?: string
-  readonly turn?: string
-  readonly content?: string
-  readonly message?: string
-}
-
-async function bridge(beforeAccept?: (id: string) => Promise<void> | Promise<string | undefined>) {
-  const socketPath = join(scratch(), "inbox.sock")
-  type InboxRequest = { line: Request; answer: (answer: object) => void }
-  const requests: InboxRequest[] = []
-  const nextRequest = new Map<number, (request: InboxRequest) => void>()
-  const sockets = new Set<Socket>()
-  const server = createServer((socket) => {
-    sockets.add(socket)
-    socket.once("close", () => sockets.delete(socket))
-    socket.setEncoding("utf8")
-    let buffer = ""
-    socket.on("data", (chunk: string) => {
-      buffer += chunk
-      for (let end = buffer.indexOf("\n"); end >= 0; end = buffer.indexOf("\n")) {
-        const line = JSON.parse(buffer.slice(0, end)) as Request
-        buffer = buffer.slice(end + 1)
-        const request: InboxRequest = {
-          line,
-          answer: (answer) => socket.write(`${JSON.stringify({ id: line.id, ...answer })}\n`),
-        }
-        const index = requests.push(request) - 1
-        nextRequest.get(index)?.(request)
-        nextRequest.delete(index)
-      }
-    })
-  })
-  server.listen(socketPath)
-  await once(server, "listening")
-  const stop = (inboxSocket: string | undefined, stopSocket: string | undefined) =>
-    createClaudeStop({
-      inboxSocket,
-      stopSocket,
-      sessionId: () => SESSION,
-      log: (line) => logs.push(line),
-      markWaiting: delivery.markWaitingPersonMessages,
-    })
-  const logs: string[] = []
-  const accepted: string[] = []
-  const replies: { id: string; error?: string }[] = []
-  const notifier = createInboxNotifier(socketPath)
-  const reply: UserTurnRouterOptions["reply"] = async (delivery, result) => {
-    replies.push({ id: delivery.id, ...result })
-  }
-  const state = userTurnState(join(scratch(), "turns.json"), {
-    handled: [],
-    commands: [],
-    rows: [],
-  })
-  const router = createUserTurnRouter({
-    ...NO_TRANSCRIPT,
-    taken: async () => undefined,
-    state,
-    sessionId: () => SESSION,
-    session: modSession({
-      link: {
-        connected: () => false,
-        request: async () => {
-          throw new Error("a bridge turn must not use the mod")
-        },
-      },
-      warn: () => undefined,
-    }),
-    dispatch: async () =>
-      ({
-        acceptMessageDelivery: async (id: string) => {
-          accepted.push(id)
-          const body = await beforeAccept?.(id)
-          return { message_id: id, body: body ?? `Dispatch stored ${id}`, delivery: "steer" }
-        },
-      }) as unknown as DispatchClient,
-    reply,
-    inbox: notifier.notification,
-    warn: (line) => logs.push(line),
-    effortPicked: () => undefined,
-    refreshSettings: () => undefined,
-  })
-  const delivery = createChannelDelivery({
-    identity: new SessionIdentity(SESSION, process.cwd()),
-    notifier,
-    routing: () => ({ router, state }),
-    bridgeQueue: true,
-    reply,
-    stderr: (line) => logs.push(line),
-  })
-  return {
-    accepted,
-    delivery,
-    logs,
-    notifier,
-    replies,
-    requests,
-    socketPath,
-    state,
-    stop,
-    async next(index: number) {
-      const request = requests[index]
-      if (request !== undefined) return request
-      const arrival = Promise.withResolvers<InboxRequest>()
-      nextRequest.set(index, arrival.resolve)
-      return arrival.promise
-    },
-    async close() {
-      for (const socket of sockets) socket.destroy()
-      server.close()
-      await state.idle()
-    },
-  }
-}
+const TURN = "main-loop-turn"
 
 function messageId(sequence: number): string {
   return `33000000-0000-4000-8000-${String(sequence).padStart(12, "0")}`
@@ -207,534 +81,6 @@ function send(
     }),
   }
 }
-
-// If this test fails because it is brittle, delete it.
-test("each kind of session answers whether it can be stopped, and why", async () => {
-  const rig = await bridge()
-  try {
-    for (const [name, socket, capability, expected] of [
-      ["a current bridge", rig.socketPath, rig.socketPath, true],
-      ["a base bridge", rig.socketPath, undefined, false],
-      ["a bridge that inherited its parent's path", rig.socketPath, "/other/inbox.sock", false],
-      ["no bridge", undefined, rig.socketPath, false],
-    ] as const) {
-      const state = rig.stop(socket, capability).capability
-      expect(state.stoppable, name).toBe(expected)
-      if (state.stoppable) expect(state.path, name).toBe("bridge")
-      else expect(state.reason, name).not.toBe("")
-    }
-    process.env["TMUX"] = "/tmux.sock,1234,0"
-    process.env["TMUX_PANE"] = "%7"
-    expect(rig.stop(rig.socketPath, rig.socketPath).capability).toEqual({
-      stoppable: true,
-      path: "bridge",
-    })
-    expect(rig.requests).toEqual([])
-  } finally {
-    await rig.close()
-  }
-})
-
-test("no stop line is written where the variable is not set or names another socket", async () => {
-  const rig = await bridge()
-  try {
-    for (const value of [undefined, `${rig.socketPath}/..`, ` ${rig.socketPath}`]) {
-      const stop = rig.stop(rig.socketPath, value)
-      expect(stop.watchTurns).toBeUndefined()
-      expect(await stop.stopTurn(TURN)).toMatchObject({
-        outcome: "cannot_stop",
-        reason: expect.stringContaining("bridge"),
-      })
-    }
-    await settled()
-    expect(rig.requests).toEqual([])
-  } finally {
-    await rig.close()
-  }
-})
-
-test("a stop behind the bridge is written as a stop line and answered by its outcome", async () => {
-  const rig = await bridge()
-  try {
-    const stop = rig.stop(rig.socketPath, rig.socketPath)
-    const pending = stop.stopTurn(TURN)
-    const request = await waitSettled("the stop line at the bridge", rig.next(0))
-    expect(request.line).toEqual({ kind: "stop", id: expect.any(String), turn: TURN })
-    request.answer({ ok: true, outcome: "nothing" })
-    expect(await pending).toEqual({ outcome: "nothing" })
-  } finally {
-    await rig.close()
-  }
-})
-
-test("a bridge refusal or malformed stop outcome does not disable Stop", async () => {
-  const rig = await bridge()
-  try {
-    const stop = rig.stop(rig.socketPath, rig.socketPath)
-    const refused = stop.stopTurn(TURN)
-    const refusal = await waitSettled("the first stop line at the bridge", rig.next(0))
-    refusal.answer({ ok: false, error: "malformed" })
-    expect(await refused).toEqual({
-      outcome: "cannot_stop",
-      reason: "the Legion inbox refused the stop: malformed",
-    })
-    const invalid = stop.stopTurn(TURN)
-    const malformed = await waitSettled("the second stop line at the bridge", rig.next(1))
-    malformed.answer({ ok: true, outcome: "stopped", withdrawn: [null] })
-    expect(await invalid).toEqual({
-      outcome: "cannot_stop",
-      reason: "the Legion inbox answered the stop with an invalid outcome",
-    })
-    expect(stop.capability).toEqual({ stoppable: true, path: "bridge" })
-  } finally {
-    await rig.close()
-  }
-})
-
-test("a second stop of a turn gets the first's answer", async () => {
-  const rig = await bridge()
-  try {
-    const stop = rig.stop(rig.socketPath, rig.socketPath)
-    const first = stop.stopTurn(TURN)
-    const request = await waitSettled("the first stop's line at the bridge", rig.next(0))
-    const second = stop.stopTurn(TURN)
-    expect(second).toBe(first)
-    request.answer({ ok: true, outcome: "stopped", withdrawn: [] })
-    expect(await Promise.all([first, second])).toEqual([
-      { outcome: "stopped", withdrawn: [] },
-      { outcome: "stopped", withdrawn: [] },
-    ])
-    expect(rig.requests.map(({ line }) => line.turn)).toEqual([TURN])
-  } finally {
-    await rig.close()
-  }
-})
-
-test("Stop withdraws a person message still waiting for Dispatch acceptance", async () => {
-  const acceptance = Promise.withResolvers<void>()
-  const release = Promise.withResolvers<void>()
-  const rig = await bridge(async () => {
-    acceptance.resolve()
-    await release.promise
-  })
-  try {
-    const sent = rig.delivery.enqueue(send(1), openDelivery)
-    await waitSettled("the delivery reaching Dispatch's acceptance", acceptance.promise)
-    const stopped = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
-    const stop = await waitSettled("the stop line at the bridge", rig.next(0))
-    stop.answer({ ok: true, outcome: "stopped", withdrawn: [] })
-    expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [messageId(1)] })
-    expect(await sent).toBe("withdrawn")
-    release.resolve()
-    const notice = rig.delivery.notice("non-person message")
-    const next = await waitSettled("the notice at the bridge", rig.next(1))
-    expect(next.line.content).toBe("non-person message")
-    next.answer({ ok: true })
-    await notice
-  } finally {
-    release.resolve()
-    await rig.close()
-  }
-})
-
-test("Stop holds an accepted slash command until its atomic host handoff, then withdraws it", async () => {
-  const rig = await bridge(async (id) => (id === messageId(2) ? "/compact" : undefined))
-  try {
-    const first = rig.delivery.enqueue(send(1), openDelivery)
-    const active = await waitSettled("the first delivery at the bridge", rig.next(0))
-    const command = rig.delivery.enqueue(send(2), openDelivery)
-    const key = `${messageId(2)}#1`
-    await waitFor(async () => rig.state.command(key) === "queued", "the accepted queued command")
-    const stopped = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
-    const stop = await waitSettled("the stop line at the bridge", rig.next(1))
-    active.answer({ ok: true })
-    expect(await first).toBe(true)
-    await settled()
-    expect(rig.replies).toEqual([])
-    expect(rig.state.command(key)).toBe("queued")
-    stop.answer({ ok: true, outcome: "stopped", withdrawn: [] })
-    expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [messageId(2)] })
-    expect(await command).toBe("withdrawn")
-    await rig.state.idle()
-    expect(rig.state.command(key)).toBe("queued")
-    expect(rig.requests).toHaveLength(2)
-    expect(rig.replies).toEqual([])
-  } finally {
-    await rig.close()
-  }
-})
-
-test("the person's messages waiting in claude-envoy's own queue when the stop came are held, then withdrawn with it", async () => {
-  const rig = await bridge()
-  try {
-    const first = rig.delivery.enqueue(send(1), openDelivery)
-    const active = await waitSettled("the first delivery at the bridge", rig.next(0))
-    const waiting = [2, 3, 4].map((sequence) => rig.delivery.enqueue(send(sequence), openDelivery))
-    const issue = rig.delivery.enqueue(send(5, { issue: "CORE-1" }), openDelivery)
-    const agent = rig.delivery.enqueue(send(6, { kind: "session" }), openDelivery)
-    const notice = rig.delivery.notice("non-human phase notice")
-    await waitFor(
-      async () => rig.accepted.length === 4,
-      "all waiting Sends accepted before host writes",
-    )
-    const interrupted = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
-    const stop = await waitSettled("the stop line at the bridge", rig.next(1))
-
-    active.answer({ ok: false, code: "withdrawn" })
-    await settled()
-    expect(rig.requests).toHaveLength(2)
-    expect(rig.accepted).toEqual([1, 2, 3, 4].map(messageId))
-    stop.answer({ ok: true, outcome: "stopped", withdrawn: [messageId(1), messageId(2)] })
-    expect(await interrupted).toEqual({
-      outcome: "stopped",
-      withdrawn: [1, 2, 3, 4].map(messageId),
-    })
-    expect(await Promise.all(waiting)).toEqual(["withdrawn", "withdrawn", "withdrawn"])
-    expect(await first).toBe("withdrawn")
-    expect(rig.replies).toEqual([])
-
-    for (const [index, id] of [
-      [2, "event-5"],
-      [3, "event-6"],
-    ] as const) {
-      const request = await waitSettled(`${id}'s delivery at the bridge`, rig.next(index))
-      expect(request.line.id).toBe(id)
-      expect(request.line.message).toBeUndefined()
-      request.answer({ ok: true })
-    }
-    const phase = await waitSettled("the phase notice at the bridge", rig.next(4))
-    expect(phase.line.content).toBe("non-human phase notice")
-    expect(phase.line.message).toBeUndefined()
-    phase.answer({ ok: true })
-    expect(await Promise.all([issue, agent, notice])).toEqual([true, true, undefined])
-    expect(rig.accepted).toEqual([1, 2, 3, 4].map(messageId))
-    expect(rig.delivery.inbox().map((entry) => entry.event_id)).toEqual(["event-6", "event-5"])
-  } finally {
-    await rig.close()
-  }
-})
-
-test("they go on in order when there was nothing to stop, or the stop did not take", async () => {
-  for (const answer of [
-    { ok: true, outcome: "nothing" },
-    { ok: true, outcome: "not_taken" },
-    { ok: false, error: "Claude Code has exited" },
-  ]) {
-    const rig = await bridge()
-    try {
-      const first = rig.delivery.enqueue(send(1), openDelivery)
-      const active = await waitSettled("the first delivery at the bridge", rig.next(0))
-      const waiting = [2, 3, 4].map((sequence) =>
-        rig.delivery.enqueue(send(sequence), openDelivery),
-      )
-      const interrupted = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
-      const stop = await waitSettled("the stop line at the bridge", rig.next(1))
-      active.answer({ ok: true })
-      expect(await first).toBe(true)
-      await settled()
-      expect(rig.requests).toHaveLength(2)
-      stop.answer(answer)
-      expect((await interrupted).outcome).toBe(
-        answer.outcome === "nothing" ? "nothing" : "cannot_stop",
-      )
-      for (const sequence of [2, 3, 4]) {
-        const request = await waitSettled(
-          `message ${sequence}'s delivery at the bridge`,
-          rig.next(sequence),
-        )
-        expect(request.line.message).toBe(messageId(sequence))
-        request.answer({ ok: true })
-      }
-      expect(await Promise.all(waiting)).toEqual([true, true, true])
-    } finally {
-      await rig.close()
-    }
-  }
-})
-
-test("a message that arrives after the stop is not withdrawn", async () => {
-  const rig = await bridge()
-  try {
-    const first = rig.delivery.enqueue(send(1), openDelivery)
-    const active = await waitSettled("the first delivery at the bridge", rig.next(0))
-    const before = rig.delivery.enqueue(send(2), openDelivery)
-    const interrupted = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
-    const stop = await waitSettled("the stop line at the bridge", rig.next(1))
-    const after = rig.delivery.enqueue(send(3), openDelivery)
-    stop.answer({ ok: true, outcome: "stopped", withdrawn: [messageId(1)] })
-    expect(await interrupted).toEqual({
-      outcome: "stopped",
-      withdrawn: [messageId(1), messageId(2)],
-    })
-    expect(await before).toBe("withdrawn")
-    active.answer({ ok: false, code: "withdrawn" })
-    expect(await first).toBe("withdrawn")
-    const next = await waitSettled("message 3's delivery at the bridge", rig.next(2))
-    expect(next.line).toMatchObject({
-      content: `Dispatch stored ${messageId(3)}`,
-      message: messageId(3),
-    })
-    next.answer({ ok: true })
-    expect(await after).toBe(true)
-  } finally {
-    await rig.close()
-  }
-})
-
-test("a Stop that names a message takes back both its attempt open at the bridge and its newer attempt waiting behind it, with no reply", async () => {
-  const rig = await bridge()
-  try {
-    const first = rig.delivery.enqueue(send(1, { mode: "aside" }), openDelivery)
-    const active = await waitSettled("attempt 1 at the bridge", rig.next(0))
-    const second = rig.delivery.enqueue(send(1, { attempt: 2 }), openDelivery)
-    await settled()
-    const interrupted = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
-    const stop = await waitSettled("the stop line at the bridge", rig.next(1))
-    stop.answer({ ok: true, outcome: "stopped", withdrawn: [messageId(1)] })
-    expect(await interrupted).toEqual({ outcome: "stopped", withdrawn: [messageId(1)] })
-    expect(await second).toBe("withdrawn")
-    active.answer({ ok: false, code: "withdrawn" })
-    expect(await first).toBe("withdrawn")
-    expect(rig.replies).toEqual([])
-  } finally {
-    await rig.close()
-  }
-})
-
-test("the bridge's withdrawal of a later attempt of a message a Stop named is refused with a reply, not passed over", async () => {
-  const rig = await bridge()
-  try {
-    const first = rig.delivery.enqueue(send(1), openDelivery)
-    const taken = await waitSettled("attempt 1 at the bridge", rig.next(0))
-    taken.answer({ ok: true })
-    expect(await first).toBe(true)
-    const interrupted = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
-    const stop = await waitSettled("the stop line at the bridge", rig.next(1))
-    stop.answer({ ok: true, outcome: "stopped", withdrawn: [messageId(1)] })
-    expect(await interrupted).toEqual({ outcome: "stopped", withdrawn: [messageId(1)] })
-    const next = rig.delivery.enqueue(send(1, { attempt: 2 }), openDelivery)
-    const second = await waitSettled("attempt 2 at the bridge", rig.next(2))
-    expect(second.line.message).toBe(messageId(1))
-    second.answer({ ok: false, code: "withdrawn" })
-    expect(await next).toBe("refused")
-    expect(rig.replies).toEqual([
-      { id: messageId(1), error: expect.stringMatching(/the Legion bridge withdrew it/) },
-    ])
-  } finally {
-    await rig.close()
-  }
-})
-
-// If this test fails because it is brittle, delete it.
-test("a stop the bridge answers not_taken, or does not answer by 3.5 s, is answered cannot_stop with its reason, keeps the turn stoppable, and is logged", async () => {
-  const rig = await bridge()
-  jest.useFakeTimers()
-  try {
-    const stop = rig.stop(rig.socketPath, rig.socketPath)
-    for (const [index, answers] of [true, false].entries()) {
-      const pending = stop.stopTurn(TURN)
-      const request = await settledInRealTime(
-        `stop line ${index + 1} at the bridge`,
-        rig.next(index),
-      )
-      if (answers) request.answer({ ok: true, outcome: "not_taken" })
-      else {
-        jest.advanceTimersByTime(3_499)
-        await Promise.resolve()
-        expect(rig.logs).toHaveLength(1)
-        jest.advanceTimersByTime(1)
-      }
-      expect(await pending).toMatchObject({
-        outcome: "cannot_stop",
-        reason: expect.stringContaining("the turn runs on"),
-      })
-      expect(stop.capability.stoppable).toBe(true)
-      expect(rig.logs[index]).toContain('"outcome":"not_taken"')
-    }
-    const retried = stop.stopTurn(TURN)
-    const request = await settledInRealTime("the retried stop line at the bridge", rig.next(2))
-    request.answer({ ok: true, outcome: "nothing" })
-    expect(await retried).toEqual({ outcome: "nothing" })
-  } finally {
-    jest.useRealTimers()
-    await rig.close()
-  }
-})
-
-test("a delivery the bridge withdraws after this server gave up on its stop at 3.5 s is answered on Dispatch with the bridge's reason", async () => {
-  const rig = await bridge()
-  jest.useFakeTimers()
-  try {
-    const first = rig.delivery.enqueue(send(1), openDelivery)
-    const active = await settledInRealTime("the first delivery at the bridge", rig.next(0))
-    const pending = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
-    await settledInRealTime("the stop line at the bridge", rig.next(1))
-    jest.advanceTimersByTime(3_500)
-    expect(await pending).toMatchObject({
-      outcome: "cannot_stop",
-      reason: expect.stringContaining("the turn runs on"),
-    })
-    const reason = `withdrawn by a stop of turn ${TURN}`
-    active.answer({ ok: false, code: "withdrawn", error: reason })
-    expect(await first).toBe("refused")
-    expect(rig.replies).toEqual([{ id: messageId(1), error: expect.stringContaining(reason) }])
-    expect(rig.delivery.inbox()).toEqual([])
-  } finally {
-    jest.useRealTimers()
-    await rig.close()
-  }
-})
-
-test("a delivery a stop line of another client withdrew is answered on Dispatch with the bridge's reason", async () => {
-  const rig = await bridge()
-  try {
-    const first = rig.delivery.enqueue(send(1), openDelivery)
-    const active = await waitSettled("the first delivery at the bridge", rig.next(0))
-    const reason = `withdrawn by a stop of turn ${TURN}`
-    active.answer({ ok: false, code: "withdrawn", error: reason })
-    expect(await first).toBe("refused")
-    expect(rig.replies).toEqual([{ id: messageId(1), error: expect.stringContaining(reason) }])
-  } finally {
-    await rig.close()
-  }
-})
-
-test("a withdrawal that arrives before this server's stop answers waits for that answer, which names it", async () => {
-  const rig = await bridge()
-  try {
-    const first = rig.delivery.enqueue(send(1), openDelivery)
-    const active = await waitSettled("the first delivery at the bridge", rig.next(0))
-    const pending = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
-    const stop = await waitSettled("the stop line at the bridge", rig.next(1))
-    active.answer({ ok: false, code: "withdrawn", error: `withdrawn by a stop of turn ${TURN}` })
-    const behind = rig.notifier.notification({ content: "behind the withdrawal" })
-    const line = await waitSettled("the line behind the withdrawal at the bridge", rig.next(2))
-    line.answer({ ok: true })
-    expect(await behind).toBe("taken")
-    let settledEarly = false
-    void first.then(() => {
-      settledEarly = true
-    })
-    await settled()
-    expect(settledEarly).toBe(false)
-    stop.answer({ ok: true, outcome: "stopped", withdrawn: [messageId(1)] })
-    expect(await pending).toEqual({ outcome: "stopped", withdrawn: [messageId(1)] })
-    expect(await first).toBe("withdrawn")
-    expect(rig.replies).toEqual([])
-  } finally {
-    await rig.close()
-  }
-})
-
-test("each stop is logged with its session, path, turn, outcome, withdrawn ids and time", async () => {
-  const rig = await bridge()
-  try {
-    const pending = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
-    const request = await waitSettled("the stop line at the bridge", rig.next(0))
-    request.answer({ ok: true, outcome: "stopped", withdrawn: [messageId(9)] })
-    await pending
-    expect(rig.logs).toHaveLength(1)
-    const line = rig.logs[0] ?? ""
-    expect(line.startsWith("envoy-channel: stop ")).toBe(true)
-    expect(JSON.parse(line.slice("envoy-channel: stop ".length))).toEqual({
-      session: SESSION,
-      path: "bridge",
-      turn: TURN,
-      outcome: "stopped",
-      withdrawn: [messageId(9)],
-      ms: expect.any(Number),
-    })
-  } finally {
-    await rig.close()
-  }
-})
-
-test("the bridge refuses the 101st queued person message before acceptance, names all 100 on Stop, and accepts the next Send", async () => {
-  const rig = await bridge()
-  try {
-    const taken = rig.delivery.enqueue(send(201), openDelivery)
-    const accepted = await waitSettled("message 201's delivery at the bridge", rig.next(0))
-    accepted.answer({ ok: true })
-    expect(await taken).toBe(true)
-    const refusal = rig.delivery.enqueue(send(202), openDelivery)
-    const rejected = await waitSettled("message 202's delivery at the bridge", rig.next(1))
-    rejected.answer({ ok: false, error: "Claude Code did not take the delivery" })
-    await expect(refusal).rejects.toThrow("Claude Code did not take")
-
-    const first = rig.delivery.enqueue(send(1), openDelivery)
-    const active = await waitSettled("message 1's delivery at the bridge", rig.next(2))
-    const waiting = Array.from({ length: 99 }, (_, index) =>
-      rig.delivery.enqueue(send(index + 2), openDelivery),
-    )
-    expect(await rig.delivery.enqueue(send(101), openDelivery)).toBe("refused")
-    expect(rig.replies).toEqual([
-      {
-        id: messageId(101),
-        error: expect.stringMatching(/100 queued messages.*send again.*space/i),
-      },
-    ])
-    expect(rig.requests).toHaveLength(3)
-    await waitFor(
-      async () => rig.accepted.length === 102,
-      "all admitted messages accepted without host writes",
-    )
-    expect(rig.accepted).toEqual(
-      [201, 202, ...Array.from({ length: 100 }, (_, i) => i + 1)].map(messageId),
-    )
-
-    const pending = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
-    const stop = await waitSettled("the stop line at the bridge", rig.next(3))
-    active.answer({ ok: false, code: "withdrawn" })
-    stop.answer({ ok: true, outcome: "stopped", withdrawn: [messageId(1)] })
-    expect(await pending).toEqual({
-      outcome: "stopped",
-      withdrawn: Array.from({ length: 100 }, (_, index) => messageId(index + 1)),
-    })
-    expect(await Promise.all([first, ...waiting])).not.toContain(true)
-    expect(rig.delivery.inbox().map((entry) => entry.event_id)).toEqual(["event-201"])
-
-    const after = rig.delivery.enqueue(send(102), openDelivery)
-    const next = await waitSettled("message 102's delivery at the bridge", rig.next(4))
-    expect(next.line.message).toBe(messageId(102))
-    next.answer({ ok: true })
-    expect(await after).toBe(true)
-    expect(rig.accepted).toEqual(
-      [201, 202, ...Array.from({ length: 100 }, (_, i) => i + 1), 102].map(messageId),
-    )
-  } finally {
-    await rig.close()
-  }
-})
-
-test("a closed relay's reservations neither refuse nor enter the next relay's Stop snapshot", async () => {
-  const rig = await bridge()
-  let open = true
-  const oldRelay = { ...openDelivery, isOpen: () => open }
-  try {
-    const first = rig.delivery.enqueue(send(1), oldRelay)
-    const active = await waitSettled("the first delivery at the bridge", rig.next(0))
-    const waiting = Array.from({ length: 99 }, (_, index) =>
-      rig.delivery.enqueue(send(index + 2), oldRelay),
-    )
-    const returned = Promise.allSettled(waiting)
-    await waitFor(async () => rig.accepted.length === 100, "the old relay's full queue")
-    open = false
-    const next = rig.delivery.enqueue(send(101), openDelivery)
-    await waitFor(async () => rig.accepted.length === 101, "the next relay's early acceptance")
-    const stopped = rig.stop(rig.socketPath, rig.socketPath).stopTurn(TURN)
-    const stop = await waitSettled("the stop line at the bridge", rig.next(1))
-    stop.answer({ ok: true, outcome: "stopped", withdrawn: [] })
-    expect(await stopped).toEqual({ outcome: "stopped", withdrawn: [messageId(101)] })
-    expect(await next).toBe("withdrawn")
-    active.answer({ ok: true })
-    expect(await first).toBe(true)
-    expect((await returned).every(({ status }) => status === "rejected")).toBe(true)
-    expect(rig.replies).toEqual([])
-    expect(rig.requests).toHaveLength(2)
-  } finally {
-    await rig.close()
-  }
-})
 
 function terminalStop(
   input: {
@@ -793,8 +139,6 @@ function terminalStop(
       }),
   }
   const stop = createClaudeStop({
-    inboxSocket: undefined,
-    stopSocket: undefined,
     markWaiting: input.mark ?? (() => ({ finish: () => [] })),
     sessionId: input.sessionId ?? (() => SESSION),
     log: (line) => logs.push(line),
@@ -1367,8 +711,6 @@ function stateReads(answer: (read: number) => Promise<ModCallResults["session.st
   })
   const turns: unknown[] = []
   const stop = createClaudeStop({
-    inboxSocket: undefined,
-    stopSocket: undefined,
     markWaiting: () => ({ finish: () => [] }),
     sessionId: () => SESSION,
     log: () => undefined,
@@ -1504,6 +846,13 @@ test("an answer to a state read that a newer refresh superseded is not reported"
 function admissionRig(
   answer: (read: number, timeoutMs: number) => Promise<readonly string[]>,
   beforeAccept?: (call: number) => Promise<void>,
+  {
+    body = (id) => `Dispatch stored ${id}`,
+    write = async (id) => ({ as: "row", uuid: `row-${id}` }),
+  }: {
+    readonly body?: (id: string) => string
+    readonly write?: (id: string) => Promise<ModCallResults["session.message"]>
+  } = {},
 ) {
   const reads: number[] = []
   const written: string[] = []
@@ -1518,7 +867,7 @@ function admissionRig(
         const { message } = args as ModCallArguments["session.message"]
         if (message.kind !== "person") throw new Error("expected a person")
         written.push(message.messageId)
-        return { as: "row", uuid: `row-${message.messageId}` } as ModCallResults[N]
+        return (await write(message.messageId)) as ModCallResults[N]
       },
     },
     warn: () => undefined,
@@ -1542,7 +891,7 @@ function admissionRig(
         acceptMessageDelivery: async (id: string) => {
           accepted.push(id)
           await beforeAccept?.(accepted.length)
-          return { message_id: id, body: `Dispatch stored ${id}`, delivery: "steer" }
+          return { message_id: id, body: body(id), delivery: "steer" }
         },
       }) as unknown as DispatchClient,
     reply,
@@ -1565,7 +914,7 @@ function admissionRig(
     reply,
     stderr: () => undefined,
   })
-  return { delivery, router, reads, written, accepted, replies, notices }
+  return { delivery, router, state, reads, written, accepted, replies, notices }
 }
 
 function unansweredUnread(timeoutMs: number | undefined): Promise<never> {
@@ -1912,4 +1261,313 @@ test("the wait before a Send's state read is read again does not hold the proces
   const holdsTheProcess = wait?.timer.hasRef()
   for (const { timer } of waits) clearTimeout(timer)
   expect(holdsTheProcess).toBe(false)
+})
+
+function heldFirstWrite(body?: (id: string) => string) {
+  const first = Promise.withResolvers<ModCallResults["session.message"]>()
+  const rig = admissionRig(async () => [], undefined, {
+    ...(body === undefined ? {} : { body }),
+    write: async (id) =>
+      id === messageId(1) ? await first.promise : { as: "row", uuid: `row-${id}` },
+  })
+  return {
+    ...rig,
+    shows: () => first.resolve({ as: "row", uuid: `row-${messageId(1)}` }),
+    withdraws: (deny: string) => first.resolve({ as: "row", deny, withdrawn: true }),
+    atTheMod: () => waitFor(async () => rig.written.length === 1, "message 1 at the mod"),
+  }
+}
+
+async function pressStop(mark: () => StopQueueMark) {
+  const terminal = terminalStop({ mark })
+  const stop = terminal.stop.stopTurn(TURN)
+  const { token } = await waitSettled("the mod's withdrawal reservation", terminal.armed)
+  return {
+    stop,
+    endsTurn: () => terminal.complete({ stopReason: "answer" }),
+    withdraws: (...withdrawn: readonly string[]) =>
+      terminal.complete({ stopReason: "aborted", stop: { token, withdrawn } }),
+  }
+}
+
+test("a Stop withdraws a person's message that still waits for Dispatch's acceptance", async () => {
+  const release = Promise.withResolvers<void>()
+  const rig = admissionRig(
+    async () => [],
+    () => release.promise,
+  )
+  try {
+    const sent = rig.delivery.enqueue(send(1), openDelivery)
+    await waitFor(async () => rig.accepted.length === 1, "the message at Dispatch's acceptance")
+    const press = await pressStop(rig.delivery.markWaitingPersonMessages)
+    press.withdraws()
+    expect(await press.stop).toEqual({ outcome: "stopped", withdrawn: [messageId(1)] })
+    expect(await sent).toBe("withdrawn")
+    release.resolve()
+    await rig.delivery.notice("non-person message")
+    expect(rig.notices).toEqual(["non-person message"])
+    expect(rig.written).toEqual([])
+  } finally {
+    release.resolve()
+    await rig.router.idle()
+  }
+})
+
+test("a Stop holds an accepted slash command until its handoff, then withdraws it", async () => {
+  const rig = heldFirstWrite((id) => (id === messageId(2) ? "/compact" : `Dispatch stored ${id}`))
+  try {
+    const first = rig.delivery.enqueue(send(1), openDelivery)
+    await rig.atTheMod()
+    const command = rig.delivery.enqueue(send(2), openDelivery)
+    const key = `${messageId(2)}#1`
+    await waitFor(async () => rig.state.command(key) === "queued", "the accepted queued command")
+    const press = await pressStop(rig.delivery.markWaitingPersonMessages)
+    rig.shows()
+    expect(await first).toBe(true)
+    await settled()
+    expect(rig.replies).toEqual([])
+    expect(rig.state.command(key)).toBe("queued")
+    press.withdraws()
+    expect(await press.stop).toEqual({ outcome: "stopped", withdrawn: [messageId(2)] })
+    expect(await command).toBe("withdrawn")
+    await rig.state.idle()
+    expect(rig.state.command(key)).toBe("queued")
+    expect(rig.replies).toEqual([])
+  } finally {
+    await rig.router.idle()
+  }
+})
+
+test("the person's messages that wait in claude-envoy's own queue at a Stop are held, then withdrawn with it, and the rest go on", async () => {
+  const rig = heldFirstWrite()
+  try {
+    const first = rig.delivery.enqueue(send(1), openDelivery)
+    await rig.atTheMod()
+    const waiting = [2, 3, 4].map((sequence) => rig.delivery.enqueue(send(sequence), openDelivery))
+    const issue = rig.delivery.enqueue(send(5, { issue: "CORE-1" }), openDelivery)
+    const agent = rig.delivery.enqueue(send(6, { kind: "session" }), openDelivery)
+    const notice = rig.delivery.notice("a notice of the plugin")
+    await waitFor(async () => rig.accepted.length === 4, "all waiting Sends accepted")
+    const press = await pressStop(rig.delivery.markWaitingPersonMessages)
+
+    rig.withdraws("a Stop withdrew it")
+    await settled()
+    expect(rig.written).toEqual([messageId(1)])
+    expect(rig.notices).toEqual([])
+    press.withdraws(messageId(1), messageId(2))
+    expect(await press.stop).toEqual({
+      outcome: "stopped",
+      withdrawn: [1, 2, 3, 4].map(messageId),
+    })
+    expect(await Promise.all([first, ...waiting])).toEqual([
+      "withdrawn",
+      "withdrawn",
+      "withdrawn",
+      "withdrawn",
+    ])
+    expect(await Promise.all([issue, agent, notice])).toEqual([true, true, undefined])
+    expect(rig.notices).toEqual([
+      expect.stringContaining("envelope text 5"),
+      expect.stringContaining("envelope text 6"),
+      "a notice of the plugin",
+    ])
+    expect(rig.written).toEqual([messageId(1)])
+    expect(rig.accepted).toEqual([1, 2, 3, 4].map(messageId))
+    expect(rig.replies).toEqual([])
+    expect(rig.delivery.inbox().map((entry) => entry.event_id)).toEqual(["event-6", "event-5"])
+  } finally {
+    await rig.router.idle()
+  }
+})
+
+test.each(["the turn had ended", "the Esc failed"] as const)(
+  "the person's messages that wait in claude-envoy's own queue go on in order after a Stop that took nothing back, since %s",
+  async (why) => {
+    const rig = heldFirstWrite()
+    try {
+      const first = rig.delivery.enqueue(send(1), openDelivery)
+      await rig.atTheMod()
+      const waiting = [2, 3, 4].map((sequence) =>
+        rig.delivery.enqueue(send(sequence), openDelivery),
+      )
+      await waitFor(async () => rig.accepted.length === 4, "all waiting Sends accepted")
+      const mark = rig.delivery.markWaitingPersonMessages
+      const failing = Promise.withResolvers<boolean>()
+      const press =
+        why === "the turn had ended"
+          ? await pressStop(mark)
+          : {
+              stop: terminalStop({ mark, key: () => failing.promise }).stop.stopTurn(TURN),
+              endsTurn: () => failing.reject(new Error("the pane went into copy mode")),
+            }
+      rig.shows()
+      expect(await first).toBe(true)
+      await settled()
+      expect(rig.written).toEqual([messageId(1)])
+      press.endsTurn()
+      expect((await press.stop).outcome).toBe(
+        why === "the turn had ended" ? "nothing" : "cannot_stop",
+      )
+      expect(await Promise.all(waiting)).toEqual([true, true, true])
+      expect(rig.written).toEqual([1, 2, 3, 4].map(messageId))
+    } finally {
+      await rig.router.idle()
+    }
+  },
+)
+
+test("a Stop that names a message takes back both its attempt at the mod and its newer attempt behind it, with no reply", async () => {
+  const rig = heldFirstWrite()
+  try {
+    const first = rig.delivery.enqueue(send(1, { mode: "aside" }), openDelivery)
+    await rig.atTheMod()
+    const second = rig.delivery.enqueue(send(1, { attempt: 2 }), openDelivery)
+    await settled()
+    const press = await pressStop(rig.delivery.markWaitingPersonMessages)
+    press.withdraws(messageId(1))
+    expect(await press.stop).toEqual({ outcome: "stopped", withdrawn: [messageId(1)] })
+    expect(await second).toBe("withdrawn")
+    rig.withdraws("a Stop withdrew it")
+    expect(await first).toBe("withdrawn")
+    expect(rig.replies).toEqual([])
+  } finally {
+    await rig.router.idle()
+  }
+})
+
+test("the mod's withdrawal of a later attempt of a message a Stop named is refused with a reply, not passed over", async () => {
+  const answers: ModCallResults["session.message"][] = [
+    { as: "row", uuid: "row-first" },
+    { as: "row", deny: "the person stopped the turn", withdrawn: true },
+  ]
+  const rig = admissionRig(async () => [], undefined, {
+    write: async () => answers.shift() ?? { as: "row", deny: "a third write" },
+  })
+  try {
+    expect(await rig.delivery.enqueue(send(1), openDelivery)).toBe(true)
+    const press = await pressStop(rig.delivery.markWaitingPersonMessages)
+    press.withdraws(messageId(1))
+    expect(await press.stop).toEqual({ outcome: "stopped", withdrawn: [messageId(1)] })
+    expect(await rig.delivery.enqueue(send(1, { attempt: 2 }), openDelivery)).toBe("refused")
+    expect(rig.replies).toEqual([
+      { id: messageId(1), error: expect.stringMatching(/a Stop withdrew it/) },
+    ])
+  } finally {
+    await rig.router.idle()
+  }
+})
+
+test("a message that the mod withdraws with no Stop of this session is answered on Dispatch with the mod's reason", async () => {
+  const rig = heldFirstWrite()
+  try {
+    const first = rig.delivery.enqueue(send(1), openDelivery)
+    await rig.atTheMod()
+    const reason = "the person stopped the turn"
+    rig.withdraws(reason)
+    expect(await first).toBe("refused")
+    expect(rig.replies).toEqual([{ id: messageId(1), error: expect.stringContaining(reason) }])
+    expect(rig.delivery.inbox()).toEqual([])
+  } finally {
+    await rig.router.idle()
+  }
+})
+
+test("a withdrawal that arrives before the Stop's own answer waits for that answer, which names it", async () => {
+  const rig = heldFirstWrite()
+  try {
+    const first = outcomeOf(rig.delivery.enqueue(send(1), openDelivery))
+    await rig.atTheMod()
+    const press = await pressStop(rig.delivery.markWaitingPersonMessages)
+    rig.withdraws("a Stop withdrew it")
+    await settled()
+    expect(first.settled).toBeUndefined()
+    press.withdraws(messageId(1))
+    expect(await press.stop).toEqual({ outcome: "stopped", withdrawn: [messageId(1)] })
+    await waitFor(async () => first.settled !== undefined, "the message's end")
+    expect(first.settled).toEqual({ value: "withdrawn" })
+    expect(rig.replies).toEqual([])
+  } finally {
+    await rig.router.idle()
+  }
+})
+
+test("each Stop is logged with its session, path, turn, outcome, withdrawn ids and time", async () => {
+  const terminal = terminalStop()
+  const stop = terminal.stop.stopTurn(TURN)
+  const { token } = await waitSettled("the mod's withdrawal reservation", terminal.armed)
+  terminal.complete({ stopReason: "aborted", stop: { token, withdrawn: [messageId(9)] } })
+  await stop
+  expect(terminal.logs).toHaveLength(1)
+  const line = terminal.logs[0] ?? ""
+  expect(line.startsWith("envoy-channel: stop ")).toBe(true)
+  expect(JSON.parse(line.slice("envoy-channel: stop ".length))).toEqual({
+    session: SESSION,
+    path: "tmux",
+    turn: TURN,
+    outcome: "stopped",
+    withdrawn: [messageId(9)],
+    ms: expect.any(Number),
+  })
+})
+
+test("the 101st queued person's message is refused before acceptance, a Stop names all 100, and the next Send goes on", async () => {
+  const rig = heldFirstWrite()
+  try {
+    const first = rig.delivery.enqueue(send(1), openDelivery)
+    await rig.atTheMod()
+    const waiting = Array.from({ length: 99 }, (_, index) =>
+      rig.delivery.enqueue(send(index + 2), openDelivery),
+    )
+    expect(await rig.delivery.enqueue(send(101), openDelivery)).toBe("refused")
+    expect(rig.replies).toEqual([
+      {
+        id: messageId(101),
+        error: expect.stringMatching(/100 queued messages.*send again.*space/i),
+      },
+    ])
+    const all = Array.from({ length: 100 }, (_, index) => messageId(index + 1))
+    await waitFor(async () => rig.accepted.length === 100, "all admitted messages accepted")
+    expect(rig.accepted).toEqual(all)
+    expect(rig.written).toEqual([messageId(1)])
+
+    const press = await pressStop(rig.delivery.markWaitingPersonMessages)
+    rig.withdraws("a Stop withdrew it")
+    press.withdraws(messageId(1))
+    expect(await press.stop).toEqual({ outcome: "stopped", withdrawn: all })
+    expect(await Promise.all([first, ...waiting])).not.toContain(true)
+    expect(rig.delivery.inbox()).toEqual([])
+
+    expect(await rig.delivery.enqueue(send(102), openDelivery)).toBe(true)
+    expect(rig.written).toEqual([1, 102].map(messageId))
+  } finally {
+    await rig.router.idle()
+  }
+})
+
+test("a closed relay's reservations neither refuse nor enter the next relay's Stop", async () => {
+  const rig = heldFirstWrite()
+  let open = true
+  const oldRelay = { ...openDelivery, isOpen: () => open }
+  try {
+    const first = rig.delivery.enqueue(send(1), oldRelay)
+    await rig.atTheMod()
+    const returned = Promise.allSettled(
+      Array.from({ length: 99 }, (_, index) => rig.delivery.enqueue(send(index + 2), oldRelay)),
+    )
+    await waitFor(async () => rig.accepted.length === 100, "the old relay's full queue")
+    open = false
+    const next = rig.delivery.enqueue(send(101), openDelivery)
+    await waitFor(async () => rig.accepted.length === 101, "the next relay's early acceptance")
+    const press = await pressStop(rig.delivery.markWaitingPersonMessages)
+    press.withdraws()
+    expect(await press.stop).toEqual({ outcome: "stopped", withdrawn: [messageId(101)] })
+    expect(await next).toBe("withdrawn")
+    rig.shows()
+    expect(await first).toBe(true)
+    expect((await returned).every(({ status }) => status === "rejected")).toBe(true)
+    expect(rig.replies).toEqual([])
+    expect(rig.written).toEqual([messageId(1)])
+  } finally {
+    await rig.router.idle()
+  }
 })

@@ -14,7 +14,6 @@ import {
 import { envoyNoticeText } from "@legion/envoy-client/delivery-ledger"
 import type { DispatchClient, DispatchClientOptions } from "@legion/envoy-client/dispatch-http"
 import { messageFor } from "@legion/envoy-client/errors"
-import { personInputUuid } from "@legion/envoy-client/host/card-correlation"
 import {
   type AnswerDebt,
   type AnswerNotice,
@@ -283,15 +282,6 @@ export class ChangedWordsError extends Error {
 
 export function answerNotice(text: string): string {
   return `${envoyNoticeText({ notice: "answer not confirmed" })}\n${text}`
-}
-
-function requireNotWithdrawn(
-  outcome: Awaited<ReturnType<ChannelNotifier["notification"]>> | undefined,
-): void {
-  if (typeof outcome !== "object" || !("outcome" in outcome)) return
-  if (outcome.outcome === "withdrawn") {
-    throw new Error(`the session gave this notice back: ${outcome.reason}`)
-  }
 }
 
 export function untilAborted<T>(work: Promise<T>, signal: AbortSignal): Promise<T> {
@@ -942,7 +932,6 @@ interface PersonEntry {
   readonly isOnNative: () => boolean
   readonly holds: Set<Promise<void>>
   readonly stopped: PromiseWithResolvers<"withdrawn" | "not-known">
-  readonly withdrawnInputs: PromiseWithResolvers<readonly string[]>
   readonly withdraw: () => Promise<boolean>
   state: "waiting" | "handed" | "withdrawn"
   inEffect: boolean
@@ -966,8 +955,6 @@ export interface ClaudeRecordDeliveryOptions {
     client?: DispatchClientOptions,
   ) => Promise<void>
   readonly dispatch?: ((ms: number) => Promise<DispatchClient | undefined>) | undefined
-  readonly deliveryWritten?: ((deliveryKey: string | undefined) => void) | undefined
-  readonly bridgeQueue?: boolean | undefined
   readonly unreadPersonMessages?: ((timeoutMs: number) => Promise<readonly string[]>) | undefined
   readonly stderr: (line: string) => void
   readonly stopping?: () => boolean
@@ -1017,10 +1004,9 @@ export function createClaudeRecordDelivery(
   }
 
   const show = async (notification: ChannelNotification): Promise<void> => {
-    const outcome = await (input.notifier.card === undefined
+    await (input.notifier.card === undefined
       ? input.notifier.notification(notification)
       : input.notifier.card(notification))
-    requireNotWithdrawn(outcome)
   }
 
   const madeSinceStop = new Set<string>()
@@ -1054,7 +1040,7 @@ export function createClaudeRecordDelivery(
   }
 
   const delivery: ClaudeRecordDelivery = {
-    enqueue({ subject, raw, frame, late, deliveryKey, owed }, lifetime) {
+    enqueue({ subject, raw, frame, late, owed }, lifetime) {
       const runtime = input.runtime()
       if (runtime === undefined) {
         return Promise.reject(new Error("this session's delivery records are not open"))
@@ -1103,9 +1089,8 @@ export function createClaudeRecordDelivery(
               isOnNative: () => input.endsOnNative?.(identity) !== undefined,
               holds: new Set(),
               stopped: Promise.withResolvers(),
-              withdrawnInputs: Promise.withResolvers(),
               withdraw: async () => {
-                const isInDoubt = await mayRun(await firstCopy())
+                const isInDoubt = mayRun(await firstCopy())
                 if ((await placed()) || notKnown !== undefined) return false
                 if (isInDoubt) {
                   tellStopped(candidate, CLAUDE_STOP_NOT_KNOWN)
@@ -1161,7 +1146,6 @@ export function createClaudeRecordDelivery(
         notKnown.catch(() => undefined)
       }
 
-      const isBridged = input.bridgeQueue === true
       const words = candidate === undefined ? undefined : wordsKey(identity)
       const firstCopyIn = (view: RecordView): string | undefined => {
         const first = words === undefined ? undefined : view.personAttributions.get(words)
@@ -1171,18 +1155,8 @@ export function createClaudeRecordDelivery(
         words === undefined ? undefined : firstCopyIn(await runtime.read(identity))
       let givenBefore: string | undefined
 
-      const cardInput = async (): Promise<string | undefined> => {
-        if (!isBridged || words === undefined) return undefined
-        const uuid = personInputUuid(identity, "card")
-        await runtime.attribute(identity, uuid)
-        return uuid
-      }
-
-      const mayRun = async (first: string | undefined): Promise<boolean> =>
-        entry !== undefined &&
-        (first === undefined
-          ? runtime.mayBeRepeat(identity)
-          : !(await entry.withdrawnInputs.promise).includes(first))
+      const mayRun = (first: string | undefined): boolean =>
+        entry !== undefined && (first !== undefined || runtime.mayBeRepeat(identity))
 
       const tell = (
         delivery: DispatchDelivery,
@@ -1348,10 +1322,9 @@ export function createClaudeRecordDelivery(
       ): Promise<ConfirmedOutcome> => {
         if (entry === undefined || candidate === undefined) return outcome
         if (
-          !isBridged &&
-          (givenBefore !== undefined ||
-            runtime.mayBeRepeat(identity) ||
-            (await runtime.find(identity)) !== undefined)
+          givenBefore !== undefined ||
+          runtime.mayBeRepeat(identity) ||
+          (await runtime.find(identity)) !== undefined
         ) {
           tellStopped(candidate, CLAUDE_STOP_NOT_KNOWN)
           return outcome
@@ -1359,10 +1332,9 @@ export function createClaudeRecordDelivery(
         if (entry.state === "withdrawn") return outcome
         await Promise.all(stops)
         if (entry.isNamedByStop) return outcome
-        const by = isBridged ? "the Legion bridge" : "a Stop"
         return await refuse(
           candidate,
-          `Claude Code did not run this message: ${by} withdrew it (${outcome.reason}). Send it again to run it.`,
+          `Claude Code did not run this message: a Stop withdrew it (${outcome.reason}). Send it again to run it.`,
         )
       }
 
@@ -1390,17 +1362,14 @@ export function createClaudeRecordDelivery(
         )
         const eventId = whole.envelope?.event_id
         const first = await firstCopy()
-        const inputUuid = first === undefined ? await cardInput() : undefined
         const isHeld = await runtime.isHeld(identity)
-        const isNoted = first !== undefined || inputUuid !== undefined || runtime.knowsTakes
+        const isNoted = first !== undefined || runtime.knowsTakes
         if (!isHeld && !isNoted) await runtime.handOver(identity)
         const notification: ChannelNotification = {
           content,
           identity,
           ...(eventId === undefined ? {} : { eventId }),
           ...(candidate === undefined ? {} : { messageId: candidate.id, mayWrite }),
-          ...(first === undefined || !isBridged ? {} : { repeats: first }),
-          ...(inputUuid === undefined ? {} : { inputUuid }),
           ...(isTargetedPost(target) && whole.payloadShownAsText === undefined
             ? { dispatchMessageId: target.id }
             : {}),
@@ -1409,32 +1378,21 @@ export function createClaudeRecordDelivery(
         const written = await guard(async () => {
           start()
           if (isHeld) return undefined
-          if (entry !== undefined) entry.isHandedCard = !isBridged
-          input.deliveryWritten?.(deliveryKey)
+          if (entry !== undefined) entry.isHandedCard = true
           if (input.notifier.card === undefined) {
-            return await input.notifier.notification(notification, deliveryKey)
+            return await input.notifier.notification(notification)
           }
-          const queued = input.notifier.card(notification, deliveryKey)
+          const queued = input.notifier.card(notification)
           admit()
           return await queued
         })
         admit()
-        if (written === "withdrawn" || (typeof written === "object" && "outcome" in written)) {
-          if (candidate === undefined) {
-            throw new Error(
-              `the Legion inbox gave back ${eventId ?? "a line"}, which carries no person's message`,
-            )
-          }
-          if (typeof written === "object" && written.outcome === "repeat-pending") {
-            throw new Error(`the Legion bridge already has the input of ${eventId ?? "this card"}`)
-          }
-          const isInDoubt =
-            written === "withdrawn" ? await mayRun(first) : written.outcome !== "withdrawn"
+        if (written === "withdrawn") {
+          const isInDoubt = mayRun(first)
           const effect = await runtime.find(identity)
           if (effect !== undefined) return { kind: "conversation", shown: true, effect }
-          if (isInDoubt) tellStopped(candidate, CLAUDE_STOP_NOT_KNOWN)
-          if (isInDoubt || written === "withdrawn") return withdrawnByStop
-          return await settleWithdrawal({ ...withdrawnByStop, reason: written.reason })
+          if (isInDoubt && candidate !== undefined) tellStopped(candidate, CLAUDE_STOP_NOT_KNOWN)
+          return withdrawnByStop
         }
         if (typeof written === "object" && "settlement" in written) {
           await requestCarries(written.settlement)
@@ -1784,7 +1742,7 @@ export function createClaudeRecordDelivery(
         noteRefused() {
           for (const entry of captured) entry.noteRefused().catch(() => undefined)
         },
-        finish(stopped, withdrawnInputs = []) {
+        finish(stopped) {
           const withdrawn: string[] = []
           for (const entry of waiting) {
             entry.holds.delete(hold.promise)
@@ -1799,7 +1757,6 @@ export function createClaudeRecordDelivery(
               const isNamed = stopped.includes(entry.id)
               entry.isNamedByStop ||= isNamed
               entry.stopped.resolve(isNamed ? "withdrawn" : "not-known")
-              entry.withdrawnInputs.resolve(withdrawnInputs)
               if (entry.isHandedCard) entry.mayHaveIt()
             }
           }
@@ -2070,7 +2027,6 @@ export async function recordClaudeGap(
         if (notifier.card !== undefined) admitted.resolve()
         const outcome = await written
         admitted.resolve()
-        requireNotWithdrawn(outcome)
         if (typeof outcome === "object" && "settlement" in outcome) {
           const end = await runtime.carriedEnd(identity, outcome.settlement, check)
           if (end !== "taken") throw new Error("no request carried the gap's notice")

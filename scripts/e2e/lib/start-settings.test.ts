@@ -2474,7 +2474,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "kind_sandbox_deadline in lib/kind-sandbox.sh runs the command its callers give after the limit, under timeout. The words that read as a shell are arguments of docker: sh in kind_sandbox_create's probe of the Docker host's /dev and in kind_sandbox_install_gvisor's docker exec, and /bin/bash in first-message-pod-kind.sh's driver docker run. Each runs fixed program text inside a container, not on this host. The driver takes its database DSN through --env-file, a file only its user reads, not through its arguments.",
+        why: "kind_sandbox_deadline in lib/kind-sandbox.sh runs the command its callers give after the limit, under timeout. The words that read as a shell are arguments of docker: sh in kind_sandbox_create's probe of the Docker host's /dev and in kind_sandbox_install_gvisor's docker exec. Each runs fixed program text inside a container, not on this host.",
         refused: [
           'scripts/e2e/lib/kind-sandbox.sh:24: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
         ],
@@ -2514,8 +2514,8 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         why: "The indirect reads are a port, PID, repository name or required input; BASH_REMATCH reads a jj version or the cache-summary suffix.",
         refused: [
           'scripts/e2e/dispatch-live-stop.sh:398: "${!2}": an expansion whose variable this reader cannot name',
-          'scripts/e2e/lib/live-daemon-proof.sh:119: "${BASH_REMATCH[1]}": an expansion whose variable this reader cannot name',
-          'scripts/e2e/lib/live-daemon-proof.sh:119: "${BASH_REMATCH[2]}": an expansion whose variable this reader cannot name',
+          'scripts/e2e/lib/live-daemon-proof.sh:113: "${BASH_REMATCH[1]}": an expansion whose variable this reader cannot name',
+          'scripts/e2e/lib/live-daemon-proof.sh:113: "${BASH_REMATCH[2]}": an expansion whose variable this reader cannot name',
           'scripts/e2e/lib/rig.sh:202: "${!_pid_var}": an expansion whose variable this reader cannot name',
           'scripts/e2e/multi-repo-acceptance.sh:145: "${!name:-}": an expansion whose variable this reader cannot name',
           'scripts/e2e/nats-callout-sessions.sh:478: "${!required:-}": an expansion whose variable this reader cannot name',
@@ -2565,10 +2565,8 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "The command strings run readiness checks, record process pids, enter role namespaces, mount or shut down NFS clients, fetch repository refs, compare package versions, or write and remove scratch files. share-volumes-kind.sh's token is a written-by-pod timestamp, not a credential. In github-apps.sh, app_token_mint_key gives app_token_mint_command the review_app_key_command supplied by the operator. Its sh -c runs that provider command and captures its private-key output in a private file. require_app_inputs rejects pasted PEM and base64 keys as command text. The harness does not interpolate the key into that text; the exception does not prove arbitrary operator-supplied commands credential-free. The claim token in claude-backend-tmux.sh's claims-list readiness check is not a NAME= setting. pane-rig.sh's string starts the pane rig's daemon in the outer tmux session; pane_rig_launch_daemon builds it only from fixed words and quoted paths, and it holds no secret. This rule does not cover credentials in other argument forms.",
+        why: "The command strings run readiness checks, record process pids, enter role namespaces, mount or shut down NFS clients, fetch repository refs, compare package versions, or write and remove scratch files. share-volumes-kind.sh's token is a written-by-pod timestamp, not a credential. In github-apps.sh, app_token_mint_key gives app_token_mint_command the review_app_key_command supplied by the operator. Its sh -c runs that provider command and captures its private-key output in a private file. require_app_inputs rejects pasted PEM and base64 keys as command text. The harness does not interpolate the key into that text; the exception does not prove arbitrary operator-supplied commands credential-free. pane-rig.sh's string starts the pane rig's daemon in the outer tmux session; pane_rig_launch_daemon builds it only from fixed words and quoted paths, and it holds no secret. This rule does not cover credentials in other argument forms.",
         refused: [
-          "scripts/e2e/claude-backend-tmux.sh:879: sh \"'$work/legion' state --json --config '$work/legion.yaml' | jq -e --arg issue '$issue' '.admission.active == [\\$issue]' >/dev/null\": a command string that is not literal text, which this reader does not read",
-          "scripts/e2e/claude-backend-tmux.sh:1019: sh \"'$work/legion' claims list --json --config '$work/legion.yaml' --operator-token-file '$work/operator-token' |\n    jq -e --arg token '$token' --argjson gen '$generation' '.claims[] | select(.token == \\$token) | .generation > \\$gen' >/dev/null\": a command string that is not literal text, which this reader does not read",
           'scripts/e2e/clean-session-stop-tmux.sh:302: sh "$record_pid_sh": a command string that is not literal text, which this reader does not read',
           "scripts/e2e/dispatch-session-settings.sh:320: sh \"curl -fsS http://127.0.0.1:$dispatch_port/healthz | jq -e '.ok and .nats'\": a command string that is not literal text, which this reader does not read",
           ...[1244, 372].map(
@@ -2839,7 +2837,7 @@ describe("every start of an e2e script keeps its secrets out of its arguments", 
         ],
       },
       {
-        why: "until_true in rig.sh shifts the seconds and description, then runs the readiness command once in each poll of its loop, the last poll included. Its sh -c callers inspect admission and claim generation in claude-backend-tmux.sh's until_true calls, or Dispatch health in dispatch-session-settings.sh. These command strings contain no secret-named NAME= setting. The claim token passed to jq --arg in the claims-list check is outside this rule. Their separate command-string refusals remain above. This refusal retains the shell taint at the forwarding site.",
+        why: "until_true in rig.sh shifts the seconds and description, then runs the readiness command once in each poll of its loop, the last poll included. Its one sh -c caller reads Dispatch health in dispatch-session-settings.sh. That command string contains no secret-named NAME= setting. Its separate command-string refusal remains above. This refusal retains the shell taint at the forwarding site.",
         refused: [
           'scripts/e2e/lib/rig.sh:87: ""$@"": a command word whose value may name a shell, eval, trap, mapfile or xargs, whose text this reader does not read',
         ],
@@ -4599,7 +4597,7 @@ describe("start settings controls", () => {
   // or the list's row could hold a site the scan no longer reads.
   const listShapes: { title: string; lines: string[]; names: string[] }[] = [
     {
-      title: "a wrapper script's text that names GH_TOKEN (lib/tmux-deployment.sh:207)",
+      title: "a wrapper script's text that names GH_TOKEN (lib/tmux-deployment.sh:202)",
       lines: [
         `q() { local s="'"; printf "'%s'" "\${1//$s/$s\\\\$s$s}"; }`,
         'run_gh="GH_TOKEN=\\"\\$$name\\" exec gh \\"\\$@\\""',

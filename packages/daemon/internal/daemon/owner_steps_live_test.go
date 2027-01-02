@@ -246,10 +246,6 @@ func decodeInto(t *testing.T, what, body string, into any) {
 	}
 }
 
-func ownerStepsReport(issue, head, note string) string {
-	return fmt.Sprintf("{ \"schemaVersion\": 1,\n  \"phase\": \"implement\", \"issue\": %q,\n  \"head\": %q, \"note\": %q }", issue, head, note)
-}
-
 func (l *ownerStepsLive) oneCallImplementer(steps []string) *stepClaimant {
 	l.t.Helper()
 	l.givePlan(steps...)

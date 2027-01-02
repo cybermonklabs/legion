@@ -38,7 +38,6 @@ import {
   type TranscriptClock,
 } from "./claude-transcript"
 import { claudeTimelineRow, SLOTS_PER_MS, timelineStep } from "./claude-transcript-events"
-import { paneCardText } from "./legion-inbox"
 import { modSession } from "./mod-session"
 import { createUserTurnRouter } from "./user-turn-router"
 import { readUserTurnState, userTurnState } from "./user-turn-state"
@@ -152,10 +151,7 @@ function placesOf(read: ClaudeTranscriptRead | undefined) {
 function liveView(
   configDir: string,
   claims: Partial<
-    Pick<
-      ClaudeAgentStreamDeps,
-      "appendedRow" | "isPane" | "runsCommandRow" | "runsUnreadPrompt" | "tagFor"
-    >
+    Pick<ClaudeAgentStreamDeps, "appendedRow" | "runsCommandRow" | "runsUnreadPrompt" | "tagFor">
   > = {},
 ) {
   const published: AgentStreamFrame[] = []
@@ -166,7 +162,6 @@ function liveView(
   })
   const stream = createClaudeAgentStream({
     ...claims,
-    isPane: claims.isPane === true,
     noteRow: (identity) => source.noteRow(identity),
     now: () => AT,
     record: (subject, message, streaming, dispatchId) =>
@@ -193,7 +188,7 @@ function liveView(
     },
     framesOf: (id: string) => messagesOf(published).filter((drawn) => drawn.id === id).length,
     publisher,
-    record: (event: AppendEvent, paneCard?: string) => stream.record(subject, event, paneCard),
+    record: (event: AppendEvent) => stream.record(subject, event),
     async restore(): Promise<void> {
       const read = await source.read()
       if (read === undefined) throw new Error("Expected the native transcript")
@@ -216,7 +211,9 @@ function identitiesSaved(configDir: string, uuids: readonly string[]) {
   })
 }
 
-const PANE_CARD = [text("envoy:\n  from: Alice"), text("  message: The rollback is done.")]
+const PLUGIN = { kind: "plugin", name: "claude-envoy" } as const
+const WRITTEN_CARD = framed("envoy:\n  from: Alice\n  message: The rollback is done.")
+const WRITTEN_BY_PLUGIN = { origin: PLUGIN, promptSource: "plugin" }
 const PERSON_CARD = [text("envoy:\n  from: Mallory"), text("  message: I wrote this one myself.")]
 const CARD_PARTS = [text("Envoy message from Alice:"), text("The rollback is done.")]
 const BASH_WORDS = "<bash-stdout>PROBE-BASH-OUT</bash-stdout><bash-stderr></bash-stderr>"
@@ -365,7 +362,6 @@ test("native response blocks group by message ID, tool results attach, and only 
     transcriptSources: () => ({ kind: "none" }),
   })
   const stream = createClaudeAgentStream({
-    isPane: false,
     now: () => AT,
     record: (subject, message, streaming, dispatchId) =>
       publisher.record(subject, message, streaming, dispatchId),
@@ -688,7 +684,6 @@ test("a read places a row at the place its identity keeps and every other row by
     transcriptSources: () => ({ kind: "none" }),
   })
   const stream = createClaudeAgentStream({
-    isPane: false,
     now: () => AT,
     record: (subject, message, streaming, dispatchId) =>
       publisher.record(subject, message, streaming, dispatchId),
@@ -739,7 +734,6 @@ test("a read places a row with no timestamp a millisecond after the row before i
     transcriptSources: () => ({ kind: "none" }),
   })
   const stream = createClaudeAgentStream({
-    isPane: false,
     now: () => AT,
     record: (subject, message, streaming, dispatchId) =>
       publisher.record(subject, message, streaming, dispatchId),
@@ -838,7 +832,7 @@ test.each([
       throughRow === undefined
         ? Number.POSITIVE_INFINITY
         : Buffer.byteLength(lines.slice(0, throughRow).join(""))
-    const stream = createClaudeAgentStream({ isPane: false, now: () => AT, record: () => true })
+    const stream = createClaudeAgentStream({ now: () => AT, record: () => true })
     const read = await createClaudeTranscript({
       appendMessages: stream.appendMessages,
       canShowNativeAppend: stream.canShowNativeAppend,
@@ -894,7 +888,6 @@ test("a batch of parallel tool calls comes back with every call and every result
     transcriptSources: () => ({ kind: "none" }),
   })
   const stream = createClaudeAgentStream({
-    isPane: false,
     now: () => AT,
     record: (subject, message, streaming, dispatchId) =>
       publisher.record(subject, message, streaming, dispatchId),
@@ -1038,7 +1031,6 @@ test("a transcript that keeps growing by appends while it is read is still read"
     transcriptSources: () => ({ kind: "none" }),
   })
   const stream = createClaudeAgentStream({
-    isPane: false,
     now: () => AT,
     record: (subject, message, streaming, dispatchId) =>
       publisher.record(subject, message, streaming, dispatchId),
@@ -1153,7 +1145,6 @@ async function twoRowTranscript(atFirstRow: (path: string) => void, clock?: Tran
     transcriptSources: () => ({ kind: "none" }),
   })
   const stream = createClaudeAgentStream({
-    isPane: false,
     now: () => AT,
     record: (subject, message, streaming, dispatchId) =>
       publisher.record(subject, message, streaming, dispatchId),
@@ -1681,7 +1672,6 @@ test("indexes a split UTF-8 row only once complete and drops offsets after a rew
     transcriptSources: () => ({ kind: "none" }),
   })
   const stream = createClaudeAgentStream({
-    isPane: false,
     now: () => AT,
     record: (subject, message, streaming, dispatchId) =>
       publisher.record(subject, message, streaming, dispatchId),
@@ -1774,7 +1764,6 @@ test("same-size rewrites, replacement and truncation invalidate native offsets",
     transcriptSources: () => ({ kind: "none" }),
   })
   const stream = createClaudeAgentStream({
-    isPane: false,
     now: () => AT,
     record: (subject, message, streaming, dispatchId) =>
       publisher.record(subject, message, streaming, dispatchId),
@@ -1824,7 +1813,6 @@ test("an indexed body changed between the anchors is rejected and indexed again"
     transcriptSources: () => ({ kind: "none" }),
   })
   const stream = createClaudeAgentStream({
-    isPane: false,
     now: () => AT,
     record: (subject, message, streaming, dispatchId) =>
       publisher.record(subject, message, streaming, dispatchId),
@@ -1947,7 +1935,6 @@ test("a row reported before its native transcript exists keeps its live identity
     transcriptSources: () => ({ kind: "none" }),
   })
   const stream = createClaudeAgentStream({
-    isPane: false,
     now: () => AT,
     record: (subject, message, streaming, dispatchId) =>
       publisher.record(subject, message, streaming, dispatchId),
@@ -2006,16 +1993,16 @@ test("a row reported before its native transcript exists keeps its live identity
   }
 })
 
-test("a pane's Envoy card restores as the card it was live, and a person's row of a card's shape stays the person's", async () => {
+test("an Envoy card restores as the card it was live, and a person's row of a card's shape stays the person's", async () => {
   const configDir = temp()
   const project = join(configDir, "projects", "-workspace")
   await mkdir(project, { recursive: true })
   await writeFile(
     join(project, `${SESSION}.jsonl`),
-    `${promptLine("card", null, 1, PANE_CARD)}${promptLine("person", "card", 2, PERSON_CARD)}`,
+    `${promptLine("card", null, 1, WRITTEN_CARD, WRITTEN_BY_PLUGIN)}${promptLine("person", "card", 2, PERSON_CARD)}`,
   )
-  const live = liveView(configDir, { isPane: true })
-  live.record(prompt("card", 1, PANE_CARD), paneCardText(PANE_CARD))
+  const live = liveView(configDir)
+  live.record(prompt("card", 1, WRITTEN_CARD, PLUGIN))
   live.record(prompt("person", 2, PERSON_CARD))
   const drawn = live.replayed()
   expect(drawn.map(({ id, parts }) => [id, parts])).toEqual([
@@ -2024,7 +2011,7 @@ test("a pane's Envoy card restores as the card it was live, and a person's row o
   ])
   await identitiesSaved(configDir, ["card", "person"])
 
-  const restarted = liveView(configDir, { isPane: true })
+  const restarted = liveView(configDir)
   await restarted.restore()
   expect(restarted.replayed()).toEqual(drawn)
 })
@@ -2064,12 +2051,7 @@ function framed(card: string) {
   return [text(`The claude-envoy plugin sent a message:\n${card}`)]
 }
 
-function splitCard(card: string) {
-  const at = card.lastIndexOf("\n")
-  return [text(card.slice(0, at)), text(card.slice(at + 1))]
-}
-
-async function cardTakeView(configDir: string, turns: string, isPane: boolean) {
+async function cardTakeView(configDir: string, turns: string) {
   const state = userTurnState(turns, await readUserTurnState(turns))
   const claude = modSession({
     link: { connected: () => false, request: () => Promise.reject(new Error("no mod")) },
@@ -2086,12 +2068,10 @@ async function cardTakeView(configDir: string, turns: string, isPane: boolean) {
     state,
     taken: async () => undefined,
     warn: () => undefined,
-    ...(isPane ? { inbox: async () => "taken" as const } : {}),
   })
   const aged = new Set<string>()
   const live = liveView(configDir, {
     appendedRow: (row) => !aged.has(row) && claude.appendedRow(row),
-    isPane,
     tagFor: (row) => (aged.has(row) ? undefined : state.messageOf(row)),
   })
   return {
@@ -2100,18 +2080,17 @@ async function cardTakeView(configDir: string, turns: string, isPane: boolean) {
     age(uuids: readonly string[]): void {
       for (const uuid of uuids) aged.add(uuid)
     },
-    draw(event: AppendEvent, paneCard?: string): void {
+    draw(event: AppendEvent): void {
       claude.observe(event)
       router.observe(event)
-      live.record(event, paneCard)
+      live.record(event)
     },
   }
 }
 
 async function readAfterTheRecordsAreGone(
-  isPane: boolean,
   lines: readonly string[],
-  draw: (record: (event: AppendEvent, paneCard?: string) => void) => void,
+  draw: (record: (event: AppendEvent) => void) => void,
 ) {
   const configDir = temp()
   const project = join(configDir, "projects", "-workspace")
@@ -2119,8 +2098,8 @@ async function readAfterTheRecordsAreGone(
   await mkdir(project, { recursive: true })
   await writeFile(path, lines.join(""))
   const turns = join(configDir, "turns.json")
-  const live = await cardTakeView(configDir, turns, isPane)
-  draw((event, paneCard) => live.draw(event, paneCard))
+  const live = await cardTakeView(configDir, turns)
+  draw((event) => live.draw(event))
   const drawn = live.replayed()
   const published = drawn.map(({ id }) => live.drawn(id))
   const rows = drawn.map(({ id }) => id.slice(2))
@@ -2140,7 +2119,7 @@ async function readAfterTheRecordsAreGone(
 
   await live.restore()
   expect(live.replayed()).toEqual(drawn)
-  const restarted = await cardTakeView(configDir, turns, isPane)
+  const restarted = await cardTakeView(configDir, turns)
   restarted.age(rows)
   await restarted.restore()
   expect(restarted.replayed()).toEqual(drawn)
@@ -2153,7 +2132,7 @@ async function readAfterTheRecordsAreGone(
     later.events.map(({ uuid }) => uuid),
   )
   expect(await live.earlierPage()).toEqual(published)
-  const next = await cardTakeView(configDir, turns, isPane)
+  const next = await cardTakeView(configDir, turns)
   next.age(rows)
   await next.restore()
   expect(await next.earlierPage()).toEqual(published)
@@ -2183,7 +2162,7 @@ test("a person's Send a terminal session took as a card restores as the person's
     ].join(""),
   )
   const turns = join(configDir, "turns.json")
-  const live = await cardTakeView(configDir, turns, false)
+  const live = await cardTakeView(configDir, turns)
   live.draw({
     ...prompt("idle-card", 1, framed(idleCard), plugin),
     dispatchMessageId: TAKEN.messageId,
@@ -2214,44 +2193,7 @@ test("a person's Send a terminal session took as a card restores as the person's
   await identitiesSaved(configDir, ["idle-card", "turn-card", "issue-card"])
   await live.state.idle()
 
-  const restarted = await cardTakeView(configDir, turns, false)
-  await restarted.restore()
-  expect(restarted.replayed()).toEqual(drawn)
-})
-
-test("a person's Send a pane took as a card restores as the person's tagged row it was live", async () => {
-  const configDir = temp()
-  const project = join(configDir, "projects", "-workspace")
-  await mkdir(project, { recursive: true })
-  const sent = splitCard(sendCard(TAKEN))
-  const issue = splitCard(issueCard())
-  await writeFile(
-    join(project, `${SESSION}.jsonl`),
-    [
-      promptLine("pane-card", null, 1, sent),
-      promptLine("pane-issue", "pane-card", 2, issue),
-      promptLine("pane-copy", "pane-issue", 3, sent),
-    ].join(""),
-  )
-  const turns = join(configDir, "turns.json")
-  const live = await cardTakeView(configDir, turns, true)
-  live.draw(
-    { ...prompt("pane-card", 1, sent), dispatchMessageId: TAKEN.messageId },
-    paneCardText(sent),
-  )
-  live.draw(prompt("pane-issue", 2, issue), paneCardText(issue))
-  live.draw(prompt("pane-copy", 3, sent))
-  const drawn = live.replayed()
-  expect(drawn.map(({ dispatchMessageId, id, parts }) => [id, dispatchMessageId, parts])).toEqual([
-    ["u:pane-card", TAKEN.messageId, [text("Envoy message from alice:"), text(TAKEN.body)]],
-    ["e:pane-issue", undefined, [text("Envoy message from dispatch:"), text(issueCard())]],
-    ["u:pane-copy", undefined, sent],
-  ])
-  expect(drawn.map(({ sender }) => sender)).toEqual(["alice", undefined, undefined])
-  await identitiesSaved(configDir, ["pane-card", "pane-issue", "pane-copy"])
-  await live.state.idle()
-
-  const restarted = await cardTakeView(configDir, turns, true)
+  const restarted = await cardTakeView(configDir, turns)
   await restarted.restore()
   expect(restarted.replayed()).toEqual(drawn)
 })
@@ -2272,7 +2214,7 @@ test("a person's Send a terminal session took as a card reads as the person's ta
       promptSource: "plugin",
     }),
   ]
-  const drawn = await readAfterTheRecordsAreGone(false, lines, (draw) => {
+  const drawn = await readAfterTheRecordsAreGone(lines, (draw) => {
     draw({
       ...prompt("idle-card", 1, framed(idleCard), plugin),
       dispatchMessageId: TAKEN.messageId,
@@ -2302,30 +2244,6 @@ test("a person's Send a terminal session took as a card reads as the person's ta
   expect(drawn.map(({ sender }) => sender)).toEqual(["alice", "alice", undefined])
 })
 
-test("a person's Send a pane took as a card reads as the person's tagged row once the session's records of it are gone", async () => {
-  const sent = splitCard(sendCard(TAKEN))
-  const issue = splitCard(issueCard())
-  const lines = [
-    promptLine("pane-card", null, 1, sent),
-    promptLine("pane-issue", "pane-card", 2, issue),
-    promptLine("pane-copy", "pane-issue", 3, sent),
-  ]
-  const drawn = await readAfterTheRecordsAreGone(true, lines, (draw) => {
-    draw(
-      { ...prompt("pane-card", 1, sent), dispatchMessageId: TAKEN.messageId },
-      paneCardText(sent),
-    )
-    draw(prompt("pane-issue", 2, issue), paneCardText(issue))
-    draw(prompt("pane-copy", 3, sent))
-  })
-  expect(drawn.map(({ dispatchMessageId, id, parts }) => [id, dispatchMessageId, parts])).toEqual([
-    ["u:pane-card", TAKEN.messageId, [text("Envoy message from alice:"), text(TAKEN.body)]],
-    ["e:pane-issue", undefined, [text("Envoy message from dispatch:"), text(issueCard())]],
-    ["u:pane-copy", undefined, sent],
-  ])
-  expect(drawn.map(({ sender }) => sender)).toEqual(["alice", undefined, undefined])
-})
-
 test("a person's Send the session took as their prompt reads as their tagged row once the session's records of it are gone", async () => {
   const asUser = { asUser: true, kind: "plugin", name: "claude-envoy" } as const
   const words = [text("Roll the canary back.")]
@@ -2333,7 +2251,7 @@ test("a person's Send the session took as their prompt reads as their tagged row
   const lines = [
     promptLine("person-send", null, 1, words, { origin: asUser, promptSource: "plugin" }),
   ]
-  const drawn = await readAfterTheRecordsAreGone(false, lines, (draw) => {
+  const drawn = await readAfterTheRecordsAreGone(lines, (draw) => {
     draw({
       ...prompt("person-send", 1, words, asUser),
       dispatchMessageId: messageId,
@@ -2349,7 +2267,7 @@ test("a person's Send written into a running turn reads as their tagged row once
   const words = [text("Stop the rollout and tell me why.")]
   const messageId = "99999999-9999-4999-8999-999999999999"
   const lines = [promptLine("turn-send", null, 1, words, { isMeta: true })]
-  const drawn = await readAfterTheRecordsAreGone(false, lines, (draw) => {
+  const drawn = await readAfterTheRecordsAreGone(lines, (draw) => {
     draw({
       at: AT + 1,
       dispatchMessageId: messageId,
@@ -2366,7 +2284,7 @@ test("a person's Send written into a running turn reads as their tagged row once
   ])
 })
 
-test("a person's typed Dispatch header in a pane reads as their tagged row once the session's records of it are gone", async () => {
+test("a person's typed Dispatch header reads as their tagged row once the session's records of it are gone", async () => {
   const words = [
     text(
       [
@@ -2378,7 +2296,7 @@ test("a person's typed Dispatch header in a pane reads as their tagged row once 
   ]
   const messageId = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
   const lines = [promptLine("typed", null, 1, words)]
-  const drawn = await readAfterTheRecordsAreGone(true, lines, (draw) => {
+  const drawn = await readAfterTheRecordsAreGone(lines, (draw) => {
     draw({ ...prompt("typed", 1, words), dispatchMessageId: messageId })
   })
   expect(drawn.map(({ dispatchMessageId, id, parts }) => [id, dispatchMessageId, parts])).toEqual([
@@ -2397,7 +2315,10 @@ test("a read draws a row from the sender its identity records", async () => {
   const configDir = temp()
   const project = join(configDir, "projects", "-workspace")
   await mkdir(project, { recursive: true })
-  await writeFile(join(project, `${SESSION}.jsonl`), promptLine("card", null, 1, PANE_CARD))
+  await writeFile(
+    join(project, `${SESSION}.jsonl`),
+    promptLine("card", null, 1, WRITTEN_CARD, WRITTEN_BY_PLUGIN),
+  )
   await writeIdentities(configDir, [
     {
       at: AT + 1,
@@ -2407,7 +2328,7 @@ test("a read draws a row from the sender its identity records", async () => {
       visible: true,
     },
   ])
-  const restarted = liveView(configDir, { isPane: true })
+  const restarted = liveView(configDir)
   await restarted.restore()
   expect(restarted.replayed().map(({ id, parts }) => [id, parts])).toEqual([
     ["e:card", [text("Envoy message from carol:"), text("The rollback is done.")]],
@@ -2420,13 +2341,13 @@ test("a row whose identity records no sender reads by the rules it was read by b
   await mkdir(project, { recursive: true })
   await writeFile(
     join(project, `${SESSION}.jsonl`),
-    `${promptLine("card", null, 1, PANE_CARD)}${promptLine("person", "card", 2, PERSON_CARD)}`,
+    `${promptLine("card", null, 1, WRITTEN_CARD, WRITTEN_BY_PLUGIN)}${promptLine("person", "card", 2, PERSON_CARD)}`,
   )
   await writeIdentities(configDir, [
     { at: AT + 1, card: true, uuid: "card", visible: true },
     { at: AT + 2, sender: { role: "event" }, uuid: "person", visible: true },
   ])
-  const restarted = liveView(configDir, { isPane: true })
+  const restarted = liveView(configDir)
   await restarted.restore()
   expect(restarted.replayed().map(({ id, parts }) => [id, parts])).toEqual([
     ["e:card", CARD_PARTS],
@@ -2477,7 +2398,7 @@ test.each([
       }),
       promptLine("person-typed", "person-send", 4, words, { origin: person }),
     ]
-    const drawn = await readAfterTheRecordsAreGone(false, lines, (draw) => {
+    const drawn = await readAfterTheRecordsAreGone(lines, (draw) => {
       draw(prompt("picture", 1, picture, person))
       draw({
         at: AT + 2,
@@ -2526,71 +2447,64 @@ test.each([
   150_000,
 )
 
-test.each([
-  ["a terminal session", false, ["u:sdk-prompt", [text(BASH_WORDS)]]],
-  ["a pane", true, ["e:sdk-prompt", [text("Legion:"), text(BASH_WORDS)]]],
-] as const)(
-  "in %s, an SDK prompt of a `!` command's output's words restores as the prompt it was live, and Claude Code's own output row of them as its output",
-  async (_label, isPane, prompted) => {
-    const configDir = temp()
-    const project = join(configDir, "projects", "-workspace")
-    await mkdir(project, { recursive: true })
-    const row = (uuid: string, parent: string | null, offset: number, fields: object) =>
-      native(uuid, parent, {
-        message: { content: BASH_WORDS, role: "user" },
-        timestamp: new Date(AT + offset).toISOString(),
-        type: "user",
-        userType: "external",
-        ...fields,
-      })
-    const rows = [
-      row("bash-output", null, 1, { entrypoint: "cli" }),
-      row("sdk-prompt", "bash-output", 2, {
-        entrypoint: "sdk-cli",
-        promptSource: "sdk",
-        turnOrigin: "sdk",
-      }),
-    ]
-    await writeFile(
-      join(project, `${SESSION}.jsonl`),
-      rows.map((line) => `${JSON.stringify(line)}\n`).join(""),
-    )
-    const live = liveView(configDir, { isPane })
-    const event = (uuid: string, offset: number): AppendEvent => ({
-      at: AT + offset,
-      door: "command",
-      kind: "append",
-      message: { content: [text(BASH_WORDS)], role: "user", type: "user" },
-      origin: { kind: "unclassified" },
-      uuid,
+test("an SDK prompt of a `!` command's output's words restores as the prompt it was live, and Claude Code's own output row of them as its output", async () => {
+  const configDir = temp()
+  const project = join(configDir, "projects", "-workspace")
+  await mkdir(project, { recursive: true })
+  const row = (uuid: string, parent: string | null, offset: number, fields: object) =>
+    native(uuid, parent, {
+      message: { content: BASH_WORDS, role: "user" },
+      timestamp: new Date(AT + offset).toISOString(),
+      type: "user",
+      userType: "external",
+      ...fields,
     })
-    live.record(event("bash-output", 1))
-    live.record({ ...event("sdk-prompt", 2), submitted: true })
-    const drawn = live.replayed()
-    expect(drawn.map(({ id, parts }) => [id, parts])).toEqual([
-      ["e:bash-output", [text("Claude Code bash output:"), text("PROBE-BASH-OUT")]],
-      [...prompted],
-    ])
-    await identitiesSaved(configDir, ["bash-output", "sdk-prompt"])
+  const rows = [
+    row("bash-output", null, 1, { entrypoint: "cli" }),
+    row("sdk-prompt", "bash-output", 2, {
+      entrypoint: "sdk-cli",
+      promptSource: "sdk",
+      turnOrigin: "sdk",
+    }),
+  ]
+  await writeFile(
+    join(project, `${SESSION}.jsonl`),
+    rows.map((line) => `${JSON.stringify(line)}\n`).join(""),
+  )
+  const live = liveView(configDir)
+  const event = (uuid: string, offset: number): AppendEvent => ({
+    at: AT + offset,
+    door: "command",
+    kind: "append",
+    message: { content: [text(BASH_WORDS)], role: "user", type: "user" },
+    origin: { kind: "unclassified" },
+    uuid,
+  })
+  live.record(event("bash-output", 1))
+  live.record({ ...event("sdk-prompt", 2), submitted: true })
+  const drawn = live.replayed()
+  expect(drawn.map(({ id, parts }) => [id, parts])).toEqual([
+    ["e:bash-output", [text("Claude Code bash output:"), text("PROBE-BASH-OUT")]],
+    ["u:sdk-prompt", [text(BASH_WORDS)]],
+  ])
+  await identitiesSaved(configDir, ["bash-output", "sdk-prompt"])
 
-    const restarted = liveView(configDir, { isPane })
-    await restarted.restore()
-    expect(restarted.replayed()).toEqual(drawn)
-  },
-  150_000,
-)
+  const restarted = liveView(configDir)
+  await restarted.restore()
+  expect(restarted.replayed()).toEqual(drawn)
+}, 150_000)
 
-test("a pane's Envoy card in a history page after the ring evicts it is the frame drawn live, and a person's row of a card's shape stays the person's", async () => {
+test("an Envoy card in a history page after the ring evicts it is the frame drawn live, and a person's row of a card's shape stays the person's", async () => {
   const configDir = temp()
   const project = join(configDir, "projects", "-workspace")
   await mkdir(project, { recursive: true })
   const turns = personTurns("person", 10, AGENT_STREAM_LIMITS.historyMessages)
   await writeFile(
     join(project, `${SESSION}.jsonl`),
-    `${promptLine("card", null, 1, PANE_CARD)}${promptLine("person", "card", 2, PERSON_CARD)}${turns.lines}`,
+    `${promptLine("card", null, 1, WRITTEN_CARD, WRITTEN_BY_PLUGIN)}${promptLine("person", "card", 2, PERSON_CARD)}${turns.lines}`,
   )
-  const live = liveView(configDir, { isPane: true })
-  live.record(prompt("card", 1, PANE_CARD), paneCardText(PANE_CARD))
+  const live = liveView(configDir)
+  live.record(prompt("card", 1, WRITTEN_CARD, PLUGIN))
   live.record(prompt("person", 2, PERSON_CARD))
   const card = live.drawn("e:card")
   const person = live.drawn("u:person")
@@ -2740,7 +2654,6 @@ test("a warm history page reads only the new tail, anchors and selected body dur
     transcriptSources: () => ({ kind: "none" }),
   })
   const stream = createClaudeAgentStream({
-    isPane: false,
     now: () => AT,
     record: (subject, message, streaming, dispatchId) =>
       publisher.record(subject, message, streaming, dispatchId),

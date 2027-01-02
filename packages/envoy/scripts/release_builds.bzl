@@ -140,47 +140,6 @@ dispatch_release_fetch = rule(
     doc = "A published archive of a Dispatch release's inputs, from the first of its URLs that serves the bytes of its SHA-256.",
 )
 
-_MEMBER_COMMAND = """
-set -euo pipefail
-bun=$(readlink -f "$1")
-archive=$2
-output=$3
-member=${output##*/}
-work=$output.work
-trap 'rm -rf -- "$work"' EXIT
-mkdir -p "$work"
-""" + UNPACK_RELEASE + """
-mv -- "$release/$member" "$output"
-"""
-
-def _dispatch_release_member_impl(ctx):
-    source = ctx.attr.source[DispatchReleaseSourceInfo]
-    if not source.archive.path.endswith(".tar.zst"):
-        path = source.archive.dirname + "/" + ctx.attr.member
-        return [DefaultInfo(files = depset([file for file in source.files.to_list() if file.path == path]))]
-    output = ctx.actions.declare_file(ctx.label.name + "/" + ctx.attr.member)
-    ctx.actions.run_shell(
-        command = _MEMBER_COMMAND,
-        arguments = [ctx.file._bun.path, source.archive.path, output.path],
-        inputs = [ctx.file._bun, source.archive],
-        outputs = [output],
-        env = {"PATH": "/usr/bin:/bin"},
-        mnemonic = "DispatchReleaseMember",
-        progress_message = "Unpacking %s for %%{label}" % ctx.attr.member,
-    )
-    return [DefaultInfo(files = depset([output]))]
-
-dispatch_release_member = rule(
-    implementation = _dispatch_release_member_impl,
-    attrs = {
-        "member": attr.string(mandatory = True, values = ["source.tar", "node_modules.tar"]),
-        "recipe": attr.label(),
-        "source": attr.label(mandatory = True, providers = [DispatchReleaseSourceInfo]),
-        "_bun": attr.label(default = "@bun//:bun", allow_single_file = True, cfg = "exec"),
-    },
-    doc = "One tar of a release's inputs, with its source preparation input visible to target selection.",
-)
-
 _RELEASE_COMMAND = """
 set -euo pipefail
 bun=$(readlink -f "$1")

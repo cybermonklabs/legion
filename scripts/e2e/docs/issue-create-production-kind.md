@@ -68,7 +68,7 @@ Each arm removes its Sandboxes, pods and volume claims at its end.
 
 ## What stands in for production
 
-The model and the GitHub App leases are stand-ins, as in [`first-message-pod-kind.sh`](./first-message-pod-kind.md#first-message-pod-kindsh).
+The model and the GitHub App leases are stand-ins.
 The stand-in model decides which command each session runs and reads what the command printed.
 It supplies no credential and no answer of Dispatch's.
 

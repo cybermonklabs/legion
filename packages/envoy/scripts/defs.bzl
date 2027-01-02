@@ -89,7 +89,6 @@ load(
     ":release_builds.bzl",
     _dispatch_release_build = "dispatch_release_build",
     _dispatch_release_fetch = "dispatch_release_fetch",
-    _dispatch_release_member = "dispatch_release_member",
     _dispatch_release_source = "dispatch_release_source",
     _dispatch_tree_build = "dispatch_tree_build",
 )
@@ -354,8 +353,6 @@ def _inner_data(inner):
 dispatch_release_source = _dispatch_release_source
 
 dispatch_release_fetch = _dispatch_release_fetch
-
-dispatch_release_member = _dispatch_release_member
 
 dispatch_release_build = _dispatch_release_build
 
