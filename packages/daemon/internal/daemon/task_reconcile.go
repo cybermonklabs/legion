@@ -3707,7 +3707,11 @@ func (w *workflowRuntime) tellTaskCheckFailures(ctx context.Context, snapshot di
 	}
 	var failures []error
 	for _, pull := range snapshot.PullRequests {
-		if pull.State != "open" || taskMergerRuns(snapshot, pull) {
+		if pull.State != "open" || taskMergerRuns(snapshot, pull) || slices.ContainsFunc(snapshot.Tasks, func(slot dispatch.WorkflowTaskSlot) bool {
+			attempt, found := taskAttemptOf(snapshot, slot.Attempt)
+			role := taskRuntimeRole(slot.Role)
+			return (role == claim.RoleTester || role == claim.RoleReviewer) && !slot.Cancelled && (!found || attempt.Report == nil)
+		}) {
 			continue
 		}
 		for _, set := range snapshot.Checks {
