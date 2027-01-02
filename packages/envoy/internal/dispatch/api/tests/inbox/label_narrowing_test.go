@@ -69,6 +69,7 @@ func seedLabeledHistory(t *testing.T) labeledHistory {
 	testcleanup.Add(t, listener.Close)
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{EnvoyURL: listener.URL})
 	history := labeledHistory{handler: handler, database: database, names: map[string]string{}}
+	apitest.CreateTestProject(t, handler, "TEST")
 
 	agentRoot, _ := apitest.AgentThread(t, handler, "btw", "Deploy is tonight.", "Noted.")
 	history.names[agentRoot.ID] = "agent"
@@ -88,7 +89,7 @@ func seedLabeledHistory(t *testing.T) labeledHistory {
 
 	for index := len(labeledIssues) - 1; index >= 0; index-- {
 		example := labeledIssues[index]
-		issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Labeled "+example.name, "A spec")
+		issue := apitest.CreateAnswerListIssue(t, handler, "Labeled "+example.name)
 		patched := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v1/issues/"+issue.Key, map[string]any{"labels": example.labels}, "alice")
 		if patched.Code != http.StatusOK {
 			t.Fatalf("label %s %v: status=%d body=%s", issue.Key, example.labels, patched.Code, patched.Body.String())
