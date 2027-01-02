@@ -94,7 +94,7 @@ var writtenAgain = map[string]string{
 	"function check_states_owe_merge_basis":                          "the first one owes no issue whose stored task inputs all attest, and each mark that it gives the later one gives too",
 	"function user_agent_comment_thread_dismissed_clear":             "the first one does the same while no message is mirrored, and the later one stands before the bridge mirrors any",
 	"function dispatch_viewer_parties":                               "the first one gives fewer names of a reader, and no row keeps what it answered",
-	"function dispatch_viewer_projects":                              "the first one gives a reader no mark for the rows of every project, and a row keeps only whether the list holds the project of its writer's session, which the mark never is",
+	"function dispatch_viewer_projects":                              "the first one gives a reader no mark for the rows of every project, and a row keeps only whether the list holds one named project, which the mark never is",
 	"function messages_row_security_stamp":                           "the first one names fewer readers of a message to an agent that its writer may not see, and nobody writes one before a project is private or a person is limited",
 	"function dispatch_privacy_active":                               "the release that made it keeps its file, and the later form differs only for a value that no check allows yet",
 	"function dispatch_session_reader_person":                        "the first one gives a session no reader, and a row that it stamped stays closed to a limited person",
@@ -127,6 +127,7 @@ var writtenAgainBy = map[string]string{
 	"20270101235057_search_records_policies.up.sql":         "the first forms hide from a restricted reader its own search without a project filter, whose opened hit the server's rule records, and no row keeps what a policy answered",
 	"20270102024831_visibility_switch_linked_wakes.up.sql":  "the first forms give a row no keys of a row policy, and the later ones only add a wake at each switch of a project's visibility",
 	"20270101185000_event_delivery_state_only.up.sql":       "the release before runs with the first forms, which also read and write the old columns of events, and the later ones leave those columns out",
+	"20270102050000_comments_keep_message_rules.up.sql":     "the first forms leave a notice, a reply that quotes one and the event of an answer without keys that a message gives, and the key fill finds such rows again",
 }
 
 // writtenForDirectPosts adds what the files of the direct posts write again, by the reason that they share.

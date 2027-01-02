@@ -17,6 +17,9 @@ const (
 	directPostRequestKeysStep = "direct_posts_request_keys"
 )
 
+// eventsWithAComment are the types whose event holds a comment whole, with the post that it answers and the first of its thread.
+const eventsWithAComment = `('comment.answered', 'comment.created', 'comment.deleted', 'comment.edited')`
+
 // MovedPostWritersStep is the row of key_fills that the release pass CopyMovedPostWriters writes. The key fill runs no step of
 // that name.
 const MovedPostWritersStep = "moved_post_writers"
@@ -79,7 +82,9 @@ func (l RowSecurityList) directPostsStep() keyFill {
 }
 
 // eventsOfDirectPostsSQL stamps the events again that a direct post wrote while no rule said who reads them: they are marked
-// for readers of every project.
+// for readers of every project. It also finds those without the mark of a comment that is for such readers, and those without
+// the keys of the post that they answer: without copied keys, the stamp reads every source of an event again.
+// Both stand in this step because it walks the comments once every other step has ended, so the keys of each post stand by then.
 func (l RowSecurityList) eventsOfDirectPostsSQL() (string, error) {
 	keys, stale, err := l.staleKeys("events")
 	if err != nil {
@@ -87,19 +92,22 @@ func (l RowSecurityList) eventsOfDirectPostsSQL() (string, error) {
 	}
 	return `
 	with posts as materialized (
-		select post.id::text as id from public.comments post
-		where post.ctid >= $1::tid and post.ctid < $2::tid and ` + l.finishedDirectPost("post") + `
+		select post.id::text as id, coalesce('` + EveryProjectTarget + `' = any(post.target_project_keys), false) as marked from public.comments post
+		where post.ctid >= $1::tid and post.ctid < $2::tid and (` + l.finishedDirectPost("post") + ` or '` + EveryProjectTarget + `' = any(post.target_project_keys))
 	), named as materialized (
-		select event.id from posts join public.events event on event.type in ('comment.answered', 'comment.created', 'comment.deleted', 'comment.edited') and event.payload ->> 'id' = posts.id
+		select event.id, posts.marked from posts join public.events event on event.type in ` + eventsWithAComment + ` and event.payload ->> 'id' = posts.id
 		union
-		select event.id from posts join public.events event on event.type = 'comment.delivery' and event.payload ->> 'comment_id' = posts.id
+		select event.id, posts.marked from posts join public.events event on event.type = 'comment.delivery' and event.payload ->> 'comment_id' = posts.id
 		union
-		select event.id from posts join public.events event on event.type in ('comment.accepted', 'comment.withdrawn') and event.payload ->> 'comment_id' = posts.id
+		select event.id, posts.marked from posts join public.events event on event.type in ('comment.accepted', 'comment.withdrawn') and event.payload ->> 'comment_id' = posts.id
 	), owed as materialized (
-		select t.id from named join public.events t on t.id = named.id
-		where exists (select from (` + keys + `) k where ` + stale + `) and ` + plannedAsFewRows("t") + `
+		select t.id, lacks.source from named join public.events t on t.id = named.id
+		cross join lateral (select named.marked and not coalesce('` + EveryProjectTarget + `' = any(t.target_project_keys), false) or ` + l.lacksAnsweredCommentSQL() + ` as source) lacks
+		where (lacks.source or exists (select from (` + keys + `) k where ` + stale + `)) and ` + plannedAsFewRows("t") + `
 	), changed as (
-		update public.events event set subject_project = event.subject_project
+		update public.events event set subject_project = event.subject_project,
+			copied_project_keys = case when not owed.source then event.copied_project_keys end,
+			copied_owner_required = case when not owed.source then event.copied_owner_required end
 		from owed
 		where event.id = owed.id
 		returning 1

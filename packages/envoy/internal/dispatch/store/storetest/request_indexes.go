@@ -84,7 +84,7 @@ func excerpt(sql string) string {
 // It first stores what rows, SQL run as the tables' owner, gives, and then its own rows, until each protected table
 // holds at least 100. A table that its primary key and a check hold to one row gets that row, and no read of it is a
 // loss. A test of a function that runs as its owner gives rows that the arguments find. One project is private there,
-// because the policies hide a row only then. The viewer's own list is read beside none of them (viewerProjectsUnread).
+// because the policies hide a row from a full member only then. The viewer's own list is read beside none of them (viewerProjectsUnread).
 // Before it judges, the check proves its controls on the same database, and fails t where one gives another answer. Only an empty answer
 // means no fault. LostIndexes logs each statement that Postgres has no plan for and each control that is not applicable,
 // and fails t where there is no other statement to judge. Where TEST_INDEX_EVIDENCE_DIR names a directory, it writes what

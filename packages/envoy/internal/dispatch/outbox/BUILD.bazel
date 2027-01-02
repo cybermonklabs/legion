@@ -477,6 +477,7 @@ go_test(
         "role_test.go",
         "role_undelivered_comment_test.go",
         "role_undelivered_notes_test.go",
+        "role_undelivered_readers_test.go",
         "role_window_unchanged_test.go",
         "route_change_test.go",
         "routed_copy_hooks_test.go",
