@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -202,6 +203,32 @@ func TestDispatchRemovalAndHoldStopHTTPWithinTenSeconds(t *testing.T) {
 				return s.pod(t, ciphertest.OtherProjectAccount, ciphertest.OtherProject)
 			},
 			lose: func(t *testing.T) { s.dispatch.RemovePerson(t, ciphertest.OtherProject, ciphertest.ExchangePerson) },
+		},
+		"private-and-a-full-member": {
+			comes: func(t *testing.T) lossCaller {
+				s.dispatch.AddPeople(t, "full@example.com")
+				s.projectOf(t, "TURNED", "full@example.com")
+				older := s.signsIn(t, "full@example.com", "TURNED")
+				tag, err := s.broker.Store.Pool.Exec(t.Context(), `update oauth_access_tokens set request = jsonb_set(request, '{session,extra,projects}', '"TURNED"')
+					where request #>> '{session,extra,session}' = 'ses_full'`)
+				if err != nil || tag.RowsAffected() != 1 {
+					t.Fatalf("write the token as an older broker stored it: %v, %d rows; want one row", err, tag.RowsAffected())
+				}
+				if named := s.broker.Introspect(t, older.token).Projects; !slices.Equal(named, []string{"TURNED"}) {
+					t.Fatalf("the older token names %v, want TURNED", named)
+				}
+				return older
+			},
+			lose: func(t *testing.T) { s.dispatch.MakePrivate(t, "TURNED") },
+			next: func(t *testing.T, lost lossCaller) {
+				again := lost.renewed(t)
+				if answer := s.broker.Introspect(t, again.token); !answer.Active || len(answer.Projects) != 0 {
+					t.Errorf("the next token of a full member's machine is active %t and names %v, want a live token that names no project", answer.Active, answer.Projects)
+				}
+				if status := s.ask(t, again)["Dispatch"]; status != http.StatusNotFound {
+					t.Errorf("by the next token of a full member's machine, Dispatch answers %d for the private project, want 404", status)
+				}
+			},
 		},
 		"private": {
 			comes: func(t *testing.T) lossCaller {
