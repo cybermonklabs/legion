@@ -96,9 +96,9 @@ var errHandoverCut = errors.New("cut short")
 // the copy that crossed a message within keptHandoverBound. Each read is bounded at 2 s - the lane's
 // cursor and each slice at probeTimeout (boundedKeptLanes, which New puts in front of
 // Deps.KeptLanes), the claim and the session at readTimeout in internal/roles - but a session that is
-// read from Envoy's presence, at CallWindow in internal/dispatch/envoy, and the forward at
-// its acknowledgement window, roleForwardAckTimeout. Such a failure, while
-// the batch's ctx stands, is followed by a probe of sender's connection (bus.Sender.Probe,
+// read from Envoy's presence, at CallWindow in internal/dispatch/envoy after up to serviceRecordWait there
+// for the read service's record, and the forward at its acknowledgement window, roleForwardAckTimeout.
+// Such a failure, while the batch's ctx stands, is followed by a probe of sender's connection (bus.Sender.Probe,
 // probeTimeout), because a silence fails the read at its bound and sends no connection event: the
 // keep would answer reached, and the chain would send its next send - another keep of the role -
 // into the silence, waiting out that send's acknowledgement before the batch probes and gives the

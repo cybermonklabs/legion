@@ -2206,6 +2206,7 @@ The six share one module, which pins their dependency versions, and one image; t
   The read service alone writes the presence of a native session, and no listener knows such a session, so the listener's `stopped` and `unknown` do not free a claim there; its `live`, `unresponsive` and `gone` stand.
   `Direct` reads the record before the presence, since a newer record must not judge an older presence.
   The read of one session then fails as an outage, so a claim of its issue answers 503, or the 409 of a live holder to a caller who is not told of that holder.
+  `Direct.Role` and the outbox's read of a role's holder (`HolderSessions`) fail the same way, so an event for the role waits and goes to that holder once its presence is new, and the role service does not keep it for the next one.
   A list does not fail for it: `Sessions` leaves out a registered session whose absence is not known and says so beside the list, and a failed read of the record counts as not known.
   `ListRouteRoster` stores that word in the roster's `reason` as `absence_unknown`, beside `answered`, so the table `route_roster` needs no column for it and a process without the rule can read the row.
   While the word stands, `ClaimLiveness` and `Reach` give `unknown` for each holder that is not live, the filters of the issue lists go by the same rule, and `GET /api/v2/agents` and `GET /api/v1/agents/states`, which is also served under `/api/v2`, say `absence_unknown: true` beside their items.

@@ -592,6 +592,7 @@ go_test(
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
         "//packages/envoy/poolguard",
+        "//packages/envoy/presence",
         "//packages/envoy/relaywire",
         "//packages/envoy/roleresolution",
         "//packages/envoy/roleresolution/roleresolutiontest",

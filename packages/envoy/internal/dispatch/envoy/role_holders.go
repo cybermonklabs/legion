@@ -166,8 +166,12 @@ type HolderSessions struct {
 	direct *Direct
 }
 
-func NewHolderSessions(sessions SessionsClient, clk clock.Clock, log *slog.Logger) *HolderSessions {
-	return &HolderSessions{direct: &Direct{sessions: sessions, clock: clk, logger: log}}
+func NewHolderSessions(sessions SessionsClient, clk clock.Clock, log *slog.Logger, options ...DirectOption) *HolderSessions {
+	direct := &Direct{sessions: sessions, clock: clk, logger: log}
+	for _, option := range options {
+		option(direct)
+	}
+	return &HolderSessions{direct: direct}
 }
 
 func (h *HolderSessions) Holder(ctx context.Context, sessionID string) (roleresolution.SessionEntry, error) {
@@ -176,7 +180,8 @@ func (h *HolderSessions) Holder(ctx context.Context, sessionID string) (rolereso
 
 // HolderProcess's error matches nats.ErrKeyNotFound where the session does not run, as roleresolution.ResolveHolder
 // takes it. One that the endpoint has gone has an entry of its last time instead: an event for a role is kept
-// for the next holder where the holder is known to be gone, and waits where nothing dates it.
+// for the next holder where the holder is known to be gone, and waits where nothing dates it. It waits too where
+// nothing can say that the holder stopped (ErrAbsenceUnknown), which is a read that failed.
 func (h *HolderSessions) HolderProcess(ctx context.Context, sessionID, clientInstanceID string) (roleresolution.SessionEntry, error) {
 	found, _, err := h.direct.running(ctx, sessionID, &clientInstanceID, true)
 	var absent lookupNotFoundError

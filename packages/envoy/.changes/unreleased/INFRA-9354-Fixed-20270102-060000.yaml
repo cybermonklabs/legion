@@ -4,7 +4,8 @@ body: |-
   whether the session that holds a role runs. Before, they read the listener's session store, which
   has no record of a session that is registered on the new path alone: a project's controller feed
   waited and never went to such a controller, and the answer to a write named such a holder as one
-  that gets its copy later.
+  that gets its copy later. With `DISPATCH_NATIVE_FOLLOWERS=on`, an event for a role waits while
+  Envoy's read service is away and nothing says that the role's holder runs.
 time: 2027-01-02T06:00:00Z
 custom:
   Issue: INFRA-9354

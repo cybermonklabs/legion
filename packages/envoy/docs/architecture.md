@@ -5593,6 +5593,7 @@ At either value of `DISPATCH_ROLE_DELIVERY`, the outbox's read of a holder asks 
 It describes the holder by the process that took the role, as `Direct.Role` does, since another process of the session can take messages in other modes.
 So at `DISPATCH_ROLE_DELIVERY=service` a controller that has a presence and no registration at a listener gets its feed.
 At `listener` the claim still comes from the role bucket, which can lack the claim of such a controller, and its feed then waits.
+At `DISPATCH_NATIVE_FOLLOWERS=on` an old or missing presence says nothing while the read service is away or not back for long enough: the outbox's read of such a holder fails, and the event for its role waits, unless the endpoint says `live`, `unresponsive` or `gone`.
 
 The stream gives a session whatever lies on its subject, so an item of a private project is judged before it is stored.
 A direct message names its project to `sends_resolve`, which answers `outside_projects` for a session without it.
