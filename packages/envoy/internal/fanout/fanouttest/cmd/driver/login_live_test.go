@@ -20,7 +20,9 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func (s *servers) startsAuth(keys testnats.CalloutKeys) {
+// startsAuth starts the auth service for the servers of s and gives each program of the test its token. It answers the
+// process and the file with the token of a service that may write the topics of Dispatch and of the agents.
+func (s *servers) startsAuth(keys testnats.CalloutKeys, settings ...string) (process *cmdtest.Process, dispatch string) {
 	s.t.Helper()
 	const (
 		hubAudience       = "envoy-nats"
@@ -30,6 +32,7 @@ func (s *servers) startsAuth(keys testnats.CalloutKeys) {
 		podAccount        = "system:serviceaccount:example-ns:example-driver"
 		registrarAccount  = "system:serviceaccount:example-ns:example-registrar"
 		writerAccount     = "system:serviceaccount:example-ns:example-writer"
+		dispatchAccount   = "system:serviceaccount:example-ns:example-dispatch"
 		signInIssuer      = "https://signin.example"
 		machineLoginPage  = "https://dispatch.example/credentials/machine"
 		workflowsAudience = registerAudience + "/ci"
@@ -85,12 +88,13 @@ func (s *servers) startsAuth(keys testnats.CalloutKeys) {
 		"BROKER_NATS_K8S_AUDIENCE="+hubAudience,
 		"BROKER_NATS_LEGION_PROJECTS=DEMO",
 		"BROKER_NATS_LISTENER_MACHINE_IDS=example-hub",
-		"BROKER_NATS_SERVICES=fanout/-/*="+mailAccount+" fanout-answer/-/*="+mailAccount+" catchup-store/-/*="+mailAccount+" catchup-answer/-/*="+mailAccount+" listener/example-hub/*="+writerAccount,
+		"BROKER_NATS_SERVICES=fanout/-/*="+mailAccount+" fanout-answer/-/*="+mailAccount+" catchup-store/-/*="+mailAccount+" catchup-answer/-/*="+mailAccount+" listener/example-hub/*="+writerAccount+" dispatch/example-hub/*="+dispatchAccount,
 		"BROKER_NATS_SESSION_PROFILES=legacy,native",
 		"BROKER_NATS_NEW_SESSION_PATH=native",
 		"BROKER_NATS_NATIVE_INSTALL=example-host 1.2.3",
 	)
-	process := cmdtest.Start(s.t, "the auth service", cmd)
+	cmd.Env = append(cmd.Env, settings...)
+	process = cmdtest.Start(s.t, "the auth service", cmd)
 	says := func(message string) (line struct{ Message, Addr string }) {
 		s.t.Helper()
 		testwait.Until(s.t, fmt.Sprintf("the auth service to say %q", message), func() (string, bool) {
@@ -115,6 +119,7 @@ func (s *servers) startsAuth(keys testnats.CalloutKeys) {
 		"-pod-token=" + file("pod", token(podAccount, "0b3c9f0e-5d0a-4a1e-9a55-3f0f4b5f8c11", registerAudience, exchangeAudience)),
 		"-registrar-token=" + file("registrar", token(registrarAccount, "c4d2e7a8-1b6f-4c3d-a7e9-5f8b0a2c6d14", registerAudience)),
 		"-log-token=" + file("writer", token(writerAccount, "e91b7c30-4f2d-4b8a-9c65-7a1d3e5f0b28", hubAudience))}
+	return process, file("dispatch", token(dispatchAccount, "5d3a9c71-2e4b-4f6d-8a10-c7b2e4f6a8d0", hubAudience))
 }
 
 func TestTheSessionsSignInAtTheAuthService(t *testing.T) {
