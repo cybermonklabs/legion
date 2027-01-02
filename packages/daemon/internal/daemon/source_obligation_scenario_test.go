@@ -270,9 +270,15 @@ func (s *obligationScenario) failTheSuccessorsStart() {
 	topic := notifyRoleTopic(s.architect)
 	testwait.Eventually(t, "the architect's topic to be told of c's failed launch", func() bool {
 		for _, message := range s.r.notices.acceptedOn(topic) {
-			if message.Message == "worker-died on "+s.root {
-				return true
+			var notice record.Notice
+			if message.Message != "worker-died on "+s.root || json.Unmarshal([]byte(message.Payload), &notice) != nil {
+				continue
 			}
+			if notice.Role != claim.RoleTester || !strings.Contains(notice.Reason, "attempt "+s.successor) ||
+				notice.Failure == nil || !strings.Contains(notice.Failure.Detail, errSuccessorRefused.Error()) {
+				t.Fatalf("the architect's topic was told %+v with failure %+v, want the failed start of c's attempt %s", notice, notice.Failure, s.successor)
+			}
+			return true
 		}
 		return false
 	})
@@ -325,9 +331,22 @@ type roleFailedEvent struct {
 func (s *obligationScenario) roleFailedEvents() []roleFailedEvent {
 	t := s.t
 	t.Helper()
-	var raw json.RawMessage
-	if err := s.r.personRead("/api/v2/issues/"+s.root+"/events", &raw); err != nil {
-		t.Fatalf("read the events of %s: %v", s.root, err)
+	var failed []roleFailedEvent
+	testwait.Eventually(t, "Dispatch to answer a read of the events of "+s.root, func() bool {
+		var ok bool
+		failed, ok = s.readRoleFailedEvents()
+		return ok
+	})
+	return failed
+}
+
+func (s *obligationScenario) readRoleFailedEvents() ([]roleFailedEvent, bool) {
+	t := s.t
+	t.Helper()
+	raw, err := personGet(&http.Client{Timeout: 3 * time.Second}, s.r.dispatch.base, "step-records", "/api/v2/issues/"+s.root+"/events")
+	if err != nil {
+		t.Logf("read the events of %s: %v", s.root, err)
+		return nil, false
 	}
 	var events []scratchEvent
 	if json.Unmarshal(raw, &events) != nil {
@@ -350,7 +369,7 @@ func (s *obligationScenario) roleFailedEvents() []roleFailedEvent {
 		}
 		failed = append(failed, payload)
 	}
-	return failed
+	return failed, true
 }
 
 func (s *obligationScenario) crashBeforeTheFailureIsSent() {
@@ -375,13 +394,14 @@ func (s *obligationScenario) crashBeforeTheFailureIsSent() {
 	want := s.failure.payload
 	var recovered []roleFailedEvent
 	testwait.Eventually(t, "Dispatch to hold the recovered failure of c", func() bool {
+		events, ok := s.readRoleFailedEvents()
 		recovered = nil
-		for _, event := range s.roleFailedEvents() {
+		for _, event := range events {
 			if event.Role == string(want.Role) && event.Task == want.Task && event.Launch == want.Launch && event.Kind == want.Kind {
 				recovered = append(recovered, event)
 			}
 		}
-		return len(recovered) != 0
+		return ok && len(recovered) != 0
 	})
 	got := recovered[0]
 	if len(recovered) != 1 || got.Key != s.root || got.Session != want.Session || got.Cause != want.Cause || got.Detail != want.Detail ||
