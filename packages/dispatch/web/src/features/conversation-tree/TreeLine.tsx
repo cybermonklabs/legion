@@ -9,6 +9,7 @@ import type { RefPickerDoor, RefPickerRow } from "../refs/ref-picker";
 import { ROW_ATTRIBUTE } from "./row-name";
 import { BULLET, depthStyle, ROW_GRID, ROW_SPACE, rowDomId, SELECTED_FILL } from "./TreeRow";
 import { TreeLineLabel } from "./TreeRowLabel";
+import { useLineNow } from "./tree-line-now";
 import {
   holdsNoWords,
   kindsTyped,
@@ -70,7 +71,7 @@ export interface TreeLineProps {
 }
 
 function TreeLineView({
-  line,
+  line: drawn,
   depth,
   parent,
   position,
@@ -85,6 +86,7 @@ function TreeLineView({
   hands,
   pickRows,
 }: TreeLineProps): ReactNode {
+  const line = useLineNow(drawn.key) ?? drawn;
   const waits = line.failed === TREE_WORDS.notes.waitsForReopening;
   const live = chosen && !waits;
   const field = useRef<MentionFieldHandle | null>(null);

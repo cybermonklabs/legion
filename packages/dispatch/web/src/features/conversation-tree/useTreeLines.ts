@@ -12,6 +12,7 @@ import {
 import type { AssembledTree } from "./assemble";
 import type { AnsweredWords } from "./kept-lines";
 import {
+  holdsTreeLineStore,
   type LiftPlace,
   type LinePlace,
   type LinesPage,
@@ -27,6 +28,7 @@ import {
   saysMore,
   unsaved,
 } from "./tree-lines";
+import { linesShape } from "./tree-lines-shape";
 
 export {
   type LiftPlace,
@@ -73,7 +75,6 @@ export function useTreeLines({
 }): TreeLines {
   const client = useQueryClient();
   const store = treeLineStore(login, issueKey);
-  const shown = useSyncExternalStore(store.subscribe, store.snapshot, store.snapshot);
   const [live, setLive] = useState<string | null>(() => {
     const waiting = store
       .snapshot()
@@ -103,6 +104,16 @@ export function useTreeLines({
   };
   const page = useRef(now);
   page.current = now;
+  const shape = useMemo(
+    () =>
+      linesShape(
+        store.snapshot,
+        () => page.current.live,
+        () => holdsTreeLineStore(login, issueKey, store)
+      ),
+    [issueKey, login, store]
+  );
+  const shown = useSyncExternalStore(store.subscribe, shape, shape);
 
   useEffect(() => store.attach(page), [store]);
 

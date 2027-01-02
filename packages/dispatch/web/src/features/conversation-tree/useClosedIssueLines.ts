@@ -11,7 +11,7 @@ function isWaiting(line: Line, sending: ReadonlySet<string>): boolean {
   return unsaved(line) && !holdsNoWords(line) && !sending.has(line.key);
 }
 
-function asShown(line: Line, { live, sending }: TreeLines): Line {
+export function asShown(line: Line, { live, sending }: Pick<TreeLines, "live" | "sending">): Line {
   if (!isWaiting(line, sending)) return line;
   const isHeldBack = line.stored === undefined && line.failed === undefined && line.key !== live;
   return refusedByClosing(line) || isHeldBack
