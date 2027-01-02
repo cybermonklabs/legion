@@ -30,16 +30,16 @@ func main() {
 }
 
 func run(ctx context.Context, args, environ []string, stdout, stderr io.Writer) int {
+	logger := slog.New(slog.NewJSONHandler(stderr, nil))
+	slog.SetDefault(logger)
 	if len(args) > 0 {
 		switch args[0] {
 		case changeGroup:
 			return runChangeGroup(ctx, args[1:], environ, stdout, stderr)
 		case moveGroup:
-			return runMove(ctx, args[1:], environ, stdout, stderr, moveReach{builds: movecheck.ReadBuilds})
+			return runMove(ctx, args[1:], environ, stdout, stderr, moveReach{builds: movecheck.ReadBuilds, open: openMove(logger)})
 		}
 	}
-	logger := slog.New(slog.NewJSONHandler(stderr, nil))
-	slog.SetDefault(logger)
 	var flagOutput bytes.Buffer
 	flags := flag.NewFlagSet(name, flag.ContinueOnError)
 	flags.SetOutput(&flagOutput)
