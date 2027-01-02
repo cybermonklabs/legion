@@ -375,21 +375,22 @@ func commentOnAsk(t *testing.T, handler http.Handler, login, issue, ask, body st
 
 func TestAMentionInASnoozedQuestionIsUnreadAndKeepsTheSnooze(t *testing.T) {
 	t.Parallel()
+	const carol = "carol@example.com"
 	handler := testserver.NewTestHandler(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Mentioned", "spec")
 	ask := apitest.CreateSnoozeAsk(t, handler, "/api/v2/issues/"+issue.Key+"/asks", "Which approach?")
 	until := time.Now().UTC().Add(3 * time.Hour).Truncate(time.Millisecond)
-	markAsk(t, handler, "carol", ask, &until)
-	if unread := apitest.UnreadThreads(t, handler, "carol"); len(unread) != 0 {
+	markAsk(t, handler, carol, ask, &until)
+	if unread := apitest.UnreadThreads(t, handler, carol); len(unread) != 0 {
 		t.Fatalf("carol's unread threads before the mention are %v, want none", unread)
 	}
 
-	commentOnAsk(t, handler, "bob", issue.Key, ask, "@carol what do you say?")
+	commentOnAsk(t, handler, "bob", issue.Key, ask, "[@Carol](dispatch://person/"+carol+") what do you say?")
 
-	if unread := apitest.UnreadThreads(t, handler, "carol"); !slices.Equal(unread, []string{ask}) {
+	if unread := apitest.UnreadThreads(t, handler, carol); !slices.Equal(unread, []string{ask}) {
 		t.Errorf("carol's unread threads after the mention are %v, want the question %s", unread, ask)
 	}
-	if got := myMark(t, handler, "carol", "ask", ask).SnoozedUntil; got == nil || !apitest.ParseTimestamp(t, *got).Equal(until) {
+	if got := myMark(t, handler, carol, "ask", ask).SnoozedUntil; got == nil || !apitest.ParseTimestamp(t, *got).Equal(until) {
 		t.Errorf("carol's snooze after the mention is %v, want %s", got, until.Format(time.RFC3339Nano))
 	}
 }
