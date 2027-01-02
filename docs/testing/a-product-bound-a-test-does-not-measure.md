@@ -50,6 +50,7 @@ A test that measures an issuer's or a broker's answer, not these bounds, must no
   Give a Dispatch process that a test starts `DISPATCH_TEST_BROKER_TOKEN_GIVE_UP`, the written form of `clock.DeadlineAt(testwait.GiveUpAt(t))`, when the process checks broker tokens against the test's own stub broker and database, as `auth_series_multiprocess_test.go` does.
   An in-process test that builds the verifier from a `bootConfig` calls `giveUpBrokerTokenAt` instead, as `TestDispatchReadsItsProofOrigins` does: only a file with the `testhooks` tag can name the field `BrokerTokenGiveUp`.
   The production build refuses the setting, and a released build older than the setting keeps both bounds.
+  So the daemon's scratch Dispatch (`startScratchDispatchOn` in `packages/daemon/internal/daemon`) sets it only for the build it chooses itself: a test that names another `binary` keeps both bounds.
 
 - Give `secrets.SlackLogin.WaitArm` an arm when a test of the minter's answers runs it against the test's own stand-in Slack and database, as `newSlackFixture` in `packages/envoy/internal/cipher/secrets` does with `slackFixtureArm`.
   That arm ends each span at the later of the span's own bound and the test's give-up (`testwait.GiveUpAt`), not at the give-up alone as `testwait.BoundArm` does: the retry's decision reads the refresh's deadline (`retryFits`), so a refresh cut short near the end of a run would send no retry where production sends one.

@@ -38,6 +38,7 @@ import (
 	"github.com/yuin/goldmark"
 
 	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/sjawhar/envoy/testnatsstream"
@@ -1527,6 +1528,11 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 		database = testdb.PlainDatabase(t, "dispatch_scratch_test")
 	}
 	d := newScratchDispatch(t, root, binary, database, filepath.Join(t.TempDir(), "home"))
+	t.Cleanup(func() {
+		if t.Failed() && d.output != nil {
+			t.Logf("scratch Dispatch's last warnings and errors:\n%s", lastScratchDispatchFaults(d.output.String()))
+		}
+	})
 	d.natsURL, d.log, d.env, d.github = options.natsURL, options.log, options.env, options.github
 	if d.github != "" {
 		d.env = append([]string{
@@ -1534,6 +1540,9 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 			"DISPATCH_APP_CLIENT_ID=Iv1.scratch",
 			"DISPATCH_APP_PEM_B64=" + scratchAppKey(t),
 		}, options.env...)
+	}
+	if options.binary == "" {
+		d.env = append([]string{tokenCheckGiveUp(t)}, d.env...)
 	}
 	d.env = append(sharedScratchBroker().dispatchEnv(), d.env...)
 	if err := os.MkdirAll(d.home, 0o700); err != nil {
@@ -1557,6 +1566,23 @@ func startScratchDispatchOn(t *testing.T, options scratchDispatchOptions) *scrat
 	t.Cleanup(func() { d.stop() })
 	d.start()
 	return d
+}
+
+func lastScratchDispatchFaults(output string) string {
+	const most = 20
+	var faults []string
+	for _, line := range dispatchlog.ServerLinesEitherForm(output) {
+		if line.Level == "WARNING" || line.Level == "ERROR" {
+			faults = append(faults, line.Raw)
+		}
+	}
+	return strings.Join(faults[max(0, len(faults)-most):], "\n")
+}
+
+func tokenCheckGiveUp(t *testing.T) string {
+	t.Helper()
+	deadline, bounded := t.Deadline()
+	return "DISPATCH_TEST_BROKER_TOKEN_GIVE_UP=" + clock.DeadlineAt(deadline.Add(-testwait.Margin()), bounded).String()
 }
 
 func readRateLaneAt(t *testing.T, natsURL string) {
