@@ -29,11 +29,7 @@ func (a *AgentListener) dispatchToolCall(
 		return none, GoingAgentRefusal(apicode.AgentWriteNotApproved,
 			"a change waits for the person: propose %s as a row of a plan", operation.Name)
 	}
-	answer, refusal := a.plannerRead(ctx, request, caller, call.Target(operation))
-	if ended := goingScopeEnded(answer); ended != nil {
-		return none, ended
-	}
-	return answer, refusal
+	return a.plannerRead(ctx, request, caller, call.Target(operation))
 }
 
 func (a *AgentListener) unleasedRead(ctx context.Context, request agentwire.CallRequest, caller core.ResolvedCaller, path string) (agentwire.CallAnswer, *apirefusal.AgentRefusal) {
