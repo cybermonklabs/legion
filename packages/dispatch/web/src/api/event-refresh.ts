@@ -4,7 +4,6 @@ import type {
   AskRead,
   ChangedReference,
   DispatchEvent,
-  DocumentReferenceSummary,
   EventType,
   GraphEdge,
   GraphReferences,
@@ -22,6 +21,7 @@ import type {
   ArchitectureTree,
   ArchitectureTreeComponent,
   ArchitectureTreeIssueRef,
+  ArtifactV2,
 } from "@legion/contracts/dispatch-api-v2";
 import { ISSUE_KEY_PATTERN } from "@legion/contracts/dispatch-block-ref";
 import { isIdPrefix } from "@legion/contracts/dispatch-text-rules";
@@ -188,7 +188,7 @@ function cachedIssueDocumentIds(issue: string, client: QueryClient | undefined):
         ...(client?.getQueryData<IssueReferenceSummary>(["issue-summary", issue])?.documents ?? []),
         ...(client?.getQueryData<IssueDetails>(["issue", issue])?.artifacts ?? []),
         ...(client?.getQueryData<IssueDetails>(["issue", issue, "full"])?.artifacts ?? []),
-        ...(client?.getQueryData<Artifact[]>(["artifacts", issue]) ?? []),
+        ...(client?.getQueryData<ArtifactV2[]>(["artifacts", issue]) ?? []),
       ].map((document) => document.id)
     ),
   ];
@@ -1129,6 +1129,7 @@ export const QUESTION_MAP_RULES: Record<
   "message.delivery": "none",
   "message.edited": "none",
   "message.withdrawn": "none",
+  "milestone.recorded": "none",
   "plan.recorded": "none",
   "priority.updated": "none",
   "project.access_changed": "access",
@@ -1293,8 +1294,7 @@ function documentTargets(event: DispatchEvent, viewer: string | undefined): Refr
     targets.push({
       queryKey: ["doc-summary", event.project],
       when: (data) =>
-        (appears && data === undefined) ||
-        (data as DocumentReferenceSummary | undefined)?.id === id,
+        (appears && data === undefined) || (data as ArtifactV2 | undefined)?.id === id,
     });
   }
   if (event.type === "artifact.removed" || event.type === "artifact.restored") {
@@ -1499,6 +1499,13 @@ function ownerTargets(event: DispatchEvent, viewer: string | undefined): Refresh
         matchesKey: (key) => key[4] !== "every",
         queryKey: doneIssuesKey(event.project || issueProject(event.payload.issue)),
       },
+    ];
+  }
+  if (event.type === "milestone.recorded") {
+    const key = event.payload.issue;
+    return [
+      { exact: true, queryKey: ["issue", key] },
+      { exact: true, queryKey: ["issue", key, "full"] },
     ];
   }
   if (event.type === "priority.updated") {

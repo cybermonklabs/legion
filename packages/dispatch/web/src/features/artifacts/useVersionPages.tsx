@@ -1,9 +1,15 @@
 import { ListboxAction } from "@legion/design/ui";
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { useMemo } from "react";
+import { type ReactNode, useMemo } from "react";
 
 import { api } from "../../api/client";
 import type { Version } from "../../api/types";
+
+export interface OlderVersions {
+  readonly afterOptions: ReactNode;
+  readonly count: number;
+  readonly onScrollEnd: (() => void) | undefined;
+}
 
 export function useVersionPages(
   artifactId: string,
@@ -48,6 +54,7 @@ export function useVersionPages(
   return {
     afterOptions,
     onScrollEnd: paged && !query.isError && query.hasNextPage ? more : undefined,
+    read: paged ? query : undefined,
     versions,
   };
 }

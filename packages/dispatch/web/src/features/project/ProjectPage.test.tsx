@@ -17,7 +17,7 @@ import { MemoryRouter, useLocation, useNavigate } from "react-router-dom";
 import { appQueryClient } from "../../__tests__/app-query-client";
 import { disarm } from "../../__tests__/armed-press";
 import { answerBoardReads, installBoardViewport } from "../../__tests__/board-reads";
-import { controlBar } from "../../__tests__/chips-line";
+import { listedRows } from "../../__tests__/document-rows";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { heldNotDisabled, pressHeld } from "../../__tests__/held-press";
 import { reloadKeepingWrites } from "../../__tests__/kept-sends-harness";
@@ -131,12 +131,7 @@ function renderPage(
   const listProjects = spyOn(api, "listProjects").mockResolvedValue(projects);
   const listIssues = spyOn(api, "listIssues").mockImplementation(boardIssues);
   const getMyState = spyOn(api, "getMyState").mockResolvedValue({});
-  const listProjectArtifacts = spyOn(api, "listProjectArtifacts").mockResolvedValue({
-    items: [],
-    limit: 200,
-    offset: 0,
-    total: 0,
-  });
+  const listArtifacts = spyOn(api, "listArtifacts").mockResolvedValue(listedRows());
   const listProjectArchitectureSources = spyOn(api, "listProjectArchitectureSources");
   if (sources === "pending") {
     listProjectArchitectureSources.mockImplementation(() => Promise.withResolvers<never>().promise);
@@ -168,7 +163,7 @@ function renderPage(
     getProjectAsksWaitingCount.mockRestore();
     getMyState.mockRestore();
     listIssues.mockRestore();
-    listProjectArtifacts.mockRestore();
+    listArtifacts.mockRestore();
     listProjects.mockRestore();
     whoAmI.mockRestore();
     getMe.mockRestore();
@@ -178,7 +173,7 @@ function renderPage(
     getProjectAsksWaitingCount,
     getMyState,
     boardIssues,
-    listProjectArtifacts,
+    listArtifacts,
     listProjects,
     queryClient,
     restore,
@@ -1999,10 +1994,12 @@ test("List table and Board control row share the URL's status, labels and search
     expect(screen.getByRole("button", { name: "Filter Labels: 1 picked" })).toBeTruthy();
     expect(screen.getByRole("searchbox", { name: "Search issues" })).toHaveValue("core");
     await user.click(screen.getByRole("button", { name: "Board" }));
-    expect(await screen.findByRole("button", { name: "Filter · 2" })).toBeTruthy();
-    const bar = within(controlBar("the Board", page.view.container));
-    expect(bar.getByRole("button", { name: "Remove Label: frontend filter" })).toBeTruthy();
-    expect(bar.getByRole("button", { name: "Remove Search: core filter" })).toBeTruthy();
+    const filter = await screen.findByRole("button", { name: "Filter · 2" });
+    expect(screen.getByRole("searchbox", { name: "Search issues" })).toHaveValue("core");
+    if (filter.getAttribute("aria-expanded") !== "true") await user.click(filter);
+    expect(screen.getByRole("button", { name: "Filter by label" }).textContent).toBe(
+      "Labelsfrontend"
+    );
     await user.click(screen.getByRole("button", { name: "List" }));
     expect(await screen.findByRole("button", { name: "Filter Status: 1 picked" })).toBeTruthy();
     expect(screen.getByTestId("location").textContent).toContain("status=todo");

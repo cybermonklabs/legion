@@ -1,6 +1,6 @@
 import { graphNodeKey, issueReferenceSections } from "@legion/contracts/dispatch-api-graph";
 import { Sign } from "@legion/design/forms";
-import { Button } from "@legion/design/ui";
+import { Button, DisclosureButton } from "@legion/design/ui";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { memo, type ReactNode, useCallback, useId, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -13,12 +13,7 @@ import {
   type ReferenceDirection,
   type ReferenceDisclosureItem,
 } from "../../api/reference-reads";
-import type {
-  Artifact,
-  ArtifactWithTrees,
-  IssueReferencesAnswer,
-  ReferenceLink,
-} from "../../api/types";
+import type { Artifact, ArtifactV2, IssueReferencesAnswer, ReferenceLink } from "../../api/types";
 import type { BarActionProps, BarActionRefusal } from "../../components/BarAction";
 import { textGlyph } from "../../components/bar-look";
 import { barActionOrMoreIn } from "../../components/control-names";
@@ -120,27 +115,21 @@ function ReferencesDisclosure({
   children,
   count,
   label,
-  onOpenChange,
 }: {
   children: ReactNode;
   count: number;
   label: "References" | "Referenced by";
-  onOpenChange?: (open: boolean) => void;
 }): ReactNode {
+  const [open, setOpen] = useState(false);
   return (
-    <details
-      className={`rounded-lg border p-3 ${borderDefault}`}
-      onToggle={
-        onOpenChange === undefined ? undefined : (event) => onOpenChange(event.currentTarget.open)
-      }
-    >
-      <summary
-        className={`min-h-11 cursor-pointer text-sm font-semibold ${textSecondaryOnSurface}`}
-      >
-        {label} ({count})
-      </summary>
-      {children}
-    </details>
+    <div className={`rounded-lg border p-3 ${borderDefault}`}>
+      <div className={`grid grid-cols-1 text-sm font-semibold ${textSecondaryOnSurface}`}>
+        <DisclosureButton onClick={() => setOpen(!open)} open={open} size="page">
+          {`${label} (${count})`}
+        </DisclosureButton>
+      </div>
+      {open ? children : null}
+    </div>
   );
 }
 
@@ -288,18 +277,14 @@ const References = memo(function References({
     return (
       <div className="space-y-3" key={issueKey}>
         {references.references_count > 0 ? (
-          <PagedReferenceDisclosure
-            count={references.references_count}
-            direction="out"
-            issueKey={issueKey}
-          />
+          <ReferencesDisclosure count={references.references_count} label="References">
+            <PagedReferences direction="out" issueKey={issueKey} />
+          </ReferencesDisclosure>
         ) : null}
         {references.referenced_by_count > 0 ? (
-          <PagedReferenceDisclosure
-            count={references.referenced_by_count}
-            direction="in"
-            issueKey={issueKey}
-          />
+          <ReferencesDisclosure count={references.referenced_by_count} label="Referenced by">
+            <PagedReferences direction="in" issueKey={issueKey} />
+          </ReferencesDisclosure>
         ) : null}
       </div>
     );
@@ -350,20 +335,14 @@ const References = memo(function References({
   );
 });
 
-function PagedReferenceDisclosure({
-  count,
+function PagedReferences({
   direction,
   issueKey,
 }: {
-  readonly count: number;
   readonly direction: ReferenceDirection;
   readonly issueKey: string;
 }): ReactNode {
-  const [open, setOpen] = useState(false);
-  const page = useInfiniteQuery({
-    ...issueReferencesPageQuery(issueKey, direction),
-    enabled: open,
-  });
+  const page = useInfiniteQuery(issueReferencesPageQuery(issueKey, direction));
   const morePress = useReadPress(page.isFetching, () => page.fetchNextPage());
   const label = direction === "out" ? "References" : "Referenced by";
   const rows = useMemo(() => {
@@ -374,45 +353,36 @@ function PagedReferenceDisclosure({
     return [...byKey.values()];
   }, [page.data]);
   return (
-    <ReferencesDisclosure count={count} label={label} onOpenChange={setOpen}>
-      {open ? (
-        <section aria-label={label} className="mt-3 space-y-2">
-          {rows.length > 0 ? (
-            <ul className="space-y-2">
-              {rows.map(({ row, also_references }) => (
-                <ReferenceLinkRow
-                  alsoReferences={also_references}
-                  key={graphNodeKey(row.node)}
-                  near={direction === "out" ? "via" : "to"}
-                  row={row}
-                />
-              ))}
-            </ul>
-          ) : page.isPending ? (
-            <p className={textMutedOnSurface} role="status">
-              Loading references…
-            </p>
-          ) : null}
-          {page.isError ? (
-            <QueryError
-              error={page.error}
-              message={`References unavailable: ${apiErrorMessage(page.error, "the read failed")}`}
-              onRetry={() => (page.isFetchNextPageError ? page.fetchNextPage() : page.refetch())}
-              retrying={page.isFetching}
+    <section aria-label={label} className="mt-3 space-y-2">
+      {rows.length > 0 ? (
+        <ul className="space-y-2">
+          {rows.map(({ row, also_references }) => (
+            <ReferenceLinkRow
+              alsoReferences={also_references}
+              key={graphNodeKey(row.node)}
+              near={direction === "out" ? "via" : "to"}
+              row={row}
             />
-          ) : page.hasNextPage ? (
-            <Button
-              onClick={morePress.onClick}
-              pending={page.isFetching}
-              type="button"
-              variant="ghost"
-            >
-              Show more references
-            </Button>
-          ) : null}
-        </section>
+          ))}
+        </ul>
+      ) : page.isPending ? (
+        <p className={textMutedOnSurface} role="status">
+          Loading references…
+        </p>
       ) : null}
-    </ReferencesDisclosure>
+      {page.isError ? (
+        <QueryError
+          error={page.error}
+          message={`References unavailable: ${apiErrorMessage(page.error, "the read failed")}`}
+          onRetry={() => (page.isFetchNextPageError ? page.fetchNextPage() : page.refetch())}
+          retrying={page.isFetching}
+        />
+      ) : page.hasNextPage ? (
+        <Button onClick={morePress.onClick} pending={page.isFetching} type="button" variant="ghost">
+          Show more references
+        </Button>
+      ) : null}
+    </section>
   );
 }
 
@@ -422,13 +392,17 @@ function ArtifactRow({
   isClosed,
   issueKey,
 }: {
-  artifact: ArtifactWithTrees;
+  artifact: ArtifactV2;
   firstScreen: boolean;
   isClosed: boolean;
   issueKey: string;
 }): ReactNode {
-  const latestVersion = (artifact.versions ?? []).at(-1);
-  const versionCount = artifact.version_count ?? artifact.versions?.length ?? 0;
+  const {
+    latest_version: latestVersion,
+    latest_version_at: savedAt,
+    latest_version_size: size,
+    version_count: versionCount,
+  } = artifact;
 
   return (
     <li
@@ -437,12 +411,12 @@ function ArtifactRow({
     >
       <div className="flex min-w-32 flex-1 items-center gap-3">
         <ArtifactKindIcon kind={artifact.kind} />
-        {artifact.kind === "image" && latestVersion !== undefined ? (
+        {artifact.kind === "image" && latestVersion !== null ? (
           <img
-            alt={`${artifact.name} version ${latestVersion.number}`}
+            alt={`${artifact.name} version ${latestVersion}`}
             className={`h-10 w-10 shrink-0 rounded-md border object-cover ${borderDefault}`}
             loading="lazy"
-            src={artifactVersionUrl(artifact.id, latestVersion.number)}
+            src={artifactVersionUrl(artifact.id, latestVersion)}
           />
         ) : null}
         <div className="min-w-0 flex-1">
@@ -467,14 +441,14 @@ function ArtifactRow({
               {versionCount} {versionCount === 1 ? "version" : "versions"}
             </span>
             {" · "}
-            {latestVersion?.size === undefined ? null : (
+            {size === null ? null : (
               <>
-                <span className="whitespace-nowrap">{formatArtifactBytes(latestVersion.size)}</span>
+                <span className="whitespace-nowrap">{formatArtifactBytes(size)}</span>
                 {" · "}
               </>
             )}
             <span className="whitespace-nowrap">
-              Updated <Timestamp at={latestVersion?.created_at ?? artifact.created_at} />
+              Updated <Timestamp at={savedAt ?? artifact.created_at} />
             </span>
           </p>
         </div>
@@ -491,13 +465,13 @@ function ArtifactRow({
       </div>
       <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
         <CopyRefButton route={documentRoute(artifact)} />
-        {latestVersion === undefined ? null : (
+        {latestVersion === null ? null : (
           <a
             className={`shrink-0 text-sm font-medium underline ${linkText} ${linkHoverText}`}
             download=""
-            href={artifactVersionUrl(artifact.id, latestVersion.number, { download: true })}
+            href={artifactVersionUrl(artifact.id, latestVersion, { download: true })}
           >
-            Download version {latestVersion.number}
+            Download version {latestVersion}
           </a>
         )}
         {}
@@ -538,8 +512,8 @@ export function ArtifactsTab({ isClosed }: { readonly isClosed: boolean }): Reac
         if (left.primary !== right.primary) {
           return left.primary ? -1 : 1;
         }
-        const leftUpdated = (left.versions ?? []).at(-1)?.created_at ?? left.created_at;
-        const rightUpdated = (right.versions ?? []).at(-1)?.created_at ?? right.created_at;
+        const leftUpdated = left.latest_version_at ?? left.created_at;
+        const rightUpdated = right.latest_version_at ?? right.created_at;
         return compareTimestamps(rightUpdated, leftUpdated) || left.id.localeCompare(right.id);
       }),
     [artifacts.data]

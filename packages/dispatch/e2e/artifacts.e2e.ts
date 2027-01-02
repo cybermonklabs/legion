@@ -34,6 +34,7 @@ import { barAction } from "./filters";
 import { drawer } from "./inbox-drawer";
 import { focusThePage } from "./issue-page-g";
 import { openView, viewPanel, viewTab } from "./issue-views";
+import { pressChord } from "./keyboard";
 import { ONE_PIXEL_PNG } from "./one-pixel-png";
 import { openInboxDrawer } from "./pick-writes";
 import { sql } from "./psql";
@@ -278,6 +279,11 @@ test("artifacts upload, version, references, and phone layout @phone", async ({
   }
 });
 
+function readOfName(issue: string, name: string): (url: URL) => boolean {
+  return ({ pathname, searchParams }) =>
+    pathname === `/api/v2/issues/${issue}/artifacts` && searchParams.get("slug") === name;
+}
+
 function uploadedBase(request: Request): unknown {
   const field = /name="precondition"\r?\n\r?\n([^\r\n]*)/.exec(request.postData() ?? "");
   return field === null ? null : JSON.parse(field[1] ?? "");
@@ -360,11 +366,8 @@ test("an upload over a document a delete took says to press Upload again, and th
   const stored = async () => (await listIssueArtifacts(issue.key)).map(({ id }) => id);
   await page.goto(`/issues/${issue.key}`);
   await openArtifacts(page, false);
-  const read = page.waitForResponse(
-    (answer) =>
-      answer.request().method() === "GET" &&
-      new URL(answer.url()).pathname.endsWith("/artifacts/notes.md/text")
-  );
+  const named = readOfName(issue.key, "notes.md");
+  const read = page.waitForResponse((answer) => named(new URL(answer.url())));
   await page.getByLabel("Upload artifact").setInputFiles(await notesFile(testInfo));
   expect((await read).status(), "the page read the base it would replace").toBe(200);
 
@@ -1178,8 +1181,7 @@ test("from an open document, the All artifacts link leads back to the list by a 
   await artifacts.focus();
   await page.keyboard.press("Enter");
   await focusThePage(page);
-  await page.keyboard.press("t");
-  await page.keyboard.press("a");
+  await pressChord(page, "t", "a");
   await theDocumentIsOpen();
   expect(await page.evaluate(() => history.length)).toBe(steps);
 });
@@ -1264,10 +1266,9 @@ test("an image read leaves a mounted Conversation draft intact", async ({ page }
     contentType: "image/png",
     name: "diagram.png",
   });
-  const path = `/issues/${issue.key}/artifacts/${artifact.slug}`;
   const release = Promise.withResolvers<void>();
   const requested = Promise.withResolvers<void>();
-  await page.route(`**/api/v1${path}`, async (route) => {
+  await page.route(readOfName(issue.key, artifact.slug), async (route) => {
     requested.resolve();
     await release.promise;
     await route.continue();
@@ -1296,13 +1297,14 @@ test("an existing image whose artifact read fails can be retried", async ({ page
     name: "diagram.png",
   });
   const path = `/issues/${issue.key}/artifacts/${artifact.slug}`;
-  await page.route(`**/api/v1${path}`, (route) =>
+  const named = readOfName(issue.key, artifact.slug);
+  await page.route(named, (route) =>
     route.fulfill({ json: { error: "Could not read artifact" }, status: 500 })
   );
   await page.goto(path);
   await expect(page.getByText("Could not load this artifact.")).toBeVisible();
   await expect(page.getByText(/^No artifact /u)).toHaveCount(0);
-  await page.unroute(`**/api/v1${path}`);
+  await page.unroute(named);
   await page
     .getByRole("tabpanel", { name: "Artifacts 2" })
     .getByRole("button", { name: "Retry" })

@@ -170,7 +170,7 @@ func statementLine(statement string) string {
 
 type shotCorpus struct {
 	project, issue, spec, ask, broadcast, priority string
-	runbook, runbookSlug                           string
+	runbook                                        string
 	statements                                     []string
 }
 
@@ -187,7 +187,6 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/inbox":                               "/api/v1/inbox",
 		"/api/v1/issues":                              "/api/v1/issues",
 		"/api/v1/issues/{key}":                        "/api/v1/issues/" + c.issue,
-		"/api/v1/issues/{key}/artifacts":              "/api/v1/issues/" + c.issue + "/artifacts",
 		"/api/v1/issues/{key}/asks":                   "/api/v1/issues/" + c.issue + "/asks?thread=1",
 		"/api/v1/issues/{key}/comments":               "/api/v1/issues/" + c.issue + "/comments",
 		"/api/v1/issues/{key}/coverage":               "/api/v1/issues/" + c.issue + "/coverage",
@@ -205,7 +204,6 @@ func shotReadPaths(c shotCorpus) map[string]string {
 		"/api/v1/me/state":                            "/api/v1/me/state",
 		"/api/v1/projects":                            "/api/v1/projects",
 		"/api/v1/projects/{key}/architecture-sources": "/api/v1/projects/" + c.project + "/architecture-sources",
-		"/api/v1/projects/{key}/artifacts/{slug}":     "/api/v1/projects/" + c.project + "/artifacts/" + c.runbookSlug,
 		"/api/v1/reference-targets":                   apitest.ReferenceTargetsOf(c.statements...),
 		"/api/v1/references":                          "/api/v1/references?to=dispatch://" + c.issue,
 		"/api/v1/whoami":                              "/api/v1/whoami",
@@ -343,7 +341,7 @@ func buildShotCorpus(t *testing.T, handler http.Handler) shotCorpus {
 	}](t, priority).ID
 
 	runbook := testserver.CreateProjectDocument(t, handler, corpus.project, "Runbook.md", "# Runbook\n\nRestart the **listener** first, run "+nonce+".\n")
-	corpus.runbook, corpus.runbookSlug = runbook.ID, runbook.Slug
+	corpus.runbook = runbook.ID
 	return corpus
 }
 

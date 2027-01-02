@@ -1,6 +1,5 @@
 import type {
   Actor,
-  Artifact,
   CommentWithTrees,
   DisplayTree,
   MessageRead,
@@ -12,6 +11,7 @@ import type {
 } from "@legion/contracts";
 import { inboxThreadRow } from "@legion/contracts/dispatch-api-constants";
 import { DISPATCH_TIMING_GET_ROUTES } from "@legion/contracts/dispatch-api-limits";
+import type { ArtifactV2 } from "@legion/contracts/dispatch-api-v2";
 import {
   type QueryClient,
   type UseQueryResult,
@@ -878,7 +878,7 @@ function CommentThreadBody({
   thread,
   turnActions,
 }: {
-  document: UseQueryResult<Artifact>;
+  document: UseQueryResult<ArtifactV2>;
   openAtFirstUnread: boolean;
   owner: ThreadOwner | undefined;
   thread: MyReplyThreadRow;
