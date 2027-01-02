@@ -809,7 +809,7 @@ var rawValues = map[string]reflect.Type{
 }
 
 var rawKinds = map[string][]string{
-	"BlockAttributeValue.value": {"string", "integer"},
+	"BlockAttributeValue.value": {"integer", "string"},
 }
 
 type exception string
