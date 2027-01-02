@@ -1,0 +1,19 @@
+file words2.py 340168ee7799fdb75af549f9920f7eec604847ec1d3b484df7d6f1b288266bca
+file docs-8651.sql d6cdb89639146f5a42e8e5beba2c882c59a14d857111767e68a093780190b0c6
+file server187.py 4c59af6ed90b6a70eb4d2e1b27beba987fa703f564e50266909def06d8f9dac6
+file words-hits5.py 5a56c7206fd3f26e48acf91c20f7393b06fb70dc4e0f932023a8d8d5de958b40
+file made-words.json cf6eb2fcf109276df84a4c8257e148dc0f34f51f85bc5fd3735188d06abfc9f6
+file prepare-a.py e1223f13a20f2cc76c617f28c27b260efdf8526fd659dd25cd23a6221b17c979
+file prepare-a.sql 0b002c194478f51b3d31ff44c1d7808876271c746b38bee55e74316799c268a8
+file made-level.py 4b3710213f12a575523e0793b71ea0dc94623def134143304d7622b8f7c80b49
+file new-words-documents.sql 69ff4bc321b04f97e37a613873ed04f4226457b1ca4b8631b590aff98dea27c4
+file new-documents-list.sql 3bc87e17c888d539da5c8a82ce13ce5f2ad5d952447a96641dbd935f4506116c
+file new-documents-filtered.sql 04edebc7b99f470d7853422306b4be4548755f488efc8152a5e6ca430079bb30
+file base-words-documents.sql 1e3418868c4178bf60f0069823f868fe1e915aabaecc40382a6d127883c9fb5a
+file base-documents-list.sql 622349dc0b3e9c3b68b6194fc7c1497e8f6bee6e102d4e8b0058c7d93d1064ca
+file base-documents-filtered.sql fdeb7944e51775dd75c841f2f2cb5c56c966d320bb7aa30ed228c63e3f73ef7c
+step script prepare-a.py prepare db=z_own_ends
+step script made-level.py level db=z_own_ends
+step server debug_io_direct=data processors=32 track_io_timing=on shared_buffers=196608
+step script server187.py is is=18.7 db=z_own_ends
+step script words2.py hits db=z_own_ends places=yes table=z_places.documents rule=three final=b more=VFHGP forms=BF skip=lists,made aims=1 five=1 early=words-hits5.py load=F passes=3 opens=2:40,10:120,30:248,60:344,180:568,360:760,720:920,1080:1104,1440:1328
