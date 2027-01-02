@@ -1220,6 +1220,19 @@ unsafe fn sets_the_interface(is_up: bool) {
     }
 }
 
+/// Asks for something of the network over a netlink socket: with an address in the form of the C library, or with none.
+unsafe fn asks_over(over: c_int, kind: u16, has_address: bool) -> isize {
+    unsafe {
+        let mut request = [0_u32; 5];
+        request[0] = 20;
+        request[1] = u32::from(kind) | ((NLM_F_REQUEST | NLM_F_DUMP) as u32) << 16;
+        let mut to: sockaddr_nl = std::mem::zeroed();
+        to.nl_family = AF_NETLINK as _;
+        let at = if has_address { (&raw const to).cast() } else { std::ptr::null() };
+        sendto(over, request.as_ptr().cast(), 20, 0, at, if has_address { 12 } else { 0 })
+    }
+}
+
 /// Whether the loopback interface is up, as the C library says.
 unsafe fn is_interface_up() -> bool {
     unsafe {
@@ -1350,6 +1363,48 @@ unsafe fn world(how: &str, port: u16) {
                     "units-root" => "/x",
                     _ => "d2/x",
                 });
+                mark("end", "two");
+            }
+            // A netlink socket that was made before the second unit, over which that asks for the routes with no address: one that the first
+            // unit left open after it asked for the interfaces, one that a fork handed on, and one that came over a Unix socket.
+            "units-netlink" | "units-netlink-forked" | "units-netlink-sent" => {
+                let mut pair = [0; 2];
+                must(socketpair(AF_UNIX, SOCK_STREAM, 0, pair.as_mut_ptr()) as _, "socketpair");
+                let is_forked = how != "units-netlink";
+                (!is_forked).then(|| mark("begin", "one"));
+                let over = must(socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE) as _, "socket") as c_int;
+                must(asks_over(over, RTM_GETLINK, true) as _, "sendto");
+                (!is_forked).then(|| mark("end", "one"));
+                let child = if is_forked { must(fork() as _, "fork") } else { 0 };
+                if child != 0 {
+                    if how == "units-netlink-sent" {
+                        must(read(pair[0], [0_u8; 1].as_mut_ptr().cast(), 1) as _, "read");
+                        send_fd(pair[0], over);
+                    }
+                    must(wait(std::ptr::null_mut()) as _, "wait");
+                    return;
+                }
+                let mut over = over;
+                if how == "units-netlink-sent" {
+                    close(over);
+                }
+                mark("begin", "two");
+                if how == "units-netlink-sent" {
+                    must(write(pair[1], c"1".as_ptr().cast(), 1) as _, "write");
+                    over = received_fd(pair[1]);
+                }
+                println!("two asks: {}", asks_over(over, RTM_GETROUTE, false));
+                mark("end", "two");
+            }
+            // The first unit asks for something that nobody sees, and closes the socket.
+            "units-netlink-closed" => {
+                mark("begin", "one");
+                let over = must(socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE) as _, "socket") as c_int;
+                asks_over(over, RTM_GETROUTE, false);
+                close(over);
+                mark("end", "one");
+                mark("begin", "two");
+                println!("two: up {}", is_interface_up());
                 mark("end", "two");
             }
             // A server of its own at a path, before any unit. After the change nobody is at that path.
@@ -2013,7 +2068,7 @@ pub fn main() {
         },
         "machine" => unsafe { changes_the_machine(s(1)) },
         // Asks for the routes, which are no interfaces.
-        "netlink" | "netlink-list" | "netlink-send" => unsafe {
+        "netlink" | "netlink-list" | "netlink-option" | "netlink-connected" | "netlink-two" | "netlink-elsewhere" => unsafe {
             let s1 = socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE);
             let mut head: nlmsghdr = std::mem::zeroed();
             head.nlmsg_len = 28;
@@ -2023,10 +2078,26 @@ pub fn main() {
             std::ptr::copy_nonoverlapping((&raw const head).cast(), request.as_mut_ptr(), 16);
             let mut to: sockaddr_nl = std::mem::zeroed();
             to.nl_family = AF_NETLINK as _;
-            if s(0) == "netlink-send" {
-                // As musl asks for the interfaces: with no address, which goes to the kernel.
+            if s(0) == "netlink-option" || s(0) == "netlink-connected" {
+                // It asks for the interfaces as others do, and then for the routes with no address.
+                let on = 1;
+                let way = if s(0) == "netlink-option" {
+                    setsockopt(s1, SOL_NETLINK, NETLINK_EXT_ACK, (&raw const on).cast(), 4)
+                } else {
+                    connect(s1, (&raw const to).cast(), 12)
+                };
+                println!("{way} {} {}", asks_over(s1, RTM_GETLINK, true), asks_over(s1, RTM_GETROUTE, false));
+            } else if s(0) == "netlink-elsewhere" {
+                // To itself and not to the kernel.
+                bind(s1, (&raw const to).cast(), 12);
+                to.nl_pid = getpid() as u32;
                 *request.as_mut_ptr().add(4).cast::<u16>() = RTM_GETLINK;
-                println!("{}", send(s1, request.as_ptr().cast(), 28, 0));
+                println!("{}", sendto(s1, request.as_ptr().cast(), 20, 0, (&raw const to).cast(), 12));
+            } else if s(0) == "netlink-two" {
+                // The interfaces, and behind that in the same message the routes.
+                let mut two = [request, request].concat();
+                *two.as_mut_ptr().add(4).cast::<u16>() = RTM_GETLINK;
+                println!("{}", sendto(s1, two.as_ptr().cast(), 56, 0, (&raw const to).cast(), 12));
             } else if s(0) == "netlink" {
                 println!("{}", sendto(s1, request.as_ptr().cast(), 28, 0, (&raw const to).cast(), 12));
             } else {
@@ -2036,6 +2107,29 @@ pub fn main() {
                 println!("{}", sendmsg(s1, &raw const message, 0));
             }
         },
+        // With no address and nothing else: for the interfaces as musl does it, and for the routes as busybox and iproute2 do.
+        "netlink-send" => unsafe {
+            let over = socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE);
+            println!("{}", asks_over(over, if s(1) == "links" { RTM_GETLINK } else { RTM_GETROUTE }, false));
+        },
+        // Two sockets, and the question that the recorder knows goes over one of them alone.
+        "netlink-other-one" => unsafe {
+            let (one, other) =
+                (socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE), socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE));
+            println!("{} {}", asks_over(one, RTM_GETADDR, true), asks_over(other, RTM_GETROUTE, false));
+        },
+        // Another program gets the socket.
+        "netlink-exec" => unsafe {
+            let over = socket(AF_NETLINK, SOCK_RAW, NETLINK_ROUTE);
+            asks_over(over, RTM_GETLINK, true);
+            let (me, over) = (std::env::current_exe().unwrap(), over.to_string());
+            panic!(
+                "{}",
+                std::os::unix::process::CommandExt::exec(std::process::Command::new(me).args(["netlink-over", &over]))
+            );
+        },
+        "netlink-over" => unsafe { println!("{}", asks_over(s(1).parse().unwrap(), RTM_GETROUTE, false)) },
+        "raw-socket" => unsafe { println!("{}", socket(AF_INET, SOCK_RAW | SOCK_CLOEXEC, IPPROTO_ICMP)) },
         // Wants to be told when an interface changes.
         "netlink-news" => unsafe {
             let mut at: sockaddr_nl = std::mem::zeroed();
@@ -2737,7 +2831,7 @@ pub fn main() {
         },
         // A process in a user namespace of its own, where it is root.
         "userns" => unsafe {
-            must(unshare(CLONE_NEWUSER | CLONE_NEWNS) as _, "unshare");
+            must(unshare(CLONE_NEWUSER) as _, "unshare");
             show(s(1));
         },
         "mount" => unsafe {
