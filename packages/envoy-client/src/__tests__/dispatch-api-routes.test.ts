@@ -73,7 +73,6 @@ const SUCCEEDED_ON_V2: Readonly<Record<string, string>> = {
   "POST /api/v1/agents/{session}/messages": "POST /api/v2/agents/{session}/messages",
   "PATCH /api/v1/messages/{id}": "PATCH /api/v2/messages/{id}",
   "DELETE /api/v1/messages/{id}": "DELETE /api/v2/messages/{id}",
-  "POST /api/v1/projects/{key}/results": "POST /api/v2/projects/{key}/spec-check-results",
 };
 
 // If this test fails because it is brittle, delete it.
@@ -253,16 +252,6 @@ test("config writes are rows in the shared route table", () => {
       "DELETE",
       "/api/v2/projects/CORE/spec-sources/acme/repo",
       "/api/v2/projects/{key}/spec-sources/{owner}/{repo}",
-    ],
-    [
-      "PUT",
-      "/api/v2/projects/CORE/sources/acme/repo",
-      "/api/v2/projects/{key}/sources/{owner}/{repo}",
-    ],
-    [
-      "DELETE",
-      "/api/v2/projects/CORE/sources/acme/repo",
-      "/api/v2/projects/{key}/sources/{owner}/{repo}",
     ],
     ["PUT", "/api/v2/settings/new-issue", "/api/v2/settings/new-issue"],
     ["DELETE", "/api/v2/settings/new-issue", "/api/v2/settings/new-issue"],

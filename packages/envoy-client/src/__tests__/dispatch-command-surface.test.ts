@@ -4,7 +4,6 @@ import * as path from "node:path";
 import { dispatchToolSpecs } from "@legion/contracts";
 import { partsAskedIn } from "../../test/issue-answers";
 import { keyedLayer } from "../../test/keyed-layer";
-import { routeAnswer } from "../../test/route-answers";
 import { bearerCredential } from "../bearer";
 import type { ExecFn } from "../dispatch-cwd";
 import { executeDispatchTool } from "../dispatch-execute";
@@ -34,8 +33,6 @@ import {
   planReviewBody,
   prioritiesBody,
   projectBody,
-  projectWithDaemon,
-  projectWithSources,
   reviewBody,
   SESSION,
   specSourceBody,
@@ -170,23 +167,19 @@ function answerFor(
         failures: [],
         diagnostics: [],
       });
-    case "GET /api/v2/schema":
-      return response(
-        routeAnswer("GET /api/v2/schema", {
-          limits: {
-            block_units: 32000,
-            item_blocks: 32768,
-            ask_options: 8,
-            ask_units: 32000,
-            ask_question_units: 1000,
-            approval_summary_units: 1000,
-            event_body_units: 32000,
-            request_bytes: 1048576,
-            document_bytes: 1048576,
-            handoff_bytes: 262144,
-          },
-        })
-      );
+    case "GET /api/v2/limit-set":
+      return response({
+        block_units: 32000,
+        item_blocks: 32768,
+        ask_options: 8,
+        ask_units: 32000,
+        ask_question_units: 1000,
+        approval_summary_units: 1000,
+        event_body_units: 32000,
+        request_bytes: 1048576,
+        document_bytes: 1048576,
+        handoff_bytes: 262144,
+      });
     case "GET /api/v1/references":
       return response({ node: { kind: "issue", id: ISSUE }, edges: [] });
     case "GET /api/v2/references":
@@ -197,8 +190,8 @@ function answerFor(
         counts: { asks_waiting: 0, threads_unread: 0, needs_you: 0, by_type: {} },
         total: 0,
       });
-    case "GET /api/v2/me/credential-requests":
-      return response({ items: [], total: null, next: null });
+    case "GET /api/v2/credential-requests":
+      return page();
     case "GET /api/v1/asks/open":
       return response({
         session_id: SESSION,
@@ -471,7 +464,7 @@ function answerFor(
         { artifact: projectDocumentBody(segments[3], "new-guide.md"), version: versionBody() },
         201
       );
-    if (rest === "spec-check-results" && method === "POST")
+    if (rest === "results" && method === "POST")
       return response(
         { id: UUID, seq: 1, attestation: { predicate: { check: "ci/one", verdict: "pass" } } },
         201
@@ -479,22 +472,27 @@ function answerFor(
     if (rest === "related-searches") {
       return response({ outcome: "none", search: "meaning_and_keywords", related: [] });
     }
-    if (segments[1] === "v2" && rest === "" && query.get("include") === "daemon")
-      return response(projectWithDaemon(segments[3]));
-    if (segments[1] === "v2" && rest === "" && method === "GET")
-      return response(
-        projectWithSources(segments[3], {
-          architecture: [architectureSource()],
-          spec: [specSourceBody(segments[3], "acme/app", "main")],
-        })
-      );
+    if (rest === "legion/daemon")
+      return response({ project: segments[3], state_url: "https://daemon.internal.example" });
+    if (segments[1] === "v2" && rest === "architecture-sources") return page(architectureSource());
+    if (segments[1] === "v2" && rest === "spec-sources")
+      return page(specSourceBody(segments[3], "acme/app", "main"));
     if (segments[1] === "v2" && rest === "architecture-syncs" && method === "POST")
       return page(architectureSource());
-    if (segments[1] === "v2" && rest.startsWith("sources/") && method === "PUT")
+    if (rest.startsWith("architecture-sources/") && method === "DELETE")
+      return new Response(null, { status: 204 });
+    if (rest.startsWith("architecture-sources/")) return response(architectureSource());
+    if (segments[1] === "v2" && rest.startsWith("spec-sources/") && method === "PUT") {
+      const sent = typeof body === "string" ? (JSON.parse(body) as { branch?: unknown }) : {};
       return response(
-        projectWithSources(segments[3], { architecture: [architectureSource()] }).sources[0]
+        specSourceBody(
+          segments[3],
+          segments.slice(5).join("/"),
+          typeof sent.branch === "string" ? sent.branch : ""
+        )
       );
-    if (segments[1] === "v2" && rest.startsWith("sources/") && method === "DELETE")
+    }
+    if (segments[1] === "v2" && rest.startsWith("spec-sources/") && method === "DELETE")
       return new Response(null, { status: 204 });
     if (rest === "artifacts") return response([]);
     if (segments[1] === "v2" && rest === "plans") return page(finishedIssueBody());

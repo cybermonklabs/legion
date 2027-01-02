@@ -109,7 +109,7 @@ const NAMED_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "POST", pattern: "/api/v2/issues/{key}/result-carries/dry-run", commands: ["result"] },
   { method: "PUT", pattern: "/api/v2/results/{id}/state", commands: ["result"] },
   { method: "POST", pattern: "/api/v2/artifacts/{id}/reviews", commands: ["review"] },
-  { method: "POST", pattern: "/api/v2/projects/{key}/spec-check-results", commands: ["result"] },
+  { method: "POST", pattern: "/api/v1/projects/{key}/results", commands: ["result"] },
   { method: "POST", pattern: "/api/v2/deploys", commands: ["deploy"] },
   { method: "POST", pattern: "/api/v2/issues/{key}/handoffs", commands: ["handoff-write"] },
   {
@@ -145,8 +145,6 @@ const READ_ONLY_PROJECT_FIELDS = Object.values(DISPATCH_SETTINGS).flatMap((entry
   entry.shape === "readonly" && entry.list === "projects" ? [entry.field] : []
 );
 
-const PROJECT_WRITE = "/api/v2/projects/{key}";
-
 const SETTING_WRITE_ROUTES: readonly WriteRoute[] = Object.values(DISPATCH_SETTINGS).flatMap(
   (entry) => {
     if (entry.shape === "readonly") return [];
@@ -154,7 +152,7 @@ const SETTING_WRITE_ROUTES: readonly WriteRoute[] = Object.values(DISPATCH_SETTI
       method,
       pattern: entry.write,
       commands: ["config"],
-      ...(entry.write === PROJECT_WRITE
+      ...("list" in entry && entry.list === "projects"
         ? { fieldsNoCommandWrites: READ_ONLY_PROJECT_FIELDS }
         : {}),
     }));
@@ -169,9 +167,6 @@ const EARLIER_SETTING_WRITE_ROUTES: readonly WriteRoute[] = (
     ["/api/v1/projects/{key}/legion/daemon", ["PUT", "DELETE"]],
     ["/api/v1/projects/{key}/architecture-sources/{owner}/{repo}", ["PUT", "DELETE"]],
     ["/api/v1/projects/{key}/spec-sources/{owner}/{repo}", ["PUT", "DELETE"]],
-    ["/api/v2/projects/{key}/legion/daemon", ["PUT", "DELETE"]],
-    ["/api/v2/projects/{key}/architecture-sources/{owner}/{repo}", ["PUT", "DELETE"]],
-    ["/api/v2/projects/{key}/spec-sources/{owner}/{repo}", ["PUT", "DELETE"]],
     ["/api/v2/settings/new-issue", ["PUT", "DELETE"]],
   ] as const
 ).flatMap(([pattern, methods]) =>
@@ -213,7 +208,6 @@ const V1_WRITE_ROUTES: readonly WriteRoute[] = [
   { method: "DELETE", pattern: "/api/v1/messages/{id}", commands: ["delete-message"] },
   { method: "POST", pattern: "/api/v1/agents/{session}/messages", commands: ["send-to-agent"] },
   { method: "POST", pattern: "/api/v1/projects/{key}/related", commands: ["related"] },
-  { method: "POST", pattern: "/api/v1/projects/{key}/results", commands: ["result"] },
 ];
 
 export const WRITE_ROUTES: readonly WriteRoute[] = [

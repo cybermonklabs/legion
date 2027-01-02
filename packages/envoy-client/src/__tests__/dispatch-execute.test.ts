@@ -29,7 +29,6 @@ import {
 } from "@legion/contracts";
 import { KNOWN_SESSIONS_MAX } from "@legion/contracts/dispatch-api-constants";
 import type { AgentStateRow, MeV2 } from "@legion/contracts/dispatch-api-v2";
-import { MAX_REFERENCE_TARGET_BYTES } from "@legion/contracts/dispatch-text-rules";
 import {
   DISPATCH_BLOCK_UNITS,
   DISPATCH_EVENT_BODY_MAX,
@@ -74,7 +73,6 @@ import { followedAsk } from "../dispatch-subscribe";
 import { messageFor } from "../errors";
 import { renderSessionAnswersList } from "../session-answers";
 import { ToolInputError } from "../tool-input-errors";
-import { projectWithSources } from "./dispatch-command-surface-responses";
 import { fakeSearchResponse } from "./fake-search-response";
 import { executeDispatchTool as executeTool, WHOAMI_NO_CUT } from "./whoami-stand-in";
 
@@ -296,14 +294,6 @@ function architectureSource(project: string, repo = "sjawhar/legion") {
     components: 0,
   };
 }
-
-function importsFrom(
-  project: string,
-  ...architecture: readonly ReturnType<typeof architectureSource>[]
-): Response {
-  return response(projectWithSources(project, { architecture }));
-}
-
 function issueComponents(
   mode: IssueComponents["mode"],
   ids: string[],
@@ -335,16 +325,15 @@ async function createIssueWithComponents(
         201
       );
     }
-    if (target.pathname === "/api/v2/projects/LEGION") {
-      if (source === "one") return importsFrom("LEGION", architectureSource("LEGION"));
+    if (target.pathname === "/api/v2/projects/LEGION/architecture-sources") {
+      if (source === "one") return page(architectureSource("LEGION"));
       if (source === "several") {
-        return importsFrom(
-          "LEGION",
+        return page(
           architectureSource("LEGION"),
           architectureSource("LEGION", "example-org/deployment")
         );
       }
-      if (source === "none") return importsFrom("LEGION");
+      if (source === "none") return page();
       if (source === "project-not-found") return projectNotFound();
       throw new Error("architecture source network error");
     }
@@ -4634,35 +4623,30 @@ describe("executeDispatchTool", () => {
     expect(result.text).not.toContain("not running");
   });
 
-  describe("dispatch_issues names the sessions that hold its rows", () => {
-    const rowsHeldBy = (sessions: readonly string[]) =>
-      sessions.map((id, at) => ({
-        key: `ACME-${at}`,
-        title: "Claimed work",
-        status: "doing",
-        priority: null,
-        rank: "a",
-        labels: [],
-        parent: null,
-        assignee: null,
-        updated_at: "2026-09-24T06:00:00Z",
-        last_seq: 1,
-        open_asks: 0,
-        progress: { tasks: null, children: null },
-        claim: {
-          actor: { kind: "session", id, origin: { session_title: `Stamped ${id}` } },
-          at: "2026-09-24T06:00:00Z",
-        },
-        route: null,
-        route_status: null,
-        route_holder: null,
-      }));
+  describe("dispatch_issues of more claims than one read of states names", () => {
     const holders = Array.from({ length: KNOWN_SESSIONS_MAX + 50 }, (_, at) => `ses-${at}`);
-    const moreThanOneRead = rowsHeldBy([...holders, "ses-0"]);
-    const listed = async (
-      rows: ReturnType<typeof rowsHeldBy>,
-      statesOf: (ids: readonly string[]) => Response
-    ) => {
+    const rows = [...holders, "ses-0"].map((id, at) => ({
+      key: `ACME-${at}`,
+      title: "Claimed work",
+      status: "doing",
+      priority: null,
+      rank: "a",
+      labels: [],
+      parent: null,
+      assignee: null,
+      updated_at: "2026-09-24T06:00:00Z",
+      last_seq: 1,
+      open_asks: 0,
+      progress: { tasks: null, children: null },
+      claim: {
+        actor: { kind: "session", id, origin: { session_title: `Stamped ${id}` } },
+        at: "2026-09-24T06:00:00Z",
+      },
+      route: null,
+      route_status: null,
+      route_holder: null,
+    }));
+    const listed = async (statesOf: (ids: readonly string[]) => Response) => {
       const asked: string[][] = [];
       const result = await executeDispatchTool({
         tool: "dispatch_issues",
@@ -4686,7 +4670,7 @@ describe("executeDispatchTool", () => {
     };
 
     test("each holder is named once, and only one without a state has an unknown liveness", async () => {
-      const { asked, lines } = await listed(moreThanOneRead, (ids) =>
+      const { asked, lines } = await listed((ids) =>
         agentStates(
           ...ids
             .filter((id) => id !== "ses-7")
@@ -4697,7 +4681,7 @@ describe("executeDispatchTool", () => {
       expect(asked.map((ids) => ids.length)).toEqual([KNOWN_SESSIONS_MAX, 50]);
       expect(asked.flat()).toEqual(holders);
       expect(lines.map((line) => line.slice(line.indexOf("claimed by ")))).toEqual(
-        moreThanOneRead.map(({ claim }) =>
+        rows.map(({ claim }) =>
           claim.actor.id === "ses-7"
             ? "claimed by Stamped ses-7 since 2026-09-24T06:00:00Z · liveness unknown"
             : `claimed by Running ${claim.actor.id} since 2026-09-24T06:00:00Z`
@@ -4706,34 +4690,18 @@ describe("executeDispatchTool", () => {
     });
 
     test("one refused read leaves every liveness unknown, and calls no holder gone", async () => {
-      const { lines } = await listed(moreThanOneRead, (ids) =>
+      const { lines } = await listed((ids) =>
         ids.includes("ses-0")
           ? agentStates(...ids.map((id) => ({ session_id: id, title: `Running ${id}` })))
           : response({ code: "ENVOY_UNAVAILABLE", error: "no answer" }, 503)
       );
 
       expect(lines.map((line) => line.slice(line.indexOf("claimed by ")))).toEqual(
-        moreThanOneRead.map(
+        rows.map(
           ({ claim }) =>
             `claimed by Stamped ${claim.actor.id} since 2026-09-24T06:00:00Z · liveness unknown`
         )
       );
-    });
-
-    test("an id too long to ask for stays out of the one request, and the running holder beside it keeps its title", async () => {
-      const tooLong = "s".repeat(MAX_REFERENCE_TARGET_BYTES + 1);
-
-      const { asked, lines } = await listed(rowsHeldBy([tooLong, "ses-running"]), (ids) =>
-        ids.includes(tooLong)
-          ? response({ code: "INVALID_QUERY", error: "an id is too long" }, 400)
-          : agentStates(...ids.map((id) => ({ session_id: id, title: `Running ${id}` })))
-      );
-
-      expect(asked).toEqual([["ses-running"]]);
-      expect(lines.map((line) => line.slice(line.indexOf("claimed by ")))).toEqual([
-        `claimed by Stamped ${tooLong} since 2026-09-24T06:00:00Z · liveness unknown`,
-        "claimed by Running ses-running since 2026-09-24T06:00:00Z",
-      ]);
     });
   });
 
@@ -4843,14 +4811,10 @@ describe("executeDispatchTool", () => {
 
   // If this test fails because it is brittle, delete it.
   test("dispatch_read says whether the issue's route reaches anyone", async () => {
-    const read = async ({ route, progress, claim = null, ...reach }: Record<string, unknown>) => {
+    const read = async ({ route, progress, ...reach }: Record<string, unknown>) => {
       const agentCalls: string[] = [];
-      const titles: Readonly<Record<string, string>> = {
-        "ses-claimer": "Implementer",
-        "ses-sre": "SRE on call",
-      };
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
-        const { pathname, search, searchParams } = new URL(String(url));
+        const pathname = new URL(String(url)).pathname;
         if (pathname === "/api/v2/issues/DSP-42") {
           return response({
             key: "DSP-42",
@@ -4858,7 +4822,7 @@ describe("executeDispatchTool", () => {
             status: "todo",
             priority: 2,
             assignee: null,
-            claim,
+            claim: null,
             components: {
               mode: "inherit",
               ids: [],
@@ -4881,10 +4845,8 @@ describe("executeDispatchTool", () => {
           });
         }
         if (pathname === "/api/v2/agents/states") {
-          agentCalls.push(pathname + search);
-          return agentStates(
-            ...searchParams.getAll("id").map((id) => ({ session_id: id, title: titles[id] }))
-          );
+          agentCalls.push(pathname);
+          return agentStates({ session_id: "ses-sre", title: "SRE on call" });
         }
         if (pathname === "/api/v1/issues/DSP-42/events") return response([]);
         if (pathname === "/api/v2/issues/DSP-42/reference-summary") return response(EMPTY_SUMMARY);
@@ -4903,12 +4865,12 @@ describe("executeDispatchTool", () => {
         exec: repoExec("owner/repo"),
         fetchImpl: fetchImpl as typeof fetch,
       });
-      return { text: result.text, agentCalls };
+      return { text: result.text, agentCalls: agentCalls.length };
     };
 
     const unheld = await read({ route: "role:sre", route_status: "no_holder", route_holder: null });
     expect(unheld.text).toContain("Route: role:sre (nobody holds it right now)\n");
-    expect(unheld.agentCalls).toEqual([]);
+    expect(unheld.agentCalls).toBe(0);
     const gone = await read({
       route: "session:ses-gone",
       route_status: "no_holder",
@@ -4945,25 +4907,7 @@ describe("executeDispatchTool", () => {
     );
     const held = await read({ route: "role:sre", route_status: "live", route_holder: "ses-sre" });
     expect(held.text).toContain("Route: role:sre (held by SRE on call)\n");
-    expect(held.agentCalls).toEqual(["/api/v2/agents/states?id=ses-sre"]);
-    const heldByTwo = await read({
-      claim: { actor: { kind: "session", id: "ses-claimer" }, at: "2026-09-24T06:00:00Z" },
-      route: "role:sre",
-      route_status: "live",
-      route_holder: "ses-sre",
-    });
-    expect(heldByTwo.text).toContain("Claimed by: Implementer since 2026-09-24T06:00:00Z\n");
-    expect(heldByTwo.text).toContain("Route: role:sre (held by SRE on call)\n");
-    expect(heldByTwo.agentCalls).toEqual(["/api/v2/agents/states?id=ses-claimer&id=ses-sre"]);
-    const unresponsive = await read({
-      route: "role:sre",
-      route_status: "holder_unresponsive",
-      route_holder: "ses-sre",
-    });
-    expect(unresponsive.text).toContain(
-      "Route: role:sre (its holder ses-sre is unresponsive: messages wait for it)\n"
-    );
-    expect(unresponsive.agentCalls).toEqual([]);
+    expect(held.agentCalls).toBe(1);
     const unrouted = await read({ route: null, route_status: null, route_holder: null });
     expect(unrouted.text).toContain("Route: none\n");
     expect(unrouted.text).toContain(
@@ -5613,8 +5557,8 @@ describe("executeDispatchTool", () => {
   test("dispatch_issue forwards force", async () => {
     const requests: Array<{ readonly body: unknown }> = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      if (new URL(String(url)).pathname === "/api/v2/projects/LEGION") {
-        return importsFrom("LEGION");
+      if (new URL(String(url)).pathname === "/api/v2/projects/LEGION/architecture-sources") {
+        return page();
       }
       requests.push({ body: JSON.parse(String(init?.body)) });
       return response(
@@ -5657,8 +5601,8 @@ describe("executeDispatchTool", () => {
     "dispatch_issue links the public dashboard and names the assignee %p",
     async (assignee, said) => {
       const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
-        if (new URL(String(url)).pathname === "/api/v2/projects/LEGION") {
-          return importsFrom("LEGION");
+        if (new URL(String(url)).pathname === "/api/v2/projects/LEGION/architecture-sources") {
+          return page();
         }
         return response(
           {
@@ -5710,7 +5654,7 @@ describe("executeDispatchTool", () => {
       expect(result.text).toBe([createdIssueLines, architectureComponentsGuidance].join("\n"));
       expect(requests).toEqual([
         "POST /api/v2/issues",
-        "GET /api/v2/projects/LEGION",
+        "GET /api/v2/projects/LEGION/architecture-sources",
       ]);
     }
   );
@@ -5732,8 +5676,8 @@ describe("executeDispatchTool", () => {
           201
         );
       }
-      if (target.pathname === "/api/v2/projects/LEGION") {
-        return importsFrom("LEGION", architectureSource("LEGION"));
+      if (target.pathname === "/api/v2/projects/LEGION/architecture-sources") {
+        return page(architectureSource("LEGION"));
       }
       throw new Error(`unexpected request: ${target.pathname}`);
     };
@@ -5752,7 +5696,7 @@ describe("executeDispatchTool", () => {
     expect(result.text).toContain(architectureComponentsGuidance);
     expect(requests).toEqual([
       "POST /api/v2/issues",
-      "GET /api/v2/projects/LEGION",
+      "GET /api/v2/projects/LEGION/architecture-sources",
     ]);
   });
 
@@ -5792,7 +5736,7 @@ describe("executeDispatchTool", () => {
     expect(result.text).toBe(createdIssueLines);
     expect(requests).toEqual([
       "POST /api/v2/issues",
-      "GET /api/v2/projects/LEGION",
+      "GET /api/v2/projects/LEGION/architecture-sources",
     ]);
   });
 
@@ -5811,7 +5755,7 @@ describe("executeDispatchTool", () => {
     );
     expect(requests).toEqual([
       "POST /api/v2/issues",
-      "GET /api/v2/projects/LEGION",
+      "GET /api/v2/projects/LEGION/architecture-sources",
     ]);
   });
 
@@ -5841,7 +5785,7 @@ describe("executeDispatchTool", () => {
     expect(result.text).toBe([createdIssueLines, architectureComponentsGuidance].join("\n"));
     expect(requests).toEqual([
       "POST /api/v2/issues",
-      "GET /api/v2/projects/LEGION",
+      "GET /api/v2/projects/LEGION/architecture-sources",
     ]);
   });
 
@@ -5855,7 +5799,7 @@ describe("executeDispatchTool", () => {
     expect(result.text).toBe([createdIssueLines, architectureSourceUnavailableGuidance].join("\n"));
     expect(requests).toEqual([
       "POST /api/v2/issues",
-      "GET /api/v2/projects/LEGION",
+      "GET /api/v2/projects/LEGION/architecture-sources",
     ]);
   });
 
@@ -5871,8 +5815,8 @@ describe("executeDispatchTool", () => {
   test("dispatch_issue forwards initial labels", async () => {
     const requests: Array<{ readonly body: unknown }> = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      if (new URL(String(url)).pathname === "/api/v2/projects/LEGION") {
-        return importsFrom("LEGION");
+      if (new URL(String(url)).pathname === "/api/v2/projects/LEGION/architecture-sources") {
+        return page();
       }
       requests.push({ body: JSON.parse(String(init?.body)) });
       return response({
@@ -5902,8 +5846,8 @@ describe("executeDispatchTool", () => {
   test("dispatch_issue forwards an initial priority", async () => {
     const requests: Array<{ readonly body: unknown }> = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      if (new URL(String(url)).pathname === "/api/v2/projects/LEGION") {
-        return importsFrom("LEGION");
+      if (new URL(String(url)).pathname === "/api/v2/projects/LEGION/architecture-sources") {
+        return page();
       }
       requests.push({ body: JSON.parse(String(init?.body)) });
       return response({
@@ -5931,8 +5875,8 @@ describe("executeDispatchTool", () => {
   test("dispatch_issue forwards an assignee login", async () => {
     const requests: Array<{ readonly body: unknown }> = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      if (new URL(String(url)).pathname === "/api/v2/projects/LEGION") {
-        return importsFrom("LEGION");
+      if (new URL(String(url)).pathname === "/api/v2/projects/LEGION/architecture-sources") {
+        return page();
       }
       requests.push({ body: JSON.parse(String(init?.body)) });
       return response({
@@ -5962,7 +5906,7 @@ describe("executeDispatchTool", () => {
     const requests: Array<{ readonly method: string; readonly body: unknown }> = [];
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const pathname = new URL(String(url)).pathname;
-      if (pathname === "/api/v2/projects/LEGION") return importsFrom("LEGION");
+      if (pathname === "/api/v2/projects/LEGION/architecture-sources") return page();
       const method = init?.method ?? "GET";
       if (method === "GET") {
         return response({
@@ -6031,8 +5975,8 @@ describe("executeDispatchTool", () => {
       components: issueComponents("inherit", []),
     };
     const fetchImpl = async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
-      if (new URL(String(url)).pathname === "/api/v2/projects/ACME") {
-        return importsFrom("ACME");
+      if (new URL(String(url)).pathname === "/api/v2/projects/ACME/architecture-sources") {
+        return page();
       }
       const method = init?.method ?? "GET";
       if (method === "PATCH") bodies.push(JSON.parse(String(init?.body)));
@@ -6079,7 +6023,7 @@ describe("executeDispatchTool", () => {
     };
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       const pathname = new URL(String(url)).pathname;
-      if (pathname === "/api/v2/projects/LEGION") return importsFrom("LEGION");
+      if (pathname === "/api/v2/projects/LEGION/architecture-sources") return page();
       return response(olderIssue, pathname === "/api/v2/issues" ? 201 : 200);
     };
     const run = (tool: string, args: Record<string, unknown>) =>
@@ -6176,55 +6120,62 @@ describe("executeDispatchTool", () => {
   });
 
   // If this test fails because it is brittle, delete it.
-  test("limits prints the server's bounds, and keeps the rest of the schema read out of its details", async () => {
-    const requests: string[] = [];
-    const limits = {
-      block_units: DISPATCH_BLOCK_UNITS,
-      item_blocks: DISPATCH_ITEM_BLOCKS,
-      ask_options: 8,
-      ask_units: DISPATCH_EVENT_BODY_MAX,
-      ask_question_units: 1_000,
-      approval_summary_units: 1_000,
-      event_body_units: DISPATCH_EVENT_BODY_MAX,
-      request_bytes: 1_048_576,
-      document_bytes: 1_048_576,
-      handoff_bytes: 32_768,
-      file_bytes: 26_214_400,
-      file_too_large: "file too large",
-    };
-    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
-      requests.push(new URL(String(url)).pathname);
-      return response(routeAnswer("GET /api/v2/schema", { version: 26, limits }));
-    };
+  test.each([
+    ["with", true],
+    ["without", false],
+  ] as const)(
+    "limits prints the server's bounds %s ask-specific limits",
+    async (_with, hasAskLimits) => {
+      const requests: string[] = [];
+      const bounds = {
+        block_units: DISPATCH_BLOCK_UNITS,
+        item_blocks: DISPATCH_ITEM_BLOCKS,
+        ask_options: 8,
+        ask_units: DISPATCH_EVENT_BODY_MAX,
+        ...(hasAskLimits ? { ask_question_units: 1_000, approval_summary_units: 1_000 } : {}),
+        event_body_units: DISPATCH_EVENT_BODY_MAX,
+        request_bytes: 1_048_576,
+        document_bytes: 1_048_576,
+        handoff_bytes: 32_768,
+      };
+      const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
+        requests.push(new URL(String(url)).pathname);
+        return response(bounds);
+      };
 
-    const result = await executeDispatchTool({
-      tool: "dispatch_limits",
-      args: {},
-      cwd: "/workspace",
-      host: "omp",
-      sessionId: "session-1",
-      config,
-      env: {},
-      exec: repoExec("owner/repo"),
-      fetchImpl: fetchImpl as typeof fetch,
-    });
+      const result = await executeDispatchTool({
+        tool: "dispatch_limits",
+        args: {},
+        cwd: "/workspace",
+        host: "omp",
+        sessionId: "session-1",
+        config,
+        env: {},
+        exec: repoExec("owner/repo"),
+        fetchImpl: fetchImpl as typeof fetch,
+      });
 
-    expect(requests).toEqual(["/api/v2/schema"]);
-    expect(result.details).toEqual(limits);
-    expect(result.text.split("\n")).toEqual([
-      "One block of a body - a paragraph, list, quote, table or code block: 32,000 characters (UTF-16 units).",
-      "Blocks in one body: 32,768.",
-      "An ask's question and its options together: 32,000 characters (UTF-16 units).",
-      "An ask question when opened through the API: 1,000 characters (UTF-16 units).",
-      "An approval request's summary: 1,000 characters (UTF-16 units).",
-      "Options on one ask: 8.",
-      "The body an event carries whole: 32,000 characters (UTF-16 units); a longer body reaches a reader cut, and the item itself holds the rest.",
-      "One request: 1,048,576 bytes.",
-      "One markdown document: 1,048,576 bytes.",
-      "One handoff body: 32,768 bytes.",
-      "Dispatch holds every write to these bounds and refuses a longer text, naming the block or the field that passed one.",
-    ]);
-  });
+      expect(requests).toEqual(["/api/v2/limit-set"]);
+      expect(result.details).toEqual(bounds);
+      expect(result.text.split("\n")).toEqual([
+        "One block of a body - a paragraph, list, quote, table or code block: 32,000 characters (UTF-16 units).",
+        "Blocks in one body: 32,768.",
+        "An ask's question and its options together: 32,000 characters (UTF-16 units).",
+        ...(hasAskLimits
+          ? [
+              "An ask question when opened through the API: 1,000 characters (UTF-16 units).",
+              "An approval request's summary: 1,000 characters (UTF-16 units).",
+            ]
+          : []),
+        "Options on one ask: 8.",
+        "The body an event carries whole: 32,000 characters (UTF-16 units); a longer body reaches a reader cut, and the item itself holds the rest.",
+        "One request: 1,048,576 bytes.",
+        "One markdown document: 1,048,576 bytes.",
+        "One handoff body: 32,768 bytes.",
+        "Dispatch holds every write to these bounds and refuses a longer text, naming the block or the field that passed one.",
+      ]);
+    }
+  );
 
   const readsWhoami = (
     answer: Partial<MeV2>,
@@ -18357,8 +18308,8 @@ describe("executeDispatchTool", () => {
           201
         );
       }
-      if (target.pathname === "/api/v2/projects/TEST") {
-        return importsFrom("TEST");
+      if (target.pathname === "/api/v2/projects/TEST/architecture-sources") {
+        return page();
       }
       throw new Error(`unexpected request: ${target.pathname}`);
     };
@@ -18381,7 +18332,7 @@ describe("executeDispatchTool", () => {
     ).resolves.toMatchObject({ details: { issue: "TEST-1" } });
     expect(
       requests.map((request) => new URL(request.url).pathname + new URL(request.url).search)
-    ).toEqual(["/api/v2/issues", "/api/v2/projects/TEST?include=sources"]);
+    ).toEqual(["/api/v2/issues", "/api/v2/projects/TEST/architecture-sources?limit=200&offset=0"]);
     expect(JSON.parse(requests[0]?.init.body as string)).toMatchObject({
       project: "TEST",
       title: "External issue",

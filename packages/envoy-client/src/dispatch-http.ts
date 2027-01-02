@@ -43,6 +43,7 @@ import type {
   DeploysResponse,
   DispatchApiMethod,
   DispatchEvent,
+  DispatchLimits,
   DispatchServiceErrorShape,
   DocumentAdvised,
   EditArtifactInput,
@@ -80,6 +81,7 @@ import type {
   SessionAnswersResponse,
   SpecCheckResult,
   SpecCheckResultInput,
+  SpecCheckResults,
   SpecFormRead,
   StatusChangeAnswer,
   StatusChangeInput,
@@ -143,7 +145,6 @@ import {
   type CreatedAskV2,
   type CredentialPendingRow,
   type DeployInput,
-  type DispatchLimitSet,
   type FinishedIssue,
   type IssueListItemV2,
   type IssueListPageV2,
@@ -153,9 +154,6 @@ import {
   type MergeBotShadowV2,
   type MergeBotStagingsV2,
   type MeV2,
-  type MyCredentialRequests,
-  type ProjectRead,
-  type ProjectSource,
   type MilestoneInput,
   type MilestoneRead,
   type MilestoneWritten,
@@ -175,7 +173,6 @@ import {
   type RecordedCheckInReminder,
   type ReferenceSummaryV2,
   type ResolveAskStateInput,
-  type SchemaRead,
   type SessionCheckInsView,
   type SpecSource,
   type StepTask,
@@ -258,6 +255,11 @@ export interface ArtifactFileVersion {
   readonly mime: string;
   readonly bytes: Uint8Array;
 }
+
+export type DispatchLimitSet = DispatchLimits & {
+  readonly file_bytes?: number;
+  readonly file_too_large?: string;
+};
 
 export interface AcceptedCommentDelivery {
   readonly comment_id: string;
@@ -2452,8 +2454,7 @@ export class DispatchClient {
   }
 
   async limits(): Promise<DispatchLimitSet> {
-    const { limits } = await this.#json<SchemaRead>("GET", ["api", "v2", "schema"]);
-    return limits;
+    return this.#json("GET", ["api", "v2", "limit-set"]);
   }
 
   async readRoute(path: string, read: CutlessRead = {}): Promise<RouteAnswer> {
@@ -2469,20 +2470,7 @@ export class DispatchClient {
   }
 
   async credentialPending(): Promise<CredentialPendingRow[]> {
-    const rows: CredentialPendingRow[] = [];
-    let page: object | undefined = { limit: LIST_PAGE };
-    while (page !== undefined) {
-      const { items, next }: MyCredentialRequests = await this.#json(
-        "GET",
-        ["api", "v2", "me", "credential-requests"],
-        undefined,
-        page
-      );
-      rows.push(...items);
-      page =
-        next === null ? undefined : Object.fromEntries(new URL(next, this.#baseUrl).searchParams);
-    }
-    return rows;
+    return this.#wholeList(["api", "v2", "credential-requests"], (row) => row.record_id);
   }
 
   async createProject(input: CreateProjectInput): Promise<WithWriteRecipients<ProjectV2>> {
@@ -2494,8 +2482,9 @@ export class DispatchClient {
   }
 
   async listArchitectureSources(project: string): Promise<ArchitectureSource[]> {
-    return (await this.#projectSources(project)).flatMap(({ repo, architecture }) =>
-      architecture === null ? [] : [{ project, repo, ...architecture }]
+    return this.#wholeList(
+      ["api", "v2", "projects", project, "architecture-sources"],
+      (row) => row.repo
     );
   }
 
@@ -2512,19 +2501,7 @@ export class DispatchClient {
   }
 
   async listSpecSources(project: string): Promise<SpecSource[]> {
-    return (await this.#projectSources(project)).flatMap(({ repo, spec }) =>
-      spec === null ? [] : [{ project, repo, ...spec }]
-    );
-  }
-
-  async #projectSources(project: string): Promise<readonly ProjectSource[]> {
-    const { sources } = await this.#json<ProjectRead>(
-      "GET",
-      ["api", "v2", "projects", project],
-      undefined,
-      { include: "sources" }
-    );
-    return sources ?? [];
+    return this.#wholeList(["api", "v2", "projects", project, "spec-sources"], (row) => row.repo);
   }
 
   async resolveAsk(id: string, input: ResolveAskStateInput): Promise<AskWriteV2> {
@@ -3940,12 +3917,11 @@ export class DispatchClient {
     project: string,
     commit: string,
     check?: string
-  ): Promise<SpecCheckResult[]> {
-    return this.#everyRow<SpecCheckResult>(
-      ["api", "v2", "projects", project, "spec-check-results"],
-      ({ id }) => id,
-      { commit, ...(check === undefined ? {} : { check }) }
-    );
+  ): Promise<SpecCheckResults> {
+    return this.#json("GET", ["api", "v1", "projects", project, "results"], undefined, {
+      commit,
+      check,
+    });
   }
 
   async recordSpecCheckResult(
@@ -3956,7 +3932,7 @@ export class DispatchClient {
     const body = { commit, check, verdict, observed };
     return this.#write(
       "POST",
-      ["api", "v2", "projects", project, "spec-check-results"],
+      ["api", "v1", "projects", project, "results"],
       WRITE_ROWS.recordSpecCheckResult,
       body
     );
