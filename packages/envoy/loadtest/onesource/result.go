@@ -852,7 +852,7 @@ func (r *run) sayLoss(what Word, loss Loss) {
 
 func (r *run) sayPartTwo(result *Result) {
 	r.log.verdicts(result.PartTwo)
-	r.log.Say("the families without a request in the hour, each judged by the rule for requests alone", Count("families", result.Rare.Families), Count("over_a_tenth_longer", result.Rare.Longer), Count("over_a_tenth_shorter", result.Rare.Shorter), Yes("chance", result.Rare.byChance()))
+	r.log.Say("the families without a request in the hour, each judged by the rule for requests alone", Count("families", result.Rare.Families), Count("over_a_tenth_longer", result.Rare.Longer), Count("over_a_tenth_shorter", result.Rare.Shorter), Count("over_a_tenth_more_pages", result.Rare.MorePages), Yes("chance", result.Rare.byChance()))
 	for _, build := range slices.Sorted(maps.Keys(result.Warm)) {
 		for _, over := range result.Warm[build] {
 			r.log.Say("over its limit while the run warmed the memory, which nobody judges", Name("build", Word(build)), Name("number", Word(over.Number)), Count("value", over.Value), Count("limit", over.Limit), Count("minutes", over.Minutes))

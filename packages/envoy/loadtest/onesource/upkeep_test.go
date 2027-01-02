@@ -59,3 +59,27 @@ func TestTheUpkeepOfTheSearchIsWaitedForUntilTheOlderOneIsGone(t *testing.T) {
 		t.Errorf("it begins while the program waits: %v, %s", whole, said)
 	}
 }
+
+func TestHoursThatCountAreRefusedWhileTheFillOfTheVectorsCouldRun(t *testing.T) {
+	t.Parallel()
+	conn := connected(t)
+	for _, c := range []struct {
+		name, sql string
+		refused   bool
+		says      string
+	}{
+		{"it is done", `update meaning_vectors_fill set done = true, paused = false`, false, `"done":true,"paused":false`},
+		{"it is paused", `update meaning_vectors_fill set done = false, paused = true`, false, `"done":false,"paused":true`},
+		{"it could run", `update meaning_vectors_fill set done = false, paused = false, backup_ref = 'a-backup'`, true, `"done":false,"paused":false`},
+		{"this build has none", `alter table meaning_vectors_fill rename to aside`, false, ``},
+	} {
+		mustExec(t, conn, c.sql)
+		for _, counts := range []bool{true, false} {
+			var log bytes.Buffer
+			err := onesource.Meanings(t.Context(), onesource.NewLog(&log, time.Now), conn, counts)
+			if (err != nil) != (c.refused && counts) || !strings.Contains(log.String(), c.says) || (c.says == "") != (log.Len() == 0) {
+				t.Errorf("%s, and the hours count: %v; it says %v and %s", c.name, counts, err, &log)
+			}
+		}
+	}
+}

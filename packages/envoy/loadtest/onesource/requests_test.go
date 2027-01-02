@@ -662,7 +662,7 @@ func TestANumberThatNoHourHoldsToItsLimitIsJudgedByTheRequestAlone(t *testing.T)
 			t.Errorf("%s, and alone it takes 2 ms more: %+v; want pass %v", why, got, pass)
 		}
 	}
-	for pages, pass := range map[float64]bool{109: true, 111: false, 9: true} {
+	for pages, pass := range map[float64]bool{109: true, 111: false, 9: true, 1: true} {
 		costs := map[string]float64{"issue of GET /issue": 1}
 		original, head := ungatedRuns(one, nil, costs), ungatedRuns(one, nil, costs)
 		for i := range head {
@@ -674,8 +674,9 @@ func TestANumberThatNoHourHoldsToItsLimitIsJudgedByTheRequestAlone(t *testing.T)
 			original[i].Requests["issue"], head[i].Requests["issue"] = was, is
 		}
 		got := onesource.JudgeRuns(original, head, nil)
-		if len(got) != 1 || got[0].Pass != pass || got[0].Open || !got[0].Requests[0].Alone || !got[0].Requests[0].Longer {
-			t.Errorf("with %v pages: %+v; want pass %v, and the mark that it takes over a tenth longer", pages, got, pass)
+		more := pages == 111 || pages == 9
+		if len(got) != 1 || got[0].Pass != pass || got[0].Open || !got[0].Requests[0].Alone || !got[0].Requests[0].Longer || got[0].Requests[0].MorePages != more {
+			t.Errorf("with %v pages: %+v; want pass %v, the mark that it takes over a tenth longer, and the mark of over a tenth more pages %v", pages, got, pass, more)
 		}
 	}
 	original, head := ungatedRuns(one, nil, nil), ungatedRuns(one, nil, nil)

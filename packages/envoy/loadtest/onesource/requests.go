@@ -94,9 +94,10 @@ type Request struct {
 	Differ []Pair `json:"differ,omitempty"`
 	Aside  []Pair `json:"aside,omitempty"`
 
-	Alone  bool `json:"by_the_rule_for_requests_alone,omitempty"`
-	Longer bool `json:"over_a_tenth_longer,omitempty"`
-	both   bool
+	Alone     bool `json:"by_the_rule_for_requests_alone,omitempty"`
+	Longer    bool `json:"over_a_tenth_longer,omitempty"`
+	MorePages bool `json:"over_a_tenth_more_pages,omitempty"`
+	both      bool
 }
 
 // Pair is one statement that the two builds do not send or run alike.
@@ -354,8 +355,9 @@ func compared(of Word, before, after sent) Request {
 			r.Differ = append(r.Differ, pair)
 		}
 	}
-	r.both, r.Longer = len(before.each) > 0 && len(after.each) > 0, r.WorkHeadMs > (1+tenth)*r.WorkOriginalMs
-	return r.judged(!r.Longer && r.PagesHead <= (1+tenth)*r.PagesOriginal)
+	r.both = len(before.each) > 0 && len(after.each) > 0
+	r.Longer, r.MorePages = r.WorkHeadMs > (1+tenth)*r.WorkOriginalMs, r.PagesHead > (1+tenth)*r.PagesOriginal
+	return r.judged(!r.Longer && !r.MorePages)
 }
 
 func (r Request) judged(within bool) Request {
@@ -491,11 +493,12 @@ func worseAside(aside []Pair) bool {
 }
 
 // Rare counts the families that the hours held no request of, and in which of them the later build takes over a
-// tenth longer, or the original one.
+// tenth longer, or the original one, and in which the later build reads over a tenth more pages.
 type Rare struct {
-	Families int `json:"families"`
-	Longer   int `json:"over_a_tenth_longer"`
-	Shorter  int `json:"over_a_tenth_shorter"`
+	Families  int `json:"families"`
+	Longer    int `json:"over_a_tenth_longer"`
+	Shorter   int `json:"over_a_tenth_shorter"`
+	MorePages int `json:"over_a_tenth_more_pages"`
 }
 
 func rareIn(verdicts []Verdict) (rare Rare) {
@@ -512,6 +515,9 @@ func rareIn(verdicts []Verdict) (rare Rare) {
 			}
 			if one.WorkOriginalMs > (1+tenth)*one.WorkHeadMs {
 				rare.Shorter++
+			}
+			if one.MorePages {
+				rare.MorePages++
 			}
 		}
 	}

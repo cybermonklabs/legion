@@ -13,10 +13,12 @@ import (
 	"io"
 	"maps"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -62,8 +64,12 @@ exec)
   pod=$1; shift 4
   if [ "$pod" = postgres-0 ]; then
     echo "$*" >>"$F/asked-of-postgres"
-    [[ "$*" != *"kill -INT 1"* ]] || [ ! -e "$F/pod/postgres-0-next" ] || mv "$F/pod/postgres-0-next" "$F/pod/postgres-0"
-    [[ "$*" = *"kill -INT 1"* ]] || [ ! -e "$F/keeps" ] || { echo "a-planted-word" >&2; exit 1; }
+    if [[ "$*" == *postmaster.pid* ]]; then
+      sh -c "$3" sh "$F/data" || exit
+      [ ! -e "$F/pod/postgres-0-next" ] || mv "$F/pod/postgres-0-next" "$F/pod/postgres-0"
+      exit 0
+    fi
+    [ ! -e "$F/keeps" ] || { echo "a-planted-word" >&2; exit 1; }
     exit 0
   fi
   if [[ -e "$F/late" && "$*" = *setsid* ]]; then
@@ -952,13 +958,31 @@ func TestTheDatabaseIsThereAgainOnceItsServerIsAnotherOne(t *testing.T) {
 	c.Postgres = "postgres-0"
 	c.write(t, "pod/postgres-0", "a-container")
 	c.write(t, "pod/postgres-0-next", "another-container")
+	serves := func() *exec.Cmd {
+		t.Helper()
+		server := exec.CommandContext(t.Context(), "sleep", "50")
+		if err := server.Start(); err != nil {
+			t.Fatal(err)
+		}
+		c.write(t, "data/postmaster.pid", fmt.Sprintf("%d\n/data\n", server.Process.Pid))
+		return server
+	}
+	server := serves()
 	if err := c.Anew(t.Context()); err != nil {
 		t.Errorf("with another server in the pod the database is not there: %v", err)
 	}
+	var ended *exec.ExitError
+	if err := server.Wait(); !errors.As(err, &ended) || ended.Sys().(syscall.WaitStatus).Signal() != syscall.SIGINT {
+		t.Errorf("the process that the database names as its server ended with %v; want SIGINT, at which PostgreSQL shuts down at once and in order", err)
+	}
 	asked, err := os.ReadFile(filepath.Join(c.dir, "asked-of-postgres"))
-	if ends, forgets := strings.Index(string(asked), "kill -INT 1"), strings.Index(string(asked), "iflag=nocache"); err != nil || ends < 0 || forgets < ends {
+	if ends, forgets := strings.Index(string(asked), "postmaster.pid"), strings.Index(string(asked), "iflag=nocache"); err != nil || ends < 0 || forgets < ends {
 		t.Errorf("the pod was asked for %q, %v; want the end of the server and then its files out of the memory", asked, err)
 	}
+	if err := c.Anew(t.Context()); err == nil || !strings.Contains(err.Error(), "ending the server of the database") {
+		t.Errorf("no process is there that the database names, and the start says %v", err)
+	}
+	serves()
 	c.write(t, "keeps", "")
 	c.write(t, "pod/postgres-0-next", "a-third-container")
 	if err := c.Anew(t.Context()); err == nil || strings.Contains(err.Error(), "a-planted-word") {

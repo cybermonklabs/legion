@@ -882,7 +882,7 @@ func (t *There) Anew(ctx context.Context) error {
 	}); err != nil {
 		return Fail("a checkpoint", err)
 	}
-	if _, err := t.got(ctx, "exec", t.Postgres, "-c", "postgres", "--", "sh", "-c", endsTheDatabase); err != nil {
+	if _, err := t.got(ctx, "exec", t.Postgres, "-c", "postgres", "--", "sh", "-c", endsTheDatabase, "sh", files); err != nil {
 		return Fail("ending the server of the database", err)
 	}
 	for end := time.Now().Add(databaseWithin); ; {
@@ -912,7 +912,7 @@ func (t *There) Anew(ctx context.Context) error {
 
 const (
 	startOfTheDatabase = `jsonpath={.status.containerStatuses[?(@.name=="postgres")].containerID}`
-	endsTheDatabase    = `(sleep 1; kill -INT 1) >/dev/null 2>&1 &`
+	endsTheDatabase    = `server=$(head -n 1 "$1/postmaster.pid") && kill -0 "$server" && { (sleep 1; kill -INT "$server") >/dev/null 2>&1 & }`
 	forgetsTheFiles    = `find "$1" -type f -size +7k -exec sh -c 'for f; do dd if="$f" iflag=nocache count=0 status=none || [ ! -e "$f" ] || exit 1; done' sh {} +`
 )
 

@@ -2560,7 +2560,7 @@ func TestFamiliesWithoutARequestThatAreSlowerTogetherAreNoChance(t *testing.T) {
 		w := newWorld()
 		w.rare = map[onesource.Build][]float64{onesource.Original: same, onesource.Graph: c.head}
 		out := w.passes(t, usual())
-		want := fmt.Sprintf(`"families":8,"over_a_tenth_longer":%d,"over_a_tenth_shorter":%d,"chance":%v`, c.longer, c.shorter, c.exit != onesource.NotJudged)
+		want := fmt.Sprintf(`"families":8,"over_a_tenth_longer":%d,"over_a_tenth_shorter":%d,"over_a_tenth_more_pages":0,"chance":%v`, c.longer, c.shorter, c.exit != onesource.NotJudged)
 		if said := strings.Join(w.result().NotPassed, "; "); w.exit != c.exit || !strings.Contains(out, want) || strings.Contains(said, "it is no chance") != (c.exit == onesource.NotJudged) || w.result().PartTwoPassed != (c.exit == 0) {
 			t.Errorf("%s: it ends with %d because of %q, and the log lacks %s; want %d", c.name, w.exit, said, want, c.exit)
 		}
