@@ -39,10 +39,8 @@ const allFailureLayersObserved = `not exists (select 1 from jsonb_array_elements
 		and l->>'number'=m->>'number' and l->>'head'=m->>'head'
 		and (a.confirmed_at is not null or (` + outsideFailureAction + ` and l->>'parent'<>'' and l->>'tree'<>''))))`
 
-// landedStagingMerge is the last layer that a staging's landing merged: the landing of a group
-// that merged whole, or the auto-merge outside the landing that took the last member that stayed.
 const landedStagingMerge = `cross join lateral (
-		select last_layer->>'commit' as commit, last_layer->>'tree' as tree
+		select a.id, last_layer->>'commit' as commit, last_layer->>'tree' as tree
 		from merge_bot_merges a cross join lateral (select a.layers->(-1) as last_layer) tail
 		where (a.repo,a.staging)=(s.repo,s.id)
 			and ((a.confirmed_at is not null and s.discarded_at is null and s.landing_failure=''
@@ -62,8 +60,6 @@ const groupMainFailureFrom = `from merge_bot_build_journal j
 	) accepted on accepted.id<j.id and accepted.payload->>'Result'='failed'
 	` + landedStagingMerge
 
-// githubMainFailureFrom is a GitHub staging with its last push, the cause of that push's run at
-// the staging commit from the run's newest attempt, and the last layer its landing merged.
 const githubMainFailureFrom = `from merge_bot_stagings s
 	join merge_bot_staging_pushes p on (p.repo,p.staging)=(s.repo,s.id) and p.n=` + lastStagingPush + `
 	cross join lateral (
@@ -73,13 +69,8 @@ const githubMainFailureFrom = `from merge_bot_stagings s
 	) cause
 	` + landedStagingMerge
 
-// githubMainFailureScope is a GitHub staging of land mode whose group merged with failed tests
-// that no member can have caused (verdict lands, spec R5): those tests go on main's record. A
-// landing that failed after its last remaining member merged outside it at the tested tree
-// (landedStagingMerge) counts too: the discard of its staging rewrote its verdict, and the run's
-// cause still holds lands.
 const githubMainFailureScope = `s.tester='github' and s.started_mode='land' and s.ended_mode='land'
-	and s.ended_at is not null and (s.verdict='lands' or s.landing_failure<>'') and landed.tree=s.tree
+	and s.ended_at is not null and (s.verdict='lands' or s.landing_failure<>'')
 	and cause.verdict='lands' and cardinality(cause.tests)>0`
 
 const groupMainFailureScope = `j.kind='evidence' and j.job='' and j.payload->'Cause'->'Targets'->0->>'Label'<>''
@@ -114,21 +105,24 @@ func (s *Store) PendingMainFailureRecords(ctx context.Context, repo string, afte
 
 // PendingGitHubMainFailureRecords lists up to limit GitHub stagings whose group merged in land mode
 // with failed tests that no member can have caused (spec R5) and whose tests main's record does not
-// hold yet, the earliest end first. Each batch names its run and those tests.
-func (s *Store) PendingGitHubMainFailureRecords(ctx context.Context, repo string, limit int) ([]mergebot.MainFailureBatch, error) {
-	rows, err := s.pool.Query(ctx, `select s.group_id,s.id,p.n,landed.commit,s.tree,p.run,cause.tests
+// hold yet. It orders them by the id of the merge that landed each, and lists only those whose id is
+// above after. Each batch names that id as its ID, the landed commit and its tree, the run, and
+// those tests. The landed tree need not be the tested tree: main can move under the landing and a
+// member can leave it, and a GitHub staging has no run on main that finds such a failure later.
+func (s *Store) PendingGitHubMainFailureRecords(ctx context.Context, repo string, after int64, limit int) ([]mergebot.MainFailureBatch, error) {
+	rows, err := s.pool.Query(ctx, `select landed.id,s.group_id,s.id,p.n,landed.commit,landed.tree,p.run,cause.tests
 		`+githubMainFailureFrom+`
-		where s.repo=$1 and `+githubMainFailureScope+`
+		where s.repo=$1 and landed.id>$2 and `+githubMainFailureScope+`
 			and not exists (select 1 from merge_bot_build_journal written
 				where (written.repo,written.staging,written.push)=(s.repo,s.id,p.n)
 					and written.kind='evidence' and written.job='' and written.payload ? 'MainFailureWritten')
-		order by s.ended_at,s.id limit $2`, repo, limit)
+		order by landed.id limit $3`, repo, after, limit)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(row pgx.CollectableRow) (mergebot.MainFailureBatch, error) {
 		var batch mergebot.MainFailureBatch
-		err := row.Scan(&batch.Group, &batch.Run.Staging, &batch.Run.Push, &batch.Commit, &batch.Tree, &batch.GitHubRun, &batch.Tests)
+		err := row.Scan(&batch.ID, &batch.Group, &batch.Run.Staging, &batch.Run.Push, &batch.Commit, &batch.Tree, &batch.GitHubRun, &batch.Tests)
 		return batch, err
 	})
 }
