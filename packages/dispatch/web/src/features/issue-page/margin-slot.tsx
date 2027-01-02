@@ -44,6 +44,19 @@ export interface MarginDrawerPage {
 
 const MarginDrawerContext = createContext<MarginDrawer | undefined>(undefined);
 
+const openingControls = new WeakMap<MarginDrawerPage, HTMLElement>();
+
+export function noteOpeningControl(page: MarginDrawerPage, control: HTMLElement): void {
+  openingControls.set(page, control);
+}
+
+export function takeOpeningControl(page: MarginDrawerPage | undefined): HTMLElement | null {
+  if (page === undefined) return null;
+  const control = openingControls.get(page) ?? null;
+  openingControls.delete(page);
+  return control;
+}
+
 export const DETAILS_ATTRIBUTE = "data-details";
 
 export const DETAILS_OR_PHONE_THREAD = `[${DETAILS_ATTRIBUTE}], [${PHONE_THREAD_ATTRIBUTE}]`;

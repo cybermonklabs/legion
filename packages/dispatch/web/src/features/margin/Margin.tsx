@@ -26,12 +26,12 @@ import {
   railHoverBg,
   railText,
 } from "../../theme/shell-classes";
-import { takeOpeningControl } from "../issue-page/DetailsControl";
 import {
   DETAILS_ATTRIBUTE,
   DOCKED_DRAWER_HEIGHT,
   DOCKED_DRAWER_QUERY,
   type MarginDrawer,
+  takeOpeningControl,
 } from "../issue-page/margin-slot";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "../refs/ref-preview-card";
 import { DIALOG_SCOPE, useKeymap } from "../shell/keymap";
