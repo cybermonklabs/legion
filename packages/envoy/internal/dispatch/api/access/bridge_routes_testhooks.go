@@ -15,6 +15,8 @@ var MarkPathIDHiddenForTest = markPathIDHidden
 
 var MeOfForTest = MeOf
 
+var WhoIsForTest = (*Server).whoIs
+
 const WorkflowRecordTypesSQLForTest = workflowRecordTypesSQL
 
 var WorkflowRecordVisibleSQLForTest = workflowRecordVisibleSQL

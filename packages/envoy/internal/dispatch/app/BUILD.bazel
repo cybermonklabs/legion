@@ -11,6 +11,7 @@ go_library(
         "compose_testhooks.go",
         "credential_requests.go",
         "huma.go",
+        "me.go",
         "modules.go",
         "modules_testhooks.go",
         "openapi.go",

@@ -109,7 +109,15 @@ var ServerGateControllerRuleForTest = func(s *server, route apicore.ApiRoute, ha
 }
 
 func ServerGetMeV2FuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) {
-	return (&apiaccess.Server{Server: v.Server}).GetMeV2
+	return func(w http.ResponseWriter, r *http.Request) {
+		caller, human, _ := apicore.AdmittedCallerOf(r)
+		who, err := apiaccess.WhoIsForTest(&apiaccess.Server{Server: v.Server}, r.Context(), r.Header, caller, human)
+		if err != nil {
+			v.WriteHandlerError(w, r, err)
+			return
+		}
+		routing.WriteJSON(w, http.StatusOK, who)
+	}
 }
 
 var ServerGoDetachedForTest = (*server).GoDetached

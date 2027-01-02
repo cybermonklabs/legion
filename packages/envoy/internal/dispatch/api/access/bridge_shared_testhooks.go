@@ -5,6 +5,8 @@ package access
 import (
 	"context"
 	"time"
+
+	"github.com/sjawhar/envoy/dispatchops/me"
 )
 
 // What the tests of several subjects borrow of this package's private parts. Each goes when the code it
@@ -42,7 +44,7 @@ var LockProvenSessionsForTest = lockProvenSessions
 
 const MaxLiveReplayForTest = maxLiveReplay
 
-type MeV2ForTest = MeV2
+type MeV2ForTest = me.MeV2
 
 var NewAgentTokenForTest = newAgentToken
 
