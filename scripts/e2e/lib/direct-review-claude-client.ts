@@ -2,6 +2,7 @@ import { spawn } from "node:child_process";
 import { resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as delay } from "node:timers/promises";
+import { type ReviewToolCall, serveReviewer } from "./direct-review-session";
 
 type JsonObject = Record<string, unknown>;
 type ToolAnswer = { present: boolean; text: string; error: boolean };
@@ -42,7 +43,7 @@ function toolArguments(input: string): JsonObject {
 async function callReleasedTool(
   packageDir: string,
   env: Record<string, string>,
-  args: JsonObject
+  args: JsonObject | string
 ): Promise<ToolAnswer> {
   const child = spawn(
     "/bin/sh",
@@ -73,7 +74,8 @@ wait "$server"`,
   });
   const { promise: closed, resolve: finish } = Promise.withResolvers<void>();
   child.once("close", () => finish());
-  const limit = AbortSignal.timeout(30_000);
+  const limit =
+    typeof args === "string" ? new AbortController().signal : AbortSignal.timeout(30_000);
   let nextId = 0;
 
   function send(frame: JsonObject): void {
@@ -92,7 +94,7 @@ wait "$server"`,
     }
   }
 
-  async function run(): Promise<ToolAnswer> {
+  async function connect(): Promise<ReviewToolCall> {
     const greeting = await request("initialize", {
       protocolVersion: "2024-11-05",
       capabilities: {},
@@ -107,22 +109,28 @@ wait "$server"`,
       throw new Error(listed.error?.message ?? "MCP returned no tool list");
     }
     if (!listed.result.tools.some((tool) => tool.name === "legion")) {
-      return { present: false, text: "Claude Envoy did not list the legion tool", error: false };
+      return async () => ({
+        present: false,
+        text: "Claude Envoy did not list the legion tool",
+        error: false,
+      });
     }
-    for (;;) {
-      const reply = await request("tools/call", { name: "legion", arguments: args });
-      if (reply.error?.message === paneStarting) {
-        await delay(50, undefined, { signal: limit });
-        continue;
+    return async (input) => {
+      for (;;) {
+        const reply = await request("tools/call", { name: "legion", arguments: input });
+        if (reply.error?.message === paneStarting) {
+          await delay(50, undefined, { signal: limit });
+          continue;
+        }
+        if (reply.error) return { present: true, text: reply.error.message, error: true };
+        if (!reply.result?.content) throw new Error("MCP returned no tool content");
+        const text = reply.result.content
+          .filter((block) => block.type === "text")
+          .map((block) => block.text ?? "")
+          .join("\n");
+        return { present: true, text, error: reply.result.isError === true };
       }
-      if (reply.error) return { present: true, text: reply.error.message, error: true };
-      if (!reply.result?.content) throw new Error("MCP returned no tool content");
-      const text = reply.result.content
-        .filter((block) => block.type === "text")
-        .map((block) => block.text ?? "")
-        .join("\n");
-      return { present: true, text, error: reply.result.isError === true };
-    }
+    };
   }
 
   let result: ToolAnswer;
@@ -131,7 +139,14 @@ wait "$server"`,
     limit.addEventListener("abort", () => reject(new Error("Claude Envoy MCP timed out")), {
       once: true,
     });
-    result = await Promise.race([run(), timedOut]);
+    result = await Promise.race([
+      connect().then(async (call) => {
+        if (typeof args !== "string") return await call(args);
+        await serveReviewer(args, async () => call);
+        return { present: true, text: "", error: false };
+      }),
+      timedOut,
+    ]);
   } catch (error) {
     process.exitCode = 1;
     result = { present: false, text: String(error), error: true };
@@ -154,15 +169,29 @@ try {
     );
   }
   const fixture = object(await Bun.file(fixtureFile).json(), "fixture environment");
+  const serving = input === "--serve";
   const env: Record<string, string> = { PATH: process.env.PATH ?? "" };
+  if (serving) {
+    for (const [key, value] of Object.entries(process.env)) {
+      if (value !== undefined) env[key] = value;
+    }
+  }
   for (const [key, value] of Object.entries(fixture)) {
     if (typeof value !== "string") {
       throw new Error(`fixture environment value ${key} must be a string`);
     }
     env[key] = value;
   }
-  const answer = await callReleasedTool(packageDir, env, toolArguments(input));
-  console.log(JSON.stringify(answer));
+  const answer = await callReleasedTool(
+    packageDir,
+    env,
+    serving ? env.DIRECT_REVIEW_CONTROL_DIR : toolArguments(input)
+  );
+  if (!serving) console.log(JSON.stringify(answer));
+  else if (answer.error) {
+    await Bun.write(`${env.DIRECT_REVIEW_CONTROL_DIR}/driver-error`, answer.text);
+    process.stderr.write(`${answer.text}\n`);
+  }
 } catch (error) {
   console.log(JSON.stringify({ present: false, text: String(error), error: true }));
   process.exitCode = 1;

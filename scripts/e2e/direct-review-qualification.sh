@@ -3,7 +3,7 @@ set -euo pipefail
 root=$(cd "$(dirname "$0")/../.." && pwd)
 . "$root/scripts/e2e/lib/loopback-dsn.sh"
 require_loopback_env db_host LEGION_TEST_PG_DSN "this proof creates and drops databases there"
-: "${DIRECT_REVIEW_ARTIFACTS:?point to the installed legacy and candidate binaries and the four unpacked npm packages}"
+: "${DIRECT_REVIEW_ARTIFACTS:?point to the legacy, candidate, registrar-426 and registrar-435 installations and the four unpacked npm packages}"
 [[ $DIRECT_REVIEW_ARTIFACTS == /* ]] || { echo 'DIRECT_REVIEW_ARTIFACTS must be absolute' >&2; exit 2; }
 (
   cd "$DIRECT_REVIEW_ARTIFACTS"

@@ -18,6 +18,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -26,12 +27,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
-	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/registry"
 	"github.com/sjawhar/legion/daemon/internal/runtime/shellprefix"
 	"github.com/sjawhar/legion/daemon/internal/store"
-	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/testwait"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
@@ -44,7 +45,6 @@ const (
 	directReviewOriginalActor   = "U_original_reviewer"
 	directReviewAppActor        = "BOT_review_app"
 	directReviewReviewerToken   = "ghs_original_reviewer_fixture"
-	directReviewHead            = "2222222222222222222222222222222222222222"
 	directReviewSession         = "6f1c2d3e-4a5b-4c6d-8e7f-9a0b1c2d3e4f"
 	directReviewBoot            = "direct-review-original-launch"
 	directReviewBody            = "Reviewed the assigned commit."
@@ -102,6 +102,7 @@ func identifiedDirectReviewBuild(t *testing.T, legion, commit string) directRevi
 
 type directReviewProvider struct {
 	t                   *testing.T
+	head, base          string
 	mu                  sync.Mutex
 	state               []directReviewObserved
 	directAttempts      int
@@ -152,7 +153,7 @@ func (p *directReviewProvider) answer(w http.ResponseWriter, r *http.Request) bo
 	case "GET /repos/acme/widgets/pulls/42":
 		repo := map[string]any{"id": 301, "node_id": directReviewRepositoryNode, "full_name": directReviewRepository}
 		writeJSON(map[string]any{"id": 420, "node_id": directReviewPullNode, "number": 42, "state": "open",
-			"head": map[string]any{"sha": directReviewHead, "repo": repo}, "base": map[string]any{"ref": "main", "repo": repo}})
+			"head": map[string]any{"sha": p.head, "repo": repo}, "base": map[string]any{"sha": p.base, "ref": "main", "repo": repo}})
 	case "GET /repos/acme/widgets/branches/main/protection/required_pull_request_reviews":
 		writeJSON(map[string]int{"required_approving_review_count": 1})
 	case "GET /repos/acme/widgets/pulls/42/reviews":
@@ -163,7 +164,7 @@ func (p *directReviewProvider) answer(w http.ResponseWriter, r *http.Request) bo
 		writeJSON(listed)
 	case "POST /repos/acme/widgets/pulls/42/reviews":
 		var obs directReviewObserved
-		if err := json.NewDecoder(r.Body).Decode(&obs); err != nil || !app || obs.Head != directReviewHead {
+		if err := json.NewDecoder(r.Body).Decode(&obs); err != nil || !app || obs.Head != p.head {
 			p.t.Errorf("unexpected daemon review: event=%q head=%q app=%t error=%v", obs.Event, obs.Head, app, err)
 			http.Error(w, "not a review of the assigned commit", http.StatusForbidden)
 			return true
@@ -197,7 +198,7 @@ func (p *directReviewProvider) answer(w http.ResponseWriter, r *http.Request) bo
 		viewer := map[string]string{"id": actor, "login": login}
 		if strings.Contains(call.Query, "addPullRequestReview") {
 			p.directAttempts++
-			if !direct || call.Variables["pull"] != directReviewPullNode || call.Variables["head"] != directReviewHead ||
+			if !direct || call.Variables["pull"] != directReviewPullNode || call.Variables["head"] != p.head ||
 				!strings.Contains(call.Query, "event:APPROVE") || p.conflict {
 				http.Error(w, "reviewer or immutable target does not match", http.StatusForbidden)
 				return true
@@ -232,7 +233,7 @@ func (p *directReviewProvider) answer(w http.ResponseWriter, r *http.Request) bo
 		if p.conflict {
 			node = "PR_replacement"
 		}
-		writeJSON(map[string]any{"data": map[string]any{"viewer": viewer, "node": map[string]any{"id": node, "number": 42, "headRefOid": directReviewHead, "state": "OPEN",
+		writeJSON(map[string]any{"data": map[string]any{"viewer": viewer, "node": map[string]any{"id": node, "number": 42, "headRefOid": p.head, "state": "OPEN",
 			"repository": map[string]string{"id": directReviewRepositoryNode}, "reviews": map[string]any{"nodes": listed, "pageInfo": map[string]bool{"hasNextPage": false}}}}})
 	default:
 		return false
@@ -291,6 +292,22 @@ type directReviewClient struct {
 
 func (c directReviewClient) String() string { return c.family + "-" + c.version }
 
+func (c directReviewClient) contract() string {
+	if c.version == "34.0.5" || c.version == "17.0.7" {
+		return "426"
+	}
+	return "435"
+}
+
+func (c directReviewClient) registrar(t *testing.T, artifacts string) directReviewBuild {
+	t.Helper()
+	commit := "a6bfe1c402ae4e3474a984d247d9d17bb4d236e4"
+	if c.contract() == "426" {
+		commit = "16badd74a1f22d6facda35828f9317e8070bd417"
+	}
+	return identifiedDirectReviewBuild(t, filepath.Join(artifacts, "registrar-"+c.contract(), "legion"), commit)
+}
+
 type directReviewAnswer struct {
 	Present bool   `json:"present"`
 	Text    string `json:"text"`
@@ -301,9 +318,20 @@ type directReviewAnswer struct {
 	}
 }
 
-func (c directReviewClient) call(t *testing.T, r *directReviewProcessRig, artifacts, scripts, operation, event, body string) (directReviewAnswer, int, string) {
+type installedReviewSession struct {
+	dir, command, log, head string
+	client                  directReviewClient
+	mu                      sync.Mutex
+	request                 int
+	registers               int
+	status                  int
+	wire                    string
+	receipt                 []byte
+}
+
+func (c directReviewClient) prepare(t *testing.T, r *directReviewProcessRig, artifacts, scripts string) *installedReviewSession {
 	t.Helper()
-	base, err := url.Parse(r.base)
+	base, err := url.Parse(fmt.Sprintf("http://127.0.0.1:%d", r.port))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -313,43 +341,51 @@ func (c directReviewClient) call(t *testing.T, r *directReviewProcessRig, artifa
 	if err := os.MkdirAll(filepath.Dir(transcript), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if file, err := os.OpenFile(transcript, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600); err == nil {
-		_ = file.Close()
-	} else if !os.IsExist(err) {
+	if err := os.WriteFile(transcript, []byte("{}\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	var mu sync.Mutex
-	var status int
-	var wire string
-	var receiptBody []byte
+	session := &installedReviewSession{dir: dir, log: filepath.Join(dir, "driver.log"), client: c, head: r.reviewHead}
 	proxy := httputil.NewSingleHostReverseProxy(base)
 	proxy.ModifyResponse = func(resp *http.Response) error {
-		if resp.Request.URL.Path == "/legion/v1/reviews/submit" {
-			mu.Lock()
-			defer mu.Unlock()
-			status = resp.StatusCode
-			wire = resp.Request.Header.Get("Legion-Plugin-Contract")
-			if status == http.StatusOK {
-				body, err := io.ReadAll(resp.Body)
-				_ = resp.Body.Close()
-				if err != nil {
-					return err
-				}
-				receiptBody = body
-				resp.Body = io.NopCloser(bytes.NewReader(body))
+		session.mu.Lock()
+		defer session.mu.Unlock()
+		switch resp.Request.URL.Path {
+		case "/legion/v1/claims/register":
+			session.registers++
+			t.Logf("installed client=%s registration HTTP=%d", c, resp.StatusCode)
+		case "/legion/v1/grants":
+			t.Logf("installed client=%s grant contract=%q HTTP=%d",
+				c, resp.Request.Header.Get("Legion-Plugin-Contract"), resp.StatusCode)
+		case "/legion/v1/reviews/submit", "/legion/v1/handoff/complete":
+			session.status = resp.StatusCode
+			session.wire = resp.Request.Header.Get("Legion-Plugin-Contract")
+			body, err := io.ReadAll(resp.Body)
+			_ = resp.Body.Close()
+			if err != nil {
+				return err
 			}
+			session.receipt = body
+			resp.Body = io.NopCloser(bytes.NewReader(body))
 		}
 		return nil
 	}
 	driverDaemon := httptest.NewServer(proxy)
-	defer driverDaemon.Close()
+	t.Cleanup(driverDaemon.Close)
 	issue := r.project + "-208"
+	gh, err := exec.LookPath("gh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	owners := filepath.Join(dir, "owners")
 	env := map[string]string{
-		"PATH": os.Getenv("PATH"), "HOME": dir, "LEGION_DAEMON_URL": driverDaemon.URL, "LEGION_PROJECT": strings.ToLower(r.project),
+		"PATH": dir + ":" + os.Getenv("PATH"), "HOME": dir, "LEGION_DAEMON_URL": driverDaemon.URL, "LEGION_PROJECT": strings.ToLower(r.project),
 		"LEGION_TREE": issue, "LEGION_ISSUE": issue, "LEGION_ROLE": "reviewer", "LEGION_WORKSPACE": dir, "LEGION_STATE_DIR": r.stateDir,
-		"LEGION_GENERATION": "1", "LEGION_BOOT_TOKEN": directReviewBoot, "ENVOY_URL": r.envoy, "ENVOY_NATS_URL": r.broker,
+		"ENVOY_URL": r.envoy, "ENVOY_NATS_URL": r.broker,
 		"CLAUDE_CODE_SESSION_ID": directReviewSession, "CLAUDE_CONFIG_DIR": config, "CLAUDE_PLUGIN_DATA": filepath.Join(dir, "plugin-data"),
 		"DIRECT_REVIEW_PI_SESSION_ID": directReviewSession, "DIRECT_REVIEW_PI_SESSION_FILE": transcript,
+		"DIRECT_REVIEW_CONTROL_DIR": dir, "CLAUDE_PROJECT_DIR": dir, "DISPATCH_STATE_DIR": filepath.Join(dir, "dispatch"),
+		"LEGION_GH_PATH": gh, "GH_CONFIG_DIR": ghconfig.Dir(owners, "acme"), "LEGION_GH_OWNERS_DIR": owners,
+		"HTTPS_PROXY": r.proxy, "SSL_CERT_FILE": r.ca,
 	}
 	environment, err := json.Marshal(env)
 	if err != nil {
@@ -357,11 +393,6 @@ func (c directReviewClient) call(t *testing.T, r *directReviewProcessRig, artifa
 	}
 	environmentFile := filepath.Join(dir, "environment.json")
 	if err := os.WriteFile(environmentFile, environment, 0600); err != nil {
-		t.Fatal(err)
-	}
-	args, err := json.Marshal(map[string]any{"op": operation, "event": event, "body": body, "head": directReviewHead,
-		"pull_request": map[string]any{"repo": directReviewRepository, "number": 42}})
-	if err != nil {
 		t.Fatal(err)
 	}
 	entry := "direct-review-pi-client.ts"
@@ -377,34 +408,89 @@ func (c directReviewClient) call(t *testing.T, r *directReviewProcessRig, artifa
 	if err := json.Unmarshal(manifest, &installed); err != nil || installed.Name != "@sjawhar/"+c.family || installed.Version != c.version {
 		t.Fatalf("installed plugin at %s has identity %+v, want %s: %v", pkg, installed, c, err)
 	}
-	ctx, cancel := context.WithTimeout(t.Context(), 45*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "bun", filepath.Join(scripts, entry), pkg, environmentFile, string(args))
-	cmd.Dir = dir
-	cmd.Env = fixtureenv.Isolated(dir)
-	output, err := cmd.Output()
+	bundle := "legion.js"
+	if c.family == "claude-envoy" {
+		bundle = "envoy-channel.js"
+	}
+	pins := map[string]string{
+		"pi-legion-34.0.5":     "a3cf02c81af38c4e4ae63ef2578219851828c36cc7752a49248b84867cfd10de",
+		"pi-legion-35.26.1":    "ab714eb5f5be5f3c5344140457f02002bed40f6af7a72bbc05400549ec8cf7b1",
+		"claude-envoy-17.0.7":  "4ce5eca18be62a407f89a9f63c0f6979ed176fa5b3237197c3e2febb75b01a0e",
+		"claude-envoy-18.25.1": "4f4c346ac46a4356a5091f17c3f5c8190e67f4a25b9339612de2746828b39947",
+	}
+	source, err := os.ReadFile(filepath.Join(pkg, "dist", bundle))
 	if err != nil {
-		if failed, ok := err.(*exec.ExitError); ok {
-			t.Fatalf("installed %s driver failed: %v\n%s\n%s", c, err, output, failed.Stderr)
-		}
 		t.Fatal(err)
+	}
+	digest := fmt.Sprintf("%x", sha256.Sum256(source))
+	if digest != pins[c.String()] {
+		t.Fatalf("published client %s bundle SHA-256 %s, want %s", c, digest, pins[c.String()])
+	}
+	t.Logf("installed client artifact=%s bundle=%s sha256=%s", c, bundle, digest)
+	bun, err := exec.LookPath("bun")
+	if err != nil {
+		t.Fatal(err)
+	}
+	session.command = strings.Join([]string{shellprefix.Literal(bun), shellprefix.Literal(filepath.Join(scripts, entry)),
+		shellprefix.Literal(pkg), shellprefix.Literal(environmentFile), "--serve", "2>>" + shellprefix.Literal(session.log)}, " ")
+	r.reviewer = session
+	return session
+}
+
+func (s *installedReviewSession) call(t *testing.T, path string, args map[string]any) (directReviewAnswer, int, string) {
+	t.Helper()
+	encoded, err := json.Marshal(args)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	s.status, s.wire, s.receipt = 0, "", nil
+	s.request++
+	at := s.request
+	s.mu.Unlock()
+	request := filepath.Join(s.dir, fmt.Sprintf("request-%d.json", at))
+	if err := os.WriteFile(request+".tmp", encoded, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(request+".tmp", request); err != nil {
+		t.Fatal(err)
+	}
+	var output []byte
+	if !testwait.Holds(45*time.Second, 50*time.Millisecond, func() bool {
+		if reason, err := os.ReadFile(filepath.Join(s.dir, "driver-error")); err == nil {
+			t.Fatalf("installed %s driver: %s", s.client, reason)
+		}
+		output, err = os.ReadFile(filepath.Join(s.dir, fmt.Sprintf("answer-%d.json", at)))
+		return err == nil
+	}) {
+		log, _ := os.ReadFile(s.log)
+		t.Fatalf("installed %s did not answer %s: %v\n%s", s.client, path, err, log)
 	}
 	var answer directReviewAnswer
 	if err := json.Unmarshal(output, &answer); err != nil {
-		t.Fatalf("decode %s output %q: %v", c, output, err)
+		t.Fatalf("decode %s output %q: %v", s.client, output, err)
 	}
-	mu.Lock()
-	defer mu.Unlock()
-	if status == http.StatusOK {
-		if err := json.Unmarshal(receiptBody, &answer.receipt); err != nil {
-			t.Fatalf("read review receipt from %s: %v", c, err)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if path == "submit_review" && s.status == http.StatusOK {
+		if err := json.Unmarshal(s.receipt, &answer.receipt); err != nil {
+			t.Fatalf("read review receipt from %s: %v", s.client, err)
 		}
 	}
-	t.Logf("installed client=%s contract=%q HTTP=%d tool error=%t text=%q", c, wire, status, answer.Error, answer.Text)
-	return answer, status, wire
+	if s.registers != 1 {
+		t.Fatalf("installed %s registered %d times, want one registration before replacement", s.client, s.registers)
+	}
+	t.Logf("installed client=%s op=%s contract=%q HTTP=%d tool error=%t text=%q", s.client, path, s.wire, s.status, answer.Error, answer.Text)
+	return answer, s.status, s.wire
 }
 
-func seedDirectReview(t *testing.T, r *directReviewProcessRig, immutable bool) {
+func (s *installedReviewSession) submit(t *testing.T, event, body string) (directReviewAnswer, int, string) {
+	t.Helper()
+	return s.call(t, "submit_review", map[string]any{"op": "submit_review", "event": event, "body": body, "head": s.head,
+		"pull_request": map[string]any{"repo": directReviewRepository, "number": 42}})
+}
+
+func seedDirectReviewLaunch(t *testing.T, r *directReviewProcessRig) {
 	t.Helper()
 	ctx := t.Context()
 	st, err := store.Open(ctx, r.dsn)
@@ -419,49 +505,170 @@ func seedDirectReview(t *testing.T, r *directReviewProcessRig, immutable bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	architect, err := claim.NewToken(project, issue, claim.RoleArchitect)
-	if err != nil {
-		t.Fatal(err)
-	}
-	locator, err := json.Marshal(r.idlePane(reviewer, 1))
-	if err != nil {
-		t.Fatal(err)
-	}
+	branch := claim.IssueBranch(issue)
 	if _, err := st.Pool().Exec(ctx, `insert into issues (key,tree,project,repo,github_repo,default_branch,title,phase,status,dispatch_status,rank,last_dispatch_seq,generation,tree_generation)
 		values ($1,$1,$2,$3,$3,'main','Direct approval fixture','reviewing','in_progress','in_progress','a',0,1,1)`, issue, r.project, directReviewRepository); err != nil {
 		t.Fatal(err)
 	}
-	if err := store.TransactScoped(ctx, st.Pool(), "seed the exact earlier review assignment and launch", treelock.ForIssues(issue), func(ctx context.Context, tx pgx.Tx) error {
+	if err := store.TransactScoped(ctx, st.Pool(), "queue the original review under its installed registrar", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `insert into tree_lifecycles (project,tree,epoch,authority) values ($1,$2,1,'workflow')`, project, issue); err != nil {
 			return err
 		}
 		if _, err := tx.Exec(ctx, `insert into slots (issue,index,admitted_at) values ($1,1,now())`, issue); err != nil {
 			return err
 		}
-		if err := record.NewStore().PutPullRequest(ctx, tx, record.PullRequest{Issue: issue, Repo: directReviewRepository,
-			Number: 42, Branch: claim.IssueBranch(issue), Base: "main", State: record.PullRequestOpen, HeadSHA: directReviewHead}); err != nil {
+		if _, err := tx.Exec(ctx, `insert into issue_plans (issue,generation,version,source,artifact_id,given_by,given_at)
+			values ($1,1,0,'default','','',now())`, issue); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `insert into claims (token,project,tree,issue,role,generation,session,session_file,state,boot_token_hash,serving_generation,served_entry,given_entry,review_launch_head,review_launch_generation,locator,launch_failures,prompt_failures,prompt_retires,uncertain_streak,tree_epoch)
-			values ($1,$2,$3,$3,'reviewer',1,$4,'','idle',$5,1,1,1,$6,1,$7,0,0,0,0,1)`, reviewer, project, issue, directReviewSession,
-			supervise.HashBootToken(directReviewBoot), directReviewHead, locator); err != nil {
+		if _, err := tx.Exec(ctx, `insert into plan_tasks (issue,generation,task,plan_version,block_text,steps_by_default,state,running_kind,position,branch)
+			values ($1,1,'default',0,'The project''s default steps.',true,'running','step',4,$2)`, issue, branch); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `insert into claim_launches (claim,generation) values ($1,1)`, reviewer); err != nil {
+		if _, err := tx.Exec(ctx, `insert into plan_steps (issue,generation,task,position,role,type,agent_key,agent) values
+			($1,1,'default',1,'planner','planning','','planner'),
+			($1,1,'default',2,'implementer','implementation','','implementer'),
+			($1,1,'default',3,'tester','testing','','tester'),
+			($1,1,'default',4,'reviewer','review','','reviewer'),
+			($1,1,'default',5,'acceptance','review','owner','')`, issue); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(ctx, `insert into step_starts (issue,generation,task,kind,attempt,claim,started_at,run,entry,branch,role,pr_repo,pr_number,start_commit)
-			values ($1,1,'default','step',row(4,1)::retained_attempt,$2,now(),'open',1,$3,'reviewer',$4,42,$5)`, issue, reviewer,
-			claim.IssueBranch(issue), directReviewRepository, directReviewHead); err != nil {
+		if _, err := tx.Exec(ctx, `insert into plan_branches (issue,generation,branch,one_task)
+			values ($1,1,$2,true)`, issue, branch); err != nil {
 			return err
 		}
+		if _, err := tx.Exec(ctx, `insert into pull_requests (issue,repo,number,branch,base,head_sha,head_updated_at,
+			failing,check_runs,generation,snapshot,state,fix_attempts,blocked_attempts,head_counted)
+			values ($1,$2,42,$3,'main',$4,now(),'[]','[]',1,'','open',0,0,'')`, issue, directReviewRepository, branch, r.reviewHead); err != nil {
+			return err
+		}
+		if _, err := tx.Exec(ctx, `insert into step_starts (issue,generation,task,kind,place,starts,claim,started_at,run,entry,entry_task,branch,role,pr_repo,pr_number,start_commit)
+			values ($1,1,'default','step',4,1,$2,now(),'open',1,$3,$4,'reviewer',$5,42,$6)`,
+			issue, reviewer, directReviewBody, branch, directReviewRepository, r.reviewHead); err != nil {
+			return err
+		}
+		row, err := record.NewOutboxRow(issue, record.SuperviseRequest{
+			Op: "start", Tree: issue, Role: claim.RoleReviewer, Claim: reviewer, Task: directReviewBody,
+			PlanTask: "default", Generation: 1, Phase: "reviewing", Entry: 1,
+		}, time.Now().UTC())
+		if err != nil {
+			return err
+		}
+		return record.NewStore().Enqueue(ctx, tx, row)
+	}); err != nil {
+		t.Fatal(err)
+	}
+	logDirectReviewStartInputs(t, st, issue, "seed committed")
+}
+
+func logDirectReviewStartInputs(t *testing.T, st *store.Store, issue, when string) {
+	t.Helper()
+	var snapshot string
+	err := st.Pool().QueryRow(t.Context(), `select jsonb_build_object(
+		'issue', (select jsonb_build_object('generation', generation, 'treeGeneration', tree_generation,
+			'phase', phase, 'status', status, 'dispatchStatus', dispatch_status, 'lastDispatchSeq', last_dispatch_seq)
+			from issues where key=$1),
+		'runs', (select coalesce(jsonb_agg(jsonb_build_object('claim', claim, 'generation', generation,
+			'task', task, 'kind', kind, 'place', to_jsonb(s)->'place', 'attempt', to_jsonb(s)->'attempt',
+			'starts', to_jsonb(s)->'starts', 'role', role, 'run', run, 'entry', entry)), '[]')
+			from step_starts s where issue=$1),
+		'planTasks', (select coalesce(jsonb_agg(jsonb_build_object('generation', generation, 'task', task,
+			'state', state, 'kind', running_kind, 'position', position, 'joinReported', join_reported)), '[]')
+			from plan_tasks where issue=$1),
+		'planSteps', (select coalesce(jsonb_agg(jsonb_build_object('generation', generation, 'task', task,
+			'position', position, 'role', role, 'together', together)), '[]') from plan_steps where issue=$1),
+		'planVersions', (select coalesce(jsonb_agg(jsonb_build_object('generation', generation, 'version', version)), '[]')
+			from issue_plans where issue=$1),
+		'claims', (select coalesce(jsonb_agg(jsonb_build_object('claim', token, 'generation', generation,
+			'issue', issue, 'role', role, 'state', state, 'lastStartRow', last_start_row)), '[]') from claims where issue=$1),
+		'starts', (select coalesce(jsonb_agg(jsonb_build_object('row', id, 'claim', payload->>'claim',
+			'generation', payload->>'generation', 'phase', payload->>'phase', 'task', payload->>'planTask',
+			'entry', payload->>'entry', 'lastError', last_error)), '[]') from outbox
+			where issue=$1 and kind='supervise' and payload->>'op'='start'))::text`, issue).Scan(&snapshot)
+	if err != nil {
+		t.Logf("registrar start inputs (%s): %v", when, err)
+		return
+	}
+	t.Logf("registrar start inputs (%s): %s", when, snapshot)
+}
+
+func (s *installedReviewSession) failIfStartRefused(t *testing.T, r *directReviewProcessRig, st *store.Store) {
+	t.Helper()
+	if !strings.Contains(r.launchLog.String(), "this start's step no longer stands") {
+		return
+	}
+	logDirectReviewStartInputs(t, st, r.project+"-208", "supervisor refused the start")
+	t.Fatalf("installed %s reviewer was refused before launch: the registrar's start step no longer stands", s.client)
+}
+
+type installedReviewTurn struct {
+	token, transcript, locator, processStart, turnStart string
+	pid                                                 int
+	generation                                          int64
+}
+
+func (s *installedReviewSession) readTurn(t *testing.T, r *directReviewProcessRig) installedReviewTurn {
+	t.Helper()
+	st, err := store.Open(t.Context(), r.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	var turn installedReviewTurn
+	if !testwait.Holds(55*time.Second, 75*time.Millisecond, func() bool {
+		s.failIfStartRefused(t, r, st)
+		err = st.Pool().QueryRow(t.Context(), `select c.token,c.session_file,c.locator::text,c.generation,c.last_turn_start::text
+			from claims c join claim_launches l on l.claim=c.token and l.generation=c.generation
+			where c.issue=$1 and c.role='reviewer' and c.session=$2 and c.state='working'
+			and c.plugin_contract::text=$3 and c.capability_hash is not null and c.last_turn_start is not null`,
+			r.project+"-208", directReviewSession, s.client.contract()).Scan(&turn.token, &turn.transcript, &turn.locator, &turn.generation, &turn.turnStart)
+		if err != nil {
+			return false
+		}
+		pidFile, readErr := os.ReadFile(filepath.Join(s.dir, "turn-started"))
+		if readErr != nil {
+			err = readErr
+			return false
+		}
+		turn.pid, err = strconv.Atoi(string(pidFile))
+		if err != nil {
+			t.Fatalf("read installed %s client PID: %v", s.client, err)
+		}
+		turn.processStart, err = registry.ProcessStart(turn.pid)
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		return s.registers == 1 && err == nil
+	}) {
+		log, _ := os.ReadFile(s.log)
+		t.Fatalf("installed %s did not retain a registered working reviewer: %v\n%s", s.client, err, log)
+	}
+	t.Logf("installed client=%s contract=%s registered working claim=%s session=%s generation=%d pid=%d processStart=%s turnStart=%s launchRecord=true",
+		s.client, s.client.contract(), turn.token, directReviewSession, turn.generation, turn.pid, turn.processStart, turn.turnStart)
+	return turn
+}
+
+func seedDirectReview(t *testing.T, r *directReviewProcessRig, immutable bool) {
+	t.Helper()
+	ctx := t.Context()
+	st, err := store.Open(ctx, r.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	st.Pool().UseProject(r.project)
+	issue := r.project + "-208"
+	architect, err := claim.NewToken(strings.ToLower(r.project), issue, claim.RoleArchitect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.TransactScoped(ctx, st.Pool(), "seed the reviewed pull's assignment", treelock.ForIssues(issue), func(ctx context.Context, tx pgx.Tx) error {
 		if immutable {
 			return record.NewStore().PutReviewAssignment(ctx, tx, record.ReviewAssignment{Issue: issue, Generation: 1, TreeGeneration: 1,
-				OwnPullRequest: 42, Repo: directReviewRepository, Number: 42, Head: directReviewHead, AssignedBy: string(architect), AssignedAt: time.Now().UTC(),
+				OwnPullRequest: 42, Repo: directReviewRepository, Number: 42, Head: r.reviewHead, AssignedBy: string(architect), AssignedAt: time.Now().UTC(),
 				RepositoryNode: directReviewRepositoryNode, PullRequestNode: directReviewPullNode})
 		}
 		_, err := tx.Exec(ctx, `insert into review_assignments (issue,generation,tree_generation,own_pull_request,repo,number,head,assigned_by,assigned_at)
-			values ($1,1,1,42,$2,42,$3,$4,now())`, issue, directReviewRepository, directReviewHead, architect)
+			values ($1,1,1,42,$2,42,$3,$4,now())`, issue, directReviewRepository, r.reviewHead, architect)
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -486,38 +693,31 @@ func installDirectReviewCLI(t *testing.T, r *directReviewProcessRig, legion stri
 	}
 }
 
-func followDirectReview(t *testing.T, r *directReviewProcessRig, command string) ([]byte, error) {
+func (s *installedReviewSession) follow(t *testing.T, command string) (string, error) {
 	t.Helper()
-	dir := filepath.Join(r.home, "reviewer")
-	owners := filepath.Join(dir, "owners")
-	config := ghconfig.Dir(owners, "acme")
-	gh, err := exec.LookPath("gh")
-	if err != nil {
-		t.Fatal(err)
+	answer, _, _ := s.call(t, "approve-direct", map[string]any{"shell": command})
+	if !answer.Present || answer.Error {
+		return answer.Text, fmt.Errorf("the reviewer command failed: %s", answer.Text)
 	}
-	cmd := exec.CommandContext(t.Context(), "/bin/sh", "-c", command)
-	cmd.Dir = dir
-	cmd.Env = append(fixtureenv.Isolated(dir), "PATH="+dir+":"+os.Getenv("PATH"), "LEGION_GH_PATH="+gh,
-		"GH_CONFIG_DIR="+config, "LEGION_GH_OWNERS_DIR="+owners, "HTTPS_PROXY="+r.proxy, "SSL_CERT_FILE="+r.ca)
-	return cmd.CombinedOutput()
+	return answer.Text, nil
 }
 
-func directReviewInstructions(t *testing.T, answer directReviewAnswer, status int) string {
+func (s *installedReviewSession) instructions(t *testing.T, answer directReviewAnswer, status int) string {
 	t.Helper()
 	if !answer.Present || !answer.Error || status != http.StatusConflict {
 		t.Fatalf("valid installed legacy tool got HTTP %d and %+v, want a refusal with recovery instructions", status, answer)
 	}
 	_, command, ok := strings.Cut(answer.Text, "gh approve-direct ")
-	if !ok || !strings.Contains(command, directReviewRepositoryNode) || !strings.Contains(command, directReviewPullNode) || !strings.Contains(command, directReviewHead) {
+	if !ok || !strings.Contains(command, directReviewRepositoryNode) || !strings.Contains(command, directReviewPullNode) || !strings.Contains(command, s.head) {
 		t.Fatalf("installed legacy client did not show a command for the original pull and commit: %q", answer.Text)
 	}
 	return "gh approve-direct " + command
 }
 
-func requireDirectReviewReceipt(t *testing.T, answer directReviewAnswer, status int, review int64) {
+func (s *installedReviewSession) requireReceipt(t *testing.T, answer directReviewAnswer, status int, review int64) {
 	t.Helper()
-	if !answer.Present || answer.Error || status != http.StatusOK || answer.receipt.ReviewID != review || answer.receipt.Head != directReviewHead {
-		t.Fatalf("installed client received HTTP %d and %+v, want review %d at %s", status, answer, review, directReviewHead)
+	if !answer.Present || answer.Error || status != http.StatusOK || answer.receipt.ReviewID != review || answer.receipt.Head != s.head {
+		t.Fatalf("installed client received HTTP %d and %+v, want review %d at %s", status, answer, review, s.head)
 	}
 }
 
@@ -544,11 +744,41 @@ func directReviewSteps(t *testing.T, r *directReviewProcessRig, wantAssignments,
 			and session=$4 and entry=1 and review_id=4201),
 		(select count(*) from step_starts where issue=$1 and run='open' and role='reviewer' and generation=1
 			and entry=1 and pr_repo=$2 and pr_number=42 and start_commit=$3)`,
-		r.project+"-208", directReviewRepository, directReviewHead, directReviewSession).Scan(&assignments, &receipts, &attempts)
+		r.project+"-208", directReviewRepository, r.reviewHead, directReviewSession).Scan(&assignments, &receipts, &attempts)
 	if err != nil || assignments != wantAssignments || receipts != wantReceipts || attempts != 1 {
 		t.Fatalf("retained assignments=%d receipts=%d original attempts=%d, want %d/%d/1: %v",
 			assignments, receipts, attempts, wantAssignments, wantReceipts, err)
 	}
+}
+
+func reportRestoredReview(t *testing.T, r *directReviewProcessRig, session *installedReviewSession, turn installedReviewTurn) {
+	t.Helper()
+	const note = "Reviewed the assigned commit after restoring the daemon."
+	report, err := json.Marshal(map[string]string{"head": r.reviewHead, "note": note})
+	if err != nil {
+		t.Fatal(err)
+	}
+	answer, status, contract := session.call(t, "handoff_complete", map[string]any{
+		"op": "handoff_complete", "summary": note, "verdict": "pass", "report": string(report),
+	})
+	if status/100 != 2 || contract != session.client.contract() || !answer.Present || answer.Error {
+		t.Fatalf("installed legacy report returned HTTP %d, contract %q, answer %+v", status, contract, answer)
+	}
+	st, err := store.Open(t.Context(), r.dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	var ended int
+	if !testwait.Holds(10*time.Second, 50*time.Millisecond, func() bool {
+		err = st.Pool().QueryRow(t.Context(), `select count(*) from step_starts
+			where issue=$1 and claim=$2 and role='reviewer' and entry=1 and run='ended' and end_commit=$3`,
+			r.project+"-208", turn.token, r.reviewHead).Scan(&ended)
+		return err == nil && ended == 1
+	}) {
+		t.Fatalf("read the original review's durable completion after restore: %d receipts, %v", ended, err)
+	}
+	t.Logf("legacy report completed original claim=%s head=%s", turn.token, r.reviewHead)
 }
 
 func testInstalledDirectReview(t *testing.T, artifacts, scripts string, writer, restore directReviewBuild, client directReviewClient, trial string) {
@@ -556,36 +786,52 @@ func testInstalledDirectReview(t *testing.T, artifacts, scripts string, writer, 
 	provider := &directReviewProvider{t: t, sharedActor: trial != "WrongReviewer" && trial != "IndependentReviewer" && !strings.HasPrefix(trial, "Control"),
 		loseReply:       trial == "DroppedReply" || trial == "ControlDuplicate" || trial == "RollbackToLegacy",
 		loseLegacyReply: trial == "UpgradeInterrupted"}
-	r := newDirectReviewProcessRig(t, provider.answer)
+	r := newDirectReviewProcessRig(t, provider)
 	cli := writer.legion
 	if writer.commit == directReviewLegacyCommit {
 		cli = filepath.Join(artifacts, "candidate", "legion")
 	}
 	installDirectReviewCLI(t, r, cli)
 	t.Logf("writer=%s@sha256:%s restore=%s@sha256:%s client=%s", writer.commit, writer.digest, restore.commit, restore.digest, client)
-	stop := r.start(writer.legion)
+	registrar := client.registrar(t, artifacts)
+	t.Logf("registrar=legion-v%s commit=%s cli_sha256=%s daemon_sha256=%s contract=%s",
+		map[string]string{"426": "36.0.4", "435": "40.10.15"}[client.contract()], registrar.commit, registrar.cliDigest, registrar.digest, client.contract())
+	session := client.prepare(t, r, artifacts, scripts)
+	stop := r.start(registrar.legion)
 	stop()
-	seedDirectReview(t, r, writer.commit != directReviewLegacyCommit)
-	stop = r.start(writer.legion)
-	submit := func() (directReviewAnswer, int) {
-		answer, status, contract := client.call(t, r, artifacts, scripts, "submit_review", "approve", directReviewBody)
-		wantContract := "435"
-		if client.version == "34.0.5" || client.version == "17.0.7" {
-			wantContract = "426"
+	seedDirectReviewLaunch(t, r)
+	stop = r.start(registrar.legion)
+	turn := session.readTurn(t, r)
+	stop()
+	start := func(build directReviewBuild) func() {
+		stop := r.start(build.legion)
+		if got := session.readTurn(t, r); got != turn {
+			t.Fatalf("daemon replacement changed the original review turn from %+v to %+v", turn, got)
 		}
-		if contract != wantContract {
-			t.Fatalf("published client sent contract %q, want %q: %+v", contract, wantContract, answer)
+		return stop
+	}
+	stop = start(writer)
+	seedDirectReview(t, r, writer.commit != directReviewLegacyCommit)
+	t.Log("writer-schema fixture input: review assignment for the pull bound to the original step")
+	submit := func() (directReviewAnswer, int) {
+		if got := session.readTurn(t, r); got != turn {
+			t.Fatalf("review submission did not use the same original turn: %+v", got)
+		}
+		answer, status, contract := session.submit(t, "approve", directReviewBody)
+		if contract != client.contract() {
+			t.Fatalf("published client sent contract %q, want %q: %+v", contract, client.contract(), answer)
 		}
 		return answer, status
 	}
+	localControl := writer.commit != directReviewLegacyCommit && restore.commit == directReviewLegacyCommit && trial != "RollbackToLegacy"
 
 	switch trial {
 	case "ControlNew", "ControlDuplicate":
 		wantDirect := 0
 		if trial == "ControlDuplicate" {
 			command := fmt.Sprintf("gh approve-direct %q %q %q %q %q %q", directReviewRepository, directReviewOriginalActor,
-				directReviewRepositoryNode, directReviewPullNode, directReviewHead, directReviewBody)
-			out, err := followDirectReview(t, r, command)
+				directReviewRepositoryNode, directReviewPullNode, r.reviewHead, directReviewBody)
+			out, err := session.follow(t, command)
 			if err == nil {
 				t.Fatalf("direct control expected a lost approval reply: %s", out)
 			}
@@ -593,16 +839,19 @@ func testInstalledDirectReview(t *testing.T, artifacts, scripts string, writer, 
 			wantDirect = 1
 			requireApprovalWrites(t, provider, 1, 0)
 			stop()
-			stop = r.start(restore.legion)
+			stop = start(restore)
 		}
 		answer, status := submit()
-		requireDirectReviewReceipt(t, answer, status, int64(4201+wantDirect))
+		session.requireReceipt(t, answer, status, int64(4201+wantDirect))
 		requireApprovalWrites(t, provider, wantDirect, 1)
+		if got := session.readTurn(t, r); got != turn {
+			t.Fatalf("legacy approval finished in another reviewer turn: %+v", got)
+		}
 		t.Log("RED: a valid legacy request reached a daemon approval write")
 		stop()
 	case "UpgradeOpen":
 		stop()
-		stop = r.start(restore.legion)
+		stop = start(restore)
 		directReviewSteps(t, r, 1, 0)
 		answer, status := submit()
 		requireApprovalWrites(t, provider, 0, 0)
@@ -611,20 +860,21 @@ func testInstalledDirectReview(t *testing.T, artifacts, scripts string, writer, 
 			t.Fatalf("unproved legacy assignment received HTTP %d and %+v, want refusal with the assignment open and no command", status, answer)
 		}
 		directReviewSteps(t, r, 1, 0)
+		reportRestoredReview(t, r, session, turn)
 		stop()
 	case "UpgradeInterrupted", "UpgradePosted":
 		answer, status := submit()
 		if trial == "UpgradePosted" {
-			requireDirectReviewReceipt(t, answer, status, 4201)
+			session.requireReceipt(t, answer, status, 4201)
 		} else if status != http.StatusBadGateway || !answer.Error || !strings.Contains(answer.Text, "GITHUB_WRITE_FAILED") {
 			t.Fatalf("legacy daemon that lost its accepted approval reply returned HTTP %d and %+v", status, answer)
 		}
 		requireApprovalWrites(t, provider, 0, 1)
 		stop()
-		stop = r.start(restore.legion)
+		stop = start(restore)
 		answer, status = submit()
 		if trial == "UpgradePosted" {
-			requireDirectReviewReceipt(t, answer, status, 4201)
+			session.requireReceipt(t, answer, status, 4201)
 		} else if status != http.StatusConflict || !answer.Error || !strings.Contains(answer.Text, "REVIEW_APPROVAL_UNCERTAIN") {
 			t.Fatalf("unproved historical attempt returned HTTP %d and %+v, want REVIEW_APPROVAL_UNCERTAIN", status, answer)
 		} else {
@@ -632,20 +882,28 @@ func testInstalledDirectReview(t *testing.T, artifacts, scripts string, writer, 
 		}
 		requireApprovalWrites(t, provider, 0, 1)
 		stop()
-		stop = r.start(restore.legion)
+		stop = start(restore)
 		replay, replayStatus := submit()
 		if replayStatus != status || replay != answer {
 			t.Fatalf("restart changed the original approval response from %d/%+v to %d/%+v", status, answer, replayStatus, replay)
 		}
 		requireApprovalWrites(t, provider, 0, 1)
+		reportRestoredReview(t, r, session, turn)
 		stop()
 	default:
 		if trial == "FreshAfterRestore" {
 			stop()
-			stop = r.start(restore.legion)
+			stop = start(restore)
 		}
 		answer, status := submit()
-		command := directReviewInstructions(t, answer, status)
+		if localControl && trial == "FreshAfterRestore" {
+			session.requireReceipt(t, answer, status, 4201)
+			requireApprovalWrites(t, provider, 0, 1)
+			t.Log("RED: a fresh approval after restoring the incompatible legacy daemon caused a daemon approval write")
+			stop()
+			return
+		}
+		command := session.instructions(t, answer, status)
 		directReviewSteps(t, r, 1, 0)
 		requireApprovalWrites(t, provider, 0, 0)
 		if trial == "IdentityConflict" {
@@ -653,7 +911,7 @@ func testInstalledDirectReview(t *testing.T, artifacts, scripts string, writer, 
 			provider.conflict = true
 			provider.mu.Unlock()
 		}
-		out, err := followDirectReview(t, r, command)
+		out, err := session.follow(t, command)
 		if wantError := trial == "IdentityConflict" || trial == "WrongReviewer" || provider.loseReply; (err != nil) != wantError {
 			t.Fatalf("running the installed client's recovery command got err=%v, want error %t: %s", err, wantError, out)
 		}
@@ -677,26 +935,45 @@ func testInstalledDirectReview(t *testing.T, artifacts, scripts string, writer, 
 		requireApprovalWrites(t, provider, 1, 0)
 		if trial == "DroppedReply" || trial == "RollbackToLegacy" {
 			stop()
-			stop = r.start(restore.legion)
+			stop = start(restore)
+			if localControl || trial == "RollbackToLegacy" {
+				answer, status = submit()
+				direct, daemon := provider.approvals()
+				if direct == 1 && (daemon != 0 || status == http.StatusConflict && strings.Contains(answer.Text, "REVIEW_SUBMISSION_AMBIGUOUS")) {
+					t.Logf("RED: legacy restore did not recover the original direct approval: HTTP=%d direct=%d daemon=%d answer=%+v", status, direct, daemon, answer)
+					stop()
+					return
+				}
+				session.requireReceipt(t, answer, status, 4201)
+				requireApprovalWrites(t, provider, 1, 0)
+				directReviewSteps(t, r, 0, 1)
+				if localControl {
+					t.Fatal("expected RED after local restore, but the legacy daemon recovered review 4201 without another write")
+				}
+				t.Log("rollback recovered review 4201 without another provider approval")
+				stop()
+				return
+			}
 		}
 		for range 2 {
 			answer, status = submit()
-			requireDirectReviewReceipt(t, answer, status, 4201)
+			session.requireReceipt(t, answer, status, 4201)
 		}
 		requireApprovalWrites(t, provider, 1, 0)
 		directReviewSteps(t, r, 0, 1)
 		for i, event := range []string{"comment", "request_changes"} {
-			answer, status, _ := client.call(t, r, artifacts, scripts, "submit_review", event, "Feedback after restoring the daemon: "+event)
-			requireDirectReviewReceipt(t, answer, status, int64(4202+i))
+			answer, status, _ := session.submit(t, event, "Feedback after restoring the daemon: "+event)
+			session.requireReceipt(t, answer, status, int64(4202+i))
 		}
 		provider.mu.Lock()
 		feedback := append([]directReviewObserved{}, provider.state...)
 		provider.mu.Unlock()
 		if len(feedback) != 3 || feedback[1].Event != "COMMENT" || feedback[2].Event != "REQUEST_CHANGES" ||
-			feedback[1].Head != directReviewHead || feedback[2].Head != directReviewHead {
+			feedback[1].Head != r.reviewHead || feedback[2].Head != r.reviewHead {
 			t.Fatalf("post-restore feedback did not post once each at the assigned commit: %+v", feedback)
 		}
 		requireApprovalWrites(t, provider, 1, 0)
+		reportRestoredReview(t, r, session, turn)
 		stop()
 	}
 }

@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
+import { type ReviewToolCall, serveReviewer } from "./direct-review-session";
 
 interface Result {
   present: boolean;
@@ -33,10 +34,11 @@ function requiredEnv(name: string): string {
 async function runTool(packageDirectory: string, args: unknown): Promise<Result> {
   const sessionID = requiredEnv("DIRECT_REVIEW_PI_SESSION_ID");
   const sessionFile = requiredEnv("DIRECT_REVIEW_PI_SESSION_FILE");
+  let inTurn = false;
   const context = {
     cwd: process.cwd(),
     hasUI: false,
-    isIdle: () => true,
+    isIdle: () => !inTurn,
     setInterval: noop,
     setTimeout: noop,
     sessionManager: {
@@ -109,15 +111,27 @@ async function runTool(packageDirectory: string, args: unknown): Promise<Result>
   try {
     await emit("session_start");
     if (!legionTool) return { present: false, text: "", error: false };
-    await emit("agent_start");
-    const answer = await legionTool.execute("fixture-review", args, undefined, undefined, context);
-    return {
-      present: true,
-      text: answer.content
-        .flatMap((block) => (block.type === "text" ? [block.text] : []))
-        .join("\n"),
-      error: answer.isError === true,
+    const tool = legionTool;
+    const call: ReviewToolCall = async (input) => {
+      const answer = await tool.execute("fixture-review", input, undefined, undefined, context);
+      return {
+        present: true,
+        text: answer.content
+          .flatMap((block) => (block.type === "text" ? [block.text] : []))
+          .join("\n"),
+        error: answer.isError === true,
+      };
     };
+    if (typeof args === "string") {
+      await serveReviewer(args, async () => {
+        inTurn = true;
+        await emit("agent_start");
+        return call;
+      });
+      return { present: true, text: "", error: false };
+    }
+    await emit("agent_start");
+    return await call(args);
   } finally {
     await emit("session_shutdown");
   }
@@ -138,6 +152,8 @@ async function runInHost(
     throw new Error("The Pi fixture environment must be a JSON object containing only strings");
   }
   const environment = fixture as Record<string, string>;
+  const serving = args === "--serve";
+  const control = environment.DIRECT_REVIEW_CONTROL_DIR;
   const hostDirectory = await mkdtemp(join(tmpdir(), "direct-review-pi-"));
   try {
     const modules = join(hostDirectory, "@oh-my-pi");
@@ -158,21 +174,28 @@ export const postmortem = { register: () => () => {}, quit: (code) => process.ex
         import.meta.path,
         hostMode,
         resolve(packageDirectory),
-        args,
+        serving ? JSON.stringify(control) : args,
       ],
       {
-        cwd: environment.LEGION_WORKSPACE,
+        cwd: serving ? process.cwd() : environment.LEGION_WORKSPACE,
         env: {
+          ...(serving ? process.env : {}),
           PATH: process.env.PATH,
           HOME: hostDirectory,
           ...environment,
           NODE_PATH: hostDirectory,
         },
-        stdin: "ignore",
-        stdout: "pipe",
+        stdin: serving ? "inherit" : "ignore",
+        stdout: serving ? "inherit" : "pipe",
         stderr: "pipe",
       }
     );
+    if (serving) {
+      const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
+      if (stderr) process.stderr.write(stderr);
+      if (status !== 0) throw new Error(`Pi Legion pane exited with status ${status}`);
+      return { present: true, text: "", error: false };
+    }
     const [status, stdout, stderr] = await Promise.all([
       child.exited,
       new Response(child.stdout).text(),
@@ -197,7 +220,9 @@ try {
   const result = child
     ? await runTool(args[1], JSON.parse(args[2]))
     : await runInHost(args[0], args[1], args[2]);
-  process.stdout.write(`${JSON.stringify(result)}\n`);
+  if (args[2] !== "--serve" && !(child && typeof JSON.parse(args[2]) === "string")) {
+    process.stdout.write(`${JSON.stringify(result)}\n`);
+  }
 } catch (error) {
   const text = error instanceof Error ? error.message : String(error);
   if (child) process.stderr.write(`${text}\n`);
