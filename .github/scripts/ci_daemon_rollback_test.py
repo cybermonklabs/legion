@@ -1752,9 +1752,16 @@ class ReplayClosureTest(unittest.TestCase):
                  '_ = []string{replayPackages[0]} // replayPackages = nil\n\tfmt.Println("replayPackages = nil")\n'
                  '\tz := replayPackages[0]\n\t_ = z\n'
                  # Reviewer19718's read of R3-L2, round 3: the element in an if's header, then an else.
-                 '\tif replayPackages[0] != "" { } else if x := len("x"); x > 0 { }\n')
+                 '\tif replayPackages[0] != "" { } else if x := len("x"); x > 0 { }\n'
+                 # Reviewer19718's R4-L1 of round 4: daemon and replayModule as operands, and an index of an
+                 # element.
+                 '\t_ = daemon + replayModule; _ = map[string]int{daemon: 1}; _ = daemon[0]; _ = len(daemon)\n'
+                 '\t_ = []string{daemon, replayModule}; _ = replayPackages[0][1:]\n'
+                 '\tswitch daemon {\n\tcase replayModule:\n\t}\n')
+        # A method declared as len shadows no builtin: a call of it is x.len(...), which plan refuses.
+        method = "\ntype lenT struct{}\n\nfunc (lenT) len(s []string) int { return len(s) }\n"
         with self.subTest(case="control: each form of a read"):
-            self.assertSelectsNothing(self.tree_edit({CLOSURE_MAIN: GO_TREE[CLOSURE_MAIN] + f"\nfunc init() {{ {reads} }}\n"}), later)
+            self.assertSelectsNothing(self.tree_edit({CLOSURE_MAIN: GO_TREE[CLOSURE_MAIN] + f"\nfunc init() {{ {reads} }}\n" + method}), later)
         broken = {
             "a go.mod go cannot read": {GO_MOD_PATH: f"module {DAEMON_MODULE}\n\ngo 1.24\n\nrequire (\n"},
             "replayPackages from a function": {REPLAY_GO: f'package main\n\nconst replayModule = "{DAEMON_MODULE}/"\n\n'
@@ -1792,6 +1799,31 @@ class ReplayClosureTest(unittest.TestCase):
                                                          "func init() { _ = t{}.len(replayPackages) }"),
                                   ("a function named len", 'func len(s []string) int { s[0] = "x"; return 0 }'),
                                   ("a variable named len", 'func init() { len := func(s []string) int { s[0] = "x"; return 0 }; _ = len(replayPackages) }'))},
+            # Reviewer19718's R4-L1 of round 4, and forms of the same kind: another declaration of len,
+            # replayPackages, daemon or replayModule that the round-4 reader took for a read.
+            **{f"{name} declared as {form}": {CLOSURE_MAIN: GO_TREE[CLOSURE_MAIN] + f"\n{text}\n"}
+               for name, form, text in (
+                   ("len", "a variable of a parenthesized type",
+                    'func init() {\n\tvar len (func([]string) int) = func(s []string) int { s[0] = "x"; return 0 }\n\t_ = len(replayPackages)\n}'),
+                   ("len", "a variable in a group",
+                    'func init() {\n\tvar (\n\t\tlen (func([]string) int) = func(s []string) int { s[0] = "x"; return 0 }\n\t)\n\t_ = len(replayPackages)\n}'),
+                   ("len", "a parameter of a parenthesized type", "func use(len (func([]string) int)) int { return len(replayPackages) }"),
+                   ("replayPackages", "an array parameter", "func use(replayPackages [2]string) string { return replayPackages[0] }"),
+                   ("replayPackages", "an array of arrays parameter", "func use(replayPackages [2][3]string) string { return replayPackages[0][1] }"),
+                   ("replayPackages", "an array named result",
+                    "func use() (replayPackages [1]string) {\n\tfor _, p := range replayPackages {\n\t\t_ = p\n\t}\n\treturn\n}"),
+                   ("replayPackages", "an array in a group",
+                    'func init() {\n\tvar (\n\t\treplayPackages [2]string = [2]string{"a", "b"}\n\t)\n\tfor _, p := range replayPackages {\n\t\t_ = p\n\t}\n}'),
+                   ("daemon", "a local constant", 'func shadow() string { const daemon = "packages/other"; return daemon }'),
+                   ("daemon", "a parameter", "func shadow(daemon string) string { return daemon }"),
+                   ("daemon", "a parameter before another", "func shadow(daemon, other string) string { return daemon + other }"),
+                   ("daemon", "a short variable", 'func shadow() string {\n\tdaemon := "packages/other"\n\treturn daemon\n}'),
+                   ("daemon", "a variable in a group", 'func shadow() string {\n\tvar (\n\t\tother, daemon = "a", "b"\n\t)\n\treturn other + daemon\n}'),
+                   ("daemon", "a named result", "func shadow() (daemon string) { return }"),
+                   ("daemon", "a range variable", 'func shadow() {\n\tfor _, daemon := range []string{"x"} {\n\t\t_ = daemon\n\t}\n}'),
+                   ("daemon", "a type parameter", "func shadow[daemon any]() {}"),
+                   ("replayModule", "a local constant", 'func shadow() string { const replayModule = "x/"; return replayModule }'),
+                   ("replayModule", "a function literal's parameter", "var shadow = func(replayModule string) string { return replayModule }"))},
             "a replayed package that is gone": {REPLAY_GO: REPLAY_SOURCE.replace('"internal/record"', '"internal/gone"')},
             # go parses the package clause and imports of each test file of a package it loads, also of one
             # whose tests the replay does not build (Reviewer19718's R2-L3 of round 2).

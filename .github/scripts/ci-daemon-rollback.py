@@ -128,16 +128,27 @@ REPLAY_SOURCE = CHECKER + "replay.go"
 # replayModule + a string literal. Each string literal holds no escape. Each name must have one such
 # declaration; any other form leaves the closure unknown.
 REPLAY_CONSTANTS = ("replayModule", "daemon")
-# Each other mention of replayPackages in the checker's non-test files must only read it: `range
-# replayPackages {`, `len(replayPackages)`, or an element `replayPackages[i]` whose address the code does
-# not take, through parentheses or not, and that no assignment or increment follows at the level of the
-# element's statement, before the statement ends. Any other mention leaves the closure unknown: an
-# assignment to it or to an element, a copy into it, a slice of it, its address, a call that takes it
-# whole, or another declaration of the name, such as a local variable, a parameter or a named result. So
-# does each len of the checker that is not a call of the builtin: a function, a method or a variable named
-# len could take the list whole. A comment or a string that names either is no mention.
+# Each other mention of those names in the checker's non-test files must only read it (Reviewer19718's
+# R4-L1 of round 4): one of replayModule or daemon is an operand, and one of replayPackages is `range
+# replayPackages {`, `len(replayPackages)`, or an element `replayPackages[i]` whose address the code does not
+# take, through parentheses or not, that no type follows, and that no assignment or increment follows at the
+# level of the element's statement, before the statement ends. Any other mention leaves the closure unknown:
+# an assignment to it or to an element, a copy into it, a slice of it, its address, a call that takes it
+# whole, or another declaration of the name, such as a local variable or constant, a parameter, a result, a
+# receiver or a type parameter, also of an array type. So does each len of the checker that is not a call
+# of the builtin: a function, a method, a variable or a parameter named len could take the list whole; a
+# method declared as len is none of those. A comment or a string that names one is no mention, and neither
+# is a field or a method of that name, after a dot, but for len.
 REPLAY_PACKAGES_NAME = "replayPackages"
 REPLAY_PACKAGES_TYPE = ["=", "[", "]", "string", "{"]
+GO_NAME = re.compile(r"[^\W\d]\w*")
+# The keywords after which a name is one being declared.
+GO_DECLARE = {"var", "const", "type", "func", "import"}
+# The tokens that start a type after a name, besides a name or a keyword (GO_NAME): a name that a type
+# follows is one being declared, as a parameter, a result, a field or a variable. No operand is followed by
+# one of these in code that go compiles but for a product such as replayPackages[0][1] * 2, which then
+# leaves the closure unknown.
+GO_TYPE_START = {"*", "(", "<-", "..."}
 GO_TOKEN = re.compile(r"""
     (?P<space>[ \t\r]+)
   | (?P<newline>\n)
@@ -418,7 +429,7 @@ def replay_roots(tree):
             depths = bracket_depths(tokens)
             for declared, value in replay_declarations(tokens, depths):
                 found[declared].append(value)
-            replay_packages_read(tokens, depths)
+            replay_names_read(tokens, depths)
     for name, values in found.items():
         if len(values) != 1:
             raise ClosureError(f"{CHECKER} holds {len(values)} package-level declarations of {name} in the form plan reads, not 1")
@@ -496,23 +507,121 @@ def go_tokens(source):
     return tokens
 
 
-def replay_packages_read(tokens, depths):
-    """Raise ClosureError unless each mention of replayPackages in tokens, a non-test Go file of the checker,
-    other than its package-level declaration, only reads it, and each len is a call of the builtin
-    (REPLAY_PACKAGES_NAME). A field named replayPackages, after a dot, is no mention."""
+def replay_names_read(tokens, depths):
+    """Raise ClosureError unless each mention of replayModule, daemon or replayPackages in tokens, a non-test
+    Go file of the checker, other than its package-level declaration, only reads it, and each len is a call
+    of the builtin (REPLAY_PACKAGES_NAME)."""
+    signatures = signature_tokens(tokens)
     for at, word in enumerate(tokens):
+        if word != "len" and word != REPLAY_PACKAGES_NAME and word not in REPLAY_CONSTANTS:
+            continue
         before, after = tokens[at - 1] if at else "", tokens[at + 1] if at + 1 < len(tokens) else ""
-        if word == "len" and (before in (".", "func") or after != "("):
-            raise ClosureError(f"{CHECKER} names len in a form other than a call of the builtin: "
-                               f"{' '.join(tokens[max(at - 3, 0):at + 8])!r}")
-        if word != REPLAY_PACKAGES_NAME or before == ".":
+        if before == "." and word != "len":
             continue
-        # A [ ] after the name makes it a type's: a parameter, a result, a field or a local variable.
-        if ((not depths[at] and before == "var" and tokens[at + 1:at + 6] == REPLAY_PACKAGES_TYPE)
-                or (before == "range" and after == "{") or (at >= 2 and tokens[at - 2] == "len" and before == "(" and after == ")")
-                or (after == "[" and tokens[at + 2:at + 3] != ["]"] and element_read(tokens, at))):
+        declared = before in GO_DECLARE or at in signatures or spec_name(tokens, depths, at) or assigned(tokens, at)
+        if word == "len":
+            read = not declared and before != "." and after == "("
+        elif word in REPLAY_CONSTANTS:
+            read = package_constant(tokens, depths, at) or not (declared or typed(tokens, at))
+        else:
+            read = ((not depths[at] and before == "var" and tokens[at + 1:at + 6] == REPLAY_PACKAGES_TYPE)
+                    or (not declared and ((before == "range" and after == "{")
+                                          or (at >= 2 and tokens[at - 2] == "len" and before == "(" and after == ")")
+                                          or (after == "[" and tokens[at + 2:at + 3] != ["]"] and element_read(tokens, at)))))
+        if not read:
+            raise ClosureError(f"{CHECKER} uses {word} in a form plan does not read: {' '.join(tokens[max(at - 3, 0):at + 8])!r}")
+
+
+def package_constant(tokens, depths, at):
+    """Whether tokens[at] names a package-level constant in the form that replay_declarations reads."""
+    return (not depths[at] and at >= 2 and tokens[at - 2:at] == [";", "const"] and tokens[at + 1:at + 2] == ["="]
+            and at + 2 < len(tokens) and plain_string(tokens[at + 2]) is not None and tokens[at + 3:at + 4] == [";"])
+
+
+def following(tokens, at):
+    """The position of the first token from at on that is outside the indexes that start at at."""
+    while tokens[at:at + 1] == ["["]:
+        depth = 0
+        for at in range(at, len(tokens)):
+            depth += (tokens[at] in ("(", "[", "{")) - (tokens[at] in (")", "]", "}"))
+            if not depth:
+                break
+        at += 1
+    return at
+
+
+def typed(tokens, at):
+    """Whether a type follows the name at tokens[at], after any index of it: the name is one being declared."""
+    after = following(tokens, at + 1)
+    return after < len(tokens) and (GO_NAME.fullmatch(tokens[after]) is not None or tokens[after] in GO_TYPE_START)
+
+
+def assigned(tokens, at):
+    """Whether the name at tokens[at] is one that an assignment or a short variable declaration sets: an
+    assignment follows it, or follows a list of names after it."""
+    after = at + 1
+    while tokens[after:after + 1] == [","] and after + 1 < len(tokens) and GO_NAME.fullmatch(tokens[after + 1]):
+        after += 2
+    return after < len(tokens) and tokens[after] in GO_ASSIGNMENT
+
+
+def spec_name(tokens, depths, at):
+    """Whether tokens[at] is in the names or the type of a var, const or import spec, before its =: a name
+    there is one being declared. The spec starts at its keyword, or in a group of them, after its ( or ;."""
+    depth, spec = depths[at], at - 1
+    while spec >= 0 and depths[spec] >= depth:
+        if depths[spec] == depth:
+            if tokens[spec] in GO_ASSIGNMENT:
+                return False
+            if tokens[spec] in ("var", "const", "import"):
+                return True
+            if tokens[spec] == ";":
+                break
+        spec -= 1
+    while spec >= 0 and depths[spec] >= depth:
+        spec -= 1
+    return spec > 0 and tokens[spec] == "(" and tokens[spec - 1] in ("var", "const", "import")
+
+
+def signature_tokens(tokens):
+    """The positions of the tokens in the receiver, the type parameters, the parameters and the parenthesized
+    results of each func: a function's, a method's, a function literal's or a function type's. A name there
+    is one being declared, or a type."""
+    def close(start):
+        depth = 0
+        for end in range(start, len(tokens)):
+            depth += (tokens[end] in ("(", "[", "{")) - (tokens[end] in (")", "]", "}"))
+            if not depth:
+                return end
+        return len(tokens) - 1
+
+    inside = set()
+    for at, word in enumerate(tokens):
+        if word != "func":
             continue
-        raise ClosureError(f"{CHECKER} uses replayPackages in a form plan does not read: {' '.join(tokens[max(at - 3, 0):at + 8])!r}")
+        groups, start = [], at + 1
+        if tokens[start:start + 1] == ["("]:
+            end = close(start)
+            # A method's receiver, then its name and its parameters; else a function literal's parameters.
+            if end + 2 < len(tokens) and GO_NAME.fullmatch(tokens[end + 1]) and tokens[end + 2] == "(":
+                groups.append((start, end))
+                start = end + 2
+        elif start < len(tokens) and GO_NAME.fullmatch(tokens[start]):
+            start += 1
+            if tokens[start:start + 1] == ["["]:
+                end = close(start)
+                groups.append((start, end))
+                start = end + 1
+        # The parameters, then the results when they are in parentheses.
+        for _ in range(2):
+            if tokens[start:start + 1] != ["("]:
+                break
+            end = close(start)
+            groups.append((start, end))
+            start = end + 1
+        for start, end in groups:
+            inside.update(range(start, end + 1))
+    return inside
 
 
 def element_read(tokens, at):
@@ -531,6 +640,10 @@ def element_read(tokens, at):
         if not depth:
             break
     if depth:
+        return False
+    # A type after the index makes the name a type's, as in a parameter `replayPackages [2]string`
+    # (Reviewer19718's R4-L1 of round 4).
+    if typed(tokens, at):
         return False
     # The rest of the statement, at the element's level or outside its parentheses: the ( skipped above
     # are open (Reviewer19718's R3-L2). A ] or } that closes a bracket or brace around the element ends it:
