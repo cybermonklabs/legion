@@ -5,6 +5,7 @@ go_library(
     srcs = [
         "artifact_lookup.go",
         "documents.go",
+        "picture_upload.go",
         "read.go",
         "resolve.go",
     ],
