@@ -147,3 +147,10 @@ func (q ListPageQuery) Values() url.Values {
 	}
 	return values
 }
+
+// DuplicateRefusal is the body of the 409 POSSIBLE_DUPLICATE that POST /api/v2/issues answers
+// when the new issue is a near copy of open issues: Candidates names each of them.
+type DuplicateRefusal struct {
+	Code       string               `json:"code"`
+	Candidates []DuplicateCandidate `json:"candidates"`
+}

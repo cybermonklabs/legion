@@ -1,6 +1,7 @@
 package issuecmd
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 
@@ -21,8 +22,12 @@ func duplicateRefusal(err error, title string, link func(string) string) error {
 	return clikit.Failure(clikit.Problem{Code: "POSSIBLE_DUPLICATE", Status: 409, Applied: clikit.AppliedNo, Detail: duplicateDetail(title, candidates, link)})
 }
 
-func duplicateCandidates(*dispatchclient.Error) []issues.DuplicateCandidate {
-	return nil
+func duplicateCandidates(remote *dispatchclient.Error) []issues.DuplicateCandidate {
+	var refusal issues.DuplicateRefusal
+	if json.Unmarshal(remote.Body, &refusal) != nil {
+		return nil
+	}
+	return refusal.Candidates
 }
 
 func duplicateDetail(title string, candidates []issues.DuplicateCandidate, link func(string) string) string {
