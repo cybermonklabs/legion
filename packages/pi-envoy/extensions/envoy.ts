@@ -3162,8 +3162,8 @@ function installControllerRequests(
     if (!relayOpen(owner)) return sendAgain(closedRelayRefusal());
     const { found, error } = read;
     const fromDispatch = error instanceof DispatchServiceError && error.fromDispatch;
-    if (found === undefined && !(fromDispatch && error.status === 403)) {
-      if (fromDispatch && error.status === 404) {
+    if (found === undefined) {
+      if (fromDispatch && (error.status === 403 || error.status === 404)) {
         return refuse("The controller could not read your request in Dispatch.");
       }
       logger.warn("envoy: the controller request is still pending in the relay", {
