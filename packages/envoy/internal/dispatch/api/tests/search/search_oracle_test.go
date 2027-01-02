@@ -546,8 +546,15 @@ func TestSearchAnswersMainsRowsOrderTotalAndReachableOnTheOneKeywordListForKeywo
 
 func drainedSearchResultsFixture(t *testing.T) searchResultsFixture {
 	t.Helper()
+	done := scratchTime("fixture open (wait+clone)")
 	fixture := newSearchResultsFixture(t)
+	done()
+	scratchLog("%s fixture open", t.Name())
+	done = scratchTime("fixture drain")
 	apitest.DrainSearchItems(t, t.Context(), fixture.database)
+	done()
+	scratchLog("%s fixture drained", t.Name())
+	t.Cleanup(func() { scratchReport(t.Name()) })
 	return fixture
 }
 
@@ -641,7 +648,9 @@ func searchAnswersMainsRowsOnTheOneKeywordList(t *testing.T, fixture searchResul
 		t.Helper()
 		answer, read := candidates[at]
 		if !read {
+			done := scratchTime("candidates")
 			answer = searchKeywordCandidates(t, ctx, fixture.database, parametersOf(at.project, at.filter))
+			done()
 			candidates[at] = answer
 		}
 		return answer
@@ -687,7 +696,13 @@ func searchAnswersMainsRowsOnTheOneKeywordList(t *testing.T, fixture searchResul
 				settings:  append(settingsOf(other.statement, other.project), "set local statement_timeout = 0"),
 			})
 		}
-		for at, answer := range readMeaningReferences(t, ctx, fixture.database, kept, reads) {
+		done := scratchTime("meaning refs (group)")
+		answers := readMeaningReferences(t, ctx, fixture.database, kept, reads)
+		done()
+		scratchMu.Lock()
+		scratchCounts["meaning refs (reads)"] += len(reads)
+		scratchMu.Unlock()
+		for at, answer := range answers {
 			meaning[group[at]] = answer
 		}
 		answer, read := meaning[key]
@@ -713,23 +728,42 @@ func searchAnswersMainsRowsOnTheOneKeywordList(t *testing.T, fixture searchResul
 			t.Run(fmt.Sprintf("%s, %s, %s, offset %d", statement.name, scope, filter.name, offset), func(t *testing.T) {
 				page := parameters
 				(*searchkit.SearchParametersOffsetForTest(&page)) = offset
+				done := scratchTime("bm25 page")
 				arguments := testserver.Bm25ReadAnswered(t, ctx, fixture.database, page, bind(page))
+				done()
+				done = scratchTime("reference")
 				original := reference(t, key)
+				done()
 				if !addedRead {
 					whole := parameters
 					(*searchkit.SearchParametersLimitForTest(&whole)) = 1 << 20
-					reachable := apitest.ReadStatementAnswer(t, ctx, fixture.database, live,
-						testserver.Bm25ReadAnswered(t, ctx, fixture.database, whole, bind(whole)), settings)
+					done := scratchTime("whole bm25")
+					wholeArguments := testserver.Bm25ReadAnswered(t, ctx, fixture.database, whole, bind(whole))
+					done()
+					done = scratchTime("whole read")
+					reachable := apitest.ReadStatementAnswer(t, ctx, fixture.database, live, wholeArguments, settings)
+					done()
 					requireWholeAnswer(t, reachable)
+					done = scratchTime("re9")
 					added = re9AddedIssues(t, ctx, fixture.database, reachable.Items, original.Items, (*searchkit.SearchParametersTextForTest(&parameters)))
+					done()
 					addedRead = true
 				}
 				want := original.Page(offset, (*searchkit.SearchParametersLimitForTest(&page)))
-				if !statement.meaning && *searchkit.SearchParametersKindsForTest(&page) == 0 && testserver.SearchPathOf(t, fixture.database, page) == searchkit.SearchBM25WideForTest {
-					want.Reachable = min(want.Total, searchkit.SearchKeywordListRows)
+				if !statement.meaning && *searchkit.SearchParametersKindsForTest(&page) == 0 {
+					done := scratchTime("path")
+					path := testserver.SearchPathOf(t, fixture.database, page)
+					done()
+					if path == searchkit.SearchBM25WideForTest {
+						want.Reachable = min(want.Total, searchkit.SearchKeywordListRows)
+					}
 				}
+				done = scratchTime("page read")
 				got := apitest.ReadStatementAnswer(t, ctx, fixture.database, live, arguments, settings)
+				done()
+				done = scratchTime("present")
 				testserver.RequirePresentAnswer(t, ctx, fixture.database, page, got, want, added, !statement.meaning)
+				done()
 				switch filter.total {
 				case totalEvery:
 					matches := int64(searchResultsItems)

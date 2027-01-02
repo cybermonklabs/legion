@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -79,11 +80,19 @@ func (w *filteredWorld) addPrivateProject(t *testing.T) {
 
 func (w *filteredWorld) takeAdded(t *testing.T) {
 	t.Helper()
+	done := scratchTime("take: settle")
 	w.settle(t)
+	done()
+	done = scratchTime("take: drain")
 	apitest.DrainSearchItems(t, t.Context(), w.database)
+	done()
+	done = scratchTime("take: graphs")
 	graphs(t, w.database)
+	done()
+	done = scratchTime("take: resident+rows")
 	markMeaningVectorGraphsResident(t, w.database)
 	w.readRows(t)
+	done()
 }
 
 func (w *filteredWorld) marksOf(t *testing.T, of filteredSearchOf, login string) string {
@@ -188,9 +197,13 @@ func requireFilteredMarksOfRows(t *testing.T, rows []filteredMarksRow) {
 	untouched := func(t *testing.T) []filteredMarks {
 		t.Helper()
 		untouchedOnce.Do(func() {
+			began := time.Now()
 			world := newFilteredWorld(t)
+			scratchLog("%s untouched world made in %.3fs", t.Name(), time.Since(began).Seconds())
 			world.takeAdded(t)
+			scratchLog("%s untouched world taken at %.3fs", t.Name(), time.Since(began).Seconds())
 			untouchedMarks = world.marksOfEach(t, filteredAuthor)
+			scratchLog("%s untouched marks read at %.3fs: %d searches, %d marks", t.Name(), time.Since(began).Seconds(), world.searches, len(untouchedMarks))
 		})
 		if untouchedMarks == nil {
 			t.Fatal("the row that read the marks without the added rows failed, so this row has none to compare with")
@@ -200,9 +213,13 @@ func requireFilteredMarksOfRows(t *testing.T, rows []filteredMarksRow) {
 	for _, row := range rows {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
+			began := time.Now()
 			subject := newFilteredWorld(t)
+			scratchLog("%s subject world made in %.3fs", t.Name(), time.Since(began).Seconds())
 			row.add(t, subject)
+			scratchLog("%s subject added at %.3fs", t.Name(), time.Since(began).Seconds())
 			subject.takeAdded(t)
+			scratchLog("%s subject taken at %.3fs", t.Name(), time.Since(began).Seconds())
 			var without []filteredMarks
 			if row.twin != nil || row.login != filteredAuthor {
 				twin := newFilteredWorld(t)
@@ -213,6 +230,7 @@ func requireFilteredMarksOfRows(t *testing.T, rows []filteredMarksRow) {
 				without = twin.marksOfEach(t, row.login)
 			} else {
 				without = untouched(t)
+				scratchLog("%s untouched marks had at %.3fs", t.Name(), time.Since(began).Seconds())
 			}
 			compared, marked, differed := 0, 0, 0
 			for _, want := range without {
@@ -239,12 +257,14 @@ func requireFilteredMarksOfRows(t *testing.T, rows []filteredMarksRow) {
 				t.Errorf("rows that %s may read changed the marks of none of %d searches", row.login, compared)
 			}
 			t.Logf("%d searches compared, %d marked %s without the added rows, %d differ with them", compared, marked, searchkit.SearchCauseFilterBudget, differed)
+			scratchLog("%s compared at %.3fs: %d searches of the subject", t.Name(), time.Since(began).Seconds(), subject.searches)
 		})
 	}
 }
 
 func TestAFilteredSearchsMarksTellNothingOfRowsItsReaderMayNotRead(t *testing.T) {
 	t.Parallel()
+	t.Cleanup(func() { scratchReport(t.Name()) })
 	requireFilteredMarksOfRows(t, []filteredMarksRow{
 		{name: "a private project's", add: func(t *testing.T, w *filteredWorld) { w.addPrivateProject(t) }, login: filteredAuthor},
 		{name: "deleted", add: func(t *testing.T, w *filteredWorld) {

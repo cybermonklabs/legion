@@ -208,6 +208,9 @@ func filteredBaseFilled(t testing.TB) storetest.Filled {
 func writeFilteredBase(t testing.TB, handler http.Handler, database *store.Store, deps core.Deps, served *api.ServerForTest) error {
 	t.Helper()
 	ctx := context.Background()
+	began := time.Now()
+	phase := func(what string) { scratchLog("filtered fill: %s at %.3fs", what, time.Since(began).Seconds()) }
+	defer phase("done")
 	type thread struct{ triage, backlog string }
 	threads := map[string]thread{}
 	for _, project := range []string{filteredFar, filteredNear, filteredHidden} {
@@ -217,6 +220,7 @@ func writeFilteredBase(t testing.TB, handler http.Handler, database *store.Store
 		threads[project] = thread{triage: triage, backlog: backlog}
 	}
 	testserver.SeedMember(t, database, deps, filteredAuthor, "full", "")
+	phase("issues and member")
 	var failingComments, failingDocuments, deletedComments, deletedDocuments, live []string
 	distances := map[string]int{}
 	for _, seed := range filteredSeeds() {
@@ -241,9 +245,11 @@ func writeFilteredBase(t testing.TB, handler http.Handler, database *store.Store
 			distances[comment], distances[document] = seed.hamming, seed.hamming
 		}
 	}
+	phase("comments and uploads")
 	testserver.AwaitBackgroundWrites(t, served)
 	testserver.WindowOwedOwners(t, deps)
 	apitest.ProcessAllPending(t, database, filteredEmbedder{})
+	phase("first settle")
 	for _, comment := range deletedComments {
 		apitest.AsOfWrite(t, handler, http.MethodDelete, "/api/v1/comments/"+comment, nil, filteredAuthor)
 	}
@@ -254,15 +260,21 @@ func writeFilteredBase(t testing.TB, handler http.Handler, database *store.Store
 		`update comments set created_at = $2, edited_at = null where id = any($1::uuid[])`, failingComments, filteredOld)
 	apitest.SeedExec(t, database, "the failing documents written long ago",
 		`update document_search set created_at = $2 where artifact_id = any($1::uuid[])`, failingDocuments, filteredOld)
+	phase("deletes and old times")
 	testserver.AwaitBackgroundWrites(t, served)
 	testserver.WindowOwedOwners(t, deps)
 	apitest.ProcessAllPending(t, database, filteredEmbedder{})
+	phase("second settle")
 	apitest.DrainSearchItems(t, ctx, database)
+	phase("drain")
 	buildWalkTwinGraphs(t, database, filteredFar, filteredNear, filteredHidden)
+	phase("graphs")
 	testserver.MakeProjectPrivate(t, database, deps, filteredHidden)
+	phase("private")
 	if err := checkFilteredFirstSearch(ctx, database, distances, []string{filteredFar, filteredNear}, []int{filteredDepth, filteredDepth + 1}); err != nil {
 		return err
 	}
+	phase("first search checked")
 	markMeaningVectorGraphsResident(t, database)
 	seeded := slices.Concat(live, deletedComments, deletedDocuments)
 	return checkFilteredBase(ctx, database, live, seeded)
@@ -704,6 +716,7 @@ type filteredRunning struct {
 
 func (w *filteredWorld) search(t *testing.T, of filteredSearchOf) filteredResult {
 	t.Helper()
+	defer scratchTime("filtered search")()
 	return w.searchHeld(t, of, nil)
 }
 
