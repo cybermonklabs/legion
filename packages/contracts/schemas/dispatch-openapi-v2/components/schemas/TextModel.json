@@ -1,0 +1,13 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "model_configured": {
+      "description": "Whether this deployment has a text model.",
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "model_configured"
+  ],
+  "type": "object"
+}
