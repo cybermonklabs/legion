@@ -35,6 +35,8 @@ func TestPlaceFindsTheBlocksABodyWasStoredWith(t *testing.T) {
 		{"a mark before a definition", "\ufeff[1]: /u\n\nSee.", []string{"See."}, nil},
 		{"nothing but a mark", "\ufeff\n", nil, nil},
 		{"nothing but a definition", "[1]: /u\n", nil, nil},
+		{"code behind blanks and a lone carriage return", "a\n\n\t\rx", []string{"a", "\t\rx"}, nil},
+		{"such code under a mark", "\ufeff\n    \rx", []string{"    \rx"}, nil},
 		{"the same text two times", "a\n\na\n\na", []string{"a", "a", "a"}, nil},
 		{"line feeds stored from a body of carriage returns", "- a\r\n- b\r\n\r\nLast.\r\n", []string{"- a\n- b", "Last."}, []string{"- a\r\n- b", "Last."}},
 		{"carriage returns stored before an edit", "- a\n- b\n\nLast.", []string{"- a\r\n- b", "Last."}, []string{"- a\n- b", "Last."}},
@@ -79,7 +81,7 @@ func TestPlaceRefusesBlocksThatAreNotTheBodys(t *testing.T) {
 
 func FuzzPlaceFindsWhatSplitReadsWithoutALimit(f *testing.F) {
 	for _, body := range []string{
-		"", "\f", "a\n\nb", "[1]: /u\n\n[a][1]", "a\r\n\r\n- b\r\n- c", "a\rb\r\rc", "\ufeff# H\n\nx", "\ufeff\nx", "P\n| a |\n|---|\n| 1 |", "<div>\n  x  \n</div>\n\n  y", "```\n\n```\n\nz",
+		"", "\f", "a\n\nb", "[1]: /u\n\n[a][1]", "a\r\n\r\n- b\r\n- c", "a\rb\r\rc", "\ufeff# H\n\nx", "\ufeff\nx", "\t\rx", "P\n| a |\n|---|\n| 1 |", "<div>\n  x  \n</div>\n\n  y", "```\n\n```\n\nz",
 	} {
 		f.Add(body)
 	}
