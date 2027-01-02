@@ -16,7 +16,7 @@ export function loginHelp(): string {
     "The sign-in enrolls no session and reads no secret.",
     "If the approver is a restricted member, sign in on the Dispatch website instead of using --scope.",
     "The broker refuses to exchange a restricted member's scoped login for a token.",
-    "To get a token from a restricted member's machine login, set AGENT_SECRETS_PROJECTS to exactly one project.",
+    "To get a token from a restricted member's machine login, set AGENT_SECRETS_PROJECTS to exactly one public project.",
     "",
     "Open the page the command prints and enter the code while signed in to Dispatch.",
     "The person named by --person or AGENT_SECRETS_PERSON selects which requested scopes to approve.",

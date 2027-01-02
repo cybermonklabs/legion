@@ -109,6 +109,12 @@ func (e *NotVisibleError) Error() string { return ErrNotVisible.Error() + ": " +
 
 func (e *NotVisibleError) Unwrap() error { return ErrNotVisible }
 
+type NotPublicError struct{ Project string }
+
+func (e *NotPublicError) Error() string {
+	return "projectaccess: names a project that is not public: " + e.Project
+}
+
 const UncheckableCode = "MEMBER_KIND_UNCHECKABLE"
 
 type MemberKindUncheckable struct {
@@ -322,7 +328,7 @@ func (c *Client) Access(ctx context.Context, project, person string) (Answer, er
 	switch {
 	case err != nil && c.kept != nil && orKept(ctx) && Unanswered(err):
 		return c.keptProject(ctx, key, err)
-	case err != nil && c.kept != nil && marked && Unanswered(err):
+	case err != nil && c.kept != nil && marked && !fresh(ctx) && Unanswered(err):
 		return c.keptPublicForFull(whole, key, err)
 	case err != nil:
 		return Answer{}, err
@@ -456,16 +462,64 @@ func Visible(ctx context.Context, a Access, person string, projects []string) er
 	return err
 }
 
+// VisiblePublic is Visible, and answers a NotPublicError for a project that the person sees and that is
+// not public.
+func VisiblePublic(ctx context.Context, a Access, person string, projects []string) error {
+	_, err := visibleAsOf(ctx, a, person, projects, func(project string, answer Answer) error {
+		if answer.Visible && !answer.Public() {
+			return &NotPublicError{Project: project}
+		}
+		return unseen(project, answer)
+	})
+	return err
+}
+
+// PublicNow answers those of projects that are public and that the person sees, by what Dispatch says in
+// answer to this call and never by what it said before. The error joins the questions that Dispatch gave
+// no usable answer to, whose projects are left out too. All are asked at once, so that one question
+// without an answer takes no other project's time.
+func PublicNow(ctx context.Context, a Access, person string, projects []string) ([]string, error) {
+	ctx = Fresh(Expect(ctx, person, projects...))
+	answers, failures := make([]Answer, len(projects)), make([]error, len(projects))
+	var asking sync.WaitGroup
+	for i, project := range projects {
+		asking.Go(func() { answers[i], failures[i] = a.Access(ctx, project, person) })
+	}
+	asking.Wait()
+	public := []string{}
+	for i, project := range projects {
+		switch {
+		case errors.Is(failures[i], ErrProjectNotFound):
+			failures[i] = nil
+		case failures[i] == nil && answers[i].Visible && answers[i].Public():
+			public = append(public, project)
+		}
+	}
+	return public, errors.Join(failures...)
+}
+
 func VisibleAsOf(ctx context.Context, a Access, person string, projects []string) (time.Time, error) {
-	return visibleAsOf(ctx, a, person, projects, false)
+	return visibleAsOf(ctx, a, person, projects, unseen)
+}
+
+func unseen(project string, answer Answer) error {
+	if !answer.Visible {
+		return &NotVisibleError{Project: project}
+	}
+	return nil
 }
 
 // SecretMembershipAsOf checks membership as of the project status read and refuses restricted members.
 func SecretMembershipAsOf(ctx context.Context, a Access, person, project string, statusAskedAt time.Time) (time.Time, error) {
-	return visibleAsOf(context.WithValue(ctx, membershipSinceKey{}, statusAskedAt), a, person, []string{project}, true)
+	return visibleAsOf(context.WithValue(ctx, membershipSinceKey{}, statusAskedAt), a, person, []string{project}, func(project string, answer Answer) error {
+		if answer.MemberKind == MemberRestricted {
+			return &NotVisibleError{Project: project}
+		}
+		return unseen(project, answer)
+	})
 }
 
-func visibleAsOf(ctx context.Context, a Access, person string, projects []string, rejectRestricted bool) (time.Time, error) {
+func visibleAsOf(ctx context.Context, a Access, person string, projects []string, refusal func(project string, answer Answer) error) (time.Time, error) {
 	asked := make(map[string]time.Time, len(projects))
 	ctx = Expect(ctx, person, projects...)
 	pending := projects
@@ -481,8 +535,8 @@ func visibleAsOf(ctx context.Context, a Access, person string, projects []string
 			if err != nil {
 				return time.Time{}, err
 			}
-			if !answer.Visible || rejectRestricted && answer.MemberKind == MemberRestricted {
-				return time.Time{}, &NotVisibleError{Project: project}
+			if err := refusal(project, answer); err != nil {
+				return time.Time{}, err
 			}
 			asked[project] = answer.AskedAt
 		}

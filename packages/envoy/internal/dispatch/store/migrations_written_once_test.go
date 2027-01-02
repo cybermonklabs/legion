@@ -102,7 +102,7 @@ var writtenAgain = map[string]string{
 	"function dispatch_session_reader_person":                        "the first one gives a session no reader, and a row that it stamped stays closed to a limited person",
 	"function dispatch_session_hidden":                               "no row keeps what the first one answered, and only for a limited member does the later one hide more",
 	"function dispatch_role_for_build":                               "the release that made it answers its own servers by the first form",
-	"function dispatch_stamp_search_record":                          "the first one leaves a search that read an issue key directly to the readers of every project, and 20270101164657 stamps each such record again",
+	"function dispatch_stamp_search_record":                          "the first one leaves a search that read an issue key directly to the readers of every project, and 20270101164657 stamps each such record again; the second one leaves a search with the shape references to them, and no release before 20270102041500 writes one",
 	"function search_coverage_artifact_versions_refresh":             "the first one goes on writing the older counts once search upkeep has switched, and nothing reads those from then on",
 	"function search_document_text":                                  "the first one leaves part of an ask in the text that search indexes, and a stored item takes the later one when its text is next saved",
 	"function owe_workflow_task_readiness":                           "both owe the same rows, and the later one only reads fewer to find them",

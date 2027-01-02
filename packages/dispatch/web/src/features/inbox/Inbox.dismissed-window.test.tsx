@@ -16,6 +16,7 @@ import { dismissedThreadsQuery } from "../../api/queries";
 import { KeymapProvider } from "../../components/KeymapProvider";
 import { DIALOG_SCOPE } from "../../hooks/keymap";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
+import { threadsV2Of } from "./done-fixture";
 import { Inbox } from "./Inbox";
 import {
   installInboxApiMocks,
@@ -66,6 +67,11 @@ function DismissedDrawer() {
   );
 }
 
+function pageCursor(rows: readonly MyReplyRow[]): string {
+  const last = rows.at(-1);
+  return `${last?.dismissed_at},${last?.thread_id}`;
+}
+
 function openDismissed(
   pages: () => readonly (readonly MyReplyRow[])[],
   where: "page" | "narrow page" | "phone page" | "drawer" = "page"
@@ -80,14 +86,16 @@ function openDismissed(
   if (pageScroll) window.scrollTo({ top: 0 });
   const boxId = where === "drawer" ? "inbox-drawer" : "inbox-list";
   const restoreLayout = layDismissedRows(boxId, pageScroll);
-  const listReplies = spyOn(api, "listMyReplies").mockImplementation(async ({ state, cursor }) => {
-    if (state !== "dismissed") return threadsAnswer([]);
-    const index = cursor === undefined ? 0 : Number(cursor.replace("page-", ""));
+  const listThreads = spyOn(api, "listMyThreadsV2").mockImplementation(async ({ before }) => {
     const held = pages();
-    const answer = threadsAnswer(held[index] ?? []);
-    return index + 1 < held.length ? { ...answer, next_cursor: `page-${index + 1}` } : answer;
+    const index =
+      before === undefined ? 0 : held.findIndex((page) => pageCursor(page) === before) + 1;
+    const rows = held[index] ?? [];
+    const more = index + 1 < held.length;
+    return threadsV2Of({ ...threadsAnswer(rows), limit: more ? rows.length : rows.length + 1 });
   });
   const reads = [
+    spyOn(api, "listMyReplies").mockResolvedValue(threadsAnswer([])),
     spyOn(api, "getInbox").mockResolvedValue([]),
     mockIssueReads(),
     mockCommentThreadReads([]),
@@ -109,13 +117,13 @@ function openDismissed(
     box: () => screen.getByTestId(boxId),
     client,
     cursors: () =>
-      listReplies.mock.calls.flatMap(([query]) =>
-        query?.state === "dismissed" && query.cursor !== undefined ? [query.cursor] : []
+      listThreads.mock.calls.flatMap(([query]) =>
+        query?.before === undefined ? [] : [query.before]
       ),
     close: () => {
       view.unmount();
       client.clear();
-      listReplies.mockRestore();
+      listThreads.mockRestore();
       for (const read of reads) read.mockRestore();
       restoreLayout();
       if (pageScroll) window.scrollTo({ top: pageTop });
@@ -499,7 +507,8 @@ describe("the Dismissed window", () => {
   });
 
   test("a scroll that brings the window to the end of the loaded rows reads the next page once, with the first page's cursor", async () => {
-    const view = openDismissed(() => [dismissedThreads(40), dismissedThreads(40, 41)]);
+    const first = dismissedThreads(40);
+    const view = openDismissed(() => [first, dismissedThreads(40, 41)]);
     try {
       await waitFor(() => expect(rowIds()).toContain(dismissedId(1)));
       await endWindowScroll();
@@ -508,10 +517,10 @@ describe("the Dismissed window", () => {
       const loadedEnd = 40 * DISMISSED_STRIDE_PX - DISMISSED_GAP_PX;
       await scrollDismissed(box, loadedEnd - DISMISSED_BOX_PX);
       await afterFrameAndTasks();
-      expect(view.cursors()).toEqual(["page-1"]);
+      expect(view.cursors()).toEqual([pageCursor(first)]);
       await scrollDismissed(box, loadedEnd);
       await waitFor(() => expect(rowIds()).toContain(dismissedId(50)));
-      expect(view.cursors()).toEqual(["page-1"]);
+      expect(view.cursors()).toEqual([pageCursor(first)]);
     } finally {
       view.close();
     }

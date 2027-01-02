@@ -520,7 +520,13 @@ import {
   type WorkerDirectReplyLink,
 } from "../src/envoy-session";
 import { FollowSaves } from "../src/follow-saves";
-import { cardIdentity, type HandledOutcome, isCardTag, newCardTag } from "../src/host-records";
+import {
+  cardIdentity,
+  type HandledOutcome,
+  isCardTag,
+  isUnreadRow,
+  newCardTag,
+} from "../src/host-records";
 import { INBOUND_RESTORED_LINES, INBOUND_UNAVAILABLE_LINES } from "../src/inbound-outage-lines";
 import {
   type ControllerWord,
@@ -2582,8 +2588,10 @@ function installCards(
   const cardWake = new CardWake({
     now: () => Date.now(),
     sendMessage: (message, options) => {
+      const session = hostSessionID();
+      const isLeft = (): boolean => vars.shuttingDown || hostSessionID() !== session;
       void admission
-        .admit(() => (vars.shuttingDown ? undefined : pi.sendMessage(message, options)))
+        .admit(() => (isLeft() ? undefined : pi.sendMessage(message, options)))
         .catch((error: unknown) =>
           logger.warn("envoy: Oh My Pi refused the wake for unread Envoy messages", {
             error: messageFor(error),
@@ -5063,7 +5071,8 @@ function installDelivery(
   const heldBy = (sessionID: string): HeldMessages =>
     heldMessagesOf({
       sessionID,
-      dispatch: (timeoutMs) => timedDispatchClient(timeoutMs, () => sessionID),
+      dispatch: async (timeoutMs) =>
+        hostSessionID() === sessionID ? timedDispatchClient(timeoutMs, () => sessionID) : undefined,
       log: (message, detail) => logger.warn(message, detail),
       startTimer: (run, delayMs) => plainTimers.setTimeout(run, delayMs),
     });
@@ -7004,7 +7013,7 @@ function installDelivery(
     const owner = vars.relay;
     if (owner === undefined) return;
     vars.relay = undefined;
-    if (owner.held !== vars.way?.held) void owner.held.end();
+    if (owner.held !== vars.way?.held) owner.held.end();
     if (vars.shuttingDown) vars.stoppedRelay = owner;
     for (const [claim, onReturn] of owner.waitingHandoffs) {
       onReturn?.();
@@ -9508,6 +9517,11 @@ function installMailHarness(
       requireHere() {
         if (!later.sessionOpen(session)) throw withoutPath(vars);
       },
+      isUnread(row) {
+        const context = vars.activeSessionContext;
+        if (!later.sessionOpen(session) || context?.isIdle?.() !== true) return false;
+        return isUnreadRow(context.sessionManager.getBranch?.() ?? [], row);
+      },
       handOn(message) {
         const mail = native();
         if (mail === undefined) throw withoutPath(vars);
@@ -9976,7 +9990,7 @@ function installSessionWays(
     const { way, nativeMail } = vars;
     if (way === undefined) return;
     if (way.relay !== undefined) endRelay();
-    void way.held.end();
+    way.held.end();
     vars.way = undefined;
     vars.nativeMail = undefined;
     const isLeft = way.sessionID !== host;
@@ -10050,6 +10064,7 @@ function installSessionWays(
 
   const leaveWay = async (): Promise<void> => {
     if (vars.way === undefined) return;
+    vars.way.held.end();
     await within(vars.way.leave(), WAY_LEAVES_WITHIN_MS, "the end of the session's mail").catch(
       (error: unknown) => {
         logger.warn("envoy: the session's mail had not stopped before the switch", {
@@ -12546,6 +12561,7 @@ function installSessionLifecycle(
   };
 
   const shutDownSession = async (context: SessionContext): Promise<void> => {
+    vars.way?.held.end();
     later.checkIns.stop();
     const saved = lastFollowsSaved();
     cancelStopAtExit?.();
@@ -12605,10 +12621,9 @@ function installSessionLifecycle(
           error: messageFor(error),
         })
       );
-      const heldEnded = (vars.way ?? vars.stoppedRelay)?.held.end();
       await Promise.all([
         deregistered,
-        Promise.race([Promise.all([shells, replies, closed, heldEnded]), deadline.promise]),
+        Promise.race([Promise.all([shells, replies, closed]), deadline.promise]),
         saved,
       ]);
     } finally {

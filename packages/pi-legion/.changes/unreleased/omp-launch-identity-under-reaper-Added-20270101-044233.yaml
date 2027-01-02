@@ -1,0 +1,9 @@
+kind: Added
+body: >-
+  The agent preload also makes a process not dumpable when the launch marker, LEGION_LAUNCHED_AGENT,
+  names that process by its process ID and start tick, as it does for a direct child of the agent's
+  shim. It removes LEGION_LAUNCHED_AGENT, LEGION_LAUNCH_REPORT_FD and LEGION_LAUNCH_DATA_FD from the
+  environment it leaves.
+time: 2027-01-01T04:42:33Z
+custom:
+    Issue: omp-launch-identity-under-reaper

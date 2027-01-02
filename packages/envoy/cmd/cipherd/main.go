@@ -424,6 +424,7 @@ func main() {
 	var holdGate *hold.Gate
 	if projectAccess != nil {
 		exchangeConfig.Projects = projectAccess
+		exchangeConfig.Logins = projectaccess.NewLogins(clock.Real(), projectClient)
 		holdGate = hold.New(hold.Config{Access: projectClient, Log: slog.Default(), Metrics: registry})
 		exchangeConfig.Hold = holdGate
 		slog.Info("project access check", "state", "on", "url", redact.URL(cfg.ProjectAccessURL))

@@ -331,6 +331,7 @@ type owedLookAfterTaskDispatch struct {
 	launch  claim.TaskLaunch
 	proof   claim.TaskLaunchProof
 	session string
+	refusal error
 	reads   int
 }
 
@@ -343,7 +344,30 @@ func (d *owedLookAfterTaskDispatch) TaskLaunchEligible(_ context.Context, launch
 	if launch != d.launch || session != d.session || proof != d.proof {
 		return false, errors.New("the prior task eligibility read did not carry the exact launch")
 	}
-	return false, nil
+	return false, d.refusal
+}
+
+func TestClaimOwedHasNoAnswerWhileDispatchServesNoReadOfTheLaunch(t *testing.T) {
+	t.Parallel()
+	var authority *owedLookAfterTaskDispatch
+	h, _, tester, machine := mergedCloseBehindATestingTurn(t, func(options *Options) {
+		authority = &owedLookAfterTaskDispatch{taskRegistrationDispatch: options.Dispatch.(*taskRegistrationDispatch)}
+		options.Dispatch = authority
+	})
+	pending := machine.Claim().Pending
+	if pending == nil || pending.TaskLaunch == nil {
+		t.Fatalf("want the testing delivery of a task launch; held %+v", pending)
+	}
+	authority.launch, authority.proof, authority.session = *pending.TaskLaunch, pending.TaskLaunchProof, tester.session
+
+	authority.refusal = &dispatch.Error{Status: http.StatusNotFound, Code: "RUN_REPORT_NOT_FOUND", Message: "no such launch"}
+	tester.owesNothing(t)
+
+	authority.refusal = &dispatch.Error{Status: http.StatusNotFound, Code: "NO_ROUTE", Message: "no route for the launch"}
+	recorder := askOwed(h, OwedRequest{ClaimToken: tester.token, SessionID: tester.session, Secret: tester.secret})
+	if recorder.Code != http.StatusServiceUnavailable {
+		t.Fatalf("owed at a Dispatch without the read of a launch = %d %s, want 503", recorder.Code, recorder.Body)
+	}
 }
 
 func TestClaimOwedIsNoLookItsTesterHasNotTaken(t *testing.T) {

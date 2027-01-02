@@ -5,7 +5,6 @@ package store
 import (
 	"context"
 	"fmt"
-	"math"
 	"os"
 	"regexp"
 	"slices"
@@ -16,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
+	"github.com/sjawhar/envoy/internal/pgmigrate/pgmigratetest"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -44,13 +44,13 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		}
 	}
 
-	// A deployed database records every file that the newest baseline covers, so only the others are still to run.
-	pending := pgmigrate.PlanRun(allMigrations, nil, pgmigrate.Through(math.MaxInt)).Steps
+	var pending []pgmigrate.Migration
 	pendingSet := map[string]bool{}
-	pendingVersions := map[int]bool{}
-	for _, m := range pending {
-		pendingSet[strings.TrimSuffix(m.Name, ".up.sql")] = true
-		pendingVersions[m.Version] = true
+	for _, m := range allMigrations {
+		if m.Baseline == nil {
+			pending = append(pending, m)
+			pendingSet[strings.TrimSuffix(m.Name, ".up.sql")] = true
+		}
 	}
 
 	// wantAboveAccessRead is the exact locks above ACCESS SHARE that a migration takes on relations of
@@ -168,8 +168,8 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 	}
 
 	db := openEmptyTestStore(t)
-	if _, err := db.applyPending(ctx, allMigrations, func(version int) bool { return !pendingVersions[version] }); err != nil {
-		t.Fatalf("migrate through the baseline alone: %v", err)
+	if _, err := db.applyPending(ctx, allMigrations, pgmigratetest.Through(allMigrations, 0)); err != nil {
+		t.Fatalf("migrate through the baseline that covers no other file of the set: %v", err)
 	}
 
 	existingRelations := map[string]bool{}
@@ -233,7 +233,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		t.Fatal(err)
 	}
 	defer func() { _ = control.Rollback(context.WithoutCancel(ctx)) }()
-	if _, err := control.Exec(ctx, "alter table public.comments add column lock_control text; select from public.messages limit 0", pgx.QueryExecModeSimpleProtocol); err != nil {
+	if _, err := control.Exec(ctx, "alter table public.comments add column lock_control text; select from public.asks limit 0", pgx.QueryExecModeSimpleProtocol); err != nil {
 		t.Fatal(err)
 	}
 	runnerConn, err := pgx.ConnectConfig(ctx, db.Pool.Config().ConnConfig)
@@ -281,7 +281,7 @@ func TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation(t *testin
 		t.Fatal(err)
 	}
 	if got := heldRelationLockErrors(controlLocks, existingRelations, nil, heldRelations); !slices.Equal(got, []string{"comments"}) {
-		t.Fatalf("a transaction that alters comments and reads messages violates the rule on %v, want [comments]; its locks: %v", got, controlLocks)
+		t.Fatalf("a transaction that alters comments and reads asks violates the rule on %v, want [comments]; its locks: %v", got, controlLocks)
 	}
 	if err := control.Rollback(ctx); err != nil {
 		t.Fatal(err)

@@ -95,7 +95,7 @@ func (s *Server) listCommentThreadFollowers(w http.ResponseWriter, r *http.Reque
 	}
 	if askID != "" {
 		core.WriteError(w, r, apicode.AskThread, fmt.Sprintf(
-			"comment %s is in the thread of ask %s, whose followers the ask's own route lists: GET /api/v1/asks/%s/followers",
+			"comment %s is in the thread of ask %s, whose followers the ask's own route lists: GET /api/v2/asks/%s?include=thread",
 			id, askID, askID))
 		return
 	}

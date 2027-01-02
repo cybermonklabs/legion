@@ -166,7 +166,7 @@ func send(t *testing.T, handler http.Handler, method, target string, body any, a
 
 func documentToken(t *testing.T, handler http.Handler, document string) string {
 	t.Helper()
-	response := send(t, handler, http.MethodGet, "/api/v1/artifacts/"+document+"/text", nil, false)
+	response := send(t, handler, http.MethodGet, "/api/v2/artifacts/"+document+"?include=text", nil, false)
 	var read struct {
 		Token string `json:"token"`
 	}

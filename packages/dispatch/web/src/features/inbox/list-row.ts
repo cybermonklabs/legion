@@ -111,7 +111,7 @@ export function rowIssueKey(row: InboxListRow): string | undefined {
 }
 
 export function rowLabels(row: InboxListRow): readonly string[] | undefined {
-  if (row.kind === "answered") return undefined;
+  if (row.kind === "answered") return rowLabelsOf(row.answered.entries[0]);
   return rowLabelsOf(row.kind === "ask" ? row.ask : row.thread);
 }
 

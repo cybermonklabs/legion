@@ -134,7 +134,6 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 		Volatile:  []apitest.VolatileMember{{Path: "as_of", Reason: apitest.ReadTime}, {Path: "asks.*.age_seconds", Reason: "each ask's age, counted to the moment of the read"}},
 	},
 	"GET /api/v1/asks/{id}":                  {Target: "/api/v1/asks/$ask", Statement: apitest.StatementOf(`\bfrom\s+ask_followers\s+f\s+where\s+f\.ask_id\s*=\s*any\b`)},
-	"GET /api/v1/asks/{id}/followers":        {Target: "/api/v1/asks/$followedAsk/followers", Statement: apitest.StatementOf(`\bfrom\s+ask_followers\s+f\s+where\s+f\.ask_id\s*=\s*any\b`)},
 	"GET /api/v1/issues/{key}/comments":      {Target: "/api/v1/issues/$issue/comments", Statement: apitest.StatementOf(`\bfrom\s+comment_watermarks\b`)},
 	"GET /api/v1/comments/{id}":              {Target: "/api/v1/comments/$comment", Statement: apitest.CommentMentionsAtCutRead},
 	"GET /api/v1/comments/{id}/blocks":       {Target: "/api/v1/comments/$comment/blocks", Statement: apitest.StatementOf(`\bleft\s+join\s+comment_block_state\b`)},

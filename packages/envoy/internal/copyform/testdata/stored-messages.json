@@ -246,10 +246,7 @@
         "mention_dedupe_keys": {},
         "origin_subject": "notifications.dispatch.agent.ACME.ses_a",
         "origin_project": "ACME",
-        "protected_projects": [
-          "HIDE",
-          "PRIV"
-        ],
+        "protected_projects": ["HIDE", "PRIV"],
         "body": "{\"event_id\":\"evt-1\",\"source\":\"dispatch\",\"source_event_id\":\"src-1\",\"topic\":\"notifications.dispatch.agent.ACME.ses_a\",\"dedupe_key\":\"dedupe-1\",\"issued_at\":1798387190000,\"payload_summary\":\"a summary\",\"payload\":\"{\\\"type\\\":\\\"issue.updated\\\",\\\"issue_key\\\":\\\"ACME-1\\\",\\\"project\\\":\\\"ACME\\\",\\\"actor\\\":{\\\"kind\\\":\\\"user\\\",\\\"id\\\":\\\"alice\\\"},\\\"payload\\\":{\\\"title\\\":\\\"Visible title\\\"}}\",\"trace_id\":\"trace-1\"}"
       }
     },

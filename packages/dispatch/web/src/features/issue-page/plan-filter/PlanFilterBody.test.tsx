@@ -60,14 +60,17 @@ import { blockNodeId } from "../statement-rules";
 import { treeContext } from "../target-naming";
 import {
   childIssue,
+  outsideWrite,
   pullRequest,
   timelineDocument,
   timelineRead,
   timelineRun,
   timelineTask,
 } from "../timeline/timeline-fixture";
+import { OUTSIDE_WORDS } from "../timeline/timeline-outside";
 import { TIMELINE_WORDS } from "../timeline/timeline-words";
 import { NO_FAILED_READS } from "../tree-read-state";
+import { useIssueKeymap } from "../useIssueKeymap";
 import { axisFor, axisTicksFor } from "./GanttChart";
 import { type GanttTick, wallClock } from "./gantt-time";
 import { PlanFilterBody, type PlanRead, type PlanReads } from "./PlanFilterBody";
@@ -211,6 +214,11 @@ function IssueScope(): ReactNode {
   return null;
 }
 
+function IssueKeys(): ReactNode {
+  useIssueKeymap(KEY);
+  return null;
+}
+
 function Place(): ReactNode {
   const { hash, pathname } = useLocation();
   const focused = useFocusedNode();
@@ -252,6 +260,7 @@ function renderBody(
     addressActs,
     client: given,
     container,
+    keys = false,
     milestones = [],
     plan,
     published,
@@ -266,6 +275,7 @@ function renderBody(
     addressActs?: RefObject<AbortController | undefined>;
     client?: QueryClient;
     container?: HTMLElement;
+    keys?: boolean;
     milestones?: readonly MilestoneRead[] | null;
     plan?: readonly TreeNode[];
     published?: PublishedReferences;
@@ -318,6 +328,7 @@ function renderBody(
             <MarginProvider>
               <FocusedNodeProvider>
                 <IssueScope />
+                {keys ? <IssueKeys /> : null}
                 <Place />
                 <Publisher published={names} />
                 <ViewStage {...(addressActs === undefined ? {} : { acts: addressActs })}>
@@ -611,6 +622,59 @@ test("a plan task's row puts its task in Details by a key or a press, Enter shut
     expect(facts()[0]).toBe("");
     await user.click(row("t1"));
     expect([focusedTimelineRow(), ...facts()]).toEqual(["t1", D("t1"), start]);
+  } finally {
+    view.unmount();
+  }
+});
+
+test("each row of the Plan chart carries the marks the page's row readers use, so t then p lands on the chart's first row, a milestone too, and a plan task's row names its node", async () => {
+  setViewport(1440);
+  const user = userEvent.setup();
+  const part: Partial<MilestoneRead> = {
+    done_at: null,
+    due_date: null,
+    due_date_by: null,
+    due_date_set_at: null,
+    id: "m1",
+    missing_tasks: [],
+    name: "First part",
+    order: 0,
+    tasks: ["t2"],
+    updated_at: "2026-11-24T12:00:00.000Z",
+    updated_by: { id: "architect", kind: "session" },
+  };
+  const view = renderBody(issue([task("t1"), task("t2", { needs: ["t1"] })]), {
+    keys: true,
+    milestones: [part as MilestoneRead],
+    timeline: timelineRead([
+      timelineTask("t1"),
+      timelineTask("t2", { needs: ["t1"] }),
+      timelineTask("x", { estimate_minutes: null, in_plan: false, label: "Other work" }),
+    ]),
+    written: ["t1", "t2"],
+  });
+  try {
+    const marks = (key: string) => {
+      const row = view.container.querySelector(`[data-timeline-task="${key}"]`);
+      return [
+        row?.hasAttribute("data-node-row"),
+        row?.getAttribute("data-node-id"),
+        row?.getAttribute("data-node-type"),
+      ];
+    };
+    await waitFor(() => expect(marks("t1")).toEqual([true, D("t1"), "plan_task"]));
+    expect(marks("x")).toEqual([true, "x", null]);
+    const first = timelineRows(view.container)[0] ?? "";
+    expect(first).toStartWith("milestone:");
+    expect(marks(first)).toEqual([true, first, null]);
+    await user.keyboard("tp");
+    await waitFor(() => expect(focusedTimelineRow()).toBe(first));
+    await user.keyboard("{ArrowDown}");
+    await waitFor(() => expect(focusedTimelineRow()).not.toBe(first));
+    const moved = focusedTimelineRow() ?? "";
+    expect(document.activeElement?.getAttribute("data-node-id")).toBe(
+      view.container.querySelector(`[data-timeline-task="${moved}"]`)?.getAttribute("data-node-id")
+    );
   } finally {
     view.unmount();
   }
@@ -2172,6 +2236,51 @@ test("an issue with no plan task draws the empty line, and under it the timeline
     );
   } finally {
     view.unmount();
+    names.mockRestore();
+  }
+});
+
+test("an issue that only agents outside Legion wrote on draws the empty line, and under it their rows", async () => {
+  setViewport(1440);
+  const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);
+  const names = spyNames();
+  const view = renderSlot(
+    slotClient({
+      planBlocks: [],
+      steps: null,
+      timeline: timelineRead([], { outside_writes: [outsideWrite("s-out", -5, -3, 4)] }),
+    }),
+    issueRead()
+  );
+  try {
+    await waitFor(() => expect(timelineRows(view.container)).toEqual(["+outside s-out"]));
+    expect(view.container.textContent).toContain(EMPTY_STATE_LINES.plan);
+    expect(view.container.querySelectorAll("[data-plan-switch]")).toHaveLength(0);
+  } finally {
+    view.unmount();
+    listSteps.mockRestore();
+    names.mockRestore();
+  }
+});
+
+test("an issue whose outside writes could not be read says so under the empty line", async () => {
+  setViewport(1440);
+  const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);
+  const names = spyNames();
+  const view = renderSlot(
+    slotClient({
+      planBlocks: [],
+      steps: null,
+      timeline: timelineRead([], { omitted_outside_writes: null, outside_writes: null }),
+    }),
+    issueRead()
+  );
+  try {
+    await waitFor(() => expect(view.container.textContent).toContain(OUTSIDE_WORDS.unread));
+    expect(view.container.textContent).toContain(EMPTY_STATE_LINES.plan);
+  } finally {
+    view.unmount();
+    listSteps.mockRestore();
     names.mockRestore();
   }
 });
