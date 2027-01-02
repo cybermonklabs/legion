@@ -55,7 +55,8 @@ Delete nothing then.
 
 **When both are lost and the other seven stand,** delete none of the seven, because they hold good leases and unread mail.
 The one exception is in step 2.
-On two sets of servers that is the loss of both on today's servers while the new ones stand:
+On two sets of servers that is the loss of both on today's servers while the new ones stand.
+Start no listener again and roll none out until step 3 is done: a listener that starts before then finds a hub without a role service, and serves every role itself.
 
 1. Make the two again with a login of your deployment that may, in the form that [Connections and stores](../../cmd/role-service/README.md#connections-and-stores) lists.
 
@@ -2876,7 +2877,9 @@ At either step the account that holds `ENVOY_MAILBOXES` exports the live names o
 `ROLE`, the account of the role service's storage identity and of the tool that moves role groups, has no JetStream: each entry of `natsgrant.RoleStorage` and `natsgrant.RoleMove` that a store answers is a same-name service import from the account that holds the store, and the watch on the leases delivers through the one inbox prefix that the leases' account exports to it.
 Of the two, `role-move` alone may write the cutoffs of a move in the notification stream (`notifications.envoy.kept.cutoff.>`).
 An answer of the server that `role-storage` aims at such a subject returns through a service import, and the server does not store such an answer; `TestEachImportCarriesOnlyItsDeclaredOperation` holds that at both steps with another subject of the same stream.
-The shared account is accepted, because `role-storage` belongs to the role service, no agent can read its key, and it can purge the role mail already.
+`role-move` could do the same with the two purges that `ROLE` imports for `role-storage`: it names one as the address of an answer of the server, and that purge empties `KV_envoy_role_leases` or `KV_envoy_role_succession`.
+The shared account is accepted for both.
+`role-storage` belongs to the role service, and `role-move` to the tool with which an operator moves role groups; no agent can read either key, and each of the two can purge the role mail already.
 Nothing crosses from `ROLE` to the live subject of a session: the role service's other login, `role-service` in `CLIENTS`, tells a session that mail waits.
 Its stores `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3` move into `MAILBOXES` at the containment cut, and `KV_envoy_role_groups`, `KV_envoy_role_groups_copy` and `KV_envoy_role_outcomes` into `STORE`.
 At that cut `CLIENTS` imports of the role service's stores only the requests that a listener's entry allows (`natsgrant.RoleListener`): the info and the stored-message get of `KV_envoy_role_groups` and `KV_envoy_role_groups_copy`, and the info of `KV_envoy_role_leases`, `KV_envoy_role_succession`, `KV_envoy_role_outcomes` and each of `ENVOY_ROLE_MAILBOXES_0` to `ENVOY_ROLE_MAILBOXES_3`.
