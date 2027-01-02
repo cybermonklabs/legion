@@ -762,8 +762,7 @@ func (t *taskwayRuns) owesTurnEnd(token claim.Token, generation uint64) bool {
 	if t == nil {
 		return false
 	}
-	agents, _, _ := t.held()
-	return agents != nil && agents.OwesTurnEnd(token, generation)
+	return false
 }
 
 // startedTask is the task launch that the agent of a run had at the end of its last turn.
