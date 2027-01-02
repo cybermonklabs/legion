@@ -14,6 +14,7 @@ lock table refs_grammar_owed in share mode;
 
 do $$
 declare
+  v_unfinished text[] := array(select kind from refs_one_source_seed_cursor where done_at is null);
   v_waiting bigint;
   v_copied bigint;
   v_unseeded bigint;
@@ -49,6 +50,10 @@ begin
   -- names. Nothing seeds that queue from now on, so each text of a kind the seed did not finish is owed. A
   -- message is read as the comment with its id: the comments that stand are owed here, and a message whose
   -- comment the copy of the posts has not made yet hands its own row over when it is made.
+  --
+  -- v_unfinished is read before the copy above. The last batch of a kind adds its rows and ends the kind in one
+  -- transaction: where it commits before the copy, the copy takes its rows, and where it commits later, the kind
+  -- is in v_unfinished.
   insert into refs_forms_owed (kind, id)
   select text.kind, text.id from (
     select 'ask' as seeded, 'ask' as kind, id from asks
@@ -62,7 +67,7 @@ begin
     select 'artifact', 'artifact', a.id from artifacts a
     where exists (select from artifact_versions v where v.artifact_id = a.id and v.markdown is not null)
   ) text
-  where text.seeded = any (array(select seed.kind from refs_one_source_seed_cursor seed where seed.done_at is null))
+  where text.seeded = any (v_unfinished)
   on conflict do nothing;
   get diagnostics v_unseeded = row_count;
 

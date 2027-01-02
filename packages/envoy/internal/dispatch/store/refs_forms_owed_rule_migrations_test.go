@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	beforeTheRefsFormsRule        = 20270101049999
+	beforeTheRefsFormsRule        = 20270101045899
 	refsScopesOweBothQueues       = 20270101050001
 	refsFormsOwedTakesWaitingRows = 20270101050002
 )
@@ -160,6 +160,31 @@ func TestTheFormsQueueTakesEachTextOfAKindTheSeedDidNotFinish(t *testing.T) {
 	assertOwedIn(t, database, "refs_forms_owed",
 		owedSource{"artifact", fixture.document}, owedSource{"ask", fixture.ask}, owedSource{"message", fixture.message},
 		fixture.twin(), fixture.directTwin())
+}
+
+func TestTheFormsQueueTakesTheLastBatchOfASeedThatEndsDuringTheCopy(t *testing.T) {
+	t.Parallel()
+	database := openMigratedTestStore(t, refsScopesOweBothQueues)
+	seedCoreWithADefaultAssignee(t, database)
+	fixture := writeOwedTexts(t, database)
+	for _, statement := range append(deleteEach(queuesNoBuildDrains),
+		`delete from refs_forms_owed`,
+		`update refs_one_source_seed_cursor set done_at = now() where kind <> 'artifact'`,
+		`create function end_the_seed() returns trigger language plpgsql as $$
+		begin
+			insert into refs_one_source_seed_owed (kind, id) select 'artifact', id from artifacts on conflict do nothing;
+			update refs_one_source_seed_cursor set done_at = now() where kind = 'artifact';
+			return null;
+		end;
+		$$`,
+		`create trigger end_the_seed before insert on refs_forms_owed for each statement execute function end_the_seed()`,
+	) {
+		execFixture(t, t.Context(), database, "end the seed once the copy has read the queues", statement)
+	}
+
+	migrateThrough(t, database, refsFormsOwedTakesWaitingRows)
+
+	assertOwedIn(t, database, "refs_forms_owed", owedSource{"artifact", fixture.document})
 }
 
 func deleteEach(tables []string) []string {
