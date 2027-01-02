@@ -21,19 +21,21 @@ CLAUDE = 'packages/claude-envoy/'
 SHARED = 'packages/pi-shared/src/'
 PI = 'packages/pi-legion/'
 CONTRACTS = 'packages/contracts/'
-PLUGINS = (PI, 'packages/pi-shared/', 'packages/pi-envoy/', CLAUDE)
-EVERYWHERE = ('',)
+EVERYWHERE = re.compile('')
+SCRIPTS = re.compile(r'(packages|plugins)/.*\.[cm]?[jt]sx?$')
 LEFT_OUT = {says: re.compile(rule) for says, rule in {
     'changelogs': r'(^|/)CHANGELOG\.md$', 'change notes': r'/\.changes/', 'database migrations': r'/store/migrations/',
     'plans, research and pages on rollbacks': r'^docs/(plans|superpowers|research|rollbacks)/',
     'this script and its page': r'^scripts/e2e/(docs/)?old-way-gone\.(py|md)$'}.items()}
 TESTS = re.compile(r'_test\.go$|\.test\.ts$|(^|/)(testdata|fixtures|tests|\w*test)/')
 PROGRAM = 'opt/legion/bin/legion'
+DEBIAN = 'etc/debian_version'
 ROUTE = re.compile(r'"(GET|HEAD|POST|PUT|PATCH|DELETE|OPTIONS) ([^"\n]*)"(?:\s*\+\s*([\w.]+))?')
 CONSTANT = re.compile(r'^\s*(?:const )?(\w+)\s+= "(/[^"]*)"', re.M)
 TABLE = re.compile(r'\[\]route\{\n(.*?)^\t\}', re.M | re.S)
 SERVED = re.compile(r'\b(?:mux\.Handle|\w+\.HandleFunc)\(([^,\n]+),')
 CALL = re.compile(r'["`](/legion/v1/[^"`?$]+)')
+NO_ROUTE = '"/", s.noRoute}'
 STATE = 'GET /legion/v1/state'
 KEPT = {STATE, 'GET /legion/v1/issues/{key}/record', 'GET /healthz', 'GET /readyz', 'GET /stream', *(f'POST /legion/v1/{path}' for path in (
     'claims/register', 'grants', 'controller/secret', 'controller/github-credential', 'controller/notice', 'claims/fresh-session', 'claims/compact',
@@ -61,7 +63,7 @@ ROWS = (
                    'arm-prompt-exposure', 'capability-report', 'claim-session', 'first-reflection', 'goal-context-hook',
                    'stall-evidence', 'turn-outcome', 'vendor-base-trial', 'workspace-recreated')), PI + 'agents/'),
      'pi': True,
-     'words': {'"phase-worker"': PLUGINS, **{f'"{name}"': PLUGINS for name in (
+     'words': {'"phase-worker"': SCRIPTS, **{f'"{name}"': SCRIPTS for name in (
          'handoff_complete', 'sign_off', 'declare_wait', 'register_plan', 'take_task', 'request_backward_move', 'report_defect', 'withdraw_defect',
          'close_root', 'ready_for_update')}},
      'image': ('opt/legion/pi-legion/', 'opt/legion/claude-envoy/legion/')},
@@ -72,7 +74,7 @@ ROWS = (
      'words': {word: EVERYWHERE for word in ('stale_plugin', 'LegionOwedRequest', 'LegionTurnOutcomeRequest', 'LegionClaimTaskRequest')}},
     {'row': 'api', 'says': "The daemon's HTTP API for agents", 'estimate': 7923, 'counts': rf'{API}(?!contract_|contracts\.|shaping\.|version\.)\w+\.go',
      'files': tuple(f'{API}{name}.go' for name in ('claim_task', 'handoff', 'owed', 'wait')),
-     'words': {') claimGrant(': (API,), 'claim.RegisterResponse{': (API,)}, 'routes': ('plans/register', 'tasks/take', 'roots/close')},
+     'words': {') claimGrant(': re.compile(API), 'claim.RegisterResponse{': re.compile(API)}, 'routes': ('plans/register', 'tasks/take', 'roots/close')},
     {'row': 'bridges', 'says': 'The protocol bridges for Claude Code and Codex', 'estimate': 4173,
      'counts': rf'{INTERNAL}(claude|codex)bridge/|{DAEMON}cmd/legion/(claude|codex)_bridge\w*\.go',
      'files': (INTERNAL + 'claudebridge/', INTERNAL + 'codexbridge/'),
@@ -85,7 +87,7 @@ ROWS = (
                *(f'{INTERNAL}shimwire/{name}.go' for name in ('chunks', 'dedupe', 'totals')),
                *(f'{INTERNAL}stream/{name}.go' for name in ('conn', 'events', 'unpushed'))),
      'words': {**{word: EVERYWHERE for word in ('prompt_failure_limit', 'prompt_retire_limit', 'worker-shim')},
-               **{word: (INTERNAL,) for word in ('TypeHello2', 'TypeNegotiateProtocol', 'func (PromptResult) FrameType()')}},
+               **{word: re.compile(INTERNAL) for word in ('TypeHello2', 'TypeNegotiateProtocol', 'func (PromptResult) FrameType()')}},
      'commands': ('worker-shim',), 'bytes': ('internal/shim.',)},
     {'row': 'setting', 'says': 'The setting acp_roles', 'estimate': None, 'counts': rf'{INTERNAL}config/acproles\.go',
      'files': (INTERNAL + 'config/acproles.go',), 'words': {'acp_roles': EVERYWHERE, 'ACPRoles': EVERYWHERE}, 'bytes': ('acp_roles',)},
@@ -153,7 +155,7 @@ def routes_of(tree):
         entries = [line.strip() for table in TABLE.findall(text) for line in table.split('\n') if line.strip().startswith('{')]
         entries = [entry[1:] for entry in entries] + [first for first in SERVED.findall(text) if first != 'route.pattern']
         for entry in entries:
-            if not ROUTE.match(entry):
+            if not ROUTE.match(entry) and not entry.startswith(NO_ROUTE):
                 raise Unread(f'the search cannot read the route {entry[:80]} in {path}')
         for verb, start, name in ROUTE.findall(text):
             rest = constants.get(name if '.' in name else f"{path.split('/')[-2]}.{name}") if name else ''
@@ -168,9 +170,9 @@ def routes_of(tree):
 def operations_of(tree):
     """Each operation that the tool legion of pi-legion has. A list that cannot be read is an error."""
     text = tree.get(PI + 'src/tools.ts')
-    if text is None:
+    if text is None and not any(PI_FILES.match(path) for path in tree):
         return []
-    names = [name for body in OPERATIONS.findall(text) for name in re.findall(r'"([a-z0-9_]+)"', body)]
+    names = [name for body in OPERATIONS.findall(text or '') for name in re.findall(r'"([a-z0-9_]+)"', body)]
     if 'read_state' not in names:
         raise Unread(f'the search finds no operation read_state in {PI}src/tools.ts, so it does not see the operations')
     return sorted({*names})
@@ -216,6 +218,8 @@ def read_image(source):
         raise Unread(f'the image {source} is cut off: its archive has no end')
     if program is None:
         raise Unread(f'the image {source} has no {PROGRAM}')
+    if DEBIAN not in files:
+        raise Unread(f'{source} is not the worker image, which has {DEBIAN}: the distribution image has the same program')
     found, commit = search_image({'name': source, 'files': files, 'program': program})
     return {'name': source, 'commit': commit, 'found': found}
 
@@ -242,7 +246,7 @@ def search_tree(tree):
     for row in ROWS:
         names = found[row['row']] = {name: [path for path in tree if path.startswith(name)] for name in row['files']}
         for word, where in row['words'].items():
-            names[f'the word {word}'] = [f'{path}:{number}' for path, text in tree.items() if text and path.startswith(where) and word in text
+            names[f'the word {word}'] = [f'{path}:{number}' for path, text in tree.items() if text and word in text and where.match(path)
                                          for number, line in enumerate(text.split('\n'), 1) if word in line]
         if 'pi' in row:
             names['files of pi-legion that nothing needs now'] = [path for path in tree if PI_FILES.match(path) and not TESTS.search(path)
@@ -252,8 +256,8 @@ def search_tree(tree):
             routes = routes_of(tree)
             names['routes of the daemon for an agent'] = [route for route in routes if agents_only(route)]
             names |= {f'the route {name}': [route for route in routes if route.endswith(f' /legion/v1/{name}')] for name in row['routes']}
-            names['calls of these routes in the plugins'] = sorted({
-                f'{path}: {call}' for path, text in tree.items() if text and path.startswith(PLUGINS) and not TESTS.search(path)
+            names['calls of these routes outside the daemon'] = sorted({
+                f'{path}: {call}' for path, text in tree.items() if text and SCRIPTS.match(path) and not TESTS.search(path)
                 for call in CALL.findall(text) if not called(call)})
     return found
 
@@ -345,6 +349,7 @@ def check(repository, control, control_image, revision, image, record):
         for says, read in (('the control', result['control']), ('the judged commit', result['now'])):
             if read:
                 print(f"Searched in {says} {read['commit'][:12]}: {read['files_read']} files, of the root and of {', '.join(read['folders'])}. "
+                      f"The image: {read['image'] or 'none'}, built from {read['image_commit'] or 'no commit that it names'}. "
                       f"Left out: {', '.join(f'{why} {count}' for why, count in read['left_out'].items())}.")
         print('', *table(result['control'], result['now']), sep='\n')
     except (Unread, OSError, subprocess.TimeoutExpired) as error:
@@ -362,24 +367,25 @@ case $1 in version) echo "legion v1 commit {commit}" ;; {known}) echo "usage: le
 
 def old_tree():
     """A small tree with each name of each row once."""
-    tree = {API + 'server.go': f'\t\t{{"{STATE}", s.state}},\n\t\t{{"POST /legion/v1/claims/ready", s.ready}},\n\t\t{{"POST " + takePath, s.take}},\n'
-                              '\t\t{"POST /legion/v1/plans/register", s.plan},\n\t\t{"POST /legion/v1/roots/close", s.close},\n',
+    tree = {API + 'server.go': f'\treturn []route{{\n\t\t{{"{STATE}", s.state}},\n\t\t{{"POST /legion/v1/claims/ready", s.ready}},\n\t\t{{"POST " + takePath, s.take}},\n'
+                              '\t\t{"POST /legion/v1/plans/register", s.plan},\n\t\t{"POST /legion/v1/roots/close", s.close},\n\n\t\t{"/", s.noRoute},\n\t}\n',
             API + 'take.go': 'const takePath = "/legion/v1/tasks/take"\n', PI + 'src/controller-session.ts': 'call("/legion/v1/grants")\n',
             PI + 'src/tools.ts': 'const OPERATIONS = {\n  architect: ["escalate"],\n  controller: ["read_state"],\n};\n',
-            SHARED + 'client.ts': 'call("/legion/v1/claims/ready")\n'}
+            'packages/envoy-client/src/client.ts': 'call("/legion/v1/claims/ready")\n'}
     for row in ROWS:
         for name in row['files']:
             tree[name + 'one.go' if name.endswith(('/', '_')) else name] = 'one line\n'
         for word, where in row['words'].items():
-            path = f"{where[0] or 'deploy/'}words-{len(tree)}.txt"
+            path = next(folder + name for folder in ('deploy/', 'packages/envoy-client/src/', API)
+                        for name in (f'words-{len(tree)}.ts', f'words-{len(tree)}.go') if where.match(folder + name))
             tree[path] = f'{word}\n'
     return tree
 
 
-def write_image(path, files, known, words, commit):
+def write_image(path, files, known, words, commit, base=(DEBIAN,)):
     program = PROGRAM_TEXT.format(commit=commit, known='|'.join(known or ()) or 'none').encode() + ''.join(f'# {word}\n' for word in words).encode()
     with tarfile.open(path, 'w') as image:
-        for name, body in {**{name: b'' for name in files}, **({PROGRAM: program} if known is not None else {})}.items():
+        for name, body in {**{name: b'' for name in files}, **({PROGRAM: program} if known is not None else {}), **{name: b'' for name in base}}.items():
             entry = tarfile.TarInfo(name)
             entry.size, entry.mode = len(body), 0o755
             image.addfile(entry, io.BytesIO(body))
@@ -393,7 +399,7 @@ def self_test():
     commands = [command for row in ROWS for command in row.get('commands', ())]
     words = [text for row in ROWS for text in row.get('bytes', ())]
     old = old_tree()
-    clean = {API + 'server.go': f'\t\t{{"{STATE}", s.state}},\n\t\t{{"POST " + retryPath, s.retry}},\n\t\t{{"POST {OPERATOR}claims", s.spawn}},\n',
+    clean = {API + 'server.go': f'\treturn []route{{\n\t\t{{"{STATE}", s.state}},\n\t\t{{"POST " + retryPath, s.retry}},\n\t\t{{"POST {OPERATOR}claims", s.spawn}},\n\t\t{{"/", s.noRoute}},\n\t}}\n',
              API + 'retry.go': 'const retryPath = "/legion/v1/issues/retry"\n',
              PI + 'src/controller-session.ts': 'call("/legion/v1/grants")\ncall(`/legion/v1/issues/${key}`)\n',
              PI + 'src/tools.ts': 'const OPERATIONS = ["read_state", "pause"] as const;\nconst OTHER = ["escalate"];\n',
@@ -457,6 +463,8 @@ def self_test():
         whole('no image of the control', 'UNKNOWN', 'no image of the control', before, None, after, clean_image)
         whole('a commit that is not there', 'UNKNOWN', 'rev-parse', before, old_image, 'f' * 40, clean_image)
         whole('a tree without the daemon', 'UNKNOWN', 'does not see the routes', before, old_image, commit({'README.md': 'nothing\n'}), clean_image)
+        whole('the distribution image', 'UNKNOWN', 'is not the worker image', before, old_image, after,
+              write_image(scratch / 'distribution.tar', (), (), (), after, ()))
         whole('an image without the program', 'UNKNOWN', PROGRAM, before, old_image, after, image(files, None))
         whole('a program that knows every command', 'UNKNOWN', 'does not know', before, old_image, after, image((), ('*',)))
 
@@ -485,12 +493,15 @@ def self_test():
             PI + 'src/tools.ts': old[PI + 'src/tools.ts']}, both[1])))
         expect('the control lacks an operation of an agent', 'UNKNOWN', '"operations of the tool legion', judge(reading_of('4' * 40, old | {
             PI + 'src/tools.ts': clean[PI + 'src/tools.ts']}, both[0]), now))
-        routes, named = clean[API + 'server.go'], next(row['routes'] for row in ROWS if 'routes' in row)
+        named = next(row['routes'] for row in ROWS if 'routes' in row)
+
+        def serving(line):
+            return {API + 'server.go': clean[API + 'server.go'].replace('\t\t{"/"', f'\t\t{{{line}}},\n\t\t{{"/"')}
+
         for name in ('claims/new', *named):
-            expect(f'the route {name} is left', 'FAIL', name, judge(control, reading_of('1' * 40, clean | {
-                API + 'server.go': routes + f'\t\t{{"POST /legion/v1/{name}", s.left}},\n'}, both[1])))
-        expect('a route that a constant names is left', 'FAIL', 'tasks/take', judge(control, reading_of('1' * 40, clean | {
-            API + 'server.go': routes + '\t\t{"POST " + takePath, s.take},\n', API + 'take.go': old[API + 'take.go']}, both[1])))
+            expect(f'the route {name} is left', 'FAIL', name, judge(control, reading_of('1' * 40, clean | serving(f'"POST /legion/v1/{name}", s.left'), both[1])))
+        expect('a route that a constant names is left', 'FAIL', 'tasks/take', judge(control, reading_of('1' * 40, clean | serving('"POST " + takePath, s.take') | {
+            API + 'take.go': old[API + 'take.go']}, both[1])))
         for says, files_of_the_server in {
                 'a route outside the table': {API + 'other.go': '\tmux.Handle("GET "+stream.Path, s)\n', INTERNAL + 'stream/wss.go': '\tPath = "/agents"\n'},
                 'a route in a list': {API + 'other.go': '\troutes: []string{"POST /agents"},\n'}}.items():
@@ -498,16 +509,18 @@ def self_test():
         for says, line in {'a path that no constant holds': '"POST " + lostPath, s.lost', 'a pattern in a variable': 'lostRoute, s.lost'}.items():
             tries += 1
             try:
-                routes_of(clean | {API + 'server.go': f'\treturn []route{{\n{routes}\t\t{{{line}}},\n\t}}\n'})
+                routes_of(clean | serving(line))
                 faults.append(f'{says} is read as if it were no route')
             except Unread:
                 pass
-        tries += 1
-        try:
-            operations_of({PI + 'src/tools.ts': 'const LIST = ["read_state"];\n'})
-            faults.append('a list of operations with another name is read as if it were empty')
-        except Unread:
-            pass
+        for says, files_of_the_plugin in {'a list of operations with another name': {PI + 'src/tools.ts': 'const LIST = ["read_state"];\n'},
+                                          'a tool in another file': {PI + 'src/more-tools.ts': 'const OPERATIONS = ["read_state"];\n'}}.items():
+            tries += 1
+            try:
+                operations_of(files_of_the_plugin)
+                faults.append(f'{says} is read as if it were empty')
+            except Unread:
+                pass
         for name in named:
             expect(f'the control lacks the route {name}', 'UNKNOWN', f'"the route {name}"', judge(reading_of('4' * 40, {
                 path: text.replace(f'/legion/v1/{name}', '/legion/v1/other') for path, text in old.items()}, both[0]), now))

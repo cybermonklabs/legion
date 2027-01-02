@@ -26,14 +26,17 @@ The script has one row for each part of Legion v1:
 - The setting `acp_roles`.
 
 Each row has names: files, words in files, files in the image, words in the image's program `legion`, and commands that this program must not know.
-A word counts in the whole tree, or in the folders that its row gives for it.
+A word counts in the whole tree, in all TypeScript and JavaScript of `packages/` and `plugins/`, or in one folder of the daemon, as its row says.
 Changelogs, change notes, database migrations, the plans and research under `docs/`, links, and the script with this page do not count.
 Each run prints how many files it read, in which folders, and how many it left out for each of these reasons.
 
 ## How to run it
 
 `old-way-gone.py --control <commit> --control-image <image> --rev <commit> --image <image> --record <file>` judges the commit `--rev` and the image `--image`.
-The control is a commit from before the first deletion, such as `a0aafce3ca9a`, and the worker image of a release from that time.
+The control is the parent of the commit that deletes the first part, and the worker image of the last release before it.
+Until something is deleted, any commit of main and the image of any release do.
+Each run prints from which commit each image was built.
+It refuses an image that is not the worker image, because the distribution image has the same program `legion`.
 An image is a reference such as `ghcr.io/cybermonklabs/legion-worker:<version>`, or a file that `crane export` wrote.
 The image of `--image` must be built from the commit `--rev`, which its program names in `legion version`.
 The clone must hold both commits with their files: `git fetch origin <commit>` gets one that is missing.
