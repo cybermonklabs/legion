@@ -909,7 +909,7 @@ func hiddenRowsReads(family hiddenRowsReaderFamily) []hiddenRowsRead {
 		return read
 	}
 	var reads []hiddenRowsRead
-	for _, route := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
+	for _, route := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results", searchListPath} {
 		since := hiddenRowsSince(route)
 		reads = append(reads,
 			baseSearch(route+", keywords_only", route+"?q="+query+"&keywords_only=true"+limit, hiddenRowsKeywords, hiddenRowsWide),
@@ -1510,7 +1510,7 @@ func requireSearchesHold(t *testing.T, w *hiddenTwinWorld, state string, matched
 	query := url.QueryEscape(hiddenTwinQuery)
 	meaning := url.QueryEscape(hiddenRowsMeaningQuery)
 	limit := fmt.Sprintf("&limit=%d", apisearch.SearchMaxLimitForTest)
-	for _, route := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results"} {
+	for _, route := range []string{"/api/v1/search", "/api/v1/search/results", "/api/v2/search-results", searchListPath} {
 		since := hiddenRowsSince(route)
 		for _, search := range []struct {
 			target string

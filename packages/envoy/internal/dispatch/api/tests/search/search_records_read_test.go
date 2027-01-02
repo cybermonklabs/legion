@@ -330,8 +330,8 @@ func TestTheSearchRecordsRouteKeepsWhatEachFilterNames(t *testing.T) {
 	}
 }
 
-// The sources that the table takes are those that the list's filter names: each address that searches, and the answer
-// runs. So no search is stored under a source that the list cannot find, and the list offers none that no row can hold.
+// For each of the eight values below, the table takes it as a source exactly where the list's filter takes it. So the
+// list finds a search of each address named here. A source outside these eight is not compared.
 func TestTheTableOfSearchRecordsTakesTheSourcesThatItsListNames(t *testing.T) {
 	t.Parallel()
 	handler, database, _, _ := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})

@@ -194,6 +194,23 @@ func miscTourSteps() []TourStep {
 			},
 		},
 		{
+			Method: http.MethodGet, Pattern: "/search", Status: http.StatusOK,
+			Setup: asAlice(url.Values{"q": {"toured issue"}}),
+		},
+		{
+			Method: http.MethodGet, Pattern: "/search", Name: "narrowed to two kinds", Status: http.StatusOK,
+			Setup: asAlice(url.Values{"q": {"toured issue"}, "kind": {"issue", "document"}}),
+		},
+		{
+			Method: http.MethodGet, Pattern: "/search", Name: "several projects within a window", Status: http.StatusOK,
+			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
+				from, to := window()
+				return TourRequest{Query: url.Values{
+					"q": {"toured issue"}, "project": {tour.Project(t), tour.Project(t)}, "from": {from}, "to": {to},
+				}, As: alice}
+			},
+		},
+		{
 			Method: http.MethodPost, Pattern: "/search-records/{id}/opened-hits", Status: http.StatusCreated,
 			Setup: func(t *testing.T, tour *RouteTour) TourRequest {
 				search, hit := tour.searchRecord(t)

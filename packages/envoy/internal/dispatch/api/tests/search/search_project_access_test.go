@@ -380,7 +380,7 @@ func TestNumericIssueKeysKeepExplicitPrecedenceAndProjectNarrowing(t *testing.T)
 		{"project filter keeps explicit positions", "q=zulu21&project=ZULU&number_project=BRAVO", "alice",
 			[]string{"ZULU-21"}, []string{"1.333333333"}},
 	}
-	for _, route := range []string{"/api/v1/search", "/api/v2/search-results"} {
+	for _, route := range []string{"/api/v1/search", "/api/v2/search-results", searchListPath} {
 		for _, test := range cases {
 			t.Run(route+"/"+test.name, func(t *testing.T) {
 				target := route + "?" + test.query + "&kind=issue&keywords_only=true"
@@ -390,7 +390,7 @@ func TestNumericIssueKeysKeepExplicitPrecedenceAndProjectNarrowing(t *testing.T)
 				}
 				var results []displaymodel.SearchResult
 				var total, reachable int
-				if route == "/api/v2/search-results" {
+				if strings.HasPrefix(route, "/api/v2/") {
 					page := apitest.DecodeBody[search.SearchResultsV2ForTest](t, response)
 					results, total, reachable = page.Items, page.Total, page.Reachable
 				} else {
@@ -420,7 +420,7 @@ func TestNumericIssueKeysKeepExplicitPrecedenceAndProjectNarrowing(t *testing.T)
 		comment := apitest.CreateThreadComment(t, handler, "ZULU-1", map[string]any{"body": "Manifest 47291 arrived."}, "alice")
 		testserver.AwaitBackgroundWrites(t, served)
 		apitest.DrainSearchItems(t, t.Context(), database)
-		for _, route := range []string{"/api/v1/search", "/api/v2/search-results"} {
+		for _, route := range []string{"/api/v1/search", "/api/v2/search-results", searchListPath} {
 			target := route + "?q=47291&keywords_only=true"
 			response := apitest.DispatchRequest(t, handler, http.MethodGet, target, nil, "bob")
 			if response.Code != http.StatusOK {
@@ -428,7 +428,7 @@ func TestNumericIssueKeysKeepExplicitPrecedenceAndProjectNarrowing(t *testing.T)
 			}
 			var results []displaymodel.SearchResult
 			var total, reachable int
-			if route == "/api/v2/search-results" {
+			if strings.HasPrefix(route, "/api/v2/") {
 				page := apitest.DecodeBody[search.SearchResultsV2ForTest](t, response)
 				results, total, reachable = page.Items, page.Total, page.Reachable
 			} else {
@@ -480,6 +480,13 @@ func vaultReads(t *testing.T, held, absent testserver.ProjectAccessFixture) []va
 		{name: "/api/v2/search-results within VAULT and a project of no item", target: "/api/v2/search-results?q=" + word + "&project=VAULT&project=NONE"},
 		{name: "/api/v2/search-results within VAULT and a project of no item, keywords only", target: "/api/v2/search-results?q=" + word + "&project=VAULT&project=NONE&keywords_only=true"},
 		{name: "/api/v2/search-results in a window of time", target: "/api/v2/search-results?q=" + word + "&from=2000-01-01T00:00:00Z&to=2100-01-01T00:00:00Z", public: true},
+		{name: "/api/v2/search the word", target: "/api/v2/search?q=" + word, everyVaultItem: true, public: true},
+		{name: "/api/v2/search the word, keywords only", target: "/api/v2/search?q=" + word + "&keywords_only=true", public: true},
+		{name: "/api/v2/search within VAULT", target: "/api/v2/search?q=" + word + "&project=VAULT"},
+		{name: "/api/v2/search within VAULT, a page of one", target: "/api/v2/search?q=" + word + "&project=VAULT&limit=1"},
+		{name: "/api/v2/search within OPEN and VAULT", target: "/api/v2/search?q=" + word + "&project=OPEN&project=VAULT", public: true},
+		{name: "/api/v2/search VAULT's issue key", target: "/api/v2/search?q=VAULT-1"},
+		{name: "/api/v2/search in a window of time", target: "/api/v2/search?q=" + word + "&from=2000-01-01T00:00:00Z&to=2100-01-01T00:00:00Z", public: true},
 	}
 	for index := range reads {
 		reads[index].absentTarget = reads[index].target
@@ -490,6 +497,8 @@ func vaultReads(t *testing.T, held, absent testserver.ProjectAccessFixture) []va
 		{name: "at the cut: /api/v1/search/results within VAULT", target: "/api/v1/search/results?q=" + word + "&project=VAULT"},
 		{name: "at the cut: /api/v1/search/results the word in triage", target: "/api/v1/search/results?q=" + word + "&status=triage", public: true},
 		{name: "at the cut: /api/v1/search/results VAULT's issue key", target: "/api/v1/search/results?q=VAULT-1"},
+		{name: "at the cut: /api/v2/search the word", target: "/api/v2/search?q=" + word, everyVaultItem: true, public: true},
+		{name: "at the cut: /api/v2/search within VAULT", target: "/api/v2/search?q=" + word + "&project=VAULT"},
 	}
 	for _, read := range past {
 		read.absentTarget = testserver.WithAsOf(t, read.target, absent.Cut)
@@ -570,7 +579,7 @@ func noSearchAnswersAnItemOfVault(t *testing.T, lists searchkit.SearchKeywordLis
 	t.Run("the reads of a restricted member of OPEN", func(t *testing.T) {
 		const carol = "carol@example.com"
 		testserver.SeedMember(t, held.Database, *api.ServerDepsForTest(held.Served), carol, "restricted", "OPEN")
-		for _, route := range []string{"/api/v1/search", "/api/v2/search-results"} {
+		for _, route := range []string{"/api/v1/search", "/api/v2/search-results", searchListPath} {
 			target := route + "?q=" + url.QueryEscape(apitest.ProjectAccessWord)
 			got := held.Search(t, target, carol)
 			requireAsNeverWritten(t, held, carol, target, "bob where VAULT was never written", got, absent.Search(t, target, "bob"))

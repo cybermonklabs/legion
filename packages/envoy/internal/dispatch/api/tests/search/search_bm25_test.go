@@ -144,14 +144,18 @@ func TestSearchRefusesAQueryPostgresCannotParse(t *testing.T) {
 			} else {
 				refused++
 			}
-			for _, path := range []string{"/api/v1/search", "/api/v2/search-results"} {
+			for _, path := range []string{"/api/v1/search", "/api/v2/search-results", searchListPath} {
 				response := apitest.SearchRequestOn(t, handler, path, url.Values{"q": {q}, "keywords_only": {"true"}}.Encode())
 				code, _ := testserver.RefusalOf(t, response)
+				refusal := "INVALID_QUERY"
+				if path == searchListPath {
+					refusal = "INVALID_INPUT"
+				}
 				switch {
 				case parseErr == nil && response.Code != http.StatusOK:
 					t.Errorf("GET %s q=%q, which Postgres parses, answered %d %s; want 200", path, q, response.Code, response.Body)
-				case parseErr != nil && (response.Code != http.StatusBadRequest || code != "INVALID_QUERY"):
-					t.Errorf("GET %s q=%q, which Postgres refuses (%v), answered %d %s; want 400 INVALID_QUERY", path, q, parseErr, response.Code, response.Body)
+				case parseErr != nil && (response.Code != http.StatusBadRequest || code != refusal):
+					t.Errorf("GET %s q=%q, which Postgres refuses (%v), answered %d %s; want 400 %s", path, q, parseErr, response.Code, response.Body, refusal)
 				}
 			}
 		}

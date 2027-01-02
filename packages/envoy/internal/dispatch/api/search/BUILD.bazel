@@ -13,6 +13,7 @@ go_library(
         "leased_fill.go",
         "meaning_vectors_fill.go",
         "meaning_vectors_indexes.go",
+        "operations.go",
         "read_classes.go",
         "related_routes.go",
         "related_terms.go",
@@ -53,6 +54,7 @@ go_library(
     visibility = ["//packages/envoy:__subpackages__"],
     deps = [
         "//packages/envoy/clock",
+        "//packages/envoy/dispatchops/search",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/accesslog",
@@ -69,6 +71,7 @@ go_library(
         "//packages/envoy/internal/dispatch/issues",
         "//packages/envoy/internal/dispatch/model",
         "//packages/envoy/internal/dispatch/platform/apiform",
+        "//packages/envoy/internal/dispatch/platform/keyset",
         "//packages/envoy/internal/dispatch/platform/routing",
         "//packages/envoy/internal/dispatch/platform/serverlog",
         "//packages/envoy/internal/dispatch/refs",

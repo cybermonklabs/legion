@@ -179,7 +179,7 @@ func answeredResults(t *testing.T, target string, response *httptest.ResponseRec
 		return nil, nil
 	}
 	var results []displaymodel.SearchResult
-	if strings.HasPrefix(target, searchorigin.V2SearchResults.String()) {
+	if strings.HasPrefix(target, "/api/v2/") {
 		results = apitest.DecodeBody[apisearch.SearchResultsV2ForTest](t, response).Items
 	} else {
 		results = apitest.DecodeBody[displaymodel.SearchResponse](t, response).Results
@@ -252,7 +252,7 @@ func renameMessages(t *testing.T, database *store.Store) {
 }
 
 var searchEntryPoints = map[string][]string{
-	"searchAnswer": {searchorigin.V1Search.String(), searchorigin.V1SearchResults.String(), searchorigin.V2SearchResults.String()},
+	"searchAnswer": {searchorigin.V1Search.String(), searchorigin.V1SearchResults.String(), searchorigin.V2SearchResults.String(), searchorigin.V2Search.String()},
 	"goingSearch":  {searchorigin.AnswererSource},
 }
 
@@ -281,6 +281,7 @@ func TestEverySearchEntryPointWritesOneRecord(t *testing.T) {
 		searchorigin.V1Search.String():        route(searchorigin.V1Search, "dispatch/1.4.0 (entry-v1-search)"),
 		searchorigin.V1SearchResults.String(): route(searchorigin.V1SearchResults, "pi-envoy/1.4.0 (entry-v1-search-results)"),
 		searchorigin.V2SearchResults.String(): route(searchorigin.V2SearchResults, "codex-envoy/1.4.0 (entry-v2-search-results)"),
+		searchorigin.V2Search.String():        route(searchorigin.V2Search, "dispatch/1.5.0 (entry-v2-search)"),
 		searchorigin.AnswererSource: func(t *testing.T) []testserver.StoredSearchRecord {
 			askAs(t, handler, "/api/v2/going-requests", "alice", asker, map[string]any{"words": question, "project": "ENTRY"})
 			api.ServerDetachedForTest(served).Wait()

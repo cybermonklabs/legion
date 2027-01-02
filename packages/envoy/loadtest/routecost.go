@@ -25,7 +25,7 @@ var routeCostRoutes = []string{
 	"GET /api/v2/issues/{key}/events",
 	"GET /api/v2/me/inbox",
 	"GET /api/v2/references?to=",
-	"GET /api/v2/search-results",
+	"GET /api/v2/search",
 	"GET /api/v2/issues/{key}/comments",
 	conditionalMethod + " /api/v2/issues/{key}/events",
 	conditionalMethod + " /api/v2/issues/{key}/comments",

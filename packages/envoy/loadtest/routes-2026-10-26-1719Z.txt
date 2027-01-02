@@ -57,6 +57,6 @@
 3 pod agent GET /api/v2/issues/{key}/comments?limit=200
 
 # unattributed (10)
-4 other agent GET /api/v2/search-results?q=outbox+latency
+4 other agent GET /api/v2/search?q=outbox+latency
 3 other agent GET /api/v2/projects?limit=200
 3 other agent GET /api/v2/asks?state=open&project={project}&limit=200

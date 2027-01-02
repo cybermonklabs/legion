@@ -59,6 +59,10 @@ var listsWithoutAFixedOrder = map[string]string{
 	"/api/v2/search-results":              "each page is ranked again",
 }
 
+var listsRankedAnew = map[string]string{
+	"/api/v2/search": "each page is ranked again, so its token holds how many hits came before, and no place",
+}
+
 var listsWithACursorOfTheirOwn = []string{"/api/v2/issues", "/api/v2/projects/{key}/issues"}
 
 var listsWhoseDefaultOrderMoves = []string{"/api/v2/issues", "/api/v2/projects/{key}/issues"}
@@ -203,8 +207,11 @@ func declaredListFaults(t *testing.T, lists map[string]declaredList, offsetAlone
 		list := lists[name]
 		listed := slices.Contains(offsetAlone, name) || slices.Contains(offsetAlone, list.address)
 		_, fixture := fixtures[name]
+		why, rankedAnew := listsRankedAnew[name]
 		switch ordered := len(list.route.Orders) > 0; {
-		case !ordered && !listed:
+		case ordered && rankedAnew:
+			faults = append(faults, fmt.Sprintf("GET %s declares its orders, and listsRankedAnew says that it has none, since %s: remove it there", name, why))
+		case !ordered && !listed && !rankedAnew:
 			faults = append(faults, fmt.Sprintf("GET %s takes a limit and declares no order to page it in: give its row Orders, and add its fixture to pagedLists", name))
 		case ordered && listed:
 			faults = append(faults, fmt.Sprintf("GET %s declares its orders: remove it from listsPagedByOffsetAlone", name))
@@ -307,14 +314,15 @@ func defaultOrderIsFixed(t *testing.T, route core.ApiRouteForTest) bool {
 //
 // A list that is paged by offset alone stands in listsPagedByOffsetAlone, which only gets shorter: a
 // list that is not on it declares its orders and has a fixture here. A list on it that is deleted may
-// stay there, where routes/v2/ended says that its route ended.
+// stay there, where routes/v2/ended says that its route ended. A list that ranks each page anew has no
+// order and stands in listsRankedAnew; the tests of its own subject read it by its next pages.
 func TestEachDeclaredListIsReadWholeByItsNextPages(t *testing.T) {
 	t.Parallel()
 	lists := declaredLists(t)
 	for name, named := range map[string][]string{
 		"listsPagedByOffsetAlone": listsPagedByOffsetAlone, "listsWithoutAFixedOrder": slices.Collect(maps.Keys(listsWithoutAFixedOrder)),
 		"listsWithACursorOfTheirOwn": listsWithACursorOfTheirOwn, "listsWhoseDefaultOrderMoves": listsWhoseDefaultOrderMoves,
-		"pagedLists": slices.Collect(maps.Keys(pagedLists)),
+		"pagedLists": slices.Collect(maps.Keys(pagedLists)), "listsRankedAnew": slices.Collect(maps.Keys(listsRankedAnew)),
 	} {
 		ended := map[string]string{}
 		if name == "listsPagedByOffsetAlone" {

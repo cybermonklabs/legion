@@ -61,7 +61,7 @@ func searchForIssueKey(t *testing.T, w *searchAtCutWorld, login, path string, qu
 	response := apitest.DispatchRequest(t, w.handler, http.MethodGet, target, nil, login)
 	id := apitest.SearchIDOf(t, target+" as "+login, response)
 	var answer issueKeyAnswer
-	if path == issueKeySearchPathV2 {
+	if strings.HasPrefix(path, "/api/v2/") {
 		page := apitest.DecodeBody[search.SearchResultsV2ForTest](t, response)
 		answer.hits, answer.total, answer.reachable = page.Items, page.Total, page.Reachable
 		answer.capped, answer.degraded = page.TotalCapped, page.Degraded
@@ -259,6 +259,9 @@ func TestASearchOfIssuesForOneKeyAppliesTheRequestsFilters(t *testing.T) {
 		{"updated since before it", issueKeySearchPath, []string{"updated_since", earlier}, true},
 		{"updated since after it", issueKeySearchPath, []string{"updated_since", later}, false},
 		{"several projects, its own among them", issueKeySearchPathV2, []string{"project", "DOCK", "project", "INFRA"}, true},
+		{"several projects at the one address, its own among them", searchListPath, []string{"project", "DOCK", "project", "INFRA"}, true},
+		{"last written from before it at the one address", searchListPath, []string{"from", earlier}, true},
+		{"last written from after it at the one address", searchListPath, []string{"from", later}, false},
 		{"several other projects", issueKeySearchPathV2, []string{"project", "DOCK", "project", "QUAY"}, false},
 		{"updated until after it", issueKeySearchPathV2, []string{"to", later}, true},
 		{"updated until before it", issueKeySearchPathV2, []string{"to", earlier}, false},

@@ -546,5 +546,11 @@
     "/items/*/route_holder",
     "/items/*/route_status",
     "/items/*/route_status_reason"
+  ],
+  "GET /api/v2/search": [
+    "/items/*/href",
+    "/items/*/snippet",
+    "/items/*/snippet_tree",
+    "/items/*/snippet_tree_task_comments"
   ]
 }

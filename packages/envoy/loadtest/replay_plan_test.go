@@ -921,7 +921,7 @@ func TestReplayReadsWithFractionAndMix(t *testing.T) {
 			{"GET /api/v2/references?to={key_ref}&limit=200&offset=0 [read]", "GET /api/v2/references?from={key_ref}&limit=200&offset=0 [read]"}},
 		rkDocRead:    {{"GET /api/v2/issues/{key} [docread]"}, {"GET /api/v2/artifacts/{id}?include=text [docread]", "GET /api/v2/issues/{key}/comments?artifact={id}&limit=200&offset=0 [docread]"}},
 		rkCommentRef: {{"GET /api/v2/comments/{id} [commentref]"}, {"GET /api/v2/references?to={comment_ref}&limit=200&offset=0 [commentref]", "GET /api/v2/references?from={comment_ref}&limit=200&offset=0 [commentref]"}},
-		rkSearch:     {{"GET /api/v2/search-results?q={q}&project={project}&limit=20&offset=0 [search]"}},
+		rkSearch:     {{"GET /api/v2/search?q={q}&project={project}&limit=20 [search]"}},
 	}
 	if !reflect.DeepEqual(seen, want) {
 		t.Fatalf("read sequences\n got %q\nwant %q", seen, want)

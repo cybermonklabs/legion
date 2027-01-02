@@ -97,6 +97,8 @@ func TestASearchHoldsItsRowsToTheGrantsOfItsOwnSnapshot(t *testing.T) {
 		{"v1 search results by meaning", "/api/v1/search/results", true},
 		{"v2 search results by keywords", "/api/v2/search-results", false},
 		{"v2 search results by meaning", "/api/v2/search-results", true},
+		{"the one search by keywords", "/api/v2/search", false},
+		{"the one search by meaning", "/api/v2/search", true},
 	} {
 		t.Run(search.name, func(t *testing.T) {
 			t.Parallel()
@@ -150,6 +152,9 @@ func TestASearchOfAProjectItsReaderMayNotSeeRunsNoStep(t *testing.T) {
 		{"v2 search results", "/api/v2/search-results", nil, false},
 		{"v2 search results, beside a project of no name it knows", "/api/v2/search-results", []string{"NONESUCH"}, false},
 		{"v1 search at a past time", "/api/v1/search", nil, true},
+		{"the one search", "/api/v2/search", nil, false},
+		{"the one search, beside a project of no name it knows", "/api/v2/search", []string{"NONESUCH"}, false},
+		{"the one search at a past time", "/api/v2/search", nil, true},
 	} {
 		t.Run(search.name, func(t *testing.T) {
 			t.Parallel()

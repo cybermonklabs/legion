@@ -315,8 +315,8 @@ func TestRouteCostReportsRequiredRoutes(t *testing.T) {
 		return kept.String()
 	}
 	t.Run("missing required route", func(t *testing.T) {
-		_, err := routeCost(step(t, meta, without(" route=/api/v2/search-results ")))
-		if err == nil || !strings.Contains(err.Error(), "GET /api/v2/search-results (") || !strings.Contains(err.Error(), "not a pass") {
+		_, err := routeCost(step(t, meta, without(" route=/api/v2/search ")))
+		if err == nil || !strings.Contains(err.Error(), "GET /api/v2/search (") || !strings.Contains(err.Error(), "not a pass") {
 			t.Fatalf("a log with no search line: %v", err)
 		}
 	})
@@ -424,7 +424,7 @@ func TestRouteCostReportsRequiredRoutes(t *testing.T) {
 		defer srv.Close()
 		client := newAPI(srv.URL, "synthetic-token", 1)
 		defer client.client.CloseIdleConnections()
-		for _, path := range []string{"/api/v2/references?to=dispatch%3A%2F%2FLGA-1", "/api/v2/references?from=dispatch%3A%2F%2FLGA-1", "/api/v2/search-results?q=outbox", "/api/v2/asks?to=x"} {
+		for _, path := range []string{"/api/v2/references?to=dispatch%3A%2F%2FLGA-1", "/api/v2/references?from=dispatch%3A%2F%2FLGA-1", "/api/v2/search?q=outbox", "/api/v2/asks?to=x"} {
 			if result := client.call(context.Background(), http.MethodGet, path, who{}, nil); !result.ok() {
 				t.Fatalf("%s: %+v", path, result)
 			}

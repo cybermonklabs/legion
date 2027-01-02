@@ -1,0 +1,14 @@
+kind: Added
+body: |-
+  `GET /api/v2/search` is the one address of Dispatch's search. It takes the filters of
+  `GET /api/v1/search`, `GET /api/v1/search/results` and `GET /api/v2/search-results`, which answer as
+  before, and searches at a past time with `as_of`. Each page names the address of the next one in
+  `next`, and no longer takes an `offset`: the pages are ranked anew, so a hit can come twice or not at
+  all between two of them. `from` takes the place of `updated_since`. An empty value, and a value that a
+  filter does not take, is `400 INVALID_INPUT` with the name of the filter. So is `kind=message`, which
+  the other searches read as `comment`: send `kind=comment`.
+  A search there is recorded with the source `/api/v2/search`, which `GET /api/v2/search-records` takes
+  in `source`. The load test sends its searches to the new address.
+time: 2027-01-02T03:00:00Z
+custom:
+    Issue: INFRA-10462

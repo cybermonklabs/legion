@@ -25,8 +25,8 @@
 # The requirement queries (41): the driver asks for a requirement by its owner, by its target and
 # by its status.
 13.7 loop agent GET /api/v2/issues/{key}/comments?limit=200
-13.7 loop agent GET /api/v2/search-results?q={search_term}&project={project}
-13.6 loop agent GET /api/v2/search-results?q={status_term}&project={project}
+13.7 loop agent GET /api/v2/search?q={search_term}&project={project}
+13.6 loop agent GET /api/v2/search?q={status_term}&project={project}
 
 # The review reads (34): a review page, and the index that lists a proposal's pages.
 24 loop agent GET /api/v2/artifacts/{review_page_artifact_id}?include=text

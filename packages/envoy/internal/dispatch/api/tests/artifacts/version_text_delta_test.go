@@ -478,6 +478,7 @@ func (w *deltaWorld) Reads(t *testing.T, mux *http.ServeMux) []deltaRead {
 		add(chain.row, "/api/v1/search?"+keywords, false, "")
 		add(chain.row, "/api/v1/search/results?"+keywords, false, "")
 		add(chain.row, "/api/v2/search-results?"+url.Values{"q": {word}}.Encode(), false, "")
+		add(chain.row, "/api/v2/search?"+keywords, false, "")
 	}
 
 	later := map[string]bool{}
@@ -559,6 +560,8 @@ var deltaVolatileMembers = []deltaVolatile{
 	{"GET /api/v1/search/results", []string{"search_id"}, "the id of the search's own record, which each search writes afresh"},
 	{"GET /api/v2/search-results", []string{"took_ms"}, "how long the search ran, which each read times on its own clock"},
 	{"GET /api/v2/search-results", []string{"search_id"}, "the id of the search's own record, which each search writes afresh"},
+	{"GET /api/v2/search", []string{"took_ms"}, "how long the search ran, which each read times on its own clock"},
+	{"GET /api/v2/search", []string{"search_id"}, "the id of the search's own record, which each search writes afresh"},
 	{"GET /api/v2/asks", []string{"as_of"}, "the moment the list was read, which each read takes from its own clock"},
 }
 

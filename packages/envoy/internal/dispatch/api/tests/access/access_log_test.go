@@ -1546,7 +1546,7 @@ func TestEachSearchParameterMovesTheKey(t *testing.T) {
 		}
 	}
 
-	for _, path := range []string{"/api/v1/search", "/api/v2/search-results"} {
+	for _, path := range []string{"/api/v1/search", "/api/v2/search-results", "/api/v2/search"} {
 		_, unnamed := sendSearch(t, handler, logged, path, url.Values{"q": {searchedRunID}}, false)
 		_, named := sendSearch(t, handler, logged, path, url.Values{"q": {searchedRunID}, "kind": searchkit.SearchIndexedKinds[:]}, false)
 		if unnamed == named {

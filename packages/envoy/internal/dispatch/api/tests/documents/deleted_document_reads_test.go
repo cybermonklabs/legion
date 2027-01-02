@@ -450,6 +450,7 @@ var deletedSearchTargets = map[string]string{
 	"GET /api/v1/search":         "/api/v1/search?q=" + apitest.DeletedSearchWord + "&project=",
 	"GET /api/v1/search/results": "/api/v1/search/results?q=" + apitest.DeletedSearchWord + "&keywords_only=true&project=",
 	"GET /api/v2/search-results": "/api/v2/search-results?q=" + apitest.DeletedSearchWord + "&project=",
+	"GET /api/v2/search":         "/api/v2/search?q=" + apitest.DeletedSearchWord + "&project=",
 }
 
 func (route deletedRoute) TargetOf(name string, f *deletedFixture, s deletedSubject) string {
@@ -819,9 +820,11 @@ func TestTheSearchArmsLeaveOutADeletedDocument(t *testing.T) {
 				t.Errorf("%s the search of %v at a cut after it finds the document %t, want %t: %+v", when, kinds, !want, want, answer.Results)
 			}
 		}
-		v2 := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/search-results?q="+apitest.DeletedSearchWord, nil, "alice")
-		if v2.Code != http.StatusOK || documentHit(v2.Body.Bytes(), deletedSubject{artifact: document}) != want {
-			t.Errorf("%s GET /api/v2/search-results: status=%d, finds the document %t, want %t: %s", when, v2.Code, !want, want, v2.Body.String())
+		for _, path := range []string{"/api/v2/search-results", "/api/v2/search"} {
+			v2 := apitest.DispatchRequest(t, handler, http.MethodGet, path+"?q="+apitest.DeletedSearchWord, nil, "alice")
+			if v2.Code != http.StatusOK || documentHit(v2.Body.Bytes(), deletedSubject{artifact: document}) != want {
+				t.Errorf("%s GET %s: status=%d, finds the document %t, want %t: %s", when, path, v2.Code, !want, want, v2.Body.String())
+			}
 		}
 	}
 	find("before the mark,", true)

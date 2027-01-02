@@ -3,10 +3,13 @@
 package search_test
 
 import (
+	"encoding/json"
 	"net/http"
+	"reflect"
 	"slices"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -88,5 +91,17 @@ func TestAnAskHitAtACutLinksItsBlockAsTheGraphStoodThen(t *testing.T) {
 		t.Errorf("the ask's href at the cut is %v, want %s, the link the search at the cut gave, or no href", href, blockHref)
 	case !given && !slices.Contains(at.absent, "/results/*/href"):
 		t.Errorf("the ask's href at the cut is left out, and the answer names %v absent, not /results/*/href", at.absent)
+	}
+
+	target := testserver.WithAsOf(t, searchListPath+"?"+apitest.Keywords("astrolabe").Encode(), cut)
+	response := apitest.DispatchRequest(t, w.handler, http.MethodGet, target, nil, "alice")
+	var page struct {
+		Items []any `json:"items"`
+	}
+	if err := json.Unmarshal(response.Body.Bytes(), &page); err != nil || !reflect.DeepEqual(page.Items, results) {
+		t.Errorf("GET %s: status=%d, and answers\n%v (%v)\nwhere /api/v1/search/results answers\n%v", target, response.Code, page.Items, err, results)
+	}
+	if absent := apitest.AbsentPointers(response.Header().Get(contracts.DispatchAsOfAbsentHeader)); !slices.Equal(absent, []string{"/items/*/href"}) {
+		t.Errorf("GET %s names %v as left out, want the ask's /items/*/href", target, absent)
 	}
 }

@@ -317,9 +317,9 @@ func TestNumericLeadKeysUseTheirAnsweringTransactionsGrants(t *testing.T) {
 		{name: "historical fallback", historical: true, timeout: true,
 			shape: searchkit.SearchShapeMeaningAsOfForTest, degraded: contracts.SearchDegradedMeaningTimeout},
 	} {
-		routes := []string{"/api/v1/search", "/api/v2/search-results"}
+		routes := []string{"/api/v1/search", "/api/v2/search-results", searchListPath}
 		if arm.historical {
-			routes = []string{"/api/v1/search", "/api/v1/search/results"}
+			routes = []string{"/api/v1/search", "/api/v1/search/results", searchListPath}
 		}
 		for _, route := range routes {
 			t.Run(arm.name+" "+route, func(t *testing.T) {

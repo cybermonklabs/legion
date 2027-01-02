@@ -30,7 +30,7 @@ import (
 
 var privateProjectOutsiders = []string{"bob", "bob-agent", "agent"}
 
-var privateProjectRoutes = []string{"/api/v1/search/results", "/api/v2/search-results"}
+var privateProjectRoutes = []string{"/api/v1/search/results", "/api/v2/search-results", searchListPath}
 
 func seedPrivateProjectNumbers(t *testing.T, vault bool, lists searchkit.SearchKeywordLists) (testserver.ProjectAccessFixture, string) {
 	t.Helper()
@@ -127,6 +127,9 @@ func requireEachPageAsNeverWritten(t *testing.T, held, absent testserver.Project
 			t.Run(route+"?"+query, func(t *testing.T) {
 				for _, page := range []string{first, later} {
 					target := route + "?" + query + page
+					if page == later && route == searchListPath {
+						target = route + "?" + query + first + "&page_token=" + hitToken(t, query, 3)
+					}
 					never := absent.Search(t, target, "bob")
 					if page == later && len(never.Hits) == 0 {
 						t.Errorf("bob reads no hit at %s where VAULT was never written, so that page compares no hit", target)

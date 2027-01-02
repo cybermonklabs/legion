@@ -70,6 +70,7 @@ func TestAMoveOfAProjectsVectorsShowsOnlyToItsReaders(t *testing.T) {
 		{"/api/v1/search" + word, true},
 		{"/api/v1/search/results" + word, true},
 		{"/api/v2/search-results" + word, true},
+		{searchListPath + word, true},
 		{"/api/v1/search/results" + word + "&kind=issue", true},
 		{"/api/v1/search/results" + word + "&kind=document", true},
 		{"/api/v1/search/results" + word + "&author=alice", true},

@@ -1,0 +1,253 @@
+{
+  "get": {
+    "description": "Search the issues, documents, asks and comments of the projects that the caller may read now. Each match stands on one list across the kinds, by its place in two searches: one by the words of q, and one by their meaning. Nothing of a project that the caller may not read is in a page, a count or a rank.\n\nq is read in these forms. Plain words match an item that holds any of them, and a rare word weighs more than a common one. A \"phrase\" holds its words together, -word leaves out the items that hold the word, and OR in capitals offers what stands on either side of it. An issue key such as INFRA-1042, or its number alone, puts that issue first; with kind=issue and no other kind, a whole key finds that issue or nothing. A number of 10 or more digits, such as the id of a GitHub run, puts first the items whose own text holds it, where no kind is named. The name of a document's file finds that document. The member query says which operators were read, how many words the search by words left out, and whether it dropped the conditions of q because nothing met them.\n\nThe list has no fixed order. Each page ranks anew, and the token in next holds only how many hits came before, so between two pages a hit can come twice or not at all. offset is that count for this page. So the place of a hit in the whole search, which the record of an opened hit takes as its rank, is offset plus its place on the page, counted from 1. total is how many items match, counted to 1000, and reachable how many of them the pages reach.\n\ndegraded says that the answer is less than a whole search, and why: embedder_unavailable and meaning_timeout where only the words were searched, meaning_partial where the search by meaning left out some projects, and indexes_building while an index is built after a deploy. A search that did not finish is 503 SEARCH_TIMEOUT or SEARCH_BUSY, and never an empty page. Where the server has a reranker, it orders the first 50 hits of a search of the present whose request asks for it, or of each such search where the server is set so. Where that fails, the hits keep their earlier order, and rerank_fallback says why. At a cut the search reads the text that each item had then, and keeps what the caller may read now. Comments and documents are found by their words alone, and issues and asks by words and meaning. A post that was deleted since is no hit. total has no cap. to and a second project are each 400 AS_OF_NOT_SERVED. A time that the index of past text has not reached is 409 AS_OF_SEARCH_NOT_FILLED, and Dispatch-As-Of-Filled-Through names the time that it has reached, if any. as_of is an RFC 3339 time with an offset, which Dispatch rounds down to the microsecond: the cut. A malformed as_of, a cut later than the database's present time, and a second as_of are 400 INVALID_AS_OF. A read-only token that carries a cut reads at its own cut, and Dispatch then reads no as_of of the request. An answer at a cut names the cut in the Dispatch-As-Of header, in UTC with six fractional digits. At a cut the answer can leave out these members, because the records at the cut do not give them: /items/*/href, /items/*/snippet, /items/*/snippet_tree, /items/*/snippet_tree_task_comments. The answer names each member that it leaves out in the Dispatch-As-Of-Absent header, as RFC 6901 JSON Pointers in which * stands for each member of an array. It never writes such a member as null. Dispatch dates each write by the start of its transaction, and records no time at which a write committed. So a write that began before the cut and committed after it reads as made at its start. In a sample of production's access log, the write requests of 2026-11-16 to 2026-11-19, the longest took 47 s. Production's event log held an event 249 s older than an event with a lower id.",
+    "operationId": "getApiV2Search",
+    "parameters": [
+      {
+        "name": "as_of",
+        "in": "query",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "q",
+        "in": "query",
+        "description": "The words to search for, at least 2 characters or one digit, and at most 1000 UTF-16 units.",
+        "required": true,
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "project",
+        "in": "query",
+        "description": "Keeps the items of these projects. Without it, those of every project that the caller may read.",
+        "schema": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      {
+        "name": "number_project",
+        "in": "query",
+        "description": "The project in which a number alone names an issue, where project names none. It narrows nothing.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "kind",
+        "in": "query",
+        "description": "Keeps the items of these kinds, before anything is ranked or counted.",
+        "schema": {
+          "items": {
+            "enum": [
+              "issue",
+              "document",
+              "comment",
+              "ask"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      {
+        "name": "status",
+        "in": "query",
+        "description": "Keeps the items whose issue has this status.",
+        "schema": {
+          "enum": [
+            "triage",
+            "icebox",
+            "backlog",
+            "todo",
+            "in_progress",
+            "testing",
+            "needs_review",
+            "retro",
+            "done"
+          ],
+          "type": "string"
+        }
+      },
+      {
+        "name": "author",
+        "in": "query",
+        "description": "Keeps the items that this actor wrote: a person's login or a session id.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "from",
+        "in": "query",
+        "description": "Keeps the items last written at this time or later.",
+        "schema": {
+          "format": "date-time",
+          "type": "string"
+        }
+      },
+      {
+        "name": "to",
+        "in": "query",
+        "description": "Keeps the items last written before this time.",
+        "schema": {
+          "format": "date-time",
+          "type": "string"
+        }
+      },
+      {
+        "name": "keywords_only",
+        "in": "query",
+        "description": "Searches by words alone, and makes no call to a model.",
+        "schema": {
+          "type": "boolean"
+        }
+      },
+      {
+        "name": "limit",
+        "in": "query",
+        "description": "The most hits of the page.",
+        "schema": {
+          "default": 20,
+          "maximum": 50,
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      {
+        "name": "page_token",
+        "in": "query",
+        "description": "Names a later page. It stands in next, which is sent as it is.",
+        "schema": {
+          "type": "string"
+        }
+      },
+      {
+        "name": "session",
+        "in": "query",
+        "description": "the session the caller's credential acts for, where that credential proved none; a credential that proved a session is refused a parameter naming another (403 ACTOR_SESSION_MISMATCH)",
+        "schema": {
+          "type": "string"
+        }
+      }
+    ],
+    "responses": {
+      "default": {
+        "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        }
+      },
+      "200": {
+        "description": "OK",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "$ref": "#/components/schemas/HitPage"
+            }
+          }
+        }
+      },
+      "400": {
+        "description": "Bad Request",
+        "headers": {
+          "Dispatch-Caller": {
+            "style": "simple",
+            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        },
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/QueryKeyUnknownBodyProblem"
+                },
+                {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    "x-auth": "any",
+    "x-list": {
+      "default_limit": 20,
+      "max_limit": 50,
+      "min_limit": 1
+    },
+    "x-refusal-codes": {
+      "APPROVE_ONLY_TOKEN": 403,
+      "AS_OF_NOT_SERVED": 400,
+      "AS_OF_SEARCH_NOT_FILLED": 409,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "CAP_EXCEEDED": 400,
+      "DEPLOYS_ONLY_TOKEN": 403,
+      "IDENTITY_ERROR": 500,
+      "INTERNAL": 500,
+      "INVALID_AS_OF": 400,
+      "INVALID_INPUT": 400,
+      "INVALID_LIMIT": 400,
+      "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "PAGE_TOKEN_FILTERS": 400,
+      "PAGE_TOKEN_INVALID": 400,
+      "PROOF_STORE_UNAVAILABLE": 503,
+      "QUERY_KEY_UNKNOWN": 400,
+      "READ_ONLY_TOKEN": 403,
+      "REQUEST_TIMEOUT": 503,
+      "RESULTS_ONLY_TOKEN": 403,
+      "SEARCH_BUSY": 503,
+      "SEARCH_TIMEOUT": 503,
+      "SIGNIN_UNAVAILABLE": 503,
+      "TOKEN_EXPIRED": 401,
+      "TOKEN_REVOKED": 401,
+      "TRANSACTION_TIMEOUT": 503,
+      "UNAUTHORIZED": 401
+    },
+    "x-time-fields": [
+      "written_at"
+    ]
+  }
+}

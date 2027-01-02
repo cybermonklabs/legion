@@ -915,8 +915,10 @@ func testInvocationRequestHeaders(t *testing.T, version core.ApiVersionForTest, 
 // /api/v2 document requires only those whose field names the client that needs it (StillRequired).
 func TestTheV2DocumentRequiresNoMemberARowLeavesOutAtACut(t *testing.T) {
 	t.Parallel()
-	tree, _ := testserver.ReadOpenAPITreeOf(t, core.ApiV2ForTest)
-	document := tree.(map[string]any)
+	var document map[string]any
+	if err := json.Unmarshal(testserver.CommittedOpenAPIOf(t, core.ApiV2ForTest), &document); err != nil {
+		t.Fatalf("read the committed /api/v2 document: %v", err)
+	}
 	resolve := func(schema map[string]any) []map[string]any {
 		found := []map[string]any{}
 		pending := []map[string]any{schema}

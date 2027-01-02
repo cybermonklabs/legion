@@ -1300,7 +1300,7 @@ func (pl *replayPlanner) readAction(key, kind, eid string, j int, at time.Durati
 	case rkSearch:
 		h := replayHash(pl.o.rngSeed, "search", eid, strconv.Itoa(j))
 		q := words[h%uint64(len(words))] + "+" + words[(h>>20)%uint64(len(words))]
-		act.Stages = [][]*replayReq{{{Method: "GET", Path: "/api/v2/search-results?q={q}&project={project}&limit=20&offset=0",
+		act.Stages = [][]*replayReq{{{Method: "GET", Path: "/api/v2/search?q={q}&project={project}&limit=20",
 			Params: map[string]replayArg{"q": {Lit: q}, "project": {Lit: url.QueryEscape(pl.p.Project)}}}}}
 		return act
 	}
