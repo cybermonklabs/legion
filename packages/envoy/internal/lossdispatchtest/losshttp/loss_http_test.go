@@ -118,7 +118,7 @@ func (s *lossHTTP) tellBroker(t *testing.T) {
 	s.dispatch.StopSending(t)
 }
 
-func (s *lossHTTP) signsIn(t *testing.T, person, project string) lossCaller {
+func (s *lossHTTP) signsIn(t *testing.T, person, project string, others ...string) lossCaller {
 	t.Helper()
 	key, box := ciphertest.NewSigningKey(t), strings.TrimSuffix(person, "@example.com")
 	login := s.logins.DeviceLogin(t, key, person, box)
@@ -130,7 +130,7 @@ func (s *lossHTTP) signsIn(t *testing.T, person, project string) lossCaller {
 	return s.caller(t, key, project, url.Values{
 		"grant_type": {"urn:ietf:params:oauth:grant-type:token-exchange"}, "client_id": {oauthwire.ExchangeClientID},
 		"subject_token": {machine.AccessToken}, "subject_token_type": {oauthwire.SubjectTokenTypeAccessToken},
-		"session": {"ses_" + box}, oauthwire.FormProjects: {project},
+		"session": {"ses_" + box}, oauthwire.FormProjects: {strings.Join(append([]string{project}, others...), " ")},
 	})
 }
 
@@ -213,26 +213,24 @@ func TestDispatchRemovalAndHoldStopHTTPWithinTenSeconds(t *testing.T) {
 			comes: func(t *testing.T) lossCaller {
 				s.dispatch.AddPeople(t, "full@example.com")
 				s.projectOf(t, "TURNED", "full@example.com")
-				older := s.signsIn(t, "full@example.com", "TURNED")
-				tag, err := s.broker.Store.Pool.Exec(t.Context(), `update oauth_access_tokens set request = jsonb_set(request, '{session,extra,projects}', '"TURNED"')
-					where request #>> '{session,extra,session}' = 'ses_full'`)
-				if err != nil || tag.RowsAffected() != 1 {
-					t.Fatalf("write the token as an older broker stored it: %v, %d rows; want one row", err, tag.RowsAffected())
+				s.projectOf(t, "STAYS")
+				both := s.signsIn(t, "full@example.com", "TURNED", "STAYS")
+				if named := s.broker.Introspect(t, both.token).Projects; !slices.Equal(named, []string{"STAYS", "TURNED"}) {
+					t.Fatalf("while both projects are public, the token of a full member's machine names %v, want STAYS and TURNED", named)
 				}
-				if named := s.broker.Introspect(t, older.token).Projects; !slices.Equal(named, []string{"TURNED"}) {
-					t.Fatalf("the older token names %v, want TURNED", named)
-				}
-				return older
+				return both
 			},
 			lose: func(t *testing.T) { s.dispatch.MakePrivate(t, "TURNED") },
 			next: func(t *testing.T, lost lossCaller) {
 				again := lost.renewed(t)
-				if answer := s.broker.Introspect(t, again.token); !answer.Active || len(answer.Projects) != 0 {
-					t.Errorf("the next token of a full member's machine is active %t and names %v, want a live token that names no project", answer.Active, answer.Projects)
+				if answer := s.broker.Introspect(t, again.token); !answer.Active || !slices.Equal(answer.Projects, []string{"STAYS"}) {
+					t.Errorf("the next token of a full member's machine is active %t and names %v, want a live token for STAYS alone", answer.Active, answer.Projects)
 				}
 				if status := s.ask(t, again)["Dispatch"]; status != http.StatusNotFound {
 					t.Errorf("by the next token of a full member's machine, Dispatch answers %d for the private project, want 404", status)
 				}
+				again.asks = "/api/v1/projects/STAYS/artifacts"
+				s.requireTaken(t, "by the next token of a full member's machine, for the project that stays public", again)
 			},
 		},
 		"private": {

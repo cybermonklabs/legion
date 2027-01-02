@@ -192,6 +192,16 @@ func (m member) enters(t *testing.T, name string, by entrance, projects ...strin
 	return m.enter(t, p, by, m.token(t, p, "native", projects...), "native")
 }
 
+func (m member) entersByMachineLogin(t *testing.T, name string, by entrance, projects ...string) inside {
+	t.Helper()
+	p := pathSession{pathStand: m.pathStand, name: name, proof: m.key}
+	token, path, _ := p.tokenFor(t, m.nextCopy(), with(machineTrade(m.login, name, strings.Join(projects, " ")), oauthwire.FormPaths, "legacy native"))
+	if path != "native" {
+		t.Fatalf("a token of %s names the path %q, want native", name, path)
+	}
+	return m.enter(t, p, by, token, "native")
+}
+
 // requireBack tries again while the hub refuses the session: with another list of projects it has to be
 // known to be away first.
 func (s *lossStand) requireBack(t *testing.T, before inside, token string, lost time.Time) inside {
@@ -479,7 +489,7 @@ func TestALossIsCutWithinTenSeconds(t *testing.T) {
 		mayStillSee := keeps.enters(t, "ses_that_may_still_see", s.entrance(0), turnedProject)
 		mail := s.keepMail(t, mayStillSee.pathSession)
 		mail.readBy(t, mayStillSee.conn)
-		ofNobody := unknown.enters(t, "ses_without_an_account", s.entrance(1), turnedProject)
+		ofNobody := unknown.entersByMachineLogin(t, "ses_without_an_account", s.entrance(1), turnedProject)
 		elsewhere := keeps.enters(t, "ses_that_names_another", s.entrance(2), public)
 		p := s.sessionOf(t, turnedAccount, "ses_of_a_service")
 		token, _, _ := p.token(t, s.nextCopy())

@@ -1335,17 +1335,17 @@ func TestATradeNamesOnlyProjectsItsPersonSees(t *testing.T) {
 	}
 
 	for _, c := range []struct{ project, who, host, session string }{
-		{"a project its person may see", privateOwner, "example-host-carol-1", "carol-box-1"},
-		{"a project its person may not see", listedNowhere, "example-host-alice-1", "alice-box-1"},
+		{"a private one that its person sees", privateOwner, "example-host-carol-1", "carol-box-1"},
+		{"one that its person does not see", listedNowhere, "example-host-alice-1", "alice-box-1"},
 	} {
-		t.Run("a machine login's trade naming "+c.project+" is answered a token that names none", func(t *testing.T) {
-			live, _, body := trade(t, c.who, c.host, c.session, privateProject)
-			if got := projectsOf(t, introspected(t, live, body, c.who)); len(got) != 0 {
-				t.Fatalf("%s's token names the projects %v, want none", c.who, got)
+		t.Run("a machine login's trade naming a public project and "+c.project+" is answered a token for the public one alone", func(t *testing.T) {
+			live, _, body := trade(t, c.who, c.host, c.session, privateProject+" "+publicProject)
+			if got := projectsOf(t, introspected(t, live, body, c.who)); !slices.Equal(got, []string{publicProject}) {
+				t.Fatalf("%s's token names the projects %v, want %s alone", c.who, got, publicProject)
 			}
 			asked, _ := body[oauthwire.ExtraIssuedProjects].([]any)
-			if named := projectsOf(t, body); named == nil || len(named) != 0 || !slices.Equal(asked, []any{privateProject}) {
-				t.Fatalf("%s's trade naming %s was answered %v, want issued_projects [%s] beside an empty projects", c.who, privateProject, body, privateProject)
+			if named := projectsOf(t, body); !slices.Equal(named, []string{publicProject}) || !slices.Equal(asked, []any{privateProject, publicProject}) {
+				t.Fatalf("%s's trade was answered %v, want issued_projects [%s %s] beside projects [%s]", c.who, body, privateProject, publicProject, publicProject)
 			}
 		})
 	}

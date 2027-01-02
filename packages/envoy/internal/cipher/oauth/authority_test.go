@@ -234,7 +234,9 @@ func TestAClientAndTheAuthServiceComputeOneSendSubjectFromEachTrade(t *testing.T
 	})
 	t.Run("the projects that a person's trade names", func(t *testing.T) {
 		t.Parallel()
-		f := newExchangeFixture(t, func(c *oauth.Config) { c.DispatchSignIn, c.Exchange.Projects = true, newFakeAccess() })
+		access := newFakeAccess()
+		access.public = []string{project}
+		f := newExchangeFixture(t, func(c *oauth.Config) { c.DispatchSignIn, c.Exchange.Projects = true, access })
 		for session, subject := range map[string]func(key *ecdsa.PrivateKey) string{
 			"ada-devbox": func(key *ecdsa.PrivateKey) string { return f.devBoxToken(t, key, person) },
 			"ada-signin": func(key *ecdsa.PrivateKey) string {
@@ -244,7 +246,7 @@ func TestAClientAndTheAuthServiceComputeOneSendSubjectFromEachTrade(t *testing.T
 			key := newKey(t)
 			form := withProjects(exchangeForm(subject(key), oauthwire.SubjectTokenTypeAccessToken, session), "PRIV "+project)
 			answer := f.tradeAnswer(t, narrowingTrade{form: form, key: key}, "")
-			behind, projects := itsPerson, noProjects
+			behind, projects := itsPerson, oneProject
 			if signIn := f.introspected(t, tokenOfAClient(t, key, session, answer).AccessToken).SignIn; signIn != "" {
 				behind, projects = oauthwire.ConsentedPrincipal(person, signIn), `["`+project+`","PRIV"]`
 			}

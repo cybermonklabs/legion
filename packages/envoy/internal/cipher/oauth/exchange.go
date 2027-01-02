@@ -399,7 +399,9 @@ func (p *Provider) exchangeGrant(w http.ResponseWriter, r *http.Request, trade f
 	if held == nil {
 		asking = projectaccess.OrKeptPublic(ctx)
 	}
-	if err := p.projectAccess(asking, subjectTokenType, session.Principal, decided); err != nil {
+	if p.exchange.Projects != nil && sharedLogin(subjectTokenType, decided) {
+		decided.Projects = p.publicProjects(ctx, session.Principal, decided)
+	} else if err := p.projectAccess(asking, subjectTokenType, session.Principal, decided); err != nil {
 		p.writeError(ctx, w, request, err)
 		return
 	}
@@ -866,9 +868,6 @@ func (p *Provider) decide(ctx context.Context, request oauth2.Requester, subject
 	if err := writeProjectScope(request, &written, claims, read); err != nil {
 		return "", err
 	}
-	if p.exchange.Projects != nil && sharedLogin(subjectTokenType, written) {
-		written.Projects = storedProjects(nil)
-	}
 	session.IssueCreateEligible = claims.IssueCreate && !read
 	if !cut.IsZero() {
 		written.AsOf = cut.UTC().Format(cutLayout)
@@ -1160,6 +1159,17 @@ func (p *Provider) projectAccess(ctx context.Context, subjectTokenType, principa
 	default:
 		return dispatchUnreachable(err)
 	}
+}
+
+func (p *Provider) publicProjects(ctx context.Context, principal string, decided oauthwire.Claims) []string {
+	read, cancel := projectaccess.ReadContext(ctx, readLimit(p.exchange.DispatchReadLimit), exchangeReadReserve)
+	defer cancel()
+	public, err := projectaccess.PublicNow(read, p.exchange.Projects, decided.Person, decided.Projects)
+	if err != nil {
+		slog.WarnContext(ctx, "broker: the token exchange leaves each project out of an automatic login's token about which Dispatch gave no answer",
+			"principal", principal, "session", decided.Session, "person", decided.Person, "error", err)
+	}
+	return public
 }
 
 const admittedLifetime = 5 * time.Minute
