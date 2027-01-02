@@ -42,10 +42,6 @@ func TestHeldClaimReadsAnEvictedOverClaim(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !want.RegisteredPods.Unknown || got.RegisteredPods.Unknown {
-		t.Fatalf("registered pods: machine=%+v stored=%+v", want.RegisteredPods, got.RegisteredPods)
-	}
-	want.RegisteredPods = supervise.RegisteredPods{}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("held claim after eviction = %+v, want %+v", got, want)
 	}

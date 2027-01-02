@@ -53,7 +53,7 @@ func (r *composedBacklogRuntime) StopTaskScope(ctx context.Context, loc runtime.
 	return r.composedWorkerRuntime.StopTaskScope(ctx, loc, generation)
 }
 
-func (r *composedBacklogRuntime) SuspendIssue(ctx context.Context, issue, _ string, authorize func(context.Context) (bool, error), _ ...func(context.Context, runtime.ActRead) error) error {
+func (r *composedBacklogRuntime) SuspendIssue(ctx context.Context, issue, _ string, authorize func(context.Context) (bool, error), _ ...func(context.Context) error) error {
 	if held := r.held.Load(); held != nil && issue == held.issue {
 		r.suspensions.Add(1)
 	}

@@ -195,7 +195,7 @@ type sandboxTeardowns struct {
 }
 
 func (r *sandboxTeardowns) SuspendIssue(ctx context.Context, issue, tree string, authorize func(context.Context) (bool, error),
-	settle ...func(context.Context, runtime.ActRead) error) error {
+	settle ...func(context.Context) error) error {
 	return r.sandboxes.SuspendIssue(ctx, issue, tree, authorize, settle...)
 }
 

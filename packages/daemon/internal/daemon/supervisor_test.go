@@ -194,11 +194,6 @@ func (s *relaunchingStore) ClaimByBootTokenHash(_ context.Context, hash []byte) 
 func (s *relaunchingStore) PutClaim(_ context.Context, c supervise.Claim) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	held := s.current.PodReplacement
-	c.PodReplacement = supervise.PodReplacementHold{}
-	if held.Matches(c.Locator) {
-		c.PodReplacement = held
-	}
 	s.currentHash = c.BootTokenHash
 	s.current = c
 	return c.Over, nil
@@ -214,28 +209,6 @@ func (s *relaunchingStore) AdmitClaim(ctx context.Context, c supervise.Claim) (s
 }
 
 func (s *relaunchingStore) CheckLaunch(context.Context, supervise.Claim) error { return nil }
-
-func (s *relaunchingStore) HoldPodReplacement(_ context.Context, token claim.Token, round string, opened time.Time, hold supervise.PodReplacementHold) (bool, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	c := &s.current
-	if c.Token != token || !hold.Matches(c.Locator) ||
-		(!opened.IsZero() && (c.UpdateRound != round || c.UpdateOpenedAt == nil || !c.UpdateOpenedAt.Equal(opened))) ||
-		(c.PodReplacement != (supervise.PodReplacementHold{}) && c.PodReplacement != hold) {
-		return false, nil
-	}
-	c.PodReplacement = hold
-	return true, nil
-}
-
-func (s *relaunchingStore) ReleasePodReplacement(_ context.Context, token claim.Token, hold supervise.PodReplacementHold) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if c := &s.current; c.Token == token && c.PodReplacement == hold && hold.Matches(c.Locator) {
-		c.PodReplacement = supervise.PodReplacementHold{}
-	}
-	return nil
-}
 
 func (s *relaunchingStore) PutDelivery(context.Context, claim.Token, supervise.Delivery) error {
 	return nil
@@ -481,7 +454,6 @@ func TestALiveClaimStoredWithNoProcessIsRestoredAsAnUnfinishedLaunchAndRelaunche
 		t.Run(string(state), func(t *testing.T) {
 			store := &outboxClaimStore{}
 			logs := &syncBuffer{}
-			enroller := &recordingEnroller{}
 			sup := newSupervisor(context.Background(), nil, "legion", "LEGION", t.TempDir(), slog.New(slog.NewTextHandler(logs, nil)))
 			rt := fake.NewRuntime()
 			sup.deps = supervise.Deps{
@@ -489,14 +461,12 @@ func TestALiveClaimStoredWithNoProcessIsRestoredAsAnUnfinishedLaunchAndRelaunche
 				Limits:         supervise.Limits{LaunchFailures: 2, PromptFailures: 2, PromptRetires: 2},
 				Timeouts:       supervise.Timeouts{Boot: time.Second, RegistrationIntervals: 2, RPC: time.Second, Probe: time.Second, Stop: time.Second, LaunchBackoff: time.Millisecond},
 				PluginContract: api.DaemonAPIVersion(),
-				Secrets:        enroller,
 				RefreshGate:    supervise.NewRefreshGate(0),
 			}
 			t.Cleanup(sup.stop)
-			enrollment := supervise.Enrollment{ID: "enr-" + string(state), Incarnation: "pod-" + string(state)}
 			stored := supervise.Claim{Token: token, Project: project, Tree: "LEGION-1", Issue: "LEGION-1", Role: claim.RoleImplementer,
 				Generation: 1, State: state, Session: "ses_impl", SessionFile: "/sessions/impl.jsonl", PluginContract: api.DaemonAPIVersion(),
-				CapabilityHash: []byte("known-registration-secret"), Enrollment: &enrollment}
+				CapabilityHash: []byte("known-registration-secret")}
 			claims := []supervise.Claim{stored}
 
 			unfinished, err := sup.restore(context.Background(), claims)
@@ -508,22 +478,19 @@ func TestALiveClaimStoredWithNoProcessIsRestoredAsAnUnfinishedLaunchAndRelaunche
 				t.Fatalf("the unfinished launches = %v, want %s", unfinished, token)
 			}
 			m, _ := sup.Machine(token)
-			if c := m.Claim(); c.State != supervise.StateLaunching || c.Locator != nil || len(c.CapabilityHash) != 0 || c.Enrollment != nil {
-				t.Fatalf("restored %+v, want launching with no process, capability or enrollment", c)
+			if c := m.Claim(); c.State != supervise.StateLaunching || c.Locator != nil || len(c.CapabilityHash) != 0 {
+				t.Fatalf("restored %+v, want launching with no process or capability", c)
 			}
 			store.mu.Lock()
 			written := store.claims[token]
 			store.mu.Unlock()
-			if written.State != supervise.StateLaunching || len(written.CapabilityHash) != 0 || written.Enrollment != nil {
-				t.Fatalf("the store holds %+v, want launching with no capability or enrollment", written)
+			if written.State != supervise.StateLaunching || len(written.CapabilityHash) != 0 {
+				t.Fatalf("the store holds %+v, want launching with no capability", written)
 			}
-			if claims[0].State != supervise.StateLaunching || len(claims[0].CapabilityHash) != 0 || claims[0].Enrollment != nil {
-				t.Fatalf("the boot's claims hold %+v, want launching with no capability or enrollment for its later passes", claims[0])
+			if claims[0].State != supervise.StateLaunching || len(claims[0].CapabilityHash) != 0 {
+				t.Fatalf("the boot's claims hold %+v, want launching with no capability for its later passes", claims[0])
 			}
 
-			testwait.Eventually(t, "the stale enrollment to be revoked", func() bool {
-				return slices.Equal(enroller.revocations(), []string{enrollment.ID})
-			})
 			if got := logs.String(); !strings.Contains(got, "restoring a launch the previous daemon did not finish as launching") ||
 				!strings.Contains(got, "stored="+string(state)) {
 				t.Errorf("logged %q, want the repair named with the state it was stored in", got)
@@ -543,32 +510,6 @@ func TestALiveClaimStoredWithNoProcessIsRestoredAsAnUnfinishedLaunchAndRelaunche
 			}
 		})
 	}
-}
-
-type recordingEnroller struct {
-	mu      sync.Mutex
-	revoked []string
-}
-
-func (*recordingEnroller) Enroll(context.Context, supervise.PodEnrollment) (string, error) {
-	return "", errors.New("unexpected enrollment")
-}
-
-func (e *recordingEnroller) Revoke(_ context.Context, enrollment string) error {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.revoked = append(e.revoked, enrollment)
-	return nil
-}
-
-func (*recordingEnroller) Carried(context.Context, []string) ([]supervise.CarriedEnrollment, error) {
-	return nil, errors.New("unexpected carry question")
-}
-
-func (e *recordingEnroller) revocations() []string {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	return slices.Clone(e.revoked)
 }
 
 type issueRig struct {

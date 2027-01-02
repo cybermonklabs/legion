@@ -33,7 +33,7 @@ import (
 
 const (
 	vSilenceIssue = "LEGION-421"
-	vSilencePod   = "5e2a7c19-3d84-4b6f-a0c2-8f1e9d47b356"
+	vSilenceActor = "5e2a7c19-3d84-4b6f-a0c2-8f1e9d47b356"
 )
 
 func (r *fleetRig) pluginAsksTask(issue string, role claim.Role, secret string) (int, claimTaskAnswer) {
@@ -71,7 +71,7 @@ func TestNoTaskGoesUnaskedPastTheFormerSilenceDeadline(t *testing.T) {
 	planned, planner := fleetIssueB, claim.RolePlanner
 	quiet, implementer := vSilenceIssue, claim.RoleImplementer
 	rig := newFleetRig(t,
-		fleetIssue{key: planned, phase: phase.Planning, pod: fleetPodB, roles: []claim.Role{claim.RoleArchitect, planner}})
+		fleetIssue{key: planned, phase: phase.Planning, roles: []claim.Role{claim.RoleArchitect, planner}})
 	engine := rig.daemonWorkflow()
 	const plannerSecret, implementerSecret = "the planner's secret", "the implementer's secret"
 	rig.registerSecret(planned, planner, plannerSecret)
@@ -111,13 +111,13 @@ func TestNoTaskGoesUnaskedPastTheFormerSilenceDeadline(t *testing.T) {
 		return rig.claimOf(quiet, implementer).State != supervise.StateWorking
 	})
 
-	rig.clock.advance(podUpdateSilence + time.Minute)
+	rig.clock.advance(rigSilence + time.Minute)
 	now := rig.clock.Now()
 	if c := rig.storedClaimOf(quiet, implementer); (c.State != supervise.StateReady && c.State != supervise.StateIdle) || supervise.HoldsTask(c.Pending) ||
 		c.Step.At.IsZero() && c.Step.TurnStartedAt.IsZero() ||
-		!c.Step.At.Add(podUpdateSilence).Before(now) || !c.Step.TurnStartedAt.Add(podUpdateSilence).Before(now) {
+		!c.Step.At.Add(rigSilence).Before(now) || !c.Step.TurnStartedAt.Add(rigSilence).Before(now) {
 		t.Fatalf("the implementer as the store holds it = %s holding %+v, its last step at %s in a turn begun at %s, want it between turns holding no task, past the former silence deadline of %s at %s",
-			c.State, c.Pending, c.Step.At, c.Step.TurnStartedAt, podUpdateSilence, now)
+			c.State, c.Pending, c.Step.At, c.Step.TurnStartedAt, rigSilence, now)
 	}
 	rig.orphanSweepPasses()
 	if queued := rig.superviseRequestsOf(""); len(queued) != 0 {
@@ -196,11 +196,11 @@ func TestNoTaskGoesUnaskedPastTheFormerSilenceDeadline(t *testing.T) {
 
 func (r *fleetRig) daemonWorkflow() *workflow.Engine {
 	r.t.Helper()
-	engine := workflow.New(r.records, workflow.Config{Project: podUpdateProject, Repositories: testRepositories,
+	engine := workflow.New(r.records, workflow.Config{Project: rigProject, Repositories: testRepositories,
 		Steps: config.DesignGateRootIssues.Steps(), Clock: r.clock.Now, TaskPluginFloor: api.TaskPluginFloor()}, quietLogger(), workflowtest.Core)
 	r.api = api.NewServer("127.0.0.1", 0, api.Options{
 		Steps:      config.DesignGateRootIssues.Steps(),
-		Supervisor: r.sup, Project: podUpdateProject, DispatchProject: "LEGION", PluginRelaunchable: true,
+		Supervisor: r.sup, Project: rigProject, DispatchProject: "LEGION", PluginRelaunchable: true,
 		Pool: r.pool, Handlers: []intake.Handler{engine}, Completions: completionRunner(r.pool, engine), Record: r.records,
 		Grants: r.grants, Log: quietLogger(), Dispatch: r.handoffs, ClaimTasks: engine, Now: r.clock.Now,
 	}).Handler
@@ -214,16 +214,16 @@ func (r *fleetRig) seedQuietWorker(secret string) {
 	role := claim.RoleImplementer
 	token := mustClaimToken(r.t, vSilenceIssue, role)
 	capability := sha256.Sum256([]byte(secret))
-	seedWorkflowTree(r.t, r.pool.Config().ConnString(), podUpdateProject, record.Issue{
+	seedWorkflowTree(r.t, r.pool.Config().ConnString(), rigProject, record.Issue{
 		Key: vSilenceIssue, Repo: "acme/widgets", DefaultBranch: "main", GitHubRepo: "acme/widgets",
 		Project: "LEGION", Tree: vSilenceIssue, Title: "The quiet worker", Phase: phase.Implementing,
 		Generation: 1, Status: "in_progress", HandedOver: true, Rank: "U",
 	}, supervise.Claim{
-		Token: token, Project: podUpdateProject, Tree: vSilenceIssue, Issue: vSilenceIssue, Role: role,
+		Token: token, Project: rigProject, Tree: vSilenceIssue, Issue: vSilenceIssue, Role: role,
 		Generation: 1, State: supervise.StateReady, PluginContract: api.DaemonAPIVersion(),
 		Session: "ses_" + vSilenceIssue + "_" + string(role), SessionFile: "/sessions/" + vSilenceIssue + "-" + string(role) + ".jsonl",
 		CapabilityHash: capability[:], ServingGeneration: 1, GivenEntry: silenceEntry,
-		Locator: podUpdateLocator(token, vSilenceIssue, vSilencePod),
+		Locator: actorLocator(token, vSilenceIssue, vSilenceActor, role),
 	})
 	stored, err := r.sup.IssueClaims(r.ctx, vSilenceIssue)
 	if err != nil {
@@ -236,7 +236,6 @@ func (r *fleetRig) seedQuietWorker(secret string) {
 	r.sup.deps.Conns.(*fake.Conns).Register(token, conn)
 	r.tokens[fleetClaim{issue: vSilenceIssue, role: role}] = token
 	r.workers[token] = conn
-	r.pods[vSilenceIssue] = vSilencePod
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.records.PutPhase(ctx, tx, record.PhaseRow{Issue: vSilenceIssue, Role: role, Claim: token}); err != nil {
 			return err

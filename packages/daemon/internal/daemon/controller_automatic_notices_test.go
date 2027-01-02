@@ -2,8 +2,6 @@ package daemon
 
 import (
 	"context"
-	"errors"
-	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -12,11 +10,9 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
-	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
@@ -26,76 +22,16 @@ import (
 type automaticNoticeOutcome struct {
 	pool  *store.Pool
 	issue string
-	logs  string
 }
 
-func TestTheControllerGetsNoAutomaticNoticeOfTheseFiveEvents(t *testing.T) {
+func TestTheControllerGetsNoAutomaticNoticeOfTheseEvents(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
 		name          string
 		drive         func(t *testing.T) automaticNoticeOutcome
 		architectKind string
 		architectSays func(o automaticNoticeOutcome) []string
-		logged        string
 	}{
-		{
-			name: "a limit holds back the round a start waits on",
-			drive: func(t *testing.T) automaticNoticeOutcome {
-				rig := podBuiltBeforeChecker(t, readyWorker(claim.RoleImplementer))
-				rig.s.cfg.PodUpdateMaxOpenRounds = new(1)
-				rig.driftingIssue("LEGION-1", "1f0e5c2a-7b3d-4e98-a6c1-0d2f9b8e3a47")
-				rig.startWaits(checkerRole, checkerWaits, true)
-				rig.sweepsSettled(2)
-				return automaticNoticeOutcome{pool: rig.pool, issue: podUpdateIssue, logs: rig.logs.String()}
-			},
-			logged: "supervise: a limit of the project holds back the update round that a start or a claim waits on for this issue's pod; " +
-				"the daemon opens it at a later sweep, when the limit lets it",
-		},
-		{
-			name: "a cache that is not ready holds a round over breaking drift past the grace period",
-			drive: func(t *testing.T) automaticNoticeOutcome {
-				rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
-				rig.driftsBy(driftOf(runtime.DriftFloor))
-				rig.s.runtime = &stalledOpeningCacheRuntime{podUpdateCacheRuntime: &podUpdateCacheRuntime{Runtime: rig.rt},
-					wait: errors.New("the replacement repository cache is failing")}
-				rig.sweepsSettled(1)
-				rig.clock.advance(podUpdateGrace)
-				rig.sweepsSettled(2)
-				return automaticNoticeOutcome{pool: rig.pool, issue: podUpdateIssue, logs: rig.logs.String()}
-			},
-			logged: "supervise: the pod update round waits for the replacement repository cache before opening",
-		},
-		{
-			name: "the replacement of an update round's pod fails",
-			drive: func(t *testing.T) automaticNoticeOutcome {
-				rig := newPodUpdateRig(t, readyWorker(claim.RoleImplementer))
-				rig.drifts(podUpdateDrift)
-				rig.tick()
-				rig.awaitRound(claim.RoleImplementer, podUpdateRound)
-				rig.signal(claim.RoleImplementer, "a1b2c3d")
-				rig.rt.FailReplacePod(errors.New("the api server refused the suspension"))
-				rig.awaitReplacement(1, "for the one attempt the runtime refused")
-				rig.tick()
-				return automaticNoticeOutcome{pool: rig.pool, issue: podUpdateIssue, logs: rig.logs.String()}
-			},
-			logged: "supervise: replace the pod of a finished update round; retrying at the next sweep, which finishes the replacement from its record where its suspension landed",
-		},
-		{
-			name: "the memory guard of the controller's pod ends a program",
-			drive: func(t *testing.T) automaticNoticeOutcome {
-				pool := isolatedOutboxPool(t)
-				logs := &syncBuffer{}
-				engine := workflow.New(record.NewStore(), workflow.Config{Project: "LEGION", Repositories: testRepositories,
-					Steps: config.DesignGateRootIssues.Steps()}, slog.New(slog.NewJSONHandler(logs, nil)), workflowtest.Core)
-				kills := &memoryGuardKills{}
-				kills.bind(pool, []intake.Handler{engine})
-				if err := kills.controllerKilled(context.Background(), claim.ControllerToken("legion"), "pod-controller", memoryGuardKill()); err != nil {
-					t.Fatalf("apply the controller's kill: %v", err)
-				}
-				return automaticNoticeOutcome{pool: pool, issue: "LEGION", logs: logs.String()}
-			},
-			logged: "workflow: the memory guard ended a program of the controller",
-		},
 		{
 			name: "the deployment no longer lists the model of a step's role at its start",
 			drive: func(t *testing.T) automaticNoticeOutcome {
@@ -211,11 +147,6 @@ func TestTheControllerGetsNoAutomaticNoticeOfTheseFiveEvents(t *testing.T) {
 					if !strings.Contains(reasons[0], want) {
 						t.Errorf("the architect's notice says %q, want it to say %q", reasons[0], want)
 					}
-				}
-			}
-			if tc.logged != "" {
-				if lines := loggedMessages(t, o.logs, tc.logged); len(lines) == 0 {
-					t.Errorf("the daemon logged no line %q; logs:\n%s", tc.logged, o.logs)
 				}
 			}
 		})

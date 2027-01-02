@@ -25,16 +25,12 @@ type releaseRecord struct {
 	loseFinishAnswer bool
 	claimsFails      int
 	claimsErr        error
-	replacementsErr  error
-	forgetErr        error
 	activityRead     func(claim.Token)
 
-	mu           sync.Mutex
-	finishes     int
-	taken        bool
-	reads        int
-	replacements []store.PodReplacement
-	forgot       []string
+	mu       sync.Mutex
+	finishes int
+	taken    bool
+	reads    int
 }
 
 func (*releaseRecord) PauseRefusesProjectRelease(context.Context, string) error { return nil }
@@ -130,26 +126,6 @@ func (s *releaseRecord) claimReads() int {
 
 func (*releaseRecord) EndPodHoldStreaks(context.Context, string, string) error { return nil }
 
-func (s *releaseRecord) PodReplacements(context.Context, string) ([]store.PodReplacement, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.replacementsErr != nil {
-		return nil, s.replacementsErr
-	}
-	return slices.Clone(s.replacements), nil
-}
-
-func (s *releaseRecord) ForgetPodReplacement(_ context.Context, _, issue, operation string) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.forgetErr != nil {
-		return s.forgetErr
-	}
-	s.replacements = slices.DeleteFunc(s.replacements, func(r store.PodReplacement) bool { return r.Issue == issue && r.Operation == operation })
-	s.forgot = append(s.forgot, operation)
-	return nil
-}
-
 // releasePods answers both workspace reads an earlier release made, the shim's (ReadUnpushed) and the
 // launcher's (PodWorkspaceWork), and records each call, so a test sees a release that reads a workspace.
 type releasePods struct {
@@ -159,8 +135,6 @@ type releasePods struct {
 	releaseErr     error
 	deleteErr      error
 	storeListErr   error
-	acts           map[runtime.RecordedAct]runtime.ActState
-	actErr         error
 
 	mu            sync.Mutex
 	deleted       []string
@@ -174,12 +148,12 @@ type releasePods struct {
 }
 
 func (p *releasePods) SuspendIssue(ctx context.Context, issue, _ string, authorize func(context.Context) (bool, error),
-	settle ...func(context.Context, runtime.ActRead) error) error {
+	settle ...func(context.Context) error) error {
 	if ok, err := authorize(ctx); err != nil || !ok {
 		return err
 	}
 	for _, s := range settle {
-		if err := s(ctx, p.readAct); err != nil {
+		if err := s(ctx); err != nil {
 			return err
 		}
 	}
@@ -190,18 +164,6 @@ func (p *releasePods) SuspendIssue(ctx context.Context, issue, _ string, authori
 	}
 	p.deleted = append(p.deleted, issue)
 	return nil
-}
-
-func (p *releasePods) readAct(_ context.Context, act runtime.RecordedAct) (runtime.ActState, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if p.actErr != nil {
-		return runtime.ActUncertain, p.actErr
-	}
-	if state, ok := p.acts[act]; ok {
-		return state, nil
-	}
-	return runtime.ActUncertain, nil
 }
 
 var (

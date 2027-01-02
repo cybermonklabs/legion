@@ -33,16 +33,16 @@ func TestReconcileOrphansSendsASilentPhaseWorkerNothing(t *testing.T) {
 	cancel()
 
 	if got := rig.starts(); len(got) != 0 {
-		t.Fatalf("the supervise rows of %s = %+v, want none: the daemon sends no task because an agent is silent", podUpdateIssue, got)
+		t.Fatalf("the supervise rows of %s = %+v, want none: the daemon sends no task because an agent is silent", rigIssue, got)
 	}
 	if notices := rig.silenceNotices(); len(notices) != 0 {
-		t.Fatalf("the notices of %s = %+v, want none: the sweep reads no silence", podUpdateIssue, notices)
+		t.Fatalf("the notices of %s = %+v, want none: the sweep reads no silence", rigIssue, notices)
 	}
 }
 
-func aSilentPhaseWorker(t *testing.T) *podUpdateRig {
+func aSilentPhaseWorker(t *testing.T) *supervisionRig {
 	t.Helper()
-	rig := newPodUpdateRig(t, silentWorker(claim.RoleImplementer))
+	rig := newSupervisionRig(t, silentWorker(claim.RoleImplementer))
 	rig.assigns(claim.RoleImplementer, silenceEntry)
 	return rig
 }
@@ -52,22 +52,22 @@ const (
 	silenceEntryTask       = "Implement LEGION-207 again: the tester failed the round before."
 )
 
-func silentWorker(role claim.Role) podUpdateRole {
+func silentWorker(role claim.Role) rigWorker {
 	worker := readyWorker(role)
 	worker.serving = 1
 	worker.given = silenceEntry
 	return worker
 }
 
-func (r *podUpdateRig) assigns(role claim.Role, entry int64) {
+func (r *supervisionRig) assigns(role claim.Role, entry int64) {
 	r.t.Helper()
 	token := r.tokens[role]
 	if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-		if err := r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: podUpdateIssue, Role: role, Claim: token}); err != nil {
+		if err := r.records.PutPhase(r.ctx, tx, record.PhaseRow{Issue: rigIssue, Role: role, Claim: token}); err != nil {
 			return err
 		}
 		if entry > 0 {
-			_, err := recordtest.SeedEntry(r.ctx, tx, r.records, podUpdateIssue, role, record.RunEntry{Entry: entry, Task: silenceEntryTask}, podUpdateStart)
+			_, err := recordtest.SeedEntry(r.ctx, tx, r.records, rigIssue, role, record.RunEntry{Entry: entry, Task: silenceEntryTask}, rigStart)
 			return err
 		}
 		return nil
@@ -76,16 +76,16 @@ func (r *podUpdateRig) assigns(role claim.Role, entry int64) {
 	}
 }
 
-func (r *podUpdateRig) goesQuiet(role claim.Role) {
+func (r *supervisionRig) goesQuiet(role claim.Role) {
 	r.t.Helper()
 	token := r.tokens[role]
 	r.handle(role, supervise.StreamTurnStart{Claim: token})
 	r.handle(role, supervise.StreamTurnEnd{Claim: token})
 	r.awaitClaim(role, "its turn to end", func(c supervise.Claim) bool { return c.State != supervise.StateWorking })
-	r.clock.advance(podUpdateSilence + time.Minute)
+	r.clock.advance(rigSilence + time.Minute)
 }
 
-func (r *podUpdateRig) starts() []record.SuperviseRequest {
+func (r *supervisionRig) starts() []record.SuperviseRequest {
 	r.t.Helper()
 	var requests []record.SuperviseRequest
 	for _, row := range r.rows(record.OutboxKindSupervise) {
@@ -98,7 +98,7 @@ func (r *podUpdateRig) starts() []record.SuperviseRequest {
 	return requests
 }
 
-func (r *podUpdateRig) silenceNotices() []record.Notice {
+func (r *supervisionRig) silenceNotices() []record.Notice {
 	r.t.Helper()
 	var notices []record.Notice
 	for _, row := range r.rows(record.OutboxKindNotice) {
@@ -106,8 +106,8 @@ func (r *podUpdateRig) silenceNotices() []record.Notice {
 		if err := json.Unmarshal(row.Payload, &notice); err != nil {
 			r.t.Fatalf("decode notice row %d: %v", row.ID, err)
 		}
-		if row.Issue != podUpdateIssue {
-			r.t.Fatalf("notice %d is on %s, want %s", row.ID, row.Issue, podUpdateIssue)
+		if row.Issue != rigIssue {
+			r.t.Fatalf("notice %d is on %s, want %s", row.ID, row.Issue, rigIssue)
 		}
 		notices = append(notices, notice)
 	}
