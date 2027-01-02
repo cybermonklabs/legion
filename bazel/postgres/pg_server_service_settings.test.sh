@@ -161,8 +161,9 @@ server_settings() {
     disk) free=0 taken="using the test's directory: " where='on disk' ;;
   esac
   mkdir -p "$out/tmp" "$out/shm"
+  rm -f -- "$work/pg_server.sh"
   cp -- "$script" "$work/pg_server.sh"
-  chmod +x "$work/pg_server.sh"
+  chmod 755 "$work/pg_server.sh"
   env -u TEST_UNDECLARED_OUTPUTS_DIR -u PG_SHM_MEDIUM_MIB PATH="$work/bin:$PATH" PORT=5432 POSTGRES=bin/postgres \
     LOCALE_CTYPE=locales/C.utf8/LC_CTYPE RUNFILES_DIR="$work" PG_SERVER=pg_server.sh PG_SHM="$out/shm" PG_SHM_MIB=512 \
     TEST_SIZE=small TEST_TMPDIR="$out/tmp" PG_SNAPSHOT_ARCHIVE='' INIT_SQL='' SETTINGS_TEST_OUT="$out" \
@@ -460,7 +461,7 @@ check "a setting agrees whatever the option form, case or dashes of its name" "$
 for sample_case in changed linked missing hba elsewhere; do
   mkdir -p "$work/$sample_case-sample/opt/pg/share"
 done
-cp -- "$samples/postgresql.conf.sample" "$work/changed-sample/opt/pg/share/"
+cat -- "$samples/postgresql.conf.sample" >"$work/changed-sample/opt/pg/share/postgresql.conf.sample"
 printf '\nstatement_timeout = 1s\n' >>"$work/changed-sample/opt/pg/share/postgresql.conf.sample"
 cp -- "$samples/postgresql.conf.sample" "$work/linked-sample/opt/pg/share/canonical.conf"
 ln -s canonical.conf "$work/linked-sample/opt/pg/share/postgresql.conf.sample"

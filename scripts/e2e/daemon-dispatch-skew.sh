@@ -343,7 +343,7 @@ echo "omp      $omp ($("$omp" --version 2>&1))"
 step omp-done
 
 # shellcheck source-path=SCRIPTDIR source=lib/postgres-image.sh
-. "$root/scripts/e2e/lib/postgres-image.sh"
+. "$here/lib/postgres-image.sh"
 log_dir=${out:-$work}
 pg_evidence=${SKEW_ARM_EVIDENCE:-$log_dir/postgres}
 pg_private=${SKEW_ARM_PRIVATE:-$work/postgres-private}
