@@ -115,6 +115,38 @@ test("a quiet issue page receives no body: every agents, credential and count re
     const page = await alice.newPage();
     await page.clock.install();
     const reads = await recordWireReads(page);
+    const probe = await page.context().newCDPSession(page);
+    const seen = new Map<string, string>();
+    const lines: string[] = [];
+    const header = (headers: Record<string, string>, name: string) =>
+      Object.entries(headers).find(([key]) => key.toLowerCase() === name)?.[1] ?? "none";
+    await probe.send("Network.enable");
+    probe.on("Network.requestWillBeSent", (event) => {
+      if (event.request.url.includes("/agents/states")) {
+        seen.set(event.requestId, event.request.url);
+        lines.push(`${event.requestId} sent at ${event.timestamp}`);
+      }
+    });
+    probe.on("Network.requestWillBeSentExtraInfo", (event) => {
+      lines.push(
+        `${event.requestId} asks If-None-Match ${header(event.headers, "if-none-match")} Cache-Control ${header(event.headers, "cache-control")}`
+      );
+    });
+    probe.on("Network.responseReceivedExtraInfo", (event) => {
+      lines.push(
+        `${event.requestId} answered ${event.statusCode} ETag ${header(event.headers, "etag")} Cache-Control ${header(event.headers, "cache-control")} Vary ${header(event.headers, "vary")}`
+      );
+    });
+    probe.on("Network.loadingFailed", (event) => {
+      lines.push(`${event.requestId} failed ${event.errorText} canceled ${event.canceled}`);
+    });
+    probe.on("Network.loadingFinished", (event) => {
+      if (!seen.has(event.requestId)) return;
+      void probe
+        .send("Network.getResponseBody", { requestId: event.requestId })
+        .then(({ body }) => lines.push(`${event.requestId} body ${body}`))
+        .catch((error) => lines.push(`${event.requestId} no body ${error}`));
+    });
     await page.goto(`/issues/${issue.key}/conversation`);
 
     const reviewerTurn = await openedTurnThread(page, messageTurn(page, reviewed.id));
@@ -176,6 +208,13 @@ test("a quiet issue page receives no body: every agents, credential and count re
         const bytes = answers.reduce((sum, read) => sum + (read.bytes ?? 0), 0);
         return [pathname, { answers: answers.length, bytes, statuses }];
       })
+    );
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    console.log(
+      `PROBE ${[...seen.values()].length} states reads\n${lines
+        .filter((line) => seen.has(line.split(" ")[0] ?? ""))
+        .map((line) => `PROBE ${line}`)
+        .join("\n")}`
     );
     console.log(JSON.stringify({ check: "c-quiet-tab", routes: figures }));
     console.log(`c-quiet-tab: every answer after the first load\n${describeReads(recorded)}`);
