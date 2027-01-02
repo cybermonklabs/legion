@@ -69,7 +69,7 @@ func (s *server) activityDetailRead(w http.ResponseWriter, r *http.Request, proj
 	if err != nil {
 		var refusal *activity.Refusal
 		if errors.As(err, &refusal) {
-			err = core.Errorf(apicode.InvalidQuery, "%s", refusal.Text)
+			err = core.InputErrorf(refusal.Member, apicode.InvalidInput, "%s", refusal.Text)
 		}
 		s.WriteHandlerError(w, r, err)
 		return activitytimeline.Read{}, false
@@ -77,7 +77,7 @@ func (s *server) activityDetailRead(w http.ResponseWriter, r *http.Request, proj
 	now := time.Now().UTC()
 	if cut != nil {
 		if cut.After(now) {
-			s.WriteHandlerError(w, r, core.Errorf(apicode.InvalidQuery, "cut must not be after the request's clock"))
+			s.WriteHandlerError(w, r, core.InputErrorf("cut", apicode.InvalidInput, "cut must not be after the request's clock"))
 			return activitytimeline.Read{}, false
 		}
 		now = cut.UTC()

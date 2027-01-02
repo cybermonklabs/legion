@@ -12,8 +12,8 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/sessions/{id}/activity", Caller: core.CallerRule{Kind: core.CallerSignedInForAPI}, Versions: core.OnlyV2ForAPI,
-		Sight: core.SightFilteredForAPI,
-		Read:  core.ReadNoHistory,
+		Sight: core.SightFilteredForAPI, OnRequestPool: true,
+		Read: core.ReadNoHistory,
 		Description: "Read one session's activity inside a window, through the issues of one project that the caller reads. " +
 			"project, from and to are required, and to is at most 7 days after from; cut, when given, is the instant " +
 			"every figure is read through and must not be after the request. " +
@@ -35,7 +35,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape: core.RouteShape{Status: http.StatusOK, Response: activitytimeline.SessionDetail{}},
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal,
-			{Condition: apicode.ActivityWindowInvalid, Code: apicode.InvalidQuery},
+			core.ValueInvalidRefusal,
 			{Condition: apicode.ProjectMissing, Code: apicode.ProjectNotFound},
 			{Condition: apicode.ActivitySessionMissing, Code: apicode.NotFound},
 		},

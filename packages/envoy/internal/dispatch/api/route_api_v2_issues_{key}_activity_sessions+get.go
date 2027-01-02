@@ -13,8 +13,8 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/issues/{key}/activity/sessions", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight: routing.SightPath,
-		Read:  core.ReadNoHistory,
+		Sight: routing.SightPath, OnRequestPool: true,
+		Read: core.ReadNoHistory,
 		Description: "Read the agents of one issue inside a window, each with its subagents summed, and one sum over the " +
 			"issue's subagents whose agent is not known. project, from and to are required, and to is at most 7 days " +
 			"after from; cut, when given, is the instant every figure is read through and must not be after the " +
@@ -31,7 +31,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Shape: core.RouteShape{Status: http.StatusOK, Response: activitytimeline.IssueSessions{}},
 		Refusals: []apicode.Refusal{
 			core.UndeclaredKeyRefusal,
-			{Condition: apicode.ActivityWindowInvalid, Code: apicode.InvalidQuery},
+			core.ValueInvalidRefusal,
 			{Condition: apicode.ProjectMissing, Code: apicode.ProjectNotFound},
 			documentkit.IssueMissingRefusal,
 		},
