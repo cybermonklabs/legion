@@ -249,7 +249,7 @@ func (s *Server) prepareTaskReviewBase(write *runReportWrite) {
 		if err != nil {
 			return err
 		}
-		placement, err := taskLaunchPlacement(ctx, tx, workflow, a, input, turn, opening, write.defaultHead,
+		placement, err := taskLaunchPlacement(ctx, tx, write.project, workflow, a, input, turn, opening, write.defaultHead,
 			func(pull report.ResultPullRequest) (workflowstore.TaskPullHead, error) {
 				return workflowstore.ReadTaskPullHeadForPull(ctx, tx, pull)
 			})

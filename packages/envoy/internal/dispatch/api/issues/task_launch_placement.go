@@ -156,7 +156,24 @@ func unconfirmedLaunchPull(pull report.ResultPullRequest, reason string) error {
 		"Dispatch cannot confirm the identity of %s#%d yet: %s. A GitHub pull_request webhook (/webhook/github) records both IDs when the pull request is opened or updated. Confirm the launch again.", pull.Repository, pull.Number, reason)
 }
 
-func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt,
+func assignedTaskPullIdentity(ctx context.Context, tx pgx.Tx, issue, project string, pull report.ResultPullRequest) (workflowstore.ReportPullIdentity, error) {
+	repositoryID, err := workflowstore.ReadProjectRepositoryID(ctx, tx, project, pull.Repository)
+	if err != nil {
+		return workflowstore.ReportPullIdentity{}, err
+	}
+	if repositoryID > 0 {
+		identity, _, err := workflowstore.ReadReportPullIdentityInRepository(ctx, tx, issue, pull.Repository, pull.Number, repositoryID, true)
+		if errors.Is(err, workflowstore.ErrReportPullObservationsDisagree) {
+			return identity, conflictingReportPull(&pull, "Dispatch holds observations of the assigned pull request with different IDs")
+		}
+		if err != nil || identity.Known() {
+			return identity, err
+		}
+	}
+	return workflowstore.ReportPullIdentity{}, conflictingReportPull(&pull, "Dispatch has not recorded the assigned pull in the project's repository")
+}
+
+func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, project string, workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt,
 	input report.Binding, turn workflowstore.LaunchTurn, opening *report.ResultPullRequest, defaultHead taskLaunchHead, pullHead taskPullHeadReader) (*report.Placement, error) {
 	capabilityRepository, err := taskLaunchCapabilityRepository(workflow, a, "")
 	if err != nil {
@@ -235,6 +252,20 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 		}
 		assigned.RepositoryID, assigned.PullID = identity.RepositoryID, identity.PullID
 	}
+	var resolvingAssignment bool
+	if plannedPull && assigned.RepositoryID == 0 && assigned.PullID == 0 {
+		if saved != nil && saved.Placement != nil && saved.Placement.PullRequest == assigned.Number &&
+			saved.Placement.RepositoryID > 0 && saved.Placement.PullID > 0 {
+			assigned.RepositoryID, assigned.PullID = saved.Placement.RepositoryID, saved.Placement.PullID
+		} else if mayTakeNewTaskPlace(a, turn) {
+			identity, err := assignedTaskPullIdentity(ctx, tx, workflow.Issue, project, *assigned)
+			if err != nil {
+				return nil, err
+			}
+			assigned.RepositoryID, assigned.PullID = identity.RepositoryID, identity.PullID
+			resolvingAssignment = true
+		}
+	}
 	input.Repository = requested
 	var currentHead, currentRepository string
 	if assigned != nil {
@@ -254,19 +285,30 @@ func taskLaunchPlacement(ctx context.Context, tx pgx.Tx, workflow *workflowstore
 			}
 			if !production {
 				currentRepository = current.Repository
-				pull = workflow.Pull(currentRepository, assigned.Number)
 			}
 			proved := current.InRepository != nil && *current.InRepository
-			replaysUnread := legacyReplay && pull != nil && pull.Head == "" && current.InRepository == nil &&
-				current.State == "open" && current.AttributionComplete && current.Issue == workflow.Issue &&
-				current.Head == saved.Placement.Revision
-			if current.Ambiguous || pull == nil || current.State != pull.State ||
-				plannedPull && a.BoundPull != nil && !strings.EqualFold(a.BoundPull.Repository, currentRepository) ||
-				!replaysUnread && (!proved || current.Head != pull.Head) ||
-				!assigned.MatchesIdentity(pull.RepositoryID, pull.PullID) ||
-				!assigned.MatchesIdentity(current.RepositoryID, current.PullRequestID) {
-				return nil, core.Errorf(apicode.RunReportConflict,
-					"the task for pull request #%d cannot launch because Dispatch could not confirm the assigned pull and its current head", assigned.Number)
+			if resolvingAssignment {
+				if current.Ambiguous || !assigned.MatchesIdentity(current.RepositoryID, current.PullRequestID) ||
+					!current.AttributionComplete || current.Issue != workflow.Issue || !proved ||
+					current.State != "open" && current.State != "merged" {
+					return nil, core.ErrReportStale
+				}
+				currentHead = current.Head
+			} else {
+				if !production {
+					pull = workflow.Pull(currentRepository, assigned.Number)
+				}
+				replaysUnread := legacyReplay && pull != nil && pull.Head == "" && current.InRepository == nil &&
+					current.State == "open" && current.AttributionComplete && current.Issue == workflow.Issue &&
+					current.Head == saved.Placement.Revision
+				if current.Ambiguous || pull == nil || current.State != pull.State ||
+					plannedPull && a.BoundPull != nil && !strings.EqualFold(a.BoundPull.Repository, currentRepository) ||
+					!replaysUnread && (!proved || current.Head != pull.Head) ||
+					!assigned.MatchesIdentity(pull.RepositoryID, pull.PullID) ||
+					!assigned.MatchesIdentity(current.RepositoryID, current.PullRequestID) {
+					return nil, core.Errorf(apicode.RunReportConflict,
+						"the task for pull request #%d cannot launch because Dispatch could not confirm the assigned pull and its current head", assigned.Number)
+				}
 			}
 		}
 		if pull != nil && strings.EqualFold(pull.HeadRepository, currentRepository) &&

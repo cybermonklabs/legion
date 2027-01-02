@@ -1,0 +1,3 @@
+kind: Fixed
+body: A task assigned an existing pull request by name and number waits for the project's pull request, not one from a repository that used the same name. Dispatch saves the confirmed repository ID, pull request ID and head with the launch without asking GitHub for them.
+time: 2027-01-02T03:41:43Z

@@ -71,7 +71,7 @@ func (s *Server) bindTaskLaunch(write *runReportWrite, input report.Binding, num
 	if err != nil {
 		return nil, err
 	}
-	placement, err := taskLaunchPlacement(ctx, write.tx, workflow, a, input, turn, opening, write.defaultHead,
+	placement, err := taskLaunchPlacement(ctx, write.tx, write.project, workflow, a, input, turn, opening, write.defaultHead,
 		func(pull report.ResultPullRequest) (workflowstore.TaskPullHead, error) {
 			return readLockedTaskPullHeadForPull(ctx, write.tx, pull)
 		})

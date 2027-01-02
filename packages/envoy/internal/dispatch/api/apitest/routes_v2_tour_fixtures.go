@@ -68,6 +68,7 @@ type TourGitHub struct {
 	repositories map[string]http.Handler
 	reject       func(*http.Request)
 	written      int
+	requests     int
 }
 
 func (g *TourGitHub) Counted(serve http.HandlerFunc) http.HandlerFunc {
@@ -85,6 +86,12 @@ func (g *TourGitHub) Writes() int {
 	g.Mu.Lock()
 	defer g.Mu.Unlock()
 	return g.written
+}
+
+func (g *TourGitHub) Requests() int {
+	g.Mu.Lock()
+	defer g.Mu.Unlock()
+	return g.requests
 }
 
 func (g *TourGitHub) Answer(method, path string, handler http.HandlerFunc) {
@@ -133,6 +140,7 @@ func (g *TourGitHub) Serve(w http.ResponseWriter, r *http.Request) {
 		path += " " + query.Variables.Owner + "/" + query.Variables.Name
 	}
 	g.Mu.Lock()
+	g.requests++
 	handler, ok := g.Answers[r.Method+" "+path]
 	if parts := strings.SplitN(r.URL.Path, "/", 5); !ok && len(parts) > 3 && parts[1] == "repos" {
 		var repository http.Handler
