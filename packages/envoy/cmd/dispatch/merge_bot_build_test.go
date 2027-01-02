@@ -5,8 +5,10 @@ package main
 import (
 	"encoding/json"
 	"log/slog"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -76,6 +78,112 @@ func TestMergeBotBuildTesterSettings(t *testing.T) {
 			}
 			if row.file && boot.MergeBotBuildTester.Settings.Namespace != "builds" {
 				t.Fatalf("build settings %+v", boot.MergeBotBuildTester.Settings)
+			}
+		})
+	}
+}
+
+// DISPATCH_MERGE_BOT_NEW_STAGING_TESTER takes one tester for every repository, as release B's
+// setting `build` does, or `owner/name=<tester>` entries as DISPATCH_MERGE_BOT_MODES takes them,
+// where a repository with no entry takes github (plan task t-tester-per-repo).
+func TestMergeBotNewStagingTesterEntries(t *testing.T) {
+	t.Parallel()
+	const legion, spike = "acme/legion", "acme/spike"
+	const setting = "DISPATCH_MERGE_BOT_NEW_STAGING_TESTER"
+	file := buildTesterFile(t)
+	for _, row := range []struct {
+		name, raw, refusal string
+		file               bool
+		all                string
+		byRepo             map[string]string
+	}{
+		{name: "one_value_build", raw: "build", file: true, all: mergebot.TesterBuild},
+		{name: "one_value_github", raw: "github", all: mergebot.TesterGitHub},
+		{name: "blank", raw: " ", all: mergebot.TesterGitHub},
+		{name: "entries", raw: " acme/legion=build , ACME/Spike=github ", file: true, all: mergebot.TesterGitHub,
+			byRepo: map[string]string{legion: mergebot.TesterBuild, spike: mergebot.TesterGitHub}},
+		{name: "github_entry_alone_needs_no_file", raw: "acme/spike=github", all: mergebot.TesterGitHub,
+			byRepo: map[string]string{spike: mergebot.TesterGitHub}},
+		{name: "build_entry_with_no_file", raw: "acme/legion=build,acme/spike=github", refusal: "DISPATCH_MERGE_BOT_BUILD_TESTER_FILE"},
+		{name: "unknown_tester", raw: "acme/legion=buildkite", file: true, refusal: setting},
+		{name: "not_a_window_repository", raw: "acme/other=build", file: true, refusal: setting},
+		{name: "named_twice", raw: "acme/legion=build,Acme/Legion=github", file: true, refusal: setting},
+		{name: "one_value_among_entries", raw: "build,acme/spike=github", file: true, refusal: setting},
+		{name: "no_repository", raw: "=build", file: true, refusal: setting},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			env := map[string]string{
+				"DISPATCH_MERGE_WINDOW_REPOS":      legion + "," + spike,
+				"DISPATCH_MERGE_WINDOW_WORKER_URL": "http://merge-window.example:8780",
+				"DISPATCH_MERGE_BOT_MODES":         legion + "=stage," + spike + "=stage",
+				"DISPATCH_MERGE_BOT_GROUP_SIZES":   legion + "=4," + spike + "=4",
+				setting:                            row.raw,
+			}
+			if row.file {
+				env["DISPATCH_MERGE_BOT_BUILD_TESTER_FILE"] = file
+			}
+			problems := settingProblems{logger: slog.New(slog.DiscardHandler)}
+			boot := collectBootConfig(bootEnvironment(env), &problems)
+			if row.refusal != "" {
+				if got := problems.found; len(got) != 1 || got[0].Name != row.refusal {
+					t.Fatalf("collectBootConfig reported %d problems (first error: %v); want one for %s", len(got), problems.first(), row.refusal)
+				}
+				return
+			}
+			if err := problems.first(); err != nil {
+				t.Fatal(err)
+			}
+			if boot.MergeBotNewStagingTester != row.all || !maps.Equal(boot.MergeBotNewStagingTesters, row.byRepo) ||
+				(boot.MergeBotBuildTester != nil) != row.file {
+				t.Fatalf("collectBootConfig gave tester %q, entries %v and build settings present: %t; want %q, %v and %t",
+					boot.MergeBotNewStagingTester, boot.MergeBotNewStagingTesters, boot.MergeBotBuildTester != nil, row.all, row.byRepo, row.file)
+			}
+			bot := &mergebot.Bot{}
+			withBuildTester(bot, bootConfig{MergeBotNewStagingTester: boot.MergeBotNewStagingTester, MergeBotNewStagingTesters: boot.MergeBotNewStagingTesters}, nil)
+			if bot.NewStagingTester != row.all || !maps.Equal(bot.NewStagingTesters, row.byRepo) {
+				t.Fatalf("the bot got tester %q and entries %v; want %q and %v", bot.NewStagingTester, bot.NewStagingTesters, row.all, row.byRepo)
+			}
+		})
+	}
+}
+
+// A repository in land needs the main failure document once any entry names build, also where
+// the land repository itself is on github.
+func TestMergeBotMainFailureDocumentWithATesterEntry(t *testing.T) {
+	t.Parallel()
+	const legion, spike = "acme/legion", "acme/spike"
+	for _, row := range []struct {
+		name, raw string
+		file      bool
+		problems  []string
+	}{
+		{name: "build_entry_no_file", raw: legion + "=build," + spike + "=github",
+			problems: []string{"DISPATCH_MERGE_BOT_BUILD_TESTER_FILE", "DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT"}},
+		{name: "build_entry_with_file", raw: legion + "=build," + spike + "=github", file: true,
+			problems: []string{"DISPATCH_MERGE_BOT_MAIN_FAILURE_DOCUMENT"}},
+		{name: "github_entries_no_file", raw: legion + "=github," + spike + "=github"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			env := map[string]string{
+				"DISPATCH_MERGE_WINDOW_REPOS":           legion + "," + spike,
+				"DISPATCH_MERGE_WINDOW_WORKER_URL":      "http://merge-window.example:8780",
+				"DISPATCH_MERGE_BOT_MODES":              legion + "=stage," + spike + "=land",
+				"DISPATCH_MERGE_BOT_GROUP_SIZES":        legion + "=4," + spike + "=4",
+				"DISPATCH_MERGE_BOT_NEW_STAGING_TESTER": row.raw,
+			}
+			if row.file {
+				env["DISPATCH_MERGE_BOT_BUILD_TESTER_FILE"] = buildTesterFile(t)
+			}
+			problems := settingProblems{logger: slog.New(slog.DiscardHandler)}
+			collectBootConfig(bootEnvironment(env), &problems)
+			var got []string
+			for _, p := range problems.found {
+				got = append(got, p.Name)
+			}
+			if !slices.Equal(got, row.problems) {
+				t.Fatalf("collectBootConfig reported problems %v (first error: %v); want %v", got, problems.first(), row.problems)
 			}
 		})
 	}

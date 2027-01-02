@@ -74,6 +74,36 @@ func TestBuildWatchForgetsAStagingThatEndsWhileItsBuildRuns(t *testing.T) {
 	}
 }
 
+// A new staging takes the tester its repository's entry names, over the value for every other
+// repository: build over github, and github over build, as production gives Legion build and the
+// proof repository github (plan task t-tester-per-repo).
+func TestNewStagingTakesItsRepositorysTester(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name   string
+		all    string
+		byRepo map[string]string
+		want   string
+	}{
+		{name: "entry_build_over_github", all: mergebot.TesterGitHub,
+			byRepo: map[string]string{stagingRepo: mergebot.TesterBuild, "acme/spike": mergebot.TesterGitHub}, want: mergebot.TesterBuild},
+		{name: "entry_github_over_build", all: mergebot.TesterBuild,
+			byRepo: map[string]string{stagingRepo: mergebot.TesterGitHub, "acme/legion": mergebot.TesterBuild}, want: mergebot.TesterGitHub},
+		{name: "control_build_for_every_repository", all: mergebot.TesterBuild, want: mergebot.TesterBuild},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			r := newStagingRig(t)
+			tester, _ := mergebot.NewBuildLandingRigForTest(t, r.s, nil, "//pkg:core_test")
+			r.b.BuildTester, r.b.NewStagingTester, r.b.NewStagingTesters = tester, row.all, row.byRepo
+			r.step(t)
+			if s := r.first(t); s.Tester != row.want || s.Verdict != "" || len(s.Pushes) != 1 || s.Pushes[0].SentAt.IsZero() {
+				t.Fatalf("the new staging = %+v; want one sent push tested by %s; logs %s", s, row.want, r.logs.String())
+			}
+		})
+	}
+}
+
 type failAfterEndJournal struct {
 	*mergebotstore.Store
 	failed        atomic.Bool

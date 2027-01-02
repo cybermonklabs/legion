@@ -1250,6 +1250,45 @@ func TestMergeBotBuildTesterChosenWithNoClientStartsNoStaging(t *testing.T) {
 	}
 }
 
+// Each repository's new staging takes the tester that its entry of NewStagingTesters names, and a
+// repository with no entry takes NewStagingTester (plan task t-tester-per-repo). A staging in
+// flight keeps the tester it started with.
+func TestMergeBotNewStagingTesterOfEachRepository(t *testing.T) {
+	t.Parallel()
+	r := newBuildRig(t)
+	b, _ := r.bot()
+	for _, row := range []struct {
+		name   string
+		all    string
+		byRepo map[string]string
+		want   map[string]string
+	}{
+		{name: "one_tester_for_every_repository", all: TesterBuild,
+			want: map[string]string{"acme/legion": TesterBuild, "acme/spike": TesterBuild}},
+		{name: "entries_over_github", all: TesterGitHub, byRepo: map[string]string{"acme/legion": TesterBuild, "acme/spike": TesterGitHub},
+			want: map[string]string{"acme/legion": TesterBuild, "acme/spike": TesterGitHub, "acme/unnamed": TesterGitHub}},
+		{name: "an_entry_over_build", all: TesterBuild, byRepo: map[string]string{"acme/spike": TesterGitHub},
+			want: map[string]string{"acme/legion": TesterBuild, "acme/spike": TesterGitHub}},
+	} {
+		b.NewStagingTester, b.NewStagingTesters = row.all, row.byRepo
+		for repo, want := range row.want {
+			if got, err := b.newStagingTester(repo); got != want || err != nil {
+				t.Fatalf("%s: a new staging of %s gets tester %q (%v), want %q", row.name, repo, got, err, want)
+			}
+		}
+	}
+	if tester := b.testerOf(r.s); tester == nil || tester.Kind() != TesterBuild {
+		t.Fatal("a build staging in flight left its own tester when its repository's entry named github")
+	}
+	b.BuildTester = nil
+	if got, err := b.newStagingTester("acme/spike"); got != TesterGitHub || err != nil {
+		t.Fatalf("with no build tester, a repository whose entry names github gets %q (%v), want github", got, err)
+	}
+	if got, err := b.newStagingTester("acme/legion"); !errors.Is(err, errBuildTesterMissing) {
+		t.Fatalf("with no build tester, a repository on build gets %q (%v), want a refusal", got, err)
+	}
+}
+
 // A bucket that refuses to read an ended run's results gives an error, and the run is read again,
 // until the grace after the last Job's completion, or after its deadline where the manager gives
 // no completion time. From then on the run is lost, with the bucket's error as the reason. A bucket
