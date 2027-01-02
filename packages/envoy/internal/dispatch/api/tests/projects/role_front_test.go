@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/rolefront"
 )
 
@@ -294,11 +295,13 @@ func TestTheAdministratorsAreTheAdminGroupOfAFreshSet(t *testing.T) {
 }
 
 // TestEveryOtherAdministratorCheckFailsClosedOnAStaleSet: the checks of administrator power
-// outside the administrators' routes - GET /api/v2/me's admin (AdminReaches) and the sight of a
-// private project that its list does not give the administrator (SightPassesUnread, AdminsReach) -
-// give full@, the admin group's member, that power while the set is fresh, and take it while the
-// set is missing or older than 15 minutes. Control: AdminsOrNone that answers DISPATCH_ADMINS, or
-// the set's members, on ErrGroupSetStale fails the missing and the old set.
+// outside the administrators' routes - GET /api/v2/me's admin (AdminReaches), the sight of a
+// private project that its list does not give the administrator (SightPassesUnread, AdminsReach),
+// and DELETE /api/v2/tokens/{id} of another person's agent token (tokenRevokeRule) - give full@, the
+// admin group's member, that power while the set is fresh, and take it while the set is missing or
+// older than 15 minutes. DISPATCH_ADMINS's admin@, in no admin group, never revokes another
+// person's token under enforce. Control: AdminsOrNone that answers DISPATCH_ADMINS, or the set's
+// members, on ErrGroupSetStale fails the missing and the old set.
 func TestEveryOtherAdministratorCheckFailsClosedOnAStaleSet(t *testing.T) {
 	t.Parallel()
 	r := newRoleFrontRig(t, enforcedFront(t))
@@ -319,6 +322,22 @@ func TestEveryOtherAdministratorCheckFailsClosedOnAStaleSet(t *testing.T) {
 		}
 		if access := r.asPerson(http.MethodGet, "/api/v2/projects/HIDDEN/access", nil, apitest.AccessFull); access.Code != wantCode {
 			t.Errorf("%s: full@ reads the private HIDDEN's access %d %s, want %d", when, access.Code, apitest.FirstLine(access.Body.String()), wantCode)
+		}
+		minted := r.Send(t, http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{"name": "a token", "scopes": []string{model.ScopePerson}}, apitest.AccessOwner)
+		if minted.Code != http.StatusCreated {
+			t.Fatalf("%s: owner@ mints an agent token %d %s, want 201", when, minted.Code, apitest.FirstLine(minted.Body.String()))
+		}
+		token := apitest.DecodeBody[apitest.AgentTokenResponse](t, minted)
+		notFound := apicode.AgentTokenNotFound.Name()
+		if listed := r.Send(t, http.MethodDelete, "/api/v2/tokens/"+token.ID, nil, apitest.AccessAdmin); listed.Code != http.StatusNotFound || apitest.RefusalCode(listed.Body.Bytes()) != notFound {
+			t.Errorf("%s: DISPATCH_ADMINS's admin@ revokes owner@'s token %d %s, want 404 %s", when, listed.Code, apitest.FirstLine(listed.Body.String()), notFound)
+		}
+		revoke := r.Send(t, http.MethodDelete, "/api/v2/tokens/"+token.ID, nil, apitest.AccessFull)
+		switch {
+		case want && revoke.Code != http.StatusNoContent:
+			t.Errorf("%s: full@ revokes owner@'s token %d %s, want 204", when, revoke.Code, apitest.FirstLine(revoke.Body.String()))
+		case !want && (revoke.Code != http.StatusNotFound || apitest.RefusalCode(revoke.Body.Bytes()) != notFound):
+			t.Errorf("%s: full@ revokes owner@'s token %d %s, want 404 %s", when, revoke.Code, apitest.FirstLine(revoke.Body.String()), notFound)
 		}
 	}
 	power("no set", false)
