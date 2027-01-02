@@ -617,6 +617,9 @@ func controllerHelperPids(t *testing.T, dir string, roleInit int, log *lockedBuf
 			_, err := os.Stat(filepath.Join("/proc", strconv.Itoa(roleInit)))
 			return err != nil
 		})
+		testwait.Holds(5*time.Second, testwait.Poll, func() bool {
+			return strings.Contains(log.String(), "role-init:") || strings.Contains(log.String(), "controller guard test")
+		})
 		return log.String()
 	}
 	childWith := func(parent int, argument string, below bool) int {
