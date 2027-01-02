@@ -182,14 +182,24 @@ func TestACutoffGoesOverTheLastValueAlone(t *testing.T) {
 	if len(read.Cutoffs) != 5 || read.Cutoffs[4].Store != claimsAt || read.Cutoffs[numberOf(reviewer)].Store != logAt {
 		t.Fatalf("the cutoffs are %+v, want four of the log and then the one of the holders", read.Cutoffs)
 	}
+	for number, cutoff := range read.Cutoffs[:4] {
+		at := rolemove.Store{Kind: rolemove.StoreLog, Number: uint8(number)}
+		if cutoff.Store != at || at != logAt && (len(cutoff.Values) != 0 || cutoff.Keeps != 1) {
+			t.Errorf("the cutoff %d of the log reads as %+v, want it listed without a value", number, cutoff)
+		}
+	}
 	for _, at := range []uint8{numberOf(reviewer), 4} {
 		if values := read.Cutoffs[at].Values; len(values) != 1 || values[0].Number != 0 || values[0].Foreign || values[0].Revision == 0 || read.Cutoffs[at].Keeps != 1 {
 			t.Errorf("the cutoff %+v does not show its last value, an empty one", read.Cutoffs[at])
 		}
 	}
 	f.store(claimSubjects+contracts.CutoffKey(contracts.CutoffSmall), "", nil, []byte("junk"))
-	if value := f.read().Cutoffs[4].Values[0]; !value.Foreign {
-		t.Errorf("a value of nobody's making shows as %+v", value)
+	f.store(contracts.KeptCutoffSubject(contracts.CutoffSmall, uint64(logAt.Number)), "", nil, []byte("junk"))
+	read = f.read()
+	for _, at := range []uint8{logAt.Number, 4} {
+		if value := read.Cutoffs[at].Values[0]; !value.Foreign {
+			t.Errorf("a value of nobody's making shows as %+v in the cutoff %d", value, at)
+		}
 	}
 	if other := f.side.WriteCutoff(t.Context(), rolemove.CutoffWrite{Store: rolemove.Store{Kind: rolemove.StoreMailbox}, Number: 9}); other.Failure != rolemove.FailureWrongSide {
 		t.Errorf("the cutoff of a mailbox gives %+v", other)
@@ -205,13 +215,14 @@ func TestACopyAndAHolderGoOnTheMoversOwnCutoffAlone(t *testing.T) {
 	}
 	held := rolemove.Holder{
 		Lease:     rolelease.Lease{Role: reviewer, Epoch: 1_800_000_000_000_001, Holder: &rolelease.Holder{Session: "ses_holder", Process: "process-1", ClaimedAt: noon}},
-		RenewedAt: noon.Add(time.Minute), NoProcess: true,
+		RenewedAt: noon.Add(time.Minute), NoProcess: true, HandedBack: true,
 	}
 	if wrote := f.side.WriteCopy(t.Context(), rolemove.CopyWrite{Cutoff: mine, Message: sent}); wrote.State != rolemove.WriteDone {
 		t.Fatalf("the copy gives %+v", wrote)
 	}
+	f.store(claimSubjects+reviewer.Key(), "", nil, []byte(`{"holder_session_id":"ses_before"}`))
 	if wrote := f.side.WriteHolder(t.Context(), rolemove.HolderWrite{Cutoff: holders, Holder: held}); wrote.State != rolemove.WriteDone {
-		t.Fatalf("the holder gives %+v", wrote)
+		t.Fatalf("the holder gives %+v, and another record of the role stood there", wrote)
 	}
 	read := f.read(mine, holders)
 	f.owes(read, "publish.a")
@@ -526,6 +537,41 @@ func TestASessionHasThePrincipalThatTheServiceGivesIt(t *testing.T) {
 	}
 }
 
+func (f *fixture) register(sessionID, person string) {
+	f.Helper()
+	principal := ciphertoken.IdentityPrincipal(person)
+	f.store("$KV."+bus.KnownSessionBucket+"."+sessionID, "", nil, session.KnownSession{
+		SessionID: sessionID, LastSeen: noon.UnixMilli(), Principal: principal, PrincipalRecorded: true,
+		Scope: session.NewKnownScope(principal, session.TokenProjects{}).WithCredential(false),
+	})
+}
+
+func TestThePersonOfAHolderIsTheOneThatWasRecordedLast(t *testing.T) {
+	f := start(t)
+	f.store(claimSubjects+reviewer.Key(), "", nil, []byte(`{"holder_session_id":"ses_holder"}`))
+	person := func(read rolemove.SideRead) string {
+		if len(read.Holders) != 1 || read.Holders[0].Lease.Holder == nil {
+			t.Fatalf("the holders read as %+v, want one", read.Holders)
+		}
+		return read.Holders[0].Lease.Holder.Principal
+	}
+	if got := person(f.read()); got != "" {
+		t.Errorf("a session that nobody registered has the person %q", got)
+	}
+	mine, holders := f.cut(logAt, 7, 0), f.cut(claimsAt, 7, 0)
+	for _, who := range []string{"first", "second"} {
+		f.register("ses_other", "other")
+		f.register("ses_holder", who)
+		if got, want := person(f.read(mine, holders)), rolelease.PrincipalDigest(ciphertoken.IdentityPrincipal(who)); got != want {
+			t.Errorf("behind the cutoff the holder's person is %q, want that of %s, %q", got, who, want)
+		}
+	}
+	f.register("ses_holder", "third")
+	if got, want := person(f.read()), rolelease.PrincipalDigest(ciphertoken.IdentityPrincipal("third")); got != want {
+		t.Errorf("before a stop the holder's person is %q, want %q", got, want)
+	}
+}
+
 func answerWith(body string) (*nats.Msg, error) { return &nats.Msg{Data: []byte(body)}, nil }
 
 const noMessageFound = `{"error":{"code":404,"err_code":10037,"description":"no message found"}}`
@@ -599,6 +645,32 @@ func TestWhatALeaderCountsAndCannotReadStopsTheMove(t *testing.T) {
 	})
 	if read := f.readSoon(); read.State != rolemove.ReadUnknown {
 		t.Errorf("a holder record that cannot be read gives %d, want a side that is not read", read.State)
+	}
+}
+
+func TestACutoffThatItsLeaderCannotReadLeavesTheSideUnread(t *testing.T) {
+	for _, at := range []rolemove.Store{logAt, claimsAt} {
+		t.Run(fmt.Sprint(at.Kind), func(t *testing.T) {
+			f := start(t)
+			f.store(claimSubjects+reviewer.Key(), "", nil, []byte(`{"holder_session_id":"ses_holder"}`))
+			wrote := f.cut(at, 7, 0)
+			stream := map[rolemove.StoreKind]string{rolemove.StoreLog: bus.Stream, rolemove.StoreClaims: "KV_" + bus.RoleClaimBucket}[at.Kind]
+			lift := f.intercept(func(subject, question string) (*nats.Msg, error) {
+				if subject == "$JS.API.STREAM.MSG.GET."+stream && strings.Contains(question, fmt.Sprintf(`"seq":%d`, wrote.Revision)) {
+					return answerWith(noMessageFound)
+				}
+				return nil, nil
+			})
+			if read := f.readSoon(); read.State != rolemove.ReadUnknown || read.Cause == "" {
+				t.Errorf("the reading is %d (%s), want a side that is not read", read.State, read.Cause)
+			}
+			lift()
+			if got := f.read().Cutoffs; !slices.ContainsFunc(got, func(c rolemove.CutoffRead) bool {
+				return c.Store == at && len(c.Values) == 1 && c.Values[0].Number == 7
+			}) {
+				t.Errorf("the cutoffs read as %+v once their leader answers again", got)
+			}
+		})
 	}
 }
 
@@ -694,6 +766,16 @@ func TestWhatBecomesOfAWrite(t *testing.T) {
 	if got := write(ended); got.State != rolemove.WriteRefused {
 		t.Errorf("a write that was never sent gives %+v", got)
 	}
+	large := rolemove.CopyWrite{Cutoff: f.cut(logAt, 7, 0), Message: rolemove.Message{
+		Role: reviewer, StoredID: "large", First: noon, Record: rolelease.CopyRecord{Move: 7}, Frame: make([]byte, f.client.Connection().MaxPayload()+1),
+	}}
+	if got := f.side.WriteCopy(t.Context(), large); got.State != rolemove.WriteRefused || got.Cause == "" {
+		t.Errorf("a copy that is larger than the server takes gives %+v, and it was never sent", got)
+	}
+	f.intercept(func(subject, _ string) (*nats.Msg, error) {
+		t.Errorf("a call for the other side sends %s", subject)
+		return nil, nil
+	})
 	if got := f.side.Delete(t.Context(), rolemove.MailDelete{}); got.State != rolemove.WriteRefused || got.Failure != rolemove.FailureWrongSide {
 		t.Errorf("a deletion gives %+v", got)
 	}

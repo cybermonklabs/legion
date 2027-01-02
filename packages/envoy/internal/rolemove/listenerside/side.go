@@ -43,11 +43,11 @@ type Side struct {
 	dispatch string
 	now      func() time.Time
 
-	mu         sync.Mutex
-	log        *logRead
-	claims     *claimsRead
-	takeovers  []bus.StoredTakeoverRecord
-	registered map[string]registered
+	mu        sync.Mutex
+	log       *logRead
+	claims    *claimsRead
+	takeovers []bus.StoredTakeoverRecord
+	known     knownRead
 }
 
 var _ rolemove.Side = (*Side)(nil)
@@ -82,14 +82,15 @@ func newSide(of listeners, ask request, sessions registrations, options rolemove
 	return &Side{
 		group: options.Group, request: ask, bus: of, sessions: sessions, public: options.Public, dispatch: options.Dispatch, now: options.Now,
 		log:    newLogRead(leader{request: ask, stream: bus.Stream}, options.Group),
-		claims: newClaimsRead(leader{request: ask, stream: "KV_" + bus.RoleClaimBucket}), registered: map[string]registered{},
+		claims: newClaimsRead(leader{request: ask, stream: "KV_" + bus.RoleClaimBucket}),
+		known:  knownRead{from: leader{request: ask, stream: "KV_" + bus.KnownSessionBucket}},
 	}, nil
 }
 
 // Read says what the log and the holder records hold of the group. The first reading reads the whole log, and one that
 // its time cuts off goes on in the next. A mark of a lane counts only if it lies before the cutoff that the request
-// names for it. The registrations of the holders are read again where the request names no cutoff, as before a stop, and
-// else only those of new holders.
+// names for it. The person of a holder is the one in the newest registration of its session: where the request names no
+// cutoff, as before a first stop, each registration is read again, and else those of new holders and those that changed.
 func (s *Side) Read(ctx context.Context, request rolemove.ReadRequest) rolemove.SideRead {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -119,9 +120,10 @@ func (s *Side) read(ctx context.Context, request rolemove.ReadRequest) (read rol
 		}
 	}
 	claimsCutoff, _ := s.cutoffSubject(rolemove.Store{Kind: rolemove.StoreClaims})
+	var over passedOver
 	both, reading := errgroup.WithContext(ctx)
 	both.Go(func() (err error) {
-		q.over, err = s.log.catchUp(reading, request.After)
+		over, err = s.log.catchUp(reading, request.After)
 		return err
 	})
 	both.Go(func() (err error) {
@@ -136,6 +138,7 @@ func (s *Side) read(ctx context.Context, request rolemove.ReadRequest) (read rol
 	if err := both.Wait(); err != nil {
 		return read, err
 	}
+	q.over = over
 	if s.log.takeovers {
 		if s.takeovers, err = s.bus.TakeoverRecords(ctx, ""); err != nil {
 			return read, fmt.Errorf("read the records of takeovers: %w", err)

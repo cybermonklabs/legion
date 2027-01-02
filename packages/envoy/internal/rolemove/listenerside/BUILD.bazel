@@ -36,9 +36,7 @@ go_library(
 go_test(
     name = "listenerside_test",
     size = "small",
-    srcs = [
-        "side_test.go",
-    ],
+    srcs = ["side_test.go"],
     embed = [":listenerside"],
     deps = [
         "//packages/envoy/consumernames",

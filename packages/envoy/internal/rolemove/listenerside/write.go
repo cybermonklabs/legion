@@ -47,7 +47,7 @@ func (s *Side) send(ctx context.Context, message *nats.Msg) rolemove.WriteResult
 	case err == nil:
 	case errors.Is(err, nats.ErrNoResponders):
 		return refused("no stream takes " + message.Subject)
-	case bus.RequestUnsent(err), errors.Is(err, bus.ErrPublishDenied):
+	case bus.RequestUnsent(err), errors.Is(err, bus.ErrPublishDenied), errors.Is(err, nats.ErrMaxPayload):
 		return refused("not stored: " + err.Error())
 	default:
 		return rolemove.WriteResult{State: rolemove.WriteUnknown, Cause: err.Error()}
