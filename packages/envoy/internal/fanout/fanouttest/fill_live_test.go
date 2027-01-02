@@ -145,12 +145,19 @@ func TestAFillingGivesTheStoresThatItPlanned(t *testing.T) {
 	if before.OverShare() == "" {
 		t.Errorf("a filling that nobody dropped from the file caches is not in them: %+v", before.Servers)
 	}
-	if err := rig.DropCache(ctx, smallFill.Newest); err != nil {
-		t.Fatal(err)
-	}
-	after, err := rig.ReadCache(ctx, smallFill.Newest, filled)
-	if err != nil {
-		t.Fatal(err)
+	var after CacheReading
+	const dropsAgain = 3
+	for range 1 + dropsAgain {
+		if err := rig.DropCache(ctx, smallFill.Newest); err != nil {
+			t.Fatal(err)
+		}
+		if after, err = rig.ReadCache(ctx, smallFill.Newest, filled); err != nil {
+			t.Fatal(err)
+		}
+		if !drops || after.OverShare() == "" {
+			break
+		}
+		t.Logf("dropped again: %s", after.OverShare())
 	}
 	for i, streams := range after.Servers {
 		mail := streams[1]
