@@ -134,8 +134,10 @@ func Alias(r huma.Registry, t, proxy reflect.Type, name string) {
 
 // FinishSchemas is the pass after the build. It gives each request body's object the members tagged
 // required:"true" as its required ones, closes each other object in /api/v2 and none in /api/v1, and
-// states each struct that has no name where another component holds it (InPlace). The rest is what
-// Huma does not read as the document states it:
+// states each struct that has no name where another component holds it (InPlace). A request body's
+// object is closed where its type has a field _ with the tag additionalProperties:"false", for which
+// Huma refuses each member that the type does not declare. An object inside it says so for itself. The
+// rest is what Huma does not read as the document states it:
 //
 //   - A pointer, a map and a list can be null where encoding/json writes them when they are nil.
 //     Huma lets a pointer to a scalar be null, and loses it for an object and for a type that is
@@ -170,6 +172,9 @@ func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
 		switch {
 		case requests[of]:
 			schema.Required = taggedRequired(built)
+			if statesClosed(built) {
+				schema.AdditionalProperties = false
+			}
 		case version == 2:
 			schema.AdditionalProperties = false
 		}
