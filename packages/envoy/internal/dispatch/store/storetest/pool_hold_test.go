@@ -81,8 +81,9 @@ func TestPoolCleanupReportsAnAlreadyExpiredDeadline(t *testing.T) {
 		probe.TB = tb
 		probe.cleanup()
 	})
-	if !strings.Contains(got, "test ran out of time before closing a second pool") ||
-		!strings.Contains(got, "after the pool opened") || strings.Contains(got, "never given back") {
+	reportsTime := strings.Contains(got, "Go test budget spent") || strings.Contains(got, "since the connection deadline")
+	if !reportsTime || !strings.Contains(got, "test ran out of time before closing a second pool") ||
+		!strings.Contains(got, "past its deadline") || strings.Contains(got, "never given back") {
 		t.Fatalf("an already expired cleanup of an idle pool reported %q, want the time spent before cleanup", got)
 	}
 }

@@ -711,8 +711,7 @@ func createFrom(from string, again func() (string, error), create func(from stri
 
 // closeThroughTheSharedWait closes pool after t ends, through the shared wait (closeAtTheSharedWait).
 func closeThroughTheSharedWait(t testing.TB, what string, pool *store.Pool) {
-	opened := time.Now()
-	testcleanup.Add(t, func() { closeAtTheSharedWait(t, what, pool, opened) })
+	testcleanup.Add(t, func() { closeAtTheSharedWait(t, what, pool) })
 }
 
 // closeAtTheSharedWait closes pool through the shared wait (testwait.Returns): store.Pool's Close
@@ -726,7 +725,7 @@ func closeThroughTheSharedWait(t testing.TB, what string, pool *store.Pool) {
 // as the cleanups of a test that makes its statements past it do, it would give up on a Close
 // still destroying the pool's idle connections. The hang guard gives those closes the remaining
 // cleanup time. A cleanup that starts after that cutoff reports the time spent before it could start.
-func closeAtTheSharedWait(t testing.TB, what string, pool *store.Pool, opened time.Time) {
+func closeAtTheSharedWait(t testing.TB, what string, pool *store.Pool) {
 	end, bounded := testdb.ConnectEnd(t)
 	began := time.Now()
 	if !bounded || began.Before(end) {
@@ -740,7 +739,14 @@ func closeAtTheSharedWait(t testing.TB, what string, pool *store.Pool, opened ti
 	}()
 	cutoff := hangGuardAt(end)
 	if !began.Before(cutoff) {
-		t.Fatalf("storetest: the test ran out of time before closing %s. Cleanup started %s after the pool opened and %s past its deadline", what, began.Sub(opened), began.Sub(cutoff))
+		spent := fmt.Sprintf("%s since the connection deadline", began.Sub(end))
+		if timeout := flag.Lookup("test.timeout"); timeout != nil {
+			if budget, err := time.ParseDuration(timeout.Value.String()); err == nil && budget > 0 {
+				elapsed := budget + began.Sub(testwait.DeadlineGivingUpAt(end))
+				spent = fmt.Sprintf("%s of the %s Go test budget spent", elapsed.Round(time.Millisecond), budget)
+			}
+		}
+		t.Fatalf("storetest: the test ran out of time before closing %s (%s). Cleanup started %s past its deadline", what, spent, began.Sub(cutoff))
 		return
 	}
 	guard := time.NewTimer(time.Until(cutoff))
@@ -748,7 +754,7 @@ func closeAtTheSharedWait(t testing.TB, what string, pool *store.Pool, opened ti
 	select {
 	case <-closed:
 	case <-guard.C:
-		t.Fatalf("storetest: timed out closing %s after waiting %s. Cleanup started %s after the pool opened", what, time.Since(began), began.Sub(opened))
+		t.Fatalf("storetest: timed out closing %s after waiting %s", what, time.Since(began))
 	}
 }
 

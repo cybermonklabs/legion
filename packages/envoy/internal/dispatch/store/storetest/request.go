@@ -4,7 +4,6 @@ import (
 	"context"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/testcleanup"
@@ -64,7 +63,6 @@ func beside(t testing.TB, database *store.Store, open func(context.Context, *sto
 	if err != nil {
 		t.Fatalf("storetest: open request pool: %v", err)
 	}
-	opened := time.Now()
-	atEnd(func() { closeAtTheSharedWait(t, "the request pool beside the test's database", pool, opened) })
+	atEnd(func() { closeAtTheSharedWait(t, "the request pool beside the test's database", pool) })
 	return database.RequestStore(pool)
 }
