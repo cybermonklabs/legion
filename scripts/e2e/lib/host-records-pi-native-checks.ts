@@ -4,7 +4,7 @@ import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { endsUnreadOnNative, gapsOnNative, type NativeSession, originOnNative } from "./host-records-native-checks";
 import { quietCardsOnNative } from "./host-records-native-quiet";
-import { clearsTwice, deletesOnNative, goesBackToTheLeft, type WayBack } from "./host-records-native-death";
+import { clearsAfterASecondProgram, clearsTwice, deletesOnNative, goesBackToTheLeft, type WayBack } from "./host-records-native-death";
 import { losesMailboxes, neverSeesAProject } from "./host-records-native-loss";
 import { clearsInPlace, printsWithUnreadMail, wakesOnce } from "./host-records-native-wake";
 import { savedOnTheRelay } from "./host-records-native-saved";
@@ -95,6 +95,36 @@ function piNative(scenarios: PiScenarios, dir: string, environment?: Readonly<Re
       host.environment = isOnRelay ? ({ ...kept, ENVOY_NATIVE_NATS_URL: undefined } as unknown as Record<string, string>) : kept;
     },
     stopInOrder: () => stopsInOrder(host, log),
+    secondProgram: async () => {
+      const settings = join(host.root, "agent", "envoy.json");
+      const ofTheFirst = readFileSync(settings, "utf8");
+      const second = new Process([process.execPath, join(rig.root, host.agentFile)], join(host.dir, "second-program"), cleanEnvironment({ HOST_RECORDS_LAUNCH_JSON: JSON.stringify({ ...host.launch(true), session: now }), HOST_RECORDS_RUN: host.run }));
+      const end = async (): Promise<void> => {
+        if (second.child.exitCode === null && second.child.signalCode === null) second.child.kill("SIGTERM");
+        await Promise.race([second.exited, Bun.sleep(ENDS_MS)]);
+      };
+      try {
+        const ready = await until("the second program to be ready", () => {
+          if (second.child.exitCode !== null || second.child.signalCode !== null) throw new Refusal(`The second program ended before it was ready: ${JSON.stringify(second.observed()).slice(0, 1_500)}`);
+          return second.rows.find((row) => row.ready === true);
+        }, 120_000);
+        const state = (await (await fetch(`http://127.0.0.1:${ready.port}/state`, { headers: { "x-host-records-run": host.run }, signal: AbortSignal.timeout(30_000) })).json()) as Json;
+        if (state.session !== now) throw new Refusal(`The second program opened another conversation: ${JSON.stringify(state).slice(0, 600)}`);
+        return async () => {
+          const from = Date.now();
+          process.kill(Number(ready.pid), "SIGTERM");
+          const exit = await until("the second program to end by itself", () => second.rows.find((row) => "exited" in row), ENDS_MS).catch((error: unknown) => {
+            throw new Refusal(`The second program did not end at SIGTERM: ${String(error).slice(0, 600)}`);
+          });
+          await end();
+          writeFileSync(settings, ofTheFirst, { mode: 0o600 });
+          return { ms: Date.now() - from, exited: exit.exited ?? null, signal: exit.signal ?? null };
+        };
+      } catch (error) {
+        await end();
+        throw error;
+      }
+    },
     heldTurn: async () => {
       const busy = marker("holds-the-turn");
       model.hold(busy);
@@ -184,6 +214,7 @@ async function savesItsLog(session: NativeSession, run: (session: NativeSession)
   }
 }
 
+export const piClearsAfterASecondProgram = (scenarios: PiScenarios, dir: string): Promise<void> => savesItsLog(piNative(scenarios, dir, UNHURRIED), clearsAfterASecondProgram);
 export const piGoesBackToTheLeft = (how: WayBack, isAnswered = false) => (scenarios: PiScenarios, dir: string): Promise<void> => savesItsLog(piNative(scenarios, dir, UNHURRIED), (session) => goesBackToTheLeft(session, how, isAnswered));
 export const piGapsOnNative = (scenarios: PiScenarios, dir: string): Promise<void> => gapsOnNative(piNative(scenarios, dir), () => piNative(scenarios, join(dir, "another-new-session")));
 export const piEndsWithUnreadMail = (scenarios: PiScenarios, dir: string): Promise<void> => endsUnreadOnNative(piNative(scenarios, dir));

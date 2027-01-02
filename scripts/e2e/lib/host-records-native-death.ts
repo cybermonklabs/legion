@@ -282,6 +282,60 @@ export async function goesBackToTheLeft(session: NativeSession, how: WayBack, is
   assert.equal(frames, 0, "The relay carried a message");
 }
 
+/**
+ * Somebody opens the conversation in a second program and ends that one in order. The first one goes on, and its person clears. Nobody went back to the
+ * older conversation, so its mail comes in the newer one: a message that is sent to the older one after the clear shows there, once.
+ */
+export async function clearsAfterASecondProgram(session: NativeSession): Promise<void> {
+  const { relay } = session;
+  const terminal: Switches | undefined = session.terminal ?? session.switches;
+  if (terminal === undefined || session.secondProgram === undefined) throw new Refusal("This host has no second program in one conversation");
+  await session.begin();
+  const old = session.id();
+  const stores = await storesOf(session);
+  const handled = marker("handled-before-the-second-program");
+  await arrives(session, handled);
+  await asks(session);
+  await aged();
+  const closes = await session.secondProgram();
+  const openFrom = Date.now();
+  await Bun.sleep(LATE_COPY_MS);
+  const ended = await closes();
+  const wasOpenForMs = Date.now() - openFrom;
+  await Bun.sleep(LATE_COPY_MS);
+  const between = marker("for-the-first-program-again");
+  await arrives(session, between, AFTER_A_KILL_MS);
+  await asks(session);
+  const cleared = await terminal.goesTo("/clear");
+  if (cleared.source !== "clear") throw new Refusal(`The /clear opened no new conversation: ${JSON.stringify(cleared)}`);
+  await session.prompt(marker("typed-after-the-clear"));
+  await terminal.registers(cleared.session);
+  const clearedAt = Date.now();
+  const toTheOlder = marker("sent-to-the-older-one-after-the-clear");
+  await relay.publish(old, toTheOlder);
+  const place = await inTheMailbox(stores, toTheOlder);
+  const own = marker("for-the-newer-one");
+  await arrives(session, own, AFTER_A_KILL_MS);
+  const shownAfterMs = await until("the older conversation's mail to show in the newer one", async () => {
+    if (session.requests(toTheOlder) > 0 || (await rowsWith(session, cleared.session, toTheOlder)) > 0) return Date.now() - clearedAt;
+    await Bun.sleep(1_000);
+    return undefined;
+  }, AFTER_A_KILL_MS).catch((error: unknown) => {
+    if (error instanceof DeadlineError) return null;
+    throw error;
+  });
+  await asks(session);
+  await Bun.sleep(LATE_COPY_MS);
+  await session.capture("final-native");
+  const names = (await session.records(cleared.session)).map((row) => JSON.stringify(row)).filter((row) => row.includes(old)).map((row) => row.slice(0, 700));
+  const cards = { handled: [0, 0], between: [0, 0], toTheOlder: [0, 0], own: [0, 0] } as Record<string, number[]>;
+  for (const [name, words] of Object.entries({ handled, between, toTheOlder, own })) cards[name] = [await rowsWith(session, old, words), await rowsWith(session, cleared.session, words)];
+  const said = await told(session, cleared.session);
+  judged(session, "second-program.jsonl", "native-clears-after-a-second-program", { old, cleared, ended, wasOpenForMs, place, shownAfterMs, names, cards, said, losses: lossesIn(ANY_LOSS, said) });
+  assert(shownAfterMs !== null, "Mail of the older conversation comes to nobody, although no person went back to it");
+  assert.deepEqual(cards, { handled: [1, 0], between: [1, 0], toTheOlder: [0, 1], own: [0, 1] }, "A message does not show once, in its own place");
+}
+
 /** The keys of a person in a terminal that shows the session's conversation. */
 export interface DeletingTerminal {
   readonly starts: () => Promise<void>;

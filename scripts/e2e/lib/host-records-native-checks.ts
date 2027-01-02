@@ -41,6 +41,8 @@ export interface NativeSession {
   /** What the program itself holds behind the running turn, where the host says it. */
   readonly held?: (words: string) => Promise<unknown>;
   readonly isInATurn?: () => Promise<boolean>;
+  /** Opens the same conversation in a second program beside the first one, and gives what ends that one in order. */
+  readonly secondProgram?: () => Promise<() => Promise<Json>>;
   /** Saves what the program and its plugin wrote into the program's own log, also after the program has ended. */
   readonly saveLog?: () => void;
   /** Opens a new conversation, and ends the plugin's server before it has heard of it. The session is the new one from then on. */
