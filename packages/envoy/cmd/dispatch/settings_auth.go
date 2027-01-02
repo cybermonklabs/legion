@@ -34,6 +34,27 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_OIDC_AUDIENCE", Required: "when `DISPATCH_OIDC_ISSUER` is set",
 			Description: "Audience those service-account tokens must carry, from every issuer." +
 				" Set the audience your tokens carry, for example `dispatch`."},
+		{Name: googleAudienceSetting, Required: "no",
+			Description: "Audience that Google ID tokens must carry, for example `dispatch`. Set, Dispatch verifies Google ID tokens as " +
+				"the issuer named `google`, beside the issuers of `DISPATCH_OIDC_ISSUER`, and records the token's `sub`, the account's " +
+				"unique ID, as its service account: a list names it `<unique ID>=google`. Startup refuses it beside a bare " +
+				"`DISPATCH_OIDC_ISSUER` URL, beside an entry named `google`, and beside an entry of Google's issuer URL."},
+		{Name: roleFrontSetting, Default: "off", Required: "no",
+			Description: "`enforce` makes the role front decide the roles of service accounts: the Envoy and Open Policy Agent front " +
+				"that checks each caller's Google ID token and sets the header `x-theorem-roles` to the addresses of its groups that " +
+				"hold the caller, after it removes any copy that the client sent. Under `enforce`, a verified service-account token is " +
+				"refused `401 UNAUTHORIZED` when its request does not carry that header exactly once; the roles in it take the place " +
+				"of `DISPATCH_ACCESS_ACCOUNTS` (role `access-read`), `DISPATCH_PROJECT_REPOSITORY_READERS` (`repo-read`), " +
+				"`DISPATCH_SESSION_MOVE_CONSUMERS` and the legacy watch (`session-move`) and `DISPATCH_PRIVACY_STORES` (one " +
+				"`privacy-<store>` role names the caller's store); `PUT /api/internal/groups` takes the group set from a caller " +
+				"with the role `group-set`; and the administrators are the members of the role `admin` in that set, not " +
+				"`DISPATCH_ADMINS`. Those lists are still read at startup and decide nothing. Unset or `off`, Dispatch reads no such " +
+				"header, and a client that sends one changes nothing. Set it only where every entrance reaches Dispatch through the front."},
+		{Name: roleGroupSetting, Required: "when `DISPATCH_ROLE_FRONT` is `enforce`",
+			Description: "The group address of each role, with `{role}` where the role's name goes, such as " +
+				"`access-dispatch-{role}@example.com`: the role `admin` is then the group `access-dispatch-admin@example.com`. " +
+				"A group in `x-theorem-roles` that is not of this form gives no role. Startup refuses a value that is not one " +
+				"lowercase address with `{role}` once before the `@`."},
 	},
 })
 

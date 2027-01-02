@@ -1,6 +1,7 @@
 package oidc
 
 import (
+	"cmp"
 	"context"
 	"crypto"
 	"errors"
@@ -15,6 +16,7 @@ import (
 
 type NamedIssuer struct {
 	Name, URL string
+	Audience  string
 }
 
 var issuerNamePattern = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
@@ -198,10 +200,13 @@ type verifierEntry struct {
 	verifier *LazyVerifier
 }
 
+// NewVerifierSet verifies each issuer's tokens for audience, or for the issuer's own Audience
+// where it names one, such as Google ID tokens minted for another audience than the cluster
+// tokens beside them.
 func NewVerifierSet(issuers []NamedIssuer, audience string, options ...LazyOption) *VerifierSet {
 	set := &VerifierSet{entries: make([]verifierEntry, len(issuers))}
 	for i, issuer := range issuers {
-		set.entries[i] = verifierEntry{name: issuer.Name, verifier: NewLazyVerifier(issuer.URL, audience, options...)}
+		set.entries[i] = verifierEntry{name: issuer.Name, verifier: NewLazyVerifier(issuer.URL, cmp.Or(issuer.Audience, audience), options...)}
 	}
 	return set
 }

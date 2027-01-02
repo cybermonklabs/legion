@@ -243,3 +243,23 @@ func TestAVerifierSetKeepsTheNamesItWasBuiltWith(t *testing.T) {
 		t.Fatalf("Verify(the second issuer's token) after its slice was reordered = %q, %v; want second", name, err)
 	}
 }
+
+func TestAVerifierSetHoldsAnIssuerToItsOwnAudience(t *testing.T) {
+	cluster, google := oidctest.New(t), oidctest.New(t)
+	clusterKey, googleKey := cluster.PublishKey(t, "signing-key"), google.PublishKey(t, "signing-key")
+	const googleAudience = "dispatch-google"
+	set := NewVerifierSet([]NamedIssuer{{Name: "cluster", URL: cluster.URL()}, {Name: "google", URL: google.URL(), Audience: googleAudience}}, testAudience, WithWaitArm(testwait.BoundArm(t)))
+	ctx := context.Background()
+	if name, _, err := set.Verify(ctx, google.Mint(t, googleKey, google.Claims(testSubject, googleAudience))); err != nil || name != "google" {
+		t.Fatalf("Verify(a token for the issuer's own audience) = %q, %v; want google", name, err)
+	}
+	if _, _, err := set.Verify(ctx, google.Mint(t, googleKey, google.Claims(testSubject, testAudience))); !errors.Is(err, ErrAudience) {
+		t.Fatalf("Verify(a token of the issuer with its own audience, for the set's audience) = %v, want ErrAudience", err)
+	}
+	if name, _, err := set.Verify(ctx, cluster.Mint(t, clusterKey, cluster.Claims(testSubject, testAudience))); err != nil || name != "cluster" {
+		t.Fatalf("Verify(a token of the issuer with no audience of its own, for the set's audience) = %q, %v; want cluster", name, err)
+	}
+	if _, _, err := set.Verify(ctx, cluster.Mint(t, clusterKey, cluster.Claims(testSubject, googleAudience))); !errors.Is(err, ErrAudience) {
+		t.Fatalf("Verify(a token of the issuer with no audience of its own, for another issuer's audience) = %v, want ErrAudience", err)
+	}
+}

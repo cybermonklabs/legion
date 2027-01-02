@@ -14,6 +14,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/redact"
+	"github.com/sjawhar/envoy/rolefront"
 )
 
 type identityBootConfig struct {
@@ -28,6 +29,7 @@ type identityBootConfig struct {
 	SignInDomain          string
 	OIDCIssuers           []oidc.NamedIssuer
 	OIDCAudience          string
+	RoleFront             rolefront.Front
 	AgentSecretsURL       string
 	AgentSecretsTokenFile string
 	ProofOrigins          []string
@@ -105,7 +107,47 @@ func collectBootIdentityServiceTokens(env settingValues, boot bootConfig, proble
 	boot.OIDCIssuers, err = oidc.ParseNamedIssuers("DISPATCH_OIDC_ISSUER", issuers)
 	problems.invalid("DISPATCH_OIDC_ISSUER", err)
 	boot.OIDCAudience = audience
-	return boot, err == nil && !issuerRequired
+	judged := err == nil && !issuerRequired
+	if googleAudience := strings.TrimSpace(env.get(googleAudienceSetting)); googleAudience != "" {
+		if refusal := googleIssuerRefusal(boot.OIDCIssuers); refusal != nil {
+			problems.group("conflict", refusal, googleAudienceSetting, "DISPATCH_OIDC_ISSUER")
+			return boot, false
+		}
+		boot.OIDCIssuers = append(boot.OIDCIssuers, oidc.NamedIssuer{Name: googleIssuerName, URL: oidc.GoogleIssuer, Audience: googleAudience})
+	}
+	return boot, judged
+}
+
+const (
+	googleAudienceSetting = "DISPATCH_OIDC_GOOGLE_AUDIENCE"
+	googleIssuerName      = "google"
+	roleFrontSetting      = "DISPATCH_ROLE_FRONT"
+	roleGroupSetting      = "DISPATCH_ROLE_GROUP"
+)
+
+func googleIssuerRefusal(issuers []oidc.NamedIssuer) error {
+	for _, issuer := range issuers {
+		switch {
+		case issuer.Name == "":
+			return errors.New(googleAudienceSetting + " verifies Google ID tokens as the issuer named " + googleIssuerName + ", and a bare DISPATCH_OIDC_ISSUER URL names no issuer beside it; write DISPATCH_OIDC_ISSUER as <name>=<issuer URL>, or unset it")
+		case issuer.Name == googleIssuerName:
+			return errors.New("DISPATCH_OIDC_ISSUER names an issuer " + googleIssuerName + ", the name " + googleAudienceSetting + " gives Google's ID tokens; give that issuer another name")
+		case oidc.CanonicalIssuer(issuer.URL) == oidc.GoogleIssuer:
+			return errors.New("DISPATCH_OIDC_ISSUER names Google's issuer, which " + googleAudienceSetting + " names as " + googleIssuerName + "; remove that entry")
+		}
+	}
+	return nil
+}
+
+func collectBootRoleFront(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
+	front, err := rolefront.Load(env.get, roleFrontSetting, roleGroupSetting)
+	var refused *rolefront.SettingError
+	if errors.As(err, &refused) {
+		problems.invalid(refused.Setting, err)
+		return boot
+	}
+	boot.RoleFront = front
+	return boot
 }
 
 func collectBootIdentityAgentSecrets(env settingValues, boot bootConfig, problems *settingProblems) bootConfig {
