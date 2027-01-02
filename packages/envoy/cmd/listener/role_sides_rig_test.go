@@ -295,6 +295,9 @@ func (r *sidesRig) lease(t *testing.T, role string) native.RoleLeaseRead {
 			Kind: native.RoleCallerSession, Identity: session, Session: session,
 			Scope: native.CanonicalScope{Scope: native.RoleScopeNamed, Projects: []string{name.Project}, OnBehalfOf: "person:outside@example.com"},
 		}, name)
+		if errors.Is(err, errRoleSideChanged) {
+			return native.RoleLeaseRead{}
+		}
 		if err != nil {
 			t.Fatalf("read the lease of %s: %v\n%s", role, err, r.serviceLogs)
 		}

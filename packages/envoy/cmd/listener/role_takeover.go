@@ -982,6 +982,7 @@ type roleFrameResult struct {
 	ended    bool
 	left     bool
 	nakUntil time.Time
+	spared   bool
 }
 
 const roleFrameLeftLine = "listener session relay left a role message to the session's next relay: this pod's receive term is over, or another pod may hold the machine's lease"
@@ -1029,11 +1030,10 @@ func (m *sessionRelays) takeOverCheckedFrame(ctx context.Context, sessionID, str
 		}
 		return passed
 	}
-	giveBack := func(why string, err error) roleFrameResult {
+	waits := func(delay time.Duration, spared bool, why string, err error) roleFrameResult {
 		if termOver() {
 			return leave()
 		}
-		delay := relayNakDelayFor(m.nakDelay, msg.Delivered)
 		nakErr := msg.NakWithDelay(delay)
 		until := m.clk().Now().Add(delay)
 		m.waiting.waits(line, msg.StreamSeq, until)
@@ -1047,13 +1047,20 @@ func (m *sessionRelays) takeOverCheckedFrame(ctx context.Context, sessionID, str
 			attrs = append(attrs, slog.String("error", err.Error()))
 		}
 		m.logger.LogEvent(slog.LevelWarn, "listener session relay gave a role message back to the server: "+why, attrs...)
-		return roleFrameResult{handled: true, nakUntil: until}
+		return roleFrameResult{handled: true, nakUntil: until, spared: spared}
 	}
-	if _, waits := m.waiting.behind(line, msg.StreamSeq, m.clk().Now()); waits {
+	giveBack := func(why string, err error) roleFrameResult {
+		if away, is := awayOf(err); is && away.moved() {
+			return waits(m.nakDelay, true, why, err)
+		}
+		return waits(relayNakDelayFor(m.nakDelay, msg.Delivered), false, why, err)
+	}
+	now := m.clk().Now()
+	if earlier, behind := m.waiting.behind(line, msg.StreamSeq, now); behind {
 		if reserve != nil && !reserve() {
 			return roleFrameResult{}
 		}
-		return giveBack("an earlier message of its role to this session still waits", nil)
+		return waits(max(m.nakDelay, earlier.Sub(now)), true, "an earlier message of its role to this session still waits", nil)
 	}
 	gives := func() roleFrameResult {
 		m.waiting.left(line, msg.StreamSeq)
