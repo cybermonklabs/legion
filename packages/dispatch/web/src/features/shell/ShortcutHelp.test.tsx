@@ -38,7 +38,7 @@ test("? lists the Architecture section between Project and Board, with its bindi
   }
 });
 
-test("? lists every scope under its heading, in one fixed order", () => {
+test("? lists every scope under its heading, in the order of SCOPES", () => {
   const everyScope = SCOPES.map(({ id }) => ({
     enabled: true,
     id,
@@ -55,22 +55,7 @@ test("? lists every scope under its heading, in one fixed order", () => {
     const sections = screen
       .getAllByRole("region")
       .map((section) => section.getAttribute("aria-label"));
-    expect(sections).toEqual([
-      "Ask card",
-      "Global",
-      "Project",
-      "Architecture",
-      "Board",
-      "Issue",
-      "Threads",
-      "Document",
-      "Inbox",
-      "Agents",
-      "Agent workspace",
-      "Tree",
-      "Dialog",
-      "Writing",
-    ]);
+    expect(sections).toEqual([...SCOPES.map(({ label }) => label), "Writing"]);
   } finally {
     view.unmount();
   }

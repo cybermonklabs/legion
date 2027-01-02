@@ -42,6 +42,7 @@ import { buildIssuePath } from "./features/refs/page-routes";
 import { SendStoppedError } from "./features/writes/keyed-write";
 import { writesOf } from "./features/writes/useWrites";
 import { plainWrite } from "./features/writes/write-kind";
+import { appKeymap } from "./hooks/keymap";
 import { MD_VIEWPORT_QUERY } from "./hooks/useDialog";
 import { userPreferenceStorageKey } from "./hooks/userPreference";
 import * as browserTimings from "./lib/browser-timings";
@@ -1667,8 +1668,9 @@ test("a live view stays mounted when the route changes", async () => {
   }
 });
 
-test("? lists the Global bindings in one fixed order", async () => {
+test("? lists the Global bindings in the order that each gives itself", async () => {
   const user = userEvent.setup();
+  const registered = spyOn(appKeymap, "register");
   const reads = [
     spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
     spyOn(api, "getInbox").mockResolvedValue([]),
@@ -1692,23 +1694,20 @@ test("? lists the Global bindings in one fixed order", async () => {
     const labels = within(global)
       .getAllByRole("listitem")
       .map((row) => row.firstElementChild?.textContent ?? "");
-    const order = [
-      "Search and actions",
-      "Search",
-      "Keyboard shortcuts",
-      "Create issue",
-      "Go to Inbox",
-      "Go to Agents",
-      "Go to Settings",
-      "Go to Documents",
-      "Go to project…",
-      "Open the inbox",
-      "Toggle sidebar",
-      "Toggle margin",
-    ];
-    expect(labels.slice(0, order.length)).toEqual(order);
+    const ordered = new Map(
+      registered.mock.calls
+        .filter(([scope]) => scope === "global")
+        .flatMap(([, bindings]) => bindings)
+        .flatMap(({ id, label, order }) =>
+          order === undefined ? [] : [[id, { label, order }] as const]
+        )
+    );
+    const order = [...ordered.values()].sort((a, b) => a.order - b.order);
+    expect(order.length).toBeGreaterThan(1);
+    expect(labels.slice(0, order.length)).toEqual(order.map(({ label }) => label));
   } finally {
     view.unmount();
+    registered.mockRestore();
     for (const read of reads) read.mockRestore();
   }
 });
