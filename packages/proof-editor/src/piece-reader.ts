@@ -238,6 +238,9 @@ export class PieceReader {
 
   readonly wrapRemark = (remark: RemarkParser): RemarkParser => this.#record.wrapRemark(remark);
 
+  readonly withoutRecord = (remark: RemarkParser): RemarkParser =>
+    this.#record.withoutRecord(remark);
+
   countsOf(markdown: string, place: Place): Counts {
     const piece = new TextOfAPiece({ markdown, place, source: "stored" });
     const within = { lead: piece.lead, text: piece.text, notes: [] };

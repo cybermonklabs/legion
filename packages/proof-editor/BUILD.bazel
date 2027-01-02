@@ -102,6 +102,8 @@ bun_test_parts(
         ] + _MARKDOWN_ONLY_HELPERS,
     ) + [
         "scripts/build-engine-bundle.ts",
+        "scripts/display-cases.ts",
+        "scripts/markdown-texts.ts",
         "src/tests/harness.ts",
         "tests/fixtures/receipt-pairing.json",
         ":sdk_tarballs",

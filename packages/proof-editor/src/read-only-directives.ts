@@ -28,12 +28,16 @@ function acceptedTypedBlock(blockSchema: BlockSchema | undefined, written = fals
     blockSchema !== undefined && typedBlockRefusal(blockSchema, node, written) === undefined;
 }
 
-export function remarkReadOnlyDirectives(blockSchema: BlockSchema | undefined, schema: Schema) {
+export function remarkReadOnlyDirectives(
+  blockSchema: BlockSchema | undefined,
+  schema: Schema,
+  keepsServerAttributes = false
+) {
   if (blockSchema !== undefined) validateBlockSchema(blockSchema);
   const decide = remarkDecideTypedBlocks(schema, acceptedTypedBlock(blockSchema));
   return (tree: MdastNode, file: { toString(): string }): void => {
     decide(tree, file);
-    if (blockSchema !== undefined && tree.children !== undefined) {
+    if (!keepsServerAttributes && blockSchema !== undefined && tree.children !== undefined) {
       dropServerAttributes(tree.children, blockSchema);
     }
   };
