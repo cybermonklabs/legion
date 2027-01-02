@@ -3821,7 +3821,9 @@ function installControllerRequests(
     } catch (error) {
       const status =
         error instanceof DispatchServiceError && error.fromDispatch ? error.status : undefined;
-      if (status === 403) return { kind: "unreadable" };
+      // Task E (INFRA-9487) control: the old refusal of a deliberate message whose Dispatch reread returned 403.
+      if (status === 403)
+        return { kind: "refused", error: "The controller could not read your request in Dispatch." };
       return status === 404
         ? { kind: "refused", error: "The controller could not read your request in Dispatch." }
         : { kind: "later", error };
