@@ -9,6 +9,7 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -47,11 +48,24 @@ func (c *CIIntake) recordWindow(ctx context.Context, results []cievents.Result) 
 	}
 }
 
-// RecordHead records the window's view of sha, a head of repo, a repository of w.Repos as w spells
-// it, for each open pull request whose current head sha is (pull_request_heads): the view of the
-// record reader holds of the head (readWindowView's), each in its own transaction from pool
-// (recordWindowObservation), and the journal's rows of its check runs (journalWindowCheckRuns).
+// The facts of a repository's pull requests are kept after they close, so the lookup starts from the open ones. OFFSET 0 makes the
+// planner take each one's facts by their key.
+const wakeForTestMergeCommit = `select pg_notify($3, '') where exists (
+	select from pull_request_heads h
+	cross join lateral (
+		select github_readiness from pull_request_window_facts where repo = $1 and number = h.number offset 0) facts
+	where lower(h.repo) = lower($1) and h.state = 'open' and facts.github_readiness->>'merge_commit' = $2)`
+
+// RecordHead takes up a change of the CI record at sha, a commit of repo, which is a repository of
+// w.Repos as w spells it. For each open pull request whose current head is sha
+// (pull_request_heads), it records the window's view of the record that reader holds
+// (readWindowView) in a transaction of its own (recordWindowObservation), and journals the head's
+// check runs (journalWindowCheckRuns). Where sha is GitHub's test merge commit of an open pull request, it
+// only wakes the window, which reads the checks there when it decides.
 func (w CIWindow) RecordHead(ctx context.Context, pool *store.Pool, reader cievents.Reader, repo, sha string) error {
+	if _, err := pool.Exec(ctx, wakeForTestMergeCommit, repo, sha, mergewindow.MergeWindowChannel); err != nil {
+		return fmt.Errorf("wake the window for the test merge commit %s of %s: %w", sha, repo, err)
+	}
 	rows, err := pool.Query(ctx, `
 		select number from pull_request_heads where lower(repo) = lower($1) and head_sha = $2 and state = 'open' order by number`, repo, sha)
 	if err != nil {
@@ -68,7 +82,9 @@ func (w CIWindow) RecordHead(ctx context.Context, pool *store.Pool, reader cieve
 	ctx = withWindowReadAt(ctx, windowObservedAt(ctx))
 	var errs []error
 	for _, number := range numbers {
-		if _, err := recordWindowObservation(ctx, pool, repo, number, sha, view, nil); err != nil {
+		if _, err := recordWindowObservation(ctx, pool, repo, number, sha, view, func(tx pgx.Tx) error {
+			return recordHeadChecks(ctx, tx, repo, number, sha, record)
+		}); err != nil {
 			errs = append(errs, fmt.Errorf("record the window's view of %s#%d at %s: %w", repo, number, sha, err))
 		}
 		if err := journalWindowCheckRuns(ctx, pool, repo, number, sha, record); err != nil {

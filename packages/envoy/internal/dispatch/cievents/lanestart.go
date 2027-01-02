@@ -113,6 +113,7 @@ const activationMargin = 5 * time.Minute
 type laneState struct {
 	isolation         string
 	op                string
+	serving           bool
 	activation        int64
 	activatedAt       *time.Time
 	covered           bool
@@ -122,12 +123,26 @@ type laneState struct {
 	receiptFromStatus []bool
 }
 
+// LaneGap says why the CI lane itself, whatever the head, keeps every head from reading whole, in
+// the words of a check's detail. It is empty where the latest control is an activation that serves.
+func LaneGap(ctx context.Context, q store.Queryer) (string, error) {
+	lanes, err := lanesOf(ctx, q, askHeads([]HeadRef{{}}))
+	if err != nil {
+		return "", err
+	}
+	gap, held := lanes[0].gap()
+	if !held {
+		return "", nil
+	}
+	return gap.words(), nil
+}
+
 const uncoveredReceipts = `ci_receipt_uncovered where repo = lower(asked.repo) and head_sha = asked.sha`
 
 const readLaneStates = `with latest as (
 		select generation, recorded_at from ci_lane_controls where op = 'activate' order by generation desc limit 1)
 	select current_setting('transaction_isolation'), coalesce((select op from ci_lane_controls order by generation desc limit 1), ''),
-		coalesce((select generation from latest), 0), (select recorded_at from latest),
+		(select serving from ci_lane_serving), coalesce((select generation from latest), 0), (select recorded_at from latest),
 		exists (select 1 from ci_lane_covers c, latest l
 			where c.generation = l.generation and c.repo = lower(asked.repo) and c.head_sha = asked.sha),
 		exists (select 1 from ci_lane_head_holds h, latest l
@@ -146,7 +161,7 @@ const readLaneStates = `with latest as (
 	order by asked.place`
 
 func (l *laneState) scanTargets() []any {
-	return []any{&l.isolation, &l.op, &l.activation, &l.activatedAt, &l.covered, &l.heldRow, &l.heldByCheck,
+	return []any{&l.isolation, &l.op, &l.serving, &l.activation, &l.activatedAt, &l.covered, &l.heldRow, &l.heldByCheck,
 		&l.receiptContexts, &l.receiptFromStatus}
 }
 
@@ -187,6 +202,8 @@ func (l laneState) gap() (Gap, bool) {
 		return Gap{Reason: GapLaneNotActive}, true
 	case l.op == contracts.LaneSuspend:
 		return Gap{Reason: GapLaneSuspended}, true
+	case !l.serving:
+		return Gap{Reason: GapLaneNotServing}, true
 	}
 	return Gap{}, false
 }

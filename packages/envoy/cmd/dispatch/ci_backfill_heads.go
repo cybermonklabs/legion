@@ -178,6 +178,7 @@ func backfillOwed(ctx context.Context, pool *store.Pool, h backfillHead, scope b
 	if err != nil {
 		return false, cievents.Head{}, err
 	}
+	head = head.AsServed()
 	if scope == backfillStatuses {
 		return head.Known && !head.Whole(), head, nil
 	}
@@ -227,6 +228,7 @@ func judgeBackfilled(ctx context.Context, pool *store.Pool, read backfillRead) (
 	if err != nil {
 		return 0, "", err
 	}
+	head = head.AsServed()
 	switch {
 	case head.Known && head.Whole():
 		return backfillWhole, "", nil

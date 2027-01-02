@@ -82,7 +82,13 @@ func (s *verdictSeed) fill(t *testing.T, numbers []int) {
 	for _, n := range s.bulk {
 		bulkRunIDs = append(bulkRunIDs, s.runIDs[n])
 	}
-	for _, statement := range []string{
+	insert := func(statements ...string) {
+		t.Helper()
+		for _, statement := range statements {
+			s.h.Exec(verdictSeedInputs+statement, s.bulk, s.reference, repo, bulkRunIDs)
+		}
+	}
+	insert(
 		`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key,
 			attribution_source, attribution_rule, title, url, checked_at, facts_at, attribution_complete,
 			pull_repository_id, pull_request_id, base_sha_ref, base_sha_head, verified_repository_head_sha)
@@ -100,9 +106,13 @@ func (s *verdictSeed) fill(t *testing.T, numbers []int) {
 		`insert into merge_window_events (repo, number, head, kind, source, source_id, event_at, recorded_at)
 		select e.repo, p.n, p.head, 'check_run', 'github', p.run_id::text, e.event_at + shift, e.recorded_at + shift
 		from pulls p cross join merge_window_events e where e.repo = $3 and e.number = $2 order by p.n`,
+	)
+	s.h.ReadGitHub(s.bulk...)
+	insert(
 		`insert into pull_request_event_window_checks (repo, number, head_sha, settlement, failed_checks, updated_at)
 		select c.repo, n, head,
-			jsonb_set(jsonb_set(c.settlement, '{check_runs,0,id}', to_jsonb(run_id)), '{check_runs_by_app,0,id}', to_jsonb(run_id)),
+			jsonb_set(jsonb_set(c.settlement, '{check_runs,0,id}', to_jsonb(run_id)), '{check_runs_by_app,0,id}', to_jsonb(run_id))
+				|| jsonb_build_object('evidence', (select to_jsonb(stamp) from ci_window_evidence_stamp(c.repo, head) stamp)),
 			'{}', c.updated_at + shift
 		from pulls cross join pull_request_event_window_checks c where c.repo = $3 and c.number = $2 order by n`,
 		`update check_states_owed o set due_at = seeded.due_at + seeded.shift
@@ -116,10 +126,7 @@ func (s *verdictSeed) fill(t *testing.T, numbers []int) {
 				from check_states_owed where issue_key = 'ACME-' || $2
 			) originals using (mark)
 		) seeded where o.id = seeded.id`,
-	} {
-		s.h.Exec(verdictSeedInputs+statement, s.bulk, s.reference, repo, bulkRunIDs)
-	}
-	s.h.ReadGitHub(s.bulk...)
+	)
 
 	var firstRead string
 	if err := s.h.Store.Pool.QueryRow(t.Context(), `select records #>> '{runs,ci-ok,15368}'
@@ -178,6 +185,9 @@ func (s *verdictSeed) requireEqual(t *testing.T, numbers []int) {
 	after := s.snapshot(t, s.tables)
 	checked := 0
 	for _, table := range s.tables {
+		if table == "public.applied_deliveries" || strings.HasPrefix(table, "public.ci_") {
+			continue
+		}
 		if s.requireTable(t, table, s.before[table], after[table], numbers) {
 			checked++
 		}
@@ -387,11 +397,13 @@ func (s *verdictSeed) shape(t *testing.T, table string, number int, shift *time.
 			}
 			run, _ := contexts[0].(map[string]any)
 			match(run, "run", json.Number(strconv.FormatInt(s.runIDs[number], 10)))
-			mergeChecks, _ := readiness["merge_checks"].(map[string]any)
-			if commit, _ := mergeChecks["commit"].(string); commit == "" {
-				t.Fatalf("verdict seed: %s pull request #%d has no merge checks commit: %v", table, number, readiness["merge_checks"])
+			mergeCommit, _ := readiness["merge_commit"].(string)
+			if mergeCommit == "" {
+				t.Fatalf("verdict seed: %s pull request #%d has no test merge commit: %v", table, number, readiness)
 			}
-			delete(mergeChecks, "commit")
+			delete(readiness, "merge_commit")
+			mergeChecks, _ := readiness["merge_checks"].(map[string]any)
+			match(mergeChecks, "commit", mergeCommit)
 		case "public.merge_window_events":
 			match(row, "head", head)
 			match(row, "source_id", strconv.FormatInt(s.runIDs[number], 10))
@@ -400,8 +412,13 @@ func (s *verdictSeed) shape(t *testing.T, table string, number int, shift *time.
 		case "public.pull_request_event_window_checks":
 			match(row, "head_sha", head)
 			moveTime(row, "updated_at")
+			settlement, _ := row["settlement"].(map[string]any)
+			evidence, _ := settlement["evidence"].(map[string]any)
+			if generation, _ := evidence["generation"].(json.Number); generation == "" || generation == "0" {
+				t.Fatalf("verdict seed: %s pull request #%d has no stamp of its CI record: %v", table, number, settlement["evidence"])
+			}
+			delete(evidence, "generation")
 			for _, key := range []string{"check_runs", "check_runs_by_app"} {
-				settlement, _ := row["settlement"].(map[string]any)
 				runs, _ := settlement[key].([]any)
 				if len(runs) != 1 {
 					t.Fatalf("verdict seed: %s pull request #%d has %d %s, want one ci-ok run", table, number, len(runs), key)

@@ -1,23 +1,16 @@
 kind: Removed
 body: |-
   Dispatch no longer runs the CI reconcile, the loop that read the CI of open heads from GitHub on a
-  timer, in either CI serving mode. The CI verify loop stays: it reads only the commits that the webhook
-  listener asks for, so leave `ENVOY_CI_VERIFY` as it is. The way back from `ci-lane serve` now has two
-  steps: run `envoy-dispatch ci-lane legacy`, which restores the readers of the listener's CI record at
-  once, and then roll every Dispatch process back to the release before this one, which holds the CI
-  reconcile. Between the two, each check at a commit that had no CI message for 7 days reads unknown,
-  because the listener's record of it has ended. That clears with the release before, or for one commit
-  with a new CI run there, and not with a CI backfill. A result whose event was lost can also stay wrong
-  until a later event, a listener's request or a CI backfill has its commit read. The merge window's
-  readiness sweep still asks GitHub every 5 minutes for the checks of its merge candidates, in both
-  modes. `/healthz` no longer lists `github.ci_reconcile`, the metric
-  `envoy_dispatch_ci_unread_undated_heads` is gone, and while the legacy readers answer
-  `envoy_dispatch_ci_oldest_unread_head_seconds` has no sample. A results read asks for no whole read of
-  a head any more. The lease `ci-reconcile` is gone, so a process that runs `worker` needs 50 lease
-  connections, 1 fewer, and a process that runs all roles opens at most 140 database connections. The
+  timer, whether or not the CI lane serves. The CI verify loop stays: it reads only the commits that the
+  webhook listener asks for, so leave `ENVOY_CI_VERIFY` as it is. The listener's own record of a commit
+  ends 7 days after its last write, and then only a new CI run there brings it back, not a CI backfill. A
+  result whose event was lost can also stay wrong in that record until a later event, a listener's
+  request or a CI backfill has its commit read. `/healthz` no longer lists `github.ci_reconcile`, and the
+  metric `envoy_dispatch_ci_unread_undated_heads` is gone. A results read asks for no whole read of
+  a head any more. The lease `ci-reconcile` is gone. The
   `ci_reconcile_passes` table and the route `GET /api/v2/ci-reconcile-passes` stay for the release
   before; no process of this one writes a pass. The log lines of the CI verify
-  loop's record writer and of its watch carry the name `ci-verify`, no longer `ci-reconcile`. The test-only settings
+  loop's record writer carry the name `ci-verify`, no longer `ci-reconcile`. The test-only settings
   `DISPATCH_TEST_CI_RECONCILE_AT_START`, `DISPATCH_TEST_CI_RECONCILE_INTERVAL` and
   `DISPATCH_TEST_CI_RECONCILE_PASS_DEADLINE` are gone. Where another entry of this release describes the
   CI reconcile's pass or one of these settings, it holds only for builds before this change. This release

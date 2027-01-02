@@ -52,13 +52,6 @@ func TestTheDeliveryRetriesKeepTheirSchedules(t *testing.T) {
 			want:  []time.Duration{250 * time.Millisecond, 500 * time.Millisecond, time.Second, 2 * time.Second, 2 * time.Second},
 		},
 		{
-			name:  "a CI record watch that is not attached",
-			waits: taken(recordWatchBackoff()),
-			want: []time.Duration{
-				time.Second, 2 * time.Second, 4 * time.Second, 8 * time.Second, 16 * time.Second, 30 * time.Second, 30 * time.Second,
-			},
-		},
-		{
 			name:  "a mark of the issues with an open head",
 			waits: taken(markOpenHeadsBackoff()),
 			want: []time.Duration{

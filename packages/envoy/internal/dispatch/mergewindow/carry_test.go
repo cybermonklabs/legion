@@ -15,7 +15,7 @@ import (
 )
 
 // GitHub can report approval at a later head without a new local vote. The
-// window then uses the new head's own check rollup. Changes to the paths or a
+// window then uses the new head's own checks. Changes to the paths or a
 // dismissal can change GitHub's decision without changing the local approval.
 // None of these cases asks the conflict worker to merge the base forward.
 func TestApprovalCountsAtEveryLaterHead(t *testing.T) {

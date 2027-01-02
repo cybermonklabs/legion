@@ -104,16 +104,8 @@ func (s *Server) ResultCISubject(ctx context.Context, q core.Queryer, check Reso
 }
 
 func (s *Server) RequireCIAbsence(ctx context.Context, check ResolvedCheck, tested checkkit.CheckStateSubject) error {
-	event, err := s.Deps.EventCIServing(ctx, s.Deps.Store.Pool)
-	if err != nil {
-		return err
-	}
-	if event {
-		recorded, err := s.Deps.CiEvidence().Read(ctx, tested.Repo, tested.Head)
-		return s.RequireEventCIAbsence(ctx, s.Deps.Store.Pool, check, tested, recorded, err)
-	}
-	bucket := checkkit.ReadHeadCIRecords(ctx, s.Deps.CIRecords, checkkit.CheckStateHead{Repo: tested.Repo, Sha: tested.Head, PullRequests: tested.PullRequests})
-	return s.RequireListenerCIAbsence(ctx, s.Deps.Store.Pool, check, tested, bucket)
+	recorded, err := s.Deps.CiEvidence().Read(ctx, tested.Repo, tested.Head)
+	return s.RequireEventCIAbsence(ctx, s.Deps.Store.Pool, check, tested, recorded, err)
 }
 
 func (s *Server) RequireEventCIAbsence(ctx context.Context, q core.Queryer, check ResolvedCheck, tested checkkit.CheckStateSubject, recorded cievents.Head, readErr error) error {
@@ -136,35 +128,6 @@ func (s *Server) RequireEventCIAbsence(ctx context.Context, q core.Queryer, chec
 		return refused(fmt.Sprintf("Dispatch records a counted CI run at %s in %s", sha, tested.Repo))
 	}
 	if !checkkit.EventAbsenceVerified(recorded) || !ignored && !selected.AbsenceEligible {
-		return refused(checkkit.EventAbsenceDetail(selected))
-	}
-	return nil
-}
-
-func (s *Server) RequireListenerCIAbsence(ctx context.Context, q core.Queryer, check ResolvedCheck, tested checkkit.CheckStateSubject, bucket checkkit.HeadCIRecords) error {
-	name := check.Attributes.CICheck
-	refused := func(detail string) error { return ciResultRefusal(check.BlockID, name, detail) }
-	if bucket.ReadErr != nil {
-		s.Log().Warn("dispatch: read the listener's CI record for an absent-job result",
-			append([]any{"code", apicode.CheckProvedByCI.Name(), "operation", core.RouteName(ctx), "repo", tested.Repo, "sha", tested.Head}, apirefusal.LogFields(bucket.ReadErr)...)...)
-		return refused(fmt.Sprintf("Dispatch could not read the listener's CI record of %s at %s", tested.Repo, tested.Head))
-	}
-	if cichecks.IsWholeSuiteJob(name) {
-		if bucket.Problem != "" {
-			return refused(bucket.Problem)
-		}
-		return nil
-	}
-	maps, err := cichecks.ReadHeads(ctx, q, []string{refs.RepoKey(tested.Repo)})
-	if err != nil {
-		return err
-	}
-	head := delivery.NewestHead{Repo: tested.Repo, HeadSHA: tested.Head, Number: tested.PullRequests[0].Number}
-	selected, _, problem := bucket.Selection(maps[refs.RepoKey(tested.Repo)], name, tested.Current, head)
-	if problem != "" {
-		return refused(problem)
-	}
-	if !selected.AbsenceEligible {
 		return refused(checkkit.EventAbsenceDetail(selected))
 	}
 	return nil

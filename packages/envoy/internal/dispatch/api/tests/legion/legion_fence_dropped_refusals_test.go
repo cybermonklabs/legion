@@ -4,6 +4,7 @@ package legion_test
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -135,15 +136,15 @@ func TestACloseWhoseSettlementTheFenceRefusedAnswersThatRefusal(t *testing.T) {
 	}
 }
 
-// TestACloseWhoseReadOfCITheFenceRefusedAnswersThatRefusal: a keyed close by FENCEA's daemon at
-// FENCEA/2 reads the checks of the issue's Verification document, and GitHub answers the listing of
-// the runs at an open pull request's head with a rate limit, which the read records in a
+// TestACloseWhoseReadOfGitHubTheFenceRefusedAnswersThatRefusal: a keyed close by FENCEA's daemon at
+// FENCEA/2 reads the checks of the issue's Verification document, and GitHub answers the comparison
+// of a pass's commit with the default branch with a rate limit, which the read records in a
 // transaction of its own. A raise to 3 overtakes that transaction while GitHub answers. A status
 // write then has no answer of its checks. A verified close finds the record that the daemon at
 // FENCEA/3 left under the same request_id once the pull requests had merged. Each answers 409
 // STALE_EPOCH, not 503 ISSUE_CHECKS_UNREADABLE and not 200 with nothing committed, and keeps no
 // answer under its key.
-func TestACloseWhoseReadOfCITheFenceRefusedAnswersThatRefusal(t *testing.T) {
+func TestACloseWhoseReadOfGitHubTheFenceRefusedAnswersThatRefusal(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name   string
@@ -161,7 +162,7 @@ func TestACloseWhoseReadOfCITheFenceRefusedAnswersThatRefusal(t *testing.T) {
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			ci := newFenceCIRig(t)
+			ci := newFenceCompareRig(t)
 			if row.closed {
 				ci.approveChecks(t)
 			}
@@ -169,7 +170,7 @@ func TestACloseWhoseReadOfCITheFenceRefusedAnswersThatRefusal(t *testing.T) {
 			method, path, body := row.write(ci.issue, apitest.IssueLastSeq(t, ci.Database, ci.issue))
 			reached := make(chan struct{})
 			released, release := apitest.HeldUntilReleased(t)
-			ci.onList(func(w http.ResponseWriter, _ *http.Request) {
+			ci.onCompare(func(w http.ResponseWriter, _ *http.Request) {
 				close(reached)
 				<-released
 				apitest.DiscoveryRateLimited.Write(w)
@@ -179,21 +180,21 @@ func TestACloseWhoseReadOfCITheFenceRefusedAnswersThatRefusal(t *testing.T) {
 			request.Header.Set(contracts.IdempotencyKeyHeader, key)
 			checks := ci.checkCounts(t)
 			answered := ci.sent(request)
-			testwait.Receive(t, "GitHub to be asked for the runs", reached)
-			requireFenceAnswer(t, "the raise to 3 while GitHub lists the runs", ci.Serve(ci.raiseBy(t, fenceTestProject, 3)), fenceTestProject, 3)
+			testwait.Receive(t, "GitHub to be asked for the comparison", reached)
+			requireFenceAnswer(t, "the raise to 3 while GitHub compares", ci.Serve(ci.raiseBy(t, fenceTestProject, 3)), fenceTestProject, 3)
 			if row.closed {
 				ci.mergePulls(t)
 				apitest.WantStatus(t, "the close by the daemon at FENCEA/3", ci.Serve(ci.daemonWrite(t, method, path, 3, body)), http.StatusOK)
 			}
 			release()
-			ci.requireOvertaken(t, "the close whose read of CI the fence refused", testwait.Receive(t, "the close", answered), checks, key)
+			ci.requireOvertaken(t, "the close whose read of GitHub the fence refused", testwait.Receive(t, "the close", answered), checks, key)
 			ci.requireDone(t, ci.issue, row.closed)
 		})
 	}
 }
 
 // TestARateLimitedCloseLeavesItsKeyForTheRetry: the record of a GitHub rate limit is no part of the
-// close whose read of CI met the limit. Its transaction leaves the close's key uncommitted, so after
+// close whose read of GitHub met the limit. Its transaction leaves the close's key uncommitted, so after
 // the limit ends the same close runs under the same key, and a third call replays its answer.
 // Raising the fence after the unavailable answer leaves that key for the new leader too.
 func TestARateLimitedCloseLeavesItsKeyForTheRetry(t *testing.T) {
@@ -206,11 +207,11 @@ func TestARateLimitedCloseLeavesItsKeyForTheRetry(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			const key = "the-rate-limited-close"
-			ci := newFenceCIRig(t)
+			ci := newFenceCompareRig(t)
 			if raised {
 				requireFenceAnswer(t, "the old leader's raise", ci.Serve(ci.raiseBy(t, fenceTestProject, 2)), fenceTestProject, 2)
 			}
-			ci.onList(func(w http.ResponseWriter, _ *http.Request) { apitest.DiscoveryRateLimited.Write(w) })
+			ci.onCompare(func(w http.ResponseWriter, _ *http.Request) { apitest.DiscoveryRateLimited.Write(w) })
 			send := func(epoch int64) *httptest.ResponseRecorder {
 				t.Helper()
 				request := ci.daemonWrite(t, http.MethodPatch, "/api/v1/issues/"+ci.issue, epoch, map[string]any{
@@ -247,62 +248,49 @@ func TestARateLimitedCloseLeavesItsKeyForTheRetry(t *testing.T) {
 }
 
 const (
-	fenceCIRepo   = "acme/widgets"
-	fenceCIPull   = 101
-	fenceCIMerged = "00000000000000000000000000000000000000a1"
+	fenceCompareRepo   = "acme/widgets"
+	fenceComparePull   = 101
+	fenceCompareMerged = "00000000000000000000000000000000000000a1"
 )
 
-type fenceCIRig struct {
+type fenceCompareRig struct {
 	*fenceRig
-	runs        *apitest.CheckRunsFake
 	issue, head string
-	passed      map[string]any
-	list        atomic.Pointer[http.HandlerFunc]
+	compare     atomic.Pointer[http.HandlerFunc]
 }
 
-func newFenceCIRig(t *testing.T) *fenceCIRig {
+func newFenceCompareRig(t *testing.T) *fenceCompareRig {
 	t.Helper()
-	ci := &fenceCIRig{
-		runs: apitest.NewCheckRunsFake(), head: "00000000000000000000000000000000000000a2",
-		passed: apitest.CompletedRun(31, apitest.CiCheckRun, "success"),
-	}
-	ci.runs.Record = apitest.NewListenerCIRig(t)
-	serving := testserver.ResultsGitHubOptions(t, map[string]bool{fenceCIRepo: true}, nil, "main",
-		func(base, head string) (int, string) {
-			if base == "main" && head == apitest.MergeCommit {
-				return http.StatusOK, "behind"
+	ci := &fenceCompareRig{head: "00000000000000000000000000000000000000a2"}
+	serving := testserver.ResultsGitHubOptions(t, map[string]bool{fenceCompareRepo: true}, nil, "main", nil,
+		apitest.GitHubRoute{Pattern: "GET /repos/" + fenceCompareRepo + "/compare/{basehead}", Handler: func(w http.ResponseWriter, r *http.Request) {
+			if answer := ci.compare.Swap(nil); answer != nil {
+				(*answer)(w, r)
+				return
 			}
-			return http.StatusOK, "diverged"
-		},
-		apitest.GitHubRoute{Pattern: "GET /repos/{owner}/{repo}/commits/{sha}/check-runs", Handler: func(w http.ResponseWriter, r *http.Request) {
-			if r.PathValue("sha") == ci.head {
-				if list := ci.list.Swap(nil); list != nil {
-					(*list)(w, r)
-					return
-				}
+			status := "diverged"
+			if r.PathValue("basehead") == "main..."+apitest.MergeCommit {
+				status = "behind"
 			}
-			ci.runs.Serve(w, r)
+			fmt.Fprintf(w, `{"status":%q}`, status)
 		}})
-	serving.StagedCI, serving.CiRecords = true, ci.runs.Record.Reader
 	ci.fenceRig = newFenceRigOn(t, serving)
-	testserver.SetDefaultRepository(t, ci.Handler, fenceTestProject, fenceCIRepo)
-	apitest.SeedExec(t, ci.Database, "the default branch of "+fenceCIRepo,
+	testserver.SetDefaultRepository(t, ci.Handler, fenceTestProject, fenceCompareRepo)
+	apitest.SeedExec(t, ci.Database, "the default branch of "+fenceCompareRepo,
 		`insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', 'base', '{}', now()) on conflict (repo) do nothing`, fenceCIRepo)
-	ci.issue = apitest.IssueOfProject(t, ci.Handler, fenceTestProject, "An issue a daemon closes", apitest.CiCheckBlock("c1", apitest.CiCheckKept))
-	for _, pull := range []struct {
-		number      int
-		head, state string
-	}{{fenceCIPull - 1, fenceCIMerged, "merged"}, {fenceCIPull, ci.head, "open"}} {
-		apitest.WriteHead(t, ci.Database, fenceCIRepo, pull.number, pull.head, pull.state, ci.issue)
-		apitest.DeliverListenerCIRuns(t, ci.runs.Record, fenceCIRepo, pull.number, pull.head, []map[string]any{ci.passed})
-		ci.runs.Set(pull.head, ci.passed)
+		values ($1, 'main', 'base', '{}', now()) on conflict (repo) do nothing`, fenceCompareRepo)
+	ci.issue = apitest.IssueOfProject(t, ci.Handler, fenceTestProject, "An issue a daemon closes", apitest.CloseDocumentCheck)
+	apitest.WriteKnownMergeOnBase(t, ci.Database, fenceCompareRepo, fenceComparePull-1, fenceCompareMerged, ci.issue, "main", apitest.MergeCommit)
+	apitest.VerifyFixturePullRepository(t, ci.Database, fenceCompareRepo, fenceComparePull-1)
+	apitest.WriteHead(t, ci.Database, fenceCompareRepo, fenceComparePull, ci.head, "open", ci.issue)
+	if response := testserver.RecordResult(t, ci.Handler, ci.issue, apitest.ResultBody("d1", "pass", apitest.MergeCommit, nil)); response.Code != http.StatusCreated {
+		t.Fatalf("record the pass at the merge commit: %d %s", response.Code, response.Body.String())
 	}
 	testserver.AwaitBackgroundWrites(t, ci.Served)
 	return ci
 }
 
-func (ci *fenceCIRig) approveChecks(t *testing.T) {
+func (ci *fenceCompareRig) approveChecks(t *testing.T) {
 	t.Helper()
 	var document string
 	if err := ci.Database.Pool.QueryRow(t.Context(), `select id::text from artifacts where issue_key = $1 and slug = 'verification-md'`, ci.issue).Scan(&document); err != nil {
@@ -311,15 +299,15 @@ func (ci *fenceCIRig) approveChecks(t *testing.T) {
 	apitest.ApproveVersion(t, ci.Handler, document, "alice", 1)
 }
 
-func (ci *fenceCIRig) mergePulls(t *testing.T) {
+func (ci *fenceCompareRig) mergePulls(t *testing.T) {
 	t.Helper()
-	for number, head := range map[int]string{fenceCIPull - 1: fenceCIMerged, fenceCIPull: ci.head} {
-		apitest.WriteKnownMergeOnBase(t, ci.Database, fenceCIRepo, number, head, ci.issue, "main", apitest.MergeCommit)
-		apitest.VerifyFixturePullRepository(t, ci.Database, fenceCIRepo, number)
+	for number, head := range map[int]string{fenceComparePull - 1: fenceCompareMerged, fenceComparePull: ci.head} {
+		apitest.WriteKnownMergeOnBase(t, ci.Database, fenceCompareRepo, number, head, ci.issue, "main", apitest.MergeCommit)
+		apitest.VerifyFixturePullRepository(t, ci.Database, fenceCompareRepo, number)
 	}
 }
 
-func (ci *fenceCIRig) onList(answer http.HandlerFunc) { ci.list.Store(&answer) }
+func (ci *fenceCompareRig) onCompare(answer http.HandlerFunc) { ci.compare.Store(&answer) }
 
 func (rig *fenceRig) requireOvertaken(t *testing.T, what string, answer *httptest.ResponseRecorder, before map[string]int64, key string) {
 	t.Helper()

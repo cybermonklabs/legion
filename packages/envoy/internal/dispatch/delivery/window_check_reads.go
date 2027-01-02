@@ -4,58 +4,25 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"net/http"
-	"strconv"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/cistore"
-	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, number int, head string, cost *windowPassCost) (bool, error) {
-	event := true
-	if r.legacyCI != nil {
-		var err error
-		event, err = cievents.Serving(ctx, r.pool)
-		if err != nil {
-			return false, err
-		}
-	}
-	held, err := r.windowChecksVersion(ctx, repo, number, head, event)
+	held, err := r.windowChecksVersion(ctx, repo, number, head)
 	if err != nil {
 		return false, err
-	}
-	if !event {
-		var state cistore.State
-		var known bool
-		askGitHubPage(ctx, r.clock, func(asked context.Context) ([]byte, int, http.Header, error) {
-			state, known, err = r.legacyCI.Head(asked, repo.owner, repo.name, strconv.Itoa(number), head)
-			return nil, 0, nil, err
-		})
-		if err == nil && known {
-			_, err = recordLegacyWindowObservation(withWindowReadAt(ctx, r.clock.Now()), r.pool, repo.full, number, head, cistore.SummaryOf(state), func(tx pgx.Tx) error {
-				return clearChecksReasons(ctx, tx, repo, number, true)
-			})
-			return err == nil, err
-		}
-		answered := err == nil
-		cause := "no CI record of the head"
-		if err != nil {
-			cause = fmt.Sprintf("the read of its head's CI record failed: %v", err)
-		}
-		cost.checksUnread++
-		cost.leftUnread(repo.full, number, cause, mergewindow.UnreadChecks)
-		err = r.keepChecksFailure(ctx, repo, number, head, held, windowStoredCause(cause))
-		return answered && err == nil, err
 	}
 	record, view, err := readWindowRecord(ctx, r.pool, r.ci, repo.full, head, r.verdictAppID)
 	if err == nil && record.Known {
 		_, err = recordWindowObservation(withWindowReadAt(ctx, r.clock.Now()), r.pool, repo.full, number, head, view, func(tx pgx.Tx) error {
-			return clearChecksReasons(ctx, tx, repo, number, false)
+			if err := clearChecksReasons(ctx, tx, repo, number); err != nil {
+				return err
+			}
+			return recordHeadChecks(ctx, tx, repo.full, number, head, record)
 		})
 		return err == nil, err
 	}
@@ -73,26 +40,18 @@ func (r *WindowReconcile) readChecks(ctx context.Context, repo windowRepo, numbe
 type windowChecksRow struct {
 	found   bool
 	version *int64
-	legacy  bool
 }
 
-func (r *WindowReconcile) windowChecksVersion(ctx context.Context, repo windowRepo, number int, head string, event ...bool) (windowChecksRow, error) {
-	row := windowChecksRow{legacy: len(event) != 0 && !event[0]}
+func (r *WindowReconcile) windowChecksVersion(ctx context.Context, repo windowRepo, number int, head string) (windowChecksRow, error) {
+	var row windowChecksRow
 	err := r.pool.QueryRow(ctx, `
-		select version from `+row.table()+` where repo = $1 and number = $2 and head_sha = $3`,
+		select version from pull_request_event_window_checks where repo = $1 and number = $2 and head_sha = $3`,
 		repo.full, number, head).Scan(&row.version)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return row, nil
 	}
 	row.found = err == nil
 	return row, err
-}
-
-func (row windowChecksRow) table() string {
-	if row.legacy {
-		return "pull_request_window_checks"
-	}
-	return "pull_request_event_window_checks"
 }
 
 const windowChecksVersionLock = `select version is not distinct from $4::bigint from pull_request_event_window_checks
@@ -114,11 +73,7 @@ func (r *WindowReconcile) keepChecksFailure(ctx context.Context, repo windowRepo
 	defer rollbackOnItsOwnContext(ctx, tx)
 	if held.found {
 		var unchanged bool
-		statement := windowChecksVersionLock
-		if held.legacy {
-			statement = strings.Replace(statement, "pull_request_event_window_checks", held.table(), 1)
-		}
-		err := tx.QueryRow(ctx, statement, repo.full, number, head, held.version).Scan(&unchanged)
+		err := tx.QueryRow(ctx, windowChecksVersionLock, repo.full, number, head, held.version).Scan(&unchanged)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return nil
 		}
@@ -128,16 +83,9 @@ func (r *WindowReconcile) keepChecksFailure(ctx context.Context, repo windowRepo
 		if !unchanged {
 			return nil
 		}
-		if held.legacy {
-			_, err = tx.Exec(ctx, `
-				update pull_request_window_checks set unread = true
-				where repo = $1 and number = $2 and head_sha = $3 and not unread`, repo.full, number, head)
-		} else {
-			_, err = tx.Exec(ctx, `
-				update pull_request_event_window_checks set unread = true
-				where repo = $1 and number = $2 and head_sha = $3 and not unread`, repo.full, number, head)
-		}
-		if err != nil {
+		if _, err := tx.Exec(ctx, `
+			update pull_request_event_window_checks set unread = true
+			where repo = $1 and number = $2 and head_sha = $3 and not unread`, repo.full, number, head); err != nil {
 			return err
 		}
 	} else {
@@ -146,7 +94,7 @@ func (r *WindowReconcile) keepChecksFailure(ctx context.Context, repo windowRepo
 		}
 		var inserted bool
 		if err := tx.QueryRow(ctx, `
-			select exists (select from `+held.table()+` where repo = $1 and number = $2 and head_sha = $3)`,
+			select exists (select from pull_request_event_window_checks where repo = $1 and number = $2 and head_sha = $3)`,
 			repo.full, number, head).Scan(&inserted); err != nil {
 			return err
 		}
@@ -155,13 +103,13 @@ func (r *WindowReconcile) keepChecksFailure(ctx context.Context, repo windowRepo
 		}
 	}
 	if _, err := tx.Exec(ctx, windowChecksCausesSet,
-		repo.full, number, windowChecksSourceCauseKey(head, held.legacy), windowChecksSourceCauseKey("", held.legacy), failure); err != nil {
+		repo.full, number, windowChecksSourceCauseKey(head), windowChecksSourceCauseKey(""), failure); err != nil {
 		return err
 	}
 	return tx.Commit(ctx)
 }
 
-func clearChecksReasons(ctx context.Context, tx pgx.Tx, repo windowRepo, number int, legacy bool) error {
-	_, err := tx.Exec(ctx, windowChecksCausesSet, repo.full, number, "", windowChecksSourceCauseKey("", legacy), nil)
+func clearChecksReasons(ctx context.Context, tx pgx.Tx, repo windowRepo, number int) error {
+	_, err := tx.Exec(ctx, windowChecksCausesSet, repo.full, number, "", windowChecksSourceCauseKey(""), nil)
 	return err
 }

@@ -489,9 +489,9 @@ async function feedCIRecord(stack: Stack, manifest: Manifest): Promise<string> {
   );
   await psql(
     databaseUrl,
-    `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control)
+    `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, backfill_completed_at)
      values (1, 'activate', 'results-many-heads-long-ago', 'results-many-heads', '${ciLaneActivatedAt}', 0, 0,
-       'lane-control:1:results-many-heads-long-ago', '{}')`
+       'lane-control:1:results-many-heads-long-ago', '{}', clock_timestamp())`
   );
   const posted: string[] = [];
   for (const run of manifest.ci_runs) {
@@ -554,18 +554,6 @@ async function feedCIRecord(stack: Stack, manifest: Manifest): Promise<string> {
       );
     }
   }
-  if (
-    (await psql(
-      databaseUrl,
-      `update ci_lane_controls set serving = true, backfill_completed_at = clock_timestamp()
-       where generation = 1 and op = 'activate'
-         and generation = (select max(generation) from ci_lane_controls)
-       returning generation`
-    )) !== "1"
-  ) {
-    throw new Error("could not select event serving for the head cell's activation");
-  }
-  await psql(databaseUrl, `select pg_notify('dispatch_ci_serving', '')`);
   return `fed Dispatch's CI record ${manifest.ci_runs.length} whole heads through the listener (${posted.length} deliveries)`;
 }
 

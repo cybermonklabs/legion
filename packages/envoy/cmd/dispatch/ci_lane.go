@@ -30,24 +30,23 @@ const ciLaneUsage = `usage: envoy-dispatch ci-lane status
        envoy-dispatch ci-lane serve --generation N
        envoy-dispatch ci-lane legacy
 Records the CI lane's activations and suspensions (docs/site/src/content/docs/dispatch/server/ci-lane.md).
-status prints every recorded control, newest first, which evidence serves, and the lane's state.
+status prints every recorded control, newest first, whether the latest activation serves, and the
+lane's state.
 suspend and activate check the control against the record, publish it for the CI intake, which
 alone applies it, and read back what the intake did with it. N is the latest generation plus one.
 activate's FILE (- for standard input) is the operator's evidence record, JSON: the operator's own
 attestation, from their infrastructure and Kubernetes reads, of every GitHub webhook receiver path
 and its replicas. The command checks only its shape; it cannot check that it is true or complete.
-serve switches the readers to the stored CI evidence, once the full backfill of generation N has
-read the head of every open pull request and the newest merged commit of each open issue.
-Before serve, verify every Dispatch replica runs a release whose changelog says that the CI verify
-loop goes on after ci-lane serve, and every listener has the suite-completeness guard and a running
-repair reader. Update every listener to a release that may have ENVOY_CI_VERIFY on beside this
-Dispatch, as ci-lane.md says, then turn it on where it is off: the loop that answers it runs in both
-modes. Before a roll back to an older release, run legacy.
-legacy restores the legacy readers without suspending copying or intake. It is the first of two steps
-back. Until the second, each check at a commit that had no CI message for 7 days reads unknown,
-because this release does not poll GitHub for the CI of every open head. The second step is to roll
-every Dispatch process back to the release before the one that removed the CI reconcile. For one
-commit, a new CI run there helps too.
+serve records that the stored CI evidence of generation N serves, once its full backfill has read
+the head of every open pull request and the newest merged commit of each open issue. Dispatch has
+no other reader of CI: until serve, every check that CI proves reads unread and nothing merges.
+Before serve, verify that every listener has the suite-completeness guard and a running repair
+reader, and update every listener to a release that may have ENVOY_CI_VERIFY on beside this
+Dispatch, as ci-lane.md says, then turn it on where it is off.
+legacy ends the serving without suspending copying or intake. Dispatch then reads every commit as
+unread until serve, or until the release before the one that removed the old reader runs, which
+decides by the listener's record again. The intake goes on, so serve works again with no new backfill.
+Before a roll back to that release, run legacy.
 Opens DATABASE_URL, and for suspend and activate NATS as the server does.
 Exit codes: 0 applied (or already applied), 1 a failure before anything was published, 2 refused
 before anything was published, 3 published and not applied, or not known to be applied.
@@ -82,11 +81,11 @@ func ciLaneServing(ctx context.Context, op string, args []string, env settingVal
 	flags := flag.NewFlagSet("ci-lane "+op, flag.ContinueOnError)
 	flags.SetOutput(errOut)
 	var generation int64
-	event := op == "serve"
-	if event {
+	serve := op == "serve"
+	if serve {
 		flags.Int64Var(&generation, "generation", 0, "the active lane generation covered by the full backfill")
 	}
-	if err := flags.Parse(args); err != nil || flags.NArg() != 0 || (event && generation < 1) {
+	if err := flags.Parse(args); err != nil || flags.NArg() != 0 || (serve && generation < 1) {
 		fmt.Fprint(errOut, ciLaneUsage)
 		return 2
 	}
@@ -95,7 +94,7 @@ func ciLaneServing(ctx context.Context, op string, args []string, env settingVal
 		return code
 	}
 	defer database.Pool.Close()
-	err := cievents.SetServing(ctx, database.Pool, generation, event, delivery.MergeWindowRefreshChannel, mergewindow.MergeWindowChannel)
+	err := cievents.SetServing(ctx, database.Pool, generation, serve, delivery.MergeWindowRefreshChannel, mergewindow.MergeWindowChannel)
 	if err != nil {
 		fmt.Fprintf(errOut, "ci-lane %s: %v\n", op, err)
 		if errors.Is(err, cievents.ErrServingRefused) {
@@ -103,16 +102,16 @@ func ciLaneServing(ctx context.Context, op string, args []string, env settingVal
 		}
 		return 1
 	}
-	writeServing(out, event, generation)
+	writeServing(out, serve, generation)
 	return 0
 }
 
-func writeServing(out io.Writer, stored bool, generation int64) {
-	if stored {
+func writeServing(out io.Writer, serving bool, generation int64) {
+	if serving {
 		fmt.Fprintf(out, "ci-lane: serving stored CI evidence from activation %d\n", generation)
 		return
 	}
-	fmt.Fprintln(out, "ci-lane: serving legacy CI evidence")
+	fmt.Fprintln(out, "ci-lane: not serving: Dispatch reads every commit as unread until ci-lane serve, or until the release before the removal of its old reader runs; see Recovery in ci-lane.md")
 }
 
 type laneControlRow struct {
@@ -187,12 +186,12 @@ func ciLaneStatus(ctx context.Context, args []string, env settingValues, out, er
 		fmt.Fprintf(errOut, "ci-lane status: read ci_lane_controls: %v\n", err)
 		return 1
 	}
-	stored, err := cievents.Serving(ctx, database.Pool)
+	serving, err := cievents.Serving(ctx, database.Pool)
 	if err != nil {
-		fmt.Fprintf(errOut, "ci-lane status: read which evidence serves: %v\n", err)
+		fmt.Fprintf(errOut, "ci-lane status: read whether the latest activation serves: %v\n", err)
 		return 1
 	}
-	writeServing(out, stored, newest)
+	writeServing(out, serving, newest)
 	fmt.Fprintf(out, "ci-lane: %s\n", state)
 	return 0
 }

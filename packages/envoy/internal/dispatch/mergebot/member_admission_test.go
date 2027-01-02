@@ -111,7 +111,7 @@ func TestOnlyBuildAdmissionDefersStagingTargetChecks(t *testing.T) {
 					}, nil
 				},
 			}
-			results, err := b.readIssue(t.Context(), repo, false, pr, "head", "base")
+			results, err := b.readIssue(t.Context(), repo, pr, "head", "base")
 			if err != nil || !results.Read || !slices.Equal(results.Failing, tc.want) {
 				t.Fatalf("read issueresults = %+v, %v; want failures %v", results, err, tc.want)
 			}

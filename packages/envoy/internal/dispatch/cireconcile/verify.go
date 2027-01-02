@@ -978,12 +978,10 @@ func (r *Reconciler) verify(ctx context.Context, writer Writer, request contract
 // verifyFormer ends, with no answer, the episode of a verify request of a former head of an open
 // pull request, which no read of GitHub reaches (R8). It stops the episode on the record
 // (cistore.Writer.RetireVerify), as the listener's protocol has Dispatch end an episode it will not
-// answer, and deletes the request once the stop commits or the episode is found ended. The issues
-// that hold the pull request are marked once, so the check states settler publishes what the
-// record holds at that head: for a stop it commits, by Dispatch's CI record watch, which marks a
-// stopped episode's record as it marks the listener's own give-up (delivery's recordOwesMark); for
-// every other outcome, here (markPullRequest). A retirement or a mark that fails is logged, and the
-// request stays for the next pass. held is true for an episode no retirement may end -- a request
+// answer, and deletes the request once the stop commits or the episode is found ended. A stop marks
+// no issue: it changes the listener's record alone, which the check states settler does not read.
+// Every other outcome marks the issues that hold the pull request (markPullRequest). A retirement
+// or a mark that fails is logged, and the request stays for the next pass. held is true for an episode no retirement may end -- a request
 // that names no claim, or a record settled or answered already -- whose request stays with its
 // listener.
 func (r *Reconciler) verifyFormer(ctx context.Context, writer Writer, request contracts.CIVerifyRequest, fields []any) (held bool) {

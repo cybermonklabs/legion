@@ -605,8 +605,14 @@ func TestAMalformedSettlementIsParkedOnlyOnceItsMarkIsStored(t *testing.T) {
 	clearMarks(t, ctx, pool)
 	markInserts := refuseFirstInsert(t, ctx, pool, "check_states_owed")
 	wantNothingParkedAtHandBacks(t, ctx, pool, intake)
-	publishGitHubEnvelope(t, natsClient, contracts.GithubSubject("acme", "tools", "pr.70.checks"),
-		`{"kind":"checks","repo":"acme/tools","number":"70","sha":"1111111111111111111111111111111111111111","check_runs":"acme-unit","generation":2}`)
+	id := testID(t)
+	if err := natsClient.Publish(contracts.Envelope{
+		EventID: id, Source: "github", SourceEventID: id, Topic: contracts.GithubSubject("acme", "tools", "pr.70.checks"),
+		Payload:    `{"kind":"checks","repo":"acme/tools","number":"70","sha":"1111111111111111111111111111111111111111","generation":2}`,
+		GithubBody: "not a body", TraceID: "test-trace", IssuedAt: time.Now().UnixMilli(),
+	}); err != nil {
+		t.Fatalf("publish the settlement: %v", err)
+	}
 	settlement := streamLastSeq(t, natsClient)
 	awaitAcknowledged(t, natsClient)
 	if inserts, err := markInserts(); err != nil || inserts != 2 {

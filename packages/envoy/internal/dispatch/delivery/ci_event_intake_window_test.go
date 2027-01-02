@@ -182,7 +182,7 @@ func TestThePullRequestWaitsForItsOwnCIWhileItsSuiteRuns(t *testing.T) {
 	const suite, lost = 77, 903
 	seedWindowRepository(t, ctx, r.pool)
 	seedApprovedSeven(t, ctx, r.pool, head)
-	cieventstest.ServeForTest(t, r.pool)
+	cieventstest.ActivateLongAgo(t, r.pool)
 	startWindowIntake(r, CIWindow{Repos: []string{"acme/widgets"}})
 	repository := `"repository":{"id":3,"full_name":"acme/widgets","default_branch":"main"}`
 	check := func(name string, id int64, status, conclusion string) uint64 {
@@ -250,4 +250,36 @@ func TestThePullRequestWaitsForItsOwnCIWhileItsSuiteRuns(t *testing.T) {
 
 	reads("the workflow starts again", at(attempt(2, "in_progress", "null")), false)
 	reads("ci runs again", at(check(contracts.CIJob, 905, "queued", "")), true)
+}
+
+// A new result at GitHub's test merge commit of an open pull request wakes the window, which reads
+// the checks there when it decides. One at the test merge commit of a closed pull request, or at a
+// commit that is none, wakes nobody.
+func TestAResultAtATestMergeCommitWakesTheWindow(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	for number, state := range map[int]string{7: "open", 8: "closed"} {
+		if _, err := pool.Exec(ctx, `insert into pull_request_heads (repo, number, head_sha, state) values ('Acme/Widgets', $1, 'head-' || $1::int, $2)`,
+			number, state); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := pool.Exec(ctx, `insert into pull_request_window_facts (repo, number, head_sha, github_readiness)
+			values ('acme/widgets', $1, 'head-' || $1::int, jsonb_build_object('head', 'head-' || $1::int, 'merge_commit', 'test-merge-' || $1::int))`, number); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, row := range []struct {
+		name, sha string
+		woken     bool
+	}{
+		{"the test merge commit of an open pull request", "test-merge-7", true},
+		{"the test merge commit of a closed pull request", "test-merge-8", false},
+		{"a commit of no pull request", "elsewhere", false},
+	} {
+		conn := listenConn(t, ctx, pool, mergewindow.MergeWindowChannel)
+		if err := (CIWindow{Repos: []string{"acme/widgets"}}).RecordHead(ctx, pool, cievents.StoreReader{Queryer: pool}, "acme/widgets", row.sha); err != nil {
+			t.Fatal(err)
+		}
+		requireNotifiedBeforeMarker(t, ctx, pool, conn, mergewindow.MergeWindowChannel, row.name, row.woken)
+	}
 }

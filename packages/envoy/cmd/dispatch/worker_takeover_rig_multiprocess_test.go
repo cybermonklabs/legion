@@ -31,7 +31,6 @@ import (
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
-	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -39,7 +38,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/dispatch/textversions/textversionstest"
 	dispatchversions "github.com/sjawhar/envoy/internal/dispatch/versions"
 	"github.com/sjawhar/envoy/internal/githubtest"
 	"github.com/sjawhar/envoy/internal/testnats"
@@ -138,60 +136,6 @@ func TestAWorkerTakesOverThePullRequestIntakeWithoutGitHub(t *testing.T) {
 			and not exists (select from duty_passes where lease = 'delivery-reconcile')`)
 		return stored, stored
 	})
-}
-
-//nolint:paralleltest // the take-over of the hold is held to frozenHolderTakeOverWithin.
-func TestAWorkerWithNoAppKeyTakesTheCIRecordWatchOfAKilledOne(t *testing.T) {
-	dispatchSlots.reserve(t, 2)
-	database := storetest.Open(t)
-	_, natsURL := multiprocessNATS(t)
-	records := makeCIStateBucket(t, natsURL)
-	textversionstest.SeedIssue(t, database)
-	migrateSQL(t, database, `insert into pull_request_heads (repo, number, head_sha, state, issue_key) values ($1, 7, $2, 'open', $3)`,
-		ciReconcileRepository, ciReconcileHeadSHA, textversionstest.Issue)
-	rig := workerTakeoverRig{t: t, database: database}
-	settler := rig.begin()
-	rig.exec(settler, `select pg_advisory_xact_lock($1, hashtext($2))`,
-		advisorystore.LeaseNamespace, apidelivery.CheckStatesLeasePrefixForTest+textversionstest.Issue)
-
-	took := logLine("dispatch delivery: took the CI record watch's hold")
-	options := dispatchOptions{NATSURL: natsURL, SigningKey: multiprocessSigningKey}
-	c := startTaggedRole(t, database, "record-watch-c", "worker", options)
-	c.awaitLoggedLine(t, took)
-	first := rig.holder(ciRecordWatchHold)
-	d := startTaggedRole(t, database, "record-watch-d", "worker", options)
-	d.awaitLoggedLine(t, logLine("dispatch delivery: the CI record watch's hold is held by another process; standing by"))
-	if !workerHoldIs(t, database, ciRecordWatchHold, first) {
-		t.Fatal("C does not hold the CI record watch's hold at the kill")
-	}
-	killed := c.signal(t, syscall.SIGKILL)
-	c.WaitExit(t, "SIGKILL")
-	d.waitForLoggedLine(t, time.Until(killed.Add(frozenHolderTakeOverWithin)), took)
-	second := rig.holder(ciRecordWatchHold)
-	if second == "" || second == first {
-		t.Fatalf("D logged that it took the CI record watch's hold, whose live holder is %q; C's was %q", second, first)
-	}
-	d.awaitLoggedLine(t, logLine("dispatch delivery: the CI record watch attached and marked every issue with an open head"))
-
-	const recorded = `select ci_record_expires_at is not null from pull_request_heads where repo = $1 and number = 7`
-	if migrateRead[bool](t, database, recorded, ciReconcileRepository) {
-		t.Fatal("the head already carries the expiry of a CI record, before one is written")
-	}
-	if _, err := records.Record(testnats.Context(t), contracts.CIObservation{
-		Owner: ciReconcileOwner, Repo: ciReconcileName, Number: "7", SHA: ciReconcileHeadSHA, CheckName: "unit", CheckRunID: 901,
-		URL: "https://github.com/Acme/Widgets/runs/901", Status: "completed", Conclusion: "success",
-		ObservedAt: time.Now().UTC().Format(time.RFC3339),
-	}); err != nil {
-		t.Fatal(err)
-	}
-	testwait.Eventually(t, "D to mark the issue owed in the write that keeps the expiry of the CI record", func() bool {
-		return rig.sqlBool(`select exists (select from pull_request_heads h join check_states_owed o on o.xmin = h.xmin
-			where h.repo = $1 and h.number = 7 and h.ci_record_expires_at is not null and o.issue_key = $2)`,
-			ciReconcileRepository, textversionstest.Issue)
-	})
-	if !workerHoldIs(t, database, ciRecordWatchHold, second) {
-		t.Fatal("D does not hold the CI record watch's hold after its mark")
-	}
 }
 
 const shortestWorkerHold = 6 * time.Second

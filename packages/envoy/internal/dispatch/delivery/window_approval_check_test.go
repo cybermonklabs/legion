@@ -6,62 +6,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-func TestACompletedSettlementWinsOverRepeatedRunningCIReads(t *testing.T) {
-	t.Parallel()
-	r, fake := newWindowTestReconcile(t, nil)
-	ctx := t.Context()
-	if err := cievents.SetServing(ctx, r.pool, 0, false); err != nil {
-		t.Fatal(err)
-	}
-	r.WithLegacyCI(windowLegacyRead(func() (cirecord.State, bool, error) {
-		return cirecord.State{Generation: 2, Checks: map[string]cirecord.Check{
-			"ci-ok": {Name: "ci-ok", CheckRunID: 701, Status: "in_progress"},
-		}}, true, nil
-	}))
-	fake.pulls[0]["reviewDecision"] = "APPROVED"
-	pass := func() {
-		t.Helper()
-		if err := r.Pass(ctx); err != nil {
-			t.Fatal(err)
-		}
-	}
-	assertChecks := func(step, want string) {
-		t.Helper()
-		if got := windowCurrentChecks(t, ctx, r.pool); got != want {
-			t.Fatalf("%s: checks = %s, want %s", step, got, want)
-		}
-	}
-	settle := func(generation uint64, conclusion string) {
-		t.Helper()
-		recordWindowSettlement(t, ctx, r.pool, cirecord.SummaryOf(cirecord.State{
-			SHA: "head-7", Generation: generation,
-			Checks: map[string]cirecord.Check{"ci-ok": {Name: "ci-ok", CheckRunID: 701, Status: "completed", Conclusion: conclusion}},
-		}))
-	}
-	const running = "checks=head-7 failed=[] passed=[] running=[ci-ok] unread=false"
-	pass()
-	assertChecks("first pass", running)
-	pass()
-	assertChecks("second pass", running)
-
-	const failed = "checks=head-7 failed=[ci-ok] passed=[] running=[] unread=false"
-	settle(3, "failure")
-	assertChecks("completion of the same run", failed)
-	pass()
-	assertChecks("pass still reading the old in-progress record", failed)
-
-	const passed = "checks=head-7 failed=[] passed=[ci-ok] running=[] unread=false"
-	settle(4, "success")
-	assertChecks("later conclusion of the same run", passed)
-	pass()
-	assertChecks("pass still reading the old in-progress record after the correction", passed)
-}
 
 const windowLaneEpoch = 1
 

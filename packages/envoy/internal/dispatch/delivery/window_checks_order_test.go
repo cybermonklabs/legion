@@ -110,7 +110,7 @@ func TestWindowChecksOrdersWithCurrentWriter(t *testing.T) {
 
 func TestWindowChecksOrdersWithCurrentWriterAndAsk(t *testing.T) {
 	t.Parallel()
-	testWindowChecksOrders(t, windowChecksWriter{name: "this build's settlement with readiness invalidation", ask: true})
+	testWindowChecksOrders(t, windowChecksWriter{name: "this build's settlement with its write of the readiness", ask: true})
 }
 
 func TestWindowChecksOrdersWithPrecedingWriter(t *testing.T) {
@@ -197,7 +197,8 @@ func seedWindowChecksOrder(t *testing.T, before string) (*WindowReconcile, *wind
 		t.Fatalf("the healthy pass before the failed read: %v", err)
 	}
 	tag, err := r.pool.Exec(t.Context(), `update pull_request_window_facts
-		set github_readiness = '{"head":"head-7","base_ref":"main","base":"base","review":"APPROVED","conflict":"MERGEABLE"}'
+		set github_readiness = '{"head":"head-7","base_ref":"main","base":"base","review":"APPROVED","conflict":"MERGEABLE",
+			"rules":{"ref":"main","required":["ci-ok"]}}'
 		where repo = 'acme/widgets' and number = 7 and head_sha = 'head-7'`)
 	if err != nil || tag.RowsAffected() != 1 {
 		t.Fatalf("seed the readiness record that a settlement invalidates: %v, %v", tag, err)
@@ -240,6 +241,7 @@ type windowChecksSettlement struct {
 	t            *testing.T
 	pool         *store.Pool
 	writer       windowChecksWriter
+	record       cievents.Head
 	view         cievents.WindowChecks
 	ctx          context.Context
 	cancel       context.CancelFunc
@@ -255,10 +257,11 @@ type windowChecksSettlement struct {
 	resumeWrite  func()
 }
 
-func newWindowChecksSettlement(t *testing.T, pool *store.Pool, w windowChecksWriter, view cievents.WindowChecks, delayWrite bool) *windowChecksSettlement {
+func newWindowChecksSettlement(t *testing.T, pool *store.Pool, w windowChecksWriter, record cievents.Head, delayWrite bool) *windowChecksSettlement {
+	view := windowViewOf(record)
 	view.Evidence = mustWindowEvidence(t, t.Context(), pool, "head-7")
 	ctx, cancel := context.WithCancel(testwait.Context(t))
-	s := &windowChecksSettlement{t: t, pool: pool, writer: w, view: view, ctx: ctx, cancel: cancel,
+	s := &windowChecksSettlement{t: t, pool: pool, writer: w, record: record, view: view, ctx: ctx, cancel: cancel,
 		reached: make(chan struct{}), release: make(chan bool, 1), done: make(chan struct{})}
 	if w.preceding {
 		return s
@@ -317,9 +320,11 @@ func (s *windowChecksSettlement) observe() {
 }
 
 func (s *windowChecksSettlement) hold(tx pgx.Tx) error {
-	if s.writer.ask {
-		s.askErr = invalidateWindowReadiness(s.ctx, tx, windowSource{repo: "acme/widgets",
-			p: map[string]string{"kind": "checks", "number": "7", "sha": "head-7"}})
+	switch {
+	case s.writer.ask && s.writer.preceding:
+		s.askErr = precedingReadinessHold(s.ctx, tx, 7, "head-7")
+	case s.writer.ask:
+		s.askErr = recordHeadChecks(s.ctx, tx, "acme/widgets", 7, "head-7", s.record)
 	}
 	close(s.reached)
 	if s.askErr != nil {
@@ -334,6 +339,13 @@ func (s *windowChecksSettlement) hold(tx pgx.Tx) error {
 	}
 	s.cancel()
 	return s.ctx.Err()
+}
+
+func precedingReadinessHold(ctx context.Context, tx pgx.Tx, number int, head string) error {
+	_, err := tx.Exec(ctx, `select f.number from pull_request_window_facts f
+		where f.repo = 'acme/widgets' and f.number = $1 and $2 in (f.head_sha, f.github_readiness->>'head')
+		order by f.number for update of f`, number, head)
+	return err
 }
 
 func (s *windowChecksSettlement) held() {
@@ -469,8 +481,7 @@ func testWindowChecksOrder(t *testing.T, r *WindowReconcile, ci *windowTestCI, w
 	reader := &WindowReconcile{pool: readerPool, ci: ci, clock: r.clock}
 	delayWrite := !w.preceding && o.end == windowAfterRead &&
 		(o.begin == windowBeforeCapture || o.begin == windowDuringCIRead) && (a.before != "" || w.ask)
-	view := windowViewOf(a.record)
-	s := newWindowChecksSettlement(t, r.pool, w, view, delayWrite)
+	s := newWindowChecksSettlement(t, r.pool, w, a.record, delayWrite)
 	var unpark func()
 	var parkPID uint32
 	if o.begin == windowWhileReadHolds || o.end == windowWhileReadHolds {

@@ -30,10 +30,9 @@ type suiteGap struct {
 	attempt int
 }
 
-// SettlementReady reports whether the listener settles st, by the listener's own rule (publishable),
-// for a reader of the bucket in another package: Dispatch's record watch marks a write that brings no
-// settlement. It names no verdict App (WithVerdictApp), which changes the answer only where that App
-// is GitHub Actions.
+// SettlementReady reports whether the listener settles st, by the listener's own rule (publishable).
+// It names no verdict App (WithVerdictApp), which changes the answer only where that App is GitHub
+// Actions.
 func SettlementReady(st State) bool {
 	return publishable(st, "")
 }

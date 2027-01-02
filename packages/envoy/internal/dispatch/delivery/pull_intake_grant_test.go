@@ -22,7 +22,7 @@ import (
 	"github.com/sjawhar/envoy/testnatsstream"
 )
 
-func TestPullIntakeWaitsForItsGrantWhileTheCIRecordWatchRuns(t *testing.T) {
+func TestPullIntakeWaitsForItsGrant(t *testing.T) {
 	t.Parallel()
 	seed, public := testnats.User(t)
 	grant := natsgrant.Dispatch("example-worker", natslayout.StoreAccountWords())
@@ -40,8 +40,8 @@ func TestPullIntakeWaitsForItsGrantWhileTheCIRecordWatchRuns(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(publisher.Close)
-	r := newRecordWatchRig(t, server.AdminURL)
-	r.openBucket()
+	pool, queryCtx := deliveryTestPool(t)
+	seedMarksIssues(t, queryCtx, pool)
 	logs := captureIntakeLogs(t)
 	tuning := tuningFor(t)
 	attempts := make(chan struct{}, 2)
@@ -60,7 +60,7 @@ func TestPullIntakeWaitsForItsGrantWhileTheCIRecordWatchRuns(t *testing.T) {
 			return envoybustest.Connect([]string{server.URL()}, envoybustest.WithName(name),
 				envoybustest.WithEnvironment(testnats.SeedOnly(seed)), bus.WithLogger(tuning.log))
 		},
-		Pool: r.pool, Leases: deliveryTestIntakeLeases(t, r.pool), Broker: events.NewBroker(), Attributor: NewAttributor(),
+		Pool: pool, Leases: deliveryTestIntakeLeases(t, pool), Broker: events.NewBroker(), Attributor: NewAttributor(),
 	})
 	if err != nil {
 		cancel()
@@ -68,7 +68,6 @@ func TestPullIntakeWaitsForItsGrantWhileTheCIRecordWatchRuns(t *testing.T) {
 	}
 	t.Cleanup(func() { cancel(); stop() })
 
-	r.awaitAttaches(1)
 	testwait.Receive(t, "the first pull intake attempt under the old grant", attempts)
 	testwait.Receive(t, "the second pull intake attempt under the old grant", attempts)
 	js := publisher.JS()
@@ -88,14 +87,15 @@ func TestPullIntakeWaitsForItsGrantWhileTheCIRecordWatchRuns(t *testing.T) {
 		t.Errorf("after two attempts under the old grant, got %d operator warnings, want one: %v", warned, logs())
 	}
 
+	head := sha("1")
 	publishPullRequestEnvelope(t, publisher, "acme", "tools", 91, map[string]string{
 		"kind": "pr", "repo": marksRepo, "number": "91", "action": "opened", "state": "open",
-		"head_sha": watchH1, "head_ref": "topic", "base_ref": "main", "head_repo": marksRepo,
+		"head_sha": head, "head_ref": "topic", "base_ref": "main", "head_repo": marksRepo,
 	})
 	server.Regrant(t, user)
 	testwait.Until(t, "the running pull request intake to store the event after the grant arrives", func() (string, bool) {
-		var head string
-		err := r.pool.QueryRow(r.ctx, `select head_sha from pull_request_heads where repo = $1 and number = 91`, marksRepo).Scan(&head)
-		return fmt.Sprintf("stored head = %q, error = %v", head, err), err == nil && head == watchH1
+		var stored string
+		err := pool.QueryRow(queryCtx, `select head_sha from pull_request_heads where repo = $1 and number = 91`, marksRepo).Scan(&stored)
+		return fmt.Sprintf("stored head = %q, error = %v", stored, err), err == nil && stored == head
 	})
 }

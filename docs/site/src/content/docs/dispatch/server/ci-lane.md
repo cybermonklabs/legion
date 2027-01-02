@@ -23,15 +23,18 @@ kubectl -n <namespace> exec -i <dispatch-pod> -c <app-container> -- envoy-dispat
 
 - The CI record: the tables in Dispatch's database (`DATABASE_URL`) that hold each head's CI.
   A head is a commit a pull request or a merge group points to; it reads whole when the record knows of no gap in its CI.
+  The results routes, the check-state settler and the merge bot's gate read each check CI proves from the record alone, and the merge window reads the required checks of a head from it.
+  The dashboard's GitHub proxy answers a commit's check runs and workflow runs from it where the record knows the head and reads it whole, and reads GitHub for any other head.
 
-- Legacy serving: Dispatch uses the listener's CI record for check-state settling and the merge window, and lists GitHub check runs when it reads results for an issue.
-  This remains the default until `ci-lane serve`.
-  In neither mode does Dispatch poll GitHub for the CI of every open head; the [CI verify loop](/legion/dispatch/server/ci-reconcile/) answers the listeners' requests in both.
+- Serving: an activation serves once you ran `ci-lane serve` for it.
+  Dispatch has no other reader of CI: while the latest control is not an activation that serves, the record reads no head whole (gap `lane_not_serving`), every check that CI proves reads unread, and nothing merges.
+  No Dispatch process polls GitHub for the CI of every open head.
+  The [CI verify loop](/legion/dispatch/server/ci-reconcile/) answers the listeners' requests whether or not the lane serves.
 
 - A control: an activation or a suspension.
   The intake writes each control it applies to the table `ci_lane_controls`, and keeps each message it cannot apply, with its reason and error text, in the table `ci_event_parked` (it parks the message).
 
-Spec-file result writes use Dispatch's recorded check runs in both serving modes.
+Spec-file result writes use Dispatch's recorded check runs, whether or not the lane serves.
 New check runs are recorded once copies are on at every listener that receives the webhooks and Dispatch's CI intake runs.
 Turn the copies on only from the release that [searches needs by changed commits](#needs-by-changed-commits) on: until then, Dispatch cannot store spec-file results of new check runs.
 
@@ -62,11 +65,11 @@ Each control also has an id you choose, such as `activate-<date>`, which no othe
 
 ## status
 
-`envoy-dispatch ci-lane status` prints one line for each recorded control, newest first, then which evidence Dispatch answers from, and then the lane's state:
+`envoy-dispatch ci-lane status` prints one line for each recorded control, newest first, then whether the latest activation serves, and then the lane's state:
 
 ```
 generation=<N> op=<activate or suspend> id="<id>" digest=<sha256> recorded_at=<RFC 3339> stream_epoch=<epoch> stream_seq=<seq>
-ci-lane: serving <legacy CI evidence, or stored CI evidence from activation N>
+ci-lane: <serving stored CI evidence from activation N, or not serving: and what that means>
 ci-lane: <state>
 ```
 
@@ -174,19 +177,20 @@ Record the activation only where every replica of every path publishes the copie
 
 Before anything turns the copies off, such as a listener rollback or a roll back of `ENVOY_GITHUB_CI_COPIES`:
 
-1. Run `envoy-dispatch ci-lane legacy` to restore the issue results and merge readers.
-   This changes serving only, so copies still arrive and the intake still stores them.
-   It starts no polling of GitHub, so some checks turn from passed to unknown: [The way back](#the-way-back) says which, and which release clears them.
+1. Run `ci-lane suspend --generation <N> --id <id>`, and wait for it to exit 0.
+   From then until the `ci-lane serve` of [Recovery](#recovery), every check that CI proves reads unread, and nothing merges.
 
-2. Run `ci-lane suspend --generation <N> --id <id>`, and wait for it to exit 0.
+2. Before a listener rollback, turn `ENVOY_CI_VERIFY` off at the listener where [the release order](/legion/dispatch/server/ci-reconcile/#release-order) asks for it.
 
-3. Before a listener rollback, turn `ENVOY_CI_VERIFY` off at the listener where [the release order](/legion/dispatch/server/ci-reconcile/#release-order) asks for it.
-
-4. Only then turn the copies off, or roll the listener back.
+3. Only then turn the copies off, or roll the listener back.
 
 With copies off, a spec-file result write for an unrecorded check run returns `503 CHECK_RUN_UNREADABLE`.
 
 ## Recovery
+
+A server with a GitHub App and NATS that starts while the latest control is not an activation that serves still starts, and logs one ERROR line that names this section.
+From the suspension to the `ci-lane serve` of step 6, every check that CI proves reads unread, and nothing merges.
+By calculation, the backfill of step 4 takes 3.5 to 5 hours in production to read the open heads.
 
 When the copies are to carry every delivery again, and every Dispatch process runs the release that [searches needs by changed commits](#needs-by-changed-commits):
 
@@ -214,9 +218,8 @@ When the copies are to carry every delivery again, and every Dispatch process ru
 
 6. Run `envoy-dispatch ci-lane serve --generation <N>` for the activation the full backfill covered.
    The first serve in a deployment runs only once the comparison of [Before the first serve](#before-the-first-serve) leaves no line that is neither explained nor repaired.
-   This switches issue results reads, check-state settling, merge decisions and, for a head that the record reads whole, the dashboard's GitHub proxy to the stored evidence, without deploying a release.
-   A new activation does not inherit the switch.
-   Run `envoy-dispatch ci-lane legacy` to reverse the switch without stopping copies ([The way back](#the-way-back)).
+   Dispatch then decides by the record again, without a new release.
+   A new activation does not inherit the serving of the one before.
 
 7. Run [`ci-backfill --needed`](/legion/dispatch/server/ci-backfill/#the-commits-that-issues-need) once an hour from then on.
    It reads a commit from before the activation that an issue comes to need later, and nothing else does.
@@ -224,23 +227,32 @@ When the copies are to carry every delivery again, and every Dispatch process ru
 
 ## The way back
 
-Go back from `ci-lane serve` in two steps, in this order:
+This release has no second reader of CI.
+The release before the one whose changelog says that Dispatch decides by its own CI record alone still has one: it reads the record that the listener keeps in NATS.
+Go back to it in two steps, in this order:
 
 1. Run `envoy-dispatch ci-lane legacy`.
-   It restores the readers of the listener's CI record, so a wrong answer from the stored evidence stops at once.
+   It ends the serving, so a wrong answer from the stored evidence stops at once: every check that CI proves reads unread, and nothing merges.
+   The copies still arrive and the intake still stores them.
 
-2. Roll every Dispatch process back to the release before the one whose changelog says that Dispatch no longer runs the CI reconcile.
-   That release holds the CI reconcile, the loop that reads the CI of open heads from GitHub on a timer, and runs it only while the legacy readers serve.
+2. Roll every Dispatch process back to that release.
+   It decides by the listener's record until the next `ci-lane serve`.
 
-Between the two steps, some answers are missing:
+To stay on this release instead, run `ci-lane serve --generation <N>` again for the same activation.
+It needs no new backfill, because the intake went on.
+
+Where that release no longer runs the CI reconcile, the loop that read the CI of every open head from GitHub on a timer, some answers are missing on it:
 
 - **Each check at a commit that had no CI message for 7 days reads unknown, also one that had passed.**
-  The listener's record of a commit ends 7 days after its last write, and `ci-lane legacy` has the checks of every open pull request settled again.
-  This clears with step 2, or for one commit with a new CI run there.
+  The listener's record of a commit ends 7 days after its last write.
+  A new CI run at the commit clears this.
   A [CI backfill](/legion/dispatch/server/ci-backfill/) does not help, because the listener takes its answers only into a record that it still holds.
   Nor does the listener ask for a read of a commit whose record has ended.
 
-- **A result whose webhook was lost stays missing** until step 2, or until a later webhook, a listener's request or a CI backfill has its commit read.
+- **A result whose webhook was lost stays missing** until a later webhook, a listener's request or a CI backfill has its commit read.
+
+To clear both for every open head, roll Dispatch back to the release before the one whose changelog says that Dispatch no longer runs the CI reconcile.
+That release runs the loop while the lane does not serve.
 
 ## Before the first serve
 
@@ -249,9 +261,9 @@ The copies alone fill the CI record, and from about 31,000 commits the repair's 
 Before that release, each pass of the repair looks for needs at every commit in its scope, and a full backfill gives all of these commits rows.
 
 Before you run `ci-lane serve`, update every listener to a release that [may have `ENVOY_CI_VERIFY` on](/legion/dispatch/server/ci-reconcile/#release-order), then turn it on where it is off.
-Keep it on at these listeners through the switch and after a return to legacy: the CI verify loop, which answers the listeners' verify and read requests, runs in both serving modes.
+Keep it on at these listeners, also after `ci-lane legacy`: the CI verify loop, which answers the listeners' verify and read requests, runs whether or not the lane serves.
 
-Three limits hold in both serving modes, because no Dispatch process polls GitHub for the CI of every open head:
+Three limits hold whether or not the lane serves, because no Dispatch process polls GitHub for the CI of every open head:
 
 - A commit gets no result event from the listener if it stopped being its pull request's head while its CI ran (the pull request was closed, or a push moved it on), became the head again, and no new check arrives there.
   A new CI run at the commit brings the event.

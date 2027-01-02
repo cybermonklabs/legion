@@ -48,7 +48,7 @@ go packages/envoy/internal/dispatch/api ^TestLinkingAMergedPullRequestAndClosing
 go packages/envoy/internal/dispatch/api ^TestACloseDoesNotUseAPassSupersededByAConcurrentFail$ packages/envoy/internal/dispatch/api/close_checks_test.go
 go packages/envoy/internal/dispatch/api ^TestACascadeRereadsVerificationAfterSettlingAPendingBrowserEdit$ packages/envoy/internal/dispatch/api/close_checks_test.go
 go packages/envoy/internal/dispatch/api ^TestAnUnreadableAfterMergeComparisonHoldsTheClose$ packages/envoy/internal/dispatch/api/close_checks_test.go
-go packages/envoy/internal/dispatch/api ^TestCloseRechecksResultChangedWhileReadingGitHub$ packages/envoy/internal/dispatch/api/close_checks_test.go
+go packages/envoy/internal/dispatch/api ^TestCloseRechecksResultChangedWhileReadingCI$ packages/envoy/internal/dispatch/api/close_checks_test.go
 go packages/envoy/internal/dispatch/api ^TestACloseRechecksAChangedStoredBranchAnswer$ packages/envoy/internal/dispatch/api/close_checks_test.go
 go packages/envoy/internal/dispatch/api ^TestAStatusChangeDryRunCarryingTheRequestsLinkAnswersTheBasisRefusal$ packages/envoy/internal/dispatch/api/close_checks_test.go
 go packages/envoy/internal/dispatch/api ^TestAStatusChangeDryRunUsesTheProposedRepositoryAndParent$ packages/envoy/internal/dispatch/api/close_checks_test.go

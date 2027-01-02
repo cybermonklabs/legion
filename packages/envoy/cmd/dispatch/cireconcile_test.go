@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"fmt"
 	"strconv"
 	"testing"
 	"time"
@@ -19,45 +18,6 @@ import (
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testport"
 )
-
-func TestWiredCIRecordReadersSeparateTheSettlersLookupFromMergeWindow(t *testing.T) {
-	t.Parallel()
-	_, natsURL := testnats.Start(t)
-	listener := makeCIStateBucket(t, natsURL)
-	t.Cleanup(listener.StopWatch)
-	client := connectDispatchPublisher(t, natsURL, natsURL)
-	window, settler := ciRecordReaders(client, cirecord.WithReaderClock(clocktest.TimeoutsAtGiveUp(t, clock.Real())))
-	for _, row := range []struct {
-		name                    string
-		storedOwner, storedRepo string
-		askedOwner, askedRepo   string
-		number                  string
-	}{
-		{name: "a spelling that differs in case alone", storedOwner: "Acme", storedRepo: "Widgets", askedOwner: "acme", askedRepo: "widgets", number: "70"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			sha := fmt.Sprintf("%040s", row.number)
-			if _, err := listener.Record(testnats.Context(t), contracts.CIObservation{
-				Owner: row.storedOwner, Repo: row.storedRepo, Number: row.number, SHA: sha, CheckName: "acme-unit",
-				CheckRunID: 901, URL: "https://github.com/" + row.storedOwner + "/" + row.storedRepo + "/runs/901",
-				Status: "completed", Conclusion: "success", ObservedAt: time.Now().UTC().Format(time.RFC3339),
-			}); err != nil {
-				t.Fatalf("record acme-unit's run under %s/%s#%s as the webhook does: %v", row.storedOwner, row.storedRepo, row.number, err)
-			}
-			state, held, err := settler.Head(testnats.Context(t), row.askedOwner, row.askedRepo, row.number, sha)
-			check, ran := state.Checks["acme-unit"]
-			if err != nil || !held || !ran || check.Status != "completed" || check.Conclusion != "success" {
-				t.Fatalf("the settler's reader asked under %s/%s#%s answered held %t, acme-unit %+v (ran %t), error %v; "+
-					"want the success recorded under %s/%s", row.askedOwner, row.askedRepo, row.number, held, check, ran, err,
-					row.storedOwner, row.storedRepo)
-			}
-			if _, held, err := window.Head(testnats.Context(t), row.askedOwner, row.askedRepo, row.number, sha); held || err != nil {
-				t.Fatalf("the merge window's reader asked under %s/%s#%s answered held %t, error %v; want no record, as it "+
-					"reads the one key that name builds", row.askedOwner, row.askedRepo, row.number, held, err)
-			}
-		})
-	}
-}
 
 func TestCIReconcileWriterKeepsTheWindowsAndTheBotsRunsOutOfTheOtherAppsRuns(t *testing.T) {
 	t.Parallel()

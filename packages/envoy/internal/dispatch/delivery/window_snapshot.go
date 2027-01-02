@@ -62,7 +62,8 @@ func MergeBotClaimedHeads(ctx context.Context, q store.Queryer, repo, issue stri
 // (windowIssueKey), read by deliveryrank's loader (deliveryrank.LoadEach) over every project: each
 // issue's own board place and the effective rank it inherits through every unfinished blocked_by
 // link that waits on it. It reads each pull request's linking issue (windowLinkedFrom) in the one
-// statement of the head rows. GitHub's observed readiness is the only eligibility input.
+// statement of the head rows. GitHub's observed readiness, with the required checks of the CI
+// record (ReadRequiredChecks), is the only eligibility input.
 // Each issue whose rank it reads carries the
 // priority it resolves to (windowPrioritiesQuery), which ranks nothing. An issue whose rank the
 // loader cannot read (its closure bound, a cycle) carries why; an issue Dispatch does not hold is
@@ -96,6 +97,15 @@ func (a *Attributor) loadWindowSnapshot(ctx context.Context, db store.Snapshots,
 	}
 	read, err := readWindow(ctx, tx, query, repo, every)
 	if err != nil {
+		return mergewindow.Snapshot{}, err
+	}
+	observations := make([]*mergewindow.GitHubReadiness, 0, len(read.PullRequests))
+	for _, p := range read.PullRequests {
+		if p.Facts != nil {
+			observations = append(observations, p.Facts.GitHubReadiness)
+		}
+	}
+	if err := ReadRequiredChecks(ctx, tx, repo, observations); err != nil {
 		return mergewindow.Snapshot{}, err
 	}
 	in := WindowSnapshotInput(read, repo)
@@ -151,7 +161,7 @@ func (a *Attributor) loadWindowSnapshot(ctx context.Context, db store.Snapshots,
 // not reread issue attribution or choose a different stack branch.
 func WindowSnapshotInput(read WindowRead, repo string) mergewindow.SnapshotInput {
 	in := mergewindow.SnapshotInput{Repo: repo, MergeGroups: read.MergeGroups, Queue: read.Queue, QueueReadAt: read.QueueReadAt,
-		EventCIEvidence: read.EventCIEvidence, Issues: map[string]mergewindow.IssueFacts{}}
+		Issues: map[string]mergewindow.IssueFacts{}}
 	if r := read.Repository; r != nil {
 		in.ReadAt, in.DefaultBranch, in.BaseSHA, in.RequiredChecks, in.Rules = &r.ReadAt, r.DefaultBranch, r.BaseSHA, r.RequiredChecks, r.Rules
 		in.Private = r.Private

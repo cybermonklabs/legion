@@ -32,9 +32,10 @@ func TestGitHubReadinessPendingMergeLeavesOtherPullRequestsCovered(t *testing.T)
 			subject["potentialMergeCommit"] = nil
 			sibling := readinessTestPull("MERGEABLE", "base")
 			sibling["number"], sibling["headRefOid"] = 8, "head-8"
-			sibling["potentialMergeCommit"] = map[string]any{"oid": "merge-8", "statusCheckRollup": nil,
+			sibling["potentialMergeCommit"] = map[string]any{"oid": "merge-8",
 				"parents": map[string]any{"nodes": []any{map[string]any{"oid": "base"}, map[string]any{"oid": "head-8"}}}}
 			fake.pulls = []map[string]any{subject, sibling}
+			recordReadinessChecks(t, r.pool, readinessRun("head-7", "ci-ok", 11, "success"), readinessRun("head-8", "ci-ok", 12, "success"))
 			if err := r.Pass(ctx); err != nil {
 				t.Fatal(err)
 			}
@@ -334,7 +335,7 @@ func readyReadinessPull(n int) map[string]any {
 	p := readinessTestPull("MERGEABLE", "base")
 	head := fmt.Sprintf("head-%d", n)
 	p["number"], p["headRefOid"], p["headRefName"] = n, head, fmt.Sprintf("branch-%d", n)
-	p["potentialMergeCommit"] = map[string]any{"oid": fmt.Sprintf("merge-%d", n), "statusCheckRollup": nil,
+	p["potentialMergeCommit"] = map[string]any{"oid": fmt.Sprintf("merge-%d", n),
 		"parents": map[string]any{"nodes": []any{map[string]any{"oid": "base"}, map[string]any{"oid": head}}}}
 	return p
 }
@@ -1025,7 +1026,7 @@ func TestGitHubReadinessCutSecondReadStillWakesTheRepairItOwes(t *testing.T) {
 func readinessTestPullAt(number int, head, mergeable string) map[string]any {
 	p := readinessTestPull(mergeable, "base")
 	p["number"], p["headRefOid"], p["headRefName"] = number, head, "branch-"+head
-	p["potentialMergeCommit"] = map[string]any{"oid": "test-merge-" + head, "statusCheckRollup": nil,
+	p["potentialMergeCommit"] = map[string]any{"oid": "test-merge-" + head,
 		"parents": map[string]any{"nodes": []any{map[string]any{"oid": "base"}, map[string]any{"oid": head}}}}
 	return p
 }

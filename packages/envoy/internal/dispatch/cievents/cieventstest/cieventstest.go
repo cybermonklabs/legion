@@ -75,6 +75,24 @@ type Suite struct {
 	NoWorkflowRun bool
 }
 
+// Attempt is one attempt of a GitHub Actions workflow run, completed or, with another Status, as far
+// as GitHub's word for it. Path and Event are as a Suite's.
+type Attempt struct {
+	Repo, SHA           string
+	SuiteID, RunID      int64
+	Number              int
+	Status, Path, Event string
+	StartedAt           time.Time
+}
+
+// Status is one commit status a test writes. State is GitHub's word; CreatedAt zero is the Writer's
+// clock.
+type Status struct {
+	Repo, SHA, Context, State string
+	CreatedAt                 time.Time
+	TargetURL                 string
+}
+
 // Writer writes deliveries into pool's record, each at the next stream sequence. It keeps the
 // created_at it gave each suite (createdAt).
 type Writer struct {
@@ -86,6 +104,8 @@ type Writer struct {
 	mu          sync.Mutex
 	created     map[suiteKey]time.Time
 }
+
+var statusID atomic.Int64
 
 type suiteKey struct {
 	repo, sha string
@@ -108,29 +128,18 @@ func (w *Writer) OnStream(epoch int64) *Writer {
 // test writes.
 var LaneActivatedAt = time.Date(2000, 1, 1, 0, 0, 0, 0, time.UTC)
 
-// ActivateLongAgo records an activation of the CI lane, generation 1, at LaneActivatedAt, in pool's
-// database where ci_lane_controls holds no row, as the intake writes one
-// (cievents.LaneControlHandler) but for its time, which the handler takes from the database's clock.
-// A database whose lane a test already activated or suspended keeps its controls as they are, and a
-// second call writes nothing.
+// ActivateLongAgo records an activation of the CI lane, generation 1, at LaneActivatedAt, which
+// serves since its full backfill, in pool's database where ci_lane_controls holds no row, as the
+// intake writes one (cievents.LaneControlHandler) and cievents.SetServing lets it serve, but for its
+// times, which both take from the database's clock. A database whose lane a test already activated
+// or suspended keeps its controls as they are, and a second call writes nothing.
 func ActivateLongAgo(t testing.TB, pool *store.Pool) {
 	t.Helper()
-	if _, err := pool.Exec(t.Context(), `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control)
-		select 1, 'activate', 'cieventstest-long-ago', 'cieventstest', $1, 0, 0, 'lane-control:1:cieventstest-long-ago', '{}'
+	if _, err := pool.Exec(t.Context(), `insert into ci_lane_controls (generation, op, id, digest, recorded_at, stream_epoch, stream_seq, delivery, control, backfill_completed_at, serving)
+		select 1, 'activate', 'cieventstest-long-ago', 'cieventstest', $1, 0, 0, 'lane-control:1:cieventstest-long-ago', '{}', $1, true
 		where not exists (select 1 from ci_lane_controls)
 		on conflict do nothing`, LaneActivatedAt); err != nil {
 		t.Fatalf("cieventstest: record the CI lane's activation: %v", err)
-	}
-}
-
-// ServeForTest skips the operator backfill for tests of event evidence, not of cutover.
-func ServeForTest(t testing.TB, pool *store.Pool) {
-	t.Helper()
-	ActivateLongAgo(t, pool)
-	tag, err := pool.Exec(t.Context(), `update ci_lane_controls set serving = true, backfill_completed_at = clock_timestamp()
-		where generation = (select max(generation) from ci_lane_controls) and op = 'activate'`)
-	if err != nil || tag.RowsAffected() != 1 {
-		t.Fatalf("cieventstest: select event serving for the active generation: %v (%d rows)", err, tag.RowsAffected())
 	}
 }
 
@@ -196,9 +205,36 @@ func (w *Writer) RunObjects(repo, sha string, objects ...map[string]any) {
 	Apply(w.t, w.pool, raws...)
 }
 
-// Suite writes s: for a GitHub Actions suite each attempt's completed workflow_run delivery, then
-// the suite's completed check_suite delivery, in one batch.
-func (w *Writer) Suite(s Suite) {
+// Statuses writes each of statuses as its status delivery, in one batch.
+func (w *Writer) Statuses(statuses ...Status) {
+	w.t.Helper()
+	raws := make([]cievents.Raw, 0, len(statuses))
+	for _, status := range statuses {
+		created := status.CreatedAt
+		if created.IsZero() {
+			created = w.now
+		}
+		raws = append(raws, w.raw(contracts.GithubStatusKind, status.Repo, status.State, map[string]any{
+			"id": statusID.Add(1), "sha": status.SHA, "name": status.Repo, "context": status.Context, "state": status.State,
+			"created_at": stamp(created), "updated_at": stamp(created), "target_url": nullable(status.TargetURL), "description": nil,
+			"branches": []any{}, "repository": repository(status.Repo),
+		}))
+	}
+	Apply(w.t, w.pool, raws...)
+}
+
+// Suite writes each of suites in one batch: for a GitHub Actions suite each attempt's completed
+// workflow_run delivery, then the suite's completed check_suite delivery.
+func (w *Writer) Suite(suites ...Suite) {
+	w.t.Helper()
+	var raws []cievents.Raw
+	for _, suite := range suites {
+		raws = append(raws, w.suite(suite)...)
+	}
+	Apply(w.t, w.pool, raws...)
+}
+
+func (w *Writer) suite(s Suite) []cievents.Raw {
 	w.t.Helper()
 	app, slug := appOf(s.AppID, s.AppSlug)
 	started := s.StartedAt
@@ -215,26 +251,13 @@ func (w *Writer) Suite(s Suite) {
 	newest := startOf(attempts)
 	var raws []cievents.Raw
 	if app == GitHubActionsApp && !s.NoWorkflowRun {
-		run, path, event := s.RunID, s.Path, s.Event
+		run := s.RunID
 		if run == 0 {
 			run = s.ID + 1
 		}
-		if path == "" {
-			path = ".github/workflows/ci.yaml"
-		}
-		if event == "" {
-			event = "pull_request"
-		}
 		for attempt := 1; attempt <= attempts; attempt++ {
-			at := startOf(attempt)
-			raws = append(raws, w.raw(contracts.GithubWorkflowRun, s.Repo, "completed", map[string]any{
-				"action": "completed", "repository": repository(s.Repo),
-				"workflow_run": map[string]any{
-					"id": run, "run_attempt": attempt, "check_suite_id": s.ID, "head_sha": s.SHA, "head_branch": "feature",
-					"path": path, "event": event, "status": "completed", "conclusion": "success",
-					"run_started_at": stamp(at), "updated_at": stamp(at.Add(time.Minute)),
-				},
-			}))
+			raws = append(raws, w.attempt(Attempt{Repo: s.Repo, SHA: s.SHA, SuiteID: s.ID, RunID: run, Number: attempt, Status: "completed",
+				Path: s.Path, Event: s.Event, StartedAt: startOf(attempt)}))
 		}
 	}
 	raws = append(raws, w.raw(contracts.GithubCheckSuite, s.Repo, "completed", map[string]any{
@@ -246,7 +269,39 @@ func (w *Writer) Suite(s Suite) {
 			"updated_at": stamp(newest.Add(2 * time.Minute)), "pull_requests": []any{},
 		},
 	}))
+	return raws
+}
+
+// Attempts writes each of attempts as its workflow_run delivery, in one batch.
+func (w *Writer) Attempts(attempts ...Attempt) {
+	w.t.Helper()
+	raws := make([]cievents.Raw, 0, len(attempts))
+	for _, attempt := range attempts {
+		raws = append(raws, w.attempt(attempt))
+	}
 	Apply(w.t, w.pool, raws...)
+}
+
+func (w *Writer) attempt(a Attempt) cievents.Raw {
+	w.t.Helper()
+	path, event, conclusion := a.Path, a.Event, any(nil)
+	if path == "" {
+		path = ".github/workflows/ci.yaml"
+	}
+	if event == "" {
+		event = "pull_request"
+	}
+	if a.Status == "completed" {
+		conclusion = "success"
+	}
+	return w.raw(contracts.GithubWorkflowRun, a.Repo, a.Status, map[string]any{
+		"action": a.Status, "repository": repository(a.Repo),
+		"workflow_run": map[string]any{
+			"id": a.RunID, "run_attempt": a.Number, "check_suite_id": a.SuiteID, "head_sha": a.SHA, "head_branch": "feature",
+			"path": path, "event": event, "status": a.Status, "conclusion": conclusion,
+			"run_started_at": stamp(a.StartedAt), "updated_at": stamp(a.StartedAt.Add(time.Minute)),
+		},
+	})
 }
 
 // Place writes, for each of ids, a completed workflow_job delivery of repo at sha whose job id is
@@ -291,10 +346,12 @@ func (w *Writer) Head(runs ...Run) {
 		}
 		counts[k]++
 	}
+	suites := make([]Suite, 0, len(order))
 	for _, k := range order {
-		w.Suite(Suite{Repo: k.repo, SHA: k.sha, ID: k.suite, AppID: apps[k].AppID, AppSlug: apps[k].AppSlug, Count: counts[k],
+		suites = append(suites, Suite{Repo: k.repo, SHA: k.sha, ID: k.suite, AppID: apps[k].AppID, AppSlug: apps[k].AppSlug, Count: counts[k],
 			StartedAt: apps[k].StartedAt})
 	}
+	w.Suite(suites...)
 }
 
 func (w *Writer) runObject(run Run) map[string]any {

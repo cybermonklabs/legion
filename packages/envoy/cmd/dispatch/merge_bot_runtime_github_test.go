@@ -611,22 +611,7 @@ func (h *mergeBotRuntime) graphQL(body []byte) (int, []byte) {
 			out["baseRef"] = map[string]any{"target": map[string]string{"oid": base}}
 			testMerge := fmt.Sprintf("%x", sha256.Sum256([]byte(base+p.Head)))[:40]
 			out["potentialMergeCommit"] = map[string]any{"oid": testMerge, "parents": map[string]any{
-				"nodes": []map[string]string{{"oid": base}, {"oid": p.Head}}}, "readinessMerge": nil}
-			if strings.Contains(request.Query, "statusCheckRollup") {
-				contexts := []any{}
-				for _, at := range h.pulls {
-					if at.Head != p.Head {
-						continue
-					}
-					for i, name := range []string{"ci-ok", "pr-title"} {
-						contexts = append(contexts, map[string]any{"__typename": "CheckRun", "name": name,
-							"databaseId": at.Number*10 + i, "status": "COMPLETED", "conclusion": "SUCCESS",
-							"checkSuite": map[string]any{"app": map[string]any{"databaseId": runtimeActionsApp}}})
-					}
-				}
-				out["readinessHead"] = map[string]any{"commit": map[string]string{"oid": p.Head},
-					"contexts": map[string]any{"pageInfo": page, "totalCount": len(contexts), "nodes": contexts}}
-			}
+				"nodes": []map[string]string{{"oid": base}, {"oid": p.Head}}}}
 		}
 		return out
 	}

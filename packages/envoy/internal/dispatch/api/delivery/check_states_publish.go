@@ -428,17 +428,6 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 			return settled, fmt.Errorf("leave a mark of %s to retry its evidence reads: %w", issue, err)
 		}
 	}
-	if !computed.expiresAt.IsZero() {
-		if _, err := tx.Exec(ctx, `
-			with due as (select greatest($2::timestamptz, now()) + interval '1 second' as at)
-			insert into check_states_owed (issue_key, due_at)
-			select $1, due.at from due
-			where not exists (
-				select 1 from check_states_owed owed
-				where owed.issue_key = $1 and owed.due_at > now() and owed.due_at <= due.at)`, issue, computed.expiresAt); err != nil {
-			return settled, fmt.Errorf("leave a mark of %s for when its CI record expires: %w", issue, err)
-		}
-	}
 	windowWakes, err := delivery.TakeWindowTaskReadinessWakes(ctx, tx, issue)
 	if err != nil {
 		return settled, err

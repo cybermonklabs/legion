@@ -44,16 +44,8 @@ func ServerCheckStatesScheduleForTest(v *server) *core.CheckStatesSchedule {
 	return &v.CheckStatesSchedule
 }
 
-var ServerCiReadBoundForTest = func(s *server, ctx context.Context) (context.Context, context.CancelFunc) {
-	return checkkit.Of(s.Server).CiReadBound(ctx)
-}
-
 var ServerDeriveCIResultsForTest = func(s *server, ctx context.Context, reader *checkkit.ComparisonReader, issueKey string, checks []displaymodel.CheckBlock, gate *checkkit.CiGate) (map[string]map[checkkit.CiHeadKey]*model.CheckCI, error) {
 	return checkkit.Of(s.Server).DeriveCIResults(ctx, reader, issueKey, checks, gate)
-}
-
-var ServerReadCIRunsForTest = func(s *server, ctx context.Context, head delivery.NewestHead, names map[string]struct{}) core.CiHeadRead {
-	return checkkit.Of(s.Server).ReadCIRuns(ctx, head, names)
 }
 
 func ServerRecordSpecCheckResultFuncForTest(v *server) func(w http.ResponseWriter, r *http.Request) {

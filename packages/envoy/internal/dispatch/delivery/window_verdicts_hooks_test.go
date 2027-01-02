@@ -14,7 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/sjawhar/envoy/cirecord"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
@@ -181,6 +180,7 @@ func testHeadAndUncommittedLink(t *testing.T, reopen bool) {
 	if got := headIssue(readHead(t, ctx, r.pool, "acme/widgets", 40)); got != "LINK-3, read" {
 		t.Fatalf("open head while the link transaction is open: %q", got)
 	}
+	recordGreenChecks(t, ctx, r.pool, 40, "head-40")
 	seedWindowObservation(t, ctx, r.pool, 40, "head-40")
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatal(err)
@@ -678,6 +678,7 @@ func TestAPushNoEventReachedRepairsTheHeadRow(t *testing.T) {
 			t.Fatalf("the ordinary pass let %s proceed without a current readiness observation: %q", head, verdict)
 		}
 	}
+	recordGreenChecks(t, ctx, r.pool, 40, "head-40b")
 	seedWindowObservation(t, ctx, r.pool, 40, "head-40b")
 	requireVerdicts(t, "after the pass", windowVerdicts(t, ctx, r.pool),
 		map[string]string{"head-40b": windowFree(40), "head-41": "failure Held by #40"})
@@ -741,6 +742,7 @@ func TestAnIncompleteHeadRepairDoesNotFreeTheWindow(t *testing.T) {
 	if err := r.Pass(ctx); err != nil {
 		t.Fatalf("complete pass after recovery: %v", err)
 	}
+	recordGreenChecks(t, ctx, r.pool, 40, "head-40")
 	seedWindowObservation(t, ctx, r.pool, 40, "head-40")
 	if got, want := windowVerdicts(t, ctx, r.pool)["head-41"], "failure Held by #40"; got != want {
 		t.Fatalf("#41 after #40's attribution was read: %q, want %q", got, want)
@@ -842,6 +844,7 @@ func TestAStaleHeadAnIssueLinkOwesIsReadOnce(t *testing.T) {
 	if linkReadOwed(t, ctx, r.pool, "acme/widgets", 46) {
 		t.Fatal("#46 still owes the window a read after the pass read it")
 	}
+	recordGreenChecks(t, ctx, r.pool, 46, "head-46b")
 	seedWindowObservation(t, ctx, r.pool, 46, "head-46b")
 	requireVerdicts(t, "after the pass", windowVerdicts(t, ctx, r.pool), map[string]string{"head-46b": windowFree(46)})
 }
@@ -1097,36 +1100,6 @@ func TestTheLoaderCarriesThePassedChecksAndGitHubsMergeableAnswer(t *testing.T) 
 			windowRecordRun{"neutral", 104, "neutral"}),
 			cievents.WindowStatus{Context: "legacy", State: "success"},
 			cievents.WindowStatus{Context: "old", State: "failure"})
-		pr := windowSnapshotPull(t, ctx, pool, 7)
-		if want := []string{"ci-ok", "legacy"}; !slices.Equal(pr.SuccessfulChecks, want) {
-			t.Errorf("the successful checks of #7 at h1 = %v, want %v", pr.SuccessfulChecks, want)
-		}
-		if want := []string{"ci-ok", "legacy", "neutral", "optional"}; !slices.Equal(pr.PassedChecks, want) {
-			t.Errorf("the window's passed checks of #7 at h1 = %v, want %v", pr.PassedChecks, want)
-		}
-		if want := []string{"lint", "old"}; !slices.Equal(pr.FailedChecks, want) {
-			t.Errorf("the failed checks of #7 at h1 = %v, want %v", pr.FailedChecks, want)
-		}
-	})
-
-	t.Run("the checks that passed at the head of the legacy view", func(t *testing.T) {
-		t.Parallel()
-		pool, ctx := deliveryTestPool(t)
-		seedWindowRepository(t, ctx, pool)
-		seedApprovedSeven(t, ctx, pool, "h1")
-		recordWindowSettlement(t, ctx, pool, cirecord.Summary{SHA: "h1", Generation: 1, Snapshot: "h1-1",
-			CheckRuns: []cirecord.CheckRunRef{
-				{Name: "ci-ok", ID: 100, Conclusion: "success"},
-				{Name: "lint", ID: 101, Conclusion: "failure"},
-				{Name: "slow", ID: 102},
-				{Name: "optional", ID: 103, Conclusion: "skipped"},
-				{Name: "neutral", ID: 104, Conclusion: "neutral"},
-			},
-			Failed: cirecord.StatusGroup{Count: 1, Checks: []string{"lint"}},
-			Statuses: []cirecord.StatusRef{
-				{Context: "legacy", State: "success", CreatedAt: "2026-01-01T00:01:00Z"},
-				{Context: "old", State: "failure", CreatedAt: "2026-01-01T00:01:00Z"},
-			}})
 		pr := windowSnapshotPull(t, ctx, pool, 7)
 		if want := []string{"ci-ok", "legacy"}; !slices.Equal(pr.SuccessfulChecks, want) {
 			t.Errorf("the successful checks of #7 at h1 = %v, want %v", pr.SuccessfulChecks, want)

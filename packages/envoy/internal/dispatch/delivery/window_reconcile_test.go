@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"log/slog"
 	"maps"
 	"net/http"
@@ -81,6 +82,7 @@ var windowRunStart = contracts.CIOKEvidenceEnd.Add(-time.Hour)
 
 func recordGreenChecks(t *testing.T, ctx context.Context, pool *store.Pool, number int, head string) {
 	t.Helper()
+	recordReadinessChecks(t, pool, readinessRun(head, "ci-ok", int64(crc32.ChecksumIEEE([]byte(head))), "success"))
 	recordWindowView(t, ctx, pool, number, head, windowGreenRecord)
 }
 
@@ -107,13 +109,11 @@ type windowTestGitHub struct {
 	directRefused        bool
 	refuseDirectReads    int
 	readinessRepos       map[string]bool
-	readinessPages       map[string]map[string]any
 	readinessQueryTime   func(repo, query string)
 	readinessRuleTime    func(branch string)
 	readinessBranchRules []any
 	rulesRefused         bool
 	readinessRulesFail   bool
-	readinessPageRefused bool
 	readinessReviewNode  map[string]any
 	readinessClassic     bool
 	readinessClassicGone bool
@@ -229,7 +229,7 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 		repos = []string{"acme/widgets"}
 	}
 	pool, ctx := deliveryTestPool(t)
-	cieventstest.ServeForTest(t, pool)
+	cieventstest.ActivateLongAgo(t, pool)
 	seedWindowHead(t, ctx, pool, "acme/widgets", 7, "main")
 	fake := newFakeGitHub(t)
 	state := &windowTestGitHub{pulls: []map[string]any{windowTestPull(7, "main")}, direct: map[int]map[string]any{}, rest: map[int]map[string]any{},
@@ -248,21 +248,17 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 		}
 		repositoryFields := selection.at("repository")
 		scope := fmt.Sprintf("%v/%v", body.Variables["owner"], body.Variables["name"])
-		rollup := strings.Contains(body.Query, "statusCheckRollup")
-		readinessRollup := strings.Contains(body.Query, "readinessHead:statusCheckRollup") ||
-			strings.Contains(body.Query, "object(oid:$oid)")
+		readinessBatch := strings.Contains(body.Query, "p0:pullRequest(number:$n0)") && strings.Contains(body.Query, "potentialMergeCommit")
 		reviewPage := strings.Contains(body.Query, "pullRequest(number:$number)")
 		state.mu.Lock()
-		allowRollup := state.readinessRepos[scope] && readinessRollup &&
-			!strings.Contains(body.Query, "updatedAt headRefOid headRefName")
 		readinessQueryTime := state.readinessQueryTime
-		allowReviews := state.readinessRepos[scope] && (readinessRollup || reviewPage)
+		allowReviews := state.readinessRepos[scope] && (readinessBatch || reviewPage)
 		beforeQuery, beforeQueue, beforeQueueOf, beforeDirect, beforeDirectContext, beforeDirectOf := state.beforeQuery, state.beforeQueue, state.beforeQueueOf, state.beforeDirect, state.beforeDirectContext, state.beforeDirectOf
 		beforeList, beforeReviews := state.beforeList, state.beforeReviews
 		queueOf := state.nameWithOwner(body.Variables)
 		state.mu.Unlock()
-		if rollup && !allowRollup {
-			t.Errorf("a legacy or unconfigured reconcile read asked GitHub for a check rollup: %s", scope)
+		if strings.Contains(body.Query, "statusCheckRollup") || strings.Contains(body.Query, "checkSuites") {
+			t.Errorf("a read of %s asked GitHub for checks: %s", scope, body.Query)
 		}
 		if strings.Contains(body.Query, "approvalCheck:") || (strings.Contains(body.Query, "latestOpinionatedReviews") && !allowReviews) {
 			t.Errorf("the readiness and ordinary readers must not ask for local approval evidence: %s", body.Query)
@@ -390,16 +386,7 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 				node["__typename"] = "PullRequestReview"
 				maps.Copy(data, selection.projectObject(map[string]any{"node": node}, nil))
 			}
-		case strings.Contains(body.Query, "object(oid:$oid)"):
-			if state.readinessPageRefused {
-				mustEncode(t, w, map[string]any{"data": nil, "errors": []any{map[string]any{"type": "INTERNAL", "message": state.internal()}}})
-				return
-			}
-			key := fmt.Sprintf("%v:%v", body.Variables["oid"], body.Variables["after"])
-			object := map[string]any{"__typename": "Commit", "statusCheckRollup": state.readinessPages[key]}
-			data["repository"] = repositoryFields.projectObject(map[string]any{"object": object}, nil)
-		case state.directRefused || state.refuseDirectReads > 0 && strings.Contains(body.Query, windowCorePullSelection) &&
-			!strings.Contains(body.Query, "statusCheckRollup"):
+		case state.directRefused || state.refuseDirectReads > 0 && strings.Contains(body.Query, windowCorePullSelection):
 			if !state.directRefused {
 				state.refuseDirectReads--
 			}
@@ -436,7 +423,7 @@ func windowTestReconcileWithClock(t *testing.T, ci cievents.Reader, rateLedger b
 					repository[alias] = fields.projectObject(pull, nil)
 					continue
 				}
-				if strings.Contains(body.Query, "statusCheckRollup") {
+				if readinessBatch {
 					if i := slices.IndexFunc(state.pulls, func(p map[string]any) bool { return p["number"] == n }); i >= 0 {
 						repository[alias] = fields.projectObject(state.pulls[i], nil)
 						continue
@@ -1708,9 +1695,7 @@ func TestAnIntakeReadBeforeTheRepositorysFirstRulesIsTheFirstRequiredCheckStart(
 	ci.set(holderWindowHead(state), true, nil)
 	r, _ := newWindowTestReconcile(t, ci)
 	intakeRead := r.clock.Now().Add(-10 * time.Minute).Truncate(time.Microsecond)
-	if _, err := recordLegacyWindowObservation(withWindowReadAt(t.Context(), intakeRead), r.pool, "acme/widgets", 7, "head-7", cirecord.SummaryOf(state), nil); err != nil {
-		t.Fatalf("the intake's record of #7's checks settlement: %v", err)
-	}
+	recordWindowView(t, withWindowReadAt(t.Context(), intakeRead), r.pool, 7, "head-7", holderWindowHead(state))
 	var rows int
 	if err := r.pool.QueryRow(t.Context(), `select count(*) from merge_window_repositories`).Scan(&rows); err != nil || rows != 0 {
 		t.Fatalf("the repositories at the intake's read: %d (%v); want none, so no rules were known", rows, err)
@@ -1735,9 +1720,7 @@ func TestADelayedEarlierReadIsTheFirstRequiredCheckStart(t *testing.T) {
 	recordWindowDecisionRules(t, r)
 	intakeRead := r.clock.Now().Add(-10 * time.Minute).Truncate(time.Microsecond)
 	older := cirecord.State{Generation: 1, Checks: map[string]cirecord.Check{"ci-ok": {Name: "ci-ok", CheckRunID: 1, Status: "queued"}}}
-	if _, err := recordLegacyWindowObservation(withWindowReadAt(t.Context(), intakeRead), r.pool, "acme/widgets", 7, "head-7", cirecord.SummaryOf(older), nil); err != nil {
-		t.Fatalf("the intake's record of #7's older checks settlement: %v", err)
-	}
+	recordWindowView(t, withWindowReadAt(t.Context(), intakeRead), r.pool, 7, "head-7", holderWindowHead(older))
 	if start := windowTestStartOf(t, r); !start.Equal(intakeRead) {
 		t.Fatalf("the first required-check start of #7 at head-7 is %v; want the intake's earlier read at %s, committed after the reconcile's", start, intakeRead)
 	}
@@ -1769,9 +1752,7 @@ func TestADelayedQueuedAuxiliaryRunStartsTheRequiredCheckClock(t *testing.T) {
 		state cirecord.State
 		at    time.Time
 	}{{completed, now}, {queued, earlier}} {
-		if _, err := recordLegacyWindowObservation(withWindowReadAt(t.Context(), read.at), r.pool, "acme/widgets", 7, "head-7", cirecord.SummaryOf(read.state), nil); err != nil {
-			t.Fatalf("record the auxiliary job's read at %s: %v", read.at, err)
-		}
+		recordWindowView(t, withWindowReadAt(t.Context(), read.at), r.pool, 7, "head-7", holderWindowHead(read.state))
 	}
 	if err := r.Pass(t.Context()); err != nil {
 		t.Fatalf("the first reconcile: %v", err)

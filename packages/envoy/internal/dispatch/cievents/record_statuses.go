@@ -71,6 +71,7 @@ func (r *headRecord) addStatuses(statuses []provedStatus, rule laneGapRule) {
 	for i := range statuses {
 		status := &statuses[i]
 		r.Known = true
+		r.anyRead = r.anyRead || status.ReadAt != nil
 		r.newest.see(status.StreamEpoch, status.StreamSeq)
 		if status.BodyOmitted {
 			r.Missing = append(r.Missing, Gap{Name: status.Context, Reason: GapBodyOmitted, FromStatus: true})

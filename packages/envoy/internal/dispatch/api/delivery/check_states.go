@@ -37,8 +37,6 @@ type checkStatesSettler struct {
 	events          *events.Broker
 	docs            docs.API
 	evidence        cievents.Reader
-	stagedCI        bool
-	ciRecords       delivery.CIRecords
 	dispatch        cievents.DispatchChecks
 	heads           *delivery.Attributor
 	taskGate        *GateReader
@@ -89,7 +87,6 @@ func (r *refusedIssues) list() []string {
 func newCheckStatesSettler(deps core.Deps, leases duty.Leases, schedule core.CheckStatesSchedule, hooks core.CheckStatesHooks) *checkStatesSettler {
 	settler := &checkStatesSettler{
 		events: deps.Events, docs: deps.Docs, evidence: deps.CiEvidence(), dispatch: deps.DispatchChecks, heads: deps.Attributor, leases: leases,
-		stagedCI: deps.StagedCI, ciRecords: deps.CIRecords,
 		schedule: schedule, hooks: hooks, offCI: map[string]checksVersion{},
 		workflowContext: deps.WorkflowContext,
 	}
@@ -316,9 +313,6 @@ func (c *checkStatesSettler) settleRoundUnderSchema(ctx, outsideSchema context.C
 		computed.pullScopeOwed = pullScopeOwed
 		computed.legacySerialMoved = legacySerialMoved
 		c.hooks.RunAfterCompute(issue)
-		if err := c.recordCIExpiry(ctx, &computed); err != nil {
-			return false, err
-		}
 		settled, err = c.publish(ctx, issue, giveWay, marks, failures, computed)
 		if refusal := (*checkStateRefusal)(nil); errors.As(err, &refusal) {
 			return c.dropRefused(ctx, issue, marks, refusal)
@@ -391,30 +385,6 @@ func holdsCheckStatesToPublish(ctx context.Context, q core.Queryer, issue string
 }
 
 //carry:part check_states_compute.go
-
-func (c *checkStatesSettler) recordCIExpiry(ctx context.Context, computed *checkStatesComputed) error {
-	for _, subject := range computed.expiries {
-		for row, pr := range subject.byPR {
-			if !pr.isFormer && !pr.latest.IsZero() {
-				if _, err := duty.ExecFenced(ctx, c.pool, `
-					update pull_request_heads
-					set ci_record_expires_at = case when ci_record_expires_at <= now() then ci_record_expires_at
-						else greatest(coalesce(ci_record_expires_at, '-infinity'::timestamptz), $3) end
-					where lower(repo) = any(check_states_repo_spellings($1)) and number = $2 and head_sha = $4 and state = 'open'`,
-					row.repo, row.number, pr.latest, subject.head); err != nil {
-					return fmt.Errorf("store when the CI record of %s#%d at %s expires: %w", row.repo, row.number, subject.head, err)
-				}
-			}
-			if pr.earliest.IsZero() {
-				continue
-			}
-			if computed.expiresAt.IsZero() || pr.earliest.Before(computed.expiresAt) {
-				computed.expiresAt = pr.earliest
-			}
-		}
-	}
-	return nil
-}
 
 //carry:part check_states_rows.go
 

@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -16,7 +15,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/checkapply"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
-	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
@@ -57,8 +55,6 @@ type checkStatesComputed struct {
 	retry             bool
 	recheckJoined     bool
 	ciReadErr         error
-	expiries          []checkStateExpiry
-	expiresAt         time.Time
 	offCI             *checksVersion
 }
 
@@ -66,11 +62,6 @@ type standaloneCheckInputs struct {
 	ownRepo             string
 	checks              []displaymodel.CheckBlock
 	verificationVersion int
-}
-
-type checkStateExpiry struct {
-	repo, head string
-	byPR       map[checkStatePRRow]prExpiry
 }
 
 func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkStatesComputed, error) {
@@ -164,16 +155,7 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			mapRepos = append(mapRepos, key)
 		}
 	}
-	event := true
-	var modeErr error
-	if c.stagedCI && len(mapRepos) > 0 {
-		event, modeErr = cievents.Serving(ctx, c.pool)
-	}
-	var ciMaps map[string]cichecks.Map
-	mapFailed := modeErr
-	if modeErr == nil {
-		ciMaps, mapFailed = cichecks.ReadHeads(ctx, c.pool, mapRepos)
-	}
+	ciMaps, mapFailed := cichecks.ReadHeads(ctx, c.pool, mapRepos)
 	type ciBasis struct {
 		check, commit string
 	}
@@ -184,22 +166,13 @@ func (c *checkStatesSettler) compute(ctx context.Context, issue string) (checkSt
 			continue
 		}
 		head := checkkit.CheckStateHead{Repo: subject.Repo, Sha: subject.Head, Checks: reads[index].ciChecks,
-			PullRequests: subject.PullRequests, CiMap: ciMaps[refs.RepoKey(subject.Repo)],
-			KeepExpired: !subject.Current, ResultStore: c.pool}
+			PullRequests: subject.PullRequests, CiMap: ciMaps[refs.RepoKey(subject.Repo)], ResultStore: c.pool}
 		var cis map[string]checkkit.CheckStateCI
 		err := mapFailed
-		switch {
-		case mapFailed != nil:
-		case event:
+		if mapFailed == nil {
 			cis, err = checkStatesCIAt(ctx, c.evidence, c.dispatch, head)
-		default:
-			var expiry ciExpiry
-			cis, expiry, err = checkStatesListenerCIAt(ctx, c.ciRecords, head)
-			if len(expiry.byPR) > 0 {
-				computed.expiries = append(computed.expiries, checkStateExpiry{repo: subject.Repo, head: subject.Head, byPR: expiry.byPR})
-			}
 		}
-		if !ciReadSettles(err) {
+		if err != nil {
 			computed.retry = true
 			if computed.ciReadErr == nil {
 				computed.ciReadErr = err

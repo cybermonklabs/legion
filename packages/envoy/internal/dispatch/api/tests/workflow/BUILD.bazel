@@ -29,6 +29,7 @@ go_test(
     ],  # keep
     deps = [
         "//packages/envoy/ciphertoken",
+        "//packages/envoy/cirecord/cirecordtest",
         "//packages/envoy/clock/clocktest",
         "//packages/envoy/dispatchwire/report",
         "//packages/envoy/envoybus/envoybustest",

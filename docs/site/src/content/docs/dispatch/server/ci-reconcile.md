@@ -6,10 +6,9 @@ Past the webhook redelivery window, GitHub never sends a missed webhook again.
 Without the verify loop, a head whose completion was missed would wait, or settle without it.
 With `ENVOY_CI_VERIFY` off, the default, a head that other webhooks recorded can still settle without a run that GitHub never delivered, unless its record shows the gap.
 
-The loop answers the listener's verify and read requests, in both serving modes ([CI lane controls](/legion/dispatch/server/ci-lane/)).
+The loop answers the listener's verify and read requests, whether or not the [CI lane](/legion/dispatch/server/ci-lane/) serves.
 It runs in a Dispatch process that has NATS, a GitHub App key and the `worker` role.
 No Dispatch process reads the CI of every open head from GitHub on a timer.
-The merge window's readiness sweep asks every 5 minutes for the checks of its merge candidates alone, and writes none of them to the listener's record.
 So where no webhook, request or [CI backfill](/legion/dispatch/server/ci-backfill/) brings a result, that record stays without it.
 The record of a commit ends 7 days after its last write, and then only a new CI run at the commit brings one back.
 
@@ -93,7 +92,7 @@ The record of a commit ends 7 days after its last write, and then only a new CI 
   The watcher backs off its rereads so it limits fresh scans while a NATS hub stalls.
   The CI bucket expires an old request with no delete marker, so the watch forgets any request older than the bucket's `MaxAge`.
 
-- Keep `ENVOY_CI_VERIFY=on` on the listener wherever its settlement must see required commit statuses, in both serving modes.
+- Keep `ENVOY_CI_VERIFY=on` on the listener wherever its settlement must see required commit statuses, whether or not the CI lane serves.
   The exception is a listener older than its Dispatch: [the release order](#release-order) says when to keep it off there.
   Except for a completed GitHub Actions suite whose run count the record still holds, a record cannot tell "no more checks" from "their webhooks never reached me".
   A commit status that a GitHub Actions job posts can land seconds before the job's last check run completes.

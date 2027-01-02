@@ -36,7 +36,6 @@ type IssueResults struct {
 	StaleHead          *StaleHead
 	UnreadableCIRepo   []UnreadableCIRepo
 	RecordUndecided    []string
-	RecordKeys         []string
 	CI                 *OwnCI
 	GroupTargets       []GroupTargetCheck
 	// MissingEvidence is the task evidence that the merge of the pull request lacks (R24), as

@@ -2907,8 +2907,8 @@ A person can end the repeated line with an edit or move that writes the issue's 
     `next_ask_in`. It asks for no read of a head that is `overflowed`, or of one that no webhook
     recorded and that only waits for a run or a suite to finish: such a head waits for a webhook
     or a [CI backfill](/legion/dispatch/server/ci-backfill/).
-  - Dispatch's [CI verify loop](/legion/dispatch/server/ci-reconcile/) answers those requests, in
-    both serving modes ([CI lane controls](/legion/dispatch/server/ci-lane/)). It runs in a server that has NATS, the
+  - Dispatch's [CI verify loop](/legion/dispatch/server/ci-reconcile/) answers those requests, whether
+    or not the [CI lane](/legion/dispatch/server/ci-lane/) serves. It runs in a server that has NATS, the
     GitHub App's configuration and the `worker` role. That server's rate reading counts its calls
     under `ci_verify`. `GET /healthz` says nothing about it.
     Without that loop, a held head still settles if a later webhook or a repair answer brings the

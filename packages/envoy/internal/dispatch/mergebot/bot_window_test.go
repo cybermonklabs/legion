@@ -27,7 +27,6 @@ type botWindow struct {
 	mu        sync.Mutex
 	failing   bool
 	undecided bool
-	records   []string
 	asked     int
 }
 
@@ -53,17 +52,13 @@ func newBotWindow(t *testing.T, mode string) *botWindow {
 			w.asked++
 			if w.undecided {
 				r := acceptedIssueResults("c-ready")
-				r.RecordUndecided, r.RecordKeys = []string{"c-ready"}, w.records
+				r.RecordUndecided = []string{"c-ready"}
 				return r, nil
 			}
 			if w.failing {
-				r := acceptedIssueResults("c-ready")
-				r.RecordKeys = w.records
-				return r, nil
+				return acceptedIssueResults("c-ready"), nil
 			}
-			r := acceptedIssueResults()
-			r.RecordKeys = w.records
-			return r, nil
+			return acceptedIssueResults(), nil
 		}}
 	h.Evaluator.OnPass = w.bot.OnPass
 	h.Evaluator.WantsJudgement = w.bot.WantsJudgement

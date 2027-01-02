@@ -40,6 +40,8 @@ func readWindowEvidence(ctx context.Context, q store.Queryer, repo, sha string) 
 	return evidence, err
 }
 
+// readWindowRecord answers the record of sha and the window's view of it. The view is stored and read again later, so it holds what the
+// record says once the lane serves: windowPullRequestsQuery takes no stored view while it does not.
 func readWindowRecord(ctx context.Context, pool *store.Pool, reader cievents.Reader, repo, sha, verdictAppID string) (cievents.Head, cievents.WindowChecks, error) {
 	tx, err := pool.Snapshot(ctx)
 	if err != nil {
@@ -58,7 +60,7 @@ func readWindowRecord(ctx context.Context, pool *store.Pool, reader cievents.Rea
 	if err != nil || !head.Known {
 		return head, cievents.WindowChecks{}, err
 	}
-	view := windowView(head, verdictAppID)
+	view := windowView(head.AsServed(), verdictAppID)
 	view.Evidence = evidence
 	return head, view, tx.Commit(ctx)
 }
@@ -177,4 +179,24 @@ func recordWindowObservation(ctx context.Context, pool *store.Pool, repo string,
 		return false, err
 	}
 	return replace || unread || advanced, commitWindowObservation(ctx, tx, then)
+}
+
+func commitWindowObservation(ctx context.Context, tx pgx.Tx, then func(pgx.Tx) error) error {
+	if then == nil {
+		return tx.Commit(ctx)
+	}
+	savepoint, err := tx.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	if thenErr := then(savepoint); thenErr != nil {
+		if err := savepoint.Rollback(ctx); err != nil {
+			return errors.Join(thenErr, err)
+		}
+		return errors.Join(thenErr, tx.Commit(ctx))
+	}
+	if err := savepoint.Commit(ctx); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }

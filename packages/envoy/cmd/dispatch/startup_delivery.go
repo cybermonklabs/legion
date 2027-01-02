@@ -80,7 +80,6 @@ func (state *startupState) startDelivery() {
 				Pushes:       appCtx.Architecture(),
 				Attributor:   attributor,
 				WindowRepos:  state.mergeWindow,
-				WindowCI:     state.windowRecords,
 				Cancels:      boot.MergeGroupCancels,
 				Projections:  projections,
 				Outcomes:     outcomes,
@@ -94,12 +93,8 @@ func (state *startupState) startDelivery() {
 				state.stopGitHubRate()
 				state.exitBoot()
 			}
-			name := jobs[jobDeliveryIntakes].name
 			runner.recordJob(jobDeliveryIntakes)
-			if intakeGitHub == nil {
-				name = "pull request intake and CI record watch"
-			}
-			started = append(started, stopStep{name, stop})
+			started = append(started, stopStep{jobs[jobDeliveryIntakes].name, stop})
 		}
 		if runner.allows(jobLegionIntake) {
 			readers := legion.StateReaders{TokenDir: boot.LegionStateTokenDir, URLs: boot.LegionStateTokenURLs}

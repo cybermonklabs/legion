@@ -32,10 +32,6 @@ func setWatched(_ testing.TB, tuning *ciIntakeTuning, hook *func()) {
 	tuning.watched.Store(hook)
 }
 
-func setRecordWatchAttached(_ testing.TB, tuning *intakeTuning, hook *func()) {
-	tuning.recordWatchAttached.Store(hook)
-}
-
 func setBeforeRelease(_ testing.TB, tuning *intakeTuning, hook *func()) {
 	tuning.beforeRelease.Store(hook)
 }

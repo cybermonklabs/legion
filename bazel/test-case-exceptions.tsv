@@ -9650,9 +9650,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVectors"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestUnfinishedBootRepairRetriesWithCappedExponentialBackoff"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_2","go",["TestUnfinishedBootRepairRetriesWithCappedExponentialBackoff"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestVersionsSubcommandExitCodes"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_14","go",["TestVersionsSubcommandExitCodes"]]
-//packages/envoy/cmd/dispatch:dispatch_test	go	["TestWindowJournalKeepsCompletionTimePastReconcileReadDeadline"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_22","go",["TestWindowJournalKeepsCompletionTimePastReconcileReadDeadline"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestWindowWithNoRepositoryPostsNothing"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_22","go",["TestWindowWithNoRepositoryPostsNothing"]]
-//packages/envoy/cmd/dispatch:dispatch_test	go	["TestWiredCIRecordReadersSeparateTheSettlersLookupFromMergeWindow"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_21","go",["TestWiredCIRecordReadersSeparateTheSettlersLookupFromMergeWindow"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestWriteRebuildRefsReport"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_15","go",["TestWriteRebuildRefsReport"]]
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_documents_test	go	["TestTwoBuildsReadAndEditEachOthersDocuments"]	120	["//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test","go",["TestTwoBuildsReadAndEditEachOthersDocuments"]]
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestACarriedApprovalIsRecordedAsACarryWhenThePreviousBuildWritesIt"]	120	-

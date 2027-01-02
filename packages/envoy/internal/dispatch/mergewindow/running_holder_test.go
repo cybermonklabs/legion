@@ -73,6 +73,7 @@ type holderOptions struct {
 	first       *holderRead
 	bInFlight   bool
 	freezeClock bool
+	requireTest bool
 }
 
 type holderRead struct {
@@ -103,6 +104,10 @@ func newHolderRig(t *testing.T, opts holderOptions) *holderRig {
 	}
 	if opts.mergeBot != 0 {
 		required = append(required, checknames.MergeBotCheck)
+	}
+	if opts.requireTest {
+		required = append(required, "test-x86_64 (1)")
+		h.PinChecks(holderActions, "test-x86_64 (1)")
 	}
 	h.RequireChecks(required...)
 	h.PinChecks(holderActions, "ci-ok", "pr-title")
@@ -356,7 +361,7 @@ func TestMergeWindowRunningHolder(t *testing.T) {
 	t.Run("no_run_yet_holds", func(t *testing.T) {
 		t.Parallel()
 		first := holderRead{runs: []holderRun{runningRun("test-x86_64 (1)", holderActions)}}
-		r := newHolderRig(t, holderOptions{first: &first})
+		r := newHolderRig(t, holderOptions{first: &first, requireTest: true})
 		r.at(r.firstRead, 30*time.Minute)
 		r.read(1, r.a, holderRead{runs: []holderRun{completedRun("pr-title", "success", holderActions), runningRun("test-x86_64 (1)", holderActions)}})
 		r.pass(false)
@@ -641,7 +646,7 @@ func TestMergeWindowRunningHolder(t *testing.T) {
 func TestMergeWindowRunningHolderTakesNoCompletedRunAsEvidence(t *testing.T) {
 	t.Parallel()
 	first := holderRead{runs: []holderRun{completedRun("pr-title", "success", holderActions), completedRun("test-x86_64 (1)", "", holderActions)}}
-	r := newHolderRig(t, holderOptions{first: &first})
+	r := newHolderRig(t, holderOptions{first: &first, requireTest: true})
 	r.pass(false)
 	r.requireFreed("ci-ok with no run beside Actions' test-x86_64 (1) completed with no conclusion")
 }

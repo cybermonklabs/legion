@@ -261,10 +261,9 @@ func later(a, b time.Time) time.Time {
 }
 
 // Backoff is a retry's wait that begins at First and doubles each time it is taken, up to Max,
-// until it is Reset: the retry of a pass that met something whose end no wake announces
-// (delivery's CI record watch, a try that could not attach),
-// so a brief one is retried soon after it ends and a long one costs one retry per Max once the
-// waits have grown to it. A new Backoff's first Next is First. It keeps the wait it last gave; the
+// until it is Reset: the retry of a pass that met something whose end no wake announces, so a brief
+// one is retried soon after it ends and a long one costs one retry per Max once the waits have
+// grown to it. A new Backoff's first Next is First. It keeps the wait it last gave; the
 // doubling is Dispatch's one (retry.Backoff), which reads a Max below First as First.
 type Backoff struct {
 	First, Max time.Duration

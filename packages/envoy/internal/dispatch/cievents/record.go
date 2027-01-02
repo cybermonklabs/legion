@@ -61,6 +61,10 @@ const (
 	// GapLaneSuspended: the lane's latest control is a suspension, recorded before copies went off,
 	// so the record reads no head whole until the next activation. It touches every name.
 	GapLaneSuspended = "lane_suspended"
+	// GapLaneNotServing: the operator has not recorded that the latest activation serves
+	// (SetServing), which needs its full backfill, so the record reads no head whole. It touches
+	// every name. The backfill that comes before that record asks without it (Head.AsServed).
+	GapLaneNotServing = "lane_not_serving"
 	// GapBeforeActivation: a stored fact whose GitHub source time is not more than 5 minutes after
 	// the latest activation's time, or unknown: no proof that it is the newest
 	// of its name or context, since a newer one may have come while the lane did not carry every
@@ -96,21 +100,24 @@ type Gap struct {
 // ordered by check-run id; every suite it holds a state of, ordered by id; Placed, the attempt of
 // its suite's workflow run each run id is placed in, by the run's ci_workflow_jobs row or else the
 // filter=latest listing that named it (listed_attempt), and no run's attempt inferred from its id;
+// UnheldAttempts, the newest workflow-run attempt it holds of each suite that a run names and it
+// does not hold;
 // Statuses, the newest status of each context the record holds a status of, in any state, with no
 // creator, by context;
 // Known, whether the record holds any row of the head; StatusOnly, whether its only rows are
 // commit statuses; Missing, its gaps; and Generation, the stream sequence of the newest stream
 // position among its rows, epoch first.
 type Head struct {
-	Runs        []cievidence.CheckRun
-	Suites      []Suite
-	Placed      map[int64]int
-	Statuses    []cievidence.Status
-	Known       bool
-	StatusOnly  bool
-	Missing     []Gap
-	Generation  uint64
-	StreamEpoch int64
+	Runs           []cievidence.CheckRun
+	Suites         []Suite
+	Placed         map[int64]int
+	UnheldAttempts map[int64]int
+	Statuses       []cievidence.Status
+	Known          bool
+	StatusOnly     bool
+	Missing        []Gap
+	Generation     uint64
+	StreamEpoch    int64
 }
 
 // Suite is one check suite as the record holds it: the fields check_suite owns; its
@@ -158,6 +165,13 @@ type Attempt struct {
 
 // Whole reports whether no gap touches any name of the head.
 func (h Head) Whole() bool { return len(h.Missing) == 0 }
+
+// AsServed is h as it reads once the operator serves the latest activation: without the gap of a
+// lane that does not serve.
+func (h Head) AsServed() Head {
+	h.Missing = slices.DeleteFunc(slices.Clone(h.Missing), func(gap Gap) bool { return gap.Reason == GapLaneNotServing })
+	return h
+}
 
 // Touched is the first gap that touches the check-run name or status context name, and whether one
 // does. A gap of a name touches that name; a gap whose names are not known touches every name of its
@@ -281,21 +295,21 @@ const headSuites = `with wanted as (
 			select check_suite_id from ci_check_suites where lower(repo) = lower(asked.repo) and head_sha = asked.sha offset 0) held
 		union
 		select place, id from unnest($3::bigint[], $4::bigint[]) named(place, id))
-	select wanted.place, ` + suiteSelect + `,
-		coalesce(status = 'completed' and not stub and ci_suite_current(check_suite_id, updated_at, completed_attempt), false),
-		coalesce(status = 'completed' and not stub and ci_suite_current(check_suite_id, updated_at, completed_attempt)
-			and ci_suite_short(check_suite_id, latest_check_runs_count), false)
+	select wanted.place, ` + suiteSelect + `
 	from wanted cross join lateral (select * from ci_check_suites where check_suite_id = wanted.id offset 0) held
 	order by wanted.place, check_suite_id`
 
-type heldSuite struct {
-	suiteRow
+const completedSuites = `select check_suite_id, rule.current, rule.current and ci_suite_short(check_suite_id, latest_check_runs_count)
+	from ci_check_suites cross join lateral (
+		select ci_suite_current(check_suite_id, updated_at, completed_attempt) as current offset 0) rule
+	where check_suite_id = any($1)`
+
+type completedSuite struct {
+	id             int64
 	current, short bool
 }
 
-func (r *heldSuite) scanTargets() []any {
-	return append(r.suiteRow.scanTargets(), &r.current, &r.short)
-}
+func (r *completedSuite) scanTargets() []any { return []any{&r.id, &r.current, &r.short} }
 
 const suiteAttempts = `select ` + attemptSelect + ` from ci_workflow_runs where check_suite_id = any($1) and not stub
 	order by check_suite_id, run_attempt, run_id`
@@ -325,7 +339,8 @@ const suiteAttempts = `select ` + attemptSelect + ` from ci_workflow_runs where 
 //     context; a check run, and a job, its run's name; a suite, and a workflow run attempt, its
 //     suite's names;
 //   - the lane's gap, added after every other gap, so a name's own gap is the one Touched answers:
-//     before the first activation (GapLaneNotActive) or while suspended (GapLaneSuspended).
+//     before the first activation (GapLaneNotActive), while suspended (GapLaneSuspended) or until
+//     the operator serves the latest activation (GapLaneNotServing).
 //
 // A suite's gap touches its suite's names and every name the record does not hold at the head; a
 // status context's gap touches that context. A stub row is no object of the head: a stub suite reads
@@ -353,6 +368,7 @@ type headRecord struct {
 	newest       position
 	laneHolds    []Gap
 	anyBefore    bool
+	anyRead      bool
 }
 
 type snapshots interface {
@@ -361,6 +377,11 @@ type snapshots interface {
 
 // ReadHeads is what Read answers for each of refs, in their order. The number of its statements does not grow with refs, so a
 // statement that fails leaves every head unread.
+//
+// It asks ci_repair_needs, which is slow, only about a head that can have a given-up repair. A repair gives up on an object only after
+// a read of it, and what it owes either leaves a gap of its own in the record or is a run or a workflow run's attempt that is a stub
+// or not completed. It asks the store's functions ci_suite_current and ci_suite_short only about a suite that its first attempt and
+// the head's runs do not prove complete.
 //
 // Its statements share one snapshot. A job that the intake stored between the read of the runs and the read of their suites would
 // complete the suite and be missing from the runs, so a head with a failed job would read as passed. Where q is a store.Pool, the
@@ -435,6 +456,7 @@ func (r *headRecord) addRuns() (goneStubs []int64) {
 	r.Placed = map[int64]int{}
 	for i := range r.held {
 		run := &r.held[i]
+		r.anyRead = r.anyRead || run.ReadAt != nil
 		if run.Stub {
 			if run.Gone {
 				r.gone = append(r.gone, &run.runRow)
@@ -499,6 +521,10 @@ func (r *headRecord) finish() Head {
 const headGaveUp = `select asked.place, owed.* from ` + eachAsked + ` cross join lateral (
 		select distinct kind, object_id, object_name, suite_id from ci_repair_needs
 		where lower(repo) = lower(asked.repo) and head_sha = asked.sha and gave_up_at <= now()) owed
+	where asked.place = any($3::bigint[]) or exists (select 1 from (
+		select read_at, stub, status from ci_workflow_runs
+		where lower(repo) = lower(asked.repo) and head_sha = asked.sha offset 0) run
+		where run.read_at is not null and (run.stub or run.status <> 'completed'))
 	order by asked.place, kind, object_id, object_name`
 
 type gaveUpRow struct {
@@ -508,8 +534,19 @@ type gaveUpRow struct {
 
 func (r *gaveUpRow) scanTargets() []any { return []any{&r.kind, &r.id, &r.name, &r.suite} }
 
+func (r *headRecord) mayHaveGivenUp() bool {
+	return r.anyRead && (len(r.Missing) > 0 ||
+		slices.ContainsFunc(r.held, func(run headRunRow) bool { return run.Stub || run.Status != statusCompleted }))
+}
+
 func readGaveUp(ctx context.Context, q store.Queryer, asked askedHeads, records []headRecord) error {
-	rows, err := q.Query(ctx, headGaveUp, asked.repos, asked.shas)
+	var places []int64
+	for i := range records {
+		if records[i].mayHaveGivenUp() {
+			places = append(places, int64(i+1))
+		}
+	}
+	rows, err := q.Query(ctx, headGaveUp, asked.repos, asked.shas, places)
 	owed, err := byHead(rows, err, asked, (*gaveUpRow).scanTargets)
 	if err != nil {
 		return err
@@ -538,7 +575,7 @@ func readSuites(ctx context.Context, q store.Queryer, asked askedHeads, records 
 		ids = append(ids, records[i].named...)
 	}
 	rows, err := q.Query(ctx, headSuites, asked.repos, asked.shas, places, ids)
-	suites, err := byHead(rows, err, asked, (*heldSuite).scanTargets)
+	suites, err := byHead(rows, err, asked, (*suiteRow).scanTargets)
 	if err != nil {
 		return err
 	}
@@ -560,10 +597,14 @@ func readSuites(ctx context.Context, q store.Queryer, asked askedHeads, records 
 	for _, a := range attempts {
 		bySuite[a.CheckSuiteID] = append(bySuite[a.CheckSuiteID], a)
 	}
+	completed, err := readCompletedSuites(ctx, q, records, suites, bySuite)
+	if err != nil {
+		return err
+	}
 	var cut []Suite
 	for i := range records {
 		record := &records[i]
-		record.addSuites(suites[i], bySuite)
+		record.addSuites(suites[i], bySuite, completed)
 		for _, suite := range record.Suites {
 			if _, below := suite.attemptsGap(); below > 0 {
 				cut = append(cut, suite)
@@ -580,7 +621,45 @@ func readSuites(ctx context.Context, q store.Queryer, asked askedHeads, records 
 	return nil
 }
 
-func (r *headRecord) addSuites(suites []heldSuite, bySuite map[int64][]attemptRow) {
+func readCompletedSuites(ctx context.Context, q store.Queryer, records []headRecord, suites [][]suiteRow, bySuite map[int64][]attemptRow) (map[int64]completedSuite, error) {
+	completed := map[int64]completedSuite{}
+	var unproved []int64
+	for i := range suites {
+		for j := range suites[i] {
+			suite := &suites[i][j]
+			switch {
+			case suite.Stub || suite.Status != statusCompleted:
+			case records[i].provesComplete(suite, bySuite[suite.ID]):
+				completed[suite.ID] = completedSuite{id: suite.ID, current: true}
+			default:
+				unproved = append(unproved, suite.ID)
+			}
+		}
+	}
+	if len(unproved) == 0 {
+		return completed, nil
+	}
+	asked, err := collect(ctx, q, completedSuites, (*completedSuite).scanTargets, unproved)
+	for _, suite := range asked {
+		completed[suite.id] = suite
+	}
+	return completed, err
+}
+
+func (r *headRecord) provesComplete(suite *suiteRow, attempts []attemptRow) bool {
+	if len(attempts) > 0 && attempts[len(attempts)-1].Attempt > 1 {
+		return false
+	}
+	runs := 0
+	for i := range r.held {
+		if run := &r.held[i]; !run.Stub && run.CheckSuiteID == suite.ID {
+			runs++
+		}
+	}
+	return runs >= int(suite.LatestRuns)
+}
+
+func (r *headRecord) addSuites(suites []suiteRow, bySuite map[int64][]attemptRow, completed map[int64]completedSuite) {
 	see := func(attempts []attemptRow) {
 		for i := range attempts {
 			r.Known = true
@@ -599,6 +678,7 @@ func (r *headRecord) addSuites(suites []heldSuite, bySuite map[int64][]attemptRo
 	r.stored, r.suiteCreated = make(map[int64]bool, len(suites)), make(map[int64]*time.Time, len(suites))
 	for i := range suites {
 		suite := &suites[i]
+		r.anyRead = r.anyRead || suite.ReadAt != nil
 		attempts := bySuite[suite.ID]
 		see(attempts)
 		if suite.Stub {
@@ -627,7 +707,7 @@ func (r *headRecord) addSuites(suites []heldSuite, bySuite map[int64][]attemptRo
 		}
 		if suite.Status != "" {
 			held := suite.suite(attempts)
-			held.Current, held.Short = suite.current, suite.short
+			held.Current, held.Short = completed[suite.ID].current, completed[suite.ID].short
 			r.Suites = append(r.Suites, held)
 		}
 	}
@@ -639,8 +719,15 @@ func (r *headRecord) addSuiteGaps(bySuite map[int64][]attemptRow, whole map[int6
 			continue
 		}
 		reason := GapSuiteRunning
-		if attempts := bySuite[id]; len(attempts) > 0 && attempts[len(attempts)-1].Status == statusCompleted {
-			reason = GapSuiteMissing
+		if attempts := bySuite[id]; len(attempts) > 0 {
+			newest := attempts[len(attempts)-1]
+			if r.UnheldAttempts == nil {
+				r.UnheldAttempts = map[int64]int{}
+			}
+			r.UnheldAttempts[id] = int(newest.Attempt)
+			if newest.Status == statusCompleted {
+				reason = GapSuiteMissing
+			}
 		}
 		r.Missing = append(r.Missing, Gap{SuiteID: id, Reason: reason})
 	}

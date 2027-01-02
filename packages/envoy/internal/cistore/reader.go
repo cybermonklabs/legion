@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -20,6 +19,8 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/pace"
 )
+
+const maxAgeReadEvery = 2 * time.Second
 
 type Reader struct {
 	bucket   bus.KeyValue
@@ -45,7 +46,7 @@ func WithSettlerLookup() ReaderOption {
 
 // WithReaderClock sets the clock a reader reads the time on, clock.Real() by default and when c is
 // nil: for a settler's reader the moment past which it leaves a key out of its fold (pastMaxAge),
-// when it reads the bucket's MaxAge again (every revisionsProbeEvery), and its wait for a head's
+// when it reads the bucket's MaxAge again (every maxAgeReadEvery), and its wait for a head's
 // keys; for a ClientReader when it names the missing bucket again (pace.MissingStoreLine).
 func WithReaderClock(c clock.Clock) ReaderOption {
 	return func(o *readerOpts) {
@@ -126,27 +127,6 @@ func (r *ClientReader) Head(ctx context.Context, owner, repo, number, sha string
 	return reader.Head(ctx, owner, repo, number, sha)
 }
 
-func (r *ClientReader) BoundedHeadReads() boundedHeadRead {
-	return r.Head
-}
-
-type boundedHeadRead func(context.Context, string, string, string, string) (State, bool, error)
-
-func (read boundedHeadRead) Head(ctx context.Context, owner, repo, number, sha string) (State, bool, error) {
-	ctx, cancel := context.WithTimeout(ctx, bus.RequestTimeout)
-	defer cancel()
-	state, present, err := read(ctx, owner, repo, number, sha)
-	if errors.Is(err, nats.ErrTimeout) {
-		err = headReadTimeout{err}
-	}
-	return state, present, err
-}
-
-type headReadTimeout struct{ error }
-
-func (e headReadTimeout) Timeout() bool { return true }
-func (e headReadTimeout) Unwrap() error { return e.error }
-
 func (r *ClientReader) bind(ctx context.Context) (*Reader, error) {
 	select {
 	case r.binding <- struct{}{}:
@@ -212,7 +192,6 @@ func (r *Reader) head(ctx context.Context, owner, repo, number, sha string) (Sta
 	if r.settler {
 		return r.settlerHead(ctx, owner, repo, number, sha)
 	}
-	countRead(ctx, 0, 1)
 	entry, err := r.bucket.GetListedFromLeader(ctx, Key(owner, repo, number, sha))
 	if errors.Is(err, nats.ErrKeyNotFound) {
 		return State{}, false, nil
@@ -244,7 +223,6 @@ func (r *Reader) settlerHead(ctx context.Context, owner, repo, number, sha strin
 	var earliest, latest time.Time
 	overflowed := false
 	for _, key := range keys {
-		countRead(ctx, 0, 1)
 		entry, err := r.bucket.GetListedFromLeader(ctx, key)
 		if errors.Is(err, nats.ErrKeyNotFound) {
 			continue
@@ -290,42 +268,12 @@ func (r *Reader) settlerHead(ctx context.Context, owner, repo, number, sha strin
 	return merged, true, nil
 }
 
-// ReadCount counts what a Reader asks of the bucket under a context that carries it (WithReadCount):
-// one for each listing of a head's keys (headKeys) and one for each key it then reads, whatever each
-// answered. It leaves out the read of the bucket's MaxAge (bucketMaxAge), and the listings and the
-// second read that bus.KeyValue.GetListedFromLeader sends where its first read finds none. The merge
-// gate writes the count of its read at a head in a log line.
-type ReadCount struct {
-	listings, gets atomic.Int64
-}
-
-// Listings is the count of listings of a head's keys.
-func (c *ReadCount) Listings() int64 { return c.listings.Load() }
-
-// Gets is the count of gets of a key.
-func (c *ReadCount) Gets() int64 { return c.gets.Load() }
-
-type readCountKey struct{}
-
-// WithReadCount is ctx carrying a new ReadCount, which each read of a Reader under it adds to.
-func WithReadCount(ctx context.Context) (context.Context, *ReadCount) {
-	count := &ReadCount{}
-	return context.WithValue(ctx, readCountKey{}, count), count
-}
-
-func countRead(ctx context.Context, listings, gets int64) {
-	if count, ok := ctx.Value(readCountKey{}).(*ReadCount); ok {
-		count.listings.Add(listings)
-		count.gets.Add(gets)
-	}
-}
-
 func (r *Reader) bucketMaxAge(ctx context.Context) (time.Duration, error) {
 	now := r.clock.Now()
 	r.mu.Lock()
 	maxAge, at := r.maxAge, r.maxAgeAt
 	r.mu.Unlock()
-	if !at.IsZero() && now.Sub(at) < revisionsProbeEvery {
+	if !at.IsZero() && now.Sub(at) < maxAgeReadEvery {
 		return maxAge, nil
 	}
 	state, err := r.bucket.ReadStreamState(ctx)
@@ -342,10 +290,13 @@ func (r *Reader) bucketMaxAge(ctx context.Context) (time.Duration, error) {
 func headKeys(ctx context.Context, c clock.Clock, kv bus.KeyValue, number, sha, key string) ([]string, error) {
 	ctx, cancel := clock.WithShownTimeout(c, ctx, RecordWait)
 	defer cancel()
-	countRead(ctx, 1, 0)
 	listed, err := kv.StoredKeys(ctx, "*.*.pr"+cievidence.Segment(number)+"."+cievidence.Segment(sha), 0)
 	if err != nil {
 		return nil, fmt.Errorf("cistore: list the records of #%s at %s: %w", number, sha, err)
 	}
 	return slices.DeleteFunc(listed, func(stored string) bool { return !strings.EqualFold(stored, key) }), nil
+}
+
+func pastMaxAge(put time.Time, maxAge time.Duration, now time.Time) bool {
+	return maxAge > 0 && !put.Add(maxAge).After(now)
 }

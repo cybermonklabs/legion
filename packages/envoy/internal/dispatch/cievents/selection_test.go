@@ -337,7 +337,7 @@ var selectionReads = map[reflect.Type][]string{
 }
 
 var selectionSkips = map[reflect.Type][]string{
-	reflect.TypeFor[Head]():                {"Placed", "Generation", "StreamEpoch"},
+	reflect.TypeFor[Head]():                {"Placed", "UnheldAttempts", "Generation", "StreamEpoch"},
 	reflect.TypeFor[cievidence.CheckRun](): {"WorkflowEvent", "Output", "Unresolved", "Held", "Read", "Seq", "Epoch"},
 	reflect.TypeFor[Suite](): {"AppSlug", "Status", "Conclusion", "HeadBranch", "LatestRuns", "NewestAttempt", "CompletedAttempt",
 		"ListsPullRequest", "UpdatedAt", "Current", "Short"},

@@ -69,9 +69,9 @@ func (h Head) statusContexts() map[string]bool {
 	return contexts
 }
 
-// SelectionInput is what the selection (cichecks.Select) reads of h in the event mode, built here
-// for each event-mode caller of the selection (the results routes and the check states settler, and
-// the merge bot gate through the results read). It reads h's check-only view (Head.Checks):
+// SelectionInput is what the selection (cichecks.Select) reads of h, built here for each caller of
+// the selection (the results routes and the check states settler, and the merge bot gate through the
+// results read). It reads h's check-only view (Head.Checks):
 // each run the record holds, with its App, suite, start, end, status, conclusion and URL, but each
 // run Dispatch writes itself (dispatch.Written), which is no CI evidence; each GitHub Actions
 // suite's workflow file, event, workflow run and attempts; and Unread, which answers, for a
@@ -88,7 +88,7 @@ func (h Head) statusContexts() map[string]bool {
 // the head is an open pull request's current head, and the words that name the head.
 func SelectionInput(h Head, dispatch DispatchChecks) (input cichecks.Head, writtenOnly []string) {
 	h = selectionFacts(h, dispatch)
-	input = cichecks.Head{Runs: make([]cichecks.Run, 0, len(h.Runs)), Suites: make(map[int64]cichecks.Suite, len(h.Suites)), RunsWhole: true}
+	input = cichecks.Head{Runs: make([]cichecks.Run, 0, len(h.Runs)), Suites: make(map[int64]cichecks.Suite, len(h.Suites))}
 	written, kept := map[string]bool{}, map[string]bool{}
 	read := h.Checks()
 	read.Runs = make([]cievidence.CheckRun, 0, len(h.Runs))
@@ -251,6 +251,8 @@ func (g Gap) words() string {
 		return "no activation of the CI lane is recorded, so Dispatch's CI record is not known to hold every delivery"
 	case GapLaneSuspended:
 		return "the CI lane is suspended, so Dispatch's CI record is not known to hold every delivery"
+	case GapLaneNotServing:
+		return "the CI lane's latest activation does not serve, so Dispatch's CI record is not known to hold every delivery"
 	case GapHeadBeforeActivation:
 		return "the head held a fact made before the CI lane's latest activation, so a delivery of it may have been lost, and no backfill read since has covered it"
 	}

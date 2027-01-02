@@ -44,17 +44,40 @@ func (o GitHubReadiness) withoutReadTimes() GitHubReadiness {
 	return o
 }
 
+func (c *GitHubReadinessChecks) withoutMergeOutput(pins map[string][]int64) *GitHubReadinessChecks {
+	if c == nil {
+		return nil
+	}
+	kept := GitHubReadinessChecks{Commit: c.Commit}
+	for _, check := range c.Contexts {
+		if !IsMergeOutputRun(check.Name, check.App, pins[check.Name]) {
+			kept.Contexts = append(kept.Contexts, check)
+		}
+	}
+	return &kept
+}
+
+func (o GitHubReadiness) comparedEvidence() GitHubReadiness {
+	var pins map[string][]int64
+	if o.Rules != nil {
+		pins = o.Rules.Checks.CheckApps
+	}
+	o.HeadChecks, o.MergeChecks = o.HeadChecks.withoutMergeOutput(pins), o.MergeChecks.withoutMergeOutput(pins)
+	return o.withoutReadTimes()
+}
+
 // SameGitHubEvidence is whether a and b are the same GitHub evidence, apart from the times of
-// their reads: a difference here moves the window's input fingerprint.
+// their reads and the runs of Dispatch's own merge checks: the bot posts one between its decision
+// and its merge, and that post must not stop the merge.
 func SameGitHubEvidence(a, b *GitHubReadiness) bool {
 	if a == nil || b == nil {
 		return a == b
 	}
-	x, err := json.Marshal(a.withoutReadTimes())
+	x, err := json.Marshal(a.comparedEvidence())
 	if err != nil {
 		return false
 	}
-	y, err := json.Marshal(b.withoutReadTimes())
+	y, err := json.Marshal(b.comparedEvidence())
 	return err == nil && bytes.Equal(x, y)
 }
 

@@ -155,7 +155,6 @@ type windowGitHubPull struct {
 		Target windowReadinessOID `json:"target"`
 	} `json:"baseRef"`
 	ReadinessBaseOID string                         `json:"baseRefOid"`
-	ReadinessHead    json.RawMessage                `json:"readinessHead"`
 	ReadinessMerge   windowReadinessMergeProjection `json:"potentialMergeCommit"`
 	Stack            *windowStack                   `json:"stack"`
 	StackUnread      bool                           `json:"-"`

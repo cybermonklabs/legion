@@ -3,18 +3,13 @@
 package delivery
 
 import (
-	"time"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
-
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow/conflicts"
-
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -27,18 +22,9 @@ func CheckStateAtDeferredForTest(v *checkStateAt) bool { return v.deferred }
 
 func CheckStateAtFailedCIRunIDsForTest(v *checkStateAt) []int64 { return v.failedCIRunIDs }
 
-type CheckStatePRRowFieldsForTest struct {
-	Number int
-	Repo   string
-}
-
-type CheckStatePRRowForTest = checkStatePRRow
-
 var CheckStatesCIAtForTest = checkStatesCIAt
 
 const CheckStatesLeasePrefixForTest = checkStatesLeasePrefix
-
-var CheckStatesListenerCIAtForTest = checkStatesListenerCIAt
 
 func CheckStatesSettlerDispatchForTest(v *checkStatesSettler) cievents.DispatchChecks {
 	return v.dispatch
@@ -49,13 +35,11 @@ func CheckStatesSettlerDocsForTest(v *checkStatesSettler) *docs.API { return &v.
 func CheckStatesSettlerEvidenceForTest(v *checkStatesSettler) *cievents.Reader { return &v.evidence }
 
 type CheckStatesSettlerFieldsForTest struct {
-	CiRecords delivery.CIRecords
-	Dispatch  cievents.DispatchChecks
-	Docs      docs.API
-	Evidence  cievents.Reader
-	Heads     *delivery.Attributor
-	Pool      *store.Pool
-	StagedCI  bool
+	Dispatch cievents.DispatchChecks
+	Docs     docs.API
+	Evidence cievents.Reader
+	Heads    *delivery.Attributor
+	Pool     *store.Pool
 }
 
 func CheckStatesSettlerHeadsForTest(v *checkStatesSettler) *delivery.Attributor { return v.heads }
@@ -75,10 +59,6 @@ func CheckStatesSettlerScheduleForTest(v *checkStatesSettler) *core.CheckStatesS
 }
 
 const CiCaseFailureForTest = ciCaseFailure
-
-func CiExpiryByPRForTest(v *ciExpiry) map[checkStatePRRow]prExpiry { return v.byPR }
-
-var CiReadSettlesForTest = ciReadSettles
 
 const DeployFingerprintMaxForTest = deployFingerprintMax
 
@@ -106,34 +86,12 @@ var HoldsCheckStatesToPublishForTest = holdsCheckStatesToPublish
 
 const MaxEvidenceLockRoundsForTest = maxEvidenceLockRounds
 
-func NewCheckStatePRRowForTest(f CheckStatePRRowFieldsForTest) *checkStatePRRow {
-	return &checkStatePRRow{number: f.Number, repo: f.Repo}
-}
-
 func NewCheckStatesSettlerForTest2(f CheckStatesSettlerFieldsForTest) *checkStatesSettler {
-	return &checkStatesSettler{ciRecords: f.CiRecords, dispatch: f.Dispatch, docs: f.Docs, evidence: f.Evidence, heads: f.Heads, pool: f.Pool, stagedCI: f.StagedCI,
+	return &checkStatesSettler{dispatch: f.Dispatch, docs: f.Docs, evidence: f.Evidence, heads: f.Heads, pool: f.Pool,
 		workflowContext: core.Deps{}.WorkflowContext}
 }
 
-func NewPrExpiryForTest(f PrExpiryFieldsForTest) *prExpiry {
-	return &prExpiry{earliest: f.Earliest, isFormer: f.IsFormer, latest: f.Latest}
-}
-
 var PlacedDerivedForTest = placedDerived
-
-func PrExpiryEarliestForTest(v *prExpiry) time.Time { return v.earliest }
-
-type PrExpiryFieldsForTest struct {
-	Earliest time.Time
-	IsFormer bool
-	Latest   time.Time
-}
-
-type PrExpiryForTest = prExpiry
-
-func PrExpiryIsFormerForTest(v *prExpiry) bool { return v.isFormer }
-
-func PrExpiryLatestForTest(v *prExpiry) time.Time { return v.latest }
 
 var RefusedIssuesHoldsForTest = (*refusedIssues).holds
 

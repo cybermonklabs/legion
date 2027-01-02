@@ -1,0 +1,24 @@
+kind: Removed
+body: |-
+  Dispatch reads each check that CI proves from its own CI record alone. The results routes, the
+  check-state settler, the merge bot's gate and the merge window no longer have a second reader that
+  took CI from the record the webhook listener keeps in NATS, or that listed check runs at GitHub. The
+  merge window's readiness sweep and its repair ask GitHub for no checks any more: they still read the
+  pull request, its reviews and the rules, and take the required checks from the CI record. Before this
+  release deploys, run `envoy-dispatch ci-lane serve` on the release before. While the CI lane is not
+  active, is suspended, or its latest activation does not serve, every check that CI proves reads
+  unread and nothing merges, and a server with a GitHub App and NATS that starts in that state still
+  serves and logs one ERROR line that names "Recovery" in `ci-lane.md`. `envoy-dispatch ci-lane legacy`
+  stays, and ends the serving: every such check reads unread until the next `ci-lane serve`. The way
+  back has two steps: run `ci-lane legacy`, so that a wrong answer stops at once, and then roll every
+  Dispatch process back to the release before this one, which still has the reader of the listener's
+  record. The CI verify loop stays, so leave `ENVOY_CI_VERIFY` as it is. The CI record watch of a server
+  without a GitHub reader in its delivery intake is gone with its hold `dispatch-ci-record-watch`, so a
+  process that runs `worker` needs 48 lease connections and opens at most 138 database connections.
+  `envoy_dispatch_ci_oldest_unread_head_seconds` and
+  `envoy_dispatch_ci_receipts_set_aside` have samples whether or not the lane serves. For one release,
+  the merge window still stores the checks that a server of the release before reads, and decides
+  nothing by them.
+time: 2026-12-30T18:00:00Z
+custom:
+  Issue: ci-record-one-reader

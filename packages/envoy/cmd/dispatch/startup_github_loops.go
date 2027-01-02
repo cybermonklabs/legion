@@ -59,6 +59,15 @@ func (startup *startupState) startGitHubLoops() func() {
 	rateScopes := newGitHubRateScopes(primaryApp, cancelApp)
 	gitHubCalls.OnInstallation(rateScopes.see)
 
+	if appCfg != nil && natsClient != nil {
+		switch gap, err := cievents.LaneGap(ctx, database.Pool); {
+		case err != nil:
+			slog.Error("dispatch: read the CI lane's controls", "error", err)
+		case gap != "":
+			slog.Error("dispatch: no head's CI reads whole, so every check CI proves reads unread; see Recovery in ci-lane.md", "why", gap)
+		}
+	}
+
 	var (
 		recordGitHubRead githubreads.Recorder
 		gitHubReadCopy   *githubreads.Copy
@@ -121,7 +130,7 @@ func (startup *startupState) startGitHubLoops() func() {
 	if readGitHub != nil && runner.allows(jobMergeWindowReconcile) {
 		botRepos := mergeBotRepositories(boot.MergeBotModes, mergeWindow)
 		window := delivery.NewWindowReconcile(database.Pool, readGitHub, cievents.StoreReader{Queryer: database.Pool}, mergeWindow, slog.Default()).
-			WithLegacyCI(startup.windowReconcileRecords).WithVerdictApp(boot.VerdictAppID).
+			WithVerdictApp(boot.VerdictAppID).
 			WithHeads(attributor, broker).WithBranchRules(branchRules).
 			WithEveryPullRequest(botRepos).WithGitHubReadiness(mergeWindow).WithRepositoryBranchRefresh(boot.ResultsGitHubRepository)
 		if natsClient != nil && len(mergeWindow) > 0 {
@@ -167,9 +176,6 @@ func (startup *startupState) startGitHubLoops() func() {
 		bot := newMergeBot(boot, database.Pool, appCtx.GitHub(), appCtx.APIDeps(), worker, writer, judgeRules)
 		evaluator := mergeWindowEvaluator(boot, database.Pool, appCtx.GitHub(), primaryApp, mergeWindow, bot, attributor, worker, judgeRules)
 		view := mergebot.View{Bot: bot, Store: mergebotstore.New(database.Pool), Takes: new(mergebot.TakeCache)}
-		if startup.natsClient != nil {
-			view.Records = startCIRecordRevisions(ctx, startup.natsClient)
-		}
 		evaluator.Bot = view
 		evaluator.Labels = labels
 		evaluator.Events = appCtx.APIDeps().Events

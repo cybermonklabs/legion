@@ -14,9 +14,8 @@ func writeRulesetWake(ctx context.Context, tx pgx.Tx, source windowSource) error
 	// A ruleset change can change what each pull request's GitHub facts answer: a review
 	// decision or the runs a read kept answer the rules read with them. So the change drops the
 	// rules each observation was read under, but for a pull request merged at the observed head,
-	// whose review may still wait for a required check those rules name: it keeps its rules
-	// (readMergedReviewChecks reads the checks; invalidateWindowReadiness keeps them the same
-	// way). The change drops GitHub's review decision too, which no reader then
+	// whose review may still wait for a required check those rules name: it keeps its rules. The
+	// change drops GitHub's review decision too, which no reader then
 	// takes as current (the window's judgment, a workflow task's readiness, whose write trigger
 	// owes the task a new answer), with the non_candidate mark, which that decision can set and
 	// the intake reads to pass over a pull request's statuses (the readiness sweep drops it from

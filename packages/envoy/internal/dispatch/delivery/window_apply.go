@@ -74,12 +74,11 @@ func streamSeqOf(ctx context.Context) uint64 {
 }
 
 type windowSource struct {
-	repo            string
-	p               map[string]string
-	fields          map[string]json.RawMessage
-	owes            string
-	number          int
-	readinessStatus *windowReadinessStatus
+	repo   string
+	p      map[string]string
+	fields map[string]json.RawMessage
+	owes   string
+	number int
 	// wakes names the repositories whose decisions a ruleset delivery starts (windowRulesetSource).
 	wakes []string
 	// delivery is the GUID of a ruleset delivery, which keys the wake's journal entries
@@ -87,47 +86,17 @@ type windowSource struct {
 	delivery string
 }
 
-func readinessOfACheck(kind string) bool {
-	return kind == "readiness_status" || kind == "readiness_check_run"
+func readinessOfARuleset(kind string) bool {
+	return kind == "ruleset" || kind == "policy"
 }
 
 func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[string]string, fields map[string]json.RawMessage) (windowSource, error) {
 	readinessTopic := strings.HasSuffix(envelope.Topic, "."+contracts.GithubReadinessKind)
-	if readinessOfACheck(payload["kind"]) {
-		event := "status"
-		if payload["kind"] == "readiness_check_run" {
-			event = "check_run"
-		}
-		if !readinessTopic || (envelope.GithubEvent != "" && envelope.GithubEvent != event) {
-			return windowSource{}, nil
-		}
-		repo, _, ok := windowSubjectOf(repos, envelope.Topic)
-		if !ok {
-			return windowSource{}, nil
-		}
-		s := windowReadinessStatus{SHA: payload["sha"], Context: payload["context"], State: payload["state"]}
-		if event == "check_run" {
-			s.Run, _ = strconv.ParseInt(payload["run"], 10, 64)
-			s.App, _ = strconv.ParseInt(payload["app"], 10, 64)
-			s.Conclusion = payload["conclusion"]
-			s.Rerequested = payload["action"] == "rerequested"
-			if s.Run <= 0 || s.App <= 0 {
-				return windowSource{repo: repo}, errWindowMalformed
-			}
-		}
-		if s.SHA == "" || s.Context == "" || s.State == "" || !strings.EqualFold(payload["repo"], repo) {
-			return windowSource{repo: repo}, errWindowMalformed
-		}
-		if at := envelopeTime(payload["created_at"]); at != nil {
-			s.At = *at
-		}
-		return windowSource{repo: repo, readinessStatus: &s}, nil
-	}
 	// The listener of the release before this one (legion-envoy-v67.4.1) sends a ruleset delivery as
 	// kind policy, which names the repository as this build's kind ruleset does. While the two
 	// releases run, this build takes it as the same wake, whether it carries GitHub's body or the
 	// marker of an omitted body, before the reads of a body below, which would drop both.
-	if payload["kind"] == "ruleset" || payload["kind"] == "policy" {
+	if readinessOfARuleset(payload["kind"]) {
 		if !readinessTopic {
 			return windowSource{}, nil
 		}
@@ -431,7 +400,7 @@ func (in *Intake) applyWindow(ctx context.Context, envelope *contracts.Envelope,
 		return nil
 	}
 	queueAt := windowQueueMoveAt(ctx, in.github, in.windowLog(), source)
-	return applyWindowSource(withWindowReadAt(ctx, in.readTime()), in.pool, in.windowCI, in.windowLog(), source, queueAt)
+	return applyWindowSource(withWindowReadAt(ctx, in.readTime()), in.pool, source, queueAt)
 }
 
 func windowQueueMoveAt(ctx context.Context, github *githubapp.Client, log *slog.Logger, source windowSource) *time.Time {
@@ -455,15 +424,8 @@ func windowQueueMoveAt(ctx context.Context, github *githubapp.Client, log *slog.
 	return &at
 }
 
-func applyWindowSource(ctx context.Context, pool *store.Pool, ci CIRecords, log *slog.Logger, source windowSource, queueAt *time.Time) error {
-	runs, err := windowLegacyCheckRuns(ctx, pool, source.repo, ci, log, source.p, source.fields)
-	switch {
-	case errors.Is(err, errWindowMalformed):
-	case err != nil:
-		err = fmt.Errorf("%w: %w", errWindowNotRecorded, err)
-	default:
-		err = applyWindowSourceTx(ctx, pool, runs, source, queueAt)
-	}
+func applyWindowSource(ctx context.Context, pool *store.Pool, source windowSource, queueAt *time.Time) error {
+	err := applyWindowSourceTx(ctx, pool, source, queueAt)
 	if branch, moved, uncertain := windowPushMovesBase(source.p); moved && source.p["kind"] == "push" && errors.Is(err, errWindowNotRecorded) {
 		return &windowBaseMoveOwed{ref: branch, uncertain: uncertain, pushedAt: windowPushTime(source.p["pushed_at"], receivedAt(ctx)), err: err}
 	}
@@ -481,7 +443,7 @@ func (e *windowBaseMoveOwed) Error() string { return e.err.Error() }
 
 func (e *windowBaseMoveOwed) Unwrap() error { return e.err }
 
-func applyWindowSourceTx(ctx context.Context, pool *store.Pool, runs legacyCheckRuns, source windowSource, queueAt *time.Time) error {
+func applyWindowSourceTx(ctx context.Context, pool *store.Pool, source windowSource, queueAt *time.Time) error {
 	tx, err := duty.BeginFenced(ctx, pool, pgx.TxOptions{})
 	if err != nil {
 		return fmt.Errorf("%w: %w", errWindowNotRecorded, err)
@@ -494,7 +456,7 @@ func applyWindowSourceTx(ctx context.Context, pool *store.Pool, runs legacyCheck
 	if !claimed {
 		return nil
 	}
-	if err := writeWindowSource(ctx, tx, runs, source, queueAt); err != nil {
+	if err := writeWindowSource(ctx, tx, source, queueAt); err != nil {
 		if errors.Is(err, errWindowMalformed) {
 			return err
 		}
@@ -515,18 +477,15 @@ func applyWindowSourceTx(ctx context.Context, pool *store.Pool, runs legacyCheck
 	return nil
 }
 
-func writeWindowSource(ctx context.Context, tx pgx.Tx, runs legacyCheckRuns, source windowSource, queueAt *time.Time) error {
+func writeWindowSource(ctx context.Context, tx pgx.Tx, source windowSource, queueAt *time.Time) error {
 	if len(source.wakes) > 0 {
 		return writeRulesetWake(ctx, tx, source)
 	}
-	if source.owes != "" || source.readinessStatus != nil {
+	if source.owes != "" {
 		if err := invalidateWindowReadiness(ctx, tx, source); err != nil {
 			return err
 		}
-		if source.owes != "" {
-			return oweWindowRepair(ctx, tx, source.repo, source.number, source.owes)
-		}
-		return nil
+		return oweWindowRepair(ctx, tx, source.repo, source.number, source.owes)
 	}
 	repos := []string{source.repo}
 	formerBase, err := windowFormerBase(ctx, tx, repos, source.p)
@@ -546,7 +505,7 @@ func writeWindowSource(ctx context.Context, tx pgx.Tx, runs legacyCheckRuns, sou
 	}
 	var journal []windowEvent
 	if !created {
-		if journal, err = windowJournal(ctx, tx, runs, e, formerBase, queueAt); err != nil {
+		if journal, err = windowJournal(ctx, tx, e, formerBase, queueAt); err != nil {
 			return err
 		}
 	}

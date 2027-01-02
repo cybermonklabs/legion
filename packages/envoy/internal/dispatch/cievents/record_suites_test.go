@@ -147,6 +147,65 @@ func TestAHeldSuiteRunsWhileItsReRunRunsAndIsMissingOnceTheReRunCompleted(t *tes
 	}
 }
 
+// The record asks the store's functions only about a suite that its first attempt and its runs do not prove complete, and each suite
+// reads as the functions answer for it.
+func TestEachSuiteReadsCompleteAsTheStoresFunctionsAnswer(t *testing.T) {
+	t.Parallel()
+	w := newWorld(t)
+	sha := headSHA(850)
+	w.openHead(testRepo, 850, sha)
+	rows := []struct {
+		name           string
+		attempts, runs int
+		latest         int
+		completed      int16
+		updated        time.Time
+		current, short bool
+	}{
+		{"no attempt", 0, 2, 2, 0, mins(5), true, false},
+		{"no attempt, a run missing", 0, 1, 2, 0, mins(5), true, true},
+		{"no attempt, no run counted", 0, 0, 0, 0, mins(5), true, false},
+		{"the first attempt", 1, 2, 2, 1, mins(5), true, false},
+		{"the first attempt, a run missing", 1, 1, 2, 1, mins(5), true, true},
+		{"the second attempt", 2, 2, 1, 2, mins(25), true, false},
+		{"the second attempt, a run missing", 2, 2, 2, 2, mins(25), true, true},
+		{"the first attempt's completion, the second started", 2, 2, 2, 1, mins(5), false, false},
+	}
+	for i, row := range rows {
+		id := int64(8500 + i)
+		for attempt := 1; attempt <= row.attempts; attempt++ {
+			w.attempt(attemptSeed{run: id, attempt: attempt, suite: id, sha: sha, status: "completed", startedAt: new(mins(20 * (attempt - 1))),
+				updatedAt: mins(20*attempt - 10), firstStored: mins(20 * attempt)})
+		}
+		for run := range row.runs {
+			w.doneRun(id*10+int64(run), id, sha, testApp, mins(1))
+			if row.attempts > 0 {
+				w.job(id*10+int64(run), id, min(run+1, row.attempts), sha, "completed", mins(1))
+			}
+		}
+		w.doneSuite(id, sha, row.latest, row.completed, row.updated)
+	}
+	w.suite(suiteSeed{id: 8599, sha: sha, stub: true, firstStored: mins(5)})
+	head := readHead(t, w.pool, testRepo, sha)
+	if len(head.Suites) != len(rows) {
+		t.Fatalf("the head reads %d suites, want %d and no stub", len(head.Suites), len(rows))
+	}
+	for i, row := range rows {
+		var current, short bool
+		if err := w.pool.QueryRow(t.Context(), `select ci_suite_current(check_suite_id, updated_at, completed_attempt),
+			ci_suite_current(check_suite_id, updated_at, completed_attempt) and ci_suite_short(check_suite_id, latest_check_runs_count)
+			from ci_check_suites where check_suite_id = $1`, 8500+i).Scan(&current, &short); err != nil {
+			t.Fatal(err)
+		}
+		if current != row.current || short != row.short {
+			t.Errorf("%s: the functions answer current %t and short %t, want %t and %t", row.name, current, short, row.current, row.short)
+		}
+		if suite := head.Suites[i]; suite.Current != current || suite.Short != short {
+			t.Errorf("%s: the suite reads current %t and short %t, want the functions' %t and %t", row.name, suite.Current, suite.Short, current, short)
+		}
+	}
+}
+
 // A completed suite is short while the record holds fewer check runs of its newest attempt than its
 // latest_check_runs_count, counted by check-run id (plan D5, decision 5). (a) Count 48, 47 runs of
 // attempt 1: short; the 48th: whole. From GitHub's answers (the fixtures): (b) the full re-run

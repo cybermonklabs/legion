@@ -57,6 +57,7 @@ func SetGitHubInputs(p *mergewindow.PullRequest, base string) {
 			Commit:   p.Head,
 			Contexts: []mergewindow.GitHubCheckEvidence{{Name: "ci-ok", Run: 1, App: RequiredCheckApp, State: "COMPLETED", Conclusion: "SUCCESS"}},
 		},
+		MergeCommit: "test-merge",
 		MergeChecks: &mergewindow.GitHubReadinessChecks{Commit: "test-merge"},
 	}
 }
@@ -232,12 +233,17 @@ func (h *Harness) observeGitHub(sweep bool, numbers []int) {
 			o.HeadChecks = &mergewindow.GitHubReadinessChecks{Commit: p.Head, Contexts: runs}
 		}
 		if o.Conflict == mergewindow.MergeableYes && o.Base != "" {
-			o.MergeChecks = &mergewindow.GitHubReadinessChecks{Commit: queueGroupHead(o.Base + ":" + p.Head),
-				Contexts: g.mergeRollups[[2]string{o.Base, p.Head}]}
+			o.MergeCommit = queueGroupHead(o.Base + ":" + p.Head)
+			o.MergeChecks = &mergewindow.GitHubReadinessChecks{Commit: o.MergeCommit, Contexts: g.mergeRollups[[2]string{o.Base, p.Head}]}
 		}
 		read[p.Number] = o
 	}
 	g.mu.Unlock()
+	observations := make([]*mergewindow.GitHubReadiness, 0, len(read))
+	for _, o := range read {
+		observations = append(observations, &o)
+	}
+	HoldChecks(h.t, h.Store.Pool, Repo, observations...)
 	complete := sweep
 	for _, p := range pulls {
 		o, found := read[p.Number]

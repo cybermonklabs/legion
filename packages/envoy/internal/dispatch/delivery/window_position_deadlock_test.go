@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"log/slog"
 	"strings"
 	"testing"
 	"time"
@@ -105,11 +104,11 @@ func raceWindowEventsWithChecksCommit(t *testing.T, ctx context.Context, pool *s
 			}
 		}
 		go func() {
-			holderDone <- applyWindowSource(withStreamSeq(ctx, 11), pool, nil, slog.Default(), holder, nil)
+			holderDone <- applyWindowSource(withStreamSeq(ctx, 11), pool, holder, nil)
 		}()
 		control <- await(ctx, want, holderDone, "the "+holder.p["kind"]+" event")
 	})
-	err := applyWindowSource(withStreamSeq(ctx, 10), writerPool, nil, slog.Default(), checks, nil)
+	err := applyWindowSource(withStreamSeq(ctx, 10), writerPool, checks, nil)
 	select {
 	case err := <-control:
 		if err != nil {
@@ -135,21 +134,18 @@ func raceWindowEventsWithChecksCommit(t *testing.T, ctx context.Context, pool *s
 		}
 	}
 	var position int64
-	var checksRows int
-	if err := pool.QueryRow(ctx, `select (select stream_seq from merge_window_event_positions where repo = 'acme/widgets'),
-		(select count(*) from pull_request_window_checks where repo = 'acme/widgets' and number = 7 and head_sha = 'h1')`).Scan(&position, &checksRows); err != nil {
+	if err := pool.QueryRow(ctx, `select stream_seq from merge_window_event_positions where repo = 'acme/widgets'`).Scan(&position); err != nil {
 		t.Fatal(err)
 	}
-	if position != 11 || checksRows != 1 {
-		t.Fatalf("control: want both events recorded, position 11 and h1's checks row; got position %d and %d checks rows", position, checksRows)
+	if position != 11 {
+		t.Fatalf("control: want both events recorded and position 11; got position %d", position)
 	}
 }
 
 // TestARepeatedChecksEventDoesNotDeadlockWithAnOpenPullRequest holds an open pull request
 // event of #7 whose read is owed, which holds #7's facts row, before it writes #7's repair
-// row. A repeated checks event at h1, the old head, writes nothing to its unchanged checks row
-// and owes #7's repair for that head: it must take the facts row before it writes the repair
-// row, so the two events do not wait on each other.
+// row. A repeated checks event at h1, the old head, owes #7's repair for that head: it must take
+// the facts row before it writes the repair row, so the two events do not wait on each other.
 func TestARepeatedChecksEventDoesNotDeadlockWithAnOpenPullRequest(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
@@ -168,7 +164,7 @@ func TestARepeatedChecksEventDoesNotDeadlockWithAnOpenPullRequest(t *testing.T) 
 		return strings.Contains(data.SQL, "insert into merge_window_repairs")
 	}, func(ctx context.Context, _ *pgx.Conn) {
 		go func() {
-			checksDone <- applyWindowSource(ctx, pool, nil, slog.Default(), checks, nil)
+			checksDone <- applyWindowSource(ctx, pool, checks, nil)
 		}()
 		deadline, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
@@ -195,7 +191,7 @@ func TestARepeatedChecksEventDoesNotDeadlockWithAnOpenPullRequest(t *testing.T) 
 			}
 		}
 	})
-	err := applyWindowSource(ctx, openPool, nil, slog.Default(), open, nil)
+	err := applyWindowSource(ctx, openPool, open, nil)
 	select {
 	case err := <-control:
 		if err != nil {
@@ -242,7 +238,7 @@ func TestAChecksEventsRepairRowDoesNotDeadlockWithAPullRequestEvent(t *testing.T
 		return strings.Contains(data.SQL, "insert into pull_request_window_facts")
 	}, func(ctx context.Context, _ *pgx.Conn) {
 		go func() {
-			pullDone <- applyWindowSource(withStreamSeq(ctx, 11), pool, nil, slog.Default(), pull, nil)
+			pullDone <- applyWindowSource(withStreamSeq(ctx, 11), pool, pull, nil)
 		}()
 		deadline, cancel := context.WithTimeout(ctx, 8*time.Second)
 		defer cancel()
@@ -269,7 +265,7 @@ func TestAChecksEventsRepairRowDoesNotDeadlockWithAPullRequestEvent(t *testing.T
 			}
 		}
 	})
-	err := applyWindowSource(withStreamSeq(ctx, 10), writerPool, nil, slog.Default(), checks, nil)
+	err := applyWindowSource(withStreamSeq(ctx, 10), writerPool, checks, nil)
 	select {
 	case control := <-control:
 		if control != nil {

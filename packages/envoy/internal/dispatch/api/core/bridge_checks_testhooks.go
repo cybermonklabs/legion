@@ -41,10 +41,6 @@ type CiHeadKeyFieldsForTest struct {
 	Repo   string
 }
 
-func CiHeadReadByIDForTest(v *CiHeadRead) map[int64]*CiRun { return v.ByID }
-
-func CiHeadReadErrForTest(v *CiHeadRead) error { return v.Err }
-
 type CiRecordReadFieldsForTest struct {
 	Held   bool
 	Number int

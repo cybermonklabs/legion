@@ -385,9 +385,9 @@ func (b *costBuildEvent) restart(t *testing.T) {
 	s.process.WaitExit(t, "SIGTERM")
 	since := len(s.github.served())
 	s.process = startDispatchProcessWith(t, s.database.Pool.Config().ConnString(), dispatchOptions{
-		NATSURL: s.natsURL, SkipProvision: true, Env: s.env, SigningKey: rulesSigningKey,
+		NATSURL: s.natsURL, SkipProvision: true, Env: s.env, SigningKey: rulesSigningKeyEvent,
 	})
-	logOutputOnFailure(t, "the second envoy-dispatch", s.process)
+	logOutputOnFailureEvent(t, "the second envoy-dispatch", s.process)
 	s.process.waitHealthy(t)
 	testwait.Until(t, "the rate reading to ask for "+strings.Join(costRateReadingEvent, " and ")+
 		" and the architecture import's mark at its start", func() (string, bool) {
@@ -496,25 +496,25 @@ func (b *costBuildEvent) requireRan(t *testing.T) {
 	}
 }
 
-// costStatementsEvent is the most database operations each marked read may make in event serving: as
-// many for three checks as for one.
+// costStatementsEvent is the most database operations each marked read may make: as many for three
+// checks as for one.
 var costStatementsEvent = map[string]int{
-	costStepProvedEvent:       48,
-	costStepProvedAtEvent:     48,
+	costStepProvedEvent:       56,
+	costStepProvedAtEvent:     56,
 	costStepNoneEvent:         11,
 	costStepNoneAtEvent:       9,
-	costStepSettingEvent:      30,
-	costStepFallbackEvent:     24,
-	costStepUnmarkedOneEvent:  25,
-	costStepUnmarkedManyEvent: 25,
+	costStepSettingEvent:      34,
+	costStepFallbackEvent:     25,
+	costStepUnmarkedOneEvent:  26,
+	costStepUnmarkedManyEvent: 26,
 }
 
-// In event serving the results read and the check states settler read CI evidence from Dispatch's CI
-// record alone: a marked read sends GitHub no request, for CI or anything else, and stays within its
-// database operations; no settle and no CI delivery's intake asks GitHub anything; a head whose
-// record lacks a workflow run reads unread (read_failed), naming it, until its webhook arrives; and a
-// merged pull request's final head reads unread while its record holds no row and decides once its
-// webhooks are stored.
+// The results read and the check states settler read CI evidence from Dispatch's CI record alone: a
+// marked read sends GitHub no request, for CI or anything else, and stays within its database
+// operations; no settle and no CI delivery's intake asks GitHub anything; a head whose record lacks a
+// workflow run reads unread (read_failed), naming it, until its webhook arrives; and a merged pull
+// request's final head reads unread while its record holds no row and decides once its webhooks are
+// stored.
 func TestResultsRulesCostNoRequestAndOneStatementInEventMode(t *testing.T) {
 	t.Parallel()
 	head := &costBuildEvent{}

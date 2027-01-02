@@ -46,13 +46,17 @@ func readinessRepairReviewPage() map[string]any {
 	return map[string]any{"pageInfo": map[string]any{"hasNextPage": true, "endCursor": "page-0"}, "nodes": []any{}}
 }
 
+func readinessRepairForeignMerge(fake *windowTestGitHub) {
+	fake.pulls[0]["potentialMergeCommit"].(map[string]any)["parents"] = map[string]any{"nodes": []any{
+		map[string]any{"oid": "base"}, map[string]any{"oid": "other-7"}}}
+}
+
 func readinessTestPullOf(number int) map[string]any {
 	p := readinessTestPull("MERGEABLE", "base")
 	maps.Copy(p, windowTestPull(number, "main"))
 	p["potentialMergeCommit"] = map[string]any{
-		"oid":               fmt.Sprintf("test-merge-%d", number),
-		"parents":           map[string]any{"nodes": []any{map[string]any{"oid": "base"}, map[string]any{"oid": fmt.Sprintf("head-%d", number)}}},
-		"statusCheckRollup": nil,
+		"oid":     fmt.Sprintf("test-merge-%d", number),
+		"parents": map[string]any{"nodes": []any{map[string]any{"oid": "base"}, map[string]any{"oid": fmt.Sprintf("head-%d", number)}}},
 	}
 	return p
 }
@@ -124,10 +128,10 @@ func TestAReadinessRepairWaitsForTheWindowsFirstRead(t *testing.T) {
 }
 
 // TestAReadinessRepairLogsAnIncompleteReadAtWarn runs the repair loop over reads of #7 and #8. A read
-// whose answer leaves a pull request uncovered, as where the batch left it out, its check rollup
-// answered another commit or a page of its reviews answered another head, is read again by a later
+// whose answer leaves a pull request uncovered, as where the batch left it out, its test merge is
+// of another head or a page of its reviews answered another head, is read again by a later
 // run or the sweep: the loop logs that at WARN. A read that GitHub refuses (a pull request or its
-// stack), or a rules, check page or review page request that fails, is a failure whether or not the
+// stack), or a rules or review page request that fails, is a failure whether or not the
 // pull request is covered: the loop logs it at ERROR and names it, and no line holds the text of
 // GitHub's answer, which carries a canary in every case.
 func TestAReadinessRepairLogsAnIncompleteReadAtWarn(t *testing.T) {
@@ -140,12 +144,10 @@ func TestAReadinessRepairLogsAnIncompleteReadAtWarn(t *testing.T) {
 	}{
 		{"incomplete read", func(fake *windowTestGitHub) { fake.omitDirect = map[int]bool{7: true} }, "WARN",
 			[]string{"readiness sweep incomplete: the batch did not answer #7"}},
-		{"check rollup of another commit", func(fake *windowTestGitHub) {
-			fake.pulls[0]["statusCheckRollup"] = readinessCheckRollup("other-7", "ci-ok", "COMPLETED", "SUCCESS", 10)
-		}, "WARN", []string{"readiness sweep incomplete: evidence of #7"}},
+		{"test merge of another head", readinessRepairForeignMerge, "WARN", []string{"readiness sweep incomplete: evidence of #7"}},
 		{"review page of a moved head", func(fake *windowTestGitHub) {
+			readinessRepairForeignMerge(fake)
 			fake.pulls[0]["latestOpinionatedReviews"] = readinessRepairReviewPage()
-			fake.pulls[0]["statusCheckRollup"] = readinessCheckRollup("other-7", "ci-ok", "COMPLETED", "SUCCESS", 10)
 			fake.reviewPageHead = "head-moved"
 		}, "WARN", []string{`readiness sweep incomplete: #7: the read of page 2 of its reviews failed: GitHub answered reviews at head "head-moved"`}},
 		{"refused read beside an incomplete one", func(fake *windowTestGitHub) {
@@ -158,13 +160,6 @@ func TestAReadinessRepairLogsAnIncompleteReadAtWarn(t *testing.T) {
 		{"failed rules read", func(fake *windowTestGitHub) { fake.readinessRulesFail = true }, "ERROR",
 			[]string{"readiness sweep incomplete: evidence of #7",
 				"acme/widgets#7 github_readiness_rules: could not read the readiness rules (GitHub answered 500)"}},
-		{"failed check page request", func(fake *windowTestGitHub) {
-			fake.pulls[0]["statusCheckRollup"] = map[string]any{"commit": map[string]any{"oid": "head-7"}, "contexts": map[string]any{
-				"totalCount": 2, "pageInfo": map[string]any{"hasNextPage": true, "endCursor": "1"}, "nodes": []any{map[string]any{
-					"__typename": "CheckRun", "id": "run-1", "databaseId": 11, "name": "ci-ok", "status": "COMPLETED", "conclusion": "SUCCESS"}}}}
-			fake.readinessPageRefused = true
-		}, "ERROR", []string{"readiness sweep incomplete: evidence of #7",
-			"acme/widgets#7 github_readiness_head_checks: could not read the readiness head checks"}},
 		{"failed review page request", func(fake *windowTestGitHub) {
 			fake.pulls[0]["latestOpinionatedReviews"] = readinessRepairReviewPage()
 			fake.reviewsRefused, fake.refuseInternal = true, true

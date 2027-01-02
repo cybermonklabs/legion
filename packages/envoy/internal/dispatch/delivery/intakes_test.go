@@ -302,13 +302,13 @@ func requireIntakesRefused(t *testing.T, stop func(), err error, connected []str
 	}
 }
 
-func TestIntakesWithoutAReaderStartPullRequestsAndTheCIRecordWatch(t *testing.T) {
+func TestIntakesWithoutAReaderStartThePullRequestIntakeAlone(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)
 	var connected []string
 	connect := func(name string) (*envoybustest.Client, error) {
 		connected = append(connected, name)
-		if name != ciRecordWatchConnectionName && name != pullIntakeConnectionName {
+		if name != pullIntakeConnectionName {
 			return nil, fmt.Errorf("unexpected intake connection %q", name)
 		}
 		return envoybustest.Connect([]string{testnats.URL(t)}, envoybustest.WithName(name))
@@ -345,7 +345,7 @@ func TestIntakesWithoutAReaderStartPullRequestsAndTheCIRecordWatch(t *testing.T)
 			},
 			Pool: pool, Broker: events.NewBroker(), Attributor: NewAttributor(),
 		})
-		requireIntakesRefused(t, stop, err, refusedConnects, "the CI record watch and pull request intake need Leases (the delivery durable's)")
+		requireIntakesRefused(t, stop, err, refusedConnects, "the pull request intake needs Leases (the delivery durable's)")
 	})
 
 	js := publisher.JS()
@@ -362,26 +362,26 @@ func TestIntakesWithoutAReaderStartPullRequestsAndTheCIRecordWatch(t *testing.T)
 		return fmt.Sprintf("consumer = %+v, error = %v", info, err), err == nil && info.NumPending == 1
 	})
 
-	watchCtx, cancel := context.WithCancel(ctx)
+	intakeCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	logs := captureIntakeLogs(t)
 	capHeadWriteDeliveriesAt(t, 1)
-	stop, err = startIntakes(watchCtx, tuningFor(t), IntakeDeps{Connect: connect, Pool: pool, Leases: leases, Broker: events.NewBroker(), Attributor: NewAttributor()})
+	stop, err = startIntakes(intakeCtx, tuningFor(t), IntakeDeps{Connect: connect, Pool: pool, Leases: leases, Broker: events.NewBroker(), Attributor: NewAttributor()})
 	if err != nil {
 		t.Fatal(err)
 	}
-	testwait.Until(t, "the CI record watch and pull request durable to take their holds", func() (string, bool) {
+	testwait.Until(t, "the pull request durable to take its hold", func() (string, bool) {
 		holds := held()
-		return holds, holds == intakeHoldName(bus.DispatchPullRequestDurable)+","+ciRecordWatchHoldName
+		return holds, holds == intakeHoldName(bus.DispatchPullRequestDurable)
 	})
-	if !slices.Equal(connected, []string{ciRecordWatchConnectionName, pullIntakeConnectionName}) {
-		t.Errorf("without a GitHub reader: connections %v, want the CI record watch and pull request intake", connected)
+	if !slices.Equal(connected, []string{pullIntakeConnectionName}) {
+		t.Errorf("without a GitHub reader: connections %v, want the pull request intake alone", connected)
 	}
 
 	if _, err := pool.Exec(ctx, `alter table pull_request_heads add constraint reject_pull_write check (number <> 91) not valid`); err != nil {
 		t.Fatal(err)
 	}
-	seq := publishPullRequestEnvelope(t, publisher, "acme", "tools", 91, mergeEnvelope(91, watchH1))
+	seq := publishPullRequestEnvelope(t, publisher, "acme", "tools", 91, mergeEnvelope(91, sha("1")))
 	testwait.Until(t, "the pull intake to acknowledge the exhausted write", func() (string, bool) {
 		info, err := js.ConsumerInfo(stream, bus.DispatchPullRequestDurable)
 		return fmt.Sprintf("consumer = %+v, error = %v", info, err), err == nil && info.AckFloor.Stream >= seq
@@ -420,9 +420,9 @@ func TestIntakesWithoutAReaderStartPullRequestsAndTheCIRecordWatch(t *testing.T)
 		t.Errorf("the pass without a reader left %d reader head effects, want one", got)
 	}
 	cancel()
-	testwait.Returns(t, "the stop of the CI record watch and pull request intake", stop)
+	testwait.Returns(t, "the stop of the pull request intake", stop)
 	if holds := held(); holds != "" {
-		t.Errorf("holds after stopping the watch = %q, want none", holds)
+		t.Errorf("holds after the stop = %q, want none", holds)
 	}
 	info, err := js.ConsumerInfo(stream, shared.Durable)
 	if err != nil || info.PushBound || info.NumPending != 2 || info.Delivered.Consumer != 0 {

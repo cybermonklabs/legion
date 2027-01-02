@@ -821,7 +821,7 @@ func NewPublicationGitHub(t *testing.T, options ...githubapp.Option) (*GitHub, *
 // evaluator for Repo on a held fake clock.
 func NewHarness(t *testing.T, database *store.Store, options ...Option) *Harness {
 	t.Helper()
-	cieventstest.ServeForTest(t, database.Pool)
+	cieventstest.ActivateLongAgo(t, database.Pool)
 	origin := NewOrigin(t)
 	worker := httptest.NewServer(conflicts.NewHandler(t.TempDir(), origin.URL(), 4))
 	t.Cleanup(worker.Close)
@@ -1333,10 +1333,10 @@ func (h *Harness) SettleAsRecorded(n int, head string) {
 	if h.readsOnClock {
 		ctx = h.forTest(h.windowReconcile()).ReadAt(ctx)
 	}
+	h.refreshReadiness(n, head)
 	if err := window.RecordHead(ctx, h.Store.Pool, h.CI, Repo, head); err != nil {
 		h.t.Fatalf("record the window's view of #%d at %s: %v", n, head, err)
 	}
-	h.refreshReadiness(n, head)
 }
 
 // RecordChecks writes view as the window's checks of pull request n at head, read, as the CI intake
@@ -1352,13 +1352,13 @@ func (h *Harness) RecordChecks(n int, head string, view cievents.WindowChecks) {
 	if failed == nil {
 		failed = []string{}
 	}
+	h.refreshReadiness(n, head)
 	h.Exec(`
 		insert into pull_request_event_window_checks (repo, number, head_sha, settlement, failed_checks)
 		select $1, $2, $3, jsonb_set($4::jsonb, '{evidence}', to_jsonb(stamp)), $5
 		from ci_window_evidence_stamp($1, $3) stamp
 		on conflict (repo, number, head_sha) do update set settlement = excluded.settlement, failed_checks = excluded.failed_checks,
 			unread = false, updated_at = now()`, Repo, n, head, encoded, failed)
-	h.refreshReadiness(n, head)
 }
 
 func (h *Harness) refreshReadiness(n int, head string) {

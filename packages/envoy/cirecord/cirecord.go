@@ -69,11 +69,6 @@ func Key(owner string, repo string, number string, sha string) string {
 	return cistore.Key(owner, repo, number, sha)
 }
 
-// RevisionKey folds the spellings of a head whose records one read merges.
-func RevisionKey(owner string, repo string, number string, sha string) string {
-	return cistore.RevisionKey(owner, repo, number, sha)
-}
-
 func SummaryOf(s State) Summary {
 	return cistore.SummaryOf(s)
 }

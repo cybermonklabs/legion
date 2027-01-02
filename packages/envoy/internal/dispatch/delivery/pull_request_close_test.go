@@ -10,13 +10,11 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/githubtest"
-	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 func mergeEnvelope(number int, sha string) map[string]string {
@@ -67,42 +65,34 @@ func answerToolsMerge(t *testing.T, fake *fakeGitHub, number int) {
 
 func TestAMergeWaitsForNoAnswerOfTheListenersCIRecord(t *testing.T) {
 	t.Parallel()
-	r := newRecordWatchRig(t, testnats.URL(t))
+	pool, ctx := deliveryTestPool(t)
+	seedMarksIssues(t, ctx, pool)
 	logs := captureIntakeLogs(t)
 	redeliverHeadWritesSoon(t)
-	r.openBucket()
-	seedDeliverySettings(t, r.ctx, r.pool)
+	seedDeliverySettings(t, ctx, pool)
 	const first, second = 101, 102
 	heads := map[int]string{first: sha("a"), second: sha("b")}
 	fake := newFakeGitHub(t)
 	answerGitHub(t, fake, nil)
-	for number, head := range heads {
-		r.record(number, head, "unit", uint64(number*10), "completed", "success")
-		r.record(number, head, "lint", uint64(number*10+1), "completed", "failure")
+	for number := range heads {
 		answerToolsMerge(t, fake, number)
 	}
-	recordReads := testnats.StartUnansweredRelayOn(t, r.url, "$JS.API.STREAM.MSG.GET.KV_"+cievidence.BucketName)
-	client, err := envoybustest.ConnectOwningStream([]string{recordReads.URL()}, envoybustest.WithName(intakeConnectionName))
-	if err != nil {
-		t.Fatalf("connect the intake: %v", err)
-	}
-	t.Cleanup(client.Close)
-	startIntake(t, newIntake(tuningFor(t), client, r.pool, deliveryTestLeases(t, r.pool), fake.newTestClient(),
-		events.NewBroker(), loadedSettingsCache(t, r.ctx, r.pool), NewAttributor()))
+	client := intakeTestClient(t)
+	startIntake(t, newIntake(tuningFor(t), client, pool, deliveryTestLeases(t, pool), fake.newTestClient(),
+		events.NewBroker(), loadedSettingsCache(t, ctx, pool), NewAttributor()))
 	awaitBoundDurable(t, client)
-	r.awaitAttaches(1)
 
 	wantMarked := func(after string) {
 		t.Helper()
-		if marks := marksByIssue(t, r.ctx, r.pool)[marksIssue]; marks == 0 {
+		if marks := marksByIssue(t, ctx, pool)[marksIssue]; marks == 0 {
 			t.Errorf("after %s: %s is not marked as owed", after, marksIssue)
 		}
-		clearMarks(t, r.ctx, r.pool)
+		clearMarks(t, ctx, pool)
 	}
 	wantDelivered := func(number int) {
 		t.Helper()
 		var delivered bool
-		if err := r.pool.QueryRow(r.ctx, `select exists (select from delivery_pull_requests
+		if err := pool.QueryRow(ctx, `select exists (select from delivery_pull_requests
 			where repo = $1 and number = $2 and issue_key = $3 and $3 = any(attribution_title_keys))`, marksRepo, number, marksIssue).Scan(&delivered); err != nil || !delivered {
 			t.Errorf("after the merge of #%d: its delivery for %s, with the key its title names, is stored %t, %v; want it stored", number, marksIssue, delivered, err)
 		}
@@ -118,12 +108,12 @@ func TestAMergeWaitsForNoAnswerOfTheListenersCIRecord(t *testing.T) {
 	open := func(number int) {
 		t.Helper()
 		publish(testID(t), number, map[string]string{"action": "opened", "state": "open", "merged": "false", "updated_at": "2026-12-01T09:00:00Z"})
-		clearMarks(t, r.ctx, r.pool)
+		clearMarks(t, ctx, pool)
 	}
 	merge := func(delivery string, number int) {
 		t.Helper()
 		publish(delivery, number, nil)
-		if state, head := headState(t, r.ctx, r.pool, number); state != "merged" || head != heads[number] {
+		if state, head := headState(t, ctx, pool, number); state != "merged" || head != heads[number] {
 			t.Errorf("the merge of #%d stored it %s at %.7s, want merged at %.7s", number, state, head, heads[number])
 		}
 		wantDelivered(number)
@@ -139,17 +129,13 @@ func TestAMergeWaitsForNoAnswerOfTheListenersCIRecord(t *testing.T) {
 	for _, delivery := range []string{firstMerge, testID(t)} {
 		merge(delivery, first)
 	}
-	if kept := owedCount(t, r.ctx, r.pool); kept != 0 {
+	if kept := owedCount(t, ctx, pool); kept != 0 {
 		t.Errorf("after the repeated merges of #101: %d events are kept, want none", kept)
 	}
 
 	open(second)
-	if reads := recordReads.Sent(); reads != 0 {
-		t.Errorf("the intake read the listener's CI record %d times for the events of #101, want none", reads)
-	}
-	recordReads.Arm(1)
 	merge(testID(t), second)
-	wantMarked("the merge of #102 while a read of the listener's CI record is not answered")
+	wantMarked("the merge of #102")
 	if back := messagesOf(logs(), eventHandedBackLine); len(back) != 0 {
 		t.Errorf("an event was handed back, want each taken at its first delivery: %v", back)
 	}

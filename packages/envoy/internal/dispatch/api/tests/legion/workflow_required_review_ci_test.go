@@ -24,13 +24,13 @@ func TestDirectReviewReadsKnownRequiredChecksBeforeCIIsObserved(t *testing.T) {
 		decision        report.TaskDecision
 		approvalMissing bool
 		mergeBeforeCI   bool
-		mergeRollup     bool
+		runsAtTheMerge  bool
 	}{
 		{name: "known empty requirements", required: `[]`, readiness: report.GitHubReadinessYes, decision: report.TaskPass},
-		{name: "known required check with an empty rollup", required: `["ci-ok"]`, readiness: report.GitHubReadinessUnknown, decision: report.TaskWaiting},
+		{name: "known required check that CI never ran", required: `["ci-ok"]`, readiness: report.GitHubReadinessUnknown, decision: report.TaskWaiting},
 		{name: "GitHub approval is required", required: `["ci-ok"]`, readiness: report.GitHubReadinessNo, decision: report.TaskWaiting, approvalMissing: true},
 		{name: "pull merged before its required check ended", required: `["ci-ok"]`, readiness: report.GitHubReadinessUnknown, decision: report.TaskWaiting, mergeBeforeCI: true},
-		{name: "merged head learns completion only from the rollup", required: `["ci-ok"]`, readiness: report.GitHubReadinessUnknown, decision: report.TaskWaiting, mergeBeforeCI: true, mergeRollup: true},
+		{name: "required check still runs when the pull merges", required: `["ci-ok"]`, readiness: report.GitHubReadinessUnknown, decision: report.TaskWaiting, mergeBeforeCI: true, runsAtTheMerge: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			r := newJoinedInputRig(t)
@@ -49,14 +49,13 @@ func TestDirectReviewReadsKnownRequiredChecksBeforeCIIsObserved(t *testing.T) {
 			if tc.approvalMissing {
 				reviewState = "REVIEW_REQUIRED"
 			}
-			apitest.SeedExec(t, r.Database, "observe effective policy and an empty rollup at the pull's current head", `
+			apitest.SeedExec(t, r.Database, "observe effective policy at the pull's current head", `
 				insert into pull_request_window_facts (repo, number, head_sha, github_readiness)
 				values ($1, $2, $3, jsonb_build_object('head', $3::text, 'base_ref', 'main', 'base', $4::text,
 				    'conflict', 'MERGEABLE', 'review', $8::text, 'open_review_requests', 0, 'non_candidate', $9::boolean,
 				    'read_at', clock_timestamp(), 'repository_id', $5::bigint, 'pull_id', $6::bigint,
 				    'rules', jsonb_build_object('ref', 'main', 'required', $7::jsonb, 'checks', jsonb_build_object('read', true),
-				        'reviews', jsonb_build_object('approvals', 0)),
-				    'head_checks', jsonb_build_object('commit', $3::text, 'contexts', '[]'::jsonb)))
+				        'reviews', jsonb_build_object('approvals', 0))))
 				on conflict (repo, number) do update set github_readiness = excluded.github_readiness`,
 				mergewindowtest.Repo, number, head, r.base, mergewindowtest.RepositoryID, mergewindowtest.PullRequestID(number), tc.required, reviewState, tc.approvalMissing)
 			if tc.readiness == report.GitHubReadinessYes {
@@ -125,42 +124,98 @@ func TestDirectReviewReadsKnownRequiredChecksBeforeCIIsObserved(t *testing.T) {
 					t.Fatalf("the pull must be merged at the reviewed head: %+v", pull)
 				}
 			}
+			ci := cieventstest.New(t, r.Database.Pool)
 			if tc.approvalMissing {
-				apitest.SeedExec(t, r.Database, "observe the required check ending in the GitHub rollup", `
-					update pull_request_window_facts
-					set github_readiness = jsonb_set(github_readiness, '{head_checks,contexts}',
-					    '[{"name":"ci-ok","run":9511,"state":"COMPLETED"}]'::jsonb)
-					where repo = $1 and number = $2`, mergewindowtest.Repo, number)
+				ci.Runs(cieventstest.Run{Repo: mergewindowtest.Repo, SHA: head, Name: "ci-ok", ID: 9511, SuiteID: 9510, Conclusion: "success"})
 				settle()
 				got := apitest.TaskAttemptIn(t, r.Workflow(t), review.Run)
 				if got.Decision != report.TaskPass || !got.PassStands || got.Report == nil || got.Report.ID != review.ID {
-					t.Fatalf("the GitHub rollup did not settle the original review: decision %q, checks %+v", got.Decision, got.ReviewChecks)
+					t.Fatalf("the ended check did not settle the original review: decision %q, checks %+v", got.Decision, got.ReviewChecks)
 				}
 				return
 			}
-			ci := cieventstest.New(t, r.Database.Pool)
 			ci.Runs(cieventstest.Run{Repo: mergewindowtest.Repo, SHA: head, Name: "unrelated", ID: 9501, SuiteID: 9500, Conclusion: "success"})
-			if tc.mergeRollup {
-				ci.Runs(cieventstest.Run{Repo: mergewindowtest.Repo, SHA: head, Name: "ci-ok", ID: 9511, SuiteID: 9510, AppID: 42, Status: "in_progress"})
+			var requiredApp int64
+			if tc.runsAtTheMerge {
+				requiredApp = 42
+				ci.Runs(cieventstest.Run{Repo: mergewindowtest.Repo, SHA: head, Name: "ci-ok", ID: 9511, SuiteID: 9510, AppID: requiredApp, Status: "in_progress"})
 			}
 			settle()
 			if held := apitest.TaskAttemptIn(t, r.Workflow(t), review.Run); held.Decision != report.TaskWaiting || held.PassStands {
 				t.Fatalf("an unrelated success satisfied the known required check: decision %q, checks %+v", held.Decision, held.ReviewChecks)
 			}
-			if tc.mergeRollup {
-				apitest.SeedExec(t, r.Database, "read the completed run at the merged pull's reviewed head", `
-					update pull_request_window_facts
-					set github_readiness = jsonb_set(github_readiness, '{head_checks,contexts}',
-					    '[{"name":"ci-ok","app":42,"run":9511,"state":"COMPLETED"}]'::jsonb)
-					where repo = $1 and number = $2`, mergewindowtest.Repo, number)
-			} else {
-				ci.Runs(cieventstest.Run{Repo: mergewindowtest.Repo, SHA: head, Name: "ci-ok", ID: 9511, SuiteID: 9510, Conclusion: "success"})
-			}
+			ci.Runs(cieventstest.Run{Repo: mergewindowtest.Repo, SHA: head, Name: "ci-ok", ID: 9511, SuiteID: 9510, AppID: requiredApp, Conclusion: "success"})
 			settle()
 			settled := apitest.TaskAttemptIn(t, r.Workflow(t), review.Run)
 			if settled.Decision != report.TaskPass || !settled.PassStands || settled.Report == nil || settled.Report.ID != review.ID {
 				t.Fatalf("the required CI did not settle the original reviewer receipt: %+v", settled)
 			}
 		})
+	}
+}
+
+// TestAPassedReviewStartsItsNextStepFromTheCIRecord: the step after a review waits while the record
+// says that the required check runs, and starts once the record says that it ended. The stored
+// readiness of GitHub holds no head_checks at any time.
+func TestAPassedReviewStartsItsNextStepFromTheCIRecord(t *testing.T) {
+	t.Parallel()
+	r := newJoinedInputRig(t)
+	const repo, number = mergewindowtest.Repo, 70
+	head := r.Commit(t, r.base, "Change proposed for review", map[string]string{"work.txt": "work\n"})
+	r.Open(t, number, "authored-work", head)
+	r.SetPlan(t, map[string]any{"id": "work", "role": "implementer", "merges": false},
+		map[string]any{"id": "review", "role": "reviewer", "attests": []string{"work"}},
+		map[string]any{"id": "accept", "role": "acceptance", "needs": []string{"review"}})
+	r.Run(t, "work", "session-next-step-work", head, number, "{}")
+	apitest.SeedExec(t, r.Database, "watch the pull's repository", `
+		insert into workflow_task_readiness_repositories (repo) values ($1) on conflict do nothing`, repo)
+	apitest.SeedExec(t, r.Database, "record the protected base as current", `
+		insert into workflow_task_readiness_base_tips (repo, base_ref, sha, observed_at) values ($1, 'main', $2, now())
+		on conflict (repo, base_ref) do update set sha = excluded.sha, observed_at = excluded.observed_at`, repo, r.base)
+	apitest.SeedExec(t, r.Database, "observe a pull that only its required check holds", `
+		insert into pull_request_window_facts (repo, number, head_sha, github_readiness)
+		values ($1, $2, $3, jsonb_build_object('head', $3::text, 'base_ref', 'main', 'base', $4::text,
+		    'conflict', 'MERGEABLE', 'review', 'NONE', 'open_review_requests', 0, 'read_at', clock_timestamp(),
+		    'repository_id', $5::bigint, 'pull_id', $6::bigint,
+		    'rules', jsonb_build_object('ref', 'main', 'required', '["ci-ok"]'::jsonb, 'checks', jsonb_build_object('read', true),
+		        'reviews', jsonb_build_object('approvals', 0))))
+		on conflict (repo, number) do update set github_readiness = excluded.github_readiness`,
+		repo, number, head, r.base, mergewindowtest.RepositoryID, mergewindowtest.PullRequestID(number))
+	ci := cieventstest.New(t, r.Database.Pool)
+	required := cieventstest.Run{Repo: repo, SHA: head, Name: "ci-ok", ID: 9511, SuiteID: 9510, AppID: 42, Status: "in_progress"}
+	ci.Runs(required)
+	review := r.Run(t, "review", "session-next-step-review", head, number, "{}")
+	nextStep := func(stage string, decision report.TaskDecision, readiness string, ready bool) {
+		t.Helper()
+		workflow := r.Workflow(t)
+		if got := apitest.TaskAttemptIn(t, workflow, review.Run); got.Decision != decision {
+			t.Errorf("%s: the review is %q with checks %+v, want %q", stage, got.Decision, got.ReviewChecks, decision)
+		}
+		if pull := workflow.Pull(repo, number); pull == nil || pull.GitHubReadiness == nil || pull.GitHubReadiness.State != readiness {
+			t.Errorf("%s: the pull reads %+v, want GitHub readiness %s", stage, pull, readiness)
+		}
+		if slot := apitest.TaskSlotIn(t, workflow, "accept"); slot.Ready != ready {
+			t.Errorf("%s: the next step is ready: %t, want %t", stage, slot.Ready, ready)
+		}
+	}
+	nextStep("while the required check runs", report.TaskWaiting, report.GitHubReadinessUnknown, false)
+
+	required.Status, required.Conclusion = "completed", "success"
+	ci.Runs(required)
+	settler := apiDelivery.NewCheckStatesSettlerForTest(r.deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+	for more, round := true, 1; more; round++ {
+		if round > 5 {
+			t.Fatal("the issue still owed a check-state read after five rounds")
+		}
+		var err error
+		if more, err = apiDelivery.CheckStatesSettlerSettleRoundForTest(settler, t.Context(), r.Issue.Key); err != nil {
+			t.Fatalf("settle round %d: %v", round, err)
+		}
+	}
+	nextStep("once the required check ended", report.TaskPass, report.GitHubReadinessYes, true)
+	var stored bool
+	if err := r.Database.Pool.QueryRow(t.Context(), `select github_readiness ? 'head_checks' from pull_request_window_facts
+		where repo = $1 and number = $2`, repo, number).Scan(&stored); err != nil || stored {
+		t.Errorf("the stored readiness holds head_checks: %t, %v", stored, err)
 	}
 }

@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The descriptions of Dispatch's results and checks routes and tools say that a check CI proves is read
+  from Dispatch's CI record alone, and no longer describe a read of check runs at GitHub.
+time: 2026-12-30T18:01:00Z
+custom:
+  Issue: ci-record-one-reader

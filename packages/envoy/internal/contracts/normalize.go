@@ -109,37 +109,13 @@ func GithubRepositoryCacheEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
 }
 
 // GithubReadinessEnvelope normalizes an invalidation from the configured readiness App's
-// webhook. The ordinary GitHub event normalizer never emits this readiness envelope. The listener
-// publishes a ruleset's alone; the envelopes of a check run and a status are those that a listener
-// of an older release sends, which Dispatch still has to read.
+// webhook: a changed branch ruleset of a repository or of its organization. The ordinary GitHub
+// event normalizer never emits this readiness envelope.
 func GithubReadinessEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
-	if input.Event == "repository_ruleset" {
-		return githubRulesetWake(input)
-	}
-	if input.Event != "status" && input.Event != "check_run" {
+	if input.Event != "repository_ruleset" {
 		return Envelope{}, false
 	}
-	owner, repo := githubRepo(input.Body)
-	item := GithubEnvelope(input)
-	if input.Event == "check_run" {
-		run, _ := input.Body["check_run"].(map[string]any)
-		o, ok := GithubCIObservation(input.Event, run, owner, repo, "")
-		if !ok || o.AppID == "" || o.Status == "" {
-			return Envelope{}, false
-		}
-		payload, _ := json.Marshal(map[string]string{
-			"kind": "readiness_check_run", "repo": owner + "/" + repo, "sha": o.SHA,
-			"context": o.CheckName, "state": o.Status, "conclusion": o.Conclusion,
-			"created_at": o.ObservedAt, "run": strconv.FormatUint(o.CheckRunID, 10), "app": o.AppID,
-			"action": stringValue(input.Body["action"]),
-		})
-		item.Payload = string(payload)
-	}
-	if item.Payload == "" || owner == "unknown" || repo == "unknown" {
-		return Envelope{}, false
-	}
-	item.Topic = GithubSubject(owner, repo, GithubReadinessKind)
-	return item, true
+	return githubRulesetWake(input)
 }
 
 // GithubOrganizationSegment is the repository segment of the readiness subject of an
@@ -1480,13 +1456,6 @@ func githubPayload(event string, body map[string]any) string {
 		}
 		markLegionFooter(data, reviewBody)
 		addCappedBody(data, reviewBody, maxEnvelopeBodyRunes)
-	case "status":
-		sha, name, state := stringValue(body["sha"]), stringValue(body["context"]), stringValue(body["state"])
-		if sha == "" || name == "" || state == "" {
-			return ""
-		}
-		data = map[string]string{"kind": "readiness_status", "repo": repo, "sha": sha,
-			"context": name, "state": state, "created_at": stringValue(body["created_at"])}
 	case "pull_request":
 		data = map[string]string{
 			"kind":             "pr",

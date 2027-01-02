@@ -42,7 +42,6 @@ func NewGitHubFacts() *core.GitHubFacts {
 		Commits:        map[[3]string]core.ComparedBranchCommit{},
 		ExactCommits:   map[[3]string]delivery.BranchAnswer{},
 		ExactConfirmed: map[[3]string]bool{},
-		CiRuns:         map[string]core.CiHeadRead{},
 		AskedPulls:     map[[2]string]bool{},
 	}
 	facts.Fills.Answers, facts.Fills.Messages = &facts.Answers, &facts.Messages

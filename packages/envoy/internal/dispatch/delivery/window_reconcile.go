@@ -40,7 +40,6 @@ type WindowReconcile struct {
 	pool                *store.Pool
 	github              *githubapp.Client
 	ci                  cievents.Reader
-	legacyCI            CIRecords
 	repos               []string
 	every               []string
 	readiness           []string
@@ -88,11 +87,6 @@ func (r *WindowReconcile) WithRepositoryBranchRefresh(repository string) *Window
 // none of them.
 func (r *WindowReconcile) WithVerdictApp(appID string) *WindowReconcile {
 	r.verdictAppID = appID
-	return r
-}
-
-func (r *WindowReconcile) WithLegacyCI(reader CIRecords) *WindowReconcile {
-	r.legacyCI = reader
 	return r
 }
 
@@ -464,15 +458,7 @@ func (r *WindowReconcile) readRepository(ctx context.Context, full string, wantW
 	}
 	complete := whole && !lagging
 	whole = complete
-	stage = "prune checks"
-	if _, err := duty.ExecFenced(ctx, r.pool, `
-		delete from pull_request_window_checks c
-		where c.repo = $1 and c.updated_at < $2::timestamptz - $3::interval
-			and not exists (select 1 from pull_request_heads h
-				where lower(h.repo) = lower(c.repo) and h.number = c.number and h.head_sha = c.head_sha and h.state = 'open')`,
-		full, queue.started, windowReplayHorizon); err != nil {
-		return whole, err
-	}
+	stage = "prune repairs"
 	if _, err := duty.ExecFenced(ctx, r.pool, `
 		delete from merge_window_repairs d where d.repo = $1
 			and exists (select from pull_request_heads h where lower(h.repo) = lower(d.repo) and h.number = d.number and h.state <> 'open')`,

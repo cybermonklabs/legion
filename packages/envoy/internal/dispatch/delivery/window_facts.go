@@ -15,7 +15,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/commitid"
-	"github.com/sjawhar/envoy/internal/cistore"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -46,7 +45,7 @@ type PullRequestReview struct {
 // are every failed check name there, PassedChecks every name that passed, RunningChecks every name
 // still running and NotPassedChecks, by name, why each name that reads neither passed nor failed
 // does (cievents.WindowChecks, windowCheckLists), and Unread holds mergewindow.UnreadChecks while
-// the last read of that head's CI record failed or found none. The stack is known at a head when
+// the last read of that head's CI record failed or found none, or the CI lane does not serve. The stack is known at a head when
 // StackHead and StackBase are that head and its base_ref, and StackNumber nil there means no
 // stack. Unread names each fact (mergewindow.UnreadState and the rest) whose last read failed,
 // or, in a row an event created, that no event or read has given yet, until a read or an event
@@ -63,7 +62,6 @@ type WindowFacts struct {
 	PassedChecks         []string
 	RunningChecks        []string
 	SuccessfulChecks     []string
-	EventCIEvidence      bool
 	NotPassedChecks      map[string]string
 	RequiredCheckStart   time.Time
 	CheckRuns            []mergewindow.CheckRun
@@ -85,14 +83,7 @@ func (f *WindowFacts) addCause(fact, cause string) {
 	f.UnreadCauses[fact] = cause
 }
 
-func windowChecksCauseKey(head string) string {
-	return mergewindow.UnreadChecks + "@" + head
-}
-
-func windowChecksSourceCauseKey(head string, legacy bool) string {
-	if legacy {
-		return windowChecksCauseKey(head)
-	}
+func windowChecksSourceCauseKey(head string) string {
 	return "event-checks@" + head
 }
 
@@ -130,17 +121,14 @@ type WindowPullRequest struct {
 }
 
 // WindowRead holds ordinary and observed facts about open pull requests, merge groups and
-// the last recorded queue. QueueReadAt is nil before the first queue read. EventCIEvidence is
-// whether the read took its CI evidence in the event serving mode (cievents.Serving), which a
-// read with no pull request answers too.
+// the last recorded queue. QueueReadAt is nil before the first queue read.
 type WindowRead struct {
-	Repository      *WindowRepository
-	PullRequests    []WindowPullRequest
-	MergeGroups     []string
-	Queue           []mergewindow.QueueEntry
-	QueueReadAt     *time.Time
-	EventCIEvidence bool
-	claimsOnly      bool
+	Repository   *WindowRepository
+	PullRequests []WindowPullRequest
+	MergeGroups  []string
+	Queue        []mergewindow.QueueEntry
+	QueueReadAt  *time.Time
+	claimsOnly   bool
 }
 
 func unreadSet(add, clear, causes string) string {
@@ -205,8 +193,6 @@ func recordWindowFields(ctx context.Context, tx pgx.Tx, e windowEnvelope) (bool,
 		return recordWindowPullRequestEvent(ctx, tx, e)
 	case "review":
 		return recordWindowReview(ctx, tx, e)
-	case "checks":
-		return recordLegacyWindowChecks(ctx, tx, e)
 	case "merge_group":
 		return recordWindowMergeGroup(ctx, tx, e)
 	case "push":
@@ -679,7 +665,7 @@ func readWindow(ctx context.Context, q store.Queryer, pulls, repo string, every 
 	}
 	if err := q.QueryRow(ctx, `
 		select array(select head_sha from merge_window_merge_groups
-			where repo = $1 and destroyed_at is null order by head_sha), `+cievents.ServingSelect, repo).Scan(&read.MergeGroups, &read.EventCIEvidence); err != nil {
+			where repo = $1 and destroyed_at is null order by head_sha)`, repo).Scan(&read.MergeGroups); err != nil {
 		return read, err
 	}
 	var queueReadAt time.Time
@@ -748,7 +734,7 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 			&p.Head.CheckedAt, &p.LinkReadOwed, &factsHead, &f.Draft, &f.Queued, &f.QueueHead, &queueWaits,
 			&f.queueStay,
 			&f.StackHead, &f.StackBase, &f.StackNumber, &f.StackBaseRef, &f.Unread, &causes, &p.cross, &p.closedRead, &p.readOwedAt,
-			&checksHead, &settlement, &checksUnread, &f.EventCIEvidence, &requiredCheckStart, &p.linkedFrom, &p.claimIssue, &p.claimDeclared,
+			&checksHead, &settlement, &checksUnread, &requiredCheckStart, &p.linkedFrom, &p.claimIssue, &p.claimDeclared,
 			&f.Labels, &f.GitHubReadiness, &f.ReadinessBeforePush); err != nil {
 			return p, err
 		}
@@ -766,26 +752,17 @@ func readWindowPullRequests(ctx context.Context, q store.Queryer, pulls, repo st
 			if requiredCheckStart != nil {
 				f.RequiredCheckStart = *requiredCheckStart
 			}
-			if f.EventCIEvidence {
-				var view cievents.WindowChecks
-				if err := json.Unmarshal(settlement, &view); err != nil {
-					return p, fmt.Errorf("read event checks of #%d at %s: %w", p.Head.Number, *checksHead, err)
-				}
-				f.FailedChecks, f.PassedChecks, f.RunningChecks, f.SuccessfulChecks = windowCheckLists(view)
-				f.CheckRuns = windowPullRequestCheckRuns(view)
-				f.NotPassedChecks = view.NotPassed
-			} else {
-				var view cistore.Summary
-				if err := json.Unmarshal(settlement, &view); err != nil {
-					return p, fmt.Errorf("read legacy checks of #%d at %s: %w", p.Head.Number, *checksHead, err)
-				}
-				f.FailedChecks, f.PassedChecks, f.RunningChecks, f.SuccessfulChecks = windowCheckResults(view)
-				f.CheckRuns = legacyWindowCheckRuns(view)
+			var view cievents.WindowChecks
+			if err := json.Unmarshal(settlement, &view); err != nil {
+				return p, fmt.Errorf("read event checks of #%d at %s: %w", p.Head.Number, *checksHead, err)
 			}
+			f.FailedChecks, f.PassedChecks, f.RunningChecks, f.SuccessfulChecks = windowCheckLists(view)
+			f.CheckRuns = windowPullRequestCheckRuns(view)
+			f.NotPassedChecks = view.NotPassed
 		}
 		if checksUnread {
 			f.Unread = append(f.Unread, mergewindow.UnreadChecks)
-			if cause := causes[windowChecksSourceCauseKey(p.Head.HeadSHA, !f.EventCIEvidence)]; cause != "" {
+			if cause := causes[windowChecksSourceCauseKey(p.Head.HeadSHA)]; cause != "" {
 				f.addCause(mergewindow.UnreadChecks, cause)
 			}
 		}
@@ -834,7 +811,7 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 			coalesce(f.stack_head, ''), coalesce(f.stack_base, ''), f.stack_number, f.stack_base_ref, f.unread, f.unread_causes, f.cross_repository,
 			coalesce(f.closed_head = f.head_sha, false),
 			(select d.owed_at from merge_window_repairs d where d.repo = $1 and d.number = h.number and (d.read_owed or d.reason <> 'mergeable')),
-			c.head_sha, c.settlement, coalesce(c.unread, true), mode.serving, first.required_check_started_at,
+			c.head_sha, c.settlement, coalesce(c.unread, true), first.required_check_started_at,
 			` + linkedFrom + `, ` + claim + `,
 			f.labels,
 			case when f.github_readiness->>'head' = h.head_sha and f.github_readiness->>'base_ref' = h.base_ref
@@ -853,14 +830,11 @@ func windowPullRequestsQuery(linkedFrom string, claims bool) string {
 		cross join ci_lane_serving mode
 		left join lateral (
 			with candidate as materialized (
-				select head_sha, settlement, unread from pull_request_window_checks
-				where not mode.serving and repo = $1 and number = h.number and head_sha = h.head_sha
-				union all
 				select head_sha, settlement, unread from pull_request_event_window_checks
 				where mode.serving and repo = $1 and number = h.number and head_sha = h.head_sha
 			)
 			select head_sha, settlement, unread from candidate
-			where case when mode.serving then ci_window_evidence_current($1, head_sha, settlement) else true end
+			where ci_window_evidence_current($1, head_sha, settlement)
 		) c on true
 		left join pull_request_window_check_first_reads first on first.repo = $1 and first.number = h.number and first.head_sha = c.head_sha
 		where lower(h.repo) = lower($1) and h.state = 'open' order by h.number`

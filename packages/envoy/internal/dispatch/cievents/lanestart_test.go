@@ -186,11 +186,18 @@ func latestActivation(t *testing.T, pool *store.Pool) time.Time {
 	return at
 }
 
-// Before the first activation, and while the latest control is a suspension, no head reads whole,
-// whatever its facts: the lane's own gap touches every name. A head whose every fact was made more
-// than 5 minutes after the activation reads whole, with no head set taken at the activation: the
-// head first appears after it.
-// Mutants: no gap before the first activation; a suspension that does not block reads.
+func serveLatestActivation(t *testing.T, pool *store.Pool) {
+	t.Helper()
+	if _, err := pool.Exec(t.Context(), `update ci_lane_controls set backfill_completed_at = now(), serving = true
+		where generation = (select max(generation) from ci_lane_controls)`); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// Before the first activation, until the latest activation serves, and while the latest control is a
+// suspension, no head reads whole, whatever its facts: the lane's own gap touches every name. A head
+// whose every fact was made more than 5 minutes after the activation reads whole, with no head set
+// taken at the activation: the head first appears after it.
 func TestNoHeadReadsWholeBeforeTheFirstActivationOrWhileSuspended(t *testing.T) {
 	pool, _ := bareTestPool(t)
 	sha := headSHA(10)
@@ -201,6 +208,10 @@ func TestNoHeadReadsWholeBeforeTheFirstActivationOrWhileSuspended(t *testing.T) 
 		t.Fatal(err)
 	}
 	statusAt(t, pool, sha, "ci/x", 100, latestActivation(t, pool).Add(6*time.Minute), 2)
+	if reason := touchedBy(t, pool, sha, "ci/x"); reason != GapLaneNotServing {
+		t.Errorf("before the activation serves ci/x reads %q, want %q", reason, GapLaneNotServing)
+	}
+	serveLatestActivation(t, pool)
 	if reasons := reasonsAt(t, pool, sha); len(reasons) != 0 {
 		t.Errorf("a head whose one status was made 6 minutes after the activation reads %v, want whole", reasons)
 	}
@@ -227,6 +238,7 @@ func TestAStatusIsMadeAfterOnlyMoreThanFiveMinutesAfterTheActivation(t *testing.
 	if _, err := pool.Exec(t.Context(), `update ci_lane_controls set recorded_at = date_trunc('second', recorded_at)`); err != nil {
 		t.Fatal(err)
 	}
+	serveLatestActivation(t, pool)
 	activated := latestActivation(t, pool)
 	exact, later := headSHA(20), headSHA(21)
 	statusAt(t, pool, exact, "ci/x", 200, activated.Add(5*time.Minute), 2)
@@ -456,6 +468,7 @@ func TestAnOlderStatusThatDecidesNothingHoldsNoHead(t *testing.T) {
 	if err := control(t, pool, contracts.LaneActivate, 1, "first", 2); err != nil {
 		t.Fatal(err)
 	}
+	serveLatestActivation(t, pool)
 	activated := latestActivation(t, pool)
 	if !headHeld(t, pool, untouched) {
 		t.Errorf("a head whose one status was made before the activation reads %v, want it held as a whole", reasonsAt(t, pool, untouched))
@@ -470,4 +483,44 @@ func TestAnOlderStatusThatDecidesNothingHoldsNoHead(t *testing.T) {
 	if err := pool.QueryRow(t.Context(), `select count(*) from ci_lane_head_holds where head_sha = $1`, sha).Scan(&holds); err != nil || holds != 0 {
 		t.Errorf("an older status that decides nothing wrote %d holds (%v), want none", holds, err)
 	}
+}
+
+func TestEndingTheServingLeavesAnOlderServerNoCheckToCount(t *testing.T) {
+	serves := func(t *testing.T, pool *store.Pool) bool {
+		t.Helper()
+		serving, err := Serving(t.Context(), pool)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return serving
+	}
+	t.Run("a passed row reads unread", func(t *testing.T) {
+		pool, ctx := testPool(t)
+		if _, err := pool.Exec(ctx, `insert into pull_request_window_checks (repo, number, head_sha, settlement, failed_checks, unread)
+			values ('acme/widgets', 7, 'h1', '{"verdict":"success","passed":["ci-ok"]}', '{}', false)`); err != nil {
+			t.Fatal(err)
+		}
+		if err := SetServing(ctx, pool, 0, false); err != nil {
+			t.Fatal(err)
+		}
+		var unread bool
+		if err := pool.QueryRow(ctx, `select unread from pull_request_window_checks where number = 7`).Scan(&unread); err != nil {
+			t.Fatal(err)
+		}
+		if serves(t, pool) || !unread {
+			t.Fatalf("after the serving ended, serving = %t and the older server's row reads unread = %t, want false and true", serves(t, pool), unread)
+		}
+	})
+	t.Run("without the table", func(t *testing.T) {
+		pool, ctx := testPool(t)
+		if _, err := pool.Exec(ctx, `drop table pull_request_window_checks cascade`); err != nil {
+			t.Fatal(err)
+		}
+		if err := SetServing(ctx, pool, 0, false); err != nil {
+			t.Fatalf("end the serving with no table of the older server: %v", err)
+		}
+		if serves(t, pool) {
+			t.Fatal("the lane still serves")
+		}
+	})
 }

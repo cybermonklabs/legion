@@ -50,11 +50,6 @@ func setWatched(t testing.TB, _ *ciIntakeTuning, _ *func()) {
 	t.Fatal(needsHooks)
 }
 
-func setRecordWatchAttached(t testing.TB, _ *intakeTuning, _ *func()) {
-	t.Helper()
-	t.Fatal(needsHooks)
-}
-
 func setBeforeRelease(t testing.TB, _ *intakeTuning, _ *func()) {
 	t.Helper()
 	t.Fatal(needsHooks)
@@ -127,7 +122,7 @@ func RecordWindowEnvelope(context.Context, *store.Pool, []string, string) (bool,
 	return false, errNeedsTag
 }
 
-func RecordWindowEvents(context.Context, *store.Pool, *githubapp.Client, []string, map[string]string, map[string]json.RawMessage, string, ...CIRecords) error {
+func RecordWindowEvents(context.Context, *store.Pool, *githubapp.Client, []string, map[string]string, map[string]json.RawMessage, string) error {
 	return errNeedsTag
 }
 

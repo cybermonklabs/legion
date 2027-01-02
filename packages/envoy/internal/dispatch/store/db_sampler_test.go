@@ -43,10 +43,10 @@ func sampledSeries(t *testing.T, registry *metrics.Registry, names ...string) ma
 	return values
 }
 
-// The oldest unread head comes from the read of the CI receipts, and is not served while event-fed CI
-// does not serve. While that read fails, the database series go on, and the oldest unread head keeps
+// The oldest unread head comes from the read of the CI receipts, and is not served before the first
+// good one. While that read fails, the database series go on, and the oldest unread head keeps
 // its last value until it is older than three minutes and is then served no more, never as 0.
-func TestTheOldestUnreadHeadComesFromTheCIReceiptsOnceTheyServe(t *testing.T) {
+func TestTheOldestUnreadHeadComesFromTheCIReceipts(t *testing.T) {
 	t.Parallel()
 	db := openTestStore(t)
 	registry := metrics.New()
@@ -90,17 +90,15 @@ func TestTheOldestUnreadHeadComesFromTheCIReceiptsOnceTheyServe(t *testing.T) {
 	serves("before the first read of the receipts", 0, false)
 	readFails()
 	serves("while no read of the receipts was good", 0, false)
-	read(CIReceipts{})
-	serves("while event-fed CI does not serve", 0, false)
-	read(CIReceipts{Serving: true, ReadAt: readAt, Oldest: receivedAgo(time.Hour), SetAside: 5})
-	serves("once event-fed CI serves", 3600, true)
+	read(CIReceipts{ReadAt: readAt, Oldest: receivedAgo(time.Hour), SetAside: 5})
+	serves("once a read was good", 3600, true)
 	if aside := sampledSeries(t, registry, CIReceiptsSetAsideMetric)[CIReceiptsSetAsideMetric]; aside != 5 {
 		t.Errorf("%s is %d, want 5", CIReceiptsSetAsideMetric, aside)
 	}
-	read(CIReceipts{Serving: true, ReadAt: readAt})
+	read(CIReceipts{ReadAt: readAt})
 	serves("with no receipt awaited", 0, true)
 
-	read(CIReceipts{Serving: true, ReadAt: readAt, Oldest: receivedAgo(2 * time.Hour)})
+	read(CIReceipts{ReadAt: readAt, Oldest: receivedAgo(2 * time.Hour)})
 	readFails()
 	serves("after a failed read", 7200, true)
 	samplerClock.Advance(dbSampleStale)

@@ -125,9 +125,9 @@ func TestAFullLogPipeHoldsNoReadThatEnrollsTheBrokerSession(t *testing.T) {
 	})
 	pipe.follow(p)
 	p.waitHealthy(t)
-	server := &rulesServer{process: p, database: database}
+	server := &rulesServerEvent{process: p, database: database}
 	server.project(t, "FLP", windowOffRepo)
-	issue := server.issue(t, "FLP", "A broker session behind a full log pipe", "", rulesCheckBlock("c-pipe", "", "The server builds at the head."))
+	issue := server.issue(t, "FLP", "A broker session behind a full log pipe", "", rulesCheckBlockEvent("c-pipe", "", "The server builds at the head."))
 
 	pipe.block(t)
 	if early := brokerReads.Load(); early != 0 {

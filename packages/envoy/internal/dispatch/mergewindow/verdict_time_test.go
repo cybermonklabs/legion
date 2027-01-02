@@ -390,6 +390,9 @@ func runVerdictTime(t *testing.T, numbers []int, cold bool, bound, pushDelay tim
 		seed.fill(t, numbers)
 		seed.requireEqual(t, numbers)
 	}
+	for _, table := range []string{"ci_check_runs", "ci_check_suites", "ci_workflow_runs", "ci_commit_statuses"} {
+		r.h.Exec(`update ` + table + ` set read_at = now(), read_status = 200`)
+	}
 	r.h.Reconcile()
 	if seed != nil {
 		seed.requireReconciled(t, numbers)

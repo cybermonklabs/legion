@@ -6,7 +6,6 @@ import (
 	"io"
 	"net/http"
 	"os"
-	"strings"
 	"testing"
 	"time"
 
@@ -35,9 +34,6 @@ func TestWindowGraphQLRequestBytes(t *testing.T) {
 	}{
 		{name: "queue event", variables: []string{`{"number":7,"owner":"acme","repo":"widgets","type":"ENQUEUED_EVENT"}`}, call: func(ctx context.Context, r *WindowReconcile, _ *windowPassCost) {
 			_, _ = windowQueueEventAt(ctx, r.github, repo.full, 7, "ENQUEUED_EVENT", "EnqueuedEvent")
-		}},
-		{name: "check continuation", variables: []string{`{"after":"next","name":"widgets","oid":"head","owner":"acme"}`}, call: func(ctx context.Context, r *WindowReconcile, cost *windowPassCost) {
-			_, _ = r.windowReadinessChecks(ctx, repo, cost, json.RawMessage(`{"commit":{"oid":"head"},"contexts":{"totalCount":2,"pageInfo":{"hasNextPage":true,"endCursor":"next"},"nodes":[{"__typename":"StatusContext","id":"S1","context":"build","state":"SUCCESS","createdAt":"2026-01-01T00:00:00Z"}]}}`), "head", nil)
 		}},
 		{name: "review identity", variables: []string{`{"id":"review-node"}`}, call: func(ctx context.Context, r *WindowReconcile, cost *windowPassCost) {
 			r.readVerifiedReadinessReviews(ctx, repo, windowGitHubPull{Number: 7, Head: "head"}, "APPROVED", []windowReadinessReviewProof{{windowReadinessReviewRef: windowReadinessReviewRef{Node: "review-node", Commit: "head"}, state: "APPROVED"}}, cost)
@@ -100,31 +96,5 @@ func TestWindowGraphQLRequestBytes(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestLegacyWindowSettlementDecodedBytes(t *testing.T) {
-	t.Parallel()
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal([]byte(`{"check_runs":[],"check_runs_by_app":null,"generation":7,"snapshot":"snapshot","failed":{"count":1,"checks":["build"]},"cancelled":null,"statuses":[],"unknown":true}`), &fields); err != nil {
-		t.Fatal(err)
-	}
-	settlement, err := decodeLegacyWindowSettlement(fields)
-	if err != nil {
-		t.Fatal(err)
-	}
-	raw, err := json.Marshal(settlement)
-	if err != nil {
-		t.Fatal(err)
-	}
-	const want = `{"kind":"","repo":"","number":"","sha":"","check_runs":[],"generation":7,"snapshot":"snapshot","failed":{"count":1,"checks":["build"]},"running":{"count":0,"checks":null},"passed":{"count":0,"checks":null},"queued":{"count":0,"checks":null},"cancelled":{"count":0,"checks":null},"skipped":{"count":0,"checks":null},"failing_checks":null}`
-	if string(raw) != want {
-		t.Errorf("decoded settlement = %s, want %s", raw, want)
-	}
-	for _, name := range []string{"check_runs", "check_runs_by_app", "generation", "snapshot", "failed", "cancelled", "statuses"} {
-		_, err := decodeLegacyWindowSettlement(map[string]json.RawMessage{name: json.RawMessage(`true`)})
-		if err == nil || !strings.HasPrefix(err.Error(), "window checks settlement's "+name+": ") {
-			t.Errorf("invalid %s error = %v", name, err)
-		}
 	}
 }

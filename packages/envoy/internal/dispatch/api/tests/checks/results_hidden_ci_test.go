@@ -10,6 +10,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
@@ -19,16 +20,16 @@ import (
 
 type hiddenCICheck struct {
 	rig             *testserver.PrivateProjectRig
-	listener        *apitest.ListenerBridgeFixture
+	record          *bridgeRecord
 	owner, recorder string
 	check           displaymodel.CheckBlock
 }
 
-func newHiddenCICheck(t *testing.T, conclusion string) hiddenCICheck {
+func newHiddenCICheck(t *testing.T, conclusion cievidence.Conclusion) hiddenCICheck {
 	t.Helper()
-	c := hiddenCICheck{listener: &apitest.ListenerBridgeFixture{}}
-	c.listener.Set(settledBridgeFixture(conclusion), true, nil)
-	c.rig = testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{CiRecords: c.listener, StagedCI: true})
+	c := hiddenCICheck{record: &bridgeRecord{}}
+	c.record.Set(settledBridgeHead(conclusion), nil)
+	c.rig = testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{CiEvidence: c.record})
 	testserver.SeedMember(t, c.rig.Database, c.rig.Deps, apitest.UnlistedPerson, "full", "")
 	testserver.SetDefaultRepository(t, c.rig.Handler, apitest.BrokerTestProject, apitest.MarksOwnRepo)
 	c.owner = c.rig.Issue(t, apitest.BrokerTestProject, "Owns the check", nil)
@@ -67,7 +68,8 @@ var resultWriteRoutes = []string{
 func TestAHiddenResultDecidesAWriteOnARequestPoolForEverybody(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name, conclusion    string
+		name                string
+		conclusion          cievidence.Conclusion
 		ciAbsent            bool
 		superseded          int16
 		refusal             string
@@ -121,7 +123,7 @@ func TestAHiddenResultThatCIReplacedDuringAReadOnARequestPoolLeavesTheCheckUnrea
 		t.Fatalf("while no CI run replaced a result, k1 has CI %+v and stands %+v, want the pass to stand", check.CI, check.PassStands)
 	}
 	var once sync.Once
-	c.listener.BeforeRead = func(context.Context) {
+	c.record.beforeRead = func(context.Context) {
 		once.Do(func() { c.seedHiddenPass(t, true, int16(checkkit.CiSupersededFailureForTest)) })
 	}
 	for _, login := range []string{apitest.UnlistedPerson, apitest.BrokerTestPerson} {

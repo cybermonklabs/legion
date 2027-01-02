@@ -9,13 +9,9 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
-	"time"
-	"unicode/utf8"
 
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -23,11 +19,9 @@ import (
 	apidelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/cichecks"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
-	"github.com/sjawhar/envoy/internal/testnats"
 )
 
 func workflowRunsFixture(t *testing.T, name string, count int) []apitest.CiWorkflowRun {
@@ -129,113 +123,6 @@ func TestAHeadWhoseRecordLacksANeededSuiteReadsUnread(t *testing.T) {
 			ciRecordLacks(head, "acme/widgets", 104, apitest.CiCheckRun)+"the record holds no row of the head")
 		assertReadFailed(t, apitest.CheckOf(t, read, "c2"), "lint",
 			ciRecordLacks(head, "acme/widgets", 104, "lint")+"the record holds no row of the head")
-	})
-}
-
-// TestAHeadThatGitHubCouldNotBeReadForReadsUnread: the read's guard holds over the selection. At an
-// open pull request's head whose listener record holds a pass of go-test and of each name the CI
-// checks map gives the check's old name in its place, with the facts of their suites, a read whose
-// listing of the head's check runs GitHub refuses reads each check unread for github_unreadable,
-// the mapped one too, with no derived result and no pass that stands: the selection is not given
-// the record's runs in GitHub's place. Once GitHub answers, both pass from GitHub's runs.
-func TestAHeadThatGitHubCouldNotBeReadForReadsUnread(t *testing.T) {
-	t.Parallel()
-	handler, database, fake := resultsGitHubCheckRuns(t)
-	issue := testserver.IssueInRepository(t, handler, "RESGU", "acme/widgets", "GitHub unread")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckKept)+"\n"+
-		apitest.CiCheckBlock("c2", `negative_control="`+apitest.CiCheckNegativeControl+`" ci_check="`+ciMapOldJob+`"`))
-	storeCIJobMap(t, database, ciMapUnit, ciMapRace)
-	apitest.WriteHead(t, database, "acme/widgets", 7, apitest.HeadCommit, "open", issue.Key)
-	fake.Set(apitest.HeadCommit, apitest.CompletedRun(21, apitest.CiCheckRun, "success"), apitest.CompletedRun(22, ciMapUnit, "success"), apitest.CompletedRun(23, ciMapRace, "success"))
-	fake.Deliver(t, 7, apitest.HeadCommit)
-
-	fake.FailWith(http.StatusInternalServerError)
-	read := apitest.ReadResults(t, handler, issue.Key)
-	assertUnread(t, apitest.CheckOf(t, read, "c1"), "status 500")
-	mapped := apitest.CheckOf(t, read, "c2")
-	apitest.AssertCI(t, mapped, ciMapOldJob, model.CIStateUnread, checkkit.CiCaseUnreadableForTest, apitest.CiUnconcludedLineOf("c2", ciMapOldJob, checkkit.CiCaseUnreadableForTest))
-	if len(mapped.Results) != 0 || mapped.PassStands.Answer != model.PassStandsUnknown {
-		t.Fatalf("c2 holds %+v and pass_stands %+v, want no result and pass_stands unknown", mapped.Results, mapped.PassStands)
-	}
-
-	fake.FailWith(0)
-	read = apitest.ReadResults(t, handler, issue.Key)
-	assertDerived(t, apitest.CheckOf(t, read, "c1"), 21, apitest.CiCheckRun, "success", model.CIStatePass, apitest.HeadCommit)
-	if mapped := apitest.CheckOf(t, read, "c2"); mapped.CI == nil || mapped.CI.State != model.CIStatePass || mapped.CI.Result != "ci-run:22+23" {
-		t.Fatalf("once GitHub answers, c2's ci = %+v, want a pass through ci-run:22+23", mapped.CI)
-	}
-}
-
-func TestGitHubUnreadDetailKeepsItsRuneBound(t *testing.T) {
-	t.Parallel()
-	handler, database, fake := resultsGitHubCheckRuns(t)
-	issue := testserver.IssueInRepository(t, handler, "RESRB", "acme/widgets", "Bounded GitHub read failure")
-	apitest.UploadDocument(t, handler, "/api/v1/issues/"+issue.Key, "verification.md", apitest.CiCheckBlock("c1", apitest.CiCheckKept))
-	apitest.WriteHead(t, database, "acme/widgets", 7, apitest.HeadCommit, "open", issue.Key)
-	fake.FailWithBody(http.StatusInternalServerError, `{"message":"`+strings.Repeat("界", checkkit.CiUnreadDetailRunesForTest)+`"}`)
-
-	check := apitest.CheckOf(t, apitest.ReadResults(t, handler, issue.Key), "c1")
-	assertUnread(t, check, "status 500", strings.Repeat("界", 32))
-	if detail := check.CI.Detail; !utf8.ValidString(detail) || utf8.RuneCountInString(detail) != checkkit.CiUnreadDetailRunesForTest {
-		t.Fatalf("GitHub read failure has %d runes and valid UTF-8 %t, want %d valid runes",
-			utf8.RuneCountInString(detail), utf8.ValidString(detail), checkkit.CiUnreadDetailRunesForTest)
-	}
-}
-
-// TestALegacyHeadWhoseRecordLacksANeededSuiteReadsUnread: a check whose rule needs a GitHub Actions
-// suite's facts that the listener's record lacks reads unread for read_failed, never a pass. At an
-// open pull request's current head, every GitHub Actions suite of the check's name is needed: a
-// record that holds the run of go-test but no workflow_run of its suite names that suite, a head
-// with no record says the bucket holds none, and an overflowed record says so; once the suite's
-// workflow_run is folded into the record, the check passes. At a merged pull request's final head
-// with no record, go-test's one run decides with no facts, while lint, whose runs stand in two
-// suites, needs both suites' facts and reads unread.
-func TestALegacyHeadWhoseRecordLacksANeededSuiteReadsUnread(t *testing.T) {
-	t.Parallel()
-	handler, database, fake := resultsGitHubCheckRuns(t)
-	testserver.IssueInRepository(t, handler, "RESRL", "acme/widgets", "A record that lacks a suite")
-	pass := func() map[string]any { return apitest.CompletedRun(41, apitest.CiCheckRun, "success") }
-	open := func(t *testing.T, index int) (string, string, int) {
-		key := apitest.IssueOfProject(t, handler, "RESRL", fmt.Sprintf("open head %d", index), apitest.CiCheckBlock("c1", apitest.CiCheckKept))
-		head := fmt.Sprintf("%040x", index)
-		apitest.WriteHead(t, database, "acme/widgets", 100+index, head, "open", key)
-		fake.Set(head, pass())
-		return key, head, 100 + index
-	}
-	t.Run("a record that lacks the suite's workflow run", func(t *testing.T) {
-		t.Parallel()
-		key, head, number := open(t, 1)
-		apitest.RecordListenerCIRuns(t, fake.Record, "acme/widgets", number, head, []map[string]any{pass()})
-		assertReadFailed(t, apitest.CheckOf(t, apitest.ReadResults(t, handler, key), "c1"), apitest.CiCheckRun, "41")
-
-		apitest.FoldListenerCIWorkflowRun(t, fake.Record, "acme/widgets", number, head, apitest.CiWorkflowRun{Suite: 41, Path: apitest.CiWorkflowPath,
-			Event: "pull_request", RunID: 41, Attempt: 1, StartedAt: apitest.CiSuiteStartedAt})
-		assertDerived(t, apitest.CheckOf(t, apitest.ReadResults(t, handler, key), "c1"), 41, apitest.CiCheckRun, "success", model.CIStatePass, head)
-	})
-	t.Run("a head with no record", func(t *testing.T) {
-		t.Parallel()
-		key, head, number := open(t, 2)
-		assertReadFailed(t, apitest.CheckOf(t, apitest.ReadResults(t, handler, key), "c1"), apitest.CiCheckRun,
-			fmt.Sprintf("holds no record of acme/widgets #%d at %s", number, head))
-	})
-	t.Run("an overflowed record", func(t *testing.T) {
-		t.Parallel()
-		key, head, number := open(t, 3)
-		fake.Record.Overflow("acme", "widgets", number, head)
-		assertReadFailed(t, apitest.CheckOf(t, apitest.ReadResults(t, handler, key), "c1"), apitest.CiCheckRun, "overflowed")
-	})
-	t.Run("a merged head with no record", func(t *testing.T) {
-		t.Parallel()
-		key := apitest.IssueOfProject(t, handler, "RESRL", "merged head", apitest.CiCheckBlock("c1", apitest.CiCheckKept)+"\n"+
-			apitest.CiCheckBlock("c2", `negative_control="`+apitest.CiCheckNegativeControl+`" ci_check="lint"`))
-		head := fmt.Sprintf("%040x", 4)
-		apitest.WriteHead(t, database, "acme/widgets", 104, head, "merged", key)
-		fake.Set(head, pass(), apitest.CompletedRun(52, "lint", "success"), apitest.CompletedRun(53, "lint", "success"))
-
-		read := apitest.ReadResults(t, handler, key)
-		assertDerived(t, apitest.CheckOf(t, read, "c1"), 41, apitest.CiCheckRun, "success", model.CIStatePass, head)
-		assertReadFailed(t, apitest.CheckOf(t, read, "c2"), "lint", "52", "53",
-			fmt.Sprintf("holds no record of acme/widgets #104 at %s", head))
 	})
 }
 
@@ -366,96 +253,5 @@ func TestTheResultsReadAndTheSettlerGiveOneAnswer(t *testing.T) {
 					PullRequests: []checkkit.CheckStatePullRequestForTest{*checkkit.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: number})}, CiMap: ciMap}))
 			requireOneAnswer(t, row, check, answers, err)
 		})
-	}
-}
-
-// TestTheResultsReadAndTheSettlerGiveOneAnswerInLegacyMode: the results read, which lists each
-// head's check runs from GitHub and reads the facts of their suites from the listener's record,
-// and the settler, which reads the runs and the facts from that record (checkStatesListenerCIAt),
-// answer alike at the captured cases of TestTheResultsReadAndTheSettlerGiveOneAnswer, where the
-// record holds the runs GitHub lists with the facts their workflow_run deliveries gave: the
-// check's state, its case and the result its runs derive, each the case's own. A head whose record
-// holds the runs and no workflow run of their suites reads unread for read_failed in both.
-func TestTheResultsReadAndTheSettlerGiveOneAnswerInLegacyMode(t *testing.T) {
-	t.Parallel()
-	github := newLegacyEachHeadGitHub()
-	handler, database, _ := resultsLegacyOfHeads(t, map[string]bool{"acme/widgets": true, "acme/entries": true}, github)
-	writer := github.record.Writer()
-	testserver.IssueInRepository(t, handler, "RESOA", "acme/widgets", "One answer")
-	testserver.IssueInRepository(t, handler, "RESOE", "acme/entries", "One answer under workflows entries")
-	storeOneAnswerMap(t, database)
-	for index, row := range ciOneAnswerRows(t) {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			project := "RESOA"
-			if row.repo == "acme/entries" {
-				project = "RESOE"
-			}
-			key := apitest.IssueOfProject(t, handler, project, row.name, apitest.CiCheckBlock("c1", `negative_control="`+apitest.CiCheckNegativeControl+`" ci_check="`+row.job+`"`))
-			head, number := fmt.Sprintf("%040x", index+1), 100+index
-			apitest.WriteHead(t, database, row.repo, number, head, "open", key)
-			github.Set(row.repo, head, row.runs...)
-			if _, err := writer.RecordRuns(testnats.Context(t), apitest.ListenerCIObservations(row.repo, number, head, row.runs)); err != nil {
-				t.Fatalf("record %s#%d's check runs: %v", row.repo, number, err)
-			}
-			if !row.alone {
-				apitest.DeliverListenerCISuites(t, github.record, row.repo, number, head, row.runs, row.workflows...)
-			}
-
-			check := apitest.CheckOf(t, apitest.ReadResults(t, handler, key), "c1")
-			block, ciMap := ciSettlerBlockOf(t, database, row.repo, check)
-			answers, _, err := apidelivery.CheckStatesListenerCIAtForTest(t.Context(), github.record.Reader, *checkkit.NewCheckStateHeadForTest(checkkit.CheckStateHeadFieldsForTest{Repo: row.repo, Sha: head,
-				Checks: []displaymodel.CheckBlock{block}, PullRequests: []checkkit.CheckStatePullRequestForTest{*checkkit.NewCheckStatePullRequestForTest(core.CheckStatePullRequestFieldsForTest{Number: number})}, CiMap: ciMap}))
-			requireOneAnswer(t, row, check, answers, err)
-		})
-	}
-}
-
-// The listener holds a check run whose name passes the envelope's bound under the name's key
-// (contracts.CheckNameKey), and the settler's and the gate's selection (ciSelectRecorded) find it
-// by the whole name, asked as a check's own name and through the map alike.
-func TestALongCheckRunNameIsReadUnderItsRecordKey(t *testing.T) {
-	t.Parallel()
-	long := strings.Repeat("l", 3000)
-	started := time.Date(2026, 12, 20, 9, 0, 0, 0, time.UTC)
-	recorded := checkkit.CiRecordedHeadForTest{Found: true, RunsWhole: true,
-		Runs: []cichecks.Run{{ID: 41, Name: contracts.CheckNameKey(long), AppID: cichecks.GitHubActionsAppID, SuiteID: 7,
-			Status: "completed", Conclusion: "success", StartedAt: started, CompletedAt: started.Add(time.Minute)}},
-		Suites: map[int64]cichecks.Suite{7: {State: cichecks.SuiteKnown, Path: ".github/workflows/ci.yaml", Event: "pull_request",
-			WorkflowRunID: 70, Attempts: []cichecks.Attempt{{Number: 1, StartedAt: started}}}},
-	}
-	head := delivery.NewestHead{Repo: "acme/widgets", Number: 7, HeadSHA: strings.Repeat("a", 40)}
-	for _, row := range []struct {
-		name  string
-		ciMap cichecks.Map
-		asked string
-	}{
-		{"asked by its whole name", cichecks.Map{}, long},
-		{"asked through the map", cichecks.Map{Checks: map[string][]string{"short / test": {long}}}, "short / test"},
-	} {
-		answers, byID := checkkit.CiSelectRecordedForTest(recorded, row.ciMap, []string{row.asked}, true, head)
-		answer := answers[row.asked]
-		if answer.Case != "" || answer.Conclusion != "success" || len(answer.Runs) != 1 || answer.Runs[0].ID != 41 || byID[41] == nil {
-			t.Errorf("%s: the selection answered case %q, conclusion %q, runs %v, want run 41's success", row.name, answer.Case, answer.Conclusion, answer.Runs)
-		}
-	}
-}
-
-// The issue's pull requests at a head keep each open row, one for each row repository and number,
-// whichever order the rows come in: a parent's pull request that the read learned through a fork
-// (PullRepo) and the fork's own pull request of the same number at one commit are two rows, so the
-// open one stays open at the head, with its own row repository.
-func TestThePullRequestsAtAHeadKeepTheOpenRowOfANumberTwoRepositoriesShare(t *testing.T) {
-	t.Parallel()
-	sha := strings.Repeat("c", 40)
-	head := delivery.NewestHead{Repo: "acme/widgets", Number: 7, HeadSHA: sha}
-	parent := delivery.AttributedHead{Repo: "acme/widgets", PullRepo: "acme/upstream", Number: 7, HeadSHA: sha}
-	fork := delivery.AttributedHead{Repo: "acme/widgets", Number: 7, HeadSHA: sha, Open: true}
-	for _, rows := range [][]delivery.AttributedHead{{parent, fork}, {fork, parent}} {
-		pulls := checkkit.CiPullsAtForTest(head, rows)
-		if !slices.Equal(checkkit.CiPullsNumbersForTest(&pulls), []int{7}) || len(checkkit.CiPullsOpenForTest(&pulls)) != 1 || checkkit.CiPullsOpenForTest(&pulls)[0].RowRepo() != "acme/widgets" {
-			t.Fatalf("the pull requests at the head of rows %s then %s are numbers %v and open %+v; want #7 open on acme/widgets's row",
-				rows[0].RowRepo(), rows[1].RowRepo(), checkkit.CiPullsNumbersForTest(&pulls), checkkit.CiPullsOpenForTest(&pulls))
-		}
 	}
 }

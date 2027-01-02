@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiDelivery "github.com/sjawhar/envoy/internal/dispatch/api/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/cievents/cieventstest"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
@@ -26,14 +27,17 @@ import (
 	"github.com/sjawhar/envoy/roundtrip"
 )
 
-func TestMergedReviewSettlesFromRollupAfterRulesetEdit(t *testing.T) {
+// TestAReviewOfAMergedPullRequestSettlesFromTheCIRecordAlone: a review that waits for a required
+// check at the merge ends once Dispatch's record holds the end of that check. The stored readiness
+// of GitHub holds no head_checks, and the readiness sweep asks GitHub nothing about the merged pull.
+func TestAReviewOfAMergedPullRequestSettlesFromTheCIRecordAlone(t *testing.T) {
 	t.Parallel()
-	t.Run("reviewer", func(t *testing.T) { testMergedReviewSettlesFromRollup(t, "") })
-	t.Run("recorded implementation attester with its own pull", func(t *testing.T) { testMergedReviewSettlesFromRollup(t, "review") })
-	t.Run("attester with recorded implementation role", func(t *testing.T) { testMergedReviewSettlesFromRollup(t, "implementation") })
+	t.Run("reviewer", func(t *testing.T) { testMergedReviewSettlesFromTheCIRecord(t, "") })
+	t.Run("recorded implementation attester with its own pull", func(t *testing.T) { testMergedReviewSettlesFromTheCIRecord(t, "review") })
+	t.Run("attester with recorded implementation role", func(t *testing.T) { testMergedReviewSettlesFromTheCIRecord(t, "implementation") })
 }
 
-func testMergedReviewSettlesFromRollup(t *testing.T, roleType string) {
+func testMergedReviewSettlesFromTheCIRecord(t *testing.T, roleType string) {
 	ownPull := roleType != ""
 	r := newJoinedInputRig(t)
 	ctx := t.Context()
@@ -55,17 +59,18 @@ func testMergedReviewSettlesFromRollup(t *testing.T, roleType string) {
 	apitest.SeedExec(t, r.Database, "record the protected base as current", `
 		insert into workflow_task_readiness_base_tips (repo, base_ref, sha, observed_at) values ($1, 'main', $2, now())
 		on conflict (repo, base_ref) do update set sha = excluded.sha, observed_at = excluded.observed_at`, repo, r.base)
-	apitest.SeedExec(t, r.Database, "observe the required check while it is still running", `
+	apitest.SeedExec(t, r.Database, "observe effective policy at the pull's current head", `
 		insert into pull_request_window_facts (repo, number, head_sha, github_readiness)
 		values ($1, $2, $3, jsonb_build_object('head', $3::text, 'base_ref', 'main', 'base', $4::text,
 		    'conflict', 'MERGEABLE', 'review', 'NONE', 'open_review_requests', 0, 'read_at', clock_timestamp(),
 		    'repository_id', $5::bigint, 'pull_id', $6::bigint,
 		    'rules', jsonb_build_object('ref', 'main', 'required', '["ci-ok"]'::jsonb, 'checks', jsonb_build_object('read', true),
-		        'reviews', jsonb_build_object('approvals', 0), 'read_at', clock_timestamp()),
-		    'head_checks', jsonb_build_object('commit', $3::text, 'contexts',
-		        '[{"name":"ci-ok","run":9511,"app":42,"state":"IN_PROGRESS"}]'::jsonb)))
+		        'reviews', jsonb_build_object('approvals', 0), 'read_at', clock_timestamp())))
 		on conflict (repo, number) do update set github_readiness = excluded.github_readiness`,
 		repo, number, head, r.base, mergewindowtest.RepositoryID, mergewindowtest.PullRequestID(number))
+	ci := cieventstest.New(t, r.Database.Pool)
+	required := cieventstest.Run{Repo: repo, SHA: head, Name: "ci-ok", ID: 9511, SuiteID: 9510, AppID: 42, Status: "in_progress"}
+	ci.Runs(required)
 
 	var review report.Receipt
 	if ownPull {
@@ -135,7 +140,6 @@ func testMergedReviewSettlesFromRollup(t *testing.T, roleType string) {
 		update merge_window_readiness_policy_fences set recorded_at = recorded_at - interval '1 hour'
 		where repo = $1 and ruleset_id = $2`, repo, mergewindow.RulesetWakeFenceID)
 
-	rollupReads := 0
 	client := r.h.GitHubClient(githubapp.WithHTTPClient(&http.Client{Transport: roundtrip.Func(func(req *http.Request) (*http.Response, error) {
 		if !strings.HasSuffix(req.URL.Path, "/graphql") {
 			return http.DefaultTransport.RoundTrip(req)
@@ -152,14 +156,6 @@ func testMergedReviewSettlesFromRollup(t *testing.T, roleType string) {
 		case strings.Contains(body.Query, "mergeQueue{"):
 			repository["defaultBranchRef"] = map[string]any{"name": "main", "target": map[string]any{"oid": merge}}
 			repository["mergeQueue"] = nil
-		case strings.Contains(body.Query, "readinessHead:statusCheckRollup"):
-			rollupReads++
-			repository["p0"] = map[string]any{"number": number, "state": "MERGED", "headRefOid": head, "baseRefName": "main",
-				"fullDatabaseId": mergewindowtest.PullRequestID(number), "repository": map[string]any{"fullDatabaseId": mergewindowtest.RepositoryID},
-				"readinessHead": map[string]any{"commit": map[string]any{"oid": head}, "contexts": map[string]any{
-					"totalCount": 1, "pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{map[string]any{
-						"__typename": "CheckRun", "id": "run", "databaseId": 9511, "name": "ci-ok", "status": "COMPLETED", "conclusion": "SUCCESS",
-						"checkSuite": map[string]any{"app": map[string]any{"databaseId": 42}}}}}}}
 		default:
 			t.Errorf("unexpected GitHub query: %s", body.Query)
 		}
@@ -171,14 +167,11 @@ func testMergedReviewSettlesFromRollup(t *testing.T, roleType string) {
 	})}))
 	window := delivery.NewWindowReconcile(r.Database.Pool, client, r.h.CI, []string{repo}, nil).WithGitHubReadiness([]string{repo})
 	if err := window.SweepGitHubReadinessForTest(ctx); err != nil {
-		t.Fatalf("sweep GitHub readiness after the check ends: %v", err)
+		t.Fatalf("sweep GitHub readiness after the merge: %v", err)
 	}
-	if rollupReads != 1 {
-		t.Errorf("merged-head completion rollup reads=%d, want 1", rollupReads)
-	}
-	if evidence, err := core.ReadReviewCIEvidence(ctx, r.Database.Pool, repo, head); err != nil || evidence.Known {
-		t.Fatalf("the check must end only in GitHub's rollup, local evidence=%+v, %v", evidence, err)
-	}
+	assertDecision("after the sweep, check running", report.TaskWaiting)
+	required.Status, required.Conclusion = "completed", "success"
+	ci.Runs(required)
 	settler := apiDelivery.NewCheckStatesSettlerForTest(r.deps, nil, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
 	for range 5 {
 		more, err := apiDelivery.CheckStatesSettlerSettleRoundForTest(settler, ctx, r.Issue.Key)
@@ -186,7 +179,7 @@ func testMergedReviewSettlesFromRollup(t *testing.T, roleType string) {
 			t.Fatal(err)
 		}
 		if !more {
-			assertDecision("after the rollup reports completion", report.TaskPass)
+			assertDecision("after the record holds the end of the check", report.TaskPass)
 			if ownPull && !t.Failed() {
 				r.writeFact(t, inputPull, "checked-input", head, "closed", "")
 				w, err := workflowstore.ReadTaskWorkflow(ctx, r.Database.Pool, r.Issue.Key)

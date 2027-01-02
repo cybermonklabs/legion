@@ -6,9 +6,7 @@ import (
 	"context"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -71,8 +69,6 @@ const CiCaseReadFailedForTest = CiCaseReadFailed
 
 const CiCaseRecordUndecidedForTest = ciCaseRecordUndecided
 
-const CiCaseUnreadableForTest = ciCaseUnreadable
-
 func CiGateCiOKAbsentForTest(v *CiGate) map[string]bool { return v.CiOKAbsent }
 
 type CiGateForTest = CiGate
@@ -89,29 +85,11 @@ const CiNeverSupersededForTest = CiNeverSuperseded
 
 const CiObservedOutputRunesForTest = CiObservedOutputRunes
 
-var CiPullsAtForTest = ciPullsAt
-
-func CiPullsNumbersForTest(v *ciPulls) []int { return v.numbers }
-
-func CiPullsOpenForTest(v *ciPulls) []delivery.AttributedHead { return v.open }
-
-const CiReadDeadlineForTest = CiReadDeadline
-
-type CiRecordReadForTest = ciRecordRead
-
-type CiRecordedHeadForTest = ciRecordedHead
-
-var CiRecordedHeadOfForTest = CiRecordedHeadOf
-
-var CiRecordedSelectionInputForTest = CiRecordedSelectionInput
-
 const CiResultActorKindForTest = ciResultActorKind
 
 const CiRunCompletedForTest = CiRunCompleted
 
 var CiSelectForTest = CiSelect
-
-var CiSelectRecordedForTest = CiSelectRecorded
 
 const CiSupersededPassForTest = ciSupersededPass
 
@@ -164,10 +142,6 @@ func NewCiHeadKeyForTest(f core.CiHeadKeyFieldsForTest) *CiHeadKey {
 	return &CiHeadKey{commit: f.Commit, repo: f.Repo}
 }
 
-func NewCiRecordReadForTest(f core.CiRecordReadFieldsForTest) *ciRecordRead {
-	return &ciRecordRead{Held: f.Held, Number: f.Number, State: f.State}
-}
-
 func NewComparisonForTest(f ComparisonFieldsForTest) *comparison {
 	return &comparison{bases: f.Bases, ci: f.Ci, subjects: f.Subjects}
 }
@@ -197,8 +171,6 @@ const PassStandsReasonRecordUndecidedForTest = PassStandsReasonRecordUndecided
 const CommitPullReadConcurrencyForTest = commitPullReadConcurrency
 
 var SubjectStateForTest = SubjectState
-
-var VerifiedCIRecordForTest = verifiedCIRecord
 
 func PreparedCloseChecksForTest(ctx context.Context, q core.Queryer, artifactID, markdown string, version int) ([]displaymodel.CheckBlock, error) {
 	return ProjectedCheckBlocks(ctx, q, &IssueStateVerification{Artifact: artifactID, Markdown: markdown, Version: version}, nil)

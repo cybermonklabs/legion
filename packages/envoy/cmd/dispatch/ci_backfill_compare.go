@@ -228,7 +228,7 @@ func (r *ciCompareRun) compare(ctx context.Context, heads []compareHead) ([]comp
 				if err != nil {
 					return nil, fmt.Errorf("read the record of %s: %w", c.head, err)
 				}
-				c.differences, c.running, c.byHand = compareRecord(answer, record, events)
+				c.differences, c.running, c.byHand = compareRecord(answer, record.AsServed(), events)
 			}
 		}
 	}

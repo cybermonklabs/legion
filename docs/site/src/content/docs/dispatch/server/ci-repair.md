@@ -376,6 +376,7 @@ A status query GitHub answers with its data while asking for a wait before the n
 
 A rollback to a release without `ci_repair_looks` runs `envoy-dispatch ci-lane legacy` first if the lane serves.
 That release searches the whole view, and on a full record the search ends at its limit, so nothing would complete the record that Dispatch still answers from.
+A release that decides by its own CI record alone reads every check that CI proves as unread after `ci-lane legacy`, so go back to a release that still has the listener's record as its second reader ([The way back](/legion/dispatch/server/ci-lane/#the-way-back)).
 
 A rollback of Dispatch to a release without `ci_repair_outbox` runs the down files of three migrations, in this order, once no process of the newer release serves:
 

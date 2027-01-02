@@ -14,15 +14,10 @@ import (
 
 const ServingChannel = "dispatch_ci_serving"
 
-// ServingSelect ends a statement that reads the operator's selection (Serving) as its last value:
-// `select ` + ServingSelect reads it alone, and a statement that reads other values in the same
-// round trip names them first.
-const ServingSelect = `serving from ci_lane_serving`
-
 // Serving reads the operator's selection for the current activation, not the intake's readiness.
 func Serving(ctx context.Context, q store.Queryer) (bool, error) {
 	var serving bool
-	err := q.QueryRow(ctx, `select `+ServingSelect).Scan(&serving)
+	err := q.QueryRow(ctx, `select serving from ci_lane_serving`).Scan(&serving)
 	return serving, err
 }
 
@@ -39,9 +34,14 @@ func RecordFullBackfill(ctx context.Context, q execer, generation int64, durable
 
 var ErrServingRefused = errors.New("CI serving mode refused")
 
-// SetServing selects event evidence after a full backfill, or returns to legacy without stopping
-// the CI intake. A concurrent activation cannot inherit a previous generation's selection.
-func SetServing(ctx context.Context, pool *store.Pool, generation int64, event bool, wakes ...string) error {
+// SetServing records on activation generation, once its full backfill is recorded, that its evidence
+// serves, or, with serve false, that the latest control's does not, without stopping the CI intake.
+// While no evidence serves, the record reads no head whole (GapLaneNotServing). A concurrent
+// activation cannot inherit a previous generation's selection. With serve false it also marks
+// unread each row of pull_request_window_checks, where the database still holds that table: an
+// older server reads it, this release does not write it, and a check that failed since must not
+// count there as passed.
+func SetServing(ctx context.Context, pool *store.Pool, generation int64, serve bool, wakes ...string) error {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return err
@@ -61,7 +61,7 @@ func SetServing(ctx context.Context, pool *store.Pool, generation int64, event b
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 		return err
 	}
-	if event {
+	if serve {
 		switch {
 		case op != contracts.LaneActivate || current != generation:
 			return fmt.Errorf("%w: generation %d is not the current activation", ErrServingRefused, generation)
@@ -69,8 +69,8 @@ func SetServing(ctx context.Context, pool *store.Pool, generation int64, event b
 			return fmt.Errorf("%w: activation %d has no completed full backfill", ErrServingRefused, generation)
 		}
 	}
-	if serving != event {
-		if _, err := tx.Exec(ctx, `update ci_lane_controls set serving = $2 where generation = $1`, current, event); err != nil {
+	if serving != serve {
+		if _, err := tx.Exec(ctx, `update ci_lane_controls set serving = $2 where generation = $1`, current, serve); err != nil {
 			return err
 		}
 		if err := MarkOpenHeadsOwed(ctx, tx); err != nil {
@@ -78,6 +78,17 @@ func SetServing(ctx context.Context, pool *store.Pool, generation int64, event b
 		}
 		if _, err := tx.Exec(ctx, `select pg_notify(channel, '') from unnest($1::text[]) channel`, append(wakes, ServingChannel)); err != nil {
 			return err
+		}
+	}
+	if !serve {
+		var held bool
+		if err := tx.QueryRow(ctx, `select to_regclass('pull_request_window_checks') is not null`).Scan(&held); err != nil {
+			return err
+		}
+		if held {
+			if _, err := tx.Exec(ctx, `update pull_request_window_checks set unread = true where not unread`); err != nil {
+				return err
+			}
 		}
 	}
 	return tx.Commit(ctx)

@@ -454,6 +454,38 @@ func TestTheSettlersReaderAnswersTheFirstAndTheLastExpiryOfAHeadsRecords(t *test
 	}
 }
 
+// A record put the bucket's MaxAge ago is gone for the settler's reader while the server still holds
+// it: the reader folds only the younger record beside it, and answers no record where it was the
+// head's only one.
+func TestTheSettlersReaderLeavesOutARecordPastItsMaxAge(t *testing.T) {
+	t.Parallel()
+	r := newReaderRig(t)
+	fake := clocktest.New(time.Now())
+	settler := r.reader(cistore.WithSettlerLookup(), cistore.WithReaderClock(clocktest.WithNow(clocktest.TimeoutsAtGiveUp(t, clock.Real()), fake.Now)))
+	older, newer := readerHead{"acme", "widgets", "94"}, readerHead{"Acme", "Widgets", "94"}
+	r.webhook(older.run("build", 7, "completed", "success", "2026-12-01T09:00:00Z"))
+	_, olderPut := r.stored(older)
+	r.webhook(newer.run("lint", 9, "completed", "success", "2026-12-01T09:01:00Z"))
+	_, newerPut := r.stored(newer)
+	for _, row := range []struct {
+		name        string
+		now         time.Time
+		held        bool
+		build, lint string
+	}{
+		{"a nanosecond short of the older record's MaxAge", olderPut.Add(time.Hour - time.Nanosecond), true, "run 7 completed/success", "run 9 completed/success"},
+		{"at the older record's MaxAge", olderPut.Add(time.Hour), true, "no run of build", "run 9 completed/success"},
+		{"at the younger record's MaxAge", newerPut.Add(time.Hour), false, "no run of build", "no run of lint"},
+	} {
+		fake.Set(row.now)
+		st, held, err := r.head(settler, "acme", "widgets", older)
+		if err != nil || held != row.held || runOf(st, "build") != row.build || runOf(st, "lint") != row.lint {
+			t.Fatalf("%s the settler's reader answered held %t (%v), %s and %s; want held %t, %s and %s",
+				row.name, held, err, runOf(st, "build"), runOf(st, "lint"), row.held, row.build, row.lint)
+		}
+	}
+}
+
 func TestTheFoldKeepsTheAppIDOfTwoCopiesOfARunInEitherOrder(t *testing.T) {
 	t.Parallel()
 	sha := strings.Repeat("a", 40)

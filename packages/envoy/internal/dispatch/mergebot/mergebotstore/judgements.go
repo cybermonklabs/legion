@@ -11,6 +11,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
 )
 
 func (s *Store) LatestJudgement(ctx context.Context, repo string) (int64, error) {
@@ -43,6 +44,7 @@ func (s *Store) LandingObservations(ctx context.Context, repo string, numbers []
 	}
 	defer rows.Close()
 	out := make(map[int]mergebot.LandingObservation, len(numbers))
+	var observations []*mergewindow.GitHubReadiness
 	for rows.Next() {
 		var number int
 		var o mergebot.LandingObservation
@@ -50,8 +52,12 @@ func (s *Store) LandingObservations(ctx context.Context, repo string, numbers []
 			return nil, err
 		}
 		out[number] = o
+		observations = append(observations, o.GitHub)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return out, delivery.ReadRequiredChecks(ctx, s.pool, repo, observations)
 }
 
 // CIRecordRevisions is, by head, a digest of what the issue gate can read of Dispatch's CI record

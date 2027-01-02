@@ -115,7 +115,7 @@ func TestTheOrdinaryCensusFitsItsBudget(t *testing.T) {
 }
 
 // TestGitHubReadinessCensusFitsItsBudget paces the readiness census, confirms
-// all subjects are covered and checks which candidates require full rollups.
+// all subjects are covered and checks which candidates it reads one by one.
 func TestGitHubReadinessCensusFitsItsBudget(t *testing.T) {
 	t.Parallel()
 	const pulls, candidates = 1100, 578
@@ -125,9 +125,7 @@ func TestGitHubReadinessCensusFitsItsBudget(t *testing.T) {
 	clock := censusPacingClock{clocktest.New(windowTestStart)}
 	r, fake := newReadinessTestReconcileWithClock(t, clock)
 	fake.pulls = make([]map[string]any, 0, pulls)
-	fake.readinessPages = map[string]map[string]any{}
 	bases := make([]string, 0, pulls)
-	longRollups := 0
 	for n := 1; n <= pulls; n++ {
 		branch, base := "main", "base"
 		switch {
@@ -144,7 +142,7 @@ func TestGitHubReadinessCensusFitsItsBudget(t *testing.T) {
 		head := fmt.Sprintf("head-%d", n)
 		p["baseRef"] = map[string]any{"target": map[string]any{"oid": base}}
 		p["reviewDecision"], p["mergeable"] = "APPROVED", "MERGEABLE"
-		p["potentialMergeCommit"] = map[string]any{"oid": fmt.Sprintf("merge-%d", n), "statusCheckRollup": nil,
+		p["potentialMergeCommit"] = map[string]any{"oid": fmt.Sprintf("merge-%d", n),
 			"parents": map[string]any{"nodes": []any{map[string]any{"oid": base}, map[string]any{"oid": head}}}}
 		if n < candidateRefs && n%4 == 0 {
 			p["stack"] = map[string]any{"number": n, "baseRefName": "main"}
@@ -152,40 +150,7 @@ func TestGitHubReadinessCensusFitsItsBudget(t *testing.T) {
 		if n > candidates {
 			p["reviewDecision"] = "REVIEW_REQUIRED"
 		}
-		checks := 1
-		if n%11 == 0 {
-			checks = 101
-			longRollups++
-			if n%77 == 0 {
-				checks = 201
-			}
-			if n == 11 {
-				checks = 326
-			}
-		}
-		for start := 0; start < checks; start += 100 {
-			end := min(start+100, checks)
-			nodes := make([]any, 0, end-start)
-			for pos := start; pos < end; pos++ {
-				name := "optional"
-				if pos == 0 {
-					name = "ci-ok"
-				}
-				nodes = append(nodes, map[string]any{"id": fmt.Sprintf("%d:%d", n, pos), "__typename": "CheckRun",
-					"databaseId": n*1000 + pos, "name": name, "status": "COMPLETED", "conclusion": "SUCCESS"})
-			}
-			page := map[string]any{"commit": map[string]any{"oid": head}, "contexts": map[string]any{
-				"totalCount": checks, "pageInfo": map[string]any{"hasNextPage": end < checks, "endCursor": fmt.Sprint(end)}, "nodes": nodes}}
-			if start == 0 {
-				p["statusCheckRollup"] = page
-			} else if n <= candidates {
-				fake.readinessPages[head+":"+fmt.Sprint(start)] = page
-			}
-		}
 		fake.pulls = append(fake.pulls, p)
-	}
-	if longRollups != 100 {
-		t.Fatalf("fixture has %d long rollups, want 100 of %d", longRollups, pulls)
 	}
 	seedCensusHeads(t, r, repo, bases)
 	seedWindowRepository(t, ctx, r.pool)
@@ -197,19 +162,14 @@ func TestGitHubReadinessCensusFitsItsBudget(t *testing.T) {
 		select repo, number, 'alice', number, 'APPROVED', head_sha, $2, true from pull_request_heads where repo = $1`, repo, windowTestStart); err != nil {
 		t.Fatal(err)
 	}
-	var rollupReads atomic.Int32
+	var candidateReads atomic.Int32
 	fake.readinessQueryTime = func(_, query string) {
 		switch {
-		case strings.Contains(query, "pullRequests(states:OPEN") && strings.Contains(query, "latestOpinionatedReviews") && !strings.Contains(query, "statusCheckRollup"):
+		case strings.Contains(query, "pullRequests(states:OPEN") && strings.Contains(query, "latestOpinionatedReviews"):
 			clock.Advance(5700 * time.Millisecond)
-		case strings.Contains(query, "object(oid:"):
-			clock.Advance(190 * time.Millisecond)
-		case strings.Contains(query, "statusCheckRollup"):
+		case strings.Contains(query, "pullRequest(number:"):
 			n := strings.Count(query, "pullRequest(number:")
-			if n == 0 {
-				n = 20
-			}
-			rollupReads.Add(int32(n))
+			candidateReads.Add(int32(n))
 			clock.Advance(time.Duration(n) * 110 * time.Millisecond)
 		case strings.Contains(query, "pullRequests(states:OPEN") && strings.Contains(query, "potentialMergeCommit"):
 			clock.Advance(2450 * time.Millisecond)
@@ -251,12 +211,12 @@ func TestGitHubReadinessCensusFitsItsBudget(t *testing.T) {
 		t.Errorf("sweep read rules %d times, %d on refs used only by rejected subjects; want one read of main",
 			totalReads, unnecessary)
 	}
-	expanded := int(rollupReads.Load())
+	expanded := int(candidateReads.Load())
 	wantExpanded := candidates - (candidateRefs - 1) + (candidateRefs-1)/4
 	if expanded != wantExpanded {
-		t.Errorf("sweep expanded %d rollups, want %d candidates whose trunk is main", expanded, wantExpanded)
+		t.Errorf("sweep read %d pull requests one by one, want the %d candidates whose trunk is main", expanded, wantExpanded)
 	}
-	t.Logf("readiness census of %d subjects (%d plausible before checking the trunk), %d expanded candidates and %d rules lookups took %v with pacing",
+	t.Logf("readiness census of %d subjects (%d plausible before checking the trunk), %d candidates read one by one and %d rules lookups took %v with pacing",
 		pulls, candidates, expanded, totalReads, elapsed)
 	var count int
 	if err := r.pool.QueryRow(ctx, `select count(*) from pull_request_window_facts
@@ -472,9 +432,10 @@ func TestGitHubReadinessCensusReadsNonTrunkRulesOnlyForExactTaskHead(t *testing.
 	exact["baseRefName"] = branch
 	moved := windowTestPull(8, branch)
 	moved["headRefOid"] = "new-head-8"
-	moved["reviewDecision"], moved["mergeable"], moved["readinessHead"] = "APPROVED", "UNKNOWN", nil
+	moved["reviewDecision"], moved["mergeable"] = "APPROVED", "UNKNOWN"
 	moved["baseRef"] = map[string]any{"target": map[string]any{"oid": "base"}}
 	fake.pulls = []map[string]any{exact, moved}
+	recordReadinessChecks(t, r.pool, readinessRun("head-7", "ci-ok", 1, "success"))
 	fake.readinessRuleTime = func(ref string) {
 		if ref != branch {
 			t.Errorf("the census read rules on %q, want %q", ref, branch)
@@ -514,7 +475,7 @@ func TestGitHubReadinessDoesNotExpandTheOtherRepositoryCensus(t *testing.T) {
 		}
 		ordinaryLists.Add(1)
 		if !strings.Contains(query, "first:100") || strings.Contains(query, "latestOpinionatedReviews") ||
-			strings.Contains(query, "statusCheckRollup") || strings.Contains(query, "potentialMergeCommit") {
+			strings.Contains(query, "potentialMergeCommit") {
 			t.Errorf("the repository outside readiness scope received an expanded census: %s", query)
 		}
 	}

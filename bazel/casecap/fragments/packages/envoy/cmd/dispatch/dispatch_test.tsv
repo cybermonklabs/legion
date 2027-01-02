@@ -379,7 +379,5 @@
 ["TestTwoProcessesStartingAtOnceWithDifferentEmbeddersAgreeOnOneAndKeepItsVectors"]	120
 ["TestUnfinishedBootRepairRetriesWithCappedExponentialBackoff"]	120
 ["TestVersionsSubcommandExitCodes"]	120
-["TestWindowJournalKeepsCompletionTimePastReconcileReadDeadline"]	120
 ["TestWindowWithNoRepositoryPostsNothing"]	120
-["TestWiredCIRecordReadersSeparateTheSettlersLookupFromMergeWindow"]	120
 ["TestWriteRebuildRefsReport"]	120

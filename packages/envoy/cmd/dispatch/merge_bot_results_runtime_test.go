@@ -15,45 +15,34 @@ import (
 	"testing"
 	"time"
 
-	natsgo "github.com/nats-io/nats.go"
-
-	"github.com/sjawhar/envoy/cievidence"
-	"github.com/sjawhar/envoy/cirecord"
-	"github.com/sjawhar/envoy/dispatchlog"
 	"github.com/sjawhar/envoy/internal/dispatch/cievents"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const (
-	gateIssue         = 1
-	gateBranchIssue   = 2
-	gateLowerIssue    = 3
-	gateOldNameIssue  = 4
-	gateOtherAppIssue = 5
+	gateIssue        = 1
+	gateBranchIssue  = 2
+	gateLowerIssue   = 3
+	gateOldNameIssue = 4
 )
 
 const (
-	gateOtherApp       = 1
-	gateCIApp          = 2
-	gateGap            = 3
-	gateOverflow       = 4
-	gateNoRow          = 4
-	gateBranchGap      = 5
-	gateBranchOverflow = 6
-	gateBranchNoRow    = 6
-	gateOldName        = 11
-	gateLaterAttempt   = 12
+	gateOtherApp     = 1
+	gateCIApp        = 2
+	gateGap          = 3
+	gateNoRow        = 4
+	gateBranchGap    = 5
+	gateBranchNoRow  = 6
+	gateOldName      = 11
+	gateLaterAttempt = 12
 )
 
-var gateLowerOf = map[int]int{gateGap: 7, gateOverflow: 8, gateBranchGap: 9, gateBranchOverflow: 10}
+var gateLowerOf = map[int]int{gateGap: 7, gateNoRow: 8, gateBranchGap: 9, gateBranchNoRow: 10}
 
 const runtimeOtherApp = 57789
 
@@ -67,11 +56,9 @@ const (
 		"The Go checks pass at the head.\n:::\n"
 	gateOldNameVerification = ":::check{#o1 when=\"before_merge\" negative_control=\"A head whose unit tests fail.\" ci_check=\"" + gateOldJob + "\"}\n" +
 		"The unit tests pass at the head.\n:::\n"
-	gateOldNameBranchVerification = ":::check{#o1 when=\"before_merge\" negative_control=\"A head whose unit tests fail.\" ci_check=\"" + gateOldJob + "\" branches=\"feature-11\"}\n" +
-		"The unit tests pass at the head.\n:::\n"
 )
 
-var gateBranchVerification = gateBranchCheck(gateBranchGap) + "\n" + gateBranchCheck(gateBranchOverflow)
+var gateBranchVerification = gateBranchCheck(gateBranchGap) + "\n" + gateBranchCheck(gateBranchNoRow)
 
 const runtimeResultsVerification = ":::check{#c1 when=\"before_merge\" negative_control=\"A head whose lint fails.\" ci_check=\"lint\"}\n" +
 	"The lint passes at the head.\n:::\n\n" +
@@ -83,30 +70,9 @@ func gateBranchCheck(number int) string {
 		"The Go checks pass at the head of feature-%d.\n:::\n", number, number, number, number)
 }
 
-const (
-	runtimeGateCountLine         = "dispatch: merge gate: read the listener's CI record at a head"
-	runtimeListenerUndecidedLine = "dispatch: merge gate: the listener's CI record cannot decide a check"
-)
-
 const runtimeUndecidedLine = "dispatch: merge gate: Dispatch's CI record cannot decide a check"
 
 const runtimeResultsSteps = 10
-
-const runtimeQuietCounts = 100
-
-func runtimeResultsStepsAfterFirstGroup(output, head string) int {
-	_, after, found := strings.Cut(output, "dispatch: merge bot: recorded the group it would build")
-	if !found {
-		return 0
-	}
-	reads := 0
-	for _, line := range groupCancelLines(after, runtimeGateCountLine) {
-		if line["head"] == head {
-			reads++
-		}
-	}
-	return reads
-}
 
 // TestMergeBotResultsReadsRuntime runs Dispatch whole against a GitHub stand-in and reads the merge
 // bot's last group and the merge gate's reads of Dispatch's CI record, from the listener's record
@@ -120,405 +86,7 @@ func runtimeResultsStepsAfterFirstGroup(output, head string) int {
 // changed record leaves the warmed answer unjudged.
 func TestMergeBotResultsReadsRuntime(t *testing.T) {
 	t.Parallel()
-	t.Run("records", runtimeResultsReads)
-	t.Run("warm-record", runtimeResultsWarmRecord)
 	t.Run("event", runtimeResultsEventReads)
-}
-
-func runtimeResultsReads(t *testing.T) {
-	t.Parallel()
-	requireResultsRuntime(t, "results", "records")
-	passed := func(name string) []runtimeCIRun { return []runtimeCIRun{{Name: name, Conclusion: "success"}} }
-	noWorkflowRun := []runtimeCIRun{{Name: "go-checks", Conclusion: "success", NoWorkflowRun: true}}
-	scenario := runtimeScenario{Name: "results-gate", Pulls: 12, CreateStaged: true,
-		Issues: map[int]int{gateOtherApp: gateOtherAppIssue, gateCIApp: gateIssue, gateGap: gateIssue, gateOverflow: gateIssue, gateLaterAttempt: gateIssue,
-			gateBranchGap: gateBranchIssue, gateBranchOverflow: gateBranchIssue, gateOldName: gateOldNameIssue},
-		Verifications: map[int]string{gateIssue: gateVerification, gateBranchIssue: gateBranchVerification, gateOldNameIssue: gateOldNameBranchVerification,
-			gateOtherAppIssue: gateBranchCheck(gateOtherApp)},
-		CIRuns: map[int][]runtimeCIRun{
-			gateOtherApp: {{Name: "go-checks", Conclusion: "success", App: runtimeOtherApp}},
-			gateCIApp:    passed("go-checks"), gateGap: noWorkflowRun, gateOverflow: passed("go-checks"),
-			gateBranchGap: noWorkflowRun, gateBranchOverflow: passed("go-checks"), gateOldName: passed(gateNewJob),
-			gateLaterAttempt: {{Name: "go-checks", Conclusion: "failure", NoWorkflowRun: true}, {Name: "go-checks", Conclusion: "success", Rerun: true}},
-		},
-		Overflowed: []int{gateOverflow, gateBranchOverflow},
-		SameFile:   map[int]int{},
-	}
-	for higher, lower := range gateLowerOf {
-		scenario.Issues[lower], scenario.SameFile[lower] = gateLowerIssue, higher
-	}
-	var listings *runtimeHeadListings
-	scenario.BeforePublish = func(h *mergeBotRuntime) {
-		storeRuntimeCIChecksMap(h)
-		runtimeSeedResultsFallbacks(h, gateGap, gateOverflow, gateBranchGap, gateBranchOverflow)
-		holdRuntimeLease(h, fmt.Sprintf("check-states:ACME-%d", gateIssue))
-		conn := testnats.Connect(t, h.nats)
-		defer conn.Close()
-		js, err := conn.JetStream(testnats.MaxWait(t))
-		if err != nil {
-			t.Fatal(err)
-		}
-		reader, err := cirecord.OpenReader(t.Context(), conn, js)
-		if err != nil {
-			t.Fatal(err)
-		}
-		for _, number := range []int{gateGap, gateBranchGap} {
-			state, held, err := reader.Head(t.Context(), runtimeOwner, runtimeName, strconv.Itoa(number), h.pulls[number-1].Head)
-			if err != nil || !held || !state.RunsWhole || len(state.SuiteFacts) != 0 || state.VerifiedSettlementStands() {
-				t.Fatalf("#%d's fixture is not a whole, unsettled record with no suite facts: held=%t state=%+v err=%v", number, held, state, err)
-			}
-		}
-		listings = followRuntimeHeadListings(h)
-	}
-	h := startMergeBotRuntime(t, "print", scenario)
-	decided := waitForRuntimeResultsGroups(h, gateGap, gateOverflow, gateBranchGap, gateBranchOverflow)
-
-	head := func(number int) string { return h.pulls[number-1].Head }
-	issueHeads := []string{head(gateCIApp), head(gateGap), head(gateOverflow), head(gateLaterAttempt)}
-	branchHeads := []string{head(gateOtherApp), head(gateBranchGap), head(gateBranchOverflow), head(gateOldName)}
-	listed, branchListed := h.listingsAt(issueHeads), h.listingsAt(branchHeads)
-	gateLines := func(log string) []map[string]string {
-		var lines []map[string]string
-		for _, line := range groupCancelLines(log, runtimeGateCountLine) {
-			if line["issue"] == fmt.Sprintf("ACME-%d", gateIssue) {
-				lines = append(lines, line)
-			}
-		}
-		return lines
-	}
-	followed := map[int]string{}
-	for _, issueHead := range issueHeads {
-		followed[slices.IndexFunc(h.pulls, func(p runtimePull) bool { return p.Head == issueHead })+1] = issueHead
-	}
-	counted := map[string]runtimeHeadReads{}
-	var crossed, short []string
-	for count := 1; len(counted) < len(issueHeads) && len(short) == 0 && count <= runtimeQuietCounts; count++ {
-		reads := listings.count(t, h.process.Output, gateLines, followed)
-		for _, issueHead := range issueHeads {
-			at := reads[issueHead]
-			if _, done := counted[issueHead]; done || at.Crossed {
-				continue
-			}
-			switch {
-			case at.Requests == at.Listings:
-				counted[issueHead] = at
-			case at.Requests < at.Listings:
-				short = append(short, fmt.Sprintf("count %d at %s: %+v", count, issueHead, at))
-			default:
-				crossed = append(crossed, fmt.Sprintf("count %d at %s: %+v", count, issueHead, at))
-			}
-		}
-	}
-	output := h.process.Output.String()
-
-	var window cirecord.Summary
-	windowErr := h.database.Pool.QueryRow(t.Context(), `select settlement from pull_request_window_checks where repo = $1 and number = $2 and head_sha = $3`,
-		runtimeRepo, gateOtherApp, head(gateOtherApp)).Scan(&window)
-	windowPassed := windowErr == nil && !slices.Contains(window.Failed.Checks, "go-checks") && !slices.Contains(window.Cancelled.Checks, "go-checks") &&
-		slices.ContainsFunc(window.CheckRuns, func(run cirecord.CheckRunRef) bool {
-			return run.Name == "go-checks" && run.Conclusion == "success" && run.AppID == runtimeOtherApp
-		})
-
-	suiteOf := func(number int) int64 {
-		h.mu.Lock()
-		defer h.mu.Unlock()
-		for _, check := range h.checks {
-			if check.Head == head(number) && check.Name == "go-checks" && check.Suite != nil {
-				return check.Suite.ID
-			}
-		}
-		return 0
-	}
-	undecided := groupCancelLines(output, runtimeListenerUndecidedLine)
-	unlogged := map[int]string{}
-	for _, number := range []int{gateGap, gateOverflow, gateBranchGap, gateBranchOverflow} {
-		fact, missing := "settlement not verified", []string{fmt.Sprintf("[%d]", suiteOf(number))}
-		if number == gateOverflow || number == gateBranchOverflow {
-			// The server's slice is nil here: slog's text writes it as [], and JSON as null.
-			fact, missing = "record overflowed", []string{"[]", "null"}
-		}
-		if !slices.ContainsFunc(undecided, func(line map[string]string) bool {
-			return line["level"] == "INFO" && line["head"] == head(number) && line["check_run"] == "go-checks" && line["fact"] == fact && slices.Contains(missing, line["missing_suites"])
-		}) {
-			unlogged[number] = fmt.Sprintf("no INFO line at %s with fact %q and missing_suites %s", head(number), fact, strings.Join(missing, " or "))
-		}
-	}
-	attemptsLogged := slices.ContainsFunc(undecided, func(line map[string]string) bool {
-		return line["level"] == "INFO" && line["head"] == head(gateLaterAttempt) && line["check_run"] == "go-checks" && line["fact"] == "earlier attempts not recorded"
-	})
-
-	counts := gateLines(output)
-	var miscounted []map[string]string
-	for _, line := range counts {
-		keys := "1"
-		if line["head"] == head(gateOverflow) {
-			keys = "2"
-		}
-		if !slices.Contains(issueHeads, line["head"]) || line["ci_heads"] != strconv.Itoa(len(issueHeads)) || line["listings"] != "1" || line["gets"] != keys {
-			miscounted = append(miscounted, line)
-		}
-	}
-	var uncounted []string
-	for _, issueHead := range issueHeads {
-		if !slices.ContainsFunc(counts, func(line map[string]string) bool { return line["head"] == issueHead }) {
-			uncounted = append(uncounted, issueHead)
-		}
-	}
-	listingsHeld := len(counted) == len(issueHeads) && len(short) == 0
-	for _, at := range counted {
-		listingsHeld = listingsHeld && at.Requests > 0 && at.Requests == at.Listings && at.Requests == at.Reads
-	}
-	listingsSeen := any(counted)
-	if len(counted) < len(issueHeads) || len(short) > 0 {
-		listingsSeen = fmt.Sprintf("in %d counts, one equal to the listings came at %d of ACME-1's %d heads (%+v); counts below the listings %q; the last counts above them %q",
-			runtimeQuietCounts, len(counted), len(issueHeads), counted, short, crossed[max(len(crossed)-8, 0):])
-	}
-
-	most := 0
-	for _, line := range counts {
-		if heads, err := strconv.Atoi(line["ci_heads"]); err == nil {
-			most = max(most, heads)
-		}
-	}
-
-	for _, g := range decided {
-		t.Logf("the %s %+v", g.name, g.each(1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12))
-	}
-	t.Logf("#%d's window checks %+v (%v); undecided lines %d, unlogged %v, #%d's earlier attempts not recorded logged %t; "+
-		"ACME-1's gate count lines %d, miscounted %v, heads with none %v; key listings of ACME-1's heads on the bucket against their reads and logged listings %+v, "+
-		"counts above the logged listings before one equalled them %d; "+
-		"listings of ACME-1's heads %d, of the heads of the issues whose checks name branches %d; the most heads one gate read selected %d",
-		gateOtherApp, window.CheckRuns, windowErr, len(undecided), unlogged, gateLaterAttempt, attemptsLogged,
-		len(counts), miscounted, uncounted, listingsSeen, len(crossed), listed, branchListed, most)
-
-	const check = "c-gate-surface"
-	h.expect("window-lists-other-app-pass", check, nil, windowPassed, fmt.Sprintf("%+v (%v)", window, windowErr))
-	h.expect("no-check-run-listing", check, []string{"results-lists-github"}, listed == 0 && branchListed == 0,
-		fmt.Sprintf("%d listings of ACME-1's heads, %d of the heads of the issues whose checks name branches", listed, branchListed))
-	for _, g := range decided {
-		h.expect(g.assertion("other-app-not-passing"), check, []string{"results-any-app"}, g.notPassing(gateOtherApp), g.each(gateOtherApp))
-		h.expect(g.assertion("ci-app-passes"), check, []string{g.fault("")}, g.free(gateCIApp), g.each(gateCIApp))
-		h.expect(g.assertion("old-name-passes-through-map"), check, []string{"results-no-map"}, g.free(gateOldName), g.each(gateOldName))
-		h.expect(g.assertion("lower-conflicting-free"), check, []string{"results-gap-read-failed-at-head"},
-			g.free(gateLowerOf[gateGap]) && g.free(gateLowerOf[gateOverflow]), g.each(gateLowerOf[gateGap], gateLowerOf[gateOverflow]))
-		h.expect(g.assertion("gap-and-overflow-checks-not-read"), check, nil, g.checksNotRead(gateGap) && g.checksNotRead(gateOverflow), g.each(gateGap, gateOverflow))
-		h.expect(g.assertion("branch-lower-conflicting-free"), check, []string{"results-gap-read-failed-at-head"},
-			g.free(gateLowerOf[gateBranchGap]) && g.free(gateLowerOf[gateBranchOverflow]), g.each(gateLowerOf[gateBranchGap], gateLowerOf[gateBranchOverflow]))
-		h.expect(g.assertion("branch-gap-and-overflow-checks-not-read"), check, nil, g.checksNotRead(gateBranchGap) && g.checksNotRead(gateBranchOverflow),
-			g.each(gateBranchGap, gateBranchOverflow))
-		h.expect(g.assertion("earlier-attempts-not-passing"), check, nil, g.notPassing(gateLaterAttempt), g.each(gateLaterAttempt))
-	}
-	h.expect("undecided-logged", check, []string{"results-no-undecided-line"}, len(unlogged) == 0, unlogged)
-	h.expect("earlier-attempts-logged", check, []string{"results-no-attempts-line"}, attemptsLogged,
-		fmt.Sprintf("no INFO line at %s with fact %q", head(gateLaterAttempt), "earlier attempts not recorded"))
-	h.expect("record-reads-counted", check, []string{"results-record-twice"}, len(counts) > 0 && len(miscounted) == 0 && len(uncounted) == 0,
-		fmt.Sprintf("miscounted %v; heads with no line %v", miscounted, uncounted))
-	h.expect("record-listings-on-nats", check, []string{"results-record-twice", "results-listing-uncounted"}, listingsHeld, listingsSeen)
-	h.expect("heads-not-listed-logged", check, nil, most >= len(issueHeads), fmt.Sprintf("the most heads one gate read selected: %d", most))
-	runtimeCheckResultsFallbacks(h, gateGap, gateOverflow, gateBranchGap, gateBranchOverflow)
-}
-
-func runtimeResultsWarmRecord(t *testing.T) {
-	t.Parallel()
-	requireResultsRuntime(t, "results", "warm-record")
-	const check = "c-gate-surface"
-	var listings *runtimeHeadListings
-	scenario := runtimeScenario{Name: "results-warm-record", Pulls: 3, CreateStaged: true,
-		Issues: map[int]int{1: 1, 2: 2, 3: 1}, SameFile: map[int]int{2: 1}, SharedHead: map[int]int{3: 1},
-		Verifications: map[int]string{1: gateVerification},
-		CIRuns: map[int][]runtimeCIRun{
-			1: {{Name: "go-checks", Conclusion: "success"}},
-			3: {{Name: "go-checks", Conclusion: "success"}},
-		},
-		BeforePublish: func(h *mergeBotRuntime) {
-			holdRuntimeLease(h, "check-states:ACME-1")
-			listings = followRuntimeHeadListings(h)
-		},
-	}
-	h := startMergeBotRuntime(t, "print", scenario)
-	records := mergebotstore.New(h.database.Pool)
-	head, lower := h.pulls[0].Head, h.pulls[1].Head
-	const planMessage = "dispatch: merge window: computed the check-run plan"
-	const passMessage = "dispatch: merge window pass"
-	lowerPlan := logLine(planMessage, "head", lower)
-	windowLeaseFinished := logLine("dispatch duty: leased pass ran", "lease", "merge-window")
-	planAt := func(output, head string) map[string]string {
-		var last map[string]string
-		for _, line := range groupCancelLines(output, planMessage) {
-			if line["head"] == head {
-				last = line
-			}
-		}
-		return last
-	}
-	var before int64
-	var warmedOutput string
-	testwait.Until(t, "the window pass that holds #2 by #1 and #3 to finish and its judgement to be recorded", func() (withOutput[string], bool) {
-		h.alive()
-		warmedOutput = h.process.Output.String()
-		plan := planAt(warmedOutput, lower)
-		planLine, passLine, leaseLine := -1, -1, -1
-		var drawn int64
-		for i, line := range h.process.linesOf(warmedOutput) {
-			switch {
-			case lowerPlan.holds(line):
-				planLine = i
-			case line.Message == passMessage:
-				passLine = i
-				value, _ := line.Field("judgement")
-				judgement, err := strconv.ParseInt(value, 10, 64)
-				if err != nil {
-					t.Fatalf("a window pass line names no judgement: %s", line.Raw)
-				}
-				drawn = max(drawn, judgement)
-			case windowLeaseFinished.holds(line):
-				leaseLine = i
-			}
-		}
-		finished := planLine >= 0 && planLine < passLine && passLine < leaseLine
-		var err error
-		before, err = records.LatestJudgement(t.Context(), runtimeRepo)
-		var completed bool
-		if err == nil {
-			err = h.database.Pool.QueryRow(t.Context(), `select completed <> '' from merge_window_passes where repo=$1`, runtimeRepo).Scan(&completed)
-		}
-		return readWith(fmt.Sprintf("judgement=%d want at least %d completed=%t lease finished=%t plan=%v error=%v", before, drawn, completed, finished, plan, err), h.process.Output),
-			err == nil && completed && finished && drawn > 0 && before >= drawn && plan["conclusion"] == "failure" && plan["title"] == "Held by #1, #3"
-	})
-	h.assert("warm-record-starts-held", check, nil, before > 0, fmt.Sprintf("judgement=%d lower=%v", before, planAt(warmedOutput, lower)))
-
-	windowPasses := func(output string) int {
-		count := 0
-		for _, line := range h.process.linesOf(output) {
-			if windowLeaseFinished.holds(line) {
-				count++
-			}
-		}
-		return count
-	}
-	passLines := func() []map[string]string {
-		return groupCancelLines(h.process.Output.String(), passMessage)
-	}
-	botRecordsPasses := func(what string, lines int) int64 {
-		t.Helper()
-		var drawn int64
-		for _, line := range passLines()[:lines] {
-			judgement, err := strconv.ParseInt(line["judgement"], 10, 64)
-			if err != nil {
-				t.Fatalf("a window pass line names no judgement: %v", line)
-			}
-			drawn = max(drawn, judgement)
-		}
-		var marker int64
-		testwait.Until(t, "the bot to record the judgement of "+what, func() (withOutput[string], bool) {
-			h.alive()
-			var err error
-			marker, err = records.LatestJudgement(t.Context(), runtimeRepo)
-			return readWith(fmt.Sprintf("marker=%d want at least %d error=%v", marker, drawn, err), h.process.Output), err == nil && marker >= drawn
-		})
-		return marker
-	}
-	endedSinceHeld := func(output string) (ended int, open bool) {
-		held := false
-		for _, line := range dispatchlog.ServerLines(output) {
-			field := func(name string) string {
-				value, _ := line.Field(name)
-				return value
-			}
-			switch line.Message {
-			case "dispatch: merge window: computed the check-run plan":
-				held = held || field("head") == lower && field("title") == "Held by #1, #3"
-			case "dispatch: merge window pass":
-				open = true
-			case "dispatch duty: leased pass ran":
-				if field("lease") == "merge-window" {
-					open = false
-					if held {
-						ended++
-					}
-				}
-			}
-		}
-		return ended, open
-	}
-	h.wakeWindow()
-	testwait.Until(t, "the first whole window pass after the one that learned the records", func() (withOutput[string], bool) {
-		h.alive()
-		ended, open := endedSinceHeld(h.process.Output.String())
-		var completed bool
-		err := h.database.Pool.QueryRow(t.Context(), `select completed <> '' from merge_window_passes where repo=$1`, runtimeRepo).Scan(&completed)
-		return readWith(fmt.Sprintf("passes ended=%d judging pass open=%t completed=%t error=%v", ended, open, completed, err), h.process.Output),
-			err == nil && ended >= 2 && !open && completed
-	})
-	judged := len(passLines())
-	before = botRecordsPasses("the pass that read the learned records", judged)
-	passes := windowPasses(h.process.Output.String())
-	h.wakeWindow()
-	testwait.Until(t, "a quiet window pass to reuse the warmed answer", func() (withOutput[string], bool) {
-		h.alive()
-		count := windowPasses(h.process.Output.String())
-		return readWith(fmt.Sprintf("passes=%d", count), h.process.Output), count > passes
-	})
-	quietLines := len(passLines())
-	stable := botRecordsPasses("the quiet pass", quietLines)
-	quiet := quietLines - judged
-	h.assert("warm-record-quiet-answer", check, nil, stable == before && quiet == 0,
-		fmt.Sprintf("judgement before=%d after a quiet pass=%d; judging passes during it=%d", before, stable, quiet))
-
-	output := h.process.Output.String()
-	readStart := len(output)
-	written := h.failRecordedRun(3, "go-checks")
-	h.t.Logf("warm-record-write: folded_pr=3 head=%s judgement_before=%d run=%d", head, before, written.CheckRunID)
-	h.wakeWindow()
-	runtimeWrite(t, h.trace+"/warm-record-write.json", runtimeJSON(t, map[string]any{
-		"record": cirecord.RevisionKey(runtimeOwner, runtimeName, "3", head), "observation": written, "judgement_before": before,
-	}))
-	steps := runtimeResultsStepsAfterFirstGroup(output, head)
-	var after int64
-	var changed bool
-	lastWake := steps
-	testwait.Until(t, "a changed window judgement after the folded record write, or ten gate reads at #1's head", func() (withOutput[string], bool) {
-		h.alive()
-		var err error
-		after, err = records.LatestJudgement(t.Context(), runtimeRepo)
-		output := h.process.Output.String()
-		plan := planAt(output[readStart:], lower)
-		changed = err == nil && after > before && plan["conclusion"] == "failure" && plan["title"] == "Held by #1"
-		if readSteps := runtimeResultsStepsAfterFirstGroup(output, head); !changed && readSteps > lastWake {
-			lastWake = readSteps
-			h.wakeWindow()
-		}
-		return readWith(fmt.Sprintf("judgement=%d want greater than %d lower=%v error=%v", after, before, plan, err), h.process.Output),
-			changed || runtimeResultsStepsAfterFirstGroup(output, head) >= steps+runtimeResultsSteps
-	})
-	h.expect("warm-record-rejudges-and-releases-rank", check, []string{"results-warm-record-no-digest"}, changed,
-		fmt.Sprintf("judgement %d -> %d; lower=%v", before, after, planAt(h.process.Output.String(), lower)))
-
-	heads := map[int]string{1: head, 2: lower, 3: head}
-	gateCounts := func(output string) []map[string]string { return groupCancelLines(output, runtimeGateCountLine) }
-	var requests, logged map[string]int
-	var crossed bool
-	for range runtimeQuietCounts {
-		requests, logged, crossed = map[string]int{}, map[string]int{}, false
-		for at, reads := range listings.count(t, h.process.Output, gateCounts, heads) {
-			crossed = crossed || reads.Crossed
-			if reads.Requests > 0 {
-				requests[at] = reads.Requests
-			}
-			if reads.Reads > 0 {
-				logged[at] = reads.Listings
-			}
-		}
-		if !crossed && maps.Equal(requests, logged) {
-			break
-		}
-	}
-	h.expect("warm-record-no-extra-head-listings", check, []string{"results-listing-uncounted"}, !crossed && len(logged) > 0 && maps.Equal(requests, logged),
-		fmt.Sprintf("requests=%v logged_listings=%v crossed=%t", requests, logged, crossed))
-	runtimeWrite(t, h.trace+"/warm-record-answer.json", runtimeJSON(t, map[string]any{
-		"judgement_before": before, "judgement_after": after, "lower_plan": planAt(h.process.Output.String(), lower),
-		"requests": requests, "logged_listings": logged,
-	}))
 }
 
 func runtimeResultsEventReads(t *testing.T) {
@@ -526,7 +94,7 @@ func runtimeResultsEventReads(t *testing.T) {
 	requireResultsRuntime(t, "results", "event")
 	passed := func(name string) []runtimeCIRun { return []runtimeCIRun{{Name: name, Conclusion: "success"}} }
 	noWorkflowRun := []runtimeCIRun{{Name: "go-checks", Conclusion: "success", NoWorkflowRun: true}}
-	scenario := runtimeScenario{Name: "results-gate", Pulls: 12, CreateStaged: true, EventCI: true,
+	scenario := runtimeScenario{Name: "results-gate", Pulls: 12, CreateStaged: true,
 		Issues: map[int]int{gateOtherApp: gateIssue, gateCIApp: gateIssue, gateGap: gateIssue, gateNoRow: gateIssue, gateLaterAttempt: gateIssue,
 			gateBranchGap: gateBranchIssue, gateBranchNoRow: gateBranchIssue, gateOldName: gateOldNameIssue},
 		Verifications: map[int]string{gateIssue: gateVerification, gateBranchIssue: gateBranchVerification, gateOldNameIssue: gateOldNameVerification},
@@ -558,7 +126,7 @@ func runtimeResultsEventReads(t *testing.T) {
 		default:
 		}
 		var rows int
-		err := h.database.Pool.QueryRow(t.Context(), `select count(*) from pull_request_serving_window_checks where repo = $1 and number = $2 and head_sha = $3`,
+		err := h.database.Pool.QueryRow(t.Context(), `select count(*) from pull_request_event_window_checks where repo = $1 and number = $2 and head_sha = $3`,
 			runtimeRepo, gateOtherApp, head(gateOtherApp)).Scan(&rows)
 		return readWith(fmt.Sprintf("%d rows (%v)", rows, err), h.process.Output), err == nil && rows > 0
 	})
@@ -573,7 +141,7 @@ func runtimeResultsEventReads(t *testing.T) {
 	output := h.process.Output.String()
 
 	var window cievents.WindowChecks
-	windowErr := h.database.Pool.QueryRow(t.Context(), `select settlement from pull_request_serving_window_checks where repo = $1 and number = $2 and head_sha = $3`,
+	windowErr := h.database.Pool.QueryRow(t.Context(), `select settlement from pull_request_event_window_checks where repo = $1 and number = $2 and head_sha = $3 and ci_window_evidence_current(repo, head_sha, settlement)`,
 		runtimeRepo, gateOtherApp, head(gateOtherApp)).Scan(&window)
 	windowPassed := windowErr == nil && window.Source == cievents.WindowSourceLane && window.Passed["go-checks"] == "success" &&
 		slices.ContainsFunc(window.AppRuns, func(run cievents.RunRef) bool {
@@ -739,7 +307,7 @@ func runtimeSeedResultsFallbacks(h *mergeBotRuntime, numbers ...int) {
 		}
 		blocks := []string{"c1"}
 		if issue == gateBranchIssue {
-			blocks = []string{fmt.Sprintf("b%d", gateBranchGap), fmt.Sprintf("b%d", gateBranchOverflow)}
+			blocks = []string{fmt.Sprintf("b%d", gateBranchGap), fmt.Sprintf("b%d", gateBranchNoRow)}
 		}
 		for _, block := range blocks {
 			negativeControl := "A head whose Go checks fail."
@@ -751,7 +319,7 @@ func runtimeSeedResultsFallbacks(h *mergeBotRuntime, numbers ...int) {
 					check_sha256, role, commit_sha, commit_repo, verdict, failed, actor, ci_absent, run, observed, negative_control)
 				select $1, $1, artifact_id, block_id, changed_version, text_sha256, 'tester', $2, $3, 'pass', 0,
 					'{"kind":"user","id":"alice"}'::jsonb, true, 'fixture absent-job test',
-					'The fixture pass precedes the missing listener facts.', $6
+					'The fixture pass precedes the missing workflow run.', $6
 				from document_blocks where artifact_id = $4::uuid and block_id = $5`,
 				key, h.pulls[number-1].Head, runtimeRepo, artifact, block, negativeControl); err != nil || tag.RowsAffected() != 1 {
 				t.Fatalf("seed %s/%s's fallback at #%d: %d rows, %v", key, block, number, tag.RowsAffected(), err)
@@ -787,7 +355,7 @@ func runtimeCheckResultsFallbacks(h *mergeBotRuntime, numbers ...int) {
 			held = slices.ContainsFunc(check.Results, func(row displaymodel.CheckResult) bool {
 				return row.CommitSHA == head && row.CheckVersion == check.Version && row.CheckSHA256 == check.SHA256 &&
 					row.Role == "tester" && row.NotCounted == check.CI.Detail && row.Run == "fixture absent-job test" &&
-					row.Observed == "The fixture pass precedes the missing listener facts." &&
+					row.Observed == "The fixture pass precedes the missing workflow run." &&
 					row.NegativeControl == negativeControl
 			})
 		}
@@ -1015,112 +583,6 @@ func storeRuntimeCIChecksMap(h *mergeBotRuntime) {
 		select repo, id, commit_sha, nextval('ci_check_map_read_seq') from ci_check_maps where repo = $1`, runtimeRepo); err != nil {
 		t.Fatalf("point the CI checks map head of %s at its version: %v", runtimeRepo, err)
 	}
-}
-
-func holdRuntimeLease(h *mergeBotRuntime, name string) {
-	t := h.t
-	conn, err := h.database.Pool.Acquire(t.Context())
-	if err != nil {
-		t.Fatalf("take a connection for the %s lease: %v", name, err)
-	}
-	testwait.Until(t, "the "+name+" lease", func() (withOutput[bool], bool) {
-		var held bool
-		if err := conn.QueryRow(t.Context(), `select pg_try_advisory_lock($1, hashtext($2))`, advisorystore.LeaseNamespace, name).Scan(&held); err != nil {
-			t.Fatalf("take the %s lease: %v", name, err)
-		}
-		return readWith(held, h.process.Output), held
-	})
-	t.Cleanup(func() {
-		if err := duty.FreeSessionLock(conn, `select pg_advisory_unlock($1, hashtext($2))`, advisorystore.LeaseNamespace, name); err != nil {
-			t.Errorf("give the %s lease back: %v", name, err)
-		}
-	})
-}
-
-type runtimeHeadListings struct {
-	conn     *natsgo.Conn
-	sub      *natsgo.Subscription
-	byFilter map[string]int
-}
-
-func followRuntimeHeadListings(h *mergeBotRuntime) *runtimeHeadListings {
-	t := h.t
-	l := &runtimeHeadListings{conn: testnats.Connect(t, h.nats), byFilter: map[string]int{}}
-	subject := "$JS.API.STREAM.INFO.KV_" + cievidence.BucketName
-	var err error
-	if l.sub, err = l.conn.SubscribeSync(subject); err != nil {
-		t.Fatalf("subscribe to %s: %v", subject, err)
-	}
-	if err := l.conn.Flush(); err != nil {
-		t.Fatalf("hold the subscription to the bucket's key listings: %v", err)
-	}
-	return l
-}
-
-func (l *runtimeHeadListings) read(t *testing.T) map[string]int {
-	t.Helper()
-	if err := l.conn.Flush(); err != nil {
-		t.Fatalf("a round trip on the connection that counts the bucket's key listings: %v", err)
-	}
-	for {
-		queued, _, err := l.sub.Pending()
-		if err != nil {
-			t.Fatalf("the requests queued on %s: %v", l.sub.Subject, err)
-		}
-		if queued == 0 {
-			break
-		}
-		msg, err := l.sub.NextMsg(time.Second)
-		if err != nil {
-			t.Fatalf("a queued request on %s: %v", l.sub.Subject, err)
-		}
-		if len(msg.Data) == 0 {
-			continue
-		}
-		var request struct {
-			SubjectsFilter string `json:"subjects_filter"`
-		}
-		if err := json.Unmarshal(msg.Data, &request); err != nil {
-			t.Fatalf("decode the request %s on %s: %v", msg.Data, msg.Subject, err)
-		}
-		if request.SubjectsFilter != "" {
-			l.byFilter[request.SubjectsFilter]++
-		}
-	}
-	return maps.Clone(l.byFilter)
-}
-
-type runtimeHeadReads struct {
-	Requests, Reads, Listings int
-	Crossed                   bool
-}
-
-func (l *runtimeHeadListings) count(t *testing.T, output fmt.Stringer, lines func(string) []map[string]string, heads map[int]string) map[string]runtimeHeadReads {
-	t.Helper()
-	logged := func() map[string]runtimeHeadReads {
-		at := map[string]runtimeHeadReads{}
-		for _, line := range lines(output.String()) {
-			listings, err := strconv.Atoi(line["listings"])
-			if err != nil {
-				t.Fatalf("gate listing count: %v", line)
-			}
-			r := at[line["head"]]
-			r.Reads, r.Listings = r.Reads+1, r.Listings+listings
-			at[line["head"]] = r
-		}
-		return at
-	}
-	before := logged()
-	requested := l.read(t)
-	after := logged()
-	counted := map[string]runtimeHeadReads{}
-	for number, head := range heads {
-		r := after[head]
-		r.Requests = counted[head].Requests + requested[fmt.Sprintf("$KV.%s.*.*.pr%d.%s", cievidence.BucketName, number, head)]
-		r.Crossed = before[head] != after[head]
-		counted[head] = r
-	}
-	return counted
 }
 
 func runtimeResultsSubjects(t *testing.T, report string, ids []string) (subjects map[string][]int, headings map[string]int) {
