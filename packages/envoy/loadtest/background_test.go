@@ -837,13 +837,19 @@ func TestBackgroundCountsTheNATSLoopsOnTheCopysNATS(t *testing.T) {
 
 // TestBackgroundCountsEachCILaneLoopInItsMode: the CI intake owes what its three consumers hold, the
 // copies stream's, the receipts stream's and the notification stream's repairs, and the CI verify
-// what the CI state bucket's requests are. With no control serving the CI lane, loadgen background
-// counts the verify request and writes the CI intake inactive, owing 0, with why and with no class;
-// once a control serves, it counts the intake's 2 copies, 1 receipt and 1 repair, one copy fetched
-// and not acknowledged, and writes the CI verify inactive, owing 0, with why and with no class.
+// what the CI state bucket's requests are. With no control serving the CI lane and no stream of CI
+// copies, loadgen background counts the verify request and writes the CI intake inactive, owing 0,
+// with why and with no class; with the stream it counts the intake's 2 copies, 1 receipt and 1
+// repair, one copy fetched and not acknowledged, whether or not a control serves, and once one serves
+// it writes the CI verify inactive, owing 0, with why and with no class.
 func TestBackgroundCountsEachCILaneLoopInItsMode(t *testing.T) {
 	t.Parallel()
 	c := openBackgroundCopy(t)
+	intake, verify := loopDef(t, "CI intake"), loopDef(t, "CI verify")
+	_, without := c.run(t, backgroundPhaseEnd, "1")
+	if l := without["CI intake"]; l.Inactive != intake.lane.why || l.Owed != 0 || l.Unmeasured != "" || l.Class != "" {
+		t.Errorf("with no control serving the CI lane and no stream of CI copies, the CI intake is %+v, want it inactive, owing 0, with no class, saying %q", l, intake.lane.why)
+	}
 	c.provisionCIEvidence(t)
 	c.bindCIRepairDurable(t)
 	for _, subject := range []string{cievidence.CopiesSubjectPrefix + "acme.app.check_run", cievidence.CopiesSubjectPrefix + "acme.app.check_suite",
@@ -866,11 +872,10 @@ func TestBackgroundCountsEachCILaneLoopInItsMode(t *testing.T) {
 	if _, err := kv.Put("verify.acme.app.41."+strings.Repeat("a", 40), []byte("{}")); err != nil {
 		t.Fatal(err)
 	}
-	intake, verify := loopDef(t, "CI intake"), loopDef(t, "CI verify")
 
 	_, legacy := c.run(t, backgroundPhaseEnd, "1")
-	if l := legacy["CI intake"]; l.Inactive != intake.lane.why || l.Owed != 0 || l.Unmeasured != "" || l.Class != "" {
-		t.Errorf("with no control serving the CI lane, the CI intake is %+v, want it inactive, owing 0, with no class, saying %q", l, intake.lane.why)
+	if l := legacy["CI intake"]; l.Inactive != "" || l.Owed != 4 || l.Class != intake.class.String() {
+		t.Errorf("with a stream of CI copies and no control serving the CI lane, the CI intake is %+v, want its 2 copies, 1 receipt and 1 repair counted, classed %q", l, intake.class)
 	}
 	if l := legacy["CI verify"]; l.Inactive != "" || l.Owed != 1 || l.Class != verify.class.String() {
 		t.Errorf("with no control serving the CI lane, the CI verify is %+v, want its 1 request counted, classed %q", l, verify.class)

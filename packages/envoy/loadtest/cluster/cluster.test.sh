@@ -7412,11 +7412,27 @@ class_asked=$(awk '/^---$/ { pod = "another pod" } /^        dispatch-loadtest\/
   fail "the one listener pod does not request and limit 7 CPU and 13Gi: $(grep -nE ' (cpu|memory):' "$fake/applied.yaml")"
 grep -A1 -- '- name: GOMEMLIMIT$' "$fake/applied.yaml" | grep -qxE ' +value: 11093MiB' ||
   fail "the listener of 13Gi does not run its Go process at five sixths of them: $(grep -A1 -- '- name: GOMEMLIMIT$' "$fake/applied.yaml")"
+! grep -q 'ENVOY_GITHUB_CI_COPIES' "$fake/applied.yaml" || fail "the listener of an up with no --github-ci-copies copies each CI delivery"
+! grep -q -- '-ci-evidence' "$fake/fixturebuckets-runs" || fail "up with no --github-ci-copies made the CI copies' streams: $(cat "$fake/fixturebuckets-runs")"
 run_cluster down --namespace "$ns"
 ((RC == 0)) || fail "down of the sized runner's run exited $RC: $(cat "$tmp/out")"
+
+reset_fake
+export LOADTEST_CLUSTER_ROOT=$tmp/root-ci-copies
+run_cluster up "${up_args[@]}" --dispatch-commit "$commit_ok" --nats-volume 700Gi --github-ci-copies on \
+  --github-fake 0 --github-fake-image "ghcr.io/cybermonklabs/legion/loadtest@sha256:$(printf 'f%.0s' {1..64})" --merge-window-no-record "the test's merge window worker has no record of the day"
+((RC == 0)) || fail "up --github-ci-copies on exited $RC: $(cat "$tmp/out")"
+[ "$(grep -A1 -- '- name: ENVOY_GITHUB_CI_COPIES$' "$fake/applied.yaml" | tr -d ' \n')" = '-name:ENVOY_GITHUB_CI_COPIESvalue:"on"' ] ||
+  fail "not exactly one listener copies each CI delivery: $(grep -n -A1 'ENVOY_GITHUB_CI_COPIES' "$fake/applied.yaml")"
+copies_scale_at=$(grep -n -m1 -- 'scale deployment listener --replicas 1' "$fake/kubectl.log" | cut -d: -f1)
+awk -v at="${copies_scale_at:-0}" '$1 < at && / -ci-evidence -ci-evidence-max-bytes 322122547200$/ { found = 1 } END { exit !found }' "$fake/fixturebuckets-runs" ||
+  fail "up did not make the CI copies' streams, each of 300Gi at most, before it scaled the listener (kubectl.log line ${copies_scale_at:-none}): $(cat "$fake/fixturebuckets-runs")"
+run_cluster down --namespace "$ns"
+((RC == 0)) || fail "down of the run with CI copies exited $RC: $(cat "$tmp/out")"
 for arg in "--runner-cpu 0|--runner-cpu '0' is not a whole number of CPUs" "--runner-memory 32|--runner-memory '32' is not a whole number of Gi" \
   "--runner-compute-class a/b|--runner-compute-class 'a/b' is not a ComputeClass name" \
   "--dispatch-compute-class a/b|--dispatch-compute-class 'a/b' is not a ComputeClass name" \
+  "--github-ci-copies yes|--github-ci-copies 'yes' is not on or off" "--github-ci-copies on|--github-ci-copies on needs --github-fake" \
   "--listener-cpu 0|--listener-cpu '0' is not a whole number of CPUs" "--listener-memory 13|--listener-memory '13' is not a whole number of Gi"; do
   reset_fake
   # shellcheck disable=SC2086 # the flag and its value

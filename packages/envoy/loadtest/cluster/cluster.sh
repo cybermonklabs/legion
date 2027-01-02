@@ -11,7 +11,7 @@
 #                 --production-repo OWNER/REPO [--pg-volume 100Gi | --source-size-gib G --claim-multiple M]
 #                 [--pg-cpu 32] [--pg-memory 208Gi] [--pg-compute-class dispatch-scratch-db|none]
 #                 [--runner-cpu 8] [--runner-memory 16Gi] [--runner-compute-class none]
-#                 [--dispatch-compute-class none]
+#                 [--dispatch-compute-class none] [--github-ci-copies off]
 #                 [--listener-cpu 1] [--listener-memory 3Gi]
 #                 [--listener-image REF] [--nats-image REF] [--nats-volume 31Gi]
 #                 [--stored-order-source SHA | --stored-order-checker-commit SHA]
@@ -209,6 +209,14 @@
 #       stub-merge-window (Deployment and Service stub-merge-window) in place of its worker, and
 #       the copy's listener runs production's GitHub route with ENVOY_CI_VERIFY=on and a throwaway
 #       webhook secret.
+#   cluster.sh up ... --github-fake sample|0 --github-ci-copies on
+#       The copy's listener runs with ENVOY_GITHUB_CI_COPIES=on, as production's: it stores each CI
+#       delivery whole on the stream ENVOY_CI_COPIES and its receipt on ENVOY_CI_RECEIPTS, which
+#       Dispatch's CI intake reads whether or not the CI lane serves, and no lane is switched. Each
+#       start of the listener first makes both streams (fixturebuckets -ci-evidence), which it does
+#       not make itself, each with a byte limit of the hub's claim, 300Gi at most. Each replay-mix step
+#       reads the setting and the copies' stream back before its load, which it refuses where one is
+#       not as up gave it, and keeps them in server-settings.json and start-tables.json.
 #   cluster.sh up ... --github-fake sample|0 --github-fake-graphql-costs FILE
 #       Carries FILE unchanged in ConfigMap github-fake-graphql-costs, mounted read-only at
 #       /etc/github-fake/graphql-costs.json, and starts the fake with -graphql-costs at that path.
@@ -3464,7 +3472,7 @@ NATS_IMAGE_LINE='^\([[:blank:]]*image: \)[^ ]*/library/nats@sha256:[0-9a-f]\{64\
 
 manifest_markers_ok() {
   awk '
-    /^[[:space:]]*# @(incluster|cloudsql|githubfake|stubembed|dump|sealed|graphqlcosts|nographqlcosts|sqlproxy)$/ { if (open) exit 1; open = 1; next }
+    /^[[:space:]]*# @(incluster|cloudsql|githubfake|cicopies|stubembed|dump|sealed|graphqlcosts|nographqlcosts|sqlproxy)$/ { if (open) exit 1; open = 1; next }
     /^[[:space:]]*# @end$/ { if (!open) exit 1; open = 0; next }
     END { if (open) exit 1 }' "$1"
 }
@@ -3472,24 +3480,25 @@ manifest_markers_ok() {
 BILLING_LABEL_MARKER='^\([[:blank:]]*\)[-A-Za-z0-9_./]\{1,\}: __OMP_SESSION__$'
 
 render_manifest() {
-  local file=$1 kv key value kind script="" out left="" mode=incluster fake_latency="" embed="" graphql_costs="" values v
+  local file=$1 kv key value kind script="" out left="" mode=incluster fake_latency="" embed="" graphql_costs="" ci_copies="" values v
   local billing_key="" session=""
   shift
   if [ -f "${STATE:-}" ]; then
     values=$(jq -r '(.database // "incluster"), (if .github_fake then .github_fake.latency else "" end),
       (if .stub_embed then .stub_embed | tojson else "" end),
-      (.github_fake.graphql_costs.sha256 // "")' "$STATE") ||
+      (.github_fake.graphql_costs.sha256 // ""), (if .github_ci_copies then "on" else "" end)' "$STATE") ||
       die "render: reading the run's database, GitHub fake and stub embedder from state.json failed"
     mapfile -t v <<<"$values"
-    mode=${v[0]} fake_latency=${v[1]:-} embed=${v[2]:-} graphql_costs=${v[3]:-}
+    mode=${v[0]} fake_latency=${v[1]:-} embed=${v[2]:-} graphql_costs=${v[3]:-} ci_copies=${v[4]:-}
   fi
-  manifest_markers_ok "$file" || die "render: $file holds a # @incluster/# @cloudsql/# @githubfake/# @stubembed/# @dump/# @sealed/# @graphqlcosts/# @nographqlcosts/# @sqlproxy marker left unclosed or an # @end with no open block"
+  manifest_markers_ok "$file" || die "render: $file holds a # @incluster/# @cloudsql/# @githubfake/# @cicopies/# @stubembed/# @dump/# @sealed/# @graphqlcosts/# @nographqlcosts/# @sqlproxy marker left unclosed or an # @end with no open block"
   if [ "$mode" = cloudsql ]; then
     script+='/^[[:space:]]*# @incluster$/,/^[[:space:]]*# @end$/d'$'\n'
   else
     script+='/^[[:space:]]*# @cloudsql$/,/^[[:space:]]*# @end$/d'$'\n'
   fi
   [ -n "$fake_latency" ] && [ -z "$RENDER_WITHOUT_GITHUB_FAKE" ] || script+='/^[[:space:]]*# @githubfake$/,/^[[:space:]]*# @end$/d'$'\n'
+  [ -n "$ci_copies" ] && [ -z "$RENDER_WITHOUT_GITHUB_FAKE" ] || script+='/^[[:space:]]*# @cicopies$/,/^[[:space:]]*# @end$/d'$'\n'
   [ -n "$embed" ] || script+='/^[[:space:]]*# @stubembed$/,/^[[:space:]]*# @end$/d'$'\n'
   [[ " $* " == *" SQL_PROXY_CONNECTION="* ]] || script+='/^[[:space:]]*# @sqlproxy$/,/^[[:space:]]*# @end$/d'$'\n'
   [[ " $* " == *" DUMP_BUCKET="* ]] || script+='/^[[:space:]]*# @dump$/,/^[[:space:]]*# @end$/d'$'\n'
@@ -3499,7 +3508,7 @@ render_manifest() {
   else
     script+='/^[[:space:]]*# @graphqlcosts$/,/^[[:space:]]*# @end$/d'$'\n'
   fi
-  script+='/^[[:space:]]*# @\(incluster\|cloudsql\|githubfake\|stubembed\|dump\|sealed\|graphqlcosts\|nographqlcosts\|sqlproxy\|end\)$/d'$'\n'
+  script+='/^[[:space:]]*# @\(incluster\|cloudsql\|githubfake\|cicopies\|stubembed\|dump\|sealed\|graphqlcosts\|nographqlcosts\|sqlproxy\|end\)$/d'$'\n'
   for kv in "$@"; do
     key=${kv%%=*} value=${kv#*=}
     case $key in
@@ -4856,8 +4865,23 @@ nats_provision() {
   note "the copy's NATS holds $what, on 3 replicas (fixturebuckets through a port-forward of svc/nats)"
 }
 
+# JetStream sets each stream's byte limit aside from its max_file_store of 1510Gi, which the limits of a hub
+# with large claims would pass.
+CI_STREAM_MAX_GI=300
+
+ci_copies_limit() {
+  local claim
+  claim=$(state ".hub_claim_gi // $HUB_CLAIM_DEFAULT_GI") && [[ $claim =~ ^[1-9][0-9]*$ ]] || die "reading the hub's claim from $STATE failed (read '${claim:-}')"
+  printf '%s\n' "$(((claim < CI_STREAM_MAX_GI ? claim : CI_STREAM_MAX_GI) * 1073741824))"
+}
+
 listener_start() {
   nats_provision nats-provision "the KV buckets a listener copies" -private-projects
+  if state_is '.github_ci_copies // false'; then
+    local limit
+    limit=$(ci_copies_limit) || exit 1
+    nats_provision ci-copies-streams "the CI copy and receipt streams with their consumers, each of at most $limit bytes" -ci-evidence -ci-evidence-max-bytes "$limit"
+  fi
   scale_to "${P}listener" 1
   scale_to "${P}dispatch-listener" 1
   wait_notification_stream
@@ -5240,6 +5264,21 @@ replay_search_read() {
   runner_put "$file" "/work/steps/$name/$SEARCH_READ_FILE"
 }
 
+replay_ci_copies() {
+  local name=$1 file=$2 held stream limit
+  held=$(jq -r --arg d "${P}listener" '[.items[]? | select(.metadata.name == $d) | .spec.template.spec.containers[] | select(.name == "envoy-listener")
+    | .env[]? | select(.name == "ENVOY_GITHUB_CI_COPIES") | .value // ""] | last // "not set"' <<<"$3") || held="not read"
+  [ "$held" = on ] || die "replay-mix $name: ${P}listener has ENVOY_GITHUB_CI_COPIES ${held:-not read}, and the run was given on; no load was started"
+  limit=$(ci_copies_limit) || exit 1
+  stream=$(nats_box stream info ENVOY_CI_COPIES --json | jq -ce '{max_bytes: (.config.max_bytes | tostring), discard: (.config.discard // "old")}') ||
+    die "replay-mix $name: the copy's NATS answers for no stream ENVOY_CI_COPIES, which ${P}listener fills; no load was started"
+  [ "$(jq -r .max_bytes <<<"$stream")" = "$limit" ] ||
+    die "replay-mix $name: the stream ENVOY_CI_COPIES holds at most $(jq -r .max_bytes <<<"$stream") bytes, and the run gave it $limit; no load was started"
+  jq --arg d "${P}listener" --argjson s "$stream" '. + {listener: {name: $d, settings: {ENVOY_GITHUB_CI_COPIES: "on", "ENVOY_CI_COPIES max_bytes": $s.max_bytes, "ENVOY_CI_COPIES discard": $s.discard}}}' "$file" >"$file.new" &&
+    mv -- "$file.new" "$file" || die "replay-mix $name: writing ${P}listener's settings into $file failed"
+  note "replay-mix $name: ${P}listener holds ENVOY_GITHUB_CI_COPIES=on before the load, and the stream ENVOY_CI_COPIES takes at most $limit bytes"
+}
+
 replay_server_settings() {
   local name=$1 file=$RUN_DIR/steps/$1/$SERVER_SETTINGS_FILE listing wrong
   listing=$(kube_read get deployments -l "$RUN_LABEL=$RUN" -o json) || listing=""
@@ -5248,6 +5287,7 @@ replay_server_settings() {
       ([$listing[].items[]? | select(.metadata.name == $d) | .spec.template.spec.containers[] | select(.name == "envoy-dispatch") | .env // []][0] as $env
         | if $env == null then null else [$settings[] as $s | {key: $s, value: ([$env[] | select(.name == $s) | .value // ""] | last // "not set")}] | from_entries end)}]}' \
     --args "${REPLAY_DISPATCH_DEPLOYMENTS[@]}" >"$file" || die "replay-mix $name: writing $file failed"
+  ! state_is '.github_ci_copies // false' || replay_ci_copies "$name" "$file" "$listing"
   runner_put "$file" "/work/steps/$name/$SERVER_SETTINGS_FILE"
   note "replay-mix $name: what each Dispatch Deployment of the cluster holds before the load: $(jq -r '[.deployments[] | "\(.name) \(if .settings == null then "was not read" else .settings | to_entries | map("\(.key): \(.value)") | join(", ") end)"] | join("; ")' "$file")"
   # shellcheck disable=SC2016 # jq's variables
@@ -8923,7 +8963,7 @@ resolve_runner_pod() {
 
 UP_LAYOUT_FLAGS="layout dispatch-replicas dispatch-cpu api-replicas api-cpu api-memory api-pools worker-replicas worker-cpu worker-memory worker-pools"
 UP_SAMPLE_FLAGS="chat-sample gateway-sample broker-sample merge-window-sample identity-sample legion-sample file-store-sample"
-UP_VALUE_FLAGS="namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class runner-cpu runner-memory runner-compute-class dispatch-compute-class dispatch-memory listener-cpu listener-memory listener-image nats-image nats-volume stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
+UP_VALUE_FLAGS="github-ci-copies namespace storage-class dispatch-commit dispatch-image pg-major production-repo pg-volume source-size-gib claim-multiple pg-cpu pg-memory pg-compute-class runner-cpu runner-memory runner-compute-class dispatch-compute-class dispatch-memory listener-cpu listener-memory listener-image nats-image nats-volume stored-order-source stored-order-checker-commit browsertype-commit database db-host db-port db-instance db-login-secret prod-address instance-prefix github-fake github-fake-image github-fake-graphql-costs chat-no-record gateway-no-record broker-no-record merge-window-no-record identity-no-record grace-seconds prestop-seconds file-store-no-record file-store-latency mix $UP_SAMPLE_FLAGS $UP_LAYOUT_FLAGS"
 UP_BOOLEAN_FLAGS="no-migrate-job bus-allow-batched db-empty attribute-spend"
 REPLAY_MIX_VALUE_FLAGS="public-projects mix phase-mix share mix-top-up mix-items agent-sessions search-profile edit-documents rate-multiple session-multiple registered-session-multiple mix-hour create-project duration schedule schedule-start-minute warmup probe hot-set-relations graph-kinds fault-delay fault-plant kill-at kill rollout-at to-commit to-image drain-at drain rollback-after-ddl fleet fleet-image mix-change merges-per-day merge-views background-multiple embed-sample embed-no-record stub-embed-latency stub-embed-documents-latency embed-query-delays production-answers production-tables phase-duration phase-pending embed-pending background-base webhook-rates webhook-no-record expect-search-read ci-lane ci-backfill-commit ci-backfill-image ci-backfill-check"
 
@@ -9064,6 +9104,9 @@ up_run() {
     die "up: --runner-compute-class '$runner_class' is not a ComputeClass name, or none (default none)"
   [ -z "$dispatch_class" ] || valid label_value "$dispatch_class" ||
     die "up: --dispatch-compute-class '$dispatch_class' is not a ComputeClass name, or none (default none)"
+  local ci_copies=${OPT[github-ci-copies]:-off}
+  [[ $ci_copies =~ ^(on|off)$ ]] || die "up: --github-ci-copies '$ci_copies' is not on or off (default off)"
+  [ "$ci_copies" = off ] || [ -n "${OPT[github-fake]:-}" ] || die "up: --github-ci-copies on needs --github-fake, since without it the copy's listener takes no delivery of GitHub"
   valid dispatch_cpu "$listener_cpu" ||
     die "up: --listener-cpu '$listener_cpu' is not a whole number of CPUs from 1 to 99, or millicores (default $LISTENER_CPU_DEFAULT): the one pod that takes the sessions and the webhooks"
   valid memory "$listener_memory" ||
@@ -9257,8 +9300,9 @@ up_run() {
       secrets: {pg_password: $pgpw, dispatch_token: $dt, listener_token: $lt, signing_key: $sk, push_vapid_key: $pvk, stub_chat_token: $ct, stub_broker_token: $bt,
         sign_in_client_secret: $sic}}' >"$STATE")
   chmod 600 "$STATE"
-  # shellcheck disable=SC2016 # $c, $b, $d, $n, $lc, $lm, $rc, $rm, $rk, $dk and $sp are jq's variables
-  state_set '.runner = {cpu: $rc, memory: $rm, compute_class: (if $rk == "" then null else $rk end)} | .dispatch_compute_class = (if $dk == "" then null else $dk end) | .listener = {cpu: $lc, memory: $lm} | .hub_claim_gi = $c | .hub_claim_bytes = (if $b == "" then null else ($b | tonumber) end) | .runner_deadline_seconds = $d | .named_days = $n | .sql_proxy = $sp' \
+  # shellcheck disable=SC2016 # $c, $b, $d, $n, $lc, $lm, $rc, $rm, $rk, $dk, $gc and $sp are jq's variables
+  state_set '.runner = {cpu: $rc, memory: $rm, compute_class: (if $rk == "" then null else $rk end)} | .dispatch_compute_class = (if $dk == "" then null else $dk end) | .listener = {cpu: $lc, memory: $lm} | .hub_claim_gi = $c | .hub_claim_bytes = (if $b == "" then null else ($b | tonumber) end) | .runner_deadline_seconds = $d | .named_days = $n | .sql_proxy = $sp | .github_ci_copies = ($gc == "on")' \
+    --arg gc "$ci_copies" \
     --argjson sp "$SQL_PROXY" --arg lc "$listener_cpu" --arg lm "$listener_memory" \
     --arg rc "$runner_cpu" --arg rm "$runner_memory" --arg rk "$runner_class" --arg dk "$dispatch_class" --argjson c "$HUB_CLAIM_GI" --arg b "$HUB_CLAIM_BYTES" --argjson d "$(job_pod_deadline "$RUNNER_DEADLINE_SECONDS")" --argjson n "$named_days"
   local sample

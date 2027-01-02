@@ -536,7 +536,7 @@ var copyListenerUnsetSettings = map[string]unrendered{
 	"ENVOY_API_ALLOW_UNAUTHENTICATED":       {"", whyDefault},
 	"ENVOY_CI_DEBOUNCE":                     {"", whyDefault},
 	"ENVOY_EDGE_PROJECTS":                   {"", whyDefault},
-	"ENVOY_GITHUB_CI_COPIES":                {"", whyDefault},
+	"ENVOY_GITHUB_CI_COPIES":                {"", "production's live listener has it on, and the copy's only in a run with up --github-ci-copies on (# @cicopies), since the listener fails a delivery whose copy finds no stream, and the run makes the streams beside it"},
 	"ENVOY_GITHUB_BODIES":                   {"on", whyLive},
 	"ENVOY_GITHUB_MENTION_TRIGGER":          {"", whyDefault},
 	"ENVOY_GITHUB_MERGE_STATE_FORM":         {"", whyDefault},

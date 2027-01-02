@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -13,6 +14,8 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/nats-io/nats.go"
+
+	"github.com/sjawhar/envoy/cievidence"
 )
 
 const (
@@ -285,7 +288,22 @@ func ciLaneServes(ctx context.Context, conn *pgx.Conn) (bool, error) {
 	return reading.serves()
 }
 
-func servedLoops(ctx context.Context, conn *pgx.Conn, loops []phaseLoop) (kept, skipped []phaseLoop, err error) {
+// The server's CI intake reads the copies and receipts whether or not the CI lane serves, and only a
+// run whose listener publishes them has their stream.
+func ciDeliveriesCopied(ctx context.Context, js nats.JetStreamContext) (bool, error) {
+	if js == nil {
+		return false, nil
+	}
+	switch _, err := js.StreamInfo(cievidence.CopiesStream, nats.Context(ctx)); {
+	case errors.Is(err, nats.ErrStreamNotFound):
+		return false, nil
+	case err != nil:
+		return false, fmt.Errorf("stream info %s: %w", cievidence.CopiesStream, err)
+	}
+	return true, nil
+}
+
+func servedLoops(ctx context.Context, conn *pgx.Conn, js nats.JetStreamContext, loops []phaseLoop) (kept, skipped []phaseLoop, err error) {
 	if !slices.ContainsFunc(loops, func(l phaseLoop) bool { return l.def.lane != nil }) {
 		return loops, nil, nil
 	}
@@ -293,8 +311,12 @@ func servedLoops(ctx context.Context, conn *pgx.Conn, loops []phaseLoop) (kept, 
 	if err != nil {
 		return nil, nil, err
 	}
+	copied, err := ciDeliveriesCopied(ctx, js)
+	if err != nil {
+		return nil, nil, err
+	}
 	for _, l := range loops {
-		if l.def.inactive(serving) != "" {
+		if l.def.inactive(serving, copied) != "" {
 			skipped = append(skipped, l)
 		} else {
 			kept = append(kept, l)
@@ -380,7 +402,7 @@ func drainPhaseLoops(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 	if err != nil {
 		return nil, err
 	}
-	phase, skipped, err := servedLoops(ctx, conn, phase)
+	phase, skipped, err := servedLoops(ctx, conn, js, phase)
 	if err != nil {
 		return nil, err
 	}
@@ -641,7 +663,7 @@ func drainSetupDebts(ctx context.Context, conn *pgx.Conn, js nats.JetStreamConte
 	if err != nil {
 		return nil, err
 	}
-	loops, skipped, err := servedLoops(ctx, conn, loops)
+	loops, skipped, err := servedLoops(ctx, conn, js, loops)
 	if err != nil {
 		return nil, err
 	}

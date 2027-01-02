@@ -54,6 +54,7 @@ type startTables struct {
 
 type startSettings struct {
 	Deployments []startDeployment `json:"deployments"`
+	Listener    *startDeployment  `json:"listener,omitempty"`
 	Database    map[string]string `json:"database"`
 }
 
@@ -400,7 +401,11 @@ func startTablesCommand(args []string, clk clock.Clock) error {
 
 func (s *startSettings) text() string {
 	var parts []string
-	for _, d := range s.Deployments {
+	ran := s.Deployments
+	if s.Listener != nil {
+		ran = append(slices.Clone(ran), *s.Listener)
+	}
+	for _, d := range ran {
 		held := make([]string, 0, len(d.Settings))
 		for _, name := range slices.Sorted(maps.Keys(d.Settings)) {
 			held = append(held, name+": "+d.Settings[name])

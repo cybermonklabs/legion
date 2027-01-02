@@ -1092,6 +1092,7 @@ It logs a line for each counted request, with numbers in place of the repository
 The copy runs production's merge window with `stub-merge-window` answering conflicts;
 its listener uses production's GitHub route, `ENVOY_CI_VERIFY=on` and a throwaway webhook secret in state.json.
 
+With `--github-ci-copies on`, the copy's listener also stores each CI delivery whole on `ENVOY_CI_COPIES` and its receipt on `ENVOY_CI_RECEIPTS`, as production's does, whether or not the CI lane serves (`cluster.sh -h`).
 Add `-graphql-costs FILE` to `loadgen github-fake`, or `--github-fake-graphql-costs FILE` to `cluster.sh up`/`tenfold`, including through `run-job`.
 The JSON array entries hold `kind`, `query_sha256`, optional `variables` (an object), integer `cost` ≥ 1 and measurement `source`.
 `query_sha256` is lowercase SHA-256 of the exact request body's `query` string: no query normalization or wildcard prices.

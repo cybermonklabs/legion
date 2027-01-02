@@ -21,6 +21,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/cievidence"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -373,9 +374,19 @@ func TestEachCILaneDrainRunsOnlyInItsLanesMode(t *testing.T) {
 	if err != nil || len(debts) != 1 || debts[0].Loop != "CI intake" || debts[0].Skipped != intake.lane.why {
 		t.Errorf("step 0 in legacy mode gave %+v, %v; want the CI intake drain skipped, saying why", debts, err)
 	}
-	c.exec(t, ciLaneServingSQL)
 	c.provisionCIEvidence(t)
 	c.bindCIRepairDurable(t)
+	if _, err := c.js.Publish(cievidence.CopiesSubjectPrefix+"acme.app.check_run", []byte("{}")); err != nil {
+		t.Fatal(err)
+	}
+	drained, err = drainPhaseLoops(ctx, conn, c.js, defs[1:], time.Minute, 50*time.Millisecond, read, seen, wait)
+	if err == nil || !strings.Contains(err.Error(), "CI intake (1 messages left") || len(drained) != 1 || drained[0].Skipped != "" {
+		t.Errorf("step 1 with a copy that no intake takes, and no CI lane that serves, gave %+v, %v; want the CI intake drain run and a stop naming the message left", drained, err)
+	}
+	if err := c.js.PurgeStream(cievidence.CopiesStream); err != nil {
+		t.Fatal(err)
+	}
+	c.exec(t, ciLaneServingSQL)
 	drained, err = drainPhaseLoops(ctx, conn, c.js, defs, time.Minute, 50*time.Millisecond, read, seen, wait)
 	got = byName(drained)
 	if err != nil || len(drained) != 2 || got["CI verify"].Skipped != verify.lane.why || got["CI intake"].Skipped != "" {

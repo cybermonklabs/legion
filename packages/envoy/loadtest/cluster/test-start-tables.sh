@@ -133,6 +133,22 @@ jq -e '.deployments[0].settings.DISPATCH_SEARCH_ITEMS_WRITERS == "2"' "$run_dir/
     echo "web servers with other slots than the run was given do not end it: $(cat "$RUN_DIR/said")"
     exit 1
   fi
+  REPLAY_DISPATCH_DEPLOYMENTS=(dispatch)
+  jq -n '{github_ci_copies: true, hub_claim_gi: 700, deployments: [{name: "dispatch", pools: {}}]}' >"$STATE"
+  kube_read() { jq -n --arg c "$answer" '{items: [{metadata: {name: "dispatch"}, spec: {template: {spec: {containers: [{name: "envoy-dispatch", env: []}]}}}},
+    {metadata: {name: "listener"}, spec: {template: {spec: {containers: [{name: "envoy-listener", env: (if $c == "" then [] else [{name: "ENVOY_GITHUB_CI_COPIES", value: $c}] end)}]}}}}]}'; }
+  nats_box() { [ -z "$most" ] || printf '{"config": {"max_bytes": %s, "discard": "new"}}' "$most"; }
+  answer=on most=322122547200
+  { (replay_server_settings s) >"$RUN_DIR/said" 2>&1 &&
+    jq -e '.listener == {name: "listener", settings: {ENVOY_GITHUB_CI_COPIES: "on", "ENVOY_CI_COPIES max_bytes": "322122547200", "ENVOY_CI_COPIES discard": "new"}}' "$RUN_DIR/steps/s/server-settings.json" >/dev/null; } ||
+    { echo "the listener's CI copies end the run, or are not in its record: $(cat "$RUN_DIR/said" "$RUN_DIR/steps/s/server-settings.json")"; exit 1; }
+  for refused in "|322122547200|listener has ENVOY_GITHUB_CI_COPIES not set, and the run was given on" "on|33285996544|ENVOY_CI_COPIES holds at most 33285996544 bytes, and the run gave it 322122547200" "on||answers for no stream ENVOY_CI_COPIES"; do
+    IFS='|' read -r answer most said <<<"$refused"
+    if (replay_server_settings s) >"$RUN_DIR/said" 2>&1 || ! grep -qF "$said" "$RUN_DIR/said"; then
+      echo "a run whose listener has '$answer' and whose stream takes '$most' bytes is not ended with '$said': $(cat "$RUN_DIR/said")"
+      exit 1
+    fi
+  done
 ) >"$tmp/out" 2>&1 || fail "the comparison of the servers' settings with the run's is wrong: $(cat "$tmp/out")"
 pass "a server that holds another value of the word index's settings than the run was given, or can't be asked, ends the run before its load"
 run_cluster down --namespace "$ns"
