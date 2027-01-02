@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/nats-io/nats.go"
@@ -107,7 +108,18 @@ func write(ctx context.Context, conn Requester, subject string, body []byte) err
 	return fmt.Errorf("request %s unanswered or unusable; the write may have been applied: %w", subject, err)
 }
 
-func request(ctx context.Context, conn Requester, subject string, body []byte, answer any) error {
+var traceRealhubRequests = os.Getenv("NATS_REALHUB_REQUEST_CLOCKS") == "1"
+
+func request(ctx context.Context, conn Requester, subject string, body []byte, answer any) (requestErr error) {
+	if traceRealhubRequests {
+		began := time.Now()
+		defer func() {
+			ended := time.Now()
+			fmt.Fprintf(os.Stderr, "realhub request subject=%s begin=%s end=%s elapsed_ns=%d api_code=%d err_type=%T\n",
+				subject, began.UTC().Format(time.RFC3339Nano), ended.UTC().Format(time.RFC3339Nano),
+				ended.Sub(began).Nanoseconds(), answerCode(requestErr), requestErr)
+		}()
+	}
 	msg, err := conn.RequestWithContext(ctx, subject, body)
 	if err != nil {
 		return err

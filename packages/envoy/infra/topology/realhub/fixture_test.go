@@ -239,7 +239,11 @@ cluster {
 			h.urls = append(h.urls, "nats://"+address(ports[3*i]))
 			h.monitors = append(h.monitors, "http://"+address(ports[3*i+2]))
 			h.poolSizes = append(h.poolSizes, initialRoutePoolSize)
-			cmd := exec.Command(bin.server, "-c", path)
+			args := []string{"-c", path}
+			if stats != nil {
+				args = append(args, "-D")
+			}
+			cmd := exec.Command(bin.server, args...)
 			cmd.Env = cleanEnvironment()
 			t.Logf("$ %s", cmd.String())
 			member := cmdtest.Start(t, fmt.Sprintf("n%d", i+1), cmd)
@@ -997,7 +1001,11 @@ func (h *hub) topologyThrough(t *testing.T, servers []string, stderrLine func(st
 	} else {
 		args = append(args, "--token-file", h.tokens[id.name])
 	}
-	return runCommand(t, h.bin.infra, append(args, extra...), cleanEnvironment(), stderrLine)
+	env := cleanEnvironment()
+	if word == "apply" {
+		env = append(env, "NATS_REALHUB_REQUEST_CLOCKS=1")
+	}
+	return runCommand(t, h.bin.infra, append(args, extra...), env, stderrLine)
 }
 
 func (h *hub) topologyAdmission(t *testing.T, word, tokenFile, wait string, stderrLine func(string)) result {
