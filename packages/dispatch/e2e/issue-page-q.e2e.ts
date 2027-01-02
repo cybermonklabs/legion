@@ -1,11 +1,12 @@
 /** @stack real the server's decisions read sorts the view; a sent Change is re-read */
 import { isIdPrefix } from "@legion/contracts";
-import type { Browser, Page } from "@playwright/test";
+import type { Browser, Page, Route } from "@playwright/test";
 
 import { IDENTITY_HEIGHT_PROPERTY } from "../web/src/features/issue-page/identity-block";
 import { presetPath } from "../web/src/features/issue-page/issue-address";
 import {
   CONTROL_LABELS,
+  EMPTY_STATE_LINES,
   DECISIONS_WORDS,
   NODE_STATE_WORDS,
 } from "../web/src/features/issue-page/page-words";
@@ -13,6 +14,7 @@ import { blockNodeId } from "../web/src/features/issue-page/statement-rules";
 import {
   answerAsk,
   createAsk,
+  createComment,
   createIssue,
   createProject,
   editArtifact,
@@ -22,11 +24,12 @@ import {
   listComments,
   patchIssue,
 } from "./api";
+import { readsBlocks } from "./document-reads";
 import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
-import { seedDecisionsFilter, seedReviewList } from "./issue-layout-seed";
+import { seedDecisionsFilter, seedReviewList, seedWholeIssue } from "./issue-layout-seed";
 import { asPlanner } from "./issue-layout-seed-support";
 import { OPEN_QUESTION_BLOCK_ID } from "./issue-layout-seed-text";
-import { gotoIssue, openDetails, phase } from "./issue-page";
+import { gotoIssue, openDetails, phase, presetToggle } from "./issue-page";
 import {
   DESKTOP,
   drawnRows,
@@ -35,6 +38,7 @@ import {
   expectRowGroups,
   expectRowLayouts,
   focusRow,
+  focusThePage,
   nodeRow,
   PHONE,
   parentOfRow,
@@ -1007,4 +1011,108 @@ test("a view's late first row after a reader act and a live focus loss keeps foc
   browser,
 }) => {
   await lateDecisionRow(browser, false);
+});
+
+test("PROBE the wheel before and after the row that the chord takes", async ({ browser }) => {
+  test.setTimeout(400_000);
+  await phase(browser, seedWholeIssue, async (page, seeded) => {
+    const readsOutline = (url: URL) =>
+      new RegExp(`/issues/${seeded.key}/(asks|comments|coverage|decisions|results)$`).test(
+        url.pathname
+      ) || readsBlocks(url);
+    const conversation = new RegExp(`${presetPath(seeded.key, "conversation")}$`);
+    const scrolled = () => page.evaluate(() => Math.round(window.scrollY));
+    const place = () =>
+      page.evaluate(() => {
+        const active = document.activeElement;
+        const row = active?.closest("[data-node-row]");
+        if (row) return row.getAttribute("data-node-id") ?? "";
+        return active === null || active === document.body ? "body" : active.tagName;
+      });
+    const rowCount = async () => (await drawnRows(page)).length;
+    for (const size of [DESKTOP, { height: 844, width: 390 }]) {
+      await page.setViewportSize(size);
+      for (const [keys, view] of [
+        ["c", "dashboard"],
+        ["s", "spec"],
+      ] as const) {
+        for (const order of ["forced first", "forced first", "after the row", "after the row", "free", "free", "free", "free", "free"]) {
+          const held = Promise.withResolvers<void>();
+          const hold = async (route: Route) => {
+            await held.promise;
+            await route.continue().catch(() => undefined);
+          };
+          await page.route(readsOutline, hold);
+          try {
+            await gotoIssue(page, presetPath(seeded.key, view));
+            await page.waitForTimeout(1_200);
+            await page.mouse.move(size.width / 2, size.height / 2);
+            await page.evaluate(
+              ([last, forced]) => {
+                const seen: Record<string, number> = {};
+                Object.assign(window, { seen });
+                let pressed = 0;
+                const note = (what: string) => {
+                  if (pressed > 0) seen[what] ??= Math.round(performance.now() - pressed);
+                };
+                window.addEventListener("wheel", () => note("wheel"), { capture: true });
+                window.addEventListener(
+                  "focusin",
+                  (event) => {
+                    if (event.target instanceof Element && event.target.closest("[data-node-row]")) note("row");
+                  },
+                  { capture: true }
+                );
+                window.addEventListener(
+                  "keydown",
+                  (event) => {
+                    if (event.key !== last) return;
+                    pressed = performance.now();
+                    if (forced) setTimeout(() => window.dispatchEvent(new WheelEvent("wheel")), 0);
+                  },
+                  { capture: true }
+                );
+              },
+              [keys, order === "forced first"] as const
+            );
+            await page.keyboard.press("t");
+            await page.keyboard.press(keys);
+            await expect(page).toHaveURL(conversation);
+            if (order === "after the row") await expect.poll(place, { intervals: [20] }).toBe("LAY-3");
+            const start = await scrolled();
+            if (order !== "forced first") await page.mouse.wheel(0, 260);
+            await page.waitForTimeout(100);
+            const wheeled = await scrolled();
+            await expect(outlineRows(page).first()).toBeVisible();
+            await page.waitForTimeout(600);
+            const before = await scrolled();
+            const focusBefore = await place();
+            const few = await rowCount();
+            await page.evaluate(() => {
+              const own = window.scrollBy.bind(window) as (x: number, y: number) => void;
+              const by: number[] = [];
+              Object.assign(window, { by });
+              window.scrollBy = ((x: number, y: number) => {
+                by.push(Math.round(y));
+                own(x, y);
+              }) as typeof window.scrollBy;
+            });
+            held.resolve();
+            await expect.poll(rowCount, { timeout: 10_000 }).toBeGreaterThan(few);
+            await page.waitForTimeout(800);
+            const after = await scrolled();
+            const by = await page.evaluate(() => JSON.stringify((window as never as { by: number[] }).by));
+            const seen = await page.evaluate(() => (window as never as { seen: Record<string, number> }).seen);
+            const first =
+              seen.row === undefined ? "wheel only" : seen.wheel === undefined ? "row only" : seen.wheel < seen.row ? "wheel, row" : "row, wheel";
+            const line = `${size.width} t ${keys} ${order}: ${first} (wheel ${seen.wheel}, row ${seen.row}); ${start} -> ${wheeled}, settled ${before}, answered ${after}, by ${by}; focus ${focusBefore} -> ${await place()}`;
+            console.log(`WHEEL ${line}`);
+          } finally {
+            held.resolve();
+            await page.unroute(readsOutline, hold);
+          }
+        }
+      }
+    }
+  });
 });
