@@ -486,12 +486,6 @@ export function auditHarness({ repository = true }: { repository?: boolean } = {
           };
           return over.askPage?.(page) ?? { status: 200, body: page };
         }
-        if (url.pathname === "/api/v1/asks/open") {
-          return {
-            status: 200,
-            body: { as_of: asOf, asks },
-          };
-        }
         return { status: 404, body: { error: "NOT_FOUND: not found" } };
       },
       gh: async (path) => {

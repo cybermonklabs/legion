@@ -134,11 +134,6 @@ export function dispatchGetWithAsks(items: readonly PacketAsk[], readAt?: string
         },
       };
     }
-    if (url.pathname === "/api/v1/asks/open") {
-      const asks = items.map(({ issue, ...item }) => ({ ...item, owner: { issue } }));
-      const at = readAt ?? asOf;
-      return { status: 200, body: at === null ? { asks } : { as_of: at, asks } };
-    }
     return { status: 404, body: {} };
   };
 }

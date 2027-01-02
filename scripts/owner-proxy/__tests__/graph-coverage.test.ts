@@ -231,9 +231,42 @@ test("coverage rejects a failed second page even when the first page found a cov
     ),
   ];
   await expect(cover(PR1, { asks: { ACME: rows }, laterPageStatus: 503 })).rejects.toThrow(
-    /offset=200.*answered 503/
+    /answered 503/
   );
 });
+
+for (const keepsChanging of [false, true]) {
+  test(
+    keepsChanging
+      ? "rejects open asks whose page boundary keeps changing"
+      : "retries open asks when a page boundary shifts without changing the total",
+    async () => {
+      const before = Array.from({ length: 201 }, (_, index) => ({ id: `ask-${index}` }));
+      const after = [...before.slice(1), { id: "new-ask" }];
+      let changed = false;
+      let calls = 0;
+      const get: DispatchGet = async (path) => {
+        const query = new URL(path, "https://dispatch.example").searchParams;
+        const offset = Number(query.get("offset"));
+        const limit = Number(query.get("limit"));
+        if (++calls > 10) throw new Error("open ask read did not stop retrying");
+        changed ||= offset > 0;
+        const rows = (keepsChanging ? offset > 0 : changed) ? after : before;
+        return {
+          status: 200,
+          body: { items: rows.slice(offset, offset + limit), total: rows.length, offset, limit },
+        };
+      };
+      if (keepsChanging) {
+        await expect(readOpenAsks(get, "ACME")).rejects.toThrow("open asks kept changing");
+      } else {
+        const { items } = await readOpenAsks(get, "ACME");
+        expect(items.at(-2)).toEqual({ id: "ask-200" });
+        expect(items[0]).toEqual({ id: "ask-1" });
+      }
+    }
+  );
+}
 
 test("a historical page must confirm the requested Dispatch cut to the microsecond", async () => {
   const at = "2026-12-10T03:00:00.123456789-05:00";

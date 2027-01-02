@@ -44,25 +44,48 @@ function cutAtMicroseconds(value: string): string | null {
 }
 
 const ASK_PAGE_SIZE = 200;
+const ASK_SCAN_ATTEMPTS = 3;
+
+interface OpenAsks {
+  items: unknown[];
+  asOf: string | null;
+}
 
 export async function readOpenAsks(
   get: DispatchGet,
   project: string,
   at: string | null = null
-): Promise<{ items: unknown[]; asOf: string | null }> {
-  const query = new URLSearchParams({ project, state: "open", limit: String(ASK_PAGE_SIZE) });
+): Promise<OpenAsks> {
+  const query = new URLSearchParams({
+    project,
+    state: "open",
+    limit: String(ASK_PAGE_SIZE),
+    sort: "created_at",
+  });
   const cut = at === null ? null : cutAtMicroseconds(at);
   if (at !== null) {
     if (cut === null) throw new Unreadable(`open asks in ${project}: invalid as_of ${at}`);
-    query.set("sort", "created_at");
     query.set("as_of", at);
   }
+  for (let attempt = 0; attempt < ASK_SCAN_ATTEMPTS; attempt++) {
+    const result = await scanOpenAsks(get, query, cut);
+    if (result !== null) return result;
+  }
+  throw new Unreadable(`open asks kept changing in ${project}`);
+}
 
+async function scanOpenAsks(
+  get: DispatchGet,
+  query: URLSearchParams,
+  cut: string | null
+): Promise<OpenAsks | null> {
   const rows = new Map<string, unknown>();
+  let lastId: string | undefined;
   let expectedTotal: number | undefined;
   let latestAsOf: string | null | undefined;
   for (;;) {
-    const offset = rows.size;
+    const overlap = cut === null && lastId !== undefined ? 1 : 0;
+    const offset = rows.size - overlap;
     query.set("offset", String(offset));
     const path = `/api/v2/asks?${query}`;
     const body = await getOk(get, path);
@@ -73,26 +96,31 @@ export async function readOpenAsks(
       !Array.isArray(items) ||
       typeof total !== "number" ||
       !Number.isSafeInteger(total) ||
-      total < offset ||
+      total < 0 ||
       typeof limit !== "number" ||
       !Number.isInteger(limit) ||
       limit < 1 ||
       limit > ASK_PAGE_SIZE ||
       field(body, "offset") !== offset ||
-      items.length > limit ||
-      offset + items.length > total ||
-      (items.length === 0 && offset < total)
+      items.length > limit
     ) {
       throw new Unreadable(`${path} answered an incomplete ask page`);
     }
     if (expectedTotal !== undefined && total !== expectedTotal) {
+      if (cut === null) return null;
       throw new Unreadable(`${path} changed the ask total from ${expectedTotal} to ${total}`);
     }
     expectedTotal = total;
+    if (offset + items.length > total || (items.length <= overlap && rows.size < total)) {
+      throw new Unreadable(`${path} answered an incomplete ask page`);
+    }
+    if (overlap === 1 && stringField(items[0], "id") !== lastId) return null;
 
     const asOf = stringField(body, "as_of");
     if (cut !== null && cutAtMicroseconds(asOf) !== cut) {
-      throw new Unreadable(`${path} answered as_of ${asOf || "missing"} instead of ${at}`);
+      throw new Unreadable(
+        `${path} answered as_of ${asOf || "missing"} instead of ${query.get("as_of")}`
+      );
     }
     if (asOf === "") latestAsOf = null;
     else if (
@@ -101,11 +129,12 @@ export async function readOpenAsks(
     ) {
       latestAsOf = asOf;
     }
-    for (const row of items) {
+    for (const row of items.slice(overlap)) {
       const id = stringField(row, "id");
       if (id === "" || rows.has(id))
         throw new Unreadable(`${path} gave a missing or repeated ask id`);
       rows.set(id, row);
+      lastId = id;
     }
     if (rows.size === total) return { items: [...rows.values()], asOf: latestAsOf ?? null };
   }
