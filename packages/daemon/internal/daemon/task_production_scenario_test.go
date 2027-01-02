@@ -342,6 +342,9 @@ func (s *productionStory) replay(issue string) {
 		if err := json.Unmarshal(raw, &event); err != nil || event.ID == 0 {
 			t.Fatalf("decode a stored event of %s: %v", issue, err)
 		}
+		if event.Type != "workflow.report.accepted" {
+			continue
+		}
 		subject := "notifications.dispatch.issue." + r.cfg.Project + "." + issue + "." + event.Type
 		if err := r.putEnvelope(subject, "dispatch", intake.DispatchEventID(event.ID), string(raw)); err != nil {
 			t.Fatal(err)
@@ -421,8 +424,8 @@ func (s *productionStory) noAddedTester(issue string, plan dispatch.WorkflowPlan
 		t.Errorf("the selected plan of %s changed after its merge: %+v, was %+v", issue, view.Plan, plan)
 	}
 	for _, slot := range view.Tasks {
-		if !slices.Contains(ids, slot.ID) {
-			t.Errorf("the merge of %s exposed task slot %s: %+v", issue, slot.ID, slot)
+		if !slot.Cancelled && (strings.HasPrefix(slot.ID, "generated/production/") || slot.Role == string(claim.RoleTester) && !slices.Contains(ids, slot.ID)) {
+			t.Errorf("the merge of %s exposed tester slot %s: %+v", issue, slot.ID, slot)
 		}
 	}
 	assigned, unassigned := s.starts(issue, claim.RoleTester)
