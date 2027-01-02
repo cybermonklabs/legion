@@ -43,3 +43,5 @@ func (StateBoot) outboxPayload()                {}
 func (WorkerEvent) outboxPayload()              {}
 func (CorePoint) outboxPayload()                {}
 func (GatewayClass) outboxPayload()             {}
+
+func (OutstandingDeliveryCheckRead) outboxPayload() {}
