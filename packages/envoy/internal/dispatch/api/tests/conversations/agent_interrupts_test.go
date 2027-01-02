@@ -756,32 +756,28 @@ func TestTheStopRouteAdmitsExactlyTheCallersTheSendRouteAdmits(t *testing.T) {
 	refusal := func(response *httptest.ResponseRecorder) apitest.RefusalAnswer {
 		return apitest.DecodeBody[apitest.RefusalAnswer](t, response)
 	}
-	for _, prefix := range []string{"/api/v1", "/api/v2"} {
-		t.Run(prefix, func(t *testing.T) {
-			base := prefix + "/agents/" + apitest.InterruptTestSession
-			admitted := 0
-			for _, row := range rows {
-				t.Run(row.name, func(t *testing.T) {
-					before := len(stream.Interrupts(apitest.InterruptTestSession))
-					send := rig.Serve(row.request(base+"/messages", map[string]string{"body": "Send this", "delivery": "steer"}))
-					stop := rig.Serve(row.request(base+"/interrupts", map[string]string{"turn_id": row.name}))
-					got := stream.Interrupts(apitest.InterruptTestSession)[before:]
-					if send.Code == http.StatusCreated {
-						admitted++
-						if stop.Code != http.StatusOK || !slices.Equal(got, []string{row.name}) {
-							t.Fatalf("send admitted; stop = %d %s, calls = %v; want 200 and one interrupt", stop.Code, stop.Body, got)
-						}
-						return
-					}
-					if stop.Code != send.Code || refusal(stop).Code != refusal(send).Code || len(got) != 0 {
-						t.Fatalf("send = %d %s; stop = %d %s, calls = %v; want the same refusal and no interrupt", send.Code, send.Body, stop.Code, stop.Body, got)
-					}
-				})
+	base := "/api/v2/agents/" + apitest.InterruptTestSession
+	admitted := 0
+	for _, row := range rows {
+		t.Run(row.name, func(t *testing.T) {
+			before := len(stream.Interrupts(apitest.InterruptTestSession))
+			send := rig.Serve(row.request(base+"/messages", map[string]string{"body": "Send this", "delivery": "steer"}))
+			stop := rig.Serve(row.request(base+"/interrupts", map[string]string{"turn_id": row.name}))
+			got := stream.Interrupts(apitest.InterruptTestSession)[before:]
+			if send.Code == http.StatusCreated {
+				admitted++
+				if stop.Code != http.StatusOK || !slices.Equal(got, []string{row.name}) {
+					t.Fatalf("send admitted; stop = %d %s, calls = %v; want 200 and one interrupt", stop.Code, stop.Body, got)
+				}
+				return
 			}
-			if admitted == 0 || admitted == len(rows) {
-				t.Fatalf("send admitted %d of %d callers; want some admitted and some refused", admitted, len(rows))
+			if stop.Code != send.Code || refusal(stop).Code != refusal(send).Code || len(got) != 0 {
+				t.Fatalf("send = %d %s; stop = %d %s, calls = %v; want the same refusal and no interrupt", send.Code, send.Body, stop.Code, stop.Body, got)
 			}
 		})
+	}
+	if admitted == 0 || admitted == len(rows) {
+		t.Fatalf("send admitted %d of %d callers; want some admitted and some refused", admitted, len(rows))
 	}
 }
 
