@@ -31,25 +31,16 @@ func (w *workflowRuntime) settleTaskDeliveries(ctx context.Context, snapshot dis
 			return err
 		}
 	}
-	replaced := func(a dispatch.WorkflowAttempt) bool { return !a.Current && a.Report == nil }
-	var tasks []string
+	var cancelled []string
 	for _, slot := range snapshot.Tasks {
 		if slot.Cancelled {
-			tasks = append(tasks, slot.Key)
+			cancelled = append(cancelled, slot.Key)
 		}
 	}
-	for _, a := range snapshot.Attempts {
-		if replaced(a) {
-			tasks = append(tasks, a.TaskKey)
-		}
-	}
-	if len(tasks) == 0 {
+	if len(cancelled) == 0 {
 		return nil
 	}
-	return w.dropTurnsOf(ctx, snapshot, tasks, func(launch store.SavedTaskLaunch) bool {
-		a, found := taskAttemptOf(snapshot, launch.Attempt)
-		return taskLeftPlan(snapshot, launch) || found && replaced(a)
-	})
+	return w.dropTurnsOf(ctx, snapshot, cancelled, func(launch store.SavedTaskLaunch) bool { return taskLeftPlan(snapshot, launch) })
 }
 
 func (w *workflowRuntime) dropTurnsOf(ctx context.Context, snapshot dispatch.WorkflowSnapshot, tasks []string, left func(store.SavedTaskLaunch) bool) error {
