@@ -770,7 +770,7 @@ func (w *TaskWorkflow) MergeEvidence(ctx context.Context, reads MergeEvidenceRea
 		if err != nil {
 			return MergeEvidence{}, err
 		}
-		if !ok {
+		if !ok || !component && checkedCommit(a) != head {
 			expected, found := head, ""
 			if component {
 				expected = joinedHead
