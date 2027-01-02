@@ -29,7 +29,7 @@ func (h *Hub) sort(params json.RawMessage) (public bool) {
 		h.wait(waiting{session: line.Session, params: params})
 		return false
 	default:
-		h.add(params)
+		h.add(h.named(params))
 		h.public[line.Session] = true
 	}
 	if child := line.Update.Subagent; line.Update.Kind == subagentUpdate && child != "" && child != line.Session {
