@@ -738,14 +738,14 @@ func TestARepeatedRefusalOfOneOfSeveralBlockersDoesNotTellThatAnotherExists(t *t
 	const public = "PUB"
 	apitest.RequireTaken(t, "create a public project whose issues sort after the private ones",
 		rig.AsPerson(t, http.MethodPost, "/api/v2/projects", map[string]any{"key": public, "name": public}), http.StatusCreated)
-	path := "/api/v2/issues/" + issue
-	for _, row := range []struct{ name, member, code, absent string }{
-		{"in the private project", "blocked_by", "BLOCKED_BY_INPUT", apitest.PrivateTestProject + "-9999"},
-		{"in a public project", "blocked_by", "BLOCKED_BY_INPUT", public + "-9999"},
-		{"in no project", "blocked_by", "BLOCKED_BY_INPUT", "ZZZ-9999"},
-		{"in a public project", "needs", "NEEDS_INPUT", public + "-9999"},
+	for _, row := range []struct{ name, version, member, code, absent string }{
+		{"in the private project", "v1", "blocked_by", "BLOCKED_BY_INPUT", apitest.PrivateTestProject + "-9999"},
+		{"in the private project", "v2", "needs", "NEEDS_INPUT", apitest.PrivateTestProject + "-9999"},
+		{"in a public project", "v2", "needs", "NEEDS_INPUT", public + "-9999"},
+		{"in no project", "v2", "needs", "NEEDS_INPUT", "ZZZ-9999"},
 	} {
 		t.Run("the absent issue of "+row.member+" is "+row.name, func(t *testing.T) {
+			path := "/api/" + row.version + "/issues/" + issue
 			body := map[string]any{row.member: []string{hidden, row.absent}}
 			notFound := func(key string) string { return row.member + " issue " + key + " not found" }
 			key := uuid.NewString()

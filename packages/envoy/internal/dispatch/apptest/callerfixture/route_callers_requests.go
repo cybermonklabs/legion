@@ -489,12 +489,19 @@ func CallerTourWrites(tour []testserver.TourStep) map[string]testserver.TourStep
 			continue
 		}
 		for _, row := range table {
-			if row.Method+" "+row.Pattern == successor && reflect.TypeOf(row.Body.Type) == reflect.TypeOf(route.Shape.Request) {
+			if row.Method+" "+row.Pattern == successor && carriesBody(reflect.TypeOf(row.Body.Type), reflect.TypeOf(route.Shape.Request)) {
 				steps[route.Method+" "+route.Pattern] = step
 			}
 		}
 	}
 	return steps
+}
+
+func carriesBody(body, inner reflect.Type) bool {
+	if body == inner {
+		return true
+	}
+	return body != nil && body.Kind() == reflect.Struct && body.NumField() > 0 && body.Field(0).Anonymous && body.Field(0).Type == inner
 }
 
 func CallerTourWrite(step testserver.TourStep, mount string) CallerRequest {
