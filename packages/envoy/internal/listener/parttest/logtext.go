@@ -23,13 +23,8 @@ const (
 
 // LogTextUnreadable is an envelope that holds LogTextWords, and that does not decode for field.
 func LogTextUnreadable(topic, field string) []byte {
-	return LogTextUnreadableAs(id.New(), topic, field)
-}
-
-// LogTextUnreadableAs is LogTextUnreadable with the id of an event that the test chose.
-func LogTextUnreadableAs(eventID, topic, field string) []byte {
 	return fmt.Appendf(nil, `{"event_id":%q,"source":"agent","topic":%q,"payload_summary":%q,"payload":%q,%s}`,
-		eventID, topic, LogTextWords, LogTextWords, field)
+		id.New(), topic, LogTextWords, LogTextWords, field)
 }
 
 // CaptureLogs takes the lines of the process's default logger and its event lines. Both are the

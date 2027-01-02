@@ -44,15 +44,13 @@ type CopyEpoch struct {
 // Load returns the last identity read, in Unix microseconds, and 0 while the hub holds no such stream.
 func (c *CopyEpoch) Load() int64 { return c.epoch.Load() }
 
-// CopyEpochConfig is what OpenCopyEpoch needs.
+// CopyEpochConfig is what OpenCopyEpoch needs. Stale counts under StaleEpochMetric. RequestWait bounds
+// each read of the identity, and zero is 3 s.
 type CopyEpochConfig struct {
-	Start  *startup.Start
-	Client *bus.Client
-	Logger *logging.Logger
-	// Stale counts under StaleEpochMetric.
-	Stale *metrics.Counter
-
-	// RequestWait bounds each read of the identity. Zero is 3 s.
+	Start       *startup.Start
+	Client      *bus.Client
+	Logger      *logging.Logger
+	Stale       *metrics.Counter
 	RequestWait time.Duration
 }
 

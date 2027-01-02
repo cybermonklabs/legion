@@ -5,9 +5,30 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/bus"
+	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/logging"
+	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
+
+// ConnectOwning connects as the listener's main connection does, which makes the notification stream.
+func ConnectOwning(t *testing.T, uri string, opts ...bus.ConnectOption) *bus.Client {
+	t.Helper()
+	client, err := bus.ConnectOwningStream([]string{uri}, append([]bus.ConnectOption{bus.WithReplicas(1)}, opts...)...)
+	if err != nil {
+		t.Fatalf("connect the listener's bus: %v", err)
+	}
+	bustest.Fixture(client.Conn)
+	t.Cleanup(client.Close)
+	return client
+}
+
+// OwningClient is ConnectOwning on a server of the test's own.
+func OwningClient(t *testing.T) *bus.Client {
+	t.Helper()
+	_, uri := testnats.Start(t)
+	return ConnectOwning(t, uri)
+}
 
 // ConnectOn connects with the bus's own bounds, and makes nothing on the server.
 func ConnectOn(t *testing.T, uri string, logger *logging.Logger) *bus.Client {

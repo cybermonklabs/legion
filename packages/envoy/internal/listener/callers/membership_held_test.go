@@ -31,7 +31,7 @@ func heldTestTokens(t *testing.T, broker *ciphertokentest.StubBroker, clock *par
 		Account:   callerstest.Account("listener-account-token"),
 		Origins:   []string{callerstest.Origin},
 		Replay:    &callerstest.ProofsInMemory{},
-		Address:   listenerSourceAddress,
+		Address:   sourceAddress,
 		Now:       clock.Now,
 		WaitArm:   testwait.BoundArm(t),
 	})
@@ -42,7 +42,7 @@ func heldTestTokens(t *testing.T, broker *ciphertokentest.StubBroker, clock *par
 	return tokens
 }
 
-func listenerHeldText(person string) string {
+func heldText(person string) string {
 	return "Dispatch holds " + person + "'s credentials; they work again once Dispatch confirms them"
 }
 
@@ -81,7 +81,7 @@ func TestAPIAuthRefusesAHeldBrokerToken(t *testing.T) {
 	response, logged = serve(request)
 	var refusal listenerwire.APIError
 	_ = json.Unmarshal(response.Body.Bytes(), &refusal)
-	want := listenerHeldText(person)
+	want := heldText(person)
 	if response.Code != http.StatusUnauthorized || refusal.Code != "MEMBERSHIP_HELD" || refusal.Error != want || served != 0 {
 		t.Fatalf("%s's broker token, which the broker answers held, = %d %s, served %d times; want 401 MEMBERSHIP_HELD saying %q", person, response.Code, response.Body.String(), served, want)
 	}
@@ -175,8 +175,8 @@ func TestAPIAuthRefusesAnExpiredStanding(t *testing.T) {
 		}
 		response, _, _ = serve(heldToken)
 		_ = json.Unmarshal(response.Body.Bytes(), &refusal)
-		if response.Code != http.StatusUnauthorized || refusal.Code != "MEMBERSHIP_HELD" || refusal.Error != listenerHeldText(heldPerson) || reached != before+map[bool]int{true: 1}[wantServed] {
-			t.Fatalf("%s's held broker token carrying a deadline, %s = %d %s; want 401 MEMBERSHIP_HELD saying %q", heldPerson, when, response.Code, response.Body.String(), listenerHeldText(heldPerson))
+		if response.Code != http.StatusUnauthorized || refusal.Code != "MEMBERSHIP_HELD" || refusal.Error != heldText(heldPerson) || reached != before+map[bool]int{true: 1}[wantServed] {
+			t.Fatalf("%s's held broker token carrying a deadline, %s = %d %s; want 401 MEMBERSHIP_HELD saying %q", heldPerson, when, response.Code, response.Body.String(), heldText(heldPerson))
 		}
 	}
 	expect("before her deadline", true)

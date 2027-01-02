@@ -64,32 +64,26 @@ const (
 	refusedCredential    = "refused_credential"
 )
 
-func newListenerRequests(met *metrics.Registry) *metrics.Counter {
+func newRequests(met *metrics.Registry) *metrics.Counter {
 	return met.NewCounter("envoy_listener_requests_total",
 		"Requests /v1 admitted, by the credential that admitted each (shared_token, none, none_broker_token, oidc, google or broker) and the route it reached")
 }
 
-// Auth is what Admit holds each request to. ReadAuth builds it, and the caller sets Route. A listener
-// with no Token, Verifier and Google, and that does not require a broker token, admits every request.
+// Auth is what Admit holds each request to. ReadAuth builds it, and the caller sets Route, which names
+// the pattern that serves a request for the counters and the log; where it is nil the request's own
+// Pattern is taken. Token, Verifier, Google and Brokers are empty where the listener takes no such
+// credential. With no Token, Verifier and Google, and no broker token required, Admit admits every
+// request. TrustedProxies are the peers whose X-Forwarded-For names the caller, and a request through
+// one is served on a broker token alone. Admit panics without a Logger. A nil Clock is the wall clock.
 type Auth struct {
-	// Token is the shared bearer token, and empty where the listener takes none.
-	Token string
-	// Verifier checks projected service-account tokens, and is nil where the listener takes none.
-	Verifier *oidc.LazyVerifier
-	// Google is nil where the listener takes no Google identity token.
-	Google *GoogleIdentities
-	// Brokers is nil where the listener takes no broker token.
-	Brokers *Brokers
-	// TrustedProxies are the peers whose X-Forwarded-For names the caller. A request through one is
-	// served on a broker token alone.
+	Token          string
+	Verifier       *oidc.LazyVerifier
+	Google         *GoogleIdentities
+	Brokers        *Brokers
 	TrustedProxies []netip.Prefix
-	// Logger has to be set: Admit panics without it.
-	Logger *logging.Logger
-	// Route names the pattern that serves a request, for the counters and the log. Where it is nil the
-	// request's own Pattern is taken.
-	Route func(*http.Request) string
-	// Clock is the wall clock where it is nil.
-	Clock clock.Clock
+	Logger         *logging.Logger
+	Route          func(*http.Request) string
+	Clock          clock.Clock
 
 	accounts       []string
 	brokerRequired bool
@@ -110,17 +104,16 @@ func (a Auth) requiresCredential() bool {
 	return a.Token != "" || a.Verifier != nil || a.Google != nil || a.brokerRequired
 }
 
-func listenerRequiresBrokerToken(cfg config.Service, auth Auth, allowUnauthenticated string) bool {
+func requiresBrokerToken(cfg config.Service, auth Auth, allowUnauthenticated string) bool {
 	brokerOnly := auth.Brokers != nil && auth.Token == "" && auth.Verifier == nil && auth.Google == nil
 	return brokerOnly && allowUnauthenticated != "1" && !isLoopbackHost(cfg.ListenHost)
 }
 
-// GoogleIdentities are the Google accounts that a listener admits on an identity token.
+// GoogleIdentities are the Google accounts that a listener admits on an identity token. Each token has
+// to carry Audience, which Verifier checks. Accounts are in lower case.
 type GoogleIdentities struct {
-	// Audience is the audience that each token has to carry. Verifier checks it.
 	Audience string
 	Verifier *oidc.LazyVerifier
-	// Accounts are addresses in lower case.
 	Accounts []string
 }
 
@@ -270,7 +263,7 @@ func (w *admissionWarnings) refused(logger *logging.Logger, kind, message, path 
 }
 
 func (w *admissionWarnings) warn(logger *logging.Logger, kind string, line admissionLine, r *http.Request) {
-	key := admissionKey{kind: kind, caller: listenerSourceAddress(r)}
+	key := admissionKey{kind: kind, caller: sourceAddress(r)}
 	now := w.now()
 	w.mu.Lock()
 	window, logged := w.windows[key]
@@ -601,36 +594,30 @@ func isAPIAuthExemptPath(path string) bool {
 	return path == "/healthz" || path == "/metrics" || strings.HasPrefix(path, "/webhook/")
 }
 
-// Options are the parts of an Auth that no setting gives.
-type Options struct {
-	// Discovery adjusts how each identity-token issuer is discovered.
-	Discovery []oidc.LazyOption
-	// BrokerWait bounds each call to the broker, and is nil for the bounds of ciphertoken.
-	BrokerWait ciphertoken.WaitArm
-}
-
 // ReadAuth reads the credentials that the settings name and logs them, and starts the discovery of each
-// identity-token issuer, which goes on until the process ends. It refuses settings that would serve
-// /v1 beyond loopback to callers without a credential, unless ENVOY_API_ALLOW_UNAUTHENTICATED is 1.
-func ReadAuth(getenv func(string) string, cfg config.Service, options Options, logger *logging.Logger) (Auth, error) {
+// identity-token issuer, which discovery adjusts and which goes on until the process ends. brokerWait
+// bounds each call to the broker, and nil is the bounds of ciphertoken. ReadAuth refuses settings that
+// would serve /v1 beyond loopback to callers without a credential, unless
+// ENVOY_API_ALLOW_UNAUTHENTICATED is 1.
+func ReadAuth(getenv func(string) string, cfg config.Service, discovery []oidc.LazyOption, brokerWait ciphertoken.WaitArm, logger *logging.Logger) (Auth, error) {
 	none := Auth{}
-	oidcIssuer, oidcAudience, err := resolveListenerOIDCConfig(getenv)
+	oidcIssuer, oidcAudience, err := resolveOIDCConfig(getenv)
 	if err != nil {
 		return none, err
 	}
-	oidcAccounts, err := resolveListenerOIDCAccounts(getenv, oidcIssuer)
+	oidcAccounts, err := resolveOIDCAccounts(getenv, oidcIssuer)
 	if err != nil {
 		return none, err
 	}
-	googleAudience, googleAccounts, err := resolveListenerGoogleConfig(getenv)
+	googleAudience, googleAccounts, err := resolveGoogleConfig(getenv)
 	if err != nil {
 		return none, err
 	}
-	dispatchPrincipal, err := resolveListenerDispatchPrincipal(getenv, oidcIssuer, oidcAccounts, googleAccounts)
+	dispatchPrincipal, err := resolveDispatchPrincipal(getenv, oidcIssuer, oidcAccounts, googleAccounts)
 	if err != nil {
 		return none, err
 	}
-	brokerConfig, err := resolveListenerBrokerConfig(getenv)
+	brokerConfig, err := resolveBrokerConfig(getenv)
 	if err != nil {
 		return none, err
 	}
@@ -647,36 +634,36 @@ func ReadAuth(getenv func(string) string, cfg config.Service, options Options, l
 		Logger:         logger,
 	}
 	if auth.Brokers != nil {
-		auth.Brokers.logger, auth.Brokers.waitArm = logger.Slog(), options.BrokerWait
+		auth.Brokers.logger, auth.Brokers.waitArm = logger.Slog(), brokerWait
 	}
 	if oidcIssuer != "" {
-		auth.Verifier = oidc.NewLazyVerifier(oidcIssuer, oidcAudience, options.Discovery...)
+		auth.Verifier = oidc.NewLazyVerifier(oidcIssuer, oidcAudience, discovery...)
 		go auth.Verifier.Run(context.Background())
 	}
 	if googleAudience != "" {
-		verifier := oidc.NewLazyVerifier(oidc.GoogleIssuer, googleAudience, options.Discovery...)
+		verifier := oidc.NewLazyVerifier(oidc.GoogleIssuer, googleAudience, discovery...)
 		go verifier.Run(context.Background())
 		auth.Google = &GoogleIdentities{Audience: googleAudience, Verifier: verifier, Accounts: googleAccounts}
 	}
 	allowUnauthenticated := getenv("ENVOY_API_ALLOW_UNAUTHENTICATED")
-	auth.brokerRequired = listenerRequiresBrokerToken(cfg, auth, allowUnauthenticated)
-	if err := validateListenerAPIAuth(cfg, auth, allowUnauthenticated); err != nil {
+	auth.brokerRequired = requiresBrokerToken(cfg, auth, allowUnauthenticated)
+	if err := validateAPIAuth(cfg, auth, allowUnauthenticated); err != nil {
 		return none, err
 	}
-	logger.Info("listener API auth: " + describeListenerAPIAuth(auth, oidcIssuer))
-	logger.Info("listener API hosts: " + describeListenerAPIHosts(auth))
+	logger.Info("listener API auth: " + describeAPIAuth(auth, oidcIssuer))
+	logger.Info("listener API hosts: " + describeAPIHosts(auth))
 	logger.Info("listener API forwarding proxies: " + describeForwardingProxies(auth))
-	logger.Info("listener role marks: " + describeListenerDispatchPrincipal(dispatchPrincipal))
+	logger.Info("listener role marks: " + describeDispatchPrincipal(dispatchPrincipal))
 	return auth, nil
 }
 
-func resolveListenerOIDCConfig(getenv func(string) string) (issuer, audience string, err error) {
+func resolveOIDCConfig(getenv func(string) string) (issuer, audience string, err error) {
 	return oidc.ConfigFromEnv(getenv, "ENVOY_OIDC_ISSUER", "ENVOY_OIDC_AUDIENCE")
 }
 
 const serviceAccountSubjectPrefix = "system:serviceaccount:"
 
-func resolveListenerOIDCAccounts(getenv func(string) string, issuer string) ([]string, error) {
+func resolveOIDCAccounts(getenv func(string) string, issuer string) ([]string, error) {
 	value := getenv("ENVOY_OIDC_ACCOUNTS")
 	if value == "" {
 		return nil, nil
@@ -701,7 +688,7 @@ func resolveListenerOIDCAccounts(getenv func(string) string, issuer string) ([]s
 	return accounts, nil
 }
 
-func resolveListenerGoogleConfig(getenv func(string) string) (audience string, accounts []string, err error) {
+func resolveGoogleConfig(getenv func(string) string) (audience string, accounts []string, err error) {
 	audience = strings.TrimSpace(getenv("ENVOY_OIDC_GOOGLE_AUDIENCE"))
 	if value := fold.ASCII(getenv("ENVOY_OIDC_GOOGLE_ACCOUNTS")); strings.TrimSpace(value) != "" {
 		if accounts, err = splitAccountList("ENVOY_OIDC_GOOGLE_ACCOUNTS", value); err != nil {
@@ -724,7 +711,7 @@ func resolveListenerGoogleConfig(getenv func(string) string) (audience string, a
 	return audience, accounts, nil
 }
 
-func resolveListenerDispatchPrincipal(getenv func(string) string, issuer string, accounts, googleAccounts []string) (string, error) {
+func resolveDispatchPrincipal(getenv func(string) string, issuer string, accounts, googleAccounts []string) (string, error) {
 	principal, err := programcalls.DispatchPrincipal(getenv)
 	if err != nil || principal == "" {
 		return "", err
@@ -748,7 +735,7 @@ func resolveListenerDispatchPrincipal(getenv func(string) string, issuer string,
 	return principal, nil
 }
 
-func describeListenerDispatchPrincipal(principal string) string {
+func describeDispatchPrincipal(principal string) string {
 	if principal == "" {
 		return "a send's role mark and its source dispatch are taken from no caller, since ENVOY_DISPATCH_PRINCIPAL is unset"
 	}
@@ -768,7 +755,7 @@ func splitAccountList(setting, value string) ([]string, error) {
 	return entries, nil
 }
 
-func describeListenerAPIAuth(auth Auth, issuer string) string {
+func describeAPIAuth(auth Auth, issuer string) string {
 	named := make([]string, 0, 4)
 	if auth.Token != "" {
 		named = append(named, "shared token")
@@ -792,7 +779,7 @@ func describeListenerAPIAuth(auth Auth, issuer string) string {
 	return strings.Join(named, " and ")
 }
 
-func describeListenerAPIHosts(auth Auth) string {
+func describeAPIHosts(auth Auth) string {
 	if auth.requiresCredential() {
 		if len(auth.allowedHosts) > 0 {
 			return "any (a credential is required, so ENVOY_ALLOWED_HOSTS is unused)"
@@ -805,7 +792,7 @@ func describeListenerAPIHosts(auth Auth) string {
 	return "loopback, " + strings.Join(auth.allowedHosts, ", ")
 }
 
-func validateListenerAPIAuth(cfg config.Service, auth Auth, allowUnauthenticated string) error {
+func validateAPIAuth(cfg config.Service, auth Auth, allowUnauthenticated string) error {
 	if auth.requiresCredential() || allowUnauthenticated == "1" || isLoopbackHost(cfg.ListenHost) {
 		return nil
 	}

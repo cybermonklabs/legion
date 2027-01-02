@@ -21,7 +21,7 @@ const (
 	Subjects           = "notifications.ci.>"
 	ClickHouseDurable  = "clickhouse-ci"
 	ClickHouseAckWait  = 60 * time.Second
-	ClickHouseInFlight = 10_000
+	clickHouseInFlight = 10_000
 )
 
 // RequireClickHousesDurable fails the test where the consumer of ClickHouse does not stand on the lane
@@ -42,7 +42,7 @@ func RequireClickHousesDurable(t *testing.T, js natsgo.JetStreamContext, copies 
 		{"deliver policy", held.DeliverPolicy, natsgo.DeliverAllPolicy},
 		{"replay policy", held.ReplayPolicy, natsgo.ReplayInstantPolicy},
 		{"redelivery limit", held.MaxDeliver, -1},
-		{"deliveries unacknowledged at most", held.MaxAckPending, ClickHouseInFlight},
+		{"deliveries unacknowledged at most", held.MaxAckPending, clickHouseInFlight},
 		{"ack wait", held.AckWait, ClickHouseAckWait},
 		{"filter subject", held.FilterSubject, Subjects},
 		{"replicas (none of its own, so its stream's)", held.Replicas, 0},

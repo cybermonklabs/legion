@@ -72,7 +72,7 @@ func TestRunSelfHealthMonitor_LeavesAMissingBucketToTheOperator(t *testing.T) {
 			client.Connected,
 			func() error {
 				rebuilds.Add(1)
-				return rewatchListenerKVWatchers(ctx, client.Connection(), caches)
+				return rewatchAll(ctx, client.Connection(), caches)
 			},
 			func() { ended <- "terminated" },
 			monitorTestInterval,
@@ -193,7 +193,7 @@ func TestACacheLeftOnAReplacedConnectionIsStillRebuiltBySelfHealth(t *testing.T)
 		func() error { return checkSelfHealth(caches, noReread) },
 		func(err error) bool { return isUnrecoverableSelfHealthFailure(err, client, caches) },
 		client.Connected,
-		func() error { return rewatchListenerKVWatchers(testwait.Context(t), client.Connection(), caches) },
+		func() error { return rewatchAll(testwait.Context(t), client.Connection(), caches) },
 	)
 	testwait.Eventually(t, "the CI cache to serve on the client's connection", ci.CacheServable)
 }
@@ -269,7 +269,7 @@ func TestSelfHealthRebuildsACIWatcherThatEndedWhileConnected(t *testing.T) {
 	monitorUntilRecovered(t, "the CI watcher", probe,
 		func(err error) bool { return isUnrecoverableSelfHealthFailure(err, client, caches) },
 		client.Connected,
-		func() error { return rewatchListenerKVWatchers(context.Background(), client.Connection(), caches) },
+		func() error { return rewatchAll(context.Background(), client.Connection(), caches) },
 	)
 	kvwatchtest.AwaitFollowing(t, "the rebuilt CI copy", watcher)
 	if watcher.Epoch() == first {

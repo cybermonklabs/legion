@@ -29,6 +29,11 @@ import (
 
 const widgetsJobs = "notifications.github.acme.widgets.ci.workflow_job.completed"
 
+var ciCopyStreams = []natsgo.StreamConfig{
+	{Name: "ENVOY_CI_COPIES", Subjects: []string{"envoy.ci.copies.>"}},
+	{Name: "ENVOY_CI_RECEIPTS", Subjects: []string{"envoy.ci.receipts.>"}},
+}
+
 type ciListRig struct {
 	client  *bus.Client
 	lists   *store.ListFollowers

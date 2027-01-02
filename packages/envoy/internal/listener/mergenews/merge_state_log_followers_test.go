@@ -48,7 +48,11 @@ func TestAConflictReachesAFollowerWhoseListWasNotReadWhenTheConflictWasPublished
 	if !record.Apply(conflict, confirmed) {
 		t.Fatalf("control: the second answer left %+v, want a confirmed conflict", record)
 	}
-	if _, err := bucket.Create(mergestate.Key(pull), mustJSON(t, record)); err != nil {
+	stored, err := json.Marshal(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := bucket.Create(mergestate.Key(pull), stored); err != nil {
 		t.Fatal(err)
 	}
 	listener := &mergestate.Listener{Bucket: bucket, Subscribers: unread, Publisher: client}
@@ -91,13 +95,4 @@ func TestAConflictReachesAFollowerWhoseListWasNotReadWhenTheConflictWasPublished
 	if got := told(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("once the lists are read, the copies are %v, want %v", got, want)
 	}
-}
-
-func mustJSON(t *testing.T, value any) []byte {
-	t.Helper()
-	encoded, err := json.Marshal(value)
-	if err != nil {
-		t.Fatalf("encode %T: %v", value, err)
-	}
-	return encoded
 }

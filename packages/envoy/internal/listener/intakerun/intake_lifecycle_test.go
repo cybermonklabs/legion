@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/intake/delivery"
-	"github.com/sjawhar/envoy/internal/intake/queue"
 	"github.com/sjawhar/envoy/internal/intake/queue/queuetest"
 	"github.com/sjawhar/envoy/internal/metrics"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -55,7 +54,12 @@ func TestListenerUsesConfiguredPubSubCIHandlerLimit(t *testing.T) {
 	work, _ := fixture.Queue(t, "ci")
 	stamp := time.Now()
 	for i := range inHand + 1 {
-		putIntakeReplay(t, work, intakeGitHub("check_run", "capacity-"+strconv.Itoa(i), `{}`, stamp))
+		item := delivery.Stored{Route: delivery.GitHub, Received: stamp, Body: []byte(`{}`), Header: http.Header{
+			"X-Github-Event": {"check_run"}, "X-Github-Delivery": {"capacity-" + strconv.Itoa(i)},
+		}}
+		if err := work.Put(testwait.Context(t), item.Message()); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	entered := make(chan string, inHand+1)
@@ -86,17 +90,4 @@ func TestListenerUsesConfiguredPubSubCIHandlerLimit(t *testing.T) {
 	}
 	close(allowConfirmation)
 	testwait.Receive(t, "the next CI delivery after the first confirmation", entered)
-}
-
-func intakeGitHub(event, id, body string, at time.Time) delivery.Stored {
-	return delivery.Stored{Route: delivery.GitHub, Header: http.Header{
-		"X-Github-Event": {event}, "X-Github-Delivery": {id},
-	}, Body: []byte(body), Received: at}
-}
-
-func putIntakeReplay(t *testing.T, q queue.Queue, stored delivery.Stored) {
-	t.Helper()
-	if err := q.Put(testwait.Context(t), stored.Message()); err != nil {
-		t.Fatalf("queue %s: %v", stored.ID(), err)
-	}
 }

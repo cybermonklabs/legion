@@ -44,7 +44,7 @@ func TestRedTeamUnlistedGoogleIdentityAsJWSJSON(t *testing.T) {
 			met := metrics.New()
 			auth := tc.auth
 			auth.Logger = logging.NewWithWriter("test-machine", &logged)
-			auth.requests = newListenerRequests(met)
+			auth.requests = newRequests(met)
 
 			control := httptest.NewRecorder()
 			Admit(auth, callerstest.NoContent).ServeHTTP(control, callerstest.BearerRequest("/v1/sessions", "Bearer "+genuine))

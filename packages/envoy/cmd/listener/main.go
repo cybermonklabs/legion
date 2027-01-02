@@ -336,9 +336,7 @@ func main() {
 	if err != nil {
 		fatalListener(err)
 	}
-	auth, err := callers.ReadAuth(os.Getenv, cfg, callers.Options{
-		Discovery: listenerDiscoveryOptions, BrokerWait: listenerDeadlineWaitArm("brokerTokenGiveUpBuild", brokerTokenGiveUpBuild),
-	}, logger)
+	auth, err := callers.ReadAuth(os.Getenv, cfg, listenerDiscoveryOptions, listenerDeadlineWaitArm("brokerTokenGiveUpBuild", brokerTokenGiveUpBuild), logger)
 	if err != nil {
 		fatalListener(err)
 	}

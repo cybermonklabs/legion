@@ -11,6 +11,8 @@ import (
 	"testing"
 	"time"
 
+	"authelia.com/provider/oauth2/handler/rfc9449"
+
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -40,6 +42,27 @@ func (s *ProofsInMemory) CheckAndSetDPoPProofUsed(_ context.Context, jti, _, _, 
 	used := s.seen[key]
 	s.seen[key] = true
 	return used, nil
+}
+
+// ServeTokens has tokens, which are a listener's callers.Brokers, checked by the broker at brokerURL. replay
+// holds the proofs already used.
+func ServeTokens(t *testing.T, tokens interface {
+	Serve(ciphertoken.Options) error
+}, brokerURL string, replay rfc9449.DPoPReplayStorage, adjust ...func(*ciphertoken.Options)) {
+	t.Helper()
+	options := ciphertoken.Options{
+		BrokerURL: brokerURL,
+		Account:   Account("listener-account-token"),
+		Origins:   []string{Origin},
+		Replay:    replay,
+		WaitArm:   testwait.BoundArm(t),
+	}
+	for _, change := range adjust {
+		change(&options)
+	}
+	if err := tokens.Serve(options); err != nil {
+		t.Fatalf("build the broker-token verifier: %v", err)
+	}
 }
 
 // SessionAnswer is the broker's answer for a token of a person's session.

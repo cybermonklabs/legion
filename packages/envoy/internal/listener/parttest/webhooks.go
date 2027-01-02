@@ -7,10 +7,6 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"testing"
-
-	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 )
 
 // CompletedJob is the body of a workflow_job delivery.
@@ -19,18 +15,6 @@ const CompletedJob = `{"action":"completed","repository":{"full_name":"acme/widg
 
 // WebhookSecret signs each GitHubDelivery.
 const WebhookSecret = "frozen-bus-secret"
-
-// ConnectOwning connects as the listener's main connection does, which makes the notification stream.
-func ConnectOwning(t *testing.T, uri string, opts ...bus.ConnectOption) *bus.Client {
-	t.Helper()
-	client, err := bus.ConnectOwningStream([]string{uri}, append([]bus.ConnectOption{bus.WithReplicas(1)}, opts...)...)
-	if err != nil {
-		t.Fatalf("connect the listener's bus: %v", err)
-	}
-	bustest.Fixture(client.Conn)
-	t.Cleanup(client.Close)
-	return client
-}
 
 // StartDelivery serves req without holding the test, for a handler that waits.
 func StartDelivery(handler http.Handler, req *http.Request) <-chan *httptest.ResponseRecorder {

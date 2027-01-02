@@ -14,34 +14,23 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 )
 
-// Config is what a start needs of its listener.
+// Config is what a start needs of its listener. Replicas is the copies that the settings ask of each
+// store, which the line of a refusal by the cluster's state names. CredentialWait bounds, by Clock and
+// from the first ConnectOptions on, how long a refused credential is tried again. A RequestWait above
+// zero replaces the bus's own bound of each request. Options are the connection's options beside those
+// that the start sets itself. LookupEnv finds the NATS credential that the last line names after a
+// refusal. Exit ends the process after a line that says why, and Fatal writes the last line and ends it.
+// Neither returns.
 type Config struct {
-	Logger *logging.Logger
-
-	// Replicas is the copies that the listener's settings ask of each store, which a refusal by the
-	// cluster's state names.
-	Replicas int
-
-	// CredentialWait bounds, from the first ConnectOptions on, how long a refused credential is tried again.
+	Logger         *logging.Logger
+	Replicas       int
 	CredentialWait time.Duration
-
-	// RequestWait replaces the bus's own bound of each request. Zero keeps the bus's own.
-	RequestWait time.Duration
-
-	// Options are the connection's options beside those that the start sets itself.
-	Options []bus.ConnectOption
-
-	// LookupEnv finds the NATS credential that the last line names after a refusal.
-	LookupEnv func(string) (string, bool)
-
-	// Clock times CredentialWait. It does not time the waits between a step's tries, which Step.Clock does.
-	Clock clock.Clock
-
-	// Exit ends the process, after a line that says why. It does not return.
-	Exit func(code int)
-
-	// Fatal writes the process's last line and ends it. It does not return.
-	Fatal func(v ...any)
+	RequestWait    time.Duration
+	Options        []bus.ConnectOption
+	LookupEnv      func(string) (string, bool)
+	Clock          clock.Clock
+	Exit           func(code int)
+	Fatal          func(v ...any)
 }
 
 // Start is one start of a listener. It remembers the last refusal of the NATS credential.

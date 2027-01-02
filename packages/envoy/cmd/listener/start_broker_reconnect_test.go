@@ -31,8 +31,8 @@ func tokenStoreProcessEnv(t *testing.T, broker *ciphertokentest.StubBroker) []st
 	}
 	return []string{
 		callers.EnvBrokerURL + "=" + broker.Server.URL,
-		callers.EnvBrokerAccountTokenFile + "=" + accountFile,
-		callers.EnvPublicURL + "=" + callerstest.Origin,
+		"ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + accountFile,
+		"ENVOY_PUBLIC_URL=" + callerstest.Origin,
 	}
 }
 

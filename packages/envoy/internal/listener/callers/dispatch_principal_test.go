@@ -34,7 +34,7 @@ func TestTheDispatchPrincipalIsReadAtStartAndOneNoCredentialCouldProveRefusesIt(
 		{name: "two principals", value: subject + " " + callerstest.ListedSubject, issuer: issuer, wantError: "ENVOY_DISPATCH_PRINCIPAL"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := resolveListenerDispatchPrincipal(func(key string) string {
+			got, err := resolveDispatchPrincipal(func(key string) string {
 				if key == "ENVOY_DISPATCH_PRINCIPAL" {
 					return tc.value
 				}

@@ -38,7 +38,7 @@ func registerIssuerGauge(met *metrics.Registry, auth Auth) {
 // Brokers.RegisterMetrics.
 func (a *Auth) RegisterMetrics(met *metrics.Registry) {
 	registerIssuerGauge(met, *a)
-	a.requests = newListenerRequests(met)
+	a.requests = newRequests(met)
 	a.proxyRefusals = newProxyRefusals(met)
 	a.directRefusals = newDirectRefusals(met)
 }

@@ -43,12 +43,11 @@ var (
 
 type checkWaitCurrent func(context.Context, listenerwire.CheckWait, string, *checkWaitResult) (bool, error)
 
-// Config is what a check wait needs.
+// Config is what a check wait needs. When Stopping ends, each wait is answered 503, so that no wait
+// holds up the listener's stop. Where it is nil, nothing but its request ends a wait.
 type Config struct {
-	Client *bus.Client
-	Logger *logging.Logger
-	// Stopping ends each wait with a 503 when it ends, so that no wait holds up the listener's stop. Where
-	// it is nil, nothing but its request ends a wait.
+	Client   *bus.Client
+	Logger   *logging.Logger
 	Stopping context.Context
 
 	limits  *checkWaitLimits

@@ -171,6 +171,19 @@ func (l *registryListener) serve(registry *Registry) {
 	l.registry, l.Routes = registry, routes
 }
 
+func (l *registryListener) ofIssue(t *testing.T, issue string) []string {
+	t.Helper()
+	agents, err := l.Store.ByIssue(testwait.Context(t), issue)
+	if err != nil {
+		t.Fatalf("list %s in the registry: %v", issue, err)
+	}
+	ids := make([]string, len(agents))
+	for i, agent := range agents {
+		ids[i] = agent.SessionID
+	}
+	return ids
+}
+
 func (l *registryListener) held() *legionagents.Store { return l.registry.state.Load().store }
 
 // If this test fails because it is brittle, delete it.
@@ -188,10 +201,10 @@ func TestLegionAgentRoutesRefuseMovingASession(t *testing.T) {
 	if !strings.Contains(got, "entries[1]: legion agent ses-tester is recorded for INFRA-448 tester") {
 		t.Fatalf("batch 409 body = %s", got)
 	}
-	if ids := l.OfIssue(t, "INFRA-448"); !slices.Equal(ids, []string{"ses-tester"}) {
+	if ids := l.ofIssue(t, "INFRA-448"); !slices.Equal(ids, []string{"ses-tester"}) {
 		t.Fatalf("after the refusals INFRA-448 lists %v, want the tester alone", ids)
 	}
-	if ids := l.OfIssue(t, "INFRA-449"); len(ids) != 0 {
+	if ids := l.ofIssue(t, "INFRA-449"); len(ids) != 0 {
 		t.Fatalf("the refused move listed %v under INFRA-449", ids)
 	}
 }
@@ -405,7 +418,7 @@ func TestLegionAgentBatchRouteRecordsEveryEntry(t *testing.T) {
 	if body := l.Want(t, http.StatusBadRequest, http.MethodPut, "/v1/legion/agents", batch(refused)); !strings.Contains(body, "entries[2]:") || !strings.Contains(body, "unsupported-harness") {
 		t.Fatalf("the refusal %s names neither entries[2] nor its harness", body)
 	}
-	if ids := l.OfIssue(t, "INFRA-448"); len(ids) != 0 {
+	if ids := l.ofIssue(t, "INFRA-448"); len(ids) != 0 {
 		t.Fatalf("the refused batch wrote %v", ids)
 	}
 
@@ -454,7 +467,7 @@ func TestLegionAgentRoutesRefuseWhatTheRegistryDoesNotTake(t *testing.T) {
 			t.Fatalf("%s: body %.300s, want it to say %s", tc.name, got, tc.says)
 		}
 	}
-	if ids := l.OfIssue(t, "INFRA-448"); len(ids) != 0 {
+	if ids := l.ofIssue(t, "INFRA-448"); len(ids) != 0 {
 		t.Fatalf("after every refusal INFRA-448 lists %v, want nothing written", ids)
 	}
 }
@@ -491,7 +504,7 @@ func TestLegionAgentsSurviveAListenerRestart(t *testing.T) {
 	if stored := after.Stored(t, "ses-tester"); stored != answered {
 		t.Fatalf("after the restart = %#v, want %#v", stored, answered)
 	}
-	if ids := after.OfIssue(t, "INFRA-448"); !slices.Equal(ids, []string{"ses-tester"}) {
+	if ids := after.ofIssue(t, "INFRA-448"); !slices.Equal(ids, []string{"ses-tester"}) {
 		t.Fatalf("after the restart INFRA-448 lists %v", ids)
 	}
 }

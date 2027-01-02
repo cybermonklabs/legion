@@ -66,32 +66,30 @@ type Hook func(err error) (stop bool)
 
 // Step is one thing that a start opens, and how its log tells the kinds of failure apart. The first kind
 // that fits a failure decides its line and its wait. A kind whose field is nil or empty fits nothing.
+// What names in each line what the step opens. ClusterState finds the answer of a cluster that has no
+// leader or no room now, which may pass, and Copies says in its line how many copies the step asks for
+// and who says so. GrantRefusal finds the server's refusal of a subject by the user's grant, with what
+// GrantLine names. Unreachable is the line of a try that NATS did not answer. Other is the line of a
+// failure of no other kind, which then waits too; where its Msg is empty, such a failure ends the
+// process. Clock times the waits between the tries, and nil is the real clock.
 type Step struct {
-	// Clock times the waits between the tries. Nil is the real clock.
-	Clock  clock.Clock
-	Logger *logging.Logger
-	// What names in the log what the step opens.
-	What []slog.Attr
-	// ClusterState finds the answer of a cluster that has no leader or no room now, which may pass.
-	ClusterState func(err error) (code int, ok bool)
-	// Copies says in a ClusterState line how many copies the step asks for, and who says so.
+	Clock             clock.Clock
+	Logger            *logging.Logger
+	What              []slog.Attr
+	ClusterState      func(err error) (code int, ok bool)
 	Copies            slog.Attr
 	credentialRefused func(err error) bool
-	// GrantRefusal finds the server's refusal of a subject by the user's grant, with what the line names.
-	GrantRefusal func(err error) (violation error, refused []slog.Attr)
-	GrantLine    string
-	limit        Line
-	// Unreachable is the line of a try that NATS did not answer.
-	Unreachable  Line
-	accountState func(err error) (code int, ok bool)
-	accountLine  string
-	overlap      Line
-	// Other is the line of a failure of no other kind, which then waits too. Where its Msg is empty, such a
-	// failure ends the process.
-	Other    Line
-	answered func()
-	ends     func(err error)
-	Hooks    []Hook
+	GrantRefusal      func(err error) (violation error, refused []slog.Attr)
+	GrantLine         string
+	limit             Line
+	Unreachable       Line
+	accountState      func(err error) (code int, ok bool)
+	accountLine       string
+	overlap           Line
+	Other             Line
+	answered          func()
+	ends              func(err error)
+	Hooks             []Hook
 }
 
 func replicasSetting(replicas int) slog.Attr {

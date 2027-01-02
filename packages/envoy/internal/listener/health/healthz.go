@@ -25,12 +25,12 @@ import (
 
 const healthzDeadline = 5 * time.Second
 
-// Parts is what the probes look at once the listener runs.
+// Parts is what the probes look at once the listener runs. A RequestWait above zero takes the place of
+// the bound of /healthz.
 type Parts struct {
-	Client  *bus.Client
-	CIStore *cistore.Store
-	Caches  []Cache
-	// RequestWait takes the place of the bound of /healthz. Zero keeps the bound.
+	Client      *bus.Client
+	CIStore     *cistore.Store
+	Caches      []Cache
 	RequestWait time.Duration
 	clock       clock.Clock
 }
@@ -47,14 +47,14 @@ type healthAnswer struct {
 	body listenerwire.Health
 }
 
-func healthzHandler(deps *atomic.Pointer[Parts], missing *MissingBuckets, issuers func(*listenerwire.Health)) http.HandlerFunc {
+func healthzHandler(parts *atomic.Pointer[Parts], missing *MissingBuckets, issuers func(*listenerwire.Health)) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		ctx, cancel := context.WithTimeout(r.Context(), healthzDeadline)
 		defer cancel()
 		answered := make(chan healthAnswer, 1)
 		go func() {
-			if d := deps.Load(); d != nil {
-				answered <- listenerHealth(ctx, d, missing)
+			if d := parts.Load(); d != nil {
+				answered <- probeHealth(ctx, d, missing)
 				return
 			}
 			if names := missing.list(); len(names) > 0 {
@@ -82,7 +82,7 @@ func unhealthy(body listenerwire.Health) healthAnswer {
 	return healthAnswer{http.StatusServiceUnavailable, body}
 }
 
-func listenerHealth(ctx context.Context, d *Parts, missing *MissingBuckets) healthAnswer {
+func probeHealth(ctx context.Context, d *Parts, missing *MissingBuckets) healthAnswer {
 	ctx, cancel := clock.WithShownTimeout(d.clk(), ctx, cmp.Or(d.RequestWait, healthzBudget))
 	defer cancel()
 	if err := busAnswers(ctx, d); err != nil {
@@ -209,8 +209,8 @@ func refusedCredential(start *startup.Start, next http.Handler, issuers func(*li
 // RegisterProbeRoutes registers /healthz and /livez. Until parts is set, /healthz tells that the
 // listener starts, which bucket it waits for, or the credential that start was refused. issuers may add
 // fields to each answer, and may not change whether it is healthy.
-func RegisterProbeRoutes(mux *http.ServeMux, deps *atomic.Pointer[Parts], missing *MissingBuckets, start *startup.Start, issuers func(*listenerwire.Health)) {
-	mux.Handle("/healthz", refusedCredential(start, healthzHandler(deps, missing, issuers), issuers))
+func RegisterProbeRoutes(mux *http.ServeMux, parts *atomic.Pointer[Parts], missing *MissingBuckets, start *startup.Start, issuers func(*listenerwire.Health)) {
+	mux.Handle("/healthz", refusedCredential(start, healthzHandler(parts, missing, issuers), issuers))
 	mux.HandleFunc("/livez", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 }
 

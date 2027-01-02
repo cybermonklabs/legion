@@ -52,7 +52,7 @@ func TestBrokerTokensAreCheckedOnAReplacedConnection(t *testing.T) {
 			handler := Admit(Auth{Brokers: tokens, Logger: logger}, callerstest.NoContent)
 			built := tokens.verifier.Load()
 			began := time.Now()
-			kept := listenerBrokerTokensOver(t, broker.Server.URL, tokens.proofs, func(o *ciphertoken.Options) {
+			kept := brokerTokensOver(t, broker.Server.URL, tokens.proofs, func(o *ciphertoken.Options) {
 				o.Now = func() time.Time { return began }
 			}).verifier.Load()
 			tokens.verifier.Store(kept)

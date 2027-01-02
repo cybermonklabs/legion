@@ -184,7 +184,7 @@ func TestRunSelfHealthMonitor_MovesADeadCIStoreToTheLiveConnection(t *testing.T)
 		func(err error) bool { return errors.Is(err, natsgo.ErrConnectionClosed) },
 		client.Connected,
 		func() error {
-			return rewatchListenerKVWatchers(context.Background(), client.Conn, Caches(ci, nil))
+			return rewatchAll(context.Background(), client.Conn, Caches(ci, nil))
 		},
 	)
 
@@ -219,7 +219,7 @@ func TestRunSelfHealthMonitor_RebuildsTerminalWatcher(t *testing.T) {
 		client.Connected,
 		func() error {
 			rebuilds.Add(1)
-			return rewatchListenerKVWatchers(context.Background(), client.Conn, Caches(ci, nil))
+			return rewatchAll(context.Background(), client.Conn, Caches(ci, nil))
 		},
 	)
 

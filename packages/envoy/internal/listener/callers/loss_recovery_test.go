@@ -17,7 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func heldListenerClient(t *testing.T) (*bus.Client, *testnats.ReplyHold) {
+func heldClient(t *testing.T) (*bus.Client, *testnats.ReplyHold) {
 	t.Helper()
 	hold := testnats.StartReplyHold(t, testnats.URL(t))
 	t.Cleanup(hold.Restore)
@@ -29,7 +29,7 @@ func heldListenerClient(t *testing.T) (*bus.Client, *testnats.ReplyHold) {
 	return client, hold
 }
 
-func listenerAwaitWithheld(t *testing.T, what string, held *testnats.HeldReplies, answers <-chan error) {
+func awaitWithheld(t *testing.T, what string, held *testnats.HeldReplies, answers <-chan error) {
 	t.Helper()
 	testwait.Until(t, "the hold to withhold the reply of "+what, func() (struct{}, bool) {
 		select {
@@ -46,12 +46,12 @@ func listenerAwaitWithheld(t *testing.T, what string, held *testnats.HeldReplies
 	})
 }
 
-func listenerLossAnswered(t *testing.T, hold *testnats.ReplyHold, client *bus.Client, what, prefix string, call func() error) error {
+func lossAnswered(t *testing.T, hold *testnats.ReplyHold, client *bus.Client, what, prefix string, call func() error) error {
 	t.Helper()
 	held := hold.Hold(prefix)
 	answers := make(chan error, 1)
 	go func() { answers <- call() }()
-	listenerAwaitWithheld(t, what, held, answers)
+	awaitWithheld(t, what, held, answers)
 	hold.Cut()
 	err := testwait.Receive(t, what+" whose reply the drop lost", answers)
 	connected := client.Connection().Status() == nats.CONNECTED
@@ -65,9 +65,9 @@ func listenerLossAnswered(t *testing.T, hold *testnats.ReplyHold, client *bus.Cl
 	return err
 }
 
-func listenerLostWhileCut(t *testing.T, hold *testnats.ReplyHold, client *bus.Client, what, prefix string, call func() error) {
+func lostWhileCut(t *testing.T, hold *testnats.ReplyHold, client *bus.Client, what, prefix string, call func() error) {
 	t.Helper()
-	if err := listenerLossAnswered(t, hold, client, what, prefix, call); !errors.Is(err, bus.ErrRequestLostWithConnection) {
+	if err := lossAnswered(t, hold, client, what, prefix, call); !errors.Is(err, bus.ErrRequestLostWithConnection) {
 		t.Fatalf("%s whose reply the drop lost answered %v, want bus.ErrRequestLostWithConnection", what, err)
 	}
 }
@@ -77,7 +77,7 @@ func TestEveryDPoPCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 
 	t.Run("spentProofs.CheckAndSetDPoPProofUsed", func(t *testing.T) {
 		t.Parallel()
-		client, hold := heldListenerClient(t)
+		client, hold := heldClient(t)
 		kv, err := bus.EnsureKeyValue(testwait.Context(t), client.Connection(), client.JS(), &nats.KeyValueConfig{
 			Bucket:  bus.DPoPProofBucket,
 			Storage: nats.MemoryStorage,
@@ -88,7 +88,7 @@ func TestEveryDPoPCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 		store := newSpentProofs(kv)
 		var spend proofSpend
 		var used bool
-		listenerLostWhileCut(t, hold, client, "spentProofs.CheckAndSetDPoPProofUsed", "$KV."+bus.DPoPProofBucket+".", func() error {
+		lostWhileCut(t, hold, client, "spentProofs.CheckAndSetDPoPProofUsed", "$KV."+bus.DPoPProofBucket+".", func() error {
 			var err error
 			used, err = store.CheckAndSetDPoPProofUsed(withProofSpend(testwait.Context(t), &spend), "jti-loss-1", "", "", "", "https://envoy.example/v1/sessions", time.Time{})
 			return err
@@ -106,7 +106,7 @@ func TestEveryDPoPCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 
 	t.Run("proofSpend.release under proofReleasingWriter", func(t *testing.T) {
 		t.Parallel()
-		client, hold := heldListenerClient(t)
+		client, hold := heldClient(t)
 		kv, err := bus.EnsureKeyValue(testwait.Context(t), client.Connection(), client.JS(), &nats.KeyValueConfig{
 			Bucket:  bus.DPoPProofBucket,
 			Storage: nats.MemoryStorage,
@@ -128,7 +128,7 @@ func TestEveryDPoPCallLostWithItsConnectionAnswersTheLoss(t *testing.T) {
 			spend:          &spend,
 			logger:         logger,
 		}
-		if err := listenerLossAnswered(t, hold, client, "proofSpend.release", "$KV."+bus.DPoPProofBucket+"."+spend.key, func() error {
+		if err := lossAnswered(t, hold, client, "proofSpend.release", "$KV."+bus.DPoPProofBucket+"."+spend.key, func() error {
 			writer.WriteHeader(http.StatusServiceUnavailable)
 			return nil
 		}); err != nil {

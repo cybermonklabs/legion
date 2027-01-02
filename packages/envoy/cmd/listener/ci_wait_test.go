@@ -65,7 +65,7 @@ func TestCIWaitDrainsHTTPWhenAnAccountReadStalls(t *testing.T) {
 			const repo, pr, subject = "example/repo", 42, "notifications.github.example.repo.pr.42.checks"
 			broker.Says("wait-token", grant)
 			auth := callers.Auth{Logger: logger}
-			auth.Brokers = listenerBrokerTokensOver(t, broker.Server.URL, &callerstest.ProofsInMemory{}, func(opts *ciphertoken.Options) { opts.Account = account })
+			auth.Brokers = brokerTokens(t, broker, func(opts *ciphertoken.Options) { opts.Account = account })
 			mux := http.NewServeMux()
 			registerV1Routes(mux, v1Parts{checkWait: checkwait.Config{Client: client, Logger: logger, Stopping: shutdown}}, logger)
 			server := httptest.NewServer(callers.Admit(auth, mux))

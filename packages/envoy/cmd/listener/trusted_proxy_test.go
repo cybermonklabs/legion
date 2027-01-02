@@ -17,7 +17,7 @@ func TestATrustedProxysForwardedAddressIsTheRecordedCaller(t *testing.T) {
 	rig := newBrokerRig(t)
 	const token = "access-token-of-a-session-behind-the-proxy"
 	rig.broker.Says(token, callerstest.SessionAnswer("ses_behind_the_proxy", "person@example.com", rig.caller.JKT()))
-	handler := callers.Admit(callers.Auth{Brokers: listenerBrokerTokens(t, rig.broker), TrustedProxies: []netip.Prefix{callerstest.ProxyRange},
+	handler := callers.Admit(callers.Auth{Brokers: brokerTokens(t, rig.broker), TrustedProxies: []netip.Prefix{callerstest.ProxyRange},
 		Logger: logging.NewWithWriter("test-machine", rig.logs)}, rig.routes)
 	const body = `{"topic":"notifications.team.forwarded","source_session":"ses_another","message":"a publish as another session"}`
 	for _, row := range []struct {

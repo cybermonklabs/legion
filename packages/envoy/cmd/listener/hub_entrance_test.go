@@ -83,8 +83,8 @@ func startHubEntrance(t *testing.T, machineID, brokerURL string, env ...string) 
 		"ENVOY_PROXY_PORT=0",
 		"ENVOY_ALLOWED_HOSTS=" + hubEntranceHost,
 		callers.EnvBrokerURL + "=" + brokerURL,
-		callers.EnvBrokerAccountTokenFile + "=" + account,
-		callers.EnvPublicURL + "=" + hubEntranceOrigin,
+		"ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + account,
+		"ENVOY_PUBLIC_URL=" + hubEntranceOrigin,
 		"ENVOY_TRUSTED_PROXY_RANGES=127.0.0.0/8",
 	}, env...)
 	cmd.ExtraFiles = []*os.File{socket}

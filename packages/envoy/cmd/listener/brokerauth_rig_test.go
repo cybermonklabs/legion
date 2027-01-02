@@ -51,8 +51,8 @@ func brokerProcessEnv(t *testing.T, broker *ciphertokentest.StubBroker) []string
 	}
 	return []string{
 		callers.EnvBrokerURL + "=" + broker.Server.URL,
-		callers.EnvBrokerAccountTokenFile + "=" + accountFile,
-		callers.EnvPublicURL + "=" + callerstest.Origin,
+		"ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + accountFile,
+		"ENVOY_PUBLIC_URL=" + callerstest.Origin,
 	}
 }
 
@@ -314,7 +314,7 @@ func newBrokerRigUnder(t *testing.T, policy callers.LegionKeyPolicy) *brokerRig 
 	routes := http.NewServeMux()
 	registerV1Routes(routes, v1Parts{programCalls: calls, legionAgents: registry, legionKeyPolicy: policy, checkWait: checkwait.Config{Client: client, Logger: logger}}, logger)
 	broker := ciphertokentest.NewStubBroker(t)
-	tokens := listenerBrokerTokens(t, broker)
+	tokens := brokerTokens(t, broker)
 	return &brokerRig{
 		client:  client,
 		agents:  agents,
@@ -561,7 +561,7 @@ func TestTrustedProxyRegistryWritesRequireBrokerToken(t *testing.T) {
 	)
 	rig.broker.Says(token, daemonAnswer("INFRA", "ada@example.com", rig.caller.JKT()))
 	handler := callers.Admit(callers.Auth{
-		Brokers:        listenerBrokerTokens(t, rig.broker),
+		Brokers:        brokerTokens(t, rig.broker),
 		TrustedProxies: []netip.Prefix{callerstest.ProxyRange},
 		Logger:         logging.NewWithWriter("test-machine", rig.logs),
 	}, rig.routes)

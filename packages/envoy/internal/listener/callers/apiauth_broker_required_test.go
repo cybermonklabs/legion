@@ -51,7 +51,7 @@ func TestAListenerThatRequiresABrokerTokenRefusesEveryOtherCredential(t *testing
 				if row.host != "" {
 					request.Host = row.host
 				}
-				auth := Auth{Brokers: listenerBrokerTokens(t, broker), brokerRequired: required, allowedHosts: allowed,
+				auth := Auth{Brokers: brokerTokens(t, broker), brokerRequired: required, allowedHosts: allowed,
 					Logger: logging.NewWithWriter("test-machine", &logtest.Buffer{})}
 				recorder := httptest.NewRecorder()
 				Admit(auth, callerstest.NoContent).ServeHTTP(recorder, request)

@@ -12,20 +12,18 @@ import (
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 )
 
-// Admission is what the credential of an admitted request proved. A route reads from it who calls;
-// the headers that the caller sent are not proof.
+// Admission is what the credential of an admitted request proved. A route reads from it who calls; the
+// headers that the caller sent are not proof. Credential is one of the Credential constants. Broker is
+// nil unless a broker token admitted the request. Principal is the address or the service-account
+// subject that an identity token proved. Expires is zero for a credential that shows no end. Recheck
+// asks the broker again about the token of a check wait, which outlives the answer that admitted it, and
+// is nil on any other request.
 type Admission struct {
-	// Credential is one of the Credential constants.
 	Credential string
-	// Broker is whom a broker token acts as, and nil where another credential admitted the request.
-	Broker *ciphertoken.Caller
-	// Principal is the address or the service-account subject that an identity token proved.
-	Principal string
-	// Expires is zero for a credential that shows no end.
-	Expires time.Time
-	// Recheck asks the broker again about the token of a check wait, which outlives the answer that
-	// admitted it. No other request has one.
-	Recheck func(context.Context) error
+	Broker     *ciphertoken.Caller
+	Principal  string
+	Expires    time.Time
+	Recheck    func(context.Context) error
 }
 
 type admittedKey struct{}

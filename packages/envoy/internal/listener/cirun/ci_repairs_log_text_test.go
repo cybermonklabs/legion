@@ -23,7 +23,7 @@ import (
 )
 
 func logTextMessage(topic string) contracts.Envelope {
-	return listenerTestEnvelope(topic, "log-text-"+id.New())
+	return testEnvelope(topic, "log-text-"+id.New())
 }
 
 func requireReason(t *testing.T, line map[string]any, want string) {
@@ -43,7 +43,7 @@ func TestNoLineOfTheListenersCIRepairsHoldsTheTextOfAnAnswer(t *testing.T) {
 	repair := func(payload string) []byte {
 		item := logTextMessage(repairTopic)
 		item.Payload = payload
-		return marshalListenerEnvelope(t, item)
+		return marshalEnvelope(t, item)
 	}
 	read := func(kind, field string) []byte {
 		return repair(`{"repair":true,"kind":"` + kind + `","repo":"acme/widgets","reason":"overdue",` + field + `}`)
@@ -123,7 +123,7 @@ func TestNoLineOfTheListenersCIRepairsHoldsTheTextOfAnAnswer(t *testing.T) {
 	parttest.RequireNoLogText(t, map[string]string{"own logger": logs.String(), "default logger": defaults.String(), "event lines": string(events.Bytes())})
 }
 
-func listenerTestEnvelope(topic, dedupeKey string) contracts.Envelope {
+func testEnvelope(topic, dedupeKey string) contracts.Envelope {
 	return contracts.Envelope{
 		EventID:        id.New(),
 		Source:         "agent",
@@ -137,7 +137,7 @@ func listenerTestEnvelope(topic, dedupeKey string) contracts.Envelope {
 	}
 }
 
-func marshalListenerEnvelope(t *testing.T, item contracts.Envelope) []byte {
+func marshalEnvelope(t *testing.T, item contracts.Envelope) []byte {
 	t.Helper()
 	data, err := json.Marshal(item)
 	if err != nil {

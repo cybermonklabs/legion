@@ -8,7 +8,6 @@ go_library(
         "connections.go",
         "logs.go",
         "logtext.go",
-        "owning_client.go",
         "release.go",
         "server_grant.go",
         "stall_relay.go",

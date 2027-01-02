@@ -65,7 +65,7 @@ func proxiedBroker(t *testing.T, caller *ciphertokentest.Caller) *ciphertokentes
 func proxiedTokens(t *testing.T, brokerURL string) *Brokers {
 	t.Helper()
 	frozen := time.Now()
-	return listenerBrokerTokensOver(t, brokerURL, &callerstest.ProofsInMemory{}, func(options *ciphertoken.Options) {
+	return brokerTokensOver(t, brokerURL, &callerstest.ProofsInMemory{}, func(options *ciphertoken.Options) {
 		options.AddressLimit = ratelimit.Limit{Every: time.Hour, Burst: 2}
 		options.Now = func() time.Time { return frozen }
 	})
@@ -196,7 +196,7 @@ func TestATrustedProxyServesABrokerTokenAlone(t *testing.T) {
 	refusals := newProxyRefusals(met)
 	logs := &logtest.Buffer{}
 	auth := func(token string) http.Handler {
-		return Admit(Auth{Token: token, Brokers: listenerBrokerTokens(t, broker), TrustedProxies: []netip.Prefix{callerstest.ProxyRange},
+		return Admit(Auth{Token: token, Brokers: brokerTokens(t, broker), TrustedProxies: []netip.Prefix{callerstest.ProxyRange},
 			proxyRefusals: refusals, Route: func(r *http.Request) string { return r.URL.Path },
 			Logger: logging.NewWithWriter("test-machine", logs)}, callerstest.NoContent)
 	}

@@ -45,20 +45,6 @@ func (l *Listener) Stored(t testing.TB, sessionID string) legionagents.Entry {
 	return entry
 }
 
-// OfIssue returns the ids of an issue's agents, in the order of the store's answer.
-func (l *Listener) OfIssue(t testing.TB, issue string) []string {
-	t.Helper()
-	agents, err := l.Store.ByIssue(testwait.Context(t), issue)
-	if err != nil {
-		t.Fatalf("list %s in the registry: %v", issue, err)
-	}
-	ids := make([]string, len(agents))
-	for i, agent := range agents {
-		ids[i] = agent.SessionID
-	}
-	return ids
-}
-
 // Do asks the routes with no credential.
 func (l *Listener) Do(t testing.TB, method, target, body string) *httptest.ResponseRecorder {
 	t.Helper()

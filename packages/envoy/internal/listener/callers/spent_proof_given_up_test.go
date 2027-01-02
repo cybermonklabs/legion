@@ -120,7 +120,7 @@ func TestASpentProofCreateTheBucketDoesNotAnswerIsAnswered503AtTheRouteBudget(t 
 	caller := ciphertokentest.NewCaller(t)
 	const token = "access-token-whose-proof-create-is-not-answered"
 	broker.Says(token, callerstest.SessionAnswer("ses_unanswered_create", "ada@example.com", caller.JKT()))
-	tokens := listenerBrokerTokensOver(t, broker.Server.URL, held)
+	tokens := brokerTokensOver(t, broker.Server.URL, held)
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	recorder := httptest.NewRecorder()
 	var logged logtest.Buffer

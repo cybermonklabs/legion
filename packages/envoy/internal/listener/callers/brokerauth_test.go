@@ -215,7 +215,7 @@ func TestAPIAuthBrokerToken(t *testing.T) {
 			var tokens *Brokers
 			switch {
 			case tc.configured && tc.started:
-				tokens = listenerBrokerTokens(t, broker)
+				tokens = brokerTokens(t, broker)
 			case tc.configured:
 				tokens = NewBrokers(BrokerConfig{
 					BrokerURL:        broker.Server.URL,
@@ -275,7 +275,7 @@ func TestAPIAuthRefusesAReplayedProof(t *testing.T) {
 	caller := ciphertokentest.NewCaller(t)
 	const token = "access-token-replayed"
 	broker.Says(token, callerstest.SessionAnswer("ses_replay", "ada@example.com", caller.JKT()))
-	tokens := listenerBrokerTokens(t, broker)
+	tokens := brokerTokens(t, broker)
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 
 	signed := callerstest.BrokerRequest(t, caller, http.MethodPost, "/v1/messages/publish", token, `{}`)
@@ -302,7 +302,7 @@ func TestAPIAuthAnswers503WhenTheBrokerCannotBeReached(t *testing.T) {
 	t.Parallel()
 	caller := ciphertokentest.NewCaller(t)
 	const token = "access-token-nobody-answers-about"
-	tokens := listenerBrokerTokensOver(t, "http://"+testport.Refused(t), &callerstest.ProofsInMemory{})
+	tokens := brokerTokensOver(t, "http://"+testport.Refused(t), &callerstest.ProofsInMemory{})
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 
 	recorder := httptest.NewRecorder()
@@ -335,7 +335,7 @@ func TestAPIAuthAnswersTheBrokersRetryAfterWhenItCouldNotCheckAToken(t *testing.
 
 			recorder := httptest.NewRecorder()
 			var logged logtest.Buffer
-			Admit(Auth{Brokers: listenerBrokerTokens(t, broker), Logger: logging.NewWithWriter("test-machine", &logged)}, next).
+			Admit(Auth{Brokers: brokerTokens(t, broker), Logger: logging.NewWithWriter("test-machine", &logged)}, next).
 				ServeHTTP(recorder, callerstest.BrokerRequest(t, caller, http.MethodPost, "/v1/messages/publish", presented, `{}`))
 
 			if recorder.Code != http.StatusServiceUnavailable || recorder.Header().Get("Retry-After") != row.retryAfter {
@@ -353,7 +353,7 @@ func TestAPIAuthAnswers503WhenTheSpentProofStoreCannotAnswer(t *testing.T) {
 	caller := ciphertokentest.NewCaller(t)
 	const token = "access-token-whose-proof-could-not-be-recorded"
 	broker.Says(token, callerstest.SessionAnswer("ses_unrecorded", "ada@example.com", caller.JKT()))
-	tokens := listenerBrokerTokensOver(t, broker.Server.URL, spentProofsUnanswered{})
+	tokens := brokerTokensOver(t, broker.Server.URL, spentProofsUnanswered{})
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 
 	recorder := httptest.NewRecorder()
@@ -374,7 +374,7 @@ func TestAPIAuthDoesNotRetryADPoPPresentationAsABearer(t *testing.T) {
 	t.Parallel()
 	const shared = "expected-token"
 	broker := ciphertokentest.NewStubBroker(t)
-	tokens := listenerBrokerTokens(t, broker)
+	tokens := brokerTokens(t, broker)
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	handler := Admit(Auth{Token: shared, Brokers: tokens, Logger: logging.NewWithWriter("test-machine", io.Discard)}, next)
 
@@ -400,7 +400,7 @@ func TestAPIAuthDoesNotRetryADPoPPresentationAsABearer(t *testing.T) {
 func TestAPIAuthLeavesARequestWithNoTokenToTheRuleItAlwaysHad(t *testing.T) {
 	t.Parallel()
 	broker := ciphertokentest.NewStubBroker(t)
-	tokens := listenerBrokerTokens(t, broker)
+	tokens := brokerTokens(t, broker)
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	handler := Admit(Auth{Brokers: tokens, Logger: logging.NewWithWriter("test-machine", io.Discard)}, next)
 
@@ -437,8 +437,8 @@ func TestResolveListenerBrokerConfig(t *testing.T) {
 			name: "a pod names the broker, its projected token and its own origin",
 			env: map[string]string{
 				EnvBrokerURL:              "https://broker.example",
-				EnvBrokerAccountTokenFile: "/var/run/secrets/broker/token",
-				EnvPublicURL:              "https://listener.example",
+				envBrokerAccountTokenFile: "/var/run/secrets/broker/token",
+				envPublicURL:              "https://listener.example",
 			},
 			want: BrokerConfig{
 				BrokerURL:        "https://broker.example",
@@ -451,7 +451,7 @@ func TestResolveListenerBrokerConfig(t *testing.T) {
 			env: map[string]string{
 				EnvBrokerURL:            "https://broker.example",
 				envBrokerGoogleAudience: "legion-broker-pod",
-				EnvPublicURL:            "https://listener.example",
+				envPublicURL:            "https://listener.example",
 			},
 			want: BrokerConfig{
 				BrokerURL:      "https://broker.example",
@@ -462,14 +462,14 @@ func TestResolveListenerBrokerConfig(t *testing.T) {
 		{
 			name: "an account with no broker names the broker",
 			env: map[string]string{
-				EnvBrokerAccountTokenFile: "/var/run/secrets/broker/token",
-				EnvPublicURL:              "https://listener.example",
+				envBrokerAccountTokenFile: "/var/run/secrets/broker/token",
+				envPublicURL:              "https://listener.example",
 			},
 			wantMissing: []string{EnvBrokerURL},
 		},
 		{
 			name: "an origin with no broker names the broker",
-			env:  map[string]string{EnvPublicURL: "https://listener.example"},
+			env:  map[string]string{envPublicURL: "https://listener.example"},
 			wantMissing: []string{
 				EnvBrokerURL,
 			},
@@ -478,34 +478,34 @@ func TestResolveListenerBrokerConfig(t *testing.T) {
 			name: "two identities are one too many",
 			env: map[string]string{
 				EnvBrokerURL:              "https://broker.example",
-				EnvBrokerAccountTokenFile: "/var/run/secrets/broker/token",
+				envBrokerAccountTokenFile: "/var/run/secrets/broker/token",
 				envBrokerGoogleAudience:   "legion-broker-pod",
-				EnvPublicURL:              "https://listener.example",
+				envPublicURL:              "https://listener.example",
 			},
-			wantMissing: []string{EnvBrokerAccountTokenFile, envBrokerGoogleAudience},
+			wantMissing: []string{envBrokerAccountTokenFile, envBrokerGoogleAudience},
 		},
 		{
 			name: "no identity at all names both it could be",
 			env: map[string]string{
 				EnvBrokerURL: "https://broker.example",
-				EnvPublicURL: "https://listener.example",
+				envPublicURL: "https://listener.example",
 			},
-			wantMissing: []string{EnvBrokerAccountTokenFile, envBrokerGoogleAudience},
+			wantMissing: []string{envBrokerAccountTokenFile, envBrokerGoogleAudience},
 		},
 		{
 			name: "a broker with no origin names the origin",
 			env: map[string]string{
 				EnvBrokerURL:              "https://broker.example",
-				EnvBrokerAccountTokenFile: "/var/run/secrets/broker/token",
+				envBrokerAccountTokenFile: "/var/run/secrets/broker/token",
 			},
-			wantMissing: []string{EnvPublicURL},
+			wantMissing: []string{envPublicURL},
 		},
 		{
 			name: "proof origins are read as bare origins, beside the public one",
 			env: map[string]string{
 				EnvBrokerURL:              "https://broker.example",
-				EnvBrokerAccountTokenFile: "/var/run/secrets/broker/token",
-				EnvPublicURL:              "http://listener.example-tailnet.ts.net:9020",
+				envBrokerAccountTokenFile: "/var/run/secrets/broker/token",
+				envPublicURL:              "http://listener.example-tailnet.ts.net:9020",
 				envProofOrigins:           " https://listener.internal.example , http://10.0.0.7:9020",
 			},
 			want: BrokerConfig{
@@ -519,8 +519,8 @@ func TestResolveListenerBrokerConfig(t *testing.T) {
 			name: "a broker at a spelling of localhost that Go sends to HTTP_PROXY",
 			env: map[string]string{
 				EnvBrokerURL:              "http://LOCALHOST:8443",
-				EnvBrokerAccountTokenFile: "/var/run/secrets/broker/token",
-				EnvPublicURL:              "https://listener.example",
+				envBrokerAccountTokenFile: "/var/run/secrets/broker/token",
+				envPublicURL:              "https://listener.example",
 			},
 			wantMissing: []string{EnvBrokerURL, "HTTP_PROXY"},
 		},
@@ -533,8 +533,8 @@ func TestResolveListenerBrokerConfig(t *testing.T) {
 			name: "a proof origin with a path is refused by its position",
 			env: map[string]string{
 				EnvBrokerURL:              "https://broker.example",
-				EnvBrokerAccountTokenFile: "/var/run/secrets/broker/token",
-				EnvPublicURL:              "https://listener.example",
+				envBrokerAccountTokenFile: "/var/run/secrets/broker/token",
+				envPublicURL:              "https://listener.example",
 				envProofOrigins:           "https://listener.internal.example,https://listener.other.example/v1",
 			},
 			wantMissing: []string{envProofOrigins + " entry 2 of 2"},
@@ -543,8 +543,8 @@ func TestResolveListenerBrokerConfig(t *testing.T) {
 			name: "an empty proof origin is refused by its position",
 			env: map[string]string{
 				EnvBrokerURL:              "https://broker.example",
-				EnvBrokerAccountTokenFile: "/var/run/secrets/broker/token",
-				EnvPublicURL:              "https://listener.example",
+				envBrokerAccountTokenFile: "/var/run/secrets/broker/token",
+				envPublicURL:              "https://listener.example",
 				envProofOrigins:           "https://listener.internal.example,",
 			},
 			wantMissing: []string{envProofOrigins + " entry 2 of 2 is empty"},
@@ -553,23 +553,23 @@ func TestResolveListenerBrokerConfig(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			config, err := resolveListenerBrokerConfig(func(key string) string { return tc.env[key] })
+			config, err := resolveBrokerConfig(func(key string) string { return tc.env[key] })
 			if len(tc.wantMissing) > 0 {
 				if err == nil {
-					t.Fatalf("resolveListenerBrokerConfig(%v) error = nil, want one naming %v", tc.env, tc.wantMissing)
+					t.Fatalf("resolveBrokerConfig(%v) error = nil, want one naming %v", tc.env, tc.wantMissing)
 				}
 				for _, named := range tc.wantMissing {
 					if !strings.Contains(err.Error(), named) {
-						t.Fatalf("resolveListenerBrokerConfig(%v) error = %q, want it to name %s", tc.env, err, named)
+						t.Fatalf("resolveBrokerConfig(%v) error = %q, want it to name %s", tc.env, err, named)
 					}
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("resolveListenerBrokerConfig(%v) error = %v, want nil", tc.env, err)
+				t.Fatalf("resolveBrokerConfig(%v) error = %v, want nil", tc.env, err)
 			}
 			if !reflect.DeepEqual(config, tc.want) {
-				t.Fatalf("resolveListenerBrokerConfig(%v) = %+v, want %+v", tc.env, config, tc.want)
+				t.Fatalf("resolveBrokerConfig(%v) = %+v, want %+v", tc.env, config, tc.want)
 			}
 			if config.configured() != (tc.want.BrokerURL != "") {
 				t.Fatalf("configured() = %t for %+v", config.configured(), config)
@@ -594,14 +594,14 @@ func TestAProofNamingAnOriginTheListenerIsReachedAtIsAdmitted(t *testing.T) {
 	client := parttest.Client(t)
 	env := map[string]string{
 		EnvBrokerURL:              broker.Server.URL,
-		EnvBrokerAccountTokenFile: accountFile,
-		EnvPublicURL:              callerstest.Origin,
+		envBrokerAccountTokenFile: accountFile,
+		envPublicURL:              callerstest.Origin,
 	}
 	served := func(proofOrigins, signedFor string) int {
 		t.Helper()
 		env := maps.Clone(env)
 		env[envProofOrigins] = proofOrigins
-		config, err := resolveListenerBrokerConfig(func(key string) string { return env[key] })
+		config, err := resolveBrokerConfig(func(key string) string { return env[key] })
 		if err != nil {
 			t.Fatalf("%s=%q: %v", envProofOrigins, proofOrigins, err)
 		}
@@ -637,7 +637,7 @@ func TestAProofNamingAnOriginTheListenerIsReachedAtIsAdmitted(t *testing.T) {
 func TestAPIAuthReadsOnlyTheDPoPSchemeAsABrokerToken(t *testing.T) {
 	t.Parallel()
 	broker := ciphertokentest.NewStubBroker(t)
-	tokens := listenerBrokerTokens(t, broker)
+	tokens := brokerTokens(t, broker)
 	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	handler := Admit(Auth{Brokers: tokens, Logger: logging.NewWithWriter("test-machine", io.Discard)}, next)
 
@@ -716,15 +716,15 @@ func TestAPIAuthWithNoBrokerSettingIsTheListenerItAlwaysWas(t *testing.T) {
 		})
 	}
 
-	if got := describeListenerAPIAuth(Auth{Token: "expected-token"}, issuer.URL()); got != "shared token and oidc "+issuer.URL() {
-		t.Fatalf("describeListenerAPIAuth with no broker setting = %q, want the two bearers alone", got)
+	if got := describeAPIAuth(Auth{Token: "expected-token"}, issuer.URL()); got != "shared token and oidc "+issuer.URL() {
+		t.Fatalf("describeAPIAuth with no broker setting = %q, want the two bearers alone", got)
 	}
 }
 
 func TestADelegatedTokenIsAdmittedToTheSendRouteAlone(t *testing.T) {
 	t.Parallel()
 	broker, caller := ciphertokentest.NewStubBroker(t), ciphertokentest.NewCaller(t)
-	tokens := listenerBrokerTokensOver(t, broker.Server.URL, &callerstest.ProofsInMemory{}, func(options *ciphertoken.Options) { options.ServesDelegation = true })
+	tokens := brokerTokensOver(t, broker.Server.URL, &callerstest.ProofsInMemory{}, func(options *ciphertoken.Options) { options.ServesDelegation = true })
 	handler := Admit(Auth{Brokers: tokens, Logger: logging.NewWithWriter("test-machine", io.Discard)}, callerstest.NoContent)
 	for i, row := range []struct {
 		method, path string

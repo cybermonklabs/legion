@@ -39,17 +39,15 @@ func (s *State) Observe(ctx context.Context, event string, body map[string]any) 
 	return nil
 }
 
-// Config is what Start needs.
+// Config is what Start needs. With Forms each copy is stored on the merge-state form of its session, and
+// not on the session's own subject.
 type Config struct {
 	Client    *bus.Client
 	Follows   *Follows
 	Publisher mergestate.Publisher
-
-	// Forms stores each copy on the merge-state form of its session, and not on the session's own subject.
-	Forms bool
-
-	Replicas int
-	Logger   *slog.Logger
+	Forms     bool
+	Replicas  int
+	Logger    *slog.Logger
 }
 
 // Start opens the store, however long that takes, and then refreshes, publishes and scans until passes

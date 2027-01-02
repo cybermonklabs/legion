@@ -35,7 +35,6 @@ go_test(
     shards = 1,  # keep
     deps = [
         "//packages/envoy/internal/intake/delivery",
-        "//packages/envoy/internal/intake/queue",
         "//packages/envoy/internal/intake/queue/queuetest",
         "//packages/envoy/internal/listener/answer/answertest",
         "//packages/envoy/internal/metrics",

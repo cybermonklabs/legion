@@ -15,14 +15,12 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-// StallRelay is a relay to a NATS server that can keep the publishes on some subjects from it.
+// StallRelay is a relay to a NATS server that can keep the publishes on some subjects from it. Relayed
+// is the address of the server through it, and Swallowed has the subject of each publish that it kept.
 type StallRelay struct {
-	listener net.Listener
-	target   string
-	// Relayed is the address of the server through the relay.
-	Relayed string
-
-	// Swallowed has the subject of each publish that the relay kept.
+	listener  net.Listener
+	target    string
+	Relayed   string
 	Swallowed testwait.Stream[string]
 
 	mu       sync.Mutex

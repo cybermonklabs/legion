@@ -33,26 +33,21 @@ import (
 
 const (
 	// EnvBrokerURL names the secrets broker, and a listener takes broker tokens only where it is set.
-	EnvBrokerURL = "ENVOY_AGENT_SECRETS_URL"
-	// EnvBrokerAccountTokenFile names the file of the identity token that the listener calls the broker
-	// with.
-	EnvBrokerAccountTokenFile = "ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE"
+	EnvBrokerURL              = "ENVOY_AGENT_SECRETS_URL"
+	envBrokerAccountTokenFile = "ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE"
 	envBrokerGoogleAudience   = "ENVOY_AGENT_SECRETS_GOOGLE_AUDIENCE"
-	// EnvPublicURL is the listener's own origin, which the DPoP proof of each broker token has to name.
-	EnvPublicURL    = "ENVOY_PUBLIC_URL"
-	envProofOrigins = "ENVOY_PROOF_ORIGINS"
+	envPublicURL              = "ENVOY_PUBLIC_URL"
+	envProofOrigins           = "ENVOY_PROOF_ORIGINS"
 )
 
 // BrokerConfig names the broker and how the listener calls it. Exactly one of AccountTokenFile and
-// GoogleAudience is set.
+// GoogleAudience is set. A DPoP proof names Origin, the listener's own, or one of ProofOrigins.
 type BrokerConfig struct {
 	BrokerURL        string
 	AccountTokenFile string
 	GoogleAudience   string
-	// Origin is the listener's own origin, which a DPoP proof names.
-	Origin string
-	// ProofOrigins are further origins that a DPoP proof may name.
-	ProofOrigins []string
+	Origin           string
+	ProofOrigins     []string
 }
 
 func (c BrokerConfig) origins() []string {
@@ -69,17 +64,17 @@ func (c BrokerConfig) configured() bool { return c.BrokerURL != "" }
 
 func (c BrokerConfig) account() ciphertoken.Account {
 	if c.AccountTokenFile != "" {
-		return ciphertoken.NewAccountToken(EnvBrokerAccountTokenFile, c.AccountTokenFile)
+		return ciphertoken.NewAccountToken(envBrokerAccountTokenFile, c.AccountTokenFile)
 	}
 	return ciphertoken.NewGoogleAccount(c.GoogleAudience)
 }
 
-func resolveListenerBrokerConfig(getenv func(string) string) (BrokerConfig, error) {
+func resolveBrokerConfig(getenv func(string) string) (BrokerConfig, error) {
 	config := BrokerConfig{
 		BrokerURL:        strings.TrimSpace(getenv(EnvBrokerURL)),
-		AccountTokenFile: strings.TrimSpace(getenv(EnvBrokerAccountTokenFile)),
+		AccountTokenFile: strings.TrimSpace(getenv(envBrokerAccountTokenFile)),
 		GoogleAudience:   strings.TrimSpace(getenv(envBrokerGoogleAudience)),
-		Origin:           strings.TrimSpace(getenv(EnvPublicURL)),
+		Origin:           strings.TrimSpace(getenv(envPublicURL)),
 	}
 	proofOrigins := strings.TrimSpace(getenv(envProofOrigins))
 	if config.BrokerURL == "" && config.AccountTokenFile == "" && config.GoogleAudience == "" && config.Origin == "" && proofOrigins == "" {
@@ -87,21 +82,21 @@ func resolveListenerBrokerConfig(getenv func(string) string) (BrokerConfig, erro
 	}
 	if config.BrokerURL == "" {
 		return BrokerConfig{}, fmt.Errorf("%s is required to take broker access tokens, which %s, %s, %s or %s asks for",
-			EnvBrokerURL, EnvBrokerAccountTokenFile, envBrokerGoogleAudience, EnvPublicURL, envProofOrigins)
+			EnvBrokerURL, envBrokerAccountTokenFile, envBrokerGoogleAudience, envPublicURL, envProofOrigins)
 	}
 	if err := cipheraddr.New(config.BrokerURL).RefuseProxiedLocalhost(EnvBrokerURL); err != nil {
 		return BrokerConfig{}, err
 	}
 	if config.AccountTokenFile != "" && config.GoogleAudience != "" {
 		return BrokerConfig{}, fmt.Errorf("%s and %s are two identities to call %s as; set one",
-			EnvBrokerAccountTokenFile, envBrokerGoogleAudience, EnvBrokerURL)
+			envBrokerAccountTokenFile, envBrokerGoogleAudience, EnvBrokerURL)
 	}
 	if config.AccountTokenFile == "" && config.GoogleAudience == "" {
 		return BrokerConfig{}, fmt.Errorf("%s or %s is required when %s is set: the broker resolves the calling service from the identity token each introspection presents",
-			EnvBrokerAccountTokenFile, envBrokerGoogleAudience, EnvBrokerURL)
+			envBrokerAccountTokenFile, envBrokerGoogleAudience, EnvBrokerURL)
 	}
 	if config.Origin == "" {
-		return BrokerConfig{}, fmt.Errorf("%s is required when %s is set: a DPoP proof's target URI is checked against this listener's own origin", EnvPublicURL, EnvBrokerURL)
+		return BrokerConfig{}, fmt.Errorf("%s is required when %s is set: a DPoP proof's target URI is checked against this listener's own origin", envPublicURL, EnvBrokerURL)
 	}
 	var err error
 	if config.ProofOrigins, err = proofOriginEntries(proofOrigins); err != nil {
@@ -221,7 +216,7 @@ func (b *Brokers) open(ctx context.Context, conn *nats.Conn, replicas int, optio
 // Serve has the tokens checked as options say from now on. The callers whose rate is limited are told
 // apart by the address that a trusted proxy forwards, whatever options.Address says.
 func (b *Brokers) Serve(options ciphertoken.Options) error {
-	options.Address = listenerSourceAddress
+	options.Address = sourceAddress
 	verifier, err := ciphertoken.New(options)
 	if err != nil {
 		return fmt.Errorf("%s: %w", EnvBrokerURL, err)
@@ -345,16 +340,16 @@ func (b *Brokers) describe() string {
 	}
 	identity := "google audience " + b.config.GoogleAudience
 	if b.config.AccountTokenFile != "" {
-		identity = "the projected token " + EnvBrokerAccountTokenFile + " names"
+		identity = "the projected token " + envBrokerAccountTokenFile + " names"
 	}
 	described := "broker tokens at " + redact.URL(b.config.BrokerURL) + " as " + identity
 	if len(b.config.ProofOrigins) > 0 {
-		described += ", their proofs naming " + EnvPublicURL + " or " + strings.Join(b.config.ProofOrigins, " or ")
+		described += ", their proofs naming " + envPublicURL + " or " + strings.Join(b.config.ProofOrigins, " or ")
 	}
 	return described
 }
 
-func listenerSourceAddress(r *http.Request) string {
+func sourceAddress(r *http.Request) string {
 	if address, ok := r.Context().Value(callerAddressKey{}).(string); ok {
 		return address
 	}

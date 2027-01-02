@@ -100,7 +100,7 @@ func ReadSettings(lookupEnv func(string) (string, bool)) (Settings, error) {
 
 // Start opens the queues and reads them until ctx or the returned stop ends the reading. The channel
 // closes when the last delivery is settled and the queues are closed. Where the settings name no queue,
-// both results are nil.
+// stop and the channel are nil.
 func Start(ctx context.Context, settings Settings, routes http.Handler, webhooks *webhook.WebhookConfig, met *metrics.Registry, log *slog.Logger) (context.CancelFunc, <-chan struct{}, error) {
 	if !settings.Enabled() {
 		return nil, nil, nil

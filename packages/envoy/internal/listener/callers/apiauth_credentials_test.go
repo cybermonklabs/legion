@@ -218,7 +218,7 @@ func TestResolveListenerOIDCAccounts(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			got, err := resolveListenerOIDCAccounts(func(key string) string {
+			got, err := resolveOIDCAccounts(func(key string) string {
 				if key == "ENVOY_OIDC_ACCOUNTS" {
 					return tc.value
 				}
@@ -231,7 +231,7 @@ func TestResolveListenerOIDCAccounts(t *testing.T) {
 				return
 			}
 			if err != nil || fmt.Sprint(got) != fmt.Sprint(tc.want) {
-				t.Fatalf("resolveListenerOIDCAccounts(%q) = %q, %v; want %q", tc.value, got, err, tc.want)
+				t.Fatalf("resolveOIDCAccounts(%q) = %q, %v; want %q", tc.value, got, err, tc.want)
 			}
 		})
 	}
@@ -267,7 +267,7 @@ func TestResolveListenerGoogleConfig(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			audience, accounts, err := resolveListenerGoogleConfig(func(key string) string { return tc.env[key] })
+			audience, accounts, err := resolveGoogleConfig(func(key string) string { return tc.env[key] })
 			if tc.wantError != "" {
 				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
 					t.Fatalf("error = %v, want one carrying %s", err, tc.wantError)
@@ -275,7 +275,7 @@ func TestResolveListenerGoogleConfig(t *testing.T) {
 				return
 			}
 			if err != nil || audience != tc.wantAudience || fmt.Sprint(accounts) != fmt.Sprint(tc.wantAccounts) {
-				t.Fatalf("resolveListenerGoogleConfig(%v) = %q, %q, %v; want %q, %q", tc.env, audience, accounts, err, tc.wantAudience, tc.wantAccounts)
+				t.Fatalf("resolveGoogleConfig(%v) = %q, %q, %v; want %q, %q", tc.env, audience, accounts, err, tc.wantAudience, tc.wantAccounts)
 			}
 		})
 	}

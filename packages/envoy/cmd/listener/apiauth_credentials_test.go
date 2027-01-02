@@ -74,9 +74,9 @@ func TestEveryAdmittedRequestCountsItsCredential(t *testing.T) {
 	counted := callers.Auth{Logger: logger, Route: gate.Route}
 	counted.RegisterMetrics(met)
 	withAll, withBrokers := counted, counted
-	withAll.Token, withAll.Verifier, withAll.Brokers = shared, cluster.Verifier, listenerBrokerTokens(t, broker)
+	withAll.Token, withAll.Verifier, withAll.Brokers = shared, cluster.Verifier, brokerTokens(t, broker)
 	withAll.Google = &callers.GoogleIdentities{Audience: callerstest.GoogleAudience, Verifier: google.Verifier, Accounts: []string{callerstest.GoogleAccount}}
-	withBrokers.Brokers = listenerBrokerTokens(t, broker)
+	withBrokers.Brokers = brokerTokens(t, broker)
 	closed, open, openWithBrokers := callers.Admit(withAll, gate), callers.Admit(counted, gate), callers.Admit(withBrokers, gate)
 
 	rows := []struct {

@@ -393,9 +393,9 @@ func TestValidateListenerAPIAuth(t *testing.T) {
 			if tc.google {
 				auth.Google = google.identities
 			}
-			err := validateListenerAPIAuth(config.Service{ListenHost: tc.listenHost}, auth, tc.allowUnauthenticated)
+			err := validateAPIAuth(config.Service{ListenHost: tc.listenHost}, auth, tc.allowUnauthenticated)
 			if (err != nil) != tc.wantError {
-				t.Fatalf("validateListenerAPIAuth(%q, token set: %t, allow unauthenticated: %q, verifier set: %t, google set: %t) error = %v, want error: %t", tc.listenHost, tc.apiToken != "", tc.allowUnauthenticated, tc.oidc, tc.google, err, tc.wantError)
+				t.Fatalf("validateAPIAuth(%q, token set: %t, allow unauthenticated: %q, verifier set: %t, google set: %t) error = %v, want error: %t", tc.listenHost, tc.apiToken != "", tc.allowUnauthenticated, tc.oidc, tc.google, err, tc.wantError)
 			}
 		})
 	}
@@ -442,21 +442,21 @@ func TestResolveListenerOIDCConfig(t *testing.T) {
 
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			issuer, audience, err := resolveListenerOIDCConfig(func(key string) string { return tc.env[key] })
+			issuer, audience, err := resolveOIDCConfig(func(key string) string { return tc.env[key] })
 			if tc.wantMissing != "" {
 				if err == nil {
-					t.Fatalf("resolveListenerOIDCConfig(%v) error = nil, want one naming %s", tc.env, tc.wantMissing)
+					t.Fatalf("resolveOIDCConfig(%v) error = nil, want one naming %s", tc.env, tc.wantMissing)
 				}
 				if !strings.Contains(err.Error(), tc.wantMissing) {
-					t.Fatalf("resolveListenerOIDCConfig(%v) error = %q, want it to name %s", tc.env, err, tc.wantMissing)
+					t.Fatalf("resolveOIDCConfig(%v) error = %q, want it to name %s", tc.env, err, tc.wantMissing)
 				}
 				return
 			}
 			if err != nil {
-				t.Fatalf("resolveListenerOIDCConfig(%v) error = %v, want nil", tc.env, err)
+				t.Fatalf("resolveOIDCConfig(%v) error = %v, want nil", tc.env, err)
 			}
 			if issuer != tc.wantIssuer || audience != tc.wantAudience {
-				t.Fatalf("resolveListenerOIDCConfig(%v) = (%q, %q), want (%q, %q)", tc.env, issuer, audience, tc.wantIssuer, tc.wantAudience)
+				t.Fatalf("resolveOIDCConfig(%v) = (%q, %q), want (%q, %q)", tc.env, issuer, audience, tc.wantIssuer, tc.wantAudience)
 			}
 		})
 	}
@@ -568,8 +568,8 @@ func TestDescribeListenerAPIAuth(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			auth := Auth{Token: tc.token, accounts: tc.accounts, Google: tc.google, Brokers: tc.brokers}
-			if got := describeListenerAPIAuth(auth, tc.issuer); got != tc.want {
-				t.Fatalf("describeListenerAPIAuth(token set: %t, %q, accounts %q, google set: %t, brokers set: %t) = %q, want %q", tc.token != "", tc.issuer, tc.accounts, tc.google != nil, tc.brokers != nil, got, tc.want)
+			if got := describeAPIAuth(auth, tc.issuer); got != tc.want {
+				t.Fatalf("describeAPIAuth(token set: %t, %q, accounts %q, google set: %t, brokers set: %t) = %q, want %q", tc.token != "", tc.issuer, tc.accounts, tc.google != nil, tc.brokers != nil, got, tc.want)
 			}
 		})
 	}

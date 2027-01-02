@@ -15,5 +15,6 @@ go_library(
         "//packages/envoy/internal/oidc",
         "//packages/envoy/internal/oidc/oidctest",
         "//packages/envoy/internal/testwait",
+        "@com_authelia_provider_oauth2//handler/rfc9449",
     ],
 )

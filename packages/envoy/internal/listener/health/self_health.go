@@ -52,7 +52,7 @@ func Caches(ciStore *cistore.Store, missing *MissingBuckets) []Cache {
 	return []Cache{{name: "CI", cache: ciStore, buckets: []string{bus.CIStateBucket}, missing: missing}}
 }
 
-func rewatchListenerKVWatchers(ctx context.Context, conn *nats.Conn, caches []Cache) error {
+func rewatchAll(ctx context.Context, conn *nats.Conn, caches []Cache) error {
 	var errs []error
 	for _, c := range caches {
 		if c.bucketMissing() {
@@ -65,7 +65,7 @@ func rewatchListenerKVWatchers(ctx context.Context, conn *nats.Conn, caches []Ca
 	return errors.Join(errs...)
 }
 
-func endListenerKVWatchers(ctx context.Context, caches []Cache) {
+func endAll(ctx context.Context, caches []Cache) {
 	var ended sync.WaitGroup
 	for _, c := range caches {
 		ended.Go(func() { c.cache.EndWatch(ctx) })
@@ -82,10 +82,10 @@ func FollowConnection(client *bus.Client, caches []Cache) {
 		}
 	})
 	client.AddReconnectHook(func(ctx context.Context, conn *nats.Conn) error {
-		return rewatchListenerKVWatchers(ctx, conn, caches)
+		return rewatchAll(ctx, conn, caches)
 	})
 	client.AddDrainHook(func(ctx context.Context) {
-		endListenerKVWatchers(ctx, caches)
+		endAll(ctx, caches)
 	})
 }
 
@@ -124,7 +124,7 @@ func StartMonitor(ctx context.Context, logger *logging.Logger, client *bus.Clien
 				if !client.Connected() {
 					return nats.ErrConnectionClosed
 				}
-				return rewatchListenerKVWatchers(ctx, client.Connection(), caches)
+				return rewatchAll(ctx, client.Connection(), caches)
 			},
 			func() { _ = syscall.Kill(os.Getpid(), syscall.SIGTERM) },
 			interval, 3)
