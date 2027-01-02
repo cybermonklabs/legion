@@ -11,5 +11,3 @@ func (*issuesTestHooks) AfterIssueLoadForAPI(context.Context, string) {}
 func (*issuesTestHooks) AfterCloseSettlementForAPI(context.Context, string) {}
 
 func (*issuesTestHooks) RunAfterStatusChangeStep(context.Context, int) {}
-
-func (*issuesTestHooks) AfterAskRepair(context.Context, []string) {}

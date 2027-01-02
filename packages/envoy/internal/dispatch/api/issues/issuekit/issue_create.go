@@ -597,6 +597,12 @@ func (s *Server) CreateIssueFrom(w http.ResponseWriter, r *http.Request, input C
 				Status: http.StatusCreated, Body: answer(searchkit.ReplayedSuggestions()), Events: published(), Later: []string{"advice"},
 			}
 		})
+	} else {
+		last = core.HandingOver(w, r, ledger, last, func() core.WriteAnswer {
+			return core.WriteAnswer{
+				Status: http.StatusOK, Body: core.LegionOutageRecord{Project: input.Project, Item: outage.Item, Issue: key}, Events: published(),
+			}
+		})
 	}
 	if err := ledger.CommitReading(r.Context(), last); err != nil {
 		s.WriteHandlerError(w, r, err)

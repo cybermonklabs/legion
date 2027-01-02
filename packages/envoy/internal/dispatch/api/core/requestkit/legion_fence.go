@@ -11,6 +11,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -144,7 +146,9 @@ func (s *Server) PutLegionFence(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	raised, err := legion.RaiseFence(r.Context(), s.Deps.Store.Pool, project, epoch, caller.ID, s.FenceRaiseHooks)
+	raised, err := legion.RaiseFence(r.Context(), s.Deps.Store.Pool, project, epoch, caller.ID, func(tx pgx.Tx, raised legion.RaiseResult) error {
+		return core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusOK, Body: answerLegionFence(raised.Fence)})
+	}, s.FenceRaiseHooks)
 	var notChecked *legion.FenceNotCheckedError
 	switch {
 	case errors.As(err, &notChecked):

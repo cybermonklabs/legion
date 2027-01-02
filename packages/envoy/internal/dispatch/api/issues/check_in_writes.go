@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/listenerwire/native"
@@ -421,15 +422,16 @@ func (s *Server) patchCheckIn(w http.ResponseWriter, r *http.Request, raw json.R
 	if err == nil {
 		checkIn, err = s.IssueCheckInMember(ctx, tx, key)
 	}
+	var issue model.Issue
 	if err == nil {
-		err = tx.Commit(ctx)
+		issue, err = issuekit.Of(s.Server).LoadIssue(ctx, tx, key)
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	s.Publish(ctx, events...)
-	s.answerCheckInWrite(w, r, key, checkIn)
+	issuekit.ProjectWrittenIssue(ctx, tx, &issue)
+	s.CommitAnswer(w, r, tx, http.StatusOK, IssueCheckInAnswer{Issue: issue, CheckIn: checkIn}, events...)
 }
 
 func applyCheckInInput(row *checkins.Row, input CheckInInput) {
@@ -537,16 +539,4 @@ func changeCheckIn(ctx context.Context, tx pgx.Tx, row *checkins.Row, input Chec
 		changes[index].State = row.State
 	}
 	return changes, nil
-}
-
-func (s *Server) answerCheckInWrite(w http.ResponseWriter, r *http.Request, key string, checkIn json.RawMessage) {
-	parts, err := s.ReadIssueParts(r.Context(), s.RequestReader(r), key, IssueReadParts{Artifacts: IssueArtifactsUnread})
-	if errors.Is(err, pgx.ErrNoRows) {
-		err = core.IssueNotFoundV2(key)
-	}
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	core.WriteJSON(w, http.StatusOK, IssueCheckInAnswer{Issue: parts.Issue, CheckIn: checkIn})
 }

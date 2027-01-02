@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/dispatchbody/lineending"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
@@ -30,6 +31,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -131,7 +133,18 @@ func (s *Server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 	if !ok {
 		return
 	}
-	written, err := s.recordResultWithFreshWords(r.Context(), &request)
+	var answer checkResultRecorded
+	written, err := s.recordResultWithFreshWords(r.Context(), &request, func(tx pgx.Tx, written recordedCheckResult) error {
+		answer = checkResultRecorded{
+			Line:       checkResultLine(written.check, written.result),
+			Result:     written.result,
+			RoleNotice: noResultRoleReason(request.issueKey, written.role, written.result.Session),
+		}
+		if failedAfterMerge(written) {
+			conversationkit.PartialWriteRecipients(r.Context())
+		}
+		return core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusCreated, Body: answer, Events: []model.Event{written.event}})
+	})
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
@@ -146,15 +159,12 @@ func (s *Server) recordCheckResultFrom(w http.ResponseWriter, r *http.Request, i
 		s.readThroughPullRequests(r.Context(), request.check.IssueKey, written.result.CommitSHA, readThrough)
 	}
 	s.PublishAt(r.Context(), written.committedAt, written.event)
-	if written.result.Verdict == "fail" && written.check.Attributes.When == checkkit.CheckWhenAfterMerge {
-		issuekit.Of(s.Server).SettleCheckDefectsOf(r.Context(), request.check.IssueKey)
+	if failedAfterMerge(written) {
+		beside := events.WithCommittedObserver(r.Context(), func(int64) {})
+		issuekit.Of(s.Server).SettleCheckDefectsOf(beside, request.check.IssueKey)
 	}
 	graphkit.Of(s.Server).StoreDisplayTrees(r.Context(), written.result.ID, written.result.Observed)
-	routing.WriteJSON(w, http.StatusCreated, checkResultRecorded{
-		Line:       checkResultLine(written.check, written.result),
-		Result:     written.result,
-		RoleNotice: noResultRoleReason(request.issueKey, written.role, written.result.Session),
-	})
+	routing.WriteJSON(w, http.StatusCreated, answer)
 }
 
 // RunsTaskWorkflow says whether issue's work runs as tasks, whose pull requests Dispatch learns
@@ -394,7 +404,13 @@ type recordedCheckResult struct {
 	role        legionkit.IssueActorRole
 }
 
-func (s *Server) recordResultWithFreshWords(ctx context.Context, request *resultRequest) (recordedCheckResult, error) {
+func failedAfterMerge(written recordedCheckResult) bool {
+	return written.result.Verdict == "fail" && written.check.Attributes.When == checkkit.CheckWhenAfterMerge
+}
+
+func (s *Server) recordResultWithFreshWords(
+	ctx context.Context, request *resultRequest, last func(tx pgx.Tx, written recordedCheckResult) error,
+) (recordedCheckResult, error) {
 	message := "check %s was reworded at each of %d attempts while this request waited to lock its issues, so nothing was recorded: read the check and retry"
 	if request.check.Pin != 0 {
 		message = "the index or saved document version of check %s changed at each of %d attempts, so nothing was recorded: read the check and retry"
@@ -445,7 +461,7 @@ func (s *Server) recordResultWithFreshWords(ctx context.Context, request *result
 		func(ctx context.Context, resolution checkResolution) (recordedCheckResult, error) {
 			return s.recordResultUnderOwnerLocks(
 				ctx, request.issueKey, request.callerProject, request.check.CheckBlockRef, resolution,
-				request.input, request.actor)
+				request.input, request.actor, last)
 		},
 		refusal)
 	if err == refusal && request.check.Pin != 0 {
@@ -505,7 +521,7 @@ func (s *Server) refreshResultPin(ctx context.Context, request *resultRequest, p
 
 func (s *Server) recordResultUnderOwnerLocks(
 	ctx context.Context, issueKey string, callerProject core.ProjectTie, check CheckBlockRef, resolved checkResolution,
-	input checkkit.ResultWrite, actor model.Actor,
+	input checkkit.ResultWrite, actor model.Actor, last func(tx pgx.Tx, written recordedCheckResult) error,
 ) (recordedCheckResult, error) {
 	tx, err := s.BeginInTurn(ctx, func(ctx context.Context, tx pgx.Tx) error {
 		_, err := issuekit.LockIssueOwners(ctx, tx, issueKey, check.IssueKey)
@@ -604,17 +620,20 @@ func (s *Server) recordResultUnderOwnerLocks(
 	if err := insertCheckResult(ctx, tx, &result); err != nil {
 		return recordedCheckResult{}, err
 	}
+	written := recordedCheckResult{
+		result: result,
+		event:  event,
+		check:  ResolvedCheck{CheckBlockRef: check, checkResolution: resolved},
+		role:   role,
+	}
+	if err := last(tx, written); err != nil {
+		return recordedCheckResult{}, err
+	}
 	if err := tx.Commit(ctx); err != nil {
 		return recordedCheckResult{}, err
 	}
-	committedAt := s.Deps.Events.CommitReturned()
-	return recordedCheckResult{
-		result:      result,
-		event:       event,
-		committedAt: committedAt,
-		check:       ResolvedCheck{CheckBlockRef: check, checkResolution: resolved},
-		role:        role,
-	}, nil
+	written.committedAt = s.Deps.Events.CommitReturned()
+	return written, nil
 }
 
 func checkResultAttempt(ctx context.Context, tx pgx.Tx, check CheckBlockRef, request string) (string, error) {

@@ -138,11 +138,7 @@ func (s *Server) joinExistingOutage(w http.ResponseWriter, r *http.Request, proj
 			s.WriteHandlerError(w, r, err)
 			return
 		}
-		if err := tx.Commit(ctx); err != nil {
-			s.WriteHandlerError(w, r, err)
-			return
-		}
-		core.WriteJSON(w, http.StatusOK, answer)
+		s.CommitAnswer(w, r, tx, http.StatusOK, answer)
 		return
 	}
 	writes := writequeue.New(tx, writequeue.Hooks{})
@@ -160,12 +156,18 @@ func (s *Server) joinExistingOutage(w http.ResponseWriter, r *http.Request, proj
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := writes.Commit(ctx); err != nil {
+	appended := func() []model.Event {
+		if event == nil {
+			return nil
+		}
+		return core.AppendedEvents(event)
+	}
+	if err := writes.CommitReading(ctx, func(_ context.Context, tx pgx.Tx) error {
+		return core.HandOver(w, r, tx, core.WriteAnswer{Status: http.StatusOK, Body: answer, Events: appended()})
+	}); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if event != nil {
-		s.Publish(ctx, *event)
-	}
+	s.Publish(ctx, appended()...)
 	core.WriteJSON(w, http.StatusOK, answer)
 }

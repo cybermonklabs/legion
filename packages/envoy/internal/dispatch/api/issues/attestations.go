@@ -100,11 +100,7 @@ func (s *Server) recordIssueAttestation(w http.ResponseWriter, r *http.Request, 
 		s.WriteHandlerError(w, r, err)
 		return
 	}
-	if err := tx.Commit(r.Context()); err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
-	routing.WriteJSON(w, http.StatusOK, shownAttestation(r.Context(), written))
+	s.CommitAnswer(w, r, tx, http.StatusOK, shownAttestation(r.Context(), written))
 }
 
 func shownAttestation(ctx context.Context, attestation workflowstore.Attestation) model.AttestationRecord {
