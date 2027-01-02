@@ -13,6 +13,8 @@ import { type TimelineChain, timelineStep } from "./claude-transcript-events"
 
 export const AGENT_STREAM_SEEN_ROWS_MAX = 512
 
+export const AGENT_STREAM_HELD_ROW_MS = 750
+
 export interface StepAnchor {
   readonly key: string
   position: AgentStreamPosition
@@ -41,7 +43,15 @@ export class ClaudePlacement {
   readonly #awaitingPosition = new Map<string, (string | StepAnchor)[]>()
   readonly #anchoredRows = new Set<string>()
   readonly #unplacedNotes = new Map<string, ClaudeRowIdentity>()
-  readonly #held = new Map<string, { readonly reportedAt: number; readonly rows: ProjectedRow[] }>()
+  readonly #held = new Map<
+    string,
+    {
+      readonly reportedAt: number
+      readonly rows: ProjectedRow[]
+      readonly due: ReturnType<typeof setTimeout> | undefined
+    }
+  >()
+  readonly #arrivals = new Map<string, StepAnchor>()
   readonly #slots = new Map<string, number>()
   readonly #unplacedSteps = new Map<string, StepAnchor>()
   readonly #transcriptRows = new Set<string>()
@@ -71,15 +81,24 @@ export class ClaudePlacement {
         this.#slots.delete(uuid)
         rememberBoundedEntry(this.#positions, uuid, { at: slot }, AGENT_STREAM_SEEN_ROWS_MAX)
       }
+      if (!this.#positions.has(uuid) && !this.#arrivals.has(uuid)) {
+        const key = agentStreamKey(message)
+        if (key !== null) {
+          rememberBoundedEntry(
+            this.#arrivals,
+            uuid,
+            this.#unplacedAt(key, source.at),
+            AGENT_STREAM_SEEN_ROWS_MAX,
+          )
+        }
+      }
       return uuid
     }
     if (this.#stepAnchor === undefined) {
       const key = agentStreamKey(message)
       if (key !== null) {
-        this.#newest = conversationPlace(this.#newest, source.at)
-        this.#stepAnchor = { key, placed: false, position: { at: this.#newest } }
-        this.#firstStepPlace ??= this.#newest
-        rememberBoundedEntry(this.#unplacedSteps, key, this.#stepAnchor, AGENT_STREAM_SEEN_ROWS_MAX)
+        this.#stepAnchor = this.#unplacedAt(key, source.at)
+        this.#firstStepPlace ??= this.#stepAnchor.position.at
       }
     }
     return this.#stepAnchor
@@ -115,15 +134,19 @@ export class ClaudePlacement {
     if (reportedAt !== undefined) this.#releaseReportedBefore(reportedAt)
     const kept = this.#positions.get(uuid)
     if (kept !== undefined) return kept
+    const arrival = this.#arrivals.get(uuid)
+    const waits = arrival !== undefined && this.#unplacedSteps.get(arrival.key) === arrival
+    const after = waits ? this.#afterEarlier(arrival, time) : time
+    if (arrival !== undefined) this.#unplacedSteps.delete(arrival.key)
     const recorded = this.#options.recordedPlace(uuid)
     const own = takesPlace || this.#anchoredRows.has(uuid)
     const step = this.#awaitingPosition
       .get(uuid)
       ?.find((target): target is StepAnchor => typeof target !== "string" && !target.placed)
-    const next = timelineStep(this.#timeline, recorded, own, step?.position.at ?? time)
+    const next = timelineStep(this.#timeline, recorded, own, step?.position.at ?? after)
     this.#timeline = next.chain
     const at = next.place
-    if (!next.slot) this.#took(at, step)
+    if (!next.slot) this.#took(at, step, waits ? arrival.position.at : at)
     if (recorded === undefined && !own) {
       rememberBoundedEntry(this.#slots, uuid, at, AGENT_STREAM_SEEN_ROWS_MAX)
       return undefined
@@ -169,7 +192,13 @@ export class ClaudePlacement {
       waiting.rows.push(row)
       return undefined
     }
-    this.#held.set(anchor, { reportedAt: this.reported(anchor), rows: [row] })
+    this.#held.set(anchor, {
+      due: row[5]
+        ? undefined
+        : setTimeout(() => this.#releaseUnplaced(anchor), AGENT_STREAM_HELD_ROW_MS),
+      reportedAt: this.reported(anchor),
+      rows: [row],
+    })
     if (this.#held.size > AGENT_STREAM_SEEN_ROWS_MAX) {
       const [oldest] = this.#held.keys()
       if (oldest !== undefined) this.#releaseUnplaced(oldest)
@@ -211,7 +240,9 @@ export class ClaudePlacement {
     this.#awaitingPosition.clear()
     this.#anchoredRows.clear()
     this.#unplacedNotes.clear()
+    for (const { due } of this.#held.values()) clearTimeout(due)
     this.#held.clear()
+    this.#arrivals.clear()
     this.#reportOrder.clear()
     this.#slots.clear()
     this.#unplacedSteps.clear()
@@ -224,11 +255,26 @@ export class ClaudePlacement {
     this.#firstStepPlace = undefined
   }
 
-  #took(at: number, step: StepAnchor | undefined): void {
-    this.#newest = Math.max(this.#newest ?? at, at)
+  #unplacedAt(key: string, at: number): StepAnchor {
+    this.#newest = conversationPlace(this.#newest, at)
+    const anchor = { key, placed: false, position: { at: this.#newest } }
+    rememberBoundedEntry(this.#unplacedSteps, key, anchor, AGENT_STREAM_SEEN_ROWS_MAX)
+    return anchor
+  }
+
+  #afterEarlier(arrival: StepAnchor, time: number | undefined): number | undefined {
+    let after = time
+    for (const waiting of this.#unplacedSteps.values()) {
+      if (waiting === arrival) break
+      after = Math.max(after ?? waiting.position.at, waiting.position.at + 1)
+    }
+    return after
+  }
+
+  #took(at: number, step: StepAnchor | undefined, from = at): void {
     let taken = at
     for (const waiting of this.#unplacedSteps.values()) {
-      if (waiting === step || waiting.position.at < taken) continue
+      if (waiting === step || waiting.position.at < from) continue
       if (waiting.position.at > taken) break
       taken += 1
       waiting.position = { at: taken }
@@ -238,6 +284,7 @@ export class ClaudePlacement {
         waiting.position,
       )
     }
+    this.#newest = Math.max(this.#newest ?? taken, taken)
   }
 
   #send(row: ProjectedRow, position?: AgentStreamPosition): boolean {
@@ -248,6 +295,7 @@ export class ClaudePlacement {
 
   #takeHeld(uuid: string): readonly ProjectedRow[] | undefined {
     const waiting = this.#held.get(uuid)
+    clearTimeout(waiting?.due)
     this.#held.delete(uuid)
     return waiting?.rows
   }
@@ -285,7 +333,7 @@ export class ClaudePlacement {
 
   #releaseUnplaced(uuid: string): void {
     for (const row of this.#takeHeld(uuid) ?? []) {
-      if (!this.#send(row)) continue
+      if (!this.#send(row, this.#arrivals.get(uuid)?.position)) continue
       const key = agentStreamKey(row[1])
       if (key !== null) this.#matchPosition(uuid, key)
     }
