@@ -98,7 +98,9 @@ func (r *router) authGitHubStart(w http.ResponseWriter, req *http.Request) {
 	}
 	email, principal, verified, err := r.browserPrincipal(req)
 	if err != nil {
-		core.WriteSignInRefusal(w, req, routing.FormOfPath(req), err)
+		if !githubLinkBusyPage(w, req, err) {
+			core.WriteSignInRefusal(w, req, routing.FormOfPath(req), err)
+		}
 		return
 	}
 	accesslog.Note(req.Context(), accesslog.KindUser, email)
@@ -141,7 +143,7 @@ func (r *router) authGitHubStart(w http.ResponseWriter, req *http.Request) {
 	}
 	if connections := r.ctx.apiDeps.GitHubConnections; connections != nil {
 		if err := connections.StartLink(req.Context(), nonce, email, principal, githubLinkTTL); err != nil {
-			refuseFailure(w, req, refuseWait, err, apicode.GitHubLinkStartFailed, "pending link", "dispatch: record a GitHub account link's start failed", "email", email)
+			refuseFailure(w, req, githubLinkBusyPage, err, apicode.GitHubLinkStartFailed, "pending link", "dispatch: record a GitHub account link's start failed", "email", email)
 			return
 		}
 	}
