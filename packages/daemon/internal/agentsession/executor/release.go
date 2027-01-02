@@ -404,6 +404,12 @@ func (e *Executor) releaseGeneration(session uuid.UUID, gen *generation, owed bo
 		if err := e.idleByLog(session, gen); err != nil {
 			return err
 		}
+		// A close the log took whose answer was lost is still kept, and it holds this generation.
+		// The log holds none of the generation's rights open, so the prune drops every such close.
+		e.pruneCloses(e.ctx, session)
+		if e.keepsCloseOf(session, gen) {
+			return fmt.Errorf("%w: a close of a launch right of generation %d is still kept", errGenerationBusy, gen.number)
+		}
 		reason = lossEnded
 		if err := endReaper(gen); err != nil {
 			e.cfg.Logf("executor: end session %s's idle reaper of generation %d: %v", session, gen.number, err)
@@ -451,6 +457,17 @@ func (e *Executor) idleByLog(session uuid.UUID, gen *generation) error {
 		return fmt.Errorf("%w: %d launch rights of generation %d are open", errGenerationBusy, held, gen.number)
 	}
 	return nil
+}
+
+func (e *Executor) keepsCloseOf(session uuid.UUID, gen *generation) bool {
+	e.closes.mu.Lock()
+	defer e.closes.mu.Unlock()
+	for _, c := range e.closes.pending[session] {
+		if c.gen == gen {
+			return true
+		}
+	}
+	return false
 }
 
 func endReaper(gen *generation) error {
