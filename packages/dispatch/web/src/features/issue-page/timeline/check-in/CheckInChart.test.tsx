@@ -3,13 +3,16 @@ import type { Comment, DispatchEvent, IssueDetails } from "@legion/contracts";
 import type { MilestoneRead } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient } from "@tanstack/react-query";
 import { act, cleanup, render, waitFor } from "@testing-library/react";
+import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-import { api } from "../../../../api/client";
+import { CORE } from "../../../../__tests__/done-reads";
+import { ApiError, api } from "../../../../api/client";
 import { eventRefreshTargets } from "../../../../api/event-refresh";
 import { inboxQuery, whoAmIQuery } from "../../../../api/queries";
 import { refreshQueries } from "../../../../api/query-refresh";
+import { CheckInReportPreview } from "../../../inbox/ThreadTitle";
 import { warmMarkdownRenderer } from "../../../refs/markdown-engine";
-import { askReferenceQuery } from "../../../refs/reference-target";
+import { askReferenceQuery, commentQuery } from "../../../refs/reference-target";
 import { AppProviders } from "../../slots/stage-fixtures";
 import { hoursFromNow, TIMELINE_NOW, timelineRead, timelineTask } from "../timeline-fixture";
 import { TIMELINE_WORDS } from "../timeline-words";
@@ -126,19 +129,75 @@ function finishMarks(root: HTMLElement): readonly (string | null)[] {
   );
 }
 
-function drawn(seed: (client: QueryClient) => void = () => {}) {
+function drawn(seed: (client: QueryClient) => void = () => {}, row?: ReactNode) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   client.setQueryData(whoAmIQuery().queryKey, { event_head: "0", kind: "user", login: READER });
   seed(client);
   const view = render(
     <MemoryRouter>
       <AppProviders client={client}>
+        {row}
         <CheckInChart issueKey={KEY} readThrough={undefined} threadId={THREAD} />
       </AppProviders>
     </MemoryRouter>
   );
   return { client, view };
 }
+
+test("a cached check-in pane and its Inbox row share the project read before linking report issue keys", async () => {
+  serve(async () => []);
+  const projects = Promise.withResolvers<(typeof CORE)[]>();
+  const list = spyOn(api, "listProjects").mockReturnValue(projects.promise);
+  const summaries = spyOn(api, "getIssueSummary").mockImplementation(async (key) => {
+    if (key !== "CORE-2") throw new ApiError(404, { code: "NOT_FOUND" });
+    return { key, title: "The reported issue", project: "CORE", status: "todo", documents: [] };
+  });
+  spies.push(list, summaries);
+  const headline = "Verified SHA-256 and tracked in CORE-2.";
+  const item = "Checked UTF-8 for CORE-2.";
+  const { view } = drawn(
+    (client) => {
+      const key = commentQuery(THREAD).queryKey;
+      client.setQueryDefaults(key, { staleTime: Infinity });
+      client.setQueryData(key, {
+        comment: comment(THREAD, "How does it stand?", hoursFromNow(-3), {
+          id: READER,
+          kind: "user",
+        }),
+        replies: [
+          {
+            ...comment("reply-1", headline, hoursFromNow(-1), { id: "architect", kind: "session" }),
+            check_in_report: {
+              check_in_id: "check-in-1",
+              due_at: hoursFromNow(-1),
+              fields: {
+                blocked: [],
+                doing: [item],
+                finished: [],
+                from_you: [],
+                overall: headline,
+                tasks: [],
+              },
+            },
+          },
+        ],
+      });
+    },
+    <CheckInReportPreview lines={2} markdown={headline} />
+  );
+
+  await waitFor(() => expect(view.container).toHaveTextContent(item));
+  expect(list).toHaveBeenCalledTimes(1);
+  projects.resolve([CORE]);
+  await waitFor(() =>
+    expect(view.container.querySelectorAll('[data-dispatch-ref="dispatch://CORE-2"]')).toHaveLength(
+      3
+    )
+  );
+  expect(list).toHaveBeenCalledTimes(1);
+  expect(summaries).not.toHaveBeenCalledWith("SHA-256");
+  expect(summaries).not.toHaveBeenCalledWith("UTF-8");
+});
 
 test("a pane whose milestones cannot be read says so with Retry, as the issue page does, and shows no finish, Done or Next from the tasks alone; while they are read it shows none either", async () => {
   setSystemTime(TIMELINE_NOW);

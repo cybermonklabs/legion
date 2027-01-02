@@ -184,6 +184,7 @@ function Headline({ text }: { text: string }): ReactNode {
   const lead = leadSentence(text);
   const body = (markdown: string) => (
     <MarkdownBody
+      fetchProjectKeys
       markdown={markdown}
       surface="inbox-thread-turn"
       taskComments={WHOLE_TEXT}
@@ -492,6 +493,7 @@ function Items({ items }: { items: readonly ReportItem[] }): ReactNode {
           key={item.at}
         >
           <MarkdownBody
+            fetchProjectKeys
             markdown={item.text}
             surface="inbox-thread-turn"
             taskComments={WHOLE_TEXT}

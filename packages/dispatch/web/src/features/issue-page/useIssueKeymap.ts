@@ -8,7 +8,7 @@ import { useSelectionBarKeys } from "../threads/quote-reply";
 import { bringOnScreen } from "./identity-block";
 import { issueAddress, presetPath } from "./issue-address";
 import { CONTROL_LABELS, PRESET_NAMES, type Preset } from "./page-words";
-import { FAILED_READ_RETRY, focusedRowIn } from "./tree-focus";
+import { conversationOpenings, FAILED_READ_RETRY, focusedRowIn } from "./tree-focus";
 
 const PARTS = {
   tree: `[role="tree"][aria-label="${CONTROL_LABELS.tree}"]`,
@@ -45,12 +45,14 @@ function reachPart(
     else landing.abort();
     return;
   }
-  landing.abort();
   const focused = opensConversation ? focusedRowIn(found) : null;
   if (opensConversation && focused === null) {
-    found.focus({ preventScroll: true });
+    const open = conversationOpenings.get(found);
+    if (open === undefined) landing.abort();
+    else open(landing.signal);
     return;
   }
+  landing.abort();
   const inside = TAKES_FOCUS[part];
   const takes =
     focused ?? (inside === undefined ? found : (found.querySelector<HTMLElement>(inside) ?? found));

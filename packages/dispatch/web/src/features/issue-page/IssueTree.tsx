@@ -56,6 +56,7 @@ import { TextMarginThread } from "./TextMargin";
 import { CYCLE_STATES, EVERYTHING, TreeRows } from "./TreeRows";
 import { moveToRow } from "./tree-entry";
 import {
+  conversationOpenings,
   FAILED_READ_RETRY,
   type FocusedRowNote,
   focusedRowIn,
@@ -78,6 +79,19 @@ import { everythingOpened, nodesInOrder, rowKeyOf, rowPathKey } from "./tree-key
 import { type FailedRead, NO_FAILED_READS } from "./tree-read-state";
 import { type OnEditing, useNodeEditing } from "./useNodeEditing";
 import { useTreeKeymap } from "./useTreeKeymap";
+
+interface TreeOpening {
+  chord?: AbortSignal;
+  done: boolean;
+  failed?: boolean;
+  from?: HTMLElement;
+  landing?: { readonly from: Element | null; readonly signal: AbortSignal };
+  lost?: boolean;
+  next?: { readonly frame: number; readonly row: HTMLElement };
+  placed?: string;
+  question?: string;
+  row?: HTMLElement;
+}
 
 export function IssueTree({
   addressActs,
@@ -148,6 +162,7 @@ export function IssueTree({
   const takeRequest = useTakeOutlineRequest();
   const reader = useQuery({ ...whoAmIQuery(), ...EVENT_FRESH }).data?.login;
   const body = useRef<HTMLDivElement | null>(null);
+  const emptyState = useRef<HTMLParagraphElement | null>(null);
   const crumbLine = useRef<HTMLParagraphElement | null>(null);
   const lines = useRef<HTMLDivElement | null>(null);
   const asksLine = failedReads.findIndex((read) => read.bringsQuestions);
@@ -544,17 +559,7 @@ export function IssueTree({
         ? undefined
         : rowKeyOf(first);
 
-  const opening = useRef<{
-    done: boolean;
-    failed?: boolean;
-    from?: HTMLElement;
-    landing?: { readonly from: Element | null; readonly signal: AbortSignal };
-    lost?: boolean;
-    next?: { readonly frame: number; readonly row: HTMLElement };
-    placed?: string;
-    question?: string;
-    row?: HTMLElement;
-  }>({ done: false });
+  const opening = useRef<TreeOpening>({ done: false });
   const taken = useRef<{ readonly acts: AbortController; readonly key: string } | undefined>(
     undefined
   );
@@ -629,16 +634,31 @@ export function IssueTree({
   const pageShown = useRef(false);
   const drawnAgain = useRef<AbortController | undefined>(undefined);
   const drawnBefore = useRef(false);
-  const arrive = useCallback((from: HTMLElement | undefined) => {
+  const arrive = useCallback((from: HTMLElement | undefined, chord?: AbortSignal) => {
     const held = opening.current;
     if (held.next !== undefined) cancelAnimationFrame(held.next.frame);
     if (held.landing?.signal.aborted === false) onScreenHold.current?.abort();
-    opening.current = from === undefined ? { done: false } : { done: false, from };
+    opening.current = {
+      done: false,
+      ...(from === undefined ? {} : { from }),
+      ...(chord === undefined ? {} : { chord }),
+    };
     taken.current?.acts.abort();
     taken.current = undefined;
     readerZoom.current = undefined;
     setArrival((count) => count + 1);
   }, []);
+  useLayoutEffect(() => {
+    const tree = body.current;
+    if (!rootRow || tree === null) return;
+    conversationOpenings.set(tree, (chord) => {
+      const from = document.activeElement;
+      arrive(from instanceof HTMLElement ? from : undefined, chord);
+    });
+    return () => {
+      conversationOpenings.delete(tree);
+    };
+  }, [arrive, rootRow]);
   useLayoutEffect(() => {
     pageShown.current = true;
     if (drawnBefore.current) drawnAgain.current = abortOnReaderAct();
@@ -703,7 +723,8 @@ export function IssueTree({
       return;
     }
     if (!readsSettled) return;
-    if (held.failed === undefined && addressActs?.current?.signal.aborted === true) {
+    const following = held.chord ?? addressActs?.current?.signal;
+    if (held.failed === undefined && following?.aborted === true) {
       held.done = true;
       return;
     }
@@ -727,7 +748,7 @@ export function IssueTree({
         : undefined;
     if (retry !== undefined) {
       if (held.landing?.signal.aborted === false && held.row === retry) return;
-      if (!openingMayFocus(body.current, held.row)) {
+      if (!openingMayFocus(body.current, held)) {
         held.done = true;
         return;
       }
@@ -740,7 +761,7 @@ export function IssueTree({
           () => {
             held.done = true;
           },
-          addressActs?.current?.signal
+          following
         ).signal,
       };
       return;
@@ -757,7 +778,7 @@ export function IssueTree({
       ? focusIsLoose(body.current) ||
         active === held.landing?.from ||
         held.row?.contains(active) === true
-      : openingMayFocus(body.current, held.row);
+      : openingMayFocus(body.current, held);
     if (!mayFocus) {
       held.done = true;
       return;
@@ -768,10 +789,9 @@ export function IssueTree({
       const openedOn = held.question !== undefined;
       held.question = question;
       if (questionRow === null || questionRow === undefined) {
-        const following = addressActs?.current?.signal;
         const stillOpening = (): boolean => {
           if (held.done) return false;
-          if (following?.aborted === true || !openingMayFocus(body.current, held.row)) {
+          if (following?.aborted === true || !openingMayFocus(body.current, held)) {
             held.done = true;
             return false;
           }
@@ -793,8 +813,7 @@ export function IssueTree({
       held.row = questionRow;
       held.landing = {
         from: active,
-        signal: landOnRow(questionRow, onScreenHold, undefined, addressActs?.current?.signal)
-          .signal,
+        signal: landOnRow(questionRow, onScreenHold, undefined, following).signal,
       };
       return;
     }
@@ -805,6 +824,28 @@ export function IssueTree({
       if (held.placed !== undefined) {
         held.done = true;
         held.lost = true;
+        return;
+      }
+      const empty = emptyState.current;
+      if (
+        following !== undefined &&
+        readsHeld &&
+        emptyLine !== undefined &&
+        empty !== null &&
+        held.row !== empty
+      ) {
+        held.row = empty;
+        held.landing = {
+          from: active,
+          signal: landOnRow(
+            empty,
+            onScreenHold,
+            () => {
+              held.done = true;
+            },
+            following
+          ).signal,
+        };
       }
       return;
     }
@@ -815,7 +856,6 @@ export function IssueTree({
     if (held.next !== undefined) cancelAnimationFrame(held.next.frame);
     held.next = undefined;
     if (row === held.row) return;
-    const following = addressActs?.current?.signal;
     const frame = requestAnimationFrame(() => {
       held.next = undefined;
       if (held.done || !row.isConnected) return;
@@ -823,16 +863,16 @@ export function IssueTree({
         held.done = true;
         return;
       }
-      if (!openingMayFocus(body.current, held.row)) {
+      if (!openingMayFocus(body.current, held)) {
         held.done = true;
         return;
       }
       held.row = row;
       held.placed = placed;
       openingRow.current = key;
-      row.focus({ preventScroll: true });
+      focusForFollowing(held.chord, row, { preventScroll: true });
       openingRow.current = undefined;
-      if (held.from === body.current && row.contains(document.activeElement)) {
+      if (held.chord !== undefined && row.contains(document.activeElement)) {
         bringOnScreen(row);
         holdInPlaceOf(row, onScreenHold);
       }
@@ -841,7 +881,9 @@ export function IssueTree({
   }, [
     addressActs,
     arrival,
+    emptyLine,
     goToNode,
+    readsHeld,
     readsSettled,
     retryLine,
     root,
@@ -1017,17 +1059,9 @@ export function IssueTree({
         className="@container/issue-tree flex min-w-0 flex-col [&>[data-text-margin-row]]:grid [&>[data-text-margin-row]]:gap-3 @min-[56rem]/issue-tree:[&>[data-text-margin-row]]:grid-cols-[minmax(0,1fr)_minmax(260px,30%)]"
         data-address-reveal={focusReveal && targetId !== rootId ? targetId : undefined}
         onBlur={releaseFocus}
-        onFocus={
-          rootRow
-            ? (event) => {
-                if (event.target === event.currentTarget) arrive(event.currentTarget);
-              }
-            : undefined
-        }
         onMouseDown={press.onMouseDown}
         ref={body}
         role="tree"
-        tabIndex={rootRow ? -1 : undefined}
       >
         {}
         <ChangeDraftsProvider>
@@ -1056,7 +1090,12 @@ export function IssueTree({
         </ChangeDraftsProvider>
       </div>
       {root.children.length === 0 && readsHeld && emptyLine !== undefined ? (
-        <p className={`py-1 text-sm ${textMutedOnCanvas}`} {...pageChrome}>
+        <p
+          className={`py-1 text-sm ${textMutedOnCanvas}`}
+          ref={emptyState}
+          tabIndex={-1}
+          {...pageChrome}
+        >
           {emptyLine}
         </p>
       ) : null}
@@ -1160,10 +1199,10 @@ function firstLineOnScreen(row: HTMLElement): boolean {
   return line.top >= band && line.bottom <= window.innerHeight - foot;
 }
 
-function openingMayFocus(tree: HTMLElement | null, focused: HTMLElement | undefined): boolean {
-  return focusIsLoose(tree)
-    ? focused?.isConnected !== true
-    : focused?.contains(document.activeElement) === true;
+function openingMayFocus(tree: HTMLElement | null, { chord, from, row }: TreeOpening): boolean {
+  const active = document.activeElement;
+  const loose = focusIsLoose(tree) || (chord !== undefined && active === from);
+  return loose ? row?.isConnected !== true : row?.contains(active) === true;
 }
 
 function landingParent(
