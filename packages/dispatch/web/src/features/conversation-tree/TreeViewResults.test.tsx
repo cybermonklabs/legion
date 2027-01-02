@@ -2,6 +2,8 @@ import { beforeAll, expect, spyOn, test } from "bun:test";
 import type { CheckBlock, CheckResult, DispatchEvent, IssueCheckResults } from "@legion/contracts";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
+import { issueSummary, pictureDocument } from "../../__tests__/document-rows";
 import { ApiError, api } from "../../api/client";
 import { eventRefreshTargets } from "../../api/event-refresh";
 import { APP_QUERY_DEFAULTS, DispatchQueryClient } from "../../api/query-client";
@@ -32,16 +34,18 @@ function drawTab(
     pages: [conversationPage(viewNodes())],
   });
   const page = render(
-    <QueryClientProvider client={client}>
-      <TreeViewTab
-        hrefOf={(id) => `#${id}`}
-        isClosed={false}
-        issueKey={KEY}
-        onOpen={() => {}}
-        view={view}
-        visible
-      />
-    </QueryClientProvider>
+    <MemoryRouter>
+      <QueryClientProvider client={client}>
+        <TreeViewTab
+          hrefOf={(id) => `#${id}`}
+          isClosed={false}
+          issueKey={KEY}
+          onOpen={() => {}}
+          view={view}
+          visible
+        />
+      </QueryClientProvider>
+    </MemoryRouter>
   );
   return {
     client,
@@ -169,6 +173,35 @@ test("an open Verification takes a result recorded elsewhere from the live feed,
     expect(drawn.read).toHaveBeenCalledTimes(2);
   } finally {
     drawn.restore();
+  }
+});
+
+test("a check's newest result draws its screenshot as its picture, in a frame whose height does not wait for the picture", async () => {
+  const summary = spyOn(api, "getIssueSummary").mockResolvedValue(
+    issueSummary([pictureDocument("shot-png")])
+  );
+  const shot = `dispatch://${KEY}/artifact/shot-png`;
+  const drawn = drawTab(async () => ({
+    checks: [checkBlock([{ ...PASSED, screenshots: [shot] }])],
+    issue: KEY,
+    verification_artifact_id: "",
+  }));
+  const frame = () =>
+    drawn.view()?.querySelector(`[data-view-check="${VIEW_ROWS.c1}"] [data-view-screenshot]`);
+  try {
+    await waitFor(() => {
+      expect(
+        frame()?.querySelector("img") ?? null,
+        "the result draws no picture of its screenshot"
+      ).not.toBeNull();
+      expect(
+        frame()?.querySelector(".h-48 img") ?? null,
+        "the picture's frame has no height of its own, so the view moves when the picture loads"
+      ).not.toBeNull();
+    });
+  } finally {
+    drawn.restore();
+    summary.mockRestore();
   }
 });
 

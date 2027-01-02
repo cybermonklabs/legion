@@ -8,6 +8,7 @@ import { type CheckState, newestFirst, type StatementState } from "../../../lib/
 import { STATE_GLYPH_PATHS } from "../../../lib/check-state-glyphs";
 import { shortCommit } from "../../../lib/commits";
 import { AgentName } from "../../refs/AgentName";
+import { FramedReference } from "../../refs/DispatchPicture";
 import type { TreeRow } from "../assemble";
 import { type CheckReading, servingChecks, statementReadingOf } from "./tree-views";
 import { useVerificationHands } from "./verification-hands";
@@ -133,6 +134,11 @@ function ResultLine({
           {result.observed}
         </div>
       )}
+      {(result.screenshots ?? []).map((reference) => (
+        <span className="mt-1 block" data-view-screenshot="" key={reference}>
+          <FramedReference reference={reference} />
+        </span>
+      ))}
     </div>
   );
 }
