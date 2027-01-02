@@ -259,7 +259,11 @@ func (r *repository) fetchMissing(ctx context.Context, via remote, shas []string
 	if len(refspecs) == 0 {
 		return false, nil
 	}
-	_, err = g.run(ctx, nil, append([]string{"fetch", "--no-tags", "--no-write-fetch-head", "--filter=blob:none", "--", "origin"}, refspecs...)...)
+	filter := "--filter=blob:none"
+	if probe, _ := ctx.Value(BlobExperimentKey{}).(*BlobExperiment); probe != nil && probe.Prefetch {
+		filter = "--filter=blob:limit=65536"
+	}
+	_, err = g.run(ctx, nil, append([]string{"fetch", "--no-tags", "--no-write-fetch-head", filter, "--", "origin"}, refspecs...)...)
 	if err == nil {
 		for _, sha := range toFetch {
 			r.recordHaveCommit(sha)
