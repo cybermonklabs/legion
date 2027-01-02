@@ -1,10 +1,15 @@
 kind: Added
 body: |-
-  Dispatch keeps each key of the app in one catalogue, and keeps the keys a person changes in
-  their browser under their login. The app shell's keys read the person's keys: search, help,
-  create, the Go to keys, the inbox drawer, the sidebar, the margin and Details. The rail and
-  the sidebar show those keys. A held key acts once unless its action steps through a list, and
-  holding the second key of a two-key shortcut does nothing more.
+  Dispatch keeps each key of the app in one catalogue. Settings has a new section, Keyboard
+  shortcuts, that lists every action by scope with its keys. A signed-in person can give an action
+  a new key, a second key or no key, and can reset one action or all of them. A new key is the
+  next key press, or two presses within one second. The section refuses a key that another action
+  of the same page already has, or a key that starts another action's two-key shortcut, and the
+  refusal names that action. The keys are kept in that browser for that person, and every open
+  tab uses them at once. The `?` help, the command bar, the rail and the sidebar show the person's
+  keys, and the help links to the section. `y` on a focused link copies its address: the
+  `dispatch://` reference of a link to a Dispatch item, else its URL. A held key acts once unless
+  its action steps through a list.
 time: 2027-01-02T05:23:08Z
 custom:
     Issue: INFRA-6252

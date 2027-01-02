@@ -103,3 +103,25 @@ test("? names its list of shortcuts while the list runs past the dialog", async 
     sheet.remove();
   }
 });
+
+test("? lists the link key under Global, and its Change shortcuts link leads to the Settings section", async () => {
+  const user = userEvent.setup();
+  let closed = 0;
+  const view = render(
+    <MemoryRouter>
+      <ShortcutHelp onClose={() => (closed += 1)} snapshot={snapshot} />
+    </MemoryRouter>
+  );
+  try {
+    const global = screen.getByRole("region", { name: "Global" });
+    const row = within(global).getByText("Copy the focused link's address").closest("li");
+    expect(row).not.toBeNull();
+    expect(within(row as HTMLElement).getByText("y")).toBeVisible();
+    const link = screen.getByRole("link", { name: "Change shortcuts" });
+    expect(link).toHaveAttribute("href", "/settings#keyboard-shortcuts");
+    await user.click(link);
+    expect(closed).toBe(1);
+  } finally {
+    view.unmount();
+  }
+});

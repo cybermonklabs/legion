@@ -80,4 +80,24 @@ export const GLOBAL_ACTIONS = {
     palette: true,
     surface: "details",
   },
+  "dialog.close": {
+    label: "Close dialog",
+    keys: [],
+    fixedKeys: ["Escape"],
+    inEditable: true,
+    palette: false,
+    surface: "global",
+  },
+  "quote-reply": {
+    label: "Quote selected words in a reply",
+    keys: ["q"],
+    palette: false,
+    surface: "global",
+  },
+  "define-selected-ask-words": {
+    label: "Define selected words of an ask",
+    keys: ["d"],
+    palette: false,
+    surface: "global",
+  },
 } as const satisfies ScopeTable;

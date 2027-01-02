@@ -69,7 +69,7 @@ export interface KeymapAction {
 }
 
 export const DIALOG_SCOPE: KeymapScope = "dialog";
-const IS_MAC = navigator.userAgent.includes("Mac");
+export const IS_MAC = navigator.userAgent.includes("Mac");
 export const MOD_KEY_LABEL = IS_MAC ? "⌘" : "Ctrl";
 export const ALT_KEY_LABEL = IS_MAC ? "⌥" : "Alt";
 
@@ -110,9 +110,9 @@ export function ariaKeyshortcuts(keys: readonly string[], isMac = IS_MAC): strin
     .join(" ");
 }
 
-const CHORD_TIMEOUT_MS = 1000;
+export const CHORD_TIMEOUT_MS = 1000;
 
-interface KeyCombo {
+export interface KeyCombo {
   alt: boolean;
   control: boolean;
   key: string;
@@ -185,6 +185,31 @@ export function isKeyText(keys: string): boolean {
   }
 }
 
+export function parseChord(keys: string): KeyCombo[] {
+  return keys.trim().split(/\s+/).map(parseCombo);
+}
+
+export function comboOf(press: KeyboardEvent, isMac = IS_MAC): string | null {
+  if (MODIFIER_KEYS[press.key] === true) return null;
+  const physical =
+    press.altKey && isMac
+      ? (/^Key([A-Z])$/.exec(press.code)?.[1]?.toLowerCase() ??
+        /^Digit([0-9])$/.exec(press.code)?.[1])
+      : undefined;
+  let key = physical ?? (press.key === " " ? "Space" : press.key);
+  if (key === "" || /\s/.test(key) || key === "Unidentified" || key === "Dead") return null;
+  const letter = key.length === 1 && key.toLowerCase() !== key.toUpperCase();
+  if (letter) key = press.shiftKey ? key.toUpperCase() : key.toLowerCase();
+  const modifiers = [
+    (isMac ? press.metaKey : press.ctrlKey) ? "$mod" : undefined,
+    isMac && press.ctrlKey ? "Control" : undefined,
+    !isMac && press.metaKey ? "Meta" : undefined,
+    press.altKey ? "Alt" : undefined,
+    press.shiftKey && (letter || key.length > 1) ? "Shift" : undefined,
+  ];
+  return [...modifiers.filter((modifier) => modifier !== undefined), key].join("+");
+}
+
 function keysOf(binding: KeyBinding): readonly string[] {
   return typeof binding.keys === "string" ? [binding.keys] : binding.keys;
 }
@@ -226,11 +251,11 @@ function pressText(combo: KeyCombo, isMac: boolean): string {
   return `${held.map(Number).join("")}${combo.key.toLowerCase()}`;
 }
 
-function sameCombo(a: KeyCombo, b: KeyCombo, isMac: boolean): boolean {
+export function sameCombo(a: KeyCombo, b: KeyCombo, isMac: boolean): boolean {
   return pressText(a, isMac) === pressText(b, isMac);
 }
 
-function isStrictPrefix(
+export function isStrictPrefix(
   shorter: readonly KeyCombo[],
   longer: readonly KeyCombo[],
   isMac: boolean

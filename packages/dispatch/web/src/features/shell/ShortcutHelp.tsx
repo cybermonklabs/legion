@@ -1,5 +1,6 @@
-import { Button } from "@legion/design/ui";
+import { Button, ButtonLink } from "@legion/design/ui";
 import { type ReactNode, useRef, useState } from "react";
+import { Link } from "react-router-dom";
 
 import { SearchBox } from "../../components/SearchBox";
 import { useNamedScrollers } from "../../components/scroll-box-names";
@@ -10,9 +11,10 @@ import { AppDialog, AppDialogTitle } from "./AppDialog";
 import { type EarlyWords, useTakeCaret } from "./early-words";
 import { KeyHints } from "./KeyHints";
 import type { KeyBindingDescription, KeymapScope } from "./keymap";
+import { LINK_COPY_KEY, LINK_COPY_LABEL } from "./link-copy";
 import { useCloseOnNavigation } from "./useDialog";
 
-const SCOPE_LABELS: Record<KeymapScope, string> = {
+export const SCOPE_LABELS: Record<KeymapScope, string> = {
   "agent-live": "Agent workspace",
   agents: "Agents",
   answers: "Answered by you",
@@ -29,7 +31,7 @@ const SCOPE_LABELS: Record<KeymapScope, string> = {
   tree: "Tree",
 };
 
-const SCOPE_ORDER: readonly KeymapScope[] = [
+export const SCOPE_ORDER: readonly KeymapScope[] = [
   "ask",
   "global",
   "project",
@@ -47,6 +49,16 @@ const SCOPE_ORDER: readonly KeymapScope[] = [
 ];
 
 export const SHORTCUT_LIST = "Shortcut list";
+
+export const SHORTCUTS_SECTION_ID = "keyboard-shortcuts";
+
+const LINK_COPY_ROW: KeyBindingDescription = {
+  enabled: true,
+  id: "copy-link-address",
+  keys: [LINK_COPY_KEY],
+  label: LINK_COPY_LABEL,
+  scope: "global",
+};
 
 type ShortcutRow = Pick<KeyBindingDescription, "enabled" | "id" | "keys" | "label">;
 
@@ -194,6 +206,9 @@ export function ShortcutHelp({
             ref={takeCaret}
             value={filter}
           />
+          <ButtonLink render={<Link to={`/settings#${SHORTCUTS_SECTION_ID}`} />} variant="ghost">
+            Change shortcuts
+          </ButtonLink>
           <Button onClick={onClose} variant="ghost">
             Close
           </Button>
@@ -217,7 +232,7 @@ function ShortcutList({
   const needle = filter.trim().toLowerCase();
   const matches = (entry: ShortcutRow, scope: string) =>
     `${entry.label} ${entry.keys.join(" ")} ${scope}`.toLowerCase().includes(needle);
-  const keyed = snapshot.filter((entry) => entry.keys.length > 0);
+  const keyed = [...snapshot, LINK_COPY_ROW].filter((entry) => entry.keys.length > 0);
   const shown = needle === "" ? keyed : keyed.filter((entry) => matches(entry, entry.scope));
   const scopes = SCOPE_ORDER.filter((scope) => shown.some((entry) => entry.scope === scope));
   const writing =

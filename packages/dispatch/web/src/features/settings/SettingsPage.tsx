@@ -17,6 +17,7 @@ import { AgentTokensSection } from "./AgentTokensSection";
 import { AnswerCardPreference } from "./AnswerCardPreference";
 import { ArchitectureSourcesSection } from "./ArchitectureSourcesSection";
 import { GitHubAccountSection } from "./GitHubAccountSection";
+import { KeyboardShortcutsSection } from "./KeyboardShortcutsSection";
 import { LegionDaemonsSection } from "./LegionDaemonsSection";
 import { ProjectsSection } from "./ProjectsSection";
 
@@ -116,6 +117,7 @@ export function SettingsPage(): ReactNode {
           <IssuePagePreference />
           <AnswerCardPreference />
         </section>
+        <KeyboardShortcutsSection />
         <LegionDaemonsSection />
         <Suspense fallback={null}>
           <PhoneNotifications />

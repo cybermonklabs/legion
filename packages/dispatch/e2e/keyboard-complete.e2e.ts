@@ -1,11 +1,22 @@
 /** @stack real the lists the keys narrow are the server's rows and the listener's live sessions */
+
+import { KEYMAP_CATALOGUE } from "../web/src/features/shell/keymap-catalogue";
 import { openAgents, shownAgentRows } from "./agents";
-import { createAsk, createIssue, createProject } from "./api";
+import {
+  createAsk,
+  createComment,
+  createIssue,
+  createProject,
+  createProjectDocument,
+  editArtifact,
+} from "./api";
 import { displayChoice, displayField, listOf } from "./filters";
+import { tabTo as tabUntil } from "./focus";
 import { nextFrames } from "./frames";
 import { drawer } from "./inbox-drawer";
 import { inboxPane, paneScroller, selectRow } from "./inbox-pane";
-import { replyRowId, seedCommentThread } from "./inbox-threads";
+import { asSession, replyRowId, seedCommentThread } from "./inbox-threads";
+import { pressOnceTheShellListens } from "./keyboard";
 import {
   MACHINES,
   type SpreadAsk,
@@ -599,4 +610,227 @@ test("k-list-focus: on the Inbox's Filter, Enter on the focused row of a picked 
     "aria-expanded",
     "true"
   );
+});
+
+const SECOND_KEYS = ["Alt+Shift+I", "Alt+Shift+U", "Alt+Shift+Y", "Alt+Shift+J"];
+
+function keyNoActionHolds(): string {
+  const held = new Set(
+    Object.values(KEYMAP_CATALOGUE).flatMap((entry) =>
+      [...entry.keys, ...(entry.fixedKeys ?? [])].map((key) => key.toLowerCase())
+    )
+  );
+  const free = SECOND_KEYS.find((key) => !held.has(key.toLowerCase()));
+  if (free === undefined) throw new Error("c-remap-settings: the catalogue holds every key tried");
+  return free;
+}
+
+async function pressOnPage(page: Page, keys: readonly string[]): Promise<void> {
+  await page.evaluate(() => {
+    if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  });
+  for (const key of keys) await page.keyboard.press(key);
+}
+
+async function helpKeysOf(page: Page, label: string): Promise<string[]> {
+  await pressOnPage(page, ["?"]);
+  const help = page.getByRole("dialog", { name: "Keyboard shortcuts" });
+  await expect(help).toBeVisible();
+  const row = help.getByRole("listitem").filter({ hasText: label }).first();
+  const keys = await row.locator("kbd").allTextContents();
+  await page.keyboard.press("Escape");
+  await expect(help).toHaveCount(0);
+  return keys;
+}
+
+test("c-remap-settings: a second key of Go to Inbox runs it in another tab at once, a held key and a first press are refused by name, no key runs nothing, and Reset all puts every key back", async ({
+  context,
+  page,
+}) => {
+  await createProject({ key: "KEYS", name: "Keyboard controls" });
+  const { artifact } = await createProjectDocument("KEYS", {
+    content: "# Runbook\n\nThe mirror replays the ledger at noon.\n",
+    name: "Runbook",
+  });
+  const documentPath = `/projects/KEYS/documents/${artifact.slug}`;
+  const second = keyNoActionHolds();
+  const other = await context.newPage();
+  try {
+    await page.setViewportSize(WIDE);
+    await other.setViewportSize(WIDE);
+    await other.goto(documentPath);
+    await expect(other.getByRole("heading", { name: "Runbook" }).first()).toBeVisible();
+    await page.goto("/settings#keyboard-shortcuts");
+    const shortcuts = page.getByRole("region", { name: "Keyboard shortcuts" });
+    await expect(shortcuts, "Settings has a Keyboard shortcuts section").toBeVisible();
+    for (const scope of ["Global", "Inbox", "Board", "Agents"]) {
+      await expect(
+        shortcuts.getByRole("heading", { exact: true, name: scope }),
+        `c-remap-settings: the section lists the ${scope} actions`
+      ).toBeVisible();
+    }
+    const goToInbox = shortcuts.getByRole("listitem", { exact: true, name: "Go to Inbox" });
+    await expect(goToInbox.getByRole("button", { name: "Change g then i" })).toBeVisible();
+
+    await goToInbox.getByRole("button", { name: "Add key" }).click();
+    await page.keyboard.press(second);
+    await expect(goToInbox.getByRole("button", { name: `Remove ${second}` })).toBeVisible();
+
+    await pressOnPage(other, [second]);
+    await expect(other, "the new key runs Go to Inbox without a reload").toHaveURL(/\/$/);
+    await other.goto(documentPath);
+    await pressOnPage(other, ["g", "i"]);
+    await expect(other, "g i still runs Go to Inbox").toHaveURL(/\/$/);
+    expect(await helpKeysOf(other, "Go to Inbox")).toEqual(["g", "i", second]);
+
+    for (const [key, named] of [
+      ["c", /c is already the key of Create issue\./],
+      ["g", /^g is the first press of g then \w+, /],
+    ] as const) {
+      await goToInbox.getByRole("button", { name: "Add key" }).click();
+      await page.keyboard.press(key);
+      await expect(goToInbox.getByRole("alert")).toHaveText(named);
+      await page.keyboard.press("Escape");
+      await expect(goToInbox.getByRole("alert")).toHaveCount(0);
+    }
+
+    await goToInbox.getByRole("button", { name: "Remove g then i" }).click();
+    await goToInbox.getByRole("button", { name: `Remove ${second}` }).click();
+    await expect(goToInbox.getByText("No key")).toBeVisible();
+    await other.goto(documentPath);
+    await pressOnPage(other, [second]);
+    await pressOnPage(other, ["g", "i"]);
+    await expect(other, "with no key, nothing runs Go to Inbox").toHaveURL(
+      new RegExp(`${documentPath}$`)
+    );
+
+    await shortcuts.getByRole("button", { name: "Reset all" }).click();
+    await expect(goToInbox.getByRole("button", { name: "Change g then i" })).toBeVisible();
+    await other.goto(documentPath);
+    await pressOnPage(other, [second]);
+    await expect(other, "after Reset all the second key does nothing").toHaveURL(
+      new RegExp(`${documentPath}$`)
+    );
+    await pressOnPage(other, ["Escape", "g", "i"]);
+    await expect(other, "after Reset all g i runs Go to Inbox").toHaveURL(/\/$/);
+  } finally {
+    await other.close();
+  }
+});
+
+const AWAY = "https://example.com/a";
+
+async function seedLinkCopy(origin: string) {
+  await createProject({ key: "CORE", name: "Core" });
+  const other = await createIssue({ project: "CORE", title: "Ledger handover" });
+  const reference = `dispatch://${other.key}`;
+  const links = `Read [a page elsewhere](${AWAY}), [the other issue](${reference}), its key ${other.key} and [the other issue's page](${origin}/issues/${other.key}).`;
+  const host = await createIssue({
+    project: "CORE",
+    spec: `# Mirror replay\n\n${links}\n\nThe anchor of a review comment.\n`,
+    title: "Mirror replay",
+  });
+  const comment = await createComment(host.key, {
+    anchor: { artifact: "spec", quote: "The anchor of a review comment." },
+    body: links,
+  });
+  await editArtifact(
+    host.primary_artifact_id,
+    { ops: [{ after: "end", markdown: "A later line.", op: "insert" }] },
+    asSession()
+  );
+  const ask = await createAsk(host.key, { question: `Which page? ${links}` }, asSession());
+  return { askId: ask.id, commentId: comment.id, hostKey: host.key, reference };
+}
+
+async function expectCopiedLink(page: Page, link: Locator, expected: string): Promise<void> {
+  await expect(link).toBeFocused();
+  await page.evaluate(() => navigator.clipboard.writeText("clipboard control"));
+  await page.keyboard.press("y");
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(expected);
+}
+
+async function expectReferencesDrawn(body: Locator, reference: string): Promise<void> {
+  await expect(body.locator(`a[data-dispatch-ref="${reference}"]`)).toHaveCount(3);
+}
+
+test("k-link-copy: y on a focused link copies its address in the Inbox's reading pane and in the drawer, before the Inbox's own y", async ({
+  context,
+  page,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.setViewportSize(WIDE);
+  await page.goto("/agents");
+  const seed = await seedLinkCopy(new URL(page.url()).origin);
+  await page.goto("/");
+  await selectRow(page, seed.askId);
+  await page.keyboard.press("l");
+  const pane = paneScroller(page);
+  await expect(pane).toBeFocused();
+  const outside = pane.getByRole("link", { exact: true, name: "a page elsewhere" });
+  const references = pane.locator(`a[data-dispatch-ref="${seed.reference}"]`);
+  await expect(references).toHaveCount(3);
+  await tabUntil(page, outside, "the external link in the Inbox reading pane", 64);
+  await expectCopiedLink(page, outside, AWAY);
+  for (const index of [0, 1, 2]) {
+    const link = references.nth(index);
+    await tabUntil(page, link, `issue reference ${index + 1} in the Inbox reading pane`, 64);
+    await expectCopiedLink(page, link, seed.reference);
+  }
+
+  await page.goto("/projects/CORE");
+  await pressOnceTheShellListens(page, "i");
+  const inbox = drawer(page);
+  const question = inbox.locator(`[data-inbox-row="${seed.askId}"]`);
+  const drawerLink = question.getByRole("link", { exact: true, name: "a page elsewhere" });
+  await expect(drawerLink).toBeVisible();
+  await tabUntil(page, drawerLink, "the external link in the Inbox drawer", 64);
+  await expectCopiedLink(page, drawerLink, AWAY);
+});
+
+test("k-link-copy: y on a focused link copies its address on the Conversation tab, in a past version and in the margin's sheet", async ({
+  context,
+  page,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.setViewportSize(WIDE);
+  await page.goto("/agents");
+  const seed = await seedLinkCopy(new URL(page.url()).origin);
+  await page.goto(`/issues/${seed.hostKey}/conversation`);
+  const turn = page.locator(`[data-turn="comment:${seed.commentId}"]`);
+  const link = turn.getByRole("link", { exact: true, name: "a page elsewhere" });
+  await expectReferencesDrawn(turn, seed.reference);
+  await link.focus();
+  await expectCopiedLink(page, link, AWAY);
+
+  await page.goto(`/issues/${seed.hostKey}/artifact/spec?v=1`);
+  const version = page.getByRole("region", { name: "Document version 1" });
+  const pastLinks = [
+    [version.getByRole("link", { exact: true, name: "a page elsewhere" }), AWAY],
+    [version.getByRole("link", { exact: true, name: "the other issue" }), seed.reference],
+    [
+      version
+        .locator("a.dispatch-reference")
+        .and(version.getByRole("link", { name: /Ledger handover/ })),
+      seed.reference,
+    ],
+    [version.getByRole("link", { exact: true, name: "the other issue's page" }), seed.reference],
+  ] as const;
+  for (const [pastLink] of pastLinks) await expect(pastLink).toBeVisible();
+  for (const [index, [pastLink, address]] of pastLinks.entries()) {
+    await tabUntil(page, pastLink, `link ${index + 1} in the past version of the spec`, 96);
+    await expectCopiedLink(page, pastLink, address);
+  }
+
+  await page.setViewportSize({ height: 768, width: 1024 });
+  await page.goto(`/issues/${seed.hostKey}/spec`);
+  await page.getByRole("button", { name: /Open review panel/ }).click();
+  const sheet = page.getByTestId("margin-sheet");
+  await expect(sheet).toHaveAttribute("data-expanded", "true");
+  const sheetItem = sheet.locator(`[data-margin-item="${seed.commentId}"]`);
+  const sheetLink = sheetItem.getByRole("link", { exact: true, name: "a page elsewhere" });
+  await expect(sheetLink).toBeVisible();
+  await expectReferencesDrawn(sheetItem, seed.reference);
+  await tabUntil(page, sheetLink, "the external link in the margin's sheet", 64);
+  await expectCopiedLink(page, sheetLink, AWAY);
 });
