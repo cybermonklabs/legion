@@ -350,7 +350,8 @@ for (const hasTouch of [false, true]) {
         [740, false],
         [816, false],
         [863, false],
-        [864, true],
+        [906, false],
+        [960, true],
         [1040, true],
       ] as const) {
         await card.evaluate((node, wide) => {

@@ -15,6 +15,7 @@ import {
   useListbox,
 } from "@legion/design/ui";
 import {
+  type ComponentProps,
   type FocusEvent,
   type KeyboardEvent,
   type ReactNode,
@@ -574,97 +575,120 @@ export function useListControl(props: MultiSelectProps) {
     button: pressed,
     name: triggerName,
     nameId,
-    panel: open ? (
-      <PagePalette>
-        <PanelPopover
-          anchorRef={anchorRef ?? triggerRef}
-          className={`${wide ? "max-h-[min(28rem,var(--available-height))] w-[min(26rem,var(--available-width))]" : "max-h-[min(18rem,var(--available-height))] w-[294px]"} ${single ? "" : "[overflow-anchor:none]"} ${tooltips ? "" : pageHairBorder}`}
-          childrenAtOnce
-          dialog={anchorRef !== undefined}
-          focusOnOpen={focusOnOpen}
-          giveBack={restoreFocusTo === undefined ? undefined : giveBack}
-          id={panelId}
-          label={anchorRef === undefined ? undefined : label}
-          onOpenChange={onOpenChange}
-          onScroll={({ currentTarget }) => {
-            const { clientHeight, scrollHeight, scrollTop } = currentTarget;
-            if (scrollHeight - clientHeight - scrollTop <= 1) onScrollEnd?.();
-          }}
-          open
-          returnFocusRef={anchorRef === undefined ? triggerRef : openerRef}
-          staysPut={staysPut}
-        >
-          <ListboxHead htmlFor={searchProps.id} ref={setHead}>
-            <ListboxSearch {...searchBox} />
-          </ListboxHead>
-          <ChoiceRows
-            active={activeRow}
-            detailOf={optionDetail}
-            disabled={disabled}
-            held={
+    panel: open
+      ? {
+          after: props.afterOptions,
+          choices: {
+            active: activeRow,
+            detailOf: optionDetail,
+            disabled,
+            held:
               visibleDisabledOption === undefined
                 ? undefined
                 : {
                     selected: isPicked(visibleDisabledOption.value),
                     words: visibleDisabledOption.label,
-                  }
-            }
-            labelOf={labelOf}
-            list={{ "aria-label": `${label} options`, id: optionsId, multiple: !single }}
-            mark={single ? "check" : "box"}
-            note={note}
-            onChoose={(option, event) => choose(option, event.detail > 0)}
-            onChooseCapture={(option, event) => noteFocusedRow(event, option)}
-            optionId={rowId}
-            picked={isPicked}
-            shortcutOf={optionShortcut}
-            spokenDetailOf={optionDetailLabel}
-            values={visibleOptions}
-            whole={wholeWords}
-          >
-            {createValue === undefined ? null : (
-              <FieldChoice
-                active={activeRow === createValue}
-                disabled={disabled}
-                id={rowId(createValue)}
-                mark="plus"
-                onClick={() => create(createValue)}
-                onClickCapture={focusSearchFirst}
-                onMouseDown={(event) => event.preventDefault()}
-                selected={false}
-                whole={wholeWords}
-                words={createLabel(createValue)}
-              />
-            )}
-          </ChoiceRows>
-          {props.afterOptions}
-          {error === null ? null : (
-            <ListboxNote failed id={errorId}>
-              {error}
-            </ListboxNote>
-          )}
-          {props.mode === "single" || !drawsFoot ? null : (
-            <ListboxFoot ref={footRef}>
-              <FieldClear
-                disabled={disabled}
-                label={label}
-                onClickCapture={selected.length === 0 ? undefined : focusSearchFirst}
-                onPress={() => {
-                  if (activeRow !== undefined) setActiveValue(activeRow);
-                  awaiting.current = { cleared: true };
-                  props.onChange([]);
-                }}
-                picked={selected.length}
-              />
-            </ListboxFoot>
-          )}
-        </PanelPopover>
-      </PagePalette>
-    ) : null,
+                  },
+            labelOf,
+            list: { "aria-label": `${label} options`, id: optionsId, multiple: !single },
+            mark: single ? "check" : "box",
+            note,
+            onChoose: (option, event) => choose(option, event.detail > 0),
+            onChooseCapture: (option, event) => noteFocusedRow(event, option),
+            optionId: rowId,
+            picked: isPicked,
+            shortcutOf: optionShortcut,
+            spokenDetailOf: optionDetailLabel,
+            values: visibleOptions,
+            whole: wholeWords,
+          } satisfies Omit<ComponentProps<typeof ChoiceRows>, "children">,
+          clear:
+            props.mode === "single" || !drawsFoot
+              ? undefined
+              : ({
+                  disabled,
+                  label,
+                  onClickCapture: selected.length === 0 ? undefined : focusSearchFirst,
+                  onPress: () => {
+                    if (activeRow !== undefined) setActiveValue(activeRow);
+                    awaiting.current = { cleared: true };
+                    props.onChange([]);
+                  },
+                  picked: selected.length,
+                } satisfies ComponentProps<typeof FieldClear>),
+          create:
+            createValue === undefined
+              ? undefined
+              : ({
+                  active: activeRow === createValue,
+                  disabled,
+                  id: rowId(createValue),
+                  mark: "plus",
+                  onClick: () => create(createValue),
+                  onClickCapture: focusSearchFirst,
+                  onMouseDown: (event) => event.preventDefault(),
+                  selected: false,
+                  whole: wholeWords,
+                  words: createLabel(createValue),
+                } satisfies ComponentProps<typeof FieldChoice>),
+          error: error === null ? undefined : { id: errorId, words: error },
+          footRef,
+          head: { htmlFor: searchProps.id, ref: setHead },
+          popover: {
+            anchorRef: anchorRef ?? triggerRef,
+            className: `${wide ? "max-h-[min(28rem,var(--available-height))] w-[min(26rem,var(--available-width))]" : "max-h-[min(18rem,var(--available-height))] w-[294px]"} ${single ? "" : "[overflow-anchor:none]"} ${tooltips ? "" : pageHairBorder}`,
+            childrenAtOnce: true,
+            dialog: anchorRef !== undefined,
+            focusOnOpen,
+            giveBack: restoreFocusTo === undefined ? undefined : giveBack,
+            id: panelId,
+            label: anchorRef === undefined ? undefined : label,
+            onOpenChange,
+            onScroll: ({ currentTarget }) => {
+              const { clientHeight, scrollHeight, scrollTop } = currentTarget;
+              if (scrollHeight - clientHeight - scrollTop <= 1) onScrollEnd?.();
+            },
+            open: true,
+            returnFocusRef: anchorRef === undefined ? triggerRef : openerRef,
+            staysPut,
+          } satisfies Omit<ComponentProps<typeof PanelPopover>, "children">,
+          search: searchBox,
+        }
+      : null,
     shownId,
     words: triggerText,
     wordsTitle: pickedLabel,
   };
+}
+
+export type ListPanelFacts = ReturnType<typeof useListControl>["panel"];
+
+export function ListPanel({ panel }: { readonly panel: ListPanelFacts }): ReactNode {
+  if (panel === null) return null;
+  const { after, choices, clear, create, error, footRef, head, popover, search } = panel;
+  return (
+    <PagePalette>
+      <PanelPopover {...popover}>
+        <ListboxHead {...head}>
+          <ListboxSearch {...search} />
+        </ListboxHead>
+        <ChoiceRows {...choices}>
+          {create === undefined ? null : <FieldChoice {...create} />}
+        </ChoiceRows>
+        {after}
+        {error === undefined ? null : (
+          <ListboxNote failed id={error.id}>
+            {error.words}
+          </ListboxNote>
+        )}
+        {clear === undefined ? null : (
+          <ListboxFoot ref={footRef}>
+            <FieldClear {...clear} />
+          </ListboxFoot>
+        )}
+      </PanelPopover>
+    </PagePalette>
+  );
 }
 
 export function MultiSelect(props: MultiSelectProps): ReactNode {
@@ -705,7 +729,7 @@ export function MultiSelect(props: MultiSelectProps): ReactNode {
   return (
     <>
       {props.anchorRef === undefined ? <PagePalette>{ownTrigger}</PagePalette> : null}
-      {panel}
+      <ListPanel panel={panel} />
     </>
   );
 }

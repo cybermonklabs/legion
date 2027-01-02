@@ -5,7 +5,7 @@ import { createContext, type MouseEvent, type ReactNode, useContext } from "reac
 import { heldPress } from "../../components/held-press";
 import type { InboxShow } from "../refs/routes";
 import { RowsLeftContext } from "./rows-left";
-import { ThreadLine, useThreadLine } from "./ThreadTitle";
+import { ThreadLine } from "./ThreadTitle";
 import { dismissThreadRow, type InboxDismissRow } from "./useInboxDismiss";
 
 export interface RowDismiss {
@@ -26,7 +26,7 @@ interface DismissPress {
   readonly onPress: (event: MouseEvent<HTMLElement>) => void;
 }
 
-function useDismissPress(thread: MyReplyRow | undefined): DismissPress | undefined {
+export function useDismissPress(thread: MyReplyRow | undefined): DismissPress | undefined {
   const dismiss = useContext(RowDismissContext);
   const left = useContext(RowsLeftContext);
   if (dismiss === undefined || thread === undefined) return undefined;
@@ -47,26 +47,13 @@ function useDismissPress(thread: MyReplyRow | undefined): DismissPress | undefin
   };
 }
 
-export function useHeadDismiss(thread: MyReplyRow | undefined): {
-  readonly id: string | undefined;
-  readonly press: CardHeaderPress | undefined;
-  readonly reads: ReactNode;
-} {
-  const press = useDismissPress(thread);
-  const { line, reads } = useThreadLine(press === undefined ? undefined : thread);
-  return {
-    id: press?.id,
-    press:
-      press === undefined
-        ? undefined
-        : {
-            held: press.held,
-            label: press.label,
-            name: `${press.label}: ${line ?? ""}`,
-            onPress: press.onPress,
-          },
-    reads,
-  };
+export function dismissAct(
+  press: DismissPress | undefined,
+  line: string | undefined
+): CardHeaderPress | undefined {
+  if (press === undefined) return undefined;
+  const { held, label, onPress } = press;
+  return { held, label, name: `${label}: ${line ?? ""}`, onPress };
 }
 
 export function DismissControl({

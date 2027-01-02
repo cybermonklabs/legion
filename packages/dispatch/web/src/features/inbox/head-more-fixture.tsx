@@ -2,7 +2,7 @@ import { CardHeader } from "@legion/design/compositions";
 import type { ReactNode } from "react";
 
 import type { AssignFacts } from "./AssignToMe";
-import { type HeadMoreFacts, useHeadMore } from "./head-more";
+import { type HeadMoreFacts, HeadMoreHung, useHeadMore } from "./head-more";
 
 export function HeadWithMore({
   acts,
@@ -13,7 +13,7 @@ export function HeadWithMore({
   return (
     <>
       <CardHeader actions={{ more }} notes={note === undefined ? [] : [note]} />
-      {hung}
+      <HeadMoreHung hung={hung} />
     </>
   );
 }

@@ -860,7 +860,7 @@ test("the issue header's Repository list says the repositories are loading where
     const list = await openList(user, REPOSITORY);
     await user.click(searchBox());
     await user.paste("zed/elsewhere");
-    expect(within(list).getByText("Loading repositories…")).toBeTruthy();
+    expect(screen.getByText("Loading repositories…")).toBeTruthy();
     await user.click(within(list).getByRole("option", { name: 'Use "zed/elsewhere"' }));
     await waitFor(() =>
       expect(patchIssue).toHaveBeenCalledWith("CORE-1", { repo: "zed/elsewhere" }, keyedAttempt)

@@ -94,57 +94,6 @@ export function useMoreMenu({
     setOpen(true);
   };
   const hung = { anchorRef: trigger, label: name };
-  let menu: ReactNode = null;
-  if (isOpen && parts === undefined)
-    menu = <WaitingPanel {...hung} align="right" onOpenChange={shut} />;
-  if (isOpen && parts !== undefined) {
-    const { MoreMenuBody, MoreMenuItem, MorePanelItem } = parts;
-    const appearance = { Item: MorePanelItem, kind: "item" } as const;
-    menu = (
-      <MoreMenuBody {...hung} entry={entry} onClose={shut}>
-        {display === undefined ? null : (
-          <DisplayMenu {...display} appearance={appearance} size={size} />
-        )}
-        {actions.map((action) => {
-          if ("kind" in action) return <Fragment key={action.id}>{action.children}</Fragment>;
-          const {
-            checked,
-            copied,
-            label,
-            id = label,
-            panel,
-            stays = checked !== undefined,
-          } = action;
-          if (panel !== undefined) {
-            return (
-              <PanelAction action={action} appearance={appearance} key={label} panel={panel}>
-                {words(action)}
-              </PanelAction>
-            );
-          }
-          const leave = () => {
-            shut();
-            trigger.current?.focus({ preventScroll: true });
-            if (trigger.current !== null) armHandOff(trigger.current);
-          };
-          return (
-            <Fragment key={id}>
-              <MoreMenuItem
-                {...action}
-                onLeave={stays ? undefined : leave}
-                title={tooltips && copied !== undefined ? action.name : undefined}
-              >
-                {words(action)}
-              </MoreMenuItem>
-              {copied === undefined ? null : (
-                <CopyNote className="block max-w-64 px-2 wrap-anywhere" marked status={copied} />
-              )}
-            </Fragment>
-          );
-        })}
-      </MoreMenuBody>
-    );
-  }
   const openOnArrow = (event: KeyboardEvent<HTMLButtonElement>) => {
     if ((event.key !== "ArrowDown" && event.key !== "ArrowUp") || inputMethodKey(event)) return;
     event.preventDefault();
@@ -161,8 +110,55 @@ export function useMoreMenu({
       onKeyDown: openOnArrow,
       ref: trigger,
     },
-    menu,
+    menu: isOpen ? { actions, display, entry, hung, parts, shut, size, tooltips, trigger } : null,
   } as const;
+}
+
+export type MoreMenuFacts = ReturnType<typeof useMoreMenu>["menu"];
+
+export function MorePanel({ menu }: { readonly menu: MoreMenuFacts }): ReactNode {
+  if (menu === null) return null;
+  const { actions, display, entry, hung, parts, shut, size, tooltips, trigger } = menu;
+  if (parts === undefined) return <WaitingPanel {...hung} align="right" onOpenChange={shut} />;
+  const { MoreMenuBody, MoreMenuItem, MorePanelItem } = parts;
+  const appearance = { Item: MorePanelItem, kind: "item" } as const;
+  return (
+    <MoreMenuBody {...hung} entry={entry} onClose={shut}>
+      {display === undefined ? null : (
+        <DisplayMenu {...display} appearance={appearance} size={size} />
+      )}
+      {actions.map((action) => {
+        if ("kind" in action) return <Fragment key={action.id}>{action.children}</Fragment>;
+        const { checked, copied, label, id = label, panel, stays = checked !== undefined } = action;
+        if (panel !== undefined) {
+          return (
+            <PanelAction action={action} appearance={appearance} key={label} panel={panel}>
+              {words(action)}
+            </PanelAction>
+          );
+        }
+        const leave = () => {
+          shut();
+          trigger.current?.focus({ preventScroll: true });
+          if (trigger.current !== null) armHandOff(trigger.current);
+        };
+        return (
+          <Fragment key={id}>
+            <MoreMenuItem
+              {...action}
+              onLeave={stays ? undefined : leave}
+              title={tooltips && copied !== undefined ? action.name : undefined}
+            >
+              {words(action)}
+            </MoreMenuItem>
+            {copied === undefined ? null : (
+              <CopyNote className="block max-w-64 px-2 wrap-anywhere" marked status={copied} />
+            )}
+          </Fragment>
+        );
+      })}
+    </MoreMenuBody>
+  );
 }
 
 export function MoreMenu(props: MoreMenuProps): ReactNode {
@@ -177,7 +173,9 @@ export function MoreMenu(props: MoreMenuProps): ReactNode {
         label={props.name ?? LABEL}
         size={props.size ?? "comfortable"}
       />
-      <PaletteScope name={null}>{menu}</PaletteScope>
+      <PaletteScope name={null}>
+        <MorePanel menu={menu} />
+      </PaletteScope>
     </>
   );
 }

@@ -1,4 +1,4 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 // biome-ignore lint/style/noRestrictedImports: the turn of a wheel and the press that moves no focus below are events user-event has no form for.
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -285,6 +285,16 @@ test("the arrows visit case-distinct label rows and move on to the next option",
     view.unmount();
   }
 });
+
+const panelRules = document.createElement("style");
+panelRules.textContent = `
+  .overflow-y-auto { overflow-y: auto; }
+  .sticky { position: sticky; }
+  .-top-1 { top: -4px; }
+  .-bottom-1 { bottom: -4px; }
+`;
+beforeEach(() => document.head.append(panelRules));
+afterEach(() => panelRules.remove());
 
 function clearFoot(): HTMLElement | null {
   return screen.queryByRole("button", { name: /^Clear |^No .+ picked$/ })?.parentElement ?? null;

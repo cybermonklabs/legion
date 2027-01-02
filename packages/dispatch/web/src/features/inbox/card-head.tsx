@@ -13,7 +13,7 @@ import { useHref, useLinkClickHandler } from "react-router-dom";
 
 import { usePriorityPick } from "../../components/list/priority";
 import { statusIconTestId } from "../../components/list/status-glyph";
-import { useListControl } from "../../components/MultiSelect";
+import { ListPanel, type ListPanelFacts, useListControl } from "../../components/MultiSelect";
 import { usePageWords } from "../../components/tooltips";
 import { PHONE_VIEWPORT_QUERY, useMediaQuery } from "../../hooks/useDialog";
 import { statusText } from "../../lib/issue-status";
@@ -22,9 +22,9 @@ import { buildIssuePath, buildProjectPath } from "../refs/page-routes";
 import { referenceTriggerProps } from "../refs/reference-trigger";
 import { useFollowWorkspaceLink } from "../refs/WorkspaceLink";
 import { ASSIGN_MARK, useHeadAssign } from "./AssignToMe";
-import { useHeadDismiss } from "./DismissControl";
+import { dismissAct, useDismissPress } from "./DismissControl";
 import { useHeadPin } from "./head-acts";
-import { useHeadMore } from "./head-more";
+import { HeadMoreHung, useHeadMore } from "./head-more";
 import type { HeadIssue, HeadMark, HeadPlaces, HeadPriority } from "./head-places";
 import { useHeadSnooze } from "./head-snooze";
 import { rowId } from "./list-row";
@@ -93,7 +93,7 @@ function useHeadLink(to: string, workspace = false): Required<CardHeaderLink> {
 function useHeadPriority(facts: HeadPriority | undefined): {
   readonly level: number | null;
   readonly note: CardHeaderNote | undefined;
-  readonly panel: ReactNode;
+  readonly panel: ListPanelFacts;
   readonly priority: CardHeaderPriority | undefined;
   readonly source: string | undefined;
 } {
@@ -193,15 +193,10 @@ function useHeadIssue({ document, issue, session }: HeadIssue = {}): {
   };
 }
 
-function useHeadMark(mark: HeadMark | undefined): {
-  readonly mark: CardHeaderProps["mark"];
-  readonly reads: ReactNode;
-} {
-  const thread = mark?.kind === "thread" ? mark : undefined;
-  const { line, reads } = useThreadLine(thread?.thread);
-  if (mark === undefined) return { mark: undefined, reads: null };
+function headMark(mark: HeadMark | undefined, line: string | undefined): CardHeaderProps["mark"] {
+  if (mark === undefined) return undefined;
   const [id, name] = mark.kind === "ask" ? [mark.id, mark.name] : [rowId(mark.row), line ?? ""];
-  return { mark: markBox(id, mark.marked, name, mark.onMark), reads };
+  return markBox(id, mark.marked, name, mark.onMark);
 }
 
 function setPaneLine(line: HTMLElement): void {
@@ -225,10 +220,11 @@ export function CardHead({
   const threadId = actions.dismiss?.thread_id;
   const priority = useHeadPriority(urgency.priority);
   const { issue, mark: issueMark } = useHeadIssue(head.issue);
-  const mark = useHeadMark(head.mark);
+  const marked = useThreadLine(head.mark?.kind === "thread" ? head.mark.thread : undefined);
   const assign = useHeadAssign(actions.assign);
   const snooze = useHeadSnooze(actions.snooze);
-  const dismiss = useHeadDismiss(actions.dismiss);
+  const dismiss = useDismissPress(actions.dismiss);
+  const dismissed = useThreadLine(dismiss === undefined ? undefined : actions.dismiss);
   const pin = useHeadPin(phone ? undefined : threadId);
   const more = useHeadMore({ ...actions.more, acts: threadId, assign: actions.assign });
   const notes = [priority.note, assign.note, ...snooze.notes, more.note].filter(
@@ -242,7 +238,7 @@ export function CardHead({
       <CardHeader
         actions={{
           assign: assign.press,
-          dismiss: dismiss.press,
+          dismiss: dismissAct(dismiss, dismissed.line),
           more: more.more,
           pin:
             pin === null
@@ -269,11 +265,10 @@ export function CardHead({
                 word: KIND_WORDS[kind.kind],
               }
         }
-        mark={mark.mark}
+        mark={headMark(head.mark, marked.line)}
         marks={{
           ...MARKS,
-          dismissButton:
-            dismiss.id === undefined ? undefined : { "data-inbox-dismiss": dismiss.id },
+          dismissButton: dismiss === undefined ? undefined : { "data-inbox-dismiss": dismiss.id },
           head: { "data-ask-card-actions": "", "data-ask-card-head": "", ...copied },
           issueLink: issueMark,
           issueStatus:
@@ -333,11 +328,11 @@ export function CardHead({
         }
         urgency={word === "med" ? "medium" : word}
       />
-      {priority.panel}
-      {snooze.panel}
-      {more.hung}
-      {mark.reads}
-      {dismiss.reads}
+      <ListPanel panel={priority.panel} />
+      <ListPanel panel={snooze.panel} />
+      <HeadMoreHung hung={more.hung} />
+      {marked.reads}
+      {dismissed.reads}
     </>
   );
 }

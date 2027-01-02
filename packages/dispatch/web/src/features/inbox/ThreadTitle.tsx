@@ -7,7 +7,7 @@ import { useAgentText } from "../refs/AgentName";
 import { MarkdownPreview } from "../refs/MarkdownPreview";
 import { plainHeadlineText } from "../refs/markdown-engine";
 import { EditedMark } from "../refs/PostMarks";
-import { PlainText, usePlainHeadline } from "../refs/plain-text";
+import { type PlainHeadlineReads, PlainText, usePlainHeadline } from "../refs/plain-text";
 import { deletedLineText, postDeletion } from "../refs/post-marks";
 import { ReferenceHostIs } from "../refs/reference-host";
 import { EMPTY_CUT } from "../refs/task-comments";
@@ -27,7 +27,7 @@ const NO_WORDS = { deleted_at: undefined, deleted_by: undefined } as const;
 
 export function useThreadLine(thread: MyReplyRow | undefined): {
   readonly line: string | undefined;
-  readonly reads: ReactNode;
+  readonly reads: PlainHeadlineReads;
 } {
   const { deleted_at, deleted_by } = thread ?? NO_WORDS;
   const agentText = useAgentText(deleted_at, deleted_by);

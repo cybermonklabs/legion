@@ -829,7 +829,7 @@ const ASSIGN_ROOM = 1024;
 const KIND_WORD_ROOM = 816;
 const SNOOZED_WORDS_ROOM = 576;
 const TIGHT_ROOM = 592;
-const UNSNOOZE_WORD_ROOM = 864;
+const UNSNOOZE_WORD_ROOM = 960;
 
 function headSpace(card: Locator): Promise<number> {
   return card.evaluate((frame) => {

@@ -1,10 +1,23 @@
 import type { CardHeaderMore, CardHeaderNote } from "@legion/design/compositions";
 import { Button, PaletteScope } from "@legion/design/ui";
-import { type ReactNode, useContext, useEffect, useRef, useState } from "react";
+import {
+  type ComponentProps,
+  type ReactNode,
+  type RefObject,
+  useContext,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 
 import type { MoreRowProps } from "../../components/BarAction";
 import { firstFocusableIn } from "../../components/focus-place";
-import { type MenuSection, useMoreMenu } from "../../components/MoreMenu";
+import {
+  type MenuSection,
+  type MoreMenuFacts,
+  MorePanel,
+  useMoreMenu,
+} from "../../components/MoreMenu";
 import { observeStrip } from "../../hooks/observe-strip";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { ReviewsDialog } from "../doc/ApprovalChip";
@@ -62,6 +75,39 @@ export interface HeadMoreFacts {
     | undefined;
 }
 
+interface HeadHung {
+  readonly copyReference: { readonly press: () => void; readonly reference: string } | undefined;
+  readonly menu: MoreMenuFacts;
+  readonly openPage: string | undefined;
+  readonly owner: RefObject<HTMLAnchorElement | null>;
+  readonly reviews: ComponentProps<typeof ReviewsDialog> | undefined;
+}
+
+export function HeadMoreHung({ hung }: { readonly hung: HeadHung | undefined }): ReactNode {
+  if (hung === undefined) return null;
+  const { copyReference, menu, openPage, owner, reviews } = hung;
+  return (
+    <>
+      <PaletteScope name="page">
+        <MorePanel menu={menu} />
+      </PaletteScope>
+      <span hidden>
+        {openPage === undefined ? null : (
+          <WorkspaceLink data-inbox-owner="" ref={owner} to={openPage}>
+            Open page
+          </WorkspaceLink>
+        )}
+        {copyReference === undefined ? null : (
+          <span data-copy-ref={copyReference.reference}>
+            <Button onClick={copyReference.press}>Copy reference</Button>
+          </span>
+        )}
+      </span>
+      {reviews === undefined ? null : <ReviewsDialog {...reviews} />}
+    </>
+  );
+}
+
 export function useHeadMore({
   acts,
   askId,
@@ -80,7 +126,7 @@ export function useHeadMore({
   readonly acts: string | undefined;
   readonly assign: AssignFacts | undefined;
 }): {
-  readonly hung: ReactNode;
+  readonly hung: HeadHung | undefined;
   readonly more: CardHeaderMore | undefined;
   readonly note: CardHeaderNote | undefined;
 } {
@@ -169,33 +215,29 @@ export function useHeadMore({
     open: open && drawn,
     trigger,
   });
-  if (!drawn) return { hung: null, more: undefined, note: undefined };
+  if (!drawn) return { hung: undefined, more: undefined, note: undefined };
   return {
-    hung: (
-      <>
-        <PaletteScope name="page">{menu}</PaletteScope>
-        <span hidden>
-          {openPage === undefined ? null : (
-            <WorkspaceLink data-inbox-owner="" ref={owner} to={openPage}>
-              Open page
-            </WorkspaceLink>
-          )}
-          {reference === undefined || copyReference === undefined ? null : (
-            <span data-copy-ref={buildDispatchReference(reference)}>
-              <Button onClick={() => copyReference.onPress()}>Copy reference</Button>
-            </span>
-          )}
-        </span>
-        {reviews === undefined || !reviewsOpen ? null : (
-          <ReviewsDialog
-            artifactId={reviews.artifactId}
-            issueKey={reviews.issueKey}
-            onClose={() => setReviewsOpen(false)}
-            restoreFocusTo={() => trigger.current}
-          />
-        )}
-      </>
-    ),
+    hung: {
+      copyReference:
+        reference === undefined || copyReference === undefined
+          ? undefined
+          : {
+              press: () => copyReference.onPress(),
+              reference: buildDispatchReference(reference),
+            },
+      menu,
+      openPage,
+      owner,
+      reviews:
+        reviews === undefined || !reviewsOpen
+          ? undefined
+          : {
+              artifactId: reviews.artifactId,
+              issueKey: reviews.issueKey,
+              onClose: () => setReviewsOpen(false),
+              restoreFocusTo: () => trigger.current,
+            },
+    },
     more: { button, copied: !open && status === "copied", name },
     note:
       open || typeof status !== "object"

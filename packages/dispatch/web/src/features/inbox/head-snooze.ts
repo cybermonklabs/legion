@@ -1,9 +1,8 @@
 import type { CardHeaderNote, CardHeaderSnooze, CardHeaderTime } from "@legion/design/compositions";
-import type { ReactNode } from "react";
 
 import { heldPress } from "../../components/held-press";
 import { timeTitle, useTimestampWords } from "../../components/list/age";
-import { useListControl } from "../../components/MultiSelect";
+import { type ListPanelFacts, useListControl } from "../../components/MultiSelect";
 import type { HeadSnooze } from "./head-places";
 import { useRefusalNote } from "./refusal-note";
 import { ROW_SNOOZE_MARKS, useSnoozePick, useSnoozeWrite } from "./SnoozeControl";
@@ -19,7 +18,7 @@ function backAt(
 
 export function useHeadSnooze(facts: HeadSnooze | undefined): {
   readonly notes: readonly (CardHeaderNote | undefined)[];
-  readonly panel: ReactNode;
+  readonly panel: ListPanelFacts;
   readonly snooze: CardHeaderSnooze | undefined;
 } {
   const label = facts?.label ?? "";

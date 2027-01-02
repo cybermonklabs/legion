@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { Button } from "../ui/Button";
 import { CARD_HEAD_LOOK } from "../ui/button-look";
 import { TOUCH_TARGET } from "../ui/control-size";
@@ -87,6 +88,18 @@ function SnoozePlace({
 }) {
   const tooltips = useTooltipsOn();
   const { hint, list, press, says, until, word } = snooze;
+  const place = useRef<HTMLSpanElement>(null);
+  const leftWithFocus = useRef(false);
+  const [noteFocus] = useState(() => (button: HTMLButtonElement) => () => {
+    leftWithFocus.current = button === document.activeElement;
+  });
+  const picks = list !== undefined;
+  useLayoutEffect(() => {
+    if (picks && leftWithFocus.current) {
+      place.current?.querySelector("button")?.focus({ preventScroll: true });
+    }
+    leftWithFocus.current = false;
+  }, [picks]);
   const words = (
     <span
       className={`max-md:sr-only ${until === null ? "@max-card-head-snooze-word/cardhead:sr-only" : "@max-card-head-unsnooze-word/cardhead:sr-only"}`}
@@ -95,7 +108,7 @@ function SnoozePlace({
     </span>
   );
   return (
-    <span className="relative inline-flex shrink-0 items-center" data-place="snooze">
+    <span className="relative inline-flex shrink-0 items-center" data-place="snooze" ref={place}>
       <span
         {...marks.snoozeRoom}
         className={`relative mr-1 grid shrink-0 text-xs text-ink-muted @max-[30rem]/cardhead:pointer-coarse:-mr-1 md:hidden`}
@@ -148,6 +161,7 @@ function SnoozePlace({
             data-design-focus=""
             onClick={press.onPress}
             onKeyDown={pressOnce()}
+            ref={noteFocus}
             title={tooltips ? hint : undefined}
             type="button"
           >
