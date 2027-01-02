@@ -5,7 +5,7 @@ Written 2027-01-02, 05:35Z. The pod's disk goes with the migration today. Everyt
 ## Branches
 
 - `legion/INFRA-8524-daemon` at 876c1a546: pull request #22269 (draft), the state lane and the worker lane.
-- `legion/INFRA-8524-daemon-sessions` at f2b58ad1d: session read and stop, no pull request yet. It is built on eec67909b of #22472 plus the commits of #22269.
+- `legion/INFRA-8524-daemon-sessions` at f2b58ad1d: session read and stop, pull request #22571 (draft). It is built on eec67909b of #22472 plus the commits of #22269.
 - `scratch/INFRA-8524-lanes-with-rights` at 9afcbfd1e: #22269 merged with #22220, with the three texts that the two together make untrue already corrected (`packages/envoy/ARCHITECTURE.md`, `docs/site/src/content/docs/dispatch/envoy.md`, `packages/daemon/internal/intake/auth_service_grant_test.go`). Take these texts for the real merge.
 
 ## Order
@@ -23,9 +23,9 @@ Written 2027-01-02, 05:35Z. The pod's disk goes with the migration today. Everyt
 ## Open
 
 - Nine more tests were red in the daemon's suite at 18b49ad3e (`legion-rt-sk5sw`): `TestAPersonCanStopAReopenedRootDuringItsArchitectsTurn` (70 s against a cap of 60 s), `TestAForgedDispatchEventAppliesNothing`, `TestStateEventsGolden`, `TestTheOwedPassTimer`, `TestAClaudeCodePodMadeBeforeTheStateReadCredentialIsReplacedByAFloorRound`, `TestAParkedTaskEndWhoseIssueIsGoneComesBackWithoutStoppingTheBootAndRunsAsAnyEndOfAGoneIssue`, `TestParentMoveOfADoneIssueKeepsTheCloseReadFailure`, `TestTheGoalCheckFollowsTheRootsLifecycle`, `TestTheDaemonEndsAnExpiredOrARefusedNotice`. `ten.sh` runs them at a commit. They run now at 876c1a546 and at the base 6c544c329.
-- The daemon's whole suite at f2b58ad1d runs now. It is red in the two tests of the rights until #22220 is in.
+- The daemon's whole suite at f2b58ad1d: 157 of 159 targets pass (`legion-rt-cxjvk`). Only the two tests of the rights are red, in shards 80 and 88, until #22220 is in. None of the nine tests above is red there.
 - #22269's whole suite has to pass at its final head, after the merge of `main` with #22220.
-- #22269's description still says that it can roll out in any order. It has to merge after #22220.
+- Both descriptions are up to date; `body.md` and `body-b.md` are their sources.
 
 ## How to run
 

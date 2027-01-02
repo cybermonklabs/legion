@@ -10,7 +10,9 @@
 - A message that the stream refuses for its subject or its size stays queued, with one alert. Today the route's `413` ends such a row, and the message is lost.
 - Any other failure, a missing connection included, keeps the row and never uses the route, since the stream can hold the message already.
 
-**Proven by:** the tests below run against a real NATS server and PostgreSQL. This is a draft until their Jobs at the head have ended; the results then stand here.
+**Merges after #22220,** which gives the daemon's NATS login the right to both lanes. Two daemon tests boot a daemon with exactly the rights of its real login and require that the NATS server refuses it nothing: `TestABootedDaemonTakesTheScopedIntakeAcrossAReconnect` and `TestNoDaemonHearsAReportOfAFailedRoleMessage`. They are red here until #22220 is in. On a merge of both heads they pass (`builds/legion-rt-fvfd7`). This stays a draft until then.
+
+**Proven by:** the tests below, against a real NATS server and PostgreSQL. At `876c1a54677d` each of them passes in its shard of the daemon's suite (`builds/legion-rt-z2gnn`; the red targets of that Job are special-purpose targets, which its test filter made run these tests without their database). The whole suite runs again at the head that merges `main` with #22220.
 
 - `TestAStateAndAWorkerRowAreStoredInTheStreamWithoutTheRoute`: both messages are in the stream, and the route got neither.
 - `TestALaneRowSentAgainAfterItsFinishWasLostIsStoredOnce`: a row sent twice is one message.
@@ -19,7 +21,7 @@
 - `TestAStateOrWorkerRowKeepsTheNonceOfItsFirstClaim`: the nonce. Without the `coalesce` in the claim it fails.
 - `TestABootedDaemonPublishesItsBootEventFirst`: a whole daemon, whose boot event is the first message on its state lane in the stream.
 
-**Not proven:** no run against a production hub. The daemon's login gets the right to both lanes with #22220. Until that release runs on the auth servers, every daemon uses the route as it does today, and raises one alert per lane at each start.
+**Not proven:** no run against a production hub. Until the release with #22220 runs on the auth servers, every daemon uses the route as it does today, and raises one alert per lane at each start.
 
 ## Contract change census
 
@@ -35,6 +37,6 @@ The message's form does not change: the same subjects, the same envelope fields,
 
 Searches: `StateTopic`, `WorkerTopic`, `notifications.legion.` with `.state` or `.worker`, and `messages/publish` in `packages/daemon`, `packages/envoy` and `scripts/e2e`.
 
-**Order of the rollout:** any. With the daemon first, it uses the route and raises the alert. With the login first, nothing changes until the daemon's release.
+**Order of the rollout:** any, once both are merged. With the daemon first, it uses the route and raises the alert. With the login first, nothing changes until the daemon's release.
 
 **Migration:** `20270102034509_outbox_publish_nonce` adds one column that may be null to `outbox`, and to the two tables that keep removed outbox rows. The release before names each column that it reads and writes, so it runs on the new schema. The way back is in the migration's file.
