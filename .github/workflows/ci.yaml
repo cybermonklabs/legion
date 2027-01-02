@@ -406,6 +406,15 @@ jobs:
         if: github.job == 'select' || (github.job == 'ci' && github.workflow == 'CI')
         run: python3 -IB .github/scripts/alpine-tools-mirror.py check-ci --base "${LEGION_PASSED_SHA:-$LEGION_BASE_SHA}"
 
+      # Beside setup-bazel, which takes longer, so that the job does not wait. Without the entry, Bazel builds
+      # the programs itself. An older comparison base has no such action.
+      - name: Restore Gazelle's built programs
+        id: gazelle-tools
+        if: hashFiles('.github/actions/gazelle-tools/action.yml') != ''
+        background: true
+        continue-on-error: true
+        uses: ./.github/actions/gazelle-tools
+
       - uses: ./.github/actions/setup-bazel
         with:
           bazel-diff: 'true'
@@ -414,6 +423,8 @@ jobs:
           restore-repository-cache: 'false'
           # Build and test's own switch (its BUILD_SERVICE). Only a push tests this checkout itself.
           tested-build-service: ${{ github.event_name == 'push' && env.LEGION_BASE_SIGNS_IN != 'false' && secrets.BUILD_SERVICE != '' }}
+
+      - cancel: gazelle-tools
 
       - name: Use the pull request build toolchain
         if: *pull-request

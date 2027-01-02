@@ -92,13 +92,12 @@ jobs:
           echo "::error::The exact repository cache key was not found after save."
           exit 1
 
-      # The jobs that do not restore the whole cache restore this one entry of it (setup-bazel). The
-      # steps run last, since they remove the other entries from the runner's disk.
+      # ci does not restore the whole cache, only this one entry of it (.github/actions/gazelle-tools).
       - name: Name Gazelle's built programs
         if: '!cancelled()'
         id: gazelle-tools
         run: |
-          key=$(bash .github/actions/setup-bazel/gazelle-tools.sh key)
+          key=$(bash .github/actions/gazelle-tools/gazelle-tools.sh key)
           echo "key=$key" >> "$GITHUB_OUTPUT"
 
       - name: Look up Gazelle's built programs
@@ -106,7 +105,7 @@ jobs:
         id: gazelle-saved
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: /tmp/legion-bazel/repository-cache/contents
+          path: /tmp/legion-bazel/gazelle-tools
           key: &gazelle_tools_key bazel-gazelle-tools-${{ runner.os }}-${{ runner.arch }}-${{ steps.gazelle-tools.outputs.key }}
           lookup-only: true
 
@@ -117,16 +116,17 @@ jobs:
         with:
           restore-repository-cache: 'false'
 
-      - name: Keep only Gazelle's built programs
+      - name: Pack Gazelle's built programs
         if: >-
           !cancelled() && steps.gazelle-saved.outcome == 'success' &&
           steps.gazelle-saved.outputs.cache-hit != 'true'
-        id: gazelle-keep
-        run: bash .github/actions/setup-bazel/gazelle-tools.sh keep
+        id: gazelle-pack
+        run: bash .github/actions/gazelle-tools/gazelle-tools.sh pack
 
       - name: Save Gazelle's built programs on main
-        if: '!cancelled() && steps.gazelle-keep.outcome == ''success'''
+        if: >-
+          !cancelled() && steps.gazelle-pack.outcome == 'success'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: /tmp/legion-bazel/repository-cache/contents
+          path: /tmp/legion-bazel/gazelle-tools
           key: *gazelle_tools_key

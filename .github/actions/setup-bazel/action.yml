@@ -9,9 +9,7 @@ description: >-
   Sets up the repository cache and Linux sandbox.
 inputs:
   restore-repository-cache:
-    description: >-
-      Restore the shared repository cache. Disable this when the job restores its own repository cache
-      or starts without one; the job then gets only the programs that Gazelle builds (gazelle-tools.sh).
+    description: Restore the shared repository cache. Disable this when the job restores its own repository cache.
     required: false
     default: "true"
   bazel-diff:
@@ -113,27 +111,6 @@ runs:
         path: /tmp/legion-bazel/repository-cache
         key: bazel-repository-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
         restore-keys: bazel-repository-${{ runner.os }}-${{ runner.arch }}-
-
-    # A job without the whole cache still gets one small entry of it: the programs that Gazelle
-    # would build from source before the job's first action. The job goes on without the entry when
-    # there is none, when the restore fails, or when a download stands still for a minute.
-    - name: Name Gazelle's built programs
-      if: inputs.restore-repository-cache != 'true'
-      id: gazelle-tools
-      shell: bash
-      run: |
-        key=$(bash "$GITHUB_ACTION_PATH/gazelle-tools.sh" key) || key=
-        echo "key=$key" >> "$GITHUB_OUTPUT"
-
-    - name: Restore Gazelle's built programs
-      if: steps.gazelle-tools.outputs.key
-      continue-on-error: true
-      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-      env:
-        SEGMENT_DOWNLOAD_TIMEOUT_MINS: 1
-      with:
-        path: /tmp/legion-bazel/repository-cache/contents
-        key: bazel-gazelle-tools-${{ runner.os }}-${{ runner.arch }}-${{ steps.gazelle-tools.outputs.key }}
 
     # Use the same Go SDK for the job's scripts and Bazel's builds.
     - if: inputs.host-go == 'true'

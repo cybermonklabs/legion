@@ -745,8 +745,8 @@ tool_harness_test(
     size = "small",
     src = ".github/scripts/gazelle-tools.test.sh",
     data = [
-        ".github/actions/setup-bazel/action.yml",
-        ".github/actions/setup-bazel/gazelle-tools.sh",
+        ".github/actions/gazelle-tools/action.yml",
+        ".github/actions/gazelle-tools/gazelle-tools.sh",
         ".github/actions/setup-bazel/go-version.sh",
         ".github/workflows/repository-cache.yaml",
         "//bazel/sh:test-lib.sh",
