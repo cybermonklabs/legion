@@ -30,7 +30,7 @@ function printedCounts(stdout: string): { agent: number; human: number; total: n
   };
   return {
     agent: number(/^Waiting on agent \((\d+)\):$/m),
-    human: number(/^Waiting on human \((\d+)\):$/m),
+    human: number(/^Waiting on person \((\d+)\):$/m),
     total: number(/^(\d+) unanswered asks? (?:you authored|on the [A-Z][A-Z0-9]* project's)/m),
   };
 }

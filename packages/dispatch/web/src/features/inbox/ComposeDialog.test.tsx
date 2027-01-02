@@ -757,7 +757,7 @@ test("a mention the reader retypes at the front is no longer the automatic addre
 test("a refused send gives Send back with its error", async () => {
   const user = userEvent.setup();
   const dialog = renderDialog();
-  const refusedBroadcast = "no selected session can receive this message";
+  const refusedBroadcast = "no selected agent can receive this message";
   const createBroadcast = spyOn(api, "createBroadcast").mockRejectedValue(
     new ApiError(400, { code: "BROADCAST_EMPTY", error: refusedBroadcast })
   );
@@ -1275,7 +1275,6 @@ test("an outcome follows the delivery read after the answer", async () => {
   const user = userEvent.setup();
   const dialog = renderDialog();
   const body = "Ship it when green.";
-  const refusedCopy = "the session refused the copy";
   const createBroadcast = spyOn(api, "createBroadcast").mockImplementation(async (input) =>
     broadcast(input.body, input.session_ids ?? [], () => [])
   );
@@ -1295,7 +1294,7 @@ test("an outcome follows the delivery read after the answer", async () => {
           ? attempt(session, "sent")
           : session === "reviewer-session"
             ? attempt(session, "queued")
-            : attempt(session, "failed", refusedCopy, {
+            : attempt(session, "failed", "the session refused the copy", {
                 first_tried_at: "2026-12-27T10:02:30Z",
                 stopped_at: "2026-12-27T10:02:42Z",
               }),
@@ -1303,10 +1302,10 @@ test("an outcome follows the delivery read after the answer", async () => {
     );
     await waitFor(() => expect(outcomeOf("planner-session")).toContain("Sent"));
     expect(outcomeOf("reviewer-session")).toContain(
-      "Stored for later: the session is stopped; it gets the message if it runs again within 72 hours"
+      "Stored for later: the agent is stopped; it gets the message if it runs again within 72 hours"
     );
     expect(outcomeOf("builder-session")).toEndWith(
-      `Failed: ${refusedCopy}. Dispatch tried at ${momentOnPage("2026-12-27T10:02:30Z")} and gave up within a minute.`
+      `Failed: the agent refused the copy. Dispatch tried at ${momentOnPage("2026-12-27T10:02:30Z")} and gave up within a minute.`
     );
     expect(getBroadcast).toHaveBeenCalledWith("broadcast-1");
   } finally {
@@ -1328,7 +1327,7 @@ test("an outcome follows the delivery read after the answer", async () => {
     await user.click(screen.getByRole("button", { name: "Send" }));
     await screen.findByRole("region", { name: "Where your message went" });
     expect(outcomeOf("planner-session")).toContain(
-      "Stored for later: the session is stopped; it gets the message if it runs again within 72 hours"
+      "Stored for later: the agent is stopped; it gets the message if it runs again within 72 hours"
     );
     postAnswer.resolve(
       postRead(
@@ -1339,7 +1338,7 @@ test("an outcome follows the delivery read after the answer", async () => {
     );
     await waitFor(() =>
       expect(outcomeOf("planner-session")).toEndWith(
-        `Failed: ${failure}. Dispatch never tried to send it, and gave up at ${momentOnPage("2026-12-28T10:02:42Z")}.`
+        `Failed: no live agent planner-session. Dispatch never tried to send it, and gave up at ${momentOnPage("2026-12-28T10:02:42Z")}.`
       )
     );
     expect(outcomeOf("planner-session")).not.toContain("Left out");
@@ -1367,7 +1366,7 @@ test("a failed delivery read keeps the answer's outcomes", async () => {
     await screen.findByRole("region", { name: "Where your message went" });
     await screen.findByText(/Could not read where it went since: the read broke\./);
     expect(outcomeOf("planner-session")).toContain(
-      "Stored for later: the session is stopped; it gets the message if it runs again within 72 hours"
+      "Stored for later: the agent is stopped; it gets the message if it runs again within 72 hours"
     );
     await user.click(screen.getByRole("button", { name: "Done" }));
     expect(dialog.onClose).toHaveBeenCalledTimes(1);
@@ -1391,7 +1390,7 @@ test("a failed delivery read keeps the answer's outcomes", async () => {
     expect(getBroadcast).toHaveBeenCalledWith("broadcast-1");
     for (const session of ["planner-session", "reviewer-session"]) {
       expect(outcomeOf(session)).toContain(
-        "Stored for later: the session is stopped; it gets the message if it runs again within 72 hours"
+        "Stored for later: the agent is stopped; it gets the message if it runs again within 72 hours"
       );
     }
     await user.click(screen.getByRole("button", { name: "Done" }));
@@ -2538,7 +2537,7 @@ test("resending a stopped send reuses its key and clears the newer refusal at th
       "If the first message arrived, the same text can be delivered twice."
     );
     expect(
-      notice.getByText(/without discarding, find this send in the recipient's session/)
+      notice.getByText(/without discarding, find this send in the recipient's conversation/)
     ).toBeVisible();
     expect(notice.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
     expect(pane.queryByText(STOPPED_NOTES.message)).not.toBeInTheDocument();
@@ -2905,7 +2904,7 @@ test("Compose can stop an earlier model switch that blocks its direct send", asy
     await user.click(pane.getByRole("button", { name: "Send" }));
     await tick(0);
     expect(create).not.toHaveBeenCalled();
-    expect(pane.getByText("Waiting for an earlier change to this session.")).toBeVisible();
+    expect(pane.getByText("Waiting for an earlier change to this agent.")).toBeVisible();
     await user.click(pane.getByRole("button", { name: "Stop trying" }));
     await tick(0);
     expect(create.mock.calls.map(([session, input]) => [session, input.body])).toEqual([

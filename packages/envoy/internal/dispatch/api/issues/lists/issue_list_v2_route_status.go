@@ -80,7 +80,7 @@ func (s *Server) AdmitListingRoster(w http.ResponseWriter, r *http.Request, rost
 	}
 	accesslog.ClosedByClient(w, roster.Err)
 	core.WriteError(w, r, apicode.EnvoyUnavailable,
-		"the Envoy listener did not answer, so Dispatch cannot tell which routes reach a live session; route_status=unknown lists the routed issues")
+		"the Envoy listener did not answer, so Dispatch cannot tell which routes reach a live agent; route_status=unknown lists the routed issues")
 	return false
 }
 

@@ -248,6 +248,18 @@ describe("sessionAnswersAfterTakes", () => {
   });
 });
 
+const EARLIER_MARKER =
+  "[Dispatch: what people wrote to this session in the last 72 hours, newest first, word for word. Reference, not a new request.]";
+
+const inEarlierWords = (list: string): string =>
+  list
+    .replace(SESSION_ANSWERS_MARKER, EARLIER_MARKER)
+    .replaceAll(
+      "user ben@example.com, acting through agent ",
+      "user ben@example.com, acting through session "
+    )
+    .replaceAll("(the agent recorded no outcome)", "(the session recorded no outcome)");
+
 describe("recoverSessionAnswersSnapshot", () => {
   const directories = temporaryDirectories("answers-take-recovery");
 
@@ -258,7 +270,23 @@ describe("recoverSessionAnswersSnapshot", () => {
     const url = "https://dispatch.example";
     const directory = sessionDirectory(env, session);
     mkdirSync(directory, { recursive: true });
-    const items = [waiting, taken, sameId];
+    const author = { ...sameId.author, act: { session: "0123456789abcdef" } };
+    const throughAgent: SessionAnswer = {
+      ...sameId,
+      author,
+      deleted_at: hoursAgo(1),
+      deleted_by: author,
+      text: `${hoursAgo(9)} · user ben@example.com, acting through session 0123456789abcdef · mentioned you`,
+    };
+    const unknown: SessionAnswer = {
+      ...message("m-unknown", hoursAgo(3), "/compact"),
+      command_outcome: "not_known",
+    };
+    const throughToken: SessionAnswer = {
+      ...message("m-token", hoursAgo(4), "sent by a token"),
+      author: { ...sameId.author, act: { token_name: "build, acting through agent abc" } },
+    };
+    const items = [waiting, taken, unknown, throughToken, throughAgent];
     const reason = "Dispatch did not answer within 800 ms";
     const readAt = new Date(NOW - 60_000).toISOString();
     writeFileSync(
@@ -266,25 +294,29 @@ describe("recoverSessionAnswersSnapshot", () => {
       JSON.stringify({ dispatch_url: url, read_at: readAt, total: 8, items })
     );
     const options = { session, url, env, reason, now: () => NOW };
-    const legacy = renderSessionAnswers(items, {
+    const current = renderSessionAnswers(items, {
       now: NOW,
       total: 8,
       cached: { readAt, reason },
     }).text;
-    if (legacy === undefined) throw new Error("the fixture must render a list");
+    if (current === undefined) throw new Error("the fixture must render a list");
+    const legacy = inEarlierWords(current);
+    expect(recoverSessionAnswersSnapshot(current, options)).toBeUndefined();
     const snapshot = recoverSessionAnswersSnapshot(legacy, options);
     expect(snapshot?.items).toEqual(items);
     expect(sessionAnswersAfterTakes({ text: legacy, snapshot }, new Set([taken.id])).text).toBe(
       [
         `${SESSION_ANSWERS_MARKER}\nAs read at ${readAt}; this read failed: ${reason}.`,
         renderSessionAnswerItem(taken),
-        renderSessionAnswerItem(sameId),
-        leftOut(5),
+        renderSessionAnswerItem(unknown),
+        renderSessionAnswerItem(throughToken),
+        renderSessionAnswerItem(throughAgent),
+        leftOut(3),
       ].join("\n\n")
     );
     expect(recoverSessionAnswersSnapshot(`${legacy}\nExtra text.`, options)).toBeUndefined();
     expect(
-      recoverSessionAnswersSnapshot(legacy.replace(leftOut(5), leftOut(6)), options)
+      recoverSessionAnswersSnapshot(legacy.replace(leftOut(3), leftOut(4)), options)
     ).toBeUndefined();
     expect(
       recoverSessionAnswersSnapshot(legacy, { ...options, url: "https://other.example" })
@@ -304,6 +336,27 @@ describe("recoverSessionAnswersSnapshot", () => {
     expect(sessionAnswersReadLineFailure(sessionAnswersFailureLine(reason))).toBeUndefined();
   });
 
+  test("an earlier release's list at the character limit recovers, though today's words leave room for one item more", () => {
+    const env = { XDG_STATE_HOME: directories() };
+    const session = "ses_limit";
+    const url = "https://dispatch.example";
+    const directory = sessionDirectory(env, session);
+    mkdirSync(directory, { recursive: true });
+    const pair = (length: number) => [waiting, message("m-long", hoursAgo(2), "x".repeat(length))];
+    const shownAt = (length: number) => renderSessionAnswers(pair(length), { now: NOW }).shown;
+    let length = 7_999;
+    while (shownAt(length).length < 2) length -= 1;
+    const items = pair(length);
+    writeFileSync(
+      join(directory, "answers.json"),
+      JSON.stringify({ dispatch_url: url, read_at: hoursAgo(0), total: 2, items })
+    );
+    const earlier = [EARLIER_MARKER, renderSessionAnswerItem(waiting), leftOut(1)].join("\n\n");
+    const snapshot = recoverSessionAnswersSnapshot(earlier, { session, url, env, now: () => NOW });
+    expect(snapshot?.items).toEqual(items);
+    expect(snapshot?.shown).toEqual(shownAt(length));
+  });
+
   test("a fixed old cut recovers using that cut, not the wall clock; a mismatched or absent cache proves nothing", () => {
     const env = { XDG_STATE_HOME: directories() };
     const session = "ses_cut";
@@ -312,8 +365,9 @@ describe("recoverSessionAnswersSnapshot", () => {
     mkdirSync(directory, { recursive: true });
     const items = [waiting, sameWords];
     const cut = new Date(NOW).toISOString();
-    const legacy = renderSessionAnswers(items, { now: NOW, total: 2, asOf: cut }).text;
-    if (legacy === undefined) throw new Error("the fixture must render a list");
+    const list = renderSessionAnswers(items, { now: NOW, total: 2, asOf: cut }).text;
+    if (list === undefined) throw new Error("the fixture must render a list");
+    const legacy = inEarlierWords(list);
     const options = { session, url, env, now: () => NOW + 100 * 3_600_000 };
     expect(recoverSessionAnswersSnapshot(legacy, options)).toBeUndefined();
     writeFileSync(
@@ -355,7 +409,7 @@ describe("recoverSessionAnswersSnapshot", () => {
     });
     if (read.text === undefined) throw new Error("the fixture must render a list");
     writeFileSync(join(sessionDirectory(env, session), "answers.json"), "{broken");
-    const snapshot = recoverSessionAnswersSnapshot(read.text, {
+    const snapshot = recoverSessionAnswersSnapshot(inEarlierWords(read.text), {
       session,
       url,
       env,

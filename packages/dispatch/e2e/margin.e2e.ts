@@ -1013,7 +1013,7 @@ test.describe("margin ask reads", () => {
       .toBeGreaterThan(0);
     expect(await margin.evaluate((box) => box.scrollTop)).toBe(0);
 
-    await margin.getByRole("heading", { name: "Needs you" }).click();
+    await margin.getByRole("heading", { name: "Open asks" }).click();
     await capture.expectNoWholeRead("paging the desktop list read the issue's asks", async () => {
       await expect(page.locator("body")).toBeFocused();
       await page.keyboard.press("PageDown");

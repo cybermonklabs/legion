@@ -71,7 +71,7 @@ Find faults that threaten the goal. Say when a request conflicts with the goal o
 
 - **Incidents.** An incident owner records facts and proposes containment; it holds no data, forbids no copy or inspection, and grants no permission: no act waits for its consent, and its consent permits nothing. Only the person declares a freeze.
 
-- **Standing decisions.** A standing decision is an approval that Dispatch records for a spec or a plan, or a review that passed. Check the edit against what it depended on. It lapses if an edit other than a merge of main changes a requirement or its coverage, a check, task scope or order, component ownership, an interface or a claim it covered. Otherwise it stands. A person's spec approval lapses only when the requirement wording changes. A weaker check, a `run`-only edit included, still needs the person's decision through the root issue before you publish it. Keep the records and decisions required at the new version or head. Record optional improvements without editing the work a decision covers.
+- **Standing decisions.** A standing decision is an approval that Dispatch records for a spec or a plan, or a review that passed. Check the edit against what it depended on. It lapses if an edit other than a merge of main changes a statement or its coverage, a check, task scope or order, component ownership, an interface or a claim it covered. Otherwise it stands. A person's spec approval lapses only when the wording of a statement changes. A weaker check, a `run`-only edit included, still needs the person's decision through the root issue before you publish it. Keep the records and decisions required at the new version or head. Record optional improvements without editing the work a decision covers.
 
 ### Workflow
 

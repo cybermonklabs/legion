@@ -251,7 +251,7 @@ async function tabFromLastCardToLoadMore(page: Page, todo: Locator, more: Locato
   await last.getByRole("link").first().focus();
   await page.keyboard.press("Tab");
   await expect(
-    last.getByRole("button", { name: /^Priority of PAGE-50\b/ }),
+    last.getByRole("button", { name: /^Priority level of PAGE-50\b/ }),
     "Tab from the last card's link reaches its Priority"
   ).toBeFocused();
   await expect(more, "Load more says it is busy before the Tab reaches it").toHaveAccessibleName(
@@ -678,8 +678,8 @@ for (const width of [SPLIT_WIDTH, PHONE_LAYOUT_WIDTH]) {
       const card = await askCard(page, ask.id);
       const more = card.getByRole("button", { exact: true, name: "More actions" });
       await more.press("Enter");
-      await page.getByRole("menuitem", { name: "Hand this question to…" }).press("Enter");
-      const people = page.getByRole("dialog", { name: "Hand this question to" });
+      await page.getByRole("menuitem", { name: "Hand this ask to…" }).press("Enter");
+      const people = page.getByRole("dialog", { name: "Hand this ask to" });
       const search = people.getByRole("combobox", { name: "Search people" });
       await expect(search).toBeFocused();
       await search.pressSequentially("bob");
@@ -1132,7 +1132,7 @@ for (const end of ["Cancel", "Save answer"] as const) {
   });
 }
 
-test("below 1280 px the reader's own question back from the keyboard in Blocked on you moves the view to the next row and hands the focus to its scroller", async ({
+test("below 1280 px the reader's own question back from the keyboard in Asks waiting on you moves the view to the next row and hands the focus to its scroller", async ({
   page,
 }) => {
   await page.setViewportSize({ height: 900, width: PHONE_LAYOUT_WIDTH });
@@ -1160,8 +1160,8 @@ test("below 1280 px the reader's own Priority pick that takes the open row out o
   for (const key of [next.issue.key, issue.key]) await patchIssue(key, { priority: 1 });
   await page.goto("/?priority=P1");
   await selectRow(page, ask.id);
-  const picker = listTrigger(await headControls(page), `Priority of ${issue.key}`);
-  await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P1`);
+  const picker = listTrigger(await headControls(page), `Priority level of ${issue.key}`);
+  await expect(picker).toHaveAccessibleName(`Priority level of ${issue.key} P1`);
   await pickFromList(picker, "P2");
 
   await expectViewMovedOn(page, next.ask.id, { priority: "P1" });
@@ -1176,8 +1176,8 @@ test("at 1280 px the reader's own Priority pick that takes the open last row out
   await patchIssue(issue.key, { priority: 1 });
   await page.goto("/?priority=P1");
   await selectRow(page, ask.id);
-  const picker = listTrigger(await headControls(page), `Priority of ${issue.key}`);
-  await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P1`);
+  const picker = listTrigger(await headControls(page), `Priority level of ${issue.key}`);
+  await expect(picker).toHaveAccessibleName(`Priority level of ${issue.key} P1`);
   const held = await holdRequests(page, "PATCH", new RegExp(`/api/v1/issues/${issue.key}$`));
   try {
     await picker.focus();

@@ -7,7 +7,6 @@ import {
   type Page,
 } from "@playwright/test";
 import {
-  BLOCK_TYPE_NAMES,
   CONTROL_LABELS,
   GLYPH_TOKENS,
   NODE_TYPE_NAMES,
@@ -655,11 +654,7 @@ export function expectRowLayouts(
       expect(row.tag, `${at} draws a tag, which a turn of the conversation has none of`).toBeNull();
     } else {
       expect(row.tag?.text, `${at} does not name its kind on one tag`).toBe(
-        row.type === "child_issue"
-          ? row.id
-          : row.type === "requirement" && !row.statement
-            ? BLOCK_TYPE_NAMES.requirement
-            : NODE_TYPE_NAMES[row.type as NodeType]
+        row.type === "child_issue" ? row.id : NODE_TYPE_NAMES[row.type as NodeType]
       );
       if (row.type === "requirement") {
         expect(

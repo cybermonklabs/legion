@@ -388,7 +388,7 @@ describe("an answer that Dispatch did not store, in Oh My Pi", () => {
         await clock.wait("the relay's done", () => session.replies(inbox).includes("done"));
 
         expect(ran).toBe(0);
-        expect(standIn.tries.at(-1)?.body).toContain("Ask the session first");
+        expect(standIn.tries.at(-1)?.body).toContain("Ask the agent first");
         expect([...notices(ended), ...notices(session)]).toEqual([]);
       });
     })
@@ -445,7 +445,7 @@ describe("an answer that Dispatch did not store, in Oh My Pi", () => {
         const inbox = session.relay(9, COMMAND_POST, { delivered: 2 });
         await clock.wait("the relay's done", () => session.replies(inbox).includes("done"));
 
-        expect(standIn.tries.at(-1)?.body).toContain("Ask the session first");
+        expect(standIn.tries.at(-1)?.body).toContain("Ask the agent first");
       });
     })
   );

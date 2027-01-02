@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The Legion skills, the agents `goal-red-team`, `plan-reviewer` and `spec-reviewer`, and the text of the `legion` tool use the words of Dispatch. What a spec says must be true is a "statement", and one issue "needs" another. They said "requirement" and "blocked by".
+time: 2027-01-01T19:00:00Z
+custom:
+  Issue: INFRA-10508

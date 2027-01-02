@@ -249,7 +249,7 @@ func (e *Engine) endFinishedBlockerWaits(ctx context.Context, tx pgx.Tx, waits [
 		if !ended {
 			continue
 		}
-		text := fmt.Sprintf("Every issue that blocked yours when you declared your wait %s is done or no longer blocks it: %s.\n"+
+		text := fmt.Sprintf("Every issue that yours needed when you declared your wait %s is done or is no longer needed: %s.\n"+
 			"You waited on this: %s\nContinue the work as it stands. If you must wait more, declare a new wait.",
 			wait.run.Wait.ID, strings.Join(wait.run.Wait.Blockers, ", "), wait.run.Wait.WaitingOn)
 		if err := e.wakeFromWait(ctx, tx, wait.issue, wait.run, text); err != nil {

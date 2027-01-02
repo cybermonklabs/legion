@@ -16,7 +16,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		" Reading a thread or using Mark all read does not remove it from the Inbox. Dismiss the thread to " +
 		"remove it from the Inbox. An agent: row has no user_threads row or version. Its newest_reply is " +
 		"reply.id. Its unread_replies is unread_reply_ids, which can be empty. A write by another person or " +
-		"session advances the Reply row's version. The request time cannot replace the version check. " +
+		"agent advances the Reply row's version. The request time cannot replace the version check. " +
 		"Seven seen_replies errors return 400 INVALID_QUERY. (1) A " +
 		"threads row has no entry. (2) An entry key names no row in threads. (3) A reply: entry has no valid " +
 		"version. version must be a non-negative integer. (4) An agent: entry has no valid newest_reply " +

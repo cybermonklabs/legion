@@ -673,7 +673,7 @@ const ArtifactIncludeText = "include=text adds to each document its canonical ma
 	"and state, answered_by, answered_at, copied_from and copied_from_document as the document holds them; both forms " +
 	"answer the same token. include=blocks adds its blocks; " +
 	"include=text,blocks " +
-	"reads all of them from one tree, so another session's write cannot split the blocks' ranges from the markdown " +
+	"reads all of them from one tree, so another agent's write cannot split the blocks' ranges from the markdown " +
 	"they index. A file or an image carries neither. A document outside the document schema has no text and no " +
 	"blocks: a read that asks for them is 409 DOC_SCHEMA with the delete_count of the first such document."
 

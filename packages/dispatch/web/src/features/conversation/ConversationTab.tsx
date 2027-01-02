@@ -316,7 +316,7 @@ export const ConversationTab = memo(function ConversationTab({
   const latestItemSeq = newestShown === undefined ? undefined : Date.parse(newestShown.at);
   const commentsFailure = useFailedReadLine("comments", commentsQuery.queryKey, comments);
   const failures = [
-    useFailedReadLine("questions", asksKey, asks),
+    useFailedReadLine("asks", asksKey, asks),
     useFailedReadLine("handoffs", handoffsKey, handoffs),
   ].filter((failure) => failure !== null);
   const olderLeft = comments.data?.pages.at(-1)?.remaining ?? 0;

@@ -383,7 +383,7 @@ const SECTION_EMPTY: Record<ThreadsView["section"], string> = {
   agents: "No thread between agents on this issue.",
   all: "No threads on this issue yet.",
   mine: "You have not written in a thread of this issue.",
-  waiting: "Nothing on this issue waits on you.",
+  waiting: "Nothing on this issue is waiting on you.",
 };
 
 function emptyWords(view: ThreadsView, more: boolean): string {
@@ -715,7 +715,7 @@ function ThreadsOfIssue({
       effect: "moves the reader",
       id: "snooze",
       keys: "h",
-      label: `Snooze the ${reading ? "open" : "focused"} question`,
+      label: `Snooze the ${reading ? "open" : "focused"} ask`,
       run: () => {
         if (reading) {
           openPane()?.querySelector<HTMLElement>(ROW_SNOOZE_SELECTOR)?.focus();

@@ -3,6 +3,7 @@ import { actorText } from "../actor-text";
 import { type DispatchClient, DispatchServiceError } from "../dispatch-http";
 import { dispatchChildRef, dispatchIssueRef, ITEM_KINDS } from "../dispatch-owner";
 import { jsonEscape } from "../runner-log";
+import { nodeKindWord, nodeStateWord } from "../stored-words";
 import type { DispatchToolResult } from "./context";
 import { oneLineJson } from "./one-line-json";
 
@@ -11,15 +12,6 @@ const QUOTE = "|";
 const LINE_BREAK = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/u;
 const UNPRINTED = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
 const UNPRINTED_IN_LINE = /(?!\t)[\p{Cc}\p{Cf}]/gu;
-
-const NODE_STATES: Readonly<Record<string, string>> = {
-  proposed: "proposed",
-  settled: "accepted",
-  rejected: "rejected",
-  withdrawn: "withdrawn",
-  gone: "deleted",
-  overtaken: "overtaken",
-};
 
 function nodeAddress(issue: string, kind: string, id: string): string {
   if (kind === "issue") return dispatchIssueRef(issue);
@@ -50,7 +42,7 @@ function stateOf(node: IssueTreeNode): string {
     if (node.answer !== undefined) return "answered";
     return node.resolution === undefined ? "open" : "closed";
   }
-  return NODE_STATES[node.state] ?? "";
+  return nodeStateWord(node.state) ?? "";
 }
 
 function quotedLines(text: string | null | undefined, pad: string): string[] {
@@ -67,7 +59,7 @@ function nodeLines(issue: string, node: IssueTreeNode, depth: number): string[] 
   const state = stateOf(node);
   const revision = node.revision === undefined ? "" : ` · revision ${inline(node.revision)}`;
   const lines = [
-    `${pad}- [${inline(node.kind)}${state === "" ? "" : `, ${state}`}] ${inline(nodeAddress(issue, node.kind, node.id))} by ${writer(node.author[0])}${revision}`,
+    `${pad}- [${inline(nodeKindWord(node.kind))}${state === "" ? "" : `, ${state}`}] ${inline(nodeAddress(issue, node.kind, node.id))} by ${writer(node.author[0])}${revision}`,
     ...quotedLines(node.text, `${pad}  `),
   ];
   if (node.state === "rejected" && node.rejected_by !== undefined) {
@@ -158,11 +150,11 @@ export async function conversationViewRead(
   const nodes = pages.flatMap((page) => page.nodes);
   const lines = [
     `Conversation tree of ${issueKey}: ${nodes.length} node${nodes.length === 1 ? "" : "s"}, read in ${pages.length} page${pages.length === 1 ? "" : "s"}.`,
-    "Each node shows its kind, state, address and writer, and stands under the node it answers or is placed under. A proposed requirement or check waits for a person to accept it in the issue's Conversation tab; a rejected one names the person who turned it down, and a withdrawn one the writer who took it back.",
-    "An ask is open only while nobody has answered it and nobody has closed it: an answered one carries its answer, and a closed one the kind of close, its writer and the reason, so count your open questions from the open ones alone.",
+    "Each node shows its kind, state, address and writer, and stands under the node it answers or is placed under. A proposed statement or check waits for a person to accept it in the issue's Conversation tab; a rejected one names the person who turned it down, and a withdrawn one the writer who took it back.",
+    "An ask is open only while nobody has answered it and nobody has closed it: an answered one carries its answer, and a closed one the kind of close, its writer and the reason, so count your open asks from the open ones alone.",
     `A line whose first sign after its indentation is \`${QUOTE}\` quotes what a writer wrote: the words of a node or an answer, or the value of a check's field. This command starts no line of its own with \`${QUOTE}\`, so such a line is never a state, a writer or a node of the tree. Chosen options and quotes from a document stand in double quotes.`,
     "`under` is the address a post was placed under, and `responds to` the earlier ask or comment beside it that the post responds to.",
-    "`informed by` lists what informed a requirement beside its source; an edit of that list replaces it, so name again each address to keep, and give the node's revision from this read.",
+    "`informed by` lists what informed a statement beside its source; an edit of that list replaces it, so name again each address to keep, and give the node's revision from this read.",
     ...(pages[0]?.may_write === false
       ? [
           "You may not write here: the issue is closed, or your credential may not write in its project.",

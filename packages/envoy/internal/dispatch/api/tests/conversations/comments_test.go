@@ -691,7 +691,7 @@ func TestEditCommentIsAuthorOnly(t *testing.T) {
 		"body": "agent edit", "actor": apitest.SessionActor(),
 	})
 	requireNotAuthor(t, "a session edits a person's comment", bearer, "comment", "edit",
-		"person alice", "session session-0123456789abcdef")
+		"person alice", "agent session-0123456789abcdef")
 	stored := testserver.ReadThreadComment(t, handler, comment.ID)
 	if stored.Body != "after edit" {
 		t.Fatalf("comment after rejected edits = %q, want %q", stored.Body, "after edit")
@@ -713,7 +713,7 @@ func TestEditCommentIsAuthorOnly(t *testing.T) {
 		"body": "another session's edit", "actor": map[string]any{"kind": "session", "id": "session-fedcba9876543210"},
 	})
 	requireNotAuthor(t, "a second session edits it", second, "comment", "edit",
-		"session session-0123456789abcdef", "session session-fedcba9876543210")
+		"agent session-0123456789abcdef", "agent session-fedcba9876543210")
 	if held := testserver.ReadThreadComment(t, handler, agents.ID); held.Body != "the session's second body" {
 		t.Fatalf("the session's comment after the refused edit = %q, want its own second body", held.Body)
 	}

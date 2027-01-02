@@ -57,7 +57,7 @@ func article(kind string) string {
 	if kind == graphstore.KindAsk {
 		return "an " + kind
 	}
-	return "a " + kind
+	return "a " + graphstore.KindWord(kind)
 }
 
 func (b *batch) movePost(ctx context.Context, op NodeOperation, key nodeKey) error {
@@ -65,7 +65,7 @@ func (b *batch) movePost(ctx context.Context, op NodeOperation, key nodeKey) err
 	switch {
 	case op.Op != OpMove:
 		return refuse(apicode.NodeOperationInput,
-			"%s is %s, and an ask or a comment takes only a move: %s writes a requirement or a check", address, article(key.kind), op.Op)
+			"%s is %s, and an ask or a comment takes only a move: %s writes a statement or a check", address, article(key.kind), op.Op)
 	case op.Text != "" || op.Serves != nil || op.InformedBy != nil || op.Fields != nil:
 		return refuse(apicode.NodeOperationInput, "move takes node, under, after and revision alone")
 	}
@@ -177,7 +177,7 @@ func (b *batch) postParent(ctx context.Context, key nodeKey, under string) (node
 	}
 	return nodeKey{}, refuse(apicode.UnderInput,
 		"under names no node %[1]s of %[2]s can stand under: give the issue itself, dispatch://%[2]s, or the dispatch:// address of "+
-			"an ask, a comment, a requirement or a check of %[2]s that every reader of %[2]s sees; a deleted comment does not count",
+			"an ask, a comment, a statement or a check of %[2]s that every reader of %[2]s sees; a deleted comment does not count",
 		article(key.kind), b.issue)
 }
 

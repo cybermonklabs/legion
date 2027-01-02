@@ -71,7 +71,7 @@ function shell(queryClient: QueryClient, children: ReactNode) {
 function watchEmptyState(): { blinks: number; stop: () => void } {
   const record = { blinks: 0, stop: () => observer.disconnect() };
   const observer = new MutationObserver(() => {
-    if (screen.queryByText("Nothing needs you") === null) record.blinks += 1;
+    if (screen.queryByText("Nothing is waiting on you") === null) record.blinks += 1;
   });
   observer.observe(document.body, { characterData: true, childList: true, subtree: true });
   return record;
@@ -87,7 +87,7 @@ test("a Dispatch with no broker is asked once per load, even when that answer be
       await Promise.resolve();
     });
     inbox.resolve([]);
-    expect(await screen.findByText("Nothing needs you")).toBeTruthy();
+    expect(await screen.findByText("Nothing is waiting on you")).toBeTruthy();
     expect(screen.queryByText("Couldn't load credential requests.")).not.toBeInTheDocument();
     expect(getCredentialPending).toHaveBeenCalledTimes(1);
   } finally {
@@ -99,7 +99,7 @@ test("with no broker, a focus, a stream refresh and a return to the Inbox neithe
   const queryClient = productionQueryClient();
   const view = render(shell(queryClient, <Inbox />));
   try {
-    expect(await screen.findByText("Nothing needs you")).toBeTruthy();
+    expect(await screen.findByText("Nothing is waiting on you")).toBeTruthy();
     const watch = watchEmptyState();
 
     act(() => {
@@ -119,11 +119,11 @@ test("with no broker, a focus, a stream refresh and a return to the Inbox neithe
 
     view.rerender(shell(queryClient, null));
     view.rerender(shell(queryClient, <Inbox />));
-    expect(screen.getByText("Nothing needs you")).toBeTruthy();
+    expect(screen.getByText("Nothing is waiting on you")).toBeTruthy();
     await act(async () => {
       await Promise.resolve();
     });
-    expect(screen.getByText("Nothing needs you")).toBeTruthy();
+    expect(screen.getByText("Nothing is waiting on you")).toBeTruthy();
     expect(getCredentialPending).toHaveBeenCalledTimes(1);
   } finally {
     view.unmount();
@@ -150,7 +150,7 @@ test("with no broker, a gap in the event feed asks the list again once, and a fo
     )
   );
   try {
-    expect(await screen.findByText("Nothing needs you")).toBeTruthy();
+    expect(await screen.findByText("Nothing is waiting on you")).toBeTruthy();
     act(() => sockets.latest().open());
 
     act(() => {
@@ -201,7 +201,7 @@ test("with no broker, a gap in the event feed asks the list again once, and a fo
       });
     });
     expect(await screen.findByRole("link", { name: /Secret request.*DEMO_API_KEY/s })).toBeTruthy();
-    expect(screen.queryByText("Nothing needs you")).not.toBeInTheDocument();
+    expect(screen.queryByText("Nothing is waiting on you")).not.toBeInTheDocument();
   } finally {
     view.unmount();
     liveSocketFor(queryClient).close();

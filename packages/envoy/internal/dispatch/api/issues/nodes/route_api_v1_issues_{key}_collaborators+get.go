@@ -25,7 +25,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		" than one role is one row carrying the entry of the role the stored set names for it, or where the stored set names" +
 		" none, the pair it took last (newest recorded time, ties in role order), standing where that entry stands." +
 		" Each row carries reasons (assignee, claimed, posted, answered) and last_at; no running state. An agent" +
-		" row also carries the newest title the session stamped on what it wrote. The route asks no listener, so legion_registry" +
+		" row also carries the newest title the agent stamped on what it wrote. The route asks no listener, so legion_registry" +
 		" is ok; a server of an earlier release answers unavailable when its listener did not answer, with only the sessions" +
 		" the events name. An unknown issue returns 404 NOT_FOUND.",
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {

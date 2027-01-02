@@ -412,7 +412,7 @@ export function useListKeys<Row extends ListRow>({
             help: false,
             id: "option-reach",
             keys: ASK_OPTION_KEYS,
-            label: "Pick an option of the open question",
+            label: "Pick an option of the open ask",
             palette: false,
             suppressRepeat: true,
             run: (event) => askOptionForKey(cardHand(), event.key)?.click(),

@@ -71,7 +71,7 @@ describe.skipIf(!dispatchStackEnabled)(
         "--summary '<what changed since version 1>'";
       expect(printed).toContain(
         `This write moved the open approval request (ask ${ask}): it waits on an agent now, not ` +
-          `on the person, and nothing tells the person. ${clause}. Once the human has agreed to ` +
+          `on the person, and nothing tells the person. ${clause}. Once the person has agreed to ` +
           `every point in it, hand the same request back: ${handBack}. Not yours to hand back? ` +
           "Tell the issue's architect."
       );

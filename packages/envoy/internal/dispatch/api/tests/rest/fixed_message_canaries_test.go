@@ -97,7 +97,7 @@ func TestAListenersFailureReachesTheAnswerInFixedWordsAlone(t *testing.T) {
 					http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE", "the Envoy listener did not answer", row.withheld)
 				requireFixedRefusal(t, version.claim+" "+issue+"/claim",
 					apitest.BearerRequest(t, handler, version.claim, issue+"/claim", map[string]any{"actor": apitest.ClaimActorBody("tester", "tester")}),
-					http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE", "the Envoy listener did not say whether session planner is still working", row.withheld)
+					http.StatusServiceUnavailable, "ENVOY_UNAVAILABLE", "the Envoy listener did not say whether agent planner is still working", row.withheld)
 				reads = append(reads, "GET /api/"+version.name+"/issues/{key}/subscribers")
 				claims = append(claims, version.claim+" /api/"+version.name+"/issues/{key}/claim")
 			}

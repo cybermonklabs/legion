@@ -2,6 +2,7 @@ import { FIRST_CHECK_PREFIX } from "@legion/contracts";
 import type { NodeOperation, NodeOperationsWritten } from "@legion/contracts/dispatch-api-v2";
 import { flagName } from "../dispatch-command";
 import { DispatchServiceError } from "../dispatch-http";
+import { nodeKindWord, nodeStateWord } from "../stored-words";
 import {
   type CommandContext,
   type DispatchToolResult,
@@ -50,11 +51,11 @@ const NEXT_STEP: Readonly<Record<string, string>> = {
     "the node changed: read it again with `dispatch read --issue KEY --view conversation` and name its revision",
   NODE_GONE: "the node is deleted: write a new one",
   DELETE_NOT_PERMITTED:
-    "a session deletes only a proposal it wrote that a person never accepted: ask a person to reject this one in the issue's Conversation tab",
+    "an agent deletes only a proposal it wrote that a person never accepted: ask a person to reject this one in the issue's Conversation tab",
   REQUIREMENT_HAS_CHECKS:
-    "delete the checks it names first, or give each another requirement with dispatch check --node <check> --serves <other requirement>, adding --under <other requirement> when the check stands under this one",
+    "delete the checks it names first, or give each another statement with dispatch check --node <check> --serves <other statement>, adding --under <other statement> when the check stands under this one",
   ISSUE_CLOSED:
-    "the issue is done or canceled and takes no requirement or check: write them on an open issue",
+    "the issue is done or canceled and takes no statement or check: write them on an open issue",
   INFORMED_BY_UNREADABLE:
     "drop that --informed-by, or name an ask, comment, message or constraint of this issue that dispatch read --ref shows you",
 };
@@ -143,7 +144,7 @@ export function conversationNodeProblems(args: ToolArguments, kind: Kind): strin
   if (optionalString(args, "node") !== undefined) {
     return [
       ...problems,
-      `the ${FIRST_CHECK_FLAGS.flag("")}<flag> flags propose the first check of a new requirement and take no --node: write a check of a requirement that exists with dispatch check --serves <its address>`,
+      `the ${FIRST_CHECK_FLAGS.flag("")}<flag> flags propose the first check of a new statement and take no --node: write a check of a statement that exists with dispatch check --serves <its address>`,
     ];
   }
   return [...problems, ...nodeProblems(check, "check", FIRST_CHECK_FLAGS)];
@@ -160,10 +161,10 @@ function nodeProblems(args: ToolArguments, kind: Kind, naming: Naming): string[]
   const parent = under === undefined ? undefined : sourceAddress(under, kind);
   if (parent?.startsWith("dispatch://requirement/") && !serves.includes(parent)) {
     if (node === undefined || serves.length > 0) {
-      problems.push(`--serves must name ${parent}, the requirement --under names`);
+      problems.push(`--serves must name ${parent}, the statement --under names`);
     }
   }
-  if (new Set(serves).size !== serves.length) problems.push("--serves names a requirement twice");
+  if (new Set(serves).size !== serves.length) problems.push("--serves names a statement twice");
   const edits = [
     "under",
     "text",
@@ -179,10 +180,10 @@ function nodeProblems(args: ToolArguments, kind: Kind, naming: Naming): string[]
       problems.push(`${naming.flag("text")} is required to create`);
     }
     if (kind === "requirement" && under === undefined) {
-      problems.push("--under is required to create: name the source the requirement stands under");
+      problems.push("--under is required to create: name the source the statement stands under");
     }
     if (kind === "check" && serves.length === 0) {
-      problems.push("--serves is required to create: name each requirement the check proves");
+      problems.push("--serves is required to create: name each statement the check proves");
     }
     const when = optionalString(args, "when") ?? "before_merge";
     const control = optionalString(args, "negative_control");
@@ -268,7 +269,7 @@ function nodeOperations(args: ToolArguments, kind: Kind): NodeOperation[] {
 function stateLine(state: string, issue: string): string {
   return state === "proposed"
     ? `State: proposed. It waits for a person to accept it in the Conversation tab of ${issue}.`
-    : `State: ${state}.`;
+    : `State: ${nodeStateWord(state) ?? state}.`;
 }
 
 async function writeConversationNode(
@@ -292,7 +293,8 @@ async function writeConversationNode(
   }
   const nodes = [...new Map(written.nodes.map((node) => [node.address, node])).values()];
   const [node, check] = nodes;
-  if (node === undefined) throw new Error(`Dispatch answered no ${kind} for the write`);
+  if (node === undefined)
+    throw new Error(`Dispatch answered no ${nodeKindWord(kind)} for the write`);
   return withWriteRecipients(
     {
       text: nodes

@@ -463,10 +463,10 @@ function PlainPart({ part, tool }: SlotProps): ReactNode {
                 Reply in the message box with Delivery mode set to{" "}
                 <strong>{MODE_LABELS.steer}</strong>. If this question stays here after your message
                 is sent, the form is still open, and the agent reads your message only once the form
-                is answered or closed where the session runs.
+                is answered or closed where the agent runs.
               </>
             ) : (
-              "This question is answered only where the session runs."
+              "This question is answered only where the agent runs."
             )}
           </p>
         </div>

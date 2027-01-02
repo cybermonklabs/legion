@@ -328,7 +328,7 @@ test("a milestone's opened details name the milestones and issues it waits for, 
     await user.click(button);
     await waitFor(() =>
       expect(row?.querySelector("[data-timeline-milestone-details]")?.textContent).toContain(
-        "Waits for First part, OTHER-9 and 2 more."
+        "Needs First part, OTHER-9 and 2 more."
       )
     );
     const members = [...(row?.querySelectorAll("[data-timeline-milestone-member]") ?? [])];
@@ -583,7 +583,7 @@ function asReader(client: QueryClient): void {
   client.setQueryData(["whoami"], { event_head: "0", kind: "user", login: READER });
 }
 
-test("an open question a milestone waits for, asked of the reader, puts needs you before its date words, and a press opens the question and leaves the row as it was; an answered one, one asked of another person, a closed one, or a done milestone shows none", async () => {
+test("an open question a milestone waits for, asked of the reader, puts waiting on you before its date words, and a press opens the question and leaves the row as it was; an answered one, one asked of another person, a closed one, or a done milestone shows none", async () => {
   const user = userEvent.setup();
   const view = renderWith(
     timelineRead(TASKS),
@@ -619,10 +619,10 @@ test("an open question a milestone waits for, asked of the reader, puts needs yo
     view.container.querySelector<HTMLElement>(`[data-timeline-task="milestone:${id}"]`);
   try {
     const facts = row("m1")?.querySelector("[data-timeline-milestone-facts]");
-    expect(facts?.textContent).toBe("needs you and 1 more · No due day. No estimate.");
-    const link = view.getByRole("link", { name: "Open the question: Question q1" });
+    expect(facts?.textContent).toBe("waiting on you and 1 more · No due day. No estimate.");
+    const link = view.getByRole("link", { name: "Open the ask: Question q1" });
     expect(link.getAttribute("href")).toBe("/issues/CORE-9/asks/q1");
-    expect(link.textContent).toBe("needs you");
+    expect(link.textContent).toBe("waiting on you");
     expect(link.getAttribute("data-timeline-milestone-needs-you")).toBe("q1");
     expect(row("m2")?.querySelector("[data-timeline-milestone-needs-you]")).toBeNull();
     expect(row("m3")?.querySelector("[data-timeline-milestone-needs-you]")).toBeNull();
@@ -659,7 +659,7 @@ test("an opened milestone lists the questions it waits for, each opening the que
         (one) => one.textContent
       )
     ).toEqual(["Question q4 · not answered", "Question q3 · answered", "Question q5 · closed"]);
-    expect(list?.textContent).toStartWith("Questions:");
+    expect(list?.textContent).toStartWith("Asks:");
     expect(list?.textContent).toEndWith("and 2 more");
     expect(view.getByRole("link", { name: "Question q4" }).getAttribute("href")).toBe(
       "/issues/CORE-9/asks/q4"
@@ -823,9 +823,9 @@ test("an opened milestone counts the issues and questions it waits for and its m
   try {
     await openMilestone(view, user);
     const details = view.container.querySelector("[data-timeline-milestone-details]");
-    expect(details?.textContent).toContain("Waits for 2 issues not shown.");
+    expect(details?.textContent).toContain("Needs 2 issues not shown.");
     expect(details?.querySelector("[data-timeline-milestone-asks]")?.textContent).toBe(
-      "Questions:2 questions not shown"
+      "Asks:2 asks not shown"
     );
     expect(details?.querySelector("[data-timeline-milestone-members]")?.textContent).toBe(
       "Issues:3 issues not shown"

@@ -215,7 +215,7 @@ func (e *Engine) closeAsk(ctx context.Context, tx pgx.Tx, fact intake.DispatchAs
 	case closer == record.ClosedBySettlement:
 		return e.itemLeft(ctx, tx, *root, before, after, record.AnsweredByRetraction, "")
 	case closer == record.ClosedByTree:
-		return e.itemLeft(ctx, tx, *root, before, after, record.AnsweredByClosed, "a session of your tree")
+		return e.itemLeft(ctx, tx, *root, before, after, record.AnsweredByClosed, "an agent of your tree")
 	}
 	return e.itemLeft(ctx, tx, *root, before, after, record.AnsweredByClosed, "someone outside your tree")
 }

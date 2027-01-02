@@ -5,7 +5,7 @@ import (
 	"testing"
 )
 
-func TestSpecExtractTakesTheSummaryAndTheRequirements(t *testing.T) {
+func TestSpecExtractTakesTheSummaryAndTheStatements(t *testing.T) {
 	for _, c := range []struct {
 		name     string
 		markdown string
@@ -16,6 +16,16 @@ func TestSpecExtractTakesTheSummaryAndTheRequirements(t *testing.T) {
 			markdown: "# Title\n\n## Summary\n\nIt judges.\n\n## Problem\n\nPeople wait.\n\n" +
 				"## Requirements\n\n**R1.** It never denies.\n\n## Verification\n\nElsewhere.\n",
 			want: "## Summary\n\nIt judges.\n\n## Requirements\n\n**R1.** It never denies.",
+		},
+		{
+			name:     "the statements of a spec in today's outline",
+			markdown: "# Title\n\n## Summary\n\nIt judges.\n\n## Statements\n\n**R1.** It never denies.\n\n## Design\n\nLater.\n",
+			want:     "## Summary\n\nIt judges.\n\n## Statements\n\n**R1.** It never denies.",
+		},
+		{
+			name:     "a spec that holds both names keeps both, in the order of the outline",
+			markdown: "## Requirements\n\n**R1.** One.\n\n## Statements\n\n**R2.** Two.\n",
+			want:     "## Statements\n\n**R2.** Two.\n\n## Requirements\n\n**R1.** One.",
 		},
 		{
 			name:     "a deeper heading inside a section is more of that section",

@@ -265,7 +265,7 @@ const DASHBOARD_TILES = [
   "Statements met",
   "Checks passed",
   "Children done",
-  "Questions waiting on others",
+  "Asks waiting on others",
 ];
 
 const dashboardTilesOpen: LayoutState = {

@@ -18,14 +18,14 @@ interface BlockerChange {
 const ADD: BlockerChange = {
   member: "needs_add",
   changed: "added",
-  unchanged: "already blocked by",
+  unchanged: "already needed",
   unchangedDetail: "already_blocked_by",
 };
 
 const REMOVE: BlockerChange = {
   member: "needs_remove",
   changed: "removed",
-  unchanged: "not blocked by",
+  unchanged: "not needed",
   unchangedDetail: "not_blocked_by",
 };
 
@@ -39,7 +39,7 @@ function blockerCommand(change: BlockerChange) {
     const after = await client.updateIssue(issueKey, { ...keys, actor }).catch((error: unknown) => {
       if (error instanceof DispatchWriteLandedError) {
         throw new Error(
-          `${error.message} Without the answer's needs_change, this command cannot tell whether the links of ${issueKey} changed: a Dispatch older than dispatch ${command} ignores ${change.member} and changes no link. Read the issue's blocked-by links with ${commandLine("dispatch_read", { issue: issueKey })}.`,
+          `${error.message} Without the answer's needs_change, this command cannot tell whether the issues that ${issueKey} needs changed: a Dispatch older than dispatch ${command} ignores ${change.member} and changes nothing. Read the issues that it needs with ${commandLine("dispatch_read", { issue: issueKey })}.`,
           { cause: error }
         );
       }
@@ -50,7 +50,7 @@ function blockerCommand(change: BlockerChange) {
     const changed = moved[change.changed] ?? [];
     const unchanged = named.filter((key) => !changed.includes(key)).sort();
     const parts = [
-      `blocked by ${links.length === 0 ? "none" : links.join(", ")}`,
+      `needs ${links.length === 0 ? "none" : links.join(", ")}`,
       `${change.changed} ${changed.length === 0 ? "none" : changed.join(", ")}`,
       ...(unchanged.length === 0 ? [] : [`${change.unchanged} ${unchanged.join(", ")}`]),
     ];

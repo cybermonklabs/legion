@@ -7,8 +7,8 @@ var (
 	RunReportAbsent         = shared("run, launch binding, or report receipt missing", RunReportMissing)
 	RunReportDoesNotStand   = Condition{"launch is stale or the receipt state does not permit this write"}
 	RunReportPullUnproved   = Condition{"Dispatch lacks the required pull request observation or evidence establishing the repository ID"}
-	NoTaskIsReady           = Condition{"the session has no open launch that is ready"}
-	NewestLaunchTaken       = Condition{"the session's newest launch was taken from it"}
+	NoTaskIsReady           = Condition{"the agent has no open launch that is ready"}
+	NewestLaunchTaken       = Condition{"the agent's newest launch was taken from it"}
 	TaskNeedsFleetUnshared  = Condition{"task needs another issue's work before its deployment confirms compatible serving processes"}
 	WorkflowWaitAbsent      = shared("this issue does not hold the wait", WorkflowWaitMissing)
 	WorkflowWaitCallerWrong = Condition{"caller is not the issue's current proven architect"}

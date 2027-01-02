@@ -121,7 +121,7 @@ want_json() {
 document_listed() {
   local line listing=0
   while IFS= read -r line; do
-    if [[ "$line" == "Documents:" ]]; then
+    if [[ "$line" == "Artifacts:" ]]; then
       listing=1
       continue
     fi
@@ -178,8 +178,8 @@ pass 3 "$made_ref reads back one version whose markdown is empty"
 
 run 4 "dispatch read --issue $key" read --issue "$key"
 document_listed "- launch-notes (Launch notes, doc)" ||
-  fail 4 "the read lists the document under Documents:" "$(<"$work/out")"
-pass 4 "dispatch read --issue $key lists launch-notes under Documents:"
+  fail 4 "the read lists the document under Artifacts:" "$(<"$work/out")"
+pass 4 "dispatch read --issue $key lists launch-notes under Artifacts:"
 
 run 5 "dispatch doc-edit into the empty document" doc-edit --issue "$key" --artifact launch-notes \
   --ops-json '[{"op":"insert","after":"end","markdown":"The first line."}]'

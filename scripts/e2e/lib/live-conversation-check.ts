@@ -1406,7 +1406,7 @@ export async function checkPhase({
     (!baseline &&
       rejectPiAnswerLists &&
       (value.includes("Envoy Dispatch answers context") ||
-        value.includes("[Dispatch: what people wrote to this session in the last 72 hours,") ||
+        value.includes("[Dispatch: what people wrote to you in the last 72 hours,") ||
         value.includes(
           "[Dispatch: people's answers from the last 72 hours could not be read ("
         ))) ||

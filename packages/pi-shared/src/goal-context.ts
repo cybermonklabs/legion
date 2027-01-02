@@ -24,7 +24,7 @@ export type GoalContextInput = {
   readonly now: () => number;
   /**
    * Why the plans and tasks of the root's tree could not be read. Where it is set, `state` holds the
-   * root's goal alone, and the context names this reason where the plans, the unlinked requirements
+   * root's goal alone, and the context names this reason where the plans, the unlinked statements
    * and the open tasks would stand.
    */
   readonly tasksUnreadable?: string;
@@ -380,8 +380,8 @@ async function collect(input: GoalContextInput, now: number): Promise<GoalBoard>
 
 const omittedNames: Readonly<Record<OmittedPart, string>> = {
   tasks: "task lines",
-  headlines: "requirement headlines",
-  unlinked: "unlinked requirements",
+  headlines: "statement headlines",
+  unlinked: "unlinked statements",
 };
 
 function omission(part: OmittedPart, lines: readonly Line[], shown: number): string {
@@ -442,8 +442,8 @@ function render(root: string, read: GoalBoard) {
     `Spec: ${specLink}`,
     `Goal check: ${outcomeLink}`,
     unreadable === undefined
-      ? `${lines.headlines.length} requirements; ${lines.unlinked.length} unlinked; ${lines.tasks.length} open tasks`
-      : `${lines.headlines.length} requirements; the plans, unlinked requirements and open tasks could not be read`,
+      ? `${lines.headlines.length} statements; ${lines.unlinked.length} unlinked; ${lines.tasks.length} open tasks`
+      : `${lines.headlines.length} statements; the plans, unlinked statements and open tasks could not be read`,
   ];
   // An imported root that Dispatch selects no plan for runs no task at all, so it does not get the
   // default task's sentence: that would name work that does not run.
@@ -482,11 +482,11 @@ function render(root: string, read: GoalBoard) {
   const missing = `Could not be read: ${unreadable}`;
   const unlinked =
     unreadable === undefined
-      ? fitLines("Unlinked requirements", lines.unlinked, "unlinked", GOAL_CONTEXT_CAPS.unlinked)
+      ? fitLines("Unlinked statements", lines.unlinked, "unlinked", GOAL_CONTEXT_CAPS.unlinked)
       : {
           shown: 0,
           note: "",
-          text: clippedText("Unlinked requirements", missing, GOAL_CONTEXT_CAPS.unreadable, link),
+          text: clippedText("Unlinked statements", missing, GOAL_CONTEXT_CAPS.unreadable, link),
         };
   const room =
     GOAL_CONTEXT_LIMIT -
@@ -496,7 +496,7 @@ function render(root: string, read: GoalBoard) {
     characters(unlinked.text) -
     10;
   let headlines = fitLines(
-    "Requirement headlines",
+    "Statement headlines",
     lines.headlines,
     "headlines",
     Number.POSITIVE_INFINITY
@@ -526,7 +526,7 @@ function render(root: string, read: GoalBoard) {
     room
   ) {
     headlines = fitLines(
-      "Requirement headlines",
+      "Statement headlines",
       lines.headlines,
       "headlines",
       room - characters(tasks.text) - (tasks.note ? characters(tasks.note) + 2 : 0)

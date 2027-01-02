@@ -110,7 +110,7 @@ describe.skipIf(!dispatchStackEnabled)(
 
           const run = await blocker("add", x, [c]);
 
-          expectPrinted(run, `${x}: blocked by ${printed([a, b, c])}; added ${c}`);
+          expectPrinted(run, `${x}: needs ${printed([a, b, c])}; added ${c}`);
           expect(linksOf(`GET ${x}`, await read(x))).toEqual([a, b, c].sort());
         },
         ROW_GUARD_MS
@@ -125,7 +125,7 @@ describe.skipIf(!dispatchStackEnabled)(
 
           const run = await blocker("remove", y, [b]);
 
-          expectPrinted(run, `${y}: blocked by ${printed([a, c])}; removed ${b}`);
+          expectPrinted(run, `${y}: needs ${printed([a, c])}; removed ${b}`);
           expect(linksOf(`GET ${y}`, await read(y))).toEqual([a, c].sort());
         },
         ROW_GUARD_MS

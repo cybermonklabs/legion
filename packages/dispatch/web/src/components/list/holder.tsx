@@ -120,10 +120,12 @@ export function ClaimChip({
     const since = `Claimed by ${text.label(claim.actor)} · since ${new Date(claim.at).toLocaleString()}.`;
     const explains =
       "A claim marks who is implementing this issue, so two agents never take the same work.";
-    const lapsedNote = lapsed ? " That session is no longer running, so anyone may claim it." : "";
+    const lapsedNote = lapsed
+      ? " That agent is no longer running, so anyone may claim the issue."
+      : "";
     const unresponsiveNote = !unresponsive
       ? ""
-      : ` That session has missed its heartbeats without ending${
+      : ` That agent has missed its heartbeats without ending${
           heardAt === null ? "" : `, last seen ${new Date(heardAt).toLocaleString()}`
         }. ${
           takeableAt === null
@@ -135,7 +137,7 @@ export function ClaimChip({
     let uncheckedNote = "";
     if (unchecked) {
       uncheckedNote = registry.isError
-        ? ` Couldn't check whether that session is still running: ${
+        ? ` Couldn't check whether that agent is still running: ${
             registry.refilling ? AGENT_LIST_REFILLING : "Envoy listener unreachable."
           }`
         : " Running state unknown.";

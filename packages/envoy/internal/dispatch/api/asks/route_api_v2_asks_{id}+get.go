@@ -19,9 +19,9 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Read:  s.DeclaredRead("GET /api/v1/asks/{id}"),
 		Judge: &routing.JudgeAdmission{Queries: []url.Values{{}}},
 		Description: "Read one ask, as the lists of asks answer it, with the block position of its anchor. " + conversationkit.AskRowText +
-			" Its thread's claimant is the session holding its issue's claim and route its issue's route, whom a person's " +
-			"answer and replies also reach, and route_holder the session that route reaches now, live or one that has " +
-			"missed its heartbeats (route_status holder_unresponsive): the session itself or " +
+			" Its thread's claimant is the agent holding its issue's claim and route its issue's route, whom a person's " +
+			"answer and replies also reach, and route_holder the agent that route reaches now, live or one that has " +
+			"missed its heartbeats (route_status holder_unresponsive): the agent itself or " +
 			"the role's holder; each is null when absent, route_holder also when nobody holds the route or the caller " +
 			"may not see who does or the role's project, or when the Envoy listener did not answer, and all are null on a project document's ask. 404 ASK_NOT_FOUND for an id no ask has.",
 		Handler: func(w http.ResponseWriter, r *http.Request) {

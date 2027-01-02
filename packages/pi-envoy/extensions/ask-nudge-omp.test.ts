@@ -21,7 +21,7 @@ const extension =
 const DISPATCH_TOKEN = fixtureSecret("dsp");
 const SELF_CHECK = "Your run has just ended.";
 const REMINDER =
-  "You just said you are waiting on a human for something no open ask in Dispatch covers.";
+  "You just said you are waiting on a person for something no open ask in Dispatch covers.";
 const PROMPT = "Reply with one short sentence about the task.";
 
 const cleanup: Cleanup = [];

@@ -1,4 +1,5 @@
 import type { Agent, CommentDelivery, CommentWithTrees, MessageDelivery } from "@legion/contracts";
+import { deliveryCauseText } from "@legion/contracts/dispatch-api-constants";
 import type { BroadcastCreated } from "@legion/contracts/dispatch-api-v2";
 import { MAX_COMMENT_MENTIONS } from "@legion/contracts/dispatch-tools-constants";
 import { Button, innermostModal } from "@legion/design/ui";
@@ -94,7 +95,7 @@ function issueCommentDraft(
       return {
         body,
         parties: written,
-        refusal: "A selected session cannot be mentioned on an issue.",
+        refusal: "An agent you selected cannot be mentioned on an issue.",
       };
     }
     missing.push(mention);
@@ -143,13 +144,13 @@ function outcomeWords(outcome: Outcome): string {
     case "sent":
       return "Sent";
     case "stored":
-      return `Stored for later: the session ${queuedWait}`;
+      return `Stored for later: the agent ${queuedWait}`;
     case "on its way":
       return "On its way";
     case "failed":
       return `Failed: ${outcome.error}`;
     case "left out":
-      return `Left out: ${outcome.reason}`;
+      return `Left out: ${deliveryCauseText(outcome.reason)}`;
   }
 }
 

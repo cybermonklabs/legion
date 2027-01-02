@@ -159,7 +159,7 @@ test("an act made through a session names the session, and one through a token n
     scopes: ["person", "approve"],
   };
   expect(actorActText("ana@example.com", throughSession)).toBe(
-    "ana@example.com, acting through session 0123456789abcdef"
+    "ana@example.com, acting through agent 0123456789abcdef"
   );
   expect(actorActText("ana@example.com", { token_id: "token-1", token_name: "architect" })).toBe(
     "ana@example.com, acting through token architect"

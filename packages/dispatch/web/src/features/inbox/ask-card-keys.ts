@@ -127,7 +127,7 @@ export function useAskCardKeys(
       effect: "moves the reader",
       id: "hand-on",
       keys: "a",
-      label: "Hand this question to…",
+      label: "Hand this ask to…",
       run: () => actions()?.handOn?.(),
       when: () => actions()?.handOn !== undefined,
     },

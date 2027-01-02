@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  The messages of Dispatch's refusals give each thing the one word that its pages give it: "needs" for a link between issues, "statement" for a requirement of a spec or of the conversation, "accept" for a proposal, "priority level" for P0 to P3, "person", "agent" and "ask".
+  Each code, status and field is as it was. A program that reads a refusal by its message must read its code.
+time: 2027-01-01T20:00:00Z
+custom:
+  Issue: INFRA-10508

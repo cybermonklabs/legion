@@ -18,10 +18,11 @@ import { offWithError } from "@legion/envoy-client/envoy-config"
 import { hasErrnoCode, messageFor } from "@legion/envoy-client/errors"
 import {
   hasFinalCommandOutcome,
+  isSessionAnswersList,
   readSessionAnswers,
   recoverSessionAnswersSnapshot,
+  renderSessionAnswers,
   SESSION_ANSWERS_DEADLINE_MS,
-  SESSION_ANSWERS_MARKER,
   SESSION_ANSWERS_READ_TIMEOUT_MS,
   type SessionAnswersFilterable,
   type SessionAnswersSnapshot,
@@ -564,7 +565,7 @@ async function refreshedAnswers(
   const notice = outcome.notice ?? undefined
   const reason =
     outcome.reason ?? (text === undefined ? undefined : sessionAnswersReadLineFailure(text))
-  if (outcome.snapshot !== undefined || text?.startsWith(SESSION_ANSWERS_MARKER) !== true) {
+  if (outcome.snapshot !== undefined || text === undefined || !isSessionAnswersList(text)) {
     return { text, notice, snapshot: outcome.snapshot ?? undefined, reason }
   }
   const snapshot = recoverSessionAnswersSnapshot(text, {
@@ -573,7 +574,10 @@ async function refreshedAnswers(
     env: process.env,
     reason,
   })
-  if (snapshot !== undefined) return { text, notice, snapshot, reason }
+  if (snapshot !== undefined) {
+    const { text: list } = renderSessionAnswers(snapshot.items, snapshot.options)
+    return { text: list, notice, snapshot, reason }
+  }
   return {
     reason:
       "the refresher's list came from an earlier release and could not be checked against this session's takes",

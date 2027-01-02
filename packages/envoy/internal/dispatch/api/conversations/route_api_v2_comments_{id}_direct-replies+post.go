@@ -13,14 +13,14 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/comments/{id}/direct-replies", Caller: core.CallerRule{Kind: core.CallerBearerForAPI, Refusal: apicode.ReplyForbidden},
 		Sight: core.SightPathForAPI,
-		Description: "A session's answer to one attempt of a post of a direct conversation, the id a direct post's " +
-			"frame names in delivery.comment_id: actor, the answering session, attempt, the frame's delivery.attempt, " +
-			"and exactly one of body, an answer, and error, a report that the session could not take the delivery; " +
+		Description: "An agent's answer to one attempt of a post of a direct conversation, the id a direct post's " +
+			"frame names in delivery.comment_id: actor, the session of the agent that answers, attempt, the frame's delivery.attempt, " +
+			"and exactly one of body, an answer, and error, a report that the agent could not take the delivery; " +
 			"target, the attempt's, is optional, and reply_to_block, quote and occurrence quote the post as the " +
 			"comment reply route takes them. Answers 201 the stored reply, a post of the same conversation " +
 			"(direct_session_id), appending comment.answered; 200 the first reply, marked duplicate, to a repeat; and " +
 			"200 the attempt, marked failed, to an error. Once the attempt is answered, ?follow_up=true posts other " +
-			"text as the session's follow-up under its first reply. command_outcome is taken from the session that " +
+			"text as the agent's follow-up under its first reply. command_outcome is taken from the agent that " +
 			"took an accepted command post. The answer goes to the conversation alone: one that names mentions is 400 " +
 			"MENTION_INPUT and stores nothing. The route checks no project: a direct conversation holds " +
 			"none. 403 REPLY_FORBIDDEN to a session the attempt is not for, and to a caller with no agent credential; " +

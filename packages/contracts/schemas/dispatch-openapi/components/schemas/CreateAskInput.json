@@ -35,7 +35,7 @@
       ]
     },
     "comparison": {
-      "description": "The id of the comparison of this question: a UUID that the writer makes, sends with dry_run=true and then names again. With force it is the refusal that the writer was told of: the id, or its first eight hex digits. No value refuses the ask.",
+      "description": "The id of the comparison of this ask: a UUID that the writer makes, sends with dry_run=true and then names again. With force it is the refusal that the writer was told of: the id, or its first eight hex digits. No value refuses the ask.",
       "type": "string"
     },
     "force": {
@@ -72,7 +72,7 @@
       ]
     },
     "under": {
-      "description": "The dispatch:// address of the node of the issue's conversation tree the ask is written under: the issue itself, which writes it at the top of the tree, or an ask, a comment, a requirement or a check of the issue, a rejected requirement or check included.",
+      "description": "The dispatch:// address of the node of the issue's conversation tree the ask is written under: the issue itself, which writes it at the top of the tree, or an ask, a comment, a statement or a check of the issue, a rejected statement or check included.",
       "type": [
         "null",
         "string"

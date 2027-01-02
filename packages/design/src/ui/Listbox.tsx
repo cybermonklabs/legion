@@ -106,7 +106,7 @@ export function ListboxNote({
   );
 }
 
-export type ListboxMark = "check" | "box" | "plus";
+export type ListboxMark = "check" | "box" | "plus" | "none";
 
 export type ListboxOptionProps = Omit<
   ComponentPropsWithRef<"button">,
@@ -189,7 +189,7 @@ export function ListboxFoot({
   );
 }
 
-function markClass(mark: ListboxMark, selected: boolean): string {
+function markClass(mark: Exclude<ListboxMark, "none">, selected: boolean): string {
   if (mark !== "box") return "w-4 shrink-0 text-center text-accent";
   return `grid size-4 shrink-0 place-items-center rounded-xs border [&>svg]:-m-px ${
     selected ? "border-primary bg-primary text-on-primary" : "border-border-choice"
@@ -218,9 +218,11 @@ export function ListboxOption({
       role="option"
       type="button"
     >
-      <span {...palette} aria-hidden="true" className={markClass(mark, selected)}>
-        {mark === "plus" ? "+" : selected ? <Icon name="check" /> : ""}
-      </span>
+      {mark === "none" ? null : (
+        <span {...palette} aria-hidden="true" className={markClass(mark, selected)}>
+          {mark === "plus" ? "+" : selected ? <Icon name="check" /> : ""}
+        </span>
+      )}
       {children}
       {detail === undefined && shortcut === undefined ? null : (
         <span {...palette} className="ml-auto shrink-0 text-xs tabular-nums text-text-muted">

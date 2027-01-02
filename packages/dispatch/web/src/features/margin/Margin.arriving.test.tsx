@@ -255,7 +255,7 @@ test("the margin clears its aria-busy on a document that holds no drafts", async
     await marginArrives();
     expect({
       composes: screen.queryAllByRole("textbox", { name: "Comment" }).length,
-      empty: screen.queryByText("No comments, asks, or suggestions on this document.") !== null,
+      empty: screen.queryByText("No comments, asks, or suggestions on this artifact.") !== null,
     }).toEqual({ composes: 0, empty: true });
   } finally {
     page.restore();
@@ -268,7 +268,7 @@ test("the margin clears its aria-busy when the document's threads read fails", a
     expect(busy()).toBe("true");
     await page.refuse(issue.key, new ApiError(503, { code: "UNAVAILABLE", error: "down" }));
     await marginArrives();
-    expect(screen.queryByText("Could not load this document's comments.")).not.toBeNull();
+    expect(screen.queryByText("Could not load this artifact's comments.")).not.toBeNull();
   } finally {
     page.restore();
   }

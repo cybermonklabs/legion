@@ -617,7 +617,7 @@ test("a repair of a document outside the Proof schema sends the count its refusa
 
 test("a base read Dispatch refused ends the upload with its own message and posts nothing", async () => {
   const ambiguous =
-    '"notes.md" names 2 documents on this issue; use a slug: notes-md (notes.md), ' +
+    '"notes.md" names 2 artifacts on this issue; use a slug: notes-md (notes.md), ' +
     "notes-md-2 (notes.md)";
   const ownerArtifactText = spyOn(api, "ownerArtifactText").mockRejectedValue(
     new ApiError(400, { code: "ARTIFACT_REFERENCE_AMBIGUOUS", error: ambiguous })

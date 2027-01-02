@@ -409,7 +409,7 @@ test("Keep on one copy settles the other", async () => {
     await waitFor(() => expect(screen.queryAllByRole("button", { name: "Keep" })).toHaveLength(0));
     expect(keep).toHaveBeenCalledTimes(1);
     expect(keep.mock.calls[0]?.slice(0, 3)).toEqual([DOCUMENT_ID, "d-1", "sum-d-1"]);
-    expect(screen.getAllByText("Kept by alice")).toHaveLength(2);
+    expect(screen.getAllByText("Agreed by alice")).toHaveLength(2);
   } finally {
     view.unmount();
     keep.mockRestore();

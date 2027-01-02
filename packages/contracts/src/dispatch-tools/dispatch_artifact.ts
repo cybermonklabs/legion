@@ -53,7 +53,7 @@ export function dispatch_artifact() {
       `${OWNER_REFERENCE}`,
     arguments: (z) => ({
       issue: z.string().describe(ISSUE_REFERENCE).optional(),
-      project: z.string().describe("Project key for an unlinked document.").optional(),
+      project: z.string().describe("Project key for an artifact that no issue holds.").optional(),
       name: z.string().describe(`Artifact filename shown in Dispatch. ${WRITE_RECIPIENTS_RULE}`),
       path: z
         .string()

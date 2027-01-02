@@ -1,7 +1,7 @@
 {
   "properties": {
     "kind": {
-      "description": "Empty for no mark; silent while a reminder to the check-in's session has no later post of that session in the thread; not_reminded once a due time passed more than 10 minutes ago with no reminder; paused while the check-in is paused.",
+      "description": "Empty for no mark; silent while a reminder to the check-in's agent has no later post of that agent in the thread; not_reminded once a due time passed more than 10 minutes ago with no reminder; paused while the check-in is paused.",
       "enum": [
         "",
         "silent",

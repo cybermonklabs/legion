@@ -596,7 +596,7 @@ function ProjectFilterRow({ answers }: { readonly answers: (() => void)[] }) {
       trigger={{
         children: () => (
           <>
-            <button type="button">Blocked on you</button>
+            <button type="button">Asks waiting on you</button>
             <MultiSelect
               emptyMessage="No matching project."
               label="Project"

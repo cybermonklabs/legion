@@ -27,7 +27,7 @@ const (
 // paused, and Since is the time the mark counts from. Since is set exactly when Kind is silent or
 // not_reminded (checkins.MarkOf).
 type CheckInMark struct {
-	Kind  string     `json:"kind" enum:",silent,not_reminded,paused" description:"Empty for no mark; silent while a reminder to the check-in's session has no later post of that session in the thread; not_reminded once a due time passed more than 10 minutes ago with no reminder; paused while the check-in is paused."`
+	Kind  string     `json:"kind" enum:",silent,not_reminded,paused" description:"Empty for no mark; silent while a reminder to the check-in's agent has no later post of that agent in the thread; not_reminded once a due time passed more than 10 minutes ago with no reminder; paused while the check-in is paused."`
 	Since *time.Time `json:"since" description:"For silent, the recorded_at of the first reminder with no later post; for not_reminded, the due time that passed. Null for no mark and for paused."`
 }
 

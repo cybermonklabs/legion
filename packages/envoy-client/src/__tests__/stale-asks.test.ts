@@ -308,7 +308,7 @@ describe("the instructions follow each due ask's case", () => {
   test("the closing names the threshold's age and the session's own asks", () => {
     const prompt = promptOf([ask(1, 3)], { thresholdSeconds: 2 * HOUR_SECONDS });
     expect(prompt).toContain("named here again only after another 2h");
-    expect(prompt).toContain("only the asks this session authored");
+    expect(prompt).toContain("only the asks you authored");
   });
 });
 
@@ -479,7 +479,7 @@ describe("the cooldown", () => {
     expect(others).toBeGreaterThan(-1);
     expect(prompt.indexOf(askId(2))).toBeLessThan(others);
     expect(prompt.indexOf(askId(1))).toBeGreaterThan(others);
-    expect(prompt).toContain("Of the 2 open asks this session authored, 1 is at least 1d old");
+    expect(prompt).toContain("Of the 2 open asks you authored, 1 is at least 1d old");
     expect(result.nextLedger).toEqual({ prompted: { [askId(1)]: firstStamp, [askId(2)]: AS_OF } });
   });
 });

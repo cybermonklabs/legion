@@ -1,4 +1,5 @@
 import type { Artifact, ReferenceTarget, StepRecord } from "@legion/contracts";
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import { DisclosureButton } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import {
@@ -205,7 +206,7 @@ function Task({
       />
       {task.needs.length > 0 || !recordedNeeds ? (
         <Pointers
-          label="Needs"
+          label={DISPATCH_NAMES.needs}
           references={task.needs}
           targets={targets}
           testId="plan-task-needs"

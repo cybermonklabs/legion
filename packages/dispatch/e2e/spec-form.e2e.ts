@@ -582,7 +582,7 @@ test("spec-form --terms lists only what the person approved: the agent's later v
 });
 
 // SLOW(>=2s): four cold `bun` starts of the real `dispatch` command around the issue page and an answer written in it.
-test("the person's Approve on the Needs you card of the issue page shows Dispatch's refusal and picks Request changes with the findings", async ({
+test("the person's Approve on the Open asks card of the issue page shows Dispatch's refusal and picks Request changes with the findings", async ({
   page,
 }) => {
   test.setTimeout(120_000);
@@ -618,7 +618,7 @@ test("the person's Approve on the Needs you card of the issue page shows Dispatc
 });
 
 // SLOW(>=2s): four cold `bun` starts of the real `dispatch` command around the issue page and an answer written in it.
-test("the person's refused Approve on the Conversation tab's card keeps the focus in that card, and the Needs you card beside it shows the refusal too", async ({
+test("the person's refused Approve on the Conversation tab's card keeps the focus in that card, and the Open asks card beside it shows the refusal too", async ({
   page,
 }) => {
   test.setTimeout(120_000);
@@ -662,7 +662,7 @@ test("the person's refused Approve on the Conversation tab's card keeps the focu
 });
 
 // SLOW(>=2s): four cold `bun` starts of the real `dispatch` command around two issue pages and two answers written in them.
-test("the person's refused Approve in the issue page's header shows in the Needs you card of the same request, and a refusal in that card shows in the header", async ({
+test("the person's refused Approve in the issue page's header shows in the Open asks card of the same request, and a refusal in that card shows in the header", async ({
   page,
 }) => {
   test.setTimeout(120_000);

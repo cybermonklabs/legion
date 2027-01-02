@@ -311,7 +311,7 @@ func ValidateTaskPlanModels(tasks []PlanTask) error {
 	return nil
 }
 
-const singleTaskMergeRemedy = "Name a separate merge task for the work and make sure the next task depends on the work or the merge task."
+const singleTaskMergeRemedy = "Name a separate merge task for the work and make sure the next task needs the work or the merge task."
 
 // DuplicateTaskPullBindingReason identifies both tasks and the change that resolves their binding.
 func DuplicateTaskPullBindingReason(task, other, repository string, number int) string {

@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  In the menu Version of a document, "All versions" starts at the left edge, and the arrow keys reach it. On a phone, the menu of a document says which version "Download" gives. "No priority level" wraps on a narrow screen with large letters, where it pushed the page wider than the screen. The count on a card of the Board says "1 open ask", not "1 open asks".
+time: 2027-01-01T20:30:00Z
+custom:
+  Issue: INFRA-10508

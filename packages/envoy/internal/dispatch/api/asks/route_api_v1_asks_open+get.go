@@ -14,7 +14,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	Pattern:     "/api/v1/asks/open",
 	Caller:      routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:       routing.SightOpenOnly,
-	Description: "Open asks in one scope, with counts: ?author_session= for one session's own, or ?project= for every open ask on a project's issues and documents; exactly one is required.",
+	Description: "Open asks in one scope, with counts: ?author_session= for one agent's own, or ?project= for every open ask on a project's issues and documents; exactly one is required.",
 	Handler:     askRoute((*askroutes.Routes).ListOpen),
 	Successor:   core.SuccessorIs(http.MethodGet, "/asks?state=open"),
 	Read:        routing.Read{Writes: routing.ReadWritesNothing, AsOf: routing.AsOfAnswers, AtACut: "At a cut the route lists the asks that were open at the cut. The answer's as_of is the cut, and each age_seconds counts from the cut."},

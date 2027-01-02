@@ -1,3 +1,4 @@
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import { COMPOSER_WORDS, DISCARD_DRAFT_LABEL, OFFER_LABELS } from "../conversation/composer-words";
 import { MODE_LABELS, TITLES_JOINER } from "../conversation/delivery";
 import { ADDRESS_WORDS, DELIVERY_COMMANDS } from "../conversation/send-words";
@@ -70,7 +71,7 @@ export const COMPOSER_ANSWER_WORDS = freeze({
     "This comment changed since you wrote your edit, so the field shows it as it reads now and your edit is kept here:",
   commands: DELIVERY_COMMANDS,
   deleted_reply: {
-    ask: "The question this reply answers was deleted and takes no reply, so press Write on the issue instead to send it on the issue.",
+    ask: "The ask this reply answers was deleted and takes no reply, so press Write on the issue instead to send it on the issue.",
     comment:
       "The comment this reply answers was deleted and takes no reply, so press Write on the issue instead to send it on the issue.",
     message:
@@ -107,8 +108,8 @@ export const COMPOSER_ANSWER_WORDS = freeze({
     gone: {
       ask: {
         deleted:
-          "This message was written as a reply to a question that was deleted and takes no reply, so discard it to write here.",
-        gone: "This message was written as a reply to a question that is no longer listed, so discard it to write here.",
+          "This message was written as a reply to an ask that was deleted and takes no reply, so discard it to write here.",
+        gone: "This message was written as a reply to an ask that is no longer listed, so discard it to write here.",
       },
       comment: {
         deleted:
@@ -137,12 +138,12 @@ export const COMPOSER_ANSWER_WORDS = freeze({
           " that your reply answered is no longer listed, so your reply is kept here to use in this field once it is empty:",
       },
     },
-    before: { ask: "The question by ", comment: "The comment by ", message: "The message by " },
+    before: { ask: "The ask by ", comment: "The comment by ", message: "The message by " },
   },
   kept_reply: {
     ask: {
-      after: " is kept: press Reply on that question to go on with it.",
-      before: "Your reply to the question by ",
+      after: " is kept: press Reply on that ask to go on with it.",
+      before: "Your reply to the ask by ",
     },
     comment: {
       after: " is kept: press Reply on that comment to go on with it.",
@@ -163,7 +164,7 @@ export const COMPOSER_ANSWER_WORDS = freeze({
       "A decision cannot stand in a comment, so your words are kept to take it out and send again.",
     INVALID_INPUT:
       "Dispatch could not take this as it is written, so your words are kept to change and send again.",
-    ISSUE_CLOSED: "This issue is closed and takes no question, so your words are kept.",
+    ISSUE_CLOSED: "This issue is closed and takes no ask, so your words are kept.",
     KEY_REUSED:
       "Dispatch had already taken other words under this send's key, so this was not sent and your words are kept.",
     POST_DELETED:
@@ -219,23 +220,23 @@ export const COMPOSER_ANSWER_WORDS = freeze({
 export const BOX_PICKER_NAMES = freeze({
   kinds: {
     agent: "Agent",
-    ask: "Question",
-    "ask-part": "Question part",
+    ask: "Ask",
+    "ask-part": "Ask part",
     check: "Check",
     comment: "Comment",
     "comment-block": "Comment part",
     component: "Component",
-    document: "Document",
+    document: "Artifact",
     "document-block": "Document part",
     issue: "Issue",
     message: "Message",
     "message-block": "Message part",
     person: "Person",
-    requirement: "Requirement",
+    requirement: DISPATCH_NAMES.statement,
     role: "Role",
   },
   label: "References",
-  parts: { blocks: "Parts", documents: "Documents" },
+  parts: { blocks: "Parts", documents: "Artifacts" },
 } as const);
 
 export const BOX_PICKER_LINES = freeze({
@@ -246,7 +247,7 @@ export const BOX_PICKER_LINES = freeze({
   },
   empty: "Nothing matches what you typed.",
   instruction: "Type to search.",
-  parts_none: { blocks: "This holds no parts.", documents: "This agent holds no documents." },
+  parts_none: { blocks: "This holds no parts.", documents: "This agent holds no artifacts." },
   stopped_role: "not running, so not told",
   stopped_role_kept: "not running: a mention waits an hour for it",
 } as const);

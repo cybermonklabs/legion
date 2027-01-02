@@ -212,7 +212,7 @@ func treeSequences() []sequence {
 				{NewReport(200, testerPass()), reviewerWaits(testingCycled,
 					"the tester completed testing, while these Dispatch children of LEG-7 were open: LEG-8 (todo), LEG-9 (backlog)", "LEG-8", "LEG-9"),
 					[]Effect{awaitReviewer, reviewerWaitNotice(awaitingWords("reviewing", "the tester completed testing", "LEG-8 (todo), LEG-9 (backlog)",
-						" LEG-9 is blocked_by LEG-1, which stands above it on its own Dispatch parent chain, so neither can start until a person takes that link off.",
+						" LEG-9 needs LEG-1, which stands above it on its own Dispatch parent chain, so neither can start until a person takes that link off.",
 						backAsTesting)), testerEnd(3, 1, ResultPassed, 0)}},
 			},
 		},

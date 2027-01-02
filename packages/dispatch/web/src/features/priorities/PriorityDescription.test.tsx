@@ -572,7 +572,7 @@ test("the titles the priorities read answers stand in the drawn text and in the 
     expect(titles).toEqual([
       "dispatch://CORE-2 | CORE-2, In progress, Fix the thing |  CORE-2",
       "dispatch://CORE-2 | CORE-2, In progress, Fix the thing |  CORE-2",
-      "dispatch://CORE-1/ask/ask-1 | null | CORE-1 · question by alice",
+      "dispatch://CORE-1/ask/ask-1 | null | CORE-1 · ask by alice",
       "dispatch://CORE-1/artifact/design | null | design.md",
     ]);
 

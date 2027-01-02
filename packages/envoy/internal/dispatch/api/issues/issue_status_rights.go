@@ -2,7 +2,7 @@ package issues
 
 const ChildStatusRightsText = "In projects the parent-status rule lists, a status change on a Legion child needs " +
 	"a person, its proven project controller, or its proven managing architect for a permitted move. " +
-	"In every project, the only agent session that can move a Legion child to testing or needs_review is the child's own proven architect; " +
+	"In every project, the only agent that can move a Legion child to testing or needs_review is the child's own proven architect; " +
 	"in a listed project it can make that move from an active status when the parent does not change. " +
 	"A person, the proven project controller and the project's daemon keep their rights to these moves. " +
 	"The managing architect can move an unstarted and unpaused child from triage to todo. " +

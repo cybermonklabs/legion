@@ -71,15 +71,15 @@ function ProjectDocument({ route }: { readonly route: ProjectDocumentRoute }): R
   const comparison = useComparison(artifact.data, version, shownToolbar?.versions);
   useDocumentTitle(
     artifact.data === undefined
-      ? "Document · Dispatch"
+      ? "Artifact · Dispatch"
       : `${artifact.data.name} · ${project} · Dispatch`
   );
 
   if (artifact.isPending || artifact.isError) {
     const missing = (
       <ArtifactNotFound
-        label="Document not found"
-        linkText={`Back to ${project} documents`}
+        label="Artifact not found"
+        linkText={`Back to ${project} artifacts`}
         to={buildProjectPath({ kind: "documents", project })}
       >
         <KeptEditsNotFound owner={{ project }} slug={slug} />
@@ -95,8 +95,8 @@ function ProjectDocument({ route }: { readonly route: ProjectDocumentRoute }): R
     if (artifact.error instanceof ApiError && artifact.error.status === 404) return missing;
     return (
       <ArtifactQueryStates
-        errorMessage="Could not load this document."
-        loadingLabel="Loading document…"
+        errorMessage="Could not load this artifact."
+        loadingLabel="Loading artifact…"
         query={artifact}
       />
     );

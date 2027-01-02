@@ -141,7 +141,7 @@ async function passStandsOf(key: string, blockID: string): Promise<string> {
   const pass = (await checkOf(key, blockID)).pass_stands;
   const from = [
     ...(pass.roles ?? []),
-    ...(pass.no_role === true ? ["a session with no role of the issue"] : []),
+    ...(pass.no_role === true ? ["an agent with no role of the issue"] : []),
   ];
   return from.length === 0 ? pass.answer : `${pass.answer} (${from.join(", ")})`;
 }

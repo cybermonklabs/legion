@@ -48,7 +48,7 @@ func issuePartRefusals() []apicode.Refusal {
 // changes of the issue's check-in.
 type CheckInInput struct {
 	ThreadID      *string `json:"thread_id,omitempty" description:"A comment of the issue: the check-in takes the thread that holds it. Required to turn a check-in on; a comment of another thread moves the check-in there."`
-	SessionID     *string `json:"session_id,omitempty" description:"The agent session that gets the prompt. Required to turn a check-in on; a change moves the check-in to another session."`
+	SessionID     *string `json:"session_id,omitempty" description:"The session id of the agent that gets the prompt. Required to turn a check-in on; a change moves the check-in to another agent."`
 	Prompt        *string `json:"prompt,omitempty" minLength:"1" maxLength:"4000" description:"The prompt, 1 to 4000 characters: an empty one is 400 INVALID_INPUT, a longer one 400 CAP_EXCEEDED. A check-in turned on without one takes the default prompt."`
 	IntervalHours *int    `json:"interval_hours,omitempty" enum:"1,2,4,12,24" description:"Hours between reminders: 1, 2, 4, 12 or 24. A check-in turned on without one comes every 2 hours."`
 	State         *string `json:"state,omitempty" enum:"active,paused" description:"active or paused. A resume starts a new interval from now."`
@@ -65,7 +65,7 @@ const checkInPatchText = " check_in writes a part of the issue and goes alone in
 	"the issue as this route answers it, without advice, and " + CheckInMemberText + ". A caller who may not read " +
 	"the issue is 404 ISSUE_NOT_FOUND whatever the body holds, and a credential bound to other projects 403 PROJECT_SCOPE. " +
 	"check_in, with a person's credential (else 403 OAUTH_SCOPE_REQUIRED naming person), turns on, changes, moves, " +
-	"pauses or resumes the issue's check-in: the named agent session is due the prompt every interval_hours in one " +
+	"pauses or resumes the issue's check-in: the named agent is due the prompt every interval_hours in one " +
 	"comment thread of the issue, and an issue has one check-in that is not removed. thread_id names a comment of " +
 	"the issue, and the check-in takes the thread that holds it. With no check-in, check_in names thread_id and " +
 	"session_id and the write turns one on: the caller becomes its owner and takes part in the thread, where a post " +

@@ -74,7 +74,7 @@ type NodeOperation struct {
 	Text       string            `json:"text,omitempty"`
 	Under      string            `json:"under,omitempty" description:"In a create, op:N names the node that op N of the same write made, N counting from 1."`
 	After      string            `json:"after,omitempty"`
-	Serves     []string          `json:"serves,omitempty" description:"In a create, op:N names the requirement that op N of the same write made, N counting from 1."`
+	Serves     []string          `json:"serves,omitempty" description:"In a create, op:N names the statement that op N of the same write made, N counting from 1."`
 	InformedBy []string          `json:"informed_by,omitempty"`
 	Fields     map[string]string `json:"fields,omitempty"`
 	Revision   string            `json:"revision,omitempty"`
@@ -140,7 +140,7 @@ func Apply(ctx context.Context, tx pgx.Tx, writer model.Actor, issue string, ops
 		return nil, fmt.Errorf("lock the issue %s: %w", issue, err)
 	}
 	if !open {
-		return nil, refuse(apicode.IssueClosed, "issue %s is closed, and a closed issue takes no change to its requirements and checks", issue)
+		return nil, refuse(apicode.IssueClosed, "issue %s is closed, and a closed issue takes no change to its statements and checks", issue)
 	}
 	if err := tx.QueryRow(ctx, `select now()`).Scan(&b.at); err != nil {
 		return nil, fmt.Errorf("read the time of the write: %w", err)
@@ -211,7 +211,7 @@ func (b *batch) apply(ctx context.Context, op NodeOperation) (nodeKey, error) {
 			return post, b.movePost(ctx, op, post)
 		}
 		return nodeKey{}, refuse(apicode.NodeOperationInput,
-			"node %q is no address of a requirement or a check, dispatch://requirement/<uuid> or dispatch://check/<uuid>, "+
+			"node %q is no address of a statement or a check, dispatch://requirement/<uuid> or dispatch://check/<uuid>, "+
 				"nor of a supersession, dispatch://supersession/<uuid>, "+
 				"nor, for a move, of an ask or a comment of %[2]s, dispatch://%[2]s/ask/<uuid> or dispatch://%[2]s/comment/<uuid>",
 			op.Node, b.issue)
@@ -261,15 +261,15 @@ func refuseHeldState(op NodeOperation, key nodeKey, held graphstore.Conversation
 	address := Address(key.kind, key.id)
 	switch {
 	case op.Op == OpRestore && held.State != graphstore.StateGone:
-		return refuse(apicode.NodeNotGone, "the %s %s is %s, and only a gone node is restored", key.kind, address, held.State)
+		return refuse(apicode.NodeNotGone, "the %s %s is %s, and only a gone node is restored", graphstore.KindWord(key.kind), address, graphstore.StateWord(held.State))
 	case op.Op == OpRestore:
 		return nil
 	case held.State == graphstore.StateGone:
-		return refuse(apicode.NodeGone, "the %s %s is gone: restore it first", key.kind, address)
+		return refuse(apicode.NodeGone, "the %s %s is gone: restore it first", graphstore.KindWord(key.kind), address)
 	case op.Op == OpSettle && held.State != graphstore.StateProposed:
-		return refuse(apicode.NodeNotProposed, "the %s %s is %s, and only a proposed node is settled", key.kind, address, held.State)
+		return refuse(apicode.NodeNotProposed, "the %s %s is %s, and only a proposed node is accepted", graphstore.KindWord(key.kind), address, graphstore.StateWord(held.State))
 	case op.Op == OpUnsettle && held.State != graphstore.StateSettled:
-		return refuse(apicode.NodeNotSettled, "the %s %s is %s, and only a settled node is unsettled", key.kind, address, held.State)
+		return refuse(apicode.NodeNotSettled, "the %s %s is %s, and only an accepted node is made a proposal again", graphstore.KindWord(key.kind), address, graphstore.StateWord(held.State))
 	}
 	return nil
 }
@@ -302,7 +302,7 @@ func (b *batch) revisionBeforeTheWrite(ctx context.Context, key nodeKey) (string
 }
 
 func (b *batch) lock(ctx context.Context, key nodeKey) (graphstore.ConversationHeld, error) {
-	missing := refuse(apicode.NotFound, "no %s %s on issue %s", key.kind, Address(key.kind, key.id), b.issue)
+	missing := refuse(apicode.NotFound, "no %s %s on issue %s", graphstore.KindWord(key.kind), Address(key.kind, key.id), b.issue)
 	if held, found, err := graphstore.ReadConversationNode(ctx, b.tx, key.kind, key.id); err != nil {
 		return graphstore.ConversationHeld{}, err
 	} else if !found || held.Issue != b.issue {
@@ -596,7 +596,7 @@ func (b *batch) stateNode(ctx context.Context, key nodeKey, state string) (graph
 		return graphstore.Node{}, err
 	}
 	if !found {
-		return graphstore.Node{}, refuse(apicode.NotFound, "no %s %s", key.kind, Address(key.kind, key.id))
+		return graphstore.Node{}, refuse(apicode.NotFound, "no %s %s", graphstore.KindWord(key.kind), Address(key.kind, key.id))
 	}
 	node.State, node.Restates, node.KeepsCause, node.Changed = state, false, true, true
 	node.MadeBy, node.MadeAt, node.SourceEvent = b.writer, b.at, graphstore.NoEvent

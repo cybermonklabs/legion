@@ -76,7 +76,7 @@ export function artifactNameExistsProblem(
   if (newest === undefined) {
     return `${owner} already holds ${held.name} (slug ${held.slug}, kind ${held.kind}), which has no version yet and which ${actorText(held.created_by)} created. ${rule}`;
   }
-  const authors = (newest.authors ?? []).map(actorText);
+  const authors = (newest.authors ?? []).map((actor) => actorText(actor));
   const wroteIt = authors.length === 0 ? actorText(held.created_by) : authors.join(" and ");
   return `${owner} already holds ${held.name} (slug ${held.slug}, kind ${held.kind}) at version ${newest.number}, which ${wroteIt} wrote. ${rule}`;
 }

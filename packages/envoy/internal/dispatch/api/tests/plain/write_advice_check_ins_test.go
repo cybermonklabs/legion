@@ -19,7 +19,7 @@ import (
 func TestCheckInReminderRestartsWriteAdvice(t *testing.T) {
 	t.Parallel()
 	const session, other = apitest.AnswersSession, apitest.AnswersOther
-	const stopAdvice = "Stop posting here until a human replies or your next check-in reminder comes. Then post what you held back."
+	const stopAdvice = "Stop posting here until a person replies or your next check-in reminder comes. Then post what you held back."
 	start := time.Date(2026, 12, 30, 9, 0, 0, 0, time.UTC)
 	clock := clocktest.New(start)
 	f := testserver.NewAnswersFixtureWith(t, clock, nil)

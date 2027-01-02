@@ -316,10 +316,10 @@ func TestTheResumeTaskNamesEveryItemStillWithThePerson(t *testing.T) {
 		},
 		{
 			name:    "a question nobody will answer any more",
-			waiting: record.Awaiting{Ask: "ask-q", AnsweredAt: &answered, AnsweredBy: record.AnsweredByClosed, AnsweredDetail: "a session of your tree"},
+			waiting: record.Awaiting{Ask: "ask-q", AnsweredAt: &answered, AnsweredBy: record.AnsweredByClosed, AnsweredDetail: "an agent of your tree"},
 			step:    record.DesignStepSpec,
 			gate:    nil,
-			want:    []string{"was closed by a session of your tree", "if you still need the decision, ask again"},
+			want:    []string{"was closed by an agent of your tree", "if you still need the decision, ask again"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

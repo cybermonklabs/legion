@@ -154,9 +154,9 @@ func TestTwoBuildsKeepADependencyBothWays(t *testing.T) {
 			output                 []string
 		}{
 			{"add_missing", "add", absent, []string{target, removable, absent}, []string{"added " + absent}},
-			{"add_existing", "add", removable, seed, []string{"added none", "already blocked by " + removable}},
+			{"add_existing", "add", removable, seed, []string{"added none", "already needed " + removable}},
 			{"remove_existing", "remove", removable, want, []string{"removed " + removable}},
-			{"remove_missing", "remove", absent, seed, []string{"removed none", "not blocked by " + absent}},
+			{"remove_missing", "remove", absent, seed, []string{"removed none", "not needed " + absent}},
 		} {
 			t.Run(row.name, func(t *testing.T) {
 				reset(t)
@@ -166,7 +166,7 @@ func TestTwoBuildsKeepADependencyBothWays(t *testing.T) {
 					if run.code != 0 {
 						t.Errorf("%s against a server supporting link merges, want exit 0:\n%s", cli.name, run)
 					}
-					for _, text := range append([]string{"blocked by " + strings.Join(row.want, ", ")}, row.output...) {
+					for _, text := range append([]string{"needs " + strings.Join(row.want, ", ")}, row.output...) {
 						if !strings.Contains(run.stdout, text) {
 							t.Errorf("supported blocker %s does not print %q:\n%s", row.command, text, run)
 						}
@@ -174,7 +174,7 @@ func TestTwoBuildsKeepADependencyBothWays(t *testing.T) {
 					requireLinks(t, row.want)
 					return
 				}
-				if run.code != 1 || strings.Contains(run.stdout, issue+": blocked by ") {
+				if run.code != 1 || strings.Contains(run.stdout, issue+": needs ") {
 					t.Errorf("%s against the %s, want exit 1 and no success line:\n%s", cli.name, builds.previousName(), run)
 				}
 				for _, text := range []string{

@@ -236,7 +236,7 @@ for (const width of WIDTHS) {
         .toBe(true);
       if (!answer.out()) {
         await expect(heldLine).toHaveText(
-          "Not sent: the question was edited just as you pressed. Press again to send."
+          "Not sent: the ask was edited just as you pressed. Press again to send."
         );
         await expect
           .poll(

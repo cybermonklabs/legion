@@ -13,7 +13,7 @@ import (
 // body names a role.
 const NamedRoleRefusalLog = "dispatch: refused a result write that named its role"
 
-const namedRoleRefusalText = "role is not an input of a result. Dispatch records the role that the session holds on the issue. " +
+const namedRoleRefusalText = "role is not an input of a result. Dispatch records the role that the agent holds on the issue. " +
 	"An old dispatch command always sends a role. Ask the person who started this session to start it again on " +
 	"pi-envoy 21.110.0 or claude-envoy 6.113.0 or later. Then record the result again without --role."
 

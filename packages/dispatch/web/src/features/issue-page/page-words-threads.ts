@@ -1,3 +1,4 @@
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import { MESSAGE_WORDS } from "../issue-threads/message-words";
 import { freeze } from "./page-structure";
 import type { PartWords } from "./page-words-parts";
@@ -7,13 +8,13 @@ export const THREADS_WORDS = freeze({
     agents: "Agents",
     all: "All",
     mine: "Mine",
-    waiting: "Waiting on me",
+    waiting: DISPATCH_NAMES.waiting_on_you,
   },
   new_thread: MESSAGE_WORDS.new_thread,
   back_to_list: "Back to the list",
   close_record: "Close the thread and return to the list",
   kinds: {
-    ask: "Question",
+    ask: "Ask",
     check_in: "Check-in",
     comment: MESSAGE_WORDS.comment,
     text: "Comment on text",
@@ -44,7 +45,7 @@ export default {
     EMPTY_STATE_LINES: {
       threads: "This issue has no threads yet.",
       threads_mine: "No thread of this issue holds anything you wrote.",
-      threads_waiting: "No thread waits on you.",
+      threads_waiting: "No unread reply is waiting on you.",
       threads_agents: "No thread of this issue is between agents alone.",
       threads_none_open: "Open a thread from the list, or start one with New thread.",
     },

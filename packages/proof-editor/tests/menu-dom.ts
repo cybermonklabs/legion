@@ -9,7 +9,7 @@ export const INSERT_ITEMS = [
   "Image",
   "Bullet list",
   "Numbered list",
-  "Task list",
+  "Checklist",
   "Heading 1",
   "Heading 2",
   "Heading 3",

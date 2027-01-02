@@ -109,7 +109,7 @@ test("renders every pending credential request, linking a secret row to its brok
   });
   expect(machine).toHaveAttribute("href", "/credentials/machine");
   expect(machine.getAttribute("target")).toBeNull();
-  expect(screen.getAllByText("No session named.")).toHaveLength(2);
+  expect(screen.getAllByText("No agent named.")).toHaveLength(2);
 });
 
 test("shows a separate reason beside each secret request for the same name", async () => {
@@ -187,7 +187,7 @@ test("a pending Dispatch sign-in's row names it, the scopes it asks for and its 
   expect(screen.queryByText("Machine login")).toBeNull();
   expect(screen.getByText("the release tool")).toBeDefined();
   expect(screen.getAllByText("It gives no reason.")).toHaveLength(2);
-  expect(screen.queryByText("No session named.")).toBeNull();
+  expect(screen.queryByText("No agent named.")).toBeNull();
 });
 
 test("a secret row with no usable approve_url renders its summary with no link", () => {
@@ -264,7 +264,7 @@ test("an expired row of either kind is marked, says when its deadline passed, li
     expect(within(row).getByText(/^Its deadline passed/).textContent).toBe(
       `Its deadline passed ${time?.textContent}`
     );
-    expect(within(row).getByText("No session named.")).toBeDefined();
+    expect(within(row).getByText("No agent named.")).toBeDefined();
   }
 });
 

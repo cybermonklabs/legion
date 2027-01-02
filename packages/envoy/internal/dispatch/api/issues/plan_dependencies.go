@@ -64,11 +64,11 @@ func (s *Server) queueRemovedPlanTaskNotices(ctx context.Context, tx pgx.Tx, led
 			}) {
 				continue
 			}
-			dependency := "a task it depends on"
+			dependency := "a task it needs"
 			if dependencyVisible {
 				dependency = need.Reference
 			}
-			body := fmt.Sprintf("dispatch://role/%s The selected plan removed %s. %s still waits for that task's result.", role, dependency, subject)
+			body := fmt.Sprintf("dispatch://role/%s The selected plan removed %s. %s still needs that task's result.", role, dependency, subject)
 			created, err := s.queuePlanTaskNotice(ctx, tx, ledger, recipient.NoticeIssue, actor, body, conversationkit.MentionForTarget("role:"+role, "steer"))
 			if err != nil {
 				return nil, err

@@ -57,7 +57,7 @@ test("live: bob's ask updates alice's Inbox and project badges without reload", 
   const alice = await asUser(browser, "alice");
   const inboxPage = await alice.newPage();
   await inboxPage.goto("/");
-  await expect(inboxPage.getByText("Nothing needs you")).toBeVisible();
+  await expect(inboxPage.getByText("Nothing is waiting on you")).toBeVisible();
 
   const issuePage = await alice.newPage();
   await issuePage.clock.install();
@@ -334,7 +334,7 @@ test("live: the stream recovers after the connection drops", async ({ browser },
     (socket) => new URL(socket.url()).pathname === "/ws/live"
   );
   await page.goto("/");
-  await expect(page.getByText("Nothing needs you")).toBeVisible();
+  await expect(page.getByText("Nothing is waiting on you")).toBeVisible();
   const socket = await socketOpened;
   await expect(page.getByText("Reconnecting")).toHaveCount(0);
 

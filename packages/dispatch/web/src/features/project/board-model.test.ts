@@ -242,7 +242,7 @@ test("groupIssuesByLane splits by priority (P0-P3, then no priority), each lane 
 });
 
 test("laneLabel, laneKey and laneFromKey round-trip every priority lane", () => {
-  expect(priorityLanes.map(laneLabel)).toEqual(["P0", "P1", "P2", "P3", "No priority"]);
+  expect(priorityLanes.map(laneLabel)).toEqual(["P0", "P1", "P2", "P3", "No priority level"]);
   for (const lane of priorityLanes) {
     expect(laneFromKey(laneKey(lane))).toBe(lane);
   }
@@ -369,14 +369,14 @@ test("dragging an inherited P0 card to the P2 lane gives it its own P2", () => {
   ).toMatchObject({ priority: 2, resolved_priority: 2, priority_from: null });
 });
 
-test("dragging an inherited P0 card to No priority moves nothing", () => {
+test("dragging an inherited P0 card to No priority level moves nothing", () => {
   expect(
     moveIssueToLane(priorityBoard, "ACME-2", "todo", null, 0),
-    "board drag to No priority, same status"
+    "board drag to No priority level, same status"
   ).toBeUndefined();
   expect(
     moveIssueToLane(priorityBoard, "ACME-2", "in_progress", null, 0),
-    "board drag to No priority, another status"
+    "board drag to No priority level, another status"
   ).toBeUndefined();
 });
 
@@ -387,24 +387,32 @@ function todoCellKeys(issues: readonly IssueSummary[], lane: number | null): str
     ?.issues.map(({ key }) => key);
 }
 
-test("dragging an own P2 root to No priority moves it at once", () => {
+test("dragging an own P2 root to No priority level moves it at once", () => {
   const moved = moveIssueToLane(priorityBoard, "ACME-3", "todo", null, 0);
-  expect(moved?.input, "board drag to No priority PATCH").toEqual({ priority: null, rank: {} });
+  expect(moved?.input, "board drag to No priority level PATCH").toEqual({
+    priority: null,
+    rank: {},
+  });
   expect(
     moved?.issues.find(({ key }) => key === "ACME-3"),
     "board's optimistic root with no priority"
   ).toMatchObject({ priority: null, priority_from: null, resolved_priority: null });
-  expect(todoCellKeys(moved?.issues ?? [], null), "board No priority lane").toEqual(["ACME-3"]);
+  expect(todoCellKeys(moved?.issues ?? [], null), "board No priority level lane").toEqual([
+    "ACME-3",
+  ]);
   expect(todoCellKeys(moved?.issues ?? [], 2), "board P2 lane").toEqual([]);
 });
 
-test("dragging an own P2 child to No priority keeps its level until Dispatch answers", () => {
+test("dragging an own P2 child to No priority level keeps its level until Dispatch answers", () => {
   const board = [
     ...priorityBoard,
     issue({ key: "ACME-4", parent: "ACME-1", priority: 2, rank: "d" }),
   ];
   const moved = moveIssueToLane(board, "ACME-4", "todo", null, 0);
-  expect(moved?.input, "board drag to No priority PATCH").toEqual({ priority: null, rank: {} });
+  expect(moved?.input, "board drag to No priority level PATCH").toEqual({
+    priority: null,
+    rank: {},
+  });
   expect(
     moved?.issues.find(({ key }) => key === "ACME-4"),
     "board's optimistic child, waiting on what it inherits"

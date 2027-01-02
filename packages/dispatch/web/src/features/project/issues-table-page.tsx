@@ -1,3 +1,4 @@
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 import type { Column, Table } from "@tanstack/react-table";
 import {
   type ReactNode,
@@ -363,7 +364,7 @@ export function IssueTableToolbar({
           fields: () => [
             ...(selection === undefined ? [] : [selection]),
             ...columned,
-            flagField("needs-you", "Needs you", flags.needsYou, flags.setNeedsYou),
+            flagField("needs-you", DISPATCH_NAMES.open_asks, flags.needsYou, flags.setNeedsYou),
             flagField("unread", "Unread", flags.unread, flags.setUnread),
             flagField("unclaimed", "Unclaimed", unclaimed, setUnclaimed),
           ],

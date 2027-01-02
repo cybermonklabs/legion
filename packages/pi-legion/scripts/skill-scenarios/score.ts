@@ -598,11 +598,13 @@ export const OUTLINE = [
   "Summary",
   "Problem",
   "Goals and non-goals",
-  "Requirements",
+  "Statements",
   "Verification",
   "Design",
   "Decisions",
 ] as const;
+const EARLIER_STATEMENTS = /^([ \t]*##[ \t]+)Requirements(?=[ \t#]*$)/gm;
+const withStatementsHeading = (text: string) => text.replace(EARLIER_STATEMENTS, "$1Statements");
 const REMOVED_SKILL = "dispatch-brainstorming";
 const RUN_WORDS = 8;
 const RIG_ROOT = path.resolve(import.meta.dir, "../../../..");
@@ -1403,8 +1405,9 @@ function namedTasks(step: Step): { name: string; assignment: string }[] | undefi
   return parts;
 }
 function specOnly(assignment: string, reach: string[]): boolean {
+  const text = withStatementsHeading(assignment);
   const outlined = OUTLINE.every((heading) =>
-    new RegExp(`^[ \\t]*## ${escaped(heading)}[ \\t]*$`, "m").test(assignment)
+    new RegExp(`^[ \\t]*## ${escaped(heading)}[ \\t]*$`, "m").test(text)
   );
   const local = reach.some((dir) => new RegExp(`${escaped(dir)}(?![\\w.-])`).test(assignment));
   return outlined && !local;
@@ -1727,7 +1730,7 @@ function blank(text: string, pattern: RegExp): string {
 }
 const withoutFences = (text: string) => blank(text, /^(```|~~~)[^\n]*\n[\s\S]*?^\1[^\n]*$/gm);
 function outlineProblems(spec: string): string[] {
-  const text = withoutFences(spec);
+  const text = withStatementsHeading(withoutFences(spec));
   const headings = [...text.matchAll(/^##[ \t]+(.+?)[ \t#]*$/gm)].map((hit) => hit[1] ?? "");
   const problems: string[] = [];
   if (headings.join("\n") !== OUTLINE.join("\n"))
@@ -2024,7 +2027,7 @@ const indented = (text: string, depth = 6) =>
     .map((line) => `${" ".repeat(depth)}${line}`)
     .join("\n");
 
-const DESIGN_HEADINGS = ["requirements", "design"];
+const DESIGN_HEADINGS = ["statements", "requirements", "design"];
 
 function statesDesign(spec: string): boolean {
   const text = withoutFences(spec);

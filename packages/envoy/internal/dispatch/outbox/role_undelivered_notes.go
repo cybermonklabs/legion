@@ -188,7 +188,7 @@ func undeliveredMessage(window undeliveredWindow) string {
 	if len(window.notes) != 1 {
 		count = fmt.Sprintf("%d events", len(window.notes))
 	}
-	fmt.Fprintf(&body, "Dispatch did not deliver %s to role `%s`. Dispatch kept each event for the role for an hour at a time, and no session took the role:\n",
+	fmt.Fprintf(&body, "Dispatch did not deliver %s to role `%s`. Dispatch kept each event for the role for an hour at a time, and no agent took the role:\n",
 		count, window.role)
 	first := 1
 	for _, list := range lists {
@@ -201,7 +201,7 @@ func undeliveredMessage(window undeliveredWindow) string {
 		}
 		first += len(list)
 	}
-	fmt.Fprintf(&body, "\nEach event has a role.undelivered record in this issue's history. To deliver one, find the session that should hold role `%s`, then send it the work again.",
+	fmt.Fprintf(&body, "\nEach event has a role.undelivered record in this issue's history. To deliver one, find the agent that should hold role `%s`, then send it the work again.",
 		window.role)
 	return body.String()
 }
@@ -228,7 +228,7 @@ func undeliveredNoteLine(note undeliveredNote) string {
 	if note.reason == model.RoleUndeliveredCopyGone {
 		fmt.Fprintf(&line, ": kept %s, and Envoy no longer held the copy to keep it again\n", keeps)
 	} else {
-		fmt.Fprintf(&line, ": kept %s, and no session took it\n", keeps)
+		fmt.Fprintf(&line, ": kept %s, and no agent took it\n", keeps)
 	}
 	return line.String()
 }

@@ -12,7 +12,7 @@ import (
 // board work and not work inside an issue. A label that is not here fails the test: a new duty must
 // be board work, and is added here only once it is.
 var controllerDuties = map[string]string{
-	"New issue in this project":                 "a feed: triage the issue's labels and priority, and admit work",
+	"New issue in this project":                 "a feed: triage the issue's labels and priority level, and admit work",
 	"Issue in this project closed":              "a feed: admit the next waiting issue",
 	"Priority change that touches this project": "a feed: rank the affected issues",
 	"Person requests":                           "record a person's request on its issue",

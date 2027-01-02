@@ -703,7 +703,7 @@ test("shared Inter, monospace and notices on each registered route", async ({ br
         });
         for (const { label, value, what } of [
           { label: "ID", value: session, what: "session ID" },
-          { label: "title", value: agent.title, what: "session title" },
+          { label: "title", value: agent.title, what: "agent title" },
         ]) {
           const copy = row.getByRole("button", { name: `Copy ${what} ${value}`, exact: true });
           await expect(

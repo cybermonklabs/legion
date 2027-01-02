@@ -202,7 +202,7 @@ test("insert: slash and `ta` list Table first, and typing starts in its first he
   await expect(item(insertMenu(page), "Table")).toBeVisible();
   await expect(item(insertMenu(page), "Image")).toBeVisible();
   await page.keyboard.type("ta");
-  await expect(insertMenu(page).getByRole("menuitem")).toHaveText(["Table", "Task list"]);
+  await expect(insertMenu(page).getByRole("menuitem")).toHaveText(["Table"]);
   await page.keyboard.press("Enter");
   await expectGrid(page, blankTable);
   await page.keyboard.type("H1");

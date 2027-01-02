@@ -102,7 +102,7 @@
       "type": "string"
     },
     "serves": {
-      "description": "In a create, op:N names the requirement that op N of the same write made, N counting from 1.",
+      "description": "In a create, op:N names the statement that op N of the same write made, N counting from 1.",
       "items": {
         "type": "string"
       },

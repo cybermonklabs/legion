@@ -1,5 +1,6 @@
 import type { Actor, DeliveryAttemptState, ResultCommitStands } from "@legion/contracts";
 import { MAX_ISSUE_ADVANCES, MAX_ISSUE_BLOCKERS } from "@legion/contracts/dispatch-api-constants";
+import { DISPATCH_NAMES } from "@legion/contracts/dispatch-names";
 
 import { HANDOFF_DATA_TEXT_LABEL } from "../../components/scroller-labels";
 import { issueStatuses, statusLabel, statusText } from "../../lib/issue-status";
@@ -34,7 +35,7 @@ function keysOf<T extends object>(value: T): readonly (keyof T)[] {
 }
 
 export const NODE_TYPE_NAMES = joinWords("NODE_TYPE_NAMES", {
-  ask: "question",
+  ask: "ask",
   callout: "note",
   check: "check",
   child_issue: "child issue",
@@ -50,15 +51,11 @@ export const NODE_TYPE_NAMES = joinWords("NODE_TYPE_NAMES", {
   plan_role: "plan role",
   plan_task: "plan task",
   reading: "reading",
-  requirement: "statement",
+  requirement: DISPATCH_NAMES.statement.toLowerCase(),
   result: "result",
 } as const);
 
 export type NodeType = keyof typeof NODE_TYPE_NAMES;
-
-export const BLOCK_TYPE_NAMES = joinWords("BLOCK_TYPE_NAMES", {
-  requirement: "requirement",
-} as const);
 
 export const NODE_STATE_WORDS = joinWords("NODE_STATE_WORDS", {
   ask: {
@@ -77,7 +74,7 @@ export const NODE_STATE_WORDS = joinWords("NODE_STATE_WORDS", {
   },
   decision: {
     change_requested: "Change requested",
-    kept: "Kept by",
+    kept: "Agreed",
     replaced: "Replaced",
     waiting_review: "Waiting for review",
   },
@@ -176,7 +173,7 @@ export const DECISIONS_WORDS = joinWords("DECISIONS_WORDS", {
   in_conversation: "in the conversation",
   informs: "informs",
   parts: {
-    open_questions: "Open questions",
+    open_questions: DISPATCH_NAMES.open_asks,
     others: "Decided by others",
     review: "Waiting for your review",
     yours: "Your decisions",
@@ -219,18 +216,18 @@ export const NODE_REFERENCES_WORDS = joinWords("NODE_REFERENCES_WORDS", {
   edges: {
     anchored_to: "anchored item",
     answers: "answer",
-    attached_to: "attached document",
-    blocked_by: "blocked issue",
+    attached_to: "attached artifact",
+    blocked_by: DISPATCH_NAMES.needed_by.toLowerCase(),
     child_of: "child issue",
     followed_by: "follower",
-    needs: "needed by",
+    needs: DISPATCH_NAMES.needed_by.toLowerCase(),
     owned_by: "owned item",
     replies_to: "reply",
     serves: "served by",
   },
   kinds: {
-    artifact: "document",
-    ask: "question",
+    artifact: "artifact",
+    ask: "ask",
     block: "document",
     check: "check",
     comment: "comment",
@@ -238,7 +235,7 @@ export const NODE_REFERENCES_WORDS = joinWords("NODE_REFERENCES_WORDS", {
     issue: "issue",
     message: "message",
     person: "person",
-    requirement: "requirement",
+    requirement: DISPATCH_NAMES.statement.toLowerCase(),
     role: "role",
     session: "agent",
   },
@@ -256,7 +253,7 @@ export function issueStatusWord(token: string): string {
 export const EMPTY_STATE_LINES = joinWords("EMPTY_STATE_LINES", {
   conversation: "This issue holds nothing yet.",
   decisions: "This issue has no decisions yet.",
-  files_filtered: "No file or document matches this filter.",
+  files_filtered: "No artifact matches this filter.",
   no_match: "Nothing here holds these words.",
   plan: "This issue has no plan tasks yet.",
   spec: "This issue has no statements yet.",
@@ -269,7 +266,7 @@ export const EMPTY_STATE_LINES = joinWords("EMPTY_STATE_LINES", {
 export const GAP_LINES = joinWords("GAP_LINES", {
   no_check: "No check serves this statement.",
   nobody_asked: "This task names no statement it serves and nothing a person asked for.",
-  serves_not_requirement: "What this says it serves is not a statement.",
+  serves_not_requirement: "What this says it serves is not a statement of the spec.",
   shaped_disagreement: "A decision says it shaped this, but this says it came from somewhere else.",
 } as const);
 
@@ -278,7 +275,7 @@ export type GapKind = keyof typeof GAP_LINES;
 export const GAP_WORDS = joinWords("GAP_WORDS", {
   no_check: "No check",
   nobody_asked: "No reason given",
-  serves_not_requirement: "Not a statement",
+  serves_not_requirement: "Not a spec statement",
   shaped_disagreement: "Sources disagree",
 } as const) satisfies Record<GapKind, string>;
 
@@ -304,9 +301,9 @@ export const STATE_LINES = joinWords("STATE_LINES", {
   coverage_unreadable: "Could not load which checks serve each statement.",
   issue_decisions_unreadable: "Could not load this issue's decisions.",
   results_unreadable: "Could not load the checks' results.",
-  asks_unreadable: "Could not load the questions.",
+  asks_unreadable: "Could not load the asks.",
   comments_unreadable: "Could not load the comments.",
-  asks_not_refreshed: "Could not refresh the questions. Showing what was last loaded.",
+  asks_not_refreshed: "Could not refresh the asks. Showing what was last loaded.",
   comments_not_refreshed: "Could not refresh the comments. Showing what was last loaded.",
   spec_unreadable: "Could not load the spec.",
   plan_unreadable: "Could not load the plan.",
@@ -366,18 +363,17 @@ export const DELIVERY_STATE_WORDS = joinWords("DELIVERY_STATE_WORDS", {
 
 export const BLOCKED_BY_REFUSALS = joinWords("BLOCKED_BY_REFUSALS", {
   cycle: {
-    after:
-      " would then wait on itself, through the issues it waits on, its parent or its children.",
+    after: " would then need itself, through the issues it needs, its parent or its children.",
     before: "",
   },
-  itself: { after: " is this issue, and an issue cannot wait on itself.", before: "" },
+  itself: { after: " is this issue, and an issue cannot need itself.", before: "" },
   not_found: { after: ".", before: "There is no issue " },
   too_deep: {
     after: "",
     before:
-      "These issues wait on one another through more links than Dispatch follows, so it cannot check them for a loop.",
+      "These issues need one another through more links than Dispatch follows, so it cannot check them for a loop.",
   },
-  too_many: { after: "", before: `An issue can wait on at most ${MAX_ISSUE_BLOCKERS} issues.` },
+  too_many: { after: "", before: `An issue can need at most ${MAX_ISSUE_BLOCKERS} issues.` },
 } as const);
 
 export type BlockedByRefusalWords = keyof typeof BLOCKED_BY_REFUSALS;
@@ -425,7 +421,7 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   components_set: "Set components",
   contents: "Contents",
   composer_comment: "Comment",
-  composer_question: "Question",
+  composer_question: "Ask",
   copy: "Copy",
   copy_command: "Copy the command",
   copy_link: "Copy link",
@@ -442,7 +438,7 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   edit_priorities: "Edit priorities",
   external_link_unsafe: "unsafe external link",
   filter: "Filter",
-  filter_files: "Filter files and documents",
+  filter_files: "Filter artifacts",
   fold: "Fold",
   folded_row: "row hidden inside",
   folded_rows: "rows hidden inside",
@@ -462,9 +458,9 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
     since_before: "since before",
     at_work: "At work",
     place_of: "of",
-    in_line: "in line",
+    in_line: "in the queue",
     ordinal_endings: { one: "st", two: "nd", three: "rd", other: "th" },
-    waits_for: "Waits for",
+    waits_for: DISPATCH_NAMES.needs,
     waits_on_person: "Waits on a person",
     past_review: "Past review",
     not_started: "Not started",
@@ -483,7 +479,7 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   not_requested: "Not requested",
   no_repository: "No repository",
   not_running: "not running",
-  other_nodes: "Files and documents",
+  other_nodes: "Artifacts",
   outline: "Outline",
   pin_issue: "Pin issue",
   post_deleted: POST_MARK_WORDS.deleted,
@@ -505,7 +501,7 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   retry: "Retry",
   repository_inherited: "inherited or the project's default",
   save: "Save",
-  save_blocked_by: "Save what it waits on",
+  save_blocked_by: "Save what it needs",
   save_parent: "Save parent",
   save_route: "Save route",
   send_change: "Send change",
@@ -717,7 +713,6 @@ function phrasesIn(value: unknown): readonly string[] {
 
 const UNASKED_SOURCES: readonly unknown[] = freeze([
   NODE_TYPE_NAMES,
-  BLOCK_TYPE_NAMES,
   NODE_STATE_WORDS,
   PRESET_NAMES,
   FILTER_SIGNAL_WORDS,

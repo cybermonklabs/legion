@@ -164,7 +164,7 @@ export function renderAdvice(
       lines.push(
         `This write moved the open approval request (ask ${movedApproval.ask_id}): it waits on ` +
           "an agent now, not on the person, and nothing tells the person. " +
-          `${movedApprovalClauses(moved)}. Once the human has agreed to every point in it, hand ` +
+          `${movedApprovalClauses(moved)}. Once the person has agreed to every point in it, hand ` +
           `the same request back: ${command}. Not yours to hand back? Tell the issue's architect.`
       );
     }
@@ -200,11 +200,11 @@ export function renderAdvice(
   if (cadence !== undefined && opts.legionRunsIssue !== true) {
     const middle =
       cadence >= 6
-        ? "Stop posting here until a human replies or your next check-in reminder comes. Then post what you held back."
+        ? "Stop posting here until a person replies or your next check-in reminder comes. Then post what you held back."
         : "Progress ledger or scratchpad? If so, stop.";
     const sent = cadence === SESSION_WRITES_SINCE_HUMAN_MAX ? `${cadence} or more` : `${cadence}`;
     lines.push(
-      `Posted. You've sent ${sent} messages on ${key} with no human response. ${middle} See the \`using-dispatch\` skill.`
+      `Posted. You've sent ${sent} messages on ${key} with no reply from a person. ${middle} See the \`using-dispatch\` skill.`
     );
   }
 

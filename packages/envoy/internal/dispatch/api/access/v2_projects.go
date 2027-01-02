@@ -26,14 +26,14 @@ var projectKeyHeldRefusal = apicode.Refusal{Condition: apicode.ProjectKeyHeld, C
 
 const projectDefaultAssigneeText = "the person a project's unowned work lands on: who an issue created without " +
 	"unassigned=true or an assignee, by nobody, under no parent or under a parent with nobody on it, goes to, " +
-	"and who a question without an explicit recipient on an unassigned issue reaches"
+	"and who an ask without an explicit recipient on an unassigned issue reaches"
 
 const projectDefaultRepositoryText = "the repository, owner/name, an issue of the project resolves to when neither " +
 	"the issue nor an issue above it names one"
 
 const projectProvenSessionsText = "true while the project's proven-sessions setting is on, under which a " +
 	"role-holder publication, the role a recorded result stores, and a parent's architect's filing of a child " +
-	"with no priority under a P0 issue without the p0 scope each count the writer's session only on a " +
+	"with no priority level under a P0 issue without the p0 scope each count the writer's session only on a " +
 	"credential that proves it"
 
 type projectListV2Query struct {

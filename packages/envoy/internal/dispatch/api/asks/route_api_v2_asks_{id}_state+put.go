@@ -27,7 +27,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"a reference inside code names nobody, and an approve-only token's answer names nobody. " +
 			issuekit.ProjectNamesDescription + issuekit.LimitedLinkMentionDescription + "state: resolved " +
 			"or retracted closes it without an answer, a bearer naming its session in actor: an approval request only by " +
-			"the session that asked for it or a credential holding the person scope (any other session is 403 NOT_AUTHOR), " +
+			"the agent that asked for it or a credential holding the person scope (any other agent is 403 NOT_AUTHOR), " +
 			"and any other ask by any caller. " +
 			"state: declined declines it, which needs the person scope: the reason stands beside the words " +
 			"Dispatch writes for the asking agent, and an approval request is 409 ASK_NOT_DECLINABLE. " +
@@ -43,7 +43,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"own answer included, and each other state this route declares (resolved, retracted, declined) are 403 " +
 			"APPROVE_ONLY_TOKEN. A token the secrets broker minted for a person's pod acts for its person but makes " +
 			"none of the person's decisions: its state answered or declined, and its state resolved or retracted of an " +
-			"approval request another session asked for, are 403 PERSON_POD_TOKEN, and write nothing. " +
+			"approval request another agent asked for, are 403 PERSON_POD_TOKEN, and write nothing. " +
 			"Answers the ask as GET /api/v2/asks/{id} reads it; an Approve of an approval request is 409 SPEC_FORM when " +
 			"a text of a covered document breaks the form of The Spec (DISPATCH_SPEC_ROOTS), its body naming each text " +
 			"and its rule; " +

@@ -14,7 +14,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Read:  core.ReadNoHistory,
 		Description: "The caller's stored marks, of the kind kind= names (issue, agent, document, thread, message " +
 			"or ask; every kind where it names none), each of the ids id= names (repeatable; every id where it names " +
-			"none), by kind in that order and then by id. " + markText + ". An agent mark is listed for the sessions " +
+			"none), by kind in that order and then by id. " + markText + ". An agent mark is listed for the agents " +
 			"the caller has cleared, read, pinned or holds an unread reply from; a thread mark for the threads the " +
 			"caller wrote in or was mentioned in; a mark of any other kind once the caller has written it. It leaves out " +
 			"a mark on a thread, issue, document, message or ask that the caller can no longer read. Needs the person scope. limit 1 " +

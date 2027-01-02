@@ -151,7 +151,7 @@ test("the Inbox makes every active filter reachable in the overflow or Filter pa
     const panel = await openFilterPanel(page, main);
     for (const [name, value] of [
       ["Filter by type", "TypeQuestion, Approval"],
-      ["Filter by priority", "PriorityP0, P1, P2"],
+      ["Filter by priority level", "Priority levelP0, P1, P2"],
       ["Filter by urgency", /^Urgency(?!Any$)./],
       ["Filter by project", /^Project(?!Any$)./],
     ] as const) {
@@ -212,7 +212,7 @@ test("the Board makes every active filter reachable in the overflow or Filter pa
     const panel = await openFilterPanel(page, main);
     for (const [name, value] of [
       ["Filter by label", "Labelsalpha +6"],
-      ["Filter by needs you", "Needs youOnly"],
+      ["Filter by open asks", "Open asksOnly"],
     ] as const) {
       await expect(
         panel.getByRole("button", { exact: true, name }),
@@ -268,8 +268,8 @@ test("each narrowing of the project List stands in its Filter panel, and the Tab
       filters.getByRole("button", { name: REMOVE_CHIP }),
       `${where}: the Filter panel does not list the eight labels`
     ).toHaveCount(labelled.length);
-    await expect(filters.getByRole("button", { name: "Filter by needs you" })).toHaveText(
-      "Needs youOnly"
+    await expect(filters.getByRole("button", { name: "Filter by open asks" })).toHaveText(
+      "Open asksOnly"
     );
     const walked: string[] = [];
     for (let press = 0; press < 30; press++) {
@@ -1894,7 +1894,8 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
   const rowsPerPage = listTrigger(control(main, CONTROL.pager), "Rows per page");
   const [sizeWord, sizeOption] = step === 0 ? ["250", "250 per page"] : ["100", "100 per page"];
   const prioritized = seed.priorities[step] ?? { ask: "", issue: "" };
-  const priorityOf = (scope: Locator) => listTrigger(scope, `Priority of ${prioritized.issue}`);
+  const priorityOf = (scope: Locator) =>
+    listTrigger(scope, `Priority level of ${prioritized.issue}`);
   const listPriority = priorityOf(main.locator(`[data-issue-row="${prioritized.issue}"]`));
   const cardPriority = priorityOf(main.locator(`[data-board-card="${prioritized.issue}"]`));
   const inboxPriority = priorityOf(paneHead);
@@ -1954,7 +1955,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
     },
     {
       group: "Issues and Inbox",
-      name: "the List's Priority of a row",
+      name: "the List's Priority level of a row",
       trigger: listPriority,
       value: shown(listPriority),
       word: "p",
@@ -1964,7 +1965,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
     },
     {
       group: "Issues and Inbox",
-      name: "the Board's Priority of a card",
+      name: "the Board's Priority level of a card",
       reach: async () => {
         await openIssuesTab(page, "CORE", "Board");
         await setBoardLanes(page, "hidden");
@@ -2011,7 +2012,7 @@ function pickLists(page: Page, seed: PickListSeed, step: number): PickList[] {
     },
     {
       group: "Issues and Inbox",
-      name: "the Inbox's Priority of a question",
+      name: "the Inbox's Priority level of a question",
       reach: async () => {
         await navigateInApp(page, "/");
         await expect(inboxRow(page, prioritized.ask)).toBeVisible();
@@ -5317,7 +5318,7 @@ test("a date the reader gives the search bar's Updated since is their press, so 
   for (const how of ["typed", "set"] as const) {
     if (how === "typed" && browserName === "webkit") continue;
     await page.goto("/");
-    await expect(page.getByText("Nothing needs you", { exact: true })).toBeVisible();
+    await expect(page.getByText("Nothing is waiting on you", { exact: true })).toBeVisible();
     await page.keyboard.press(`${await modKey(page)}+k`);
     const bar = page.getByRole("dialog", { name: "Search" });
     await expect(bar).toBeVisible();

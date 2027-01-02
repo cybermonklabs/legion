@@ -59,7 +59,7 @@ export function CredentialSessionLines({
 }): ReactNode {
   const lines = credentialSessionLines(session, agents, isError || isPending);
   if (lines.length === 0) {
-    return <span className={textMutedOnCanvas}>No session named.</span>;
+    return <span className={textMutedOnCanvas}>No agent named.</span>;
   }
   return (
     <>

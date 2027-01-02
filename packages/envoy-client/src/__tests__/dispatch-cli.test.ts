@@ -1568,7 +1568,7 @@ describe("the dispatch CLI", () => {
       "",
     ].join("\n");
     const unsent =
-      "dispatch: warning: the command did not send --role. Dispatch records the role that this session holds on DSP-1. Record results without --role.\n";
+      "dispatch: warning: the command did not send --role. Dispatch records the role that you hold on DSP-1. Record results without --role.\n";
     expect(await run(RESULT_ARGV, omp)).toEqual({ code: 0, stdout: recorded, stderr: "" });
     expect(await run([...RESULT_ARGV, "--role", "tester"], omp)).toEqual({
       code: 0,

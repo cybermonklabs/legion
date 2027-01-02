@@ -168,7 +168,7 @@ export interface DispatchWorkspace extends SeededWorkspace {
   readonly marginThread: { readonly commentId: string; readonly markId: string };
 }
 
-const WORKFLOW_REQUIREMENTS = `## Requirements
+const WORKFLOW_REQUIREMENTS = `## Statements
 
 :::requirement{#r1}
 One command starts Dispatch, the fake Envoy and the fake GitHub together, and opens a browser already signed in.
@@ -197,7 +197,7 @@ export async function seedDispatchWorkspace(): Promise<DispatchWorkspace> {
         op: "insert",
       },
     ],
-    summary: "Mark the requirements",
+    summary: "Mark the statements",
   });
   await expect
     .poll(async () => (await getIssueCoverage(seeded.issues.workflow)).requirements?.length ?? 0)

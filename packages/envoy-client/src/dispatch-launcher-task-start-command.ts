@@ -28,7 +28,7 @@ import { LAUNCHER_SOCKET_VARIABLE, LauncherConnectionError } from "./launcher-cl
 const HELP_TEXT = [
   "dispatch task start",
   "",
-  "Read this session's task assignment from Dispatch.",
+  "Read your task assignment from Dispatch.",
   "Prints the task text to stdout on success.",
   "Writes task.json to the saved directory.",
   "",

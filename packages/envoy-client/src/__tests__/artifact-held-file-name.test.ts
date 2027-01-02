@@ -529,7 +529,7 @@ describe("dispatch artifact under a name the owner holds", () => {
       "# Mine\n",
     ]);
     expect(failed.code).not.toBe(0);
-    expect(failed.stdout).toContain("documents changed during each of 3 readings");
+    expect(failed.stdout).toContain("artifacts changed during each of 3 readings");
     expect(uploads).toEqual([]);
   });
 

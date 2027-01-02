@@ -28,7 +28,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"block is in its spec, oldest first, each as GET /api/v2/asks answers it. " +
 			"include=entries adds entries beside them, always whole: limit and offset page items alone, so a caller that " +
 			"wants entries only sends limit=1. entries holds the issue's decision records, the open and the declined asks " +
-			"that items leaves out among them: one entry for each ask node of a question the issue asked, on any of its " +
+			"that items leaves out among them: one entry for the node of each ask the issue asked, on any of its " +
 			"documents or on the issue itself, and each `decision` block node of any of its documents, each at any state " +
 			"but gone, found by its node and not by a block-index row, so a document that still owes its block index lists " +
 			"its decisions; a copy of an answered ask is no entry. Open asks come first, oldest first, then every other " +
@@ -39,8 +39,8 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"options, urgency and multiple from its row and its answer_state, answer, selected, answered_by, answered_at and " +
 			"resolution from its node, declined and declined_note (a declined ask carries no answer), a decision's " +
 			"uncertainty, uncertainty_reason, kept_by and kept_text_sum, decided_by (the far end of its decided_by tuple, " +
-			"{kind, id, title?}: title is a session's, the newest title it stamped on anything it wrote, absent for a person " +
-			"and for a session that stamped none), from_ask (a decision's, the id of each ask its from_ask tuples reach; [] " +
+			"{kind, id, title?}: title is an agent's, the newest title it stamped on anything it wrote, absent for a person " +
+			"and for an agent that stamped none), from_ask (a decision's, the id of each ask its from_ask tuples reach; [] " +
 			"on an ask), replaced, kept (of the agreements with the decision the newest with its present words, or the newest " +
 			"of all where none has them), waiting_review, changed_version and changed_at (the version its own words last " +
 			"changed in, readings left out), shaped (one link for each spec node a shaped tuple reaches, with the tuple's " +

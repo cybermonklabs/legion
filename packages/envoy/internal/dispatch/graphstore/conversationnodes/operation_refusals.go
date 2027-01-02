@@ -68,8 +68,8 @@ func StoreRefusal(err error) error {
 	case errors.As(err, &link):
 		return &Refusal{Code: apicode.NodeNeedsSource, Detail: link.Error()}
 	case errors.As(err, &unserved):
-		return refuse(apicode.NodeNeedsSource, "the check %s stands under the requirement %s, which it does not serve: "+
-			"a check stands under a requirement only one it serves", Address(graphstore.KindCheck, unserved.ID),
+		return refuse(apicode.NodeNeedsSource, "the check %s stands under the statement %s, which it does not serve: "+
+			"a check stands under no statement but one it serves", Address(graphstore.KindCheck, unserved.ID),
 			Address(graphstore.KindRequirement, unserved.Requirement))
 	case errors.As(err, &stranded):
 		checks := make([]string, len(stranded.Checks))
@@ -78,8 +78,8 @@ func StoreRefusal(err error) error {
 		}
 		return &Refusal{
 			Code: apicode.RequirementHasChecks, Checks: checks,
-			Detail: fmt.Sprintf("this write leaves checks of %s that serve no requirement that is not gone: %s; "+
-				"delete or move them in the same write, or keep a requirement they serve", stranded.Issue, strings.Join(checks, ", ")),
+			Detail: fmt.Sprintf("this write leaves checks of %s that serve no statement that is not gone: %s; "+
+				"delete or move them in the same write, or keep a statement they serve", stranded.Issue, strings.Join(checks, ", ")),
 		}
 	}
 	return err

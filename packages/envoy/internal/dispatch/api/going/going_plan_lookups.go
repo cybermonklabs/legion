@@ -204,7 +204,7 @@ func (b *PlanBackend) priorityParent(ctx context.Context, parent string, earlier
 		}
 		if before.Priority != nil {
 			if core.IsPriorityZero(before.Priority) {
-				return "", goingplan.Refusal{Reason: "moving under a new priority-zero issue needs the p0 scope"}
+				return "", goingplan.Refusal{Reason: "moving under a new P0 issue needs the p0 scope"}
 			}
 			return "", nil
 		}

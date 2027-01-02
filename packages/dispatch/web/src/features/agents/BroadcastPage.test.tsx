@@ -319,7 +319,7 @@ test("a failed attempt offers the same-mode retry and the mode changes", async (
   try {
     const row = await screen.findByRole("article", { name: "Planner" });
     expect(row.textContent).toContain(
-      `Failed: ${NO_LIVE_SESSION}. Dispatch tried at ${momentOnPage("2026-12-27T10:02:30Z")} and gave up within a minute.`
+      `Failed: no live agent. Dispatch tried at ${momentOnPage("2026-12-27T10:02:30Z")} and gave up within a minute.`
     );
     const buttons = within(row)
       .getAllByRole("button")

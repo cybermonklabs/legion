@@ -2613,7 +2613,7 @@ test("the children are one group of rows of the outline @phone", async ({ browse
           expect(
             (await childRow(page, blocked).first().innerText()).replace(/\s+/g, " "),
             "the blocked child's row does not name the issue that blocks it"
-          ).toContain(`Blocked by ${running}`);
+          ).toContain(`Needs ${running}`);
           expect(
             (await childRow(page, running).first().innerText()).replace(/\s+/g, " "),
             "the running child's row does not say who holds it"

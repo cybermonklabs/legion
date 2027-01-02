@@ -34,7 +34,7 @@ function reply(
   };
 }
 
-test("Waiting on me keeps the unread replies to the viewer, less the threads the project's daemon started", () => {
+test("Waiting on you keeps the unread replies to the viewer, less the threads the project's daemon started", () => {
   const rows = [
     reply("mine", true, { id: "alice", kind: "user" }),
     reply("read", false, { id: "alice", kind: "user" }),
@@ -69,7 +69,7 @@ function inboxAsk(overrides: Partial<Ask>, snoozedUntil: string | null = null): 
   };
 }
 
-test("Waiting on me holds the issue's open asks that wait on the viewer, as the Inbox counts them, beside the unread replies, newest first and each thread once", () => {
+test("Waiting on you holds the issue's open asks that wait on the viewer, as the Inbox counts them, beside the unread replies, newest first and each thread once", () => {
   const asks = [
     inboxAsk({ created_at: "2026-11-26T12:00:00Z", id: "ask-mine" }),
     inboxAsk({ id: "ask-bob", waiting_on_person: "bob" }),

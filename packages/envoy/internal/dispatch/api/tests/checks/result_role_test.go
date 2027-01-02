@@ -272,7 +272,7 @@ func assertNamedRoleRefusal(t *testing.T, response *httptest.ResponseRecorder) {
 	}
 	for _, text := range []string{
 		"role is not an input of a result.",
-		"Dispatch records the role that the session holds on the issue.",
+		"Dispatch records the role that the agent holds on the issue.",
 		"pi-envoy 21.110.0 or claude-envoy 6.113.0 or later",
 		"record the result again without --role.",
 	} {

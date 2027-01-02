@@ -35,7 +35,7 @@ const GROUPS = [
   [
     ["rewrite", "Rewrite", "r"],
     ["rewrite-with-instructions", "Rewrite with instructions…", "⇧R"],
-    ["hand-on", "Hand this question to…", "a"],
+    ["hand-on", "Hand this ask to…", "a"],
   ],
   [["decline", "Decline to answer", "n"]],
   [["define", "Define selected words", "d"]],
@@ -186,7 +186,7 @@ async function menuOn(page: Page, surface: Surface): Promise<void> {
   await expect(card.getByRole("radio")).not.toHaveCount(0);
   await hand.grab();
   await page.keyboard.press("a");
-  const picker = page.getByRole("dialog", { name: "Hand this question to" });
+  const picker = page.getByRole("dialog", { name: "Hand this ask to" });
   await expect(picker).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(picker).toHaveCount(0);
@@ -434,7 +434,7 @@ const CARD_KEYS = [
   "Put the cursor in the answer box",
   "Rewrite",
   "Ask back",
-  "Hand this question to…",
+  "Hand this ask to…",
   "Decline to answer",
   "Define selected words",
   "Show or hide the original wording",
@@ -482,7 +482,7 @@ test("the shortcut help lists the card's keys under one heading, and the command
       "Rewrite",
       "Ask back",
       "Decline to answer",
-      "Hand this question to…",
+      "Hand this ask to…",
       "Define selected words",
       "Show or hide the original wording",
     ]) {
@@ -494,7 +494,7 @@ test("the shortcut help lists the card's keys under one heading, and the command
 });
 
 // SLOW(>=2s): an approval request, its menu, a key that must do nothing, New message and a
-test("an approval request's chevron opens Hand this question to and Define, and no Ask back; r does nothing, n opens New message, and d defines", async ({
+test("an approval request's chevron opens Hand this ask to and Define, and no Ask back; r does nothing, n opens New message, and d defines", async ({
   browser,
 }) => {
   await seedProject();
@@ -527,7 +527,7 @@ test("an approval request's chevron opens Hand this question to and Define, and 
     };
     await grab();
     await expectMenu(page, card, [
-      [["hand-on", "Hand this question to…", "a"]],
+      [["hand-on", "Hand this ask to…", "a"]],
       [["define", "Define selected words", "d"]],
     ]);
 
@@ -567,7 +567,7 @@ test("a question handed on names who handed it on and when, and whose turn it is
     await expect(hand.card.locator("[data-ask-handed-on]")).toHaveCount(0);
     await hand.grab();
     await page.keyboard.press("a");
-    const picker = page.getByRole("dialog", { name: "Hand this question to" });
+    const picker = page.getByRole("dialog", { name: "Hand this ask to" });
     await handOnPerson(picker, "bob").click();
     const handedOn = hand.card.locator("[data-ask-handed-on]");
     await expect(handedOn).toContainText("handed on by alice");

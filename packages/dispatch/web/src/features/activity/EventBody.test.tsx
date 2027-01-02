@@ -270,7 +270,7 @@ test("EventBody names the agent an answer was given through, beside the person",
 
   try {
     expect(
-      await screen.findByText("Answered by alice, acting through session 0123456789abcdef")
+      await screen.findByText("Answered by alice, acting through agent 0123456789abcdef")
     ).toBeDefined();
     view.rerender(
       <EventBody event={answeredWith({ ...alice, act: { token_name: "architect" } })} />

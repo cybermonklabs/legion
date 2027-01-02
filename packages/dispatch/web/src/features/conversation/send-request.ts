@@ -553,7 +553,7 @@ export function sendAttempt(sent: SentRequest, carried: WriteMethod | null): Att
     return (bounds) => api.createDirectPost(sessionId, post, bounds, messageSource);
   }
   if (owner.kind === "session") {
-    return () => Promise.reject(new Error("The direct session channel does not support asks."));
+    return () => Promise.reject(new Error("A direct message to an agent cannot be an ask."));
   }
   return (bounds) => attempt({ ...sent, owner }, bounds);
 }

@@ -7,7 +7,7 @@ export function dispatch_next_issue() {
     example: { project: "CORE" },
     description:
       "List the project's ready todo issues in delivery-rank order. Take the first. " +
-      "Dispatch excludes issues with open asks or unfinished blockers. It refuses more than 2,000 candidates. " +
+      "Dispatch excludes each issue that has an open ask or needs an unfinished issue. It refuses more than 2,000 candidates. " +
       'With no candidate, the command exits 0 and prints a notice. With --json, it prints {"order":[]} to stdout and the notice to stderr.',
     arguments: (z) => ({
       project: z.string().describe("Project key whose next issue to read, such as CORE."),

@@ -137,7 +137,7 @@ test("Codex takes over shown legacy cards and exact takes but not an unshown att
 const HOOKED = "The words that the hook got."
 const CORRECTED = "The words as Dispatch has them now."
 const LONG = "One long word after the other. ".repeat(5_000)
-const PEOPLE_WROTE = `[Dispatch: what people wrote to this session in the last 72 hours, newest first, word for word. Reference, not a new request.]\n\nmessage ${TAKEN}, alice:\n${HOOKED}`
+const PEOPLE_WROTE = `[Dispatch: what people wrote to you in the last 72 hours, newest first, word for word. Reference, not a new request.]\n\nmessage ${TAKEN}, alice:\n${HOOKED}`
 const hookRow = (dispatchMessageId: string) =>
   hookContextRow(inboxContext([{ content: HOOKED, dispatchMessageId }]))
 

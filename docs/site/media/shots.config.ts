@@ -201,7 +201,7 @@ const foundationShots: readonly Shot<DispatchWorkspace>[] = FOUNDATION_WIDTHS.fl
       route: (seeded) => `/issues/${seeded.issues.workflow}/conversation`,
     },
     {
-      alt: `An answered Blocking question ${where}: the record's urgency notch says "Blocking" in sentence case.`,
+      alt: `An answered Blocking ask ${where}: the record's urgency notch says "Blocking" in sentence case.`,
       allowEmpty: ["Margin review empty state"],
       id: id("urgency-notch"),
       ...(desktop ? { prepare: seedBlockingRecord } : {}),
@@ -249,7 +249,7 @@ const foundationShots: readonly Shot<DispatchWorkspace>[] = FOUNDATION_WIDTHS.fl
         },
       },
       {
-        alt: `The Inbox ${where}: each row's priority and urgency.`,
+        alt: `The Inbox ${where}: each row's priority level and urgency.`,
         id: id("inbox"),
         ready: async (page) => {
           await expect(page.locator("[data-inbox-row]").first()).toBeVisible();
@@ -272,7 +272,7 @@ const dispatch: ShotSet<DispatchWorkspace> = {
   shots: [
     {
       id: "inbox",
-      alt: "The Dispatch Inbox in two columns: the list of open questions and unread threads on the left, grouped by priority, and the selected question, an ask block, open on the right as a card with its document below it.",
+      alt: "The Dispatch Inbox in two columns: the list of open asks and unread threads on the left, grouped by priority level, and the selected ask, an ask block, open on the right as a card with its document below it.",
       route: "/",
       viewport: "desktop",
       theme: "light",
@@ -347,7 +347,7 @@ const dispatch: ShotSet<DispatchWorkspace> = {
     },
     {
       id: "agents",
-      alt: "The Agents page: live sessions in the four groups it reads them by, one opened to show the conversation with it.",
+      alt: "The Agents page: live agents in the four groups it reads them by, one opened to show the conversation with it.",
       route: "/agents",
       viewport: "desktop",
       theme: "light",
@@ -372,7 +372,7 @@ const dispatch: ShotSet<DispatchWorkspace> = {
     },
     {
       id: "broadcast",
-      alt: "Broadcasting from the Agents page: two sessions ticked and a message in the composer, ready to send.",
+      alt: "Broadcasting from the Agents page: two agents ticked and a message in the composer, ready to send.",
       route: "/agents",
       viewport: "desktop",
       theme: "light",

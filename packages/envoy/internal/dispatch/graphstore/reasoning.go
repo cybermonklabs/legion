@@ -55,6 +55,25 @@ func AddressKind(kind, id string) string {
 	return kind
 }
 
+// KindWord is the word a message gives a node of the kind, where AddressKind's stays in an address.
+func KindWord(kind string) string {
+	switch kind {
+	case KindRequirement:
+		return "statement"
+	case KindSession:
+		return "agent"
+	}
+	return kind
+}
+
+// StateWord is the word a message gives a stored state.
+func StateWord(state string) string {
+	if state == StateSettled {
+		return "accepted"
+	}
+	return state
+}
+
 func AddressKindSQL(kindExpr, idExpr string) string {
 	return `(case when ` + kindExpr + ` = '` + blockKind + `' and ` + FindingIDSQL(idExpr) + ` then '` +
 		KindLensBlock + `' else ` + kindExpr + ` end)`

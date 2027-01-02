@@ -240,7 +240,7 @@ describe.each(FORMS)("a comment answered with $form", ({ comment, reply, resolve
       `POST /api/v2/agents/${SESSION}/comments`,
     ]);
     expect(text).toStartWith(
-      `Posted comment ${ID} to session ${SESSION}; it reached that session as steer.`
+      `Posted comment ${ID} to the agent of session ${SESSION}; it reached that agent as steer.`
     );
   });
 

@@ -36,7 +36,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"broker token that names P (403 ROLE_HOLDER_NOT_PROVEN otherwise). Where the child-status rule applies, " +
 			"setting a child to todo as architect requires both the architect's own credential and a holder published " +
 			"with the daemon's proof. The same proof is needed for the architect exception when a child inherits " +
-			"priority zero, and to record a result with a role. " +
+			"priority level zero, and to record a result with a role. " +
 			"After every Dispatch replica runs this release, restart the project's Legion daemon with its own " +
 			"broker token. Wait for its boot publications to record proof for each issue with a live role claim " +
 			"before enabling the setting. A token scoped to one project gets 403 PROJECT_SCOPE for a project that " +

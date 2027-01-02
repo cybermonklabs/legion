@@ -113,14 +113,18 @@ test("a row wears its marks without overlap, shows its issue key whole, and the 
   await page.goto("/");
   await expect(page.locator("[data-inbox-row]").first()).toBeVisible();
   const bar = controlRow(page);
-  await expect(bar.getByRole("button", { name: /^Blocked on you: 5 items\b/ })).toBeVisible();
+  await expect(bar.getByRole("button", { name: /^Asks waiting on you: 5 items\b/ })).toBeVisible();
   const reading = await readBar(bar);
   const narrow = reading.width < NARROW_BELOW;
   expect(designOf(reading), `the bar, ${Math.round(reading.width)}px wide`).toEqual(
     barDesign("Inbox", narrow)
   );
-  const blocked = reading.controls.find((each) => /^(Blocked on you|You ·)/.test(each.shown ?? ""));
-  expect(blocked?.shown, "Blocked on you's words").toBe(narrow ? "You · 5" : "Blocked on you 5");
+  const blocked = reading.controls.find((each) =>
+    /^(Asks waiting on you|You ·)/.test(each.shown ?? "")
+  );
+  expect(blocked?.shown, "Asks waiting on you's words").toBe(
+    narrow ? "You · 5" : "Asks waiting on you 5"
+  );
   await control(bar, CONTROL.moreMenu).click();
   const more = page.getByRole("menu", { name: "More" });
   for (const item of narrow ? ["View", "Mark all read"] : ["Mark all read"]) {

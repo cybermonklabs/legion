@@ -595,13 +595,13 @@ test("picker keeps a pick on screen: the priority on an Inbox row, over a read t
   try {
     const page = await alice.newPage();
     await page.setViewportSize({ height: 800, width: 1100 });
-    const shown = await watchShown(page, `Priority of ${issue.key}`);
+    const shown = await watchShown(page, `Priority level of ${issue.key}`);
     const held = await holdIssuePatches(page, issue.key);
     const reads = logReads(page, inboxRead);
     await page.goto(INBOX);
     await selectRow(page, ask.id);
-    const picker = listTrigger(await headControls(page), `Priority of ${issue.key}`);
-    await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P3`);
+    const picker = listTrigger(await headControls(page), `Priority level of ${issue.key}`);
+    await expect(picker).toHaveAccessibleName(`Priority level of ${issue.key} P3`);
 
     await pickFromList(picker, "P1");
     await expect.poll(() => shown.values.at(-1)).toBe("P1");
@@ -621,7 +621,7 @@ test("picker keeps a pick on screen: the priority on an Inbox row, over a read t
       "P1",
     ]);
     expect(await getIssue(issue.key)).toMatchObject({ priority: 1 });
-    await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P1`);
+    await expect(picker).toHaveAccessibleName(`Priority level of ${issue.key} P1`);
   } finally {
     await alice.close();
   }
@@ -657,8 +657,8 @@ test("a priority pick from the column head that Dispatch refuses after the reade
     await page.goto(`${INBOX}&group=none&sort=newest`);
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", ask.id);
     const head = await headControls(page);
-    const picker = listTrigger(head, `Priority of ${issue.key}`);
-    await expect(picker).toHaveAccessibleName(`Priority of ${issue.key} P3`);
+    const picker = listTrigger(head, `Priority level of ${issue.key}`);
+    await expect(picker).toHaveAccessibleName(`Priority level of ${issue.key} P3`);
     await pickFromList(picker, "P1");
     await page.mouse.move(0, 0);
     await expect.poll(() => firstPatch).toMatchObject({ priority: 1 });
@@ -666,7 +666,7 @@ test("a priority pick from the column head that Dispatch refuses after the reade
     await selectedRow(page).focus();
     await page.keyboard.press("j");
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", nextAsk.id);
-    await expect(listTrigger(head, `Priority of ${nextIssue.key}`)).toBeVisible();
+    await expect(listTrigger(head, `Priority level of ${nextIssue.key}`)).toBeVisible();
     await expect(inboxPane(page).getByText(nextQuestion, { exact: true })).toBeVisible();
     await expect(picker).toHaveCount(0);
 
@@ -717,7 +717,7 @@ test("a priority pick from the column head that Dispatch refuses before the read
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", ask.id);
     const head = await headControls(page);
     const refusal = answerTo(page, "PATCH", path);
-    await pickFromList(listTrigger(head, `Priority of ${issue.key}`), "P1");
+    await pickFromList(listTrigger(head, `Priority level of ${issue.key}`), "P1");
     await page.mouse.move(0, 0);
     expect((await refusal).status()).toBe(422);
     await expect(head.getByText(reason)).toBeVisible();
@@ -725,7 +725,7 @@ test("a priority pick from the column head that Dispatch refuses before the read
     await selectedRow(page).focus();
     await page.keyboard.press("j");
     await expect(selectedRow(page)).toHaveAttribute("data-inbox-row", nextAsk.id);
-    await expect(listTrigger(head, `Priority of ${issue.key}`)).toHaveCount(0);
+    await expect(listTrigger(head, `Priority level of ${issue.key}`)).toHaveCount(0);
     expect((await getIssue(issue.key)).priority).toBe(3);
 
     const failed = pendingWrites(page).getByRole("listitem").filter({ hasText: reason });
@@ -1446,10 +1446,10 @@ test("an approval whose Verification changed since its request is approved from 
       await expect(
         awaits,
         "the phone item under the question does not name what awaits review"
-      ).toHaveText("Verification v2 awaits you");
+      ).toHaveText("Verification v2 is waiting on you");
       await expect(awaits, "the waiting state has the wrong title").toHaveAttribute(
         "title",
-        "Verification v2 awaits you"
+        "Verification v2 is waiting on you"
       );
       const state = awaits.locator("xpath=..");
       await expect(state, "the phone item reads the request as approved").not.toContainText(
@@ -1583,7 +1583,7 @@ test("on a phone the item names a two-digit version whole and the strip keeps a 
 
           const awaits = approvalItem(page).locator("[data-request-awaits]");
           const shownText = `Verification v${version}`;
-          const awaitsText = `${shownText} awaits you`;
+          const awaitsText = `${shownText} is waiting on you`;
           await expect(
             awaits,
             `${caseLabel}: the item names the wrong waiting document`

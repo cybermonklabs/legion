@@ -14,7 +14,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodPost, Pattern: "/comments/{id}/replies", Caller: routing.Caller{Kind: routing.CallerBearer, Refusal: apicode.ReplyForbidden}, Versions: routing.OnlyV2,
 		Sight: routing.SightPath,
-		Description: "The mentioned session's answer to one delivery attempt of a comment, " +
+		Description: "The mentioned agent's answer to one delivery attempt of a comment, " +
 			"under a bearer credential: the session names itself in actor, and the " +
 			"attempt, of the mention target names (required where the comment has several mentions, 400 " +
 			"MENTION_INPUT), must be that session's own; a cookie caller, an attempt that is not that session's own and " +
@@ -27,7 +27,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"the comment's thread, its reply_to_block naming one block of the comment it answers, and marks the attempt " +
 			"sent; answers 201 the reply with ask_waiting_on, and appends comment.answered. An attempt already answered " +
 			"posts nothing and answers 200 the stored reply, marked duplicate; with follow_up=true it posts the body " +
-			"as the session's follow-up under that reply. command_outcome is taken from the session that took an " +
+			"as the agent's follow-up under that reply. command_outcome is taken from the agent that took an " +
 			"accepted command post. An error marks the attempt failed and answers 200 the " +
 			"attempt. An answer to a post of a direct conversation goes to that conversation alone: one that names " +
 			"mentions is 400 MENTION_INPUT and stores nothing. " +

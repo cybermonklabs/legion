@@ -139,7 +139,7 @@ describe("renderSessionAnswers", () => {
         expect(rendered).toContain(`outcome: ${outcome.replaceAll("_", " ")}`);
         expect(rendered).toContain(text.replace(/^/gm, "    "));
         expect(rendered?.split("\n")).not.toContain(text.split("\n")[1]);
-        if (outcome === "not_known") expect(rendered).toContain("the session recorded no outcome");
+        if (outcome === "not_known") expect(rendered).toContain("the agent recorded no outcome");
       }
     }
   });
@@ -161,7 +161,7 @@ describe("renderSessionAnswers", () => {
       },
     };
     expect(renderSessionAnswerItem(throughSession)).toStartWith(
-      "2026-10-27T11:00:00Z · user ana@example.com, acting through session 0123456789abcdef · answered your ask"
+      "2026-10-27T11:00:00Z · user ana@example.com, acting through agent 0123456789abcdef · answered your ask"
     );
     const throughToken = {
       ...answer,
@@ -607,12 +607,12 @@ describe("renderSessionAnswersList", () => {
     });
     expect(listed).toBe(
       [
-        "12 items people wrote to this session in the last 72 hours, newest first, word for word:",
+        "12 items people wrote to you in the last 72 hours, newest first, word for word:",
         ...items.map(renderSessionAnswerItem),
       ].join("\n\n")
     );
     expect(renderSessionAnswersList([], { now: NOW })).toBe(
-      "No person wrote to this session in the last 72 hours."
+      "No person wrote to you in the last 72 hours."
     );
   });
 });

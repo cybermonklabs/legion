@@ -47,7 +47,7 @@ const BLOCKS: readonly MenuBlock[] = [
   },
   { label: "Numbered list", typed: "1. ", block: ":scope > ol > li", caret: ":scope > ol > li" },
   {
-    label: "Task list",
+    label: "Checklist",
     typed: "- [ ] ",
     block: ":scope > ul > li[data-item-type='task']",
     caret: ":scope > ul > li",
