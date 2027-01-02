@@ -126,7 +126,7 @@ func (r *seedRun) settleSearchItems(ctx context.Context) error {
 		r.progress("search items queue rows", done, total, started)
 		if !batch.More {
 			fmt.Fprintf(r.out, "  search items queue rows %d in %s\n", done, time.Since(started).Round(time.Millisecond))
-			return r.database.ApplySearchWordChanges(ctx)
+			return nil
 		}
 	}
 }
