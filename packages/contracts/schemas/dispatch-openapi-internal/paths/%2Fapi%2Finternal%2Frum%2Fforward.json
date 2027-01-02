@@ -1,25 +1,18 @@
 {
   "post": {
-    "description": "Forwards a signed-in browser's RUM batch to the configured RUM intake.",
+    "description": "Forwards a signed-in browser's RUM batch to the configured RUM intake, with the request's Content-Type. The answer has the intake's own status and no body, also where the intake answers with a redirect, which Dispatch does not follow. Only a person's browser sign-in may call it: a token is answered as no caller is. A batch that is sent again is forwarded again.",
     "operationId": "postApiInternalRumForward",
     "parameters": [
       {
         "name": "ddforward",
         "in": "query",
-        "description": "The path and the query that the browser's RUM library sends to its intake: /api/v2/rum with the library's own keys, with no origin and no fragment.",
         "required": true,
         "schema": {
+          "description": "The path and the query that the browser's RUM library sends to its intake: /api/v2/rum with the library's own keys, with no origin and no fragment.",
           "type": "string"
         }
       }
     ],
-    "requestBody": {
-      "description": "The batch as the library wrote it. Dispatch sends it on unread, with the request's Content-Type.",
-      "content": {
-        "*/*": {}
-      },
-      "required": true
-    },
     "responses": {
       "default": {
         "description": "A refusal: an RFC 9457 problem of its code and its message, which every refusal this route does not give a richer body writes (writeError).",
@@ -40,20 +33,8 @@
           }
         }
       },
-      "2XX": {
-        "description": "The intake took the batch. The answer has the intake's own status and no body.",
-        "headers": {
-          "Dispatch-Caller": {
-            "style": "simple",
-            "description": "The identity and cut GET /api/v2/me answers for the request's credential, every member but member_kind and admin, as an RFC 9651 Dictionary; absent where no credential resolved.",
-            "schema": {
-              "type": "string"
-            }
-          }
-        }
-      },
-      "3XX": {
-        "description": "The intake answered with a redirect. The answer has the intake's own status, no Location and no body. Dispatch does not follow it.",
+      "202": {
+        "description": "Accepted",
         "headers": {
           "Dispatch-Caller": {
             "style": "simple",
@@ -66,19 +47,52 @@
       }
     },
     "x-auth": "browser",
+    "x-cli": {
+      "no_command": "program-only:web-page"
+    },
     "x-programs": [
       "the web page"
     ],
     "x-refusal-codes": {
+      "APPROVE_ONLY_TOKEN": 403,
+      "AS_OF_NOT_SERVED": 400,
+      "BROKER_TOKEN_KEY_MISMATCH": 401,
+      "BROKER_TOKEN_NOT_ACTIVE": 401,
+      "BROKER_TOKEN_NOT_A_SESSION": 401,
+      "BROKER_TOKEN_PROOF_INVALID": 401,
+      "BROKER_TOKEN_RATE_LIMITED": 429,
+      "BROKER_UNAVAILABLE": 503,
+      "DELEGATION_ONLY_TOKEN": 403,
+      "DEPLOYS_ONLY_TOKEN": 403,
+      "EPOCH_INPUT": 400,
+      "EPOCH_NOT_RAISED": 409,
+      "GOING_REQUEST_NOT_FOUND": 404,
       "IDENTITY_ERROR": 500,
+      "INTERNAL": 500,
       "INVALID_QUERY": 400,
+      "INVALID_UTF8": 400,
+      "LOGIN_CHANGED": 409,
       "NO_IDENTITY": 401,
+      "NUL_CHARACTER": 400,
+      "OIDC_ISSUER_UNAVAILABLE": 503,
+      "OIDC_TOKEN_INVALID": 401,
+      "PROOF_STORE_UNAVAILABLE": 503,
+      "READ_ONLY_TOKEN": 403,
       "REQUEST_BODY_UNREADABLE": 400,
       "REQUEST_TOO_LARGE": 413,
+      "RESULTS_ONLY_TOKEN": 403,
       "RUM_DISABLED": 503,
       "RUM_INTAKE_REFUSED": "*",
       "RUM_INTAKE_UNAVAILABLE": 502,
-      "SIGNIN_UNAVAILABLE": 503
-    }
+      "SIGNIN_UNAVAILABLE": 503,
+      "SIGN_IN_REQUIRED": 403,
+      "STALE_EPOCH": 409,
+      "TOKEN_EXPIRED": 401,
+      "TOKEN_REVOKED": 401,
+      "TRANSACTION_TIMEOUT": 503,
+      "UNAUTHORIZED": 401,
+      "WRITE_CONFLICT": 503
+    },
+    "x-write-scope": "no-write"
   }
 }

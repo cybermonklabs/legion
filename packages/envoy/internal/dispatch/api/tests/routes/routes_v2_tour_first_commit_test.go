@@ -85,6 +85,7 @@ const (
 	stopsAnAgent   = "It writes only for messages that a stopped turn hands back, in attempts of its own, which a conflict armed on the route's attempt does not reach."
 	storesNoRank   = "It answers an order that it computes and stores nothing."
 	storesNoCheck  = "It answers what it read of the pull request and stores nothing."
+	storesNoBatch  = "It hands the batch on to the intake and stores nothing."
 )
 
 var routesWithNoCommitToRefuse = map[string]string{
@@ -101,6 +102,7 @@ var routesWithNoCommitToRefuse = map[string]string{
 	"POST /api/v2/projects/{key}/related-searches":           relatedSearchRefresh,
 	"PUT /api/v2/credential-requests/{id}/state":             brokerWrites,
 	"POST /api/v2/delivery-rank":                             storesNoRank,
+	"POST /api/internal/rum/forward":                         storesNoBatch,
 	"POST /api/v2/issues/{key}/workflow/prepared-pull-check": storesNoCheck,
 	"POST /api/v2/projects/{key}/delivery-rank":              storesNoRank,
 	"POST /api/v1/agents/{session_id}/interrupts":            stopsAnAgent,

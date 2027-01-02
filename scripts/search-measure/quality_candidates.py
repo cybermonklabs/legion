@@ -10,7 +10,8 @@ from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlencode
 
-from dispatch_read import DispatchRefused, DispatchUnanswered, ReadOnlyDispatch, SEARCH_USER_AGENT, page_of
+from dispatch_read import (LIST_LIMIT, SEARCH_USER_AGENT, DispatchRefused, DispatchUnanswered, ReadOnlyDispatch,
+                           next_page, page_of)
 from quality_dispatch import SetArtifacts, write_artifact
 from quality_set import ClassRule, REFERENCE_SET_ISSUE, SetRefused, classify, held_out, item_key
 
@@ -69,25 +70,22 @@ def _candidate_row(record, rule, opened):
 
 
 def _day_records(client, day):
-    route = "/api/v2/search-records"
-    params = {
+    route = "/api/internal/search-records"
+    target = route + "?" + urlencode({
         "from": f"{day.isoformat()}T00:00:00Z",
         "to": f"{(day + timedelta(days=1)).isoformat()}T00:00:00Z",
         "caller_kind": "user",
-        "limit": 500,
-    }
-    read = 0
-    while True:
-        items, total = page_of(client.get(f"{route}?{urlencode(params)}"), route)
-        if not items:
-            if read < total:
-                raise DispatchUnanswered(route, 200,
-                                         f"{day.isoformat()} counts {total} records, and its pages held {read}")
-            return
+        "limit": LIST_LIMIT,
+    })
+    read = total = 0
+    while target is not None:
+        answer = client.get(target)
+        items, total = page_of(answer, route)
+        target = next_page(answer, route)
         read += len(items)
         yield from items
-        last = items[-1]
-        params["after"] = f"{last['searched_at']},{last['id']}"
+    if read < total:
+        raise DispatchUnanswered(route, 200, f"{day.isoformat()} counts {total} records, and its pages held {read}")
 
 
 def _collect(client, rule, start, end):

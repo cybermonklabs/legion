@@ -48,6 +48,8 @@ func fenceOuterRefusal(route core.ApiRouteForTest) string {
 		browser = browser || refuses != nil && refuses(&core.Server{}, probe, daemon, false) && !refuses(&core.Server{}, probe, daemon, true)
 	}
 	switch {
+	case facts.SignInAlone:
+		return apicode.NoIdentity.Name()
 	case browser:
 		return apicode.BrowserSignInRequired.Name()
 	case requestkit.CallerRuleAlternativeForTest(route.Caller) != core.ControllerRuleForTest &&

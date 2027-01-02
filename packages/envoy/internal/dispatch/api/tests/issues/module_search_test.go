@@ -20,6 +20,8 @@ var _ = issueKeyBodyRowsByModule.Add("issueKeyBodyRowsByModule", map[string][]is
 	"search": {
 		issueKeyAnswered("POST /api/v2/search-records/{id}/opened-hits", "id", http.StatusConflict, "OPENED_HIT_NOT_AT_RANK", fromStep("", noProject),
 			setting(map[string]any{"kind": "issue", "id": "$"})),
+		issueKeyAnswered("PATCH /api/internal/search-records/{id}", "id", http.StatusConflict, "OPENED_HIT_NOT_AT_RANK", fromStep("", noProject),
+			setting(map[string]any{"kind": "issue", "id": "$"})),
 		issueKeyRefused("POST /api/v2/projects/{key}/related-searches", "exclude_issue", http.StatusBadRequest, "EXCLUDE_ISSUE_INPUT", fromStep("", pathProject), setting(map[string]any{"exclude_issue": "$"})),
 		issueKeyRefused("POST /api/v2/projects/{key}/related-searches", "exclude_issues[]", http.StatusBadRequest, "EXCLUDE_ISSUE_INPUT", fromStep("", pathProject), setting(map[string]any{"exclude_issues": []any{"$"}})),
 	},

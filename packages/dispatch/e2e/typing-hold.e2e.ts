@@ -54,7 +54,7 @@ import {
   selectEditorQuote,
 } from "./editor";
 import { listTrigger } from "./filters";
-import { serveNextBuild } from "./foot-floats";
+import { PROCESSES_ROUTE, serveNextBuild } from "./foot-floats";
 import { nextFrames } from "./frames";
 import { inboxList, inboxPane, readingView, selectedRow, selectRow } from "./inbox-pane";
 import { INBOX, seedInbox } from "./inbox-reading-pane";
@@ -324,7 +324,7 @@ async function fallBehind(page: Page, transport: DocumentTransport): Promise<voi
 // the page comes back writable and without the line. So the process goes after the press, and before
 // the loaded page reaches the server.
 async function reloadByTheLine(page: Page, transport: DocumentTransport): Promise<void> {
-  await page.unroute("**/api/v2/dashboard-builds");
+  await page.unroute(PROCESSES_ROUTE);
   transport.hold();
   const loaded = page.waitForEvent("load");
   await heldLine(page).getByRole("button", { name: "Reload" }).click();

@@ -235,7 +235,7 @@ func takeUpkeepLaneHold(t *testing.T, database *store.Store) *duty.Hold {
 	return hold
 }
 
-const upkeepCoveragePath = "/api/v2/search-coverage"
+const upkeepCoveragePath = "/api/internal/search-coverage"
 
 func upkeepCoverageSource(t *testing.T) string {
 	t.Helper()

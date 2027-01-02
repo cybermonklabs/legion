@@ -8,6 +8,7 @@
  *  words the server refused, three lines and a paste */
 
 import { baseUrl, createIssue, createProject, userHeaders } from "./api";
+import { serveNextBuild } from "./foot-floats";
 import { type CDPSession, expect, type Locator, type Page, test } from "./test";
 import { comment, requirement } from "./tree-arrivals";
 
@@ -33,7 +34,6 @@ const ROUNDS = 3;
 const MOST = 3;
 
 const MOST_RESTYLED_PER_ROW = 1;
-const NEWER_BUILD = "/assets/index-AAAAAAAA.js";
 
 const OWN = "A post of my own.";
 
@@ -336,9 +336,7 @@ test.describe("on a phone 390 px wide, as the release tester typed", () => {
     page,
   }) => {
     test.setTimeout(180_000);
-    await page.route("**/api/v2/dashboard-builds", (route) =>
-      route.fulfill({ json: { items: [{ entry: NEWER_BUILD }], limit: 50, offset: 0, total: 1 } })
-    );
+    await serveNextBuild(page);
     const short = await seededTree("A short conversation", SHORT);
     const long = await seededTree("A long conversation", LONG);
     const shortCount = await firstLetterRestyle(page, short, SHORT);

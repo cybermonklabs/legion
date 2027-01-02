@@ -1,11 +1,12 @@
 import { STATUS_CODES } from "node:http";
-import type { PageOfDashboardBuildV2 } from "@legion/contracts/dispatch-api-v2";
 import type { Page } from "@playwright/test";
 
+import { SERVER_PROCESSES_READ, serverProcesses } from "../../web/src/__tests__/server-processes";
 import { type HarLookup, harLookup, type LookedUp } from "./har-lookup";
 import { HELD_ANSWER, HELD_WRITE } from "./held-writes";
 import type { SentRequest } from "./known-misses";
 import {
+  FETCHED_ROUTES,
   type Har,
   type HarHeader,
   READS_ROUTE,
@@ -15,8 +16,6 @@ import {
   readsBatchedAnotherWay,
   recordedWrite,
 } from "./recording";
-
-const FETCHED_ROUTES = ["*/api/v1/*", "*/api/v2/*", "*/api/github/*", "*/auth/whoami*"];
 
 interface Fulfilment {
   readonly body: Buffer | string;
@@ -75,7 +74,7 @@ function replayedAnswer(replay: Replay, request: LookedUp, held = false): Replay
     const batched = readsBatchedAnotherWay(har, method, url);
     if (batched !== undefined) return answered(batched);
   }
-  if (method === "GET" && url === `${replay.origin}/api/v2/dashboard-builds`) {
+  if (method === "GET" && url === `${replay.origin}${SERVER_PROCESSES_READ}`) {
     return { kind: "build-poll" };
   }
   const found = harLookup(har, request);
@@ -87,12 +86,7 @@ function replayedAnswer(replay: Replay, request: LookedUp, held = false): Replay
 
 function buildPoll(entry: string): Fulfilment {
   return {
-    body: JSON.stringify({
-      items: [{ entry, serving: true }],
-      limit: 50,
-      offset: 0,
-      total: 1,
-    } satisfies PageOfDashboardBuildV2),
+    body: JSON.stringify(serverProcesses(entry)),
     contentType: "application/json",
   };
 }

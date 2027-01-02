@@ -10,6 +10,7 @@ var _ = apitest.AddRows(sightBlindExempt, "sightBlindExempt", map[string]string{
 	"GET /api/v2/me/push":                     "whether the caller's own browser takes pushes, no project's row",
 	"GET /api/v2/request-keys/{key}/received": "how many bytes of the caller's own upload have arrived, no project's row",
 	"GET /api/v2/server-processes":            "the processes that serve Dispatch, no project's row",
+	"GET /api/internal/server-processes":      "the processes that serve Dispatch, no project's row",
 })
 
 var _ = apitest.AppendRows(&sendsNothing, "sendsNothing", apitest.Itself, []string{

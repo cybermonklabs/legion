@@ -23,6 +23,7 @@ depends_on:
   envoy: build
   envoy-listener: build
 paths:
+  - packages/envoy/dispatchops/searches
   - packages/envoy/internal/dispatch/store/searchtest
   - packages/envoy/internal/dispatch/searchorigin
   - packages/envoy/internal/dispatch/rerank

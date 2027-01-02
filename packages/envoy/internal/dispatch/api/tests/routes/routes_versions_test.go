@@ -34,7 +34,7 @@ func TestTheDaemonAndDeliveryWritesTakeNoRequestKey(t *testing.T) {
 	}
 	slices.Sort(writes)
 	if want := []string{
-		"DELETE /api/v2/projects/{key}/legion/daemon", "PUT /api/v2/projects/{key}/legion/daemon", "PUT /api/v2/settings/delivery",
+		"DELETE /api/v2/projects/{key}/legion/daemon", "POST /api/internal/rum/forward", "PUT /api/v2/projects/{key}/legion/daemon", "PUT /api/v2/settings/delivery",
 	}; !slices.Equal(writes, want) {
 		t.Errorf("the daemon and delivery writes at /api/v2 are %v, want %v", writes, want)
 	}

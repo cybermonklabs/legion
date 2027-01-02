@@ -46,7 +46,8 @@ EMBEDDER = "azure:text-embedding-3-large"
 ORIGIN = datetime(2026, 12, 1, tzinfo=timezone.utc)
 SEARCH_S, STORE_S = 0.25, 5.0
 COMMON_STEPS = [{"name": "bm25_read", "outcome": "ok"}, {"name": "statement", "outcome": "ok"}]
-RESULTS, RECORDS, COVERAGE = "/api/v2/search-results", "/api/v2/search-records", "/api/v2/search-coverage"
+RESULTS, RECORDS = "/api/v2/search-results", "/api/internal/search-records"
+COVERAGE = "/api/internal/search-coverage"
 
 Search = namedtuple("Search", "text arms rerank keywords start")
 
@@ -99,6 +100,8 @@ class Site:
         self.searches = []
         self.reads = []
         self.arrivals = []
+        self.targets = []
+        self.record_pages = []
         self.after_search = None
 
     def coverage(self):
@@ -160,7 +163,9 @@ class Site:
         return body
 
     def page(self, query):
-        return records_page([row for visible, row in self.records if visible <= self.clock.now], query)
+        rows = [row for visible, row in self.records if visible <= self.clock.now]
+        self.record_pages.append(records_page(rows, query, most=7))
+        return self.record_pages[-1]
 
 
 class StandIn(QuietHandler):
@@ -168,6 +173,7 @@ class StandIn(QuietHandler):
         url = urlsplit(self.path)
         query = {name: values[0] for name, values in parse_qs(url.query).items()}
         self.server.site.arrivals.append((self.server.route, url.path, self.headers.get("Authorization")))
+        self.server.site.targets.append(self.path)
         fault = self.server.site.proxy_fault if self.server.route == "proxy" else None
         refused = None if url.path == "/healthz" else refusal(self.path)
         status, body = ((fault and fault(url.path, query)) or refused
@@ -200,7 +206,6 @@ class SidesTest(GateRun, unittest.TestCase):
         self.set_path = self.root / "set.jsonl.gz"
         self.use_pool(POOL)
         self.records = {}
-        self.enterContext(patch("quality_run.RECORDS_PAGE", 7))
         self.enterContext(patch("quality_run.time", self.clock))
         self.enterContext(patch("quality_run._wall", self.clock.wall))
 
@@ -383,6 +388,24 @@ class PairedRunTest(SidesTest):
         self.site.store_s = 31.0
         _, err = self.run_command(status=1)
         self.assertRegex(err, self.missing_record(len(self.ids)))
+        self.assertFalse((self.root / "plain-full.gz").exists())
+
+    def test_the_records_are_read_by_the_next_of_each_page(self):
+        self.run_command(*self.paired())
+        first, *later = [target for target in self.site.targets if urlsplit(target).path == RECORDS]
+        query = parse_qs(urlsplit(first).query)
+        self.assertEqual(query.keys(), {"from", "to", "client_prefix", "limit"})
+        self.assertEqual(query["limit"], ["200"])
+        self.assertEqual(later, [page["next"] for page in self.site.record_pages[:-1]])
+        self.assertEqual([row["id"] for page in self.site.record_pages for row in page["items"]],
+                         [row["id"] for _, row in self.site.records])
+        self.assertEqual(len(self.site.record_pages), 2 * len(self.ids) / 7)
+
+    def test_a_read_of_the_records_that_does_not_name_its_next_page_is_refused(self):
+        page = self.site.page
+        self.site.page = lambda query: {name: page(query)[name] for name in ("items", "total")}
+        _, err = self.run_command(status=1)
+        self.assertIn("run: cannot read the search records\n", err)
         self.assertFalse((self.root / "plain-full.gz").exists())
 
     def test_a_credential_that_does_not_see_every_project_is_refused_before_the_first_search(self):

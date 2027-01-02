@@ -19,8 +19,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from dispatch_read import (DispatchRefused, DispatchUnanswered, NoRedirect, ReadOnlyDispatch, SEARCH_QUALITY_VERSION,
-                           SEARCH_USER_AGENT, _ProxyConnection, read_bearer)
+from dispatch_read import (LIST_LIMIT, SEARCH_QUALITY_VERSION, SEARCH_USER_AGENT, AnswerMalformed, DispatchRefused,
+                           DispatchUnanswered, NoRedirect, ReadOnlyDispatch, _ProxyConnection, next_page, read_bearer)
 from quality_output import (OutputRefused, PublicOutput, choice, commit as checked_commit, fields, message, phrase,
                             token as public_token)
 from quality_set import (HALF_CHOICES, REFERENCE_SET_ISSUE, Diagnostic, diagnostic_id, jsonl_object_lines, read_set,
@@ -48,10 +48,10 @@ _PIPELINE = r"[a-f0-9]{8,64}"
 SEARCH_RECORD_STORE_TIMEOUT_S = 30.0
 MISSING_RECORD = ("an answered search has no search record 30 s after the last search; no file was written: run "
                   "this mode again, and keep the other mode's files while /healthz names the same commit")
-SEARCH_COVERAGE = "/api/v2/search-coverage"
+SEARCH_COVERAGE = "/api/internal/search-coverage"
+SEARCH_RECORDS = "/api/internal/search-records"
 NOT_EVERY_PROJECT = ("Dispatch answers the search coverage only to a credential that sees every project and is no "
                      "restricted member's, and this credential is not such a one: give one that is")
-RECORDS_PAGE = 500
 _CLOCK_MARGIN = timedelta(minutes=1)
 
 
@@ -673,18 +673,19 @@ class ProductionChecks:
         self._read_records(wanted, parse_time(runs[0].header["started_at"]))
 
     def _read_records(self, wanted, start):
-        query = {"from": _rfc3339(start - _CLOCK_MARGIN), "to": _rfc3339(_wall() + _CLOCK_MARGIN),
-                 "client_prefix": SEARCH_USER_AGENT, "limit": RECORDS_PAGE}
-        while wanted:
-            page = self._read("/api/v2/search-records?" + urllib.parse.urlencode(query),
-                              "cannot read the search records")
-            items = [row for row in page.get("items") or () if isinstance(row, dict)]
-            for row in items:
-                if row.get("id") in wanted:
+        problem = "cannot read the search records"
+        target = SEARCH_RECORDS + "?" + urllib.parse.urlencode({
+            "from": _rfc3339(start - _CLOCK_MARGIN), "to": _rfc3339(_wall() + _CLOCK_MARGIN),
+            "client_prefix": SEARCH_USER_AGENT, "limit": LIST_LIMIT})
+        while wanted and target is not None:
+            page = self._read(target, problem)
+            for row in page.get("items") or ():
+                if isinstance(row, dict) and row.get("id") in wanted:
                     wanted.pop(row["id"])["record"] = _kept_record(row)
-            if len(items) < RECORDS_PAGE:
-                break
-            query["after"] = f"{items[-1].get('searched_at')},{items[-1].get('id')}"
+            try:
+                target = next_page(page, SEARCH_RECORDS)
+            except AnswerMalformed as error:
+                raise refused("run", problem) from error
 
     def after(self, runs):
         self._healthz("after")

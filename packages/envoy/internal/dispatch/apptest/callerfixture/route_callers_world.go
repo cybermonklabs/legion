@@ -204,6 +204,7 @@ type CallerFakes struct {
 	ServiceIssuer string `json:"service_issuer"`
 	IAPKeys       string `json:"iap_keys"`
 	Model         string `json:"model,omitempty"`
+	RUMIntake     string `json:"rum_intake,omitempty"`
 }
 
 func callerSignIn(database *store.Store, iapKeys, login string, principal auth.Principal) *CallerIdentity {
@@ -282,6 +283,7 @@ func CallerWritesOptions(t *testing.T, server CallerServer, fakes CallerFakes, d
 		RewriteDefine:            requestkit.NewRewriteDefine(core.RewriteDefineConfig{Model: apitest.StandInModel(fakes.Model), Rules: reviewer.DefaultRules}),
 		Identity:                 callerSignIn(database, fakes.IAPKeys, apitest.TourPrincipalLogin, apitest.TourPrincipal),
 		CiStamps:                 testserver.StampedCIStamps{},
+		RUMIntake:                testserver.RUMIntakeAt(t, fakes.RUMIntake),
 	}
 }
 
@@ -416,6 +418,7 @@ func NewCallerWrites(t *testing.T, server CallerServer, service *apitest.Service
 		modeltest.Rule{Contains: apitest.RewriteMarker, Reply: modeltest.Reply{Text: `{"body":"Which way does the tour go?","options":[],"multiple":false}`}},
 		modeltest.Rule{Contains: apitest.DefineMarker, Reply: modeltest.Reply{Text: `{"definitions":[{"words":"tour","meaning":"The way the tour goes.","links":[]}]}`}},
 	)
+	intake := testserver.NewRUMIntake(t)
 	fakes := CallerFakes{
 		GitHub:        callerWritesGitHub(t, github),
 		Envoy:         testserver.TourDeliveryListener(t, fakeURL, moveRegistrations),
@@ -424,6 +427,7 @@ func NewCallerWrites(t *testing.T, server CallerServer, service *apitest.Service
 		ServiceIssuer: service.URL(),
 		IAPKeys:       iap.keysURL,
 		Model:         stand.URL,
+		RUMIntake:     intake.String(),
 	}
 	appKey := apitest.FixtureAppPEM(t)
 	options := CallerWritesOptions(t, server, fakes, database, appKey)

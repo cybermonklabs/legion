@@ -155,6 +155,7 @@ func cutTokenAnswerDifference(want, got apitest.AsOfAnswer) string {
 }
 
 const (
+	cutReadsNoToken      = "reads no token"
 	cutNoRead            = "no read"
 	cutLacksAScope       = "answers as_of, and the token lacks a scope"
 	cutAnswersAsOf       = "answers as_of"
@@ -167,6 +168,8 @@ const (
 func cutClassOf(credential *model.Credential, route core.ApiRouteForTest) string {
 	name, entry := route.Method+" "+route.Pattern, route.Read
 	switch {
+	case core.CallerKindFactsOf(route.Caller.Kind).SignInAlone:
+		return cutReadsNoToken
 	case !route.CallerIntrospection && (route.Method != http.MethodGet || entry.Writes != core.ReadWritesNothingForTest):
 		return cutNoRead
 	case entry.AsOf == core.AsOfAnswersForTest && missingCallerScope(credential, route) != "":
@@ -252,6 +255,10 @@ func TestEveryReadRowThatHoldsNoPastAnswerRefusesACutToken(t *testing.T) {
 				api.ServerRouteHandlerForTest(rig.Served, route).ServeHTTP(response, request)
 
 				switch class := cutClassOf(credential, route); {
+				case class == cutReadsNoToken:
+					if why := apitest.NotTheRefusalOfAnUnreadToken(response); why != "" || len(recorder.Runs) != 0 {
+						t.Errorf("%s reads no token, and %s with %d handler runs, want 401 %s and none", name, why, len(recorder.Runs), apicode.NoIdentity)
+					}
 				case class == cutNoRead:
 					if len(recorder.Runs) != 0 {
 						t.Errorf("%s is no read, and its handler ran %d times, want none", name, len(recorder.Runs))

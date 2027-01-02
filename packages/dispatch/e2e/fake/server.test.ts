@@ -1,6 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { DISPATCH_WEB_BUILD_HEADER } from "@legion/contracts/dispatch-api-limits";
 
+import { SERVER_PROCESSES_READ } from "../../web/src/__tests__/server-processes";
 import { getEndpoint } from "./endpoint";
 import { shellEndpoints } from "./endpoints/shell";
 import { openLive } from "./live-client";
@@ -602,17 +603,16 @@ test("a 204 or 304 answer goes out with no body, whatever the endpoint returns",
   expect(unchanged.headers.get("content-type")).toBeNull();
 });
 
-test("the build poll reports the running build as the one serving", async () => {
+test("the build poll reports one live process, which serves the running build", async () => {
   const running = fake();
 
-  const response = await fetch(`${running.url}/api/v2/dashboard-builds`, {
+  const response = await fetch(`${running.url}${SERVER_PROCESSES_READ}`, {
     headers: { [DISPATCH_WEB_BUILD_HEADER]: "/assets/index-abc.js" },
   });
 
   expect(await response.json()).toEqual({
-    items: [{ entry: "/assets/index-abc.js", serving: true }],
-    limit: 50,
-    offset: 0,
+    items: [{ commit: "", dashboard_entry: "/assets/index-abc.js", id: expect.any(String) }],
+    next: null,
     total: 1,
   });
   expect(running.unanswered).toEqual([]);

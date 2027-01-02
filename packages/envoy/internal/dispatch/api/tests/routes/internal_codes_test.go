@@ -35,9 +35,6 @@ func TestACodeOfTheInternalCallsAloneIsNotInThePublicDocument(t *testing.T) {
 			}
 		}
 	}
-	for _, code := range api.RUMForward.Refusals {
-		answered[code.Name()] = true
-	}
 	for _, code := range apicode.All() {
 		_, ofAnInternalCall := internal.Components.RefusalCodes[code.Name()]
 		if alone := ofAnInternalCall && !answered[code.Name()]; alone != code.OnlyInternal() {

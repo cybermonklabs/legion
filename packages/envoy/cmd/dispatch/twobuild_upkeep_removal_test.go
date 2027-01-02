@@ -209,9 +209,14 @@ func requireEarlierWaitsForARemoval(t *testing.T, run *upkeepRemovalBuilds) {
 }
 
 func readRemovalCoverage(p *dispatchProcess) error {
-	answer, err := p.trySend(http.MethodGet, upkeepCoveragePath, "", upkeepAgent())
+	path := upkeepCoveragePath
+	answer, err := p.trySend(http.MethodGet, path, "", upkeepAgent())
+	if err == nil && answer.status == http.StatusNotFound {
+		path = "/api/v2/search-coverage"
+		answer, err = p.trySend(http.MethodGet, path, "", upkeepAgent())
+	}
 	if err == nil && answer.status != http.StatusOK {
-		err = fmt.Errorf("GET %s = %s, want 200", upkeepCoveragePath, answer)
+		err = fmt.Errorf("GET %s = %s, want 200", path, answer)
 	}
 	return err
 }

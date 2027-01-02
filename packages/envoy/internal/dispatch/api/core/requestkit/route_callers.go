@@ -89,6 +89,18 @@ func (s *Server) GateCallerScopes(route core.ApiRoute, next http.HandlerFunc) ht
 	}
 }
 
+// ReadSignInAlone takes the Authorization header off each request, so that every layer inside reads the
+// browser's sign-in alone (core.CallerKindFacts.SignInAlone).
+func ReadSignInAlone(handler http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Values("Authorization") != nil {
+			r = r.Clone(r.Context())
+			r.Header.Del("Authorization")
+		}
+		handler(w, r)
+	}
+}
+
 const projectSettingsRefusal = "limited members cannot change project settings"
 
 func callerScopesRefusal(actor model.Actor, facts core.CallerKindFacts) error {

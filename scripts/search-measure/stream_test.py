@@ -109,9 +109,9 @@ def harvest_routes():
         "/api/v2/issues/BETA-1/asks": [ask("ask-b1", options=["yes", "no"], answer={"choice": "yes"}, state="answered")],
         "/api/v2/artifacts/plan/comments": [comment("c-plan")],
         "/api/v2/artifacts/plan/asks": [ask("ask-plan")],
-        "/api/v2/search-coverage": {"identity": {"embedder": "model.example.invalid"}, "total": {"items": 19},
-                                    "kinds": {"issue": {"items": 4, "with_search": 4},
-                                              "document": {"items": 6, "with_search": 6}}},
+        "/api/internal/search-coverage": {"identity": {"embedder": "model.example.invalid"}, "total": {"items": 19},
+                                          "kinds": {"issue": {"items": 4, "with_search": 4},
+                                                    "document": {"items": 6, "with_search": 6}}},
     })
     for artifact_id, count in (("plan", 2), ("notes", 1), ("design", 2), ("review", 2), ("spec-a1", 2), ("spec-b1", 1)):
         routes[f"/api/v2/artifacts/{artifact_id}/versions"] = versions_of(count)
@@ -226,7 +226,7 @@ class HarvestTest(unittest.TestCase):
 
     def test_a_read_that_says_the_program_is_wrong_ends_the_harvest(self):
         paths = ("/api/v2/projects/ALPHA/artifacts", "/api/v2/issues/ALPHA-1/artifacts", "/api/v2/artifacts/plan",
-                 "/api/v2/issues/ALPHA-1/comments", "/api/v2/artifacts/plan/comments", "/api/v2/search-coverage")
+                 "/api/v2/issues/ALPHA-1/comments", "/api/v2/artifacts/plan/comments", "/api/internal/search-coverage")
         for path in paths:
             for status, code in ((404, "NO_ROUTE"), (400, "QUERY_KEY_UNKNOWN")):
                 with self.subTest(path=path, code=code):
@@ -248,7 +248,7 @@ class HarvestTest(unittest.TestCase):
         routes = {"/api/v2/projects": [{"key": "ALPHA", "name": "Alpha"}],
                   "/api/v2/issues?project=ALPHA": issues,
                   "/api/v2/projects/ALPHA/artifacts": plans,
-                  "/api/v2/search-coverage": {"total": {"items": 0}, "kinds": {}}}
+                  "/api/internal/search-coverage": {"total": {"items": 0}, "kinds": {}}}
         for row in issues:
             for name in ("comments", "asks", "messages"):
                 routes[f"/api/v2/issues/{row['key']}/{name}"] = []

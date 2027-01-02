@@ -51,10 +51,9 @@ func readDocument(t *testing.T, rendered []byte) statedDocument {
 }
 
 // TestTheJoinedDocumentHoldsEachOperationOnce renders the documents of the module list with the
-// scratch module added: they hold each composed route once and beside them only the RUM forward, which
-// package routes mounts itself (api.InternalMount), a test hook in the
-// hooks' own document alone and none in that of /api/internal, and every path and schema of package
-// api's rows stays as it was but for a schema that both parts name.
+// scratch module added: they hold each composed route once and nothing else, a test hook in the hooks' own
+// document alone and none in that of /api/internal, and every path and schema of package api's rows stays
+// as it was but for a schema that both parts name.
 func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
 	t.Parallel()
 	rows, err := api.RenderOpenAPI(apptest.Composed(true))
@@ -66,7 +65,7 @@ func TestTheJoinedDocumentHoldsEachOperationOnce(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	composed := map[string]bool{api.RUMForward.Method + " " + api.RUMForward.Pattern: true}
+	composed := map[string]bool{}
 	for _, route := range composition.Routes {
 		composed[route.Key()] = true
 	}
