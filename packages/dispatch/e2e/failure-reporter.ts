@@ -5,6 +5,7 @@ import { recordError, recordRow } from "./run-outcome";
 
 export default class FailureReporter implements Reporter {
   readonly #counts = new Map<TestResult, number>();
+  readonly #sites = new Map<TestResult, Record<string, number>>();
 
   onError(): void {
     recordError();
@@ -14,6 +15,13 @@ export default class FailureReporter implements Reporter {
     if (step.category !== "expect") return;
     for (let at = step.parent; at !== undefined; at = at.parent) if (at.category === "expect") return;
     this.#counts.set(result, (this.#counts.get(result) ?? 0) + 1);
+    const sites = this.#sites.get(result) ?? {};
+    const site =
+      step.location === undefined
+        ? "unknown"
+        : `${relative(process.cwd(), step.location.file)}:${step.location.line}`;
+    sites[site] = (sites[site] ?? 0) + 1;
+    this.#sites.set(result, sites);
   }
 
   onTestEnd(test: TestCase, result: TestResult): void {
@@ -24,6 +32,7 @@ export default class FailureReporter implements Reporter {
         test.titlePath().slice(3).join(" > "),
         result.status,
         this.#counts.get(result) ?? 0,
+        this.#sites.get(result) ?? {},
       ])}\n`
     );
     recordRow(test.outcome() === "unexpected" || result.status === "interrupted");
