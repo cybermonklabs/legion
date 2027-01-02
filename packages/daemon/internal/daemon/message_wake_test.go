@@ -273,7 +273,7 @@ func TestMessageWakesKeepTheirOrderTheShareAndTheRate(t *testing.T) {
 
 func (r *priorityWakeRig) restart(older, priority claim.Token) {
 	r.t.Helper()
-	r.bootOwing(owedWork{older, wakeOrigin.Add(-time.Hour)}, owedWork{priority, wakeOrigin.Add(-time.Minute)})
+	r.boots()
 	wantWakeOrder(r.t, r.run(2), []claim.Token{priority, older})
 	if line, ok := wakeLineOf(r.t, r.logged, priority); !ok || line["queue"] != "message" {
 		r.t.Fatalf("the restart's first launch wrote %v; want the first queue", line)

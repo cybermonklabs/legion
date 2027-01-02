@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/intake"
+	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -76,6 +77,7 @@ type mainPathRig struct {
 	ran       int64
 	seq       int64
 	tick      int
+	said      []string
 }
 
 func newMainPathRig(t *testing.T, wired bool) *mainPathRig {
@@ -94,12 +96,12 @@ func newMainPathRig(t *testing.T, wired bool) *mainPathRig {
 	conn := fake.NewConn()
 	token := mustClaimToken(t, mainPathRoot, claim.RoleArchitect)
 	sup.deps.Conns.(*fake.Conns).Register(token, conn)
-	return &mainPathRig{
+	r := &mainPathRig{
 		t: t, ctx: ctx, key: mainPathRoot, pool: pool, records: records, engine: engine, admission: admission,
 		trees: trees, sup: sup, conn: conn, token: token, asked: asked, seq: 10,
 		runner: &outbox{
 			log: quietLogger(), pool: pool, dispatchProject: mainPathProject, records: records, supervisor: sup,
-			notices: &outboxPublisher{}, handlers: []intake.Handler{engine, admission},
+			notices: &outboxPublisher{}, handlers: []intake.Handler{engine, admission}, engine: engine,
 			tokens: outboxTokens{}, project: "legion", stateDir: t.TempDir(), now: time.Now,
 			acts: outboxActs{provision: func(context.Context, workspace.Request) (workspace.Workspace, error) {
 				return workspace.Workspace{Dir: t.TempDir(), Bookmark: "legion/" + mainPathRoot}, nil
@@ -107,6 +109,11 @@ func newMainPathRig(t *testing.T, wired bool) *mainPathRig {
 			owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now,
 		},
 	}
+	r.runner.reportSender = func(_ context.Context, sent notify.Message) error {
+		r.said = append(r.said, sent.Text)
+		return nil
+	}
+	return r
 }
 
 func (r *mainPathRig) waitingRoot() record.Issue {
@@ -185,39 +192,55 @@ func (r *mainPathRig) handBack() {
 
 func (r *mainPathRig) runStarts() {
 	r.t.Helper()
-	rows, err := r.pool.Query(r.ctx, `select id, kind, issue, payload from outbox
-		where issue = $1 and kind = 'supervise' and payload->>'op' = 'start' and payload->>'role' = 'architect' and id > $2 order by id`,
-		r.key, r.ran)
-	if err != nil {
-		r.t.Fatalf("read the architect's start rows: %v", err)
-	}
-	queued, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (record.OutboxRow, error) {
-		var out record.OutboxRow
-		return out, row.Scan(&out.ID, &out.Kind, &out.Issue, &out.Payload)
-	})
-	if err != nil {
-		r.t.Fatalf("scan the architect's start rows: %v", err)
-	}
+	queued := r.rowsOf(`kind = 'supervise' and payload->>'op' = 'start' and payload->>'role' = 'architect' and id > $2`, r.ran)
 	if len(queued) == 0 {
 		r.t.Fatalf("no architect start row of %s past row %d: the path queued none", r.key, r.ran)
 	}
-	for _, row := range queued {
-		row.LeaseToken = leaseOutboxRow(r.t, r.pool, row.ID)
-		switch err := r.runner.execute(r.ctx, row); {
-		case errors.Is(err, wait.ErrWaiting):
-			r.waitMachine()
-			continue
-		case err != nil:
-			r.t.Fatalf("run the architect start row %d: %v", row.ID, err)
+	for _, id := range queued {
+		if r.runsRow(id) {
+			r.ran = id
 		}
-		if err := store.Transact(r.ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
-			return r.records.FinishOutbox(r.ctx, tx, row.ID, row.LeaseToken)
-		}); err != nil {
-			r.t.Fatalf("finish the architect start row %d: %v", row.ID, err)
-		}
-		r.ran = row.ID
-		r.waitMachine()
 	}
+}
+
+func (r *mainPathRig) rowsOf(which string, args ...any) []int64 {
+	r.t.Helper()
+	rows, err := r.pool.Query(r.ctx, "select id from outbox where issue = $1 and "+which+" order by id", append([]any{r.key}, args...)...)
+	if err != nil {
+		r.t.Fatalf("read the outbox rows of %s: %v", r.key, err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[int64])
+	if err != nil {
+		r.t.Fatalf("read the outbox rows of %s: %v", r.key, err)
+	}
+	return ids
+}
+
+func (r *mainPathRig) runsRow(id int64) bool {
+	r.t.Helper()
+	row, _, held := rowUnder(r.t, r.pool, id)
+	if !held {
+		r.t.Fatalf("outbox row %d of %s is gone before it ran", id, r.key)
+	}
+	row.LeaseToken = leaseOutboxRow(r.t, r.pool, id)
+	err := r.runner.execute(r.ctx, row)
+	r.runner.settle(r.ctx, row, err)
+	r.waitMachine()
+	if errors.Is(err, wait.ErrWaiting) {
+		return false
+	}
+	if err != nil && !errors.As(err, new(*finishedWith)) {
+		r.t.Fatalf("run outbox row %d of %s: %v", id, r.key, err)
+	}
+	return true
+}
+
+func (r *mainPathRig) hears() []string {
+	r.t.Helper()
+	for _, id := range r.rowsOf("kind = $2", string(record.OutboxKindAgentMessage)) {
+		r.runsRow(id)
+	}
+	return r.said
 }
 
 func (r *mainPathRig) runSuspend() {
@@ -275,7 +298,7 @@ func (r *mainPathRig) bringUp() {
 	}
 	r.waitMachine()
 	if got := machine.Claim().State; !supervise.SaidReady(got) {
-		r.t.Fatalf("the architect after its ready = %s, want a claim that can be prompted", got)
+		r.t.Fatalf("the architect after its ready = %s, want one that can hear a message", got)
 	}
 }
 

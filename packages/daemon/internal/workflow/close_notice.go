@@ -30,9 +30,7 @@ func phaseTurn(held *record.RoleClaim, openLooks []supervise.CheckLook) bool {
 	if held == nil || held.State != supervise.StateWorking {
 		return false
 	}
-	if held.ServingRetroRun != 0 {
-		return false
-	}
+
 	return !slices.ContainsFunc(openLooks, func(look supervise.CheckLook) bool {
 		return look.Look == held.ServingCheckLook.Look && look.OpenedAt.Equal(held.ServingCheckLook.OpenedAt)
 	})

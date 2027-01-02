@@ -271,30 +271,6 @@ func (s *Postgres) ReleaseHeldApproval(ctx context.Context, tx pgx.Tx, token cla
 	return nil
 }
 
-func (s *Postgres) HeldKeptRefs(ctx context.Context, tx pgx.Tx, token claim.Token, delivery string) ([]string, error) {
-	if err := treelock.ProjectRead(ctx); err != nil {
-		return nil, err
-	}
-	rows, err := tx.Query(ctx, `select ref from parked_decisions where held_by_claim = $1 and held_by_delivery = $2`,
-		string(token), delivery)
-	if err != nil {
-		return nil, fmt.Errorf("read what the delivery %s on %s holds: %w", delivery, token, err)
-	}
-	defer rows.Close()
-	var refs []string
-	for rows.Next() {
-		var ref string
-		if err := rows.Scan(&ref); err != nil {
-			return nil, fmt.Errorf("scan what the delivery %s on %s holds: %w", delivery, token, err)
-		}
-		refs = append(refs, ref)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("read what the delivery %s on %s holds: %w", delivery, token, err)
-	}
-	return refs, nil
-}
-
 func releasedTrees(ctx context.Context, tx pgx.Tx, release string, args ...any) ([]string, error) {
 	rows, err := tx.Query(ctx, release+`
 		select distinct owner.tree from issues owner

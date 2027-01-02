@@ -32,7 +32,7 @@ const (
 
 func reviewerStarts(row pathRow) bool { return startsOf(row, pathChild, claim.RoleReviewer) }
 
-func architectStarts(row pathRow) bool { return startsOf(row, pathRoot, claim.RoleArchitect) }
+func rootArchitectStarts(row pathRow) bool { return startsOf(row, pathRoot, claim.RoleArchitect) }
 
 func startsOf(row pathRow, issue string, role claim.Role) bool {
 	request, ok := row.payload.(record.SuperviseRequest)
@@ -59,7 +59,7 @@ func (m *newsModel) enabled() []string {
 	if starts {
 		add("starts", 6)
 	}
-	if slices.ContainsFunc(held, architectStarts) {
+	if slices.ContainsFunc(held, rootArchitectStarts) {
 		add("architect-starts", 3)
 	}
 	waits := false
@@ -277,7 +277,7 @@ func (m *newsModel) startReviewer() {
 // startArchitect runs the starts of the root's architect, and lets the session of its first one say that it is ready.
 func (m *newsModel) startArchitect() {
 	m.t.Helper()
-	m.r.run(architectStarts)
+	m.r.run(rootArchitectStarts)
 	a := m.architect
 	if a.machine == nil {
 		if _, started := m.r.sup.Machine(a.token); !started {

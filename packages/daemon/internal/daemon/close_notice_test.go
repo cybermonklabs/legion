@@ -18,7 +18,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/notify"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 	"github.com/sjawhar/legion/daemon/internal/workflow/workflowtest"
@@ -83,18 +82,18 @@ func (r *newsPathRig) openRetroBesideTheMerge(key string, agent claim.Token) {
 
 type workerTurn struct {
 	machine *supervise.Machine
-	conn    *fake.Conn
 	token   claim.Token
 }
 
-func (r *newsPathRig) startedTurn(key string, role claim.Role, match func(pathRow) bool) workerTurn {
+func (r *newsPathRig) startedTurn(key string, role claim.Role, match func(pathRow) bool) (workerTurn, []heardWords) {
 	r.t.Helper()
 	if got := r.run(match); len(got) != 1 {
 		r.t.Fatalf("the %s's start rows of %s = %+v, want one", role, key, got)
 	}
-	machine, conn := r.connect(key, role)
+	machine, _ := r.connect(key, role)
+	heard := r.hears(key, role)
 	r.startTurn(machine)
-	return workerTurn{machine: machine, conn: conn, token: mustClaimToken(r.t, key, role)}
+	return workerTurn{machine: machine, token: mustClaimToken(r.t, key, role)}, heard
 }
 
 func (r *newsPathRig) implementingTurn(key string) workerTurn {
@@ -103,7 +102,7 @@ func (r *newsPathRig) implementingTurn(key string) workerTurn {
 	if issue := readIssue(r.t, r.pool, key); issue.Phase != phase.Implementing {
 		r.t.Fatalf("%s stands in %s after its planner's completion, want implementing", key, issue.Phase)
 	}
-	turn := r.startedTurn(key, claim.RoleImplementer, startOf(key, claim.RoleImplementer, false))
+	turn, _ := r.startedTurn(key, claim.RoleImplementer, startOf(key, claim.RoleImplementer, false))
 	return turn
 }
 
@@ -242,18 +241,16 @@ func closedBehindItsTurn(t *testing.T) (*newsPathRig, workerTurn, closeMark, mov
 	return r, turn, mark, moved
 }
 
-func (r *newsPathRig) retroQueuedBehind(turn workerTurn) {
+func (r *newsPathRig) retroWaitsBehind(turn workerTurn) {
 	r.t.Helper()
 	if got := r.run(retroStartOf(pathChild, claim.RoleImplementer)); len(got) != 1 {
 		r.t.Fatalf("the retro's start rows of %s after the done = %+v, want the one the done queued", pathChild, got)
 	}
-	held := turn.machine.Claim()
-	if held.State != supervise.StateWorking {
-		r.t.Fatalf("the implementer after the retro's start = %s holding, want it still in its turn with the retro's task of run 1 queued unconfirmed behind it",
-			held.State)
+	if held := turn.machine.Claim(); held.State != supervise.StateWorking {
+		r.t.Fatalf("the implementer after the retro's start is %s, want it still in its turn", held.State)
 	}
-	if sent := turn.conn.Prompts(); len(sent) != 1 {
-		r.t.Fatalf("the implementer's prompts = %+v, want its implementing task alone: no task goes into a running turn", sent)
+	if waiting := r.held(wordsFor(r.t, pathChild, claim.RoleImplementer)); len(waiting) != 1 {
+		r.t.Fatalf("%d messages wait for the implementer after the retro's start, want the one of the retro", len(waiting))
 	}
 }
 
@@ -268,18 +265,11 @@ func retroBesideTheMergeTurn(t *testing.T) (*newsPathRig, workerTurn) {
 		return r.records.Enqueue(r.ctx, tx, mustOutboxRow(t, pathChild, record.SuperviseRequest{Op: "start", Tree: pathRoot,
 			Role: claim.RoleImplementer, Generation: 1, RetroRun: 1, Task: retroTaskLine(*child)}, time.Now()))
 	})
-	turn := r.startedTurn(pathChild, claim.RoleImplementer, retroStartOf(pathChild, claim.RoleImplementer))
-	return r, turn
-}
-
-func (r *newsPathRig) taskQueuedBehind(turn workerTurn) supervise.Claim {
-	r.t.Helper()
-	held := turn.machine.Claim()
-	if held.State != supervise.StateWorking {
-		r.t.Fatalf("%s after the operator's task = %s holding, want it still in its turn with a task of no phase, retro or look queued unconfirmed behind it",
-			turn.token, held.State)
+	turn, heard := r.startedTurn(pathChild, claim.RoleImplementer, retroStartOf(pathChild, claim.RoleImplementer))
+	if task, _, _ := strings.Cut(retroTaskLine(*child), "\n"); len(heard) != 1 || !strings.Contains(heard[0].text, task) {
+		t.Fatalf("the implementer heard %+v before its turn, want the retro's task alone: the case's own premise", heard)
 	}
-	return held
+	return r, turn
 }
 
 func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
@@ -309,7 +299,7 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 			t.Parallel()
 			r, turn, _, _ := closedBehindItsTurn(t)
 			r.run(ofKind(record.OutboxKindRoleMessage))
-			r.retroQueuedBehind(turn)
+			r.retroWaitsBehind(turn)
 			mark := r.markFor(turn.token)
 			_, moved := r.personMoves(pathChild, status, "park-"+pathChild)
 			r.toldTurnStops(mark, turn.token, pathChild, status, moved, true)
@@ -320,7 +310,7 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 		t.Parallel()
 		r, turn, _, _ := closedBehindItsTurn(t)
 		r.run(ofKind(record.OutboxKindRoleMessage))
-		r.retroQueuedBehind(turn)
+		r.retroWaitsBehind(turn)
 		mark := r.markFor(turn.token)
 		r.personEdits(pathChild, "backlog", "edit-"+pathChild)
 		if child := readIssue(t, r.pool, pathChild); child.Phase != phase.Done || child.Status != record.DoneStatus || child.DispatchStatus != "backlog" {
@@ -364,23 +354,12 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 		r.toldTurnStops(mark, turn.token, pathChild, record.DoneStatus, moved, true)
 	})
 
-	t.Run("2b the agent of a retro open beside the merge, in the retro's own turn at a later done, is told nothing", func(t *testing.T) {
+	t.Run("2b the agent of a retro open beside the merge, in the retro's own turn at a later done, is told once that the retro goes on", func(t *testing.T) {
 		t.Parallel()
 		r, turn := retroBesideTheMergeTurn(t)
 		mark := r.markFor(turn.token)
-		r.personMoves(pathChild, record.DoneStatus, "close-"+pathChild)
-		r.toldNothing(mark, turn.token, "its turn is the retro's own")
-	})
-
-	t.Run("2b the agent of a retro open beside the merge, in the retro's own turn with a task queued behind it, is told nothing", func(t *testing.T) {
-		t.Parallel()
-		r, turn := retroBesideTheMergeTurn(t)
-		if held := r.taskQueuedBehind(turn); held.ServingRetroRun != 1 {
-			t.Fatalf("the implementer serves retro run %d behind the operator's task, want 1: the case's own premise", held.ServingRetroRun)
-		}
-		mark := r.markFor(turn.token)
-		r.personMoves(pathChild, record.DoneStatus, "close-"+pathChild)
-		r.toldNothing(mark, turn.token, "its turn is still the retro's own, with a task queued behind it")
+		_, moved := r.personMoves(pathChild, record.DoneStatus, "close-"+pathChild)
+		r.toldTurnStops(mark, turn.token, pathChild, record.DoneStatus, moved, true)
 	})
 
 	t.Run("4 a done while the issue's retro runs in its agent's turn tells that turn nothing", func(t *testing.T) {
@@ -394,7 +373,10 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 			return r.records.MarkRetroStarted(r.ctx, tx, pathChild, 1, started)
 		})
 		applyFact(t, r.pool, "api", "restart-"+pathChild, intake.RestartPhase{Issue: pathChild, Role: claim.RoleImplementer}, r.engine)
-		turn := r.startedTurn(pathChild, claim.RoleImplementer, startOf(pathChild, claim.RoleImplementer, false))
+		if child := readIssue(t, r.pool, pathChild); child.Phase != phase.Retro {
+			t.Fatalf("%s stands in %s after the restart, want retro: the case's own premise", pathChild, child.Phase)
+		}
+		turn, _ := r.startedTurn(pathChild, claim.RoleImplementer, startOf(pathChild, claim.RoleImplementer, false))
 		mark := r.markFor(turn.token)
 		r.personMoves(pathChild, record.DoneStatus, "close-"+pathChild)
 		if run := r.runRetroOf(pathChild); run == nil || !run.Open() || run.Agent != turn.token {
@@ -410,7 +392,7 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 		turn := r.implementingTurn(pathChild)
 		endTurn(r.ctx, t, turn.machine, turn.token)
 		if held := turn.machine.Claim(); held.State == supervise.StateWorking {
-			t.Fatalf("the implementer after its turn ended = %s holding, want it out of the turn", held.State)
+			t.Fatalf("the implementer after its turn ended = %s, want it out of the turn", held.State)
 		}
 		mark := r.markFor(turn.token)
 		r.personMoves(pathChild, record.DoneStatus, "close-"+pathChild)
@@ -472,14 +454,17 @@ func TestACloseTellsTheTurnsOfPhaseWorkItKeepsThatTheWorkStops(t *testing.T) {
 		}
 	})
 
-	t.Run("7 the retro the done opens still waits behind the running turn and goes out at its end", func(t *testing.T) {
+	t.Run("7 the retro that the done opens reaches the agent of the running turn once", func(t *testing.T) {
 		t.Parallel()
 		r, turn, _, _ := closedBehindItsTurn(t)
 		r.run(ofKind(record.OutboxKindRoleMessage))
-		r.retroQueuedBehind(turn)
+		r.retroWaitsBehind(turn)
+		if heard := r.hearsOnce(pathChild, claim.RoleImplementer); !strings.Contains(heard.text, "Phase: retro.") {
+			t.Fatalf("the implementer heard %q, want the retro's task", heard.text)
+		}
 		endTurn(r.ctx, t, turn.machine, turn.token)
-		if prompted := promptsAfter(turn.conn, 1); len(prompted) != 1 {
-			t.Fatalf("the implementer's prompts after its turn = %+v with held, want the retro's task of run 1, once", prompted)
+		if again := r.hears(pathChild, claim.RoleImplementer); len(again) != 0 {
+			t.Fatalf("the implementer heard %+v after its turn, want the retro's task once", again)
 		}
 	})
 }

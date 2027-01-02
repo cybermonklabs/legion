@@ -22,7 +22,7 @@ import (
 // architect. These tests hold what becomes of that word when a person stops the architect around it: the word does not
 // start the stopped agent, and the agent hears it once when the person starts it again.
 
-// endedWaitRig is an architect that holds a task it has not taken, and a board on which a wait that it declared ended.
+// endedWaitRig is an architect that runs, and a board on which a wait that it declared ended.
 type endedWaitRig struct {
 	*waitingStepRig
 	w     *workflowRuntime
@@ -102,7 +102,11 @@ func (r *endedWaitRig) retries() {
 
 func (r *endedWaitRig) staysStopped(after string) {
 	r.t.Helper()
+	r.runs(record.OutboxKindAgentMessage)
 	held := r.machine.Claim()
+	if heard := r.heard(); heard != 0 {
+		r.t.Fatalf("after %s the stopped architect heard %d times that its wait ended, want nothing under the stop", after, heard)
+	}
 	if waits := r.waitingSteps(); !held.StopHolds() || held.State != supervise.StateQueued || waits != 0 {
 		r.t.Fatalf("after %s the architect is %s, its stop holds: %t, and %d starts wait; want it stopped, and no start", after, held.State, held.StopHolds(), waits)
 	}
@@ -118,9 +122,7 @@ func (r *endedWaitRig) moves(status string, raise int) {
 }
 
 func (r *endedWaitRig) heard() (times int) {
-	for _, task := range r.typed {
-		times += strings.Count(task, "Your wait wait-1 on")
-	}
+
 	for _, sent := range r.sent {
 		times += strings.Count(sent.Text, "Your wait wait-1 on")
 	}
@@ -131,9 +133,8 @@ func TestTheEndOfAWaitReachesAnArchitectThatAPersonStoppedOnceItIsRetried(t *tes
 	t.Parallel()
 	queued := func(r *endedWaitRig) {
 		r.reads()
-		r.runs(record.OutboxKindSupervise)
 		if waits := r.waitingSteps(); waits != 1 {
-			r.t.Fatalf("UNKNOWN: %d starts wait behind the task that the architect holds, want the word of its wait", waits)
+			r.t.Fatalf("UNKNOWN: %d starts wait, want the word of the architect's wait", waits)
 		}
 	}
 	for name, event := range map[string]func(r *endedWaitRig){
@@ -244,19 +245,19 @@ func TestTheEndOfAWaitReachesAnArchitectThatAPersonStoppedOnceItIsRetried(t *tes
 			r.staysStopped("a word that is newer than the number of a stop stored after the check")
 			r.retries()
 		},
-		"the word is given, and the stop comes before the end of its start is stored": func(r *endedWaitRig) {
+		"the word's start ran, and the stop comes before its end is stored": func(r *endedWaitRig) {
 			r.works()
 			r.reads()
 			lost := errors.New("the connection broke before the commit")
 			r.runner.failFinish = func(record.OutboxRow) error { return lost }
 			r.runs(record.OutboxKindSupervise)
 			r.runner.failFinish = nil
-			if _ = r.machine.Claim(); r.waitingSteps() != 1 {
-				r.t.Fatalf("UNKNOWN: the architect holds, and %d starts wait; want the word of its wait, and its start still in the outbox", r.waitingSteps())
+			if waits := r.waitingSteps(); waits != 1 {
+				r.t.Fatalf("UNKNOWN: %d starts wait, want the one of the word still in the outbox: its end was not stored", waits)
 			}
 			r.aPersonStops()
 			r.runs(record.OutboxKindSupervise)
-			r.staysStopped("the end of the start of a word that the architect was given")
+			r.staysStopped("the second run of the word's start")
 			r.retries()
 		},
 		"the stop is lifted while the word's start ends": func(r *endedWaitRig) {
@@ -324,49 +325,5 @@ func TestTheEndOfAWaitReachesAnArchitectThatAPersonStoppedOnceItIsRetried(t *tes
 				}
 			})
 		}
-	}
-}
-
-// TestTheEndOfAWaitDoesNotStartAStoppedArchitectOfCommands: an architect that takes its tasks by command hears of the end
-// of its wait as a message, and a person's stop holds there as it does for a typed one.
-func TestTheEndOfAWaitDoesNotStartAStoppedArchitectOfCommands(t *testing.T) {
-	t.Parallel()
-	for name, event := range map[string]func(r *endedWaitRig){
-		"without a stop": func(*endedWaitRig) {},
-		"the issue's next generation starts as the word waits": func(r *endedWaitRig) {
-			r.reads()
-			r.moves("in_progress", 1)
-			r.works()
-			if got := r.heard(); got != 1 {
-				r.t.Fatalf("the architect heard %d times that its wait ended, want once", got)
-			}
-		},
-		"the word waits, and the stop cancels it": func(r *endedWaitRig) {
-			r.reads()
-			r.aPersonStops()
-			r.runs(record.OutboxKindSupervise, record.OutboxKindAgentMessage)
-			r.staysStopped("the end of the word's start")
-			r.retries()
-		},
-		"the wait ends under the stop": func(r *endedWaitRig) {
-			r.aPersonStops()
-			r.reads()
-			r.runs(record.OutboxKindSupervise, record.OutboxKindAgentMessage)
-			r.staysStopped("a read of the ended wait")
-			r.retries()
-		},
-	} {
-		t.Run(name, func(t *testing.T) {
-			t.Parallel()
-			r := newEndedWaitRig(t, false)
-			event(r)
-			for range 2 {
-				r.reads()
-				r.works()
-			}
-			if got := r.heard(); got != 1 {
-				t.Fatalf("the architect of commands heard %d times that its wait ended, want once", got)
-			}
-		})
 	}
 }
