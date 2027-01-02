@@ -689,7 +689,7 @@ func TestSilentDatabaseDoesNotChangeOrHoldTheEndOfATurn(t *testing.T) {
 
 // launch lets the runner run the program until the end of the test, and gives the runner's socket. The agent
 // takes the place of Oh My Pi.
-func launch(t *testing.T, program agentrun.Program, agent *agentruntest.Agent) (*world, string) {
+func launch(t *testing.T, program agentrun.Program, agent *agentruntest.Agent, limits ...agentrun.CallLimits) (*world, string) {
 	t.Helper()
 	dir := testtmp.Dir(t, "agent.sock")
 	runs := &world{agent: agent, orders: make(chan agentrun.Orders, 1), open: make(chan struct{}, 10), ended: make(chan journal.End, 1)}
@@ -699,6 +699,9 @@ func launch(t *testing.T, program agentrun.Program, agent *agentruntest.Agent) (
 		Socket: filepath.Join(dir, "agent.sock"), Clients: filepath.Join(dir, "acp.sock"),
 		Journal: filepath.Join(dir, "journal"), Saved: filepath.Join(dir, "saved"),
 		Log: slog.New(slog.NewTextHandler(t.Output(), nil)),
+	}
+	for _, limit := range limits {
+		settings.Limits = limit
 	}
 	ctx, stop := context.WithCancel(context.Background())
 	returned := make(chan error, 1)
@@ -714,9 +717,9 @@ func launch(t *testing.T, program agentrun.Program, agent *agentruntest.Agent) (
 }
 
 // run is launch and one turn, and gives the end of the turn.
-func run(t *testing.T, program agentrun.Program, agent *agentruntest.Agent) journal.End {
+func run(t *testing.T, program agentrun.Program, agent *agentruntest.Agent, limits ...agentrun.CallLimits) journal.End {
 	t.Helper()
-	runs, socket := launch(t, program, agent)
+	runs, socket := launch(t, program, agent, limits...)
 	conn, err := net.Dial("unix", socket)
 	if err != nil {
 		t.Fatal(err)
