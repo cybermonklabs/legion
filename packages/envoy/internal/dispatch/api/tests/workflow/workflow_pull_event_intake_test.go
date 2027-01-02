@@ -65,6 +65,75 @@ func TestSignedPullIntakeWithoutGitHub(t *testing.T) {
 	})
 }
 
+func TestAssignedReviewsBindTheirOwnPullsAfterTheIssuePullMerges(t *testing.T) {
+	t.Parallel()
+	const repo, issuePull = apitest.SettlementRepo, 73
+	rig := testserver.NewTaskWorkflowRig(t)
+	project := core.LegionProjectOfForTest(rig.Issue.Key)
+	rig.ServeRepositoryRead(repo)
+	testserver.SetDefaultRepository(t, rig.Handler, project, repo)
+	testserver.ServeOriginalPull(t, rig, http.StatusOK, repo)
+	created := apitest.KeyedRequest(t, rig.Handler, http.MethodPost, "/api/v2/issues", map[string]any{
+		"project": project, "title": "Review several assigned pulls",
+		"external": fmt.Sprintf("https://github.com/%s/pull/%d", repo, issuePull), "force": true,
+	}, "alice", "open-issue-for-several-pull-reviews")
+	rig.Issue = apitest.DecodeBody[apitest.TourIssue](t, apitest.WantStatus(t, "open the issue for its pull", created, http.StatusCreated))
+
+	observe := signedPullConsumer(t, rig, false, signedPullBase)
+	at := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
+	body := "Dispatch: " + rig.Issue.Key
+	repositoryID, issuePullID := apitest.TestPullIDs(repo, issuePull)
+	observe(repo, issuePull, repositoryID, issuePullID, at, "opened", body)
+	observe(repo, issuePull, repositoryID, issuePullID, at.Add(time.Second), "closed", body)
+	checkSignedPullHead(t, rig, repo, issuePull, repositoryID, issuePullID, "merged", rig.Issue.Key, true, false)
+
+	assigned := []struct {
+		task, head string
+		number     int
+	}{
+		{"first-review", strings.Repeat("a", 40), 74},
+		{"second-review", strings.Repeat("b", 40), 75},
+		{"third-review", strings.Repeat("c", 40), 76},
+	}
+	var tasks []map[string]any
+	for _, review := range assigned {
+		_, pullID := apitest.TestPullIDs(repo, review.number)
+		observe(repo, review.number, repositoryID, pullID, at.Add(2*time.Second), "opened", body, func(head map[string]any) {
+			head["sha"] = review.head
+		})
+		tasks = append(tasks, map[string]any{"id": review.task, "role": "reviewer", "merges": false,
+			"repository": repo, "pull_request": review.number})
+	}
+	tasks = append(tasks, map[string]any{"id": "issue-review", "role": "reviewer", "merges": false})
+	rig.SetPlan(t, tasks...)
+
+	checkLaunch := func(task string, number int, head string) {
+		t.Helper()
+		team := uuid.NewString()
+		attempt := rig.Take(t, task, team)
+		binding := report.Binding{
+			TeamRun: team, BindingID: uuid.NewString(), Session: rig.Worker(t, "session-"+task).Token,
+			ReadinessRevision: rig.LaunchRevision(t, attempt),
+		}
+		result := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm "+task+" without checkout hints",
+			rig.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, rig.Daemon, binding), http.StatusOK))
+		_, pullID := apitest.TestPullIDs(repo, number)
+		want := report.Placement{Workspace: "issue", PlaceKey: rig.Issue.Key, Repository: repo, PullRequest: number,
+			Revision: head, RepositoryID: repositoryID, PullID: pullID}
+		var saved report.Placement
+		err := rig.Database.Pool.QueryRow(t.Context(), `select placement from workflow_run_launches
+			where issue_key = $1 and run_id = $2 and launch = 1 and binding_id = $3::uuid`,
+			rig.Issue.Key, attempt, binding.BindingID).Scan(&saved)
+		if got := result.Placement; got == nil || *got != want || saved != want || err != nil {
+			t.Fatalf("%s returned %+v and saved %+v, want %+v: %v", task, got, saved, want, err)
+		}
+	}
+	for _, review := range assigned {
+		checkLaunch(review.task, review.number, review.head)
+	}
+	checkLaunch("issue-review", issuePull, apitest.TaskWorkflowHead)
+}
+
 func TestExistingPullLaunchRequiresItsSignedObservation(t *testing.T) {
 	t.Parallel()
 	const repo, number, head = apitest.SettlementRepo, 73, apitest.TaskWorkflowHead
