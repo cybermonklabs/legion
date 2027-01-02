@@ -55,7 +55,31 @@ if [[ -n $mode ]]; then
   extra_args+=("--invocation_id=$TRAIN_MEDIUM_INVOCATION")
 fi
 if [[ $mode == --replay ]]; then
-  printf '%s\n' "${@:4}" > "$work/labels"
+  # A range can add or rename a test target, and Bazel refuses a whole test run that names a target main does not
+  # have. So main replays only the selected labels that it has: the test rules that Bazel lists in their packages in
+  # this checkout of the main base. A package with no BUILD file here is new, so main has none of its labels. Every
+  # other package must load, or the query fails, this script stops, and train-medium-pr.py compares nothing with
+  # main. That script judges a label that main does not have on the squash alone.
+  patterns=$(python3 -I -c '
+import json, os, sys
+packages = dict.fromkeys(label[2:].partition(":")[0] for label in sys.argv[1:])
+print(" ".join(json.dumps(f"//{package}:*") for package in packages
+               if any(os.path.isfile(os.path.join(package, name)) for name in ("BUILD.bazel", "BUILD"))))
+' "${@:4}")
+  held=
+  if [[ -n $patterns ]]; then
+    held=$("$bazel" "${bazel_startup[@]}" query --lockfile_mode=error --output=label \
+      "kind(\".*_test rule\$\", set($patterns))")
+  fi
+  python3 -I -c '
+import sys
+held = set(sys.argv[1].split())
+for label in sys.argv[2:]:
+    if label in held:
+        print(label)
+    else:
+        print(f"Not at main, so not replayed: {label}", file=sys.stderr)
+' "$held" "${@:4}" > "$work/labels"
 else
   code=0
   LEGION_TESTED_BUILD_SERVICE=false BAZEL="$selector_bazel" python3 -I "$work/selector/.github/scripts/ci-required.py" \
