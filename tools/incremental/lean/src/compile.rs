@@ -650,11 +650,19 @@ fn compile_once(project: &Project, graph: &Graph, node: usize, is_full: bool) ->
 pub const THERE: &str = "there";
 
 /// The files of this module's result that stayed on the build service, each where it would be here, with its digest there
-/// ([`crate::known`]).
-pub(crate) fn stayed(project: &Project, module: &Module) -> Result<Vec<(PathBuf, String)>> {
+/// ([`crate::known`]). Only those of the parts that `is_wanted` takes.
+pub(crate) fn stayed(
+    project: &Project,
+    module: &Module,
+    is_wanted: impl Fn(&str) -> bool,
+) -> Result<Vec<(PathBuf, String)>> {
     let files = Files::of(project.lib(module), module);
     let stayed = project.known.stayed(&module.name)?;
-    Ok(stayed.into_iter().map(|(part, digest)| (files.part(&part), digest)).collect())
+    Ok(stayed
+        .into_iter()
+        .filter(|(part, _)| is_wanted(part))
+        .map(|(part, digest)| (files.part(&part), digest))
+        .collect())
 }
 
 /// Where Lake keeps what it knows of its own build of the module.

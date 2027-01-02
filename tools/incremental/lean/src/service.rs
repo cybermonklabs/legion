@@ -44,6 +44,21 @@ const LAUNCHER: &str = "tools/lake-launch";
 /// The parts of a module that the compile of an importer can load.
 const IMPORTED: [&str; 5] = ["olean", "olean.server", "olean.private", "ir.sig", "ir"];
 
+/// Which files of a unit that stayed there come here.
+#[derive(Clone, Copy)]
+enum Brings {
+    /// All of them: a build with `--files`, or without the laziness.
+    All,
+    /// Those that `lean` opens for an import ([`IMPORTED`]), as Lake brings them for `lake env` (`Lake.importArtExts`).
+    Imported,
+}
+
+impl Brings {
+    fn takes(self, part: &str) -> bool {
+        matches!(self, Self::All) || IMPORTED.contains(&part)
+    }
+}
+
 /// The parts that this program reads: what it used, and what an importer can use of it.
 const READ: [&str; 3] = ["qcontrib", "qkeys", "reads"];
 
@@ -500,7 +515,7 @@ impl Service {
             let name = names.clone().find(|(of, _)| of == file).map(|(_, name)| name);
             name.and_then(|name| now.get(name)).is_some_and(|now| *now == digest)
         };
-        let away = compile::stayed(project, ready.module)?;
+        let away = compile::stayed(project, ready.module, |_| true)?;
         if let Some((file, _)) = away.iter().find(|away| !is_same(away)) {
             unlike();
             let file = project.name(file).display().to_string();
@@ -776,22 +791,7 @@ impl Compiler for Service {
     }
 
     fn bring(&self, project: &Project, graph: &Graph, unit: &str) -> Result<std::result::Result<usize, String>> {
-        let step = project.steps_there.get(unit);
-        let module = graph.node(unit).and_then(|node| Some(&project.modules[graph.nodes[node].module?]));
-        // No other build writes there while the files come to their places ([`crate::lock`]).
-        let lock = match (step, module) {
-            (Some(step), _) => Some(crate::lock::of_native(project, &step.output)),
-            (None, Some(module)) => Some(crate::lock::of_module(project.lib(module), &module.name)),
-            (None, None) => None,
-        };
-        if let Some(lock) = &lock {
-            project.locks.wait(lock)?;
-        }
-        let brought = self.bring_held(project, graph, unit, step, module);
-        if let Some(lock) = &lock {
-            project.locks.free(lock);
-        }
-        brought
+        self.bring_of(project, graph, unit, Brings::All)
     }
 
     fn unlike(&self) -> Vec<String> {
@@ -804,7 +804,45 @@ impl Compiler for Service {
 }
 
 impl Service {
-    /// [`Compiler::bring`], under the unit's lock.
+    /// Brings the files of this module that `lean` opens where another source imports it, as Lake does for `lake env`
+    /// (`Lake.fetchEnvImportFiles`): those of [`IMPORTED`] that stayed there. The others stay there until a build needs them.
+    /// Says how many came, or why one did not.
+    pub(crate) fn bring_imported(
+        &self,
+        project: &Project,
+        graph: &Graph,
+        unit: &str,
+    ) -> Result<std::result::Result<usize, String>> {
+        self.bring_of(project, graph, unit, Brings::Imported)
+    }
+
+    /// [`Compiler::bring`] of these files of the unit.
+    fn bring_of(
+        &self,
+        project: &Project,
+        graph: &Graph,
+        unit: &str,
+        brings: Brings,
+    ) -> Result<std::result::Result<usize, String>> {
+        let step = project.steps_there.get(unit);
+        let module = graph.node(unit).and_then(|node| Some(&project.modules[graph.nodes[node].module?]));
+        // No other build writes there while the files come to their places ([`crate::lock`]).
+        let lock = match (step, module) {
+            (Some(step), _) => Some(crate::lock::of_native(project, &step.output)),
+            (None, Some(module)) => Some(crate::lock::of_module(project.lib(module), &module.name)),
+            (None, None) => None,
+        };
+        if let Some(lock) = &lock {
+            project.locks.wait(lock)?;
+        }
+        let brought = self.bring_held(project, graph, unit, step, module, brings);
+        if let Some(lock) = &lock {
+            project.locks.free(lock);
+        }
+        brought
+    }
+
+    /// [`Service::bring_of`], under the unit's lock.
     fn bring_held(
         &self,
         project: &Project,
@@ -812,10 +850,11 @@ impl Service {
         unit: &str,
         step: Option<&crate::native::Step>,
         module: Option<&crate::project::Module>,
+        brings: Brings,
     ) -> Result<std::result::Result<usize, String>> {
         let away = match (step, module) {
             (Some(step), _) => vec![(step.output.clone(), there::known(project, &step.name, &step.output)?)],
-            (None, Some(module)) => compile::stayed(project, module)?,
+            (None, Some(module)) => compile::stayed(project, module, |part| brings.takes(part))?,
             (None, None) => Vec::new(),
         };
         let mut is_last = false;

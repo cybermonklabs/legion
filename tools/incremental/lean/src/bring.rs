@@ -5,10 +5,13 @@
 //! It builds nothing and decides nothing, as with Lake: each module has the files that it had after the last build of this checkout,
 //! also where its source changed since then. A build writes down which ones those were ([`Last`]), since the newest result in the store
 //! is another one where somebody went back to earlier sources. What Lake built after that stays Lake's: it has a newer trace.
+//!
+//! Only the files that `lean` opens for an import come, as with Lake (`Lake.fetchEnvImportFiles`): the `.olean`, and of a module
+//! with the `module` header also the `.olean.server`, `.olean.private`, `.ir.sig` and `.ir`. The others, such as the `.ilean` and
+//! the C file, stay there until a build needs them.
 
 use crate::compile::THERE;
 use crate::graph::Graph;
-use crate::plug::Compiler as _;
 use crate::project::Project;
 use crate::service::Service;
 use incremental::message::Kept;
@@ -88,7 +91,8 @@ fn changed(file: &Path) -> Option<(i64, i64)> {
     std::fs::metadata(file).ok().map(|meta| (meta.ctime(), meta.ctime_nsec()))
 }
 
-/// Brings the files of all modules that these sources import, where they are not here. Says how many came, and why one did not.
+/// Brings the files that `lean` opens of all modules that these sources import, where they are not here. Says how many came, and
+/// why one did not.
 pub fn for_sources(places: &Places, sources: &[PathBuf]) -> Result<(usize, Vec<String>)> {
     let root = places.root.canonicalize().on(places.root.display())?;
     let file = Last::file(&root);
@@ -141,7 +145,7 @@ pub fn for_sources(places: &Places, sources: &[PathBuf]) -> Result<(usize, Vec<S
     let (next, came, failed) = (AtomicUsize::new(0), AtomicUsize::new(0), Mutex::new(lost));
     let brings = || {
         while let Some(unit) = units.get(next.fetch_add(1, Ordering::Relaxed)) {
-            let why = match service.bring(&project, &graph, unit) {
+            let why = match service.bring_imported(&project, &graph, unit) {
                 Ok(Ok(count)) => {
                     came.fetch_add(count, Ordering::Relaxed);
                     continue;
@@ -219,5 +223,96 @@ mod tests {
         let newest = of(&store.records("A")[0]);
         let _ = std::fs::remove_dir_all(&root);
         assert_eq!((taken.as_deref(), newest.as_str()), (Some(earlier), later));
+    }
+
+    /// A stand-in for `farside` with a lazy service: it writes each request into `log` and answers that it is done.
+    fn farside(dir: &Path, log: &Path) -> PathBuf {
+        const SCRIPT: &str = r#"#!/bin/sh
+printf '%s\n' 'FIRST'
+while IFS= read -r line; do
+  printf '%s\n' "$line" >> 'LOG'
+  id=${line##*\"id\":}
+  id=${id%%[!0-9]*}
+  printf '{"id":%s}\n' "$id"
+done
+"#;
+        let service = serde_json::json!({"service": {
+            "sysroot": "/there", "env": [], "toolchain": "image", "is_fixed": true, "launcher": "launch", "launcher_sha256": "",
+            "launcher_size": 0, "large": [], "timeout_secs": 60, "most_at_once": 1, "lazy": true, "runtime": "runtime",
+            "tools": {},
+        }});
+        let program = dir.join("farside");
+        std::fs::write(
+            &program,
+            SCRIPT.replace("FIRST", &service.to_string()).replace("LOG", &log.display().to_string()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        program
+    }
+
+    /// `lean` opens the `.olean` of an import, and of a module with the `module` header also its `.olean.server`,
+    /// `.olean.private`, `.ir.sig` and `.ir`. Those alone are asked for, as Lake asks for them (`Lake.importArtExts`): the
+    /// `.ilean` and the C file stay there.
+    #[test]
+    fn what_lean_opens_for_an_import_is_all_that_is_asked_for() {
+        use crate::node::Node;
+        use crate::project::{Lib, Module};
+        let root = std::env::temp_dir().join(format!("leanplug-imported-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let build = root.join(".lake/build");
+        let lib = Lib {
+            lib_dir: build.join("lib/lean"),
+            ir_dir: build.join("ir"),
+            stages: build.join("leanplug"),
+            ..Lib::default()
+        };
+        let mut project = Project::of(vec![Module { name: "A".to_owned(), path: "A".to_owned(), ..Module::default() }]);
+        project.libs = vec![lib];
+        // What a compile of a module with the header leaves there with the laziness (`Service::compile`).
+        let parts = ["olean", "ilean", "olean.server", "olean.private", "ir.sig", "ir", "c"];
+        let there: String = parts.iter().map(|part| format!("{part}\t{}/1\n", digest(part))).collect();
+        let record = Record {
+            id: String::new(),
+            of: None,
+            unit: "A".to_owned(),
+            maker: Rc::new(Maker::default()),
+            at_ms: 0,
+            under: 0,
+            took_ms: 0,
+            ended: Ended::Done,
+            complete: Complete::Yes,
+            observed_by: None,
+            outputs: BTreeMap::from([(THERE.to_owned(), Kept::Text(there))]),
+            notes: Vec::new(),
+            sees: None,
+            carried: Vec::new(),
+        };
+        project.known.result("A", Some(&record));
+        let graph = Graph::of(vec![Node { name: "A".to_owned(), module: Some(0), is_module: true, ..Node::default() }]);
+        let log = root.join("asked");
+        let service = Service::open(&farside(&root, &log), &root).unwrap().answered(HashSet::new()).unwrap();
+        let came = service.bring_imported(&project, &graph, "A").unwrap();
+        drop(service);
+        let asked = std::fs::read_to_string(&log).unwrap_or_default();
+        let _ = std::fs::remove_dir_all(&root);
+        let mut files: Vec<String> = Vec::new();
+        for line in asked.lines() {
+            let request: serde_json::Value = serde_json::from_str(line).unwrap();
+            for file in request["bring"].as_array().unwrap() {
+                let path = PathBuf::from(file[1][0].as_str().unwrap());
+                files.push(path.strip_prefix(&build).unwrap().display().to_string());
+            }
+        }
+        files.sort();
+        let imported = [
+            "lib/lean/A.ir",
+            "lib/lean/A.ir.sig",
+            "lib/lean/A.olean",
+            "lib/lean/A.olean.private",
+            "lib/lean/A.olean.server",
+        ];
+        assert_eq!((came, files), (Ok(5), imported.map(str::to_owned).to_vec()));
     }
 }
