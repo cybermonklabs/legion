@@ -2346,14 +2346,20 @@ func (a *Attributor) LeaveLinkedHeadsUnread(ctx context.Context, pool *store.Poo
 }
 
 func leaveLinkedHeadUnread(ctx context.Context, pool *store.Pool, repo string, number int) error {
-	ctx = store.AsideFromRequest(ctx)
-	return duty.WriteFenced(ctx, pool, pgx.TxOptions{IsoLevel: pgx.ReadCommitted}, func(tx pgx.Tx) error {
-		if err := lockHeadLinkReadOf(ctx, tx, repo, number); err != nil {
+	tx, err := pool.BeginInTurn(store.AsideFromRequest(ctx), func(ctx context.Context, tx pgx.Tx) error {
+		if err := duty.CheckFence(ctx, tx); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, leaveHeadUnread, repo, number)
-		return err
+		return lockHeadLinkReadOf(ctx, tx, repo, number)
 	})
+	if err != nil {
+		return err
+	}
+	defer rollbackOnItsOwnContext(ctx, tx)
+	if _, err := tx.Exec(ctx, leaveHeadUnread, repo, number); err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
 }
 
 func linkedPulls(urls []string) (repos []string, numbers []int64) {
@@ -3020,9 +3026,9 @@ func (a *Attributor) servesWindow(repo string) bool {
 func (a *Attributor) refreshPullRequestHead(
 	ctx context.Context, waits pageClock, pool *store.Pool, client *githubapp.Client, broker *events.Broker,
 	repoFull string, number int, now time.Time,
-) (attributed bool, err error) {
+) (attributed, missing bool, err error) {
 	read, err := a.freshPullRequestHead(ctx, waits, pool, client, broker, nil, repoFull, number, now, headReadMode{owedRead: true, ownPullRequest: true})
-	return read.answered && read.head.AttributionComplete, err
+	return read.answered && read.head.AttributionComplete, errors.Is(read.refusal, ErrPullRequestNotFound), err
 }
 
 type headRefresh struct {

@@ -9,6 +9,7 @@ import {
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 import { hasPendingAskThreadInvalidation } from "../api/ask-thread-freshness";
+import { checkInThreadsKey, issueCheckInQuery, threadRemindersQuery } from "../api/check-ins";
 import { api } from "../api/client";
 import { doneIssuesKey, issueCountQuery } from "../api/done-issues";
 import { subscribeReload } from "../api/event-compatibility";
@@ -54,6 +55,7 @@ import {
   issueSummaryQuery,
 } from "../features/refs/reference-queries";
 import { askQuery, commentQuery, messageQuery } from "../features/refs/reference-target";
+import { replyRow } from "../features/threads/replies-fixture";
 
 beforeAll(async () => {
   await warmMarkdownRenderer();
@@ -2437,11 +2439,83 @@ test.each(["step.recorded", "plan.recorded"] as const)(
   }
 );
 
-test("a check-in reminder refreshes nothing and requests no reload", () => {
-  const incoming = eventsByType["check_in.reminded"];
-  expect(reloadsOnLive(incoming)).toEqual([]);
-  expect(eventRefreshTargets(incoming, "alice")).toEqual([]);
+test("an issue status event refreshes its schedule and leaves reminder history alone", () => {
+  const client = new QueryClient();
+  const schedule = issueCheckInQuery("CORE-1").queryKey;
+  const reminders = threadRemindersQuery("CORE-1", "comment-1").queryKey;
+  const otherSchedule = issueCheckInQuery("CORE-2").queryKey;
+  client.setQueryData(schedule, { check_in: null });
+  client.setQueryData(reminders, { reminders: [] });
+  client.setQueryData(otherSchedule, { check_in: null });
+
+  const changed = event(
+    "issue.updated",
+    issue({ ancestors: [], changed: ["status"], status: "in_progress" })
+  );
+  refreshQueries(client, eventRefreshTargets(changed, "alice"));
+
+  expect(client.getQueryState(schedule)?.isInvalidated).toBe(true);
+  expect(client.getQueryState(reminders)?.isInvalidated).toBe(false);
+  expect(client.getQueryState(otherSchedule)?.isInvalidated).toBe(false);
+  client.clear();
 });
+
+test("a milestone record refreshes only its issue reads and requests no reload", () => {
+  const incoming = eventsByType["milestone.recorded"];
+  expect(reloadsOnLive(incoming)).toEqual([]);
+  expect(eventRefreshTargets(incoming, "alice")).toEqual([
+    { exact: true, queryKey: ["issue", "CORE-1"] },
+    { exact: true, queryKey: ["issue", "CORE-1", "full"] },
+  ]);
+});
+
+test.each(["check_in.changed", "check_in.reminded"] as const)(
+  "%s refreshes the check-in while the thread is open",
+  (type) => {
+    const incoming = eventsByType[type];
+    const client = new QueryClient();
+    const checkIn = ["check-ins", "issue", "CORE-1"];
+    const reminders = [...checkIn, "reminders"];
+    const otherCheckIn = ["check-ins", "issue", "OTHER-2"];
+    const rows = inboxThreadsQuery().queryKey;
+    client.setQueryData(checkIn, { check_in: null, reminders: [] });
+    client.setQueryData(reminders, { reminders: [] });
+    client.setQueryData(otherCheckIn, { check_in: null, reminders: [] });
+    client.setQueryData(rows, {
+      as_of: new Date().toISOString(),
+      limit: 200,
+      offset: 0,
+      total: 1,
+      rows: [replyRow("comment-1")],
+    });
+
+    expect(reloadsOnLive(incoming)).toEqual([]);
+    refreshQueries(client, eventRefreshTargets(incoming, "alice"));
+    expect(client.getQueryState(checkIn)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(rows)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(reminders)?.isInvalidated).toBe(true);
+    expect(client.getQueryState(otherCheckIn)?.isInvalidated).toBe(false);
+    client.clear();
+  }
+);
+
+test.each(["access_group.changed", "project.access_changed"] as const)(
+  "%s discards the cached check-in, its reminders and the Check-ins list",
+  (type) => {
+    const client = new QueryClient();
+    const reads = [
+      issueCheckInQuery("OTHER-1").queryKey,
+      threadRemindersQuery("OTHER-1", "comment-1").queryKey,
+      checkInThreadsKey,
+    ];
+    for (const key of reads) client.setQueryData(key, { cached: true });
+
+    refreshQueries(client, eventRefreshTargets(eventsByType[type], "alice"));
+
+    expect(reads.map((key) => client.getQueryData(key))).toEqual([undefined, undefined, undefined]);
+    client.clear();
+  }
+);
 
 test.each(["access_group.changed", "github_repository.invalidated"] as const)(
   "a live %s requests no reload",
@@ -2658,6 +2732,11 @@ const eventsByType: Record<EventType, DispatchEvent> = {
     target: "session:planner",
     session_id: "planner",
   }),
+  "milestone.recorded": event(
+    "milestone.recorded",
+    { issue: "CORE-1", id: "first-eval", removed: false },
+    { issue_key: null, notify: false, project: "", seq: 0 }
+  ),
   "controller.feed": event(
     "controller.feed",
     {

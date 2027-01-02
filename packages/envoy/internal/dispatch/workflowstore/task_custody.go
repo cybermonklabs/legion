@@ -1,6 +1,7 @@
 package workflowstore
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -20,6 +21,9 @@ var (
 	ErrTaskScopeInput         = errors.New("scope evidence requires a stopped generation or a launch that never started")
 	ErrTaskScopeConflict      = errors.New("the launch already holds different scope evidence")
 	ErrTaskIssueClosed        = errors.New("the issue is closed, so its closed task stays closed")
+	// ErrTaskHandbackMismatch refuses a hand back whose attempt, launch or binding differs from
+	// what Dispatch holds; the team closes the task instead.
+	ErrTaskHandbackMismatch = errors.New("the task's held attempt, launches or binding differ from the hand back")
 )
 
 // PlanningTaskKey identifies the issue's plan independently of its selected version.
@@ -36,9 +40,10 @@ type (
 type storedTaskDefinition struct {
 	PlanTask
 	TaskAuthority
-	CustodyPrevious *string          `json:"custody_previous,omitempty"`
-	LaunchRoleTypes map[int64]string `json:"launch_role_types,omitempty"`
-	RevokedByFold   bool             `json:"revoked_by_fold,omitempty"`
+	CustodyPrevious *string            `json:"custody_previous,omitempty"`
+	LaunchRoleTypes map[int64]string   `json:"launch_role_types,omitempty"`
+	RevokedByFold   bool               `json:"revoked_by_fold,omitempty"`
+	TestedFailure   *testedTaskFailure `json:"tested_failure,omitempty"`
 }
 
 // RevokeFoldedTaskAttempts fences the source issue's selected attempts while leaving their release grants in place.
@@ -65,7 +70,9 @@ func taskTeamMatches(savedRun, savedProject, run, project string) bool {
 }
 
 // Take grants one team the selected ready slot, or recovers its exact current grant.
-func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project string, take report.TaskTake, authority TaskAuthority, authorizeGrant func() error) (report.TaskGrant, bool, error) {
+func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project string, take report.TaskTake, authority TaskAuthority,
+	legacy bool, legacyRetry *report.TaskRetry, authorizeGrant func() error,
+) (report.TaskGrant, bool, error) {
 	slot, task := w.MatchTask(taskKey)
 	if slot == nil || task == nil || slot.Key != task.TaskKey() {
 		return report.TaskGrant{}, false, ErrTaskMissing
@@ -76,14 +83,20 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	}
 	var keptTask, keptTeam, keptProject, attempt string
 	var revision int64
-	err := tx.QueryRow(ctx, `select task_key, team_run::text, team_project, readiness_revision, attempt::text
-		from workflow_task_take_requests where issue_key = $1 and request_id = $2`, w.Issue, take.RequestID).
-		Scan(&keptTask, &keptTeam, &keptProject, &revision, &attempt)
+	var returned, refused bool
+	err := tx.QueryRow(ctx, `select coalesce(r.task_key, ''), coalesce(r.team_run::text, ''), coalesce(r.team_project, ''),
+			coalesce(r.return_readiness_revision, r.readiness_revision, 0), coalesce(r.attempt::text, ''),
+			r.return_digest is not null, r.refusal is not null or f.refusal is not null
+		from (values ($1::text, $2::uuid)) wanted(issue_key, request_id)
+		left join workflow_task_take_requests r using (issue_key, request_id)
+		left join workflow_task_return_refusals f using (issue_key, request_id)
+		where r.request_id is not null or f.request_id is not null`, w.Issue, take.RequestID).
+		Scan(&keptTask, &keptTeam, &keptProject, &revision, &attempt, &returned, &refused)
 	switch {
 	case err == nil:
 		saved := w.Attempt(attempt)
-		if saved == nil || slot.ClosedAt != nil || slot.Cancelled || slot.Attempt != attempt ||
-			keptTask != slot.Key ||
+		if refused || saved == nil || slot.ClosedAt != nil || slot.Cancelled || slot.Attempt != attempt ||
+			keptTask != slot.Key || returned && (!legacy || revision <= 0) ||
 			!taskTeamMatches(keptTeam, keptProject, take.TeamRun, project) || revision != take.ReadinessRevision ||
 			!taskAuthorityMatches(saved.Authority, authority) || !slices.Equal(saved.Definition.DependencyInputs, take.DependencyInputs) {
 			return report.TaskGrant{}, false, ErrTaskStale
@@ -108,6 +121,16 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	if previous != nil && (!taskTeamMatches(previous.TeamRun, previous.TeamProject, take.TeamRun, project) ||
 		!taskAuthorityMatches(previous.Authority, authority)) {
 		return report.TaskGrant{}, false, fmt.Errorf("%w: held by team run %s", ErrTaskStale, previous.TeamRun)
+	}
+	if legacyRetry != nil {
+		take.Retry = legacyRetry
+		grant, err := w.RetryTask(ctx, tx, taskKey, project, take, func(*TaskAttempt, PlanTask) error {
+			return authorizeGrant()
+		})
+		if err != nil {
+			return report.TaskGrant{}, false, err
+		}
+		return grant, true, w.recordTaskTake(ctx, tx, project, take, grant)
 	}
 	if !slot.Ready || slot.ReadinessRevision != take.ReadinessRevision {
 		return report.TaskGrant{}, false, ErrTaskStale
@@ -143,9 +166,8 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	if err != nil {
 		return report.TaskGrant{}, false, err
 	}
-	if _, err := tx.Exec(ctx, `insert into workflow_task_take_requests
-		(issue_key, request_id, task_key, team_run, team_project, readiness_revision, attempt)
-		values ($1, $2, $3, $4, $5, $6, $7)`, w.Issue, take.RequestID, slot.Key, take.TeamRun, project, take.ReadinessRevision, id); err != nil {
+	grant := report.TaskGrant{Task: slot.Key, Attempt: id, TeamRun: take.TeamRun}
+	if err := w.recordTaskTake(ctx, tx, project, take, grant); err != nil {
 		return report.TaskGrant{}, false, err
 	}
 	if replaced != nil {
@@ -156,7 +178,14 @@ func (w *TaskWorkflow) Take(ctx context.Context, tx pgx.Tx, taskKey, project str
 	if err := w.replaceReleasedMember(ctx, tx, slot.Key, id, inputs); err != nil {
 		return report.TaskGrant{}, false, err
 	}
-	return report.TaskGrant{Task: slot.Key, Attempt: id, TeamRun: take.TeamRun}, true, w.custodyChanged(ctx, tx, slot)
+	return grant, true, w.custodyChanged(ctx, tx, slot)
+}
+
+func (w *TaskWorkflow) recordTaskTake(ctx context.Context, tx pgx.Tx, project string, take report.TaskTake, grant report.TaskGrant) error {
+	_, err := tx.Exec(ctx, `insert into workflow_task_take_requests
+		(issue_key, request_id, task_key, team_run, team_project, readiness_revision, attempt)
+		values ($1, $2, $3, $4, $5, $6, $7)`, w.Issue, take.RequestID, grant.Task, take.TeamRun, project, take.ReadinessRevision, grant.Attempt)
+	return err
 }
 
 // RestartTasksForRepository replaces unfinished attempts that use the issue's repository.
@@ -227,6 +256,132 @@ func (w *TaskWorkflow) newTaskAttempt(ctx context.Context, tx pgx.Tx, slot *Task
 	return w.insertTaskAttempt(ctx, tx, slot, task, team, project, inputs, fix, authority)
 }
 
+// RetryTask checks the holder's exact return decision and opens its next attempt under the task take lock.
+func (w *TaskWorkflow) RetryTask(ctx context.Context, tx pgx.Tx, key, project string, take report.TaskTake,
+	authorize func(*TaskAttempt, PlanTask) error,
+) (report.TaskGrant, error) {
+	retry := take.Retry
+	slot, task := w.MatchTask(key)
+	if slot == nil || task == nil || task.TaskKey() != slot.Key {
+		return report.TaskGrant{}, ErrTaskMissing
+	}
+	source := w.Attempt(slot.Attempt)
+	if source == nil || source.ID != retry.Attempt || slot.ClosedAt != nil || slot.Cancelled ||
+		!taskTeamMatches(source.TeamRun, source.TeamProject, take.TeamRun, project) ||
+		cmp.Or(source.TeamIssue, w.Issue) != cmp.Or(take.TeamIssue, w.Issue) {
+		return report.TaskGrant{}, fmt.Errorf("%w: the failed attempt's holder changed", ErrTaskStale)
+	}
+	if !w.returnableAttempt(source) || slot.ReadinessRevision != take.ReadinessRevision ||
+		source.Report.ID != retry.Receipt || !slices.Equal(source.Inputs, retry.Inputs) {
+		return report.TaskGrant{}, fmt.Errorf("%w: the failed attempt or its inputs changed", ErrTaskStale)
+	}
+	if w.heldByMerger(source) {
+		return report.TaskGrant{}, fmt.Errorf("%w: a merger still holds the failed attempt", ErrTaskStale)
+	}
+	dependencies, ready := w.DependencyInputs(*task)
+	if !ready || !slices.Equal(dependencies, take.DependencyInputs) {
+		return report.TaskGrant{}, fmt.Errorf("%w: the task's dependency inputs changed", ErrTaskStale)
+	}
+	if retry.Round == nil || retry.Round.Superseded {
+		return report.TaskGrant{}, fmt.Errorf("%w: the failure round changed", ErrTaskStale)
+	}
+	i := slices.IndexFunc(w.FailureRounds, func(round TaskFailureRound) bool {
+		return round.ID == retry.Round.ID && slices.Contains(round.Failed, source.ID)
+	})
+	if i < 0 || !sameFailureRound(w.FailureRounds[i], *retry.Round) {
+		return report.TaskGrant{}, fmt.Errorf("%w: the failure round changed", ErrTaskStale)
+	}
+	round := &w.FailureRounds[i]
+	if !w.roundInputsCurrent(*round) || !slices.Equal(w.roundFindings(*round, source.ID), retry.Findings) {
+		return report.TaskGrant{}, fmt.Errorf("%w: the failure round's inputs or findings changed", ErrTaskStale)
+	}
+	ci := w.currentCIReturns(source, round.ID)
+	if !slices.Equal(ci, retry.CI) {
+		return report.TaskGrant{}, fmt.Errorf("%w: the applicable CI result changed", ErrTaskStale)
+	}
+	fix := ""
+	if len(ci) > 0 {
+		fix = ci[0].Check
+	} else if len(retry.Findings) == 0 || slices.ContainsFunc(round.Members, func(id string) bool {
+		return !w.roundMemberSettled(*round, w.Attempt(id))
+	}) {
+		return report.TaskGrant{}, fmt.Errorf("%w: the confirmed checks have not settled a failure for this attempt", ErrTaskStale)
+	}
+	if err := authorize(source, *task); err != nil {
+		return report.TaskGrant{}, err
+	}
+	taskForAttempt := *task
+	taskForAttempt.DependencyInputs = dependencies
+	id, err := w.insertTaskAttempt(ctx, tx, slot, taskForAttempt, source.TeamRun, source.TeamProject, source.Inputs, fix, source.Authority)
+	if err != nil {
+		return report.TaskGrant{}, err
+	}
+	if err := w.linkRound(ctx, tx, id, round.ID); err != nil {
+		return report.TaskGrant{}, err
+	}
+	if err := w.storeReturnFindings(ctx, tx, id, w.returnFindings(*round, source, retry.Findings, fix != "")); err != nil {
+		return report.TaskGrant{}, err
+	}
+	if fix != "" {
+		for _, result := range ci {
+			tag, err := tx.Exec(ctx, `with recorded_failure as (
+				delete from workflow_task_pending_ci_failures
+				where issue_key = $1 and source = $2 and lower(repo) = lower($3) and check_id = $4
+				  and head = $6 and event_cursor = $7 and round = $8
+				returning issue_key, source, round, repo, head, check_id, serial, ci_result_id, log_url, job_name, event_cursor
+			)
+			insert into workflow_task_ci_failures
+				(issue_key, source, fix, round, repo, head, check_id, serial, ci_result_id, log_url, job_name, event_cursor)
+			select issue_key, source, $5::uuid, round, repo, head, check_id, serial, ci_result_id, log_url, job_name, event_cursor
+			from recorded_failure`, w.Issue, source.ID, result.Repository, result.Check, id, result.Head, result.Cursor, round.ID)
+			if err != nil {
+				return report.TaskGrant{}, err
+			}
+			if tag.RowsAffected() != 1 {
+				return report.TaskGrant{}, fmt.Errorf("the checked CI failure %s could not be linked to its fix", result.Check)
+			}
+		}
+		round.Members = unionTaskIDs(round.Members, []string{id})
+		if err := w.saveFailureRound(ctx, tx, *round); err != nil {
+			return report.TaskGrant{}, err
+		}
+	}
+	slot.Attempt, source.Current = id, false
+	w.byAttempt[id] = taskAttemptState{round: round.ID}
+	w.addAttempt(TaskAttempt{ID: id, Task: task.ID, TaskKey: slot.Key, TeamRun: source.TeamRun, TeamProject: source.TeamProject,
+		TeamIssue: source.TeamIssue, Authority: source.Authority, Previous: source.ID, Current: true, FixCheck: fix})
+	if err := w.FinishFailureRounds(ctx, tx); err != nil {
+		return report.TaskGrant{}, err
+	}
+	return report.TaskGrant{Task: slot.Key, Attempt: id, TeamRun: take.TeamRun}, w.custodyChanged(ctx, tx, slot)
+}
+
+func (w *TaskWorkflow) returnFindings(round TaskFailureRound, source *TaskAttempt, findings []string, ciFix bool) []string {
+	for _, member := range round.Members {
+		check := w.Attempt(member)
+		if check != nil && check.Report != nil && check.Decision == report.TaskPass &&
+			PlanTask(check.Definition).Checking() && slices.Contains(round.Reports, check.Report.ID) &&
+			slices.Contains(check.Inputs, AttemptInput{Attempt: source.ID, Attests: true}) {
+			findings = unionTaskIDs(slices.Clone(findings), []string{check.Report.ID})
+		}
+	}
+	if (ciFix || source.FixCheck != "") && slices.Contains(round.Reports, source.Report.ID) {
+		findings = unionTaskIDs(slices.Clone(findings), []string{source.Report.ID})
+	}
+	return findings
+}
+
+func (w *TaskWorkflow) storeReturnFindings(ctx context.Context, tx pgx.Tx, attempt string, findings []string) error {
+	_, err := tx.Exec(ctx, `update workflow_task_attempts set task = jsonb_set(task, '{return_findings}', to_jsonb(coalesce($3::text[], '{}')))
+		where issue_key = $1 and id = $2`, w.Issue, attempt, findings)
+	return err
+}
+
+func sameFailureRound(a, b TaskFailureRound) bool {
+	return a.ID == b.ID && slices.Equal(a.Inputs, b.Inputs) && slices.Equal(a.Members, b.Members) &&
+		slices.Equal(a.Failed, b.Failed) && slices.Equal(a.Reports, b.Reports) && slices.Equal(a.Released, b.Released)
+}
+
 func (w *TaskWorkflow) insertTaskAttempt(ctx context.Context, tx pgx.Tx, slot *TaskSlot, task PlanTask, team, project string, inputs []AttemptInput, fix string, authority TaskAuthority) (string, error) {
 	planID := ""
 	version := 0
@@ -286,10 +441,17 @@ func (w *TaskWorkflow) insertTaskAttempt(ctx context.Context, tx pgx.Tx, slot *T
 }
 
 func (w *TaskWorkflow) replaceRoundMember(ctx context.Context, tx pgx.Tx, previous *TaskAttempt, next string) error {
-	if round := w.byAttempt[previous.ID].round; round != "" {
-		if err := w.linkRound(ctx, tx, next, round); err != nil {
-			return err
-		}
+	if _, err := tx.Exec(ctx, `update workflow_task_attempts replacement
+		set failure_round = coalesce(prior.failure_round, replacement.failure_round),
+		    task = case when prior.task ? 'return_findings'
+		                then jsonb_set(replacement.task, '{return_findings}', prior.task->'return_findings')
+		                else replacement.task end
+		from workflow_task_attempts prior
+		where replacement.issue_key = $1 and replacement.id = $3
+		  and prior.issue_key = replacement.issue_key and prior.id = $2
+		  and (prior.failure_round is not null or prior.task ? 'return_findings')`,
+		w.Issue, previous.ID, next); err != nil {
+		return err
 	}
 	for i := range w.FailureRounds {
 		r := &w.FailureRounds[i]

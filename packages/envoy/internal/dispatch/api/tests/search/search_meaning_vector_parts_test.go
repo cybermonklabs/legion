@@ -43,9 +43,7 @@ func vectorPartsDatabase(t *testing.T) *store.Store {
 		('VLKA', 'Vector A', 'alice'), ('VLKB', 'Vector B', 'alice')`); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := db.Pool.Exec(ctx, `update meaning_vectors_fill set done = true, paused = false, backup_ref = 'test'`); err != nil {
-		t.Fatal(err)
-	}
+	apitest.MarkMeaningVectorsFillDone(t, db)
 	graphs(t, db)
 	var count int
 	if err := db.Pool.QueryRow(ctx, `select count(*) from pg_index where indisvalid and indexrelid in
@@ -98,7 +96,7 @@ func vectorPartsProbeArm(name string) *searchkit.MeaningVectorArmKindForTest {
 
 const vectorPartsModel = "test"
 
-func vectorPartsItem(t *testing.T, arm *searchkit.MeaningVectorArmKindForTest, kind core.MeaningItemKindForTest, model string, own ...any) explaintest.Statement {
+func vectorPartsItem(t *testing.T, arm *searchkit.MeaningVectorArmKindForTest, kind core.MeaningItemKind, model string, own ...any) explaintest.Statement {
 	t.Helper()
 	statement := searchkit.MeaningItemArmStatementForTest(searchkit.MeaningItemArmOfForTest(arm, searchkit.SearchSinceForTest, searchkit.SearchOneProjectForTest), kind)
 	arguments := append(searchkit.SearchMeaningQueryArgumentsForTest(t.Context(), searchkit.SearchParameters{Viewer: apitest.EveryProjectViewer}, apitest.QueryVector(), model), own...)
@@ -687,7 +685,7 @@ func TestASearchReadsEmbeddingsUntilTheVectorFillRecordsDone(t *testing.T) {
 	}
 	core.FillRecordReadRereadAtForTest(&served.MeaningVectorsFill).Store(0)
 	testwait.Until(t, "the server to read the fill's record done", func() (bool, bool) {
-		filled := searchkit.ServerMeaningVectorsFillOnForTest(served.Server, ctx, database.Pool) == core.FillDoneForTest
+		filled := searchkit.ServerMeaningVectorsFillOnForTest(served.Server, ctx, database.Pool) == core.FillDone
 		return filled, filled
 	})
 	if got, degraded := found(); !slices.Equal(got, []string{later}) || degraded != "" {

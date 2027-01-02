@@ -1,0 +1,91 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "base_runs": {
+      "items": {
+        "$ref": "#/components/schemas/BaseRun"
+      },
+      "type": "array"
+    },
+    "build": {
+      "$ref": "#/components/schemas/MergeBotBuildRunV2"
+    },
+    "cancel": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/MergeBotStagingPushCancelV2"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "completed_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "intended_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "n": {
+      "type": "integer"
+    },
+    "reason": {
+      "enum": [
+        "first",
+        "outside_cancel",
+        "runs_again",
+        "retry"
+      ],
+      "type": "string"
+    },
+    "ref": {
+      "type": "string"
+    },
+    "retry": {
+      "items": {
+        "$ref": "#/components/schemas/MergeBotRetryPairV2"
+      },
+      "type": "array"
+    },
+    "run": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "run_url": {
+      "type": "string"
+    },
+    "sent_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "timed_out": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "n",
+    "ref",
+    "reason",
+    "intended_at",
+    "sent_at",
+    "completed_at",
+    "run",
+    "run_url",
+    "retry",
+    "base_runs",
+    "timed_out",
+    "cancel"
+  ],
+  "type": "object"
+}

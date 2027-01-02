@@ -122,6 +122,7 @@ func checkOutsideReplacementPredecessor(t *testing.T, kind string) {
 			w.WriteHeader(http.StatusConflict)
 			return
 		}
+		// Dispatch names the durable report route back when the confirmation asked for it.
 		writeOutsideTaskTestJSON(t, w, report.Confirmation{Placement: &report.Placement{
 			Repository: *source.Repository, Workspace: "issue", PlaceKey: source.Issue,
 		}, ReportWriteRoute: report.DurableWriteRoute})
@@ -627,7 +628,7 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 		}
 		// A release flag from the source cannot end work controlled by another team.
 		for _, reconciler := range []*workflowRuntime{work, boot} {
-			if err := reconciler.applyOutsideTasks(ctx, folded, client); err != nil || closed.Load() != 0 || opened.Load() != 0 ||
+			if err := reconciler.applyOutsideTasks(ctx, folded, client, nil); err != nil || closed.Load() != 0 || opened.Load() != 0 ||
 				len(rig.rt.CallsOf("Stop")) != 0 || len(rig.rt.CallsOf("Spawn")) != 1 {
 				t.Fatalf("the folded source changed outside execution: %v, %d closes, %d opens, %d stops, and %d starts",
 					err, closed.Load(), opened.Load(), len(rig.rt.CallsOf("Stop")), len(rig.rt.CallsOf("Spawn")))
@@ -657,16 +658,16 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 				err, closed.Load(), scopeCalls, opened.Load())
 		}
 		ended, err := st.ReadTaskLaunch(ctx, launch.TaskLaunch, launch.TeamRun)
-		if err != nil || ended.EndedAt == nil {
-			t.Fatalf("no durable end for the old launch: %+v, %v", ended, err)
+		if err != nil || ended.EndedAt == nil || ended.ExecutionEndedAt == nil || ended.ScopeEnd == nil ||
+			ended.ScopeEnd.Kind != report.TaskScopeStopped || ended.ScopeEnd.Generation != launch.ProcessGeneration {
+			t.Fatalf("no durable end, execution end and stopped scope end for the old launch: %+v, %v", ended, err)
 		}
+		// The stop records when the launch, its execution and its process scope ended; nothing else in the
+		// binding may change.
 		original := ended
 		original.EndedAt, original.ExecutionEndedAt, original.ScopeEnd = nil, nil, nil
 		if !reflect.DeepEqual(launch, original) {
 			t.Fatalf("team stop changed the original binding: before %+v, after %+v", launch, ended)
-		}
-		if ended.ScopeEnd == nil || ended.ExecutionEndedAt == nil {
-			t.Fatalf("team stop did not record the proven scope end of the old launch: %+v", ended)
 		}
 		observed, err = rig.rt.Probe(ctx, *launch.ProcessLocator)
 		if err != nil || observed.Kind != runtime.Gone {
@@ -743,7 +744,7 @@ func checkProductionOutsideTaskRelease(t *testing.T, firstActor, slotID string) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := boot.applyOutsideTasks(ctx, closedSource, client); err != nil || opened.Load() != 0 {
+	if err := boot.applyOutsideTasks(ctx, closedSource, client, nil); err != nil || opened.Load() != 0 {
 		t.Fatalf("a closed snapshot with exact end proof returned %v with %d opens", err, opened.Load())
 	}
 	saved, err = st.ReadTaskLaunch(ctx, launch.TaskLaunch, launch.TeamRun)
