@@ -6135,6 +6135,9 @@ The judge and the broker each log one line for each sign-in, `natscallout: decid
 `envoy-admin hub compare` reads both logs and says whether the two decided alike. "Comparing two logins
 at the hub" says how to get the logs, what the command leaves out, and what each of its exit codes means.
 
+Compare the logs of a quiet time. When all sessions come back at once, as after a restart of the hub, the
+judge leaves many of their sign-ins undecided, and the command cannot compare those.
+
 Stop the judge once the command has ended with 0 over a time in which every kind of service and a session
 on each path of the stack signed in. Scale it to zero. Nothing else has to change.
 
