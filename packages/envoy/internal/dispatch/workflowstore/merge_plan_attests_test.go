@@ -288,12 +288,13 @@ func TestARecordedMergeWaitAndAPlannedOneMakeOneCycle(t *testing.T) {
 		mergePlanTask("up", "implementer", new(false), []string{"second"}),
 		accept,
 	}
-	if err := validateTaskMergeWaits("LEG-1", tasks, nil); err != nil {
+	plan := &Plan{Issue: "LEG-1", Tasks: tasks}
+	if err := validateTaskMergeWaits(plan, plan.SeparatelyMerges, nil); err != nil {
 		t.Fatalf("the plan alone = %v, want no refusal", err)
 	}
 	const cycle = "cycle of task dependencies through merge delivery: second-review (ready) needs down (ready) needs " +
 		"join (delivered) needs accept (ready) needs up (ready) needs second (delivered) needs second-review (ready)"
-	if err := validateTaskMergeWaits("LEG-1", tasks, map[string][]PlanTask{"join": {accept}}); err == nil || !strings.Contains(err.Error(), cycle) {
+	if err := validateTaskMergeWaits(plan, plan.SeparatelyMerges, map[string][]PlanTask{"join": {accept}}); err == nil || !strings.Contains(err.Error(), cycle) {
 		t.Fatalf("the plan with the join's recorded check = %v, want a refusal naming %q", err, cycle)
 	}
 }

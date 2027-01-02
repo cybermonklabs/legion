@@ -291,7 +291,8 @@ func validateTaskPlan(issue string, tasks []PlanTask) error {
 			return err
 		}
 	}
-	return validateTaskMergeWaits(issue, tasks, nil)
+	plan := &Plan{Issue: issue, Tasks: tasks}
+	return validateTaskMergeWaits(plan, plan.SeparatelyMerges, nil)
 }
 
 // ValidateTaskPlanModels refuses two named models for the same explicit agent key.
@@ -556,7 +557,7 @@ func (w *TaskWorkflow) ValidateRecordedMergeWaits() error {
 	recorded := make(map[string][]PlanTask)
 	for _, task := range w.Plan.Tasks {
 		slot := w.Slot(task.TaskKey())
-		if !w.SeparatelyMerges(task) || slot == nil || slot.Cancelled || slot.DeliveryReady != nil && *slot.DeliveryReady {
+		if !w.EffectiveSeparatelyMerges(task) || slot == nil || slot.Cancelled || slot.DeliveryReady != nil && *slot.DeliveryReady {
 			continue
 		}
 		result := w.TaskResultAttempt(slot)
@@ -579,7 +580,7 @@ func (w *TaskWorkflow) ValidateRecordedMergeWaits() error {
 	if len(recorded) == 0 {
 		return nil
 	}
-	if err := validateTaskMergeWaits(w.Plan.Issue, w.Plan.Tasks, recorded); err != nil {
+	if err := validateTaskMergeWaits(w.Plan, w.EffectiveSeparatelyMerges, recorded); err != nil {
 		return fmt.Errorf("%w. A task that has not merged waits also for the checks of the work that its result holds or will hold", err)
 	}
 	return nil
@@ -604,20 +605,19 @@ func (w *TaskWorkflow) plannedMergeSource(task PlanTask) *TaskAttempt {
 	return source
 }
 
-func validateTaskMergeWaits(issue string, tasks []PlanTask, recorded map[string][]PlanTask) error {
-	workflow := TaskWorkflow{Plan: &Plan{Issue: issue, Tasks: tasks}}
-	graph := make(map[taskWait][]taskWait, len(tasks))
-	for _, task := range tasks {
+func validateTaskMergeWaits(plan *Plan, merges func(PlanTask) bool, recorded map[string][]PlanTask) error {
+	graph := make(map[taskWait][]taskWait, len(plan.Tasks))
+	for _, task := range plan.Tasks {
 		ready := taskWait{id: task.ID}
-		for _, input := range workflow.Plan.sameIssueNeeds(task) {
-			graph[ready] = append(graph[ready], taskWait{id: input.ID, delivered: !task.Checking() && !task.Joins() && workflow.SeparatelyMerges(input)})
+		for _, input := range plan.sameIssueNeeds(task) {
+			graph[ready] = append(graph[ready], taskWait{id: input.ID, delivered: !task.Checking() && !task.Joins() && merges(input)})
 		}
 		for _, id := range task.Attests {
 			graph[ready] = append(graph[ready], taskWait{id: id})
 		}
-		if workflow.SeparatelyMerges(task) {
+		if merges(task) {
 			delivered := taskWait{id: task.ID, delivered: true}
-			_, checks := mergePlanTasks(workflow.Plan, task)
+			_, checks := mergePlanTasks(plan, task)
 			graph[delivered] = append(graph[delivered], ready)
 			for _, check := range slices.Concat(checks, recorded[task.ID]) {
 				graph[delivered] = append(graph[delivered], taskWait{id: check.ID})
@@ -652,7 +652,7 @@ func validateTaskMergeWaits(issue string, tasks []PlanTask, recorded map[string]
 		visited[wait] = true
 		return nil
 	}
-	for _, task := range tasks {
+	for _, task := range plan.Tasks {
 		if err := visit(taskWait{id: task.ID}); err != nil {
 			return err
 		}
