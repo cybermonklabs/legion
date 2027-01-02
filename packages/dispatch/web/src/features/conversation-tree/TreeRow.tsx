@@ -587,7 +587,11 @@ function TreeRowView({
           <TreeBulletMenu
             items={menuItems}
             label={menuWords(row)}
-            lens={lensTargetOf(row, issueKey, hands.show)}
+            lens={
+              descendantOf(row.node) === undefined
+                ? lensTargetOf(row, issueKey, hands.show)
+                : undefined
+            }
             onAct={(act) => hands.menuAct(row.id, act)}
             onClose={() => hands.closeMenu(row.id)}
             row={row.id}

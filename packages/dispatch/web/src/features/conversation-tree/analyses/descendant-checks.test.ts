@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { treeCounts } from "../../issue/tree-counts";
 import {
   type AssembledTree,
   assembleTree,
@@ -10,8 +11,8 @@ import {
 import type { ConversationNode, IssueTreeServingCheck } from "../conversation-wire";
 import { rowIdOf } from "../row-id";
 import { servedRowsOf } from "../steady-rows";
-import { AGENT, IDS, nodeId, sampleNodes, treeNode } from "../tree-fixtures";
-import { kindsUnder } from "../tree-lines";
+import { AGENT, IDS, KEY, nodeId, sampleNodes, treeNode } from "../tree-fixtures";
+import { kindsUnder, placeAmong } from "../tree-lines";
 import { verificationEntries } from "../views/tree-views";
 import { CHILD_CHECK, CHILD_KEY, servingCheck } from "./analysis-fixtures";
 import { withAnalyses } from "./analysis-nodes";
@@ -191,6 +192,24 @@ test("a node under the check, as a result or a lens is, stands under the place i
     expect(others.flatMap((id) => rowOf(tree, id).children)).toEqual([]);
     expect(tree.roots).not.toContain(row.id);
   }
+});
+
+test("a line written after a child issue's check is placed after this issue's own row above it, or first under the statement", () => {
+  const tree = drawn(both());
+  const [first] = placed(tree);
+  expect(placeAmong(KEY, tree, R1_ROW, first ?? null)).toEqual({
+    after: `dispatch://check/${IDS.c1}`,
+    under: R1,
+  });
+  const alone = drawn(nodesWith({ r1: [servingCheck([R1])] }).filter((node) => node.id !== IDS.c1));
+  expect(placeAmong(KEY, alone, R1_ROW, placed(alone)[0] ?? null)).toEqual({
+    after: R1,
+    under: R1,
+  });
+});
+
+test("the Verification count counts a child issue's check once, however many statements it stands under", () => {
+  expect(treeCounts(both()).verification).toBe(treeCounts(sampleNodes()).verification + 1);
 });
 
 test("rejecting a statement takes no child issue's check with it", () => {

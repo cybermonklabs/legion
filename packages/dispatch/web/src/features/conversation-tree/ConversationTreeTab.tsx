@@ -921,7 +921,11 @@ function ReadersTree({
 
   const mayDelete = useCallback(
     (row: TreeRow): boolean => {
-      if (!mayWrite || isRemoved(row.state) || row.children.length > 0) return false;
+      const held = row.children.some((id) => {
+        const child = tree.rows.get(id);
+        return child === undefined || descendantOf(child.node) === undefined;
+      });
+      if (!mayWrite || isRemoved(row.state) || held) return false;
       if (!wroteBy(row, reader) || descendantOf(row.node) !== undefined) return false;
       if (isProposalKind(row.kind)) return row.address !== undefined;
       if (row.node.kind === "comment") return true;
@@ -929,7 +933,7 @@ function ReadersTree({
         row.node.kind === "ask" && row.node.answer === undefined && closedOf(row) === undefined
       );
     },
-    [mayWrite, reader]
+    [mayWrite, reader, tree]
   );
 
   const deleteRow = useCallback(
@@ -1004,6 +1008,7 @@ function ReadersTree({
         const row = tree.rows.get(id);
         if (row === undefined || row.address === undefined || isRemoved(row.state)) return [];
         if (row.kind !== "requirement" && row.kind !== "check") return [];
+        if (tree.byAddress.get(row.address) !== id) return [];
         return [
           {
             detail: TREE_WORDS.kinds[row.kind],
