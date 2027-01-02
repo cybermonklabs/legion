@@ -3,6 +3,7 @@ package daemon
 import (
 	"cmp"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -59,9 +60,14 @@ func taskOfStartRow(row int64, token claim.Token, payload record.SuperviseReques
 	return task
 }
 
+type renderedStartWords struct {
+	supervise.Delivery
+	approvals []record.KeptApproval
+}
+
 // startWords is what a start by command says itself, beside the news: nothing where the agent's task or its catch-up
 // says it. It also says why its words no longer hold, or "". Of words that are written already it says only that.
-func (r *outbox) startWords(ctx context.Context, row int64, of record.StartOf, machine *supervise.Machine, written string) (d supervise.Delivery, why string, err error) {
+func (r *outbox) startWords(ctx context.Context, row int64, of record.StartOf, machine *supervise.Machine, written string) (d renderedStartWords, why string, err error) {
 	payload, task := of.Request, taskOfStartRow(row, of.Agent, of.Request)
 	if written != "" {
 		task.Task = written
@@ -70,7 +76,7 @@ func (r *outbox) startWords(ctx context.Context, row int64, of record.StartOf, m
 		case payload.Awaiting != nil:
 			task.Task, err = workflow.ResumeAwaitedRootTask(ctx, tx, r.records, payload.Tree, *payload.Awaiting, r.gatedSteps)
 		case payload.Kept != nil:
-			task.Task, err = r.treeStartWithoutKept(ctx, tx, payload)
+			task.Task, d.approvals, err = r.treeStartWithoutKept(ctx, tx, payload)
 		case task.PhaseAssignment && payload.Role != claim.RoleArchitect:
 			var held bool
 			if held, err = taskClaimHeldTx(ctx, tx, of.Agent); held {
@@ -84,25 +90,25 @@ func (r *outbox) startWords(ctx context.Context, row int64, of record.StartOf, m
 	if task.Task == "" {
 		return d, "", nil
 	}
-	if d, why, err = machine.DeliveryHolds(ctx, task, written == ""); errors.Is(err, supervise.ErrMachineBusy) {
+	if d.Delivery, why, err = machine.DeliveryHolds(ctx, task, written == ""); errors.Is(err, supervise.ErrMachineBusy) {
 		err = wait.Errorf("the words of a start wait for the machine of %s: %w", of.Agent, err)
 	}
 	return d, why, err
 }
 
-func (r *outbox) treeStartWithoutKept(ctx context.Context, tx pgx.Tx, payload record.SuperviseRequest) (string, error) {
+func (r *outbox) treeStartWithoutKept(ctx context.Context, tx pgx.Tx, payload record.SuperviseRequest) (string, []record.KeptApproval, error) {
 	if payload.Entry == 0 {
-		return "", nil
+		return "", nil, nil
 	}
 	root, err := r.records.Issue(ctx, tx, payload.Tree)
 	if err != nil || root == nil {
-		return "", err
+		return "", nil, err
 	}
 	start, err := workflow.ArchitectStartOf(ctx, tx, r.records, r.engine.RepositoryRenames(), r.gatedSteps, *root)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	return workflow.NarrowRootTask(start, payload.Entry, ""), nil
+	return workflow.NarrowRootTask(start, payload.Entry, ""), start.ReportedGateApprovals(), nil
 }
 
 func (r *outbox) startMessage(issue string, payload record.SuperviseRequest, token claim.Token) (record.OutboxRow, error) {
@@ -149,10 +155,9 @@ func waitingStarts(ctx context.Context, tx pgx.Tx, issue string, agent claim.Tok
 	return news, before, nil
 }
 
-// startText is the text of a start's message, or "" where it has nothing to say. It is written once: the start's own
-// words while they hold, and the news its agent is owed at that moment, together with the marks that the agent was
-// told of it. Every later try has the same text, unless it holds words of the start alone that hold no more.
-func (r *outbox) startText(ctx context.Context, row record.OutboxRow, of record.StartOf, machine *supervise.Machine) (string, error) {
+// startText saves the start's words and owed news. A gate approval report credits its news after a send is confirmed,
+// so it can be composed again if the approval is withdrawn while the words are still unsent.
+func (r *outbox) startText(ctx context.Context, row record.OutboxRow, of record.StartOf, machine *supervise.Machine) (record.FirstPublish, error) {
 	inOrder := func(ctx context.Context, tx pgx.Tx) error {
 		_, before, err := waitingStarts(ctx, tx, row.Issue, of.Agent, row.ID)
 		if err == nil && before {
@@ -163,14 +168,14 @@ func (r *outbox) startText(ctx context.Context, row record.OutboxRow, of record.
 	said := ""
 	if first := row.FirstPublish; first != nil {
 		if said = first.Message; said == "" || first.Payload != noNews {
-			return said, nil
+			return *first, nil
 		}
 	} else if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{AccessMode: pgx.ReadOnly}, inOrder); err != nil {
-		return "", err
+		return record.FirstPublish{}, err
 	}
 	d, why, err := r.startWords(ctx, row.ID, of, machine, said)
 	if err != nil {
-		return "", err
+		return record.FirstPublish{}, err
 	}
 	payload := of.Request
 	payload.Task = d.Task
@@ -180,9 +185,9 @@ func (r *outbox) startText(ctx context.Context, row record.OutboxRow, of record.
 	}
 	if said != "" {
 		if why != "" {
-			return "", nil
+			return record.FirstPublish{}, nil
 		}
-		return said, nil
+		return *row.FirstPublish, nil
 	}
 	var written record.FirstPublish
 	if err := store.TransactScoped(ctx, r.pool, "write what a start says", treelock.Exclusive(), func(ctx context.Context, tx pgx.Tx) error {
@@ -206,15 +211,121 @@ func (r *outbox) startText(ctx context.Context, row record.OutboxRow, of record.
 			words.task += d.StepGuidance()
 		}
 		composed := record.FirstPublish{Message: words.task, Payload: cmp.Or(string(words.news), noNews), DedupeKey: record.OutboxPublishKey(row.ID, row.CreatedAt)}
+		if len(d.approvals) != 0 && why == "" && words.task != "" {
+			encoded, err := json.Marshal(d.approvals)
+			if err != nil {
+				return fmt.Errorf("encode the approvals in the words of the start: %w", err)
+			}
+			composed.GateApprovals = string(encoded)
+		}
 		written, err = r.records.KeepFirstPublish(ctx, tx, row.ID, row.LeaseToken, composed, nil)
-		if err != nil || written != composed || len(words.news) == 0 {
+		if err != nil || written != composed || len(words.news) == 0 || written.GateApprovals != "" {
 			return err
 		}
 		return store.TellDesignNews(ctx, tx, fmt.Sprintf("outbox row %d", row.ID), words.news, r.now().UTC())
 	}); err != nil {
-		return "", fmt.Errorf("write what the start of outbox row %d says: %w", row.ID, err)
+		return record.FirstPublish{}, fmt.Errorf("write what the start of outbox row %d says: %w", row.ID, err)
 	}
-	return written.Message, nil
+	return written, nil
+}
+
+func (r *outbox) startGateRecipient(ctx context.Context, row record.OutboxRow, first record.FirstPublish,
+	candidate string, approvals []record.KeptApproval) (session string, bound bool, err error) {
+	err = store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		bound = false
+		err := tx.QueryRow(ctx, `select coalesce(first_publish->>'start_session', '') from outbox
+			where id = $1 and lease_token = $2 and first_publish->>'dedupe_key' = $3 for no key update`,
+			row.ID, row.LeaseToken, first.DedupeKey).Scan(&session)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return record.ErrOutboxLeaseLost
+		}
+		if err != nil || session != "" || candidate == "" {
+			return err
+		}
+		for _, approval := range approvals {
+			withdrawn, err := r.records.KeptApprovalWithdrawn(ctx, tx, approval)
+			if err != nil {
+				return err
+			}
+			if withdrawn {
+				_, err = tx.Exec(ctx, `update outbox set first_publish = null where id = $1 and lease_token = $2`, row.ID, row.LeaseToken)
+				return err
+			}
+		}
+		_, err = tx.Exec(ctx, `update outbox set first_publish = first_publish || jsonb_build_object('start_session', $3::text)
+			where id = $1 and lease_token = $2`, row.ID, row.LeaseToken, candidate)
+		if err == nil {
+			session = candidate
+			bound = true
+		}
+		return err
+	})
+	if err != nil {
+		return "", false, fmt.Errorf("keep the recipient of the start of %s: %w", row.Issue, err)
+	}
+	return session, bound, nil
+}
+
+func (r *outbox) clearRefusedStartRecipient(ctx context.Context, row record.OutboxRow, session string) error {
+	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		_, err := tx.Exec(ctx, `update outbox set first_publish = first_publish - 'start_session'
+			where id = $1 and lease_token = $2 and first_publish->>'start_session' = $3`, row.ID, row.LeaseToken, session)
+		return err
+	})
+}
+
+func (r *outbox) sendStartWords(ctx context.Context, first record.FirstPublish, session string) error {
+	return r.reportSender(ctx, notify.Message{Target: session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
+		Text: first.Message, IdempotencyKey: first.DedupeKey, LiveOnly: true, ConnectedOnly: first.GateApprovals != ""})
+}
+
+func startGateApprovals(first record.FirstPublish) ([]record.KeptApproval, error) {
+	if first.GateApprovals == "" {
+		return nil, nil
+	}
+	var approvals []record.KeptApproval
+	if err := json.Unmarshal([]byte(first.GateApprovals), &approvals); err != nil {
+		return nil, fmt.Errorf("read the approvals in a saved start under %s: %w", first.DedupeKey, err)
+	}
+	return approvals, nil
+}
+
+func (r *outbox) recordStartWordsTold(ctx context.Context, row record.OutboxRow, first record.FirstPublish,
+	token claim.Token, session string, approvals []record.KeptApproval) error {
+	return store.Transact(ctx, r.pool, func(ctx context.Context, tx pgx.Tx) error {
+		recorded, err := r.records.MarkProcessed(ctx, tx, record.KeptToldSource, first.DedupeKey)
+		if err != nil || !recorded {
+			return err
+		}
+		if first.Payload != noNews {
+			if err := store.TellDesignNews(ctx, tx, fmt.Sprintf("outbox row %d", row.ID), []byte(first.Payload), r.now().UTC()); err != nil {
+				return err
+			}
+		}
+		_, err = record.TellTakenBackOfCatchUpWithGateApprovals(ctx, tx, r.records, row.Issue, first.DedupeKey, string(token), session,
+			record.KeptDecisions{}, approvals, r.now())
+		return err
+	})
+}
+
+func (r *outbox) retryStartWordsTo(ctx context.Context, row record.OutboxRow, first record.FirstPublish, token claim.Token, session string) error {
+	approvals, err := startGateApprovals(first)
+	if err != nil {
+		return err
+	}
+	told, err := store.ReadOnly(ctx, r.pool, "check whether the start's words were already told", func(ctx context.Context, tx pgx.Tx) (bool, error) {
+		return r.records.Processed(ctx, tx, record.KeptToldSource, first.DedupeKey)
+	})
+	if err != nil || told {
+		return err
+	}
+	if err := r.sendStartWords(ctx, first, session); err != nil {
+		if errors.Is(err, notify.ErrNoHolder) {
+			return nil
+		}
+		return err
+	}
+	return r.recordStartWordsTold(ctx, row, first, token, session, approvals)
 }
 
 func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message record.AgentMessage) error {
@@ -228,6 +339,15 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message
 	if err != nil {
 		return err
 	}
+	if first := row.FirstPublish; first != nil && first.GateApprovals != "" {
+		session, _, err := r.startGateRecipient(ctx, row, *first, "", nil)
+		if err != nil {
+			return err
+		}
+		if session != "" {
+			return r.retryStartWordsTo(ctx, row, *first, token, session)
+		}
+	}
 	machine, release, found, err := r.supervisor.MachineOf(ctx, token)
 	if err != nil {
 		return err
@@ -239,21 +359,43 @@ func (r *outbox) agentMessage(ctx context.Context, row record.OutboxRow, message
 	defer release()
 	held, sent, of := machine.Claim(), false, message.Of
 	if supervise.SaidReady(held.State) {
-		text := message.Text
+		first := record.FirstPublish{Message: message.Text, DedupeKey: record.OutboxPublishKey(row.ID, row.CreatedAt)}
 		if of != nil {
-			if text, err = r.startText(ctx, row, *of, machine); err != nil {
+			if first, err = r.startText(ctx, row, *of, machine); err != nil {
 				return err
 			}
 		}
-		if text == "" {
+		if first.Message == "" {
 			r.log.Info("the words of a start end unsent, because it has nothing to say", "row", row.ID, "claim", token)
 			return nil
 		}
-		err := machine.SendReportReturn(ctx, row.Issue, held.Generation, held.Session, func() error {
+		approvals, err := startGateApprovals(first)
+		if err != nil {
+			return err
+		}
+		session := held.Session
+		var bound bool
+		err = machine.SendReportReturn(ctx, row.Issue, held.Generation, held.Session, func() error {
+			if len(approvals) != 0 {
+				session, bound, err = r.startGateRecipient(ctx, row, first, held.Session, approvals)
+				if err != nil {
+					return err
+				}
+				if session == "" {
+					return wait.Routine(wait.Errorf("the words of %s's start will be composed again after an approval was taken back", token))
+				}
+			}
 			sent = true
-			return r.reportSender(ctx, notify.Message{Target: held.Session, SourceSession: dispatch.DaemonSession(r.dispatchProject),
-				Text: text, IdempotencyKey: record.OutboxPublishKey(row.ID, row.CreatedAt), LiveOnly: true})
+			return r.sendStartWords(ctx, first, session)
 		})
+		if err == nil && sent && len(approvals) != 0 {
+			return r.recordStartWordsTold(ctx, row, first, token, session, approvals)
+		}
+		if sent && bound && (errors.Is(err, notify.ErrNoHolder) || errors.Is(err, notify.ErrRefused)) {
+			if clearErr := r.clearRefusedStartRecipient(ctx, row, session); clearErr != nil {
+				return errors.Join(err, clearErr)
+			}
+		}
 		switch {
 		case errors.Is(err, supervise.ErrMachineBusy):
 			return wait.Errorf("the words of a start wait for the machine of %s: %w", token, err)
