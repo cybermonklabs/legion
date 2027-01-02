@@ -15,7 +15,7 @@ func readToolDeclaration() tools.Declaration {
 		value.Document = tools.Unlisted
 		return value
 	}
-	final := func(path string, keys ...string) *tools.Route { value := route(path, keys...); return &value }
+	final := func(path string, keys ...string) []tools.Route { return []tools.Route{route(path, keys...)} }
 	return tools.Declaration{
 		Tool: "dispatch_read", Right: tools.RightNone,
 		Commands: []tools.Command{{Path: []string{"read"}, Operands: []tools.Operand{{Name: "REF", Binding: "ref", Required: true}}, Examples: []string{"dispatch read DSP-1/spec@v2"}}},
