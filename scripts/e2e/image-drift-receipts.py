@@ -13,7 +13,10 @@ KIND_PARTS = (
     "replacement", "native", "converted-activity", "converted-reports",
     "converted-release", "converted-mixed", "admission",
 )
-BAZEL_PARTS = ("bazel-daemon", "bazel-daemon-converted", "bazel-agentrun", "bazel-launcher", "bazel-sandbox")
+BAZEL_PARTS = (
+    "bazel-daemon", "bazel-daemon-converted", "bazel-daemon-converted-activity",
+    "bazel-daemon-converted-waits", "bazel-agentrun", "bazel-launcher", "bazel-sandbox",
+)
 
 
 def require(condition, message):

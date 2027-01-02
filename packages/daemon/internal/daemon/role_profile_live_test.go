@@ -167,6 +167,7 @@ type roleProfileRun struct {
 	dsn               string
 	st                *store.Store
 	natsURL           string
+	localNATSURL      string
 	listener          string
 	envoyToken        string
 	standin           *roleProfileStandin
@@ -336,7 +337,8 @@ func (r *roleProfileRun) startNATS() string {
 	if !roleProfileDialable(address, time.Minute) {
 		t.Fatalf("the nats-server took no connection at %s within a minute; its log is %s", address, filepath.Join(r.evidence, "nats.log"))
 	}
-	testbuild.ProvisionFixtureBuckets(t, "nats://"+net.JoinHostPort("127.0.0.1", strconv.Itoa(port)))
+	r.localNATSURL = "nats://" + net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+	testbuild.ProvisionFixtureBuckets(t, r.localNATSURL)
 	return "nats://" + address
 }
 

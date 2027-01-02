@@ -17,7 +17,7 @@ else
   mkdir -p "$IMAGE_DRIFT_EVIDENCE_DIR"
 fi
 case "$part" in
-  all|daemon|daemon-converted|agentrun|launcher|sandbox) ;;
+  all|daemon|daemon-converted|daemon-converted-activity|daemon-converted-waits|agentrun|launcher|sandbox) ;;
   *) printf 'Unknown image drift Bazel part: %s\n' "$part" >&2; exit 2 ;;
 esac
 mkdir -p "$source_dir/map"
@@ -41,6 +41,7 @@ fi
 map=$source_dir/$census/v-image-drift.tsv
 awk -F '\t' 'BEGIN { OFS = FS }
   $4 == "TestWhatAnAnswerMeansForTheReportAndForTheNextStart" { sub(/launcher_test_shard_1$/, "launcher_test_shard_4", $3) }
+  $3 ~ /\/internal\/runtime\/sandbox:/ { sub(/:sandbox_test_shard_[0-9]+$/, ":sandbox_image_drift_test", $3) }
   NR == 1 || $2 == "bazel" { print; next }
   { print "UNMAPPED " $4 " (" $3 ")" > "/dev/stderr"; missing = 1 }
   END { exit missing }' "$map" > "$source_dir/map/v-image-drift.tsv"
@@ -68,7 +69,13 @@ if [[ $part != all ]]; then
       else if ($3 ~ /\/internal\/agentrun:/) group = "agentrun"
       else if ($3 ~ /\/internal\/launcher:/) group = "launcher"
       else if ($3 ~ /\/internal\/daemon:/) {
-        group = $4 ~ /Converted|BothThePluginWriter|ReportOfADeadAgent|AuthorityRefusal|RoundSearches/ ? "daemon-converted" : "daemon"
+        if ($4 ~ /EachHoldOfAConvertedWorker/) {
+          group = $7 ~ /^10\.[345]$/ ? "daemon-converted-waits" : "daemon-converted-activity"
+        } else if ($4 ~ /RoundSearchesForNoProcessOrJob/) {
+          group = "daemon-converted-waits"
+        } else {
+          group = $4 ~ /Converted|BothThePluginWriter|ReportOfADeadAgent|AuthorityRefusal/ ? "daemon-converted" : "daemon"
+        }
       } else {
         print "Unknown image drift Bazel target: " $3 > "/dev/stderr"
         unknown = 1

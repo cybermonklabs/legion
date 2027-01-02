@@ -188,7 +188,7 @@ func (f *convertedKind) startDispatch(t *testing.T) {
 	f.front = serveRoleProfileHTTP(t, r.bind, r.host, &f.reports)
 	f.board = startScratchDispatchOn(t, scratchDispatchOptions{
 		root: roleProfileEnv(t, "LEGION_E2E_REPO_ROOT"), binary: roleProfileEnv(t, "LEGION_E2E_DISPATCH_BIN"),
-		natsURL: r.natsURL, github: r.github, log: evidenceFile(t, filepath.Join(r.evidence, "dispatch.log")),
+		natsURL: r.tools.localNATSURL, github: r.github, log: evidenceFile(t, filepath.Join(r.evidence, "dispatch.log")),
 		env: append(slices.Clone(createsStaged),
 			"DISPATCH_AGENT_SECRETS_URL="+r.broker.URL,
 			"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="+roleProfileEnv(t, "LEGION_E2E_BROKER_DISPATCH_TOKEN_FILE"),

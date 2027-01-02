@@ -91,6 +91,8 @@ jobs:
           - admission
           - bazel-daemon
           - bazel-daemon-converted
+          - bazel-daemon-converted-activity
+          - bazel-daemon-converted-waits
           - bazel-agentrun
           - bazel-launcher
           - bazel-sandbox
@@ -158,7 +160,7 @@ jobs:
         timeout-minutes: 48
         run: |
           set -euo pipefail
-          timeout --signal=TERM 45m bash scripts/e2e/image-drift-bazel.sh "${PROOF_PART#bazel-}" \
+          timeout --signal=TERM --kill-after=15s 45m bash scripts/e2e/image-drift-bazel.sh "${PROOF_PART#bazel-}" \
             2>&1 | tee "$IMAGE_DRIFT_EVIDENCE_DIR/bazel.log"
       - name: Check generated daemon Bazel dependencies
         if: ${{ matrix.part == 'bazel-daemon' }}

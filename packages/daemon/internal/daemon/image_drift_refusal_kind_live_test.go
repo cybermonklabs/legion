@@ -70,10 +70,14 @@ func TestImageDriftRefusalKind(t *testing.T) {
 				r.noRound(s)
 				r.resume(s)
 			})
-			r.step("the-absent-role-slot-makes-the-image-update-due", r.makeDue)
 			var refusal *imageDriftRefusal
 			r.step("arm-the-installed-eviction-refusal", func(s *upgradeStep) {
 				refusal = observeImageDriftRefusal(s, kube, state.replace, state.noRead)
+			})
+			r.step("controller-makes-the-image-update-due", func(s *upgradeStep) {
+				refusal.originalRound = r.requestImageDriftRound(s)
+				r.taskKept(s)
+				r.snapshot(s, "round-open-between-turns")
 			})
 			r.step("original-process-exits", func(s *upgradeStep) {
 				r.exitOriginal(s)
@@ -146,13 +150,10 @@ func observeImageDriftRefusal(s *upgradeStep, kube *imageDriftKubernetes, replac
 		s.fail("the original pod's controller is %v, want Sandbox %s", owner, box.GetUID())
 	}
 	p := &imageDriftRefusal{
-		kube: kube, r: r, sandboxes: sandboxes, original: pod, sandboxUID: box.GetUID(), originalRound: r.round(s),
+		kube: kube, r: r, sandboxes: sandboxes, original: pod, sandboxUID: box.GetUID(),
 		policy: kube.policyName(), cause: imageDrift403UIDCause, replace: replace, noRead: noRead, exited: make(chan struct{}),
 		podPath:     "/api/v1/namespaces/" + roleProfileNamespace + "/pods/" + pod.Name,
 		sandboxPath: "/apis/agents.x-k8s.io/v1beta1/namespaces/" + roleProfileNamespace + "/sandboxes/" + pod.Name,
-	}
-	if p.originalRound.Round == "" || p.originalRound.OpenedAt == nil {
-		s.fail("the original UID's update round was not stored before the eviction: %+v", p.originalRound)
 	}
 	code, body := kube.requestEviction(ctx, pod.Namespace, pod.Name, pod.UID, true)
 	if code != http.StatusCreated {

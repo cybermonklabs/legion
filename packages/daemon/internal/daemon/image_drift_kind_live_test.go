@@ -29,6 +29,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/fixtureenv"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/rolestart"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 	corev1 "k8s.io/api/core/v1"
 	policyv1 "k8s.io/api/policy/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -81,11 +82,10 @@ func TestImageDriftKind(t *testing.T) {
 				r.step("arm-pod-disruption-budget", holdImageDriftBudget)
 			}
 			var notBefore time.Time
-			r.step("the-absent-role-slot-makes-the-image-update-due", func(s *upgradeStep) {
-				r.makeDue(s)
-				if round := r.round(s); round.OpenedAt != nil {
-					notBefore = *round.OpenedAt
-				}
+			r.step("controller-makes-the-image-update-due", func(s *upgradeStep) {
+				notBefore = *r.requestImageDriftRound(s).OpenedAt
+				r.taskKept(s)
+				r.snapshot(s, "round-open-between-turns")
 			})
 			if !state.budget {
 				r.step("due-update-keeps-original-pod-while-the-turn-runs", func(s *upgradeStep) {
@@ -125,6 +125,7 @@ func TestImageDriftKind(t *testing.T) {
 			r.step("kubernetes-evicts-original-before-replacement", r.awaitEviction)
 			r.step("eviction-request-names-only-the-original-uid", kube.assertEviction)
 			r.step("successor-takes-its-first-turn", r.successor)
+			r.step("no-other-eviction-through-the-successor-turn", kube.assertEviction)
 			r.step("no-direct-or-helper-workspace-reads", func(s *upgradeStep) { imageDriftNoReads(s, wire, kube, traceStart) })
 		})
 	}
@@ -194,6 +195,32 @@ func startImageDriftCase(t *testing.T, driverLog string, published bool) (*upgra
 	r.step("start-original-worker", func(s *upgradeStep) { bootImageDrift(s, r.images[0], wire, kube) })
 	r.step("original-worker-produces-work", r.startTask)
 	return r, wire, kube
+}
+
+func (r *upgradeRun) requestImageDriftRound(s *upgradeStep) upgradeRound {
+	want := supervise.PodRound(r.pod1.UID)
+	var answer api.PodUpdateResponse
+	s.await(3*time.Minute, "the controller to open the update round of the original pod", func() (bool, string) {
+		grant := (&handoffRow{t: r.t, d: r.d}).controllerGrant()
+		status, raw := r.d.request(http.MethodPost, "/legion/v1/issues/pod-update", api.PodUpdateRequest{GrantID: grant, Issue: r.issue}, false)
+		if status != http.StatusOK {
+			return false, fmt.Sprintf("HTTP %d %s", status, raw)
+		}
+		if err := json.Unmarshal(raw, &answer); err != nil {
+			s.fail("read the controller's update round: %v (%s)", err, raw)
+		}
+		if answer.Round != want || answer.Reasons != requestedPodUpdateReasons {
+			s.fail("the controller answered %+v, want the requested round %s", answer, want)
+		}
+		return true, string(raw)
+	})
+	round := r.round(s)
+	if round.Round != want || round.OpenedAt == nil || round.Reasons != answer.Reasons {
+		s.fail("the controller's round was not recorded for the original pod: %+v", round)
+	}
+	r.sameProcess(s)
+	s.note("controller opened round %s for original image %s and new image %s: %s", want, r.images[0], r.images[1], round.Reasons)
+	return round
 }
 
 func imageDriftNoReads(s *upgradeStep, wire *releaseWire, kube *imageDriftKubernetes, since time.Time) {

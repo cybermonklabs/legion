@@ -200,7 +200,7 @@ func startNativeImageDrift(t *testing.T, driverLog string, remove, kept bool) *n
 		env = append(env, "DISPATCH_AGENT_SECRETS_URL="+broker.URL, "DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="+account)
 	}
 	scratch := startScratchDispatchOn(t, scratchDispatchOptions{
-		root: roleProfileEnv(t, testbuild.RootEnv), natsURL: r.natsURL, env: env,
+		root: roleProfileEnv(t, testbuild.RootEnv), natsURL: r.tools.localNATSURL, env: env,
 		log: evidenceFile(t, filepath.Join(dir, "dispatch.log")),
 	})
 	transport := newNativeImageDriftDispatch(t, r, scratch.base)
@@ -420,31 +420,8 @@ func (p *nativeImageDrift) makeDue(s *upgradeStep) {
 	p.boot(s, r.images[1])
 	r.sameProcess(s)
 	r.noRound(s)
-	const slot = claim.Agent("implementer-2")
-	token, err := claim.AgentToken(r.ptoken, r.issue, slot)
-	if err != nil {
-		s.fail("name the missing role slot: %v", err)
-	}
-	row, err := record.NewOutboxRow(r.issue, record.SuperviseRequest{
-		Op: "start", Tree: r.issue, Role: claim.RoleImplementer, Claim: token, Generation: r.generation,
-	}, time.Now().UTC())
-	if err != nil {
-		s.fail("build the request for the missing slot %s: %v", token, err)
-	}
-	if err := store.Transact(r.t.Context(), r.st.Pool(), func(ctx context.Context, tx pgx.Tx) error {
-		return record.NewStore().Enqueue(ctx, tx, row)
-	}); err != nil {
-		s.fail("request a start in the missing slot %s: %v", token, err)
-	}
-	s.await(3*time.Minute, "an image update round for the original UID and missing slot", func() (bool, string) {
-		round := r.round(s)
-		if round.Round == supervise.PodRound(r.pod1.UID) && round.OpenedAt != nil && strings.Contains(round.Reasons, string(slot)) {
-			p.receipt.Round = round
-			return true, fmt.Sprintf("%+v", round)
-		}
-		return false, fmt.Sprintf("%+v", round)
-	})
-	s.note("update round %s is due on the second image because %s is missing: %s", p.receipt.Round.Round, token, p.receipt.Round.Reasons)
+	p.receipt.Round = r.requestImageDriftRound(s)
+	p.unfinished(s)
 }
 
 func (p *nativeImageDrift) unfinished(s *upgradeStep) {
@@ -803,6 +780,7 @@ func (p *nativeImageDrift) keptReport(s *upgradeStep) {
 		}
 		return !time.Now().Before(quietUntil), fmt.Sprintf("%d original launch report requests", len(p.retainedReportCalls()))
 	})
+	p.kube.assertEviction(s)
 	p.receipt.QuietUntil = time.Now().UTC()
 	s.note("successor %s process %d in session %s read %d original bytes with tool %s from PVC %s (%s) and PV %s (%s), with no stale report request",
 		successor.UID, p.receipt.SuccessorProcess.PID, p.receipt.SuccessorSession, len(p.saved), p.receipt.ReadTool, volume.Claim, volume.PVCUID, volume.PV, volume.PVUID)
