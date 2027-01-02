@@ -1,0 +1,15 @@
+Each row changes one rule in the database, and the same tests then fail for the reason named.
+
+At 3c0e46c0, beside v100.0.0:
+- No copy (the old rows deleted in place of moved): run 1002, whose answer was lost, was posted again as 1005.
+- No mirror triggers: the two builds made 76 writes in a minute that allows 60; one took 50 where 30 were free; 7 verdicts and 5 attempts differed.
+
+At 4cd3f9b9, beside v99.0.0, carried:
+- No copy (the old rows deleted in place of moved): run 1002, whose answer was lost, was posted again as 1005. With new numbers for the attempts: again as 1004.
+- No mirror triggers: the two builds made 76 writes in a minute that allows 60; one took 50 where 30 were free; 7 verdicts and 5 attempts differed.
+- A mirrored attempt under the plain installation: 20 and 20 writes in place of 40 and 0. A copied one under it: 20 in place of 30.
+- The observation and hold times not mirrored: the attempts of the two tables differed after faults 1, 3 and 4.
+- The copy takes no lock: 6 of the 8 kinds of write during the copy fail, and one conclusion is posted twice.
+- A cancellation not mirrored: 70 cancelled writes stay in the budget, and the other build gets 0 of 50. The head with the old delete in the merge bot: also 0 of 50.
+
+Beside v90.0.0 at 4cd3f9b9: a driver that does not let v90.0.0 read its reviews ends the test at once, so a silent older build cannot pass.

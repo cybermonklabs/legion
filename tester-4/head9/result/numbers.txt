@@ -1,0 +1,146 @@
+## older=newest beside=[] variant=[] ^TestHeld
+   STALL GitHub holds 2 failures at low, want 2; the session was "idle in transaction" and stood: true
+   STALL GitHub holds 2 failures at low, want 2; the session was "idle in transaction" and stood: true
+   STALL GitHub holds 2 failures at low, want 2; the session was "idle in transaction" and stood: true
+   STALL GitHub holds 2 failures at low, want 2; the session was "idle in transaction" and stood: true
+   ... 7 more like it
+   STALL GitHub holds 1 failures at low, want 1; the session was "idle in transaction" and stood: false
+   STALL GitHub holds 1 failures at low, want 1; the session was "idle in transaction" and stood: false
+   STALL GitHub holds 1 failures at low, want 1; the session was "idle in transaction" and stood: false
+   STALL GitHub holds 1 failures at low, want 1; the session was "idle in transaction" and stood: false
+   RECEIPT the longest other transaction took 3.999s; 0 receipts refused; GitHub holds 1 failures at low
+   RECEIPT the longest other transaction took 998ms; 0 receipts refused; GitHub holds 1 failures at low
+   RECEIPT the longest other transaction took 996ms; 0 receipts refused; GitHub holds 1 failures at low
+   RECEIPT the longest other transaction took 993ms; 0 receipts refused; GitHub holds 1 failures at low
+   RECEIPT the longest other transaction took 993ms; 0 receipts refused; GitHub holds 1 failures at low
+   CROSS 0 deadlocks in the builds' logs, GitHub holds 1 failures at low
+   CROSS 0 deadlocks in the builds' logs, GitHub holds 1 failures at low
+   CROSS 0 deadlocks in the builds' logs, GitHub holds 1 failures at low
+   CROSS 0 deadlocks in the builds' logs, GitHub holds 1 failures at low
+   ... 5 more like it
+## older=floor beside=[] variant=[] ^TestHeld
+   STALL GitHub holds 2 failures at low, want 2; the session was "idle in transaction" and stood: true
+   STALL GitHub holds 2 failures at low, want 2; the session was "idle in transaction" and stood: true
+   STALL GitHub holds 2 failures at low, want 2; the session was "idle in transaction" and stood: true
+   STALL GitHub holds 2 failures at low, want 2; the session was "idle in transaction" and stood: true
+   ... 7 more like it
+   STALL GitHub holds 1 failures at low, want 1; the session was "idle in transaction" and stood: false
+   STALL GitHub holds 1 failures at low, want 1; the session was "idle in transaction" and stood: false
+   STALL GitHub holds 1 failures at low, want 1; the session was "idle in transaction" and stood: false
+   STALL GitHub holds 1 failures at low, want 1; the session was "idle in transaction" and stood: false
+   RECEIPT the longest other transaction took 3.997s; 0 receipts refused; GitHub holds 1 failures at low
+   RECEIPT the longest other transaction took 997ms; 0 receipts refused; GitHub holds 1 failures at low
+   RECEIPT the longest other transaction took 993ms; 0 receipts refused; GitHub holds 1 failures at low
+   RECEIPT the longest other transaction took 992ms; 0 receipts refused; GitHub holds 1 failures at low
+   RECEIPT the longest other transaction took 993ms; 0 receipts refused; GitHub holds 1 failures at low
+   CROSS 0 deadlocks in the builds' logs, GitHub holds 1 failures at low
+   CROSS 0 deadlocks in the builds' logs, GitHub holds 1 failures at low
+   CROSS 0 deadlocks in the builds' logs, GitHub holds 1 failures at low
+   CROSS 0 deadlocks in the builds' logs, GitHub holds 1 failures at low
+   ... 5 more like it
+## older=newest beside=[] variant=[] ^TestFrozen
+   FROZEN 4 posts, 0 repeat a conclusion; before the change 0 repeat one
+   FROZEN 4 posts, 0 repeat a conclusion; before the change 0 repeat one
+   FROZEN 4 posts, 0 repeat a conclusion; before the change 0 repeat one
+   FROZEN 4 posts, 0 repeat a conclusion; before the change 0 repeat one
+   ... 6 more like it
+## older=newest beside=[] variant=[] ^TestDown
+   DOWN after 1 tries in 3ms, refused by code map[]; the older build meanwhile: 480 passes, slowest 39.524109ms; 20 of 20 pairs granted
+## older=floor beside=[/work/tmp/older/driver-newest] variant=[] ^TestFrozen
+   FROZEN 4 posts, 0 repeat a conclusion; before the change 0 repeat one
+   FROZEN 4 posts, 0 repeat a conclusion; before the change 0 repeat one
+   FROZEN 4 posts, 0 repeat a conclusion; before the change 0 repeat one
+   FROZEN 4 posts, 0 repeat a conclusion; before the change 0 repeat one
+   ... 6 more like it
+## older=floor beside=[/work/tmp/older/driver-newest] variant=[] ^TestDown
+   DOWN after 1 tries in 3ms, refused by code map[]; the older build meanwhile: 376 passes, slowest 46.255959ms; 20 of 20 pairs granted
+## older=newest beside=[] variant=[] ^TestCopy
+   COPY 3 posts, 0 repeat a conclusion
+   COPY 4 posts, 0 repeat a conclusion
+   COPY 4 posts, 0 repeat a conclusion
+   COPY 4 posts, 0 repeat a conclusion
+   ... 40 more like it
+   PLAY 1: the next copy holds its locks 46ms after the start of the pass
+   PLAY 2: the next copy holds its locks 56ms after the start of the pass
+   PLAY 3: the next copy holds its locks 67ms after the start of the pass
+   PLAY 4: the next copy holds its locks 77ms after the start of the pass
+   ... 32 more like it
+   MOMENTS 1 of 36: the first statement that waited was merge_window_post_attempts: commit
+   MOMENTS 3 of 36: the first statement that waited was merge_window_post_attempts: delete from merge_window_post_attempts where installation=$1 and attem
+   MOMENTS 1 of 36: the first statement that waited was merge_window_post_attempts: select clock_timestamp(), * from (select pg_advisory_xact_lock($1,hash
+   MOMENTS 10 of 36: the first statement that waited was merge_window_post_attempts: update merge_window_post_attempts set observe_after=case when not(head
+   MOMENTS 1 of 36: the first statement that waited was merge_window_post_attempts: update merge_window_post_attempts set repo=$2, head_sha=$3, unresolved
+   MOMENTS 3 of 36: the first statement that waited was merge_window_verdicts: insert into merge_window_verdicts (repo,head_sha,check_run_id,conclusi
+   MOMENTS 17 of 36: the first statement that waited was nothing
+## older=newest beside=[] variant=[] ^TestCancelled
+   CANCELS map[cancelled:70]
+   CANCELS map[cancelled:70]
+## older=floor beside=[] variant=[] ^TestCancelled
+   CANCELS map[cancelled:70]
+   CANCELS map[cancelled:70]
+## older=newest beside=[] variant=[] ^TestCancelledWritesSpendNoBudget$/^the_head_cancels$
+   CANCELS map[cancelled:50 id 0 err merge bot check-write budget exhausted:20]
+## older=newest beside=[] variant=[] ^TestAttack(BothBuildsShareOneHour|TheMigrationAtProductionsSize)$
+## older=floor beside=[/work/tmp/older/driver-newest] variant=[] ^TestAttack(BothBuildsShareOneHour|TheMigrationAtProductionsSize)$
+## older=newest beside=[] variant=[] ^TestProof
+   both builds wrote to GitHub what the releases before the change write, in 19 recorded steps
+## older=newest beside=[] variant=[] ^TestMore
+   LOAD turns: map[ -> failure:3  -> success:1 failure -> success:39 success -> failure:39]
+   LOAD 82 posts of 164 writes, 0 repeat the conclusion before them, 26 answers lost, 0 refused by the database
+   LOAD turns: map[ -> failure:3  -> success:1 failure -> success:39 success -> failure:39]
+   LOAD 82 posts of 164 writes, 0 repeat the conclusion before them, 26 answers lost, 0 refused by the database
+   LOCK true: 29 rounds done, 10 deadlocks
+   LOCK false: 32 rounds done, 13 deadlocks
+   PRUNE after a pass of the older: x-young-head x-young-older | x-young-head x-young-older | x-young-head x-young-older | x-young-head x-young-older
+   PRUNE after a pass of the head: x-young-head x-young-older | x-young-head x-young-older | x-young-head x-young-older | x-young-head x-young-older
+   COUNT rows: new merge-window installation:1 20; old mirrored:installation:1 20
+   COUNT after 20 window writes of the head, the older build got 40 and the head 0 more
+   ALONE the older build got 41 writes of the minute; 60 attempts stand in it
+   ALONE 9 posts, 0 repeat a conclusion
+   WAIT play 1: longest write before the migrations map[check_run_post_attempts:13.41655ms check_run_verdicts:14.896269ms merge_window_post_attempts:14.2756ms merge_window_verdicts:29.282779ms]; from their start to a second after them map[check_run_post_attempts:363.129964ms check_run_verdicts:391.996404ms merge_window_post_attempt
+   WAIT play 2: longest write before the migrations map[check_run_post_attempts:16.250149ms check_run_verdicts:14.37314ms merge_window_post_attempts:13.444369ms merge_window_verdicts:24.864329ms]; from their start to a second after them map[check_run_post_attempts:325.807813ms check_run_verdicts:338.242302ms merge_window_post_attem
+   WAIT play 3: longest write before the migrations map[check_run_post_attempts:13.951669ms check_run_verdicts:15.68557ms merge_window_post_attempts:14.083819ms merge_window_verdicts:29.591959ms]; from their start to a second after them map[check_run_post_attempts:314.047156ms check_run_verdicts:318.528126ms merge_window_post_attem
+   WAIT play 4: longest write before the migrations map[check_run_post_attempts:13.73292ms check_run_verdicts:16.51745ms merge_window_post_attempts:15.59781ms merge_window_verdicts:16.55066ms]; from their start to a second after them map[check_run_post_attempts:317.910232ms check_run_verdicts:322.521972ms merge_window_post_attempts
+   WAIT play 5: longest write before the migrations map[check_run_post_attempts:16.581229ms check_run_verdicts:15.412ms merge_window_post_attempts:19.582219ms merge_window_verdicts:22.249739ms]; from their start to a second after them map[check_run_post_attempts:432.120874ms check_run_verdicts:437.974984ms merge_window_post_attempt
+## older=newest beside=[] variant=[] ^TestAttackFaults
+## older=floor beside=[/work/tmp/older/driver-newest] variant=[] ^TestProof
+   both builds wrote to GitHub what the releases before the change write, in 19 recorded steps
+## older=floor beside=[/work/tmp/older/driver-newest] variant=[] ^TestMore(Conclusions|EachBuild|TheOlder)
+   LOAD turns: map[ -> failure:3  -> success:1 failure -> success:39 success -> failure:39]
+   LOAD 82 posts of 164 writes, 0 repeat the conclusion before them, 26 answers lost, 0 refused by the database
+   LOAD turns: map[ -> failure:3  -> success:1 failure -> success:39 success -> failure:39]
+   LOAD 82 posts of 164 writes, 0 repeat the conclusion before them, 26 answers lost, 0 refused by the database
+   PRUNE after a pass of the older: x-young-head x-young-older | x-young-head x-young-older | x-young-head x-young-older | x-young-head x-young-older
+   PRUNE after a pass of the head: x-young-head x-young-older | x-young-head x-young-older | x-young-head x-young-older | x-young-head x-young-older
+   COUNT rows: new merge-window installation:1 20; old mirrored:installation:1 20
+   COUNT after 20 window writes of the head, the older build got 40 and the head 0 more
+   ALONE the older build got 41 writes of the minute; 60 attempts stand in it
+   ALONE 9 posts, 0 repeat a conclusion
+## older=floor beside=[/work/tmp/older/driver-newest] variant=[] ^TestAttackFaults
+## older=floor beside=[/work/tmp/older/driver-newest] variant=[] ^TestCopy
+   COPY 3 posts, 0 repeat a conclusion
+   COPY 4 posts, 0 repeat a conclusion
+   COPY 4 posts, 0 repeat a conclusion
+   COPY 4 posts, 0 repeat a conclusion
+   ... 40 more like it
+   PLAY 1: the next copy holds its locks 31ms after the start of the pass
+   PLAY 2: the next copy holds its locks 38ms after the start of the pass
+   PLAY 3: the next copy holds its locks 44ms after the start of the pass
+   PLAY 4: the next copy holds its locks 51ms after the start of the pass
+   ... 32 more like it
+   MOMENTS 1 of 36: the first statement that waited was merge_window_post_attempts: begin
+   MOMENTS 4 of 36: the first statement that waited was merge_window_post_attempts: delete from merge_window_post_attempts where installation=$1 and attem
+   MOMENTS 1 of 36: the first statement that waited was merge_window_post_attempts: select v.head_sha, v.check_run_id, v.conclusion, v.title, v.summary_sh
+   MOMENTS 12 of 36: the first statement that waited was merge_window_post_attempts: update merge_window_post_attempts set observe_after=case when not(head
+   MOMENTS 2 of 36: the first statement that waited was merge_window_post_attempts: update merge_window_post_attempts set repo=$2, head_sha=$3, unresolved
+   MOMENTS 1 of 36: the first statement that waited was merge_window_verdicts: delete from merge_window_verdicts where repo = $1 and not (head_sha =
+   MOMENTS 15 of 36: the first statement that waited was nothing
+## older=floor beside=[/work/tmp/older/driver-newest] variant=[] ^TestMoreTheOlderBuildStartsAlone$
+   ALONE the older build got 41 writes of the minute; 60 attempts stand in it
+   ALONE 9 posts, 0 repeat a conclusion
+## older=floor beside=[/work/tmp/older/driver-newest] variant=[] ^TestCancelled
+   CANCELS map[cancelled:70]
+   CANCELS map[cancelled:70]
+## older=floor beside=[/work/tmp/older/driver-newest] variant=[] ^TestRace
+   RACE before the change true: rewrites [0 0 0 0 0 0], new runs [1 1 1 1 1 1]
+   RACE before the change false: rewrites [0 0 0 0 0 0], new runs [1 1 1 1 1 1]

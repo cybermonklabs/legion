@@ -1,0 +1,8 @@
+CarryReader (fresh reader, 05:26Z to 05:30Z) read head8/review/. Its findings and what I did:
+1. v91.0.0 may no longer run beside this build (main's 20270101230812). TRUE: the whole servers run again beside v102.3.0 and v102.0.0 on the next head.
+2. Whole servers beside v102.7.1: main's other migrations can change the longest request. TRUE: the same run measures it.
+3. notSent not shown whole. REFUTED: notSent and PostCheck are the same bytes at both commits; notSent does not call proxyRefusedBeforeForwarding.
+4. Read-only token: cannot tell from the files. The same run drives it.
+5. "Every declaration" was FALSE: compare-decls.py kept only the first line of a constant over several lines. Repaired; the second comparison adds LiftDefaultStatementTimeout (already read) and //carry:part markers, no code.
+6. No effect of client_connection_check_interval on a journal wait, a cancelled write or a frozen process; only the wait for the budget lock can get shorter.
+Older builds: v102.3.0 has the same 35 SQL statements on the old tables as v102.7.1; v102.0.0 lacks the column not_read_since of merge_window_passes in one read.

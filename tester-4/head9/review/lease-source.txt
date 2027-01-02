@@ -1,0 +1,356 @@
+######## 4c1ec4f8028b55e7bec0210ad3302390b2928fe6
+== mergewindow/evaluator.go
+func (e *Evaluator) PassUnder(ctx context.Context, leases duty.Leases, retry time.Duration) time.Time {
+	next := e.clock().Now().Add(retry)
+	gate := &duty.HeldLease{Leases: leases}
+	e.WindowPass(ctx, gate, func(ctx context.Context) { next = e.pass(ctx, gate.Conn) })
+	return next
+}
+func (e *Evaluator) WindowPass(ctx context.Context, leases duty.Leases, pass func(context.Context)) bool {
+	if !e.leaseMu.TryLock() {
+		return false
+	}
+	defer e.leaseMu.Unlock()
+	return duty.ExclusiveFencedOn(ctx, e.clock(), e.log(), leases, "merge-window", time.Time{}, 0, pass)
+}
+func (e *Evaluator) LeasedPass(ctx context.Context, leases duty.Leases, pass func(context.Context) error) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	if !e.leaseMu.TryLock() {
+		return false, nil
+	}
+	defer e.leaseMu.Unlock()
+	var err error
+	ran := duty.ExclusiveFencedOn(ctx, e.clock(), e.log(), leases, "merge-window", time.Time{}, 0, func(ctx context.Context) {
+		err = pass(ctx)
+	})
+	if err == nil && ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	return ran, err
+}
+== cmd/dispatch/startup_github_loops.go
+		bot.WindowLease = func(ctx context.Context, pass func(context.Context) error) (bool, error) {
+			return evaluator.LeasedPass(ctx, leases.jobs[jobMergeWindow], pass)
+		}
+== every call that reserves a check write, outside tests
+packages/envoy/internal/dispatch/mergebot/land_write.go:18:	PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost, beforeSend func(context.Context) erro
+packages/envoy/internal/dispatch/mergebot/landing.go:712:		_, err := l.writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, mergeBotPost(id, m.Head, true,
+packages/envoy/internal/dispatch/mergebot/landing.go:1321:			runID, err = writes.PostCheck(ctx, repo, post, nil)
+packages/envoy/internal/dispatch/mergebot/landing.go:1479:		if _, err := l.writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, notMergedPost(m.Head, exte
+packages/envoy/internal/dispatch/mergebot/landing.go:1726:		if _, err := writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), repo, post, nil); err != nil {
+packages/envoy/internal/dispatch/mergebot/mergebotgithub/land_writes.go:43:func (w LandWrites) PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost, be
+packages/envoy/internal/dispatch/mergebot/mergebotgithub/land_writes.go:48:	attempt, _, err := mergewindow.ReserveCheckWrite(call.ctx, w.pool, checksScope)
+packages/envoy/internal/dispatch/mergewindow/check_write_budget.go:14:func ReserveCheckWrite(ctx context.Context, pool *store.Pool, installation string) (int64, time.Time
+packages/envoy/internal/dispatch/mergewindow/check_write_budget.go:18:	id, due, _, err := publicationJournal{checkName: checknames.MergeBotCheck}.reserveCheckWrite(ctx, p
+packages/envoy/internal/dispatch/mergewindow/check_write_budget.go:24:func (j publicationJournal) reserveCheckWrite(ctx context.Context, pool *store.Pool, installation st
+packages/envoy/internal/dispatch/mergewindow/post_verdicts.go:164:	reservation, due, spent, err := j.reserveCheckWrite(ctx, e.Pool, e.GitHub.TokenScope(p.token), &reserve
+== mergebot/landing.go: the callers under WindowLease
+packages/envoy/internal/dispatch/mergebot/landing.go:24:	if !ok || b.WindowLease == nil {
+packages/envoy/internal/dispatch/mergebot/landing.go:48:	_, err = b.WindowLease(ctx, func(ctx context.Context) error {
+packages/envoy/internal/dispatch/mergebot/landing.go:683:		if done, err := l.b.postPlannedFailure(ctx, l.store, l.reads, l.writes, l.s.Repo, *a, sentEarlier); err != nil 
+packages/envoy/internal/dispatch/mergebot/landing.go:980:		_, err := l.b.postPlannedFailure(ctx, l.store, l.reads, l.writes, l.s.Repo, a, sentByThisPass)
+packages/envoy/internal/dispatch/mergebot/landing.go:988:		if _, err := l.b.failUnmerged(ctx, l.store, l.reads, l.writes, l.s.Repo, a.ID, layers, reason, sentByThisPass);
+packages/envoy/internal/dispatch/mergebot/landing.go:1013:	found, err := l.b.settleMerges(ctx, l.store, l.reads, l.writes, l.s.Repo, merges, true)
+packages/envoy/internal/dispatch/mergebot/landing.go:1035:			done, err := b.postPlannedFailure(ctx, store, reads, writes, repo, a, sentEarlier)
+packages/envoy/internal/dispatch/mergebot/landing.go:1157:		done, err := b.failUnmerged(ctx, store, reads, writes, repo, a.ID, layers, reason, sentEarlier)
+packages/envoy/internal/dispatch/mergebot/landing.go:1267:	return b.postPlannedFailure(ctx, store, reads, writes, repo, saved, success)
+packages/envoy/internal/dispatch/mergebot/landing.go:1460:	if _, err := l.b.settleMerges(ctx, l.store, l.reads, l.writes, l.s.Repo, merges, false); err != nil {
+packages/envoy/internal/dispatch/mergebot/landing.go:1559:	if _, err := b.WindowLease(ctx, func(ctx context.Context) error {
+packages/envoy/internal/dispatch/mergebot/landing.go:1569:		found, err := b.settleMerges(ctx, store, reads, writes, repo, slices.DeleteFunc(slices.Clone(merges), own), fa
+packages/envoy/internal/dispatch/mergebot/landing.go:1575:			if done, err := b.sweepAtStart(ctx, store, reads, writes, repo, landing); err != nil || !done {
+packages/envoy/internal/dispatch/mergebot/landing.go:1580:			return b.drain(ctx, store, reads, writes, repo)
+packages/envoy/internal/dispatch/mergebot/landing.go:1609:	if done, err := b.sweepHeads(ctx, store, reads, writes, repo, heads, headFailed); err != nil || !done {
+packages/envoy/internal/dispatch/mergebot/landing.go:1640:	if done, err := b.sweepHeads(ctx, store, reads, writes, repo, heads, headClear); err != nil || !done {
+######## 42f3fd732fbc027913c1fac3ba204dd153ce5044
+== mergewindow/evaluator.go
+func (e *Evaluator) PassUnder(ctx context.Context, leases duty.Leases, retry time.Duration) time.Time {
+	next := e.clock().Now().Add(retry)
+	gate := &duty.HeldLease{Leases: leases}
+	e.WindowPass(ctx, gate, func(ctx context.Context) { next = e.pass(ctx, gate.Conn) })
+	return next
+}
+func (e *Evaluator) WindowPass(ctx context.Context, leases duty.Leases, pass func(context.Context)) bool {
+	if !e.leaseMu.TryLock() {
+		return false
+	}
+	defer e.leaseMu.Unlock()
+	return duty.ExclusiveFencedOn(ctx, e.clock(), e.log(), leases, "merge-window", time.Time{}, 0, pass)
+}
+func (e *Evaluator) LeasedPass(ctx context.Context, leases duty.Leases, pass func(context.Context) error) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	if !e.leaseMu.TryLock() {
+		return false, nil
+	}
+	defer e.leaseMu.Unlock()
+	var err error
+	ran := duty.ExclusiveFencedOn(ctx, e.clock(), e.log(), leases, "merge-window", time.Time{}, 0, func(ctx context.Context) {
+		err = pass(ctx)
+	})
+	if err == nil && ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	return ran, err
+}
+== cmd/dispatch/startup_github_loops.go
+		bot.WindowLease = func(ctx context.Context, pass func(context.Context) error) (bool, error) {
+			return evaluator.LeasedPass(ctx, leases.jobs[jobMergeWindow], pass)
+		}
+== every call that reserves a check write, outside tests
+packages/envoy/internal/dispatch/mergebot/land_write.go:18:	PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost, beforeSend func(context.Context) erro
+packages/envoy/internal/dispatch/mergebot/landing.go:705:		_, err := l.writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, mergeBotPost(id, m.Head, true,
+packages/envoy/internal/dispatch/mergebot/landing.go:1294:			runID, err = writes.PostCheck(ctx, repo, post, nil)
+packages/envoy/internal/dispatch/mergebot/landing.go:1444:		if _, err := l.writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, notMergedPost(m.Head, exte
+packages/envoy/internal/dispatch/mergebot/landing.go:1691:		if _, err := writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), repo, post, nil); err != nil {
+packages/envoy/internal/dispatch/mergebot/mergebotgithub/land_writes.go:43:func (w LandWrites) PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost, be
+packages/envoy/internal/dispatch/mergebot/mergebotgithub/land_writes.go:48:	attempt, _, err := mergewindow.ReserveCheckWrite(call.ctx, w.pool, checksScope)
+packages/envoy/internal/dispatch/mergewindow/check_write_budget.go:11:func ReserveCheckWrite(ctx context.Context, pool *store.Pool, installation string) (int64, time.Time
+packages/envoy/internal/dispatch/mergewindow/check_write_budget.go:15:	id, due, _, err := windowJournal.reserveCheckWrite(ctx, pool, installation, nil, PostsPerMinute, Po
+packages/envoy/internal/dispatch/mergewindow/check_write_budget.go:21:func (j publicationJournal) reserveCheckWrite(ctx context.Context, pool *store.Pool, installation st
+packages/envoy/internal/dispatch/mergewindow/evaluator.go:1545:	reservation, due, spent, err := j.reserveCheckWrite(ctx, e.Pool, e.GitHub.TokenScope(p.token), &reservedAt
+== mergebot/landing.go: the callers under WindowLease
+packages/envoy/internal/dispatch/mergebot/landing.go:24:	if !ok || b.WindowLease == nil {
+packages/envoy/internal/dispatch/mergebot/landing.go:48:	_, err = b.WindowLease(ctx, func(ctx context.Context) error {
+packages/envoy/internal/dispatch/mergebot/landing.go:676:		if done, err := l.b.postPlannedFailure(ctx, l.store, l.reads, l.writes, l.s.Repo, *a, sentEarlier); err != nil 
+packages/envoy/internal/dispatch/mergebot/landing.go:969:		_, err := l.b.postPlannedFailure(ctx, l.store, l.reads, l.writes, l.s.Repo, a, sentByThisPass)
+packages/envoy/internal/dispatch/mergebot/landing.go:977:		if _, err := l.b.failUnmerged(ctx, l.store, l.reads, l.writes, l.s.Repo, a.ID, layers, reason, sentByThisPass);
+packages/envoy/internal/dispatch/mergebot/landing.go:1002:	found, err := l.b.settleMerges(ctx, l.store, l.reads, l.writes, l.s.Repo, merges, true)
+packages/envoy/internal/dispatch/mergebot/landing.go:1024:			done, err := b.postPlannedFailure(ctx, store, reads, writes, repo, a, sentEarlier)
+packages/envoy/internal/dispatch/mergebot/landing.go:1146:		done, err := b.failUnmerged(ctx, store, reads, writes, repo, a.ID, layers, reason, sentEarlier)
+packages/envoy/internal/dispatch/mergebot/landing.go:1240:	return b.postPlannedFailure(ctx, store, reads, writes, repo, saved, success)
+packages/envoy/internal/dispatch/mergebot/landing.go:1425:	if _, err := l.b.settleMerges(ctx, l.store, l.reads, l.writes, l.s.Repo, merges, false); err != nil {
+packages/envoy/internal/dispatch/mergebot/landing.go:1524:	if _, err := b.WindowLease(ctx, func(ctx context.Context) error {
+packages/envoy/internal/dispatch/mergebot/landing.go:1534:		found, err := b.settleMerges(ctx, store, reads, writes, repo, slices.DeleteFunc(slices.Clone(merges), own), fa
+packages/envoy/internal/dispatch/mergebot/landing.go:1540:			if done, err := b.sweepAtStart(ctx, store, reads, writes, repo, landing); err != nil || !done {
+packages/envoy/internal/dispatch/mergebot/landing.go:1545:			return b.drain(ctx, store, reads, writes, repo)
+packages/envoy/internal/dispatch/mergebot/landing.go:1574:	if done, err := b.sweepHeads(ctx, store, reads, writes, repo, heads, headFailed); err != nil || !done {
+packages/envoy/internal/dispatch/mergebot/landing.go:1605:	if done, err := b.sweepHeads(ctx, store, reads, writes, repo, heads, headClear); err != nil || !done {
+######## 328134a6d8647e883f0ed6560cbe0c73fed35528
+== mergewindow/evaluator.go
+func (e *Evaluator) PassUnder(ctx context.Context, leases duty.Leases, retry time.Duration) time.Time {
+	next := e.clock().Now().Add(retry)
+	gate := &duty.HeldLease{Leases: leases}
+	e.WindowPass(ctx, gate, func(ctx context.Context) { next = e.pass(ctx, gate.Conn) })
+	return next
+}
+func (e *Evaluator) WindowPass(ctx context.Context, leases duty.Leases, pass func(context.Context)) bool {
+	if !e.leaseMu.TryLock() {
+		return false
+	}
+	defer e.leaseMu.Unlock()
+	return duty.ExclusiveFencedOn(ctx, e.clock(), e.log(), leases, "merge-window", time.Time{}, 0, pass)
+}
+func (e *Evaluator) LeasedPass(ctx context.Context, leases duty.Leases, pass func(context.Context) error) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	if !e.leaseMu.TryLock() {
+		return false, nil
+	}
+	defer e.leaseMu.Unlock()
+	var err error
+	ran := duty.ExclusiveFencedOn(ctx, e.clock(), e.log(), leases, "merge-window", time.Time{}, 0, func(ctx context.Context) {
+		err = pass(ctx)
+	})
+	if err == nil && ctx.Err() != nil {
+		err = ctx.Err()
+	}
+	return ran, err
+}
+== cmd/dispatch/startup_github_loops.go
+		bot.WindowLease = func(ctx context.Context, pass func(context.Context) error) (bool, error) {
+			return evaluator.LeasedPass(ctx, leases.jobs[jobMergeWindow], pass)
+		}
+== every call that reserves a check write, outside tests
+packages/envoy/internal/dispatch/mergebot/land_write.go:18:	PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost, beforeSend func(context.Context) erro
+packages/envoy/internal/dispatch/mergebot/landing.go:705:		_, err := l.writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, mergeBotPost(id, m.Head, true,
+packages/envoy/internal/dispatch/mergebot/landing.go:1294:			runID, err = writes.PostCheck(ctx, repo, post, nil)
+packages/envoy/internal/dispatch/mergebot/landing.go:1444:		if _, err := l.writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, notMergedPost(m.Head, exte
+packages/envoy/internal/dispatch/mergebot/landing.go:1691:		if _, err := writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), repo, post, nil); err != nil {
+packages/envoy/internal/dispatch/mergebot/mergebotgithub/land_writes.go:43:func (w LandWrites) PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost, be
+packages/envoy/internal/dispatch/mergebot/mergebotgithub/land_writes.go:48:	attempt, _, err := mergewindow.ReserveCheckWrite(call.ctx, w.pool, checksScope)
+packages/envoy/internal/dispatch/mergewindow/check_write_budget.go:11:func ReserveCheckWrite(ctx context.Context, pool *store.Pool, installation string) (int64, time.Time
+packages/envoy/internal/dispatch/mergewindow/check_write_budget.go:15:	id, due, _, err := windowJournal.reserveCheckWrite(ctx, pool, installation, nil, PostsPerMinute, Po
+packages/envoy/internal/dispatch/mergewindow/check_write_budget.go:21:func (j publicationJournal) reserveCheckWrite(ctx context.Context, pool *store.Pool, installation st
+packages/envoy/internal/dispatch/mergewindow/evaluator.go:1512:	reservation, due, spent, err := j.reserveCheckWrite(ctx, e.Pool, e.GitHub.TokenScope(p.token), &reservedAt
+== mergebot/landing.go: the callers under WindowLease
+packages/envoy/internal/dispatch/mergebot/landing.go:24:	if !ok || b.WindowLease == nil {
+packages/envoy/internal/dispatch/mergebot/landing.go:48:	_, err = b.WindowLease(ctx, func(ctx context.Context) error {
+packages/envoy/internal/dispatch/mergebot/landing.go:676:		if done, err := l.b.postPlannedFailure(ctx, l.store, l.reads, l.writes, l.s.Repo, *a, sentEarlier); err != nil 
+packages/envoy/internal/dispatch/mergebot/landing.go:969:		_, err := l.b.postPlannedFailure(ctx, l.store, l.reads, l.writes, l.s.Repo, a, sentByThisPass)
+packages/envoy/internal/dispatch/mergebot/landing.go:977:		if _, err := l.b.failUnmerged(ctx, l.store, l.reads, l.writes, l.s.Repo, a.ID, layers, reason, sentByThisPass);
+packages/envoy/internal/dispatch/mergebot/landing.go:1002:	found, err := l.b.settleMerges(ctx, l.store, l.reads, l.writes, l.s.Repo, merges, true)
+packages/envoy/internal/dispatch/mergebot/landing.go:1024:			done, err := b.postPlannedFailure(ctx, store, reads, writes, repo, a, sentEarlier)
+packages/envoy/internal/dispatch/mergebot/landing.go:1146:		done, err := b.failUnmerged(ctx, store, reads, writes, repo, a.ID, layers, reason, sentEarlier)
+packages/envoy/internal/dispatch/mergebot/landing.go:1240:	return b.postPlannedFailure(ctx, store, reads, writes, repo, saved, success)
+packages/envoy/internal/dispatch/mergebot/landing.go:1425:	if _, err := l.b.settleMerges(ctx, l.store, l.reads, l.writes, l.s.Repo, merges, false); err != nil {
+packages/envoy/internal/dispatch/mergebot/landing.go:1524:	if _, err := b.WindowLease(ctx, func(ctx context.Context) error {
+packages/envoy/internal/dispatch/mergebot/landing.go:1534:		found, err := b.settleMerges(ctx, store, reads, writes, repo, slices.DeleteFunc(slices.Clone(merges), own), fa
+packages/envoy/internal/dispatch/mergebot/landing.go:1540:			if done, err := b.sweepAtStart(ctx, store, reads, writes, repo, landing); err != nil || !done {
+packages/envoy/internal/dispatch/mergebot/landing.go:1545:			return b.drain(ctx, store, reads, writes, repo)
+packages/envoy/internal/dispatch/mergebot/landing.go:1574:	if done, err := b.sweepHeads(ctx, store, reads, writes, repo, heads, headFailed); err != nil || !done {
+packages/envoy/internal/dispatch/mergebot/landing.go:1605:	if done, err := b.sweepHeads(ctx, store, reads, writes, repo, heads, headClear); err != nil || !done {
+
+######## EVERY STATEMENT THAT WRITES ONE OF THE FOUR TABLES, outside tests, with the function it stands in (writers.py). 'lease.' runs on the session that holds the lease, 'e.Pool.' and 'w.pool.' on another one. tx in beginPublication, refusePublication, confirmPublication, recoverLostCreates and observePublications is begun on the lease's session; in reserveCheckWrite on the pool.
+######## 4c1ec4f8028b55e7bec0210ad3302390b2928fe6
+  internal/dispatch/mergebot/mergebotgithub/land_writes.go:59 PostCheck: _, release := w.pool.Exec(cleanup, `delete from check_run_post_attempts where id=$1`, attempt)
+  internal/dispatch/mergewindow/check_publisher.go:133 Publish: if _, err := lease.Exec(ctx, `update check_run_verdicts set decision_revision=$4
+  internal/dispatch/mergewindow/check_write_budget.go:44 reserveCheckWrite: if _, err = tx.Exec(ctx, `delete from check_run_post_attempts where installation=any($1) and attempted_at <= $2 and not unresolved`, made, now.Add(-ti
+  internal/dispatch/mergewindow/check_write_budget.go:72 reserveCheckWrite: if err = tx.QueryRow(ctx, `insert into check_run_post_attempts(installation,attempted_at,check_name) values($1,$2,$3) returning id`, installation, now
+  internal/dispatch/mergewindow/evaluator.go:505 end: if _, err := p.lease.Exec(p.ctx, `delete from check_run_verdicts where repo = $1 and check_name = $4 and not (head_sha = any($2::text[])) and posted_a
+  internal/dispatch/mergewindow/evaluator.go:509 end: if _, err := p.lease.Exec(p.ctx, `delete from check_run_post_attempts a where a.repo=$1 and a.check_name=$4 and a.unresolved
+  internal/dispatch/mergewindow/evaluator_state.go:291 beginPublication: if _, err = tx.Exec(ctx, `update check_run_post_attempts set repo=$2, head_sha=$3, unresolved=true, creates_run=$4,
+  internal/dispatch/mergewindow/evaluator_state.go:296 beginPublication: if _, err = tx.Exec(ctx, `update check_run_verdicts set confirmed=false where repo=$1 and head_sha=$2 and check_name=$3`, repo, head, j.checkName); er
+  internal/dispatch/mergewindow/evaluator_state.go:309 refusePublication: if _, err = tx.Exec(ctx, `update check_run_post_attempts set unresolved=false where id=$1`, attempt); err != nil {
+  internal/dispatch/mergewindow/evaluator_state.go:313 refusePublication: if _, err = tx.Exec(ctx, `update check_run_verdicts set confirmed=$3 where repo=$1 and head_sha=$2 and check_name=$4`, repo, head, confirmed, j.checkN
+  internal/dispatch/mergewindow/evaluator_state.go:324 cancelUnsent: _, err := lease.Exec(ctx, `with unsent as (
+  internal/dispatch/mergewindow/evaluator_state.go:325 cancelUnsent: _, err := lease.Exec(ctx, `with unsent as (
+  internal/dispatch/mergewindow/evaluator_state.go:339 confirmPublication: if _, err = tx.Exec(ctx, `update check_run_post_attempts set unresolved=false where id=$1`, attempt); err != nil {
+  internal/dispatch/mergewindow/evaluator_state.go:348 publicationReceipt: statement := `update check_run_post_attempts set received_run_id=$2, observe_after=null
+  internal/dispatch/mergewindow/evaluator_state.go:375 observePublications: if _, err := lease.Exec(ctx, `update check_run_post_attempts set
+  internal/dispatch/mergewindow/evaluator_state.go:464 observePublications: if _, err := lease.Exec(ctx, `update check_run_post_attempts set observe_after=$3
+  internal/dispatch/mergewindow/evaluator_state.go:492 observePublications: if _, err := lease.Exec(ctx, `update check_run_verdicts set confirmed=$3,summary_sha256=$4,title=$5 where repo=$1 and head_sha=$2 and check_name=$6`,
+  internal/dispatch/mergewindow/evaluator_state.go:500 observePublications: if _, err := lease.Exec(ctx, `update check_run_post_attempts set
+  internal/dispatch/mergewindow/evaluator_state.go:546 recoverLostCreates: if _, err := tx.Exec(ctx, `update check_run_post_attempts set received_run_id=$2 where id=$1 and unresolved and received_run_id=0`,
+  internal/dispatch/mergewindow/post_verdicts.go:186 post: _, _ = e.Pool.Exec(ctx, `delete from check_run_post_attempts where id=$1`, reservation)
+  internal/dispatch/mergewindow/post_verdicts.go:220 post: if _, releaseErr := e.Pool.Exec(ctx, `delete from check_run_post_attempts where id=$1`, reservation); releaseErr != nil {
+  internal/dispatch/mergewindow/post_verdicts.go:232 post: if _, holdErr := lease.Exec(ctx, `update check_run_post_attempts set success_held_until=$2, observe_after=$2
+  internal/dispatch/mergewindow/post_verdicts.go:259 post: tag, deleteErr := lease.Exec(ctx, `delete from check_run_verdicts where repo = $1 and head_sha = $2 and check_name = $3 and check_run_id = $4`, repo, 
+  internal/dispatch/mergewindow/post_verdicts.go:269 post: if _, err := lease.Exec(ctx, `delete from check_run_verdicts where repo = $1 and head_sha = $2 and check_name = $3`, repo, c.verdict.Head, j.checkName
+  internal/dispatch/mergewindow/publisher.go:28 storeVerdict: _, err := tx.Exec(ctx, `insert into check_run_verdicts
+  SQL 20270101063133_check_run_journal_mirror.up.sql:34 top level: insert into public.check_run_verdicts
+  SQL 20270101063133_check_run_journal_mirror.up.sql:39 top level: insert into public.check_run_post_attempts
+  SQL 20270101063133_check_run_journal_mirror.up.sql:112 in function merge_window_verdicts_mirror: delete from public.check_run_verdicts
+  SQL 20270101063133_check_run_journal_mirror.up.sql:116 in function merge_window_verdicts_mirror: insert into public.check_run_verdicts
+  SQL 20270101063133_check_run_journal_mirror.up.sql:132 in function check_run_verdicts_mirror: delete from public.merge_window_verdicts
+  SQL 20270101063133_check_run_journal_mirror.up.sql:137 in function check_run_verdicts_mirror: insert into public.merge_window_verdicts
+  SQL 20270101063133_check_run_journal_mirror.up.sql:152 in function merge_window_post_attempts_mirror: delete from public.check_run_post_attempts
+  SQL 20270101063133_check_run_journal_mirror.up.sql:155 in function merge_window_post_attempts_mirror: insert into public.check_run_post_attempts
+  SQL 20270101063133_check_run_journal_mirror.up.sql:173 in function check_run_post_attempts_mirror: delete from public.merge_window_post_attempts
+  SQL 20270101063133_check_run_journal_mirror.up.sql:178 in function check_run_post_attempts_mirror: insert into public.merge_window_post_attempts
+######## 42f3fd732fbc027913c1fac3ba204dd153ce5044
+  internal/dispatch/mergebot/mergebotgithub/land_writes.go:59 PostCheck: _, release := w.pool.Exec(cleanup, `delete from merge_window_post_attempts where id=$1`, attempt)
+  internal/dispatch/mergewindow/check_publisher.go:129 Publish: if _, err := lease.Exec(ctx, `update check_run_verdicts set decision_revision=$4
+  internal/dispatch/mergewindow/check_write_budget.go:40 reserveCheckWrite: if _, err = tx.Exec(ctx, `delete from merge_window_post_attempts where installation=$1 and attempted_at <= $2 and not unresolved`, installation, now.A
+  internal/dispatch/mergewindow/check_write_budget.go:43 reserveCheckWrite: if _, err = tx.Exec(ctx, `delete from check_run_post_attempts where installation=$1 and attempted_at <= $2 and not unresolved`, installation, now.Add(
+  internal/dispatch/mergewindow/check_write_budget.go:74 reserveCheckWrite: err = tx.QueryRow(ctx, `insert into check_run_post_attempts(installation,attempted_at,check_name) values($1,$2,$3) returning id`, installation, now, j
+  internal/dispatch/mergewindow/check_write_budget.go:76 reserveCheckWrite: err = tx.QueryRow(ctx, `insert into merge_window_post_attempts(installation,attempted_at) values($1,$2) returning id`, installation, now).Scan(&id)
+  internal/dispatch/mergewindow/evaluator.go:747 end: if _, err := p.lease.Exec(p.ctx, `delete from merge_window_verdicts where repo = $1 and not (head_sha = any($2::text[])) and posted_at < $3`,
+  internal/dispatch/mergewindow/evaluator.go:751 end: if _, err := p.lease.Exec(p.ctx, `delete from merge_window_post_attempts a where a.repo=$1 and a.unresolved
+  internal/dispatch/mergewindow/evaluator.go:1567 post: _, _ = j.exec(ctx, e.Pool, `delete from merge_window_post_attempts where id=$1/*check*/`, reservation)
+  internal/dispatch/mergewindow/evaluator.go:1601 post: if _, releaseErr := j.exec(ctx, e.Pool, `delete from merge_window_post_attempts where id = $1/*check*/`, reservation); releaseErr != nil {
+  internal/dispatch/mergewindow/evaluator.go:1613 post: if _, holdErr := j.exec(ctx, lease, `update merge_window_post_attempts set success_held_until=$2, observe_after=$2
+  internal/dispatch/mergewindow/evaluator.go:1640 post: tag, deleteErr := j.exec(ctx, lease, `delete from merge_window_verdicts where repo = $1 and head_sha = $2 and check_run_id = $3/*check*/`, repo, c.ver
+  internal/dispatch/mergewindow/evaluator.go:1650 post: if _, err := j.exec(ctx, lease, `delete from merge_window_verdicts where repo = $1 and head_sha = $2/*check*/`, repo, c.verdict.Head); err != nil {
+  internal/dispatch/mergewindow/evaluator_state.go:291 beginPublication: if _, err = j.exec(ctx, tx, `update merge_window_post_attempts set repo=$2, head_sha=$3, unresolved=true, creates_run=$4,
+  internal/dispatch/mergewindow/evaluator_state.go:296 beginPublication: if _, err = j.exec(ctx, tx, `update merge_window_verdicts set confirmed=false where repo=$1 and head_sha=$2/*check*/`, repo, head); err != nil {
+  internal/dispatch/mergewindow/evaluator_state.go:309 refusePublication: if _, err = j.exec(ctx, tx, `update merge_window_post_attempts set unresolved=false where id=$1/*check*/`, attempt); err != nil {
+  internal/dispatch/mergewindow/evaluator_state.go:313 refusePublication: if _, err = j.exec(ctx, tx, `update merge_window_verdicts set confirmed=$3 where repo=$1 and head_sha=$2/*check*/`, repo, head, confirmed); err != nil
+  internal/dispatch/mergewindow/evaluator_state.go:324 cancelUnsent: _, err := j.exec(ctx, lease, `with unsent as (
+  internal/dispatch/mergewindow/evaluator_state.go:325 cancelUnsent: _, err := j.exec(ctx, lease, `with unsent as (
+  internal/dispatch/mergewindow/evaluator_state.go:339 confirmPublication: if _, err = j.exec(ctx, tx, `update merge_window_post_attempts set unresolved=false where id=$1/*check*/`, attempt); err != nil {
+  internal/dispatch/mergewindow/evaluator_state.go:348 publicationReceipt: statement := `update merge_window_post_attempts set received_run_id=$2, observe_after=null
+  internal/dispatch/mergewindow/evaluator_state.go:375 observePublications: if _, err := j.exec(ctx, lease, `update merge_window_post_attempts set
+  internal/dispatch/mergewindow/evaluator_state.go:473 observePublications: if _, err := j.exec(ctx, lease, `update merge_window_post_attempts set observe_after=$3
+  internal/dispatch/mergewindow/evaluator_state.go:501 observePublications: if _, err := j.exec(ctx, lease, `update merge_window_verdicts set confirmed=$3,summary_sha256=$4,title=$5 where repo=$1 and head_sha=$2/*check*/`,
+  internal/dispatch/mergewindow/evaluator_state.go:509 observePublications: if _, err := j.exec(ctx, lease, `update merge_window_post_attempts set
+  internal/dispatch/mergewindow/evaluator_state.go:555 recoverLostCreates: if _, err := j.exec(ctx, tx, `update merge_window_post_attempts set received_run_id=$2 where id=$1 and unresolved and received_run_id=0/*check*/`,
+  internal/dispatch/mergewindow/publisher.go:59 storeVerdict: _, err := tx.Exec(ctx, `insert into check_run_verdicts
+  internal/dispatch/mergewindow/publisher.go:68 storeVerdict: _, err := tx.Exec(ctx, `insert into merge_window_verdicts (repo,head_sha,check_run_id,conclusion,title,summary_sha256,posted_at,confirmed)
+######## 328134a6d8647e883f0ed6560cbe0c73fed35528
+  internal/dispatch/mergebot/mergebotgithub/land_writes.go:59 PostCheck: _, release := w.pool.Exec(cleanup, `delete from merge_window_post_attempts where id=$1`, attempt)
+  internal/dispatch/mergewindow/check_publisher.go:129 Publish: if _, err := lease.Exec(ctx, `update check_run_verdicts set decision_revision=$4
+  internal/dispatch/mergewindow/check_write_budget.go:40 reserveCheckWrite: if _, err = tx.Exec(ctx, `delete from merge_window_post_attempts where installation=$1 and attempted_at <= $2 and not unresolved`, installation, now.A
+  internal/dispatch/mergewindow/check_write_budget.go:43 reserveCheckWrite: if _, err = tx.Exec(ctx, `delete from check_run_post_attempts where installation=$1 and attempted_at <= $2 and not unresolved`, installation, now.Add(
+  internal/dispatch/mergewindow/check_write_budget.go:74 reserveCheckWrite: err = tx.QueryRow(ctx, `insert into check_run_post_attempts(installation,attempted_at,check_name) values($1,$2,$3) returning id`, installation, now, j
+  internal/dispatch/mergewindow/check_write_budget.go:76 reserveCheckWrite: err = tx.QueryRow(ctx, `insert into merge_window_post_attempts(installation,attempted_at) values($1,$2) returning id`, installation, now).Scan(&id)
+  internal/dispatch/mergewindow/evaluator.go:717 end: if _, err := p.lease.Exec(p.ctx, `delete from merge_window_verdicts where repo = $1 and not (head_sha = any($2::text[])) and posted_at < $3`,
+  internal/dispatch/mergewindow/evaluator.go:721 end: if _, err := p.lease.Exec(p.ctx, `delete from merge_window_post_attempts a where a.repo=$1 and a.unresolved
+  internal/dispatch/mergewindow/evaluator.go:1534 post: _, _ = j.exec(ctx, e.Pool, `delete from merge_window_post_attempts where id=$1/*check*/`, reservation)
+  internal/dispatch/mergewindow/evaluator.go:1568 post: if _, releaseErr := j.exec(ctx, e.Pool, `delete from merge_window_post_attempts where id = $1/*check*/`, reservation); releaseErr != nil {
+  internal/dispatch/mergewindow/evaluator.go:1580 post: if _, holdErr := j.exec(ctx, lease, `update merge_window_post_attempts set success_held_until=$2, observe_after=$2
+  internal/dispatch/mergewindow/evaluator.go:1607 post: tag, deleteErr := j.exec(ctx, lease, `delete from merge_window_verdicts where repo = $1 and head_sha = $2 and check_run_id = $3/*check*/`, repo, c.ver
+  internal/dispatch/mergewindow/evaluator.go:1617 post: if _, err := j.exec(ctx, lease, `delete from merge_window_verdicts where repo = $1 and head_sha = $2/*check*/`, repo, c.verdict.Head); err != nil {
+  internal/dispatch/mergewindow/evaluator_state.go:272 beginPublication: if _, err = j.exec(ctx, tx, `update merge_window_post_attempts set repo=$2, head_sha=$3, unresolved=true, creates_run=$4,
+  internal/dispatch/mergewindow/evaluator_state.go:277 beginPublication: if _, err = j.exec(ctx, tx, `update merge_window_verdicts set confirmed=false where repo=$1 and head_sha=$2/*check*/`, repo, head); err != nil {
+  internal/dispatch/mergewindow/evaluator_state.go:290 refusePublication: if _, err = j.exec(ctx, tx, `update merge_window_post_attempts set unresolved=false where id=$1/*check*/`, attempt); err != nil {
+  internal/dispatch/mergewindow/evaluator_state.go:294 refusePublication: if _, err = j.exec(ctx, tx, `update merge_window_verdicts set confirmed=$3 where repo=$1 and head_sha=$2/*check*/`, repo, head, confirmed); err != nil
+  internal/dispatch/mergewindow/evaluator_state.go:305 cancelUnsent: _, err := j.exec(ctx, lease, `with unsent as (
+  internal/dispatch/mergewindow/evaluator_state.go:306 cancelUnsent: _, err := j.exec(ctx, lease, `with unsent as (
+  internal/dispatch/mergewindow/evaluator_state.go:320 confirmPublication: if _, err = j.exec(ctx, tx, `update merge_window_post_attempts set unresolved=false where id=$1/*check*/`, attempt); err != nil {
+  internal/dispatch/mergewindow/evaluator_state.go:329 publicationReceipt: statement := `update merge_window_post_attempts set received_run_id=$2, observe_after=null
+  internal/dispatch/mergewindow/evaluator_state.go:356 observePublications: if _, err := j.exec(ctx, lease, `update merge_window_post_attempts set
+  internal/dispatch/mergewindow/evaluator_state.go:454 observePublications: if _, err := j.exec(ctx, lease, `update merge_window_post_attempts set observe_after=$3
+  internal/dispatch/mergewindow/evaluator_state.go:482 observePublications: if _, err := j.exec(ctx, lease, `update merge_window_verdicts set confirmed=$3,summary_sha256=$4,title=$5 where repo=$1 and head_sha=$2/*check*/`,
+  internal/dispatch/mergewindow/evaluator_state.go:490 observePublications: if _, err := j.exec(ctx, lease, `update merge_window_post_attempts set
+  internal/dispatch/mergewindow/evaluator_state.go:536 recoverLostCreates: if _, err := j.exec(ctx, tx, `update merge_window_post_attempts set received_run_id=$2 where id=$1 and unresolved and received_run_id=0/*check*/`,
+  internal/dispatch/mergewindow/publisher.go:59 storeVerdict: _, err := tx.Exec(ctx, `insert into check_run_verdicts
+  internal/dispatch/mergewindow/publisher.go:68 storeVerdict: _, err := tx.Exec(ctx, `insert into merge_window_verdicts (repo,head_sha,check_run_id,conclusion,title,summary_sha256,posted_at,confirmed)
+
+######## THE MERGE BOT: every caller of PostCheck and of what leads to it, outside tests, with the function it stands in
+== 4c1ec4f8028b55e7bec0210ad3302390b2928fe6
+  mergebot/land_write.go:18 in  PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost, beforeSend func(context.Context) error) (int64,
+  mergebot/landing.go:48 in ) landStaging( _, err = b.WindowLease(ctx, func(ctx context.Context) error {
+  mergebot/landing.go:53 in ) landStaging( return (&landing{b: b, store: store, reads: reads, writes: writes, s: current}).step(ctx)
+  mergebot/landing.go:683 in ) mergeUnit( if done, err := l.b.postPlannedFailure(ctx, l.store, l.reads, l.writes, l.s.Repo, *a, sentEarlier); err != nil || !done 
+  mergebot/landing.go:712 in ) mergeUnit( _, err := l.writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, mergeBotPost(id, m.Head, true, ""), gua
+  mergebot/landing.go:980 in ) revokeAfter( _, err := l.b.postPlannedFailure(ctx, l.store, l.reads, l.writes, l.s.Repo, a, sentByThisPass)
+  mergebot/landing.go:988 in ) revokeAfter( if _, err := l.b.failUnmerged(ctx, l.store, l.reads, l.writes, l.s.Repo, a.ID, layers, reason, sentByThisPass); err != n
+  mergebot/landing.go:1013 in ) settle( found, err := l.b.settleMerges(ctx, l.store, l.reads, l.writes, l.s.Repo, merges, true)
+  mergebot/landing.go:1035 in ) settleMerges( done, err := b.postPlannedFailure(ctx, store, reads, writes, repo, a, sentEarlier)
+  mergebot/landing.go:1157 in ) settleMerges( done, err := b.failUnmerged(ctx, store, reads, writes, repo, a.ID, layers, reason, sentEarlier)
+  mergebot/landing.go:1267 in ) failUnmerged( return b.postPlannedFailure(ctx, store, reads, writes, repo, saved, success)
+  mergebot/landing.go:1321 in ) postPlannedFailure( runID, err = writes.PostCheck(ctx, repo, post, nil)
+  mergebot/landing.go:1460 in ) rollback( if _, err := l.b.settleMerges(ctx, l.store, l.reads, l.writes, l.s.Repo, merges, false); err != nil {
+  mergebot/landing.go:1479 in ) rollback( if _, err := l.writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, notMergedPost(m.Head, externalID, re
+  mergebot/landing.go:1559 in ) sweepUnmergedChecks( if _, err := b.WindowLease(ctx, func(ctx context.Context) error {
+  mergebot/landing.go:1569 in ) sweepUnmergedChecks( found, err := b.settleMerges(ctx, store, reads, writes, repo, slices.DeleteFunc(slices.Clone(merges), own), false)
+  mergebot/landing.go:1575 in ) sweepUnmergedChecks( if done, err := b.sweepAtStart(ctx, store, reads, writes, repo, landing); err != nil || !done {
+  mergebot/landing.go:1580 in ) sweepUnmergedChecks( return b.drain(ctx, store, reads, writes, repo)
+  mergebot/landing.go:1609 in ) sweepAtStart( if done, err := b.sweepHeads(ctx, store, reads, writes, repo, heads, headFailed); err != nil || !done {
+  mergebot/landing.go:1640 in ) drain( if done, err := b.sweepHeads(ctx, store, reads, writes, repo, heads, headClear); err != nil || !done {
+  mergebot/landing.go:1726 in ) sweepHeads( if _, err := writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), repo, post, nil); err != nil {
+== 42f3fd732fbc027913c1fac3ba204dd153ce5044
+  mergebot/land_write.go:18 in  PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost, beforeSend func(context.Context) error) (int64,
+  mergebot/landing.go:48 in ) landStaging( _, err = b.WindowLease(ctx, func(ctx context.Context) error {
+  mergebot/landing.go:53 in ) landStaging( return (&landing{b: b, store: store, reads: reads, writes: writes, s: current}).step(ctx)
+  mergebot/landing.go:676 in ) mergeUnit( if done, err := l.b.postPlannedFailure(ctx, l.store, l.reads, l.writes, l.s.Repo, *a, sentEarlier); err != nil || !done 
+  mergebot/landing.go:705 in ) mergeUnit( _, err := l.writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, mergeBotPost(id, m.Head, true, ""), gua
+  mergebot/landing.go:969 in ) revokeAfter( _, err := l.b.postPlannedFailure(ctx, l.store, l.reads, l.writes, l.s.Repo, a, sentByThisPass)
+  mergebot/landing.go:977 in ) revokeAfter( if _, err := l.b.failUnmerged(ctx, l.store, l.reads, l.writes, l.s.Repo, a.ID, layers, reason, sentByThisPass); err != n
+  mergebot/landing.go:1002 in ) settle( found, err := l.b.settleMerges(ctx, l.store, l.reads, l.writes, l.s.Repo, merges, true)
+  mergebot/landing.go:1024 in ) settleMerges( done, err := b.postPlannedFailure(ctx, store, reads, writes, repo, a, sentEarlier)
+  mergebot/landing.go:1146 in ) settleMerges( done, err := b.failUnmerged(ctx, store, reads, writes, repo, a.ID, layers, reason, sentEarlier)
+  mergebot/landing.go:1240 in ) failUnmerged( return b.postPlannedFailure(ctx, store, reads, writes, repo, saved, success)
+  mergebot/landing.go:1294 in ) postPlannedFailure( runID, err = writes.PostCheck(ctx, repo, post, nil)
+  mergebot/landing.go:1425 in ) rollback( if _, err := l.b.settleMerges(ctx, l.store, l.reads, l.writes, l.s.Repo, merges, false); err != nil {
+  mergebot/landing.go:1444 in ) rollback( if _, err := l.writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, notMergedPost(m.Head, externalID, re
+  mergebot/landing.go:1524 in ) sweepUnmergedChecks( if _, err := b.WindowLease(ctx, func(ctx context.Context) error {
+  mergebot/landing.go:1534 in ) sweepUnmergedChecks( found, err := b.settleMerges(ctx, store, reads, writes, repo, slices.DeleteFunc(slices.Clone(merges), own), false)
+  mergebot/landing.go:1540 in ) sweepUnmergedChecks( if done, err := b.sweepAtStart(ctx, store, reads, writes, repo, landing); err != nil || !done {
+  mergebot/landing.go:1545 in ) sweepUnmergedChecks( return b.drain(ctx, store, reads, writes, repo)
+  mergebot/landing.go:1574 in ) sweepAtStart( if done, err := b.sweepHeads(ctx, store, reads, writes, repo, heads, headFailed); err != nil || !done {
+  mergebot/landing.go:1605 in ) drain( if done, err := b.sweepHeads(ctx, store, reads, writes, repo, heads, headClear); err != nil || !done {
+  mergebot/landing.go:1691 in ) sweepHeads( if _, err := writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), repo, post, nil); err != nil {
+== 328134a6d8647e883f0ed6560cbe0c73fed35528
+  mergebot/land_write.go:18 in  PostCheck(ctx context.Context, repo string, post githubapp.CheckRunPost, beforeSend func(context.Context) error) (int64,
+  mergebot/landing.go:48 in ) landStaging( _, err = b.WindowLease(ctx, func(ctx context.Context) error {
+  mergebot/landing.go:53 in ) landStaging( return (&landing{b: b, store: store, reads: reads, writes: writes, s: current}).step(ctx)
+  mergebot/landing.go:676 in ) mergeUnit( if done, err := l.b.postPlannedFailure(ctx, l.store, l.reads, l.writes, l.s.Repo, *a, sentEarlier); err != nil || !done 
+  mergebot/landing.go:705 in ) mergeUnit( _, err := l.writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, mergeBotPost(id, m.Head, true, ""), gua
+  mergebot/landing.go:969 in ) revokeAfter( _, err := l.b.postPlannedFailure(ctx, l.store, l.reads, l.writes, l.s.Repo, a, sentByThisPass)
+  mergebot/landing.go:977 in ) revokeAfter( if _, err := l.b.failUnmerged(ctx, l.store, l.reads, l.writes, l.s.Repo, a.ID, layers, reason, sentByThisPass); err != n
+  mergebot/landing.go:1002 in ) settle( found, err := l.b.settleMerges(ctx, l.store, l.reads, l.writes, l.s.Repo, merges, true)
+  mergebot/landing.go:1024 in ) settleMerges( done, err := b.postPlannedFailure(ctx, store, reads, writes, repo, a, sentEarlier)
+  mergebot/landing.go:1146 in ) settleMerges( done, err := b.failUnmerged(ctx, store, reads, writes, repo, a.ID, layers, reason, sentEarlier)
+  mergebot/landing.go:1240 in ) failUnmerged( return b.postPlannedFailure(ctx, store, reads, writes, repo, saved, success)
+  mergebot/landing.go:1294 in ) postPlannedFailure( runID, err = writes.PostCheck(ctx, repo, post, nil)
+  mergebot/landing.go:1425 in ) rollback( if _, err := l.b.settleMerges(ctx, l.store, l.reads, l.writes, l.s.Repo, merges, false); err != nil {
+  mergebot/landing.go:1444 in ) rollback( if _, err := l.writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), l.s.Repo, notMergedPost(m.Head, externalID, re
+  mergebot/landing.go:1524 in ) sweepUnmergedChecks( if _, err := b.WindowLease(ctx, func(ctx context.Context) error {
+  mergebot/landing.go:1534 in ) sweepUnmergedChecks( found, err := b.settleMerges(ctx, store, reads, writes, repo, slices.DeleteFunc(slices.Clone(merges), own), false)
+  mergebot/landing.go:1540 in ) sweepUnmergedChecks( if done, err := b.sweepAtStart(ctx, store, reads, writes, repo, landing); err != nil || !done {
+  mergebot/landing.go:1545 in ) sweepUnmergedChecks( return b.drain(ctx, store, reads, writes, repo)
+  mergebot/landing.go:1574 in ) sweepAtStart( if done, err := b.sweepHeads(ctx, store, reads, writes, repo, heads, headFailed); err != nil || !done {
+  mergebot/landing.go:1605 in ) drain( if done, err := b.sweepHeads(ctx, store, reads, writes, repo, heads, headClear); err != nil || !done {
+  mergebot/landing.go:1691 in ) sweepHeads( if _, err := writes.PostCheck(githubrate.WithCaller(ctx, GitHubCaller), repo, post, nil); err != nil {

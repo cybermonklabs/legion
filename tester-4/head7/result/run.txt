@@ -1,0 +1,6 @@
+Four jobs on the build cluster at c6726dfa, all exit 0:
+- 20270102T034938Z-c6726dfa0ea3-1632 (job set-b): the drivers beside v102.7.1 and v91.0.0, with 7 controls.
+- 20270102T034938Z-c6726dfa0ea3-4a6a (job set-a): a frozen process, the way back, writes during the copy, cancelled writes, the hour's budget and production's size, beside both, with 5 controls.
+- 20270102T041533Z-f424b1c59781-4a11: whole servers, schema and read-only token beside v102.7.1.
+- 20270102T041534Z-f424b1c59781-3f1e: the same beside v91.0.0.
+Each log: gs://theorem-build-io/out/legion/<run>/pod.log. The red side of the frozen process: 20270102T023850Z-d19378dc82b0-b26f, exit 1. The drivers and scripts: branch scratch/INFRA-10507-tester-4, directory tester-4.

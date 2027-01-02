@@ -1,0 +1,14 @@
+Each row takes one rule out at 4c1ec4f8, beside v102.3.0, and the same tests then fail for the reason named. Three are another build in the head's place or a play of SQL alone; the others change the database.
+- No copy (the old rows deleted in place of moved), or the moved rows with new numbers: a run whose answer was lost is posted again.
+- No mirror triggers: the two builds overspend the shared minute, and rows stand in one table only.
+- The limit of 1 s on every write, as at ed48b3d2: a stop at the confirmation makes a third failure where two are right, and a stop at the refusal makes a second, with each build as the stopped one.
+- No write takes the lock: each mixed pair of builds deadlocks when the recovery meets the receipt, and where the recovery is ended the failure is posted twice.
+- The head of ed48b3d2 in this head's place: the App id of both runs becomes or stays 0.
+- The lock sets no time limit: another installation's write waits 15.0 and 30.0 s behind a frozen process.
+- The copy takes no lock: 6 of the 8 kinds of write fail. Five writes in a row and a cancelled write pass there too.
+- A cancellation not mirrored: 70 cancelled writes stay in the budget, and the other build gets 0 of 50. The head with the old delete in the merge bot: also 0 of 50.
+- A mirrored attempt under the plain installation: 20 and 20 writes in place of 40 and 0. A copied one under it: 20 in place of 30.
+- The observation and hold times not mirrored: the attempts of the two tables differ after faults.
+- No mirror triggers, and then the older build alone: it posts three runs of the head again, with each of v102.0.0, v102.3.0, v102.6.0 and v105.0.0.
+- check_run_verdicts refuses action_required, as before migration 20270101063132: neither table holds the row, and the next build posts the runs again. With no mirror triggers, the row stands in one table only.
+No control of their own: the stop at the recovery, the confirmation that stands and the load (compared with the older build alone before the change), and pruning, the budget of an hour, the down file and the whole servers.

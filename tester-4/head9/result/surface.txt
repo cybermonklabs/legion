@@ -1,0 +1,1 @@
+Dispatch's merge window and merge bot on PostgreSQL: real older builds (v102.3.0 and v102.0.0, the rollback floor of this head; for the core plays also v102.6.0, which production runs, and v105.0.0; each compiled from its own commit) beside the head on one database, with a stand-in for GitHub; and whole Dispatch servers of v102.3.0 and v102.0.0 beside the head's

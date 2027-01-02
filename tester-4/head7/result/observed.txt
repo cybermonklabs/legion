@@ -1,0 +1,22 @@
+For this change, the journal of check runs: no write was lost, no check run was posted twice because of it, and no write waited over 3 s. Each older build worked on beside the head and alone after it. Every run is my own, at c6726dfa (the whole servers at f424b1c5, which adds only my test to it), beside v102.7.1 and v91.0.0. Nothing is carried. One fresh reader checked this evidence.
+
+THE CHECK'S PARTS
+- The migrations ran while the older build served. Then each build found what the other wrote: 17 steps in turn, 30 s of both at once, load with lost answers, faults of one build that the other took over, pruning, and the budgets of a minute and of an hour. The two pairs of tables held equal rows at the end.
+- Writes during the copy: 8 kinds of write of the older build fell in the copy (7 beside v91.0.0, whose merge bot cannot cancel a write). After each, the two pairs were equal and named GitHub's last run. The copy was also started at 36 moments of one pass: it met a write in 17 of them beside v102.7.1 and in 19 beside v91.0.0. No conclusion was posted twice.
+- New check runs: GitHub got as many at each head with the change as without it. One fault makes a build post a failure again on purpose, with and without the change.
+- The older build alone: after every process of the head had ended, one with its answer lost, it found every write and posted none again. The down file also ran at its first try beside two serving older builds, and they got all 20 pairs of reservations asked for around it. That play has no row written by the head; the pull request's store test covers such rows.
+- Whole servers: the older server, v102.7.1 and v91.0.0, stored issues while the migrations ran, then served beside the head's server, and then alone. This shows that the servers go on, not how long a write of the journal waits. With only the change's two migrations to apply, they took 307 to 468 ms and the longest request 220 ms. From v91.0.0's own schema, all migrations took 6.2 to 8.2 s and the longest request 259 ms.
+- The read-only token: neither server let it write on the new schema, beside v102.7.1 and beside v91.0.0.
+- Production's size: 25,003 verdicts and 563 attempts were copied with no difference, beside a transaction that held rows.
+- Deadlocks: 0 by PostgreSQL's own count in every database with the whole change, and no 40P01 in a log. With the lock taken out: 11.
+
+LONGEST WAIT OF A WRITE (R2 allows 3 s)
+- While the migrations run: at most 650 ms, for a reservation of v91.0.0 at production's size, while another transaction held rows. Five plays with a writer on each of the four tables gave 298 to 409 ms.
+- Behind a process that freezes while it holds the journal's lock: at most 1.02 s with one of its connections at the lock, and 2.03 s with two, in 24 plays. Before the repair, at d19378dc, the same test read 15.0 s and 30.0 s. PostgreSQL ends the open transactions of the frozen process, so it must do those writes again. It logs the error, and nothing was lost or posted twice. The architect accepted this: dispatch://INFRA-10507/comment/95c42843-427e-4851-b026-fad936c55d46.
+- Worked out, not measured: about 1.4 s behind a transaction that holds rows when the migrations start. That is the 1 s that 20270101063132 waits for its lock, plus the 409 ms. Also read in the code, not run: one process has at most two connections at the lock. Two processes that freeze at the same moment were not tried.
+
+WHAT THESE RUNS DO NOT SHOW
+- An attempt id that stands in both tables before the copy would stop the migration, with nothing lost. No release does this: in v91.0.0, v102.3.0 and v102.7.1 only tests create the publisher that writes the new attempts table.
+- The whole servers have no GitHub App, so they post no check. The drivers show the window's own writes.
+- The window's cancelUnsent runs only for a check that no release publishes yet. Tests of the pull request drive it.
+- At a head that waits for a fact, v91.0.0 can show another text than the head does, because of #22093 on main. That loses no value.

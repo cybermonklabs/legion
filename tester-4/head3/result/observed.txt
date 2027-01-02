@@ -1,0 +1,22 @@
+No write was lost, no check run got a second run because of the change, and each older build worked on beside the head and alone after it. All runs are my own.
+
+WHICH RUNS STAND FOR THIS HEAD. 3c0e46c0 is 4cd3f9b9 plus one merge of main (f4b2cfd6). That merge changes nothing in mergewindow or mergebot, and no statement on the four tables. An independent reader compared the two heads and the two newest releases. It let the driver runs of 4cd3f9b9 stand, and asked for the whole servers again. So:
+- At 3c0e46c0: whole servers and the read-only token beside v100.0.0 (the newest release) and v90.0.0 (the floor), the drivers beside v100.0.0 with both controls of this check, and the sweep below beside v90.0.0.
+- Carried from 4cd3f9b9: every driver run beside v99.0.0 and v90.0.0, with its controls.
+
+THE CHECK'S PARTS
+- The migrations ran while the older build served. Then each build found what the other wrote: 17 steps in turn, 30 s of both at once, load with lost answers, eight faults of one build that the other took over, pruning, and the budgets of a minute and of an hour. The two pairs of tables held equal rows at the end.
+- Writes during the copy: the older build stored each of its 8 kinds of write while the copy held its lock (v90.0.0: 7, since its merge bot cannot cancel a write). Each waited, then stood in both tables. The copy was also started at 36 moments of one pass of v90.0.0: it met a write in 23 of them, at 6 different statements, and no answer differed.
+- No check run was posted twice. GitHub got the same new runs as without the change. One fault makes a build post a failure again on purpose, with and without the change.
+- The older build alone: after every process of the head had ended, one with its answer lost, it found every write and posted none again.
+- Whole servers: the older server stored issues while the change's two migrations ran, then served beside the head's server, and then alone. The older servers were v100.0.0 and v90.0.0; the longest request during the migrations took 162 ms.
+- The read-only token: neither server let it write on the new schema. @TOKEN@
+- Production's size: 25,000 verdicts and 500 attempts were copied with no difference, beside a transaction that held rows for 2 s.
+
+LONGEST WAIT OF A WRITE (R2 allows 3 s)
+- Measured at 4cd3f9b9: 385, 339, 327, 335 and 338 ms in five plays, at production's row counts, with a writer on each of the four tables and no other lock held. At 084f2bec the same test read up to 422 ms, and one reservation took 916 ms behind a transaction that held rows.
+- Worked out, not measured: about 1.4 s at most behind such a transaction. That is the 1 s that 20270101063132 waits for its lock, plus 422 ms.
+
+WHAT THESE RUNS DO NOT SHOW
+- The whole servers have no GitHub App, so they post no check. The drivers show the merge window's own writes.
+- The window's cancelUnsent runs only for a check that no release publishes yet. Tests of the pull request drive it.
