@@ -1360,6 +1360,7 @@ go_test(
         "lost_reply_lists_test.go",
         "lost_reply_relay_test.go",
         "lost_reply_settle_test.go",
+        "mail_after_a_switch_test.go",
         "mail_authorization_test.go",
         "main_hooks_test.go",
         "main_test.go",
