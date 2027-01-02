@@ -273,8 +273,8 @@ func (s *nestedScenario) attest(w composedWorker, id, work, commit string, facts
 }
 
 // offerJoinWithoutSecondInput runs the first join j, whose result holds f1 and not f2. Its check
-// passes and its pull request lands. Dispatch refuses the child's verified close, and the daemon
-// gives the child's architect the cause.
+// passes and its merge task lands its pull request. Dispatch refuses the child's verified close,
+// and the daemon gives the child's architect the cause.
 func (s *nestedScenario) offerJoinWithoutSecondInput() {
 	f, t := s.f, s.t
 	view := f.workflow("first-join-ready", s.child.Key)
@@ -284,10 +284,43 @@ func (s *nestedScenario) offerJoinWithoutSecondInput() {
 	s.receipts = append(s.receipts, f.report(joiner, report.Facts{Summary: "Joined the inputs", Commit: s.wrongPull.head, PullRequest: s.wrongPull.result(), Body: `{}`}))
 	checkStart, checked := f.passDeliveryCheck(s.wrongPull, "j-check")
 	s.starts, s.receipts = append(s.starts, checkStart), append(s.receipts, checked)
-	f.landDeliveryPull(s.listener, "first-join-protected", s.wrongPull, true)
+	slot := s.servedBy("j", "merger")
+	t.Logf("the first join's merge task %s: ready %t, launch ready %t, attempt %q", slot.Key, slot.Ready, slot.LaunchReady, slot.Attempt)
+	merger := f.workerFor(f.home, s.child.Key, claim.RoleMerger, slot.Key)
+	s.starts = append(s.starts, merger.start)
+	landed := f.landDeliveryPull(s.listener, "first-join-protected", s.wrongPull, true)
+	s.receipts = append(s.receipts, f.report(merger, report.Facts{Summary: "The first join is merged", Commit: s.wrongPull.head,
+		PullRequest: &report.ResultPullRequest{Repository: composedSourceRepo, Number: s.wrongPull.number, MergeCommit: landed.Merge}}))
 	f.assertChildWaiting("h-after-first-join", s.parent.Key, "h", s.child.Key)
 	if joined := nestedAttemptOf(t, f.workflow("first-join-landed", s.child.Key), "j"); joined.Delivered {
 		t.Fatalf("Dispatch counts the join %s, whose head lacks f2, as delivered", joined.ID)
+	}
+
+	type notice struct {
+		Kind   string `json:"kind"`
+		Reason string `json:"reason"`
+	}
+	var told []string
+	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "the daemon to tell the child's architect why Dispatch refused the close", func() bool {
+		told = told[:0]
+		for _, message := range f.notices.acceptedOn(s.childTopic) {
+			var sent notice
+			if json.Unmarshal([]byte(message.Payload), &sent) == nil && sent.Kind == "close-refused" {
+				told = append(told, sent.Reason)
+			}
+		}
+		return len(told) > 0
+	})
+	for _, reason := range told {
+		t.Logf("the daemon told %s: %s", s.childTopic, reason)
+		if !strings.Contains(reason, "Dispatch did not close "+s.child.Key) {
+			t.Fatalf("the child's architect was told %q, want Dispatch's refusal of the child's close", reason)
+		}
+	}
+	for _, message := range f.notices.acceptedOn(s.parentTopic) {
+		if strings.Contains(message.Payload, "close-refused") {
+			t.Fatalf("the parent's architect was told of the child's refused close: %s", message.Payload)
+		}
 	}
 
 	var refused struct {
@@ -316,28 +349,7 @@ func (s *nestedScenario) offerJoinWithoutSecondInput() {
 	if after := f.readClose("first-join-still-open", s.child.Key); after.State != "open" || after.Disposition != nil {
 		t.Fatalf("the refused close changed the child: %+v", after)
 	}
-	var notice struct {
-		Kind   string `json:"kind"`
-		Reason string `json:"reason"`
-	}
-	testwait.WithinPolling(t, 30*time.Second, testwait.Poll, "the daemon to tell the child's architect why Dispatch refused the close", func() bool {
-		for _, message := range f.notices.acceptedOn(s.childTopic) {
-			if json.Unmarshal([]byte(message.Payload), &notice) == nil && notice.Kind == "close-refused" {
-				return true
-			}
-		}
-		return false
-	})
-	t.Logf("the daemon told %s: %s", s.childTopic, notice.Reason)
-	if !strings.Contains(notice.Reason, "Dispatch did not close "+s.child.Key) {
-		t.Fatalf("the child's architect was told %q, want Dispatch's refusal of the child's close", notice.Reason)
-	}
-	for _, message := range f.notices.acceptedOn(s.parentTopic) {
-		if strings.Contains(message.Payload, "close-refused") {
-			t.Fatalf("the parent's architect was told of the child's refused close: %s", message.Payload)
-		}
-	}
-	s.refusal = nestedRefusal{observed: true, closing: refused.Reason, notice: notice.Reason, input: "f2"}
+	s.refusal = nestedRefusal{observed: true, closing: refused.Reason, notice: strings.Join(told, "\n"), input: "f2"}
 }
 
 // addJoinAndRefuseOtherVersions lets the child's architect select the version that adds join f3 of
