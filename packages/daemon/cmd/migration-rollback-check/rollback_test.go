@@ -4698,6 +4698,60 @@ func TestAFunctionsRefusalNeedsNoReadOfThePreviousDaemonsGoSource(t *testing.T) 
 	}
 }
 
+// TestTheFunctionCheckReadsThePreviousMigrationsWithoutTheCallersAttributes runs check on a previous
+// release whose migration creates a function that writes issue_key without a table name, and a
+// candidate that adds issues.issue_key, with no attributes file, with one at each place git reads
+// that drops .sql files from git archive or re-encodes them as UTF-16, and with core.autocrlf set in
+// the caller's git config. The check refuses the column the same way each time.
+func TestTheFunctionCheckReadsThePreviousMigrationsWithoutTheCallersAttributes(t *testing.T) {
+	const function = "create function probe_mark(issue_key text) returns void language plpgsql as $$ begin perform 1 from issues i where i.key = issue_key; end $$;"
+	dir := gitRepository(t, map[string]string{probeFunctionPath: function + "\n"}, map[string]string{probeColumnPath: "alter table issues add column issue_key text;\n"})
+	useRecords(t)
+	run := func() (string, string) {
+		var out strings.Builder
+		err := check(&out, "HEAD~1", "HEAD", runStandalone)
+		return out.String(), fmt.Sprint(err)
+	}
+	wantOut, wantErr := run()
+	if want := sameName("public.issues.issue_key", "probe_mark(text)"); !strings.Contains(wantErr, want) {
+		t.Fatalf("check with no attributes file = %s, want a refusal that holds %q", wantErr, want)
+	}
+	type row struct {
+		name  string
+		plant func(t *testing.T)
+	}
+	var rows []row
+	for _, where := range []string{"XDG_CONFIG_HOME", "HOME", "info/attributes"} {
+		for _, tc := range []struct{ attributes, live string }{
+			{"*.sql export-ignore\n", "export-ignore: set"},
+			{"*.sql working-tree-encoding=UTF-16\n", "working-tree-encoding: UTF-16"},
+		} {
+			rows = append(rows, row{where + " " + strings.TrimSpace(tc.attributes), func(t *testing.T) {
+				plantGitAttributes(t, dir, where, tc.attributes)
+				requireGitAttribute(t, dir, probeFunctionPath, tc.live)
+			}})
+		}
+	}
+	rows = append(rows, row{"core.autocrlf in the caller's git config", func(t *testing.T) {
+		config := filepath.Join(t.TempDir(), "gitconfig")
+		if err := os.WriteFile(config, []byte("[core]\n\tautocrlf = true\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("GIT_CONFIG_GLOBAL", config)
+		if value, err := callerGit(t).Try(dir, "git", "config", "core.autocrlf"); err != nil || strings.TrimSpace(value) != "true" {
+			t.Fatalf("git config core.autocrlf = %q (%v), want true: git must read the planted config", value, err)
+		}
+	}})
+	for _, tc := range rows {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.plant(t)
+			if out, err := run(); out != wantOut || err != wantErr {
+				t.Errorf("check = %q, %s; want %q, %s", out, err, wantOut, wantErr)
+			}
+		})
+	}
+}
+
 // TestANewColumnWhoseNameAFunctionWritesPassesAfterTheAuthorsRemedy runs check on a previous release
 // whose function writes issue_key without a table name in a query that reads issues. No record can
 // accept a new issues.issue_key column. The author passes the check by naming the column otherwise,
