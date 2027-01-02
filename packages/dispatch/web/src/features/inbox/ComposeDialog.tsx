@@ -50,8 +50,8 @@ import {
   sendKind,
   sendMethod,
 } from "../conversation/send-request";
-import { AgentName, AgentUnresponsiveNote, UNRESPONSIVE_KEEPS_MESSAGES } from "../refs/AgentName";
-import { useAgentRows } from "../refs/agent-registry";
+import { AgentAvailabilityNote, AgentName, UNRESPONSIVE_KEEPS_MESSAGES } from "../refs/AgentName";
+import { type ListedAgentState, listedAgentState, useAgentRows } from "../refs/agent-registry";
 import type { DraftParties } from "../refs/draft-party-markdown";
 import {
   type DraftPartyReader,
@@ -277,16 +277,13 @@ function SentOutcomes({
   );
 }
 
-type RecipientState =
-  | "running"
-  | "unresponsive"
-  | "unlisted"
-  | "unlisted alone"
-  | "unlisted on issue"
-  | "unknown";
+type UnlistedRecipient = "unlisted" | "unlisted alone" | "unlisted on issue";
+
+type RecipientState = ListedAgentState | UnlistedRecipient | "unknown";
 
 const STATE_WORDS: Record<RecipientState, string> = {
   running: "Running",
+  suspended: "The message is stored for it and wakes it",
   unknown: "Running state unknown",
   unlisted:
     "Not listed: the message is stored for it if the Envoy listener knows it; otherwise the send leaves it out",
@@ -393,7 +390,7 @@ export function ComposeDialog({
       if (commentOwner !== undefined) return "unlisted on issue";
       return recipients.length > 1 ? "unlisted" : "unlisted alone";
     }
-    return agent.state === "unresponsive" ? "unresponsive" : "running";
+    return listedAgentState(agent.state);
   };
 
   const beginSend = (key: string) => {
@@ -682,11 +679,9 @@ export function ComposeDialog({
                       sessionId={sessionId}
                       storedTitle={titleOf(sessionId)}
                     />{" "}
-                    <AgentUnresponsiveNote
+                    <AgentAvailabilityNote
                       lastSeen={listed.get(sessionId)?.last_seen}
-                      state={
-                        listed.get(sessionId)?.state === "unresponsive" ? "unresponsive" : "running"
-                      }
+                      state={listedAgentState(listed.get(sessionId)?.state ?? "live")}
                     />
                     <span>
                       {" · "}

@@ -185,3 +185,48 @@ func TestTheSessionsQueryRefusesMoreIdsThanItsBound(t *testing.T) {
 		}
 	})
 }
+
+func TestTheSessionListGivesDispatchThePrincipalsVerifiedProjectsOfABrokerRegistration(t *testing.T) {
+	t.Parallel()
+	d, _ := stalledSessionsRig(t)
+	d.dispatchPrincipal = testDispatchPrincipal
+	register(t, d, "ses_broker", session.SessionEntry{MachineID: "test-machine", BrokerToken: true, Projects: []string{"PRIV"}})
+	register(t, d, "ses_shared", session.SessionEntry{MachineID: "test-machine", Projects: []string{"PRIV"}})
+	register(t, d, "ses_unscoped", session.SessionEntry{MachineID: "test-machine", BrokerToken: true})
+
+	listed := func(principal string) map[string]*[]string {
+		t.Helper()
+		ctx := testwait.Context(t)
+		if principal != "" {
+			ctx = withVerifiedPrincipal(ctx, principal)
+		}
+		response := httptest.NewRecorder()
+		sessionsHandler(d).ServeHTTP(response, httptest.NewRequestWithContext(ctx, http.MethodGet, "/v1/sessions", nil))
+		rows := readFilteredQuery[[]listenerwire.SessionInfo](t, response.Result(), "/v1/sessions", http.StatusOK)
+		projects := make(map[string]*[]string, len(rows))
+		for _, row := range rows {
+			projects[row.SessionID] = row.Projects
+		}
+		if len(projects) != 3 {
+			t.Fatalf("GET /v1/sessions as %q listed %v, want the three registrations", principal, rows)
+		}
+		return projects
+	}
+
+	byDispatch := listed(testDispatchPrincipal)
+	if got := byDispatch["ses_broker"]; got == nil || !slices.Equal(*got, []string{"PRIV"}) {
+		t.Errorf("Dispatch reads the broker registration's projects as %v, want [PRIV]", got)
+	}
+	for _, id := range []string{"ses_shared", "ses_unscoped"} {
+		if got := byDispatch[id]; got != nil {
+			t.Errorf("Dispatch reads projects %v on %s, whose projects the listener did not verify; want none", *got, id)
+		}
+	}
+	for _, principal := range []string{"", "system:serviceaccount:example-ns:someone-else"} {
+		for id, got := range listed(principal) {
+			if got != nil {
+				t.Errorf("caller %q reads projects %v on %s; only Dispatch's principal reads them", principal, *got, id)
+			}
+		}
+	}
+}

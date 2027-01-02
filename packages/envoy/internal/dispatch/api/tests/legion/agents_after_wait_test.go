@@ -53,11 +53,16 @@ func newAgainRig(t *testing.T, reader *eventfulPodReader, database *store.Store)
 
 func newAgainRigOn(t *testing.T, reader core.PodReader, database *store.Store) (f *routedrives.SightFixture, read func(target string) string, turn func()) {
 	t.Helper()
-	session := func(id, role string) string {
-		return fmt.Sprintf(`{"session_id":%q,"title":"title of %s","machine_id":"example-listener","roles":[%s],"capabilities":["btw"],"last_seen":200,"topics":["notifications.dispatch.issue.>","notifications.dispatch.document.>"]}`, id, id, role)
+	session := func(id, role, project string) string {
+		projects := ""
+		if project != "" {
+			projects = fmt.Sprintf(`"projects":[%q],`, project)
+		}
+		return fmt.Sprintf(`{"session_id":%q,"title":"title of %s","machine_id":"example-listener",%s"roles":[%s],"capabilities":["btw"],"last_seen":200,"topics":["notifications.dispatch.issue.>","notifications.dispatch.document.>"]}`, id, id, projects, role)
 	}
 	ids := []string{againLeaves, againStays, againTwice, againUnplaced}
-	listed := []string{session(againLeaves, `"`+againRole+`"`), session(againStays, `"`+againRole+`"`), session(againTwice, ``), session(againUnplaced, ``)}
+	listed := []string{session(againLeaves, `"`+againRole+`"`, apitest.SightSeen), session(againStays, `"`+againRole+`"`, "OTHER"),
+		session(againTwice, ``, apitest.SightSeen), session(againUnplaced, ``, "")}
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if id, one := strings.CutPrefix(r.URL.Path, "/v1/registry/"); one {
 			_, _ = io.WriteString(w, listed[slices.Index(ids, id)])

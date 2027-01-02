@@ -155,7 +155,7 @@ func TestAgentPodsIgnoresUntrustedRosterHosts(t *testing.T) {
 		}},
 	} {
 		t.Run(fixture.name, func(t *testing.T) {
-			listener := agentPodTestServer(t, `[{"session_id":"`+visible+`","host":"`+hiddenPod+`","machine_label":"control-devpods"}]`)
+			listener := agentPodTestServer(t, `[{"session_id":"`+visible+`","host":"`+hiddenPod+`","machine_label":"control-devpods","projects":["`+apitest.SightSeen+`"]}]`)
 			reader := agentPodTestReader(t, fixture.bindings, nil)
 			f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener.URL, PodView: reader}), func(f *routedrives.SightFixture) {
 				apitest.SeedExec(t, f.Rig.Database, "place the visible session in SEEN",
@@ -193,9 +193,9 @@ func TestAgentReadsShowFreshUnprojectedPodSessionsToTheirOwner(t *testing.T) {
 	)
 	listener := agentPodTestServer(t, `[
 		{"session_id":"fresh-pod-session","host":"wrong-pod","machine_label":"control-devpods"},
-		{"session_id":"hidden-pod-session","host":"wrong-pod","machine_label":"control-devpods"},
+		{"session_id":"hidden-pod-session","host":"wrong-pod","machine_label":"control-devpods","projects":["`+apitest.SightSeen+`","`+apitest.SightHidden+`"]},
 		{"session_id":"stored-pod-session","host":"wrong-pod","machine_label":"control-devpods"},
-		{"session_id":"a-public-projects-session","host":"wrong-pod","machine_label":"control-devpods"}
+		{"session_id":"a-public-projects-session","host":"wrong-pod","machine_label":"control-devpods","projects":["`+apitest.SightSeen+`"]}
 	]`)
 	reader := agentPodTestReader(t, []map[string]string{
 		apitest.AgentPodBinding(byOwnerLabel, "fresh-pod", "control"),
@@ -269,7 +269,7 @@ func TestAgentReadsShowFreshUnprojectedPodSessionsToTheirOwner(t *testing.T) {
 		}
 	}
 	t.Run("backfill complete", func(t *testing.T) {
-		everyones := []string{public, byStoredOwner}
+		everyones := []string{public}
 		check(t, map[string][]string{
 			apitest.SightControl:  {public, byOwnerLabel, usedHidden, byStoredOwner},
 			apitest.SightOutsider: everyones, foreignOwner: everyones,
@@ -616,9 +616,9 @@ func TestAgentReadsHoldAPrivateProjectsSessionToItsViewers(t *testing.T) {
 	)
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`[` +
-			`{"session_id":"` + apitest.SightHiddenSession + `","title":"hidden","machine_id":"example-listener","host":"` + hiddenPod + `","machine_label":"example-devpods","last_seen":300},` +
-			`{"session_id":"` + seenSession + `","title":"seen","machine_id":"example-listener","host":"example-pod-seen","machine_label":"example-devpods","last_seen":200},` +
-			`{"session_id":"` + impostorSession + `","title":"impostor","machine_id":"example-listener","host":"` + hiddenPod + `","machine_label":"example-devpods","last_seen":100}]`))
+			`{"session_id":"` + apitest.SightHiddenSession + `","title":"hidden","machine_id":"example-listener","host":"` + hiddenPod + `","machine_label":"example-devpods","last_seen":300,"projects":["` + apitest.SightHidden + `"]},` +
+			`{"session_id":"` + seenSession + `","title":"seen","machine_id":"example-listener","host":"example-pod-seen","machine_label":"example-devpods","last_seen":200,"projects":["` + apitest.SightSeen + `"]},` +
+			`{"session_id":"` + impostorSession + `","title":"impostor","machine_id":"example-listener","host":"` + hiddenPod + `","machine_label":"example-devpods","last_seen":100,"projects":["` + apitest.SightSeen + `"]}]`))
 	}))
 	testcleanup.Add(t, listener.Close)
 	reader := &apitest.FakePodReader{BindingsField: map[string]podview.Binding{
@@ -715,8 +715,8 @@ func TestARequestListsAgentsByTheirPlaces(t *testing.T) {
 	)
 	listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`[` +
-			`{"session_id":"` + apitest.SightHiddenSession + `","title":"hidden","machine_id":"example-listener","host":"example-pod-hidden","machine_label":"example-devpods","last_seen":300},` +
-			`{"session_id":"` + seenSession + `","title":"seen","machine_id":"example-listener","host":"example-pod-seen","machine_label":"example-devpods","last_seen":200},` +
+			`{"session_id":"` + apitest.SightHiddenSession + `","title":"hidden","machine_id":"example-listener","host":"example-pod-hidden","machine_label":"example-devpods","last_seen":300,"projects":["` + apitest.SightHidden + `"]},` +
+			`{"session_id":"` + seenSession + `","title":"seen","machine_id":"example-listener","host":"example-pod-seen","machine_label":"example-devpods","last_seen":200,"projects":["` + apitest.SightSeen + `"]},` +
 			`{"session_id":"` + ownSession + `","title":"own","machine_id":"example-listener","host":"example-pod-own","machine_label":"example-devpods","last_seen":100}]`))
 	}))
 	testcleanup.Add(t, listener.Close)

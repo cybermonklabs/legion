@@ -29,6 +29,16 @@ access.credentialRequestApproveV2Input state none
 access.credentialRequestDenyV2Input code none
 access.credentialRequestDenyV2Input state none
 access.credentialRequestDismissV2Input state none
+access.ownerRecordInput actor_uid none
+access.ownerRecordInput atespace none
+access.ownerRecordInput generation none
+access.ownerRecordInput host_label none
+access.ownerRecordInput person none
+access.ownerRecordInput projects[] none
+access.ownerRecordInput session_id none
+access.ownerRecordInput state none
+access.ownerRecordInput suspended_since none
+access.ownerRecordInput title none
 access.sessionMoveAssignInput generation none
 access.sessionMoveAssignInput legacy_source_sandbox_uid none
 access.sessionMoveAssignInput person none

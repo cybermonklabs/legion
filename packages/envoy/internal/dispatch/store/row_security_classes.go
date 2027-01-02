@@ -407,6 +407,7 @@ var RowSecurityClasses = RowSecurityList{
 	"merge_window_repairs":                 {Class: RowSecurityServer, Holds: "a repository and a pull request"},
 	"merge_window_verdicts":                {Class: RowSecurityServer, Holds: "a repository, a commit and a check's title"},
 	"new_issue_settings":                   {Class: RowSecurityServer, Holds: "a session", Requests: true},
+	"owner_session_records":                {Class: RowSecurityServer, Holds: "a session, its person, its title, its machine group and the projects its token names, as the owner of its actor last sent them"},
 	"person_node_notes":                    {Class: RowSecurityServer, Holds: "a person, a session and an item, until the write that names them commits", Requests: true},
 	"podview_metric_cache":                 {Class: RowSecurityServer, Holds: "session metric snapshots and the sessions whose metrics readers requested"},
 	"pull_request_closes":                  {Class: RowSecurityServer, Holds: "a repository, a pull request and its issue"},

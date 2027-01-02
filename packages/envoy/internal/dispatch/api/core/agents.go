@@ -60,9 +60,11 @@ func (s *Server) WriteUnansweredRoster(w http.ResponseWriter, r *http.Request, r
 
 type RosterVisibility struct {
 	Seen         map[string]bool            `json:"-" dispatch:"private"`
+	Owned        map[string]bool            `json:"-" dispatch:"private"`
 	Bindings     map[string]podview.Binding `json:"-" dispatch:"private"`
 	BindingErr   error                      `json:"-" dispatch:"private"`
 	bindingsRead bool
+	unprojected  map[string]bool
 }
 
 // AgentRosterVisibility says which of ids the caller of ctx sees. It asks for the pod bindings where a pod can show
@@ -70,7 +72,24 @@ type RosterVisibility struct {
 // Where that took a wait it decides again, and the context that it returns carries the caller's projects as they stand then, for
 // all that the answer reads next.
 func (s *Server) AgentRosterVisibility(ctx context.Context, w http.ResponseWriter, ids, podsOf []string) (context.Context, RosterVisibility, error) {
-	result, podCanAdd, err := s.decideRoster(ctx, ids, RosterVisibility{})
+	return s.agentRosterVisibility(ctx, w, ids, podsOf, RosterVisibility{})
+}
+
+// AgentRowsVisibility is AgentRosterVisibility for an answer that shows roster's rows of ids. Of the rows that name no
+// project it also says which are the caller's own pod sessions (Owned) where the caller sees them already, since while a
+// project is private such a row shows only there (AgentRosterScope).
+func (s *Server) AgentRowsVisibility(ctx context.Context, w http.ResponseWriter, roster RouteRoster, ids, podsOf []string) (context.Context, RosterVisibility, error) {
+	before := RosterVisibility{unprojected: map[string]bool{}}
+	for _, session := range roster.SessionsOf(ids) {
+		if session.Projects == nil {
+			before.unprojected[session.SessionID] = true
+		}
+	}
+	return s.agentRosterVisibility(ctx, w, ids, podsOf, before)
+}
+
+func (s *Server) agentRosterVisibility(ctx context.Context, w http.ResponseWriter, ids, podsOf []string, before RosterVisibility) (context.Context, RosterVisibility, error) {
+	result, podCanAdd, err := s.decideRoster(ctx, ids, before)
 	if err != nil {
 		return ctx, result, err
 	}
@@ -91,7 +110,8 @@ func (s *Server) AgentRosterVisibility(ctx context.Context, w http.ResponseWrite
 		}
 		return ctx, result, err
 	}
-	return ctx, result, s.addOwnPodSessions(ctx, podCanAdd, result)
+	err = s.addOwnPodSessions(ctx, podCanAdd, &result)
+	return ctx, result, err
 }
 
 // ReadPodBindings brings the pod bindings into visibility, where it does not hold them yet, and says whether that took a
@@ -129,26 +149,32 @@ func (s *Server) decideRoster(ctx context.Context, ids []string, before RosterVi
 		return RosterVisibility{}, nil, err
 	}
 	result = before
+	result.Owned = nil
 	if result.Seen, err = s.ListenerVisibleSessions(ctx, s.Database(), ids, viewer); err != nil {
 		return RosterVisibility{}, nil, err
 	}
 	if s.Deps.PodView == nil || viewer.Person == "" || viewer.Session != "" ||
 		!CallerAtOwnSignIn(ctx) && (!viewer.Restricted || viewer.AnyPrivate) ||
-		access.SeesEveryRow(viewer) || len(result.Seen) == len(ids) {
+		access.SeesEveryRow(viewer) || len(result.Seen) == len(ids) && (!viewer.AnyPrivate || len(result.unprojected) == 0) {
 		return result, nil, nil
 	}
 	if before.bindingsRead {
-		return result, nil, s.addOwnPodSessions(ctx, ids, result)
+		err = s.addOwnPodSessions(ctx, ids, &result)
+		return result, nil, err
 	}
 	podCanAdd, err = s.ownPodSessions(ctx, ids, result)
 	return result, podCanAdd, err
 }
 
 // addOwnPodSessions adds to visibility those of ids that its bindings show to be the caller's own.
-func (s *Server) addOwnPodSessions(ctx context.Context, ids []string, visibility RosterVisibility) error {
-	own, err := s.ownPodSessions(ctx, ids, visibility)
+func (s *Server) addOwnPodSessions(ctx context.Context, ids []string, visibility *RosterVisibility) error {
+	own, err := s.ownPodSessions(ctx, ids, *visibility)
 	for _, id := range own {
+		if visibility.Owned == nil {
+			visibility.Owned = map[string]bool{}
+		}
 		visibility.Seen[id] = true
+		visibility.Owned[id] = true
 	}
 	return err
 }
@@ -163,21 +189,26 @@ func (s *Server) SeesAgent(ctx context.Context, w http.ResponseWriter, session s
 var addressedSessionStatement = `select ` + access.AddressedSessionClause("$1::text", "$2")
 
 // MayWriteToAgent is whether the caller of ctx may write to session: a full member to an agent that they see, and a limited
-// member to an agent whose answers they then read (access.AddressedSessionClause). It answers the context to go on with too,
-// as SeesAgent does.
+// member to an agent whose answers they then read (access.AddressedSessionClause). Either may also write to a session
+// whose owner's record holds it suspended and shows it to them (SeesSuspendedSession): the message then waits for the
+// session as for one that the listener does not know. It answers the context to go on with too, as SeesAgent does.
 func (s *Server) MayWriteToAgent(ctx context.Context, w http.ResponseWriter, session string) (context.Context, bool, error) {
 	viewer, err := s.RequestViewer(ctx)
 	if err != nil {
 		return ctx, false, err
 	}
-	if viewer.Open {
-		return s.SeesAgent(ctx, w, session)
-	}
 	var may bool
-	if err := s.Database().QueryRow(ctx, addressedSessionStatement, session, access.VisibilityArgument(viewer)).Scan(&may); err != nil {
+	if viewer.Open {
+		if ctx, may, err = s.SeesAgent(ctx, w, session); err != nil {
+			return ctx, false, err
+		}
+	} else if err := s.Database().QueryRow(ctx, addressedSessionStatement, session, access.VisibilityArgument(viewer)).Scan(&may); err != nil {
 		return ctx, false, fmt.Errorf("read whether a limited member may write to session %q: %w", session, err)
 	}
-	return ctx, may, nil
+	if !may {
+		may, err = s.SeesSuspendedSession(ctx, session)
+	}
+	return ctx, may, err
 }
 
 // SeesAgentsAfterWait is which of sessions the caller of ctx sees by the same rule, with the caller's projects read again
@@ -191,15 +222,20 @@ func (s *Server) SeesAgentsAfterWait(ctx context.Context, w http.ResponseWriter,
 	return ctx, visibility.Seen, err
 }
 
-// ownPodSessions answers the sessions of ids that their projects do not show to the caller and their pod's owner does.
-// Without bindings it answers each that a pod's owner could show.
+// ownPodSessions answers the sessions of ids that their pod's owner shows to be the caller's own: of those that their
+// projects do not show to the caller, and, while a project is private, of those whose rows name no project
+// (AgentRowsVisibility). Without bindings it answers each that a pod's owner could show.
 func (s *Server) ownPodSessions(ctx context.Context, ids []string, visibility RosterVisibility) ([]string, error) {
 	defer AuthTimeOf(ctx).Span()()
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var candidates []string
 	var owners []*string
 	for _, id := range ids {
 		binding, bound := visibility.Bindings[id]
-		if visibility.Seen[id] || visibility.bindingsRead && !bound {
+		if visibility.Seen[id] && !(viewer.AnyPrivate && visibility.unprojected[id]) || visibility.bindingsRead && !bound {
 			continue
 		}
 		candidates = append(candidates, id)
@@ -211,10 +247,6 @@ func (s *Server) ownPodSessions(ctx context.Context, ids []string, visibility Ro
 	}
 	if len(candidates) == 0 {
 		return nil, nil
-	}
-	viewer, err := s.RequestViewer(ctx)
-	if err != nil {
-		return nil, err
 	}
 	var own []string
 	if err := store.AsOwnerIn(ctx, s.Deps.Store.Pool, store.OwnerReadsAccess, func(q store.Queryer) error {

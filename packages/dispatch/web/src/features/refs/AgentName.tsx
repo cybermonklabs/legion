@@ -44,7 +44,10 @@ type AgentNameProps = AgentSubject &
 
 export const UNRESPONSIVE_KEEPS_MESSAGES = "messages sent to it are stored until it answers";
 
-export function AgentUnresponsiveNote({
+export const SUSPENDED_WAKES =
+  "This session is suspended. A message sent to it is stored and wakes it.";
+
+export function AgentAvailabilityNote({
   className,
   lastSeen,
   state,
@@ -54,6 +57,17 @@ export function AgentUnresponsiveNote({
   state: AgentState;
 }): ReactNode {
   const tooltips = useTooltips();
+  if (state === "suspended") {
+    return (
+      <span
+        className={`${className === undefined ? "" : `${className} `}shrink-0 text-xs ${tooltips ? inlineWarningText : pageStateText.waiting}`}
+        data-testid="agent-suspended"
+        title={tooltips ? SUSPENDED_WAKES : undefined}
+      >
+        Suspended
+      </span>
+    );
+  }
   if (state !== "unresponsive") {
     return null;
   }

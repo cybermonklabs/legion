@@ -279,6 +279,8 @@ export default {
       agent_seen: ", seen ",
       agent_unresponsive_note:
         ", but not ended: it keeps its roles and claims, and messages to it are stored",
+      agent_suspended: "suspended",
+      agent_suspended_note: ": a message to it is stored and wakes it",
       discard_draft: DISCARD_DRAFT_LABEL,
       discard_my_draft: OFFER_LABELS.dropDraft,
       discard_my_edit: OFFER_LABELS.dropEdit,

@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  The Envoy listener gives Dispatch the verified projects of a broker registration, and the lists
+  of agents, their states and their pods show a session's current row only to a caller who sees each
+  project that the registration names. Before, a session placed in a public project that registered
+  again with the credential of a private project still showed its new title, host and state to a
+  caller outside that project. A registration that names no project shows while no project is
+  private; otherwise it shows only in the caller's own pod. The agent rows no longer carry the
+  registration's projects.
+time: 2027-01-02T11:10:52Z
+custom:
+  Issue: INFRA-9380

@@ -1,0 +1,73 @@
+{
+  "properties": {
+    "actor_uid": {
+      "description": "The uid of the session's actor; not empty.",
+      "type": "string"
+    },
+    "atespace": {
+      "description": "The namespace of the session's actor; not empty.",
+      "type": "string"
+    },
+    "generation": {
+      "description": "RFC 3339 UTC, with up to nine fractional digits: the time of the owner's saved change that this record reports. Dispatch compares it as Unix nanoseconds, and keeps the record only where it is strictly greater than the generation of the record that it holds.",
+      "format": "date-time",
+      "type": "string"
+    },
+    "host_label": {
+      "description": "The machine group that the session runs in; not empty. The lists of agents show it as host and machine_label of a suspended session whose registration they do not show.",
+      "type": "string"
+    },
+    "person": {
+      "description": "The session's person, as the canonical full login \u003clogin\u003e@\u003cdomain\u003e.",
+      "type": "string"
+    },
+    "projects": {
+      "description": "The keys of the projects that the session's token names, an empty array where it names none: then only the session's person sees the session suspended.",
+      "items": {
+        "type": "string"
+      },
+      "type": [
+        "array",
+        "null"
+      ]
+    },
+    "session_id": {
+      "description": "The session whose actor the owner runs, by the id of its Envoy registration: the session_id of its rows in the lists of agents.",
+      "type": "string"
+    },
+    "state": {
+      "description": "suspended once the owner's suspend of the actor is answered, running once a resume starts, and ended once the actor is deleted. Only a suspended record is listed; an ended one stays, so that an older write sent late does not list the session again.",
+      "enum": [
+        "suspended",
+        "running",
+        "ended"
+      ],
+      "type": "string"
+    },
+    "suspended_since": {
+      "description": "RFC 3339 UTC, with up to nine fractional digits: when the owner's suspend of the actor was answered, where state is suspended; null where state is running or ended.",
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "title": {
+      "description": "The session's title when the owner sent the record: at most 512 characters, and empty where it has none.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "session_id",
+    "person",
+    "atespace",
+    "actor_uid",
+    "state",
+    "suspended_since",
+    "title",
+    "host_label",
+    "projects",
+    "generation"
+  ],
+  "type": "object"
+}

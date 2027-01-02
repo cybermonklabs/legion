@@ -8,13 +8,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/agents/states", Caller: routing.Caller{Kind: routing.CallerSignedIn},
-		Sight: routing.SightOpenOnly,
-		Read:  s.DeclaredRead("GET /api/v1/agents"),
+		Sight:      routing.SightOpenOnly,
+		OwnerRules: []store.OwnerRule{store.OwnerListsSuspendedSessions},
+		Read:       s.DeclaredRead("GET /api/v1/agents"),
 		Description: fmt.Sprintf("The state of each session a page draws, from the copy of the Envoy listener's session "+
 			"list that GET /api/v1/agents and GET /api/v2/agents list, at most 5 s old: each session whose id an id "+
 			"parameter names and the session that holds each role a role parameter names (a role's claim names one "+
@@ -22,9 +24,10 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"id and role each repeat, 1 to %d values in all. Each item "+
 			"holds session_id, title, dir, machine_id, host (machine_id where the listener names no host), "+
 			"machine_label where the session's registration named one, roles, "+
-			"capabilities, state (live or unresponsive, as the listener judges the session's last registration) and "+
-			"last_seen: null for a live session and the listener's epoch milliseconds for an unresponsive one, so a "+
-			"heartbeat changes no answer. "+core.AgentFromRecordText+" "+core.SessionHeldText+" "+
+			"capabilities, state (live or unresponsive, as the listener judges the session's last registration, or "+
+			"suspended) and last_seen: null for a live session and the listener's epoch milliseconds for an unresponsive "+
+			"or suspended one, so a heartbeat changes no answer. "+core.AgentSuspendedText+" "+core.AgentFromRecordText+" "+
+			core.SessionHeldText+" "+
 			"A missing row does not tell the caller whether the session is running. "+
 			"limit 1 to %d (default %d, so one page holds every answer) and offset; {items, total, limit, "+
 			"offset}, total the sessions listed. No value, more than %d, an empty value, or a value longer than %d "+

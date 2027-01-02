@@ -454,9 +454,12 @@ type PublishResponse struct {
 	Warnings            []string        `json:"warnings,omitempty"`
 }
 
+// SessionInfo is one row of GET /v1/sessions. Projects is given only to Dispatch's principal, for a registration
+// whose broker token's projects the listener verified: the projects it names, empty for none.
 type SessionInfo struct {
 	SessionID        string       `json:"session_id"`
 	State            SessionState `json:"state"`
+	Projects         *[]string    `json:"projects,omitempty"`
 	MachineID        string       `json:"machine_id"`
 	Host             string       `json:"host"`
 	MachineLabel     string       `json:"machine_label,omitempty"`

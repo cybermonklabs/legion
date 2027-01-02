@@ -324,6 +324,7 @@ new_issue_settings setting | the label and the session that the search bar offer
 outbox_kept_expiry_cursor duty | how far in Envoy's stream the kept messages that ran out are read
 outbox_role_copy_expiries delivery | each copy of an event that Envoy kept for a role until its time ran out, and what the outbox did then
 outbox_role_undelivered_notes delivery | each event of an issue that an older build could not bring to a role, and the message on the issue that told of it | until production holds no row of it, then INFRA-10507 deletes it
+owner_session_records observation | each session's state, the time since which it is suspended, its title, its machine group and its projects, as the owner of its actor last sent them, with the owner's time of that change | nearest session_owners: it links a session to each person whose token proved it, not what the owner says of the session
 people actor | the people who have signed in: address, name, last sign-in and membership
 person_answers view | each answer and each reply that a person gave to a question, with the time, for the list of a person's answers | from events, asks, comments, artifacts, issues
 person_node_hours view | how many comments a person wrote or received in each hour, by project, for the total and the place of a page of that person's list | from person_nodes | nearest person_nodes: each page would have to count the person's whole list again

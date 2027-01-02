@@ -11,6 +11,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
+	apiaccess "github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/httpanswer"
@@ -72,7 +73,7 @@ func (s *Server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 			delete(named, session.SessionID)
 		}
 	}
-	ctx, visibility, err := s.AgentRosterVisibility(r.Context(), w, ids, ids)
+	ctx, visibility, err := s.AgentRowsVisibility(r.Context(), w, roster, ids, ids)
 	if err != nil {
 		s.writePodsUndecided(w, r, err)
 		return
@@ -88,7 +89,12 @@ func (s *Server) listAgentPods(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	rows = slices.DeleteFunc(rows, func(row agentPodRow) bool { return !seen(row.SessionID) })
+	shown, err := apiaccess.Of(s.Server).ShownAgents(ctx, roster, ids, visibility)
+	if err != nil {
+		s.writePodsUndecided(w, r, err)
+		return
+	}
+	rows = slices.DeleteFunc(rows, func(row agentPodRow) bool { return !slices.Contains(shown, row.SessionID) })
 	if err := unread; err != nil && slices.ContainsFunc(ids, seen) {
 		failed, message := "dispatch: cannot read the bound pods' series", podSeriesUnavailable
 		if visibility.BindingErr != nil {

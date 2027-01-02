@@ -27,10 +27,10 @@ import (
 
 func TestARunFromTheCommandBarReadsWhatItsPersonSees(t *testing.T) {
 	t.Parallel()
-	roster := &apitest.FakeRoster{}
-	roster.Set("ses-private")
-	roster.Set("ses-public")
-	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{EnvoyURL: testserver.RosterListenerURL(t, roster)})
+	roster, _ := apitest.SessionsListener(t, `[
+		{"session_id":"ses-private","title":"worker ses-private","projects":["`+apitest.PrivateTestProject+`"],"roles":[]},
+		{"session_id":"ses-public","title":"worker ses-public","projects":["`+apitest.BrokerTestProject+`"],"roles":[]}]`)
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{EnvoyURL: roster})
 	issue := rig.Issue(t, apitest.PrivateTestProject, "An issue of a private project", nil)
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.ListedPerson, "full", apitest.PrivateTestProject)
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")

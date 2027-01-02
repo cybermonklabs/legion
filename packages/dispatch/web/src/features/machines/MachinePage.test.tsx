@@ -402,6 +402,62 @@ test("an unresponsive session in no pane says so in words", async () => {
   }
 });
 
+test("a suspended session in no pane says since when it suspended, with no second state badge", async () => {
+  const suspendedAt = "2026-12-22T08:09:10.123456789Z";
+  const machine = renderMachine([
+    session(id("a"), undefined, {
+      last_seen: Date.now() - 2 * 60 * 60_000,
+      state: "suspended",
+      suspended_since: suspendedAt,
+    }),
+  ]);
+  try {
+    const row = await screen.findByTestId("machine-outside-session");
+    const state = within(row).getByTestId("machine-outside-session-state");
+    expect(state).toHaveAttribute("data-state", "suspended");
+    expect(state.textContent).toStartWith("Suspended since");
+    expect(state.querySelector("time")).toHaveAttribute("datetime", suspendedAt);
+    expect(within(row).queryByTestId("agent-suspended")).toBeNull();
+    expect(within(row).queryByTestId("agent-unresponsive")).toBeNull();
+  } finally {
+    machine.close();
+  }
+});
+
+test("a suspended session known by its owner's record alone is listed under its machine group, and its missing directory marks no shared name", async () => {
+  const group = "example-devpods";
+  const suspendedAt = "2026-12-22T08:09:10Z";
+  const machine = renderMachine(
+    [
+      session(id("a"), { ...PLACE, layout: "b262,80x24,0,0,0" }, inPod("example-pod-a")),
+      session(id("b"), undefined, {
+        dir: "",
+        from_record: true,
+        host: group,
+        last_seen: 0,
+        machine_id: group,
+        machine_label: group,
+        state: "suspended",
+        suspended_since: suspendedAt,
+        title: "Asleep",
+      }),
+    ],
+    group
+  );
+  try {
+    const row = await screen.findByTestId("machine-outside-session");
+    expect(row).toHaveAttribute("data-agent", id("b"));
+    expect(within(row).getByTestId("machine-outside-session-state").textContent).toStartWith(
+      "Suspended since"
+    );
+    expect(screen.getByText("2 sessions · 1 in a pane")).toBeDefined();
+    expect(screen.queryByTestId("machine-shared-name")).toBeNull();
+    expect(screen.queryByTestId("machine-drawing-stale")).toBeNull();
+  } finally {
+    machine.close();
+  }
+});
+
 test("a machine whose name is past the address's cap names itself and links to the Agents page for all of it", async () => {
   const host = "h".repeat(SEARCH_QUERY_MAX + 1);
   const machine = renderMachine([session(id("a"), undefined, { host, machine_id: host })], host);

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/legion"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -27,6 +28,7 @@ import (
 // These names go when their last user names them in core/sightkit.
 type (
 	AgentResponse               = sightkit.AgentResponse
+	AgentSession                = sightkit.AgentSession
 	AgentStatesQuery            = sightkit.AgentStatesQuery
 	ArtifactDeletedBody         = sightkit.ArtifactDeletedBody
 	ArtifactDeletedRefusal      = sightkit.ArtifactDeletedRefusal
@@ -151,6 +153,10 @@ var (
 	inboxRecipientVisibleQuery    = sightkit.InboxRecipientVisibleQuery
 	seenAskStatement              = sightkit.SeenAskStatement
 )
+
+func AgentSessionOf(session envoy.Session) AgentSession {
+	return sightkit.AgentSessionOf(session)
+}
 
 func ActiveTaskTeamRun(ctx context.Context, q store.Queryer, issue string, project string, run string) (string, error) {
 	return sightkit.ActiveTaskTeamRun(ctx, q, issue, project, run)

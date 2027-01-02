@@ -24,7 +24,7 @@ func TestAnAgentIsListedWithoutItsRoleForAHiddenProject(t *testing.T) {
 	hidden := []string{"legion-hidden-tester", "HIDDEN.reviewer", "SEEN.legion-hidden-tester", "HIDDEN.legion-seen-tester",
 		"legion-seen-hidden-7-tester", "legion-hidden-seen-7-tester"}
 	every := slices.Concat(visible, hidden)
-	listener, _ := apitest.SessionsListener(t, `[{"session_id":"`+session+`","title":"seen","machine_id":"example-listener","roles":["`+
+	listener, _ := apitest.SessionsListener(t, `[{"session_id":"`+session+`","title":"seen","machine_id":"example-listener","projects":["`+apitest.SightSeen+`"],"roles":["`+
 		strings.Join(every, `","`)+`"],"last_seen":200}]`)
 	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{EnvoyURL: listener}), func(f *routedrives.SightFixture) {
 		apitest.SeedExec(t, f.Rig.Database, "place the session in SEEN", `insert into session_projects (session_id, project_key) values ($1, $2)`, session, apitest.SightSeen)

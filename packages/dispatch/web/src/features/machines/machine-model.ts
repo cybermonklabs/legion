@@ -226,7 +226,8 @@ export function machineGrouping(agents: readonly Agent[], machine: string): Mach
   return {
     outsideTmux,
     servers,
-    sharedName: new Set(onMachine.map((agent) => agent.dir)).size > 1,
+    sharedName:
+      new Set(onMachine.flatMap((agent) => (agent.dir === "" ? [] : [agent.dir]))).size > 1,
     summary: { inTmux: placed.length, machine, sessions: onMachine.length },
   };
 }

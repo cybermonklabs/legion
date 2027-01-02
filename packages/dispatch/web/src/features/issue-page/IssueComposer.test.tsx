@@ -2224,6 +2224,7 @@ test("the target line names an agent's state mark in the page's words, in each s
   for (const [state, agents] of [
     ["running", [plannerAgent()]],
     ["unresponsive", [plannerAgent({ state: "unresponsive" })]],
+    ["suspended", [plannerAgent({ state: "suspended" })]],
     ["not-running", []],
   ] as const) {
     await listen(page.client, agents);
@@ -2234,12 +2235,13 @@ test("the target line names an agent's state mark in the page's words, in each s
   );
   await act(() => page.client.refetchQueries({ queryKey: ["agent-states"] }));
   named.unknown = await markIn("unknown");
-  const { agent_running, agent_seen, agent_unresponsive_note } = CONTROL_LABELS;
+  const { agent_running, agent_seen, agent_suspended, agent_suspended_note } = CONTROL_LABELS;
   expect(named).toEqual({
     "not-running": CONTROL_LABELS.not_running,
     running: agent_running,
+    suspended: `${agent_suspended}${agent_suspended_note}`,
     unknown: CONTROL_LABELS.unchecked,
-    unresponsive: `${CONTROL_LABELS.unresponsive}${agent_seen}${JUST_NOW}${agent_unresponsive_note}`,
+    unresponsive: `${CONTROL_LABELS.unresponsive}${agent_seen}${JUST_NOW}${CONTROL_LABELS.agent_unresponsive_note}`,
   });
 });
 

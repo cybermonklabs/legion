@@ -228,6 +228,55 @@ const oneMachine = fixtured(endpoints, () => ({
   agentSessions: drawnMachineSessions(Date.now()).map(agentSession),
 }));
 
+const SLEEP_GROUP = "example-devpods";
+const SLEEP_POD = "example-pod-a";
+const SUSPENDED_AT = "2026-12-22T08:09:10.123456789Z";
+
+const sleepIds = {
+  awake: "019a1f11-0000-7000-8000-000000000001",
+  inPane: "019a1f11-0000-7000-8000-000000000002",
+  recorded: "019a1f11-0000-7000-8000-000000000003",
+} as const;
+
+const sleepingMachine = fixtured(endpoints, () => {
+  const now = Date.now();
+  return {
+    agentSessions: [
+      agentSession({
+        ...machineSession(sleepIds.awake, "Runner one", {
+          host: SLEEP_POD,
+          lastSeen: now - 30_000,
+          place: tmuxPlace({ pane_id: "%0", pane_index: 0 }),
+        }),
+        machine_label: SLEEP_GROUP,
+      }),
+      agentSession({
+        ...machineSession(sleepIds.inPane, "Runner two", {
+          host: SLEEP_POD,
+          lastSeen: now - 2 * 60 * 60_000,
+          place: tmuxPlace({ pane_id: "%1", pane_index: 1 }),
+        }),
+        machine_label: SLEEP_GROUP,
+        state: "suspended",
+        suspended_since: SUSPENDED_AT,
+      }),
+      agentSession({
+        capabilities: [],
+        dir: "",
+        from_record: true,
+        host: SLEEP_GROUP,
+        last_seen: 0,
+        machine_id: SLEEP_GROUP,
+        machine_label: SLEEP_GROUP,
+        session_id: sleepIds.recorded,
+        state: "suspended",
+        suspended_since: SUSPENDED_AT,
+        title: "Runner three",
+      }),
+    ],
+  };
+});
+
 async function headingForm(heading: Locator) {
   const edges = async (part: Locator) => {
     const box = await part.boundingBox();
@@ -379,6 +428,56 @@ test.describe("@machines-honesty", () => {
     await openMachine(page, scene.sharedNameHost);
     await expect(sharedName).toBeVisible();
   });
+
+  sleepingMachine(
+    "a suspended session whose registration keeps its tmux pane shows there since when it suspended",
+    async ({ page }) => {
+      await openMachine(page, SLEEP_GROUP);
+
+      const drawing = page.locator('[data-testid="window-drawing"]');
+      const awake = drawing.locator('[data-testid="window-pane"][data-pane="%0"]');
+      const asleep = drawing.locator('[data-testid="window-pane"][data-pane="%1"]');
+      await expect(awake).toHaveAttribute("data-agent", sleepIds.awake);
+      await expect(asleep).toHaveAttribute("data-agent", sleepIds.inPane);
+      await expect(awake.getByTestId("window-pane-state")).toHaveText("Idle");
+      const asleepState = asleep.getByTestId("window-pane-state");
+      await expect(asleepState).toHaveAttribute("data-state", "suspended");
+      await expect(asleepState).toContainText("Suspended since");
+      await expect(asleepState.locator("time")).toHaveAttribute("datetime", SUSPENDED_AT);
+    }
+  );
+
+  sleepingMachine(
+    "a suspended session known by its owner's record alone is listed outside tmux under its machine group, since when it suspended, and on the Agents page as suspended",
+    async ({ page }) => {
+      await openMachine(page, SLEEP_GROUP);
+
+      await expect(page.locator('[data-testid="machine-page"] header')).toContainText(
+        "3 sessions · 2 in a pane"
+      );
+      await expect(page.getByTestId("machine-shared-name")).toHaveCount(0);
+      const rows = page.locator(
+        '[data-testid="machine-outside-tmux"] [data-testid="machine-outside-session"]'
+      );
+      await expect(rows).toHaveCount(1);
+      await expect(rows.nth(0)).toHaveAttribute("data-agent", sleepIds.recorded);
+      await expect(rows.nth(0).getByRole("link", { name: "Runner three" })).toBeVisible();
+      const state = rows.nth(0).getByTestId("machine-outside-session-state");
+      await expect(state).toHaveAttribute("data-state", "suspended");
+      await expect(state).toContainText("Suspended since");
+      await expect(state.locator("time")).toHaveAttribute("datetime", SUSPENDED_AT);
+      await expect(rows.nth(0).getByTestId("agent-suspended")).toHaveCount(0);
+
+      await page
+        .locator('[data-testid="machine-page"]')
+        .getByRole("link", { name: "Agents on this machine" })
+        .click();
+      await expect(page).toHaveURL(new RegExp(`/agents\\?machine=${SLEEP_GROUP}$`));
+      const listed = page.locator(`[data-agent-row="${sleepIds.recorded}"]`);
+      await expect(listed.getByTestId("agent-suspended")).toHaveText("Suspended");
+      await expect(listed.locator('[data-agent-state="running"]')).toHaveCount(0);
+    }
+  );
 });
 
 interface Recorded {

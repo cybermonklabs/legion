@@ -310,7 +310,7 @@ func agentsListener(t *testing.T, agents []string, recipient string, ended *atom
 		if !ended.Load() {
 			for _, agent := range agents {
 				sessions = append(sessions, map[string]any{"session_id": agent, "title": agent, "machine_id": "example-listener", "last_seen": 200,
-					"roles": []string{}, "capabilities": []string{"btw"}})
+					"projects": []string{apitest.BrokerTestProject}, "roles": []string{}, "capabilities": []string{"btw"}})
 			}
 		}
 		roster, err := json.Marshal(sessions)

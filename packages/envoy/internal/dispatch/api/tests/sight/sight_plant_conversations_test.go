@@ -25,7 +25,7 @@ func (p sightPlanter) plantSession() {
 	p.tour.Listener.Mu.Lock()
 	p.tour.Listener.Sessions = append(p.tour.Listener.Sessions, map[string]any{
 		"session_id": session, "title": testserver.SightHiddenSessionTitle,
-		"dir": testserver.SightHiddenSessionFolder, "machine_id": testserver.SightHiddenSessionMachine, "roles": []string{},
+		"dir": testserver.SightHiddenSessionFolder, "machine_id": testserver.SightHiddenSessionMachine, "projects": []string{apitest.SightHidden}, "roles": []string{},
 		"capabilities": []string{"aside", "btw", "steer"}, "state": "live", "last_seen": time.Now().UnixMilli(),
 	})
 	p.tour.Listener.Mu.Unlock()

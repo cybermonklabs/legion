@@ -43,7 +43,7 @@ func (p sightPlanter) plantAgents() {
 	p.tour.Listener.Mu.Lock()
 	p.tour.Listener.Sessions = append(p.tour.Listener.Sessions, map[string]any{
 		"session_id": testserver.SightHiddenAgentSession, "title": testserver.SightHiddenAgentTitle,
-		"dir": testserver.SightHiddenAgentFolder, "machine_id": testserver.SightHiddenAgentMachine, "roles": []string{},
+		"dir": testserver.SightHiddenAgentFolder, "machine_id": testserver.SightHiddenAgentMachine, "projects": []string{apitest.SightHidden}, "roles": []string{},
 		"capabilities": []string{"aside", "btw", "steer"}, "state": "live", "last_seen": time.Now().UnixMilli(),
 	})
 	p.tour.Listener.Mu.Unlock()
@@ -213,7 +213,7 @@ func (p sightPlanter) plantAskedOfHidden() {
 	p.tour.Listener.Mu.Lock()
 	for _, session := range []string{sightAskedByOutsider, sightAskedSigns} {
 		p.tour.Listener.Sessions = append(p.tour.Listener.Sessions, map[string]any{
-			"session_id": session, "title": title, "dir": "/w/planted125folder", "machine_id": "planted125machine", "roles": []string{},
+			"session_id": session, "title": title, "dir": "/w/planted125folder", "machine_id": "planted125machine", "projects": []string{apitest.SightHidden}, "roles": []string{},
 			"capabilities": []string{"aside", "btw", "steer"}, "state": "live", "last_seen": time.Now().UnixMilli(),
 		})
 	}

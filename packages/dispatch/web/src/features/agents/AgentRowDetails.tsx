@@ -70,9 +70,11 @@ export function AgentRowDetails({
         ) : (
           modes.map((mode) => <span key={mode}>{MODE_LABELS[mode]}</span>)
         )}
-        <span>
-          Seen <Timestamp at={new Date(agent.last_seen).toISOString()} />
-        </span>
+        {agent.last_seen === 0 ? null : (
+          <span>
+            Seen <Timestamp at={new Date(agent.last_seen).toISOString()} />
+          </span>
+        )}
       </div>
       <AgentMessageList
         agent={agent}

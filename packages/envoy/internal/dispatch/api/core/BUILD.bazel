@@ -342,6 +342,7 @@ go_library(
         "stream_caller.go",
         "stream_origins.go",
         "subscribers.go",
+        "suspended_sessions.go",
         "task_dependent_notices.go",
         "task_take_authority.go",
         "telemetry_status.go",

@@ -5,13 +5,41 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/wirekit"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
+	"github.com/sjawhar/envoy/listenerwire"
 )
 
+// AgentSession is what the lists of agents answer of a session: envoy.Session without the projects of its registration,
+// which only decide who sees the row (access.RosterFieldsClause) and reach no reader.
+type AgentSession struct {
+	SessionID    string                  `json:"session_id"`
+	Title        string                  `json:"title"`
+	Dir          string                  `json:"dir"`
+	MachineID    string                  `json:"machine_id"`
+	Host         string                  `json:"host"`
+	MachineLabel string                  `json:"machine_label,omitempty"`
+	TmuxPlace    *listenerwire.TmuxPlace `json:"tmux_place,omitempty"`
+	Roles        []string                `json:"roles"`
+	Capabilities []string                `json:"capabilities"`
+	LastSeen     int64                   `json:"last_seen"`
+	State        string                  `json:"state"`
+	FromRecord   bool                    `json:"from_record,omitempty"`
+}
+
+// AgentSessionOf is the row of session that a list of agents answers.
+func AgentSessionOf(session envoy.Session) AgentSession {
+	return AgentSession{
+		SessionID: session.SessionID, Title: session.Title, Dir: session.Dir, MachineID: session.MachineID,
+		Host: session.Host, MachineLabel: session.MachineLabel, TmuxPlace: session.TmuxPlace, Roles: session.Roles,
+		Capabilities: session.Capabilities, LastSeen: session.LastSeen, State: session.State, FromRecord: session.FromRecord,
+	}
+}
+
 type AgentResponse struct {
-	envoy.Session
-	OpenAsks     int           `json:"open_asks"`
-	LastActivity *string       `json:"last_activity"`
-	HeldMessages *HeldMessages `json:"held_messages,omitempty"`
+	AgentSession
+	OpenAsks       int           `json:"open_asks"`
+	LastActivity   *string       `json:"last_activity"`
+	HeldMessages   *HeldMessages `json:"held_messages,omitempty"`
+	SuspendedSince *string       `json:"suspended_since,omitempty"`
 }
 
 // HeldMessages is what a session reported it holds because its own message records do not answer
@@ -33,8 +61,8 @@ const AgentRosterScope = "Project-based visibility fails closed while private pr
 	"the owner attested by the pod."
 
 const AgentFromRecordText = "from_record is true on a session that the listener knows by its stored record alone, with " +
-	"no registration, and is left out of every other row; such a session takes every delivery mode where its " +
-	"capabilities are empty."
+	"no registration, and on a suspended session that Dispatch lists from the record of its actor's owner alone, and is " +
+	"left out of every other row; such a session takes every delivery mode where its capabilities are empty."
 
 // OwnedPodSessionsStatement answers the sessions of $1 that no project shows and that are the caller's own, by their owner or their
 // pod's. A pod_owner of null stands for bindings that are not read yet, and rules no session out.

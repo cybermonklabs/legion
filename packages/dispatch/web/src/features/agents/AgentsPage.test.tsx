@@ -497,6 +497,47 @@ test("Agents lists an unresponsive session with its state, neither dropped nor d
   }
 });
 
+test("Agents lists a session suspended by its owner's record under its machine group, named Suspended, with no directory and no heartbeat", async () => {
+  const user = userEvent.setup();
+  const asleep: Agent = {
+    ...agents[1],
+    capabilities: [],
+    dir: "",
+    from_record: true,
+    host: "example-devpods",
+    last_activity: null,
+    last_seen: 0,
+    machine_id: "example-devpods",
+    machine_label: "example-devpods",
+    roles: [],
+    session_id: "asleep-session",
+    state: "suspended",
+    suspended_since: "2026-12-22T08:09:10Z",
+    title: "Asleep",
+  };
+  const page = renderAgents({ listedAgents: [...agents, asleep] });
+
+  try {
+    const region = await screen.findByRole("region", { name: "Agents" });
+    const row = card(region, "Asleep");
+    expect(within(row).getByTestId("agent-suspended")).toHaveTextContent("Suspended");
+    expect(within(row).getByRole("img", { name: "Suspended" })).toBeTruthy();
+    expect(within(row).queryByRole("img", { name: "Running" })).not.toBeInTheDocument();
+    expect(within(row).queryByTestId("agent-unresponsive")).not.toBeInTheDocument();
+    const place = row.querySelector("[data-agent-dir]");
+    expect(place?.textContent).toBe("example-devpods");
+    expect(place?.getAttribute("title")).toBe("example-devpods");
+    await expand(user, row, "Asleep");
+    expect(within(row).queryByText(/^Seen/)).not.toBeInTheDocument();
+    for (const mode of ["Aside", "BTW", "Send"]) {
+      expect(within(row).getAllByText(mode).length).toBeGreaterThan(0);
+    }
+  } finally {
+    page.view.unmount();
+    page.restore();
+  }
+});
+
 test("an agent card sends a plain message in the mode the session takes", async () => {
   const user = userEvent.setup();
   const deaf = { ...agents[1], capabilities: [], session_id: "deaf-session", title: "Deaf" };
