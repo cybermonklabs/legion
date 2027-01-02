@@ -984,7 +984,7 @@ func waitsForTheSamePod(rt runtime.Runtime, m *supervise.Machine, c supervise.Cl
 		return false
 	}
 	live, read := pods.IssuePod(c.Issue)
-	return read && live != "" && live == podOf(awaited)
+	return read && live != "" && awaited.Sandbox != nil && live == awaited.Sandbox.PodUID
 }
 
 func taskRecoveryNoticeMatches(c supervise.Claim, ended store.SavedTaskLaunch, notice string) bool {

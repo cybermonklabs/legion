@@ -338,7 +338,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		var cancelAfterMint context.CancelFunc
 		boot, cancelAfterMint = bootBudget(ctx)
 		defer cancelAfterMint()
-		workflow.controllerFirstWake, workflow.idleTick = o.controllerFirstWake, o.idleTick
+		workflow.controllerFirstWake = o.controllerFirstWake
 		workflow.outboxSweep, workflow.owedRest = o.outboxSweep, o.owedRest
 		if o.retainedRelistAfter > 0 && workflow.retainedRelist != nil {
 			workflow.retainedRelist.after = o.retainedRelistAfter
@@ -508,7 +508,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 			o.taskQueue(workflow.taskIssues)
 		}
 		workflow.logCapabilities = func() { s.reportCapabilities() }
-		workflow.renameAtBoot(pg.Track(ctx, pg.ClassBoot), s.runtime)
+		workflow.renameAtBoot(pg.Track(ctx, pg.ClassBoot))
 		workflow.noteRepositoryCachesOf(s.runtime)
 		plan.nats.log(log, cfg.ScopedNATSIntake)
 		probing := pg.Track(ctx, pg.ClassBoot)

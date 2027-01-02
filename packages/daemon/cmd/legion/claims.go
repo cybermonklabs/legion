@@ -8,9 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"slices"
 	"strconv"
-	"strings"
 	"time"
 
 	"github.com/spf13/cobra"
@@ -76,9 +74,6 @@ func everyClaimPaged(get func(path string) ([]byte, bool), decode func([]byte, a
 			return "", err
 		}
 		whole.Claims = append(whole.Claims, list.Claims...)
-		if page == 0 {
-			whole.PodUpdateRounds = list.PodUpdateRounds
-		}
 		return list.Next, nil
 	})
 	if !ok || err != nil {
@@ -88,9 +83,8 @@ func everyClaimPaged(get func(path string) ([]byte, bool), decode func([]byte, a
 }
 
 type servedClaimsPage struct {
-	Claims          []json.RawMessage `json:"claims"`
-	PodUpdateRounds json.RawMessage   `json:"pod_update_rounds"`
-	Next            string            `json:"next,omitempty"`
+	Claims []json.RawMessage `json:"claims"`
+	Next   string            `json:"next,omitempty"`
 }
 
 func everyClaimServed(get func(path string) ([]byte, bool)) ([]byte, bool, error) {
@@ -103,7 +97,7 @@ func everyClaimServed(get func(path string) ([]byte, bool)) ([]byte, bool, error
 			return "", err
 		}
 		if page == 0 {
-			first, whole.PodUpdateRounds = answer, list.PodUpdateRounds
+			first = answer
 		}
 		whole.Claims = append(whole.Claims, list.Claims...)
 		pages = page + 1
@@ -204,41 +198,6 @@ func writeClaims(w io.Writer, list api.OperatorClaims) {
 	for _, c := range list.Claims {
 		writeClaimLine(w, c)
 	}
-	fmt.Fprintln(w, podUpdateRoundsLine(list.PodUpdateRounds))
-}
-
-func podUpdateRoundsLine(rounds *api.PodUpdateRounds) string {
-	if rounds == nil {
-		return "pod update rounds: this daemon does not report them; it is older than this binary"
-	}
-	if !rounds.Swept {
-		return "pod update rounds: the daemon has not swept yet"
-	}
-	return fmt.Sprintf("pod update rounds: max open %s, %s a minute; %s; %s; %s",
-		limitOrNoLimit(rounds.MaxOpenRounds), limitOrNoLimit(rounds.RoundsPerMinute),
-		issuesOrNone("in a round", rounds.InRound),
-		issuesOrNone("waiting on the open-round limit", rounds.WaitingOnMaxOpenRounds),
-		issuesOrNone("waiting on the limit a minute", rounds.WaitingOnRoundsPerMinute))
-}
-
-func limitOrNoLimit(limit *int) string {
-	if limit == nil {
-		return "no limit"
-	}
-	return strconv.Itoa(*limit)
-}
-
-const namedIssueCap = 20
-
-func issuesOrNone(name string, issues []string) string {
-	if len(issues) == 0 {
-		return name + ": none"
-	}
-	named := issues
-	if len(named) > namedIssueCap {
-		named = append(slices.Clone(named[:namedIssueCap]), fmt.Sprintf("and %d more", len(issues)-namedIssueCap))
-	}
-	return fmt.Sprintf("%s: %d — %s", name, len(issues), strings.Join(named, ", "))
 }
 
 func writeClaimLine(w io.Writer, c api.OperatorClaim) {
@@ -435,8 +394,7 @@ func (c *claimsCall) failedClaimTokens(ctx context.Context, op clicmd.Operator) 
 				SuspensionHeld   bool   `json:"suspensionHeld"`
 				SuspensionHeldBy string `json:"suspensionHeldBy"`
 			} `json:"claims"`
-			PodUpdateRounds *api.PodUpdateRounds `json:"pod_update_rounds"`
-			Next            string               `json:"next,omitempty"`
+			Next string `json:"next,omitempty"`
 		}
 		if err := decodeAnswer(answer, &list); err != nil {
 			return "", err

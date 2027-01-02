@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/githubrate"
@@ -17,7 +16,6 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
@@ -42,44 +40,6 @@ type renamePass struct {
 }
 
 type renameKeep func(issue string, names []string) string
-
-const renameKeptVolume = "the runtime keeps its volume for the issue's next pod"
-
-func bootKeep(rt runtime.Runtime, stateDir string) renameKeep {
-	pods, ok := rt.(issuePods)
-	if !ok {
-		return workspaceKeep(stateDir)
-	}
-	return func(issue string, _ []string) string {
-		if name, present := pods.IssueSandbox(issue); present {
-			return "the runtime holds its Sandbox " + name
-		}
-		if pods.IssueKeepsVolume(issue, time.Now()) {
-			return renameKeptVolume
-		}
-		pod, read := pods.IssuePod(issue)
-		switch {
-		case !read:
-			return "the runtime cannot say whether it holds a pod of the issue"
-		case pod != "":
-			return "the runtime holds its pod " + pod
-		}
-		return ""
-	}
-}
-
-func podEndKeep(rt runtime.Runtime, stateDir string) renameKeep {
-	pods, ok := rt.(issuePods)
-	if !ok {
-		return workspaceKeep(stateDir)
-	}
-	return func(issue string, _ []string) string {
-		if pods.IssueKeepsVolume(issue, time.Now()) {
-			return renameKeptVolume
-		}
-		return ""
-	}
-}
 
 func workspaceKeep(stateDir string) renameKeep {
 	return func(issue string, names []string) string {
@@ -311,12 +271,12 @@ func stillInstalledOn(apps appInstallations, from string) string {
 	return appauth.AppsAre(installed, "still installed on "+from)
 }
 
-func (w *workflowRuntime) renameAtBoot(ctx context.Context, rt runtime.Runtime) {
-	w.renamePass(bootKeep(rt, w.stateDir)).run(githubrate.WithCaller(ctx, callerBootRename), nil)
+func (w *workflowRuntime) renameAtBoot(ctx context.Context) {
+	w.renamePass(workspaceKeep(w.stateDir)).run(githubrate.WithCaller(ctx, callerBootRename), nil)
 }
 
-func (w *workflowRuntime) podEndsOn(rt runtime.Runtime) func(context.Context, []string) {
-	pass := w.renamePass(podEndKeep(rt, w.stateDir))
+func (w *workflowRuntime) podEndsOn() func(context.Context, []string) {
+	pass := w.renamePass(workspaceKeep(w.stateDir))
 	return func(ctx context.Context, issues []string) {
 		for _, issue := range issues {
 			w.dropLaunchedRepository(issue)

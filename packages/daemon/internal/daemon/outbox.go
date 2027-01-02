@@ -5127,15 +5127,6 @@ func (r *outbox) waitForFoldTaskRelease(ctx context.Context, issue string) error
 	return nil
 }
 
-func (r *outbox) holdsPod(issue, pod string) bool {
-	pods, ok := r.supervisor.deps.Runtime.(issuePods)
-	if !ok {
-		return true
-	}
-	now, read := pods.IssuePod(issue)
-	return read && now == pod
-}
-
 var errIssueSuspensionSuperseded = errors.New("the issue suspension no longer holds for its task Pod")
 
 func (r *outbox) checkNativeTaskScopes(ctx context.Context, reader runtime.NativeTaskScopeEndReader, issue, target string) (*string, error) {
@@ -5210,12 +5201,6 @@ func (r *outbox) suspendIssue(ctx context.Context, row record.OutboxRow, value r
 		return act, err
 	}
 	authorize := func(ctx context.Context) (bool, error) {
-		if value.PodUID != "" && !r.holdsPod(row.Issue, value.PodUID) {
-			r.log.Info("outbox suspension finished without acting: the runtime did not confirm the target pod",
-				"issue", row.Issue, "pod", value.PodUID)
-			ended = false
-			return false, nil
-		}
 		act, err := reauthorize(ctx)
 		if err != nil || !act {
 			return false, err

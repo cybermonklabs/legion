@@ -22,7 +22,6 @@ import (
 	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
-	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/taskway"
@@ -141,10 +140,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 	if launcher, ok := s.supervisor.deps.Runtime.(taskway.Launcher); ok && s.agentRuns != nil {
 		agentOrders = taskway.Orders{Runs: s.agentRuns, Launcher: launcher}
 	}
-	var deletePodOf func(ctx context.Context, issue, end string) (string, error)
-	if deleter, ok := s.runtime.(runtime.IssuePodDeleter); ok {
-		deletePodOf = deleter.DeleteIssuePod
-	}
 	server := api.NewServer(cfg.Bind, cfg.Port, api.Options{
 		WorkerStream:         workerStream,
 		OperatorRequests:     operatorRequests,
@@ -156,7 +151,6 @@ func serve(ctx context.Context, cfg config.Config, st *store.Store, startedAt ti
 		Ready:                ready.serving,
 		Supervisor:           s.supervisor,
 		AwaitStream:          s.awaitStream,
-		DeleteIssuePod:       deletePodOf,
 		BootTokens:           s.tokens,
 		Project:              p.project,
 		DispatchProject:      cfg.Project,

@@ -44,8 +44,6 @@ func controllerOrders(stdout, stderr io.Writer) []*cobra.Command {
 		controllerOrder("resume", "end the project's pause and release the held work", &defaultWait, resumeOrder, stdout, stderr),
 		controllerOrder("stop", "stop an agent; its conversation stays", &defaultWait, stopOrder, stdout, stderr),
 		controllerOrder("retry", "start an agent again, or the pods of one issue or of all issues that the daemon stopped starting", &defaultWait, retryOrder, stdout, stderr),
-		controllerOrder("delete-pod", "end the pod of an issue so its agents start again in a new pod", &defaultWait, deletePodOrder, stdout, stderr),
-		controllerOrder("replace-pod", "have the pod of an issue replaced, once no agent in it is in a turn or has an unfinished task", &defaultWait, replacePodOrder, stdout, stderr),
 	}
 }
 
@@ -185,38 +183,6 @@ func retryOrder(c *controllerCall) clicmd.Action {
 	}
 }
 
-func deletePodOrder(c *controllerCall) clicmd.Action {
-	issue := c.flags.String("issue", "", "the key of the issue (required)")
-	reason := c.flags.String("reason", "", "why the pod ends now; the record of each agent in it says so (required)")
-	return func(ctx context.Context, _ []string) int {
-		if code, ok := c.check("issue", "reason"); !ok {
-			return code
-		}
-		return c.give(ctx, "/legion/v1/issues/pod-delete", func(grant string) any {
-			return api.PodDeleteRequest{GrantID: grant, Issue: *issue, Reason: *reason}
-		}, func(w io.Writer, answer []byte) error {
-			var deleted api.PodDeleteResponse
-			if err := decodeAnswer(answer, &deleted); err != nil {
-				return err
-			}
-			said := *issue + " has no pod to delete."
-			if deleted.Pod != "" {
-				said = "deleted the pod " + deleted.Pod + ". Work that was not pushed and reports that were not sent are lost with its disk, unless the new pod keeps the volume."
-			}
-			if deleted.TriesGoOn {
-				said += " The daemon had stopped starting the pod of " + *issue + ", and tries again."
-			}
-			if deleted.Paused {
-				said += " The project is paused: the agents start after `legion controller resume`."
-			} else {
-				said += " The agents go on with their tasks and conversations in a new pod."
-			}
-			_, err := fmt.Fprintln(w, said)
-			return err
-		})
-	}
-}
-
 func agentAction(c *controllerCall, path, did string) clicmd.Action {
 	agent := c.agent()
 	return func(ctx context.Context, _ []string) int {
@@ -312,29 +278,6 @@ func newConversationOrder(c *controllerCall) clicmd.Action {
 				// The daemon says here that it did not start the agent again, or not the phase.
 				_, err = fmt.Fprintln(w, cmp.Or(fresh.PhaseNotRestarted, "started the agent in a new conversation"))
 			}
-			return err
-		})
-	}
-}
-
-func replacePodOrder(c *controllerCall) clicmd.Action {
-	issue := c.flags.String("issue", "", "the key of the issue (required)")
-	return func(ctx context.Context, _ []string) int {
-		if code, ok := c.check("issue"); !ok {
-			return code
-		}
-		return c.give(ctx, "/legion/v1/issues/pod-update", func(grant string) any {
-			return api.PodUpdateRequest{GrantID: grant, Issue: *issue}
-		}, func(w io.Writer, answer []byte) error {
-			var update api.PodUpdateResponse
-			if err := decodeAnswer(answer, &update); err != nil {
-				return err
-			}
-			said := "opened round %s: %s. Legion replaces the pod once no agent in it is in a turn or has an unfinished task, and nothing else holds the round. Work that is not pushed by then is lost with the pod's disk, unless the new pod keeps the volume\n"
-			if !update.Opened {
-				said = "round %s was open already: %s\n"
-			}
-			_, err := fmt.Fprintf(w, said, update.Round, update.Reasons)
 			return err
 		})
 	}

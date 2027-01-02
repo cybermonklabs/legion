@@ -57,7 +57,6 @@ type overrides struct {
 	controllerFirstWake     time.Duration
 	controllerTicks         <-chan time.Time
 	keeperTicks             <-chan time.Time
-	idleTick                time.Duration
 	catchUpRetry            time.Duration
 	catchUpRootTimeout      time.Duration
 	catchUpAttemptBound     time.Duration

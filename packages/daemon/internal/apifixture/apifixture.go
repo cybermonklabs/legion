@@ -173,8 +173,6 @@ github_apps:
       -----END PRIVATE KEY-----
     installations: {sjawhar: "2003"}
 linger_hours: 1.5
-pod_update_max_open_rounds: 6
-pod_update_rounds_per_minute: 2
 controller: daemon
 consumer_names: fixed
 worker_backends: {tester: omp}
