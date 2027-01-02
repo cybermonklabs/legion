@@ -324,6 +324,25 @@ function ReadersTree({
     [focusRow]
   );
 
+  useEffect(() => {
+    if (list === null) return undefined;
+    const clear = (event: globalThis.FocusEvent) => {
+      const row = event.target;
+      if (!(row instanceof HTMLElement) || row.getAttribute("role") !== "treeitem") return;
+      requestAnimationFrame(() => {
+        if (document.activeElement !== row) return;
+        const padding = Number.parseFloat(
+          getComputedStyle(document.documentElement).scrollPaddingTop
+        );
+        if (!(row.getBoundingClientRect().top < (Number.isFinite(padding) ? padding : 0))) return;
+        row.scrollIntoView({ block: "nearest" });
+        afterOwnScroll.current();
+      });
+    };
+    list.addEventListener("focusin", clear);
+    return () => list.removeEventListener("focusin", clear);
+  }, [list]);
+
   const select = useCallback(
     (id: string, scroll = true) => {
       setSelected(id);
