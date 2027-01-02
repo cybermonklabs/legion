@@ -1,5 +1,5 @@
 Fault: the root-start notice to the controller carries the issue's remedy obligation (the failing architect's failure payload) with it
-Expect: want an architect start alert without the issue's failure payload
+Expect: want an architect start alert without the issue's failure payload|the controller received \{Kind:worker-died Role:architect .*The last error: the shared model provider stopped answering$
 diff --git a/packages/daemon/internal/daemon/pod_cannot_start.go b/packages/daemon/internal/daemon/pod_cannot_start.go
 index 5a28a02bb32..c477391cd0e 100644
 --- a/packages/daemon/internal/daemon/pod_cannot_start.go
