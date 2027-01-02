@@ -71,6 +71,12 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 	if len(c.Results) > 0 && c.Issuer == "" {
 		return Config{}, fmt.Errorf("BROKER_EXCHANGE_RESULT_WORKFLOWS needs BROKER_EXCHANGE_GITHUB_ISSUER and BROKER_EXCHANGE_GITHUB_AUDIENCE, whose tokens its runs present")
 	}
+	if c.Reads, err = parseReadWorkflows(readSetting, getenv(readSetting)); err != nil {
+		return Config{}, err
+	}
+	if len(c.Reads) > 0 && c.Issuer == "" {
+		return Config{}, fmt.Errorf("%s needs BROKER_EXCHANGE_GITHUB_ISSUER and BROKER_EXCHANGE_GITHUB_AUDIENCE, whose tokens its runs present", readSetting)
+	}
 	// BROKER_EXCHANGE_DEPLOY_WORKFLOWS: the GitHub workflow callers whose reusable recorder jobs
 	// may exchange a token for Dispatch deploy access. Give whitespace-separated
 	// `<repository>=<repository ID>=<caller path>=<ref>=<recorder path>=<session>` entries, for example
@@ -289,7 +295,7 @@ func (c Config) ExchangeFields() []any {
 		}
 	}
 	return []any{"github", c.Issuer != "", "workflows", len(c.Workflows) - jobs, "job_workflows", jobs,
-		"result_workflows", len(c.Results), "deploy_workflows", len(c.Deploys)}
+		"result_workflows", len(c.Results), "deploy_workflows", len(c.Deploys), "read_workflows", len(c.Reads)}
 }
 
 func (c Config) ResultWorkflows() bool { return len(c.Results) > 0 }

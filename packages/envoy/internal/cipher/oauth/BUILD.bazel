@@ -113,6 +113,7 @@ go_test(
         "project_outage_test.go",
         "project_scope_test.go",
         "provider_test.go",
+        "read_workflow_exchange_test.go",
         "refusal_corpus_test.go",
         "refusal_hint_test.go",
         "restricted_machine_test.go",

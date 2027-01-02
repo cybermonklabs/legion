@@ -91,6 +91,7 @@ type identities struct {
 	workflows                           []github.WorkflowEntry
 	results                             []github.ResultEntry
 	deploys                             []github.DeployEntry
+	readWorkflows                       []github.ReadEntry
 	machines                            []google.GoogleEntry
 	personPods                          identity.PersonPods
 	waitArm                             oidc.WaitArm
@@ -143,7 +144,7 @@ func (id identities) build() (*identity.Registry, error) {
 	}
 	runs, err := github.New(github.Config{
 		Issuer: id.githubIssuer.URL, Audience: id.githubIssuer.Audience, Keys: id.githubIssuer.Keys,
-		Workflows: id.workflows, Results: id.results, Deploys: id.deploys,
+		Workflows: id.workflows, Results: id.results, Deploys: id.deploys, Reads: id.readWorkflows,
 	})
 	if err != nil {
 		return nil, err
