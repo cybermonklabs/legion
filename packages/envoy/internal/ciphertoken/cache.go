@@ -23,6 +23,7 @@ type cacheEntry struct {
 	deadline time.Duration
 	index    int
 	retained bool
+	served   bool
 	answer   Introspection
 }
 
@@ -38,7 +39,7 @@ func (c *answerCache) lookup(key [sha256.Size]byte, now time.Duration) (timedAns
 	if !ok || !entry.retained {
 		return timedAnswer{}, false
 	}
-	return timedAnswer{answer: entry.answer, deadline: entry.deadline}, true
+	return timedAnswer{answer: entry.answer, deadline: entry.deadline, served: entry.served}, true
 }
 
 func (c *answerCache) remember(key [sha256.Size]byte, kept timedAnswer, now time.Duration) {
@@ -63,7 +64,7 @@ func (c *answerCache) remember(key [sha256.Size]byte, kept timedAnswer, now time
 		c.retained++
 	}
 	if entry.retained {
-		entry.answer = kept.answer
+		entry.answer, entry.served = kept.answer, kept.served
 	}
 }
 

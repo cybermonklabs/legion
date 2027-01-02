@@ -334,9 +334,9 @@ func catchupPublishers(step natslayout.Layout, later []natslayout.Layout, grants
 	return publishers
 }
 
-// Where no step is declared, NativeSession alone publishes on catch-up's session subjects. The auth
+// Where no step is declared, NativeSession and Program alone publish on catch-up's session subjects. The auth
 // service puts an identity that a step does not place in CLIENTS, so with a step each grant is judged as
-// one of CLIENTS, NativeSession too. The one exception at the first hold and at the containment cut is an
+// one of CLIENTS, these two as well. The one exception at the first hold and at the containment cut is an
 // identity that the step does not place and that later steps place outside CLIENTS alone, as the
 // fixture's native session. A deny counts only if it covers the whole meeting.
 func TestNoClientsGrantPublishesACatchupSession(t *testing.T) {
@@ -351,16 +351,14 @@ func TestNoClientsGrantPublishesACatchupSession(t *testing.T) {
 		return []natslayout.Layout{{CalloutAccount: "CLIENTS", Placements: []natslayout.Placement{{Occupant: o, Account: account}}}}
 	}
 	contextID, otherContext := strings.Repeat("0", 64), strings.Repeat("1", 64)
-	alone := "NativeSession(ses_a, " + contextID + ")"
-	own := []string{
-		alone + ": envoy.catchup.v1.heartbeat.session.ses_a." + contextID,
-		alone + ": envoy.catchup.v1.list.session.ses_a." + contextID,
-		alone + ": envoy.catchup.v1.mail.session.ses_a." + contextID,
-		alone + ": envoy.catchup.v1.receipt.session.ses_a." + contextID,
-		alone + ": envoy.catchup.v1.refuse.session.ses_a." + contextID,
-		alone + ": envoy.catchup.v1.read.session.ses_a." + contextID,
+	alone, program := "NativeSession(ses_a, "+contextID+")", "Program(ses_a, "+contextID+")"
+	var own []string
+	for _, caller := range []string{alone, program} {
+		for _, verb := range []string{"heartbeat", "list", "mail", "receipt", "refuse", "read"} {
+			own = append(own, caller+": envoy.catchup.v1."+verb+".session.ses_a."+contextID)
+		}
 	}
-	require.Equal(t, own, catchupPublishers(natslayout.Layout{}, nil, grantTable(t), nil))
+	require.ElementsMatch(t, own, catchupPublishers(natslayout.Layout{}, nil, grantTable(t), nil))
 	for _, row := range []struct{ name, holder, subject string }{
 		{"any verb", alone, "*.session.ses_a." + contextID},
 		{"a verb that it has not", alone, "delete.session.ses_a." + contextID},
@@ -368,6 +366,8 @@ func TestNoClientsGrantPublishesACatchupSession(t *testing.T) {
 		{"any session", alone, "heartbeat.session.*." + contextID},
 		{"its own id under another context", alone, "heartbeat.session.ses_a." + otherContext},
 		{"its own id under any context", alone, "heartbeat.session.ses_a.*"},
+		{"a verb that a program has not", program, "delete.session.ses_a." + contextID},
+		{"another program", program, "heartbeat.session.ses_b." + contextID},
 		{"a session of the old path", "Session(ses_a)", "heartbeat.session.ses_a." + contextID},
 		{"the additions to a session of the old path", "RoleSession(ses_a, " + contextID + ")", "heartbeat.session.ses_a." + contextID},
 	} {
@@ -397,7 +397,7 @@ func TestNoClientsGrantPublishesACatchupSession(t *testing.T) {
 			} {
 				require.Equal(t, row.want, catchupPublishers(l, row.later, grant, row.identities), row.name)
 			}
-			require.Equal(t, own, catchupPublishers(l, nil, grantTable(t), nil), "a step that does not place the native session")
+			require.ElementsMatch(t, own, catchupPublishers(l, nil, grantTable(t), nil), "a step that places neither")
 		})
 	}
 }

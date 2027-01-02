@@ -607,6 +607,50 @@ func TestAFreshSessionOfAWorkerHoldingOnlyANewsTaskRestartsItsPhase(t *testing.T
 	}
 }
 
+func TestAFreshSessionOfAWorkerHoldingOnlyTheWordOfItsWaitRestartsItsPhase(t *testing.T) {
+	t.Parallel()
+	for _, stopped := range []bool{false, true} {
+		for _, door := range freshSessionDoors() {
+			t.Run(fmt.Sprintf("%s, stopped %t", door.name, stopped), func(t *testing.T) {
+				t.Parallel()
+				facts := &phaseRestarter{}
+				h := freshSessionHarness(t, facts)
+				token := readyImplementer(t, h)
+				slotOf(t, h, "LEGION-209")
+				m, _ := h.supervisor.Machine(token)
+				if err := m.Handle(h.ctx, supervise.RequestDeliver{Claim: token, ID: "outbox:91", Task: "The issue you waited for is done.",
+					Phase: phase.Implementing, Generation: h.stored(token).Generation, WaitID: "wait-1"}); err != nil {
+					t.Fatalf("queue the word of the wait: %v", err)
+				}
+				if stopped {
+					if err := m.Handle(h.ctx, supervise.RequestStop{Claim: token, By: supervise.AskedByOperator}); err != nil {
+						t.Fatalf("stop the worker: %v", err)
+					}
+				}
+				if held := h.stored(token).Pending; held == nil || held.WaitID != "wait-1" {
+					t.Fatalf("the worker holds %+v, want the word of its wait alone", held)
+				}
+
+				recorder := door.ask(t, h, "LEGION-209", claim.RoleImplementer, nil)
+
+				if recorder.Code != http.StatusOK && recorder.Code != http.StatusAccepted {
+					t.Fatalf("the fresh session = %d, want 200 or 202; body %s", recorder.Code, recorder.Body)
+				}
+				if note := freshSessionNote(t, recorder); note != "" {
+					t.Errorf("the answer says %q, want nothing: the phase was restarted", note)
+				}
+				applied := facts.recorded()
+				if len(applied) != 1 {
+					t.Fatalf("the fresh session applied %#v, want the phase's restart alone: the word of a wait that the old session declared is no task of the new one", applied)
+				}
+				if fact, ok := applied[0].(intake.RestartPhase); !ok || fact.Issue != "LEGION-209" || fact.Role != claim.RoleImplementer {
+					t.Errorf("the fresh session applied %#v, want RestartPhase{LEGION-209, implementer}", applied[0])
+				}
+			})
+		}
+	}
+}
+
 func TestAFreshSessionOfATesterHoldingALooksTaskOfAnIssueThatRunsAgainRestartsItsPhase(t *testing.T) {
 	t.Parallel()
 	opened := time.Date(2026, 11, 27, 9, 0, 0, 0, time.UTC)

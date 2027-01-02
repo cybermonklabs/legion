@@ -1,0 +1,35 @@
+{
+  "id": "20270102031000-dispatch-row-security-split",
+  "kind": "file_split",
+  "sources": ["packages/envoy/internal/dispatch/store/row_security_classes.go"],
+  "destinations": [
+    "packages/envoy/internal/dispatch/store/row_security_edges.go",
+    "packages/envoy/internal/dispatch/store/row_security_table.go"
+  ],
+  "splitter": [
+    "go",
+    "run",
+    "split.go",
+    "common.go",
+    "-local",
+    "github.com/sjawhar/envoy",
+    "table",
+    "packages/envoy/internal/dispatch/store/row_security_classes.go"
+  ],
+  "joiner": [
+    "go",
+    "run",
+    "join.go",
+    "common.go",
+    "-local",
+    "github.com/sjawhar/envoy",
+    "table",
+    "packages/envoy/internal/dispatch/store/row_security_classes.go"
+  ],
+  "reads": ["packages/envoy/internal/dispatch/store/row_security_classes.go"],
+  "writes": [
+    "packages/envoy/internal/dispatch/store/row_security_classes.go",
+    "packages/envoy/internal/dispatch/store/row_security_edges.go",
+    "packages/envoy/internal/dispatch/store/row_security_table.go"
+  ]
+}

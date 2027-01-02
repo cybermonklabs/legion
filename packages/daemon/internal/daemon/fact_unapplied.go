@@ -27,6 +27,7 @@ const (
 	heldBackLine          = "legion daemon held back a claim's fact behind an earlier one it left unapplied"
 	storeRefusedLine      = "legion daemon could not apply a claim's fact: the store refused it, and the daemon stops"
 	attemptFailedLine     = "legion daemon's attempt to apply a claim's fact failed"
+	custodyUnreadLine     = "legion daemon could not read a claim's task custody"
 )
 
 const attemptWarnings = 3

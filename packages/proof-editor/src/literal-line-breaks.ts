@@ -117,8 +117,9 @@ function htmlHandler(node: Html, parent: Parent | undefined, state: State, info:
   if (startsLine(node, info) && !holdsWords(parent)) return written;
   const quoted = state.stack.includes("blockquote");
   const [first = "", ...later] = written.split("\n");
-  return later.reduce((above, line) => {
-    if (keepsLine(line, state)) return `${above}\n${line}`;
+  return later.reduce((above, line, index) => {
+    const followsBreak = index === 0 && first === "";
+    if (followsBreak || keepsLine(line, state)) return `${above}\n${line}`;
     const bare = line.replace(LEADING_BLANKS, "");
     const joins = bare === "" || bare.startsWith(quoted ? ":::" : ":");
     return above + (joins ? " " : `\n${PAST_ANY_BLOCK}`) + bare;

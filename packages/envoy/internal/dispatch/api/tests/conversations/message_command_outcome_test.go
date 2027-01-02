@@ -154,13 +154,13 @@ func TestCommandReplyOutcomeAppearsAtItsSettlementCut(t *testing.T) {
 		{before, "not_known", "not_known"},
 		{after, "ran", "not_sent"},
 	} {
-		items, err := sessionanswers.List(asof.WithCut(t.Context(), asof.CutAt(tc.at)), f.Db.Pool, *model.ServerViewer, "s1", before.Add(-time.Hour), true)
+		items, err := sessionanswers.List(asof.WithCut(t.Context(), asof.CutAt(tc.at)), f.Db.Pool, *model.ServerViewer, "s1", before.Add(-time.Hour), true, false)
 		if err != nil {
 			t.Fatalf("answers at %s: %v", tc.at, err)
 		}
 		apitest.RequireCommandAnswer(t, displaymodel.SessionAnswersWithTrees(items), deferred, tc.deferred)
 		apitest.RequireCommandAnswer(t, displaymodel.SessionAnswersWithTrees(items), stopped, tc.stopped)
-		legacy, err := sessionanswers.List(asof.WithCut(t.Context(), asof.CutAt(tc.at)), f.Db.Pool, *model.ServerViewer, "s1", before.Add(-time.Hour), false)
+		legacy, err := sessionanswers.List(asof.WithCut(t.Context(), asof.CutAt(tc.at)), f.Db.Pool, *model.ServerViewer, "s1", before.Add(-time.Hour), false, false)
 		if err != nil {
 			t.Fatalf("legacy answers at %s: %v", tc.at, err)
 		}
@@ -243,6 +243,8 @@ func TestCommandAnswersRequireCapabilityForFailedReceipts(t *testing.T) {
 // A person's command that the session took and never accepted is listed as a command with no
 // known outcome whoever asked for the attempt it took: another person's retry or a session's
 // bearer retry marks it too, though the accept route refuses to make either the session's turn.
+// The command is a post of s1's direct conversation, which a session retries only as s1, the
+// conversation's own session (retryCommentMention).
 func TestARetryOfAPersonsCommandByAnyoneElseIsListedAsACommand(t *testing.T) {
 	t.Parallel()
 	for _, version := range []int{1, 2} {
@@ -255,7 +257,7 @@ func TestARetryOfAPersonsCommandByAnyoneElseIsListedAsACommand(t *testing.T) {
 				code  string
 			}{
 				{"another person's retry", apitest.RetryDelivery, "bob", "ACCEPT_NOT_REQUESTED_BY_AUTHOR"},
-				{"a session's bearer retry", bearerRetryDelivery, "s-other", "ACCEPT_NOT_REQUESTED_BY_PERSON"},
+				{"a session's bearer retry", bearerRetryDelivery, "s1", "ACCEPT_NOT_REQUESTED_BY_PERSON"},
 			} {
 				message := f.Send("/cost", "steer", false)
 				retry := tc.retry(t, f.Handler, message.ID, "steer", tc.by)

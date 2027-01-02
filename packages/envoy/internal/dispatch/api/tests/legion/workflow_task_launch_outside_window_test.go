@@ -10,11 +10,13 @@ import (
 	"testing"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
 // A joined component passes only against the base its work was reviewed on, its launch's review
@@ -73,17 +75,36 @@ func TestFirstTaskLaunchOutsideTheMergeWindowTakesGitHubsDefaultHeadAsItsReviewB
 			attempt := rig.Take(t, "work", team)
 			worker := rig.Worker(t, "session-"+strings.ReplaceAll(uuid.NewString(), "-", "")[:16])
 			binding := report.Binding{TeamRun: team, Session: worker.Token, BindingID: uuid.NewString(),
-				ReadinessRevision: rig.LaunchRevision(t, attempt), Repository: repo, Revision: apitest.TaskWorkflowHead}
+				ReadinessRevision: rig.LaunchRevision(t, attempt), Repository: repo, Revision: apitest.TaskWorkflowHead,
+				WorkerKey: &worker.Broker.Jkt}
 			confirmation := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm the first launch",
 				rig.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1", rig.Daemon, binding), http.StatusOK))
 			if confirmation.ReviewBase != tc.wantBase || reads.Load() != tc.wantReads {
 				t.Fatalf("the first launch has review base %q after %d reads of main, want %q after %d",
 					confirmation.ReviewBase, reads.Load(), tc.wantBase, tc.wantReads)
 			}
-			var stored string
-			if err := rig.Database.Pool.QueryRow(t.Context(), `select coalesce(review_base, '') from workflow_run_launches
-				where issue_key = $1 and run_id = $2 and launch = 1`, rig.Issue.Key, attempt).Scan(&stored); err != nil || stored != tc.wantBase {
-				t.Fatalf("the stored launch has review base %q, err=%v, want %q", stored, err, tc.wantBase)
+			var storedBase, storedKey string
+			if err := rig.Database.Pool.QueryRow(t.Context(), `select coalesce(review_base, ''), coalesce(worker_key_thumbprint, '') from workflow_run_launches
+				where issue_key = $1 and run_id = $2 and launch = 1`, rig.Issue.Key, attempt).Scan(&storedBase, &storedKey); err != nil ||
+				storedBase != tc.wantBase || storedKey != worker.Broker.Jkt {
+				t.Fatalf("the stored launch has review base %q and worker key %q, err=%v, want %q and %q", storedBase, storedKey, err, tc.wantBase, worker.Broker.Jkt)
+			}
+			var launch workflowstore.RunLaunch
+			var workflow *workflowstore.TaskWorkflow
+			if err := pgx.BeginFunc(t.Context(), rig.Database.Pool, func(tx pgx.Tx) (err error) {
+				if launch, err = workflowstore.ReadTaskLaunch(t.Context(), tx, rig.Issue.Key, attempt, 1); err != nil {
+					return err
+				}
+				workflow, err = workflowstore.ReadTaskWorkflow(t.Context(), tx, rig.Issue.Key)
+				return err
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if launch.WorkerKey == nil {
+				t.Fatal("the launch reads back with no worker key")
+			}
+			if base := workflow.Attempt(attempt).LatestLaunch().ReviewBase; base != tc.wantBase || *launch.WorkerKey != worker.Broker.Jkt {
+				t.Fatalf("the launch reads back with review base %q and worker key %q, want %q and %q", base, *launch.WorkerKey, tc.wantBase, worker.Broker.Jkt)
 			}
 			replay := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "replay the first launch",
 				rig.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1", rig.Daemon, binding), http.StatusOK))

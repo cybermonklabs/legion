@@ -112,6 +112,7 @@ func TestSchemaKeepsEveryNameItServes(t *testing.T) {
 		"envoy-infra:aws:Dispatch",
 		"envoy-infra:aws:EventStore",
 		"envoy-infra:aws:NatsService",
+		"envoy-infra:aws:RoleService",
 		"envoy-infra:aws:SecretsBroker",
 		"envoy-infra:aws:WebhookIntake",
 		"envoy-infra:aws:WebhookListener",
@@ -278,7 +279,9 @@ func TestSchemaServesTheClusteredNatsHubComponent(t *testing.T) {
 	for _, input := range []string{"natsReplicas", "streamMaxBytes", "maxFileStoreGb", "diskSizeGb", "loginLevel"} {
 		require.Equal(t, "integer", hub.InputProperties[input].Type, input)
 	}
-	require.Equal(t, "boolean", hub.InputProperties["streamsOperatorMade"].Type)
+	for _, input := range []string{"streamsOperatorMade", "loginJudge"} {
+		require.Equal(t, "boolean", hub.InputProperties[input].Type, input)
+	}
 	require.Equal(t, "string", hub.InputProperties["notificationsRetention"].Type)
 	require.True(t, hub.InputProperties["notificationsRetention"].Plain)
 	staticPublishDeny := hub.InputProperties["staticPublishDeny"]

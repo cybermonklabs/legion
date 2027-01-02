@@ -13,8 +13,8 @@ import { renderHook } from "@testing-library/react";
 import { createElement, type ReactNode } from "react";
 
 import { SEND_DEADLINE_MS } from "../features/writes/keyed-write";
-import { askRefusals } from "./ask-refusals";
 import { ApiError, createApiClient, isRetryableQueryError } from "./client";
+import { keepItemRefusals } from "./item-refusals";
 import { askThreadQuery } from "./queries";
 import {
   APP_QUERY_DEFAULTS,
@@ -78,19 +78,19 @@ test("the app's client remembers from its first read that a question was refused
       .fetchQuery({ ...askThreadQuery("ask-1"), queryFn, retry: 2 })
       .catch((error: unknown) => error);
   expect(await read(() => Promise.reject(answers.shift()))).toMatchObject({ status: 500 });
-  expect(askRefusals(client).has("ask-1")).toBe(true);
+  expect(keepItemRefusals(client).askRefused("ask-1")).toBe(true);
   expect(
     await read(() => Promise.reject(new ApiError(500, { error: "still failing" })))
   ).toMatchObject({ status: 500 });
-  expect(askRefusals(client).has("ask-1")).toBe(true);
+  expect(keepItemRefusals(client).askRefused("ask-1")).toBe(true);
   client.setQueryData(askThreadQuery("ask-1").queryKey, { ask: { id: "ask-1" } } as never);
-  expect(askRefusals(client).has("ask-1")).toBe(true);
+  expect(keepItemRefusals(client).askRefused("ask-1")).toBe(true);
   await client.fetchQuery({
     ...askThreadQuery("ask-1"),
     queryFn: async () => ({ ask: { id: "ask-1" } }) as never,
     staleTime: 0,
   });
-  expect(askRefusals(client).has("ask-1")).toBe(false);
+  expect(keepItemRefusals(client).askRefused("ask-1")).toBe(false);
   client.clear();
 });
 
@@ -1368,6 +1368,7 @@ function pagedRead(client: DispatchQueryClient) {
   return {
     failed: () => failedRead(client, queryKey),
     pages: () => client.getQueryData<{ pages: number[] }>(queryKey)?.pages,
+    stale: () => client.getQueryState(queryKey)?.isInvalidated,
     read: async (what: "next page" | "whole list", failsWith?: Error) => {
       failure = failsWith;
       await (what === "next page" ? list.fetchNextPage() : list.refetch());
@@ -1386,10 +1387,13 @@ test("the next page of a list, loaded or not, leaves the failure of the list's l
   await list.read("next page");
   expect(list.pages()).toEqual([0, 1]);
   expect(list.failed()).toEqual({ error: refresh, gone: false, nextPage: false });
+  expect(list.stale(), "the page made the list read as fresh").toBe(true);
   await list.read("next page", new Error("the page failed"));
   expect(list.failed()).toEqual({ error: refresh, gone: false, nextPage: false });
   await list.read("whole list");
   expect(list.failed()).toBeUndefined();
+  await list.read("next page");
+  expect(list.stale()).toBe(false);
 });
 
 test("the failure of a next page ends with that page, and gives way to the failure of a refresh", async () => {

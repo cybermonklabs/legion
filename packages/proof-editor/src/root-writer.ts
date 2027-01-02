@@ -1,11 +1,14 @@
-import { noteFootnoteReferences } from "./footnote-writer.js";
+import { noteFootnoteReferences, noteFootnotesThatSpaceItems } from "./footnote-writer.js";
 import { hardBreakHandlers } from "./hard-break-before-html.js";
 
 type RootHandler = typeof hardBreakHandlers.root;
 
 function rootHandler(...args: Parameters<RootHandler>): string {
-  const [node, , state] = args;
+  const [node, parent, state, info] = args;
+  const { bulletLastUsed } = state;
   noteFootnoteReferences(node, state);
+  noteFootnotesThatSpaceItems(node, (part) => hardBreakHandlers.root(part, parent, state, info));
+  state.bulletLastUsed = bulletLastUsed;
   return hardBreakHandlers.root(...args);
 }
 

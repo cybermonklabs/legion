@@ -172,16 +172,12 @@ export const engineReader = applyParseRemarkPlugins(unified().use(remarkParse), 
   typedBlocks: { mode: "none" },
 });
 
-function engineKeepsLine(above: string, line: string): boolean {
+export function engineKeepsLine(above: string, line: string): boolean {
   const [paragraph, ...rest] = engineReader.parse(`|\n${above}\n${line}`).children;
   return rest.length === 0 && paragraph?.type === "paragraph" && paragraph.position?.end.line === 3;
 }
 
-export function changesParagraph(
-  line: string,
-  above: string | undefined,
-  quoted: boolean
-): boolean {
+function changesParagraph(line: string, above: string | undefined, quoted: boolean): boolean {
   return (
     opensGoldmarkOnlyBlock(line, true) ||
     (quoted && goReadsAsDirective(line)) ||
