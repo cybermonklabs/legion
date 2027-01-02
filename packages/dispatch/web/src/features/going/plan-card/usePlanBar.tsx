@@ -30,6 +30,7 @@ import type { RunLevel } from "../run-states";
 import {
   type EndAction,
   errorWords,
+  PLAN_MOVED_NEXT,
   PLAN_MOVED_WORDS,
   reasonCode,
   signInEnded,
@@ -392,7 +393,11 @@ function statusOf(
     case "working":
       return "Working";
     case "review":
-      return [moved ? PLAN_MOVED_WORDS : "", `Plan: ${planCount(plan?.rows ?? [])}`, notKept]
+      return [
+        moved ? `${PLAN_MOVED_WORDS}. ${PLAN_MOVED_NEXT}` : "",
+        `Plan: ${planCount(plan?.rows ?? [])}`,
+        notKept,
+      ]
         .filter(Boolean)
         .join(". ");
     case "landing":
