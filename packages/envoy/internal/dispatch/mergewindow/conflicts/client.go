@@ -127,6 +127,9 @@ func (c *Client) post(ctx context.Context, path string, request workerRequest, r
 
 func (c *Client) Conflicts(ctx context.Context, req Request) (Response, error) {
 	var res Response
+	if count := len(req.Questions); count > 0 && count <= maxQuestions {
+		res.Answers = make([]Answer, 0, count)
+	}
 	if err := c.post(ctx, "/v1/conflicts", req, &res); err != nil {
 		return Response{}, err
 	}
