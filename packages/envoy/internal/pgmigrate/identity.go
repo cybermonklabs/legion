@@ -665,10 +665,8 @@ func CheckRecorded(migrations []Migration, recorded []Recorded) *VersionCheck {
 	for _, row := range recorded {
 		versions[row.Version] = true
 	}
-	for _, migration := range migrations {
-		if !versions[migration.Version] {
-			check.Pending = append(check.Pending, migration.Name)
-		}
+	for _, migration := range Unrecorded(migrations, versions) {
+		check.Pending = append(check.Pending, migration.Name)
 	}
 	check.Missing = MissingCovers(migrations, versions)
 	return check

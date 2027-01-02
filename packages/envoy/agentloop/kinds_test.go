@@ -297,6 +297,40 @@ func TestEffortThinkingOffDisablesThinkingAndSendsNoEffort(t *testing.T) {
 	})
 }
 
+func TestEffortUnsetSendsNeitherEffortNorThinking(t *testing.T) {
+	t.Parallel()
+	const answer = "The note says plum."
+	anthropic := anthropicStream("end_turn", anthropicUsage{Input: 2, Output: 3}, anthropicText(answer))
+	for _, c := range []struct {
+		kind  Kind
+		reply reply
+	}{
+		{AnthropicMessages, anthropic},
+		{AzureAnthropic, anthropic},
+		{OpenAIChat, chatStream("stop", chatUsage{Prompt: 2, Completion: 3}, answer)},
+	} {
+		t.Run(string(c.kind), func(t *testing.T) {
+			t.Parallel()
+			s := newStandIn(t, c.reply)
+			f := newFixture(t, s, c.kind, 1)
+			f.req.Model.Effort = EffortUnset
+			if result, err := Run(context.Background(), f.req); err != nil || result.Fault != "" {
+				t.Fatalf("result %+v, %v", result, err)
+			}
+			got := s.requests()
+			if len(got) != 1 {
+				t.Fatalf("%d model calls, want 1", len(got))
+			}
+			body := got[0].decoded(t)
+			for _, field := range []string{"thinking", "output_config", "reasoning_effort"} {
+				if value, sent := body[field]; sent {
+					t.Errorf("the call's %s is %v, want no such field", field, value)
+				}
+			}
+		})
+	}
+}
+
 func TestOpenAIChatSendsTheFinalSchemaAsAJSONSchemaResponseFormat(t *testing.T) {
 	t.Parallel()
 	s := newStandIn(t, chatStream("stop", chatUsage{Prompt: 2, Completion: 3}, finalAnswer))

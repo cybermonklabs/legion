@@ -5,7 +5,15 @@ import { nextFrames } from "./frames";
 import { sql } from "./psql";
 import { resetDatabase } from "./reset";
 import { sqlLiteral } from "./seed";
-import { type Browser, devices, expect, type Page, type Response, test } from "./test";
+import {
+  type Browser,
+  devices,
+  expect,
+  type Locator,
+  type Page,
+  type Response,
+  test,
+} from "./test";
 import { expectQueriesSettled, watchApiRequests } from "./traffic";
 import { asUser } from "./users";
 
@@ -162,9 +170,9 @@ function drawnRows(page: Page): Promise<string[]> {
 }
 
 async function hasMoreToShow(page: Page): Promise<boolean> {
-  const button = list(page).locator("[data-issue-threads-more]");
-  await expect(button.filter({ hasText: /^Loading/u })).toHaveCount(0);
-  return (await button.count()) > 0;
+  const button = "[data-issue-threads-more]";
+  await expect(list(page).locator(`${button}[aria-busy="true"]`)).toHaveCount(0);
+  return (await list(page).locator(button).count()) > 0;
 }
 
 async function watchHeldFrames(page: Page): Promise<void> {
@@ -221,11 +229,8 @@ function fromEnds(page: Page): Promise<{ readonly end: number; readonly top: num
   });
 }
 
-function oldestTop(page: Page): Promise<number> {
-  return list(page)
-    .locator("[data-inbox-row]")
-    .last()
-    .evaluate((row) => row.getBoundingClientRect().top);
+function topOf(row: Locator): Promise<number> {
+  return row.evaluate((drawn) => drawn.getBoundingClientRect().top);
 }
 
 async function longTasks(page: Page, from: number) {
@@ -285,18 +290,16 @@ async function threadsHoldTheLargestIssue(
       const drawn = await list(page).locator("[data-inbox-row]").count();
       await more.scrollIntoViewIfNeeded();
       await nextFrames(page);
-      const before = await oldestTop(page);
       const oldest = list(page)
         .locator("[data-inbox-row]")
         .nth(drawn - 1);
+      const before = await topOf(oldest);
       clicks.push(Math.round((await page.evaluate(() => performance.now())) - pressedAt));
       await more.click();
       await expect
         .poll(() => list(page).locator("[data-inbox-row]").count(), { timeout: 30_000 })
         .toBeGreaterThan(drawn);
-      moved.push(
-        Math.abs((await oldest.evaluate((row) => row.getBoundingClientRect().top)) - before)
-      );
+      moved.push(Math.abs((await topOf(oldest)) - before));
     }
     await list(page).focus();
     await page.keyboard.press("End");

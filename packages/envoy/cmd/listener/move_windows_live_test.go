@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	natsgo "github.com/nats-io/nats.go"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/listenertest"
@@ -147,7 +146,7 @@ authorization {
 	}
 
 	a.Control.AwaitReached(t, 0, health)
-	if err := publisher.JS().DeleteConsumer(bus.Stream, bus.ListenerDurable(machine), natsgo.Context(testwait.Context(t))); err != nil {
+	if err := deleteStoredConsumer(t, publisher.Conn, bus.ListenerDurable(machine)); err != nil {
 		t.Fatalf("delete A's machine durable: %v", err)
 	}
 	bStart := b.Control.Arm(t, barrierRelayAfterRestartBeforePull, listenertest.Selector{SessionID: sessionID})

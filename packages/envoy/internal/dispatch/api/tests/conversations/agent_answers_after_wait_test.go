@@ -197,8 +197,12 @@ func TestAfterAnAgentsAnswerTheChecksOfTheCallerAreRepeated(t *testing.T) {
 			for index, asked := range requests {
 				next := httptest.NewRecorder()
 				rig.Handler.ServeHTTP(next, asked.of(t, openAgent, bob))
-				if code, _ := testserver.RefusalOf(t, next); code != "RESTRICTED_MEMBER" {
-					t.Fatalf("UNKNOWN: after the change %s answers %d %s, want RESTRICTED_MEMBER", asked.what, next.Code, next.Body)
+				want := "RESTRICTED_MEMBER"
+				if asked.method == http.MethodGet {
+					want = "AGENT_HISTORY_NO_ANSWER"
+				}
+				if code, _ := testserver.RefusalOf(t, next); code != want {
+					t.Fatalf("UNKNOWN: after the change %s answers %d %s, want %s", asked.what, next.Code, next.Body, want)
 				}
 				for _, difference := range apitest.AnswerDifferences(withoutTheKeyNamedBack(answers[index]), next, strings.NewReplacer()) {
 					t.Errorf("%s, after the wait and by the next request: %s", asked.what, difference)
