@@ -167,7 +167,12 @@ func (d Delivery) HasBranchStart(claimRole claim.Role) bool {
 	return d.Phase != "" && d.StartAt.Set() && RolePreparesNextChange(role, d.StartAt.ImplementationRole)
 }
 
+// assignsGitHubRole reports whether the delivery gives its worker a Cipher GitHub role step. A delivery whose
+// role's type names no lease (NoGitHubRoleStep) gives none, and the worker keeps its owner route.
 func (d Delivery) assignsGitHubRole() bool {
+	if d.GitHubLeaseRole == NoGitHubRoleStep {
+		return false
+	}
 	return d.GitHubLeaseRole != "" || d.TaskLaunch != nil || !d.NewsOnly && !d.RetroWake()
 }
 func (s StartAt) Set() bool { return s.Bookmark != "" }

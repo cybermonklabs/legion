@@ -3,6 +3,7 @@ package daemon
 import (
 	"cmp"
 	"context"
+	"errors"
 	"fmt"
 
 	"github.com/jackc/pgx/v5"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 type planRoleReader func(ctx context.Context, issue string, role claim.Role) (record.PlanRole, bool, error)
@@ -170,6 +172,24 @@ func roleApps(read planRoleReader) appauth.RoleApps {
 		}
 		return appauth.Planned{Defines: found, Type: defined.Type}, nil
 	}}
+}
+
+// gitHubLeaseRole is the Cipher GitHub lease role that the supervisor takes for a role from lease and err,
+// the answer of appauth.LeaseRoleFor. A role whose type names no lease (appauth.ErrUnknownRoleType), such as
+// a type that a deployment defines, takes supervise.NoGitHubRoleStep: its worker gets no role step and keeps
+// the owner route, which gives it main's credential, the App key's App or the token_command's refusal.
+func gitHubLeaseRole(lease string, err error) (string, error) {
+	if errors.Is(err, appauth.ErrUnknownRoleType) {
+		return supervise.NoGitHubRoleStep, nil
+	}
+	return lease, err
+}
+
+// gitHubLeaseRoleOf is supervise.Deps.GitHubLeaseRole for apps (gitHubLeaseRole).
+func gitHubLeaseRoleOf(apps appauth.RoleApps) func(context.Context, string, claim.Role) (string, error) {
+	return func(ctx context.Context, issue string, role claim.Role) (string, error) {
+		return gitHubLeaseRole(apps.LeaseRole(ctx, issue, role))
+	}
 }
 
 func roleCommits(d stepplan.Deployment, read planRoleReader) stepplan.RoleCommits {

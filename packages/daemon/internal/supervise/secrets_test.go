@@ -351,6 +351,69 @@ func TestAStartsGitHubLeaseServesOnlyItsOwnProcessAndRole(t *testing.T) {
 	}
 }
 
+// noGitHubRoleStep fails t where the worker holds or attempts a Cipher GitHub role step, or where deps.GitHubLeaseRole
+// was asked other than asks times.
+func noGitHubRoleStep(t *testing.T, h *harness, broker *roleSessionTestBroker, peer *roleSessionTestPeer, asked, asks int, when string) {
+	t.Helper()
+	if role := h.claim().GitHubRole; role.HasStep() || broker.step != "" || peer.live != "" || len(peer.steps) != 0 || asked != asks {
+		t.Fatalf("%s: the claim's GitHub role %+v, Cipher step %q as %q, socket step %q after %d socket changes, %d asks of deps.GitHubLeaseRole; "+
+			"want no step, so that the worker keeps its owner route, after %d asks", when, role, broker.step, broker.role, peer.live, len(peer.steps), asked, asks)
+	}
+}
+
+// A role whose type names no Cipher lease role, such as a type that a deployment defines, takes no GitHub role
+// step (NoGitHubRoleStep), the lease that its start's read of the role gave. Its first unprompted turn, a message
+// and a task message all go to the worker with no step, so the worker keeps the owner route that main serves it,
+// and the machine reads the role for none of them.
+func TestARoleOfATypeThatNamesNoLeaseTakesNoGitHubRoleStep(t *testing.T) {
+	broker, peer := &roleSessionTestBroker{}, &roleSessionTestPeer{}
+	c := queuedClaim()
+	c.Token, c.Role = "legion-LEGION-209-curator", "curator"
+	asked := 0
+	h := githubRoleHarnessOf(t, c, NoGitHubRoleStep, broker, peer, func(context.Context, string, claim.Role) (string, error) {
+		asked++
+		return NoGitHubRoleStep, nil
+	})
+	h.must(StreamTurnStart{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
+	noGitHubRoleStep(t, h, broker, peer, asked, 0, "the first unprompted turn")
+	h.must(RequestDeliver{Claim: h.token, ID: "curate", Task: "Curate the corpus."})
+	h.wantPrompts(1)
+	if p := h.store.load(h.token).Pending; p == nil || p.ID != "curate" || p.GitHubLeaseRole != NoGitHubRoleStep {
+		t.Fatalf("the sent message is stored as %+v, want curate with the lease %q", p, NoGitHubRoleStep)
+	}
+	noGitHubRoleStep(t, h, broker, peer, asked, 0, "a message")
+	h.must(StreamTurnStart{Claim: h.token})
+	h.must(StreamTurnEnd{Claim: h.token})
+	h.must(RequestDeliver{Claim: h.token, ID: "curate-task", Role: c.Role, Task: "Curate the next corpus.", GitHubLeaseRole: NoGitHubRoleStep,
+		TaskLaunch:      &claim.TaskLaunch{Issue: c.Issue, Task: "curate", Attempt: "attempt-1", Launch: 1},
+		TaskLaunchProof: claim.TaskLaunchProof{TeamRun: "team-run-1", BindingID: "binding-1"}})
+	if sent := h.wantPrompts(2)[1]; sent.DeliveryID != "curate-task" {
+		t.Fatalf("the second prompt carries the delivery %q, want the task message curate-task", sent.DeliveryID)
+	}
+	h.must(StreamTurnStart{Claim: h.token})
+	noGitHubRoleStep(t, h, broker, peer, asked, 0, "a task message")
+}
+
+// A task message whose role's type names no lease takes no GitHub role step also on a worker of another role,
+// such as an implementer that runs an outside task: the worker keeps its owner route through the task's turn,
+// and the machine takes no step for the worker's own role in its place.
+func TestATaskThatNamesNoLeaseTakesNoStepForTheWorkersOwnRole(t *testing.T) {
+	broker, peer := &roleSessionTestBroker{}, &roleSessionTestPeer{}
+	asked := 0
+	h := githubRoleHarnessOf(t, queuedClaim(), "", broker, peer, func(_ context.Context, _ string, role claim.Role) (string, error) {
+		asked++
+		return string(role), nil
+	})
+	h.must(RequestDeliver{Claim: h.token, ID: "curate-task", Role: "curator", Task: "Curate the corpus.", GitHubLeaseRole: NoGitHubRoleStep,
+		TaskLaunch:      &claim.TaskLaunch{Issue: h.claim().Issue, Task: "curate", Attempt: "attempt-1", Launch: 1},
+		TaskLaunchProof: claim.TaskLaunchProof{TeamRun: "team-run-1", BindingID: "binding-1"}})
+	h.wantPrompts(1)
+	noGitHubRoleStep(t, h, broker, peer, asked, 0, "the task message")
+	h.must(StreamTurnStart{Claim: h.token})
+	noGitHubRoleStep(t, h, broker, peer, asked, 0, "the task's turn")
+}
+
 func TestGitHubRoleSurvivesAnUnpromptedTurnAndDaemonRestart(t *testing.T) {
 	broker, peer := &roleSessionTestBroker{}, &roleSessionTestPeer{}
 	h := githubRoleHarness(t, broker, peer)

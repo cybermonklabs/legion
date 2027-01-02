@@ -292,10 +292,11 @@ func (s specs) workerSpawnSpec(ctx context.Context, c supervise.Claim) (runtime.
 	spec.ServesAs = resolved.servesAs
 	if !claim.IsBuiltin(c.Role) {
 		// The lease role is main's answer for this role, from the read of the role just made, so the
-		// supervisor asks deps.GitHubLeaseRole no second read of it. A role that names no lease leaves it
-		// empty, and the start goes on as main's does.
+		// supervisor asks deps.GitHubLeaseRole no second read of it. A role whose type names no lease takes
+		// supervise.NoGitHubRoleStep (gitHubLeaseRole), so its session takes no role step; a role that is
+		// none of Legion's and no plan's leaves it empty, and the start goes on as main's does.
 		planned := appauth.Planned{Defines: resolved.source == stepplan.SourcePlan, Type: resolved.def.Type}
-		if lease, err := appauth.LeaseRoleFor(c.Role, planned); err == nil {
+		if lease, err := gitHubLeaseRole(appauth.LeaseRoleFor(c.Role, planned)); err == nil {
 			spec.GitHubLeaseRole = lease
 		}
 	}

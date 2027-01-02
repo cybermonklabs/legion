@@ -88,19 +88,26 @@ const gitHubRoleAdopted = "gitHub role adopted after a pass with none"
 
 // The GitHub role of a task takes the type of its role from a read that the start makes without Cipher
 // routing, where one holds it, so only a role that none holds asks deps.GitHubLeaseRole, which may read the
-// repository's role file. An owner's task keeps the architect's lease, which main serves its session with.
+// repository's role file. An owner's task keeps the architect's lease, which main serves its session with. A
+// role of a type that names no lease, such as a type that the deployment defines, takes
+// supervise.NoGitHubRoleStep, so its message takes no role step and its worker keeps its owner route.
 func TestATaskGitHubRoleTakesTheRoleTypeTheStartAlreadyHolds(t *testing.T) {
 	t.Parallel()
 	const read = "the lease of a read"
 	var asked atomic.Int32
-	deps := supervise.Deps{GitHubLeaseRole: func(context.Context, string, claim.Role) (string, error) {
+	var readsUnknown atomic.Bool
+	deps := supervise.Deps{GitHubLeaseRole: func(_ context.Context, _ string, role claim.Role) (string, error) {
 		asked.Add(1)
+		if readsUnknown.Load() {
+			return "", fmt.Errorf("the role %s has the type \"curation\", and %w", role, appauth.ErrUnknownRoleType)
+		}
 		return read, nil
 	}}
 	w := &workflowRuntime{outbox: &outbox{supervisor: &supervisor{deps: deps}}}
 	snapshot := dispatch.WorkflowSnapshot{Issue: "LEGION-212"}
 	implementation, testingType, review := string(stepplan.TypeImplementation), string(stepplan.TypeTesting), string(stepplan.TypeReview)
 	started := supervise.Claim{SessionRun: supervise.SessionRun{Role: "fuzzer", RoleType: implementation}}
+	curated := supervise.Claim{SessionRun: supervise.SessionRun{Role: "fuzzer", RoleType: "curation"}}
 	otherRole := supervise.Claim{SessionRun: supervise.SessionRun{Role: "prober", RoleType: implementation}}
 	architect := supervise.Claim{SessionRun: supervise.SessionRun{Role: claim.RoleArchitect}}
 	servedTesting := claimRole{def: stepplan.RoleDef{Type: stepplan.TypeTesting}}
@@ -121,6 +128,7 @@ func TestATaskGitHubRoleTakesTheRoleTypeTheStartAlreadyHolds(t *testing.T) {
 		launch        store.SavedTaskLaunch
 		teamRun       string
 		outside, live bool
+		readsUnknown  bool
 		lease         string
 		reads         int32
 	}{
@@ -142,8 +150,13 @@ func TestATaskGitHubRoleTakesTheRoleTypeTheStartAlreadyHolds(t *testing.T) {
 		{name: "an owner's task whose type Dispatch holds", worker: claim.RoleArchitect, attemptType: implementation, session: architect, live: true, lease: "architect"},
 		{name: "an owner's task with an inline implementation prompt", worker: claim.RoleArchitect, inlineType: implementation, session: architect, live: true, lease: "architect"},
 		{name: "an owner's task whose role is Legion's implementer", worker: claim.RoleArchitect, task: claim.RoleImplementer, session: architect, live: true, lease: "architect"},
+		{name: "an inline role of a type that the deployment defines", inlineType: "curation", lease: supervise.NoGitHubRoleStep},
+		{name: "a type that the deployment defines, which Dispatch holds", attemptType: "curation", lease: supervise.NoGitHubRoleStep},
+		{name: "the deployment's type that the live session's start recorded", session: curated, live: true, lease: supervise.NoGitHubRoleStep},
+		{name: "a read that gives a type that names no lease", session: started, readsUnknown: true, lease: supervise.NoGitHubRoleStep, reads: 1},
 	} {
 		asked.Store(0)
+		readsUnknown.Store(c.readsUnknown)
 		definition := dispatch.WorkflowTask{ID: "fuzz", Role: "fuzzer", Attests: c.attests}
 		if c.inlineType != "" {
 			definition.Type, definition.RolePrompt = c.inlineType, new("Fuzz the parser.")

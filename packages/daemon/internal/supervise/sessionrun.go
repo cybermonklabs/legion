@@ -42,9 +42,9 @@ type SessionRun struct {
 	TurnFinishedAt time.Time  `json:"turnFinishedAt,omitzero"`
 
 	// GitHubLeaseRole is runtime.SpawnSpec.GitHubLeaseRole of the last start: the Cipher GitHub lease role of
-	// Role that the start's read of the role gave (resolveGitHubLeaseRole). GitHubLeaseGeneration is the
-	// claim generation of that start, so a process adopted from a later start that left no record does not
-	// take an earlier start's lease.
+	// Role that the start's read of the role gave, or NoGitHubRoleStep (resolveGitHubLeaseRole).
+	// GitHubLeaseGeneration is the claim generation of that start, so a process adopted from a later start
+	// that left no record does not take an earlier start's lease.
 	GitHubLeaseRole       string `json:"githubLeaseRole,omitempty"`
 	GitHubLeaseGeneration uint64 `json:"githubLeaseGeneration,omitempty"`
 

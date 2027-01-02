@@ -844,8 +844,9 @@ type SpawnSpec struct {
 	AgentProgram string
 
 	// GitHubLeaseRole is the Cipher GitHub lease role of Role that this start's own read of the role gave, for
-	// a role of a plan or a repository that names one. The supervisor keeps it with the session, so the
-	// session's first GitHub role needs no second read of the role. No runtime reads it.
+	// a role of a plan or a repository: the lease its type names, or supervise.NoGitHubRoleStep for a type that
+	// names none. The supervisor keeps it with the session, so the session's first GitHub role needs no second
+	// read of the role. No runtime reads it.
 	GitHubLeaseRole string
 
 	CodexFreshGeneration uint64

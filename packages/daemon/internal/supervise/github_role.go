@@ -56,20 +56,17 @@ func githubCipherUnreachable(err error) bool {
 	return errors.Is(err, runtime.ErrGitHubCipherUnreachable)
 }
 
+// NoGitHubRoleStep is the lease of a role whose type names no Cipher lease role, such as a type that a
+// deployment defines. A delivery or a start that holds it takes no Cipher GitHub role step: the worker keeps
+// the owner route that main serves it, whose App and token are main's for the App key and for the
+// token_command alike. No role name can hold its parentheses or its space.
+const NoGitHubRoleStep = "(owner route)"
+
 func (m *Machine) startGitHubDelivery(ctx context.Context, conn runtime.Conn, d *Delivery) error {
 	if !m.hasGitHubEnrollmentRoute() {
 		return nil
 	}
-	if !d.assignsGitHubRole() {
-		if err := m.discardGitHubDelivery(ctx); err != nil {
-			return err
-		}
-		if err := m.wantGitHubRole(ctx, nil); err != nil {
-			return err
-		}
-		return m.reconcileGitHubRole(ctx, conn, m.claim.GitHubRole, "")
-	}
-	if d.GitHubLeaseRole == "" {
+	if d.assignsGitHubRole() && d.GitHubLeaseRole == "" {
 		if d.TaskLaunch != nil {
 			return errors.New("the task's Cipher GitHub role is still pending")
 		}
@@ -83,6 +80,15 @@ func (m *Machine) startGitHubDelivery(ctx context.Context, conn runtime.Conn, d 
 			return err
 		}
 		*d = next
+	}
+	if !d.assignsGitHubRole() {
+		if err := m.discardGitHubDelivery(ctx); err != nil {
+			return err
+		}
+		if err := m.wantGitHubRole(ctx, d); err != nil {
+			return err
+		}
+		return m.reconcileGitHubRole(ctx, conn, m.claim.GitHubRole, "")
 	}
 	role := cmp.Or(d.Role, m.claim.Role)
 	current := m.claim.GitHubRole
@@ -108,6 +114,9 @@ func (m *Machine) startGitHubDelivery(ctx context.Context, conn runtime.Conn, d 
 }
 
 func (m *Machine) newGitHubRole(role claim.Role, lease string) (GitHubRole, error) {
+	if lease == NoGitHubRoleStep {
+		return GitHubRole{}, fmt.Errorf("the role %s takes no Cipher GitHub role step: its worker keeps its owner route", role)
+	}
 	loc := m.claim.Locator
 	if loc == nil || m.claim.Session == "" {
 		return GitHubRole{}, errors.New("the worker's session is still pending")
@@ -128,6 +137,9 @@ func (m *Machine) newGitHubRole(role claim.Role, lease string) (GitHubRole, erro
 }
 
 func (m *Machine) wantGitHubRole(ctx context.Context, d *Delivery) error {
+	if d != nil && d.GitHubLeaseRole == NoGitHubRoleStep {
+		return nil
+	}
 	current := m.claim.GitHubRole
 	role, lease := m.claim.Role, ""
 	if d != nil && d.assignsGitHubRole() {
@@ -145,6 +157,9 @@ func (m *Machine) wantGitHubRole(ctx context.Context, d *Delivery) error {
 			return err
 		}
 	}
+	if lease == NoGitHubRoleStep {
+		return nil
+	}
 	if current.Step != "" && current.holds(m.claim) && current.TaskRole == role && current.LeaseRole == lease {
 		return nil
 	}
@@ -157,12 +172,12 @@ func (m *Machine) wantGitHubRole(ctx context.Context, d *Delivery) error {
 	return nil
 }
 
-// resolveGitHubLeaseRole is the Cipher lease role of role. For the session's own role it is the lease that
-// the start of the live process resolved from its read of the role (SessionRun.GitHubLeaseRole, kept for
-// that start's generation), so that the first GitHub role of a session that no message started asks
-// deps.GitHubLeaseRole, which may read the repository's role file, nothing; main makes no read there. A
-// lease that an earlier start recorded asks deps.GitHubLeaseRole again, as a process that a start left
-// unrecorded and a daemon adopted has no lease of its own.
+// resolveGitHubLeaseRole is the Cipher lease role of role, or NoGitHubRoleStep for a role whose type names
+// none. For the session's own role it is the lease that the start of the live process resolved from its read
+// of the role (SessionRun.GitHubLeaseRole, kept for that start's generation), so that the first GitHub role of
+// a session that no message started asks deps.GitHubLeaseRole, which may read the repository's role file,
+// nothing; main makes no read there. A lease that an earlier start recorded asks deps.GitHubLeaseRole again,
+// as a process that a start left unrecorded and a daemon adopted has no lease of its own.
 func (m *Machine) resolveGitHubLeaseRole(ctx context.Context, role claim.Role) (string, error) {
 	if m.deps.GitHubLeaseRole == nil {
 		return "", errors.New("no daemon authority for the worker's Cipher GitHub role")

@@ -2,16 +2,28 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
 	"maps"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/legion/daemon/internal/appauth"
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/config"
+	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/ghconfig"
 	"github.com/sjawhar/legion/daemon/internal/ghrepo"
+	stepplan "github.com/sjawhar/legion/daemon/internal/plan"
+	"github.com/sjawhar/legion/daemon/internal/supervise"
 )
 
 type appOwnersSource struct {
@@ -244,5 +256,87 @@ func TestTheKeyProofReadsOneAppOnceAndRecordsItForBothRoles(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A role of a type that a deployment defines, such as curation, keeps main's owner route where
+// github_role_sessions is on, under an App key and under a token_command alike. The supervisor's lease for it,
+// from deps.GitHubLeaseRole and from a task's type, is supervise.NoGitHubRoleStep, so its messages take no Cipher
+// GitHub role step (supervise's TestARoleOfATypeThatNamesNoLeaseTakesNoGitHubRoleStep) and its worker keeps the
+// owner route. That route's credential is main's: the App key mints the review App for it, and the token_command
+// refuses it a token (appauth.ErrUnknownRoleType) with no run of the command and no request to GitHub.
+func TestARoleOfADeploymentsTypeKeepsMainsOwnerRouteUnderEitherCredential(t *testing.T) {
+	t.Parallel()
+	const curator, builder claim.Role = "curator", "builder"
+	types := map[claim.Role]stepplan.Type{curator: "curation", builder: stepplan.TypeImplementation}
+	var reads atomic.Int32
+	apps := appauth.RoleApps{Plan: func(_ context.Context, _ string, role claim.Role) (appauth.Planned, error) {
+		reads.Add(1)
+		return appauth.Planned{Defines: true, Type: types[role]}, nil
+	}}
+	runs := filepath.Join(t.TempDir(), "runs")
+	var requests atomic.Int32
+	github := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		http.NotFound(w, r)
+	}))
+	t.Cleanup(github.Close)
+	commanded := config.GitHubApp{AppID: "12345", TokenCommand: fmt.Sprintf(`echo run >>%q; printf '{"installations":{}}'`, runs)}
+	tokens := appauth.New(config.GitHubApps{Implement: commanded, Review: commanded, OneAppForBothRoles: true},
+		appauth.Options{BaseURL: github.URL, HTTPClient: github.Client(), Stderr: io.Discard})
+	t.Cleanup(tokens.Close)
+	// activity counts the runs of the token_command and the requests to GitHub.
+	activity := func() int {
+		data, err := os.ReadFile(runs)
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			t.Fatal(err)
+		}
+		return strings.Count(string(data), "run\n") + int(requests.Load())
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	repo := ghrepo.MustParse("acme/widgets")
+	served := func(ghrepo.Repository) bool { return true }
+	attempt := dispatch.WorkflowAttempt{RoleType: "curation", Definition: dispatch.WorkflowTask{ID: "curate", Role: string(curator)}}
+	for _, tc := range []struct {
+		name    string
+		source  appauth.Source
+		command bool
+	}{
+		{name: "an App key", source: bothApps("acme")},
+		{name: "a token_command", source: tokens, command: true},
+	} {
+		reads.Store(0)
+		deps := supervise.Deps{GitHubLeaseRole: gitHubLeaseRoleOf(apps)}
+		lease, err := deps.GitHubLeaseRole(ctx, "LEGION-1", curator)
+		if lease != supervise.NoGitHubRoleStep || err != nil || reads.Load() != 1 {
+			t.Errorf("%s: the supervisor's lease for the curator = %q, %v after %d reads of the role; want %q after one",
+				tc.name, lease, err, reads.Load(), supervise.NoGitHubRoleStep)
+		}
+		lease, err = selectedTaskGitHubRole(ctx, deps, dispatch.WorkflowSnapshot{Issue: "LEGION-1"}, attempt, curator, "")
+		if lease != supervise.NoGitHubRoleStep || err != nil || reads.Load() != 1 {
+			t.Errorf("%s: the lease of a curation task = %q, %v after %d reads of the role; want %q and no further read",
+				tc.name, lease, err, reads.Load(), supervise.NoGitHubRoleStep)
+		}
+		credential := appauth.GitHubCredential(tc.source, served, ghrepo.Renames{}, appauth.NewInstalled(), appauth.NewLeftOut(), apps, quietLogger())
+		bundle, err := credential(ctx, "LEGION-1", curator, repo)
+		if tc.command {
+			if !errors.Is(err, appauth.ErrUnknownRoleType) || len(bundle.Dirs) != 0 || activity() != 0 {
+				t.Errorf("%s: the curator's owner route = %v holding %q after %d runs and requests; want main's appauth.ErrUnknownRoleType, no directory and none",
+					tc.name, err, bundle.DirNames(), activity())
+			}
+			continue
+		}
+		token, tokenErr := ghconfig.TokenFromHosts([]byte(bundle.Dirs["acme"].Hosts))
+		if err != nil || bundle.Default != "acme" || tokenErr != nil || token != "ghs_review_acme" {
+			t.Errorf("%s: the curator's owner route = %v, default %q, token %q (%v); want main's review App for acme",
+				tc.name, err, bundle.Default, token, tokenErr)
+		}
+	}
+	// The control: the same token_command runs, or the Manager asks GitHub, for a role whose type names a lease,
+	// so a count of none above is no blind count.
+	credential := appauth.GitHubCredential(tokens, served, ghrepo.Renames{}, appauth.NewInstalled(), appauth.NewLeftOut(), apps, quietLogger())
+	if _, err := credential(ctx, "LEGION-1", builder, repo); activity() == 0 {
+		t.Errorf("the builder's owner route under the token_command ran the command and asked GitHub no time (%v): the count cannot see a run", err)
 	}
 }

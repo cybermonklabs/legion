@@ -868,16 +868,17 @@ func (w *workflowRuntime) runSelectedTask(ctx context.Context, client dispatch.T
 	return s.run(ctx)
 }
 
-// selectedTaskGitHubRole is the Cipher lease role of the task's role. A role with no type that needs no read
+// selectedTaskGitHubRole is the Cipher lease role of the task's role, or supervise.NoGitHubRoleStep for a
+// role whose type names none (gitHubLeaseRole). A role with no type that needs no read
 // (selectedTaskRoleType) asks deps.GitHubLeaseRole, whose read of a repository role file goes through the
 // same caches, kept for each branch head and commit, as the read of the role when the agent starts
 // (repositoryRoles).
 func selectedTaskGitHubRole(ctx context.Context, deps supervise.Deps, snapshot dispatch.WorkflowSnapshot, attempt dispatch.WorkflowAttempt,
 	role claim.Role, known string) (string, error) {
 	if roleType := selectedTaskRoleType(snapshot, attempt, known); roleType != "" || claim.IsBuiltin(role) {
-		return appauth.LeaseRoleFor(role, appauth.Planned{Defines: true, Type: stepplan.Type(roleType)})
+		return gitHubLeaseRole(appauth.LeaseRoleFor(role, appauth.Planned{Defines: true, Type: stepplan.Type(roleType)}))
 	}
-	return deps.GitHubLeaseRole(ctx, snapshot.Issue, role)
+	return gitHubLeaseRole(deps.GitHubLeaseRole(ctx, snapshot.Issue, role))
 }
 
 // selectedTaskRoleType is the type of the task's role that needs no read: the type of the task's inline
