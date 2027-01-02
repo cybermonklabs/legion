@@ -984,7 +984,6 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
         ) : null}
         <div
           className="pointer-events-none fixed inset-x-0 bottom-3 z-(--layer-floating-bar) flex flex-col items-center gap-2 px-4"
-          // The page's own bars stand over the page, not over the panel beside it.
           style={panelBeside ? { right: PANEL_DOCKED_WIDTH } : undefined}
         >
           <ErrorBoundary region="the command bar's page parts" resetKey={location.pathname}>
