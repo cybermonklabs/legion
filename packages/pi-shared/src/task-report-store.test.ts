@@ -392,7 +392,10 @@ test("a delayed refusal notice leaves a resend pending until its receipt arrives
   late.reject(new Error("lost response"));
   await settled("the last replay to release its caller", replayed);
   await until("the resent report to settle", () => session.rows("settled_reports") === 1);
-  expect(session.told).toEqual([expect.stringContaining("RUN_REPORT_CONFLICT: the run ended")]);
+  expect(session.told).toEqual([
+    expect.stringContaining("RUN_REPORT_CONFLICT: the run ended"),
+    expect.stringContaining("Dispatch took it"),
+  ]);
   expect(session.rows("pending_reports")).toBe(0);
   await session.replay();
   expect(session.sent).toHaveLength(12);

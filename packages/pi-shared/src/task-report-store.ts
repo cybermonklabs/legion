@@ -79,12 +79,27 @@ const REPORT_REPLACED = {
   error: "Another report replaced this one.",
 } as const;
 
-const REPORT_CONFLICT = {
-  ok: false,
-  conflict: true,
-  error:
-    "Dispatch holds a different report for this launch. This report was not taken. No further report is needed.",
-} as const;
+interface ReportConflict {
+  readonly ok: false;
+  readonly conflict: true;
+  readonly error: string;
+}
+
+const takeBack = (issue: string) =>
+  `A worker cannot take back a report that Dispatch took. If it is wrong, write to the architect of ${issue}.`;
+
+function reportConflict(
+  issue: string,
+  taken: string | undefined,
+  verdict: string | undefined
+): ReportConflict {
+  const held = "Dispatch holds a different report for this launch. This report was not taken.";
+  const error =
+    taken === undefined || taken === verdict
+      ? `${held} No further report is needed.`
+      : `${held} The report that Dispatch holds has verdict ${taken}, and that verdict stands. ${takeBack(issue)}`;
+  return { ok: false, conflict: true, error };
+}
 
 interface Unconfirmed {
   readonly commit: string | undefined;
@@ -106,7 +121,7 @@ type Sent =
   | { readonly receipt: WorkflowRunReportReceipt | undefined }
   | { readonly unconfirmed: Unconfirmed }
   | typeof REPORT_REPLACED
-  | typeof REPORT_CONFLICT;
+  | ReportConflict;
 
 export type TaskReportWaitPublisher = (notice: {
   readonly issue: string;
@@ -238,6 +253,20 @@ function refusedForOtherInput(store: Database, submission: string, callerInput: 
       )
       .get(submission, callerInput) !== null
   );
+}
+
+function takenVerdict(store: Database, identity: string, submission: string): string | undefined {
+  const taken = store
+    .query<{ submission: string }, [string, string]>(
+      "SELECT submission FROM settled_reports WHERE identity = ? AND submission <> ?"
+    )
+    .get(identity, submission);
+  if (taken === null) return undefined;
+  try {
+    return parseSavedReport(taken.submission).submission.verdict;
+  } catch {
+    return undefined;
+  }
 }
 
 function savedReportFor(
@@ -481,7 +510,7 @@ export class TaskReportStore {
           waitState.pullUnavailable = pullUnavailable;
         }
         if (differentReport) {
-          withStore(this.#file, (store) =>
+          const taken = withStore(this.#file, (store) =>
             store
               .transaction(() => {
                 if (request !== undefined) finishSend(store, request);
@@ -489,12 +518,14 @@ export class TaskReportStore {
                   identity,
                   saved,
                 ]);
+                return takenVerdict(store, identity, saved);
               })
               .immediate()
           );
           this.#notifyPendingChange();
-          if (!agentWaits) await tellAgent?.(REPORT_CONFLICT.error);
-          return REPORT_CONFLICT;
+          const conflict = reportConflict(issue, taken, submission.verdict);
+          if (!agentWaits) await tellAgent?.(conflict.error);
+          return conflict;
         }
         if (settled === 0 && !this.#isPending(report)) return REPORT_REPLACED;
         const refusal =
@@ -625,6 +656,20 @@ export class TaskReportStore {
         throw new Error("Dispatch did not return a receipt for this task report.");
       }
       if (settled === 0 || sentKey !== savedKey) this.#settle(report, { savedKey, sentKey });
+      if (caller === "replay" && sentKey !== savedKey && tellAgent !== undefined) {
+        const verdict =
+          submission.verdict === undefined ? "" : ` with verdict ${submission.verdict}`;
+        try {
+          await tellAgent(
+            `The plugin sent your saved task report${verdict} for ${issue}, run ${run}, again, and Dispatch took it. ` +
+              `Dispatch refused this report before, but now it stands. ${takeBack(issue)}`
+          );
+        } catch (error) {
+          console.warn(
+            `Could not tell the agent that Dispatch took its task report: ${messageFor(error)}`
+          );
+        }
+      }
       return { receipt };
     }
   }
