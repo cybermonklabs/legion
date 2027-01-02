@@ -34,6 +34,7 @@ go_library(
         "search_bounds.go",
         "search_builtin.go",
         "search_caller_candidates.go",
+        "search_condition_kinds.go",
         "search_condition_rows.go",
         "search_engine.go",
         "search_exact_key.go",

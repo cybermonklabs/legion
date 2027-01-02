@@ -14,7 +14,7 @@
       "type": "string"
     },
     "title": {
-      "description": "The newest title the session stamped on anything it wrote; empty where it stamped none.",
+      "description": "The newest title the session stamped on anything it wrote; empty where it stamped none, or where the caller may not see the session.",
       "type": "string"
     }
   },

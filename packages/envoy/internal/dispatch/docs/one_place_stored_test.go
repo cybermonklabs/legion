@@ -1056,7 +1056,6 @@ func TestASuggestionStoredInPiecesIsOnePlaceOnceNothingStandsBetweenThem(t *test
 
 func TestACommentStoredInPiecesKeepsEachOfThem(t *testing.T) {
 	t.Parallel()
-	service := newOnePlaceService(t)
 	bob := model.Actor{Kind: "user", ID: "bob"}
 	afterAnEdit := func(want onePlaceWant) onePlaceWant {
 		want.drawn = strings.Replace(want.drawn, "Tail.", "End.", 1)
@@ -1065,6 +1064,8 @@ func TestACommentStoredInPiecesKeepsEachOfThem(t *testing.T) {
 	kinds := append([]onePlaceKind{onePlaceReplace}, onePlaceEveryRow[:4]...)
 	for _, row := range onePlaceInPieces {
 		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			service := newOnePlaceService(t)
 			t.Run("a settlement, and one after a change of the first piece", func(t *testing.T) {
 				d := row.store(t, service, kinds...)
 				d.settle(t)
@@ -1112,6 +1113,7 @@ func TestACommentStoredInPiecesKeepsEachOfThem(t *testing.T) {
 		})
 	}
 	t.Run("the close of the issue", func(t *testing.T) {
+		t.Parallel()
 		service := newOnePlaceService(t)
 		stored := make([]*onePlaceDocument, len(onePlaceInPieces))
 		for index, row := range onePlaceInPieces {

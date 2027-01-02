@@ -222,7 +222,7 @@ func searchQueryTooComplex(err error) bool {
 }
 
 func (s *Server) searchAnswer(r *http.Request, origin searchorigin.Origin, parameters searchkit.SearchParameters) (displaymodel.SearchResponse, error) {
-	parameters.VectorArms = r.Header.Get(searchkit.MeaningVectorArmsHeader) == "on"
+	parameters.VectorArms = searchkit.MeaningVectorArmsAsked(r.Header)
 	parameters.RerankAsked = r.Header.Get(searchkit.RerankerHeader) == "on"
 	ctx := r.Context()
 	span := searchkit.Of(s.Server).SearchSpan(ctx)

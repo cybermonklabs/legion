@@ -3,6 +3,7 @@ import { decode, encode } from "@toon-format/toon";
 
 export interface InboundCard {
   readonly id?: string | undefined;
+  readonly postId?: string | undefined;
   readonly sessionId?: string | undefined;
   readonly from: string | undefined;
   readonly dispatch: boolean;
@@ -47,6 +48,15 @@ function senderSession(envoy: unknown, from: string): string | undefined {
   const isSource = ENVELOPE_SOURCES.some((source) => source === from);
   const wantsNoReply = fieldOf(envoy, "expects_reply") === false;
   return isSource && !wantsNoReply ? undefined : from.replace(/ \([\s\S]*\)$/, "");
+}
+
+function targetedPostId(dispatch: unknown): string | undefined {
+  if (fieldOf(dispatch, "attempt") === undefined) return undefined;
+  const id =
+    fieldOf(dispatch, "comment") ??
+    fieldOf(dispatch, "message") ??
+    fieldOf(fieldOf(dispatch, "payload"), "id");
+  return typeof id === "string" ? id : undefined;
 }
 
 export function readInboundCard(text: string): InboundCard | undefined {
@@ -99,12 +109,14 @@ export function readInboundCard(text: string): InboundCard | undefined {
   const actorId = fieldOf(actor, "id");
   const actorKind = fieldOf(actor, "kind");
   const sessionTitle = fieldOf(fieldOf(actor, "origin"), "session_title");
+  const postId = targetedPostId(dispatch);
   return {
     bodyNote: typeof bodyNote === "string" ? bodyNote : undefined,
     ...(typeof printedId === "string" && printedId !== "" && printedId !== "unknown"
       ? { id: printedId }
       : {}),
     dispatch: dispatch !== undefined,
+    ...(postId === undefined ? {} : { postId }),
     from: typeof from === "string" ? from : undefined,
     ...(sessionId === undefined ? {} : { sessionId }),
     note: typeof note === "string" ? note : undefined,
