@@ -72,6 +72,22 @@ func TestPageStatementOnCorpus(t *testing.T) {
 		t.Fatalf("analyze: %v", err)
 	}
 	logPageBenchCorpus(t, database)
+	logPageBenchDiag(t, database, "restored")
+	if os.Getenv("PAGE_BENCH_WARM") != "" {
+		if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
+			t.Fatalf("make the meaning vector partitions: %v", err)
+		}
+		if built, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{}); err != nil {
+			t.Fatalf("build the meaning vector graphs: %v", err)
+		} else {
+			t.Logf("DIAG warm built=%d graphs", len(built))
+		}
+		searchkit.NewMeaningVectorResidency().Prewarm(ctx, database, time.Minute)
+		if _, err := database.Pool.Exec(ctx, "analyze"); err != nil {
+			t.Fatalf("analyze: %v", err)
+		}
+		logPageBenchDiag(t, database, "warmed")
+	}
 
 	queries := append(corpusReadsQueries(t, database), corpusReadsQuery{class: "meaning-only", text: "zqxvbnmeaningword"})
 	searches, runs := pageBenchCount("PAGE_BENCH_SEARCHES", 7), pageBenchCount("PAGE_BENCH_RUNS", 20)
@@ -101,6 +117,28 @@ func TestPageStatementOnCorpus(t *testing.T) {
 			t.Logf("SEARCH form=%s class=%s status=%d route_median_ms=%.1f route_p95_ms=%.1f searches=%d results=%d total=%d reachable=%d degraded=%q hits=%s scores=%s",
 				form.name, query.class, answer.status, pageBenchPercentile(routes, 0.5), pageBenchPercentile(routes, 0.95), len(routes),
 				answer.results, answer.total, answer.reachable, answer.degraded, answer.hits, answer.scores)
+			logPageBenchRecord(t, database, form.name, query.class)
+			if answer.status != http.StatusOK && os.Getenv("PAGE_BENCH_PLANS") != "" {
+				slowest := -1
+				for index := range statements {
+					if slowest < 0 || statements[index].took > statements[slowest].took {
+						slowest = index
+					}
+				}
+				if slowest >= 0 && !planned["failed "+query.class] {
+					planned["failed "+query.class] = true
+					for _, line := range strings.Split(statements[slowest].sql, "\n") {
+						t.Logf("FAILSQL class=%s|%s", query.class, line)
+					}
+					plan, err := explainPageStatementWith(database, statements[slowest], "set local statement_timeout = '180s'")
+					if err != nil {
+						t.Logf("FAILPLAN class=%s error %v", query.class, err)
+					}
+					for _, line := range plan {
+						t.Logf("FAILPLAN class=%s|%s", query.class, line)
+					}
+				}
+			}
 			var page *pageBenchStatement
 			for index := range statements {
 				statement := &statements[index]
@@ -243,13 +281,17 @@ func replayPageStatement(database *store.Store, statement pageBenchStatement, pr
 }
 
 func explainPageStatement(database *store.Store, statement pageBenchStatement) ([]string, error) {
+	return explainPageStatementWith(database, statement)
+}
+
+func explainPageStatementWith(database *store.Store, statement pageBenchStatement, extra ...string) ([]string, error) {
 	ctx := context.Background()
 	tx, err := database.Pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return nil, fmt.Errorf("begin: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	for _, setting := range replayedSettings(statement.settings) {
+	for _, setting := range append(replayedSettings(statement.settings), extra...) {
 		if _, err := tx.Exec(ctx, setting); err != nil {
 			return nil, fmt.Errorf("send the recorded settings: %w", err)
 		}
@@ -263,6 +305,63 @@ func explainPageStatement(database *store.Store, statement pageBenchStatement) (
 		return nil, pageBenchFailure(err)
 	}
 	return lines, nil
+}
+
+func logPageBenchDiag(t *testing.T, database *store.Store, when string) {
+	t.Helper()
+	ctx := context.Background()
+	for _, kind := range store.MeaningGraphKinds {
+		t.Logf("DIAG %s graph_kind=%s exact_bound=%d", when, kind.Key, kind.ExactBound)
+	}
+	for _, query := range []struct{ name, sql string }{
+		{"settings", `select string_agg(name || '=' || setting || coalesce(unit, ''), ' ' order by name) from pg_settings
+			where name in ('shared_buffers', 'work_mem', 'effective_cache_size', 'max_parallel_workers_per_gather', 'jit', 'random_page_cost', 'statement_timeout')`},
+		{"fill", `select coalesce(string_agg(to_jsonb(f)::text, ' '), 'none') from meaning_vectors_fill f`},
+		{"residency", `select count(*)::text || ' rows: ' || coalesce(left(string_agg(to_jsonb(r)::text, ' '), 1500), '') from meaning_vectors_residency r`},
+		{"copies", `select string_agg(project_key || '/' || kind || '=' || n, ' ' order by project_key, kind) from (select project_key, kind, count(*) as n from meaning_vectors group by 1, 2) x`},
+		{"partitions", `select string_agg(format('%s rows=%s analyzed=%s hnsw_valid=%s hnsw_all=%s', c.relname, c.reltuples::bigint,
+				coalesce(greatest(s.last_analyze, s.last_autoanalyze)::text, 'never'),
+				(select count(*) from pg_index i join pg_class ic on ic.oid = i.indexrelid join pg_am am on am.oid = ic.relam where i.indrelid = c.oid and am.amname = 'hnsw' and i.indisvalid),
+				(select count(*) from pg_index i join pg_class ic on ic.oid = i.indexrelid join pg_am am on am.oid = ic.relam where i.indrelid = c.oid and am.amname = 'hnsw')), ' | ' order by c.relname)
+			from pg_inherits h join pg_class c on c.oid = h.inhrelid left join pg_stat_user_tables s on s.relid = c.oid
+			where h.inhparent = 'public.meaning_vectors'::regclass`},
+		{"search_indexes", `select string_agg(format('%s valid=%s', ic.relname, i.indisvalid), ' ' order by ic.relname)
+			from pg_index i join pg_class ic on ic.oid = i.indexrelid join pg_am am on am.oid = ic.relam where am.amname not in ('btree', 'hnsw', 'gin', 'gist', 'hash', 'brin', 'spgist')`},
+	} {
+		var text *string
+		if err := database.Pool.QueryRow(ctx, query.sql).Scan(&text); err != nil {
+			t.Logf("DIAG %s %s unread: %v", when, query.name, err)
+			continue
+		}
+		value := "null"
+		if text != nil {
+			value = *text
+		}
+		t.Logf("DIAG %s %s %s", when, query.name, value)
+	}
+}
+
+func logPageBenchRecord(t *testing.T, database *store.Store, form, class string) {
+	t.Helper()
+	time.Sleep(time.Second)
+	var shape, degraded, cause, fallback, steps *string
+	var status *int
+	if err := database.Pool.QueryRow(context.Background(), `select shape, degraded, degraded_cause, fallback_reason, http_status, left(steps::text, 1500)
+		from search_records order by searched_at desc limit 1`).Scan(&shape, &degraded, &cause, &fallback, &status, &steps); err != nil {
+		t.Logf("RECORD form=%s class=%s unread: %v", form, class, err)
+		return
+	}
+	text := func(value *string) string {
+		if value == nil {
+			return "null"
+		}
+		return *value
+	}
+	code := -1
+	if status != nil {
+		code = *status
+	}
+	t.Logf("RECORD form=%s class=%s shape=%s degraded=%s cause=%s fallback=%s http=%d steps=%s", form, class, text(shape), text(degraded), text(cause), text(fallback), code, text(steps))
 }
 
 func pageBenchFailure(err error) error {
