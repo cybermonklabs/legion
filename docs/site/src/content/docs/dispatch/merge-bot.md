@@ -1323,7 +1323,7 @@ The [HTTP API reference](/legion/dispatch/reference/api/) describes each operati
   `MERGE_BOT_DAY_NOT_KEPT`.
 - `dispatch merge-bot-staging` reads stagings started on that day, including later pushes and
   terminal updates. `merge-bot-check` also reads the stagings that ended on a day, whatever day they
-  started, with `by=ended` at `GET /api/internal/merge-bot/staging`. The list is empty when none
+  started, with `by=ended`. The list is empty when none
   started (or ended). Departure test details
   and comment links for an issue require access to that issue's project, even if the pull request
   claimed another issue when staging began. This does not redact retry target or key fields. The operator's
