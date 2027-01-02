@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"math"
 
+	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -42,6 +44,12 @@ var _ = declareSettingGroup(settingGroup{
 		{Name: "DISPATCH_PPROF_PORT", Required: "no",
 			Integer:     &integerRule{Min: 0, Max: 65535, Expected: "a port number 1-65535, or 0 for a port the kernel chooses"},
 			Description: "Port on `127.0.0.1` the Go profiler (`net/http/pprof`, under `/debug/pprof/`) and the process's `expvar` variables (`/debug/vars`, the document rooms' figures as `dispatch_rooms`) listen on, reachable only from inside the pod or through `kubectl port-forward`; unset or empty, nothing listens. `0` listens on a port the kernel chooses, which the `dispatch: pprof listening` line names; for test harnesses. Any other value that is not a port 1-65535 refuses startup."},
+		{Name: "GOMEMLIMIT", Default: fmt.Sprintf("%d%% of the container's memory limit, or none where no such limit is known", memorybudget.GoLimitPercent), Required: "no",
+			Description: "The memory at which the Go runtime starts to collect harder, in the runtime's own form, such as " +
+				"`18GiB`; `off` sets none. A value here is also the process's memory limit, which the caches and the open " +
+				"documents take their shares of. Without it, they take them of the container's memory limit, except " +
+				fmt.Sprintf("the budget for reads of stored documents, which then is %g MiB. ", docs.ColdReadBudgetDefault/float64(1<<20)) +
+				"At startup, `dispatch: memory limits` logs both as `go_memory_limit_bytes` and `memory_bytes`."},
 	},
 })
 

@@ -292,6 +292,73 @@ func TestAKeyedWriteWhoseBodyEndsAfterItsSignInClaimsNoKey(t *testing.T) {
 	}
 }
 
+// A write whose body ends after its credential did logs no body that could not be read: its answer is
+// the credential's refusal, and the client sent the whole body. That holds with a request key and
+// without one, and for a sign-in's end and a token's revoke. A body whose read fails under a live
+// credential is logged.
+//
+// Control: a drain that returns the bare refusal as the read's error logs a line for each ended row.
+//
+//nolint:paralleltest // it swaps the default logger (CaptureDebugLog).
+func TestAWriteWhoseBodyEndsAfterItsCredentialLogsNoUnreadableBody(t *testing.T) {
+	pair := testserver.NewCheckPair(t, 0)
+	pair.CreateSpec(t)
+	logged := apitest.CaptureDebugLog(t)
+	const comments = "/api/v2/issues/TEST-1/comments"
+	for _, row := range []struct {
+		name, body, key string
+		token           bool
+		fails           error
+		status          int
+		code            string
+		logs            int
+	}{
+		{name: "a keyed write after a sign-out", body: `{"body":"Sent late."}`, key: "ended", status: http.StatusUnauthorized, code: "NO_IDENTITY"},
+		{name: "an unkeyed write after a sign-out", body: `{"body":"Sent late."}`, status: http.StatusUnauthorized, code: "NO_IDENTITY"},
+		{name: "an unkeyed write after its token's revoke", token: true,
+			body: `{"body":"Sent late.","actor":{"kind":"session","id":"session-writing-late"}}`, status: http.StatusUnauthorized, code: "TOKEN_REVOKED"},
+		{name: "an unkeyed write whose read fails under a live sign-in", body: `{"body":"Sent late."}`,
+			fails: errors.New("connection reset by peer"), status: http.StatusBadRequest, code: "REQUEST_BODY_UNREADABLE", logs: 1},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			pair.Cookie = apitest.SeedCheckCookie(t, pair.Database)
+			end := func() { pair.A.SignOut(t) }
+			request := httptest.NewRequest(http.MethodPost, comments, strings.NewReader(row.body))
+			request.Header = pair.Cookie.Clone()
+			if row.token {
+				id, secret := pair.Mint(t, map[string]any{"name": "revoked"})
+				request.Header = apitest.WithBearer(secret)
+				end = func() {
+					if revoked := pair.A.Serve(t, http.MethodDelete, "/api/v1/me/agent-tokens/"+id, nil, pair.Cookie); revoked.Code != http.StatusNoContent {
+						t.Fatalf("revoke the token on A: %d %s", revoked.Code, revoked.Body)
+					}
+				}
+			}
+			request.Header.Set("Content-Type", "application/json")
+			if row.key != "" {
+				request.Header.Set(contracts.IdempotencyKeyHeader, row.key)
+			}
+			late := endLate(t, request, 1, func() {
+				if row.fails == nil {
+					end()
+					pair.B.Clock.Advance(apitest.RevokedWithin)
+				}
+			})
+			late.Body.(*lateBody).fails = row.fails
+			before := strings.Count(logged.String(), unreadableBodyLine)
+			answer := apitest.ServedBy(pair.B.Handler, late)
+			if answer.Code != row.status || apitest.ResponseCode(t, answer) != row.code {
+				t.Fatalf("answered %d %s, want %d %s", answer.Code, answer.Body, row.status, row.code)
+			}
+			if lines := strings.Count(logged.String(), unreadableBodyLine) - before; lines != row.logs {
+				t.Errorf("the log gained %d lines of a body that could not be read, want %d:\n%s", lines, row.logs, logged)
+			}
+		})
+	}
+}
+
+const unreadableBodyLine = `msg="dispatch: a request body could not be read"`
+
 // The delete of a Legion setting ignores the body an old daemon sends, but not a body that it could
 // not read: one whose end came after the caller's sign-in had ended leaves the setting.
 //

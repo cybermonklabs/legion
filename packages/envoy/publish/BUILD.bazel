@@ -25,8 +25,6 @@ go_library(
 
 _LEADERLESS = ["TestARowToAStreamWithNoLeaderIsAnOutage"]
 
-_SHARDS = 8
-
 # keep
 go_test(
     name = "publish_sharded_test",
@@ -47,7 +45,7 @@ go_test(
     ],
     deadline = 60,
     embed = [":publish"],
-    shards = _SHARDS,
+    shards = 8,
     shared_inner = True,
     tagged = "natslive",
     tags = ["cpu:4"],
@@ -82,8 +80,8 @@ go_test_part(
 # keep
 test_suite(
     name = "publish_test",
-    tests = [":publish_sharded_test"] + [":publish_sharded_test_shard_%d" % n for n in range(
-        2,
-        _SHARDS + 1,
-    )] + [":publish_leaderless_test"],
+    tests = [
+        ":publish_leaderless_test",
+        ":publish_sharded_test",
+    ],
 )

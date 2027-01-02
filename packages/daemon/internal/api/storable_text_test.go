@@ -183,6 +183,7 @@ func TestNoRouteTakesABodyStringHoldingANul(t *testing.T) {
 		"POST /legion/v1/operator/project/p0-bound":              reads("reason"),
 		"POST /legion/v1/operator/project/p0-bound/clear":        reads("reason"),
 		"POST " + OperatorCheckRescheduleRoute:                   reads("issue"),
+		"POST " + OperatorActorDeleteRoute:                       reads("issue"),
 	}
 
 	served := (&server{}).routes()

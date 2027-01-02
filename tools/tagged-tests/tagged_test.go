@@ -30,7 +30,7 @@ func writeTaggedFile(t *testing.T, path, constraint string, body ...string) {
 	}
 }
 
-func TestTaggedFilterNamesTheTestsGoTestBuildsAndDeclares(t *testing.T) {
+func TestTaggedFilterNamesTheTestsThatTheTestMainOfRulesGoRuns(t *testing.T) {
 	t.Parallel()
 	root := t.TempDir()
 	otherOS := "windows"
@@ -52,6 +52,7 @@ func TestTaggedFilterNamesTheTestsGoTestBuildsAndDeclares(t *testing.T) {
 		"func TestAnotherType(m *testing.M) {}",
 		"func TestMain(t *testing.T) {}",
 		"func TestEmptyResults(t *testing.T) () {}",
+		"func TestGeneric[P any](t *testing.T) {}",
 		"func FuzzSeeds(f *testing.F) {}",
 		"func FuzzOnT(t *testing.T) {}",
 		"func ExampleWithoutOutput() {}",
@@ -65,6 +66,10 @@ func TestTaggedFilterNamesTheTestsGoTestBuildsAndDeclares(t *testing.T) {
 	writeTaggedFile(t, filepath.Join(root, "pkg", "alias_test.go"), "twobuild",
 		`import harness "example.com/harness"`,
 		"func TestThroughAnAlias(t *harness.T) {}")
+	writeTaggedFile(t, filepath.Join(root, "pkg", "dot_test.go"), "twobuild",
+		`import . "testing"`,
+		"func TestDotted(t *T) {}",
+		"func FuzzDotted(f *F) {}")
 	writeTaggedFile(t, filepath.Join(root, "pkg", "other_"+otherOS+"_test.go"), "twobuild",
 		"func TestOnAnotherSystem(t *testing.T) {}")
 	writeTaggedFile(t, filepath.Join(root, "pkg", "_underscore_test.go"), "twobuild",
@@ -74,14 +79,14 @@ func TestTaggedFilterNamesTheTestsGoTestBuildsAndDeclares(t *testing.T) {
 	if err != nil {
 		t.Fatalf("TaggedFilter failed: %v", err)
 	}
-	if want := "^(ExampleEmptyOutput|ExampleRuns|FuzzSeeds|TestActual|TestEmptyResults|TestMain|TestThroughAnAlias)$"; got != want {
+	if want := "^(ExampleEmptyOutput|ExampleRuns|FuzzSeeds|TestActual|TestMain|TestThroughAnAlias)$"; got != want {
 		t.Fatalf("TaggedFilter = %q, want %q", got, want)
 	}
 	sequential, err := SequentialTests(root, "twobuild", "pkg")
 	if err != nil {
 		t.Fatalf("SequentialTests failed: %v", err)
 	}
-	if want := []string{"TestActual", "TestEmptyResults", "TestMain", "TestThroughAnAlias"}; !slices.Equal(sequential, want) {
+	if want := []string{"TestActual", "TestMain", "TestThroughAnAlias"}; !slices.Equal(sequential, want) {
 		t.Fatalf("SequentialTests = %q, want %q", sequential, want)
 	}
 }
@@ -174,8 +179,12 @@ func TestSequentialTestsNameTheTagsTestsThatDoNotCallParallelOnTheirOwnT(t *test
 		`func TestOnlyItsSubtests(t *testing.T) { t.Run("one", func(t *testing.T) { t.Parallel() }) }`,
 		"func TestAnotherValue(t *testing.T) { var other *testing.T; other.Parallel() }",
 		"func TestUnnamed(_ *testing.T) {}",
+		"var shared *testing.T",
+		"func TestUnnamedCallsParallelOnAnother(*testing.T) { shared.Parallel() }",
 		"func FuzzSeeds(f *testing.F) {}",
-		"func ExampleOutput() {}")
+		"func ExampleOutput() {",
+		"	// Output: ran",
+		"}")
 	writeTaggedFile(t, filepath.Join(root, "pkg", "hooks_test.go"), "twobuild && testhooks",
 		"func TestHooked(t *testing.T) {}")
 	writeTaggedFile(t, filepath.Join(root, "pkg", "alias_test.go"), "twobuild",
@@ -195,7 +204,7 @@ func TestSequentialTestsNameTheTagsTestsThatDoNotCallParallelOnTheirOwnT(t *test
 	if err != nil {
 		t.Fatalf("SequentialTests failed: %v", err)
 	}
-	want := "TestAfterAnotherStatement TestAliasedNever TestAnotherValue TestDeferred TestDottedNever TestHooked TestInABranch TestInAClosureOverT TestInAClosureThatNeverRuns TestNever TestOnlyItsSubtests TestReturnsFirstWhenLazy TestShadowedInAnIf TestUnnamed"
+	want := "TestAfterAnotherStatement TestAliasedNever TestAnotherValue TestDeferred TestHooked TestInABranch TestInAClosureOverT TestInAClosureThatNeverRuns TestNever TestOnlyItsSubtests TestReturnsFirstWhenLazy TestShadowedInAnIf TestUnnamed TestUnnamedCallsParallelOnAnother"
 	if strings.Join(got, " ") != want {
 		t.Fatalf("SequentialTests = %q, want %q", strings.Join(got, " "), want)
 	}

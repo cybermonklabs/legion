@@ -1,4 +1,17 @@
-import type { AgentStreamResponder } from "@legion/contracts";
+import type {
+  AgentStreamResponder,
+  DeliveryLiveBody,
+  DeliveryLiveDelta,
+  DeliveryLiveRevs,
+  DeliveryLiveSnapshot,
+  DeliveryLiveView,
+  LiveAgentFrame,
+  LiveClientFrame,
+  LiveEnded,
+  LiveError,
+  LiveServerFrame,
+  LiveSubscribe,
+} from "@legion/contracts";
 import { LIVE_SOCKET_MAX_AGE_CLOSE } from "@legion/contracts/dispatch-api-constants";
 import { LIVE_SOCKET_BUILD_RETIRED_CLOSE } from "@legion/contracts/dispatch-api-limits";
 import { utf8Bytes } from "@legion/contracts/dispatch-text-rules";
@@ -13,19 +26,6 @@ import { askSignInAgain } from "./query-client";
 import { reachable, unreachable } from "./reachability";
 import { backgroundRead, readingAs } from "./read-purpose";
 import { webSocketParameters } from "./request-context";
-import type {
-  DeliveryLiveBody,
-  DeliveryLiveDelta,
-  DeliveryLiveRevs,
-  DeliveryLiveSnapshot,
-  DeliveryLiveView,
-  LiveAgentFrame,
-  LiveClientFrame,
-  LiveEnded,
-  LiveError,
-  LiveServerFrame,
-  LiveSubscribe,
-} from "./types";
 
 export const LIVE_SOCKET_SILENT_MS = 45_000;
 

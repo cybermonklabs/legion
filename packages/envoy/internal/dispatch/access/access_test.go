@@ -204,10 +204,10 @@ func TestCredentialSeesAgreesWithTheSQLRule(t *testing.T) {
 		for project, isPrivate := range private {
 			got, sql := credential.Sees(project, isPrivate), slices.Contains(viewer.Sees, project)
 			if got != sql {
-				t.Errorf("%s: Credential.Sees(%s) = %t, the SQL rule answers %t", caller.name, project, got, sql)
+				t.Errorf("%s: callerCredential.Sees(%s) = %t, the SQL rule answers %t", caller.name, project, got, sql)
 			}
 			if want := slices.Contains(caller.want.Sees, project); got != want {
-				t.Errorf("%s: Credential.Sees(%s) = %t, the rule says %t", caller.name, project, got, want)
+				t.Errorf("%s: callerCredential.Sees(%s) = %t, the rule says %t", caller.name, project, got, want)
 			}
 		}
 	}
@@ -266,6 +266,7 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		"RoleClause":                 RoleClause("r.id", "$1"),
 		"RoleProjectClause":          RoleProjectClause("p.key", "$1"),
 		"HiddenPrivateProjectClause": HiddenPrivateProjectClause("p.key", "$1"),
+		"HiddenProjectClause":        HiddenProjectClause("p.key", "$1"),
 		"HiddenSessionClause":        HiddenSessionClause("s.id", "$1"),
 		"UnfoundSessionClause":       UnfoundSessionClause("s.id", "$1"),
 		"PartyClause":                PartyClause("n.parties", "$1"),

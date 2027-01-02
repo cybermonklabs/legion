@@ -18,10 +18,6 @@ var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itse
 	"PUT /api/v2/asks/{id}/state",
 })
 
-var _ = apitest.AddRows(postCalls, "postCalls", map[string]postCall{
-	"POST /api/v1/asks/{id}/instructed-rewrites": noObject,
-})
-
 var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	"POST /api/v2/issues/{key}/asks":                {postCall: v1PostCall("POST /api/v1/issues/{key}/asks")},
 	"POST /api/v2/artifacts/{id}/asks":              {postCall: v1PostCall("POST /api/v1/artifacts/{id}/asks")},

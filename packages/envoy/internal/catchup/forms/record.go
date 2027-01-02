@@ -74,7 +74,7 @@ func Numbers(session string, record stores.Session) (mailrules.MailboxNumbers, e
 		if _, err := jsonobject.DecodeInto(record.LastGivenAgain, &stored); err != nil {
 			return fail("last_given_again", err)
 		}
-		numbers.LastGivenAt = stored.Result.GivenAt
+		numbers.LastEndedGivenAt = stored.Result.GivenAt
 	}
 	gaps, err := stores.DecodeGaps(record.Gaps)
 	if err != nil {

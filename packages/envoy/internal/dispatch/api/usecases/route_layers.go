@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 func (s *Server) JudgeIDPrefixes(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep, _ []byte) (requestkit.LayerJudgement, error) {
@@ -68,7 +69,7 @@ func (s *Server) JudgeDelegatedWrite(ctx context.Context, q core.Queryer, caller
 		return requestkit.LayerJudgement{}, nil
 	}
 	switch route.Body.Kind {
-	case core.BodyJSONForAPI, core.BodyStateUnionForAPI, core.BodyKindUnionForAPI:
+	case routing.BodyJSON, routing.BodyStateUnion, routing.BodyKindUnion:
 	default:
 		return requestkit.LayerJudgement{}, nil
 	}
@@ -92,7 +93,7 @@ func (*Server) JudgeV2Body(_ context.Context, _ core.Queryer, _ core.RuleCaller,
 	}
 	step.Decoded = &core.V2Request{}
 	switch step.Route.Body.Kind {
-	case core.BodyJSONForAPI, core.BodyStateUnionForAPI, core.BodyKindUnionForAPI:
+	case routing.BodyJSON, routing.BodyStateUnion, routing.BodyKindUnion:
 		decoded, err := MustV2Decoder(*step.Route).decodeBody(step.Path, body)
 		if err != nil {
 			return requestkit.LayerJudgement{Refusal: err}, nil
@@ -114,7 +115,7 @@ func (s *Server) JudgeV2Authorities(ctx context.Context, q core.Queryer, caller 
 	if err != nil {
 		return requestkit.LayerJudgement{}, err
 	}
-	for _, name := range core.PatternWildcards(step.Route.Pattern) {
+	for _, name := range routing.PatternWildcards(step.Route.Pattern) {
 		request.SetPathValue(name, step.Path.PathValue(name))
 	}
 	_, err = s.authorityRefusal(ctx, q, caller.Actor, caller.Session, step.Route, request, step.Decoded)
@@ -122,7 +123,7 @@ func (s *Server) JudgeV2Authorities(ctx context.Context, q core.Queryer, caller 
 }
 
 func (*Server) JudgeV2Upload(_ context.Context, _ core.Queryer, _ core.RuleCaller, step *core.RuleStep, body []byte) (requestkit.LayerJudgement, error) {
-	if step.Route.Body.Kind != core.BodyUploadForAPI {
+	if step.Route.Body.Kind != routing.BodyUpload {
 		return requestkit.LayerJudgement{}, nil
 	}
 	decoded, err := MustV2Decoder(*step.Route).decodeBody(step.Path, body)
@@ -142,7 +143,7 @@ func (s *Server) stepTargetsReadable(ctx context.Context, q core.Queryer, caller
 	segments := strings.Split(step.Route.Pattern, "/")
 	for index := 1; index < len(segments); index++ {
 		of := requestkit.PathObjectOf(segments[index-1], segments[index])
-		if of == core.ProjectPathNoneForAPI || of == core.ProjectPathSessionForAPI && step.Route.ProjectOf != core.ProjectPathSessionForAPI {
+		if of == routing.ProjectPathNone || of == routing.ProjectPathSession && step.Route.ProjectOf != routing.ProjectPathSession {
 			continue
 		}
 		found, sees, err := core.ReadCallerRow(ctx, q, of, step.Path, caller.Viewer)
@@ -158,7 +159,7 @@ func (s *Server) stepTargetsReadable(ctx context.Context, q core.Queryer, caller
 }
 
 func bodyProjectReadable(ctx context.Context, q core.Queryer, caller core.RuleCaller, step *core.RuleStep) (bool, error) {
-	if step.Route.Scope != core.ScopeProjectInBodyForAPI || step.Decoded == nil {
+	if step.Route.Scope != routing.ScopeProjectInBody || step.Decoded == nil {
 		return true, nil
 	}
 	var body struct {
@@ -171,27 +172,27 @@ func bodyProjectReadable(ctx context.Context, q core.Queryer, caller core.RuleCa
 	if project == "" {
 		return true, nil
 	}
-	found, sees, err := core.ReadCallerRow(ctx, q, core.ProjectPathProjectForAPI, core.StepPath{"key": project}, caller.Viewer)
+	found, sees, err := core.ReadCallerRow(ctx, q, routing.ProjectPathProject, core.StepPath{"key": project}, caller.Viewer)
 	return found && sees, err
 }
 
-func (s *Server) stepTargetHeld(ctx context.Context, q core.Queryer, of core.ProjectPathForAPI, value string) (bool, error) {
+func (s *Server) stepTargetHeld(ctx context.Context, q core.Queryer, of routing.ProjectPath, value string) (bool, error) {
 	switch of {
-	case core.ProjectPathIssueForAPI:
+	case routing.ProjectPathIssue:
 		return core.IssueHeld(ctx, q, value)
-	case core.ProjectPathProjectForAPI:
+	case routing.ProjectPathProject:
 		_, err := s.LoadProject(ctx, q, value)
 		return heldUnlessNotFound(err)
-	case core.ProjectPathArtifactForAPI:
+	case routing.ProjectPathArtifact:
 		_, err := core.LoadArtifactRowByID(ctx, q, value)
 		return heldUnlessNotFound(err)
-	case core.ProjectPathAskForAPI:
+	case routing.ProjectPathAsk:
 		return s.AskReads().In(q).Held(ctx, value)
-	case core.ProjectPathCommentForAPI:
+	case routing.ProjectPathComment:
 		return conversationkit.HeldV2(ctx, q, value, "comment", conversations.CommentHeldSQL)
-	case core.ProjectPathMessageForAPI:
+	case routing.ProjectPathMessage:
 		return conversationkit.HeldV2(ctx, q, value, "message", conversationkit.MessageHeldSQL)
-	case core.ProjectPathResultForAPI:
+	case routing.ProjectPathResult:
 		return conversationkit.HeldV2(ctx, q, value, "check result", apiissues.ResultHeldSQL)
 	}
 	return true, nil

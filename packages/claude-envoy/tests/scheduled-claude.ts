@@ -63,6 +63,7 @@ interface SentFrame extends RelayFrame {
 
 type SessionExtra = Partial<Pick<ChannelSessionOptions, "handoffPid">> & {
   readonly notifier?: FakeNotifier
+  readonly askedFile?: string
 }
 
 export interface ClaudeProcess {

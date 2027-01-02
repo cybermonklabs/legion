@@ -178,25 +178,20 @@ func named(name, prefix string) bool {
 }
 
 func takes(fn *ast.FuncType, typ string) bool {
-	if fn.Results.NumFields() != 0 || fn.Params.NumFields() != 1 {
+	if fn.TypeParams != nil || fn.Results != nil || fn.Params.NumFields() != 1 {
 		return false
 	}
 	star, ok := fn.Params.List[0].Type.(*ast.StarExpr)
 	if !ok {
 		return false
 	}
-	switch t := star.X.(type) {
-	case *ast.Ident:
-		return t.Name == typ
-	case *ast.SelectorExpr:
-		return t.Sel.Name == typ
-	}
-	return false
+	selector, ok := star.X.(*ast.SelectorExpr)
+	return ok && selector.Sel.Name == typ
 }
 
 func startsParallel(fn *ast.FuncDecl) bool {
 	names := fn.Type.Params.List[0].Names
-	if len(names) != 1 || names[0].Name == "_" || fn.Body == nil || len(fn.Body.List) == 0 {
+	if len(names) != 1 || fn.Body == nil || len(fn.Body.List) == 0 {
 		return false
 	}
 	expression, ok := fn.Body.List[0].(*ast.ExprStmt)

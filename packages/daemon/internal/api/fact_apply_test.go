@@ -246,6 +246,7 @@ func TestEveryAgentRouteWaitsForItsStreamWhereTheRecordNamesItTheAgentOfARun(t *
 		"POST /legion/v1/operator/project/p0-bound":              {none: noRequester},
 		"POST /legion/v1/operator/project/p0-bound/clear":        {none: noRequester},
 		"POST " + OperatorCheckRescheduleRoute:                   {none: noRequester},
+		"POST " + OperatorActorDeleteRoute:                       {none: noRequester},
 
 		"/": {none: "the catch-all answers no route; " + noFact},
 	}

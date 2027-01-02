@@ -1,14 +1,13 @@
 import { type Mock, spyOn } from "bun:test";
+import type { DispatchEvent, GraphEdge } from "@legion/contracts";
 import { Dialog, DialogPopup } from "@legion/design/ui";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render, screen, within } from "@testing-library/react";
 import { type ReactNode, useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { graphNode, referencedByPageAt } from "../../__tests__/graph-fixture";
 import { api } from "../../api/client";
 import { trackQueryFetches } from "../../api/query-refresh";
-import type { DispatchEvent, GraphEdge } from "../../api/types";
 import { LIST_MORE_WORDS } from "../issue-page/details-leaves";
 import { SHOW_MORE } from "../issue-page/show-more-fixture";
 import { IssueReferencedBy } from "./IssueReferencedBy";

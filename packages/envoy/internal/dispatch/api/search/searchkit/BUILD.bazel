@@ -3,7 +3,6 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "searchkit",
     srcs = [
-        "bridge_access_testhooks.go",
         "bridge_documents_testhooks.go",
         "bridge_rest_testhooks.go",
         "bridge_routes_testhooks.go",

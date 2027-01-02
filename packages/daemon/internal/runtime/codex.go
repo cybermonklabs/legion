@@ -35,7 +35,9 @@ const (
 	CodexPodTokenFile          = "/var/run/operator/token"
 	CodexRepositoryVariable    = "LEGION_CODEX_REPOSITORY"
 	// CodexTagsCommandVariable is the operator's shell command whose output a Codex launch sends as the gateway's
-	// x-litellm-tags request header. The launch runs it once, in its own environment, before Codex starts.
+	// x-litellm-tags request header. The launch runs it once, in its own environment (LEGION_ISSUE, LEGION_ROLE,
+	// LEGION_TREE and OTEL_RESOURCE_ATTRIBUTES among it), before Codex starts, and Codex sends the header with every
+	// Responses request, a fresh launch's and a resume's alike. A command that prints nothing sends no header.
 	CodexTagsCommandVariable = "LEGION_CODEX_TAGS_COMMAND"
 	// CodexTagsVariable holds that output for Codex's env_http_headers; the launch sets it and nothing else may.
 	CodexTagsVariable = "LEGION_CODEX_TAGS"
@@ -179,11 +181,15 @@ func (i CodexInstall) Environment(home, prompt string, spec SpawnSpec) []string 
 
 const codexMarketplace = `{"name":"legion","plugins":[{"name":"codex-envoy","policy":{"authentication":"ON_INSTALL","installation":"AVAILABLE"},"source":{"source":"local","path":"./plugins/codex-envoy"}}]}`
 
-const codexStartup = `set -eu
+const codexStartupHead = `set -eu
 umask 077
 fail() { printf '%s\n' "$1" >&2; exit 1; }
-[ -f "$3" ] && [ -s "$3" ] && [ -r "$3" ] || fail 'Codex worker needs a readable gateway credential file'
-[ -x "$LEGION_CODEX_BINARY" ] && [ -x "$LEGION_CODEX_BUN" ] && [ -r "$LEGION_CODEX_ROLE_ENTRY" ] &&
+`
+
+const codexCredentialCheck = `[ -f "$3" ] && [ -s "$3" ] && [ -r "$3" ] || fail 'Codex worker needs a readable gateway credential file'
+`
+
+const codexStartupBody = `[ -x "$LEGION_CODEX_BINARY" ] && [ -x "$LEGION_CODEX_BUN" ] && [ -r "$LEGION_CODEX_ROLE_ENTRY" ] &&
   [ -r "$LEGION_CODEX_PLUGIN_DIR/.codex-plugin/plugin.json" ] && [ -r "$LEGION_CODEX_PLUGIN_DIR/hooks/hooks.json" ] &&
   [ -r "$LEGION_CODEX_PLUGIN_DIR/dist/envoy-channel.js" ] || fail 'Codex worker bundle is incomplete'
 [ -s "$LEGION_CODEX_PROMPT_FILE" ] || fail 'Codex worker cannot read its launch prompt'
@@ -259,12 +265,37 @@ fi
 exec "$@"
 `
 
+const codexStartup = codexStartupHead + codexCredentialCheck + codexStartupBody
+
 // CodexRoleArgs prevents the worker checkout from supplying Bun startup configuration for a trusted role entrypoint.
 func CodexRoleArgs(entry string, args ...string) []string {
 	return append([]string{"--no-env-file", "--config=/dev/null", entry}, args...)
 }
 
+// CodexAuth is how Codex's model client gets the gateway's credential: it runs Command with Args each
+// time it needs one and takes what the command prints. File is the credential file that the start
+// checks and that the worker shell may not read; it is empty for a command that reads no file.
+type CodexAuth struct {
+	Command string
+	Args    []string
+	File    string
+}
+
+// CodexFileAuth reads the credential from tokenFile, a file that something else keeps fresh, as the
+// kubelet keeps a pod's projected token fresh.
+func CodexFileAuth(tokenFile string) CodexAuth {
+	return CodexAuth{Command: "/bin/cat", Args: []string{tokenFile}, File: tokenFile}
+}
+
+// Argv starts a Codex worker whose model client reads its credential from tokenFile (CodexFileAuth).
 func (i CodexInstall) Argv(legion, base string, model CodexModel, prompt, tokenFile string, writableRoots ...string) []string {
+	return i.ArgvWith(legion, base, model, prompt, CodexFileAuth(tokenFile), writableRoots...)
+}
+
+// ArgvWith starts a Codex worker whose model client gets its credential as auth says. For a file
+// credential (auth.File set) the startup shell refuses a start without a readable, non-empty file;
+// for a credential command it checks no file.
+func (i CodexInstall) ArgvWith(legion, base string, model CodexModel, prompt string, auth CodexAuth, writableRoots ...string) []string {
 	var roots strings.Builder
 	for _, root := range writableRoots {
 		fmt.Fprintf(&roots, "%s = true\n", codexTOMLString(root))
@@ -304,7 +335,7 @@ wire_api = "responses"
 requires_openai_auth = false
 env_http_headers = { "x-litellm-tags" = "`+CodexTagsVariable+`" }
 [model_providers.legion.auth]
-command = "/bin/cat"
+command = %s
 args = [%s]
 refresh_interval_ms = 300000
 [plugins."codex-envoy@legion".mcp_servers.envoy.tools]
@@ -337,16 +368,24 @@ env_vars = [
   "LEGION_LEAK_CHECKER_BYTECODE_SHA256",
   "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "SSL_CERT_FILE", "SSL_CERT_DIR", "GIT_SSL_CAINFO",
 `, codexTOMLString(model.id), effort, codexTOMLString(prompt), roots.String(), codexTOMLString(base),
-		codexTOMLString(tokenFile), codexTOMLString(i.Bun), strings.Join(roleArgs, ", "))
-	return []string{"/bin/sh", "-c", codexStartup, "legion-codex", config, codexMarketplace, tokenFile, legion, "codex-bridge", "--", i.Binary, "app-server"}
+		codexTOMLString(auth.Command), codexTOMLStrings(auth.Args), codexTOMLString(i.Bun), strings.Join(roleArgs, ", "))
+	startup := codexStartup
+	if auth.File == "" {
+		startup = codexStartupHead + codexStartupBody
+	}
+	return []string{"/bin/sh", "-c", startup, "legion-codex", config, codexMarketplace, auth.File, legion, "codex-bridge", "--", i.Binary, "app-server"}
 }
 
-// CodexShellGatewayVariable identifies the gateway file or projection hidden from the worker shell.
+// CodexShellGatewayVariable identifies the gateway file or projection hidden from the worker shell. The
+// start sets it on every worker; it is empty for a worker whose credential command reads no file. Its
+// presence, not its value, says that the worker shell must be protected.
 const CodexShellGatewayVariable = "LEGION_CODEX_SHELL_GATEWAY_PATH"
 
 const CodexWorkingCopyDirectory = ".legion-working-copy"
 
-// CodexShellPolicy stores the worker and side-question profiles before native startup.
+// CodexShellPolicy stores the worker and side-question profiles before native startup. An empty
+// gatewayPath names no gateway file: the profiles then deny the private directory, the boot token and
+// the receipts, and nothing in place of the gateway file.
 func CodexShellPolicy(home, privateDir, bootTokenFile, gatewayPath string) ([]string, error) {
 	if !filepath.IsAbs(home) {
 		return nil, errors.New("Codex shell protection requires an absolute Codex home")
@@ -372,7 +411,11 @@ func CodexShellPolicy(home, privateDir, bootTokenFile, gatewayPath string) ([]st
 	}
 	paths := make(map[string]bool)
 	var masks []string
-	for _, path := range []string{privateDir, bootTokenFile, gatewayPath, receipts} {
+	protected := []string{privateDir, bootTokenFile, gatewayPath, receipts}
+	if gatewayPath == "" {
+		protected = []string{privateDir, bootTokenFile, receipts}
+	}
+	for _, path := range protected {
 		if !filepath.IsAbs(path) {
 			return nil, errors.New("Codex shell protection requires absolute private directory, boot token and gateway paths")
 		}
@@ -433,4 +476,12 @@ func storeCodexShellProfiles(home, profiles string) error {
 func codexTOMLString(value string) string {
 	quoted, _ := json.Marshal(value)
 	return string(quoted)
+}
+
+func codexTOMLStrings(values []string) string {
+	quoted := make([]string, len(values))
+	for index, value := range values {
+		quoted[index] = codexTOMLString(value)
+	}
+	return strings.Join(quoted, ", ")
 }

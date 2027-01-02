@@ -24,6 +24,7 @@ go_library(
         "leases.go",
         "legacy_locks.go",
         "linked.go",
+        "lockorder.go",
         "locks.go",
         "locks_testhooks.go",
         "lockwait.go",

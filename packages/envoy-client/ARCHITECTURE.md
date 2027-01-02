@@ -294,6 +294,20 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   A list without a follow has no mark, and so has one that was saved while the row could not be read, so the next start asks the row again.
   An older plugin that runs in between keeps the mark, so a follow that it could not save is lost at the next start of the newer one.
 
+- Legion can run an agent with `envoy-agent` beside it at one start, and with the plugin at the next.
+  The plugin's saved list then misses what the agent followed and left in between, so the row is no witness of a late call: it holds what the agent asked for.
+  The file of `envoy-agent` with what the agent asked for (`envoy-asked.json`) shows that this happened, and Legion names it to the plugin in `ENVOY_ASKED_FILE`.
+  Before the plugin restores its follows, it makes its saved list new (`takeFollowsOfEnvoyAgent` in `src/host/saved-follows.ts`).
+  It keeps the saved topics that the row still has, adds those that the file names, and owes an unfollow for each one that the agent was still leaving.
+  It reads the row, saves the list and then marks the file with `taken_over`, in this order.
+  The list names the state of the file that it was made from (its words and its time), and a second list from the same state counts for nothing.
+  So a process that ends before the mark, or a second one that is late, takes back nothing that the agent did since.
+  A file that names another session is left alone, and where its words are damaged, all of the row stays.
+  The mark takes only the topics out of the file, since `envoy-agent` still needs the rest, and `envoy-agent` drops the mark when it writes the file again.
+  Where the listener does not answer, nothing changes, and the session tries again as for each other failure of its opening.
+  Until then `envoy_unsubscribe` is refused, since the session cannot say yet what it follows, and a topic that it took for left would come back.
+  Where the listener has no row, the saved topics stay: it deletes the row of a session that is stopped for long, which says nothing about what the agent wanted.
+
 - A person's request to unsubscribe has one owner for every host with records, `createRemovals` (`src/host/removals.ts`): the host only says what it follows, how it saves, and how it asks the listener.
   A request is known by its event id, so it ends a follow once, and a follow made later stays, also when the same request comes again after a crash.
   A removal event without an id ends no follow, and the log names its topics.

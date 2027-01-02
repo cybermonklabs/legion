@@ -20,7 +20,8 @@ const (
 	rowRetryMin = time.Second
 	rowRetryMax = 2 * time.Second
 
-	readsFor = 7 * time.Second
+	readsFor     = 7 * time.Second
+	closesWithin = time.Second
 )
 
 // Mail answers the call mail. A page names a gap only once it stands in the record. Nothing goes out by a judgement from
@@ -296,6 +297,11 @@ func (m *mailCall) read(ctx context.Context, at lists.State, boxes []*mailbox, o
 	page := m.store.OpenMailboxPage(at.Mailboxes)
 	entries, cancel := m.settings.Clock.WithDeadline(ctx, m.began.Add(readsFor))
 	defer cancel()
+	if ends, bounded := ctx.Deadline(); bounded {
+		var stop context.CancelFunc
+		entries, stop = context.WithDeadline(entries, ends.Add(-closesWithin))
+		defer stop()
+	}
 	one := func(ctx context.Context, session string, seq uint64) single {
 		entry, found := m.walker.One(ctx, page, session, seq)
 		return single{entry, found}

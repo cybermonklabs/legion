@@ -105,7 +105,7 @@ test.each([
     name: "a refused Activity refresh replaces the cached list",
     error: new ApiError(404, { code: "ISSUE_NOT_FOUND", error: "Issue not found" }),
     message: "Could not load the activity.",
-    retry: "Retry",
+    retry: undefined,
     keepRows: false,
   },
   {
@@ -129,7 +129,12 @@ test.each([
     const alert = await screen.findByRole("alert");
     expect(document.querySelector('[data-event-seq="14"]') !== null).toBe(keepRows);
     expect(alert).toHaveTextContent(failure);
-    await userEvent.setup().click(screen.getByRole("button", { name: retry }));
+    if (retry === undefined) {
+      expect(within(alert).queryByRole("button")).toBeNull();
+      await act(() => queryClient.refetchQueries({ queryKey: ["events", "CORE-1"] }));
+    } else {
+      await userEvent.setup().click(screen.getByRole("button", { name: retry }));
+    }
     await waitFor(() => expect(document.querySelector('[data-event-seq="15"]')).not.toBeNull());
     expect(screen.queryByRole("alert")).toBeNull();
     expect(getIssueEvents).toHaveBeenCalledTimes(3);

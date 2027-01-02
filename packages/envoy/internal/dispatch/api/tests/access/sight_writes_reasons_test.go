@@ -223,7 +223,6 @@ var sightWriteParts = map[string]int{
 	"DELETE /api/v2/asks/{id}/followers/{session_id}":                        2,
 	"PUT /api/v1/asks/{id}/followers/{session_id}":                           2,
 	"PUT /api/v2/asks/{id}/followers/{session_id}":                           2,
-	"POST /api/v1/asks/{id}/instructed-rewrites":                             2,
 	"POST /api/v2/asks/{id}/instructed-rewrites":                             2,
 	"POST /api/v1/asks/{id}/resolve":                                         2,
 	"PUT /api/v2/asks/{id}/rewrite":                                          2,

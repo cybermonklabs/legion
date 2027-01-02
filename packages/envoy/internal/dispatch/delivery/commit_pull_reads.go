@@ -24,27 +24,39 @@ const CommitPullReadStaleAfter = 5 * time.Minute
 const CommitPullSettledFor = time.Hour
 
 // CommitPullHeldMost bounds the hold of an answer that names no pull request headed at its
-// commit: each hold ends between half of it and all of it after its claim, spread by the commit
-// and the claim (CommitPullHeldUntil), so 36 h or more and under 72 h. The next day's results
-// sweep finds such a commit still held and asks GitHub nothing about it; with 12 to 24 h, a sweep
-// 15 h or more after the last asked about most result commits again, 5,599 to 7,240 calls on one
-// installation (INFRA-3663). A head stored at the commit ends the hold at once
-// (upsertPullRequestHeadInTx's endCommitPullReads). A stored ETag cannot replace the hold: each
-// pull request in GitHub's answer embeds its repository's pushed_at, so the answer and its ETag
-// change at every push to the repository.
+// commit, but for an answer whose pull requests are all merged (CommitPullMergedHeldMost): each hold
+// ends between half of it and all of it after its claim, spread by the commit and the claim
+// (CommitPullHeldUntil), so 36 h or more and under 72 h. The next day's results sweep finds such a
+// commit still held and asks GitHub nothing about it; with 12 to 24 h, a sweep 15 h or more after
+// the last asked about most result commits again, 5,599 to 7,240 calls on one installation. A head
+// stored at the commit ends the hold at once (upsertPullRequestHeadInTx's endCommitPullReads). A
+// stored ETag cannot replace the hold: each pull request in GitHub's answer embeds its repository's
+// pushed_at, so the answer and its ETag change at every push to the repository.
 const CommitPullHeldMost = 72 * time.Hour
 
-const commitPullHeldSpread = uint32(CommitPullHeldMost / 2 / time.Second)
+// CommitPullMergedHeldMost bounds the hold of an answer whose pull requests are all merged
+// (CommitPullMergedHeldUntil), which ends 15 days or more and under 30 days after its claim.
+// GitHub reopens no merged pull request, and the head write of a new one at the commit ends the
+// hold, so the bound is how late a new one is found whose event never arrived.
+const CommitPullMergedHeldMost = 30 * 24 * time.Hour
 
 // CommitPullHeldUntil spreads the end of a hold by the commit and the second of its claim, so a
 // commit held again draws a new length. Spread by the commit alone, each commit kept its length,
 // and daily sweeps brought the commits due every second day and those due every third day due
 // together at every sixth day's sweep.
 func CommitPullHeldUntil(sha string, claimed time.Time) time.Time {
+	return commitPullHeldUntil(sha, claimed, CommitPullHeldMost)
+}
+
+func CommitPullMergedHeldUntil(sha string, claimed time.Time) time.Time {
+	return commitPullHeldUntil(sha, claimed, CommitPullMergedHeldMost)
+}
+
+func commitPullHeldUntil(sha string, claimed time.Time, most time.Duration) time.Time {
 	hash := fnv.New32a()
 	_, _ = hash.Write(binary.BigEndian.AppendUint64(nil, uint64(claimed.Unix())))
 	_, _ = hash.Write([]byte(sha))
-	return claimed.Add(CommitPullHeldMost/2 + time.Duration(hash.Sum32()%commitPullHeldSpread)*time.Second)
+	return claimed.Add(most/2 + time.Duration(hash.Sum32()%uint32(most/2/time.Second))*time.Second)
 }
 
 type CommitPullHold int
@@ -195,7 +207,12 @@ func (c *CommitPullReads) Settle(repoFull, sha string, now time.Time) (time.Time
 	return until, true
 }
 
-func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, sha string, notBefore, now time.Time, renamed bool) error {
+// RecordCommitPullAnswered records, for every process, that GitHub's answer for the pull requests
+// of repoFull's commit sha stands until notBefore. SweepCommitPullReads removes the record after that.
+// Where nameMoved, repoFull is a fork or an old name, for neither of which an answer is held past
+// CommitPullSettledFor. A record that lasts longer is then of the repository that had the name
+// before, and this one replaces it.
+func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, sha string, notBefore, now time.Time, nameMoved bool) error {
 	if err := execDiscoveryWrite(ctx, pool, `
 		insert into commit_pull_reads (repo, sha, not_before, answered) values ($1, $2, $3, true)
 		on conflict (repo, sha) do update
@@ -203,9 +220,16 @@ func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, s
 				when $4 and commit_pull_reads.not_before > $5 then excluded.not_before
 				else greatest(commit_pull_reads.not_before, excluded.not_before)
 			end, answered = true
-	`, repoFull, sha, notBefore, renamed, now.Add(CommitPullSettledFor)); err != nil {
+	`, repoFull, sha, notBefore, nameMoved, now.Add(CommitPullSettledFor)); err != nil {
 		return fmt.Errorf("record the answered read of %s at %s: %w", repoFull, sha, err)
 	}
+	return nil
+}
+
+// SweepCommitPullReads deletes the records whose answers stand no longer (RecordCommitPullAnswered),
+// but for those another transaction holds. No reader takes such a record as an answer
+// (AnsweredCommitPulls), so a results read sweeps once, after its last record.
+func SweepCommitPullReads(ctx context.Context, pool *store.Pool, now time.Time) error {
 	if err := execDiscoveryWrite(ctx, pool, `
 		delete from commit_pull_reads where (repo, sha) in (
 			select repo, sha from commit_pull_reads where not_before <= $1 for update skip locked
@@ -217,7 +241,12 @@ func RecordCommitPullAnswered(ctx context.Context, pool *store.Pool, repoFull, s
 }
 
 func execDiscoveryWrite(ctx context.Context, pool *store.Pool, sql string, args ...any) error {
-	return duty.WriteFenced(store.AsideFromRequest(ctx), pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
+	ctx = store.AsideFromRequest(ctx)
+	if store.FenceStepOf(ctx) == nil {
+		_, err := duty.ExecFenced(ctx, pool, sql, args...)
+		return err
+	}
+	return duty.WriteFenced(ctx, pool, pgx.TxOptions{}, func(tx pgx.Tx) error {
 		_, err := tx.Exec(ctx, sql, args...)
 		return err
 	})

@@ -1341,10 +1341,9 @@ func LegionWorkerSubject(token string) string {
 
 // MergeBotRunSubject is an event of a merge bot runner's run for the Legion deployment whose
 // project token is token: started, finished or unavailable, as
-// notifications.legion.<token>.mergebot.run.<event>. The runner publishes the family, and
-// the merge bot reads it on its durable of the notification stream; "*" in both places names the
-// whole family, as a grant writes it. Generated from mergeBotRunSubject in packages/contracts, so
-// the runner's publish and the bot's filter name one family.
+// notifications.legion.<token>.mergebot.run.<event>. The family is the runner's to publish, and
+// this build reads it nowhere; "*" in both places names the whole family, as a grant writes it.
+// Generated from mergeBotRunSubject in packages/contracts, so a publish and a filter name one family.
 func MergeBotRunSubject(token, event string) string {
 	return "notifications.legion." + token + ".mergebot.run." + event
 }

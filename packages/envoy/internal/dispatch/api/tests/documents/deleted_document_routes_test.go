@@ -60,6 +60,7 @@ var deletedDocumentAnswers = map[string]deletedDocumentAnswer{
 
 	"POST /api/v1/comments/{id}/accept":   answer410,
 	"POST /api/v1/comments/{id}/reject":   answer410,
+	"DELETE /api/v1/comments/{id}":        answer410,
 	"GET /api/v1/issues/{key}/decisions":  answerListed,
 	"GET /api/v1/me/documents/{id}/read":  answer410,
 	"PUT /api/v1/me/documents/{id}/read":  answer410,

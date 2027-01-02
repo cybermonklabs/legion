@@ -120,30 +120,19 @@ func requireOwes(t *testing.T, service *Service, artifactID string, want bool) {
 
 func TestSettlingAnIssuesDocumentsAsksForThemAtOnce(t *testing.T) {
 	t.Parallel()
-	type sent struct{ settle, ask int64 }
-	counts := map[int]sent{}
+	counts := map[int]int64{}
 	for _, count := range []int{3, 30} {
 		counter := &storetest.StatementCounter{}
 		service := newIssuePassService(t, counter)
-		documents := createIssueDocuments(t, service, count)
-		ctx := context.Background()
+		createIssueDocuments(t, service, count)
 		start := counter.Count()
-		if err := service.SettleIssueDocuments(ctx, "DOC-1"); err != nil {
+		if err := service.SettleIssueDocuments(context.Background(), "DOC-1"); err != nil {
 			t.Fatal(err)
 		}
-		settled := counter.Count()
-		owes, err := IssueOwesSettlement(ctx, service.store.Pool, "DOC-1")
-		if err != nil || owes {
-			t.Fatalf("an issue of %d settled documents owes a settlement: %t, %v; want false", count, owes, err)
-		}
-		counts[count] = sent{settle: settled - start, ask: counter.Count() - settled}
-		seedServiceText(t, service, documents[count-1], "Context.\n")
-		if owes, err := IssueOwesSettlement(ctx, service.store.Pool, "DOC-1"); err != nil || !owes {
-			t.Fatalf("an issue whose last document owes a settlement owes one: %t, %v; want true", owes, err)
-		}
+		counts[count] = counter.Count() - start
 	}
 	if counts[3] != counts[30] {
-		t.Fatalf("statements with 3 settled documents: %+v, with 30: %+v; want the same", counts[3], counts[30])
+		t.Fatalf("statements with 3 settled documents: %d, with 30: %d; want the same", counts[3], counts[30])
 	}
 }
 

@@ -31,7 +31,7 @@
 // facts row of each issue Legion worked with the project's whole-read record, and the filings
 // Legion's sessions made, whose sessions write their events, titled, in the event log. Those
 // figures are production's own, per issue Legion worked: they are sized so that the admission page
-// of the project at --scale 1 is at least production INFRA's (sizes.admissionPage).
+// of the project at --scale 1 is at least production INFRA's (legionPlan.page).
 //
 // The seed opens every connection with statement_timeout=0: openSeedStore puts that setting in the
 // configuration of its store, so each connection sends it at its start in place of the role's

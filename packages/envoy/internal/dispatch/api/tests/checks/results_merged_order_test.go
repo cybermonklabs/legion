@@ -307,6 +307,47 @@ func TestAFilledMergeAndAnUnfilledOneAreReadInTheOrderTheyMerged(t *testing.T) {
 	apitest.WantBases(t, "stored ancestry orders the merges despite their timestamps", rig.Read(t, issue)["a1"], apitest.BranchBasis("main", mergeOrderM6))
 }
 
+func TestACheckIsComparedWithTheMergeThatTheAnswerBeforeItLearnedHoldsTheOther(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct{ name, repo string }{
+		{"in the issue's repository", "acme/widgets"},
+		{"in a linked repository", "acme/tools"},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			rig := testserver.NewAfterMergeRig(t)
+			issue := rig.Issue(t, "Two merges in one second", apitest.ParityDefaultBranchCheck+"\n"+mergeOrderBranchChecks)
+			owner := issue
+			if row.repo != "acme/widgets" {
+				owner = ""
+				apitest.LinkPullRequests(t, rig.Handler, issue, "https://github.com/"+row.repo+"/pull/5", "https://github.com/"+row.repo+"/pull/6")
+			}
+			apitest.WriteKnownMergeOnBase(t, rig.Database, row.repo, 5, mergeOrderF5, owner, "main", mergeOrderM5)
+			apitest.WriteKnownMergeOnBase(t, rig.Database, row.repo, 6, mergeOrderF6, owner, "main", mergeOrderM6)
+			rig.Github.Carry("main", mergeOrderM6, mergeOrderM5)
+			rig.Github.Hold(mergeOrderM6, mergeOrderM5)
+			rig.Record(t, issue, "d1", "tester", "pass", mergeOrderM5)
+			rig.Record(t, issue, "a1", "tester", "pass", mergeOrderM6)
+			if row.repo != "acme/widgets" {
+				apitest.SeedExec(t, rig.Database, "store the passes as ones of the linked repository", `update check_results set commit_repo = $1`, row.repo)
+			}
+			apitest.SeedExec(t, rig.Database, "forget which merge holds the other", `delete from commit_holds`)
+
+			read := rig.Read(t, issue)
+			if d1 := read["d1"]; d1.PassStands.Answer != "yes" {
+				t.Fatalf("the pass at #5's merge, which holds #6's, stands %+v, want yes", d1.PassStands)
+			}
+			a1 := read["a1"]
+			if compared := a1.ComparedWith; len(compared) == 0 || compared[len(compared)-1].MergeCommit != mergeOrderM5 {
+				t.Fatalf("the after_merge check is compared with %+v, want #5's merge %s", compared, mergeOrderM5)
+			}
+			if a1.PassStands.Answer != "no" {
+				t.Fatalf("the pass at #6's merge, which #5's holds, stands %+v, want no", a1.PassStands)
+			}
+		})
+	}
+}
+
 func TestAfterMergeResultsUseTheJoinedPullRequestsMerge(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewAfterMergeRig(t)

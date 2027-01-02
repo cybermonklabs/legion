@@ -40,16 +40,16 @@ all_files()
     ],
 ) for name, wrapper, environment, arguments, data in [
     (
-        "subject_order%s_test" % ("" if platform == "linux/amd64" else "_" + platform.replace("/", "_")),
+        "subject_order%s_test" % ("" if (goos, goarch) == ("linux", "amd64") else "_%s_%s" % (goos, goarch)),
         [],
         [
-            "GOOS=%s" % platform.split("/")[0],
-            "GOARCH=%s" % platform.split("/")[1],
+            "GOOS=" + goos,
+            "GOARCH=" + goarch,
         ],
         ["./..."],
         [],
     )
-    for platform in PLATFORMS
+    for goos, goarch in [platform.split("/") for platform in PLATFORMS]
 ] + [
     (
         "subject_order_windows_test",

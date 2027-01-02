@@ -26,6 +26,7 @@ func TestACommentAskedForAuthorIsRefusedNamingItsKind(t *testing.T) {
 	t.Parallel()
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "VIS", "A comment asked for author", "# Spec\n\nA passage.\n")
+	document := testserver.UploadProjectDocument(t, handler, "VIS", "notes.md", "# Notes\n\nA passage.\n")
 	comments := "/api/v1/issues/" + issue.Key + "/comments"
 	held := func() (listed, rows, nodes int) {
 		t.Helper()
@@ -41,36 +42,39 @@ func TestACommentAskedForAuthorIsRefusedNamingItsKind(t *testing.T) {
 
 	for _, refused := range []struct {
 		name   string
-		send   func() *httptest.ResponseRecorder
+		send   func(comments string) *httptest.ResponseRecorder
 		status int
 		code   string
 		names  []string
 	}{
-		{"author on a person's cookie", func() *httptest.ResponseRecorder {
+		{"author on a person's cookie", func(comments string) *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, handler, http.MethodPost, comments, map[string]any{"body": "Only for me.", "visibility": "author"}, "alice")
 		}, http.StatusBadRequest, "VISIBILITY_NOT_ADMITTED", []string{graphstore.KindComment}},
-		{"author on the shared bearer", func() *httptest.ResponseRecorder {
+		{"author on the shared bearer", func(comments string) *httptest.ResponseRecorder {
 			return apitest.SessionRequest(t, handler, http.MethodPost, comments, map[string]any{
 				"body": "Only for me.", "visibility": "author", "actor": apitest.SessionActor(),
 			})
 		}, http.StatusForbidden, "AUTHOR_NAMES_NOBODY", nil},
-		{"a word that is no visibility", func() *httptest.ResponseRecorder {
+		{"a word that is no visibility", func(comments string) *httptest.ResponseRecorder {
 			return apitest.DispatchRequest(t, handler, http.MethodPost, comments, map[string]any{"body": "For whom?", "visibility": "public"}, "alice")
 		}, http.StatusBadRequest, "INVALID_ATTRIBUTE_VALUE",
 			[]string{graphstore.AttributeVisibility, "public", graphstore.VisibilityProject, graphstore.VisibilityAuthor}},
 	} {
-		response := refused.send()
-		t.Logf("%s: status=%d body=%s", refused.name, response.Code, response.Body.String())
-		if response.Code != refused.status {
-			t.Fatalf("%s: status=%d body=%s, want %d", refused.name, response.Code, response.Body.String(), refused.status)
-		}
-		refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
-		if refusal.Code != refused.code || !graphstoretest.NamesAsAWord(refusal.Error, refused.names...) {
-			t.Errorf("%s is refused %+v, want %s naming %q", refused.name, refusal, refused.code, refused.names)
-		}
-		if listed, rows, nodes := held(); listed != beforeListed || rows != beforeRows || nodes != beforeNodes {
-			t.Errorf("after %s the issue lists %d comments, holds %d comment rows and %d comment nodes, and held %d, %d and %d before",
-				refused.name, listed, rows, nodes, beforeListed, beforeRows, beforeNodes)
+		for _, comments := range []string{comments, "/api/v2/issues/" + issue.Key + "/comments", "/api/v2/artifacts/" + document + "/comments"} {
+			name := refused.name + " to " + comments
+			response := refused.send(comments)
+			t.Logf("%s: status=%d body=%s", name, response.Code, response.Body.String())
+			if response.Code != refused.status {
+				t.Fatalf("%s: status=%d body=%s, want %d", name, response.Code, response.Body.String(), refused.status)
+			}
+			refusal := apitest.DecodeBody[apitest.RefusalAnswer](t, response)
+			if refusal.Code != refused.code || !graphstoretest.NamesAsAWord(refusal.Error, refused.names...) {
+				t.Errorf("%s is refused %+v, want %s naming %q", name, refusal, refused.code, refused.names)
+			}
+			if listed, rows, nodes := held(); listed != beforeListed || rows != beforeRows || nodes != beforeNodes {
+				t.Errorf("after %s the issue lists %d comments, holds %d comment rows and %d comment nodes, and held %d, %d and %d before",
+					name, listed, rows, nodes, beforeListed, beforeRows, beforeNodes)
+			}
 		}
 	}
 

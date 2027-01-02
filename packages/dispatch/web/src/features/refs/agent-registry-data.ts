@@ -1,8 +1,7 @@
+import type { Agent, AgentStateRow } from "@legion/contracts";
 import { referenceTargetFits } from "@legion/contracts/dispatch-text-rules";
 import { queryOptions } from "@tanstack/react-query";
-
 import { api } from "../../api/client";
-import type { Agent, AgentStateRow } from "../../api/types";
 import { partyOfAddress, sessionOfAddress } from "./party-mention";
 
 export type AgentState = "running" | "unresponsive" | "not-running" | "unknown";

@@ -2964,7 +2964,7 @@ test("unchecking the one person chosen as assignee drops ?assignee= and keeps th
   }
 });
 
-test("the assignee options list Unassigned first, then the logins, and detail the reader's own row", async () => {
+test("the assignee options list Everyone, Unassigned, then the logins, and detail the reader's own row", async () => {
   const user = userEvent.setup();
   const rows = filterRows();
   const getInbox = spyOn(api, "getInbox").mockResolvedValue(rows);
@@ -3290,12 +3290,12 @@ test.each(["answers", "dismissed"] as const)(
     const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
     const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async (input) => {
       if (input?.state === "dismissed" && failed === "dismissed" && refuse) {
-        throw new ApiError(403, { code: "TEST_REFUSED" });
+        throw new ApiError(503, { code: "TEST_DOWN" });
       }
       return { as_of: "2026-10-12T00:00:00Z", limit: 50, offset: 0, rows: [], total: 0 };
     });
     const listMyAnswers = spyOn(api, "listMyAnswers").mockImplementation(async () => {
-      if (failed === "answers" && refuse) throw new ApiError(403, { code: "TEST_REFUSED" });
+      if (failed === "answers" && refuse) throw new ApiError(503, { code: "TEST_DOWN" });
       return answersPage([]);
     });
     const read = failed === "answers" ? listMyAnswers : listMyReplies;
@@ -3681,9 +3681,14 @@ test("Done's Project list says more rows are still to read beside the projects i
   }
 });
 
-test.each(["no row", "an answered row"] as const)(
-  "a refused Done read of the dismissed threads with %s says so once, on its own line with Retry",
-  async (shown) => {
+test.each([
+  ["refused", "no row", 403, false],
+  ["refused", "an answered row", 403, false],
+  ["failed", "no row", 503, true],
+  ["failed", "an answered row", 503, true],
+] as const)(
+  "a %s Done read of the dismissed threads with %s says so once, on its own line, and only a failed one offers Retry",
+  async (_, shown, status, offersRetry) => {
     const getInbox = spyOn(api, "getInbox").mockResolvedValue([]);
     const getIssue = mockIssueReads();
     const getAsk = mockAskReads([issueAsk({ id: "ask-1" })]);
@@ -3694,7 +3699,7 @@ test.each(["no row", "an answered row"] as const)(
       total: 0,
     });
     const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async (input) => {
-      if (input?.state === "dismissed") throw new ApiError(403, { code: "TEST_REFUSED" });
+      if (input?.state === "dismissed") throw new ApiError(status, { code: "TEST_REFUSED" });
       return threadsAnswer([]);
     });
     const listMyAnswers = spyOn(api, "listMyAnswers").mockResolvedValue(
@@ -3712,7 +3717,7 @@ test.each(["no row", "an answered row"] as const)(
       expect({
         replies: alertsSaying("Could not load your replies.").length,
         retry: within(line).queryByRole("button", { name: "Retry" }) !== null,
-      }).toEqual({ replies: 0, retry: true });
+      }).toEqual({ replies: 0, retry: offersRetry });
     } finally {
       unmount();
       listMyAnswers.mockRestore();
@@ -3766,7 +3771,7 @@ test("a failed people read says so and leaves the assignee filter working from t
     await screen.findByText("Nothing matches these filters");
     await openAssignee(user);
     await screen.findByText("Could not load the people list.");
-    expect(await assigneeOptionTexts()).toEqual(["Unassigned", "✓carol@example.com0"]);
+    expect(await assigneeOptionTexts()).toEqual(["Everyone", "Unassigned", "✓carol@example.com0"]);
 
     const listbox = await screen.findByRole("listbox", { name: "Assignee options" });
     await user.click(within(listbox).getByRole("option", { name: /carol/ }));
@@ -3803,7 +3808,7 @@ test("while an Assignee pick's read is out the page and its panel stay, with no 
   try {
     await within(await screen.findByTestId("inbox-list")).findByText("Which approach?");
     await openAssignee(user);
-    expect(await assigneeOptionTexts()).toEqual(["Unassigned", "✓aliceyou · 1", "bob"]);
+    expect(await assigneeOptionTexts()).toEqual(["Everyone", "Unassigned", "✓aliceyou · 1", "bob"]);
     const listbox = screen.getByRole("listbox", { name: "Assignee options" });
 
     answer = rows;
@@ -3811,7 +3816,7 @@ test("while an Assignee pick's read is out the page and its panel stay, with no 
     expect(filterAddress()).toBe("/?assignee=alice&assignee=bob");
     await waitFor(() => expect(held).toHaveLength(1));
     expect(listbox.isConnected).toBe(true);
-    expect(await assigneeOptionTexts()).toEqual(["Unassigned", "✓aliceyou", "✓bob"]);
+    expect(await assigneeOptionTexts()).toEqual(["Everyone", "Unassigned", "✓aliceyou", "✓bob"]);
     expect(rowIds()).toEqual(["ask-mine"]);
 
     answer = [bobs];
@@ -3826,7 +3831,7 @@ test("while an Assignee pick's read is out the page and its panel stay, with no 
     for (const release of held) release();
     await within(screen.getByTestId("inbox-list")).findByText("Bob's question?");
     expect(rowIds()).toEqual(["ask-bob"]);
-    expect(await assigneeOptionTexts()).toEqual(["Unassigned", "aliceyou", "✓bob1"]);
+    expect(await assigneeOptionTexts()).toEqual(["Everyone", "Unassigned", "aliceyou", "✓bob1"]);
   } finally {
     unmount();
     listUsers.mockRestore();
@@ -3848,7 +3853,7 @@ test("the Assignee panel counts a person only where the list's read holds their 
   try {
     await within(await screen.findByTestId("inbox-list")).findByText("Which approach?");
     await openAssignee(user);
-    expect(await assigneeOptionTexts()).toEqual(["Unassigned", "✓aliceyou · 1", "bob"]);
+    expect(await assigneeOptionTexts()).toEqual(["Everyone", "Unassigned", "✓aliceyou · 1", "bob"]);
 
     answer = rows;
     await user.click(screen.getByRole("button", { name: "Clear assignee" }));
@@ -3879,6 +3884,7 @@ test("a selected person the people list does not hold is still a row of the assi
     await screen.findByText("Nothing matches these filters");
     await openAssignee(user);
     expect(await assigneeOptionTexts()).toEqual([
+      "Everyone",
       "Unassigned",
       "aliceyou",
       "bob",

@@ -108,6 +108,7 @@ type overrides struct {
 	beforeStartCut          func(ctx context.Context, request supervise.RequestEnd)
 	beforeProcessStart      func(ctx context.Context, c supervise.Claim)
 	beforeTaskSnapshot      func(context.Context, string)
+	taskQueue               func(*taskIssueQueue)
 	beforeOutboxStatusWrite func(record.OutboxRow)
 	dropConsumedEvent       func(intake.Fact) bool
 	failOutboxFinish        func(record.OutboxRow) error

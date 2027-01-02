@@ -60,7 +60,6 @@ A document with no room left under the 1,048,576 items that ygo decodes in one u
 The passes try such a document again ten minutes after its last try, and each try logs one warning.
 They wait because a try opens the document, and Dispatch refuses an edit that must rebuild the history while the document is open.
 The comment-list warm-up starts after a random wait, to spread the work of processes that one deploy starts.
-At its start, a process moves the rows that wait in the outbox of the delivery change log, because a process that stopped between a commit and its own move leaves rows there.
 
 ## Embeddings and search
 
@@ -101,17 +100,12 @@ A command that parses or writes documents must install the store's block schema,
 
 ## The delivery change log
 
+Triggers of the delivery tables log each change in `delivery_changes`, and those of `issue_facts` and `issue_filings` log theirs in `delivery_changes_pending`.
+This server reads neither table, moves no row from one to the other and deletes no row of them.
+It still builds the index `delivery_changes_ref` of `delivery_changes` in the background where that index is missing, and where the table is missing too, each process logs that failed build once, with SQLSTATE 42P01.
 This server computes no row of `issue_facts`, `issue_filings`, `issue_facts_cursor` or `issue_facts_computed` and adds none, and the four tables stay in the schema.
 A process of an earlier release can still write them during a roll.
-Each such write of a fact or a filing puts its change in `delivery_changes_pending` and not in the change log, because an insert into the log holds the log's lock to its commit, and a long write would make the delivery intake wait.
-A move of those changes into the log only tries the log's lock, so that a reader or a start never stands behind the open write of another owner.
-One mover for each process (`delivery.ChangeMover`) then waits for the lock on behalf of all its readers, so that a long write costs one connection and not one for each reader.
-The live pages do not wait for that move.
 While a process of an earlier release runs, or a rollback to its release can come, a reset of `events` must delete the rows of the four tables too, in the same transaction or after it, because the positions of the old log can stand above the ids that the new log gives out, and that process would then pass over those events.
-
-A missing row of the delivery change log is no proof of a lost change, because retention deletes old rows.
-`delivery.CursorLost` therefore counts a missing row as a loss only when the row was younger than `ChangeRetention`, or when no read has reached the end of the log for longer than that.
-A log whose newest row is below the cursor is a loss too, because the log was reset.
 
 ## The Legion state intake
 
@@ -221,7 +215,7 @@ An unsubscribe does not wait for a callback that is still running, so the intake
 
 ## The delivery reconcile and the architecture import
 
-The delivery reconcile refreshes the pull request heads and prunes old records of applied GitHub deliveries and of the delivery change log before it reads the delivery settings, because a deployment without those settings also compares recorded results with the heads, records deliveries and logs their changes.
+The delivery reconcile refreshes the pull request heads and prunes old records of applied GitHub deliveries before it reads the delivery settings, because a deployment without those settings also compares recorded results with the heads and records deliveries.
 It also does the work of the kept pushes and settlements before that read, because neither needs the settings.
 The rule of the intake says which failures give a kept event up; after any other, the event waits for a later pass, until it is 28 days old.
 A pass takes the 100 events that have waited longest for their next attempt, and moves each one that stays to a later time, so that events that cannot be applied do not hold up the others.

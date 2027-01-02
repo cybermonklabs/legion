@@ -4,6 +4,7 @@ go_library(
     name = "kvwatchtest",
     srcs = [
         "closed_leader_reads.go",
+        "damaged_bucket.go",
         "early_watches.go",
         "ended_watches.go",
         "following.go",

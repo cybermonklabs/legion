@@ -8,10 +8,16 @@ package access
 // read that leaves out what passes keeps a session that nothing places yet; SessionContentClause,
 // the rule of a session's transcript, holds that one too.
 //
+// For a viewer that is not open, each other project that they do not see counts as well, unless SessionClause passes the
+// session, such as an agent that also works in a project of theirs.
+//
 // HiddenPrivateProjectClause reads the projects of the present, so in a statement bound at a cut a
 // project made after the cut hides the session as well.
 func HiddenSessionClause(sessionExpr, viewerParam string) string {
-	hidden := func(keyExpr string) string { return HiddenPrivateProjectClause(keyExpr, viewerParam) }
+	unseen := `not ` + ViewerFlag(viewerParam, "open") + ` and not ` + SessionClause(sessionExpr, viewerParam)
+	hidden := func(keyExpr string) string {
+		return `(` + HiddenPrivateProjectClause(keyExpr, viewerParam) + ` or ` + unseen + ` and ` + unseenProjectSQL(`array[`+keyExpr+`]`, viewerParam) + `)`
+	}
 	return clause("HiddenSessionClause", `((`+sessionExpr+`) is distinct from (`+viewerParam+`::jsonb->>'session') and (exists (
 		select from session_projects placed
 		where placed.session_id = (`+sessionExpr+`) and `+hidden("placed.project_key")+`

@@ -140,3 +140,18 @@ func TestBlockNumbersRiseAfterAnyEdit(t *testing.T) {
 		}
 	}
 }
+
+func TestADocumentThatGrowsAtItsEndKeepsItsNumbers(t *testing.T) {
+	t.Parallel()
+	blocks := make([]storedNumber, 2000)
+	for entry := range 400 {
+		numbers := numberBlocks(blocks, true)
+		for at, number := range numbers {
+			if held := blocks[at].number; held != nil && *held != number {
+				t.Fatalf("entry %d at the end of %d blocks gives block %d the number %d, want its %d kept", entry, len(blocks)-3, at, number, *held)
+			}
+			blocks[at].number = &numbers[at]
+		}
+		blocks = append(blocks, make([]storedNumber, 3)...)
+	}
+}

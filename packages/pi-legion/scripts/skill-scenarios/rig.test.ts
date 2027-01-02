@@ -642,6 +642,7 @@ test("batch-scored compiles only matching prebuilt controller texts and runs his
   const fixture = [
     "#!/usr/bin/env bash",
     `name=\${2#^}; name=\${name%\\$}`,
+    '[ "$1" != -test.list ] || { printf "%s\\n" "$name"; exit 0; }',
     'touch "$RIG_TEXTS_TESTED/$name"',
     'printf -- "--- PASS: %s (0.00s)\\n" "$name"',
     "",
@@ -669,6 +670,7 @@ test("batch-scored compiles only matching prebuilt controller texts and runs his
           "require_binary",
           "require_pass",
           "test_binary_env",
+          "check_built_tests",
           "run_go_case",
           "run_test",
           "build",
@@ -1608,7 +1610,7 @@ const givenServices = [
   "release_nats_host() { :; }",
 ];
 const runPids =
-  "omp_pid entry_pid daemon_pid proxy_pid model_pid dispatch_pid broker_pid holder_pid command_pid";
+  "omp_pid entry_pid daemon_pid proxy_pid model_pid dispatch_pid broker_pid github_pid holder_pid command_pid";
 
 test.each([
   [
@@ -5440,10 +5442,19 @@ scored_attempt forward-only head retro-defect 1`,
     const evidence = freshDir("forward-script-logs");
     writeFileSync(path.join(run, "daemon-request.json"), JSON.stringify({ issue: "ACME-1" }));
     const topic = "notifications.role.legion-acme-acme-1-architect";
-    const identity = { run: "task-attempt", launch: 1, binding_id: "binding", report_write_route: "reports" };
+    const identity = {
+      run: "task-attempt",
+      launch: 1,
+      binding_id: "binding",
+      report_write_route: "reports",
+    };
     writeFileSync(
       path.join(run, "session.jsonl"),
-      JSON.stringify({ message: { content: `Work on the task.\nTask report identity: ${JSON.stringify(identity)}` } })
+      JSON.stringify({
+        message: {
+          content: `Work on the task.\nTask report identity: ${JSON.stringify(identity)}`,
+        },
+      })
     );
     writeFileSync(
       path.join(run, "ready.json"),
@@ -5462,7 +5473,10 @@ scored_attempt forward-only head retro-defect 1`,
     expect({ code: written.code, stderr: written.stderr }).toEqual({ code: 0, stderr: "" });
     expect(existsSync(path.join(run, "standin-script.json"))).toBe(false);
     const script = JSON.parse(readFileSync(path.join(evidence, "standin-script.json"), "utf8"));
-    expect(script.calls.map((call: { tool: string }) => call.tool)).toEqual(["envoy_publish", "legion"]);
+    expect(script.calls.map((call: { tool: string }) => call.tool)).toEqual([
+      "envoy_publish",
+      "legion",
+    ]);
     expect(script.calls[0].input).toEqual({
       topic,
       message: "ACME-1 generated/retro/1/work c0ffee a scripted defect",

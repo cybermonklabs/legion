@@ -46,6 +46,7 @@ type stocked struct {
 	asked [][]chains.Wanted
 
 	elsewhere bool
+	until     time.Time
 }
 
 func stock(r *rig) *stocked {
@@ -77,9 +78,10 @@ func (s *stocked) equips(p *replica) *replica {
 	return p
 }
 
-func (s *stocked) Run(_ context.Context, q chains.Question) (chains.OldRun, error) {
+func (s *stocked) Run(ctx context.Context, q chains.Question) (chains.OldRun, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	s.until, _ = ctx.Deadline()
 	if s.elsewhere {
 		return chains.OldRun{}, chains.ErrElsewhere
 	}

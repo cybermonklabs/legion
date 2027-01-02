@@ -22,7 +22,6 @@ go_library(
         "bridge_routes_testhooks.go",
         "bridge_shared_testhooks.go",
         "broker_token.go",
-        "capability_judge.go",
         "controller_rule.go",
         "credential_requests.go",
         "delegation_policy.go",

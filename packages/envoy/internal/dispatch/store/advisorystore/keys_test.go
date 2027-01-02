@@ -144,6 +144,18 @@ func readFixture(t *testing.T) map[fixtureKey]fixture {
 	return fixtureRows
 }
 
+func ownerLock(row *Row, mode Mode, key string) Take {
+	t := take(row, mode, Transaction, key, OwnerLockNamespace, []string{key})
+	if mode == Tried {
+		t.keys, t.answersGrants = []string{}, true
+	}
+	return t
+}
+
+func ownerWrite(row *Row, key string) Take {
+	return Take{row: row, key: key, statement: Statement{Exclusive, Transaction, ownerWriteLock}, args: []any{OwnerLockNamespace, key}}
+}
+
 func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in map[string]string) Take {
 	t.Helper()
 	mode, scope := statement.Mode, statement.Scope
@@ -152,14 +164,14 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		kind := strings.TrimPrefix(row.Name, "owner-lock/")
 		key := kind + ":" + in[kind]
 		if statement.sql == ownerWriteLock {
-			return OwnerWrite(key)
+			return ownerWrite(row, key)
 		}
-		return OwnerLocks(mode, []string{key})
+		return ownerLock(row, mode, key)
 	case &SessionOwner:
 		if mode == Shared {
 			return LockSessionOwnerShared(in["login"])
 		}
-		return LockSessionOwners([]string{in["login"]})
+		return take(&SessionOwner, Exclusive, Transaction, in["login"], []string{in["login"]})
 	case &SessionTie:
 		return LockSessionTie(in["session"])
 	case &MachineLoginApprovals:
@@ -167,13 +179,13 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &AccessGroupName:
 		return LockAccessGroupName(in["name"])
 	case &SlackChannels:
-		return LockSlackChannels()
+		return TakeOf(&SlackChannels, Exclusive, Transaction)
 	case &GroupOwner:
-		return LockGroupOwner(in["owner"])
+		return TakeOf(&GroupOwner, Exclusive, Transaction, in["owner"])
 	case &AgentArtifacts:
-		return LockAgentArtifacts(in["session"])
+		return TakeOf(&AgentArtifacts, Exclusive, Transaction, in["session"])
 	case &ProjectIssueDependencies:
-		return LockProjectIssueDependencies(in["project"])
+		return TakeOf(&ProjectIssueDependencies, Exclusive, Transaction, in["project"])
 	case &DeploymentIssueDependencies:
 		return LockDeploymentIssueDependencies(mode)
 	case &DependencyTree:
@@ -184,21 +196,19 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		}
 		return LockIssueRank(in["project"])
 	case &SpecTerms:
-		return LockSpecTerms(in["root"])
+		return TakeOf(&SpecTerms, Exclusive, Transaction, in["root"])
 	case &LensKind:
 		return LockLensKind(in["id"])
 	case &PersonMarks:
-		return LockPersonMarks(in["login"], mode)
+		return take(&PersonMarks, mode, Transaction, in["login"], PersonMarksNamespace, in["login"])
 	case &TestHook:
-		return LockTestHook(conn)
+		return take(&TestHook, Tried, Session, "", TestHookNamespace, int32(conn.PgConn().PID()))
 	case &StoretestTemplateBuild:
-		return LockStoretestTemplateBuild(in["class"])
+		return TakeOf(&StoretestTemplateBuild, Exclusive, Session, in["class"])
 	case &StoretestTemplateHold:
-		return LockStoretestTemplateHold(in["class"], in["template"], mode)
+		return TakeOf(&StoretestTemplateHold, mode, Session, in["class"], in["template"])
 	case &StoretestRun:
-		key, err := strconv.ParseInt(in["key"], 10, 64)
-		must(t, err)
-		return LockStoretestRun(key)
+		return TakeOf(&StoretestRun, Tried, Session, in["key"])
 	case &DashboardAssets:
 		return LockDashboardAssets(mode)
 	case &DeployProgram:
@@ -206,14 +216,14 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &DeployProgramSet:
 		return LockDeployProgramSet(in["repo"], mode)
 	case &DeliverySessionGroups:
-		return LockDeliverySessionGroups()
+		return TakeOf(&DeliverySessionGroups, Exclusive, Transaction)
 	case &ProjectCopies:
 		if mode == Tried {
 			return TryProjectCopies(in["project"])
 		}
 		return LockProjectCopies(in["project"])
 	case &ProjectArtifacts:
-		return LockProjectArtifacts(in["project"])
+		return TakeOf(&ProjectArtifacts, Exclusive, Transaction, in["project"])
 	case &DocumentRoom:
 		return LockDocumentRoom(in["room"], mode, scope)
 	case &DutyLease:
@@ -235,26 +245,21 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		}
 		return TryBuildAnnounce()
 	case &Migration:
-		return LockMigration()
+		return take(&Migration, Tried, Session, "", MigrationKey)
 	case &WorkflowTaskAttemptKeysFill:
-		return LockWorkflowTaskAttemptKeysFill()
+		return take(&WorkflowTaskAttemptKeysFill, Tried, Session, "", WorkflowTaskAttemptKeysFillKey)
 	case &DeliveryChangeLog:
-		if mode == Tried {
-			take := TryDeliveryChangeLog()
-			try, _ := take.Fragment()
-			return take.Embed(`select ` + try)
-		}
 		return LockDeliveryChangeLog()
 	case &LegionObservations:
 		return LockLegionObservations()
 	case &SearchItems:
-		return LockSearchItems()
+		return TakeOf(&SearchItems, Exclusive, Transaction)
 	case &SearchIndexBuild:
-		return LockSearchIndexBuild()
+		return take(&SearchIndexBuild, Tried, Session, "", SearchIndexLockKey)
 	case &IndexRetirement:
-		return LockIndexRetirement()
+		return take(&IndexRetirement, Tried, Session, "", IndexRetirementKey)
 	case &OwedIndexBuild:
-		return LockOwedIndexBuild()
+		return take(&OwedIndexBuild, Tried, Session, "", OwedIndexLockKey)
 	case &PullRequestLinkRead:
 		number, err := strconv.Atoi(in["number"])
 		must(t, err)
@@ -275,7 +280,7 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &GitHubGraphQLSlot:
 		installation, err := strconv.ParseInt(in["installation"], 10, 64)
 		must(t, err)
-		return LockGitHubGraphQLSlot(installation, in["bulk"] == "true")
+		return take(&GitHubGraphQLSlot, Exclusive, Session, in["installation"]+":"+in["bulk"], installation, in["bulk"] == "true")
 	case &GoingAgent:
 		return LockGoingAgent(in["instance"])
 	case &GoingRuns:
@@ -284,30 +289,27 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 		}
 		return LockGoingRuns(in["login"])
 	case &GoingPlanWrites:
-		return LockGoingPlanWrites(in["run"])
+		return TakeOf(&GoingPlanWrites, Exclusive, Transaction, in["run"])
 	case &ExternalLink:
-		return LockExternalLink(in["link"])
+		return TakeOf(&ExternalLink, Exclusive, Transaction, in["link"])
 	case &ProvenSessions:
-		return LockProvenSessions(in["project"], mode)
+		return TakeOf(&ProvenSessions, mode, Transaction, in["project"])
 	case &EventIDsRaise:
 		return TryEventIDsRaise()
 	case &PriorityMembers:
-		return LockPriorityMembers()
+		return TakeOf(&PriorityMembers, Exclusive, Transaction)
 	case &MeaningVectorIndexBuild:
-		return LockMeaningVectorIndexBuild()
+		return take(&MeaningVectorIndexBuild, Tried, Session, "", MeaningVectorsIndexLockKey)
 	case &MeaningVectorPartition:
-		return TryMeaningVectorPartition()
+		return take(&MeaningVectorPartition, Tried, Transaction, "", MeaningVectorsPartitionKey)
 	case &TextTreePartition:
-		if mode == Tried {
-			return TryTextTreePartition()
-		}
-		return LockTextTreePartition()
+		return take(&TextTreePartition, mode, scope, "", TextTreePartitionLockKey)
 	case &GitHubSnippetCache:
-		return LockGitHubSnippetCache()
+		return TakeOf(&GitHubSnippetCache, Exclusive, Transaction)
 	case &MergeBotStagingStart:
 		return LockMergeBotStagingStart(in["repo"])
 	case &SessionMoves:
-		return LockSessionMoves(in["session"])
+		return TakeOf(&SessionMoves, Exclusive, Transaction, in["session"])
 	case &CILaneControls:
 		return LockCILaneControls()
 	case &CILoss:
@@ -327,11 +329,11 @@ func fixtureTake(t *testing.T, conn *pgx.Conn, row *Row, statement Statement, in
 	case &HNSWFreezeWork:
 		return LockHNSWFreezeWork(mode)
 	case &ClickHouseMigration:
-		return LockClickHouseMigration()
+		return take(&ClickHouseMigration, Tried, Session, "", ClickHouseMigrationKey)
 	case &MigrationRun:
-		return LockMigrationRun()
+		return take(&MigrationRun, Shared, Session, "", MigrationRunKey)
 	case &DeferredIndexBuild:
-		return LockDeferredIndexBuild()
+		return take(&DeferredIndexBuild, Tried, Session, "", DeferredIndexKey)
 	case &BacklinkCountsExpansion:
 		return TryBacklinkCountsExpansion()
 	case &BacklinkCountsAsk:
@@ -480,7 +482,7 @@ func checkBaseTake(t *testing.T, pool *pgxpool.Pool, row *Row, statement Stateme
 	default:
 		take = fixtureTake(t, conn, row, statement, want.input)
 		switch {
-		case take.owners:
+		case strings.Contains(statement.sql, "public.owner_lock("):
 			rows, err := take.Query(ctx, q)
 			must(t, err)
 			if !rows.Next() {
