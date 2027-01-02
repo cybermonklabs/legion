@@ -104,7 +104,9 @@ func ownSpan(span time.Duration) string {
 
 func WithinPolling(t *testing.T, bound, poll time.Duration, what string, condition func() bool) {
 	t.Helper()
+	timingBegan := time.Now()
 	if waitUntil(time.Now().Add(bound), poll, condition) {
+		t.Logf("TIMING %s took %.2fs WithinPolling %s", time.Now().Format("15:04:05.000"), time.Since(timingBegan).Seconds(), what)
 		return
 	}
 	t.Fatalf("timed out waiting for %s", what)
@@ -219,6 +221,7 @@ func poll(t testing.TB, function, what string, holds func() bool, reading func()
 	if !asked(end.at, holds) {
 		gaveUp(t, what, began, end, margin, reading)
 	}
+	t.Logf("TIMING %s took %.2fs %s %s", time.Now().Format("15:04:05.000"), time.Since(began).Seconds(), function, what)
 }
 
 func asked(end time.Time, holds func() bool) bool {

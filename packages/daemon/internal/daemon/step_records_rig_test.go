@@ -357,6 +357,7 @@ func (r *stepRecordsRig) restartWith(between func()) {
 
 func (r *stepRecordsRig) reboot() {
 	r.t.Helper()
+	timingMark(r.t, "reboot begins")
 	for _, c := range r.claims {
 		if !c.exited.Load() && r.letGo(c.token) {
 			c.closeConn()
@@ -562,6 +563,7 @@ func (r *stepRecordsRig) waitPhase(want phase.Phase) {
 
 func (r *stepRecordsRig) waitPhaseOf(issue string, want ...phase.Phase) {
 	r.t.Helper()
+	defer timingMark(r.t, "waitPhaseOf "+issue)
 	var last string
 	if !testwait.Holds(stepRecordsWait, 100*time.Millisecond, r.d.stateMeets(func(s api.State) bool {
 		got, ok := s.Issues[issue]

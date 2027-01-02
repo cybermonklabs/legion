@@ -76,9 +76,12 @@ func taskPhaseOf(t *testing.T, prompt shimwire.Prompt) phase.Phase {
 
 func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesOwnTodo(t *testing.T) {
 	t.Parallel()
+	timingMark(t, "test start")
+	defer timingMark(t, "test end")
 	natsURL := workflowNATS(t)
 	r := newOwnerStepsRig(t, newLiveProofOn(t, natsURL), startScratchDispatchOn(t, scratchDispatchOptions{natsURL: natsURL, env: createsStaged}), 1, config.Project{})
 	root := r.key
+	timingMark(t, "rig ready")
 	if status, body := r.registerPlan(r.document("plan.md", implementedThenReviewed(root)), 1); status != http.StatusOK {
 		t.Fatalf("register_plan of %s's task-form plan = %d %s, want 200", root, status, body)
 	}
@@ -106,9 +109,12 @@ func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesO
 		t.Fatalf("the stopped implementer's late report asked for a grant and got %d %s, want 403: an ended launch reports nothing", status, body)
 	}
 
+	timingMark(t, "before stop")
 	r.d.stop()
+	timingMark(t, "stopped")
 	r.person(http.MethodPatch, "/api/v1/issues/"+root, map[string]any{"status": "todo"}, http.StatusOK, nil)
 	r.reboot()
+	timingMark(t, "rebooted")
 	testwait.Eventually(t, "the re-admission of "+root, func() bool {
 		got, ok := r.d.state().Issues[root]
 		return ok && got.Phase != phase.Done
@@ -155,11 +161,13 @@ func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesO
 	if got := r.d.state().Issues[root]; got.Phase == phase.Done {
 		t.Fatalf("%s after Dispatch refused its close stands at done, want it open: nothing closes before Dispatch does", root)
 	}
+	timingMark(t, "close refused checked")
 	r.openTaskGate()
 	r.taskLaunchOf(root, claim.RoleImplementer, 0)
 	if got := r.d.state().Issues[root]; got.Phase == phase.Done {
 		t.Fatalf("%s after its architect registered its gate again stands at done, want its own work running while its stopped child is open", root)
 	}
+	timingMark(t, "before 5s hold")
 	if testwait.Holds(5*time.Second, 100*time.Millisecond, func() bool {
 		return len(launchesOf(r.rt, childArchitect.token)) > 0 || len(launchesOf(r.rt, grandchildArchitect.token)) > 0 ||
 			r.d.state().Issues[child].Phase != phase.Done || r.d.state().Issues[grandchild].Phase != phase.Done
@@ -169,6 +177,7 @@ func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesO
 			grandchild, r.d.state().Issues[grandchild].Phase, launchesOf(r.rt, grandchildArchitect.token))
 	}
 
+	timingMark(t, "after 5s hold")
 	r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "backlog"}, http.StatusOK, nil)
 	r.person(http.MethodPatch, "/api/v1/issues/"+child, map[string]any{"status": "todo"}, http.StatusOK, nil)
 	testwait.Eventually(t, "the re-entry of "+child+" on its own todo", func() bool {
@@ -179,6 +188,7 @@ func TestAStoppedTreeStaysStoppedAcrossARestartAndItsRootsResumeUntilEachIssuesO
 		t.Fatalf("%s's own todo launched no agent of it while its tree runs, want its architect launched to resume its work; %s stands at %s",
 			child, child, r.d.state().Issues[child].Phase)
 	}
+	timingMark(t, "child architect launched")
 	resumed := launchesOf(r.rt, childArchitect.token)[0]
 	if resumed.Method != "Resume" || resumed.Spec.ResumeSessionFile != sessionFile(childArchitect.session) {
 		t.Fatalf("%s's architect was launched by %s with session file %q, want its session %q resumed: the stop kept its work",
