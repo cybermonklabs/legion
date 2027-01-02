@@ -19,8 +19,10 @@
 //     would drop them, so neither can be held.
 //   - The server asks for the limit before it gives a message to the other copies, and not when it stores it. So a
 //     message that was on its way is stored after the hold. The longest such write in a trial with 40 GB took 2.8
-//     seconds, so the switch waits for three seconds after the hold. It looks once more at its end, and names each
-//     message that only the old store has.
+//     seconds. A message that is stored after the last look is lost unless its sender sends it again, and it does so
+//     only where it got no answer. So the switch waits for longer than any program waits for its answer: 10 seconds,
+//     in internal/cipher/wake and internal/cistore. The webhook listener alone waits longer, and it is stopped by
+//     then. The switch looks once more at its end, and names each message that only the old store has.
 //   - While a store has no leader, any server with a copy answers for it, and its copy can lack the last message. So
 //     an answer that names no leader does not count.
 //   - A mirror starts with one copy. One that starts with three can stay behind for good, so it gets the others
@@ -58,7 +60,7 @@
 //     number moves on too, by one late write or once it is open again. And a new store can be held and have taken
 //     one, where a way back held it and died. So every command that deletes a new store asks it first, and the way
 //     back takes the number along when it holds one. A write can reach a new store as late as an old one, so the
-//     way back waits for three seconds too, keeps a store that takes one even later, and names the message.
+//     way back waits as long, keeps a store that takes one even later, and names the message.
 //   - A panic in a library's goroutine and a fatal error of Go end the program with code 2, and nothing here can
 //     change that. So no end that the command chooses has that code, and whatever runs it can start it again then.
 //   - ClickHouse reads the stream of CI events from the new servers once the log's name has turned, and that stream

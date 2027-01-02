@@ -1418,14 +1418,15 @@ take nothing, and each sender sends again. Use it once every session is on the p
 itself, and so does a wait of more than a minute (`--limit`). After that the log is on the new servers, and
 the command says to start it again. `back` goes back by hand, until a new store has taken a message. Where
 one takes its first while the old stores open again, `back` ends all the same. It keeps that store, names
-the message and fails. Send the message to the old servers, then run `copy --again <store>`.
+the message and fails. Send the message to the old servers, unless its sender has done so, then
+run `copy --again <store>`.
 
-**When it names messages at its end:** a write can be on its way for longer than the three seconds that the
-switch waits. The old servers then store it after the switch has looked at them last, its sender has an
-answer, and no program reads it. The switch does everything else, names each such message with its store,
-number and subject, and fails. Read it from the old servers and send it to the new ones. Send it once: a
-later `switch` names it again. Where it is the value of a key, first see whether the new servers have a
-newer one, and then leave it.
+**When it names messages at its end:** a write can be on its way for longer than the eleven seconds that the
+switch waits after the hold. The old servers then store it after the last look, and no program reads it
+there. No program waits longer than ten seconds for an answer, so its sender has given up by then and sends
+it again, to the new servers. Three do not send again: the MCP bridge, a listener that hands on a role's
+message (it publishes `delivery_failed`), and a command that a person runs. They lose a message in the same
+way while the stores take nothing. For all others there is nothing to do.
 
 **When the command dies, or ends with another exit code than 0 and 1,** start it again: `switch` goes on and
 `back` goes back. The move can then stand in the middle, where the stores take nothing, so whatever runs the

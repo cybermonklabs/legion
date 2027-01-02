@@ -665,7 +665,7 @@ func (m *Move) finish(ctx context.Context, pairs []*pair) error {
 		return err
 	}
 	if len(late.messages) > 0 {
-		m.Say("the old servers stored these messages after the last look, when their senders had given up on them and sent them again: %s", &late)
+		m.Say("the old servers stored these messages after the last look, when their senders had given up waiting: %s", &late)
 	}
 	return nil
 }

@@ -28,7 +28,7 @@ const (
 	oldAPI        = "$JS.OLD.API"
 	mirrorPrefix  = "MIRROR."
 	longestWait   = time.Minute
-	slowWrite     = 6 * time.Second
+	slowWrite     = 11 * time.Second
 	dialWait      = 10 * time.Second
 	reconnectWait = 250 * time.Millisecond
 	leaveFor      = time.Minute
@@ -57,7 +57,7 @@ const usageText = `usage: envoy-infra log-move copy    <servers> [--again <store
     minute. A sender is refused meanwhile, and sends again. Where a step fails before the new stores
     open, or the wait passes --limit (1 minute unless given), the old stores open again and the command
     fails. It names each message that the old servers stored only after its last look. Their senders had
-    given up on them by then, and send them again.
+    given up waiting by then, and nearly all of them send again.
   back opens the old stores again. It refuses once a new store has taken a message, since that one would
     be lost. Where one takes a message only while the old stores open, back does the rest, keeps that store,
     names the message and fails. After it, the next switch needs copy first.
