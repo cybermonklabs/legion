@@ -142,6 +142,10 @@ func newQrefsRun(t *testing.T, oldBinary, oldRoot string) *qrefsRun {
 		t.Fatal(err)
 	}
 	t.Cleanup(pool.Close)
+	if _, err := pool.Exec(t.Context(), `create table if not exists public.search_builtin_ranking (
+		singleton boolean primary key default true check (singleton), since timestamptz not null default now())`); err != nil {
+		t.Fatal(err)
+	}
 	q := &qrefsRun{t: t, f: f, root: liveCLICheckout(t), oldBinary: oldBinary, oldRoot: oldRoot,
 		key: strings.TrimSpace(string(key)), pool: pool, digests: map[string]string{}}
 	if !slices.Contains(f.board.env, qrefsCreateStaged+"=1") {
@@ -1473,4 +1477,19 @@ func (q *qrefsRun) fallbackChecks() {
 			})
 		}})
 	})
+}
+
+//nolint:paralleltest // scratch control
+func TestScratchMapAtBothAddresses(t *testing.T) {
+	q := newQrefsRun(t, "/bin/true", "/")
+	h, m := q.issue("map parent", "backlog").Key, q.issue("map child", "backlog").Key
+	if status, body := q.personWrite("map-parent", q.f.board.base, http.MethodPatch, "/api/v2/issues/"+m, map[string]any{"parent": h}); status != http.StatusOK {
+		t.Fatalf("parent: %d %s", status, body)
+	}
+	oldStatus, old := q.personWrite("map-v2", q.f.board.base, http.MethodGet, "/api/v2/issues/"+h+"/map", nil)
+	newStatus, now := q.personWrite("map-internal", q.f.board.base, http.MethodGet, "/api/internal/issues/"+h+"/map", nil)
+	if oldStatus != http.StatusOK || newStatus != http.StatusOK || string(old) != string(now) || !strings.Contains(string(now), m) {
+		t.Fatalf("v2 %d %s\ninternal %d %s", oldStatus, old, newStatus, now)
+	}
+	t.Logf("SCRATCH-MAP both addresses answer 200 with the same %d bytes, naming %s", len(now), m)
 }
