@@ -62,7 +62,7 @@ func (s *Store) Check(ctx context.Context) error {
 	for n := range s.streams {
 		group.Go(func() error {
 			_, err := s.streams[n].info(ctx, infoRequest{})
-			if errors.Is(err, errUnfit) || errors.Is(err, bus.ErrOtherAnswer) || refusedWith(err, nats.JSErrCodeStreamNotFound) {
+			if errors.Is(err, ErrUnfit) || errors.Is(err, bus.ErrOtherAnswer) || refusedWith(err, nats.JSErrCodeStreamNotFound) {
 				return err
 			}
 			silent[n] = err
@@ -233,37 +233,38 @@ type config struct {
 	SubjectTransform     *nats.SubjectTransformConfig `json:"subject_transform"`
 }
 
-var errUnfit = errors.New("the stream cannot hold role mail")
+// ErrUnfit says that a stream would lose role mail, or is not the one of its name.
+var ErrUnfit = errors.New("the stream cannot hold role mail")
 
 func (s *stream) judge(c config) error {
 	for key, want := range s.number.Metadata() {
 		if got := c.Metadata[key]; got != want {
-			return fmt.Errorf("%w: %s has the %s %q, want %q", errUnfit, s.name, key, got, want)
+			return fmt.Errorf("%w: %s has the %s %q, want %q", ErrUnfit, s.name, key, got, want)
 		}
 	}
 	switch {
 	case !slices.Equal(c.Subjects, []string{s.prefix + wholeStream}):
-		return fmt.Errorf("%w: %s takes %q, not %s%s", errUnfit, s.name, c.Subjects, s.prefix, wholeStream)
+		return fmt.Errorf("%w: %s takes %q, not %s%s", ErrUnfit, s.name, c.Subjects, s.prefix, wholeStream)
 	case c.MaxAge != 0:
-		return fmt.Errorf("%w: %s drops an unread message after %s", errUnfit, s.name, c.MaxAge)
+		return fmt.Errorf("%w: %s drops an unread message after %s", ErrUnfit, s.name, c.MaxAge)
 	case c.Discard != "new":
-		return fmt.Errorf("%w: %s drops an unread message to make room", errUnfit, s.name)
+		return fmt.Errorf("%w: %s drops an unread message to make room", ErrUnfit, s.name)
 	case c.MaxMsgsPerSubject != 1:
-		return fmt.Errorf("%w: %s keeps %d messages of a subject, not 1 (max_msgs_per_subject)", errUnfit, s.name, c.MaxMsgsPerSubject)
+		return fmt.Errorf("%w: %s keeps %d messages of a subject, not 1 (max_msgs_per_subject)", ErrUnfit, s.name, c.MaxMsgsPerSubject)
 	case !c.DiscardNewPerSubject:
-		return fmt.Errorf("%w: %s drops an unread message for a newer one on its subject (discard_new_per_subject)", errUnfit, s.name)
+		return fmt.Errorf("%w: %s drops an unread message for a newer one on its subject (discard_new_per_subject)", ErrUnfit, s.name)
 	case c.AllowRollup:
-		return fmt.Errorf("%w: %s lets a message roll up unread ones (allow_rollup_hdrs)", errUnfit, s.name)
+		return fmt.Errorf("%w: %s lets a message roll up unread ones (allow_rollup_hdrs)", ErrUnfit, s.name)
 	case c.DenyPurge:
-		return fmt.Errorf("%w: %s lets no message end (deny_purge)", errUnfit, s.name)
+		return fmt.Errorf("%w: %s lets no message end (deny_purge)", ErrUnfit, s.name)
 	case c.Retention != "limits":
-		return fmt.Errorf("%w: %s keeps a message only while a consumer waits for it (retention %s)", errUnfit, s.name, c.Retention)
+		return fmt.Errorf("%w: %s keeps a message only while a consumer waits for it (retention %s)", ErrUnfit, s.name, c.Retention)
 	case c.AllowMsgTTL:
-		return fmt.Errorf("%w: %s lets an unread message end by itself (allow_msg_ttl)", errUnfit, s.name)
+		return fmt.Errorf("%w: %s lets an unread message end by itself (allow_msg_ttl)", ErrUnfit, s.name)
 	case c.SubjectTransform != nil:
-		return fmt.Errorf("%w: %s stores a message on another subject than its own (subject_transform)", errUnfit, s.name)
+		return fmt.Errorf("%w: %s stores a message on another subject than its own (subject_transform)", ErrUnfit, s.name)
 	case c.Metadata[bus.StreamIDMetadataKey] == "":
-		return fmt.Errorf("%w: %s has no %s", errUnfit, s.name, bus.StreamIDMetadataKey)
+		return fmt.Errorf("%w: %s has no %s", ErrUnfit, s.name, bus.StreamIDMetadataKey)
 	}
 	return nil
 }

@@ -19,7 +19,8 @@ var (
 
 // Holders lists the held roles that by may see, of the groups that this service serves and of one that moves
 // away from it, as far as their holder has a presence record. It reads a copy of the leases, so no act may
-// rest on it. Each page names every role of these whose lease cannot be decoded.
+// rest on it. Each page names every role of these whose lease cannot be decoded. While listeners serve both groups
+// it reads no lease, so that it answers without the servers that hold them.
 func (e *Engine) Holders(ctx context.Context, by rolelease.Caller, ask native.RoleHoldersRequest) native.RoleHoldersAnswer {
 	answer, err := e.holders(ctx, by, ask.After)
 	if err != nil {
@@ -55,9 +56,13 @@ func (e *Engine) holders(ctx context.Context, by rolelease.Caller, after string)
 	if groups.Small.Side == SideMissing || groups.Rest.Side == SideMissing {
 		return native.RoleHoldersAnswer{}, errNoGroupRecord
 	}
-	leases, unreadable, err := e.heldLeases(ctx)
-	if leases == nil {
-		return native.RoleHoldersAnswer{}, err
+	listenerServesAll := groups.Small.Side == SideListener && groups.Rest.Side == SideListener
+	var leases []rolelease.Lease
+	var unreadable []rolelease.Role
+	if !listenerServesAll {
+		if leases, unreadable, err = e.heldLeases(ctx); leases == nil {
+			return native.RoleHoldersAnswer{}, err
+		}
 	}
 	if err != nil {
 		e.logger.ErrorContext(ctx, "the holders name what cannot be decoded as unreadable", "error", err)
@@ -81,7 +86,7 @@ func (e *Engine) holders(ctx context.Context, by rolelease.Caller, after string)
 	})
 	slices.SortFunc(leases, func(a, b rolelease.Lease) int { return byProject(a.Role, b.Role) })
 	page := native.RoleHoldersAnswer{
-		Result: native.RoleHoldersResultPage, ListenerServesAll: groups.Small.Side == SideListener && groups.Rest.Side == SideListener,
+		Result: native.RoleHoldersResultPage, ListenerServesAll: listenerServesAll,
 		Small: groups.Small.state(), Rest: groups.Rest.state(),
 	}
 	slices.SortFunc(unreadable, byProject)

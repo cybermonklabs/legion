@@ -690,6 +690,7 @@ The engine has these series, and each replica reports its own:
 | `envoy_role_service_clock_difference_seconds` | How far this replica's clock and the stores' are apart. Above 10 seconds it answers no claim, release or send, and ends nothing by its age. |
 | `envoy_role_service_group_side` | 1 for the side that each group's record names. |
 | `envoy_role_service_group_stores_differ` | 1 while the two buckets of the groups' records do not hold the same good record of each group, or nobody serves a group. Where one bucket is enough, the roles go on with it, and the next minute pass puts the other one right. After 5 minutes the alert `envoy_role_group_stores_differ` fires (`alerts/README.md`), and the log says which bucket and why ("The two buckets of the groups' records"). |
+| `envoy_role_service_servers_connected` | 1 for each `set` of NATS servers to which the replica has its connections and where it has opened the stores: `log` for those of `NATS_URLS`, `native` for those of `NATIVE_NATS_URLS`. Without `NATIVE_NATS_URLS` both are those of `NATS_URLS`. While only `native` is 0, `/readyz` answers `200`, and the log line `the role service goes on without the native servers` says why. |
 
 ### An older lease
 

@@ -49,6 +49,17 @@ func Serve(conn *nats.Conn, sender Sender, trusted TrustedScopes, sends *Sends, 
 	return e, nil
 }
 
+func (e *Endpoint) beside(conn *nats.Conn) (*Endpoint, error) {
+	other := &Endpoint{
+		conn: conn, sender: e.sender, trusted: e.trusted, sends: e.sends, logger: e.logger,
+		slots: e.slots, places: e.places,
+	}
+	if err := other.subscribe(); err != nil {
+		return nil, err
+	}
+	return other, nil
+}
+
 func (e *Endpoint) subscribe() error {
 	e.others = e.conn.NumSubscriptions()
 	service, err := micro.AddService(e.conn, micro.Config{

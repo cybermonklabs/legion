@@ -306,11 +306,16 @@ func TestAServiceWithNoTrustedScopesTakesDispatchsSends(t *testing.T) {
 
 func runShifts(t *testing.T, shifts *Shifts) (base string, stop context.CancelFunc, ended <-chan error) {
 	t.Helper()
+	return runShiftsLogging(t, shifts, slog.New(slog.DiscardHandler))
+}
+
+func runShiftsLogging(t *testing.T, shifts *Shifts, logger *slog.Logger) (base string, stop context.CancelFunc, ended <-chan error) {
+	t.Helper()
 	address, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
 	ctx, stop := context.WithCancel(t.Context())
 	done := make(chan error, 1)
-	go func() { done <- RunOn(ctx, address, shifts, func() {}, slog.New(slog.DiscardHandler)) }()
+	go func() { done <- RunOn(ctx, address, shifts, func() {}, logger) }()
 	return "http://" + address.Addr().String(), stop, done
 }
 

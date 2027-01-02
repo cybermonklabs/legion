@@ -37,16 +37,27 @@ func Run(ctx context.Context, values Values, failing func(), logger *slog.Logger
 		return err
 	}
 	defer listener.Close()
-	return RunOn(ctx, listener, &Shifts{
-		Trusted: values.Trusted, Left: loginLeft, Options: roleservice.Options{Charge: chargeOf(values.Limit)},
-		Calls: func() (*nats.Conn, error) {
+	calls := func(urls []string) func() (*nats.Conn, error) {
+		return func() (*nats.Conn, error) {
 			option, _ := natscred.RoleService(values.credential)
-			return connect("envoy-role-service", values.NATSURLs, option, natsgrant.RoleServiceInbox, logger)
-		},
+			return connect("envoy-role-service", urls, option, natsgrant.RoleServiceInbox, logger)
+		}
+	}
+	shifts := &Shifts{
+		Trusted: values.Trusted, Left: loginLeft, Options: roleservice.Options{Charge: chargeOf(values.Limit)},
+		Calls:  calls(values.NATSURLs),
 		Stores: func() (*nats.Conn, error) { return ConnectStores(values, logger) },
 		Hub:    HubServes,
 		Open:   rolestore.Open,
-	}, failing, logger)
+	}
+	if len(values.NativeNATSURLs) > 0 {
+		shifts.Native = &NativeServers{
+			Calls:  calls(values.NativeNATSURLs),
+			Stores: func() (*nats.Conn, error) { return connectStores(values, values.NativeNATSURLs, logger) },
+			Open:   rolestore.OpenSets,
+		}
+	}
+	return RunOn(ctx, listener, shifts, failing, logger)
 }
 
 // HubServes is the refusal of the hub's rule for the server that conn is on, and nil where the service may use it.
@@ -56,8 +67,12 @@ func HubServes(ctx context.Context, conn *nats.Conn) error {
 
 // ConnectStores signs in to NATS by the login that writes the role stores. The connection is never made again.
 func ConnectStores(values Values, logger *slog.Logger) (*nats.Conn, error) {
+	return connectStores(values, values.NATSURLs, logger)
+}
+
+func connectStores(values Values, urls []string, logger *slog.Logger) (*nats.Conn, error) {
 	option, _ := natscred.RoleStorage(values.credential)
-	return connect("envoy-role-service-stores", values.NATSURLs, option, natsgrant.RoleStorageInbox, logger)
+	return connect("envoy-role-service-stores", urls, option, natsgrant.RoleStorageInbox, logger)
 }
 
 func connect(name string, urls []string, credential nats.Option, inbox string, logger *slog.Logger) (*nats.Conn, error) {
@@ -73,6 +88,9 @@ func RunOn(ctx context.Context, listener net.Listener, shifts *Shifts, failing f
 	shifts.Sends = NewSends(registry)
 	shifts.Options.Now, shifts.Options.Logger, shifts.Options.Signals = time.Now, logger, roleservice.NewSignals(registry)
 	shifts.seen = rolestore.NewSeen(time.Now)
+	registry.NewFixedGaugeFunc(ServersMetric,
+		"1 while this replica has its connections to a set of NATS servers and has opened the stores there, else 0: log for those of NATS_URLS, native for those of NATIVE_NATS_URLS",
+		shifts.connected, metrics.Label{Name: "set", Values: []string{logServers, nativeServers}})
 	working, endWork := context.WithCancel(context.WithoutCancel(ctx))
 	defer endWork()
 	ended := make(chan struct{})

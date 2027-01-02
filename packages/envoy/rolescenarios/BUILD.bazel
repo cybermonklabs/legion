@@ -19,6 +19,8 @@ _PARTS = {
         "TestEverySendHasOneOutcome",
         "TestTheLargestMessageCanBeRead",
     ],
+    "rolescenarios_two_sets_log_test": ["TestTodaysServersStop"],
+    "rolescenarios_two_sets_native_test": ["TestTheNewServersStop"],
 }
 
 go_test(
@@ -35,6 +37,7 @@ go_test(
         "rig_test.go",
         "send_test.go",
         "stopped_test.go",
+        "two_sets_test.go",
         "unseen_test.go",
     ],
     args = [
@@ -50,6 +53,7 @@ go_test(
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/copyrules",
         "//packages/envoy/internal/dispatch/model",
+        "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/rolemailbox",
         "//packages/envoy/internal/roles",
@@ -60,6 +64,7 @@ go_test(
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/natsgrant",
         "//packages/envoy/presence",
         "//packages/envoy/rolecaller",
         "//packages/envoy/rolelease",
