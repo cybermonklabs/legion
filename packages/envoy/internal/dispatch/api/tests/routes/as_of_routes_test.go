@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
+	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -136,6 +137,7 @@ func TestARouteOfHumaThatTakesAsOfIsAFault(t *testing.T) {
 	}
 	takes := policy
 	takes.Read.AsOf, takes.Read.AtACut = routing.AsOfAnswers, "At a cut the read answers what it answers now."
+	takes.AbsentFields = []asof.AbsentField{}
 	type answer struct{ Body struct{ Colour string } }
 	set := routing.NewSet("scratch", routing.Policy{})
 	refusing := routing.Declare(set, routing.Operation[struct{}, answer]{

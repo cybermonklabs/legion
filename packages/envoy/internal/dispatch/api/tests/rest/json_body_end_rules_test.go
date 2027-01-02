@@ -41,7 +41,8 @@ func TestAMemberRuleHoldsForEveryBodyThatIsRead(t *testing.T) {
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Register: apptest.RegisterModules})
 	issue := testserver.CreateTestIssue(t, handler, "CORE", "One JSON value")
 	ask := testserver.OpenAskAs(t, handler, issue, apitest.AgentSession, "Which one?")
-	values := map[string]any{"default_assignee": "alice", "default_repository": "acme/widgets", "proven_sessions": true, "asked_of": "alice"}
+	values := map[string]any{"default_assignee": "alice", "default_repository": "acme/widgets", "proven_sessions": true, "asked_of": "alice",
+		"daemon": map[string]any{"state_url": "http://legion.invalid:8080"}}
 	contract := testserver.NewTourContract(t)
 	snapshot := func() string {
 		t.Helper()
@@ -49,6 +50,7 @@ func TestAMemberRuleHoldsForEveryBodyThatIsRead(t *testing.T) {
 		if err := database.Pool.QueryRow(t.Context(), `
 			select jsonb_build_object(
 				'projects', (select jsonb_agg(to_jsonb(p) order by p.key) from projects p),
+				'daemons', (select jsonb_agg(to_jsonb(d) order by d.project) from legion_settings d),
 				'asks', (select jsonb_agg(to_jsonb(a) order by a.id) from asks a),
 				'events', (select count(*) from events),
 				'keys', (select count(*) from request_keys)
