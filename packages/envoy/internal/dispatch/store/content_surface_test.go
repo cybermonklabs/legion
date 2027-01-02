@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -628,16 +629,21 @@ func seedContentCatalog(t *testing.T, database *Store, allocated []string) {
 
 func seedContentRows(t *testing.T, database *Store, allocated []string, overrides func(string) map[string]string) {
 	t.Helper()
+	started := time.Now()
+	phase := func(name string) { t.Logf("CATALOG_SEED_PHASE %s %s", name, time.Since(started)) }
+	defer phase("complete")
 	ctx := context.Background()
 	conn, err := database.Pool.Acquire(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer conn.Release()
+	phase("connection")
 	tables, err := seedTables(ctx, conn.Conn())
 	if err != nil {
 		t.Fatal(err)
 	}
+	phase("read-schema")
 	needed := map[string]*seedTable{}
 	var add func(string)
 	add = func(name string) {
@@ -662,6 +668,7 @@ func seedContentRows(t *testing.T, database *Store, allocated []string, override
 	for _, name := range append(slices.Clone(allocated), parents...) {
 		add(name)
 	}
+	phase("dependencies")
 	for name, table := range needed {
 		entry, found := RowSecurityClasses[name]
 		if !found || !entry.Keyed() || entry.Unkeyed {
@@ -679,6 +686,7 @@ func seedContentRows(t *testing.T, database *Store, allocated []string, override
 	if err != nil {
 		t.Fatal(err)
 	}
+	phase("prepare-tables")
 	for _, name := range parents {
 		if table := needed[name]; table != nil {
 			if err := seedContentTable(t, ctx, conn.Conn(), table, overrides); err != nil {
@@ -692,11 +700,13 @@ func seedContentRows(t *testing.T, database *Store, allocated []string, override
 		}
 	}
 	var refusals []error
+	phase("parent-rows")
 	for _, table := range order {
 		if err := seedContentTable(t, ctx, conn.Conn(), table, overrides); err != nil {
 			refusals = append(refusals, err)
 		}
 	}
+	phase("inserted")
 	for _, name := range allocated {
 		var count int
 		if err := conn.QueryRow(ctx, "select count(*) from "+pgx.Identifier{"public", name}.Sanitize()).Scan(&count); err != nil || count == 0 {

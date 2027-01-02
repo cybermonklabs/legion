@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/pgmigrate"
 )
@@ -23,7 +24,11 @@ var contentStampedAlone = []string{
 // by, and the key fill comes after the last migration.
 func TestARowWrittenBeforeItsTableIsStampedEndsWithTheLastKeys(t *testing.T) {
 	t.Parallel()
+	started := time.Now()
+	phase := func(name string) { t.Logf("LATE_STAMP_PHASE %s %s", name, time.Since(started)) }
+	defer phase("complete")
 	database := openTestStore(t)
+	phase("database")
 	var followers []string
 	for name, table := range RowSecurityClasses {
 		if !slices.Contains(contentStampedAlone, name) && slices.ContainsFunc(table.edges(), func(edge RowSecurityParent) bool { return slices.Contains(contentStampedAlone, edge.Table) }) {
@@ -41,8 +46,11 @@ func TestARowWrittenBeforeItsTableIsStampedEndsWithTheLastKeys(t *testing.T) {
 		}
 	}
 	stamps("disable")
+	phase("disabled")
 	seedContentProjects(t, database)
+	phase("projects")
 	seedContentCatalog(t, database, tables)
+	phase("catalog")
 	for _, statement := range []string{
 		`insert into artifacts (id, project_key, slug, name, kind, created_by)
 			values ('7c000000-0000-4000-8000-000000000001', 'SEEDA', 'gap', 'gap', 'file', '{"kind":"user","id":"carol"}')`,
@@ -59,14 +67,18 @@ func TestARowWrittenBeforeItsTableIsStampedEndsWithTheLastKeys(t *testing.T) {
 	} {
 		contentExec(t, database, statement)
 	}
+	phase("old-writes")
 	for _, name := range tables {
 		if countRowSecurityRows(t, database, name, "("+rowSecurityMetadataOf(t, name).Complete+") is not true") == 0 {
 			t.Errorf("every row of %s has its keys, so the fill has nothing to do", name)
 		}
 	}
 	stamps("enable")
+	phase("enabled")
 	fillRowSecurityKeys(t, database)
+	phase("filled")
 	requireRowSecurityExpectedKeys(t, database, tables)
+	phase("expected-keys")
 	contentWant(t, database, `select string_agg(coalesce(subject_project, array_to_string(target_project_keys, ',')), ' ' order by seq) from events where seq in (900001, 900002)`, "SEEDB *")
 	contentWant(t, database, `select concat_ws(' ', c.project_key, x.project_key, w.subject_project) from events e join project_access_changes c on c.event_id = e.id
 		join outbox_role_copy_expiries x on x.event_id = e.id join word_questions w on w.event_id = e.id where e.seq = 900001`, "SEEDB SEEDB SEEDB")

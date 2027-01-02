@@ -8,22 +8,31 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
 
 func openOldCatalog(t *testing.T) oldCatalog {
 	t.Helper()
+	started := time.Now()
+	phase := func(name string) { t.Logf("FILL_FIXTURE_PHASE %s %s", name, time.Since(started)) }
+	defer phase("complete")
 	catalog := oldCatalog{database: openTestStore(t), unkey: map[string]string{}}
+	phase("database")
 	seedContentProjects(t, catalog.database)
+	phase("projects")
 	stamped := stampedTables()
 	seedContentCatalog(t, catalog.database, stamped)
+	phase("catalog")
 	changeRow(t, catalog.database, `update request_key_steps set entry = '{"key":"KEYCASE-1"}'`)
 	changeRow(t, catalog.database, `update delivery_intents set post_kind = 'comment', post_id = (select id from comments order by id limit 1)`)
 	changeRow(t, catalog.database, `update word_questions set person = 'carol'`)
+	phase("special-rows")
 	if err := catalog.database.fillKeys(t.Context(), discardLog, RowSecurityClasses, rowSecurityKeyFills()); err != nil {
 		t.Fatal(err)
 	}
+	phase("initial-fill")
 	for _, fill := range rowSecurityKeyFills() {
 		if !slices.Contains(stamped, fill.table) || slices.Contains(catalog.tables, fill.table) {
 			continue

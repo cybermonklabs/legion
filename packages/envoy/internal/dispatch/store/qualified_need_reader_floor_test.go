@@ -715,15 +715,21 @@ func TestBeginFencesOnlyWithALiveReplicaAtBlockSchema25AndOneToken(t *testing.T)
 // 24 that registered stay tracked once the registry has deleted their rows, so begin returns both.
 func TestBeginReturnsEveryTrackedInstanceAfterTheRegistryPrunedIt(t *testing.T) {
 	t.Parallel()
+	started := time.Now()
+	phase := func(name string) { t.Logf("REGISTRY_PHASE %s %s", name, time.Since(started)) }
+	defer phase("complete")
 	pool := store.OpenLatestMigratedTestStore(t).Pool
+	phase("fixture")
 	first, second := registerLive(t, pool, 22), registerLive(t, pool, 24)
 	registerLive(t, pool, 25)
+	phase("registered")
 	want := sortedIDs(first, second)
 	if tracked := trackedInstances(t, pool); !slices.Equal(tracked, want) {
 		t.Fatalf("with processes at block schema 22, 24 and 25 registered, the store tracks %v; want %v", tracked, want)
 	}
 	unregister(t, pool, first)
 	unregister(t, pool, second)
+	phase("unregistered")
 	if fenced, known := beginActivation(t, pool, uuid.NewString()); !fenced || !slices.Equal(known, want) {
 		t.Fatalf("begin after the registry deleted both legacy rows answers fenced %t with %v; want fenced with %v", fenced, known, want)
 	}

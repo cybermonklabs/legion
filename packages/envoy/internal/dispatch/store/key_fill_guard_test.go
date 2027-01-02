@@ -453,19 +453,26 @@ func TestTheKeysThatAFillPassesOnAreCountedInEveryTablePart2(t *testing.T) {
 // fills of all others have ended, so the fill of that table passes its keys on wherever its propagation writes.
 func theKeysThatAFillPassesOnAreCounted(t *testing.T, part int) {
 	t.Parallel()
+	started := time.Now()
+	phase := func(name string) { t.Logf("FILL_PASS_PHASE %s %s", name, time.Since(started)) }
+	defer phase("complete")
 	catalog := openGuardedCatalog(t)
+	phase("fixture")
 	for place, fill := range rowSecurityKeyFills() {
 		if place%2 != part || catalog.unkey[fill.table] == "" || fill.over != "" || fill.places != "" {
 			continue
 		}
+		phase("begin-" + fill.table)
 		if err := pgx.BeginFunc(t.Context(), catalog.database.Pool, func(tx pgx.Tx) error {
 			return inReplicaRole(t.Context(), tx, catalog.unkey[fill.table], `delete from public.key_fills where table_name = '`+cmp.Or(fill.progress, fill.table)+`'`)
 		}); err != nil {
 			t.Fatal(err)
 		}
+		phase("cleared-" + fill.table)
 		if err := catalog.database.fillKeys(t.Context(), discardLog, RowSecurityClasses, []keyFill{fill}); err != nil {
 			t.Error(err)
 		}
+		phase("filled-" + fill.table)
 	}
 }
 
