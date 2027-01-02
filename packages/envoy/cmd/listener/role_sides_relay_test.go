@@ -355,7 +355,23 @@ func TestAnActThatIsHeldBetweenItsLookAndItsWriteWritesNothingOnceTheListenerHas
 			requireTryAgain(t, rig.publish(t, sender, sidesOther, sidesRole, "held-send"), "the held send", listenerwire.CodeNotSent, notSentPrefix, saysThatItMove)
 		}},
 		{"a sweep", 2, true, true, func(t *testing.T, rig *sidesRig, _, _ string) {
-			sweepOnce(testwait.Context(t), *rig.deps.delivery)
+			rig.callsWait.Store(true)
+			ctx, swept := testwait.Context(t), make(chan struct{})
+			go func() {
+				defer close(swept)
+				sweepOnce(ctx, *rig.deps.delivery)
+			}()
+			testwait.Eventually(t, "the sweep's write to wait in the move, or the sweep to end", func() bool {
+				select {
+				case <-swept:
+					return true
+				default:
+					calls, _ := rig.deps.sides.keptNow()
+					return calls > 0
+				}
+			})
+			rig.harness.sessionClock.Advance(roleKeepHandoverWindow)
+			testwait.Receive(t, "the sweep to end once its time is over", swept)
 			rig.awaitHandoverIdle(t, sidesRole)
 		}},
 	} {
