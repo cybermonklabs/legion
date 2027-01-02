@@ -1121,6 +1121,9 @@ The six share one module, which pins their dependency versions, and one image; t
   What the sender then sends for those ranges is measured as it arrives and judged with the sizes of the start, and a permanent refusal of any part refuses all that is left of the message.
   A refusal of a message past the bound on one message's work leaves each waiting edit that the message repeats only in part, and takes out one that it repeats whole.
   A document stores at most 2^20 cells and 64 MiB of such ranges (`docs/owed_parts.go`); past that, a message's start is not applied without its end.
+  Each row of a message holds all of its waiting deletions, so every row of a message that waits with deletions counts towards that limit too.
+  The library runs no apply check for an update that only waits, so Dispatch sets a check of its own for it (`SetWaitingCheck`).
+  Past the limit, nothing of the update is applied or stored: the page is answered 0, keeps it, and is asked again once space is free or the text has come.
   The nullable size columns permit old writers during a rolling release: a waiting message without size facts uses the previous release's size behavior when its insertions become ready, while schema and membership checks still apply.
   A capable build first deploys with new-message facts disabled; only after every earlier process is drained does a second build enable them.
   Both capable builds preserve and update existing facts, and rollback after activation stops at the capable build (`cmd/dispatch/README.md`, "Two builds at once").

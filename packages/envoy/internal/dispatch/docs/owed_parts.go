@@ -59,13 +59,13 @@ func owedCostSQL(where string) string {
 		from (
 			select count(*) as ranges, max(coalesce(jsonb_array_length(waiting_deletes), 0)) as deletes
 			from doc_guarded_ranges
-			where artifact_id = $1::uuid and owed %s
+			where artifact_id = $1::uuid and (owed or waiting_deletes is not null) %s
 			group by coalesce(original, version)
 		) o`, owedRangeBytes, owedDeletionBytes, where)
 }
 
 var (
-	errOwedBudget   = fmt.Errorf("the document has no space to know another part that its sender keeps: %w", crdt.ErrPendingCap)
+	errOwedBudget   = fmt.Errorf("the document has no space to store what else of a message waits: %w", crdt.ErrPendingCap)
 	errOwedUnstored = fmt.Errorf("this server stores no part of a message whose rest its sender keeps: %w", crdt.ErrPendingCap)
 )
 
@@ -101,11 +101,15 @@ func (m waitingMessage) unfinished() bool { return len(m.owes()) > 0 || len(m.ow
 
 func (m waitingMessage) owedCost() owedCost {
 	owes := m.owes()
-	if len(owes) == 0 {
-		return owedCost{}
+	rows := len(owes)
+	var deletes []guardedRange
+	if m.size != nil {
+		deletes, _ = m.deletionStates()
 	}
-	deletes, _ := m.deletionStates()
-	return owedCostOf(len(owes), len(deletes))
+	if len(deletes) > 0 {
+		rows += len(withoutRanges(m.ranges, owes))
+	}
+	return owedCostOf(rows, len(deletes))
 }
 
 const (
@@ -132,6 +136,11 @@ func (m waitingMessage) deletionStates() (deletes []guardedRange, states []int64
 func (r *roomRendering) replayInStages(doc *crdt.Doc) {
 	doc.SetStagedReplay(r.owedParts)
 	doc.SetGuardedRetry(r.retryGuarded)
+	doc.SetWaitingCheck(func(origin any, view *crdt.ApplyView) error {
+		r.messages.pending = nil
+		part, message, _ := r.framePart(origin, view)
+		return r.fitsOwed(origin, view, part, message)
+	})
 }
 
 type owedAnswer struct {
@@ -201,10 +210,12 @@ func (r *roomRendering) judgePart(view *crdt.ApplyView, message *waitingMessage)
 }
 
 func (r *roomRendering) fitsOwed(origin any, view *crdt.ApplyView, part crdt.FramePart, message *waitingMessage) error {
-	if part.Ranges == 0 && part.Deletes == 0 {
+	owing := part.Ranges > 0 || part.Deletes > 0
+	unrecorded := message == nil && !r.recordsFacts
+	if !owing && (unrecorded || len(part.Guarded) == 0) {
 		return nil
 	}
-	if message == nil && !r.recordsFacts {
+	if unrecorded {
 		return errOwedUnstored
 	}
 	rest := view.FrameRest()
@@ -221,10 +232,14 @@ func (r *roomRendering) fitsOwed(origin any, view *crdt.ApplyView, part crdt.Fra
 		if listed {
 			after.deletes = guardedRangesOf(r.arrivingDeletes(view, content, rest, nil))
 		}
+		after.size = &messageSize{}
 	}
-	after.owedDeletes = rangesOf(rest.Deletes)
-	deletes, _ := after.deletionStates()
-	total := owedCostOf(part.Ranges, len(deletes))
+	after.ranges = slices.Concat(waitingRanges(view, after.ranges), rangesOf(part.Guarded), rangesOf(rest.Ranges))
+	after.owed, after.owedDeletes = rangesOf(rest.Ranges), rangesOf(rest.Deletes)
+	total := after.owedCost()
+	if total == (owedCost{}) {
+		return nil
+	}
 	r.messages.mu.Lock()
 	for _, waiting := range r.messages.waiting {
 		if waiting != message {
