@@ -8,9 +8,11 @@ import (
 	"context"
 	"net/http"
 	"net/url"
+	"strconv"
 
 	"github.com/sjawhar/envoy/clikit"
 	"github.com/sjawhar/envoy/dispatchclient"
+	"github.com/sjawhar/envoy/dispatchwire/tools"
 	"github.com/spf13/cobra"
 )
 
@@ -81,15 +83,22 @@ type StepInput struct {
 // the write mode at the first write, makes the step's key, runs its guards when the command made the
 // key, sends through the client, decodes a success into answer and records the step in order; a name
 // that the declaration lacks is a programming error. Raw sends the caller's bytes for dispatch api.
-// ReadFile reads a -file value or - for stdin and refuses with exit 2, naming flag and limit, a read
-// past limit. ReadText reads the value of a free-text flag or its -file twin with the 1,048,576-byte
-// limit, refuses a stdin path in the inline value, a NUL and invalid UTF-8. Print writes a success
-// through clikit's output.
+// OpenAPI reads the document doc fresh, with no credential and no kept copy, for route check; served
+// is false when the server answers 404. Origin is where the call runs: the machine, the directory and
+// the tmux pane. CwdRepo is the GitHub repository, owner/name, of the directory's jj or git remote,
+// and found is false when it has none; each local program runs under one time bound. ReadFile reads
+// a -file value or - for stdin and refuses with exit 2, naming flag and limit, a read past limit.
+// ReadText reads the value of a free-text flag or its -file twin with the 1,048,576-byte limit,
+// refuses a stdin path in the inline value, a NUL and invalid UTF-8. Print writes a success through
+// clikit's output.
 type Exec interface {
 	Command() *cobra.Command
 	Session(ctx context.Context) (Identity, error)
 	Step(ctx context.Context, name string, in StepInput, answer any) (dispatchclient.Answer, error)
 	Raw(ctx context.Context, method, path string, header http.Header, body []byte) (dispatchclient.Answer, error)
+	OpenAPI(ctx context.Context, doc tools.Document) (body []byte, served bool, err error)
+	Origin(ctx context.Context) (Origin, error)
+	CwdRepo(ctx context.Context) (repo string, found bool)
 	ReadFile(flag, path string, limit int64) ([]byte, error)
 	ReadText(flag, inline, file string) (string, error)
 	Print(kind clikit.Kind, body []byte, text string) error
@@ -97,6 +106,26 @@ type Exec interface {
 	Clock() dispatchclient.Clock
 	Getenv(name string) string
 }
+
+// Origin is where a call runs, as today's command reports it: the host program, the machine, the
+// working directory, the tmux session target and pane, and the host's session id and title. Each
+// field but Cwd is empty when it is not known.
+type Origin struct {
+	Host         string
+	Machine      string
+	Cwd          string
+	Tmux         string
+	Pane         string
+	SessionID    string
+	SessionTitle string
+}
+
+// ExitCode is what a Run returns after Print when its result leaves a status other than 0, such as
+// 3 for a check that found something: the frame exits with that status and writes nothing on
+// stderr. The leaf declares the code in clikit.Declaration.ExitCodes.
+type ExitCode int
+
+func (e ExitCode) Error() string { return "exit status " + strconv.Itoa(int(e)) }
 
 // State is dispatch's local state, in $DISPATCH_STATE_DIR, else $XDG_STATE_HOME/dispatch: one
 // writer under one file lock. HeldRights reads the held-rights file that auth login and auth view

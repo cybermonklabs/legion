@@ -1,12 +1,23 @@
-load("//bazel/go:defs.bzl", "go_library")
+load("//bazel/go:defs.bzl", "go_library", "go_test")
 
 go_library(
     name = "dispatchclient",
-    srcs = ["dispatchclient.go"],
+    srcs = [
+        "dispatchclient.go",
+        "retry.go",
+    ],
     importpath = "github.com/sjawhar/envoy/dispatchclient",
     visibility = ["//visibility:public"],
     deps = [
         "//packages/envoy/dispatchwire",
         "//packages/envoy/dispatchwire/tools",
+        "//packages/envoy/internal/contracts",
     ],
+)
+
+go_test(
+    name = "dispatchclient_test",
+    size = "small",
+    srcs = ["retry_test.go"],
+    embed = [":dispatchclient"],
 )

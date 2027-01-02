@@ -13,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/clikit"
 	"github.com/sjawhar/envoy/dispatchclient"
+	"github.com/sjawhar/envoy/dispatchwire/tools"
 	"github.com/sjawhar/envoy/internal/dispatchcli"
 	"github.com/spf13/cobra"
 )
@@ -68,11 +69,15 @@ type Exec struct {
 	Now        time.Time
 	Held       []clikit.Right
 	HeldKnown  bool
+	Documents  map[tools.Document][]byte
+	Place      dispatchcli.Origin
+	Repo       string
 
-	Calls        []Call
-	RawCalls     []RawCall
-	Printed      []Printed
-	SessionReads int
+	Calls         []Call
+	RawCalls      []RawCall
+	Printed       []Printed
+	SessionReads  int
+	DocumentReads []tools.Document
 }
 
 var _ dispatchcli.Exec = (*Exec)(nil)
@@ -120,6 +125,20 @@ func (x *Exec) Raw(_ context.Context, method, path string, header http.Header, b
 	}
 	return dispatchclient.Answer{Status: r.Status, Header: r.Header, Body: r.Body}, nil
 }
+
+// OpenAPI records the read and returns Documents[doc]; a document that Documents lacks is not
+// served.
+func (x *Exec) OpenAPI(_ context.Context, doc tools.Document) ([]byte, bool, error) {
+	x.DocumentReads = append(x.DocumentReads, doc)
+	body, ok := x.Documents[doc]
+	return body, ok, nil
+}
+
+// Origin returns Place.
+func (x *Exec) Origin(context.Context) (dispatchcli.Origin, error) { return x.Place, nil }
+
+// CwdRepo returns Repo, found when it is not empty.
+func (x *Exec) CwdRepo(context.Context) (string, bool) { return x.Repo, x.Repo != "" }
 
 // ReadFile returns the bytes of Files[path] and refuses with exit 2 a file past limit or a path
 // that Files lacks.
