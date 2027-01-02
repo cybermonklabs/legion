@@ -1030,7 +1030,7 @@ func newDispatchKubernetes(ctx *pulumi.Context, comp *Dispatch, name string, arg
 		if err != nil {
 			return dispatchAccountUIDs{}, err
 		}
-		appOpts = append(appOpts, pulumi.DependsOn([]pulumi.Resource{appPolicy}))
+		_ = appPolicy
 	}
 	if s.migrateStep {
 		jobName := dispatchMigrateJobName(s)
