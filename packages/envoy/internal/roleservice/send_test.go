@@ -366,6 +366,33 @@ func TestASendIsNotRefusedAfterATryThatGotNoAnswer(t *testing.T) {
 	}
 }
 
+func TestASendIsNotLeftToAListenerAfterATryThatGotNoAnswer(t *testing.T) {
+	passed, changed := roleservice.PassedOn(t.Context())
+	for from, ctx := range map[string]context.Context{"its sender": t.Context(), "a listener": passed} {
+		t.Run("from "+from, func(t *testing.T) {
+			s, puts := plainScene(t), 0
+			s.holds(agent(sessionA))
+			s.numbered(roleservice.SideService, 0, served)
+			s.engine = s.world.EngineOn(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+				if call.Name != "Mail.Put" {
+					return do()
+				}
+				puts++
+				s.leaves()
+				s.numbered(roleservice.SideListener, 0, served+2)
+				return rolemailbox.ErrTryAgain
+			}))
+			got := s.with(ctx).send(daemon, "m-1", nil)
+			if got.Result != rolelease.SendUnavailable || got.Reason != native.RoleUnavailableMaybeStored || puts != 1 {
+				t.Errorf("the send = %+v after %d puts, want it unavailable for %q after one", got, puts, native.RoleUnavailableMaybeStored)
+			}
+			if _, yes := changed(); yes {
+				t.Error("the listener hears that the side has changed, and takes the send for one that stored nothing")
+			}
+		})
+	}
+}
+
 func TestASendLooksForItsMessageOnlyWhileItsCallerWaits(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := stopScene(t, nil, func(ctx context.Context, call storetest.Call, do func() error) error {
@@ -396,13 +423,14 @@ func TestASendWhoseMessageIsStoredSaysSoWhenItsHolderIsUnknown(t *testing.T) {
 	}
 }
 
-func (s *scene) once(before string, then func(do func() error) error) *roleservice.Engine {
-	var reached bool
+func (s *scene) once(calls string, then func(do func() error) error) *roleservice.Engine {
+	left := strings.Fields(calls)
 	return s.world.EngineOn(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
-		if call.Name != before || reached {
+		at := slices.Index(left, call.Name)
+		if at < 0 {
 			return do()
 		}
-		reached = true
+		left = slices.Delete(left, at, at+1)
 		return then(do)
 	}))
 }
@@ -492,7 +520,8 @@ func TestARepeatOfDispatchHearsTheEventIdOfTheStoredMessage(t *testing.T) {
 		first  string
 	}{
 		{"which waits", "", nil, func(*scene) {}, rolelease.SendDelivered},
-		{"whose store got no answer", "Mail.Put", after, func(*scene) {}, rolelease.SendUnavailable},
+		{"whose store got no answer, and which was found there", "Mail.Put", after, func(*scene) {}, rolelease.SendDelivered},
+		{"whose store got no answer, and neither did the look for it", "Mail.Put Mail.Read", after, func(*scene) {}, rolelease.SendUnavailable},
 		{"whose outcome was not written", "Outcomes.Write", before, func(*scene) {}, rolelease.SendUnavailable},
 		{"whose outcome was written without an answer", "Outcomes.Write", after, func(*scene) {}, rolelease.SendUnavailable},
 		{"which its holder has confirmed", "", nil, func(s *scene) { s.receipt(a) }, rolelease.SendDelivered},

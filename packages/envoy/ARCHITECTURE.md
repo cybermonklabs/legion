@@ -4829,7 +4829,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 
 - The stores of the role service ask a stream's leader again where nobody answers, and send a write once.
   The engine repeats one write, the put of a message: where the store did not confirm it, `Engine.Send` looks for the message at the leader and then puts it again under the same id, which stores it once.
-  It does so while its caller waits, and where that look gets no answer either the send is `maybe_stored`.
+  It does so while its caller waits, and where that look gets no answer either, or a listener serves the role by then, the send is `maybe_stored`.
   A read of the leases, the groups, the presences or the private projects (`internal/rolestore`) asks three times in five seconds.
   A read of the mailbox (`internal/rolemailbox/jsstore`) asks five times, one second each.
   Its list of all mail begins with such a read of each stream, and then asks once for the list, with five seconds for the answer.

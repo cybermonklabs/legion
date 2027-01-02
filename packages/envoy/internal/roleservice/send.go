@@ -35,6 +35,7 @@ var errMaybeStored = errors.New("the message can be stored")
 //
 // Where the store does not confirm the message, Send looks for it at the leader and then tries again under the same id,
 // as long as its caller waits. The first put can still land after that look, so a refusal by a later try is no answer.
+// Nor is ErrListenerServes, since the listener can refuse what is stored here: the caller's next try goes to the listener.
 // The id decides the pause before the next try, one to five milliseconds: many senders do not come back at one moment,
 // and a test can play an order of calls again.
 func (e *Engine) Send(ctx context.Context, by rolelease.Caller, ask SendRequest) (rolelease.SendAnswer, error) {
@@ -48,14 +49,16 @@ func (e *Engine) Send(ctx context.Context, by rolelease.Caller, ask SendRequest)
 	defer end()
 	lost := lostPut{waits: waits}
 	answer, err := afterStop(ctx, e, func() (rolelease.SendAnswer, error) { return e.send(ctx, by, ask, charge, &lost) })
+	maybeStored := lost.met || errors.Is(err, errMaybeStored)
 	switch {
-	case errors.Is(err, ErrListenerServes), errors.Is(err, ErrInvalidSend):
+	case errors.Is(err, ErrListenerServes) && !maybeStored, errors.Is(err, ErrInvalidSend):
 		return rolelease.SendAnswer{}, err
 	case err != nil:
 		e.later(ctx, "send", ask.Role, err)
 		answer = rolelease.SendAnswer{Result: rolelease.SendUnavailable, RetryAfterMs: native.RoleUnavailableRetryMS}
-		if lost.met || errors.Is(err, errMaybeStored) {
+		if maybeStored {
 			answer.Reason = native.RoleUnavailableMaybeStored
+			passedOn(ctx).maybeDone()
 		}
 		return answer, nil
 	}
