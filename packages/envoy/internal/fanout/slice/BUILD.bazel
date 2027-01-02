@@ -67,6 +67,7 @@ go_library(
         "loss.go",
         "owing.go",
         "own.go",
+        "own_mail.go",
         "place.go",
         "proof.go",
         "queue.go",

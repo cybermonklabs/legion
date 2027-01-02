@@ -378,7 +378,7 @@ func (c *core) compareWaiting(s *session, b *behind) {
 		ctx, cancel := context.WithTimeout(c.ctx, countTimeout)
 		defer cancel()
 		c.r.holds.compareDue(s.name)
-		lost, first, err := lostWaiting(ctx, c.d.Log, s.name, mark)
+		lost, first, err := c.r.own.compare(ctx, s.name, mark)
 		c.r.queue.put(func() {
 			switch {
 			case s.behind != b:
@@ -400,33 +400,4 @@ func (c *core) compareWaiting(s *session, b *behind) {
 			c.send(s)
 		})
 	}()
-}
-
-func lostWaiting(ctx context.Context, js jetstream.JetStream, session string, mark native.FanoutBehind) (lost bool, first uint64, err error) {
-	var total uint64
-	for _, name := range mark.NewSession.Counts {
-		total += name.Count
-	}
-	for i, filters := range directNames(session) {
-		name := mark.NewSession.Counts[i]
-		if total > countedMail || name.Count == 0 {
-			continue
-		}
-		var stand uint64
-		for _, filter := range filters {
-			for seq := mark.LogSeq; ; stand++ {
-				next, err := nextOn(ctx, look.NewStreamLeader(js, bus.Stream), filter, seq)
-				if err != nil {
-					return false, 0, err
-				}
-				if next == 0 || next > name.LastSeq {
-					break
-				}
-				seq = next + 1
-			}
-		}
-		lost = lost || stand < name.Count
-	}
-	log, err := storeOf(ctx, js, bus.Stream)
-	return lost || total > countedMail && log.first > mark.NewSession.LogFirst, log.first, err
 }
