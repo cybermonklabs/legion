@@ -143,6 +143,8 @@ func TestLoginLengthDrawsFromTimeLeft(t *testing.T) {
 		"topology":           {account: "system:serviceaccount:example-ns:example-topology", issued: now, expiry: now.Add(time.Hour)},
 		"mail":               {account: roleServiceAccount, issued: now, expiry: now.Add(time.Hour)},
 	}
+	issuer, issuerPublic := newIssuer(t)
+	clickHouse, _ := clickHouseJWT(t, issuer, now, now.Add(time.Hour))
 	sessions := map[string]*session{}
 	for name, left := range map[string]time.Duration{
 		"session-of-540-seconds": 540 * time.Second, "session-of-900-seconds": 900 * time.Second, "session-of-119-seconds": 119 * time.Second,
@@ -157,33 +159,37 @@ func TestLoginLengthDrawsFromTimeLeft(t *testing.T) {
 		config.NATSService{Kind: config.NATSRoleService, Account: inCluster(roleServiceAccount), AllProjects: true},
 	)
 	startServiceWith(t, settings, Deps{Introspect: introspector(slices.Collect(maps.Values(sessions))...), ServiceToken: serviceTokens(tokens),
-		Now: clock, LoginDraw: draw}, Decide)
+		ClickHouseIssuer: issuerPublic, Now: clock, LoginDraw: draw}, Decide)
+	service := func(t *testing.T, token string) *nats.Conn {
+		return connectWithPassword(t, url, natscred.ServiceUser, token)
+	}
+	sessionOf := func(t *testing.T, name string) *nats.Conn { return connectSessionAt(t, url, sessions[name], clock) }
 	for _, row := range []struct {
-		token string
-		spans []int64
+		login   string
+		connect func(t *testing.T, login string) *nats.Conn
+		spans   []int64
 	}{
-		{"long", []int64{630, 698, 765, 833, 900}},
-		{"short", []int64{336, 372, 408, 444, 480}},
-		{"two-minutes", []int64{84, 93, 102, 111, 120}},
-		{"almost-two-minutes", []int64{119, 119, 119, 119, 119}},
-		{"operator", []int64{600, 600, 600, 600, 600}},
-		{"topology", []int64{900, 900, 900, 900, 900}},
-		{"mail", []int64{420, 465, 510, 555, 600}},
-		{"session-of-540-seconds", []int64{378, 419, 459, 500, 540}},
-		{"session-of-900-seconds", []int64{420, 465, 510, 555, 600}},
-		{"session-of-119-seconds", []int64{119, 119, 119, 119, 119}},
+		{"long", service, []int64{630, 698, 765, 833, 900}},
+		{"short", service, []int64{336, 372, 408, 444, 480}},
+		{"two-minutes", service, []int64{84, 93, 102, 111, 120}},
+		{"almost-two-minutes", service, []int64{119, 119, 119, 119, 119}},
+		{"operator", service, []int64{600, 600, 600, 600, 600}},
+		{"topology", service, []int64{900, 900, 900, 900, 900}},
+		{"clickhouse", func(t *testing.T, _ string) *nats.Conn {
+			return connectWithPassword(t, url, natscred.ClickHouseUser, clickHouse)
+		}, []int64{900, 900, 900, 900, 900}},
+		{"mail", func(t *testing.T, token string) *nats.Conn {
+			return connectWithPassword(t, url, natscred.RoleServiceUser, token)
+		}, []int64{420, 465, 510, 555, 600}},
+		{"session-of-540-seconds", sessionOf, []int64{378, 419, 459, 500, 540}},
+		{"session-of-900-seconds", sessionOf, []int64{420, 465, 510, 555, 600}},
+		{"session-of-119-seconds", sessionOf, []int64{119, 119, 119, 119, 119}},
 	} {
-		t.Run(row.token, func(t *testing.T) {
+		t.Run(row.login, func(t *testing.T) {
 			var spans []int64
 			before := draws.Load()
-			connect := func() *nats.Conn { return connectWithPassword(t, url, natscred.ServiceUser, row.token) }
-			if row.token == "mail" {
-				connect = func() *nats.Conn { return connectWithPassword(t, url, natscred.RoleServiceUser, row.token) }
-			} else if s, ok := sessions[row.token]; ok {
-				connect = func() *nats.Conn { return connectSessionAt(t, url, s, clock) }
-			}
 			for range row.spans {
-				request, user := wire.login(t, connect())
+				request, user := wire.login(t, row.connect(t, row.login))
 				span := user.Expires - request.IssuedAt
 				require.GreaterOrEqual(t, span, row.spans[0])
 				require.LessOrEqual(t, span, row.spans[len(row.spans)-1])
