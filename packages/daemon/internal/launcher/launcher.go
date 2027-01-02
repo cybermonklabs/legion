@@ -1973,14 +1973,6 @@ func (m *manager) proofTimeout() time.Duration { return m.cfg.StopGrace / 2 }
 
 const sessionDrain = time.Second
 
-func endSession(proxy *sessionproxy.Proxy, dir string) error {
-	var err error
-	if proxy != nil {
-		err = proxy.Close()
-	}
-	return errors.Join(err, rolefile.RemoveTree(dir))
-}
-
 func resumable(ctx context.Context, env []string, file, clientURL string, lookup resumeLookup, log io.Writer) (recreated bool, conn *ompsessions.Conn, err error) {
 	sessions, err := newSessionDial(env, clientURL, lookup)
 	if err != nil {

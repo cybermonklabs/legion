@@ -32,10 +32,6 @@ const (
 	None     Relation = "none"
 )
 
-func Actions() []Action {
-	return []Action{Message, Cancel, Close, Rewind, Fork, Compact, Workspace, Read, StartChild}
-}
-
 var permissions = map[Relation]map[Action]bool{
 	Owner:    {Message: true, Cancel: true, Close: true, Rewind: true, Fork: true, Compact: true, Workspace: true, Read: true, StartChild: true},
 	Operator: {Message: true, Cancel: true, Close: true, Rewind: true, Fork: true, Compact: true, Workspace: true, Read: true, StartChild: true},

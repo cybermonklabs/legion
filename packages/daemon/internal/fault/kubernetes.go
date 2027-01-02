@@ -164,7 +164,3 @@ func KubernetesCode(err error) int32 {
 	}
 	return 0
 }
-
-func kubernetesOperations() []Operation {
-	return append(ruleOperations(KubernetesBoundary, kubeOperations[:]), ruleOperations(KubernetesBoundary, kubeResendOperations[:])...)
-}

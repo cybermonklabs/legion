@@ -150,7 +150,6 @@ type LinkWithRow struct {
 type LinkRefusal string
 
 const (
-	LinkRefusedNone       LinkRefusal = ""
 	LinkRefusedFork       LinkRefusal = "fork"
 	LinkRefusedOtherIssue LinkRefusal = "other-issue"
 	LinkRefusedUnserved   LinkRefusal = "unserved"

@@ -27,8 +27,7 @@ const (
 const RequesterPerson claim.Role = "person"
 
 const (
-	DefectClosedByPerson      = "closed_by_person"
-	DefectClosedOutOfWorkflow = "closed_out_of_workflow"
+	DefectClosedByPerson = "closed_by_person"
 )
 
 type Defect struct {

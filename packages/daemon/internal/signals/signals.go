@@ -19,8 +19,6 @@ var order = []string{Idle, Queue, Provider, Kills, Approvals}
 
 func Names() []string { return slices.Clone(order) }
 
-const DefaultIdleAfter = time.Hour
-
 const (
 	QueueExitSpan = 6 * time.Hour
 	KillSpan      = time.Hour

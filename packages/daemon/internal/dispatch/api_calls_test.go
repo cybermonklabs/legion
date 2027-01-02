@@ -312,7 +312,7 @@ var documentedCalls = map[string]documentedCall{
 			return errorOf(c.PlanDocument(ctx, callUUID, 1))
 		},
 		answer:   map[string]any{"markdown": "x\nx\nx", "blocks.from": 0, "blocks.to": 5},
-		refusals: []string{"DOC_SCHEMA", "DOC_NEWER_CONTENT"},
+		refusals: []string{"DOC_NEWER_CONTENT"},
 		routes:   []string{"GET /api/v2/artifacts/{id}", "GET /api/v2/artifacts/{id}/versions/{number}"},
 	},
 	"ProjectDefaultRepo": {
@@ -349,7 +349,7 @@ var documentedCalls = map[string]documentedCall{
 			return errorOf(c.VersionBlocks(ctx, callUUID, 1))
 		},
 		answer:   map[string]any{"markdown": "x\nx\nx", "blocks.from": 0, "blocks.to": 5},
-		refusals: []string{"DOC_SCHEMA", "DOC_NEWER_CONTENT"},
+		refusals: []string{"DOC_NEWER_CONTENT"},
 		routes:   []string{"GET /api/v2/artifacts/{id}/versions/{number}"},
 	},
 	"WebhookAppInstalled": {

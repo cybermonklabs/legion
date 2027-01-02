@@ -168,9 +168,6 @@ type Option func(*Driver)
 // WithLiveSink streams to a gateway in this process.
 func WithLiveSink(sink LiveSink) Option { return func(d *Driver) { d.live = sink } }
 
-// WithChildEndPublisher publishes children's ends beyond their parents' logs.
-func WithChildEndPublisher(p ChildEndPublisher) Option { return func(d *Driver) { d.publisher = p } }
-
 // WithTools adds compiled-in tools beside the built-in ones; each is driver-placed and runs in the
 // driver (tools.NewRegistry says what each must carry).
 func WithTools(extra ...tools.Tool) Option {

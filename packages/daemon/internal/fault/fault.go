@@ -3,7 +3,6 @@ package fault
 import (
 	"cmp"
 	"fmt"
-	"slices"
 	"time"
 )
 
@@ -80,18 +79,6 @@ const (
 	Log        Recipient = "log"
 )
 
-type KnownError struct {
-	Input string
-	Class Class
-}
-
-type Operation struct {
-	Boundary  Boundary
-	Op        Op
-	Recipient Recipient
-	Known     []KnownError
-}
-
 type rule[T any] struct {
 	input    string
 	class    Class
@@ -150,29 +137,4 @@ func classifyRuleValue[T any](boundary Boundary, op Op, err error, r *rule[T], i
 		code = cmp.Or(r.codeFrom(input), UnknownCode)
 	}
 	return Error{boundary, op, r.class, code, err}
-}
-
-func ruleOperations[T any](boundary Boundary, rows []ruleRow[T]) []Operation {
-	ops := make([]Operation, len(rows))
-	for i, row := range rows {
-		known := make([]KnownError, 0, len(row.rules))
-		for _, r := range row.rules {
-			if r.class != 0 {
-				known = append(known, KnownError{r.input, r.class})
-			}
-		}
-		ops[i] = Operation{boundary, row.op, row.recipient, known}
-	}
-	return ops
-}
-
-func Operations() []Operation {
-	return slices.Concat(
-		postgresOperations(),
-		procOperations(),
-		providerOperations(),
-		kubernetesOperations(),
-		natsOperations(),
-		envoyOperations(),
-	)
 }

@@ -43,18 +43,6 @@ func (e *Engine) relayParkedDecision(ctx context.Context, tx pgx.Tx, key, ask st
 	return nil
 }
 
-func RelaysDecision(ctx context.Context, tx pgx.Tx, store record.Store, key, actor string, steps []record.DesignStep) (bool, error) {
-	root, err := treeRootOf(ctx, tx, store, key)
-	if err != nil || root == nil {
-		return false, err
-	}
-	outcome, err := record.RelayDecisionOutcome(ctx, tx, store, *root, root.Lingers(), actor, steps)
-	if err != nil {
-		return false, err
-	}
-	return outcome == record.RelayKeptParked || outcome == record.RelayKept, nil
-}
-
 func treeRootOf(ctx context.Context, tx pgx.Tx, store record.Store, key string) (*record.Issue, error) {
 	issue, err := store.Issue(ctx, tx, key)
 	if err != nil || issue == nil || issue.Tree == key {

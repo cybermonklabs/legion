@@ -643,21 +643,6 @@ type WorkspaceWork struct {
 
 func (w WorkspaceWork) HoldsWork() bool { return w.Changed || w.Count > 0 }
 
-func ReadAttrs(by string, allHeads bool, pod string, work WorkspaceWork, err error) []any {
-	scope := shimwire.ReadScope(allHeads)
-	if err != nil {
-		return []any{"workspaceRead", "failed", "workspaceReadBy", by, "workspaceReadScope", scope, "workspaceReadPod", pod,
-			"workspaceReadError", err.Error()}
-	}
-	found := "found no work"
-	if work.HoldsWork() {
-		found = "found work"
-	}
-	return []any{"workspaceRead", found, "workspaceReadBy", by, "workspaceReadScope", scope, "workspaceReadPod", pod,
-		"workspaceHead", work.Head, "workspaceChanged", work.Changed, "workspaceCommits", work.Commits, "workspaceCommitCount", work.Count,
-		"workspaceMergedHeads", work.MergedHeads, "workspaceOriginHeld", work.OriginHeld}
-}
-
 var ErrWorkspaceSideHeadsNotRead = errors.New("workspace reader did not affirm that its read counted side heads")
 
 func WorkspaceWorkOf(answer shimwire.WorkspaceWorkResult) (work WorkspaceWork, refused string, err error) {

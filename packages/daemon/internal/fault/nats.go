@@ -57,7 +57,3 @@ var natsPolicy = [...]ruleRow[error]{
 func NATS(op Op, err error) Error {
 	return classifyErrorValue(NATSBoundary, op, err, natsPolicy[:], err)
 }
-
-func natsOperations() []Operation {
-	return ruleOperations(NATSBoundary, natsPolicy[:])
-}

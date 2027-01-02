@@ -287,7 +287,3 @@ var postgresRows = [...]ruleRow[postgresInput]{
 		{input: "any other failure"},
 	}},
 }
-
-func postgresOperations() []Operation {
-	return ruleOperations(PostgresBoundary, postgresRows[:])
-}

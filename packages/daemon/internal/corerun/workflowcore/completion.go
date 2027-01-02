@@ -25,10 +25,6 @@ func Completion(runner CompletionRunner, key string) intake.Handler {
 	return completion{runner: runner, key: key}
 }
 
-func Judge(runner CompletionRunner, key string) intake.Handler {
-	return completion{runner: runner, key: key, judge: true}
-}
-
 var ErrTakes = errors.New("the workflow core takes this completion; its judgment applied nothing")
 
 type completion struct {

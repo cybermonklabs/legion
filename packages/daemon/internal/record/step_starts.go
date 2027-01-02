@@ -111,18 +111,6 @@ func RunPullRequestOf(run Run) *StepPullRequest {
 	return nil
 }
 
-func PullRequestOfRunIn(prs []PullRequest, named *RunPullRequest) *PullRequest {
-	if named == nil {
-		return nil
-	}
-	for i := range prs {
-		if named.Names(prs[i].Repo, prs[i].Number) {
-			return &prs[i]
-		}
-	}
-	return nil
-}
-
 type Run struct {
 	Ref            StepRef
 	Claim          claim.Token

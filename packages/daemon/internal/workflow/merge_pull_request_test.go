@@ -151,13 +151,3 @@ func mergeLands(t *testing.T, m mergingIssue) bool {
 	})
 	return lands
 }
-
-func mergingAt(t *testing.T, m mergingIssue) (*record.PullRequest, string) {
-	t.Helper()
-	var at MergeAt
-	m.on(t, func(ctx context.Context, tx pgx.Tx, _, _ record.Issue) (err error) {
-		at, err = MergingAt(ctx, m.engine.store, tx, "LEGION-209", func(repo string) string { return repo }, 45, "head-b")
-		return err
-	})
-	return at.PullRequest, at.Left
-}

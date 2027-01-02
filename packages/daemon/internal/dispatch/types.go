@@ -494,30 +494,7 @@ type DocumentBlock struct {
 	Text       string
 }
 
-const RequirementBlockType = "requirement"
-
-func RequirementIDs(blocks []DocumentBlock) []string {
-	var ids []string
-	for _, block := range blocks {
-		if block.Type == RequirementBlockType {
-			ids = append(ids, block.ID)
-		}
-	}
-	return ids
-}
-
 var ErrNoBlocks = errors.New("Dispatch answered the document version without its blocks: it did not answer include=blocks")
-
-func WithoutBlocks(err error) (string, bool) {
-	var refusal *Error
-	switch {
-	case errors.Is(err, ErrNoBlocks):
-		return err.Error(), true
-	case errors.As(err, &refusal) && refusal.Status == http.StatusConflict && (refusal.Code == "DOC_SCHEMA" || refusal.Code == "DOC_NEWER_CONTENT"):
-		return strconv.Itoa(refusal.Status) + " " + refusal.Error(), true
-	}
-	return "", false
-}
 
 type RankOrderClient interface {
 	RankOrder(ctx context.Context, project string) (RankOrder, error)
