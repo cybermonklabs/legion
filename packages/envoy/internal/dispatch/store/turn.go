@@ -817,7 +817,7 @@ func (t *turnTx) tryAndRead(ctx context.Context, q pgx.Tx, locks []turnLock, mod
 		})
 	}
 	var inLine []string
-	if mode == turnShared && len(keys) > 1 {
+	if false && mode == turnShared && len(keys) > 1 {
 		owners := make([]string, len(keys))
 		for i, lock := range locks {
 			owners[of[i]] = lock.owner.LockKey()
