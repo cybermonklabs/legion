@@ -185,7 +185,7 @@ func (w *TaskWorkflow) Import(ctx context.Context, tx pgx.Tx, input TaskWorkflow
 		task, found := bySlug[attempt.Task]
 		oldRetro := found && task.Role == generatedRetro && convertedRetroImport(input.ID, attempt)
 		if !found || oldRetro {
-			duty, source, err := importedRetroSource(ctx, tx, w.Issue, actor.ID, &written, input.Attempts, attempt, oldRetro)
+			duty, source, err := importedRetroSource(ctx, tx, w.Issue, actor.ID, &written, input.Attempts, attempt, nil, oldRetro)
 			if err != nil {
 				return answer, false, err
 			}
@@ -327,7 +327,7 @@ func convertedRetroImport(importID string, attempt TaskImportAttempt) bool {
 	return err == nil && attempt.Task == "converted-"+uuid.NewSHA1(id, []byte("retro/"+attempt.LegacyTask)).String()
 }
 
-func importedRetroSource(ctx context.Context, q store.Queryer, issue, writer string, plan *Plan, attempts []TaskImportAttempt, retro TaskImportAttempt, old bool) (generatedTask, *TaskImportAttempt, error) {
+func importedRetroSource(ctx context.Context, q store.Queryer, issue, writer string, plan *Plan, attempts []TaskImportAttempt, retro TaskImportAttempt, reported *report.Receipt, old bool) (generatedTask, *TaskImportAttempt, error) {
 	var duty generatedTask
 	var sourceID string
 	if old {
@@ -360,7 +360,27 @@ func importedRetroSource(ctx context.Context, q store.Queryer, issue, writer str
 		run.Generation < 1 || run.Generation > plan.Generation || !old && run.Generation != duty.generation {
 		return duty, nil, nil
 	}
+	if run.Ended && run.Result != ResultPassed {
+		if writer != "" && retro.Decision == string(report.TaskPass) && retro.Report != nil && retro.Report.Status == report.Applied {
+			return duty, nil, ErrTaskStale
+		}
+		return duty, nil, nil
+	}
+	if run.Ended {
+		receipt := retro.Report
+		if receipt == nil {
+			receipt = reported
+		}
+		if receipt == nil || receipt.Status != report.Applied || retro.Report != nil && retro.Decision != string(report.TaskPass) ||
+			run.Session != "" && receipt.Session != run.Session || run.Report != "" && receipt.HandoffID != run.Report {
+			return duty, nil, nil
+		}
+	} else if retro.Report != nil {
+		return duty, nil, nil
+	}
 	var source *TaskImportAttempt
+	var sourceEndedAt time.Time
+	var ambiguous bool
 	for i := range attempts {
 		candidate := &attempts[i]
 		if sourceID != "" && candidate.ID != sourceID || candidate.ID == retro.ID || candidate.LegacyTask != run.Task ||
@@ -389,11 +409,15 @@ func importedRetroSource(ctx context.Context, q store.Queryer, issue, writer str
 			receipt.PullRequest == nil && (task.Merges == nil || !*task.Merges) {
 			continue
 		}
-		if source != nil {
-			return duty, nil, nil
+		if source == nil || run.StartedAt != nil && sourceEndedAt.Before(*work.EndedAt) {
+			source, sourceEndedAt, ambiguous = candidate, *work.EndedAt, false
+			duty = generatedTask{role: generatedRetro, generation: run.Generation, serves: task.TaskKey()}
+		} else if run.StartedAt == nil || sourceEndedAt.Equal(*work.EndedAt) {
+			ambiguous = true
 		}
-		source = candidate
-		duty = generatedTask{role: generatedRetro, generation: run.Generation, serves: task.TaskKey()}
+	}
+	if ambiguous {
+		return duty, nil, nil
 	}
 	return duty, source, nil
 }
@@ -442,7 +466,11 @@ func (w *TaskWorkflow) readRetainedConvertedRetros(ctx context.Context, q store.
 		if a == nil || a.Task != retro.Task || a.Definition.Role != generatedRetro || !convertedRetroImport(input.ID, retro) {
 			continue
 		}
-		duty, source, err := importedRetroSource(ctx, q, w.Issue, "", &plan, input.Attempts, retro, true)
+		var reported *report.Receipt
+		if a.Decision == report.TaskPass {
+			reported = a.Report
+		}
+		duty, source, err := importedRetroSource(ctx, q, w.Issue, "", &plan, input.Attempts, retro, reported, true)
 		if err != nil {
 			return err
 		}
@@ -675,11 +703,11 @@ func importTaskLaunches(ctx context.Context, tx pgx.Tx, issue, writer string, at
 	}
 	_, err = tx.Exec(ctx, `insert into workflow_run_reports
 		(id, issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, handoff_id, state,
-		 reason, historical_body, task_decision, check_serial, result_pull_request, return_to)
+		 reason, historical_body, task_decision, check_serial, result_pull_request, return_to, rating, rating_reason)
 		values ($1, $2, $3, $4, $5, $6, $7, coalesce($8::text[], '{}'), nullif($9, '')::uuid, $10,
-		    $11, $12, $13, nullif($14, 0), $15, $16)`, receipt.ID, issue, attempt.ID, int64(receipt.Launch), receipt.Summary, receipt.Verdict,
-		receipt.Commit, receipt.FailedTasks, receipt.HandoffID, receipt.Status, receipt.Reason, receipt.Body,
-		attempt.Decision, attempt.CheckSerial, receipt.PullRequest, receipt.ReturnTo)
+		    $11, $12, $13, nullif($14, 0), $15, $16, $17, $18)`, receipt.ID, issue, attempt.ID, int64(receipt.Launch), receipt.Summary, receipt.Verdict, receipt.Commit,
+		receipt.FailedTasks, receipt.HandoffID, receipt.Status, receipt.Reason, receipt.Body,
+		attempt.Decision, attempt.CheckSerial, receipt.PullRequest, receipt.ReturnTo, receipt.Rating, receipt.RatingReason)
 	return err
 }
 

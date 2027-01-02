@@ -335,10 +335,16 @@ func (w *TaskWorkflow) retroOrigin(a *TaskAttempt) (generatedTask, *TaskAttempt)
 
 func (w *TaskWorkflow) retroMayLaunch(a *TaskAttempt) bool {
 	_, source := w.retroOrigin(a)
+	state := w.byAttempt[a.ID]
+	if !state.imported {
+		latest := a.LatestLaunch()
+		return a.Definition.PullRequest == 0 || latest != nil && !latest.Retired || source != nil &&
+			(source.Delivered || w.pullHoldsReport(w.Pull(a.Definition.Repository, a.Definition.PullRequest), source.Report))
+	}
 	if source == nil || source.Report == nil || !source.PassStands && !source.Delivered {
 		return false
 	}
-	if source.Delivered {
+	if source.Delivered || state.retainedRetro != nil {
 		return true
 	}
 	if ResultPullRequest(source) == nil {
