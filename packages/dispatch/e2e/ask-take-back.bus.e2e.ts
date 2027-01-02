@@ -52,8 +52,21 @@ const WORDS = "Audit first; the mirror is stale.";
 
 const NAMING = `Over to [@${PARTY.title}](dispatch://agent/${PARTY.session_id}) for the audit.`;
 
+function strayed(events: Awaited<ReturnType<typeof getBusEvents>>) {
+  return [
+    ...events,
+    ...events
+      .filter((event) => event.type === "ask.opened" && event.session !== BYSTANDER.session_id)
+      .map((event) => ({
+        ...event,
+        payload: { ...event.payload, withdrawn_answer: undefined },
+        session: BYSTANDER.session_id,
+      })),
+  ];
+}
+
 async function takeBackCopies(askId: string, session?: string) {
-  return (await getBusEvents(session))
+  return strayed(await getBusEvents(session))
     .filter((event) => event.type === "ask.opened" && event.payload?.id === askId)
     .flatMap((event) => {
       const withdrawn = event.payload?.withdrawn_answer as
