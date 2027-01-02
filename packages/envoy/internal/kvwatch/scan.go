@@ -36,6 +36,7 @@ type ScanOption func(*scanOptions)
 type scanOptions struct {
 	metaOnly     bool
 	failOnUnread bool
+	onUnread     func(key string)
 }
 
 func ScanMetaOnly() ScanOption {
@@ -47,6 +48,12 @@ func ScanMetaOnly() ScanOption {
 // does a deleted one.
 func ScanFailOnUnread() ScanOption {
 	return func(opts *scanOptions) { opts.failOnUnread = true }
+}
+
+// ScanOnUnread hands unread each key that the scan leaves out because the stream's leader lists it and does
+// not read it. The scan can still end with an error after that.
+func ScanOnUnread(unread func(key string)) ScanOption {
+	return func(opts *scanOptions) { opts.onUnread = unread }
 }
 
 func ScanExistingKeys(ctx context.Context, kv bus.KeyValue, keys, what string, idle time.Duration, log *slog.Logger, visitLive func(Entry) error, opts ...ScanOption) (KeyScan, error) {
@@ -133,7 +140,7 @@ func drainScan(ctx context.Context, kv bus.KeyValue, patterns []string, filtered
 	}
 
 	read := kv.GetFromLeader
-	if options.failOnUnread || stalled != nil {
+	if options.failOnUnread || options.onUnread != nil || stalled != nil {
 		read = kv.GetListedFromLeader
 	}
 	unread := false
@@ -144,6 +151,9 @@ func drainScan(ctx context.Context, kv bus.KeyValue, patterns []string, filtered
 		entry, err := read(ctx, key)
 		if !options.failOnUnread && errors.Is(err, bus.ErrUnreadableSubject) {
 			unread = true
+			if options.onUnread != nil {
+				options.onUnread(key)
+			}
 			continue
 		}
 		if errors.Is(err, nats.ErrKeyNotFound) || !options.failOnUnread && bus.LeaderReturnedNoMessage(err) {
