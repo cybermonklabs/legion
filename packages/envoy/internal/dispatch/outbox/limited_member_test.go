@@ -110,7 +110,7 @@ func TestACopyOfALimitedMembersEventGoesOnlyToLoginsThatNameItsProject(t *testin
 			}
 			execAll(t, database, person,
 				`insert into project_access (project_key, principal_kind, principal, added_by) values ('TT', 'person', 'limited', '{"kind":"user","id":"alice"}')`,
-				`insert into ask_followers (ask_id, session_id) select id, unnest('{with-login,without-login}'::text[]) from asks`)
+				`select by_hand.follow(id, unnest('{with-login,without-login}'::text[])) from asks`)
 			broker := events.NewBroker()
 			if test.recorded {
 				broker.RecordRecipients()
