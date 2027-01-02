@@ -187,7 +187,7 @@ run_deployed() {
     'Register plan.md as it stands. Change the plan only when a person comments on this issue to ask for one exact change, and then make that change alone, with the cancellation reason the comment gives.' '' \
     ':::requirement{#r-exercise}' '**Each end of a task of this root tells its architect once.**' ':::')
   local created
-  created=$(dispatch POST /api/v1/issues "$(jq -nc --arg p "$project" --arg t "Task-end exercise $stamp" --arg s "$spec" --arg r "$TASK_END_REPO" \
+  created=$(dispatch POST /api/v2/issues "$(jq -nc --arg p "$project" --arg t "Task-end exercise $stamp" --arg s "$spec" --arg r "$TASK_END_REPO" \
     '{project: $p, title: $t, spec: $s, repo: $r, force: true}')") || die 'create the root issue'
   key=$(jq -r '.key' <<<"$created")
   local spec_id

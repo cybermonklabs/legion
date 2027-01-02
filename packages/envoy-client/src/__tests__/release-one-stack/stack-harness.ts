@@ -692,7 +692,7 @@ export function createStackHarness(lane: Lane) {
   async function issueAt(person: PersonRequest, project: string, title: string): Promise<string> {
     await person("POST", "/api/v1/projects", { key: project, name: `${project} project` });
     const { key } = z.object({ key: z.string() }).parse(
-      await person("POST", "/api/v1/issues", {
+      await person("POST", "/api/v2/issues", {
         project,
         title,
         force: true,

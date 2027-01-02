@@ -577,7 +577,7 @@ def main():
         comment_id = shown.get("id")
         for block_id, piece in (("b2", piece_heading), ("b3", piece_flank)):
             ref = f"dispatch://{key}/comment/{comment_id}#b-{block_id}"
-            status, answer, ttree = tree_read("/api/v1/reference-targets?" + urllib.parse.urlencode({"ref": ref}), "targets.0.text_tree")
+            status, answer, ttree = tree_read("/api/v2/nodes?" + urllib.parse.urlencode({"ref": ref}), "items.0.block.text_tree")
             check(f"piece body: the reference target of {block_id} draws the body's paragraph, U+FEFF first",
                   status == 200 and one_paragraph(ttree, piece) and same_paragraph(ttree, body_blocks[block_id]),
                   f"{status} {json.dumps(ttree)[:300]}")
@@ -616,7 +616,7 @@ def main():
              str(blocks_list)[:300]):
         for block_id, want_text in ((marked_paragraphs[0].get("id"), MARK + "# Not a heading in the doc"), ("c9", None)):
             ref = f"dispatch://{key}/artifact/{pdoc['slug']}#b-{block_id}"
-            status, answer, dtree = tree_read("/api/v1/reference-targets?" + urllib.parse.urlencode({"ref": ref}), "targets.0.text_tree")
+            status, answer, dtree = tree_read("/api/v2/nodes?" + urllib.parse.urlencode({"ref": ref}), "items.0.block.text_tree")
             if want_text is None:
                 ok = status == 200 and any(n.get("type") == "paragraph" and text_of(n) == MARK + "Callout marked words."
                                            for n in walk(dtree or {}))
@@ -632,7 +632,7 @@ def main():
     ask = ask.get("ask", ask) if isinstance(ask, dict) else {}
     if check("whole ask question: the ask opens", status == 201 and bool(ask.get("id")), f"{status} {str(ask)[:200]}"):
         ref = f"dispatch://{key}/ask/{ask['id']}#b-b1"
-        status, answer, atree = tree_read("/api/v1/reference-targets?" + urllib.parse.urlencode({"ref": ref}), "targets.0.text_tree")
+        status, answer, atree = tree_read("/api/v2/nodes?" + urllib.parse.urlencode({"ref": ref}), "items.0.block.text_tree")
         check("whole ask question: the reference target of its question drops the leading mark",
               status == 200 and one_paragraph(atree, "Which one ships?"), f"{status} {json.dumps(atree)[:300]}")
 

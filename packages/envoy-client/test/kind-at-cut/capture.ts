@@ -191,7 +191,7 @@ try {
     const issue = await write<{ key: string; primary_artifact_id: string }>(
       `create-${name}-issue`,
       "POST",
-      "/api/v1/issues",
+      "/api/v2/issues",
       {
         project,
         title: `A converted ${name} document at a cut`,
