@@ -3,7 +3,7 @@ import type { ComponentProps, ReactNode } from "react";
 import { RefusableButton } from "../../components/RefusableButton";
 import { ReplySent } from "../ask-body/held-foot";
 import { useMediaQuery } from "../shell/useDialog";
-import type { TONES } from "./composer-look";
+import { TONES } from "./composer-look";
 import { DraftPills } from "./draft-pills";
 import { PageSend } from "./PageSend";
 
@@ -15,14 +15,13 @@ export function ComposerFoot(props: {
   readonly docked: boolean;
   readonly footId: string;
   readonly held: boolean;
-  readonly hint: ReactNode;
   readonly palette: keyof typeof TONES;
   readonly pills: ComponentProps<typeof DraftPills>["pills"];
   readonly pillsHold: ComponentProps<typeof DraftPills>["holdOn"];
+  readonly replySent: boolean;
   readonly sendBusy: string | undefined;
   readonly sendClass?: string;
   readonly sendMark: ComponentProps<typeof RefusableButton>["wordsMark"];
-  readonly sentTone?: string;
   readonly unsent?: ComponentProps<typeof ReplySent>["unsent"];
   readonly submitReason: string | undefined;
   readonly title: string;
@@ -42,14 +41,13 @@ function renderComposerFoot(
     compact,
     footId,
     held,
-    hint,
     palette,
     pills,
     pillsHold,
+    replySent,
     sendBusy,
     sendClass,
     sendMark,
-    sentTone,
     submitReason,
     title,
     unsent,
@@ -57,6 +55,7 @@ function renderComposerFoot(
   pillsBeforeSend: boolean
 ): ReactNode {
   const Send = palette === "page" ? PageSend : RefusableButton;
+  const quietTone = TONES[palette].foot;
   const draftPills = compact ? null : <DraftPills holdOn={pillsHold} pills={pills} />;
   return (
     <>
@@ -73,13 +72,15 @@ function renderComposerFoot(
       >
         {title}
       </Send>
-      {sentTone === undefined ? null : (
+      {replySent ? (
         <ReplySent
-          className={`${unsent === undefined ? "ps-2" : ""} ${sentTone}`}
+          className={`${unsent === undefined ? "ps-2" : ""} ${quietTone}`}
           unsent={unsent}
         />
-      )}
-      {hint}
+      ) : null}
+      <p className={`min-h-[1lh] text-xs ${quietTone}`} id={footId}>
+        {submitReason}
+      </p>
       {pillsBeforeSend ? null : draftPills}
     </>
   );
