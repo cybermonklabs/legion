@@ -77,7 +77,7 @@ A passes its branch check.
 `, branchA))
 	r.person(http.MethodPost, "/api/v1/artifacts/"+verification+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
 	headA := r.repo.Commit(t, branchA, map[string]string{"a.txt": "the change of A\n"}, "Implement A")
-	resultA := a.submit(t, client, report.Facts{Summary: "Implemented A.", Commit: headA, Body: "{}"})
+	a.submit(t, client, report.Facts{Summary: "Implemented A.", Commit: headA, Body: "{}"})
 	a.worker.endTurn()
 
 	b := takeAttestationTask(r, client, "b", "joiner", "", 0)
