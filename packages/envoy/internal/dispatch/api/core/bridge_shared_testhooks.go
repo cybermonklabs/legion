@@ -69,27 +69,6 @@ type CheckStatePullRequestFieldsForTest struct {
 	WholeRead string
 }
 
-func CheckStatesHooksAfterComputeForTest(v *CheckStatesHooks) *func(issue string) {
-	return &v.AfterCompute
-}
-
-type CheckStatesHooksForTest = CheckStatesHooks
-
-type CheckStatesScheduleFieldsForTest struct {
-	Batch    int
-	MinGap   time.Duration
-	Part     int
-	Retry    time.Duration
-	RetryMax time.Duration
-	Rounds   int
-}
-
-func CheckStatesSchedulePartForTest(v *CheckStatesSchedule) *int { return &v.Part }
-
-func CheckStatesScheduleRetryForTest(v *CheckStatesSchedule) *time.Duration { return &v.Retry }
-
-func CheckStatesScheduleRoundsForTest(v *CheckStatesSchedule) *int { return &v.Rounds }
-
 const CloseOutcomeClosedForTest = closeOutcomeClosed
 
 const CloseOutcomeRefusedForTest = closeOutcomeRefused
@@ -97,8 +76,6 @@ const CloseOutcomeRefusedForTest = closeOutcomeRefused
 type ComponentsInputForTest = ComponentsInput
 
 var DeclaredRouteForTest = declaredRoute
-
-const DefaultStreamHeartbeatForTest = DefaultStreamHeartbeat
 
 const DeliveryCauseChangeForTest = deliveryCauseChange
 
@@ -164,8 +141,6 @@ var ErrReportStaleForTest = ErrReportStale
 
 var EventDisplayTreesForTest = eventDisplayTrees
 
-var GitHubSnippetFilesInitForTest = (*GitHubSnippetFiles).init
-
 type HeldRequestKeyFieldsForTest struct {
 	Headers  http.Header
 	Kept     bool
@@ -223,8 +198,6 @@ func LiveSocketCtxForTest(v *LiveSocket) context.Context { return v.Ctx }
 
 type LiveSocketForTest = LiveSocket
 
-const LiveSocketPatternForTest = LiveSocketPattern
-
 func LiveSocketQueueForTest(v *LiveSocket) chan any { return v.Queue }
 
 var LiveSocketSetAllForTest = (*LiveSocketSet).all
@@ -262,10 +235,6 @@ var NatsExitWaitArmForTest = (*NatsExitWait).Arm
 
 func NewApiRouteForTest(f ApiRouteFieldsForTest) *ApiRoute {
 	return &ApiRoute{Successor: f.Successor, Version: f.Version, Columns: f.Columns, Ref: f.Ref, RouteRow: f.RouteRow}
-}
-
-func NewCheckStatesScheduleForTest(f CheckStatesScheduleFieldsForTest) *CheckStatesSchedule {
-	return &CheckStatesSchedule{Batch: f.Batch, MinGap: f.MinGap, Part: f.Part, Retry: f.Retry, RetryMax: f.RetryMax, Rounds: f.Rounds}
 }
 
 func NewHeldRequestKeyForTest(f HeldRequestKeyFieldsForTest) *HeldRequestKey {
@@ -334,12 +303,6 @@ type PastAnswerFieldsForTest struct {
 	Misnamed       func(route string, problem string)
 	Route          string
 }
-
-const PrioritySideDropForTest = prioritySideDrop
-
-const PrioritySideKeepForTest = prioritySideKeep
-
-const PrioritySideOfStatisticsForTest = prioritySideOfStatistics
 
 type QueuedLiveEventForTest = QueuedLiveEvent
 

@@ -46,9 +46,9 @@ paths:
   - packages/envoy/internal/dispatch/api/core/deps_checks.go
   - packages/envoy/internal/dispatch/api/core/checkkit/server_results_state.go
   - packages/envoy/internal/dispatch/api/delivery/server_results_state.go
-  - packages/envoy/internal/dispatch/api/core/server_results_nohooks.go
-  - packages/envoy/internal/dispatch/api/core/server_results_state.go
-  - packages/envoy/internal/dispatch/api/core/server_results_testhooks.go
+  - packages/envoy/internal/dispatch/api/core/statekit/server_results_nohooks.go
+  - packages/envoy/internal/dispatch/api/core/statekit/server_results_state.go
+  - packages/envoy/internal/dispatch/api/core/statekit/server_results_testhooks.go
   - packages/envoy/internal/dispatch/api/apitest/testserver/testserver_checks.go
   - packages/envoy/cmd/dispatch/boot_config_checks.go
   - packages/envoy/cmd/dispatch/settings_checks.go

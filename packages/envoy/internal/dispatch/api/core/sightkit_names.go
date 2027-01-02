@@ -81,7 +81,6 @@ type (
 	gatheredRecipient           = sightkit.GatheredRecipient
 	serviceSubjectLists         = sightkit.ServiceSubjectLists
 	sessionRecord               = sightkit.SessionRecord
-	sessionRecords              = sightkit.SessionRecords
 	writeEmptyResponse          = sightkit.WriteEmptyResponse
 	writeRecipientFields        = sightkit.WriteRecipientFields
 	writeValueResponse          = sightkit.WriteValueResponse

@@ -281,7 +281,7 @@ func TestConcurrentResultsReadsShareTheProcessBound(t *testing.T) {
 		queued = append(queued, start(issue, t.Context(), responses))
 	}
 	for _, id := range queued {
-		apitest.AwaitParked(t, "a results read past the eight that hold the slots", id, "select", "(*resultsReadLimit).Take", func() string {
+		apitest.AwaitParked(t, "a results read past the eight that hold the slots", id, "select", "(*ResultsReadLimit).Take", func() string {
 			if most := calls.maximum(); most > 8 {
 				return fmt.Sprintf("%d results fetches ran at once, want exactly 8", most)
 			}

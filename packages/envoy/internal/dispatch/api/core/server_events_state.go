@@ -4,21 +4,11 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"sync"
 
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
-
-type ServerEventState struct {
-	HorizonOnce     sync.Once         `json:"-" dispatch:"private"`
-	EventHorizon    *events.Horizon   `json:"-" dispatch:"private"`
-	HorizonObserver duty.Work         `json:"-" dispatch:"private"`
-	BootMark        chan struct{}     `json:"-" dispatch:"private"`
-	EventMarks      events.EventMarks `json:"-" dispatch:"private"`
-}
 
 func NewEventStreamRelay(s *Server, lifetime context.Context) *events.EventStreamRelay {
 	deps := events.RelayDeps{

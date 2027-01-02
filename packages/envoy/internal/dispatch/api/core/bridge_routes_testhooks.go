@@ -83,8 +83,6 @@ func NewCallerKindFactsForTest(f CallerKindFactsFieldsForTest) *CallerKindFacts 
 
 var PastAnswerServeForTest = (*PastAnswer).Serve
 
-type PrioritySideForTest = PrioritySide
-
 func RecoveryRouteHandlerForTest(v *RecoveryRoute) http.HandlerFunc { return v.Handler }
 
 func RouteRegistryRowsForTest(v *routeRegistry) *[]func(*Server) RouteRow { return &v.rows }

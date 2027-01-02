@@ -57,7 +57,7 @@ var whatIsNoGate = map[string][]string{
 	"it asks who may make one change to a record":                      {"issuekit.readIssuePriorityStanding"},
 	"it writes what the request asked for":                             {"writequeue.(*Writes).CommitReading"},
 	"it reads the grant a run stored, not the request's credential":    {"going.(*Server).goingGrantCallerChecked"},
-	"it is a read that requests share":                                 {"core.(*GitHubSnippetFiles).Read"},
+	"it is a read that requests share":                                 {"statekit.(*GitHubSnippetFiles).Read"},
 }
 
 // Each read whose answer depends on a request's own caller or its credential, and that the handler

@@ -1,0 +1,9 @@
+package statekit
+
+import "github.com/sjawhar/envoy/internal/metrics"
+
+type ServerAgentsState struct {
+	AgentFrameRelayLatency *metrics.Histogram `json:"-" dispatch:"private"`
+	AgentReplayLatency     *metrics.Histogram `json:"-" dispatch:"private"`
+	AgentReplaysUnanswered *metrics.Counter   `json:"-" dispatch:"private"`
+}

@@ -5,13 +5,11 @@ package core
 import (
 	"context"
 	"net/http"
-	"strings"
 	"sync"
 	"sync/atomic"
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/reviewer"
@@ -140,14 +138,4 @@ func DecodeJSONTestHook(r *http.Request, value any) error {
 		return err
 	}
 	return RefuseUndeclaredMembers(value, body)
-}
-
-// RefuseUndeclaredMembers is DecodeJSONTestHook's refusal on its own, for a test hook that reads
-// its body itself and decodes it after: it answers the error naming the top-level members of body
-// that value's type does not declare, and nil when it declares them all.
-func RefuseUndeclaredMembers(value any, body []byte) error {
-	if undeclared := UndeclaredMembers(value, body); len(undeclared) > 0 {
-		return Errorf(apicode.InvalidJSON, "the hook does not take: %s", strings.Join(undeclared, ", "))
-	}
-	return nil
 }
