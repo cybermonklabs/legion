@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/listenerwire/native"
-	"github.com/sjawhar/envoy/rolelease"
 )
 
 func (s roleSide) lostAfter(epoch uint64) bool {
@@ -23,16 +22,16 @@ func (s roleSide) lostAfter(epoch uint64) bool {
 
 func (d *listenerDeps) lostLately(role string) bool {
 	side := d.sides.of(role)
-	return side.service() && !side.leasesLost.IsZero() && d.clk().Now().Sub(side.leasesLost) < rolelease.CopyAge
+	return side.service() && !side.leasesLost.IsZero()
 }
 
 func (d *listenerDeps) claimAfterLoss(ctx context.Context, r *http.Request, logger *logging.Logger, present session.SessionEntry, row store.Interest, may []string, budgetEnds time.Time) {
-	lost := slices.DeleteFunc(row.Roles(), func(role string) bool { return !slices.Contains(may, role) || !d.lostLately(role) })
+	lost := slices.DeleteFunc(slices.Concat(row.Roles(), may), func(role string) bool { return !slices.Contains(may, role) || !d.lostLately(role) })
 	if len(lost) == 0 {
 		return
 	}
 	clk := d.clk()
-	ctx, cancel := clock.WithShownTimeout(clk, ctx, min(roleHolderAskWait, budgetEnds.Sub(clk.Now())/outageReadShare))
+	ctx, cancel := clock.WithShownTimeout(clk, ctx, budgetEnds.Sub(clk.Now()))
 	defer cancel()
 	for _, role := range lost {
 		about := []slog.Attr{slog.String("role", role), slog.String("session_id", present.SessionID)}
@@ -58,7 +57,7 @@ func (d *listenerDeps) claimLostRole(ctx context.Context, r *http.Request, role 
 	switch {
 	case errors.Is(err, errRoleNotAllowed):
 		return 0, nil
-	case err != nil || read.Result != native.LeaseResultNoLease:
+	case err != nil || read.Holder != nil:
 		return 0, err
 	}
 	if err := d.claimPresent(ctx, present, present.ClientInstanceID); err != nil {
@@ -66,7 +65,7 @@ func (d *listenerDeps) claimLostRole(ctx context.Context, r *http.Request, role 
 	}
 	answer, err := d.sides.service.claim(ctx, caller, native.RoleClaimRequest{
 		Role: name.Role, Project: name.Project, ClientInstanceID: present.ClientInstanceID,
-		Mode: native.RoleClaimModeHard, IfEpoch: new(epochOfNoHolder),
+		Mode: native.RoleClaimModeHard,
 	})
 	switch {
 	case err != nil:
