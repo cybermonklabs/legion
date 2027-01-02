@@ -32,7 +32,7 @@ func TestStagingHalfConsumptionIsAtomicAndNeverReadAgain(t *testing.T) {
 	if _, err := p.Exec(t.Context(), `update merge_bot_stagings set ended_at=tested_at where id=$1`, child.ID); err != nil {
 		t.Fatal(err)
 	}
-	if changed, err := s.ConsumeStagingHalf(t.Context(), g.Repo, parent.ID, []int{7, 8}, nil); err != nil || changed {
+	if changed, err := s.ConsumeStagingHalf(t.Context(), g.Repo, parent.ID, []int{7, 8}, nil, g.ID); err != nil || changed {
 		t.Fatalf("staged half was consumed twice: %v %v", changed, err)
 	}
 	bad := child
@@ -49,9 +49,17 @@ func TestStagingHalfConsumptionIsAtomicAndNeverReadAgain(t *testing.T) {
 	if err := p.QueryRow(t.Context(), `select exists(select 1 from merge_bot_stagings where id=$1)`, bad.ID).Scan(&badExists); err != nil || badExists {
 		t.Fatalf("failed half claim left a staging: %v %v", badExists, err)
 	}
-	for _, want := range []bool{true, false} {
-		if changed, err := s.ConsumeStagingHalf(t.Context(), g.Repo, parent.ID, []int{9}, nil); err != nil || changed != want {
-			t.Fatalf("half CAS = %v %v; want %v", changed, err, want)
+	for _, row := range []struct {
+		name  string
+		group uuid.UUID
+		want  bool
+	}{
+		{"a group that is not the latest", newID(t), false},
+		{"the latest group", g.ID, true},
+		{"the latest group, the half consumed", g.ID, false},
+	} {
+		if changed, err := s.ConsumeStagingHalf(t.Context(), g.Repo, parent.ID, []int{9}, nil, row.group); err != nil || changed != row.want {
+			t.Fatalf("half CAS read on %s = %v %v; want %v", row.name, changed, err, row.want)
 		}
 	}
 	stale := child

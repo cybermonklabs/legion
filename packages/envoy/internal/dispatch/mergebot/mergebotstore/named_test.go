@@ -43,7 +43,7 @@ func TestADepartureKeepsThePullRequestsThatItsTestNames(t *testing.T) {
 			for number, named := range want {
 				drops = append(drops, mergebot.StagingDrop{Member: mergebot.Member{Number: number, Head: "head"}, Named: named})
 			}
-			if ok, err := s.ConsumeStagingHalf(t.Context(), g.Repo, g.ID, []int{1, 2, 3}, drops); err != nil || !ok {
+			if ok, err := s.ConsumeStagingHalf(t.Context(), g.Repo, g.ID, []int{1, 2, 3}, drops, g.Group); err != nil || !ok {
 				t.Fatalf("ConsumeStagingHalf = %t, %v", ok, err)
 			}
 		}},
@@ -51,6 +51,9 @@ func TestADepartureKeepsThePullRequestsThatItsTestNames(t *testing.T) {
 		t.Run(writer.name, func(t *testing.T) {
 			t.Parallel()
 			s, p, g := stagingFixture(t)
+			latest := group(t, p, g.Repo, day)
+			record(t, s, latest)
+			g.Group = latest.ID
 			var started time.Time
 			if err := p.QueryRow(t.Context(), `select started_at from merge_bot_stagings where repo=$1 and id=$2`, g.Repo, g.ID).Scan(&started); err != nil {
 				t.Fatal(err)

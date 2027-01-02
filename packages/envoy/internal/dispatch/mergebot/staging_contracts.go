@@ -56,8 +56,8 @@ type StagingStore interface {
 	// each member whose fact shows a new head (RetiredStagingHalfDrops).
 	RetireStagingHalf(ctx context.Context, repo string, id uuid.UUID, half []int, facts []StagingPullFact) (bool, error)
 	// ConsumeStagingHalf retires a half no staging can start from and records drops as departures
-	// of the split in the same transaction.
-	ConsumeStagingHalf(ctx context.Context, repo string, id uuid.UUID, half []int, drops []StagingDrop) (bool, error)
+	// of the split in the same transaction, only while group is the repository's latest group.
+	ConsumeStagingHalf(ctx context.Context, repo string, id uuid.UUID, half []int, drops []StagingDrop, group uuid.UUID) (bool, error)
 	SettleStageEraHalves(ctx context.Context, repo string) error
 	Staging(ctx context.Context, repo string, id uuid.UUID) (Staging, bool, error)
 	LastAuthoritativeStaging(ctx context.Context, repo string) (Staging, bool, error)

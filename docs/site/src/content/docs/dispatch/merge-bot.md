@@ -484,11 +484,15 @@ leaves out as `waits_for_layer`, stays pending, and the bot goes on to the next 
 Fresh head-read failures also leave the half pending while the latest group's ready members can
 be considered. A half with a member whose checks the window has not read at its head stays
 pending the same way: the latest group records that member with the window evidence
-`checks_unread`, and no part of the half starts and no member of it leaves until the window reads
+`checks_unread`, or leaves it out on `fact_not_read: checks` where the window did not judge it,
+and no part of the half starts and no member of it leaves until the window reads
 those checks. Such a half holds no staging and no other pull request: the bot passes over it and
 stages the latest group, whose ready members include the half's. So the 30-minute bound on the
 wait for unread checks at a run's conclusion and at a landing does not apply to it. A half whose
-heads are proven changed or closed is retired under version-fenced publication locks.
+heads are proven changed or closed is retired under version-fenced publication locks. The bot
+consumes a half, emptied or the same as the latest result, only while the group it read at the
+step's start is still the repository's latest group; after the window records a new group, the
+half stays pending for the next step, which reads that group.
 
 The latest staging that ended on a result stands for its members at its base, so the bot does
 not stage the same members at that base again. A pending half with the same members and heads as
@@ -706,10 +710,14 @@ save a finished run: after 30 minutes it has cost the others as much as a new ru
 member, and the window proves a head again in 10 to 15 minutes as a rule. Before it waits on
 unread checks, the bot reads the member's issue: a design gate that is not open, an acceptance
 that has not passed, or a `before_merge` check that has not passed and does not rest on CI ends
-its wait at once, since no read of the checks can make it ready. A check that rests on CI can
+its wait at once, since no read of the checks can make it ready. It ends the wait so also where
+the read of another check of the issue failed: the gate names the checks whose read failed, and
+the bot judges the answer without them. A check that rests on CI can
 read as failed or unread for the same lost CI messages, an answer for a head that the issue's
 gate has not stored yet is no answer for this head, and an issue the bot cannot read is no
-failure, so the member waits for those with its checks. The bot does not wait either for a
+failure, so the member waits for those with its checks. Past the bound the bot does not read the
+issue: the member leaves on its unread checks, so an issue read that does not end cannot hold it
+past the bound. The bot does not wait either for a
 member that the window holds at its head for a ready pull request of higher rank. A required
 check that the window read and found missing or failed is not ready.
 A known hold, base conflict, or other readiness failure ends the entire staging `not_ready`

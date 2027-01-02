@@ -45,6 +45,10 @@ func TestMergeBotReadyTakesOnlyAHeadWhereEveryFactHolds(t *testing.T) {
 		{"the window did not judge it", func(_ *mergewindow.PullRequest, in *mergebot.Input) {
 			in.Evaluation.Admissions[0].Kind = mergewindow.NotJudged
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutNotJudged}},
+		{"the window did not judge it and its checks were not read", func(p *mergewindow.PullRequest, in *mergebot.Input) {
+			in.Evaluation.Admissions[0].Kind = mergewindow.NotJudged
+			p.GitHubReadiness.HeadChecks = nil
+		}, mergebot.LeftOut{Reason: mergebot.LeftOutFactNotRead, Fact: mergebot.LeftOutFactChecks}},
 		{"a failed before_merge result of its issue", func(_ *mergewindow.PullRequest, in *mergebot.Input) {
 			in.Results[7] = acceptedIssueResults("c-ready")
 		}, mergebot.LeftOut{Reason: mergebot.LeftOutIssueResultsNotPassed}},

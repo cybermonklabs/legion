@@ -7,6 +7,7 @@ import (
 	"maps"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -423,7 +424,7 @@ func TestStagingHalfWaitsForAMemberWhoseChecksTheWindowHasNotRead(t *testing.T) 
 			t.Parallel()
 			r := newStagingRig(t)
 			split := seedStagingSplit(t, r, [][]int{{1, 2}, {3, 4}})
-			if ok, err := r.s.ConsumeStagingHalf(t.Context(), stagingRepo, split.ID, []int{3, 4}, nil); err != nil || !ok {
+			if ok, err := r.s.ConsumeStagingHalf(t.Context(), stagingRepo, split.ID, []int{3, 4}, nil, latestGroupID(t, r)); err != nil || !ok {
 				t.Fatal(ok, err)
 			}
 			r.readiness.Snapshot.PullRequests = slices.DeleteFunc(slices.Clone(r.readiness.Snapshot.PullRequests), func(p mergewindow.PullRequest) bool { return p.Number > 2 })
@@ -826,5 +827,54 @@ func TestAMemberWithUnreadChecksWaitsForIssueFactsThatAreNotReadAndFailed(t *tes
 					got, started.ID, r.logs.String())
 			}
 		})
+	}
+}
+
+func latestGroupID(t *testing.T, r *stagingRig) uuid.UUID {
+	t.Helper()
+	var id uuid.UUID
+	if err := r.p.QueryRow(t.Context(), `select id from merge_bot_groups where repo=$1 order by judgement desc,pass_at desc,id desc limit 1`, stagingRepo).Scan(&id); err != nil {
+		t.Fatal(err)
+	}
+	return id
+}
+
+// Past the bound for unread checks the bot does not read the issue of a member whose checks the
+// window has not read: it leaves on those checks. So an issue read that does not end until the
+// step's context ends cannot use up the step and leave the staging's end unwritten, and the member
+// does not stay past the bound.
+func TestAnIssueReadThatDoesNotEndHoldsNoMemberPastTheBound(t *testing.T) {
+	t.Parallel()
+	r := newStagingRig(t)
+	r.b.Modes[stagingRepo] = mergebot.ModeLand
+	started := startStagingOfFour(t, r)
+	publishOpenGate(t, r, "TEST-2")
+	pr := &r.readiness.Snapshot.PullRequests[slices.IndexFunc(r.readiness.Snapshot.PullRequests, func(p mergewindow.PullRequest) bool { return p.Number == 2 })]
+	pr.Rank.HasIssue, pr.Rank.IssueKey = true, "TEST-2"
+	var hang atomic.Bool
+	r.b.Results = func(ctx context.Context, _, _, _, _ string, _ int) (mergebot.IssueResults, error) {
+		if hang.Load() {
+			<-ctx.Done()
+			return mergebot.IssueResults{}, ctx.Err()
+		}
+		return mergebot.IssueResults{Read: true, AcceptanceRequired: true, AcceptancePassed: true}, nil
+	}
+	holdChecksOf(r, 2)
+	r.g.jobs[100] = greenStagingJobs()
+	r.step(t)
+	requireStagingWaits(t, "the run passed while the window has not read #2's checks", r.p, r.first(t), started, r.all(t))
+
+	ageStagingRunEnd(t, r.p, started.ID, mergebot.StagingChecksUnreadBound+time.Minute)
+	hang.Store(true)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	r.evaluate(t, r.b)
+	mergebot.StagingStepForTest(ctx, r.b, stagingRepo)
+	got, found, err := r.s.Staging(t.Context(), stagingRepo, started.ID)
+	left := departures(t, r, started.ID)
+	if two, gone := left[2]; err != nil || !found || got.Verdict != mergebot.StagingNotReady || got.EndedAt.IsZero() || len(left) != 1 || !gone ||
+		two.test != "fact_not_read: checks" || two.reason != mergebot.LeftNotReady {
+		t.Fatalf("a minute past the bound, with #2's issue read not ending, staging %s is %+v (found %t, %v) and its departures %+v; want it ended not_ready with #2 alone sent back on its unread checks; logs %s",
+			started.ID, got, found, err, left, r.logs.String())
 	}
 }

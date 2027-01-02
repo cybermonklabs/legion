@@ -188,7 +188,7 @@ func (b *Bot) startStaging(ctx context.Context, repo string, budget *outcomeStat
 		if selected.CoolingDown {
 			return nil
 		}
-		_, err := b.Stagings.ConsumeStagingHalf(ctx, repo, split.ID, half, openDrops(drops))
+		_, err := b.Stagings.ConsumeStagingHalf(ctx, repo, split.ID, half, openDrops(drops), group.ID)
 		return err
 	}
 	for range StagingTransitionsPerStep {
