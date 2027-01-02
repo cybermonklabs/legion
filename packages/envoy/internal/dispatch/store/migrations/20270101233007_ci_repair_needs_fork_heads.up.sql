@@ -11,10 +11,12 @@
 -- head's read finds its rows by pull_request_heads_commit and pull_request_former_heads_head. One arm
 -- for each key made a reader plan about 1.6 times as long as the view of 20261230123000, because the
 -- planner plans these CTEs again at each of their uses, and a read with a 300 ms bound then failed
--- (TestASlowReadOfTheNeedsStopsNothingElseInAPass). The CTEs stay not materialized: a materialized
--- CTE takes no head filter, so one head's read would read every open head. quiet_heads' former-heads
--- test names a former head through its row's head repository too. Need 12 stays as 20261230123000
--- wrote it.
+-- (TestASlowReadOfTheNeedsStopsNothingElseInAPass). quiet_heads reads its unnest through a subquery
+-- of its own: a set-returning function in one arm of a union keeps a filter on that column out of
+-- every arm, and its ci_workflow_runs arm would then read each repository's runs at the head. The
+-- CTEs stay not materialized: a materialized CTE takes no head filter, so one head's read would read
+-- every open head. quiet_heads' former-heads test names a former head through its row's head
+-- repository too. Need 12 stays as 20261230123000 wrote it.
 --
 -- Its number is above every migration of the set it was merged into: the runner applies each file a
 -- database has not recorded in version order (pgmigrate.PlanRun), so a file numbered below
@@ -47,10 +49,12 @@ with askable as not materialized (
 ),
 quiet_heads as not materialized (
     select q.repo, q.head_sha from (
-        select unnest(array[lower(h.repo), lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via))]) as repo, h.head_sha
-        from pull_request_heads h
-        where h.state = 'open'
-            or (h.state = 'merged' and coalesce(h.merged_at, h.event_at) > now() - interval '30 days')
+        select k.repo, k.head_sha from (
+            select unnest(array[lower(h.repo), lower(pull_request_head_repository(h.repo, h.head_repo, h.read_via))]) as repo, h.head_sha
+            from pull_request_heads h
+            where h.state = 'open'
+                or (h.state = 'merged' and coalesce(h.merged_at, h.event_at) > now() - interval '30 days')
+        ) k
         union
         select lower(w.repo), w.head_sha
         from ci_workflow_runs w
