@@ -596,13 +596,16 @@ func (p *privateProjects) run(ctx context.Context, ticks <-chan time.Time) {
 		case <-ctx.Done():
 			return
 		case <-ticks:
+			p.refresh(ctx)
 		case <-p.reconnected:
+			p.readList(ctx, func(error) {})
 		}
-		p.refresh(ctx)
 	}
 }
 
-func (p *privateProjects) refresh(ctx context.Context) {
+func (p *privateProjects) refresh(ctx context.Context) { p.readList(ctx, p.failed) }
+
+func (p *privateProjects) readList(ctx context.Context, unanswered func(error)) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	defer p.reportUnknown()
@@ -643,7 +646,7 @@ func (p *privateProjects) refresh(ctx context.Context) {
 		p.failed(fmt.Errorf("the listener's NATS grant does not read the bucket: %w", err))
 	case ctx.Err() != nil && errors.Is(err, context.Canceled):
 	default:
-		p.failed(err)
+		unanswered(err)
 	}
 }
 
