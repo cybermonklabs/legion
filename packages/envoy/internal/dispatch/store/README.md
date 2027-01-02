@@ -414,6 +414,13 @@ In the first case the migration also ends the table's row there: it sets `done_a
 It does not delete the row, because an older server adds a missing one again at each start (`NameKeyFillSteps`), and a row without a `done_at` keeps the fill from being done.
 From the merge until every server runs the new build, start no fill and let no paused one go on: a server of the release before still lists the table, and its fill would stop with SQLSTATE 42P01.
 
+**A table that takes keys from another one leaves the key fill a release before the one that drops it.**
+Its entry in `RowSecurityClasses` names that release's migration in `Leaving`, and the key fill and the propagations then pass it by.
+That migration writes each propagation that named the table again without it, and ends the table's row in `key_fills` with the statement of `endKeyFillStep`.
+The key fill ends such a row again wherever a restore has opened it, and no other step waits for it.
+When the next release drops the table, no function of the database and no server that still runs gives it keys from another table any more.
+The migration that drops it also deletes its row in `key_fills`: no release knows the row after that, so nothing would end it once a restore had opened it again.
+
 A statement that finds rows by a list of two or more columns takes the table's whole key from the list, also a column that is the same for each entry, such as the document's id, as `namedLinks` in `internal/dispatch/refs` does.
 After five executions on one connection PostgreSQL can keep one plan for lists of every length, which expects ten entries and, where most documents have few rows, one stored row.
 With the document's id beside the list, that plan reads the document's rows and compares each with the whole list: for 3,900 stored and 3,900 new references one such delete took 5 s, and 15 to 76 ms for each of the first five executions.
@@ -830,6 +837,12 @@ Three parts of the database keep such a column, and all three call the first:
 - **The fill**, a trigger named `item_fill`, puts the derivation's value in a column that the insert leaves null.
   A value that the statement gives stays, because a server of the release before gives each value itself.
   PostgreSQL runs the triggers of a table by name, and `zz_row_security_stamp` makes the row's protection keys from the filled values, so the fill's name must sort before it.
+
+- **The fill of a fact that changes**, so far `item_state_fill` on `graph_tuples` for the state of a question, writes the value into a row that is there, when the fact arrives.
+  It locks the row first and calls the derivation in the next statement, so the last of two writers writes what both left.
+  What follows from the fact in the database alone, as the search text and the Reply rows follow from an answer, starts there too, and no longer at the table that repeats it.
+  It starts at a kind of fact that a writer states in the same statement as the others that it needs, or after them: the search text at `answer_state`, and the Reply rows at `answered_by` (`item_answerer_fill`), because the graph's writer stores the facts that name a person last.
+  A writer that holds the item's row before it writes the facts keeps the order of all others: the item's row, then `user_threads`.
 
 - **The guard**, constraint triggers on the table and on `graph_nodes` and `graph_tuples`, compares the row with the derivation at the end of the transaction, and refuses a row that differs or has no node.
   For a comment or a question it also refuses a row whose `node_kind` and `node_address` do not name its own node, because the server finds the facts by them.

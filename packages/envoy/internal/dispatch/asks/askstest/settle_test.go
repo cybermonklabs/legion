@@ -72,10 +72,12 @@ func currentFacts(t *testing.T, database *store.Store) []string {
 	return held
 }
 
-func rowOfTheQuestion(t *testing.T, database *store.Store) string {
+func theQuestion(t *testing.T, database *store.Store) string {
 	t.Helper()
 	var row string
-	if err := database.Pool.QueryRow(t.Context(), `select jsonb_build_array(author, created_at, state, answer, resolution, artifact_id)::text from asks where id = $1`, handID).Scan(&row); err != nil {
+	if err := database.Pool.QueryRow(t.Context(), `
+		select jsonb_build_array(a.author, a.created_at, a.state, v.answer, v.resolution, a.artifact_id)::text
+		from asks a join ask_answers v on v.ask_id = a.id where a.id = $1`, handID).Scan(&row); err != nil {
 		t.Fatalf("read the question: %v", err)
 	}
 	return row
@@ -111,8 +113,26 @@ func TestAHandWrittenRowSettledByHandHasTheFactsOfSettleAtOnce(t *testing.T) {
 		if got, want := currentFacts(t, byHand), currentFacts(t, atOnce); !slices.Equal(got, want) {
 			t.Errorf("settled by hand as %s the question has the facts\n%q, want those of SettleAtOnce\n%q", step.state, got, want)
 		}
-		if got, want := rowOfTheQuestion(t, byHand), rowOfTheQuestion(t, atOnce); got != want {
-			t.Errorf("settled by hand as %s the row is %s, want that of SettleAtOnce %s", step.state, got, want)
+		if got, want := theQuestion(t, byHand), theQuestion(t, atOnce); got != want {
+			t.Errorf("settled by hand as %s the question is %s, want that of SettleAtOnce %s", step.state, got, want)
 		}
+	}
+}
+
+func TestAChangeByHandKeepsTheAnswerThatTheGraphAloneHolds(t *testing.T) {
+	t.Parallel()
+	database := openHandWrittenQuestion(t)
+	change := asks.Answered(model.AskAnswer{User: "carol", Selected: []string{"Yes"}, Text: new("Now."), At: handEndedAt})
+	change.Who, change.At = handPerson, handEndedAt
+	if err := pgx.BeginFunc(t.Context(), database.Pool, func(tx pgx.Tx) error {
+		_, err := askstest.SettleAtOnce(t.Context(), tx, handID, change)
+		return err
+	}); err != nil {
+		t.Fatalf("the server answers the question: %v", err)
+	}
+	before := currentFacts(t, database)
+	facts.ExecItems(t, database.Pool, `update asks set created_at = $2 where id = $1`, handID, handEndedAt.Add(-time.Hour))
+	if after := currentFacts(t, database); !slices.Equal(after, before) {
+		t.Errorf("after a change of the time by hand the question has the facts\n%q, want those of before\n%q", after, before)
 	}
 }

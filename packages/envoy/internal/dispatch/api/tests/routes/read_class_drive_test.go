@@ -184,7 +184,7 @@ const driveWorlds = 2
 // TestEveryGETThatWritesMakesItsWrite: every GET row of the table that writes (readWritesState),
 // sent with a writing token, the golden machine-login answer with the project scope person and no
 // read, makes the write its WriteNote names: the going stream stores the end frame of a run past
-// its deadline in going_events, and a worker's read of its task stores when it read the text. It runs on
+// its deadline as a fact of the run, and a worker's read of its task stores when it read the text. It runs on
 // the drive rig (newDriveRig) with only the state those writes read (driveWorld.seedWrites) and the
 // project it lies in, not the whole seeded store. Each is
 // sent in a window as the reads are, which must hold that write, and the store must hold none of

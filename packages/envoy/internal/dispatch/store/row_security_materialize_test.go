@@ -26,11 +26,12 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 	}
 	requireNoOtherContentFile(t, rendered)
 	for name, render := range map[string]func() (string, error){
-		"20270101140020_direct_post_stamps":  RowSecurityDirectPostStampsSQL,
-		"20270101140050_direct_post_lookups": RowSecurityDirectPostLookupsSQL,
-		"20270101160000_going_rows_closed":   RowSecurityClosedRowsSQL,
-		replyPreviewKeysMigration:            RowSecurityReplyPreviewsSQL,
-		"20270102002800_comment_act_tables":  RowSecurityCommentActTablesSQL,
+		"20270101140020_direct_post_stamps":       RowSecurityDirectPostStampsSQL,
+		"20270101140050_direct_post_lookups":      RowSecurityDirectPostLookupsSQL,
+		"20270101160000_going_rows_closed":        RowSecurityClosedRowsSQL,
+		replyPreviewKeysMigration:                 RowSecurityReplyPreviewsSQL,
+		"20270102002800_comment_act_tables":       RowSecurityCommentActTablesSQL,
+		RowSecurityClasses[threadFollows].Leaving: func() (string, error) { return RowSecurityLeavingSQL(RowSecurityClasses[threadFollows].Leaving) },
 	} {
 		sql, err := render()
 		if err != nil {
@@ -51,6 +52,7 @@ func TestContentRowSecurityMigrationMatchesRegistry(t *testing.T) {
 		{checkInEventsMigration, RowSecurityCheckInEventsSQL, RowSecurityCheckInEventsDownSQL},
 		{"20270101125500_insert_pass", RowSecurityInsertPassSQL, RowSecurityInsertPassDownSQL},
 		{milestoneEventsMigration, RowSecurityMilestoneEventsSQL, RowSecurityMilestoneEventsDownSQL},
+		{RowSecurityClasses["ask_followers"].Leaving, func() (string, error) { return RowSecurityLeavingSQL(RowSecurityClasses["ask_followers"].Leaving) }, RowSecurityFollowersAndFramesReturnSQL},
 	} {
 		for _, direction := range []string{"up", "down"} {
 			render := stage.up

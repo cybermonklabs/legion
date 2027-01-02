@@ -797,7 +797,8 @@ func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 	answer(alone)
 	exec(`update events set created_at = created_at - interval '3 hours' where type in ('ask.opened', 'ask.answered') and payload->>'id' = $1`, alone)
 	facts.ExecItems(t, database.Pool, `update asks set created_at = created_at - interval '3 hours',
-		answer = jsonb_set(answer, '{at}', to_jsonb((answer->>'at')::timestamptz - interval '3 hours')) where id = $1`, alone)
+		answer = jsonb_set(given.answer, '{at}', to_jsonb((given.answer->>'at')::timestamptz - interval '3 hours'))
+		from ask_answers given where given.ask_id = asks.id and asks.id = $1`, alone)
 
 	cut := takeCut()
 	apitest.AwaitDatabasePast(t, database, cut.Time().Add(time.Millisecond))
@@ -810,8 +811,8 @@ func TestTheOpenAsksAtACutAreTheOnesOpenThen(t *testing.T) {
 	}
 	reopen(late)
 	setAuthor(open(late, "opened after the cut"), "asks-after-the-cut")
-	exec(`update asks set answer = jsonb_set(answer, '{at}', to_jsonb($2::timestamptz)) where id = $1`, stampedEarly, cut.Time().Add(-30*time.Minute))
-	exec(`update asks set resolution = resolution - 'at' where id = $1`, unstamped)
+	exec(`update asks set answer = jsonb_set(given.answer, '{at}', to_jsonb($2::timestamptz)) from ask_answers given where given.ask_id = asks.id and asks.id = $1`, stampedEarly, cut.Time().Add(-30*time.Minute))
+	exec(`update asks set resolution = given.resolution - 'at' from ask_answers given where given.ask_id = asks.id and asks.id = $1`, unstamped)
 	facts.ExecItems(t, database.Pool, `update asks set created_at = $2 where id = $1`, datedLate, cut.Time().Add(30*time.Minute))
 	world.Settle(t)
 

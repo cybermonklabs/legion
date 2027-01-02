@@ -18,7 +18,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
-	"github.com/sjawhar/envoy/internal/pgmigrate"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -54,22 +53,12 @@ func actsOf(t *testing.T, database *Store, ask string) string {
 
 type stoppedMigration struct{ name, write, want string }
 
-func migrationText(t *testing.T, version int) string {
+func requireStops(t *testing.T, database *Store, version int, cases []stoppedMigration) {
 	t.Helper()
-	set, err := EmbeddedMigrations()
+	text, err := MigrationText(version)
 	if err != nil {
 		t.Fatal(err)
 	}
-	at := slices.IndexFunc(set, func(migration pgmigrate.Migration) bool { return migration.Version == version })
-	if at < 0 {
-		t.Fatalf("no embedded migration carries version %d", version)
-	}
-	return set[at].SQL
-}
-
-func requireStops(t *testing.T, database *Store, version int, cases []stoppedMigration) {
-	t.Helper()
-	text := migrationText(t, version)
 	migrating := connectForTest(t, t.Context(), database)
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
@@ -173,7 +162,11 @@ func TestOneSourceFactsAreReadyWhereTheGuidesQueryAnswersZero(t *testing.T) {
 	database := openMigratedTestStore(t, migrationBefore(t, itemsFactsCorrected))
 	seedCommandBar(t, database)
 	seedItems(t, database)
-	migrating, migration := connectForTest(t, t.Context(), database), migrationText(t, itemsFactsCorrected)
+	migrating := connectForTest(t, t.Context(), database)
+	migration, err := MigrationText(itemsFactsCorrected)
+	if err != nil {
+		t.Fatal(err)
+	}
 	const copied = `update moved_posts_copy set done = true;`
 	withoutNode := func(comment string) string {
 		return `update comments set node_kind = null, node_address = null where id = '` + comment + `'; delete from graph_nodes where kind = 'comment' and id = '` + comment + `';`

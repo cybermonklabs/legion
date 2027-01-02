@@ -145,7 +145,7 @@ def dispatch_build_test(
         declare = {},
         case_caps = None,
         args = [],
-        services = None,
+        services = [],
         tags = [],
         tools = [],
         apart = {},
@@ -172,8 +172,7 @@ def dispatch_build_test(
         label, or a pair of a label of a directory and a path in it. The runner exports each as
         its absolute path in the runfiles.
       args: the inner's arguments after the filter.
-      services: the servers the target starts before the tests (bazel/go/services.bzl); [] for a
-        scenario that runs against no server, such as one that runs a listener build alone.
+      services: the servers the target starts before the tests (bazel/go/services.bzl).
       tags: the target's tags.
       tools: runtime tools that with-tools.sh readies before the runner.
       apart: for a scenario with a tag, each target of its own that runs one of the tag's tests
@@ -266,7 +265,7 @@ def _scenario(
         declare = {},
         case_caps = None,
         args = [],
-        services = None,
+        services = [],
         tags = [],
         tools = [],
         **kwargs):
@@ -282,8 +281,8 @@ def _scenario(
         if not _is_label(build):
             fail("%s: %s must name a declared build label, not %r" % (name, variable, build))
         held.append(build)
-    if services == None:
-        fail("%s: declare the PostgreSQL service the scenario runs against, or [] where it runs against none" % name)
+    if not services:
+        fail("%s: declare the PostgreSQL service the scenario runs against" % name)
 
     runner_args = []
     files = []

@@ -65,7 +65,10 @@ func TestEveryArmOfGraphEdgesAnswers(t *testing.T) {
 func TestTheViewFromTheFactsAnswersWhatTheViewBeforeItAnswered(t *testing.T) {
 	t.Parallel()
 	database := openMigratedTestStore(t, migrationBefore(t, graphEdgesFromFacts))
-	text := migrationText(t, graphEdgesFromFacts)
+	text, err := MigrationText(graphEdgesFromFacts)
+	if err != nil {
+		t.Fatal(err)
+	}
 	tx, err := database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)

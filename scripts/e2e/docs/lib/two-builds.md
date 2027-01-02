@@ -2,7 +2,7 @@
 
 The harness of the live two-builds proof [`dispatch-references-two-builds.sh`](../dispatch-references-two-builds.md), which runs the `envoy-dispatch` binary of an older commit beside this checkout's against one PostgreSQL, the way a rolling release serves both at once.
 Everything the proof does before its own cases is here:
-the `--base-commit` argument, the sweep of what a pane exports, the teardown, the HTTP call, the prerequisites, the build of both binaries, the reset of the database's `public` schema, the NATS server, the fake Envoy and the start of a server.
+the `--base-commit` argument, the sweep of what a pane exports, the teardown, the sign-in, the prerequisites, the build of both binaries, the reset of the database's `public` schema, the NATS server, the fake Envoy and the start of a server.
 Each binary is stamped with its commit.
 The proof keeps its own header, its own ports, its own seed and its own cases.
 
@@ -43,28 +43,24 @@ Each item below names a function, then what it does.
   Two Dispatch servers on one database tell each other of a document's changes over NATS, so both builds take the same one, as in a rolling release.
   `two_builds_build` builds it from this checkout.
 
-- `two_builds_identity`, `two_builds_hold NAME PORT_VAR`
+- `two_builds_identity`
 
   sets `agent_token`, `signin_key`, `base_url` and `head_url`: one agent token good against either build, and one sign-in key, since a process with a key of its own is refused registration by the one already live.
-  It holds each build's port the caller left empty with `two_builds_hold`, which starts a [`lib/held-port.py`](./held-port.md) keeper (`keep_port`, [`lib/rig.sh`](./rig.md#librigsh)) that holds one listening socket on a port the kernel chose for the whole run and assigns PORT_VAR its number.
-  No client socket of the run can take that port, and a restart of the build serves the same one; between two servers the keeper resets each connection to the port, so a poll of a stopped build fails at once, and a poll made before the first server starts waits for it, which `await_start`'s `curl --max-time 2` bounds.
-  `two_builds_fake_envoy` does the same for the fake Envoy without a keeper: with `envoy_port` empty the fake binds port 0, and its own line (`fake envoy listener on 127.0.0.1:<port>`) sets `envoy_port` ([`lib/report-port.sh`](./report-port.md)).
-  A port the caller set is used as given: `two_builds_prerequisites` refuses it when something answers on it or when it lies inside the machine's ephemeral port range ([`lib/port-range.sh`](./port-range.md)), where a client socket of the run itself can hold it (a gVisor pod's range is 16000–65535)
+  Each build serves on the port that the caller gives it: `two_builds_prerequisites` refuses one when something answers on it or when it lies inside the machine's ephemeral port range ([`lib/port-range.sh`](./port-range.md)), where a client socket of the run itself can hold it (a gVisor pod's range is 16000–65535)
 
 - `start_server NAME BINARY PORT [VAR=VALUE…]`
 
   starts one build with the run's own settings as its environment and nothing else of the caller's, so the database password and the agent token are in no process's arguments, taking any extra variable the proof needs: `dispatch-references-two-builds.sh` passes `DISPATCH_TEST_HOOKS=1` this way.
-  On a port `two_builds_hold` holds, it starts the build through [`lib/rig.sh`](./rig.md#librigsh)'s `start_kept` on a copy of the keeper's socket (`DISPATCH_LISTEN_FD`), and the build binds nothing; otherwise through `start_with_settings`, and the build binds the port itself.
-  A build older than `DISPATCH_LISTEN_FD` (legion-envoy-v18.5.0 adopted it) binds a held port itself and fails with "address already in use": give such a `--base-commit` a set port.
+  It starts the build through [`lib/rig.sh`](./rig.md#librigsh)'s `start_with_settings`, and the build binds the port itself.
   Each build presents `packages/dispatch/e2e/fake-listener-account-token` as its identity at the fake listener, which checks no bearer, as `packages/dispatch/e2e/run-server.sh` does, since a Dispatch with no identity refuses every send before it calls the listener
 
-- `call METHOD PATH [BODY]`, `json_field FIELD`, `cleanup RC`
+- `json_field FIELD`, `cleanup RC`
 
-  the HTTP call as an agent bearer against `target_url`, waiting `call_seconds` (20 here; a proof whose reads take longer sets its own), one string member of a JSON object on stdin, and the teardown the three traps run, which prints the last line through `run_verdict`
+  one string member of a JSON object on stdin, and the teardown the three traps run, which prints the last line through `run_verdict`
 
 - `sign_in LOGIN`
 
-  signs the person LOGIN, an email, in at the dev sign-in route of the build on `target_url` (`GET /auth/_dev/signin`, which `start_server`'s `DISPATCH_DEV_SIGNIN=1` mounts), which records them in `people` as a real sign-in does, and fails when the answer sets no session cookie.
+  signs the person LOGIN, an email, in at the dev sign-in route of the build on `target_url` (`GET /auth/_dev/signin`, which `start_server`'s `DISPATCH_DEV_SIGNIN=1` mounts), which records them in `people` as a real sign-in does, and fails when the answer sets no session cookie within `call_seconds` (20).
   Every project names a person (its `default_assignee`), and the agent bearer acts for nobody, so `dispatch-references-two-builds.sh` signs its people in and creates its projects as one of them
 
 Two runs at once take a database each: each resets its own `DATABASE_URL`'s `public` schema, so one database given to both leaves each build migrating a schema the other emptied.

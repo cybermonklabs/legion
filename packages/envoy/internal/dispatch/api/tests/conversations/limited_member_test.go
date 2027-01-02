@@ -918,7 +918,7 @@ func TestALimitedMemberSetsOnlyAnAgentThatTheirWordsReach(t *testing.T) {
 				var state string
 				if err := rig.Database.Pool.QueryRow(t.Context(), `select concat_ws(' | ',
 					(select concat(coalesce(route, 'no route'), ' at ', last_seq) from issues where key = $1),
-					(select string_agg(session_id, ',' order by session_id) from ask_followers where ask_id = $2::uuid),
+					(select string_agg(session_id, ',' order by session_id) from ask_follows where ask_id = $2::uuid),
 					(select string_agg(session_id || ':' || follows, ',' order by session_id) from comment_thread_follows where comment_id = $3::uuid))`,
 					issue, ask, thread).Scan(&state); err != nil {
 					t.Fatalf("read what is set: %v", err)
@@ -1030,7 +1030,7 @@ func signsInAs(t *testing.T, rig *testserver.BrokerTokenRig, person, session str
 func requireFollows(t *testing.T, rig *testserver.BrokerTokenRig, follower, path string, response *httptest.ResponseRecorder, taken bool) {
 	t.Helper()
 	var follows bool
-	if err := rig.Database.Pool.QueryRow(t.Context(), `select exists (select from ask_followers where session_id = $1)
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select exists (select from ask_follows where session_id = $1)
 		or exists (select from comment_thread_follows where session_id = $1 and follows)`, follower).Scan(&follows); err != nil {
 		t.Fatalf("read whether %s follows: %v", follower, err)
 	}

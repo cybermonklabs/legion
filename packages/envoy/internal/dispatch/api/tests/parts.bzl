@@ -516,6 +516,21 @@ _PARTS = {
         ["one_list_counted"],
         check = _SKIPS_CHECK,
     ),
+    "one_source_columns_1_test": _part(
+        ["one_source_columns_1"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
+    "one_source_columns_2_test": _part(
+        ["one_source_columns_2"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
+    "one_source_columns_3_test": _part(
+        ["one_source_columns_3"],
+        limit = _SHORT,
+        check = _SKIPS_CHECK,
+    ),
     "one_source_followers_test": _part(
         ["one_source_followers"],
         limit = _SHORT,

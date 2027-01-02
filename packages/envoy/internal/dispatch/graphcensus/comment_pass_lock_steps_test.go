@@ -12,17 +12,17 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
 )
 
-// TestTheCommentPassTakesTheStoreLockOrder is the comment pass's half of the check c-lock-order
-// for its store writer beside the comment batch, which TestEveryBackfillBatchTakesTheStoreLockOrder
-// proves: fillDirectPostParties, a store write call site the register the code-rule analyzer
-// storewriters holds lists.
+// TestTheCommentPassTakesTheStoreLockOrder is the comment pass's half of the check c-lock-order,
+// beside the backfill's batches, which TestEveryBackfillBatchTakesTheStoreLockOrder proves:
+// fillDirectPostParties, a store write call site the register the code-rule analyzer storewriters
+// holds lists.
 //
-// The subtest seeds what the arm writes from, then holds, each in a transaction of its own, a row
-// of every step the arm takes and a row of every step it does not take, runs the arm alone on a
-// connection of its own, and follows it through the holds (followTheRun): the arm must never queue
-// behind a step's row it does not take, must take every step it does take, and must take them as
-// the invariants on markInboxReadThreads have them (lockstep.RequireTheStoreLockOrder). The subtest
-// then reads what the arm wrote, so the run it followed is the one that committed.
+// It seeds what the fill writes from, then holds, each in a transaction of its own, a row of every
+// step the fill takes and a row of every step it does not take, runs the fill alone on a connection
+// of its own, and follows it through the holds (followTheRun): it must never queue behind a step's
+// row it does not take, must take every step it does take, and must take them as the invariants on
+// markInboxReadThreads have them (lockstep.RequireTheStoreLockOrder). It then reads what the fill
+// wrote, so the run it followed is the one that committed.
 func TestTheCommentPassTakesTheStoreLockOrder(t *testing.T) {
 	t.Run("fillDirectPostParties takes no owner lock and no comments row, then the node row and the parties tuple", requireTheDirectPartiesFillLockOrder)
 }
@@ -40,12 +40,12 @@ func requireTheDirectPartiesFillLockOrder(t *testing.T) {
 	writes.createIssue(t, "CENS-1", 1, "U", alice)
 	session := "ses_lock_direct"
 	target := "session:" + session
-	post := movedPost{
+	post := directPost{
 		id: "33333333-3333-4333-8333-0000000000c2", author: alice,
-		createdAt: time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC), directSession: &session,
+		createdAt: time.Date(2026, 12, 3, 10, 0, 0, 0, time.UTC), directSession: session,
 	}
-	created := writeMovedPostWithEvent(t, writes, post, "message.created", &target)
-	writePartylessCommentNode(t, database, post.id, alice, post.createdAt, created)
+	created := newestEventID(t, database)
+	writePartylessPost(t, database, post, created)
 
 	owner := lockstep.HoldOwner(t, database, &lockstep.Hold{Name: "issue CENS-1's owner lock", Step: lockstep.StepOwner},
 		store.IssueOwner("CENS-1"))

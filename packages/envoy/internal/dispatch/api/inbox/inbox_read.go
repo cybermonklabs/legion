@@ -363,9 +363,15 @@ func (s *Server) markInboxReadUnder(
 //     projection row, so two passes over one document queue at the fence and the one that loses
 //     it has written nothing.
 //
-// Appending a tuple locks no row of another table: graph_tuples has no foreign key and nothing
-// updates or deletes a tuple, so where the append falls in a writer's sequence moves no lock,
-// and invariant 3 is about which rows exist, not about which are held. A writer owning no
+// Appending a tuple locks no row of another table, but for two kinds: graph_tuples has no foreign
+// key and nothing updates or deletes a tuple, so where the append falls in a writer's sequence
+// moves no lock, and invariant 3 is about which rows exist, not about which are held. The two kinds
+// are a question's answer_state (trigger item_state_fill) and answered_by (item_answerer_fill). The
+// append of each locks the question's asks row, and that of answered_by then writes the user_threads
+// rows that follow from the answer. Invariant 1 orders two writers of them: each takes the lock of the question's issue or document first. A settlement of
+// the server also locks the asks row before the append of its event writes user_threads
+// (asks.Settle), so a write of that fact by hand, which takes no owner lock, meets it at the asks
+// row and never in the opposite order. A writer owning no
 // issue and no document - an operator's own write, a session-addressed event - takes no owner
 // lock at all, and invariant 1 says nothing about it.
 //
@@ -396,22 +402,14 @@ func (s *Server) markInboxReadUnder(
 // that projects the node. A frame of a run takes the run's interaction graph_nodes row
 // `for no key update` first, in a transaction of its own (appendGoingEvent, which the answer, a
 // reader at the deadline and the sweep all write through), so two frames of one run queue at that
-// row and the second reads the sequence the first took. A run a pod of the release before
-// recorded with no node gets its node there first: graphstore.WriteRun takes the run's
-// going_requests row `for no key update`, writes the node and its tuples in one graphstore.Write,
-// and the frame then takes the node's row, which is its own and no other transaction's. Where
-// another write committed the node in between and another transaction holds it, the frame takes
-// that row without waiting, finds it held, lets its transaction go and begins again once, taking
-// the node's row first (lockGoingRun, errGoingRunNodeHeld), so no frame waits on a node's row
-// while it holds the run's: the sweep holds a run's node row and then deletes the run's row, which
-// waits on that hold, so a frame that waited for the node there would wait on the sweep as the
-// sweep waits on it. Then the frame takes the run's going_requests row `for key share`, the lock
-// the going_events foreign key takes, appends the frame value tuple and writes the going_events
-// row. No frame takes the revision fence. A run is readable for one hour; then the sweep states it
+// row and the second reads the sequence the first took. Then the frame takes the
+// run's going_requests row `for key share`, so that the run's row stands until the frame commits,
+// and appends the frame value tuple. A frame of a run that has no node is refused (lockGoingRun).
+// No frame takes the revision fence. A run is readable for one hour; then the sweep states it
 // gone in a transaction of its own (goRunGone), in the frame's order: the run's interaction node
 // row `for no key update` (lockGoingRun), one graphstore.WriteState of that node, and then the delete of the run's
-// going_requests row, whose foreign key cascades to its going_events rows. It deletes no row of
-// graph_nodes or graph_tuples.
+// going_requests row, whose foreign key cascades to the going_events rows that a server of the
+// release before wrote of it. It deletes no row of graph_nodes or graph_tuples.
 //
 // A write made for a run (store.WithRun, which WithinGoingRun puts on a request that names its
 // run, and which every write phase built for that request carries) adds no statement and no

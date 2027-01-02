@@ -47,7 +47,7 @@ func TestAnOlderBuildsWriteLeavesTheAskBlocksOwed(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	store := openMigratedTestStore(t, latestVersion)
-	facts.LetRowsDiffer(t, store.Pool)
+	facts.LoadHandWrittenRows(t, store.Pool)
 	seedCoreWithADefaultAssignee(t, store)
 	seedBlockIndexIssue(t, store)
 
@@ -69,7 +69,6 @@ func TestAnOlderBuildsWriteLeavesTheAskBlocksOwed(t *testing.T) {
 	for _, write := range []struct{ what, statement string }{
 		{"an edited question", `update asks set question = 'Which transport ships first?' where id = $1`},
 		{"edited options", `update asks set options = '[{"label":"REST"},{"label":"gRPC"}]'::jsonb where id = $1`},
-		{"an answer", `update asks set answer = '{"text":"REST"}'::jsonb, state = 'answered' where id = $1`},
 	} {
 		indexed()
 		if _, err := store.Pool.Exec(ctx, write.statement, ask); err != nil {
@@ -78,6 +77,11 @@ func TestAnOlderBuildsWriteLeavesTheAskBlocksOwed(t *testing.T) {
 		if state := assertAskOwed(t, store, write.what, ask); state.revision != 1 || state.nextBlock != 4 {
 			t.Fatalf("%s: revision %d, next_block %d; want 1 and 4 kept", write.what, state.revision, state.nextBlock)
 		}
+	}
+	indexed()
+	facts.Settle(t, store.Pool, ask, "answered", `{"text":"REST"}`, nil)
+	if state := assertAskOwed(t, store, "an answer", ask); state.revision != 1 || state.nextBlock != 4 {
+		t.Fatalf("an answer: revision %d, next_block %d; want 1 and 4 kept", state.revision, state.nextBlock)
 	}
 
 	indexed()

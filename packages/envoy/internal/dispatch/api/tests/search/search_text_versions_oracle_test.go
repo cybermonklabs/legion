@@ -105,7 +105,7 @@ const keywordItemsQuery = `
 	       c.issue_key is null and c.artifact_id is null
 	  from comments c
 	union all
-	select 'ask', k.id::text, k.question || ' ' || ask_search_suffix(k.options, k.answer), k.search::text,
+	select 'ask', k.id::text, k.question || ' ' || ask_search_suffix(k.options, (select held.answer from ask_answers held where held.ask_id = k.id)), k.search::text,
 	       k.issue_key, null, null, false
 	  from asks k`
 

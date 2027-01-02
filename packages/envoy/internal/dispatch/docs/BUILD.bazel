@@ -470,6 +470,7 @@ _ROOM_BUS = [case for cases in _ROOM_BUS_GROUPS.values() for case in cases]
 
 # keep
 _ONE_SOURCE = [
+    "TestABlockThatComesBackWithOtherWordsIsOpenAndReworded",
     "TestApproverAnswerFromTheGraph",
 ]
 
@@ -570,7 +571,6 @@ go_test(
         "block_index_pass_test.go",
         "block_index_replaced_read_test.go",
         "block_index_retype_test.go",
-        "block_index_roll_owner_lock_test.go",
         "block_index_shrunk_hooks_test.go",
         "block_index_test.go",
         "block_index_timed_edit_test.go",
@@ -691,7 +691,6 @@ go_test(
         "graph_backfill_previous_release_link_test.go",
         "graph_backfill_previous_release_test.go",
         "graph_edges_cutover_test.go",
-        "graph_previous_release_comment_test.go",
         "graph_previous_release_deferred_after_read_test.go",
         "graph_previous_release_deferred_test.go",
         "graph_previous_release_objects_test.go",
@@ -877,6 +876,7 @@ go_test(
         "resident_render_overtaken_test.go",
         "resident_render_test.go",
         "resident_splice_extensions_test.go",
+        "restored_ask_test.go",
         "retire_lock_steps_test.go",
         "retire_preventions_test.go",
         "retire_settlement_test.go",

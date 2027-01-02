@@ -138,22 +138,13 @@ func QueueScopeOf(b *pgx.Batch, issueKey, artifactID *string, project *string, p
 	})
 }
 
-func scanScope(row pgx.Row, before ...any) (project string, parties []string, err error) {
+func scanScope(row pgx.Row) (project string, parties []string, err error) {
 	var session string
-	if err := row.Scan(append(before, &project, &session)...); err != nil {
+	if err := row.Scan(&project, &session); err != nil {
 		return "", nil, fmt.Errorf("read the project of what an item belongs to: %w", err)
 	}
 	project, parties = SessionScope(project, session)
 	return project, parties, nil
-}
-
-func CommentScopeOf(ctx context.Context, q store.Queryer, commentID string, issueKey, artifactID *string) (stored bool, project string, parties []string, err error) {
-	project, parties, err = scanScope(q.QueryRow(ctx, `select (select node_kind is not null from comments where id = $3), `+scopeRead,
-		issueKey, artifactID, commentID), &stored)
-	if err != nil {
-		return false, "", nil, fmt.Errorf("read whether the comment %s names its node: %w", commentID, err)
-	}
-	return stored, project, parties, nil
 }
 
 const scopeRead = `coalesce((select project_key from issues where key = $1), a.project_key, ''), coalesce(a.session_id, '')

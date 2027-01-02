@@ -943,7 +943,7 @@ func TestAnAnswerToTheFirstRewriteIsRefusedAfterItsRefine(t *testing.T) {
 	if answer := rig.AnswerAs(id, read); answer.Code != http.StatusConflict || !strings.Contains(answer.Body.String(), "ASK_EDITED") {
 		t.Fatalf("an answer to the first rewrite after its refine: %d %s, want 409 ASK_EDITED", answer.Code, answer.Body.String())
 	}
-	if stored := apitest.CountRows(t, rig.Database, `select count(*) from asks where id = $1::uuid and (state <> 'open' or answer is not null)`, id); stored != 0 {
+	if stored := apitest.CountRows(t, rig.Database, `select count(*) from asks a join ask_answers v on v.ask_id = a.id where a.id = $1::uuid and (a.state <> 'open' or v.answer is not null)`, id); stored != 0 {
 		t.Fatal("the refused answer was stored")
 	}
 	if answer := rig.AnswerAs(id, refined); answer.Code != http.StatusOK {

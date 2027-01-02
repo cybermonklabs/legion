@@ -9,7 +9,6 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 
-	"github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -52,7 +51,7 @@ func Reword(ctx context.Context, u *Unsent, lock store.OwnerLock, id string, wor
 	next.ask.EditedAt = timestamp(&editedAt)
 	if err := u.queueOpen(ctx, "reword", id, `
 		update asks set question = $2, options = $3, multiple = $4, urgency = $5, edited_at = $6
-		where id = $1 and state = '`+rows.StateOpen+`'
+		where id = $1
 	`, wording.Question, options, wording.Multiple, wording.Urgency, editedAt); err != nil {
 		return Ask{}, nil, err
 	}
@@ -107,6 +106,11 @@ func wordsChanged(previous model.AskEditPrevious, ask Ask) bool {
 }
 
 func (u *Unsent) queueOpen(ctx context.Context, what, id, sql string, args ...any) error {
+	if settled, changed := u.settled[id]; !changed {
+		sql += ` and state = '` + StateOpen + `'`
+	} else if settled.Ask.State != StateOpen {
+		return fmt.Errorf("%s ask %s: %w", what, id, errStateMoved)
+	}
 	return u.queue(ctx, func(b *store.WriteBatch) error {
 		b.Queue(what+" ask "+id, sql, append([]any{id}, args...)...).Exec(func(tag pgconn.CommandTag) error {
 			if tag.RowsAffected() != 1 {

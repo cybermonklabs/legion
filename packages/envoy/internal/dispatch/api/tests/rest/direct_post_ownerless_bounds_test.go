@@ -371,7 +371,7 @@ func frozenMessageClause(alias, viewerParam string) string {
 // to S, to alice's person scope and to W, whose answer that post is, and to each of the others it is
 // the ordinary comment's alone, with nothing of the post.
 // In the same fixture a direct post to S whose node
-// has the base's shape (no project and no parties) is read, before the comment pass restates it,
+// has the base's shape (no project and no parties) is read, before the object pass gives it its parties,
 // by S and alice by id, by its reply's id, through the id-prefix answer and by reference.
 //
 // In both, GET /reference-targets at each version names the post gone to every reader.
