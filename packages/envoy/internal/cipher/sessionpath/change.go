@@ -219,7 +219,7 @@ func (r ChangeRequest) restores() bool { return r.From == FromAny && r.After == 
 
 func (r ChangeRequest) refusedAlone(rules Rules) *ChangeRefused {
 	restoring := rules.Offer == Restoring
-	if r.By == "" || r.restores() && !r.Operator && !restoring {
+	if r.By == "" || r.From == FromAny && !r.Operator && !restoring {
 		return &ChangeRefused{Code: RefusedNotOperator}
 	}
 	if why := r.fault(); why != "" {
