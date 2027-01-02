@@ -15,7 +15,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 // stepKeyForm is the key of a plan's step after its role (`acceptance:owner`): a lowercase letter,
@@ -48,18 +47,10 @@ type ClaimPlan struct {
 	StepStates map[string]map[int]model.ClaimStepTiming `json:"step_states,omitempty"`
 }
 
-// ReadClaimPlan reads the proposal, not the plan selected for execution.
-func ReadClaimPlan(ctx context.Context, q store.Queryer, issue string) (*ClaimPlan, error) {
-	return readClaimPlan(ctx, q, issue, false)
-}
-
-func readClaimPlan(ctx context.Context, q store.Queryer, issue string, lock bool) (*ClaimPlan, error) {
-	query := `select attributes->'` + claimPlanKind + `' from workflow_nodes where kind = '` + claimPlanKind + `' and id = $1`
-	if lock {
-		query += ` for update`
-	}
+func lockClaimPlan(ctx context.Context, tx pgx.Tx, issue string) (*ClaimPlan, error) {
+	const query = `select attributes->'` + claimPlanKind + `' from workflow_nodes where kind = '` + claimPlanKind + `' and id = $1 for update`
 	var raw []byte
-	err := q.QueryRow(ctx, query, issue).Scan(&raw)
+	err := tx.QueryRow(ctx, query, issue).Scan(&raw)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, nil
 	}
@@ -95,7 +86,7 @@ func PutClaimPlan(ctx context.Context, tx pgx.Tx, issue string, previous int, pl
 	}
 	plan.StepStates = nil
 	if previous > 0 {
-		held, err := readClaimPlan(ctx, tx, issue, true)
+		held, err := lockClaimPlan(ctx, tx, issue)
 		if err != nil {
 			return ClaimPlan{}, err
 		}

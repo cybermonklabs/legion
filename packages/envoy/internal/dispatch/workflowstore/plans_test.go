@@ -123,7 +123,9 @@ func TestClaimPlanStoreKeepsRevisionsOutOfTheRunPlan(t *testing.T) {
 	if err := write(planID, 1, 2, tasks); err != nil {
 		t.Fatal(err)
 	}
-	claim, err := ReadClaimPlan(t.Context(), pool, issue)
+	claim, err := committed(pool, func(ctx context.Context, tx pgx.Tx) (*ClaimPlan, error) {
+		return lockClaimPlan(ctx, tx, issue)
+	})
 	if err != nil || claim == nil || claim.ID != planID || claim.Version != 2 ||
 		!slices.Equal(claim.Tasks[0].Steps, []string{"reviewer", "implementer"}) ||
 		!slices.Equal(*claim.Tasks[1].Needs, []string{"build"}) {

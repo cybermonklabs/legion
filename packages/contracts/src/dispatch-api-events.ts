@@ -1,5 +1,4 @@
 import { z } from "zod";
-import type { components as V2Components } from "./dispatch-api-v2.generated";
 import type { Actor, AskResolution, Deploy, Project } from "./dispatch-api.generated";
 import type {
   AskAnsweredEventPayload,
@@ -78,6 +77,7 @@ import type {
   UserStateUpdatedEventPayload,
   UserThreadStateUpdatedEventPayload,
 } from "./dispatch-api-user";
+import type { components as V2Components } from "./dispatch-api-v2.generated";
 import { STEP_KINDS, STEP_RESULTS } from "./dispatch-tools-constants";
 import type { PullRequestFinalizedPayload } from "./dispatch-verified-close";
 import { lazySchema } from "./lazy-schema";

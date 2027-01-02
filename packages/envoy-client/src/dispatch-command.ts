@@ -793,14 +793,16 @@ export function parseCommand(
         const parsed = info.kind === "number" ? number(flag, value) : value;
         if (claimed && parsed !== undefined) args[field] = parsed;
         if (claimed && isLocalFile) uploadReadsStdin(`${flag} ${value}`, value);
-        if (info.kind === "string" && value === STDIN && !isLocalFile && !stdinLiterals.has(flag)) {
+        if (isLocalFile || stdinLiterals.has(flag)) break;
+        if (info.kind === "string" && value === STDIN) {
+          const twin = fileTwin(surface.flags, field);
           stdinLiterals.add(flag);
           problems.push(
-            surface.positional?.literalFlags.includes(field)
+            twin === undefined
               ? literalDashRefusal(flag)
-              : `${flag} - sends the one character "-". ${flag}-file <path> reads ${flag} from a file, and ${flag}-file - reads it from stdin. One flag of a call may read stdin.`
+              : `${flag} - sends the one character "-". ${twin} <path> reads ${flag} from a file, and ${twin} - reads it from stdin. One flag of a call may read stdin.`
           );
-        } else if (STDIN_PATHS.has(value) && !isLocalFile && !stdinLiterals.has(flag)) {
+        } else if (STDIN_PATHS.has(value)) {
           const twin = fileTwin(surface.flags, field);
           if (twin !== undefined) {
             stdinLiterals.add(flag);
