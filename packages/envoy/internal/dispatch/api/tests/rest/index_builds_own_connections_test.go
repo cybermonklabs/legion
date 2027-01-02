@@ -64,9 +64,7 @@ func TestTheOverdueCheckReadsWhileEachBackgroundBuildRuns(t *testing.T) {
 			if err := database.EnsureMeaningVectorPartitions(ctx); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := database.Pool.Exec(ctx, `update meaning_vectors_fill set done=true, paused=false, backup_ref='test backup'`); err != nil {
-				t.Fatal(err)
-			}
+			apitest.MarkMeaningVectorsFillDone(t, database)
 			return "meaning_vectors_p_ownc"
 		}, func(ctx context.Context, database *store.Store) error {
 			_, err := database.BuildMeaningVectorIndexes(ctx, store.GraphBuildBudget{})

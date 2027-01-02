@@ -1,6 +1,6 @@
 {
   "get": {
-    "description": "Every result of a check of the spec files at ?commit= (required, 40 lowercase hex characters, or 64 for a SHA-256 repository, else 400 INVALID_QUERY), of ?check= alone when given, whether a CI job wrote it with its results token (POST) or Dispatch's former CI-results reader wrote it, whose recorder names the run it read (recorder.read). Each item is {id, seq, kind, attestation}, newest first by seq, Dispatch's record order. limit 1 to 200 (default 50) and offset; no item for a commit with no result. GET /api/v2/projects/{key}/spec-check-run-reads lists the reads of CI-results runs at the commit. 404 PROJECT_NOT_FOUND for a project that does not exist. A results token is refused it.",
+    "description": "Every result of a check of the spec files at ?commit= (required, 40 lowercase hex characters, or 64 for a SHA-256 repository, else 400 INVALID_QUERY), of ?check= alone when given, whether a CI job wrote it with its results token (POST) or Dispatch's former CI-results reader wrote it, whose recorder names the run it read (recorder.read). Each item is {id, seq, kind, attestation}, newest first by seq, Dispatch's record order. limit 1 to 200 (default 50) and offset; no item for a commit with no result. 404 PROJECT_NOT_FOUND for a project that does not exist. A results token is refused it.",
     "operationId": "getApiV2ProjectsByKeySpecCheckResults",
     "parameters": [
       {
