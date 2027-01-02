@@ -2,6 +2,9 @@ package issues
 
 import "time"
 
+// DeliveryRankRule says in the descriptions of the calls how the delivery rank of an issue is made.
+const DeliveryRankRule = "An issue's own rank is its board rank in byte order, then its creation time, then its key; no priority and no project orders it. Its rank is the highest of its own and the rank of each issue that it blocks through unfinished blocked_by links of any project, and two issues of one rank order by their own ranks."
+
 // DeliveryRankRequest names the issues of a project that a daemon's admission orders.
 type DeliveryRankRequest struct {
 	Returned []string `json:"returned" required:"true" nullable:"false"`
@@ -53,4 +56,38 @@ type RankReadSet struct {
 type RankUnread struct {
 	Code   string `json:"code" enum:"RANK_BOUND,RANK_INPUT_MISSING"`
 	Reason string `json:"reason"`
+}
+
+// ProjectWork is the order in which the issues of a project start, or the rank of each issue where
+// Dispatch can read no order.
+type ProjectWork struct {
+	Project  string      `json:"project"`
+	Revision int64       `json:"revision"`
+	Keys     []string    `json:"keys,omitzero" nullable:"false" description:"The issues that may run, in the order in which they start."`
+	Unread   *RankUnread `json:"unread,omitempty" description:"Why the order cannot be read."`
+	Ranks    *OpenRanks  `json:"ranks,omitempty" description:"Without an order: the rank of each issue that is not done, for a caller that may ask for ranks."`
+}
+
+// OpenRanks is the delivery rank of each issue of a project that is not done, each read for itself.
+// Order holds the issues that have one, as they start, and Unread holds the others. ReadSet and
+// Revisions say what the ranks were read from, as they do in a DeliveryRankDecision.
+type OpenRanks struct {
+	Order     []PlacedIssue `json:"order" nullable:"false"`
+	Unread    []UnreadIssue `json:"unread" nullable:"false"`
+	ReadSet   RankReadSet   `json:"read_set"`
+	Revisions RankReadSet   `json:"rank_revisions"`
+}
+
+// PlacedIssue is an issue of OpenRanks and the place of its rank among theirs, the highest 1. An
+// order gives a place at one rank to an issue that is started before one that waits, so Order can
+// differ from the order of Rank.
+type PlacedIssue struct {
+	Issue string `json:"issue"`
+	Rank  int    `json:"rank"`
+}
+
+// UnreadIssue is an issue of OpenRanks whose own rank cannot be read.
+type UnreadIssue struct {
+	Issue      string `json:"issue"`
+	RankUnread `dispatch:"private"`
 }

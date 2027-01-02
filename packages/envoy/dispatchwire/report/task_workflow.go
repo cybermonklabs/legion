@@ -638,3 +638,18 @@ type TaskCIFailure struct {
 	EventCursor int64         `json:"-"`
 	ResultID    string        `json:"-"`
 }
+
+// HeldTasks is the tasks of other projects' issues that the teams of one project hold.
+type HeldTasks struct {
+	HeldTasks []OutsideTaskGrant `json:"held_tasks" nullable:"false"`
+}
+
+// OutsideTaskGrant is one task of another project's issue that a team of the project holds.
+type OutsideTaskGrant struct {
+	Issue     string `json:"issue"`
+	Revision  int64  `json:"revision"`
+	Task      string `json:"task"`
+	Attempt   string `json:"attempt"`
+	TeamRun   string `json:"team_run"`
+	TeamIssue string `json:"team_issue"`
+}
