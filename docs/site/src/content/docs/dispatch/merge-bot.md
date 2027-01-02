@@ -663,10 +663,11 @@ window's read bound (15 minutes) after the run's completion, by the database's c
 pass in that time judges it again, and a member still without an admission then leaves with the
 fact `no merge window admission at this head`, 15 minutes before the stall bound from the same
 completion. A verdict that names a reason, such as a conflict with the default branch, a place
-in the merge queue, or a wait for the queue cap, makes it leave at once with the same fact.
+in the merge queue, or a wait for the queue cap, makes it leave at once with the same fact; a read
+place in the merge queue at its head does so also while another fact of it is not read.
 It starts no replacement and merges no member on the pending judgment.
 The peer-read bound does not apply to conflict-worker answers. A member whose peer read passed
-its bound leaves with the fact `not_judged`.
+its bound leaves with the fact `not_judged`, followed by the window's line for it.
 A known hold, base conflict, or other readiness failure ends the entire staging `not_ready`
 regardless of unit count, without splitting it or assigning failure blame.
 Each member read not ready leaves with a `not_ready` departure naming the staging's run and the
@@ -924,10 +925,11 @@ each unit not merged yet it:
    within the read bound, the passed staging stays intact for the next judgment. A member at its
    unchanged head for which the window's evaluation has no admission, and whose verdict there names
    no reason to leave it out, waits the same way, for at most the window's read bound (15 minutes)
-   after the staging's run passed, as the database stored it; after that, where no pass time is
-   stored, or where the verdict names a reason, the landing fails because the member has no
-   current window admission. The bot posts no success and starts no merge for that unit while it
-   waits.
+   after the staging's run passed, as the database stored it, by the database's clock; after that,
+   where no pass time is stored, or where the verdict names a reason, the landing fails because the
+   member has no current window admission. A read place in the merge queue at the member's head is
+   such a reason, also while another fact of the member is not read. The bot posts no success and
+   starts no merge for that unit while it waits.
 3. Reads the default branch's head. Before the group's first merge it must be the staging's base,
    or a commit that holds the same tree; before each later merge, the commit the group's last
    merge made.

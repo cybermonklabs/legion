@@ -166,8 +166,16 @@ var errNoWindowAdmission = errors.New("no merge window admission at this head")
 func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evaluated, pr mergewindow.PullRequest, member Member, base string) (Readiness, []GroupTargetCheck, error) {
 	admission, found := memberAdmission(seen.evaluation, member.Number, member.Head)
 	peerPending := (!found || admission.Kind == mergewindow.NotJudged) && windowReadPending(seen.evaluation, member, b.now)
+	ended := false
 	if !found && !peerPending {
 		admission, found = peerReadEnded(seen.evaluation, member, b.now)
+		ended = found
+	}
+	if !found && !peerPending && pr.Queued && !mergewindow.QueuePlaceUnread(pr) {
+		// A read place in the merge queue at its head (the callers read pr at member.Head) is why
+		// the window leaves the member out, whatever other fact of it is not read: it has no
+		// admission, and it does not wait for one (awaitsAdmission).
+		return Readiness{}, nil, errNoWindowAdmission
 	}
 	var gate *mergewindow.Admission
 	if found && !peerPending {
@@ -175,6 +183,10 @@ func (b *Bot) readStagedMember(ctx context.Context, staging Staging, seen *evalu
 	}
 	s := &seen.snapshot
 	if r := readyBeforeIssue(pr, gate, s.DefaultBranch, base, s.Producer.DispatchApp); !r.Ready {
+		if ended && r.Reason == LeftOutNotJudged && admission.Reason != "" {
+			// The departure names the window's Not judged line, which can name any pull request.
+			r.Fact, r.Copied = admission.Reason, true
+		}
 		return r, nil, nil
 	}
 	if !found && !peerPending {
@@ -206,7 +218,7 @@ func windowReadPending(e mergewindow.Evaluation, member Member, now func() time.
 // peerReadEnded is the window's Not judged verdict of member at its head whose wait for another
 // pull request's facts passed its bound (PullRequestVerdict.PeerReadUntil), as an admission: the
 // window already waited its bound on that missing fact, so the member is not ready now, and its
-// departure names the verdict, not a missing admission.
+// departure names the verdict and its line (readStagedMember), not a missing admission.
 func peerReadEnded(e mergewindow.Evaluation, member Member, now func() time.Time) (mergewindow.Admission, bool) {
 	for _, h := range e.Heads {
 		if h.Head != member.Head {

@@ -28,7 +28,7 @@ func (b *Bot) landingMemberReady(ctx context.Context, s Staging, seen evaluated,
 	switch {
 	case err == errPeerReadPending:
 		return nil, nil, err
-	case err == errNoWindowAdmission && awaitsAdmission(seen.evaluation, pr, member) && b.now().Before(s.TestedAt.Add(admissionWait)):
+	case err == errNoWindowAdmission && awaitsAdmission(seen.evaluation, pr, member) && now.Before(s.TestedAt.Add(admissionWait)):
 		// A later window pass may admit the member again: wait for it, for at most admissionWait
 		// after the staging's run passed (TestedAt, a stored database time, read against the
 		// database's clock); with no stored time, or with a verdict that names why the window
