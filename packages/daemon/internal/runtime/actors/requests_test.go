@@ -140,10 +140,10 @@ func TestAnAdmittedRescueCopiesASuspendedActorsWorkUnderItsLock(t *testing.T) {
 	var placedAt []actorrequests.Placement
 	// atefake's one worker, local, is of the pool local.
 	local := actorrequests.Placement{NodeSelector: map[string]string{"ate.theorem.dev/worker-class": "local"}}
-	other := actorrequests.Placement{NodeSelector: map[string]string{"ate.theorem.dev/worker-class": "mvm-8g"}}
+	mvm8g := actorrequests.Placement{NodeSelector: map[string]string{"ate.theorem.dev/worker-class": "mvm-8g"}}
 	var g *rig
 	g = newRig(t, func(o *Options) {
-		placements := actorrequests.Placements{"local": local, "mvm-8g": other}
+		placements := actorrequests.Placements{"local": local, "mvm-8g": mvm8g}
 		o.Rescue = &Rescue{Claims: claims, RemovePod: pods.remove, Placements: placements, Copy: func(_ context.Context, claim actorrequests.IssuedClaim, pod string,
 			placement actorrequests.Placement, out io.Writer) error {
 			held, _ := g.r.keys.Load(testIssue)
