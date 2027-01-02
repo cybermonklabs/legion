@@ -6,6 +6,7 @@ import { execFileSync, spawn } from "node:child_process";
 import crypto from "node:crypto";
 import http from "node:http";
 import { after, before, describe, test } from "node:test";
+import { createGcsBackend } from "../lib/gcs.mjs";
 import { indexName, SOURCES_NAME, usableEntries } from "../lib/model.mjs";
 import { openBackend, readJson } from "../lib/store.mjs";
 import { withdrawnCommitName } from "../lib/withdraw.mjs";
@@ -33,6 +34,7 @@ import {
   withdrawalName,
 } from "../trigger.mjs";
 import { TOOL, tmpdir, env as toolEnv } from "./helpers.mjs";
+import { stalledStorage } from "./stalled-storage.mjs";
 import {
   argsAsRun,
   ENGINE_A,
@@ -128,12 +130,14 @@ function fakeKube({ jobs = [], conflict = false, listError = null } = {}) {
 // A storage read that never answers.
 const HANGS = new Promise(() => {});
 
-// newest[bucket][repo][engine] is the commit of the newest usable entry, or an Error the read throws.
+// newest[bucket][repo][engine] is the commit of the newest usable entry, an Error the read throws, or HANGS. signals,
+// when given, gets the signal each newest-usable read is given.
 // marks[bucket][repo] lists the commits marked withdrawn there, or is an Error every mark read throws, or HANGS.
 // records[bucket][repo] lists the generation withdrawal records there as "<engine>:<generation>", or is an Error every
 // record read throws, or HANGS.
 // indexes[bucket][repo][engine] is that index ({ entries, withdrawn?, withdrawnCommits? }), absent when not given, or
 // an Error its read throws, or HANGS. reads, when given, gets [bucket, repo, commit] of each commit mark read.
+// withdrawnSignals, when given, gets [read, bucket, signal] of each mark, record and index read.
 function trigger({
   tips,
   newest = {},
@@ -147,6 +151,8 @@ function trigger({
   withdrawals = [],
   reads,
   readDeadlineMs,
+  signals,
+  withdrawnSignals,
 }) {
   const read = (value) => {
     if (value instanceof Error) throw value;
@@ -157,17 +163,21 @@ function trigger({
     engines,
     productionBuckets: PAIR,
     withdrawn: {
-      commit: async (bucket, source, commit) => {
+      commit: async (bucket, source, commit, { signal } = {}) => {
+        withdrawnSignals?.push(["mark", bucket, signal]);
         reads?.push([bucket, source.repo, commit]);
         const held = read(marks[bucket]?.[source.repo]);
         return held === HANGS ? HANGS : (held ?? []).includes(commit);
       },
-      generation: async (bucket, source, engine, generation) => {
+      generation: async (bucket, source, engine, generation, { signal } = {}) => {
+        withdrawnSignals?.push(["record", bucket, signal]);
         const held = read(records[bucket]?.[source.repo]);
         return held === HANGS ? HANGS : (held ?? []).includes(`${engine}:${generation}`);
       },
-      index: async (bucket, source, engine) =>
-        read(indexes[bucket]?.[source.repo]?.[engine]) ?? null,
+      index: async (bucket, source, engine, { signal } = {}) => {
+        withdrawnSignals?.push(["index", bucket, signal]);
+        return read(indexes[bucket]?.[source.repo]?.[engine]) ?? null;
+      },
     },
     readDeadlineMs,
     withdrawals,
@@ -177,8 +187,10 @@ function trigger({
       if (tip instanceof Error) throw tip;
       return typeof tip === "string" ? { branch: "main", commit: tip } : tip;
     },
-    newestUsable: async (bucket, source, engine) => {
+    newestUsable: async (bucket, source, engine, { signal } = {}) => {
+      signals?.push(signal);
       const commit = newest[bucket]?.[source.repo]?.[engine];
+      if (commit === HANGS) return HANGS;
       if (commit instanceof Error) throw commit;
       return commit ? { commit } : null;
     },
@@ -189,8 +201,15 @@ function trigger({
 }
 
 // tick() of the trigger, or "hung" when it has not answered within ms.
-const within = (ms, pass) =>
-  Promise.race([pass.tick(), new Promise((resolve) => setTimeout(resolve, ms, "hung"))]);
+const within = (ms, pass) => {
+  let timer;
+  return Promise.race([
+    pass.tick(),
+    new Promise((resolve) => {
+      timer = setTimeout(resolve, ms, "hung");
+    }),
+  ]).finally(() => clearTimeout(timer));
+};
 
 // Both buckets list legion at legion and agent-infra at infra, for each engine named.
 function published(legion, infra, engines = [E1]) {
@@ -838,6 +857,7 @@ describe("withdrawals", () => {
 
   test("a mark, record or index read past its deadline is a read error: no builder Job, and the item not done", async () => {
     const lines = [];
+    const withdrawnSignals = [];
     const kube = fakeKube();
     const result = await within(
       2000,
@@ -851,6 +871,7 @@ describe("withdrawals", () => {
         readDeadlineMs: 20,
         kube,
         log: (r) => lines.push(r),
+        withdrawnSignals,
       })
     );
     assert.deepEqual(result, { created: 1, errors: 4 });
@@ -866,6 +887,21 @@ describe("withdrawals", () => {
         [LEGION.repo, PAIR.central, A],
       ]
     );
+    assert.deepEqual(
+      Object.fromEntries(
+        withdrawnSignals.map(([read, bucket, signal]) => [`${read} ${bucket}`, signal?.aborted])
+      ),
+      {
+        [`index ${PAIR.west}`]: true,
+        [`record ${PAIR.west}`]: false,
+        [`index ${PAIR.central}`]: false,
+        [`record ${PAIR.central}`]: true,
+        [`mark ${PAIR.west}`]: true,
+        [`mark ${PAIR.central}`]: true,
+      },
+      "the signal of each read past its deadline was aborted, and of each read that answered was not"
+    );
+    assert.equal(withdrawnSignals.length, 6);
   });
 
   test("each mark and index read has a deadline of 60 seconds", async (t) => {
@@ -893,6 +929,61 @@ describe("withdrawals", () => {
     await settle();
     assert.deepEqual(answer, { created: 1, errors: 1 }, "at 60 s the read is an error");
     await pass;
+  });
+
+  test("the withdrawn reader over Cloud Storage ends each stalled mark, record and index read at the deadline and closes its request", async () => {
+    const storage = await stalledStorage();
+    try {
+      const backend = createGcsBackend({ endpoint: storage.endpoint, token: async () => "t" });
+      const records = [];
+      const kube = fakeKube();
+      const result = await within(
+        10_000,
+        createTrigger({
+          sources: [LEGION],
+          engines: [E1],
+          productionBuckets: PAIR,
+          readTip: async () => ({ branch: "main", commit: A }),
+          newestUsable: async () => null,
+          withdrawn: createWithdrawnReader({ backend }),
+          withdrawals: [genItem()],
+          withdrawImage: WITHDRAW_IMAGE,
+          kube,
+          log: (r) => records.push(r),
+          readDeadlineMs: 200,
+        })
+      );
+      assert.notEqual(
+        result,
+        "hung",
+        "the pass still waited on the reads 10 s after their 200 ms deadline"
+      );
+      assert.deepEqual(result, { created: 1, errors: 4 });
+      assert.deepEqual(kube.state.created.map(withdrawalMade), [onG1(1)]);
+      const objects = storage.requests.map((r) =>
+        decodeURIComponent(r.split("/o/")[1].split("?")[0]).replace(/^.*\/repositories\/\d+\//, "")
+      );
+      assert.deepEqual(
+        objects.sort(),
+        [
+          `engines/${E1.hash}/index.json`,
+          `engines/${E1.hash}/index.json`,
+          `engines/${E1.hash}/withdrawals/${G1}.json`,
+          `engines/${E1.hash}/withdrawals/${G1}.json`,
+          `withdrawn-commits/${A}.json`,
+          `withdrawn-commits/${A}.json`,
+        ],
+        "an index and a record read of the item, and a mark read of the tip, in each bucket"
+      );
+      for (const [i, request] of storage.requests.entries())
+        assert.notEqual(
+          await storage.closed(i, 10_000),
+          "open",
+          `${request} stayed open 10 s after its deadline`
+        );
+    } finally {
+      await storage.close();
+    }
   });
 
   test("a second engine never stops the first engine's builds (c-r32)", async () => {
@@ -1076,6 +1167,130 @@ describe("the withdrawal Job", () => {
       "--production-buckets",
       `${PAIR.west},${PAIR.central}`,
     ]);
+  });
+});
+
+describe("the index read's deadline", () => {
+  test("a newest-usable read past its deadline counts one error and reads as lacking the tip, and its signal ends", async () => {
+    const records = [];
+    const signals = [];
+    const kube = fakeKube();
+    const newest = published(A, B);
+    newest[PAIR.west][LEGION.repo][E1.hash] = HANGS;
+    const result = await within(
+      10_000,
+      trigger({
+        tips: { [LEGION.repo]: A, [INFRA.repo]: B },
+        newest,
+        kube,
+        log: (r) => records.push(r),
+        readDeadlineMs: 200,
+        signals,
+      })
+    );
+    assert.notEqual(
+      result,
+      "hung",
+      "the pass still waited on the index read 10 s after its 200 ms deadline"
+    );
+    assert.deepEqual(result, { created: 1, errors: 1 });
+    assert.deepEqual(
+      kube.state.created.map((job) => job.metadata.name),
+      [jobName({ repositoryId: LEGION.repositoryId, engine: E1.hash, commit: A, attempt: 1 })]
+    );
+    assert.deepEqual(
+      records.filter((r) => r.event === "bucket-unreadable"),
+      [
+        {
+          event: "bucket-unreadable",
+          repo: LEGION.repo,
+          commit: A,
+          engine: E1.hash.slice(0, 32),
+          bucket: PAIR.west,
+        },
+      ],
+      "the log names the bucket, and nothing of the timeout's text"
+    );
+    assert.equal(signals.length, 4, "one read of each bucket for each repository");
+    assert.equal(signals[0]?.aborted, true, "the stalled index read's signal was not aborted");
+    assert.deepEqual(
+      signals.slice(1).map((signal) => signal?.aborted),
+      [false, false, false],
+      "the signal of an index read that answered in time was aborted"
+    );
+  });
+
+  test("each newest-usable read has a deadline of 60 seconds", async (t) => {
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const newest = published(A, B);
+    newest[PAIR.west][LEGION.repo][E1.hash] = HANGS;
+    let answer = null;
+    const pass = trigger({ tips: { [LEGION.repo]: A, [INFRA.repo]: B }, newest, kube: fakeKube() })
+      .tick()
+      .then((result) => {
+        answer = result;
+      });
+    const settle = async () => {
+      for (let i = 0; i < 20; i++) await new Promise(setImmediate);
+    };
+    await settle();
+    t.mock.timers.tick(59_999);
+    await settle();
+    assert.equal(answer, null, "the index read still has time at 59.999 s");
+    t.mock.timers.tick(1);
+    await settle();
+    assert.deepEqual(answer, { created: 1, errors: 1 }, "at 60 s the index read is an error");
+    await pass;
+  });
+
+  test("the pass's index reader over Cloud Storage ends a stalled read at the deadline and closes its request", async () => {
+    const storage = await stalledStorage();
+    try {
+      const backend = createGcsBackend({ endpoint: storage.endpoint, token: async () => "t" });
+      const records = [];
+      const kube = fakeKube();
+      const result = await within(
+        10_000,
+        createTrigger({
+          sources: [LEGION],
+          engines: [E1],
+          productionBuckets: PAIR,
+          readTip: async () => ({ branch: "main", commit: A }),
+          newestUsable: createIndexReader({ backend, readJson }),
+          withdrawn: {
+            commit: async () => false,
+            generation: async () => false,
+            index: async () => null,
+          },
+          kube,
+          log: (r) => records.push(r),
+          readDeadlineMs: 200,
+        })
+      );
+      assert.notEqual(
+        result,
+        "hung",
+        "the pass still waited on the index reads 10 s after their 200 ms deadline"
+      );
+      assert.deepEqual(result, { created: 1, errors: 2 });
+      assert.deepEqual(
+        records.filter((r) => r.event === "bucket-unreadable").map((r) => r.bucket),
+        [PAIR.west, PAIR.central]
+      );
+      assert.deepEqual(
+        storage.requests.map((r) => r.split("/o/")[0]),
+        [`GET /storage/v1/b/${PAIR.west}`, `GET /storage/v1/b/${PAIR.central}`],
+        "one index read of each bucket"
+      );
+      for (const [i, bucket] of [PAIR.west, PAIR.central].entries())
+        assert.notEqual(
+          await storage.closed(i, 10_000),
+          "open",
+          `the index read of ${bucket} left its storage request open 10 s after its deadline`
+        );
+    } finally {
+      await storage.close();
+    }
   });
 });
 
@@ -1542,6 +1757,54 @@ describe("the withdrawn reader", () => {
     assert.deepEqual(read, [], "each shape that is not an index is a read error");
   });
 
+  test("gives its signal to each storage read it makes; a read whose signal has ended is an error", async () => {
+    const backend = openBackend(`file://${tmpdir("cgb-buckets.")}`, {});
+    await publishEntry(backend, "west", LEGION, E1.hash, A, 1, G1);
+    const seen = [];
+    const spy = {
+      ...backend,
+      read: (bucket, name, options) => {
+        seen.push(["read", options?.signal]);
+        return backend.read(bucket, name, options);
+      },
+      stat: (bucket, name, options) => {
+        seen.push(["stat", options?.signal]);
+        return backend.stat(bucket, name, options);
+      },
+    };
+    const reader = createWithdrawnReader({ backend: spy });
+    const reads = {
+      mark: (options) => reader.commit("west", LEGION, A, options),
+      record: (options) => reader.generation("west", LEGION, E1.hash, G1, options),
+      index: (options) => reader.index("west", LEGION, E1.hash, options),
+    };
+    const { signal } = new AbortController();
+    const answers = {};
+    for (const [name, read] of Object.entries(reads)) answers[name] = await read({ signal });
+    assert.deepEqual(
+      { ...answers, index: answers.index?.entries.map((entry) => entry.generation) },
+      { mark: false, record: false, index: [G1] },
+      "CONTROL: each read with a live signal answers"
+    );
+    assert.deepEqual(
+      seen.map(([op]) => op),
+      ["stat", "stat", "read"],
+      "the mark, the record and the index"
+    );
+    assert.deepEqual(
+      seen.filter(([, given]) => given !== signal).map(([op]) => op),
+      [],
+      "storage reads without the read's signal"
+    );
+    const answered = [];
+    for (const [name, read] of Object.entries(reads))
+      await read({ signal: AbortSignal.abort() }).then(
+        () => answered.push(name),
+        (error) => assert.equal(error.name, "AbortError", name)
+      );
+    assert.deepEqual(answered, [], "reads whose signal had ended answered");
+  });
+
   test("a pass reads an index entry as usable or withdrawn only when its fields have their forms; any other entry is a read error", async () => {
     const backend = openBackend(`file://${tmpdir("cgb-buckets.")}`, {});
     // Both buckets hold G1's withdrawal record; central holds G1's tombstone, west the case's index.
@@ -1657,6 +1920,45 @@ describe("usable entries", () => {
       { ifGenerationMatch: 0 }
     );
     assert.equal((await read("west", LEGION, E1.hash)).commit, A);
+  });
+
+  test("gives its signal to each storage read it makes; a read whose signal has ended is an error", async () => {
+    const backend = openBackend(`file://${tmpdir("cgb-buckets.")}`, {});
+    await publishEntry(backend, "west", LEGION, E1.hash, A, 1);
+    const seen = [];
+    const spy = {
+      ...backend,
+      read: (bucket, name, options) => {
+        seen.push(["read", options?.signal]);
+        return backend.read(bucket, name, options);
+      },
+      stat: (bucket, name, options) => {
+        seen.push(["stat", options?.signal]);
+        return backend.stat(bucket, name, options);
+      },
+    };
+    const read = createIndexReader({ backend: spy, readJson });
+    const { signal } = new AbortController();
+    assert.equal(
+      (await read("west", LEGION, E1.hash, { signal }))?.commit,
+      A,
+      "CONTROL: an index read with a live signal finds the entry"
+    );
+    assert.deepEqual(
+      seen.map(([op]) => op),
+      ["read", "stat", "stat"],
+      "the index, the manifest and the database"
+    );
+    assert.deepEqual(
+      seen.filter(([, given]) => given !== signal).map(([op]) => op),
+      [],
+      "storage reads without the index read's signal"
+    );
+    await assert.rejects(
+      read("west", LEGION, E1.hash, { signal: AbortSignal.abort() }),
+      { name: "AbortError" },
+      "an index read whose signal had ended answered"
+    );
   });
 });
 

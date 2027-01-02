@@ -18,6 +18,7 @@
 // codes alone: no server text, no path and no token.
 import { execFile } from "node:child_process";
 import crypto from "node:crypto";
+import { withDeadline } from "./lib/deadline.mjs";
 import { indexName, usableEntries, validGeneration, validRepo } from "./lib/model.mjs";
 import { readJson } from "./lib/store.mjs";
 import { commitWithdrawn, generationRecorded } from "./lib/withdraw.mjs";
@@ -358,29 +359,21 @@ async function ownJobs(kube, prefix, repositoryId, engineHash) {
 const nextAttempt = (jobs, stem) =>
   Math.max(0, ...jobs.map((held) => Number(held.metadata.name.slice(stem.length)))) + 1;
 
-// The longest one mark or index read of the withdrawal and build-guard paths may take. A storage read can wait far
-// longer (lib/gcs.mjs), as long as the CronJob's own deadline; a read past this one counts as a read error.
+// The longest one storage read of the pass may take: a commit mark, a withdrawal record, an index or a newest usable
+// entry. A storage read can wait far longer (lib/gcs.mjs), as long as the CronJob's own deadline; a read past this one
+// is aborted (withDeadline of lib/deadline.mjs) and counts as a read error.
 export const READ_DEADLINE_MS = 60_000;
-
-// read() within ms, or a rejection. The backends take no AbortSignal, so a timer races the read; it is unref'd and
-// cleared, so it never holds the process.
-function bounded(read, ms) {
-  let timer;
-  const expired = new Promise((_, reject) => {
-    timer = setTimeout(() => reject(new Error(`a storage read took longer than ${ms} ms`)), ms);
-    timer.unref?.();
-  });
-  return Promise.race([Promise.resolve().then(read), expired]).finally(() => clearTimeout(timer));
-}
 
 // One pass over the withdrawal items and the listed repositories and engines. Each item and each (repository,
 // engine) stands alone: an unreadable tip, Job list or create counts one error and creates nothing for it; an
 // unreadable bucket counts one error and reads as one that lacks the tip, since the builder publishes to each bucket
-// on its own. withdrawn.commit(bucket, source, commit) reads whether a bucket holds a commit's mark,
-// withdrawn.generation(bucket, source, engine, generation) whether it holds a generation's withdrawal record, and
-// withdrawn.index(bucket, source, engine) its index of (repository, engine), null when it has none, each within
-// readDeadlineMs: an unreadable commit mark creates no builder Job, and an unreadable read of an item leaves the item
-// not done there, since withdraw is idempotent.
+// on its own. newestUsable(bucket, source, engine, { signal }) reads a bucket's newest usable entry,
+// withdrawn.commit(bucket, source, commit, { signal }) whether it holds a commit's mark,
+// withdrawn.generation(bucket, source, engine, generation, { signal }) whether it holds a generation's withdrawal
+// record, and withdrawn.index(bucket, source, engine, { signal }) its index of (repository, engine), null when it has
+// none. Each read has readDeadlineMs; past it, its signal is aborted and it is a read error: an unreadable newest
+// entry reads as lacking the tip, an unreadable commit mark creates no builder Job, and an unreadable read of an item
+// leaves the item not done there, since withdraw is idempotent.
 export function createTrigger({
   sources,
   engines,
@@ -403,7 +396,10 @@ export function createTrigger({
     const at = { repo: source.repo, commit: tip.commit };
     const reads = await Promise.all(
       buckets.map((bucket) =>
-        bounded(() => withdrawn.commit(bucket, source, tip.commit), readDeadlineMs).then(
+        withDeadline(
+          (signal) => withdrawn.commit(bucket, source, tip.commit, { signal }),
+          readDeadlineMs
+        ).then(
           (held) => ({ bucket, held }),
           (error) => ({ bucket, error })
         )
@@ -442,12 +438,15 @@ export function createTrigger({
   // it. A read error throws.
   async function doneIn(bucket, source, item) {
     const [index, marked] = await Promise.all([
-      bounded(() => withdrawn.index(bucket, source, item.engine), readDeadlineMs),
-      bounded(
-        () =>
+      withDeadline(
+        (signal) => withdrawn.index(bucket, source, item.engine, { signal }),
+        readDeadlineMs
+      ),
+      withDeadline(
+        (signal) =>
           item.generation
-            ? withdrawn.generation(bucket, source, item.engine, item.generation)
-            : withdrawn.commit(bucket, source, item.commit),
+            ? withdrawn.generation(bucket, source, item.engine, item.generation, { signal })
+            : withdrawn.commit(bucket, source, item.commit, { signal }),
         readDeadlineMs
       ),
     ]);
@@ -530,8 +529,11 @@ export function createTrigger({
     let current = true;
     for (const bucket of [productionBuckets.west, productionBuckets.central]) {
       try {
-        if ((await newestUsable(bucket, source, engine.hash))?.commit !== tip.commit)
-          current = false;
+        const newest = await withDeadline(
+          (signal) => newestUsable(bucket, source, engine.hash, { signal }),
+          readDeadlineMs
+        );
+        if (newest?.commit !== tip.commit) current = false;
       } catch (error) {
         log({ event: "bucket-unreadable", ...at, bucket, ...failure(error) });
         errors++;
@@ -777,19 +779,20 @@ export function readHead({ repo, profile, env = process.env }) {
 }
 
 // The newest entry of (repository, engine) in bucket whose manifest and database are live at the generations it
-// names, or null. A bucket's read error throws.
+// names, or null. A bucket's read error throws; an abort of signal ends each storage read it makes.
 export function createIndexReader({ backend, readJson }) {
-  return async (bucket, source, engine) => {
+  return async (bucket, source, engine, { signal } = {}) => {
     const index = await readJson(
       backend,
       bucket,
-      indexName(source.repo, source.repositoryId, engine)
+      indexName(source.repo, source.repositoryId, engine),
+      { signal }
     );
     if (!index) return null;
     for (const entry of usableEntries(index.value).reverse()) {
       let live = true;
       for (const object of [entry.manifest, entry.database]) {
-        const found = object?.object ? await backend.stat(bucket, object.object) : null;
+        const found = object?.object ? await backend.stat(bucket, object.object, { signal }) : null;
         if (!found || String(found.generation) !== String(object.objectGeneration)) live = false;
       }
       if (live) return entry;
@@ -825,20 +828,35 @@ function isIndex(value) {
   );
 }
 
+// backend with signal given to each stat and read, so an abort of it ends each storage read a lib function makes.
+const signalled = (backend, signal) => ({
+  ...backend,
+  stat: (bucket, name, options = {}) => backend.stat(bucket, name, { ...options, signal }),
+  read: (bucket, name, options = {}) => backend.read(bucket, name, { ...options, signal }),
+});
+
 // The withdrawal state of the buckets, as createTrigger reads it: whether a bucket holds a commit's mark or a
 // generation's withdrawal record, and a bucket's index of (repository, engine): null without one, and a read error for
-// a stored index that is not an index.
+// a stored index that is not an index. An abort of a read's signal ends its storage request.
 export function createWithdrawnReader({ backend }) {
   return {
-    commit: (bucket, source, commit) =>
-      commitWithdrawn(backend, bucket, source.repo, source.repositoryId, commit),
-    generation: (bucket, source, engine, generation) =>
-      generationRecorded(backend, bucket, source.repo, source.repositoryId, engine, generation),
-    index: async (bucket, source, engine) => {
+    commit: (bucket, source, commit, { signal } = {}) =>
+      commitWithdrawn(signalled(backend, signal), bucket, source.repo, source.repositoryId, commit),
+    generation: (bucket, source, engine, generation, { signal } = {}) =>
+      generationRecorded(
+        signalled(backend, signal),
+        bucket,
+        source.repo,
+        source.repositoryId,
+        engine,
+        generation
+      ),
+    index: async (bucket, source, engine, { signal } = {}) => {
       const got = await readJson(
         backend,
         bucket,
-        indexName(source.repo, source.repositoryId, engine)
+        indexName(source.repo, source.repositoryId, engine),
+        { signal }
       );
       if (!got) return null;
       if (!isIndex(got.value)) throw new Error("the stored index is not an index");
