@@ -48,6 +48,7 @@ go_library(
         "//packages/envoy/internal/dispatch/githubapp/ratelimit",
         "//packages/envoy/internal/dispatch/githubreads",
         "//packages/envoy/internal/dispatch/memorybudget",
+        "//packages/envoy/internal/dispatch/sendgate",
         "//packages/envoy/internal/dispatch/store",
         "//packages/envoy/internal/dispatch/text",
         "//packages/envoy/internal/githubappjwt",

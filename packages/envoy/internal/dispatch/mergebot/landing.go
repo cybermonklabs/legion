@@ -741,6 +741,14 @@ func (l *landing) mergeUnit(ctx context.Context, seen evaluated, unit []Member, 
 		pending = true
 		var err error
 		commit, err = l.writes.SquashMerge(send, l.s.Repo, top.Number, top.Head, message, workflows)
+		if refusedBeforeSend(err) {
+			if clearErr := l.store.SetDirectMergePending(send, id, false); clearErr != nil {
+				l.b.log().Warn("dispatch: merge bot: clear the mark of a direct merge that was refused before it was sent",
+					"repo", l.s.Repo, "staging", l.s.ID, "merge", id, "error", clearErr)
+				return err
+			}
+			pending = false
+		}
 		return err
 	})
 	if !pending {
@@ -895,6 +903,14 @@ func (l *landing) mergeStack(ctx, send context.Context, unit []Member, id int64,
 		marked = true
 		var err error
 		request, err = l.writes.MergeStack(send, l.s.Repo, top.Number, top.Head, message, workflows)
+		if refusedBeforeSend(err) {
+			if clearErr := l.store.MarkStackCall(send, id, false); clearErr != nil {
+				l.b.log().Warn("dispatch: merge bot: clear the mark of a stack merge that was refused before it was sent",
+					"repo", l.s.Repo, "staging", l.s.ID, "merge", id, "error", clearErr)
+				return err
+			}
+			marked = false
+		}
 		return err
 	})
 	if !marked {

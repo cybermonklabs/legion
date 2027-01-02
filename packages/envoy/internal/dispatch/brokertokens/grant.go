@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/cipherclient"
+	"github.com/sjawhar/envoy/internal/dispatch/sendgate"
 	"github.com/sjawhar/envoy/internal/serverwait"
 )
 
@@ -173,6 +174,12 @@ type policyProxyTransport struct {
 }
 
 func (t *policyProxyTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if err := sendgate.Check(req.Context()); err != nil {
+		if req.Body != nil {
+			_ = req.Body.Close()
+		}
+		return nil, err
+	}
 	if req.URL.Scheme != "https" {
 		return t.Transport.RoundTrip(req)
 	}
@@ -214,6 +221,13 @@ func (t *policyProxyTransport) RoundTrip(req *http.Request) (*http.Response, err
 				return nil, fmt.Errorf("%w: %w", waitErr, err)
 			}
 			return nil, fmt.Errorf("airlock HTTP 503 POLICY_STALE: %w", waitErr)
+		}
+		if refused := sendgate.Check(ctx); refused != nil {
+			if hasBody && next.Body != nil {
+				_ = next.Body.Close()
+			}
+			cancel()
+			return nil, refused
 		}
 		resp, err = t.fresh.RoundTrip(next)
 		after, stale = proxyPolicyStale(resp, err)

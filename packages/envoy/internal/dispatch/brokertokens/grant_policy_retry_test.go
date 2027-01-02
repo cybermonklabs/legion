@@ -1,7 +1,9 @@
 package brokertokens
 
 import (
+	"context"
 	"crypto/x509"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -14,6 +16,8 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/sjawhar/envoy/internal/dispatch/sendgate"
 )
 
 func TestPolicyStaleProxyReplaysOnlyUnforwardedRequests(t *testing.T) {
@@ -182,4 +186,65 @@ func TestPolicyStaleProxyRetriesTunnelRefusal(t *testing.T) {
 	require.Equal(t, http.StatusProxyAuthRequired, refusal.Status)
 	require.Equal(t, "GRANT_NOT_LIVE", refusal.Code)
 	require.EqualValues(t, 2, connects.Load())
+}
+
+// TestPolicyStaleProxyChecksTheSendGateBeforeEachAttempt sends a write whose first attempt the
+// airlock proxy refuses with 503 POLICY_STALE before it forwards it. The write's send gate refuses
+// the first attempt, or allows it and refuses the attempt after the wait, as a stop committed during
+// the wait makes it refuse. The control's gate allows both attempts.
+//
+// Fails where the transport sends an attempt without asking the gate right before it, so that a stop
+// committed while the transport waits to try again lets the write go.
+func TestPolicyStaleProxyChecksTheSendGateBeforeEachAttempt(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name                    string
+		refuseAt, calls, checks int
+	}{
+		{"the gate refuses the first attempt", 1, 0, 1},
+		{"the gate refuses the attempt after the wait", 2, 1, 2},
+		{"control: the gate allows each attempt", 0, 2, 2},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			t.Parallel()
+			var calls atomic.Int32
+			tlsProxy := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				defer r.Body.Close()
+				if calls.Add(1) == 1 {
+					w.Header().Set("Cipher-Proxy-Code", "POLICY_STALE")
+					w.Header().Set("Cipher-Proxy-Forwarded", "false")
+					w.WriteHeader(http.StatusServiceUnavailable)
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+			}))
+			t.Cleanup(tlsProxy.Close)
+			roots := x509.NewCertPool()
+			roots.AddCert(tlsProxy.Certificate())
+			client := (&Client{roots: roots}).HTTPClient()
+			t.Cleanup(client.CloseIdleConnections)
+			refusal := errors.New("an operator stopped the landings")
+			var checks atomic.Int32
+			ctx := sendgate.With(WithGrant(t.Context(), Grant{proxy: testConnectProxy(t, tlsProxy.Listener.Addr().String())}), func(context.Context) error {
+				if int(checks.Add(1)) == row.refuseAt {
+					return refusal
+				}
+				return nil
+			})
+			request, err := http.NewRequestWithContext(ctx, http.MethodPut, tlsProxy.URL+"/repos/acme/widgets/pulls/7/merge", strings.NewReader(`{"sha":"head"}`))
+			require.NoError(t, err)
+			response, err := client.Do(request)
+			if row.refuseAt == 0 {
+				require.NoError(t, err)
+				defer response.Body.Close()
+				require.Equal(t, http.StatusOK, response.StatusCode)
+			} else {
+				var refused *sendgate.Refused
+				require.ErrorAs(t, err, &refused)
+				require.ErrorIs(t, err, refusal)
+			}
+			require.EqualValues(t, row.calls, calls.Load(), "the attempts that reached the airlock proxy")
+			require.EqualValues(t, row.checks, checks.Load(), "the gate's checks")
+		})
+	}
 }

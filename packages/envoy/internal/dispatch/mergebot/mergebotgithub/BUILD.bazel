@@ -30,6 +30,7 @@ go_library(
         "//packages/envoy/internal/dispatch/mergebot/runner",
         "//packages/envoy/internal/dispatch/mergewindow",
         "//packages/envoy/internal/dispatch/refs",
+        "//packages/envoy/internal/dispatch/sendgate",
         "//packages/envoy/internal/dispatch/store",
     ],
 )

@@ -550,3 +550,175 @@ func TestMergeBotStoppedWhileAStackMergeRunsSettlesItAndMergesNothingMore(t *tes
 		t.Fatalf("after the resume the bot merged %v, want %v: staging=%+v logs=%s", got, want, r.first(t), r.logs.String())
 	}
 }
+
+// TestMergeBotStopCommittedAfterItsGuardReadSendsNothing commits the stop after the landing's guard
+// read it and let the send go, right before the writer sends: the success post on head-2, the direct
+// merge of #2, or the stack merge of #2 and #3. The writer reads the stop again right before it
+// sends (sendgate) and sends nothing. The landing clears the journal's mark of the merge call, takes
+// back each success that no merge holds, and keeps the staging in flight until the resume; the stop
+// answers once the refused send returned. The control sends with no stop.
+//
+// Fails where the guard's read is the last read of the stop before a merge call or a success post,
+// so that a stop committed while the guard reads GitHub and the journal, or while the writer waits,
+// lets the call go.
+func TestMergeBotStopCommittedAfterItsGuardReadSendsNothing(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		layers []int
+		post   bool
+		at     int
+		stop   bool
+		heads  []string
+		landed []string
+	}{
+		{"a success post", nil, true, 2, true, []string{"head-2"}, allFourMerges},
+		{"a direct merge", nil, false, 2, true, []string{"head-2"}, allFourMerges},
+		{"a stack merge", []int{2, 3}, false, 3, true, []string{"head-2", "head-3"},
+			[]string{"merge #1 head-1", "merge-async #3 head-3", "merge #4 head-4"}},
+		{"control without a stop", nil, false, 2, false, nil, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r, g := newLandingRig(t, row.layers...)
+			waiting := make(chan struct{})
+			var once sync.Once
+			stopper := stopperOn(r, mergebotstore.OperatorStopSendsForTest{Waits: func([]string, int) { once.Do(func() { close(waiting) }) }})
+			var stopped <-chan error
+			var actAt, refusedAt time.Time
+			act := func() {
+				if !row.stop || stopped != nil {
+					return
+				}
+				actAt = time.Now()
+				stopped = setStopAside(t, stopper, "a bad change landed")
+				testwait.UntilBeforeAnswer(t, "the stop to commit and wait out the send the guard let go", "SetOperatorStop", stopped, func() (bool, bool) {
+					select {
+					case <-waiting:
+						return true, true
+					default:
+						return false, false
+					}
+				})
+			}
+			g.mu.Lock()
+			if row.post {
+				g.beforePost = func(post githubapp.CheckRunPost) {
+					if post.HeadSHA == fmt.Sprintf("head-%d", row.at) && post.Conclusion == "success" {
+						act()
+					}
+				}
+			} else {
+				g.beforeMerge = func(number int) {
+					if number == row.at {
+						act()
+					}
+				}
+			}
+			g.onPost = func(post githubapp.CheckRunPost) {
+				if post.HeadSHA == "head-2" && post.Conclusion == "failure" && !actAt.IsZero() && refusedAt.IsZero() {
+					refusedAt = time.Now()
+				}
+			}
+			g.mu.Unlock()
+			r.landSteps(t, g, 3)
+			if !row.stop {
+				if got := g.merges(); len(got) < 2 || got[1] != fmt.Sprintf("merge #%d head-%d", row.at, row.at) {
+					t.Fatalf("with no stop the bot merged %v, want #%d merged after #1: calls=%v logs=%s", got, row.at, g.calls, r.logs.String())
+				}
+				return
+			}
+			if stopped == nil {
+				t.Fatalf("the landing never reached the send of #%d: calls=%v", row.at, g.calls)
+			}
+			if err := testwait.Receive(t, "the stop to answer once the refused send returned", stopped); err != nil {
+				t.Fatalf("the stop committed after the guard's read failed: %v", err)
+			}
+			if got := g.merges(); !slices.Equal(got, []string{"merge #1 head-1"}) {
+				t.Fatalf("a stop committed after the guard's read let the bot merge %v, want only #1: calls=%v logs=%s", got, g.calls, r.logs.String())
+			}
+			for _, head := range row.heads {
+				if check := g.check(head); check == "success" {
+					t.Fatalf("the success on %s, which no merge holds, stands: posts=%v", head, g.posts())
+				}
+			}
+			if text := g.text("head-2"); !strings.Contains(text, "an operator stopped") || refusedAt.IsZero() {
+				t.Fatalf("the post on head-2 does not name the stop: %q, refused at %v", text, refusedAt)
+			}
+			t.Logf("the bot refused the send %s after the operator's act", refusedAt.Sub(actAt))
+			inFlight(t, r)
+			resumeLandings(t, r)
+			r.landSteps(t, g, 4)
+			if got := g.merges(); !slices.Equal(got, row.landed) || !landed(t, r) {
+				t.Fatalf("after the resume the bot merged %v, want %v: staging=%+v logs=%s", got, row.landed, r.first(t), r.logs.String())
+			}
+		})
+	}
+}
+
+func clearStopInPlace(t *testing.T, r *stagingRig) {
+	t.Helper()
+	if tag, err := r.p.Exec(t.Context(), `update merge_bot_operator_stops set cleared_by = '{"kind":"user","id":"octo"}',
+		cleared_at = clock_timestamp(), cleared_reason = 'main is green again' where repo = $1 and cleared_at is null`, stagingRepo); err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("clear the stop of %s in place: %v (%d rows)", stagingRepo, err, tag.RowsAffected())
+	}
+}
+
+// TestMergeBotResumeTakesItsNextStagingStepAtOnce stops a repository's landings, and the bot's step
+// under the stop claims the repository's staging step, which the bot may claim again only after the
+// deployment's interval (mergebot.StagingInterval, two minutes). After the resume the bot's next step
+// claims the staging step again and sends its merge at once. The control clears the stop in place, as
+// a resume that leaves the claim standing does, and the bot's next step claims nothing and sends no
+// merge.
+//
+// Fails where a resume leaves standing the staging step that the bot claimed under the stop, so that
+// the landings wait up to the interval after the resume.
+func TestMergeBotResumeTakesItsNextStagingStepAtOnce(t *testing.T) {
+	for _, row := range []struct {
+		name   string
+		resume func(*testing.T, *stagingRig)
+		want   []string
+	}{
+		{"a resume", resumeLandings, []string{"merge #1 head-1"}},
+		{"control: a clear that leaves the claim standing", clearStopInPlace, nil},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			r, g := newLandingRig(t)
+			r.b.Intervals = mergebot.Intervals{Step: time.Hour}
+			stopLandings(t, r, "main is red")
+			step := func() {
+				r.evaluate(t, r.b)
+				mergebot.SeenForTest(r.b, stagingRepo)
+				r.b.Step(t.Context())
+			}
+			step()
+			var seconds float64
+			if err := r.p.QueryRow(t.Context(), `select extract(epoch from clock_timestamp() - claimed_at)::float8 from merge_bot_marks where repo = $1 and kind = 'staging'`,
+				stagingRepo).Scan(&seconds); err != nil || seconds < 0 || seconds >= mergebot.StagingInterval.Seconds() {
+				t.Fatalf("the step under the stop did not claim the staging step: claimed %v s ago, %v", seconds, err)
+			}
+			claimedAgo := time.Duration(seconds * float64(time.Second))
+			if merges := g.merges(); len(merges) != 0 {
+				t.Fatalf("under the stop the bot merged %v", merges)
+			}
+			resumedAt := time.Now()
+			row.resume(t, r)
+			step()
+			got := g.merges()
+			if !slices.Equal(got, row.want) {
+				t.Fatalf("the step after the resume merged %v, want %v: calls=%v logs=%s", got, row.want, g.calls, r.logs.String())
+			}
+			if len(row.want) == 0 {
+				return
+			}
+			g.mu.Lock()
+			i := slices.IndexFunc(g.sends, func(c sentCall) bool { return c.call == "merge #1" })
+			sentAt := g.sends[i].at
+			g.mu.Unlock()
+			if elapsed := sentAt.Sub(resumedAt); elapsed >= mergebot.StagingInterval {
+				t.Fatalf("the bot sent its merge %s after the resume, want less than the staging interval %s", elapsed, mergebot.StagingInterval)
+			} else {
+				t.Logf("the bot sent its merge %s after the resume; the staging step it claimed under the stop had %s of its interval %s still to run",
+					elapsed, mergebot.StagingInterval-claimedAgo, mergebot.StagingInterval)
+			}
+		})
+	}
+}

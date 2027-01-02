@@ -71,7 +71,7 @@ create table public.merge_bot_operator_stop_fences (
 create table public.merge_bot_operator_stop_sends (
   id uuid primary key default gen_random_uuid(),
   repo text not null check (repo <> '' and repo = lower(repo)),
-  instance uuid,
+  instance uuid not null,
   unanswered boolean not null default false
 );
 create index merge_bot_operator_stop_sends_repo on public.merge_bot_operator_stop_sends (repo);

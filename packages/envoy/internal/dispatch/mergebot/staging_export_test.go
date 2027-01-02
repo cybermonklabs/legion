@@ -15,6 +15,11 @@ import (
 
 func StagingStepForTest(ctx context.Context, b *Bot, repo string) { b.stageStep(ctx, repo) }
 
+func SeenForTest(b *Bot, repo string) {
+	b.init()
+	b.lastSeen[repo] = b.now()
+}
+
 func StagingEvaluationForTest(b *Bot, repo string, snapshot mergewindow.Snapshot, evaluation mergewindow.Evaluation) {
 	b.init()
 	b.latest[repo] = evaluated{snapshot: snapshot, evaluation: evaluation}

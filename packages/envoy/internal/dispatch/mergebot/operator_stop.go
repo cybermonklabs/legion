@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/sendgate"
 )
 
 // OperatorStop is an operator's stop of a repository's landings as it stands, set with PATCH
@@ -63,12 +64,17 @@ func (l *landing) unlessStopped(ctx context.Context, send func(context.Context) 
 		return send(ctx)
 	})
 	switch {
-	case ran:
+	case ran && !refusedBeforeSend(err):
 		return err
-	case err != nil:
+	case ran && !stop.Stopped, !ran && err != nil:
 		return fmt.Errorf("%w: %w", errOperatorStopUnread, err)
 	}
 	return l.noticeOperatorStop(stop)
+}
+
+func refusedBeforeSend(err error) bool {
+	var refused *sendgate.Refused
+	return errors.As(err, &refused)
 }
 
 func (l *landing) noticeOperatorStop(stop OperatorStop) error {

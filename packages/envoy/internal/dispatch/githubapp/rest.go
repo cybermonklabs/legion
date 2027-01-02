@@ -23,6 +23,7 @@ import (
 	"github.com/sjawhar/envoy/httpoutage"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
+	"github.com/sjawhar/envoy/internal/dispatch/sendgate"
 	"github.com/sjawhar/envoy/roundtrip"
 )
 
@@ -957,6 +958,10 @@ func (call *restCall) result(response *http.Response, body []byte, err error) ([
 		err = call.readErr
 	}
 	if err != nil {
+		var refused *sendgate.Refused
+		if errors.As(err, &refused) {
+			return nil, 0, nil, refused
+		}
 		if held, ok := AsRateLimit(err); ok && held.Held {
 			noteFailure(call.caller, held)
 			return nil, 0, nil, held

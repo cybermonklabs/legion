@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/sendgate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -229,6 +230,9 @@ func (g *landingGitHub) PostCheck(ctx context.Context, _ string, post githubapp.
 	if beforePost != nil {
 		beforePost(post)
 	}
+	if err := sendgate.Check(ctx); err != nil {
+		return 0, err
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	if post.Name != "merge-bot" {
@@ -331,6 +335,9 @@ func (g *landingGitHub) posts() []string {
 
 func (g *landingGitHub) SquashMerge(ctx context.Context, _ string, number int, head, message string, workflows bool) (string, error) {
 	g.sendingMerge(number)
+	if err := sendgate.Check(ctx); err != nil {
+		return "", err
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.sent(ctx, fmt.Sprintf("merge #%d", number))
@@ -369,6 +376,9 @@ func (g *landingGitHub) SquashMerge(ctx context.Context, _ string, number int, h
 
 func (g *landingGitHub) MergeStack(ctx context.Context, _ string, top int, head, message string, workflows bool) (string, error) {
 	g.sendingMerge(top)
+	if err := sendgate.Check(ctx); err != nil {
+		return "", err
+	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.sent(ctx, fmt.Sprintf("merge-async #%d", top))

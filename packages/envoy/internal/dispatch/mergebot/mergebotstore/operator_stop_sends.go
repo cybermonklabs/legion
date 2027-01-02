@@ -6,13 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/retry"
+	"github.com/sjawhar/envoy/internal/dispatch/sendgate"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -26,7 +30,10 @@ const (
 	operatorStopListenerName = "dispatch-merge-bot-stop-sends"
 )
 
-var operatorStopSettleRetry = retry.Backoff{Base: time.Second, Cap: time.Minute}
+var (
+	operatorStopSettleRetry = retry.Backoff{Base: time.Second, Cap: time.Minute}
+	operatorStopSaveRetry   = retry.Backoff{Base: 100 * time.Millisecond, Cap: 5 * time.Second}
+)
 
 type operatorStopSends struct {
 	limit, margin time.Duration
@@ -34,15 +41,17 @@ type operatorStopSends struct {
 	recorded      func(repo string)
 	rechecked     func(pending int)
 	committed     func(repos []string)
+	saved         func(what string) error
 }
 
 func (s operatorStopSends) bound() (limit, margin time.Duration) {
 	return min(cmp.Or(s.limit, operatorStopSendLimit), operatorStopSendLimit), cmp.Or(s.margin, operatorStopSendMargin)
 }
 
-const openOperatorStopSend = `insert into merge_bot_operator_stop_sends (repo, instance)
-	select $1, nullif($2, '')::uuid
-	where $2 = '' or exists (select from server_processes p where p.instance = nullif($2, '')::uuid)
+const openOperatorStopSend = `insert into merge_bot_operator_stop_sends (id, repo, instance)
+	select $1::uuid, $2, $3::uuid
+	where exists (select from server_processes p where p.instance = $3::uuid)
+	on conflict (id) do update set repo = excluded.repo
 	returning id::text`
 
 const deleteOperatorStopSend = `with settled as (
@@ -54,19 +63,31 @@ const markOperatorStopSendUnanswered = `with settled as (
 ) select pg_notify($2, repo) from settled`
 
 // SendUnlessStopped records a send before reading the operator's stop. It calls send with a bounded
-// context only when the stop allows it, and answers the stop it read and the result of the call. It
-// records and sends nothing where the store's server process is not in the process registry.
+// context only when the stop allows it, and answers the stop it read last and the result of the
+// call. The context carries a check (sendgate) that reads the stop again right before each attempt
+// to send: a stop that stands then refuses the attempt, and SendUnlessStopped answers that stop. It
+// records and sends nothing where the store has no server process, or where the process registry does
+// not hold the store's process.
 func (s *Store) SendUnlessStopped(ctx context.Context, repo string, send func(context.Context) error) (mergebot.OperatorStop, error) {
 	limit, _ := s.sends.bound()
 	bounded, cancel := s.clock.WithTimeout(ctx, limit)
 	defer cancel()
 	instance := s.processInstance()
-	var id string
-	err := s.pool.QueryRow(bounded, openOperatorStopSend, repo, instance).Scan(&id)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return mergebot.OperatorStop{}, fmt.Errorf("record a send to %s: the server process %s is not in the process registry, so a stop could not tell whether the send returned", repo, instance)
+	if instance == "" {
+		return mergebot.OperatorStop{}, fmt.Errorf("record a send to %s: the store has no server process, so a stop could not tell whether the send returned", repo)
 	}
+	id := uuid.NewString()
+	err := s.saveAgain(bounded, "record a merge bot send", time.Time{}, func(ctx context.Context) error {
+		attempt, finish := s.clock.WithTimeout(ctx, operatorStopSendClose)
+		defer finish()
+		var recorded string
+		return s.pool.QueryRow(attempt, openOperatorStopSend, id, repo, instance).Scan(&recorded)
+	})
 	if err != nil {
+		s.settleSend(ctx, repo, id, deleteOperatorStopSend)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return mergebot.OperatorStop{}, fmt.Errorf("record a send to %s: the server process %s is not in the process registry, so a stop could not tell whether the send returned", repo, instance)
+		}
 		return mergebot.OperatorStop{}, fmt.Errorf("record a send to %s before reading its operator's stop: %w", repo, err)
 	}
 	settle := markOperatorStopSendUnanswered
@@ -87,12 +108,68 @@ func (s *Store) SendUnlessStopped(ctx context.Context, repo string, send func(co
 		settle = deleteOperatorStopSend
 		return stop, err
 	}
-	err = send(bounded)
-	if bounded.Err() == nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) &&
-		!errors.Is(err, mergebot.ErrSendUnanswered) {
+	var mu sync.Mutex
+	latest := stop
+	err = send(sendgate.With(bounded, func(ctx context.Context) error {
+		read, err := s.OperatorStop(ctx, repo)
+		if err != nil {
+			return fmt.Errorf("read the operator's stop of %s right before the send: %w", repo, err)
+		}
+		if !read.Stopped {
+			return nil
+		}
+		mu.Lock()
+		latest = read
+		mu.Unlock()
+		return fmt.Errorf("an operator stopped the merge bot's landings in %s", repo)
+	}))
+	mu.Lock()
+	stop = latest
+	mu.Unlock()
+	var refused *sendgate.Refused
+	if errors.As(err, &refused) || bounded.Err() == nil && !errors.Is(err, context.Canceled) &&
+		!errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, mergebot.ErrSendUnanswered) {
 		settle = deleteOperatorStopSend
 	}
 	return stop, err
+}
+
+// saveAgain runs save until it succeeds, answers an error that another try would answer again, ctx
+// ends, or the next try would begin at or after until where until is not zero. It waits between tries
+// on the store's clock, longer each time.
+func (s *Store) saveAgain(ctx context.Context, what string, until time.Time, save func(context.Context) error) error {
+	var wait time.Duration
+	for {
+		err := save(ctx)
+		if err == nil && s.sends.saved != nil {
+			err = s.sends.saved(what)
+		}
+		if err == nil || !failedSave(err) || ctx.Err() != nil {
+			return err
+		}
+		wait = operatorStopSaveRetry.Next(wait)
+		if !until.IsZero() && !s.clock.Now().Add(wait).Before(until) {
+			return err
+		}
+		slog.Warn("dispatch: "+what+": trying again", "wait", wait, "error", err)
+		if s.clock.Sleep(ctx, wait) != nil {
+			return err
+		}
+	}
+}
+
+func failedSave(err error) bool {
+	if errors.Is(err, pgx.ErrNoRows) {
+		return false
+	}
+	var database *pgconn.PgError
+	if errors.As(err, &database) {
+		switch database.Code[:2] {
+		case "22", "23", "42", "P0":
+			return false
+		}
+	}
+	return true
 }
 
 func (s *Store) settleSend(ctx context.Context, repo, id, settle string) {
@@ -125,7 +202,7 @@ const selectOperatorStopSends = `select
 	coalesce((select sum(discarded_sends)::bigint from merge_bot_operator_stop_fences where repo = any($1)), 0),
 	coalesce(array_agg(id::text), '{}'), coalesce(array_agg(id::text) filter (where unanswered or gone), '{}'),
 	count(*) filter (where unanswered), count(*) filter (where gone), count(*) filter (where not unanswered and not gone)
-	from (select s.id, s.unanswered, s.instance is not null and not exists (
+	from (select s.id, s.unanswered, not s.unanswered and not exists (
 		select from server_processes p where p.instance = s.instance
 	) as gone from merge_bot_operator_stop_sends s `
 
@@ -140,7 +217,7 @@ const earlierMergeBotBuilds = `select count(*) from server_processes p where not
 
 const discardOperatorStopSends = `with discarded as (
 	delete from merge_bot_operator_stop_sends s where s.id = any($1::uuid[]) and
-		(s.unanswered or (s.instance is not null and not exists (select from server_processes p where p.instance = s.instance)))
+		(s.unanswered or not exists (select from server_processes p where p.instance = s.instance))
 	returning s.repo, s.unanswered
 ), counted as (
 	select repo, count(*) filter (where unanswered) as unanswered, count(*) filter (where not unanswered) as gone
@@ -195,12 +272,14 @@ func (s *Store) confirmOperatorStops(ctx context.Context, committedAt time.Time,
 }
 
 func (s *Store) discardOperatorStopSends(ctx context.Context, repos, ids []string) error {
-	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		if err := holdOperatorStopFences(ctx, tx, repos); err != nil {
+	return s.saveAgain(ctx, "remove reported merge bot send records", time.Time{}, func(ctx context.Context) error {
+		return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			if err := holdOperatorStopFences(ctx, tx, repos); err != nil {
+				return err
+			}
+			_, err := tx.Exec(ctx, discardOperatorStopSends, ids, OperatorStopSendsChannel)
 			return err
-		}
-		_, err := tx.Exec(ctx, discardOperatorStopSends, ids, OperatorStopSendsChannel)
-		return err
+		})
 	})
 }
 

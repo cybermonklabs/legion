@@ -14,6 +14,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot/mergebotstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/processes"
+	"github.com/sjawhar/envoy/internal/dispatch/processes/processestest"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -253,7 +255,7 @@ func TestAStopTimesOutWithAPendingRecordIntact(t *testing.T) {
 	t.Parallel()
 	s, pool := openStore(t)
 	const repo = "acme/widgets"
-	if _, err := pool.Exec(t.Context(), `insert into merge_bot_operator_stop_sends (repo) values ($1)`, repo); err != nil {
+	if _, err := pool.Exec(t.Context(), `insert into merge_bot_operator_stop_sends (repo, instance) select $1, instance from server_processes`, repo); err != nil {
 		t.Fatal(err)
 	}
 	fake := clocktest.New(time.Time{})
@@ -857,35 +859,35 @@ func TestASendOfAProcessOutsideTheRegistryRecordsAndSendsNothing(t *testing.T) {
 	}
 }
 
-// TestASendRecordsTheInstanceItsProcessHoldsWhenItSends records a send before its process registers
-// and one after, from one store.
+// TestASendRecordsTheInstanceItsProcessHoldsWhenItSends sends from one store before its process
+// registers and after. Before, the store records nothing and sends nothing; after, it records the
+// send under the instance that its process holds at that send.
 //
-// Fails where the store reads its process instance once, rather than at each send.
+// Fails where the store reads its process instance once, rather than at each send, or where a store
+// with no process records a send that no stop could ever report as gone.
 func TestASendRecordsTheInstanceItsProcessHoldsWhenItSends(t *testing.T) {
 	t.Parallel()
 	s, pool := openStore(t)
 	const repo = "acme/widgets"
-	var registered string
-	if err := pool.QueryRow(t.Context(), `insert into server_processes (instance, commit, owner_lock_protocol, legion_state_intake)
-		values (gen_random_uuid(), 'sender', $1, 1) returning instance::text`, store.OwnerLockProtocol).Scan(&registered); err != nil {
-		t.Fatal(err)
-	}
+	registered := processestest.RegisterProcess(t, pool, processes.MergeBotStopProtocol)
 	var instance string
 	sender := s.WithProcessOf(nil, func() string { return instance })
 	for _, want := range []string{"", registered} {
 		instance = want
 		var recorded *string
-		if _, err := sender.SendUnlessStopped(t.Context(), repo, func(ctx context.Context) error {
+		var ran bool
+		_, err := sender.SendUnlessStopped(t.Context(), repo, func(ctx context.Context) error {
+			ran = true
 			return pool.QueryRow(ctx, `select instance::text from merge_bot_operator_stop_sends where repo = $1`, repo).Scan(&recorded)
-		}); err != nil {
-			t.Fatal(err)
+		})
+		if want == "" {
+			if err == nil || ran || sendRecords(t, pool, repo) != 0 {
+				t.Fatalf("a store with no process answered %v, ran the send: %t, and left %d records; want an error, no send and no record", err, ran, sendRecords(t, pool, repo))
+			}
+			continue
 		}
-		got := ""
-		if recorded != nil {
-			got = *recorded
-		}
-		if got != want {
-			t.Fatalf("the send recorded the instance %q, want %q", got, want)
+		if err != nil || recorded == nil || *recorded != want {
+			t.Fatalf("the send answered %v and recorded the instance %v, want %q", err, recorded, want)
 		}
 	}
 }

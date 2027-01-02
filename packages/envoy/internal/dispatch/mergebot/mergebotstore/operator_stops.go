@@ -26,6 +26,7 @@ const (
 	holdOperatorStopFence  = `select from merge_bot_operator_stop_fences where repo = $1 for update`
 	readOperatorStopFence  = `select changes from merge_bot_operator_stop_fences where repo = $1`
 	countOperatorStopFence = `update merge_bot_operator_stop_fences set changes = $2 where repo = $1`
+	dueStagingStep         = `update merge_bot_marks set claimed_at = '-infinity' where lower(repo) = $1 and kind = 'staging'`
 )
 
 // OperatorStopsChannel is notified when a transaction stops or resumes the merge bot.
@@ -84,7 +85,10 @@ func (s *Store) SetOperatorStop(ctx context.Context, repo string, by model.Actor
 // SetOperatorStops makes each change as the operator by, all in one transaction, and takes the
 // repositories' fences in the order of their names. It answers each repository's stop as the changes
 // left it, and whether each change changed it, in the order of changes: a change that asks for the
-// state that stands changes, counts and records nothing. Where a stop stands after the changes, it
+// state that stands changes, counts and records nothing. A change that resumes a repository's
+// landings makes the repository's next staging step due at once, in the same transaction, and the
+// commit wakes the merge bot. A transaction that fails is tried again, with growing waits, for up to
+// a minute; a repeat of a change that committed changes nothing. Where a stop stands after the changes, it
 // checks the sends recorded at the time of its first read after the commit and the protocol of
 // each registered server process, and it takes any removal of send records by another stop after
 // its commit as no proof. If it cannot confirm the stop, it returns an *OperatorStopsUnconfirmed with
@@ -99,80 +103,99 @@ func (s *Store) SetOperatorStops(ctx context.Context, by model.Actor, changes []
 		order[at] = at
 	}
 	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(changes[a].Repo, changes[b].Repo) })
-	stops, changed := make([]mergebot.OperatorStop, len(changes)), make([]bool, len(changes))
-	var stopped []string
-	var discarded int64
-	err = pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
-		stopped, discarded = nil, 0
-		counts := make(map[string]int64, len(changes))
-		for _, at := range order {
-			repo := changes[at].Repo
-			if _, held := counts[repo]; held {
-				continue
-			}
-			count, err := lockOperatorStopFence(ctx, tx, repo)
-			if err != nil {
-				return err
-			}
-			counts[repo] = count
-		}
-		for _, at := range order {
-			change := changes[at]
-			write := `update merge_bot_operator_stops set cleared_by = $2, cleared_at = clock_timestamp(), cleared_reason = $3, last_change = $4
-				where repo = $1 and cleared_at is null`
-			if change.Stopped {
-				write = `insert into merge_bot_operator_stops (repo, stopped_by, reason, stopped_at, last_change)
-					values ($1, $2, $3, clock_timestamp(), $4) on conflict (repo) where cleared_at is null do nothing`
-			}
-			next := counts[change.Repo] + 1
-			tag, err := tx.Exec(ctx, write, change.Repo, actor, change.Reason, next)
-			if err != nil {
-				return fmt.Errorf("change the stop of %s: %w", change.Repo, err)
-			}
-			if changed[at] = tag.RowsAffected() == 1; !changed[at] {
-				continue
-			}
-			if _, err := tx.Exec(ctx, countOperatorStopFence, change.Repo, next); err != nil {
-				return fmt.Errorf("count the change of the stop of %s: %w", change.Repo, err)
-			}
-			counts[change.Repo] = next
-		}
-		for _, at := range order {
-			stop, err := readOperatorStop(ctx, tx.QueryRow, changes[at].Repo)
-			if err != nil {
-				return fmt.Errorf("read the stop of %s as the changes left it: %w", changes[at].Repo, err)
-			}
-			stops[at] = stop
-			if stop.Stopped {
-				stopped = append(stopped, changes[at].Repo)
-			}
-		}
-		stopped = slices.Compact(stopped)
-		if len(stopped) != 0 {
-			if err := tx.QueryRow(ctx, discardedOperatorStopSends, stopped).Scan(&discarded); err != nil {
-				return fmt.Errorf("read how many send records the stop fences of %v count as removed: %w", stopped, err)
-			}
-		}
-		if slices.Contains(changed, true) {
-			if _, err := tx.Exec(ctx, `select pg_notify($1, '')`, OperatorStopsChannel); err != nil {
-				return fmt.Errorf("wake the merge bot: %w", err)
-			}
-		}
-		return nil
+	var result operatorStopsChanged
+	until := s.clock.Now().Add(operatorStopSendLimit)
+	err = s.saveAgain(ctx, "change the merge bot's operator stops", until, func(ctx context.Context) error {
+		return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+			var err error
+			result, err = changeOperatorStops(ctx, tx, actor, changes, order)
+			return err
+		})
 	})
 	if err != nil {
 		return nil, nil, err
 	}
 	committedAt := s.clock.Now()
-	if len(stopped) != 0 {
-		outcome := &OperatorStopsUnconfirmed{Stops: stops, Changed: changed, Repos: stopped}
-		s.confirmOperatorStops(ctx, committedAt, discarded, outcome)
+	if len(result.stopped) != 0 {
+		outcome := &OperatorStopsUnconfirmed{Stops: result.stops, Changed: result.changed, Repos: result.stopped}
+		s.confirmOperatorStops(ctx, committedAt, result.discarded, outcome)
 		if outcome.Pending != 0 || outcome.Unanswered != 0 || outcome.Gone != 0 || outcome.EarlierBuilds != 0 ||
 			outcome.Unread || outcome.Removed || outcome.Ended || outcome.Err != nil {
 			return nil, nil, outcome
 		}
 	}
-	return stops, changed, nil
+	return result.stops, result.changed, nil
+}
+
+type operatorStopsChanged struct {
+	stops     []mergebot.OperatorStop
+	changed   []bool
+	stopped   []string
+	discarded int64
+}
+
+func changeOperatorStops(ctx context.Context, tx pgx.Tx, actor []byte, changes []OperatorStopChange, order []int) (operatorStopsChanged, error) {
+	result := operatorStopsChanged{stops: make([]mergebot.OperatorStop, len(changes)), changed: make([]bool, len(changes))}
+	counts := make(map[string]int64, len(changes))
+	for _, at := range order {
+		repo := changes[at].Repo
+		if _, held := counts[repo]; held {
+			continue
+		}
+		count, err := lockOperatorStopFence(ctx, tx, repo)
+		if err != nil {
+			return result, err
+		}
+		counts[repo] = count
+	}
+	for _, at := range order {
+		change := changes[at]
+		write := `update merge_bot_operator_stops set cleared_by = $2, cleared_at = clock_timestamp(), cleared_reason = $3, last_change = $4
+			where repo = $1 and cleared_at is null`
+		if change.Stopped {
+			write = `insert into merge_bot_operator_stops (repo, stopped_by, reason, stopped_at, last_change)
+				values ($1, $2, $3, clock_timestamp(), $4) on conflict (repo) where cleared_at is null do nothing`
+		}
+		next := counts[change.Repo] + 1
+		tag, err := tx.Exec(ctx, write, change.Repo, actor, change.Reason, next)
+		if err != nil {
+			return result, fmt.Errorf("change the stop of %s: %w", change.Repo, err)
+		}
+		if result.changed[at] = tag.RowsAffected() == 1; !result.changed[at] {
+			continue
+		}
+		if _, err := tx.Exec(ctx, countOperatorStopFence, change.Repo, next); err != nil {
+			return result, fmt.Errorf("count the change of the stop of %s: %w", change.Repo, err)
+		}
+		counts[change.Repo] = next
+	}
+	for _, at := range order {
+		repo := changes[at].Repo
+		stop, err := readOperatorStop(ctx, tx.QueryRow, repo)
+		if err != nil {
+			return result, fmt.Errorf("read the stop of %s as the changes left it: %w", repo, err)
+		}
+		result.stops[at] = stop
+		if stop.Stopped {
+			result.stopped = append(result.stopped, repo)
+		} else if result.changed[at] {
+			if _, err := tx.Exec(ctx, dueStagingStep, repo); err != nil {
+				return result, fmt.Errorf("make the next staging step of %s due: %w", repo, err)
+			}
+		}
+	}
+	result.stopped = slices.Compact(result.stopped)
+	if len(result.stopped) != 0 {
+		if err := tx.QueryRow(ctx, discardedOperatorStopSends, result.stopped).Scan(&result.discarded); err != nil {
+			return result, fmt.Errorf("read how many send records the stop fences of %v count as removed: %w", result.stopped, err)
+		}
+	}
+	if slices.Contains(result.changed, true) {
+		if _, err := tx.Exec(ctx, `select pg_notify($1, '')`, OperatorStopsChannel); err != nil {
+			return result, fmt.Errorf("wake the merge bot: %w", err)
+		}
+	}
+	return result, nil
 }
 
 func lockOperatorStopFence(ctx context.Context, tx pgx.Tx, repo string) (int64, error) {
