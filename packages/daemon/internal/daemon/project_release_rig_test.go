@@ -588,23 +588,23 @@ func heldPodInUpdateRound(t *testing.T) (rig *idleWakeRig, held idleRigIssue, im
 	return rig, held, implementer, planner, bound
 }
 
-func (r *idleWakeRig) storedReleaseClaim(token claim.Token) (state, round, head string, marked bool) {
+func (r *idleWakeRig) storedReleaseClaim(token claim.Token) (state, round string, marked bool) {
 	r.t.Helper()
 	if err := r.pool.QueryRow(context.Background(),
-		`select state, update_round, update_head, release_stopped from claims where token = $1`,
-		string(token)).Scan(&state, &round, &head, &marked); err != nil {
+		`select state, update_round, release_stopped from claims where token = $1`,
+		string(token)).Scan(&state, &round, &marked); err != nil {
 		r.t.Fatalf("read the stored release state of %s: %v", token, err)
 	}
-	return state, round, head, marked
+	return state, round, marked
 }
 
 func (r *idleWakeRig) expireRefusedReleaseStop(bound *countedReleaseClock, started api.ProjectReleaseResponse, held idleRigIssue, implementer, planner claim.Token) (deadline time.Time) {
 	r.t.Helper()
 	idleRigEventually(r.t, "the implementer durably stopped by the release and the planner's refused stop standing only in memory", func() bool {
-		impState, impRound, impHead, impMarked := r.storedReleaseClaim(implementer)
-		planState, planRound, _, planMarked := r.storedReleaseClaim(planner)
+		impState, impRound, impMarked := r.storedReleaseClaim(implementer)
+		planState, planRound, planMarked := r.storedReleaseClaim(planner)
 		return r.api.claim(implementer).State == string(api.ClaimQueued) &&
-			impState == string(supervise.StateQueued) && impRound == "" && impHead == "" && impMarked &&
+			impState == string(supervise.StateQueued) && impRound == "" && impMarked &&
 			r.api.claim(planner).State == string(api.ClaimQueued) &&
 			planState != string(supervise.StateQueued) && planRound != "" && !planMarked
 	})
@@ -634,8 +634,8 @@ func TestProjectReleaseTakesALeftPodsClaimsOutOfTheirUpdateRound(t *testing.T) {
 	claims := rig.claimsByToken()
 	for _, token := range []claim.Token{implementer, planner} {
 		c := claims[token]
-		if c.UpdateRound != "" || c.UpdateHead != "" {
-			t.Errorf("the left pod's claim %s is stored in round %q with head %q, want in no round", token, c.UpdateRound, c.UpdateHead)
+		if c.UpdateRound != "" {
+			t.Errorf("the left pod's claim %s is stored in round %q, want in no round", token, c.UpdateRound)
 		}
 		if marked := rig.claimReleaseStopped(token); marked {
 			t.Errorf("the left pod's claim %s is stored with the release mark, want no mark", token)
@@ -658,15 +658,15 @@ func TestProjectReleaseNamesARoundItCouldNotEnd(t *testing.T) {
 		t.Fatalf("refused round-clear settlement timers: %v, want only %s", pending, want)
 	}
 	rig.requireReleaseWaitsUntil(bound, want, held.pod, api.ReleaseLeft)
-	planState, planRound, _, planMarked := rig.storedReleaseClaim(planner)
+	planState, planRound, planMarked := rig.storedReleaseClaim(planner)
 	if planRound == "" || planState == string(supervise.StateQueued) || planMarked {
 		t.Fatalf("the planner's refused round clear is stored state=%q round=%q marked=%t, want non-queued with its round retained and no release mark",
 			planState, planRound, planMarked)
 	}
-	impState, impRound, impHead, impMarked := rig.storedReleaseClaim(implementer)
+	impState, impRound, impMarked := rig.storedReleaseClaim(implementer)
 	if impState != string(supervise.StateQueued) || impRound != "" || impHead != "" || impMarked {
 		t.Fatalf("the implementer's cleared round is stored state=%q round=%q head=%q marked=%t, want queued with no round, head or release mark",
-			impState, impRound, impHead, impMarked)
+			impState, impRound, impMarked)
 	}
 	bound.Set(want)
 	release := rig.awaitReleaseFinishedFrom(want)

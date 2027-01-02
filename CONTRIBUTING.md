@@ -64,6 +64,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
   That part's check fails unless the part ran `TestTheIssueKeyCensusPartsHoldEveryRow` by that name (`REQUIRED_CASES` in `packages/envoy/internal/dispatch/api/tests/parts.bzl`), and the package's medium `issues_test`, which `Full CI` runs, keeps that test as well.
   For a change to a Bazel package in `packages/envoy/internal/dispatch/api` other than the test packages below `api/tests/`, it also selects the twelve parts of each world of the sight walk, `sight_walk_1_test` to `sight_walk_12_test` and `limited_walk_1_test` to `limited_walk_12_test` of `//packages/envoy/internal/dispatch/api/tests/sight`, which check that no route of Dispatch shows a caller what it may not see.
   A change to a guide that `is_guide` in that `ci-required.py` accepts selects `//scripts:bun_test_semantic_line_breaks_guides`.
+  A change under `packages/`, `docs/`, `deploy/`, `scripts/` or `.github/` selects `//scripts/no-sandbox-git-reads:no_sandbox_git_reads_test`, including when only a changelog entry changes.
   A change to `packages/envoy/natsgrant` selects each shard of `//packages/envoy/infra/core:core_test` and of `//packages/envoy/infra/gcp:gcp_test`.
   A change to the root Bazel package or to `bazel/tools` selects `//packages/daemon:worker_omp_pin_test`.
   A change to the sources in `packages/dispatch/web/src` or `packages/proof-editor/src`, or to a root file that `DESIGN_CONFIGS` names, selects the design check, `//scripts:check_biome_design`.

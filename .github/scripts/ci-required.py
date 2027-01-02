@@ -277,8 +277,10 @@ E2E_PROGRAM_READERS = {'scripts/e2e/lib': {'typecheck'}}
 # The same package holds the scan that reads all shell scripts of scripts/e2e together.
 E2E_SCRIPT = re.compile(r'scripts/e2e/.+\.sh')
 E2E_SCRIPT_READERS = {'scripts/e2e/lib': {'bun_test_start_settings_checkout'}}
+SANDBOX_GIT_READS = re.compile(r'(?:packages|docs|deploy|scripts|\.github)/.+')
+SANDBOX_GIT_READERS = {'scripts/no-sandbox-git-reads': {'no_sandbox_git_reads_test'}}
 PATH_READERS = {API_DOCUMENT: API_DOCUMENT_READERS, MIGRATION: MIGRATION_READERS, E2E_PROGRAM: E2E_PROGRAM_READERS,
-                E2E_SCRIPT: E2E_SCRIPT_READERS}
+                E2E_SCRIPT: E2E_SCRIPT_READERS, SANDBOX_GIT_READS: SANDBOX_GIT_READERS}
 PATH_READERS[re.compile(ENVOY + r'/.+\.go')] = MODULE_READERS
 PATH_READERS[re.compile(MIGRATION.pattern + r'\.sql')] = CHANNEL_READERS
 # What the server's operations are declared in, and the versions of the modules that render them.
@@ -305,6 +307,7 @@ RELATED_TESTS = {
     DEAD_CODE: {'deadcode_test', 'unused_test'},
     **MODULE_READERS,
     **API_DOCUMENT_READERS,
+    **SANDBOX_GIT_READERS,
     'scripts/e2e/lib': E2E_PROGRAM_READERS['scripts/e2e/lib'] | E2E_SCRIPT_READERS['scripts/e2e/lib'],
     **{plugin: SCHEMAS_AT_IMPORT | API_DOCUMENT_READERS.get(plugin, set()) for plugin in PLUGINS},
     ENVOY + '/cmd/dispatch': set().union(*(readers[ENVOY + '/cmd/dispatch'] for readers in (
@@ -583,6 +586,7 @@ def changed_inputs(base, head, *, exclude_docs=False):
     notes_changed = False
     path_patterns = set()
     for status, path in changed_file_statuses(base, head):
+        path_patterns.update(pattern for pattern in PATH_READERS if pattern.fullmatch(table_name(path)))
         entry = CHANGELOG_ENTRY.fullmatch(path)
         modes = {tree[path] for tree in (old_paths, paths) if path in tree}
         parents = [parent.as_posix() if parent.parts else '' for parent in PurePosixPath(path).parents]
@@ -598,7 +602,6 @@ def changed_inputs(base, head, *, exclude_docs=False):
         declaration = boundary or path.endswith('.bzl') or path.startswith('bazel/patches/')
         build_changed |= boundary
         notes_changed |= parents[0] == '.dispatch/architecture' and path.endswith('.md')
-        path_patterns.update(pattern for pattern in PATH_READERS if pattern.fullmatch(table_name(path)))
         if path == 'packages/contracts/BUILD.bazel' and status == 'M' and documents_rule(base) != documents_rule(head):
             path_patterns.add(API_DOCUMENT)
         if is_broker_input(path):

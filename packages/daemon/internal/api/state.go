@@ -803,7 +803,6 @@ func ClaimViewOf(c supervise.Claim) ClaimView {
 		ServingGeneration:  c.ServingGeneration,
 		PluginContract:     c.PluginContract,
 		UpdateRound:        c.UpdateRound,
-		UpdateHead:         c.UpdateHead,
 		UpdateReasons:      c.UpdateReasons,
 		ProviderErrorRun:   c.ProviderErrorRun,
 		LaunchProfile:      c.LaunchProfile,

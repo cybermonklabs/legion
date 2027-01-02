@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  A worker can acknowledge an update round without reading its branch head. The daemon accepts
+  acknowledgements from older plugins and ignores the head they include.
+time: 2027-01-02T12:45:17Z
+custom:
+  Issue: INFRA-3570

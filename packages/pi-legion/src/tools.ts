@@ -634,7 +634,6 @@ export function createLegionTool(deps: {
   readonly onWaitDeclared?: (context: SessionContext, id: string) => void;
   readonly env?: PhaseOpRuntime["env"];
   readonly handoffReport: PhaseOpRuntime["handoffReport"];
-  readonly branchHead: PhaseOpRuntime["branchHead"];
   readonly dispatch: (
     sessionID?: string,
     options?: Pick<DispatchClientOptions, "deadlineMs" | "retryNoRoute" | "signal">
@@ -650,7 +649,6 @@ export function createLegionTool(deps: {
     controllerGrant,
     onUpdateAnswered,
     handoffReport,
-    branchHead,
     dispatch,
     restartClock,
   } = deps;
@@ -949,7 +947,6 @@ export function createLegionTool(deps: {
               claim: active,
               build: BUILD,
               handoffReport,
-              branchHead,
               dispatch: () => dispatch(active.sessionID),
               restart,
               onWaitDeclared: (id) => deps.onWaitDeclared?.(context, id),

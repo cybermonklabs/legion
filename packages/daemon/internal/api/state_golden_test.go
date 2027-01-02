@@ -341,7 +341,7 @@ func TestReadyForUpdateRequestGolden(t *testing.T) {
 		Secret:     "U3VwZXJ2aXNlZEJ5TGVnaW9u",
 		Generation: 5,
 		Round:      "pod:9d3f0c7a-2b41-4a39-9f6b-6c1d0a7e5b22",
-		Head:       "9f1c0a7d4b2e6f8a3c5d1e7b9a0f2c4d6e8b1a35",
+		LegacyHead: "9f1c0a7d4b2e6f8a3c5d1e7b9a0f2c4d6e8b1a35",
 	})
 }
 

@@ -41,7 +41,7 @@ func TestAProjectReleaseCutsShortAClaimLaunchingIntoItsTask(t *testing.T) {
 			issue.name, line, before.Session)
 	}
 	idleRigEventually(t, "the finish starting the claim of "+issue.name+" again, its release mark cleared", func() bool {
-		state, _, _, marked := rig.storedReleaseClaim(token)
+		state, _, marked := rig.storedReleaseClaim(token)
 		return state != string(supervise.StateQueued) && !marked
 	})
 }

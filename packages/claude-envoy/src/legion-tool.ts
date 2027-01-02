@@ -39,7 +39,6 @@ export interface LegionToolRuntime {
   readonly claim: () => ClaimCapability | undefined
   readonly env?: PhaseOpRuntime["env"]
   readonly handoffReport: PhaseOpRuntime["handoffReport"]
-  readonly branchHead: PhaseOpRuntime["branchHead"]
   readonly dispatch?: (sessionID: string) => Promise<DispatchClient | undefined>
   readonly onWaitDeclared?: (id: string) => void | Promise<void>
   readonly tellAgent?: PhaseOpRuntime["tellAgent"]
@@ -64,7 +63,6 @@ export async function executeLegionTool(
       claim,
       build: BUILD,
       handoffReport: runtime.handoffReport,
-      branchHead: runtime.branchHead,
       ...(dispatch === undefined ? {} : { dispatch: () => dispatch(claim.sessionID) }),
       ...(runtime.onWaitDeclared === undefined ? {} : { onWaitDeclared: runtime.onWaitDeclared }),
       ...(runtime.tellAgent === undefined ? {} : { tellAgent: runtime.tellAgent }),

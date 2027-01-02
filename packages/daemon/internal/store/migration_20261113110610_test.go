@@ -53,8 +53,15 @@ func TestTheClaimsUpdateAnswerMarksAreGoneAfter20261113110610(t *testing.T) {
 	}
 	c := claims[0]
 	if c.Token != "legion-LEGION-209-implementer" || c.UpdateRound != "pod:a-pod-uid" || c.UpdateReasons != "image" ||
-		c.UpdateOpenedAt == nil || c.UpdateSignalledAt == nil || c.UpdateHead != "c0ffee" {
-		t.Fatalf("the claim after the migration = %+v, want its round, its reasons, its answer and its head as written, and an opening", c)
+		c.UpdateOpenedAt == nil || c.UpdateSignalledAt == nil {
+		t.Fatalf("the claim after the migration = %+v, want its round, its reasons, its answer, and an opening", c)
+	}
+	var head string
+	if err := store.Pool().QueryRow(ctx, `select update_head from claims where token = $1`, string(c.Token)).Scan(&head); err != nil {
+		t.Fatalf("read the legacy head after the migration: %v", err)
+	}
+	if head != "c0ffee" {
+		t.Fatalf("the head after migration = %q, want c0ffee for the previous release", head)
 	}
 }
 

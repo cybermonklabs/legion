@@ -81,7 +81,7 @@ export interface RegisterInput {
 
 export type ReadyInput = z.input<typeof LegionReadyRequest>;
 
-export type ReadyForUpdateInput = z.input<typeof LegionReadyForUpdateRequest>;
+export type ReadyForUpdateInput = Omit<z.input<typeof LegionReadyForUpdateRequest>, "head">;
 
 export interface ExitInput {
   readonly claimToken: string;

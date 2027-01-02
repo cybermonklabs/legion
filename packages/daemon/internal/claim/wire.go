@@ -58,7 +58,7 @@ type ReadyForUpdateRequest struct {
 	Secret     string `json:"secret"`
 	Generation uint64 `json:"generation"`
 	Round      string `json:"round"`
-	Head       string `json:"head,omitempty"`
+	LegacyHead string `json:"head,omitempty"`
 }
 
 type ExitRequest struct {

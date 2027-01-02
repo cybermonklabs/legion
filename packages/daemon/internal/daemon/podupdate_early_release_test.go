@@ -18,7 +18,7 @@ func TestPodUpdateEarlyReleaseAnAnsweredClaimIsHandedNoTaskUntilTheRoundEnds(t *
 	rig.tick()
 	rig.awaitRound(claim.RoleImplementer, podUpdateRound)
 	rig.awaitRound(claim.RoleTester, podUpdateRound)
-	rig.signal(claim.RoleImplementer, "a1b2c3d")
+	rig.signal(claim.RoleImplementer)
 	conn := rig.workers[claim.RoleImplementer]
 	before := len(conn.Prompts())
 
@@ -35,7 +35,7 @@ func TestPodUpdateEarlyReleaseAnAnsweredClaimIsHandedNoTaskUntilTheRoundEnds(t *
 		}
 	}
 
-	rig.signal(claim.RoleTester, "e4f5a6b")
+	rig.signal(claim.RoleTester)
 	rig.awaitReplacement(1, "once the tester answered too")
 	rig.awaitSwept(claim.RoleImplementer, "its round to end with the pod", func(c supervise.Claim) bool { return c.UpdateRound == "" })
 	rig.settle(claim.RoleImplementer)

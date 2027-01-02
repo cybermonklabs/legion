@@ -1,0 +1,32 @@
+load("//bazel:tree_files.bzl", "tree_files")
+load("//bazel/go:defs.bzl", "all_files")
+load("//bazel/tools:defs.bzl", "tool_harness_test")
+
+tree_files(
+    name = "scan_inputs",
+    srcs = ["//:tree"],
+    directories = [
+        ".github",
+        "deploy",
+        "docs",
+        "packages",
+        "scripts",
+    ],
+)
+
+tool_harness_test(
+    name = "no_sandbox_git_reads_test",
+    size = "small",
+    timeout = "short",
+    src = "check.test.sh",
+    data = [
+        "allow.txt",
+        "check.sh",
+        ":scan_inputs",
+    ],
+    env = {"LEGION_HARNESS_READONLY_RUNFILES": "yes"},
+    tags = ["block-network"],
+    tools = ["python"],
+)
+
+all_files(include_sleep_rule = False)

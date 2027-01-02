@@ -3915,9 +3915,10 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
       expect(hasUpdateAnswered("ses_stall")).toBe(false);
       const before = worker.requests.length;
+      const round = "pod:9d3f0c7a-2b41-4a39-9f6b-6c1d0a7e5b22";
       const result = await worker.legionTool.execute(
         "call-update",
-        { op: "ready_for_update", round: "pod:9d3f0c7a-2b41-4a39-9f6b-6c1d0a7e5b22" },
+        { op: "ready_for_update", round },
         undefined,
         undefined,
         worker.context
@@ -3925,9 +3926,17 @@ describe.skipIf(skip)("Legion OMP extension", () => {
 
       expect(result).toEqual({ content: [{ type: "text", text: "{}" }], details: {} });
       expect(hasUpdateAnswered("ses_stall")).toBe(true);
-      expect(daemonRequests(worker.requests.slice(before)).map((call) => call.path)).toEqual([
-        "/legion/v1/issues/REPO-43/record",
-        "/legion/v1/claims/ready-for-update",
+      expect(daemonRequests(worker.requests.slice(before))).toEqual([
+        {
+          path: "/legion/v1/claims/ready-for-update",
+          body: {
+            claimToken: worker.claimToken,
+            sessionId: "ses_stall",
+            secret: worker.registration.secret,
+            generation: worker.registration.generation,
+            round,
+          },
+        },
       ]);
       expect(recorded(worker).at(-1)).toEqual({ state: "waiting", count: 0, reported: false });
 

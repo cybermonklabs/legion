@@ -398,7 +398,6 @@ const tool = createLegionTool({
   controllerGrant: unused,
   onUpdateAnswered: unused,
   handoffReport: unused,
-  branchHead: unused,
 });
 const context: SessionContext = {
   cwd: process.cwd(),

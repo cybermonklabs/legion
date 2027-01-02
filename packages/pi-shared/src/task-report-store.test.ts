@@ -124,7 +124,6 @@ function reporting(session: string, hold = 30_000, publishWait?: TaskReportWaitP
     build: { name: "@sjawhar/pi-legion", version: "1.0.0", pluginContract: 60 },
     env,
     handoffReport: async (_issue, _role, report) => ({ commit, report: report ?? "" }),
-    branchHead: async () => "",
     dispatch,
     tellAgent,
     publishWait,

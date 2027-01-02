@@ -292,8 +292,8 @@ func watchPodRoundAsks(h *harness) *podRoundAsks {
 		h.m.mu.Unlock()
 		if !asks.landed() {
 			stored := h.store.load(h.token)
-			h.t.Errorf("the wake came before the machine held what the walk reads: published round %q, published wait %+v, claim writes %d, stored round %q, stored answer %q",
-				h.m.View().Claim.UpdateRound, h.m.View().AwaitsPod, len(h.store.history()), stored.UpdateRound, stored.UpdateHead)
+			h.t.Errorf("the wake came before the machine held what the walk reads: published round %q, published wait %+v, claim writes %d, stored round %q, stored answer %v",
+				h.m.View().Claim.UpdateRound, h.m.View().AwaitsPod, len(h.store.history()), stored.UpdateRound, stored.UpdateSignalledAt)
 		}
 		if first && asks.then != nil {
 			asks.then()
@@ -426,7 +426,7 @@ func TestARoundOpenedOnAClaimAndItsWorkersAnswerEachAskForTheRound(t *testing.T)
 	h.openUpdate(testRound, testReasons)
 	asks.want(t, 1, 0, "at an opening of the round the claim is in,")
 
-	h.signalUpdate("c0ffee")
+	h.signalUpdate()
 
 	asks.want(t, 2, 0, "at the worker's answer,")
 }

@@ -622,7 +622,6 @@ export interface PhaseOpRuntime {
   readonly build: PluginBuild;
   readonly env?: NodeJS.ProcessEnv;
   readonly handoffReport: HandoffReporter;
-  readonly branchHead: (step: StepCopy) => Promise<string>;
   readonly onWaitDeclared?: (id: string) => void | Promise<void>;
   readonly restart?: DaemonRestartRetry;
   readonly dispatch?: () => Promise<DispatchClient | undefined>;
@@ -853,34 +852,15 @@ export async function executePhaseOp(
       });
       return {};
     }
-    case "ready_for_update": {
-      let head = "";
-      let failure: string | undefined;
-      try {
-        const record = await recordFrom(daemon, claim, claim.issue);
-        head = await runtime.branchHead(claimStep(runtime, record));
-      } catch (error) {
-        failure = error instanceof Error ? error.message : String(error);
-      }
+    case "ready_for_update":
       await daemon.readyForUpdate({
         claimToken: claim.claimToken,
         sessionId: claim.sessionID,
         secret: claim.secret,
         generation: claim.generation,
         round: args.round,
-        ...(head === "" ? {} : { head }),
       });
-      return failure === undefined
-        ? {}
-        : {
-            note:
-              "The daemon has your ready_for_update signal. The signal reports no branch head, " +
-              "because the branch-head lookup (the issue's record, your step's working copy and " +
-              "branch, then jj) failed. The daemon checks no head, so your signal " +
-              "counts without one. Repair what the lookup's message names before your next jj " +
-              `command. The lookup said: ${failure}`,
-          };
-    }
+      return {};
     case "report_defect":
       return daemon.reportDefect({
         grantId: await mintClaimGrant(daemon, claim),

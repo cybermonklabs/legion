@@ -1,0 +1,5 @@
+kind: Changed
+body: The `legion` tool in Claude Code and Codex sends `ready_for_update` with the claim and round. It skips the issue record and Jujutsu branch lookup and omits the branch head.
+time: 2027-01-02T12:47:08.354894645Z
+custom:
+    Issue: INFRA-9487

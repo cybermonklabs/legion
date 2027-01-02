@@ -130,6 +130,21 @@ _POD_UPDATE_ORDERS = [
     "TestPodUpdateEndsTheRoundForEachPodAndMemberOrder",
 ]
 
+_POD_ROUND_READS = [
+    "TestABacklogStopEndsAnAgentAtOnceWhileTheRoundsHoldsKeepItsPod",
+    "TestADueUpdateEvictsAPublishedADirtyAndAnUnpushedPodAlikeAndReadsNone",
+    "TestALeftChildCloseWithLiveRolesQueuesItsStopsWithNoRead",
+    "TestALeftChildCloseWithNoRoleQueuesItsSuspensionWithNoRead",
+    "TestALeftPodWhoseSandboxIsGoneIsPassedOverWithNoReadBesideAQueuedStop",
+    "TestARefusedEvictionKeepsTheRoundAndEachRetryNamesTheOriginalPod",
+    "TestAnIssueCompletionCleansUpItsDirtyPodWithoutReadingItsWorkspace",
+    "TestAnUpdateRoundOverASpawnOfAnotherProjectsIssueAsksItNothing",
+    "TestAnUpdateRoundReadsNoSandboxBeforeItsReplacement",
+    "TestPodUpdateALaterSweepThatReadsOtherDriftKeepsTheRoundsTerms",
+    "TestPodUpdateAsksNoRoleOverTenSweeps",
+    "TestPodUpdateWithNoOutboxStillRunsTheRound",
+]
+
 _DELIVERED_END_TIMEOUT = [
     "TestDeliveredEndRecoveryCountsAnotherIssueWhenTheFirstTimesOut",
 ]
@@ -184,6 +199,7 @@ PART_TESTS = (
     + _TASK_AGENTS
     + _ADMISSION_GRANT
     + _POD_UPDATE_ORDERS
+    + _POD_ROUND_READS
     + _DELIVERED_END_TIMEOUT
     + _MARK_LAUNCH
     + sorted(_ATTESTATION.values())
@@ -603,6 +619,23 @@ def daemon_test_parts(daemon_test_env):
         args = [
             "-test.run",
             anchored(_POD_UPDATE_ORDERS),
+        ],
+        deadline = 60,
+        images = [],
+        services = ["postgres"],
+        shared = True,
+        tags = ["x86_64"],
+        tools = ["jj"],
+    )
+
+    go_test_part(
+        name = "daemon_pod_round_reads_test",
+        size = "small",
+        timeout = "short",
+        of = "daemon_test",
+        args = [
+            "-test.run",
+            anchored(_POD_ROUND_READS),
         ],
         deadline = 60,
         images = [],
