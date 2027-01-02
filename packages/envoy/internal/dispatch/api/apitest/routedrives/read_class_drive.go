@@ -170,7 +170,7 @@ var ReadRowDrives = map[string]apitest.RowDrive{
 	"GET /api/v1/projects/{key}/artifacts/{slug}/blocks": {Target: "/api/v1/projects/$project/artifacts/$guideSlug/blocks",
 		Statement: apitest.StatementOf(`\bselect\s+anchor_block_id,\s*count\(\*\)`)},
 	"GET /api/v1/me/state":                 {Target: "/api/v1/me/state", Statement: apitest.StatementOf(`\bfrom\s+user_issue_state\s+where\s+login\b`)},
-	"GET /api/v1/me/agents/state":          {Target: "/api/v1/me/agents/state", Statement: apitest.StatementOf(`\bwritten_to\s+as\s+materialized\s*\(\s*select\s+unnest\(agents\)\s+as\s+session_id\s+from\s+step\b`)},
+	"GET /api/v1/me/agents/state":          {Target: "/api/v1/me/agents/state", Statement: apitest.StatementOf(`\bwith\s+direct_roots\s+as\s*\(\s*select\s+id\s+as\s+root_id,\s*direct_session_id\s+as\s+session_id\b`)},
 	"GET /api/v1/me/documents/{id}/read":   {Target: "/api/v1/me/documents/$notes/read", Statement: apitest.StatementOf(`\bfrom\s+user_document_reads\b`)},
 	"GET /api/v1/events/log":               {Target: "/api/v1/events/log?after=0", Statement: apitest.StatementOf(`\bselect\s+e\.id,\s*e\.issue_key,\s*e\.artifact_id::text\b`)},
 	"GET /api/v1/credential-requests":      {Target: "/api/v1/credential-requests?approver=me", FromMemory: apitest.NoBroker},

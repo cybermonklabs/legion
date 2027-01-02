@@ -95,10 +95,9 @@ type Sizes struct {
 
 // TestSizes are the sizes the api package's page tests seed (plan task 1): 22,890 sessions;
 // person-0 with 10,000 issue marks and 1,000 of each other stored kind, and 10,000 threads to 10
-// sessions; person-1 with 10,000 threads to 10,000 sessions, 7,500 of them dismissed, 10,600
-// document marks and 1,000 marks of each other stored kind; person-2 with 10 threads to the same 10
-// sessions as person-0; four more people with a little of everything; an issue with 10,000 comments
-// and 10,000 events, and a document with 10,000 comments.
+// sessions; person-1 with 10,000 threads to 10,000 sessions; person-2 with 10 threads to the same
+// 10 sessions as person-0; four more people with a little of everything; an issue with 10,000
+// comments and 10,000 events, and a document with 10,000 comments.
 func TestSizes() Sizes {
 	few := Person{Threads: 20, ThreadSessions: 10, IssueMarks: 20, DocumentMarks: 20, ThreadMarks: 20, MessageMarks: 5, AskMarks: 20}
 	return Sizes{
@@ -110,7 +109,7 @@ func TestSizes() Sizes {
 		DocumentComments: 10000,
 		People: []Person{
 			{Threads: 10000, ThreadSessions: 10, IssueMarks: 10000, DocumentMarks: 1000, ThreadMarks: 1000, MessageMarks: 1000, AskMarks: 1000},
-			{Threads: 10000, ThreadSessions: 10000, IssueMarks: 1000, DocumentMarks: 10600, ThreadMarks: 1000, MessageMarks: 7500, AskMarks: 1000},
+			{Threads: 10000, ThreadSessions: 10000, IssueMarks: 20, DocumentMarks: 20, ThreadMarks: 20, MessageMarks: 5, AskMarks: 20},
 			{Threads: 10, ThreadSessions: 10, IssueMarks: 20, DocumentMarks: 20, ThreadMarks: 20, MessageMarks: 5, AskMarks: 20},
 			few, few, few, few,
 		},

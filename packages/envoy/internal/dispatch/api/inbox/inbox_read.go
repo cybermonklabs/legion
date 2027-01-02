@@ -67,14 +67,14 @@ var inboxReadReplyThreads = inboxReplyMatchQuery(inboxsql.MyRepliesUnread, "repl
 
 const agentVisibility = `(select arg from agent_visibility)`
 
-func agentVisibilityOf(credential string) string {
-	return `,
-	agent_visibility as materialized (select ` + access.ResolveArgumentSQL(credential) + ` as arg)`
+func withAgentVisibility(credential string) string {
+	return `
+	with agent_visibility as materialized (select ` + access.ResolveArgumentSQL(credential) + ` as arg)`
 }
 
 func inboxAgentRootsQuery(roots, replies, match string) string {
-	return roots + agentVisibilityOf("$5") + `,
-	matched as materialized (
+	return withAgentVisibility("$5") + `,
+	matched as materialized (` + roots + `
 		select r.root_id, agent.session_id, ` + replies + ` as replies, ` + inboxAgentNewestReply + ` as newest` +
 		inboxsql.MyAgentRootsWithFacts(agentVisibility) + `
 		where ` + match + `
@@ -99,7 +99,7 @@ const (
 )
 
 var inboxReadAgentThreads = inboxSeenAgentRootsQuery(
-	inboxsql.MyAgentUnreadRoots(""), inboxAgentUnreadReplies, inboxAgentRepliedThrough)
+	inboxsql.MyAgentUnreadRoots(agentVisibility), inboxAgentUnreadReplies, inboxAgentRepliedThrough)
 
 func lockInboxThreads(ctx context.Context, tx pgx.Tx, login string, read inboxReadThreads) error {
 	return marks.LockThreads(ctx, tx, login, read.found())
@@ -151,6 +151,8 @@ type inboxReadThreads struct {
 	replyVersions map[string]int64
 	rootVersions  map[string]string
 	drawnUnread   []string
+
+	uncoveredRoots, uncoveredAnswers []string
 }
 
 func newInboxReadThreads() inboxReadThreads {
@@ -294,8 +296,8 @@ func (s *Server) markInboxReadUnder(
 // user_threads_comment (0095) on a comment, and on an Agent thread's reply it is the only one of
 // the two that does anything at all: that other trigger records no row for a comment with no
 // issue and no document, and an Agent thread's posts carry neither. So a session's reply takes the
-// thread's root - the row the clear trigger locks before its delete - before any row of this
-// caller's it reaches. A dismiss that took the caller's rows first and the root second would be
+// thread's root - the row the clear trigger locks before it writes or deletes a mark - before any row of
+// this caller's it reaches. A dismiss that took the caller's rows first and the root second would be
 // the opposite order, and the two would meet each holding what the other waits for.
 //
 // PUT /api/v1/me/threads/{id}/read takes steps 1, 2 and 4 for its one thread, step 1 exclusively
@@ -550,7 +552,7 @@ func readInboxReadThreads(
 		}
 	}
 	if scope.wantsAgentThreads() {
-		args := append(unreadDirectRepliesArgs(actor.ID), mark, scope.credential)
+		args := append(core.UnreadDirectRepliesArgs(actor.ID, nil), mark, scope.credential)
 		if err := readInboxAgentRows(ctx, tx, &read, agentThreads, args); err != nil {
 			return read, err
 		}

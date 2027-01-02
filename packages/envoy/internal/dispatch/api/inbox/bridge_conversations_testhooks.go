@@ -44,13 +44,13 @@ func NewMyRepliesCursorForTest(f MyRepliesCursorFieldsForTest) *myRepliesCursor 
 
 var ScanMyReplyAnswerForTest = scanMyReplyAnswer
 
-var ScanMyReplyRowForTest = scanMyReplyRow
+var SeenMessageMarksQueryForTest = storedMarksOf["message"].held
 
-var UnreadDirectRepliesArgsForTest = unreadDirectRepliesArgs
+var ScanMyReplyRowForTest = scanMyReplyRow
 
 var WithAfterForTest = withAfter
 
 // What the tests of conversations alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
 
-var UserAgentStatesQueryForTest = everyAgentState
+var UserAgentStatesQueryForTest = everyUserAgentStates

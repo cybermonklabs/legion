@@ -132,7 +132,7 @@ func myRepliesDismissedForward(below bool) string {
 }
 
 func myAgentDismissedForwardQuery(before *myRepliesCursor) string {
-	return myAgentDismissedForward(myAgentDismissedRootsHead, before, "")
+	return myAgentDismissedForward(myAgentDismissedRootsHead(inboxsql.EveryRow), before, inboxsql.EveryRow)
 }
 
 func myAgentDismissedForward(head string, before *myRepliesCursor, viewer string) string {
@@ -150,9 +150,9 @@ var myDismissedReachesQuery = `
 		  and (u.dismissed_at, u.thread_id) >= ($2::text::timestamptz, $3::uuid)
 		  and ` + inboxsql.ThreadVisible("u.project_key", "$4") + `
 	) or exists (
-		select 1 from user_agent_comment_thread_dismissed d
-		where d.login = $1 and (d.dismissed_at, d.comment_id) >= ($2::text::timestamptz, $3::uuid)
-		  and case when ` + access.EveryRowSeen("$4") + ` then true else ` + myAgentRootListed("d.comment_id", "$4") + ` end
+		select 1 from ` + inboxsql.AgentDismissals("$4") + ` d
+		where (d.dismissed_at, d.comment_id) >= ($2::text::timestamptz, $3::uuid)
+		  and ` + myAgentRootListed("d.comment_id", "$4") + `
 	)`
 
 func parseThreadOwner(rawIssue, rawArtifact string) (issue string, artifact *string, err error) {
@@ -464,7 +464,7 @@ func (s *Server) readMyReplies(r *http.Request, caller model.Actor, read myRepli
 		restorePlans()
 	}
 	if wantAgent {
-		args := withAfter(myRepliesPageArgs(unreadDirectRepliesArgs(caller.ID), reach, from), after)
+		args := withAfter(myRepliesPageArgs(core.UnreadDirectRepliesArgs(caller.ID, nil), reach, from), after)
 		var pageQuery string
 		switch {
 		case core.ViewerHidesRows(ctx):
@@ -628,10 +628,6 @@ func myRepliesQueries(state string, from *myRepliesCursor) (count, page string) 
 	default:
 		return myRepliesCountQuery, myRepliesPageQuery
 	}
-}
-
-func unreadDirectRepliesArgs(actorID string) []any {
-	return []any{model.CanonicalLogin(actorID), actorID, nil}
 }
 
 func myRepliesPageArgs(countArgs []any, reach *int, from *myRepliesCursor) []any {

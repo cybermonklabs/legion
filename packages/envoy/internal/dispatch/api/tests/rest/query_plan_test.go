@@ -20,7 +20,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
-	apiMoveInbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -147,23 +146,32 @@ func TestRecursiveThreadWalksSeekEachParent(t *testing.T) {
 	}
 }
 
-// TestTheCountOfUnreadRepliesAsksItsRulesOfTheUnreadOnesAlone: the rules are asked of the conversations that hold an unread reply,
-// and never beside the read that finds those replies.
+// TestTheCountOfUnreadRepliesAsksItsRulesOfTheUnreadOnesAlone: a rule beside the test of a person's marks has Postgres expect one
+// reply there, and compare each reply with every mark.
 func TestTheCountOfUnreadRepliesAsksItsRulesOfTheUnreadOnesAlone(t *testing.T) {
 	t.Parallel()
 	_, database := testserver.NewTestHandlerWithStore(t)
-	nodes := explaintest.Nodes(t, apitest.PlanWithoutSeqScans(t, database, apiMoveInbox.MarkedAgentStatesForTest,
-		"alice", "alice", nil, nil, 0, access.VisibilityArgument(model.Viewer{Sees: []string{"SEEN"}})))
-	for relation, asks := range map[string]bool{"unread_without_mark": false, "counted_without_mark": true, "unread_after_mark": false, "counted_after_mark": true} {
-		at := slices.IndexFunc(nodes, func(node explaintest.Node) bool { return node.SubplanName == "CTE "+relation })
-		if at < 0 {
-			t.Errorf("the plan holds no relation %s: %v", relation, nodes)
-			continue
+	args := append(core.UnreadDirectRepliesArgsForTest("alice", nil), access.VisibilityArgument(model.Viewer{Sees: []string{"SEEN"}}))
+	nodes := explaintest.Nodes(t, apitest.PlanWithoutSeqScans(t, database,
+		"with recursive"+core.UnreadDirectRepliesCTEOfForTest("$4")+" select count(*) from unread_direct_replies", args...))
+	readsParties := func(node explaintest.Node) bool {
+		return node.Relation == "comments" && strings.HasPrefix(node.Alias, "direct_post")
+	}
+	marks, rules := -1, 0
+	for at, node := range nodes {
+		if node.SubplanName == "CTE every_unread_direct_reply" {
+			marks = at
 		}
-		if asked := slices.ContainsFunc(explaintest.Subtree(nodes, at), func(at int) bool {
-			return nodes[at].Relation == "comments" && strings.HasPrefix(nodes[at].Alias, "direct_post")
-		}); asked != asks {
-			t.Errorf("%s reads the parties of a reply %t, want %t: %v", relation, asked, asks, nodes)
+		if readsParties(node) {
+			rules++
+		}
+	}
+	if marks < 0 || rules == 0 {
+		t.Fatalf("the plan holds no node of the unread replies or reads no party of one: %v", nodes)
+	}
+	for _, at := range explaintest.Subtree(nodes, marks) {
+		if readsParties(nodes[at]) {
+			t.Errorf("the plan asks who may read a reply beside its mark: %v", nodes)
 		}
 	}
 }

@@ -19,7 +19,7 @@ func TestTheSideTablesOfOneCommentAndOfThousandsAnswerWhatEachCommentHolds(t *te
 	database := storetest.Open(t)
 	const many = 4000
 	id := func(n int) string { return fmt.Sprintf("00000000-0000-4000-8000-%012d", n) }
-	storetest.SeedWithoutTriggers(t, database,
+	seedComments(t, database,
 		`insert into projects (key, name, default_assignee) values ('SIDES', 'SIDES', 'alice')`,
 		`insert into issues (key, project_key, number, title, created_by, rank) values ('SIDES-1', 'SIDES', 1, 'Long thread', '{"kind":"user","id":"alice"}', 'U')`,
 		`insert into artifacts (id, issue_key, project_key, slug, name, kind, created_by)

@@ -3,7 +3,7 @@ load("//bazel/go:defs.bzl", "go_library")
 go_library(
     name = "inbox",
     srcs = [
-        "agent_states.go",
+        "agent_states_seen.go",
         "ask_as_of.go",
         "bridge_access_testhooks.go",
         "bridge_conversations_testhooks.go",

@@ -71,7 +71,6 @@ go_library(
         "runs.go",
         "script.go",
         "second.go",
-        "seed.go",
         "sent.go",
         "server_template.go",
         "set_viewer_nohooks.go",

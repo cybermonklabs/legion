@@ -7,7 +7,6 @@ import (
 	"net/http"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
@@ -79,24 +78,42 @@ func (s *Server) RequireMessageV2(w http.ResponseWriter, r *http.Request, id str
 }
 
 func (s *Server) CommentPageV2(ctx context.Context, who, scopeFor model.Actor, owner core.Owner, artifactFilter string, query core.PageQuery) (core.Page[model.Comment], error) {
-	listed, args, err := commentListOf(owner, artifactFilter)
+	column, value, err := commentOwnerColumn(owner)
 	if err != nil {
 		return core.Page[model.Comment]{}, err
 	}
-	rows, err := s.Deps.Store.Pool.Query(ctx, fmt.Sprintf(`
-		select total, `+inboxsql.CommentColumns+`
+	listed, args := column+" = $3", []any{query.Limit, query.Offset, value}
+	if artifactFilter != "" {
+		listed, args = listed+" and anchor->>'artifact_id' = $4", append(args, artifactFilter)
+	}
+	rows, err := s.Deps.Store.Pool.Query(ctx, `
+		select `+inboxsql.CommentColumns+`, total
 		from (select count(*) as total from comments where `+listed+`) counted
 		left join (
 			select `+inboxsql.CommentThreadColumns+`
 			from comments c
-			where c.id = any(array(select id from comments where `+listed+` `+commentListOrderSQL+` limit $%d offset $%d))
+			where c.id = any(array(select id from comments where `+listed+` order by created_at, id limit $1 offset $2))
 		) page on true
-		order by page.created_at, page.id`, len(args)+1, len(args)+2), append(args, query.Limit, query.Offset)...)
+		order by page.created_at, page.id`, args...)
 	if err != nil {
 		return core.Page[model.Comment]{}, fmt.Errorf("read a page of comments: %w", err)
 	}
-	comments, total, err := core.CollectPage(rows, func(row pgx.CollectableRow) (model.Comment, error) { return ScanComment(row) })
-	if err != nil {
+	defer rows.Close()
+	total, comments := 0, make([]model.Comment, 0, query.Limit)
+	for rows.Next() {
+		if values := rows.RawValues(); values[0] == nil {
+			if err := rows.Scan(append(make([]any, len(values)-1), &total)...); err != nil {
+				return core.Page[model.Comment]{}, fmt.Errorf("read the count of comments: %w", err)
+			}
+			continue
+		}
+		comment, err := ScanComment(rows, &total)
+		if err != nil {
+			return core.Page[model.Comment]{}, fmt.Errorf("read a page of comments: %w", err)
+		}
+		comments = append(comments, comment)
+	}
+	if err := rows.Err(); err != nil {
 		return core.Page[model.Comment]{}, fmt.Errorf("read a page of comments: %w", err)
 	}
 	if comments, err = s.HydrateCommentReads(ctx, s.Deps.Store.Pool, who, scopeFor, comments); err != nil {
