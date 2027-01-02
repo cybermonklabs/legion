@@ -51,6 +51,7 @@ var (
 	importedHead       = strings.Repeat("e2", 20)
 	openRepoOwnHead    = strings.Repeat("f1", 20)
 	openRepoHiddenHead = strings.Repeat("f2", 20)
+	openRepoMerge      = strings.Repeat("f3", 20)
 
 	storedHeadsTables = []string{
 		"branch_commits", "commit_holds", "commit_pull_reads", "merge_bot_pull_request_claims", "pull_request_former_heads", "pull_request_heads", "pull_request_link_reads",
@@ -102,15 +103,23 @@ func newStoredHeadsRig(t *testing.T, at time.Time) *storedHeadsRig {
 		head.PullRepositoryID, head.PullRequestID = testRepositoryID(openHeadRepo), testPullRequestID(openHeadRepo, number)
 		return head
 	}
+	mergedInOpenRepo := inOpenRepo(openRepoHiddenPull, openRepoHiddenHead, hiddenHeadIssue)
+	mergedInOpenRepo.State, mergedInOpenRepo.MergeCommitSHA, mergedInOpenRepo.MergedAt = "merged", openRepoMerge, &at
 	for _, head := range []PullRequestHead{
 		rig.head(storedOwnPull, storedOwnHead, rig.own), rig.head(storedHiddenPull, storedHiddenHead, hiddenHeadIssue), mergedOwn, mergedHidden,
-		inOpenRepo(openRepoOwnPull, openRepoOwnHead, rig.own), inOpenRepo(openRepoHiddenPull, openRepoHiddenHead, hiddenHeadIssue),
+		inOpenRepo(openRepoOwnPull, openRepoOwnHead, rig.own), mergedInOpenRepo,
 	} {
 		if err := UpsertPullRequestHead(ctx, pool, rig.broker, head); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if _, err := pool.Exec(ctx, `insert into pull_request_former_heads (repo, number, head_sha) values ($1, $2, $3)`, deliveryRepo, storedOwnPull, formerOwnHead); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into commit_holds (repo, commit_sha, merge_sha, holds, checked_at) values ($1, $2, $3, true, now())`, deliveryRepo, hiddenMerge, ownMerge); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'github')`, rig.own, mergedInOpenRepo.URL); err != nil {
 		t.Fatal(err)
 	}
 
@@ -190,11 +199,12 @@ func storedHeadsSteps() []storedHeadsStep {
 		{name: "the merge of an issue", run: func(ctx context.Context, rig *storedHeadsRig, pool *store.Pool) (any, error) {
 			return rig.attributor.MergeOfIssue(ctx, pool, rig.own, walk, none)
 		}},
-		{name: "the merge of an issue in a repository", run: func(ctx context.Context, rig *storedHeadsRig, pool *store.Pool) (any, error) {
-			return rig.attributor.MergeIn(ctx, pool, rig.own, deliveryRepo, walk, none)
+		{name: "the merge that an issue links in another repository", run: func(ctx context.Context, rig *storedHeadsRig, pool *store.Pool) (any, error) {
+			linked := store.RepositoryWalk{Source: openHeadRepo, Expected: testRepositoryID(openHeadRepo)}
+			return rig.attributor.MergeIn(ctx, pool, rig.own, openHeadRepo, linked, none)
 		}},
 		{name: "the landing on a branch", run: func(ctx context.Context, _ *storedHeadsRig, pool *store.Pool) (any, error) {
-			return LandingOf(ctx, pool, walk, "topic", none)
+			return LandingOf(ctx, pool, walk, "legion/work", none)
 		}},
 		{name: "a merged pull request by its number", run: func(ctx context.Context, _ *storedHeadsRig, pool *store.Pool) (any, error) {
 			merged, found, err := MergedPullRequestOf(ctx, pool, deliveryRepo, mergedHiddenPull, walk, none)
@@ -345,6 +355,9 @@ func runStoredHeadsSteps(t *testing.T, ctx context.Context, rig *storedHeadsRig,
 		written, err := json.Marshal(answer)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if answer != nil && (string(written) == "null" || string(written) == "[]") {
+			t.Errorf("%s answers %s, so the test proves nothing about it", step.name, written)
 		}
 		if names := strings.Contains(string(written), hiddenHeadIssue); names != step.namesHidden {
 			t.Errorf("%s names the hidden issue: %v, want %v, in %s", step.name, names, step.namesHidden, written)
