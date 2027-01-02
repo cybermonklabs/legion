@@ -1451,7 +1451,7 @@ func TestProducerFreePullChecksRequireRenewedAssignment(t *testing.T) {
 			t.Run("old_result_does_not_count_at_latest_head", func(t *testing.T) {
 				got := apitest.CheckOf(t, apitest.ReadResults(t, rig.Handler, rig.Issue.Key), proof)
 				if got.PassStands.Answer != model.PassStandsNo || len(got.Results) != 1 || got.Results[0].ID != firstResult {
-					t.Errorf("after the push the old result is %+v with %d result rows, want no pass and the original row", *got.PassStands, len(got.Results))
+					t.Errorf("after the push the old result is %+v with %d result rows, want no pass and the original row", got.PassStands, len(got.Results))
 				}
 			})
 			assertGate("after the ordinary push", first, false)
