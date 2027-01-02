@@ -458,7 +458,7 @@ test("Retry of missing turns that Dispatch then refuses goes, and the focus stay
     const retry = gap.getByRole("button", { exact: true, name: "Retry missing turns" });
     await expect(retry).toBeEnabled();
 
-    await page.route(`**/api/v1/agents/${id}/stream/history?**`, (route) =>
+    await page.route(`**/api/v2/agents/${id}/stream/history?**`, (route) =>
       route.fulfill({ json: { code: "FORBIDDEN", error: "no" }, status: 403 })
     );
     await retry.focus();
