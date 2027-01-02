@@ -1,0 +1,13 @@
+Fault: the daemon process injects a pull request write on the remote route with its own identity (the implement App token) while it serves a review assignment; the route refuses it with 404.
+Expect: the daemon sent the GitHub writes \["daemon: POST /repos/[^ ]+/pulls \(.*want none
+diff --git a/packages/daemon/internal/api/review_assignment.go b/packages/daemon/internal/api/review_assignment.go
+index bdae589e3f36..664c7960d34f 100644
+--- a/packages/daemon/internal/api/review_assignment.go
++++ b/packages/daemon/internal/api/review_assignment.go
+@@ -186,2 +186,6 @@ func (s *server) pullRequestAt(w http.ResponseWriter, r *http.Request, repositor
+ 	}
++	if daemon, err := s.tokens.Token(ctx, appauth.Implement, serving.Owner()); err == nil {
++		_ = githubrest.Client{Token: daemon.Token, API: githubrest.RepositoryAPI(s.githubAPI, serving)}.Post(ctx, "/pulls",
++			map[string]string{"head": head, "base": "main", "title": "A pull request the daemon writes"}, nil)
++	}
+ 	return true
