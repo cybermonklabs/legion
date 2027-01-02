@@ -222,9 +222,6 @@ func (r *Reconcile) pruneDeliveries(ctx context.Context, now time.Time) {
 	if _, err := PruneAppliedDeliveries(ctx, r.pool, now.Add(-AppliedDeliveriesKept)); err != nil {
 		slog.Error("dispatch delivery: prune the applied deliveries", "error", err)
 	}
-	if _, err := duty.ExecFenced(ctx, r.pool, `delete from delivery_owed_envelopes where kind = 'workflow'`); err != nil {
-		r.logger().Error("dispatch delivery: clear the owed workflow runs", "error", err)
-	}
 	if err := r.expireOwedDeliveries(ctx, now.Add(-owedEnvelopeLifetime)); err != nil {
 		r.logger().Error("dispatch delivery: expire owed deliveries", "error", err)
 	}

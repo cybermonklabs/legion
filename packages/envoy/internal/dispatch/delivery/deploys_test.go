@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"reflect"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -23,45 +25,51 @@ func storeRunDeploy(t *testing.T, ctx context.Context, pool *store.Pool, runID i
 	}
 }
 
-func TestAWorkflowRunKeepsItsKnownOrUnknownAttempt(t *testing.T) {
+var knownAndUnknownAttempts = map[string]struct {
+	field string
+	want  *int
+}{
+	"an unknown attempt": {"", nil},
+	"the second attempt": {`,"run_attempt":2`, new(2)},
+}
+
+func TestAFetchedRunKeepsItsKnownOrUnknownAttempt(t *testing.T) {
 	t.Parallel()
-	for _, test := range []struct {
-		name, attempt string
-		want          *int
-	}{
-		{"absent", "", nil}, {"second attempt", `,"run_attempt":2`, new(2)},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			pool, ctx := deliveryTestPool(t)
+	for name, test := range knownAndUnknownAttempts {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			var item workflowRunItem
-			body := fmt.Sprintf(`{"id":700,"head_sha":%q,"head_branch":"main","created_at":"2026-11-20T00:00:00Z"%s}`, fmt.Sprintf("%040d", 700), test.attempt)
-			if err := json.Unmarshal([]byte(body), &item); err != nil {
+			if err := json.Unmarshal([]byte(`{"id":700,"created_at":"2026-11-20T00:00:00Z"`+test.field+`}`), &item); err != nil {
 				t.Fatal(err)
 			}
-			run := fetchedRunFromItem(item)
-			if (run.RunAttempt == nil) != (test.want == nil) || test.want != nil && *run.RunAttempt != *test.want {
-				t.Fatalf("fetched attempt = %v, want %v", run.RunAttempt, test.want)
+			if got := fetchedRunFromItem(item).RunAttempt; !reflect.DeepEqual(got, test.want) {
+				t.Fatalf("the attempt of a fetched run = %v, want %v", got, test.want)
 			}
-			storeRunDeploy(t, ctx, pool, run.RunID, run.RunAttempt, time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC))
+		})
+	}
+}
+
+func TestADeployThatARunRecordedAnswersItsKnownOrUnknownAttempt(t *testing.T) {
+	t.Parallel()
+	for name, test := range knownAndUnknownAttempts {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			pool, ctx := deliveryTestPool(t)
+			storeRunDeploy(t, ctx, pool, 700, test.want, time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC))
 			deploys, err := CurrentDeploys(ctx, pool, "acme/widgets")
-			if err != nil || len(deploys) != 1 {
-				t.Fatalf("deploy record = %+v, %v", deploys, err)
-			}
-			got := deploys[0].RunAttempt
-			if (got == nil) != (test.want == nil) || test.want != nil && *got != *test.want {
-				t.Fatalf("deploy attempt = %v, want %v", got, test.want)
+			if err != nil || len(deploys) != 1 || !reflect.DeepEqual(deploys[0].RunAttempt, test.want) {
+				t.Fatalf("the current deploys = %+v, %v; want one with the attempt %v", deploys, err, test.want)
 			}
 			wire, err := json.Marshal(deploys[0])
 			if err != nil {
 				t.Fatal(err)
 			}
-			var decoded map[string]any
-			if err := json.Unmarshal(wire, &decoded); err != nil {
-				t.Fatal(err)
+			attempt := "null"
+			if test.want != nil {
+				attempt = strconv.Itoa(*test.want)
 			}
-			value, present := decoded["run_attempt"]
-			if !present || test.want == nil && value != nil || test.want != nil && value != float64(*test.want) {
-				t.Fatalf("daemon's run_attempt field = %s, want explicit null or attempt 2", wire)
+			if !strings.Contains(string(wire), `"run_attempt":`+attempt) {
+				t.Fatalf("the deploy on the wire = %s, want its run_attempt as %s", wire, attempt)
 			}
 		})
 	}

@@ -37,14 +37,15 @@ func TestAnIssueIsDeletedBetweenTheTwoDropsOfTheDeliveryRecord(t *testing.T) {
 	}
 	execFixture(t, ctx, store, "delete an issue between the two files", `delete from issues where key = 'ALPHA-1'`)
 	execFixture(t, ctx, store, "delete the deploy between the two files", `delete from deploys`)
-	if got := readNames(t, store.Pool, `select number || ' ' || coalesce(issue_key, 'no issue') from delivery_pull_requests order by number`); len(got) != 2 || got[0] != "1 no issue" || got[1] != "2 ALPHA-2" {
-		t.Fatalf("between the two files the pull requests are %q, want the first without its issue and the second with it", got)
+	var left string
+	if err := store.Pool.QueryRow(ctx, `select string_agg(number || ' of ' || coalesce(issue_key, 'no issue'), ', ' order by number) from delivery_pull_requests`).Scan(&left); err != nil || left != "1 of no issue, 2 of ALPHA-2" {
+		t.Fatalf("between the two files the pull requests are %q, %v; want the first without its issue and the second with it", left, err)
 	}
 	if err := store.MigrateThrough(ctx, dropDeliveryPullRequestsVersion); err != nil {
 		t.Fatalf("migrate through %d: %v", dropDeliveryPullRequestsVersion, err)
 	}
-	if got := readNames(t, store.Pool, `select key from issues`); len(got) != 1 || got[0] != "ALPHA-2" {
-		t.Errorf("after both files the issues are %q, want ALPHA-2", got)
+	if err := store.Pool.QueryRow(ctx, `select string_agg(key, ', ') from issues`).Scan(&left); err != nil || left != "ALPHA-2" {
+		t.Errorf("after both files the issues are %q, %v; want ALPHA-2", left, err)
 	}
 }
 
