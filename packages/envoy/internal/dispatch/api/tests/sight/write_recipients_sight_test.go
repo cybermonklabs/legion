@@ -6,9 +6,11 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -25,6 +27,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
+	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
 
@@ -44,14 +47,36 @@ type recipientWorld struct {
 	statements *apitest.PoolStatements
 }
 
-func newRecipientWorld(t *testing.T) *recipientWorld {
+// roleWays are the two ways that Dispatch sends to roles, each as a change to the world's server. The role service keeps what nobody
+// holds the role for, and refuses a mode that the role's holder does not take.
+var roleWays = map[string]func(w *recipientWorld, options *testserver.TestServerOptions){
+	"the listener serves the roles": func(*recipientWorld, *testserver.TestServerOptions) {},
+	"the role service serves the roles": func(w *recipientWorld, options *testserver.TestServerOptions) {
+		options.RoleSender, options.RolesAtService = refusingRoleService{w.roles}, true
+	},
+}
+
+type refusingRoleService struct{ roles *apitest.HeldRoles }
+
+func (service refusingRoleService) Send(_ context.Context, request rolesend.Request) rolesend.Answer {
+	if service.roles.Of(request.Role) == "" {
+		return rolesend.Answer{Outcome: rolesend.Stored, EventID: request.Envelope.EventID}
+	}
+	return rolesend.Answer{Outcome: rolesend.Refused, Reason: rolesend.ForbiddenMode}
+}
+
+func newRecipientWorld(t *testing.T, changes ...func(w *recipientWorld, options *testserver.TestServerOptions)) *recipientWorld {
 	t.Helper()
 	w := &recipientWorld{roles: &apitest.HeldRoles{}, statements: &apitest.PoolStatements{}}
 	w.roles.Hold(roleOfHidden, agentOfHidden)
 	w.roles.Hold(roleHeld, agentOfHidden)
 	listener := httptest.NewServer(http.HandlerFunc(w.listen))
 	testcleanup.Add(t, listener.Close)
-	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true, EnvoyURL: listener.URL, NoAgentPublisher: true, Tracer: w.statements})
+	options := testserver.TestServerOptions{TestHooks: true, EnvoyURL: listener.URL, NoAgentPublisher: true, Tracer: w.statements}
+	for _, change := range changes {
+		change(w, &options)
+	}
+	rig := testserver.NewBrokerTokenRigOn(t, options)
 	api.ServerDepsForTest(rig.Served).ResolveWriteDestinations = func(ctx context.Context, envoy func() context.Context, ids []int64) ([]model.WriteEventDestinations, error) {
 		return outbox.SelectWriteDestinations(ctx, envoy, outbox.Deps{Store: rig.Database, RoleClaims: w.roles, Sessions: w.roles}, ids)
 	}
@@ -362,6 +387,124 @@ func TestAWriteThatAnAgentRefusesDoesNotTellThatTheAgentIsThere(t *testing.T) {
 			}
 		}
 	}
+}
+
+// TestARoleThatAnAgentOutOfSightRefusesReadsAsOneThatNobodyHolds writes the same to two roles, one that the private project's agent
+// holds, which does not take the mode, and one that nobody holds, where the listener serves the roles and where the role service does. An
+// outsider and a limited member read the same of both, from every read and on an open socket. Control: a member on the list reads the
+// refusal and whose it is.
+func TestARoleThatAnAgentOutOfSightRefusesReadsAsOneThatNobodyHolds(t *testing.T) {
+	t.Parallel()
+	for way, serves := range roleWays {
+		t.Run(way, func(t *testing.T) {
+			t.Parallel()
+			w := newRecipientWorld(t, serves)
+			server := httptest.NewServer(w.Rig.Handler)
+			testcleanup.Add(t, server.Close)
+			var before int64
+			if err := w.Rig.Database.Pool.QueryRow(t.Context(), `select max(id) from events`).Scan(&before); err != nil {
+				t.Fatalf("read the last event: %v", err)
+			}
+			issue := "/api/v1/issues/" + w.Seen.Issue
+			write := func(kind, role string) string {
+				t.Helper()
+				target := "role:" + role
+				answer := w.commented(t, apitest.SightOutsider, "", uuid.NewString(), target)
+				if kind == "messages" {
+					answer = apitest.KeyedRequest(t, w.Rig.Handler, http.MethodPost, issue+"/messages",
+						map[string]any{"body": "A word to who follows.", "target": target, "delivery": "steer"}, apitest.SightOutsider, uuid.NewString())
+				}
+				apitest.WantStatus(t, "the outsider's post to "+target, answer, http.StatusCreated)
+				id := apitest.DecodeBody[struct {
+					ID string `json:"id"`
+				}](t, answer).ID
+				testserver.RelaySeededIntents(t, w.Rig.Served, w.Rig.Database, id)
+				return id
+			}
+			posts := map[string][2]string{}
+			for _, kind := range []string{"comments", "messages"} {
+				posts[kind] = [2]string{write(kind, roleHeld), write(kind, roleUnheld)}
+			}
+			last := []plantedEvent{{name: "the last one", issue: w.Seen.Issue, kind: "issue.updated", payload: map[string]any{}}}
+			plantEvents(t, w.SightFixture, last)
+			refusal := "session " + agentOfHidden + " (The title of " + agentOfHidden + ") does not advertise steer"
+			for login, sees := range map[string]bool{apitest.SightControl: true, apitest.SightOutsider: false, apitest.SightRestricted: false} {
+				reader := personReader(t, login)
+				socket := openEventSocket(t, w.SightFixture, server, reader)
+				testserver.SubscribeEvents(t, socket.SocketClient, "events", &before)
+				frames := slices.Collect(maps.Values(socket.rowsThrough(t, last[0])))
+				for kind, pair := range posts {
+					reads := map[string][2]string{"the socket": {"[" + strings.Join(frames, ",") + "]", "[" + strings.Join(frames, ",") + "]"}}
+					for _, path := range []string{"/api/v1/" + kind + "/%s", issue + "/" + kind, issue + "/events", "/api/v2/issues/" + w.Seen.Issue + "/events"} {
+						var bodies [2]string
+						for index, post := range pair {
+							read := apitest.KeyedRequest(t, w.Rig.Handler, http.MethodGet, strings.Replace(path, "%s", post, 1), nil, login, "")
+							apitest.WantStatus(t, "GET "+path+" as "+login, read, http.StatusOK)
+							bodies[index] = read.Body.String()
+						}
+						reads[path] = bodies
+					}
+					for path, bodies := range reads {
+						held, unheld := rowsOfPost(t, bodies[0], pair[0], roleHeld), rowsOfPost(t, bodies[1], pair[1], roleUnheld)
+						if len(held) == 0 {
+							t.Errorf("%s gives %s nothing of the %s", path, login, kind)
+						}
+						told := strings.Contains(strings.Join(held, "\n"), refusal)
+						if told != sees {
+							t.Errorf("%s gives %s the refusal of a post among the %s: %t, want %t", path, login, kind, told, sees)
+						}
+						if !sees && !slices.Equal(held, unheld) {
+							t.Errorf("%s gives %s of a post among the %s to a role that an agent out of sight refused\n%s\nand to one that nobody holds\n%s",
+								path, login, kind, strings.Join(held, "\n"), strings.Join(unheld, "\n"))
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
+var unlikeInTwins = regexp.MustCompile(`"[0-9]{4}-[0-9]{2}-[0-9]{2}T[^"]*"|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32}`)
+
+// rowsOfPost lists what answer says of post, which was written to role, in order, without what two posts of one kind never share.
+func rowsOfPost(t *testing.T, answer, post, role string) []string {
+	t.Helper()
+	var decoded any
+	if err := json.Unmarshal([]byte(answer), &decoded); err != nil {
+		t.Fatalf("decode %s: %v", answer, err)
+	}
+	var rows []string
+	add := func(row any) {
+		if text := asJSON(t, row); strings.Contains(text, post) {
+			rows = append(rows, unlikeInTwins.ReplaceAllString(strings.NewReplacer(post, "POST", "role:"+role, "ROLE", "for role "+role, "for ROLE").Replace(text), "-"))
+		}
+	}
+	var walk func(value any)
+	walk = func(value any) {
+		switch value := value.(type) {
+		case []any:
+			for _, row := range value {
+				if members, isRow := row.(map[string]any); isRow {
+					delete(members, "seq")
+					if _, numbered := members["id"].(float64); numbered {
+						delete(members, "id")
+					}
+				}
+				add(row)
+			}
+		case map[string]any:
+			if value["id"] == post {
+				add(value)
+				return
+			}
+			for _, member := range value {
+				walk(member)
+			}
+		}
+	}
+	walk(decoded)
+	slices.Sort(rows)
+	return rows
 }
 
 func TestARepeatedWriteNamesItsRecipientsByWhatItsCallerSeesNow(t *testing.T) {
