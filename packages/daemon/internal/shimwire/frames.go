@@ -169,6 +169,10 @@ type LauncherHello struct {
 	// EnvoyProgram says that this launcher can run Envoy's own program (envoy-agent) beside an agent: its image has
 	// the program, and the agent cannot reach the launcher's socket. The daemon orders the program only then.
 	EnvoyProgram bool `json:"envoyProgram,omitempty"`
+	// EnvoyCommand says that this launcher says EnvoyProgram and that its image also has the commands envoy and
+	// dispatch, by which an agent without Envoy's plugin sends. The image of v61.0.0 has the program but no command
+	// envoy. So the daemon leaves the plugin out of a start of Claude Code only where the launcher says this.
+	EnvoyCommand bool `json:"envoyCommand,omitempty"`
 }
 
 // LauncherAdopt binds a warm pod to Issue and hands its launcher what the issue's pod would
@@ -478,7 +482,8 @@ const LauncherExitMissingCheckout = -3
 
 // LauncherState is what the launcher says of its child. UnsentReports counts the reports that the agent
 // saved and that have no final answer, and UnsentReportsUnknown is true when the launcher could not list them.
-// UnansweredReports counts those of them about which Dispatch has not said anything yet.
+// UnansweredReports counts those of them about which Dispatch has not said anything yet, and, when no agent runs, the
+// declared waits of its last launch of which the same is true.
 type LauncherState struct {
 	Child                *LauncherChild `json:"child,omitempty"`
 	LastExit             *LauncherExit  `json:"lastExit,omitempty"`
@@ -1681,6 +1686,10 @@ func Decode(line []byte) (Frame, error) {
 		return decodeInto[LauncherAdmission](trimmed)
 	case TypeLauncherAdmissionAnswer:
 		return decodeInto[LauncherAdmissionAnswer](trimmed)
+	case TypeLauncherTaskWaits:
+		return decodeInto[LauncherTaskWaits](trimmed)
+	case TypeLauncherTaskWaitsAnswer:
+		return decodeInto[LauncherTaskWaitsAnswer](trimmed)
 	default:
 		return Raw{Type: head.Type, JSON: bytes.Clone(trimmed)}, nil
 	}
