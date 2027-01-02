@@ -4,7 +4,7 @@ import { useContext, useEffect } from "react";
 import { canReadAgain } from "../../api/client";
 import { usersQuery } from "../../api/queries";
 import type { PeopleRead } from "../../components/people-read";
-import { ReferenceReadsHeld } from "../refs/reference-reads-held";
+import { ReferenceReadsHeld } from "./reference-reads-held";
 
 export function usePeopleRead(wanted: boolean): PeopleRead {
   const people = useQuery({

@@ -1,12 +1,12 @@
-/** @stack real each operator form and each chip narrows a list the server answers */
+/** @stack real each operator form and each Filter row narrows a list the server answers */
+import { CONTROL } from "../web/src/components/control-names";
 import { createComment, createIssue, createProject, patchIssue } from "./api";
-import { controlRow, openFilterPanel } from "./filters";
+import { control, controlRow, openFilterPanel } from "./filters";
 import { changeItems } from "./hand-written-rows";
 import { usesFakeEmbedder } from "./harness-embedder";
 import { pressOnceTheShellListens } from "./keyboard";
 import { sql } from "./psql";
 import { searchable } from "./search";
-import { REMOVE_CHIP } from "./table-controls";
 import { expect, type Page, test } from "./test";
 import { asUser } from "./users";
 
@@ -122,7 +122,7 @@ test("the operator forms are offered as the words are typed, and each narrows th
 });
 
 // SLOW(>=2s): two projects, three issues and five comments, and five searches of the seeded
-test("each chip narrows the same list and reads back in the words the person chose", async ({
+test("each Filter row narrows the same list and reads back in the words the person chose", async ({
   browser,
 }) => {
   await createProject({ key: "INFRA", name: "INFRA work" });
@@ -174,45 +174,39 @@ test("each chip narrows the same list and reads back in the words the person cho
     await expect(options).toHaveCount(5);
 
     const narrow = await openFilterPanel(page, dialog);
-    await narrow.getByRole("button", { exact: true, name: "Project" }).click();
-    await page
-      .getByRole("listbox", { name: "Project options" })
-      .getByRole("option", { name: "INFRA" })
-      .click();
+    const row = (field: string) =>
+      narrow.getByRole("button", { exact: true, name: `Filter by ${field}` });
+    await row("project").click();
+    await narrow.getByRole("option", { exact: true, name: "INFRA" }).click();
+    await page.keyboard.press("Escape");
     await expect(options).toHaveCount(4);
 
-    await narrow.getByRole("button", { exact: true, name: "Status" }).click();
-    await page
-      .getByRole("listbox", { name: "Status options" })
-      .getByRole("option", { name: "Todo" })
-      .click();
+    await row("status").click();
+    await narrow.getByRole("option", { exact: true, name: "Todo" }).click();
     await expect(options).toHaveCount(3);
 
-    await narrow.getByRole("button", { exact: true, name: "Author" }).click();
-    await page
-      .getByRole("listbox", { name: "Author options" })
-      .getByRole("option", { exact: true, name: "alice" })
-      .click();
+    await row("author").click();
+    await narrow.getByRole("option", { exact: true, name: "alice" }).click();
     await expect(options).toHaveCount(2);
 
-    await narrow.getByLabel("Updated since").fill(since.value);
+    await row("updated since").click();
+    await narrow.getByLabel("Updated since", { exact: true }).fill(since.value);
+    await page.keyboard.press("Enter");
     await expect(options).toHaveCount(1);
     await expect(options.first()).toContainText("case is ready");
 
-    const chips = narrow.getByRole("button", { name: REMOVE_CHIP });
-    await expect(chips).toHaveCount(4);
-    await expect(chips.filter({ hasText: "Project INFRA" })).toHaveCount(1);
-    await expect(chips.filter({ hasText: "Status Todo" })).toHaveCount(1);
-    await expect(chips.filter({ hasText: "Author alice" })).toHaveCount(1);
-    await expect(chips.filter({ hasText: `Updated since ${since.text}` })).toHaveCount(1);
-    await expect(chips.filter({ hasText: "project:INFRA" })).toHaveCount(0);
+    await expect(control(bar, CONTROL.panelTrigger)).toHaveAccessibleName("Filter · 4");
+    await expect(row("project")).toContainText("INFRA");
+    await expect(row("status")).toContainText("Todo");
+    await expect(row("author")).toContainText("alice");
+    await expect(row("updated since")).toContainText(since.text);
     await expect(search).toHaveValue("astrolabe");
 
-    await narrow.getByRole("button", { name: "Remove Author alice filter" }).click();
+    await row("author").click();
+    await narrow.getByRole("button", { exact: true, name: "Clear author" }).click();
+    await page.keyboard.press("Escape");
     await expect(options).toHaveCount(2);
-    await expect(
-      (await openFilterPanel(page, dialog)).getByRole("button", { exact: true, name: "Author" })
-    ).toBeVisible();
+    await expect(row("author")).toContainText("Any");
   } finally {
     await context.close();
   }

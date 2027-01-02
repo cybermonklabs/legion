@@ -86,7 +86,6 @@ const KEPT_IN_FIRST_SCRIPT = [
   "components/PinButton.tsx",
   "components/list/ControlRow.tsx",
   "components/list/holder.tsx",
-  "components/useNestedPanels.ts",
   "features/conversation/delivery.ts",
   "features/going/answer-status.ts",
   "features/refs/kind-icons.tsx",

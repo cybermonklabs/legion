@@ -1,18 +1,10 @@
 import type { Query } from "../../api/paths";
-import { statusText } from "../../lib/issue-status";
 
 export interface SearchBarFilters {
-  readonly project?: string;
+  readonly project?: readonly string[];
   readonly status?: string;
   readonly author?: string;
   readonly updatedSince?: string;
-}
-
-export type SearchFilterName = "project" | "status" | "author" | "updatedSince";
-
-export interface SearchFilterChip {
-  readonly name: SearchFilterName;
-  readonly label: string;
 }
 
 export type SearchRequest = Omit<Query<"/api/v2/search-results", "get">, "q">;
@@ -38,33 +30,21 @@ export function dayText(day: string, today: Date = new Date()): string {
   }).format(picked);
 }
 
-export function searchFilterChips(
-  filters: SearchBarFilters,
-  today: Date = new Date()
-): SearchFilterChip[] {
-  const chips: SearchFilterChip[] = [];
-  if (filters.project !== undefined) {
-    chips.push({ label: `Project ${filters.project}`, name: "project" });
-  }
-  if (filters.status !== undefined) {
-    chips.push({ label: `Status ${statusText(filters.status)}`, name: "status" });
-  }
-  if (filters.author !== undefined) {
-    chips.push({ label: `Author ${filters.author}`, name: "author" });
-  }
-  if (filters.updatedSince !== undefined) {
-    chips.push({
-      label: `Updated since ${dayText(filters.updatedSince, today)}`,
-      name: "updatedSince",
-    });
-  }
-  return chips;
+export function searchFilterCount(filters: SearchBarFilters): number {
+  return (
+    (filters.project?.length ?? 0) +
+    Number(filters.status !== undefined) +
+    Number(filters.author !== undefined) +
+    Number(filters.updatedSince !== undefined)
+  );
 }
 
 export function searchRequest(filters: SearchBarFilters, numberProject?: string): SearchRequest {
   const since = filters.updatedSince === undefined ? undefined : pickedDay(filters.updatedSince);
   return {
-    ...(filters.project === undefined ? {} : { project: [filters.project] }),
+    ...(filters.project === undefined || filters.project.length === 0
+      ? {}
+      : { project: [...filters.project] }),
     ...(numberProject === undefined ? {} : { number_project: numberProject }),
     ...(filters.status === undefined ? {} : { status: filters.status }),
     ...(filters.author === undefined ? {} : { author: filters.author }),
