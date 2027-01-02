@@ -237,7 +237,7 @@ var (
 	}
 	openAPIIssueKey = map[string]any{
 		"type":        "string",
-		"description": "an issue key, such as CORE-123",
+		"description": "an issue key: the project's key, a hyphen and the issue's number",
 	}
 	openAPICreateIssueDependencies = map[string]any{
 		"type": []any{"array", "null"}, "items": map[string]any{"type": "string"},

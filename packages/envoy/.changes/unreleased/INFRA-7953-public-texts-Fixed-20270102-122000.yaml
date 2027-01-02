@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  The route indexes and the OpenAPI documents, which everybody can read, name no issue key. Their
+  descriptions say how a key is spelled and give no example.
+time: 2027-01-02T12:20:00Z
+custom:
+  Issue: INFRA-7953

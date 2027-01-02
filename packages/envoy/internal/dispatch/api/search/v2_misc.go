@@ -52,7 +52,7 @@ var searchResultsV2Description = fmt.Sprintf("Full-text search q= across issues,
 	"item of a project it may not read is in no page, no total and no ranking. "+searchFileNameDescription+
 	" A q that is one "+
 	"issue key - "+
-	"INFRA-1042, infra-1042, INFRA 1042, or the number alone, which names that issue of the project the number is "+
+	"in any letter case, with a hyphen or a space between the project's key and the number, or the number alone, which names that issue of the project the number is "+
 	"read in, or of every project at once, all of them then heading the list in project order - puts that issue "+
 	"first. Where kind= names issue alone and q is such a key, not the number alone, of a project the caller may "+
 	"read, that issue is the whole answer: no other search runs, and a key that names no issue, an issue the caller "+
