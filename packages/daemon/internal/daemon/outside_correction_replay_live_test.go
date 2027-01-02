@@ -756,11 +756,11 @@ func outside643Cancel(t *testing.T, f *composedOutside, db *pgx.Conn, team compo
 		t.Fatal("current_amendment_did_not_cancel_exact_grant_g")
 	}
 	late := outside651LateReport(t, f, writer, retiring.start, head, "keep-late-exact-launch-report-as-history", http.StatusOK)
-	var kept report.Receipt
+	var history report.Receipt
 	var lateRows, historyRows int
 	if err := db.QueryRow(t.Context(), `select count(*), count(*) filter (where state = 'historical') from workflow_run_reports where issue_key=$1 and run_id=$2::uuid`,
-		issue, retiring.start.Attempt).Scan(&lateRows, &historyRows); err != nil || json.Unmarshal(late, &kept) != nil || kept.Status != report.Historical ||
-		!kept.ForLaunch(retiring.start.Issue, retiring.start.Attempt, retiring.start.Launch, retiring.start.Session) || kept.Commit != head ||
+		issue, retiring.start.Attempt).Scan(&lateRows, &historyRows); err != nil || json.Unmarshal(late, &history) != nil || history.Status != report.Historical ||
+		!history.ForLaunch(retiring.start.Issue, retiring.start.Attempt, retiring.start.Launch, retiring.start.Session) || history.Commit != head ||
 		lateRows != 1 || historyRows != 1 { t.Fatal("late_report_changed_cancelled_grant_g") }
 	if after := outside630Slot(t, outside643View(t, f, team, issue), "retire"); !after.Cancelled || after.Attempt != retiring.start.Attempt || after.LaunchReady {
 		t.Fatal("late_report_changed_cancelled_grant_g")
