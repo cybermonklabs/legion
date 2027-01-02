@@ -2121,4 +2121,9 @@ func TestTheSessionMemoryKeepsTheSessionsSeenLast(t *testing.T) {
 			t.Errorf("the memory dropped %s, which was seen more recently than ses_1", session)
 		}
 	}
+	records.Forget()
+	items, order, grouped = len(core.SessionRecordsItemsForTest(&records)), core.SessionRecordsOrderForTest(&records).Len(), core.SessionRecordsGroupedForTest(&records)
+	if items != 0 || order != 0 || grouped != 0 {
+		t.Errorf("once it forgot every session, the memory holds %d in its map, %d in its order and %d in its groups, want none", items, order, grouped)
+	}
 }

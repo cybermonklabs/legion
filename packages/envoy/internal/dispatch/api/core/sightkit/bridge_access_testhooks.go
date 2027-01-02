@@ -62,6 +62,8 @@ func SessionRecordsGroupedForTest(v *SessionRecords) int {
 	return grouped
 }
 
+func SessionRecordsTiesForTest(v *SessionRecords) int { return len(v.ties) }
+
 const SessionRecordsLimitForTest = sessionRecordsLimit
 
 var SessionRecordsMissForTest = (*SessionRecords).Miss

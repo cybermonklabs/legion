@@ -180,6 +180,10 @@ func SessionRecordsOrderForTest(v *sightkit.SessionRecords) *list.List {
 	return sightkit.SessionRecordsOrderForTest(v)
 }
 
+func SessionRecordsTiesForTest(v *sightkit.SessionRecords) int {
+	return sightkit.SessionRecordsTiesForTest(v)
+}
+
 func SightRowKindForTest(v *sightkit.SightRow) string {
 	return sightkit.SightRowKindForTest(v)
 }

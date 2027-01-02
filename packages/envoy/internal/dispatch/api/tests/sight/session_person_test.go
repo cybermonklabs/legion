@@ -551,6 +551,11 @@ func TestATieWrittenAcrossAForgetIsNotRemembered(t *testing.T) {
 			if !remembered() {
 				t.Fatal("this process does not remember the tie of a proof no forget crossed")
 			}
+			core.SessionRecordsMuForTest(records).Lock()
+			defer core.SessionRecordsMuForTest(records).Unlock()
+			if open := core.SessionRecordsTiesForTest(records); open != 0 {
+				t.Errorf("once both proofs have tied the session, the memory holds %d open ties, want none", open)
+			}
 		})
 	}
 }
