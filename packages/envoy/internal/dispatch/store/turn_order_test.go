@@ -2,6 +2,7 @@ package store
 
 import (
 	"fmt"
+	"maps"
 	"math/rand/v2"
 	"slices"
 	"strings"
@@ -9,14 +10,15 @@ import (
 )
 
 type queuePlay struct {
-	t      testing.TB
-	rng    *rand.Rand
-	queue  *turnQueue
-	turns  []*playTurn
-	kept   map[turnLock]turnMode
-	now    int
-	pauses bool
-	log    []string
+	t        testing.TB
+	rng      *rand.Rand
+	queue    *turnQueue
+	turns    []*playTurn
+	kept     map[turnLock]turnMode
+	now      int
+	pauses   bool
+	log      []string
+	coverage *turnOrderCoverage
 
 	mostWaited, stepWaited, mostTries, longestStep int
 	oneTryOfEachTurn                               int
@@ -111,6 +113,16 @@ func (p *queuePlay) attempt(turn *playTurn, roundEnded bool) {
 	}
 	inLine := turn.elsewhere != (turnLock{}) && !turn.elsewhere.rows
 	behind := p.writesBehind(turn)
+	if expected := p.originalWritesBehind(turn); !slices.Equal(behind, expected) {
+		p.fail("writes behind %s differ from the original scan: got %v, want %v", turn.name, behind, expected)
+	}
+	if coverage := p.coverage; coverage != nil {
+		if turn.step {
+			coverage.steps++
+		} else {
+			coverage.writers++
+		}
+	}
 	mayGo := p.queue.claimKnown(turn.turn, inLine)
 	if inLine && !mayGo && p.queue.order().mayGo(turn.turn) {
 		turn.elsewhere, turn.asleep = turnLock{}, false
@@ -230,6 +242,12 @@ func (p *queuePlay) tick() {
 		p.fail("nobody may go")
 	}
 	held := p.heldUpElsewhere()
+	if expected := p.originalHeldUpElsewhere(); !maps.Equal(held, expected) {
+		p.fail("turns blocked elsewhere differ from the original scan: got %v, want %v", held, expected)
+	}
+	if coverage := p.coverage; coverage != nil {
+		coverage.ticks++
+	}
 	for _, turn := range p.turns {
 		if turn.waited++; turn.state != turnWaiting || held[turn] {
 			turn.waited = 0
@@ -466,8 +484,10 @@ func (p *queuePlay) anyTurn() (step bool, calls string) {
 func TestEachTurnGoesInAnyOrderOfWritesAndSteps(t *testing.T) {
 	t.Parallel()
 	const ticks = 240
+	coverage := turnOrderCoverage{}
 	for seed := range uint64(150) {
 		p := newQueuePlay(t, seed)
+		p.coverage = &coverage
 		p.queue.limits.Places = 2
 		freed := map[turnLock]int{}
 		for at, name := range "pqr"[:1+p.rng.IntN(3)] {
@@ -507,6 +527,10 @@ func TestEachTurnGoesInAnyOrderOfWritesAndSteps(t *testing.T) {
 			p.fail("seed %d: %d turns are left once every lock is free", seed, len(p.turns))
 		}
 	}
+	if coverage.ticks != 66000 || coverage.steps == 0 || coverage.writers == 0 {
+		t.Fatalf("incomplete turn-order equivalence coverage: %+v", coverage)
+	}
+	t.Logf("TURN_ORDER_EQUIVALENCE ticks=%d writer_scans=%d step_scans=%d", coverage.ticks, coverage.writers, coverage.steps)
 }
 
 func TestAWriteThatWaitsForTheLoadOfItsDocumentHoldsUpNoWriteOfTheItem(t *testing.T) {
@@ -584,4 +608,32 @@ func TestTheLocksOfOneListStandWhereTheFirstListOfTheirKindStood(t *testing.T) {
 	if want := []string{"bran one, bran two", "head alone", "head one, head two", "head last"}; !slices.Equal(statements, want) {
 		t.Errorf("the write takes its locks in the statements %q, want %q", statements, want)
 	}
+}
+
+type turnOrderCoverage struct{ ticks, writers, steps int }
+
+func (p *queuePlay) originalHeldUpElsewhere() map[*playTurn]bool {
+	held := map[*playTurn]bool{}
+	for _, turn := range p.turns {
+		for lock := range p.kept {
+			held[turn] = held[turn] || turn.needs(lock)
+		}
+		for _, other := range p.turns {
+			held[turn] = held[turn] || other != turn && slices.ContainsFunc(other.order, turn.needs) &&
+				(other.state == turnWorking && other.works > 2 || other.state == turnInLine && (!other.step || len(other.known) == 1) ||
+					other.waiting() && !other.step && other.number < turn.number && held[other])
+		}
+	}
+	return held
+}
+
+func (p *queuePlay) originalWritesBehind(step *playTurn) []*playTurn {
+	held := p.originalHeldUpElsewhere()
+	return slices.DeleteFunc(slices.Clone(p.turns), func(write *playTurn) bool {
+		return !step.step || write.step || write.state != turnWaiting || held[write] ||
+			!slices.ContainsFunc(write.order, func(lock turnLock) bool { return write.known[lock].conflicts(step.known[lock]) }) ||
+			slices.ContainsFunc(p.turns, func(other *playTurn) bool {
+				return other != write && other != step && (other.state != turnWaiting || !other.step && other.number < write.number) && write.meets(other)
+			})
+	})
 }
