@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -1581,8 +1583,8 @@ func TestPoolStatsReadsEachPoolsOwnCount(t *testing.T) {
 }
 
 // TestADroppedStatementCountsOnTheRequestPoolItRanOn: a request pool copies the system pool's
-// configuration, and what became of a statement dropped on it counts under "requests", its name in
-// Pool.Stats, and not under "system".
+// configuration, and what became of a statement dropped on it counts under "request-role", its name in
+// Pool.Stats, and not under "requests".
 func TestADroppedStatementCountsOnTheRequestPoolItRanOn(t *testing.T) {
 	t.Parallel()
 	database := openTestStore(t)
@@ -1601,8 +1603,8 @@ func TestADroppedStatementCountsOnTheRequestPoolItRanOn(t *testing.T) {
 	if err := request.Answer(t, "the sleep whose client left"); !cancelRequested(err) {
 		t.Fatalf("the sleep whose client left answered %v, want the 57014 of a cancel request", err)
 	}
-	requireDropped(t, system, "requests", droppedKept)
-	requireDropped(t, system, "system")
+	requireDropped(t, system, "request-role", droppedKept)
+	requireDropped(t, system, "requests")
 }
 
 type terminateWatch struct {

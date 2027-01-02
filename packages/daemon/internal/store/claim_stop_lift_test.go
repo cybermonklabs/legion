@@ -121,3 +121,56 @@ func TestALiftLowersOnlyAStopNoNewerThanTheOneItRead(t *testing.T) {
 	}
 	wantLooks("a lift of mark -1 under a newer stop", 2)
 }
+
+// A lift of an architect's stop queues again the step that the stop cancelled, once, with the lift. A lift that lowers no
+// mark queues nothing, and nor does a lift of another role's stop: its task brings that role back.
+func TestALiftOfAnArchitectsStopQueuesItsStepAgain(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	st := migratedStore(t)
+	if _, err := st.OpenTreeLifecycle(ctx, "legion", rootIssue, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatal(err)
+	}
+	type step struct {
+		issue string
+		token claim.Token
+	}
+	var steps []step
+	st.QueueStoppedSteps(func(_ context.Context, _ pgx.Tx, issue string, token claim.Token) error {
+		steps = append(steps, step{issue, token})
+		return nil
+	})
+	const mark = 58
+	for _, tc := range []struct {
+		role  claim.Role
+		steps int
+	}{{claim.RoleArchitect, 1}, {claim.RoleImplementer, 0}} {
+		steps = nil
+		token, err := claim.NewToken("legion", rootIssue, tc.role)
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := st.AdmitClaim(ctx, supervise.Claim{Token: token, Project: "legion", Tree: rootIssue, Issue: rootIssue,
+			Role: tc.role, State: supervise.StateQueued, Generation: 2, ServingGeneration: 2, LastStartRow: mark - 1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := st.pool.Exec(ctx, `update claims set stopped_start_row = $2 where token = $1`, c.Token, mark); err != nil {
+			t.Fatal(err)
+		}
+		if err := st.LiftClaimStop(ctx, c.Token, mark-1); err != nil {
+			t.Fatal(err)
+		}
+		if len(steps) != 0 {
+			t.Fatalf("a lift of an older mark than the stored stop of the %s queued %+v, want nothing", tc.role, steps)
+		}
+		for range 2 {
+			if err := st.LiftClaimStop(ctx, c.Token, mark); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if len(steps) != tc.steps || tc.steps == 1 && steps[0] != (step{rootIssue, c.Token}) {
+			t.Fatalf("the lift of the stop of the %s, and one more, queued %+v, want %d step of its claim", tc.role, steps, tc.steps)
+		}
+	}
+}

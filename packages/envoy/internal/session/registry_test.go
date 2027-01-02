@@ -184,8 +184,8 @@ func TestARegistrationKeepsAnEarlierStartThatTheRecordItReplacesPromised(t *test
 	t.Parallel()
 	reg := givenUpRegistry(t, setupNATS(t))
 	created := time.Date(2026, 12, 30, 4, 5, 6, 0, time.UTC)
-	unmarked, anotherToken, anotherStart := promisedEntry("before", 3), promisedEntry("before", 3), promisedEntry("before", 2)
-	unmarked.ConsumerUnconfirmed, anotherToken.AdmissionToken, anotherStart.ConsumerStart = "", "between", 3
+	unmarked, anotherToken, anotherStart, anotherStay := promisedEntry("before", 3), promisedEntry("before", 3), promisedEntry("before", 2), promisedEntry("before", 3)
+	unmarked.ConsumerUnconfirmed, anotherToken.AdmissionToken, anotherStart.ConsumerStart, anotherStay.ConsumerStay = "", "between", 3, 2
 	for _, row := range []struct {
 		name, sessionID string
 		before          SessionEntry
@@ -196,6 +196,7 @@ func TestARegistrationKeepsAnEarlierStartThatTheRecordItReplacesPromised(t *test
 		{"it holds no mark", "ses_not_marked", unmarked, 0},
 		{"its mark names another registration", "ses_marked_before_another", anotherToken, 0},
 		{"its mark names another start", "ses_marked_at_another_start", anotherStart, 0},
+		{"it promised an earlier start in another stay", "ses_promised_in_another_stay", anotherStay, 0},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			if err := reg.Put(row.sessionID, row.before); err != nil {

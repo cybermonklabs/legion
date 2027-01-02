@@ -201,8 +201,12 @@ function importsOf(
  * The errors for each value reference to the exported binding outside its declaration. Such a
  * reference could change the contribution after the literal that the script reads, and the script
  * runs no file to see it. A checker of this one file resolves each identifier, so a local binding
- * of the same name is not a reference; a reference inside a type (`typeof contributions`) changes
- * nothing, and an expression that runs (a class's `extends`) is not a type.
+ * of the same name is not a reference. A reference inside a type (`typeof contributions`, a
+ * computed key of a type literal or an interface) or a type-only export runs nothing. The
+ * expression of an ExpressionWithTypeArguments runs, though the node is a type node: a class's
+ * `extends` clause, or an instantiation expression (`f<T>`). In an interface's `extends` or a
+ * class's `implements` that expression names a type, which the exported value is not, so no valid
+ * file puts it there.
  */
 function laterReferences(
   ts: TS,
@@ -234,10 +238,14 @@ function laterReferences(
     symbol === undefined ? undefined : checker.getExportSymbolOfSymbol(symbol);
   // Unresolved, each identifier of the name counts: the check refuses more, never less.
   const target = exported(checker.getSymbolAtLocation(binding));
-  // `typeof contributions` names the binding in a type and runs nothing.
-  const inTypeQuery = (node: TypeScript.Node): boolean => {
+  // A type node holds no code that runs, except an ExpressionWithTypeArguments: an identifier in
+  // its type arguments meets their own type node first.
+  const runs = (node: TypeScript.Node): boolean => ts.isExpressionWithTypeArguments(node);
+  const erased = (node: TypeScript.Node): boolean => {
     for (let at: TypeScript.Node | undefined = node.parent; at !== undefined; at = at.parent) {
-      if (ts.isTypeQueryNode(at)) return true;
+      if (ts.isExportSpecifier(at)) return at.isTypeOnly || at.parent.parent.isTypeOnly;
+      if (ts.isInterfaceDeclaration(at)) return true;
+      if (ts.isTypeNode(at) && !runs(at)) return true;
     }
     return false;
   };
@@ -250,7 +258,7 @@ function laterReferences(
           ? checker.getShorthandAssignmentValueSymbol(parent)
           : checker.getSymbolAtLocation(node);
       const refers = target === undefined || exported(symbol) === target;
-      if (refers && !ts.isPartOfTypeNode(node) && !inTypeQuery(node)) {
+      if (refers && !erased(node)) {
         const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
         errors.push(
           `${file}:${line + 1}: refers to ${binding.text} outside its declaration, so the file could change it after the literal that the script reads`

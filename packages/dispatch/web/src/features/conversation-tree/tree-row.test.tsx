@@ -10,8 +10,9 @@ import { NO_NEAR_CARDS } from "../../lib/near-cards";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { NODE_STATE_WORDS, sentenceCase } from "../issue-page/page-words";
 import { quotableSelection } from "../threads/quote-reply";
-import { answerRowId, assembleTree, rowIdOf } from "./assemble";
+import { answerRowId, assembleTree } from "./assemble";
 import type { ConversationNode } from "./conversation-wire";
+import { rowIdOf } from "./row-id";
 import { type RowHands, TreeRowItem } from "./TreeRow";
 import {
   AGENT,
@@ -55,7 +56,7 @@ function drawn(
           editing={false}
           folded={false}
           hands={HANDS}
-          here={false}
+          here={undefined}
           asked={false}
           depth={0}
           menuItems={[]}
@@ -107,7 +108,7 @@ function drawnRow(
           editing={false}
           folded={false}
           hands={HANDS}
-          here={false}
+          here={undefined}
           menuItems={[]}
           menuOpen={menuOpen}
           issueKey="CORE-1"
@@ -180,7 +181,7 @@ async function labelOf(
           editing={false}
           folded={false}
           hands={HANDS}
-          here={false}
+          here={undefined}
           issueKey="CORE-1"
           maySettle={maySettle}
           mayWrite={maySettle}

@@ -22,6 +22,7 @@ import {
   setGatedSteps,
 } from "./api";
 import { setDefaultFont } from "./default-font";
+import type { PageReading } from "./editor";
 import { listOf, pickFromList } from "./filters";
 import { openWithFloats, routeFloats, seedRefusedMove } from "./foot-floats";
 import {
@@ -118,10 +119,10 @@ function writesField(request: Request, key: string, field: string): boolean {
   return typeof body === "object" && body !== null && field in body;
 }
 
-function reviewActions(scope: Locator): Locator {
+function reviewActions(scope: Locator, { behindDialog = false }: PageReading = {}): Locator {
   const sources = Object.values(ACTION_WORDS).map((pattern) => pattern.source);
   return scope
-    .getByRole("button")
+    .getByRole("button", { includeHidden: behindDialog })
     .filter({ hasText: new RegExp(sources.join("|")) })
     .and(scope.locator(':not([role="dialog"] *)'));
 }
@@ -1662,6 +1663,31 @@ test("with a mouse the outline that the focus draws on the header's counts has t
   }
 });
 
+// SLOW(>=2s): the header's seed and a load of the issue
+test("with a mouse at 1024 px the header's assignee takes a press down 44 px of its middle", async ({
+  browser,
+}) => {
+  const seeded = await seedHeader();
+  const context = await asUser(browser, "alice", { viewport: viewportAt(1024) });
+  try {
+    await withIssuePage(context, "alice");
+    const page = await context.newPage();
+    await gotoIssue(page, `/issues/${seeded.key}/conversation`);
+    await expectHeaderDrawn(page);
+    await expectOpeningLanded(page);
+    await page.evaluate(() => window.scrollTo(0, 0));
+    await nextFrames(page);
+    const assignee = assigneeTrigger(page, seeded.key);
+    await expect(assignee).toBeVisible();
+    expect(
+      (await pressAreaOf(assignee)).missed,
+      "px from its middle where no press counts"
+    ).toEqual([]);
+  } finally {
+    await context.close();
+  }
+});
+
 for (const width of [IPHONE_13.width, 1366]) {
   // SLOW(>=2s): the header's seed and a load of the issue on a touch screen
   test(`on a touch screen ${width} px wide the header's counts take a press down 44 px of their middle, over no visible link or button`, async ({
@@ -2797,7 +2823,10 @@ test("Details closed after a write removed the labels' count while the palette w
       })
       .toBe(true);
     await patchIssue(seeded.key, { labels: ["dispatch"] });
-    await expect(count, "one label still draws the labels' count").toHaveCount(0);
+    await expect(
+      issueHeader(page).getByTestId("issue-labels-left"),
+      "one label still draws the labels' count"
+    ).toHaveCount(0);
     await page.keyboard.press("Escape");
     await expect(palette, "Escape did not close the palette").toHaveCount(0);
     await expect(details(page), "Escape in the palette closed Details too").toBeVisible();
@@ -3515,7 +3544,7 @@ test("a change request sent after the header's actions went leaves the focus on 
 
     await reviewArtifact(seeded.specArtifactId, { state: "approved" }, { login: "bob" });
     await expect(
-      reviewActions(header),
+      reviewActions(header, { behindDialog: true }),
       "the header still draws an action once bob answered the request"
     ).toHaveCount(0);
     await expect(dialog, "bob's answer shut the Request changes dialog").toBeVisible();

@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -34,18 +35,19 @@ func taskEndOf(c supervise.Claim, ended bool) taskEnd {
 	return launchEnd(c, taskLaunchOf(c), ended)
 }
 
-// startedRun is the launcher's run of the claim, whose agent this daemon let start the task's launch.
+// startedRun is the launcher's run of the claim, whose agent had the task's launch at the end of its last turn.
 func startedRun(c supervise.Claim) *taskwayRuns {
 	runs := launcherRuns([]supervise.Claim{c})
 	runs.began(c.Token, c.Generation, taskLaunchOf(c))
 	return runs
 }
 
-// askedForTask is the launcher's run of the claim, whose agent asked for a task and was let start none.
-func askedForTask(c supervise.Claim) *taskwayRuns {
-	runs := launcherRuns([]supervise.Claim{c})
-	runs.agents.Took(c.Token, taskway.AgentState{Connection: 1, Generation: c.Generation, WantsTask: true})
-	return runs
+// nextLaunchOpen is the reading after Dispatch took the report of the claim's task and bound the next launch to the
+// same process.
+func nextLaunchOpen(c supervise.Claim) *taskEnds {
+	next := taskLaunchOf(c)
+	next.Launch = 2
+	return readEnds(taskEndOf(c, true), launchEnd(c, next, false))
 }
 
 // stoppedByAsk is the claim as a person's or the controller's stop leaves it: its session ended and the
@@ -109,14 +111,20 @@ func TestAnUnfinishedTaskHoldsTheRoundsPodWithNoTimeLimit(t *testing.T) {
 		{
 			name:  "an agent the launcher runs holds the pod with the launch bound to its run, after the daemon's restart",
 			claim: implementer,
-			runs:  func(c supervise.Claim) *taskwayRuns { return launcherRuns([]supervise.Claim{c}) },
+			runs:  func(c supervise.Claim) *taskwayRuns { return unreadLauncherRuns([]supervise.Claim{c}) },
 			ends:  func(c supervise.Claim) *taskEnds { return readEnds(taskEndOf(c, false)) },
 			held:  true,
 		},
 		{
-			name:  "an agent the launcher runs holds the pod after the daemon's restart, before the task reconcile reads the issue",
+			name:  "an idle agent the launcher runs, whose turns named no task, holds nothing for the launch bound to its run, also after the daemon's restart",
 			claim: implementer,
 			runs:  func(c supervise.Claim) *taskwayRuns { return launcherRuns([]supervise.Claim{c}) },
+			ends:  func(c supervise.Claim) *taskEnds { return readEnds(taskEndOf(c, false)) },
+		},
+		{
+			name:  "an agent the launcher runs holds the pod after the daemon's restart, before the task reconcile reads the issue",
+			claim: implementer,
+			runs:  func(c supervise.Claim) *taskwayRuns { return unreadLauncherRuns([]supervise.Claim{c}) },
 			ends:  func(supervise.Claim) *taskEnds { return &taskEnds{} },
 			held:  true,
 		},
@@ -127,20 +135,28 @@ func TestAnUnfinishedTaskHoldsTheRoundsPodWithNoTimeLimit(t *testing.T) {
 			ends:  func(c supervise.Claim) *taskEnds { return readEnds(taskEndOf(c, true)) },
 		},
 		{
-			name:  "an agent the launcher runs holds nothing for a launch bound to it that it was not let start",
-			claim: implementer,
-			runs:  askedForTask,
-			ends:  func(c supervise.Claim) *taskEnds { return readEnds(taskEndOf(c, false)) },
-		},
-		{
-			name:  "an agent the launcher runs holds nothing for a new launch after the task it began ended",
+			name:  "an idle agent the launcher runs holds nothing for a new launch after the task it began ended",
 			claim: implementer,
 			runs:  startedRun,
-			ends: func(c supervise.Claim) *taskEnds {
-				next := taskLaunchOf(c)
-				next.Launch = 2
-				return readEnds(taskEndOf(c, true), launchEnd(c, next, false))
+			ends:  nextLaunchOpen,
+		},
+		{
+			name:  "an agent the launcher runs holds the pod for a new launch in the turn after the task it began ended",
+			claim: func(t *testing.T) supervise.Claim { return inState(implementer(t), supervise.StateWorking) },
+			runs:  startedRun,
+			ends:  nextLaunchOpen,
+			held:  true,
+		},
+		{
+			name:  "an agent the launcher runs holds the pod for a new launch until the end of the turn that can have begun it comes",
+			claim: implementer,
+			runs: func(c supervise.Claim) *taskwayRuns {
+				runs := launcherRuns([]supervise.Claim{c}, c)
+				runs.began(c.Token, c.Generation, taskLaunchOf(c))
+				return runs
 			},
+			ends: nextLaunchOpen,
+			held: true,
 		},
 		{
 			name:  "an agent the launcher runs whose process exited holds nothing with its unfinished task",
@@ -190,39 +206,152 @@ func TestAnUnfinishedTaskHoldsTheRoundsPodWithNoTimeLimit(t *testing.T) {
 	}
 }
 
-// TestAnAgentTheLauncherRunsBeginsTheTaskItIsLetStart reads the launch that the start of a launcher's
-// agent records as begun, and that the launch holds the pod until the reconcile reads its report.
-func TestAnAgentTheLauncherRunsBeginsTheTaskItIsLetStart(t *testing.T) {
+func TestConvertedWorkerHoldsTheDuePodUntilItsOwnHoldEnds(t *testing.T) {
 	t.Parallel()
-	token, err := claim.NewToken("s1", startTaskIssue, claim.RoleImplementer)
-	if err != nil {
-		t.Fatal(err)
+	const role = claim.RoleImplementer
+	for _, tc := range []struct {
+		hold, endsBy string
+	}{
+		{"running turn", "turn end"},
+		{"unknown state after restart", "launcher state"},
+		{"unsent turn end", "launcher state"},
+		{"between turns", "accepted report"},
+		{"between turns", "attempt replaced"},
+		{"between turns", "task removed"},
+		{"between turns", "process exit"},
+		{"wait for checks", "accepted report"},
+		{"wait for own job", "accepted report"},
+	} {
+		t.Run(tc.hold+" ends by "+tc.endsBy, func(t *testing.T) {
+			t.Parallel()
+			rig := newPodUpdateRig(t, readyWorker(role), readyWorker(claim.RoleTester))
+			c := rig.claimOf(role)
+			runs := newTaskwayRuns()
+			registry := taskway.NewRegistry()
+			runs.serve(taskway.NewAgents(), registry, rig.sup.post, rig.st, rig.clock.Now, quietLogger())
+			if err := runs.Ordered(rig.ctx, c.Token, podUpdatePod, c.Generation, c.Session); err != nil {
+				t.Fatal(err)
+			}
+			if tc.hold == "unknown state after restart" {
+				restarted := newTaskwayRuns()
+				registry = taskway.NewRegistry()
+				restarted.serve(taskway.NewAgents(), registry, rig.sup.post, rig.st, rig.clock.Now, quietLogger())
+				if err := restoreAgentRuns(rig.ctx, rig.st, []supervise.Claim{c}, registry, restarted); err != nil {
+					t.Fatal(err)
+				}
+				runs = restarted
+			}
+			ends := &taskEnds{}
+			rig.s.plan.agentRuns, rig.s.plan.taskEnds = runs, ends
+			host := agentChild(c.Generation, "")
+			host.Agent.Session = c.Session
+			host.Agent.EndsUnsent = tc.hold == "unsent turn end"
+			if tc.hold != "unknown state after restart" {
+				runs.AgentStateTold(c.Token, podUpdatePod, 1, host)
+			}
+			launch := store.SavedTaskLaunch{Claim: c.Token, Session: c.Session, ProcessGeneration: c.Generation}
+			launch.TaskLaunch = taskLaunchOf(c)
+			launch.TeamRun = "team"
+			snapshot := dispatch.WorkflowSnapshot{Issue: c.Issue}
+			var launches []store.SavedTaskLaunch
+			if tc.hold == "running turn" {
+				rig.handle(role, supervise.StreamTurnStart{Claim: c.Token})
+			}
+			switch tc.hold {
+			case "between turns", "wait for checks", "wait for own job":
+				launches = []store.SavedTaskLaunch{launch}
+				snapshot.Attempts = []dispatch.WorkflowAttempt{{ID: launch.Attempt, TaskKey: launch.Task, Current: true}}
+				if tc.hold == "between turns" {
+					end := turnEnd(c.Generation, c.Session, "worked", 1)
+					end.End.Launches = []shimwire.LauncherTaskLaunch{{TaskLaunch: launch.TaskLaunch}}
+					if err := runs.TurnEnded(rig.ctx, c.Token, podUpdatePod, end); err != nil {
+						t.Fatal(err)
+					}
+				} else {
+					wait := report.TaskWait{Task: launch.Task, Attempt: launch.Attempt, Launch: launch.Launch, Session: c.Session,
+						Current: true, WaitingOn: tc.hold, OwnJob: new(tc.hold == "wait for own job"), WakeAt: podUpdateStart.Add(7 * 24 * time.Hour)}
+					snapshot.People = &dispatch.WorkflowPeople{Waits: []dispatch.WorkflowWait{{TaskWait: &wait}}}
+				}
+			}
+			ends.read(snapshot, launches)
+			rig.drifts(podUpdateDrift)
+			rig.tick()
+			rig.awaitRound(role, podUpdateRound)
+			rig.clockAt(podUpdateStart.Add(72 * time.Hour))
+			rig.sweepsSettled(1)
+			if calls := rig.replacements(); len(calls) != 0 || podOf(rig.claimOf(role).Locator) != podUpdatePod {
+				t.Fatalf("after 72 hours, %s did not keep the original pod, eviction calls = %+v", tc.hold, calls)
+			}
+
+			switch tc.endsBy {
+			case "turn end":
+				rig.handle(role, supervise.StreamTurnEnd{Claim: c.Token})
+			case "launcher state":
+				host.Agent.EndsUnsent = false
+				runs.AgentStateTold(c.Token, podUpdatePod, 1, host)
+			case "accepted report":
+				snapshot.Attempts[0].Report = &report.Receipt{ID: "report", Issue: c.Issue, Run: launch.Attempt, Launch: launch.Launch,
+					Session: c.Session, Status: report.Accepted}
+			case "attempt replaced":
+				snapshot.Attempts[0].Current = false
+			case "task removed":
+				snapshot.Tasks = []dispatch.WorkflowTaskSlot{{Key: launch.Task, TeamRun: launch.TeamRun, Cancelled: true}}
+			case "process exit":
+				rig.handle(role, supervise.RuntimeObservation{Observation: runtime.Observation{
+					Locator: *c.Locator, Kind: runtime.Gone, At: rig.clock.Now(),
+				}})
+			}
+			ends.read(snapshot, launches)
+			rig.sweepsSettled(1)
+			calls := rig.replacements()
+			if len(calls) != 1 || podOf(calls[0].Pod.Locator) != podUpdatePod {
+				t.Fatalf("first sweep after %s: eviction calls = %+v, want one for %s", tc.endsBy, calls, podUpdatePod)
+			}
+		})
 	}
-	row := startTaskLaunchRow(token, startTaskSession, startTaskGeneration)
-	rig := newStartTaskRig(t, workingClaim(), true, startTaskLaunches{rows: []store.SavedTaskLaunch{row}},
-		&startTaskAuthority{eligible: true})
+}
+
+func TestTheEndOfATurnSaysWhichTaskTheLaunchersAgentBegan(t *testing.T) {
+	t.Parallel()
+	token := mustClaimToken(t, startTaskIssue, claim.RoleImplementer)
+	first := startTaskLaunchRow(token, startTaskSession, startTaskGeneration)
+	next := first
+	next.Attempt, next.BindingID = "attempt-2", "binding-2"
+	rows := []store.SavedTaskLaunch{first, next}
+	runs := silentRuns(token, rows...)
+	runs.AgentStateTold(token, "pod-8", 1, shimwire.LauncherChild{Generation: startTaskGeneration,
+		Agent: &shimwire.LauncherAgent{Session: startTaskSession, Conversation: startTaskSession}})
 	c := supervise.Claim{Token: token, Issue: startTaskIssue, Role: claim.RoleImplementer, Generation: startTaskGeneration,
 		Session: startTaskSession, State: supervise.StateIdle, Locator: podUpdateLocator(token, startTaskIssue, "pod-8")}
 	ends := &taskEnds{}
-	running := dispatch.WorkflowAttempt{ID: startTaskAttempt, TaskKey: "build", TeamRun: "team-1", Current: true}
-	ends.read(dispatch.WorkflowSnapshot{Issue: startTaskIssue, Attempts: []dispatch.WorkflowAttempt{running}}, []store.SavedTaskLaunch{row})
-	rig.runs.agents.Took(token, taskway.AgentState{Connection: 1, Generation: startTaskGeneration, WantsTask: true})
-	if unfinishedTask(c, rig.runs, ends) {
-		t.Fatal("an agent that asked for a task and was let start none holds its pod for the launch bound to its run")
-	}
-
-	if answer := rig.ask(t, startTaskGeneration, startTaskSession); answer.State != shimwire.StartTaskMayStart || answer.Launch == nil {
-		t.Fatalf("the start answer = %+v, want may-start", answer)
-	}
-	if !unfinishedTask(c, rig.runs, ends) {
-		t.Fatal("the agent that was let start its task holds nothing for it, want the pod held until the task ends")
-	}
-	reported := running
-	reported.Report = &report.Receipt{ID: "report-1", Issue: row.Issue, Run: row.Attempt, Launch: row.Launch, Session: row.Session,
-		Status: report.Accepted}
-	ends.read(dispatch.WorkflowSnapshot{Issue: startTaskIssue, Attempts: []dispatch.WorkflowAttempt{reported}}, []store.SavedTaskLaunch{row})
-	if unfinishedTask(c, rig.runs, ends) {
-		t.Fatal("the agent whose report Dispatch took still holds its pod while idle")
+	working := dispatch.WorkflowAttempt{ID: next.Attempt, TaskKey: "build", TeamRun: "team-1", Current: true}
+	reported := dispatch.WorkflowAttempt{ID: first.Attempt, TaskKey: "build", TeamRun: "team-1", Current: true, Report: &report.Receipt{
+		ID: "report-1", Issue: first.Issue, Run: first.Attempt, Launch: first.Launch, Session: first.Session, Status: report.Accepted}}
+	ends.read(dispatch.WorkflowSnapshot{Issue: startTaskIssue, Attempts: []dispatch.WorkflowAttempt{reported, working}}, rows)
+	for _, step := range []struct {
+		turn       string
+		generation uint64
+		worked     []store.SavedTaskLaunch
+		state      supervise.ClaimState
+		holds      bool
+	}{
+		{"turn-1", startTaskGeneration, []store.SavedTaskLaunch{first}, supervise.StateIdle, false},
+		{"turn-1", startTaskGeneration, []store.SavedTaskLaunch{first}, supervise.StateWorking, true},
+		{"turn-2, which reported one task and began the next", startTaskGeneration, []store.SavedTaskLaunch{next, first}, supervise.StateIdle, true},
+		{"a late turn of the run before", startTaskGeneration - 1, []store.SavedTaskLaunch{first}, supervise.StateIdle, true},
+	} {
+		ended := silentEnd(nil)
+		ended.Generation, ended.End.Turn = step.generation, step.turn
+		for _, launch := range step.worked {
+			ended.End.Launches = append(ended.End.Launches, shimwire.LauncherTaskLaunch{TaskLaunch: launch.TaskLaunch, BindingID: launch.BindingID})
+		}
+		if err := runs.TurnEnded(t.Context(), token, "pod-8", ended); err != nil {
+			t.Fatal(err)
+		}
+		c.State = step.state
+		if got := unfinishedTask(c, runs, ends); got != step.holds {
+			t.Fatalf("%s after %s the agent holds its pod: %t, want %t", step.state, step.turn, got, step.holds)
+		}
 	}
 }
 

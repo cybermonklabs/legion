@@ -114,10 +114,3 @@ var _ = everySettingsWriteByModule.Add("everySettingsWriteByModule", map[string]
 		}
 	},
 })
-
-var _ = callerWriteRows.Add("callerWriteRows", map[string]callerWrite{
-	"POST /api/v2/projects/{key}/spec-check-results": func(t *testing.T, tour *testserver.RouteTour) callerSend {
-		key := tour.ProjectOf(t, tour.Issue(t))
-		return callerSend{target: "/api/v2/projects/" + key + "/spec-check-results", body: callerPassingResult(t, tour, key)}
-	},
-})

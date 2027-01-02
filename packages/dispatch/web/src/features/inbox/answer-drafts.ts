@@ -1,6 +1,5 @@
 import { type Dispatch, type SetStateAction, useCallback, useMemo } from "react";
 
-import { defineDraftStore } from "../../contributions/draft";
 import { type DraftKind, draftStore } from "../writes/draft-store";
 
 export interface AnswerPick {
@@ -153,13 +152,8 @@ export function dropAnswerDraft(askId: string, sent?: string): boolean {
 
 export const answerDraftsSignedIn = store.signedIn;
 
+export const answerDraftsSignedOut = store.signedOut;
+
 export const reloadAnswerDrafts = store.reload;
 
-export const answerDraftStore = defineDraftStore({
-  id: "answer",
-  names: ["answer"],
-  reload: store.reload,
-  reset: store.reset,
-  signedIn: (_client, login) => store.signedIn(login),
-  signedOut: (_client, login) => store.signedOut(login),
-});
+export const resetAnswerDrafts = store.reset;

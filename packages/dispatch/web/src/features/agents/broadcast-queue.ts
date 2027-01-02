@@ -7,13 +7,9 @@ import type { BroadcastCreated } from "../../api/types";
 import { movedToV2 } from "../writes/earlier-conversation-write";
 import type { Unseen } from "../writes/keyed-write";
 import { type Shape, shape } from "../writes/tab-storage";
-import {
-  defineWriteKind,
-  ofKind,
-  type Write,
-  type WriteKind,
-  type Writes,
-} from "../writes/write-store";
+import { defineWriteKind, ofKind, type WriteKind } from "../writes/write-kind";
+import type { Write } from "../writes/write-rows";
+import type { Writes } from "../writes/write-store";
 import { STOPPED_SEND_WORDS } from "../writes/write-words";
 import type { BroadcastRequest, RestoredBroadcast } from "./broadcast-plan";
 
@@ -70,14 +66,17 @@ function refreshRecipients(client: QueryClient, sessions: readonly string[]): vo
   void client.invalidateQueries({ queryKey: ["broadcast"] });
 }
 
-/** The parts that every broadcast's write kind shares; each kind adds its name and its kept shape. */
-export function broadcastKindParts<D extends { readonly input: BroadcastRequest }>(): Pick<
-  WriteKind<D>,
-  "adopts" | "draft" | "landed" | "resume"
-> {
-  return {
+export function defineBroadcastKind<D extends { readonly input: BroadcastRequest }>({
+  keepsMade,
+  kept,
+  name,
+  recoverInIndicator,
+}: Pick<WriteKind<D>, "keepsMade" | "kept" | "name" | "recoverInIndicator">): WriteKind<D> {
+  return defineWriteKind<D>({
     adopts: movedToV2("POST", /^\/api\/v1\/broadcasts$/u),
     draft: (write) => write.detail.input.body,
+    keepsMade,
+    kept,
     landed: (client, write, answer) =>
       refreshRecipients(
         client,
@@ -85,15 +84,16 @@ export function broadcastKindParts<D extends { readonly input: BroadcastRequest 
           ? write.detail.input.session_ids
           : ((answer as BroadcastCreated).recipients ?? []).map((recipient) => recipient.session_id)
       ),
+    name,
+    recoverInIndicator,
     resume:
       ({ input }, wire) =>
       (bounds) =>
         wire === null ? api.createBroadcast(input, bounds) : api.send(wire, bounds),
-  };
+  });
 }
 
-export const broadcastSend = defineWriteKind<Broadcast>({
-  ...broadcastKindParts<Broadcast>(),
+const broadcastSend = defineBroadcastKind<Broadcast>({
   keepsMade: true,
   kept: keptBroadcast,
   name: "broadcast",

@@ -1,3 +1,5 @@
+//go:build testhooks
+
 package store
 
 import (
@@ -135,9 +137,28 @@ func TestAWriteThatGaveItsLocksBackStillWaitsForTheStepBeforeIt(t *testing.T) {
 	}
 }
 
+func TestALateWriteThatNeedsALockAloneHoldsUpNobodyWhoSharesIt(t *testing.T) {
+	t.Parallel()
+	board := turnLock{advisory: AdvisoryLock{Key: "the board"}}
+	q, turns := standInLine([]lineTurn{
+		{number: 1, wants: []turnWant{{lock: board, mode: turnExclusive}}, found: []turnLock{board}},
+		{number: 2, wants: []turnWant{{lock: board, mode: turnShared}}, found: []turnLock{board}},
+		{number: 3, wants: []turnWant{{lock: board, mode: turnExclusive}}},
+	})
+	late, sharing, later := turns[0], turns[1], turns[2]
+	if q.order().mayGo(sharing) {
+		t.Fatal("the write that shares the lock may go before the earlier one has waited its time")
+	}
+	q.age(late)
+	q.age(later)
+	if order := q.order(); !order.mayGo(late) || !order.mayGo(sharing) || order.mayGo(later) {
+		t.Fatalf("the late write may go: %t, the one that shares the lock: %t, the later one that needs it alone: %t; want all but the last", order.mayGo(late), order.mayGo(sharing), order.mayGo(later))
+	}
+}
+
 // drawLine draws a line in which every writer waits in memory and each kept place has its repeat.
 func drawLine(draw *rand.Rand) []lineTurn {
-	issues := turnIssues(3)
+	issues, board := turnIssues(3), turnLock{advisory: AdvisoryLock{Key: "the board"}}
 	some := func(busy bool) (wants []turnWant, found []turnLock) {
 		want := func(lock turnLock, mode turnMode) {
 			wants = append(wants, turnWant{lock: lock, mode: mode})
@@ -150,6 +171,9 @@ func drawLine(draw *rand.Rand) []lineTurn {
 			for _, document := range draw.Perm(2)[:max(0, draw.IntN(5)-2)] {
 				wants = append(wants, turnWant{lock: turnLock{owner: issues[at], load: fmt.Sprint(document)}, mode: turnExclusive})
 			}
+		}
+		if draw.IntN(2) == 0 {
+			want(board, turnMode(1+draw.IntN(2)))
 		}
 		if busy && draw.IntN(4) == 0 {
 			found = append(found, turnLock{rows: true})

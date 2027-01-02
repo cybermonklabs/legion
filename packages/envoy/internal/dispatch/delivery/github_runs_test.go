@@ -70,37 +70,6 @@ func TestListWorkflowRunsAsksForATokenPerPage(t *testing.T) {
 	}
 }
 
-func TestAPageItsCallerRefusesMintsNoToken(t *testing.T) {
-	t.Parallel()
-	fake := newFakeGitHub(t)
-	refuse, _, outlive := expiringTokens(t, fake)
-	fake.handle("GET /repos/acme/widgets/actions/workflows/deploy.yml/runs", func(w http.ResponseWriter, r *http.Request) {
-		if refuse(w, r) {
-			return
-		}
-		outlive()
-		githubtest.LinkNextPage(w, r, 2)
-		mustEncode(t, w, map[string]any{"total_count": 15, "workflow_runs": repeatRunItems(10, 1)})
-	})
-	bound := errors.New("the pass is at its bound")
-	pages := 0
-	err := ListWorkflowRuns(t.Context(), clock.Real(), fake.newTestClient(), "acme", "widgets", "deploy.yml",
-		time.Date(2024, 1, 1, 0, 0, 0, 0, time.UTC), time.Date(2024, 1, 2, 0, 0, 0, 0, time.UTC), githubResultCap, githubapp.WorkflowRunsPageSize,
-		func() error {
-			pages++
-			if pages > 1 {
-				return bound
-			}
-			return nil
-		}, func(time.Time, []FetchedRun) error { return nil })
-	if !errors.Is(err, bound) || pages != 2 {
-		t.Fatalf("ListWorkflowRuns = %v after %d calls of beforePage, want the refusal of page 2", err, pages)
-	}
-	if mints := fake.tokenMints.Load(); mints != 1 {
-		t.Fatalf("minted %d installation tokens, want 1: the page the caller refused minted one", mints)
-	}
-}
-
 func TestListWorkflowRunJobsAsksForATokenPerPage(t *testing.T) {
 	t.Parallel()
 	fake := newFakeGitHub(t)
@@ -1149,7 +1118,7 @@ func TestReadArtifactFileTellsGoneAndRefusedApart(t *testing.T) {
 
 func collectWorkflowRuns(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, workflowPath string, since, until time.Time) ([]FetchedRun, error) {
 	var runs []FetchedRun
-	err := ListWorkflowRuns(ctx, waits, client, owner, repo, workflowPath, since, until, githubResultCap, githubapp.WorkflowRunsPageSize, nil, func(_ time.Time, window []FetchedRun) error {
+	err := ListWorkflowRuns(ctx, waits, client, owner, repo, workflowPath, since, until, githubResultCap, githubapp.WorkflowRunsPageSize, func(_ time.Time, window []FetchedRun) error {
 		runs = append(runs, window...)
 		return nil
 	})

@@ -501,15 +501,22 @@ describe("the review kind", () => {
         '    ready: (page) => { const contributions = page.getByTestId("issue-contributions"); return [contributions]; } },\n' +
         "];\n" +
         "export type Three = (typeof contributions)[number];\n" +
+        "export type Count = { [contributions.length]: true };\n" +
+        "export type { contributions as Listed };\n" +
+        "export { type contributions as Named };\n" +
+        "export interface Keyed {\n  [contributions.length]: true;\n}\n" +
         "export const other = { contributions: 1 };\n",
       "web/src/features/settings/settings.review.ts":
         `export const contributions = [${entry("four", "/settings")}];\n` +
-        'export class Register extends (Object.assign(contributions[0], { name: "agents" }), Object) {}\n',
+        'export class Register extends (Object.assign(contributions[0], { name: "agents" }), Object) {}\n' +
+        "function identity<T>(value: T): T {\n  return value;\n}\n" +
+        'export const instantiate = (Object.assign(contributions[0], { name: "agents" }), identity)<string>;\n',
     });
     const refusals = [
       "web/src/features/agents/agents.review.ts:2: refers to contributions outside its declaration, so the file could change it after the literal that the script reads",
       "web/src/features/inbox/inbox.review.ts:3: refers to contributions outside its declaration, so the file could change it after the literal that the script reads",
       "web/src/features/settings/settings.review.ts:2: refers to contributions outside its declaration, so the file could change it after the literal that the script reads",
+      "web/src/features/settings/settings.review.ts:6: refers to contributions outside its declaration, so the file could change it after the literal that the script reads",
     ];
     expect(await errorsOf(renderContributions({ kinds: [reviewKind], packageDir: root }))).toEqual(
       refusals

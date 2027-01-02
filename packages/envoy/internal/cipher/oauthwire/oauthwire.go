@@ -76,6 +76,10 @@ const (
 	ExtraProjectsRequired = "projects_required"
 )
 
+// AccountLacksPower is the code of the broker's 403 to an account whose name does not let it do what
+// it asks.
+const AccountLacksPower = "ACCOUNT_LACKS_POWER"
+
 // The names of a session's mail path (internal/cipher/sessionpath) in a token request, its answer and
 // an introspection.
 const (
@@ -389,7 +393,7 @@ const ValidForSkew = time.Second
 // PriorRegistration identifies the stopped Envoy registration that a reviewed Sandbox may replace.
 type PriorRegistration struct {
 	// Principal is the stopped registration's Envoy principal, service:<subject> of the legacy
-	// account BROKER_SESSION_MOVE_LEGACY_ACCOUNT names.
+	// account BROKER_LEGACY_SESSION_MOVE_ACCOUNT names.
 	Principal string `json:"principal"`
 	// KeyThumbprint is the thumbprint of the key the stopped registration holds.
 	KeyThumbprint string `json:"key_thumbprint"`

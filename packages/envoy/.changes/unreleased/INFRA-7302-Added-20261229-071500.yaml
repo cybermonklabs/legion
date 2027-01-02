@@ -12,8 +12,7 @@ body: |-
   it holds no `statement_count`.
   Keyword-only searches use the same count and page steps after `bm25_read`, with no rounds,
   including while the database ranks with built-in text search. A keyword fallback keeps its
-  own read, count and page timings after the failed meaning statement and before `keyword_fallback`;
-  a hedged fallback hands its steps to the search's goroutine only when the search takes its answer.
+  own read, count and page timings after the failed meaning statement and before `keyword_fallback`.
 time: 2026-12-29T07:15:00Z
 custom:
   Issue: INFRA-7302

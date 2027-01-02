@@ -23,6 +23,10 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
+func (f fate) String() string {
+	return [...]string{handBack: "hand back", keep: "keep", giveUp: "give up"}[f]
+}
+
 func TestAFailedPartIsHandedBackKeptOrGivenUp(t *testing.T) {
 	t.Parallel()
 	refusal := func(code string) error { return &pgconn.PgError{Code: code, Message: "refused"} }
@@ -41,6 +45,7 @@ func TestAFailedPartIsHandedBackKeptOrGivenUp(t *testing.T) {
 
 		{"an authority event that was not stored", partAuthority, context.DeadlineExceeded, handBack, handBack},
 		{"an authority event that met a rate limit", partAuthority, &githubapp.RateLimitError{Status: 429}, handBack, handBack},
+		{"an architecture grant whose mark failed", partAuthority, fmt.Errorf("%w: %w", errGrantNotMarked, context.DeadlineExceeded), handBack, giveUp},
 
 		{"a rate limit", partPullRequest, &githubapp.RateLimitError{Status: 403}, keep, keep},
 		{"a repository that the App cannot read", partPullRequest, githubapp.ErrRepositoryUnreadable, keep, keep},

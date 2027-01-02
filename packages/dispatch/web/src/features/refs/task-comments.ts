@@ -1,10 +1,9 @@
+import type { DisplayTree } from "@legion/contracts";
 import type { ProseMirrorNode } from "@legion/proof-editor/display";
 import {
   isTaskFormCommentParagraph,
   TASK_FORM_COMMENT,
 } from "@legion/proof-editor/task-form-comment";
-
-import type { DisplayTree } from "../../api/types";
 
 export type TaskCommentScope =
   | { readonly kind: "whole" }

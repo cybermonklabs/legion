@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"testing"
+	"time"
 
 	"github.com/nats-io/nats.go"
 	"github.com/stretchr/testify/require"
@@ -212,15 +213,36 @@ func TestTopologyOnTheNativeServersKeepsToTheirStores(t *testing.T) {
 	t.Run("every_other_run_ends_before_any_change", func(t *testing.T) {
 		h.refusesOtherSets(t, watch, "envoy-native-test", nil, []string{"--set", "today"}, []string{"--set", "one"})
 	})
-	const limit = 64 << 20
+	const limit = 20_000_000_000
 	capped := []string{"--set", "native", "--max-store-bytes", strconv.Itoa(limit)}
 	t.Run("makes_only_native_stores", func(t *testing.T) {
 		got := h.run(t, "apply", capped...)
 		require.Equal(t, setRun{stdout: madeUnder(limit, native)}, got)
-		require.Contains(t, got.stdout, "made stream "+nativeRecords+" with max_bytes 67108864, below the declared 68719476736")
+		require.Contains(t, got.stdout, "made stream "+nativeRecords+" with max_bytes 20000000000, below the declared 68719476736")
 		require.ElementsMatch(t, namesOf(native), h.streams(t))
 	})
 	h.settleRows(t, native...)
+	t.Run("makes_the_mailboxes_with_their_reader", func(t *testing.T) {
+		made, err := h.admin.StreamInfo("ENVOY_MAILBOXES", nats.Context(testwait.Context(t)))
+		require.NoError(t, err)
+		require.NotEmpty(t, made.Config.Metadata["envoy_stream_id"])
+		made.Config.Metadata = nil
+		require.Equal(t, nats.StreamConfig{
+			Name: "ENVOY_MAILBOXES", Subjects: []string{"notifications.envoy.mailbox.session.>"},
+			MaxBytes: 20_000_000_000, MaxAge: 72 * time.Hour, Duplicates: 2 * time.Minute, Discard: nats.DiscardNew, Replicas: 3,
+			MaxConsumers: -1, MaxMsgs: -1, MaxMsgsPerSubject: -1, MaxMsgSize: -1,
+			RePublish: &nats.RePublish{Source: "notifications.envoy.mailbox.session.>", Destination: "envoy.live.session.>"},
+		}, made.Config)
+		reader, err := h.admin.ConsumerInfo("ENVOY_MAILBOXES", "catchup-old-mail", nats.Context(testwait.Context(t)))
+		require.NoError(t, err)
+		require.True(t, reader.Config.MemoryStorage)
+		require.Equal(t, 3, reader.Config.Replicas)
+	})
+	t.Run("a_second_run_changes_nothing", func(t *testing.T) {
+		watch.take(t)
+		require.Equal(t, setRun{}, h.run(t, "apply", capped...))
+		require.Empty(t, watch.take(t))
+	})
 	t.Run("misses_no_other_store", func(t *testing.T) {
 		require.Equal(t, setRun{}, h.run(t, "check", capped...))
 		require.Equal(t, setRun{}, h.run(t, "check", append(capped, "--stores", nativeRecords)...))

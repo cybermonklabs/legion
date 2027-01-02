@@ -1,8 +1,8 @@
 import { type Dispatch, type SetStateAction, useCallback, useSyncExternalStore } from "react";
 
-import { DRAFT_STORE_NAMES, type DraftStoreName } from "../../contributions/ids.generated";
 import { keyedListeners } from "../../lib/keyed-listeners";
 import { ownWords } from "../../lib/own-words";
+import { valueStore } from "../../lib/value-store";
 import { entryNames, pageStorage, readEntry, removeEntry, type Shape, shape } from "./tab-storage";
 
 export const EMPTY_DRAFT_REFUSAL = "Write something first.";
@@ -45,6 +45,10 @@ const TEXT_DRAFTS: DraftKind<string> = {
 
 const ENTRY_PREFIX = "dispatch.draft:";
 
+export const STORE_NAMES = ["unsent", "away", "answer", "reply", "live"] as const;
+
+export type StoreName = (typeof STORE_NAMES)[number];
+
 const swept = new WeakSet<Storage>();
 
 const FORMAT_VERSION = 1;
@@ -64,8 +68,7 @@ export type NotKeptReason = "too long" | "store full" | "refused" | "occupied";
 const REASONS: readonly NotKeptReason[] = ["too long", "store full", "refused", "occupied"];
 
 const notKept = new Map<string, NotKeptReason>();
-const notKeptListeners = new Set<() => void>();
-let notKeptReasons: readonly NotKeptReason[] = [];
+const notKeptReasons = valueStore<readonly NotKeptReason[]>([]);
 
 function confirmLeavingWithDraft(event: BeforeUnloadEvent): void {
   event.preventDefault();
@@ -85,37 +88,31 @@ function noteNotKept(entry: string, reason: NotKeptReason | undefined): void {
     }
   }
   const reasons = new Set(notKept.values());
-  notKeptReasons = REASONS.filter((each) => reasons.has(each));
-  for (const listener of notKeptListeners) listener();
+  notKeptReasons.set(REASONS.filter((each) => reasons.has(each)));
 }
 
-const subscribeNotKept = (listener: () => void): (() => void) => {
-  notKeptListeners.add(listener);
-  return () => notKeptListeners.delete(listener);
-};
-
 export function useDraftsNotKept(): readonly NotKeptReason[] {
-  return useSyncExternalStore(subscribeNotKept, () => notKeptReasons);
+  return useSyncExternalStore(notKeptReasons.subscribe, notKeptReasons.get);
 }
 
 function dropUnknownStores(storage: Storage): void {
   if (swept.has(storage)) return;
   swept.add(storage);
-  const known = DRAFT_STORE_NAMES.map((name) => `${ENTRY_PREFIX}${name}:`);
+  const known = STORE_NAMES.map((name) => `${ENTRY_PREFIX}${name}:`);
   for (const entry of entryNames(storage, ENTRY_PREFIX)) {
     if (!known.some((prefix) => entry.startsWith(prefix))) removeEntry(storage, entry);
   }
 }
 
 export function createDraftStore(
-  name: DraftStoreName,
+  name: StoreName,
   storage: Storage | undefined = pageStorage()
 ): DraftStore {
   return draftStore(name, TEXT_DRAFTS, storage);
 }
 
 export function draftStore<D>(
-  name: DraftStoreName,
+  name: StoreName,
   kind: DraftKind<D>,
   storage: Storage | undefined = pageStorage()
 ): DraftStore<D> {

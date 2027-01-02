@@ -2,7 +2,6 @@ package prtext
 
 import (
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
 )
@@ -57,29 +56,17 @@ func TestCitedIssuesCreditsTheURLsOwnPath(t *testing.T) {
 		{"a host-byte run longer than a host name", strings.Repeat("a", 300) + ".github.com/acme/widgets/issues/7", nil},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			if got := CitedIssues("acme/widgets", NewBody(row.body, nil)); !slices.Equal(got, row.want) {
+			if got := CitedIssues("acme/widgets", NewBody(row.body)); !slices.Equal(got, row.want) {
 				t.Errorf("CitedIssues(%q) = %v, want %v", row.body, got, row.want)
 			}
 		})
 	}
 }
 
-// If this test fails because it is brittle, delete it.
-func TestCitedIssuesCostsNoMoreThanTheBodyIsLong(t *testing.T) {
+func TestCitedIssuesReadsNoPathPastTheIssueNumber(t *testing.T) {
 	t.Parallel()
-	const cited = "https://github.com/acme/widgets/issues/7"
-	body := citationBigBody()
-	reading := citationBigBodyReading()
-	got, reads := reading.urls, reading.reads
-	t.Logf("a body of %d bytes: %+v", len(body), reads)
-	for _, problem := range holdToTheReader("a body of "+strconv.Itoa(len(body))+" bytes", body, reads) {
-		t.Error(problem)
-	}
-	if !slices.Equal(got, []string{cited}) {
-		t.Fatalf("a body of %d bytes cites %v, want %s and nothing else", len(body), got, cited)
-	}
 	whole := "https://github.com/acme/widgets/issues/7" + strings.Repeat("x", 4096)
-	if got := CitedIssues("acme/widgets", NewBody(whole, nil)); len(got) != 0 {
+	if got := CitedIssues("acme/widgets", NewBody(whole)); len(got) != 0 {
 		t.Fatalf("a path running past the issue number cites %v, want nothing", got)
 	}
 }

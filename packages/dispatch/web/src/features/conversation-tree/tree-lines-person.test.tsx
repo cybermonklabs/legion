@@ -8,15 +8,22 @@ import { type ReactNode, StrictMode } from "react";
 import { onFakeClock, tick } from "../../__tests__/fake-clock";
 import { answerRequests } from "../../__tests__/network";
 import { AnswerNotKeptError, ApiError, api } from "../../api/client";
-import type { DraftStoreContribution } from "../../contributions/draft";
-import { DRAFT_STORES } from "../../drafts.generated";
+import { draftStoresSignedOut } from "../conversation/unsent-drafts";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { SendStoppedError } from "../writes/keyed-write";
 import { assembleTree } from "./assemble";
 import ConversationTreeTab from "./ConversationTreeTab";
 import type { ConversationNode } from "./conversation-wire";
 import { keptLinesEntry, rowLineKey } from "./kept-lines";
-import { conversationPage, IDS, KEY, onShortWait, READER, treeNode } from "./tree-fixtures";
+import {
+  conversationPage,
+  IDS,
+  KEY,
+  onShortWait,
+  READ_MARK_ANSWERS,
+  READER,
+  treeNode,
+} from "./tree-fixtures";
 import {
   forgetTreeLineStores,
   type LinesPage,
@@ -37,12 +44,6 @@ afterEach(() => {
   for (const shown of opened) shown.shut = true;
   opened.clear();
 });
-
-const draftStores: readonly DraftStoreContribution[] = DRAFT_STORES;
-
-function signedOut(client: QueryClient, login: string): void {
-  for (const store of draftStores) store.signedOut(client, login);
-}
 
 interface Sent {
   readonly words: string;
@@ -352,7 +353,7 @@ test("a person's lines leave at their sign-out, another person's stay, and an an
     writeOne(alice.view, "Alice's line.");
     await waitFor(() => expect(sent).toHaveLength(2));
     alice.view.unmount();
-    signedOut(alice.client, "alice");
+    draftStoresSignedOut(alice.client, "alice");
     late.resolve({ id: "c1" });
     await rest(20);
 
@@ -1192,7 +1193,7 @@ test("an explicit sign-out while a send is out leaves nothing of that person in 
     rewrite(alice.view, key, "The post, in other words.");
     await waitFor(() => expect(sent).toHaveLength(2));
     rewrite(alice.view, key, "The post, in newer words.");
-    act(() => signedOut(alice.client, "alice"));
+    act(() => draftStoresSignedOut(alice.client, "alice"));
     expect(keptOf("alice")).toEqual([]);
     await act(async () => late.resolve({ id: "c1" }));
     await rest(50);
@@ -1218,7 +1219,7 @@ test("an explicit sign-out in one tab ends the person's lines in another tab of 
     state.answer = () => new Promise<unknown>(() => undefined);
     const here = open("alice");
     await waitFor(() => expect(sent).toHaveLength(4));
-    act(() => signedOut(here.client, "alice"));
+    act(() => draftStoresSignedOut(here.client, "alice"));
     here.view.unmount();
     await act(async () => late.resolve({ id: "c1" }));
     await rest(2_500);
@@ -2067,7 +2068,10 @@ for (const kept of [undefined, "Words from before."]) {
       const line = { after: null, key: "line:kept", kind: "post", parent: null, text: kept };
       window.localStorage.setItem(keptLinesEntry("alice", KEY), JSON.stringify([line]));
     }
-    answerRequests(http.get("/api/v1/issues/:key/asks", () => Response.json([])));
+    answerRequests(
+      ...READ_MARK_ANSWERS,
+      http.get("/api/v1/issues/:key/asks", () => Response.json([]))
+    );
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     const known = Promise.withResolvers<void>();
     const who = spyOn(api, "whoAmI").mockImplementation(async () => {

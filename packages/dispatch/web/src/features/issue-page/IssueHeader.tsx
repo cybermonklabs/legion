@@ -1,7 +1,6 @@
+import type { Artifact, IssueDetails, UserIssueState } from "@legion/contracts";
 import { Button, PaletteScope } from "@legion/design/ui";
 import { type ReactNode, useRef, useState } from "react";
-
-import type { Artifact, IssueDetails, UserIssueState } from "../../api/types";
 import { QueryError } from "../../components/QueryError";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { pageFailedText, pagePaperBg } from "../../theme/classes";

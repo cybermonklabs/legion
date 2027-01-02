@@ -1,9 +1,8 @@
+import type { SearchResultsV2 } from "@legion/contracts/dispatch-api-v2";
 import { SEARCH_QUERY_MAX } from "@legion/contracts/dispatch-tools-constants";
 import { type UseQueryResult, useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-
 import { api } from "../../api/client";
-import type { SearchResultsV2 } from "../../api/types";
 import type { SearchRequest } from "./search-filters";
 
 export const KEYSTROKE_DEBOUNCE_MS = 150;

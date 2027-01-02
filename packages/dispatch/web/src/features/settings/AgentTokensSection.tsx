@@ -4,13 +4,14 @@ import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "re
 
 import { ApiError, api } from "../../api/client";
 import { meQuery, projectsQuery } from "../../api/queries";
-import { replaceQueryData } from "../../api/query-client";
+import { replaceQueryData, signedInLogin } from "../../api/query-client";
 import type { AgentToken, CreatedAgentToken, DispatchTokenScope } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { useRelativeTimeTick } from "../../components/list/age";
 import { QueryError } from "../../components/QueryError";
 import { ScrollingText } from "../../components/ScrollingText";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
+import { ACT_AS_YOU, SET_P0 } from "../../lib/dispatch-scope-choices";
 import { compareTimestamps } from "../../lib/timestamps";
 import {
   focusWithinRing,
@@ -31,7 +32,6 @@ import { useDispatchSignIn } from "../credentials/logic/capabilities";
 import { doubtedNote, writeFailure } from "../writes/keyed-write";
 import { LandedWithoutAnswer } from "../writes/LandedWithoutAnswer";
 import { refusedNote, useDrawn, useKeyedWrite } from "../writes/useKeyedWrite";
-import { signedInLogin } from "../writes/write-store";
 import { EditTokenDialog, NewTokenDialog, type NewTokenInput } from "./AgentTokenDialogs";
 import { isLive, type TokenActions, TokenList } from "./AgentTokenList";
 import {
@@ -41,17 +41,10 @@ import {
   WRITING_SCOPES,
   type WritingTokenScope,
 } from "./agent-token-scopes";
-import { ACT_AS_YOU, SET_P0 } from "./dispatch-scope-choices";
 
 const agentTokensQueryKey = ["agent-tokens"] as const;
 
 const CALLER_UNREAD = "Could not check which projects the new token needs.";
-
-/** The value of each token that a mint's write made, keyed by the token the write answers, until
- *  the mint's `onSuccess` takes it into the section's state. The write answers the token without
- *  its value, so no mutation's answer, write-store row or cache entry holds the value: it is
- *  shown once, from the section's state alone, and goes when the section does. */
-const mintedValues = new WeakMap<object, string>();
 
 /** A mint Dispatch made and lost the answer to: the label it was pressed with, the tokens already
  *  listed under any label when it was pressed (`before`), and whether the token list has been read
@@ -153,10 +146,9 @@ export function AgentTokensSection(): ReactNode {
       scopes: readonly DispatchTokenScope[];
     }) => `New agent token ${input.name}`,
     method: "POST",
-    // The whole set the boxes hold, `read` among them for a read-only token, and the expiry. The
-    // answer leaves the value out (`mintedValues`).
-    write: async ({ expiresAt, name: label, projects, scopes }, bounds) => {
-      const { token: value, ...made } = await api.createAgentToken(
+    // The whole set the boxes hold, `read` among them for a read-only token, and the expiry.
+    write: ({ expiresAt, name: label, projects, scopes }, bounds) =>
+      api.createAgentToken(
         {
           expires_at: expiresAt,
           name: label,
@@ -164,13 +156,10 @@ export function AgentTokensSection(): ReactNode {
           ...(projects.length === 0 ? {} : { projects: [...projects] }),
         },
         bounds
-      );
-      mintedValues.set(made, value);
-      return made;
-    },
-    onSuccess: (made) => {
+      ),
+    onSuccess: (created) => {
       setNewTokenOpen(false);
-      if (made === null) {
+      if (created === null) {
         // Minted, and its value - shown once only - is gone with the answer
         // (`createToken.unanswered`): the token is listed once the list is read again, and the
         // reader can replace it.
@@ -180,15 +169,14 @@ export function AgentTokensSection(): ReactNode {
           .then(() => setRereadAt(Date.now()));
         return;
       }
-      const value = mintedValues.get(made);
-      mintedValues.delete(made);
+      const { token, ...safeToken } = created;
       // Each write's answer goes over any read of the list still out, which was asked before the
       // write and would put back the list without it (`replaceQueryData`).
       replaceQueryData<AgentToken[]>(queryClient, agentTokensQueryKey, (current = []) => [
-        made,
+        safeToken,
         ...current,
       ]);
-      setShownToken(value === undefined ? undefined : { ...made, token: value });
+      setShownToken(created);
       resetCopyStatus();
     },
   });

@@ -1,6 +1,6 @@
 import { unsubscribeArtifactRequest, unsubscribeIssueRequest } from "../../api/client";
+import { defineWriteKind } from "../writes/write-kind";
 import type { KeptWrite } from "../writes/write-storage";
-import { defineWriteKind } from "../writes/write-store";
 import {
   UNSUBSCRIBE_NOT_TAKEN,
   UNSUBSCRIBE_RETRY_WORDS,
@@ -31,15 +31,13 @@ function adoptEarlierWrite(kept: KeptWrite): KeptWrite | undefined {
   };
 }
 
-export const unsubscribeKind = defineWriteKind<null>({
-  adopts: adoptEarlierWrite,
-  kept: (value): value is null => value === null,
-  name: "unsubscribe",
-  refusalNote: UNSUBSCRIBE_NOT_TAKEN,
-  retryWords: UNSUBSCRIBE_RETRY_WORDS,
-});
-
 export const unsubscribeWrite = {
   detail: () => null,
-  kind: unsubscribeKind,
+  kind: defineWriteKind<null>({
+    adopts: adoptEarlierWrite,
+    kept: (value): value is null => value === null,
+    name: "unsubscribe",
+    refusalNote: UNSUBSCRIBE_NOT_TAKEN,
+    retryWords: UNSUBSCRIBE_RETRY_WORDS,
+  }),
 } as const;

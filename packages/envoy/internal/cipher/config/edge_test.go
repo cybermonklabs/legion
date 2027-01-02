@@ -172,6 +172,7 @@ func TestTheMainDomainIsConvertedAsItIsWritten(t *testing.T) {
 		{"capitals", "Example.COM", "example.com"},
 		{"international-capitals", "BÜCHER.example", "xn--bcher-kva.example"},
 		{"dotted-capital-i", "exİt.example", "xn--exit-swc.example"},
+		{"refused-by-the-conversion", "xn--Example-.com", "xn--example-.com"},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()

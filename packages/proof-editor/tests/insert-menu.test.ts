@@ -82,6 +82,20 @@ test("A1: Insert starts at the caret when a clipping ancestor leaves no room", a
   });
 });
 
+test("A2: a host that takes files alone shows neither Edit table nor Insert", async () => {
+  const filesAlone = { ...HOST, menus: false };
+  await inEmptyCell(({ handle, view }) => {
+    expect(control(view, "Edit table")).not.toBeNull();
+    handle.setInsertHost(filesAlone);
+    expect(control(view, "Edit table")).toBeNull();
+  });
+  await inEmptyLine(({ handle, view }) => {
+    expect(control(view, "Insert")).not.toBeNull();
+    handle.setInsertHost(filesAlone);
+    expect(control(view, "Insert")).toBeNull();
+  });
+});
+
 test("A2: an empty table cell shows Edit table instead of Insert", async () => {
   await inEmptyCell(({ view }) => {
     expect(control(view, "Edit table")).not.toBeNull();
@@ -172,6 +186,7 @@ test("a host kept when access changes to comment shows no Insert and takes no fi
       view.focus();
       let calls = 0;
       handle.setInsertHost({
+        menus: true,
         receiveFiles: () => {
           calls++;
         },
@@ -377,6 +392,7 @@ test("A15/P26: Image removes its trigger, then inserts at the caret before calli
       view.focus();
       const calls: (readonly FileInsertion[])[] = [];
       handle.setInsertHost({
+        menus: true,
         receiveFiles(insertions) {
           const paragraph = view.state.doc.child(1);
           expect(blockIdOf(paragraph)).toBe(line);

@@ -8,7 +8,6 @@ import type { ReactNode } from "react";
 import type { DispatchTokenScope } from "../../api/types";
 import { heldPress } from "../../components/held-press";
 import { Pill } from "../../components/Pill";
-import { textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-classes";
 import {
   ACT_AS_YOU,
   APPROVE,
@@ -17,7 +16,8 @@ import {
   ISSUE_CREATE,
   READ_ONLY,
   SET_P0,
-} from "./dispatch-scope-choices";
+} from "../../lib/dispatch-scope-choices";
+import { textMutedOnSurface, textSecondaryOnSurface } from "../../theme/shell-classes";
 
 export type WritingTokenScope = Exclude<DispatchTokenScope, "read">;
 export const WRITING_TOKEN_SCOPES: readonly WritingTokenScope[] = DISPATCH_TOKEN_SCOPES.filter(
@@ -134,7 +134,7 @@ export function ReadOnlyScopes({
   );
 }
 
-const LABEL_OF_TOKEN_SCOPE: Readonly<Record<DispatchTokenScope, string>> = {
+const SCOPE_LABELS: Readonly<Record<DispatchTokenScope, string>> = {
   approve: "Approve",
   "issue-create": ISSUE_CREATE.label,
   p0: SET_P0.label,
@@ -162,7 +162,7 @@ export function ScopeLabels({
     >
       {held.map((scope) => (
         <li className="flex" key={scope}>
-          <Pill className={tight ? "px-0!" : undefined}>{LABEL_OF_TOKEN_SCOPE[scope]}</Pill>
+          <Pill className={tight ? "px-0!" : undefined}>{SCOPE_LABELS[scope]}</Pill>
         </li>
       ))}
     </ul>

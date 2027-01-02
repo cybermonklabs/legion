@@ -15,6 +15,7 @@ This package has no `AGENTS.md`.
   Many of the controls, including dialogs and popovers, wrap Base UI and share focus and layering behaviour.
   `EarlyDialogPopup` draws the frame of a dialog without Base UI, for an app that opens a dialog before the script that holds `DialogPopup` has come.
   The two take their look from `src/ui/dialog-look.ts`.
+  `EarlyPopoverPopup` is the same for a popover: it draws the frame of `PopoverPopup`, and the app places it and handles its focus and its keys.
   A pending or refused `Button` stays focusable and suppresses activation.
   A `Radio`, `Checkbox` or `Switch` is held by `aria-disabled` or `readOnly`, and a `Radio` also by a `readOnly` group: it stays focusable, keeps its choice, calls no `onClick` and submits no form.
   A `ChoiceMark` is the browser's own radio or checkbox in the look of `Radio` and `Checkbox`, for a choice whose label its caller draws, such as one with formatted words and a text below.
@@ -34,8 +35,8 @@ This package has no `AGENTS.md`.
   `Kind`, `Person` with `mark="sign"` and `Time` with the words of `shortDay` are the labels of an issue page's row: a 12 px sign with its word in the kind's colour, the author behind a sign that says who wrote, and the day.
   A `Person` and a `Time` take the size and the colour of the line they stand in.
   `Sign` draws the outlined signs of the kinds and the authors, each from its one path in `src/forms/kind-signs.ts`.
-  Other sets stand beside them: the filled signs of `KindGlyph`, and in Dispatch the icons of `refs/kind-icons.tsx` in the search and the reference picker and those of `ArtifactsTab.tsx`.
-  `KindGlyph` of `@legion/design/ui` is the filled mark of the Inbox's rows and cards and of an agent without a name.
+  Dispatch draws the kinds of its Inbox, its cards, its search, its reference picker and its Artifacts tab with it.
+  A sign without a class takes the size and the colour of its text.
   `PersonAvatar` draws the badge with the initials of a person or an agent, a photo or the agent's mark.
   The letters are a name's leading icon alone, or the first letters of its first two words, and stay out of a selection.
   The badge draws only the letters that fit: a second one that would be cut wraps below the badge and is not seen.
@@ -68,6 +69,7 @@ This package has no `AGENTS.md`.
 
 - A popup that closes gives the focus back to its trigger through `usePopupFinalFocus` in `src/ui/layers.ts`, unless the focus has already moved to the page or to a popup that was open before this one, such as a text box that a press beside the popup focused.
   A popup opened after this one counts as part of it, and so does a list inside it, such as an inline combobox's, also when the popup stays mounted while closed.
+  A modal dialog opened after this one does not: while it is open it keeps the focus, as Search does when its key opens it over an open menu.
   A focus that is on the control that had it when the popup opened, such as a combobox's input or a text box under a `keepSelection` menu, goes where the caller's `restoreFocusTo` names, and stays where it is when the caller names no target.
   A `Menu` is not modal by default, so a press beside it reaches the page, while a `Select` or a `Dialog` is modal and takes that press.
 
@@ -78,6 +80,8 @@ This package has no `AGENTS.md`.
   A popup opened inside a modal goes above the modal, and any other popup goes below it.
   A part of the page that can leave while its popup is open gives `PopupContainer` an element of its own, and its popups outside a modal are drawn there and leave with it.
   A notice takes `NOTICE_LAYER`: it goes below a list that is open on the page, but above an open `Dialog` of this package and every part in it, a list in it included.
+  An app whose notice stands over the foot of an open dialog writes the height that the dialog must leave free there as `--dialog-foot` on the root element, as Dispatch does in `packages/dispatch/web/src/hooks/useFootInset.ts`.
+  The frames of the placements `center`, `top`, `under-bar` and `top-card` end above that height, and those of `left`, `right`, `bottom` and `full` do not read it.
 
 - A popover draws nothing until the button that its `anchor` names is drawn, so it takes no focus from a page that lacks the button.
   It looks again for two frames and then says that it closes, with `anchorGone` in the details of that change.
@@ -95,20 +99,22 @@ This package has no `AGENTS.md`.
   A part that stands above the modal (`--layer-notice`, `--layer-popup-in-modal`) belongs to it.
   When the modal opens, Base UI hides each other part of the page from a screen reader, except an `aria-live` element.
   So a part that has to stay readable, such as Dispatch's update notice, stands in an `aria-live` element that is there before the modal opens.
-  `EarlyDialogPopup`, which is drawn without Base UI, does the same with `holdPageModal` (`src/ui/page-modal.ts`).
-  Neither of them changes anything inside an editor, since an editor draws its content again when an attribute there changes.
+  A modal drawn without Base UI does the same with `holdPageModal` (`src/ui/page-modal.ts`): `EarlyDialogPopup`, and a modal that is an element of the page and not a popup.
+  It marks each part that it hides with `data-behind-modal`.
+  Such a part is still drawn and a program can still press it, so a page that asks whether a control is there passes over an `aria-hidden` with this mark.
+  Neither Base UI nor `holdPageModal` changes anything inside an editor, since an editor draws its content again when an attribute there changes.
   They hide the editor as a whole, with the `aria-live` elements in it.
 
 - `PaletteScope` names the palette of the controls it wraps, for a page with colours of its own, and a user's stylesheet gives that name its colours.
   It goes around the page's own controls, not around the page, since a part that the page shares with other pages keeps the theme's colours.
   A control puts the name on its own element, not on a wrapper, since a popup can open outside the page's element.
   A shared part drawn inside a scope goes in `<PaletteScope name={null}>`, which ends the scope: the controls in it and its text have the theme's colours.
-  `PaletteEnd` ends the scope for the controls and draws no element, for a popup whose stuck head and foot must stay its own children: the controls in it have the theme's colours, and text in it that sets no colour of its own has the palette's text colour, which the popup sets.
-  Buttons, fields, `InlineTextarea`, `Select`, `Combobox`, the parts of a `Listbox`, check boxes, radio buttons, `ChoiceMark`, `DisclosureButton`, switches, chips, tabs, menus, popovers and dialogs carry the name; another control draws in the theme's colours until it carries it too.
+  Buttons, `ButtonLink`, fields, `InlineTextarea`, `Select`, `Combobox`, `PickerTrigger`, the parts of a `Listbox`, check boxes, radio buttons, `ChoiceMark`, `DisclosureButton`, switches, chips, segmented controls, tabs, menus, popovers, dialogs and `Skeleton` carry the name; another control draws in the theme's colours until it carries it too.
 
 - `useListbox` (`src/ui/use-listbox.ts`) holds the typed words, the marked row and the keys of a list that a person searches and walks by key.
   Dispatch's pickers of labels, people, status and priority use it, and its Filter and View menus.
-  Its `keys` answers true when the caller has to stop there: the hook used the key, or the key belongs to an input method.
+  `useListboxRows` holds the mark and the keys alone, for a list whose rows are found elsewhere, as in Search; there a marked row that leaves is forgotten.
+  The `keys` of both answers true when the caller has to stop there: the hook used the key, or the key belongs to an input method.
   `setActive(null)` marks no row, and `setActive(undefined)` marks the first.
 
 - A button in a row of 12 px words takes `size="compact"`, which makes its words 12 px and keeps the height and the press area of every button; `secondary-compact` and `secondary-small` have heights of their own for the pages that draw them today.

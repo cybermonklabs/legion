@@ -12,6 +12,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/catchup/chains"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func TestTheReaderBringsAllThatASessionLacks(t *testing.T) {
@@ -96,9 +97,33 @@ func TestSessionsThatAskAtOneTimeShareOneWay(t *testing.T) {
 	})
 }
 
-func TestTwoQuestionsInARowEndWithinACallThatIsHandedOn(t *testing.T) {
+func TestLargeCopiesLeaveRoomForFewer(t *testing.T) {
 	t.Parallel()
-	const handedOnFor = 5 * time.Second
+	testwait.Bubble(t, func(t testing.TB) {
+		f := newFake(t, 100)
+		f.holds(reader, 10, 20, 30, 40)
+		for _, each := range f.copies {
+			body, err := native.DecodeCopyBody(native.SessionMailCopyKindMessage, each.msg.Data)
+			require.NoError(t, err)
+			body.Body = `{"payload":"` + strings.Repeat("x", 3*CopyBytes) + `"}`
+			each.msg.Data, err = body.Encode(native.SessionMailCopyKindMessage)
+			require.NoError(t, err)
+		}
+		for number := uint64(1); number < 50; number++ {
+			if number%10 != 0 {
+				f.holds(other, number)
+			}
+		}
+		f.room = 10 * CopyBytes
+		r := f.runs()
+		require.Equal(t, []uint64{10, 20}, numbersOf(r.gets(reader, 0, 10, 20, 30, 40)), "three of them leave no room for the fourth")
+		require.Equal(t, []uint64{30, 40}, numbersOf(r.gets(reader, 20, 30, 40)))
+	})
+}
+
+func TestTheSecondQuestionOfACallThatIsHandedOnEndsWithItsReading(t *testing.T) {
+	t.Parallel()
+	const readingFor = 4 * time.Second
 	for phase := range 10 {
 		testwait.Bubble(t, func(t testing.TB) {
 			f := newFake(t, 100)
@@ -107,13 +132,16 @@ func TestTwoQuestionsInARowEndWithinACallThatIsHandedOn(t *testing.T) {
 			f.mute = all
 			r := f.runs()
 			time.Sleep(time.Duration(phase) * tick / 10)
-			ctx, cancel := context.WithTimeout(t.Context(), handedOnFor-saysFor)
+			ctx, cancel := context.WithTimeout(t.Context(), readingFor)
 			defer cancel()
-			for session, number := range map[string]uint64{reader: 3, other: 5} {
-				run, err := r.Run(ctx, chains.Question{Session: session, Mailbox: mailNow, Listed: []uint64{number}, Whole: true, Old: 50, Last: 100, RowAt: 77})
-				require.NoError(t, err, "%s, %d tenths after a tick", session, phase)
-				require.True(t, run.Waits)
+			asks := func(session string, number uint64) (chains.OldRun, error) {
+				return r.Run(ctx, chains.Question{Session: session, Mailbox: mailNow, Listed: []uint64{number}, Whole: true, Old: 50, Last: 100, RowAt: 77})
 			}
+			run, err := asks(reader, 3)
+			require.NoError(t, err, "%d tenths after a tick", phase)
+			require.True(t, run.Waits)
+			_, err = asks(other, 5)
+			require.ErrorIs(t, err, errNoAnswer, "%d tenths after a tick", phase)
 		})
 	}
 }
@@ -239,6 +267,8 @@ func TestOnlyTheReplicaThatReadsAnswers(t *testing.T) {
 			_, found, err := r.Entry(t.Context(), f.at, reader, 3)
 			require.ErrorIs(t, err, chains.ErrElsewhere)
 			require.Equal(t, chains.NoAnswer, found)
+			_, known := r.ConsumerSilent(t.Context())
+			require.False(t, known)
 		}
 		elsewhere(newReader(f))
 		r := f.runs()

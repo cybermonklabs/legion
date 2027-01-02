@@ -13,7 +13,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture"
 
-	"fmt"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -173,15 +172,4 @@ func NamedArchitectureSources(ctx context.Context, q core.Queryer, key string, r
 		}
 	}
 	return held, nil
-}
-
-func projectSourcesRefusal(ctx context.Context, q core.Queryer, key string) error {
-	var held bool
-	if err := q.QueryRow(ctx, `select exists (select 1 from architecture_sources where project_key = $1)`, key).Scan(&held); err != nil {
-		return fmt.Errorf("read whether %s holds an architecture source: %w", key, err)
-	}
-	if !held {
-		return ProjectSourceMissingError(key)
-	}
-	return nil
 }

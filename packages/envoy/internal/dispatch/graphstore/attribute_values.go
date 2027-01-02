@@ -41,28 +41,34 @@ func CheckAttributeValue(attribute, value string) error {
 func checkBaseValues(nodes []Node, tuples []Tuple, claims []Claim) error {
 	for index := range nodes {
 		node := &nodes[index]
+		if node.Type == (NodeType{}) {
+			return fmt.Errorf("the node %s has no declared type", node.ID)
+		}
 		if err := CheckAttributeValue(AttributeState, node.State); err != nil {
 			return err
 		}
 		if err := CheckAttributeValue(AttributeVisibility, node.Visibility); err != nil {
 			return err
 		}
-		if err := CheckVisibilityAdmitted(node.Kind, node.ID, node.Visibility); err != nil {
+		if err := CheckVisibilityAdmitted(node.Type.Kind(), node.ID, node.Visibility); err != nil {
 			return err
 		}
 	}
 	for index := range tuples {
-		if tuple := &tuples[index]; tuple.ToKind == KindValue {
-			if err := CheckAttributeValue(tuple.Kind, tuple.ToID); err != nil {
-				return err
-			}
+		if err := checkTuple(&tuples[index]); err != nil {
+			return err
 		}
 	}
 	for index := range claims {
-		if claim := &claims[index]; claim.ToKind == KindValue {
-			if err := CheckAttributeValue(claim.Kind, claim.ToID); err != nil {
-				return err
-			}
+		claim := &claims[index]
+		if claim.ToKind == KindValue {
+			return fmt.Errorf("the claim %s/%s states a value, and a claim states a link alone", claim.FromKind, claim.FromID)
+		}
+		if claim.ToID == "" {
+			continue
+		}
+		if err := checkLink(claim.Kind, claim.FromKind, claim.FromID, claim.ToKind, claim.ToID); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -70,11 +76,16 @@ func checkBaseValues(nodes []Node, tuples []Tuple, claims []Claim) error {
 
 func checkHeldValues(held []UncausedTuple) error {
 	for index := range held {
-		if tuple := &held[index].Tuple; tuple.ToKind == KindValue {
-			if err := CheckAttributeValue(tuple.Kind, tuple.ToID); err != nil {
-				return err
-			}
+		if err := checkTuple(&held[index].Tuple); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+func checkTuple(tuple *Tuple) error {
+	if err := tuple.checkName(); err != nil || tuple.ToKind != KindValue {
+		return err
+	}
+	return CheckAttributeValue(tuple.Attribute, tuple.ToID)
 }

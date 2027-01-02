@@ -6,8 +6,8 @@ body: |-
   service but the operator and the topology Job without a stream create, update, delete or restore
   (`natsgrant.ForCallout`). A wider entry such as `$JS.API.>` stays, with a `deny` of each of those
   calls. The topology Job (`envoy-infra topology apply`) keeps `natsgrant.Topology()` whole: the
-  create and update of each store of its table, and no delete. The two audit drills, `audit-drill`
-  and `audit-drill-control`, keep the delete of `audit/drill`, a stream that cannot exist.
+  create and update of each store of its table, and no delete but that of `ENVOY_CI_REVISIONS`. The
+  two audit drills, `audit-drill` and `audit-drill-control`, keep the delete of `audit/drill`, a stream that cannot exist.
   `gcp:ClusteredNatsHub` and `gcp:Dispatch` take `streamsOperatorMade`, default `false`, which
   renders `ENVOY_STREAMS_OPERATOR_MADE=1` on their listener and Dispatch containers. On the clustered
   hub beside `authCallout` it also takes those calls out of every static user but the auth service's.

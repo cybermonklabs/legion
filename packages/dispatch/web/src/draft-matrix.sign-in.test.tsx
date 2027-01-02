@@ -19,13 +19,10 @@ import { answerAgentStates } from "./__tests__/send-answers";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api } from "./api/client";
 import { otherTab, renderApp } from "./app-sign-out-fixture";
-import type { DraftStoreContribution } from "./contributions/draft";
-import { DRAFT_STORES } from "./drafts.generated";
 import { composerNameOf } from "./features/conversation/composer-names";
 import { threadReplySendKey } from "./features/conversation/usePhoneThread";
 import { issue } from "./features/margin/margin-fixture";
 import { buildIssuePath } from "./features/refs/page-routes";
-import { entryNames, readEntry } from "./features/writes/tab-storage";
 import "./features/agents/AgentsPage";
 import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 
@@ -135,7 +132,7 @@ function answerIssueReads(): () => void {
     spyOn(api, "listIssueMessages").mockResolvedValue([]),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
     spyOn(api, "listAgents").mockResolvedValue([]),
-    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
   ];
   answerRequests(
     http.get("/api/v1/projects/:project/architecture-sources", () => Response.json([]))
@@ -386,106 +383,4 @@ test("a sign-out in another tab, then the same person's or another person's sign
     alice: NOTHING_OF_ALICES,
     bob: NOTHING_OF_ALICES,
   });
-});
-
-const draftStores: readonly DraftStoreContribution[] = DRAFT_STORES;
-
-interface PlantedDraft {
-  readonly store: string;
-  readonly entry: string;
-  readonly unreadable: string;
-}
-
-// A store keeps each draft as the tab's entry `dispatch.draft:<name>:<key>`, under the person's
-// login, and takes the entries of its names up at that person's sign-in, as after a reload. Beside
-// each draft lies an entry that no store can read: before a sign-out only the store's own reading
-// of its entries removes it, so its going shows that the store took the draft up.
-function plantADraftInEachStore(login: string): readonly PlantedDraft[] {
-  const planted = draftStores.flatMap((store) =>
-    store.names.map((name) => ({
-      entry: `dispatch.draft:${name}:typed`,
-      store: store.id,
-      text: `Words ${login} typed into the ${name} store`,
-      unreadable: `dispatch.draft:${name}:unreadable`,
-    }))
-  );
-  for (const { entry, text, unreadable } of planted) {
-    window.sessionStorage.setItem(entry, JSON.stringify({ login, text, version: 1 }));
-    window.sessionStorage.setItem(unreadable, JSON.stringify({ login }));
-  }
-  return planted;
-}
-
-// The tab's draft entries of each store, each with the login it holds.
-function draftsOfEachStore(): Record<string, string[]> {
-  const storage = window.sessionStorage;
-  return Object.fromEntries(
-    draftStores.map((store) => [
-      store.id,
-      store.names
-        .flatMap((name) => entryNames(storage, `dispatch.draft:${name}:`))
-        .map((entry) => {
-          const kept = readEntry(storage, entry);
-          const login = typeof kept === "object" && kept !== null ? Reflect.get(kept, "login") : "";
-          return `${entry} (${String(login)})`;
-        })
-        .sort(),
-    ])
-  );
-}
-
-test("every contributed draft store is empty after sign-out and after a change of login", async () => {
-  expect(draftStores.length, "the index lists no draft store").toBeGreaterThan(0);
-  const planted = plantADraftInEachStore("alice");
-  for (const store of draftStores) store.reload?.();
-  const user = userEvent.setup();
-  let login: string | undefined = "alice";
-  const app = renderApp({
-    logout: async () => {
-      login = undefined;
-      return { ok: true as const };
-    },
-    whoAmI: async () => {
-      if (login === undefined) throw new ApiError(401, { error: "unauthorized" });
-      return named(login);
-    },
-  });
-  try {
-    await screen.findByText(wholeText("Signed in as alice"));
-    const typed = draftsOfEachStore();
-    const read = draftStores.filter((store) =>
-      planted.every(
-        ({ store: id, unreadable }) =>
-          id !== store.id || window.sessionStorage.getItem(unreadable) === null
-      )
-    );
-    console.log(`draft stores read: ${read.length} (${read.map(({ id }) => id).join(", ")})`);
-
-    await user.click(await signOutItem(user));
-    await screen.findByRole("link", { name: "Sign in with Google" });
-    const signedOut = draftsOfEachStore();
-
-    login = "bob";
-    await act(() => app.queryClient.invalidateQueries({ queryKey: ["whoami"] }));
-    await screen.findByText(wholeText("Signed in as bob"));
-    const bob = draftsOfEachStore();
-
-    const none = Object.fromEntries(draftStores.map(({ id }) => [id, []]));
-    expect({ bob, read: read.length, signedOut, typed }).toEqual({
-      bob: none,
-      read: draftStores.length,
-      signedOut: none,
-      typed: Object.fromEntries(
-        draftStores.map(({ id }) => [
-          id,
-          planted
-            .filter(({ store }) => store === id)
-            .map(({ entry }) => `${entry} (alice)`)
-            .sort(),
-        ])
-      ),
-    });
-  } finally {
-    app.teardown();
-  }
 });

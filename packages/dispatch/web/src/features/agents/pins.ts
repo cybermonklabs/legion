@@ -10,7 +10,7 @@ import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import { registryTitlesNow } from "../refs/agent-registry";
 import { resolveAgent } from "../refs/SessionName";
 import { useKeyedWrite } from "../writes/useKeyedWrite";
-import { defineWriteKind, plainWrite } from "../writes/write-store";
+import { defineWriteKind, plainWrite } from "../writes/write-kind";
 import { storeAgentState } from "./unread";
 
 interface PinPress {
@@ -57,7 +57,7 @@ function cannotBeMarked(refusal: unknown): boolean {
   return refusal instanceof ApiError && refusal.code === "INVALID_STATE";
 }
 
-export const unaskedPinWrite = defineWriteKind<null>({
+const unaskedPinWrite = defineWriteKind<null>({
   kept: (_value): _value is null => false,
   name: "unasked-pin",
 });

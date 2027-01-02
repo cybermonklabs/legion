@@ -17,11 +17,12 @@ import {
   recordCheckResult,
 } from "./api";
 import { recorderActor } from "./issue-page-g";
-import { daemonOf, putPlan, stepRun } from "./issue-page-m";
+import { daemonOf, putPlan, putStepExperiment, stepRun } from "./issue-page-m";
 import { expectView, openView, viewPanel } from "./issue-views";
+import { expectClearPresses } from "./press-areas";
 import { sql } from "./psql";
 import { navigateInApp } from "./sends";
-import { expect, type Page, type Request, test } from "./test";
+import { expect, type Locator, type Page, type Response, test } from "./test";
 import { asUser } from "./users";
 
 const runDay = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
@@ -182,13 +183,16 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
   await expect(page.getByRole("tab", { exact: true, name: "Steps" })).toHaveCount(0);
   await expect(task.getByRole("table", { name: "Steps of task t2" })).toBeVisible();
   await expect(task.getByText("Steps and runs", { exact: true })).toBeInViewport();
-  await expect(docs.locator("details")).not.toHaveAttribute("open", "");
+  await expect(docs.getByRole("button", { name: "Steps and runs" })).toHaveAttribute(
+    "aria-expanded",
+    "false"
+  );
   await expect(page).toHaveURL(`/issues/${issue.key}/plan?task=t2#runs`);
 
-  const otherRuns = plan.getByText("Other task runs", { exact: true });
-  const other = plan.locator("details").filter({
-    has: page.getByText("Other task runs", { exact: true }),
-  });
+  const otherRuns = plan.getByRole("button", { exact: true, name: "Other task runs" });
+  const other = plan
+    .getByTestId("plan-runs")
+    .filter({ has: page.getByRole("button", { exact: true, name: "Other task runs" }) });
   const otherEmpty = other.getByRole("region", { name: "Other task runs empty state" });
   await otherRuns.click();
   await expect(otherEmpty).toBeVisible();
@@ -221,7 +225,10 @@ test("Plan opens only the addressed task and lists each run of its steps @phone"
   await failure.getByRole("button", { name: "Retry" }).click();
   await expect(failure).toHaveCount(0);
   await expect(table).toBeVisible();
-  await expect(docs.locator("details")).not.toHaveAttribute("open", "");
+  await expect(docs.getByRole("button", { name: "Steps and runs" })).toHaveAttribute(
+    "aria-expanded",
+    "false"
+  );
 
   await page.goto(`/issues/${never.key}/steps`);
   await expect(otherEmpty).toBeVisible();
@@ -303,7 +310,6 @@ test("a child whose work finished and whose production check has no pass reads u
       commit: "a".repeat(40),
       negative_control: "Drew the asks unsorted and the run failed.",
       observed: "The open asks are drawn most urgent first.",
-      role: "tester",
       verdict: "pass",
     },
     { actor: recorderActor, as: "agent" }
@@ -529,8 +535,8 @@ async function putFinishedRecord(path: string, body: object): Promise<void> {
   }
 }
 
-// SLOW(>=2s): real plan and run writes, then three authorized reads and a denied page request.
-test("Finished shows recorded work, keeps keyboard focus, and clears records on denial", async ({
+// SLOW(>=2s): real plan and run writes, then the page opened and pressed at two widths.
+test("the address of Finished opens Done, which shows an issue's plans, failure and rating, and its tasks and the reason at a press", async ({
   browser,
 }) => {
   await createProject({ key: "HISTORY", name: "Finished work" });
@@ -542,8 +548,9 @@ test("Finished shows recorded work, keeps keyboard focus, and clears records on 
   const earlierPath = `/api/v1/issues/${earlier.key}`;
   const olderPlan = crypto.randomUUID();
   const currentPlan = crypto.randomUUID();
+  const longTask = "wholecommand".repeat(5);
   for (const [id, generation, task] of [
-    [olderPlan, 1, "initial"],
+    [olderPlan, 1, longTask],
     [currentPlan, 2, "verify"],
   ] as const) {
     await putFinishedRecord(`${earlierPath}/plans/${id}`, {
@@ -579,7 +586,7 @@ test("Finished shows recorded work, keeps keyboard focus, and clears records on 
     fix_check: "build",
   });
   const retro = crypto.randomUUID();
-  const reason = "The plan explained the retry.";
+  const reason = `The plan explained the retry. ${"TestOfTheRetry".repeat(5)} was found late.`;
   await putFinishedRecord(`${earlierPath}/steps/${retro}/rating`, {
     ended_at: at("09:30"),
     generation: 2,
@@ -603,105 +610,71 @@ test("Finished shows recorded work, keeps keyboard focus, and clears records on 
        attributes, '{tasks,0,child_issue}', to_jsonb('${hidden.key}'::text)
      ) where kind = 'plan' and id = '${olderPlan}'`
   );
-  const plansPath = "/api/v2/projects/HISTORY/plans";
-  const olderPage = `${plansPath}?limit=1&offset=1`;
-  const owner = await asUser(browser, "alice");
-  try {
-    const response = await owner.request.get(olderPage);
-    expect(response.status()).toBe(200);
-    expect(await response.json()).toMatchObject({
-      items: [
-        {
-          issue: earlier.key,
-          plan: { id: currentPlan },
-          plans: [{ id: currentPlan }, { id: olderPlan, tasks: [{ child_issue: hidden.key }] }],
-        },
-      ],
-    });
-  } finally {
-    await owner.close();
-  }
-  const reader = await asUser(browser, "bob");
-  try {
-    const page = await reader.newPage();
-    expect((await reader.request.get(`/api/v2/issues/${hidden.key}`)).status()).toBe(404);
-    const deniedBodies = new WeakMap<Request, string>();
-    await page.route(`**${plansPath}?*`, async (route) => {
-      const url = new URL(route.request().url());
-      url.searchParams.set("limit", "1");
-      const response = await route.fetch({ url: url.toString() });
-      if (response.status() === 404 && url.searchParams.get("offset") === "1") {
-        deniedBodies.set(route.request(), await response.text());
-      }
-      await route.fulfill({ response });
-    });
-    await page.goto("/projects/HISTORY/finished");
-    const heading = page.getByRole("heading", { name: "Finished work" });
-    const next = page.getByRole("button", { name: "Next page" });
-    await expect(page.getByRole("link", { name: `${newer.key} ${newer.title}` })).toBeVisible();
-    await next.focus();
-    const readPage = (offset: string) =>
-      page.waitForResponse((response) => {
-        const url = new URL(response.url());
-        return url.pathname === plansPath && url.searchParams.get("offset") === offset;
-      });
-    const authorized = readPage("1");
-    await next.press("Enter");
-    const read = await authorized;
-    expect(read.status()).toBe(200);
-    expect(await read.text()).not.toContain(hidden.key);
-    expect(await read.json()).toMatchObject({
-      items: [
-        {
-          attempts: 3,
-          duration_seconds: 1800,
-          ended_at: at("09:30"),
-          failed_steps: 1,
-          failures: 1,
-          fixes: 1,
-          issue: earlier.key,
-          plans: [{ id: currentPlan }, { id: olderPlan }],
-          ratings: [{ ended_at: at("09:30"), rating: 4, reason, step_id: retro }],
-          started_at: at("09:00"),
-        },
-      ],
-    });
-    await expect(page.getByRole("link", { name: `${earlier.key} ${earlier.title}` })).toBeVisible();
-    const row = page.getByRole("row").filter({ hasText: earlier.title });
-    const cells = row.getByRole("cell");
-    await expect(cells.nth(1)).toContainText("Owner plan · run 2 · version 1");
-    await expect(cells.nth(1)).toContainText("Owner plan · run 1 · version 1");
-    await expect(cells.nth(2)).toHaveText("30m");
-    await expect(cells.nth(3)).toHaveText("3");
-    await expect(cells.nth(4)).toHaveText("1");
-    await expect(cells.nth(5)).toHaveText("1");
-    await expect(cells.nth(6)).toContainText("4/5");
-    await expect(cells.nth(6)).toContainText(reason);
-    await expect(page.getByText(hidden.title, { exact: true })).toHaveCount(0);
-    await expect(heading).toBeFocused();
-    const previous = page.getByRole("button", { name: "Previous page" });
-    await previous.focus();
-    await previous.press("Enter");
-    await expect(page.getByRole("link", { name: `${newer.key} ${newer.title}` })).toBeVisible();
-    await expect(heading).toBeFocused();
+  const reading = (response: Response) => {
+    const url = new URL(response.url());
+    return (
+      url.pathname === "/api/v2/issues" && url.searchParams.getAll("include").includes("plan_facts")
+    );
+  };
+  const pastItsEdge = (panel: Locator) =>
+    panel.evaluate(({ clientWidth, scrollWidth }) => scrollWidth - clientWidth);
+  for (const width of [1440, 390]) {
+    const reader = await asUser(browser, "bob", { viewport: { height: 900, width } });
+    try {
+      const page = await reader.newPage();
+      const read = page.waitForResponse(reading);
+      await page.goto("/projects/HISTORY/finished");
+      await expect(page).toHaveURL("/projects/HISTORY/issues?view=done");
+      await expect(page.getByRole("tab", { name: "Done 2" })).toHaveAttribute(
+        "aria-selected",
+        "true"
+      );
+      const answer = await (await read).text();
+      expect(answer).toContain(earlier.key);
+      expect(answer).not.toContain(hidden.key);
 
-    await sql("update projects set owner = 'alice', visibility = 'private' where key = 'HISTORY'");
-    const denied = readPage("1");
-    await next.click();
-    const response = await denied;
-    expect(response.status()).toBe(404);
-    const deniedBody = deniedBodies.get(response.request()) ?? "";
-    expect(JSON.parse(deniedBody)).toMatchObject({ code: "PROJECT_NOT_FOUND" });
-    expect(deniedBody).not.toContain(earlier.title);
-    await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
-    await expect(heading).toHaveCount(0);
-    await expect(page.getByRole("table", { name: "Finished issues" })).toHaveCount(0);
-  } finally {
-    await reader.close();
+      const table = page.getByRole("table", { name: "Done issues table" });
+      const rows = table.locator("tr[data-issue-row]");
+      await expect(rows.getByRole("link", { name: /^HISTORY-\d+ / })).toHaveText([
+        newer.title,
+        earlier.title,
+      ]);
+      const row = table.locator(`tr[data-issue-row="${earlier.key}"]`);
+      const cell = async (column: string) => {
+        const place = await table
+          .locator(`th[data-column="${column}"]`)
+          .evaluate((header: HTMLTableCellElement) => header.cellIndex);
+        return row.locator("td").nth(place);
+      };
+      await expect(await cell("duration")).toHaveText("30m");
+      await expect(await cell("attempts")).toHaveText("3");
+      await expect(await cell("failures")).toHaveText("1");
+      await expect(await cell("fixes")).toHaveText("1");
+      await expect(await cell("plan")).toContainText("Owner, 1 task, 2 runs");
+      await expect(await cell("retro")).toContainText("4/5");
+
+      await row.getByRole("button", { name: `The plan of ${earlier.key}` }).click();
+      const plan = page.getByRole("dialog", { name: `The plan of ${earlier.key}` });
+      await expect(plan).toContainText("Owner plan · run 2 · version 1");
+      await expect(plan).toContainText("verify: implementer, tester");
+      await expect(plan).toContainText("Owner plan · run 1 · version 1");
+      await expect(plan).toContainText(`${longTask}: implementer, tester`);
+      expect(await pastItsEdge(plan), "a long task runs out of the plan's panel").toBe(0);
+      await page.keyboard.press("Escape");
+      await expect(plan).toHaveCount(0);
+
+      await row.getByRole("button", { name: `The rating of ${earlier.key}` }).click();
+      const rating = page.getByRole("dialog", { name: `The rating of ${earlier.key}` });
+      await expect(rating).toContainText(`4/5 ${reason}`);
+      expect(await pastItsEdge(rating), "a long word runs out of the rating's panel").toBe(0);
+      await expect(page.getByText(hidden.title, { exact: true })).toHaveCount(0);
+    } finally {
+      await reader.close();
+    }
   }
 });
 
-test("Finished clears an idle page when its sole group grant is revoked", async ({ browser }) => {
+test("Done clears an idle page when its sole group grant is revoked", async ({ browser }) => {
   await createProject({ key: "GROUPED", name: "Group work" });
   const issue = await createIssue({ project: "GROUPED", title: "Private finished work" });
   await patchIssue(issue.key, { status: "done" });
@@ -729,21 +702,14 @@ test("Finished clears an idle page when its sole group grant is revoked", async 
         }
       });
     });
-    const plansPath = "/api/v2/projects/GROUPED/plans";
-    await page.goto("/projects/GROUPED/finished");
+    await page.goto("/projects/GROUPED/issues?view=done");
     await expect(
-      page.getByRole("table", { name: "Finished issues" }).getByRole("link", {
+      page.getByRole("table", { name: "Done issues table" }).getByRole("link", {
         name: `${issue.key} ${issue.title}`,
       })
     ).toBeVisible();
     await expect.poll(() => signals).toContain("events_start");
 
-    const denied: string[] = [];
-    page.on("response", (response) => {
-      if (new URL(response.url()).pathname === plansPath && response.status() === 404) {
-        denied.push(response.url());
-      }
-    });
     // The same stored event and access notification that PutGroup commits after removing a member.
     await sql(
       "begin",
@@ -759,14 +725,9 @@ test("Finished clears an idle page when its sole group grant is revoked", async 
       "commit"
     );
     await expect.poll(() => signals).toContain("told");
-    const response = await reader.request.get(plansPath);
-    expect(response.status()).toBe(404);
-    expect(await response.text()).not.toContain(issue.title);
-    await expect
-      .poll(() => denied.length, { message: "the idle browser received a real denial" })
-      .toBeGreaterThan(0);
+    await expectProjectDenied(reader.request, "GROUPED", issue.title);
     await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
-    await expect(page.getByRole("table", { name: "Finished issues" })).toHaveCount(0);
+    await expect(page.getByRole("table", { name: "Done issues table" })).toHaveCount(0);
     await expect(page.getByText("Group work", { exact: true })).toHaveCount(0);
     await expect(page.getByText(issue.title, { exact: true })).toHaveCount(0);
   } finally {
@@ -774,9 +735,7 @@ test("Finished clears an idle page when its sole group grant is revoked", async 
   }
 });
 
-test("Finished clears an idle page when the owner removes its direct grant", async ({
-  browser,
-}) => {
+test("Done clears an idle page when the owner removes its direct grant", async ({ browser }) => {
   await createProject({ key: "DIRECT", name: "Directly shared work" });
   const issue = await createIssue({ project: "DIRECT", title: "Directly shared finished work" });
   await patchIssue(issue.key, { status: "done" });
@@ -805,33 +764,14 @@ test("Finished clears an idle page when the owner removes its direct grant", asy
       });
     });
     const heading = page.getByRole("heading", { name: "Directly shared work" });
-    const plansPath = "/api/v2/projects/DIRECT/plans";
-    const deniedBodies = new WeakMap<Request, string>();
-    await page.route(
-      (url) => url.pathname === plansPath,
-      async (route) => {
-        const request = route.request();
-        if (request.method() !== "GET") return route.fallback();
-        const response = await route.fetch({ maxRedirects: 0 });
-        // Save the body before the browser receives the denial and can discard its copy.
-        if (response.status() === 404) deniedBodies.set(request, await response.text());
-        await route.fulfill({ response });
-      }
-    );
-    await page.goto("/projects/DIRECT/finished");
+    await page.goto("/projects/DIRECT/issues?view=done");
     await expect(heading).toBeVisible();
     await expect(
-      page.getByRole("table", { name: "Finished issues" }).getByRole("link", {
+      page.getByRole("table", { name: "Done issues table" }).getByRole("link", {
         name: `${issue.key} ${issue.title}`,
       })
     ).toBeVisible();
     await expect.poll(() => signals).toContain("events_start");
-    const denied = page.waitForResponse(
-      (response) =>
-        response.request().method() === "GET" &&
-        new URL(response.url()).pathname === plansPath &&
-        response.status() === 404
-    );
     const origin = new URL(page.url()).origin;
     const removed = await owner.request.delete(
       `/api/v2/projects/DIRECT/access/persons/${encodeURIComponent(login)}`,
@@ -839,19 +779,29 @@ test("Finished clears an idle page when the owner removes its direct grant", asy
     );
     expect(removed.status(), await removed.text()).toBe(200);
     await expect.poll(() => signals).toContain("told");
-    const deniedBody = deniedBodies.get((await denied).request());
-    await page.unrouteAll({ behavior: "wait" });
-    expect(deniedBody).toBeDefined();
-    expect(deniedBody).not.toContain(issue.title);
+    await expectProjectDenied(reader.request, "DIRECT", issue.title);
     await expect(page.getByRole("heading", { name: "Page not found" })).toBeVisible();
     await expect(heading).toHaveCount(0);
-    await expect(page.getByRole("table", { name: "Finished issues" })).toHaveCount(0);
+    await expect(page.getByRole("table", { name: "Done issues table" })).toHaveCount(0);
     await expect(page.getByText("Directly shared work", { exact: true })).toHaveCount(0);
     await expect(page.getByText(issue.title, { exact: true })).toHaveCount(0);
   } finally {
     await Promise.all([owner.close(), reader.close()]);
   }
 });
+
+async function expectProjectDenied(
+  request: Page["request"],
+  project: string,
+  title: string
+): Promise<void> {
+  const named = await request.get(`/api/v2/projects/${project}/issues`);
+  expect(named.status()).toBe(404);
+  expect(await named.text()).not.toContain(title);
+  const listed = await request.get(`/api/v2/issues?project=${project}&include=plan_facts`);
+  expect(listed.status()).toBe(200);
+  expect(await listed.json()).toMatchObject({ items: [] });
+}
 
 // A reader who loses a project gets no event that names it: the server ends the feed.
 function isAccessSignal(frame: { type: string }): boolean {
@@ -939,16 +889,97 @@ test("a saved Steps link opens a historical task instead of the newest run @phon
   await expect(old.locator("tbody tr")).toHaveCount(1);
   await expect(old.locator("tbody tr")).toContainText("passed");
   await expect(old.locator("time").first()).toHaveAttribute("datetime", "2026-11-16T09:00:00Z");
-  const history = plan.locator("details[open]").filter({
-    has: page.locator("summary").filter({ hasText: /^Other task runs$/ }),
+  const history = plan.getByTestId("plan-runs").filter({
+    has: page.getByRole("button", { exact: true, expanded: true, name: "Other task runs" }),
   });
   const saved = history.getByRole("table", { name: "Steps of task old-task" });
   const editor = plan.getByRole("article", { name: "Document", exact: true });
   await expect(editor).toContainText("No answered ask is drawn");
   await expect(saved.locator("tbody tr").getByRole("cell").first()).toBeInViewport({ ratio: 1 });
   await expect(current).toBeHidden();
-  await expect(plan.locator("[data-plan-task] details[open]")).toHaveCount(0);
+  await expect(
+    plan.locator("[data-plan-task]").getByRole("button", { expanded: true, name: "Steps and runs" })
+  ).toHaveCount(0);
 });
+
+for (const [width, height] of [
+  [1280, 28],
+  [820, 28],
+  [390, 36],
+] as const) {
+  // SLOW(>=2s): a plan with an older task's run and an issue with no plan, folds read on four pages.
+  test(`by touch at ${width} px each fold of a plan's runs and of an issue's references is ${height} px high with its triangle first, and takes a press of 44 px over nothing`, async ({
+    browser,
+  }) => {
+    const { issue, run } = await historicalTask();
+    await putStep(issue.key, crypto.randomUUID(), {
+      ...run,
+      ended_at: at("10:50"),
+      started_at: at("10:45"),
+      task: "t1",
+    });
+    const linked = await createIssue({ project: issue.project, title: "Linked both ways" });
+    await createMessage(issue.key, { body: `Waits for dispatch://${linked.key}.` });
+    await createMessage(linked.key, { body: `Follows dispatch://${issue.key}.` });
+    const unplanned = await createIssue({ project: issue.project, title: "Ran with no plan" });
+    const trial = crypto.randomUUID();
+    await putStep(unplanned.key, trial, {
+      ...run,
+      ended_at: at("10:50"),
+      started_at: at("10:45"),
+      task: "t1",
+    });
+    await putStepExperiment(unplanned.key, trial, { experiment: "planning", variant: "b" });
+    const context = await asUser(browser, "alice", {
+      hasTouch: true,
+      viewport: { height: 900, width },
+    });
+    try {
+      const page = await context.newPage();
+      const ofTask = /^Steps and runs · ./;
+      for (const [path, words] of [
+        [`/issues/${issue.key}/plan`, ["Steps and runs", "Steps and runs", "Other task runs"]],
+        [`/issues/${issue.key}/plan?issue_page=new`, [ofTask, ofTask, "Other task runs"]],
+        [`/issues/${issue.key}/artifacts`, ["References (1)", "Referenced by (1)"]],
+      ] as const) {
+        await page.goto(path);
+        if (path.endsWith("=new")) {
+          await page.getByRole("button", { exact: true, name: "Tasks" }).tap();
+        }
+        const folds = page.getByTestId("main-content").getByRole("button", {
+          name: /^(Steps and runs|Other task runs|References \(|Referenced by \()/,
+        });
+        for (const turn of ["none", "90deg"]) {
+          await expect(folds, `the folds of ${path}`).toHaveText([...words]);
+          for (const fold of await folds.all()) {
+            const where = `${await fold.textContent()} on ${path} at ${width} px, turned ${turn}`;
+            await expect(fold.locator("svg"), where).toHaveCSS("rotate", turn);
+            const face = await fold.boundingBox();
+            const mark = await fold.locator("svg").boundingBox();
+            const label = fold.locator("> span");
+            const lines = (await label.count()) === 0 ? null : await label.boundingBox();
+            expect(face?.height, where).toBeCloseTo(Math.max(height, lines?.height ?? 0), 1);
+            expect((mark?.x ?? 0) - (face?.x ?? 0), `the triangle of ${where}`).toBeCloseTo(0, 1);
+          }
+          await expectClearPresses(folds, `on ${path} at ${width} px, turned ${turn}`);
+          if (turn === "none") for (const fold of await folds.all()) await fold.tap();
+        }
+      }
+      await page.goto(`/issues/${unplanned.key}/plan`);
+      const runs = page.getByRole("button", { exact: true, name: "Other task runs" });
+      await runs.tap();
+      const line = page.getByText("Experiment planning: variant b", { exact: true });
+      await expect
+        .poll(async () => {
+          const [words, fold] = [await line.boundingBox(), await runs.boundingBox()];
+          return (fold?.y ?? 0) - (words?.y ?? 0) - (words?.height ?? 0);
+        }, `px from the experiment's line to the fold under it at ${width} px`)
+        .toBeCloseTo(16, 1);
+    } finally {
+      await context.close();
+    }
+  });
+}
 
 for (const action of ["scrolls away", "goes Back to Plan"]) {
   // SLOW(>=2s): Hold the document until the saved run opens and the reader leaves it.

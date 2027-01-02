@@ -1,7 +1,16 @@
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
-import { defineDraftStore } from "../../contributions/draft";
 import { keptLinesSignedOut } from "../conversation-tree/kept-lines";
+import {
+  answerDraftsSignedIn,
+  answerDraftsSignedOut,
+  reloadAnswerDrafts,
+} from "../inbox/answer-drafts";
+import {
+  reloadReplyDrafts,
+  replyDraftsSignedIn,
+  replyDraftsSignedOut,
+} from "../inbox/reply-drafts";
 import { createDraftStore } from "../writes/draft-store";
 import { type Shape, shape } from "../writes/tab-storage";
 import {
@@ -179,14 +188,20 @@ export function useUnsentDrafts(): UnsentDrafts {
   return unsentDraftsOf(useQueryClient());
 }
 
-export const unsentDraftStore = defineDraftStore({
-  id: "unsent",
-  names: ["unsent", "away"],
-  signedIn: (client, login) => unsentDraftsOf(client).signedIn(login),
-  // The conversation tree keeps the words typed into its lines under the person's login in the
-  // browser's storage (conversation-tree/kept-lines.ts); they go with the sign-out, as drafts do.
-  signedOut: (client, login) => {
-    unsentDraftsOf(client).signedOut(login);
-    keptLinesSignedOut(login);
-  },
-});
+export function draftStoresSignedIn(client: QueryClient, login: string | undefined): void {
+  unsentDraftsOf(client).signedIn(login);
+  answerDraftsSignedIn(login);
+  replyDraftsSignedIn(login);
+}
+
+export function draftStoresSignedOut(client: QueryClient, login: string): void {
+  unsentDraftsOf(client).signedOut(login);
+  answerDraftsSignedOut(login);
+  replyDraftsSignedOut(login);
+  keptLinesSignedOut(login);
+}
+
+export function draftStoresReloaded(): void {
+  reloadAnswerDrafts();
+  reloadReplyDrafts();
+}

@@ -61,7 +61,6 @@ func TestAnUnsubscribeRequestGoesOutAsTheRemovalToItsSessionWhoeverMadeIt(t *tes
 		Session: "reviewer", SessionProven: true, Scopes: []string{model.ScopePerson},
 	}}
 	issue := []string{
-		contracts.LegacyDispatchIssueSubject("T-1", "subscription.removed"),
 		contracts.DispatchIssueSubject("TT", "T-1", "subscription.removed"),
 	}
 	document := []string{"notifications.dispatch.document.TT.plan.subscription.removed"}
@@ -91,8 +90,8 @@ func TestAnUnsubscribeRequestGoesOutAsTheRemovalToItsSessionWhoeverMadeIt(t *tes
 			t.Run(tc.name+", "+reading, func(t *testing.T) {
 				t.Parallel()
 				rig := newRoleRig(t)
-				if !unmarked {
-					rig.broker.RecordRecipients()
+				if unmarked {
+					rig.broker.LeaveRecipients()
 				}
 				seedIssue(t, rig.database, "T-1", new("session:"+tc.route))
 				event := tc.event

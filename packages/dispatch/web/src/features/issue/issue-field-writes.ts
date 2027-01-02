@@ -1,3 +1,4 @@
+import type { Issue, IssuePriority } from "@legion/contracts";
 import {
   type Mutation,
   matchMutation,
@@ -6,7 +7,6 @@ import {
   type QueryClient,
   type QueryKey,
 } from "@tanstack/react-query";
-
 import { issuePatchRequest, type WriteRequest } from "../../api/client";
 import { mergeIssue } from "../../api/issue-cache";
 import {
@@ -17,21 +17,15 @@ import {
 import { boardMoveMutationKey, inboxKey } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { pressThroughReads } from "../../api/read-bound";
-import type { Issue, IssuePriority } from "../../api/types";
 import type { WritePress } from "../../components/focus-place";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import { placeInNewLanes } from "../project/board-lanes";
 import type { BoardMoveVariables } from "../project/board-moves";
 import { type Shape, shape } from "../writes/tab-storage";
 import type { KeyedPress } from "../writes/useKeyedWrite";
-import {
-  defineWriteKind,
-  isLive,
-  type Write,
-  type WriteOutcome,
-  type Writes,
-  writesOf,
-} from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
+import { defineWriteKind, type KindStore } from "../writes/write-kind";
+import { isLive, type Write, type WriteOutcome } from "../writes/write-rows";
 import {
   answeredLooks,
   answeredMoments,
@@ -137,6 +131,11 @@ function put(client: QueryClient, queryKey: QueryKey, data: unknown): void {
   asOwnWrite(() => client.setQueryData(queryKey, data));
 }
 
+function placePicked(client: QueryClient, showings: readonly Showing[]): void {
+  const picked = showings.filter(({ field }) => field === "priority");
+  asOwnWrite(() => placeInNewLanes(client, new Set(picked.map(({ issueKey }) => issueKey))));
+}
+
 function showEverywhere(client: QueryClient, showings: readonly Showing[]): void {
   if (showings.length === 0) return;
   for (const query of client.getQueryCache().getAll()) {
@@ -144,7 +143,7 @@ function showEverywhere(client: QueryClient, showings: readonly Showing[]): void
     const next = shownOn(client, query.queryKey, data, showings);
     if (next !== data) put(client, query.queryKey, next);
   }
-  asOwnWrite(() => placeInNewLanes(client));
+  placePicked(client, showings);
 }
 
 interface Watch {
@@ -154,7 +153,7 @@ interface Watch {
   readonly moves: Map<BoardMove, readonly IssueFieldPick[]>;
   readonly unanswered: Map<string, number>;
   readonly waiting: Map<Query, string>;
-  readonly writes: Writes;
+  readonly writes: KindStore;
 }
 
 const watches = new WeakMap<QueryClient, Watch>();
@@ -182,7 +181,7 @@ function fieldIn(body: unknown, issueKey: string, field: IssueField): IssueField
 }
 
 function pickIn(
-  writes: Writes,
+  writes: KindStore,
   write: Write,
   of: Pick<IssueFieldPick, "field" | "issueKey">
 ): IssueFieldPick | undefined {
@@ -247,7 +246,7 @@ export function fieldWritesOf(
   for (const row of writes.rows()) {
     const pick = pickIn(writes, row, of);
     if (pick === undefined) continue;
-    const ofPick = row.kind === issueFieldWrite.name;
+    const ofPick = row.kind === KIND;
     found.push({ id: row.id, live: isLive(row), ofPick, pick, rank: row.joined });
   }
   for (const move of pendingMoves(client)) {
@@ -584,9 +583,10 @@ function answered(client: QueryClient, watch: Watch, event: QueryCacheNotifyEven
   const data = query.state.data;
   const showings = new Map(fetched && held !== undefined ? held : []);
   for (const showing of newestPicks(client, watch)) showings.set(fieldName(showing), showing);
-  const next = shownOn(client, query.queryKey, data, [...showings.values()]);
+  const shown = [...showings.values()];
+  const next = shownOn(client, query.queryKey, data, shown);
   if (next !== data) put(client, query.queryKey, next);
-  if (fetched) asOwnWrite(() => placeInNewLanes(client));
+  if (fetched) placePicked(client, shown);
 }
 
 function follow(client: QueryClient, watch: Watch): void {
@@ -594,7 +594,7 @@ function follow(client: QueryClient, watch: Watch): void {
   for (const pick of watchedFields(watch)) fields.set(fieldName(pick), pick);
   const { writes } = watch;
   for (const row of writes.rows()) {
-    if (row.kind === issueFieldWrite.name || !isLive(row) || watch.followed.has(row.id)) continue;
+    if (row.kind === KIND || !isLive(row) || watch.followed.has(row.id)) continue;
     const sets = [...fields.values()].flatMap((of) => {
       const pick = pickIn(writes, row, of);
       return pick === undefined ? [] : [pick];
@@ -615,7 +615,7 @@ function ended(client: QueryClient, watch: Watch, outcome: WriteOutcome): void {
     for (const pick of followed) putBack(client, watch, pick);
     return;
   }
-  if (outcome.write.kind === issueFieldWrite.name) return;
+  if (outcome.write.kind === KIND) return;
   const at = ++clock;
   const { target } = outcome.write;
   if (outcome.answer === null && target !== undefined) {
@@ -655,7 +655,7 @@ function sendWaiting(client: QueryClient, watch: Watch): void {
   }
 }
 
-function begin(client: QueryClient, writes: Writes): Watch {
+function begin(client: QueryClient, writes: KindStore): Watch {
   const begun = watches.get(client);
   if (begun !== undefined) return begun;
   const watch: Watch = {
@@ -707,6 +707,8 @@ function watchOf(client: QueryClient): Watch {
   return watches.get(client) ?? begin(client, writesOf(client));
 }
 
+const KIND = "issue-field";
+
 export const issueFieldWrite = defineWriteKind<IssueFieldPick>({
   kept: keptPick,
   landed: (client, write, answer) => {
@@ -724,7 +726,7 @@ export const issueFieldWrite = defineWriteKind<IssueFieldPick>({
       );
     }
   },
-  name: "issue-field",
+  name: KIND,
   opened: begin,
   reset: () => {
     answers = new WeakMap();

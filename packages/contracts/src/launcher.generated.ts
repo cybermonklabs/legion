@@ -8,8 +8,8 @@ import { lazySchema } from "./lazy-schema";
 // The launcher is the program that starts an agent and holds its conversation over ACP. It serves
 // one Unix socket for each agent, so the socket says which agent asks. An Envoy plugin asks for
 // turn, conversation and stop, and so does Envoy's tool server for a program without a plugin. The
-// dispatch command asks for agent, start-task and declare-wait. A session that no launcher started
-// has no socket, and works without it.
+// dispatch command asks for agent and declare-wait, and takes the agent's task from Dispatch
+// itself. A session that no launcher started has no socket, and works without it.
 //
 // The connection carries one JSON object on each line, in UTF-8. A line has no limit: an image is
 // part of its line. Each request has a new id, each line of an answer repeats it, and answers can
@@ -41,15 +41,9 @@ export const LAUNCHER_REPEAT_AFTER_MS = 30000;
  */
 export const LAUNCHER_STOP_TIMEOUT_MS = 3500;
 
-/**
- * How long the launcher waits for the daemon, before it answers start-task with wait. The dispatch
- * command waits a little longer than this.
- */
-export const LAUNCHER_DAEMON_TIMEOUT_MS = 30000;
-
 /** One request on the connection. */
 export const LauncherRequestSchema = /* @__PURE__ */ lazySchema("LauncherRequestSchema", () =>
-  z.union([LauncherTurnRequestSchema, LauncherConversationRequestSchema, LauncherStopRequestSchema, LauncherAgentRequestSchema, LauncherStartTaskRequestSchema, LauncherDeclareWaitRequestSchema])
+  z.union([LauncherTurnRequestSchema, LauncherConversationRequestSchema, LauncherStopRequestSchema, LauncherAgentRequestSchema, LauncherDeclareWaitRequestSchema])
 );
 export type LauncherRequest = z.infer<typeof LauncherRequestSchema>;
 
@@ -157,22 +151,6 @@ export const LauncherAgentRequestSchema = /* @__PURE__ */ lazySchema("LauncherAg
   })
 );
 export type LauncherAgentRequest = z.infer<typeof LauncherAgentRequestSchema>;
-
-/**
- * Asks whether the agent may start the task that waits for it. A repeat by the same launch of the
- * agent gives the same task. While a saved report has no final answer, the launcher first sends it
- * to Dispatch, and answers wait when it still has none. Otherwise the agent would get the same task
- * again and repeat its work.
- */
-export const LauncherStartTaskRequestSchema = /* @__PURE__ */ lazySchema("LauncherStartTaskRequestSchema", () =>
-  z.object({
-    v: z.literal(LAUNCHER_VERSION),
-    /** New for each request. */
-    id: z.string(),
-    kind: z.literal("start-task"),
-  })
-);
-export type LauncherStartTaskRequest = z.infer<typeof LauncherStartTaskRequestSchema>;
 
 /**
  * Tells the launcher of a saved wait. The command saves the wait as a SavedWait first, then sends
@@ -383,10 +361,8 @@ export const LauncherAgentAnswerSchema = /* @__PURE__ */ lazySchema("LauncherAge
 export type LauncherAgentAnswer = z.infer<typeof LauncherAgentAnswerSchema>;
 
 /**
- * Which agent this is. The task_issue, task_key, team_run, attempt, launch and binding_id come
- * together, and are absent while the agent has no launch of a task. They are those of the last
- * may-start that the agent got since it was started, so a late report on older work cannot end a
- * newer attempt.
+ * Which agent this is. Which task it has is in the file that TaskFile names, in the directory of
+ * saved.
  */
 export const LauncherAgentIdentitySchema = /* @__PURE__ */ lazySchema("LauncherAgentIdentitySchema", () =>
   z.object({
@@ -399,109 +375,11 @@ export const LauncherAgentIdentitySchema = /* @__PURE__ */ lazySchema("LauncherA
     role: z.string(),
     /** The ID of the agent's session. */
     session: z.string(),
-    /**
-     * The key of the issue of the task. It can be another one than issue, because a team can take a
-     * task of another issue. It is the issue of a saved request, and the one in the path of a report.
-     */
-    task_issue: z.string().optional(),
-    /**
-     * The key of the task in the plan of its issue. Dispatch wants it for a wait. A launcher that does
-     * not know it leaves it out.
-     */
-    task_key: z.string().optional(),
-    /**
-     * The ID of the run of the team that took the task, a UUID. Dispatch wants it for a wait. A
-     * launcher that does not know it leaves it out.
-     */
-    team_run: z.string().optional(),
-    /** The ID of this try at the task, a UUID. It is the run in the path of a report to Dispatch. */
-    attempt: z.string().optional(),
-    /** The number of this start of the agent for the attempt, from 1. */
-    launch: z.number().int().min(1).optional(),
-    /** The ID by which Dispatch ties the launch to the session, a UUID. */
-    binding_id: z.string().optional(),
     /** The directory of the saved requests and their answers. */
     saved: z.string(),
   })
 );
 export type LauncherAgentIdentity = z.infer<typeof LauncherAgentIdentitySchema>;
-
-/** An answer to start-task. */
-export const LauncherStartTaskAnswerSchema = /* @__PURE__ */ lazySchema("LauncherStartTaskAnswerSchema", () =>
-  z.union([LauncherMayStartSchema, LauncherMustWaitSchema, LauncherNoTaskSchema, LauncherVersionRefusedSchema])
-);
-export type LauncherStartTaskAnswer = z.infer<typeof LauncherStartTaskAnswerSchema>;
-
-/**
- * The agent may start this task. The daemon has checked that the project is not paused, Dispatch
- * has checked that the task and this launch of the agent are the current ones, and the daemon has
- * looked at the pause once more. The command now reads the task from Dispatch for this attempt and
- * launch, with the agent's login, and not for the ones of an earlier answer to agent. With that
- * read, Dispatch records that it gave the task to this launch. may-start alone is no such record:
- * until Dispatch has the read, the daemon sends its message again. The record does not prove that
- * the text arrived. When the answer to the read is lost, the command reads again and gets the same
- * text. When the command is gone too, the turn ends without a report, the daemon asks for it, and
- * the agent asks for start-task again. The read is POST
- * /api/v2/issues/{task_issue}/runs/{attempt}/launches/{launch}/task-text, with no body.
- */
-export const LauncherMayStartSchema = /* @__PURE__ */ lazySchema("LauncherMayStartSchema", () =>
-  z.object({
-    /** The request that this answers. */
-    id: z.string(),
-    state: z.literal("may-start"),
-    /** The key of the task's issue. */
-    issue: z.string(),
-    /** The key of the task in the issue's plan. */
-    task: z.string(),
-    /** The attempt that the daemon and Dispatch have just checked. */
-    attempt: z.string(),
-    /** The launch that they have just checked, from 1. */
-    launch: z.number().int().min(1),
-    /** The binding of that launch. */
-    binding_id: z.string(),
-    /**
-     * The path of the newest saved report of this attempt that an earlier launch made and that does not
-     * count: it came too late, or Dispatch refused it, or it has no final answer and nobody sends it
-     * any more. The answer of Dispatch lies beside it if there is one. Absent when there is none. The
-     * command names it before the text of the task, so that the agent checks the work that is there and
-     * does not do it again.
-     */
-    earlier_report: z.string().optional(),
-    /**
-     * The path of the newest saved wait of this attempt that an earlier launch made. That wait does not
-     * hold for this launch, also when Dispatch had accepted it. Absent when there is none. The command
-     * names it before the text of the task, so that the agent checks whether it still has to wait, and
-     * then declares the wait again.
-     */
-    earlier_wait: z.string().optional(),
-  })
-);
-export type LauncherMayStart = z.infer<typeof LauncherMayStartSchema>;
-
-/**
- * The agent has nothing to do now: the daemon is down or did not answer in time, the project is
- * paused, or a check could not be made. The daemon sends its message again.
- */
-export const LauncherMustWaitSchema = /* @__PURE__ */ lazySchema("LauncherMustWaitSchema", () =>
-  z.object({
-    /** The request that this answers. */
-    id: z.string(),
-    state: z.literal("wait"),
-    /** The reason, as a sentence for the agent. */
-    reason: z.string(),
-  })
-);
-export type LauncherMustWait = z.infer<typeof LauncherMustWaitSchema>;
-
-/** No task waits for the agent. */
-export const LauncherNoTaskSchema = /* @__PURE__ */ lazySchema("LauncherNoTaskSchema", () =>
-  z.object({
-    /** The request that this answers. */
-    id: z.string(),
-    state: z.literal("none"),
-  })
-);
-export type LauncherNoTask = z.infer<typeof LauncherNoTaskSchema>;
 
 /** An answer to declare-wait. */
 export const LauncherDeclareWaitAnswerSchema = /* @__PURE__ */ lazySchema("LauncherDeclareWaitAnswerSchema", () =>
@@ -521,6 +399,87 @@ export const LauncherWaitSavedSchema = /* @__PURE__ */ lazySchema("LauncherWaitS
   })
 );
 export type LauncherWaitSaved = z.infer<typeof LauncherWaitSavedSchema>;
+
+/**
+ * The name of the file with the agent's task, in the directory that agent names in saved. It holds
+ * a TaskState. The dispatch command alone writes it, to a temporary name that it syncs and renames.
+ * The launcher reads it at the end of each turn, and removes it before it starts the agent program
+ * again, because a new start of the agent is a new launch. The file gives no right: Dispatch checks
+ * each report and each wait.
+ */
+export const LAUNCHER_TASK_FILE = "task.json";
+
+/**
+ * What came of the last dispatch task start, which asks Dispatch for the task with GET
+ * /api/internal/agents/{session_id}/task. When Dispatch had no task, the command leaves the file as
+ * it is.
+ */
+export const LauncherTaskStateSchema = /* @__PURE__ */ lazySchema("LauncherTaskStateSchema", () =>
+  z.union([LauncherTaskStartedSchema, LauncherTaskFailedSchema])
+);
+export type LauncherTaskState = z.infer<typeof LauncherTaskStateSchema>;
+
+/**
+ * The task that Dispatch gave the agent. The command takes from here whose report or wait it saves.
+ * When the agent ends a turn of itself and has saved no report for this launch, and no wait in that
+ * turn, the launcher asks it for one.
+ */
+export const LauncherTaskStartedSchema = /* @__PURE__ */ lazySchema("LauncherTaskStartedSchema", () =>
+  z.object({
+    state: z.literal("started"),
+    /**
+     * The key of the issue of the task. It can be another one than the agent's own, because a team can
+     * take a task of another issue.
+     */
+    issue: z.string(),
+    /** The key of the task in the plan of its issue. */
+    task_key: z.string(),
+    /** The ID of this try at the task, a UUID. It is the run in the path of a report to Dispatch. */
+    attempt: z.string(),
+    /** The number of this start of the agent for the attempt, from 1. */
+    launch: z.number().int().min(1),
+    /** The ID by which Dispatch ties the launch to the session, a UUID. */
+    binding_id: z.string(),
+    /** The ID of the run of the team that took the task, a UUID. */
+    team_run: z.string(),
+    /** The session that asked. */
+    session: z.string(),
+    /** The clock when the command wrote the file, in UTC. */
+    at: z.iso.datetime({ offset: true }).regex(/T\d{2}:\d{2}:\d{2}/),
+  })
+);
+export type LauncherTaskStarted = z.infer<typeof LauncherTaskStartedSchema>;
+
+/**
+ * Dispatch gave the agent no task, and not because none was ready. Over a TaskStarted the command
+ * writes this only when Dispatch says that this launch was taken from the agent. It then keeps what
+ * the TaskStarted said, and else the fields of the task are absent. The launcher asks the agent
+ * once to try again.
+ */
+export const LauncherTaskFailedSchema = /* @__PURE__ */ lazySchema("LauncherTaskFailedSchema", () =>
+  z.object({
+    state: z.literal("failed"),
+    /** Why, in one sentence. */
+    reason: z.string(),
+    /** As in the TaskStarted that stood here. */
+    issue: z.string().optional(),
+    /** As in the TaskStarted that stood here. */
+    task_key: z.string().optional(),
+    /** As in the TaskStarted that stood here. */
+    attempt: z.string().optional(),
+    /** As in the TaskStarted that stood here. */
+    launch: z.number().int().min(1).optional(),
+    /** As in the TaskStarted that stood here. */
+    binding_id: z.string().optional(),
+    /** As in the TaskStarted that stood here. */
+    team_run: z.string().optional(),
+    /** The session that asked. */
+    session: z.string(),
+    /** The clock when the command wrote the file, in UTC. */
+    at: z.iso.datetime({ offset: true }).regex(/T\d{2}:\d{2}:\d{2}/),
+  })
+);
+export type LauncherTaskFailed = z.infer<typeof LauncherTaskFailedSchema>;
 
 /** The version of a saved request, in its v. */
 export const LAUNCHER_SAVED_VERSION = 1;
@@ -553,7 +512,8 @@ export const LAUNCHER_SAVED_REQUEST_BYTES = 983040;
  * The launcher deletes a report that counts, with its answer, when the daemon has saved the end of
  * the turn that carries its key. It deletes no request without a final answer at the end of a turn.
  * Each wait, and each report that does not count, stays until a report of the attempt counts, or
- * start-task gives another attempt.
+ * TaskFile names another attempt. What counts for the launch that TaskFile names stays as long as
+ * it does.
  */
 export const LauncherSavedRequestSchema = /* @__PURE__ */ lazySchema("LauncherSavedRequestSchema", () =>
   z.union([LauncherSavedReportSchema, LauncherSavedWaitSchema])
@@ -564,10 +524,10 @@ export type LauncherSavedRequest = z.infer<typeof LauncherSavedRequestSchema>;
  * A saved report. The dispatch command sends it to Dispatch once, with the worker's own login,
  * after it saved the file. What has no final answer after that, the launcher sends again to
  * Dispatch, with the same login, the same key and the same bytes: when the launcher starts, at each
- * end of a turn and before that end goes to the daemon, before it passes start-task on, when an
- * agent ends, and again after a growing delay, also in the middle of a turn and when no agent runs.
- * The daemon has no part in it. To correct a saved report, write a new file with a new key and
- * leave the original file as it was saved.
+ * end of a turn and before that end goes to the daemon, when an agent ends, and again after a
+ * growing delay, also in the middle of a turn and when no agent runs. The daemon has no part in it.
+ * To correct a saved report, write a new file with a new key and leave the original file as it was
+ * saved.
  *
  * A report counts only for its own launch, and no later launch sends it. A report that comes after
  * its launch is over gets a receipt too, with the status historical. That is final for the
@@ -597,7 +557,7 @@ export const LauncherSavedReportSchema = /* @__PURE__ */ lazySchema("LauncherSav
      * takes a report without it too. The launcher adds nothing to a body that lacks it.
      */
     body: z.string(),
-    /** The key of the issue of the task, as task_issue in the answer to agent. */
+    /** The key of the issue of the task, as in TaskStarted. */
     issue: z.string(),
     /** The attempt that the report is for. */
     attempt: z.string(),
@@ -654,8 +614,7 @@ export const LauncherSavedWaitSchema = /* @__PURE__ */ lazySchema("LauncherSaved
     path: z.string(),
     /**
      * The exact text of the request's body, so a repeat has the same bytes. It is a WorkflowWaitRequest
-     * of Dispatch's API with task_wait alone, which has the task_key and the team_run of the answer to
-     * agent.
+     * of Dispatch's API with task_wait alone, which has the task_key and the team_run of TaskStarted.
      */
     body: z.string(),
     /**
@@ -663,7 +622,7 @@ export const LauncherSavedWaitSchema = /* @__PURE__ */ lazySchema("LauncherSaved
      * the body. Such a wait is over when the program of the agent ends, because the job ends with it.
      */
     own_job: z.boolean(),
-    /** The key of the issue of the task, as task_issue in the answer to agent. */
+    /** The key of the issue of the task, as in TaskStarted. */
     issue: z.string(),
     /** The attempt that waits. */
     attempt: z.string(),

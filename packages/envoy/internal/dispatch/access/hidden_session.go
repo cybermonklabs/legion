@@ -2,41 +2,54 @@ package access
 
 // HiddenSessionClause passes a session that is not the viewer's own and that Dispatch knows to work
 // in a private project the viewer bound at viewerParam does not see, or to have reached it. A
-// session_projects pair, a session_reached_projects pair, a credential the session used
-// (agent_sessions) and the listener's stored list (route_roster_session_projects) each place a
-// session in a project. A session that none of them places in such a project does not pass, so a
-// read that leaves out what passes keeps a session that nothing places yet; SessionContentClause,
-// the rule of a session's transcript, holds that one too.
+// session_projects pair, a session_reached_projects pair and a credential the session used
+// (agent_sessions) each place a session in a project. A session that none of them places in such a
+// project does not pass, so a read that leaves out what passes keeps a session that nothing places
+// yet; SessionContentClause, the rule of a session's transcript, holds that one too.
 //
-// For a viewer that is not open, each other project that they do not see counts as well, unless SessionClause passes the
-// session, such as an agent that also works in a project of theirs.
+// It reads tables that are closed to a request, so a statement that holds it runs as their owner
+// (store.OwnerReadsAccess) and gives back no content. HiddenSessionOfRequestClause is the same rule
+// for a statement that runs in the request's own role.
+//
+// A viewer that is not open is passed each other session that SessionClause does not pass as well: whatever somebody else's
+// agent works on, they see of it its id, its kind and whom it works for.
 //
 // HiddenPrivateProjectClause reads the projects of the present, so in a statement bound at a cut a
 // project made after the cut hides the session as well.
 func HiddenSessionClause(sessionExpr, viewerParam string) string {
-	unseen := `not ` + ViewerFlag(viewerParam, "open") + ` and not ` + SessionClause(sessionExpr, viewerParam)
-	hidden := func(keyExpr string) string {
-		return `(` + HiddenPrivateProjectClause(keyExpr, viewerParam) + ` or ` + unseen + ` and ` + unseenProjectSQL(`array[`+keyExpr+`]`, viewerParam) + `)`
-	}
-	return clause("HiddenSessionClause", `((`+sessionExpr+`) is distinct from (`+viewerParam+`::jsonb->>'session') and (exists (
+	return clause("HiddenSessionClause", hiddenSessionSQL(sessionExpr, viewerParam+`::jsonb->>'session'`,
+		`not `+ViewerFlag(viewerParam, "open")+` and not `+SessionClause(sessionExpr, viewerParam),
+		func(keyExpr string) string { return HiddenPrivateProjectClause(keyExpr, viewerParam) }))
+}
+
+// hiddenSessionSQL is the one text of that rule. HiddenSessionClause writes it into a statement, and the function
+// dispatch_session_hidden stores it as its body. ownExpr is the reader's own session, unseenExpr says that a reader who is
+// not open does not see the session, and hidden passes a private project that the reader does not see.
+func hiddenSessionSQL(sessionExpr, ownExpr, unseenExpr string, hidden func(keyExpr string) string) string {
+	return `(` + sessionExpr + `) is distinct from (` + ownExpr + `) and (` + unseenExpr + ` or exists (
 		select from session_projects placed
-		where placed.session_id = (`+sessionExpr+`) and `+hidden("placed.project_key")+`
+		where placed.session_id = (` + sessionExpr + `) and ` + hidden("placed.project_key") + `
 		offset 0
 	) or exists (
 		select from session_reached_projects reached
-		where reached.session_id = (`+sessionExpr+`) and `+hidden("reached.project_key")+`
-		offset 0
-	) or exists (
-		select from route_roster_session_projects listener
-		cross join lateral jsonb_array_elements_text(listener.projects -> (`+sessionExpr+`)) listed (project_key)
-		where listener.id and `+hidden("listed.project_key")+`
+		where reached.session_id = (` + sessionExpr + `) and ` + hidden("reached.project_key") + `
 		offset 0
 	) or exists (
 		select from agent_sessions used
 		cross join lateral unnest(used.target_project_keys || used.project_key) held (project_key)
-		where used.id = (`+sessionExpr+`) and `+hidden("held.project_key")+`
+		where used.id = (` + sessionExpr + `) and ` + hidden("held.project_key") + `
 		offset 0
-	)))`)
+	))`
+}
+
+// HiddenSessionOfRequestClause is HiddenSessionClause for a statement that runs in the request's own
+// role, which may not read the tables of that rule: dispatch_session_hidden reads them as their owner.
+//
+// In the request's role the function takes the viewer from the settings of the transaction
+// (store.SetViewer) and not from viewerParam, and passes every session where the transaction has no
+// viewer. In any other role it takes the viewer bound at viewerParam.
+func HiddenSessionOfRequestClause(sessionExpr, viewerParam string) string {
+	return clause("HiddenSessionOfRequestClause", `public.dispatch_session_hidden((`+sessionExpr+`), `+viewerParam+`::jsonb)`)
 }
 
 // UnfoundSessionClause passes a session that HiddenSessionClause passes and each other one that

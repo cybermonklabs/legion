@@ -1,0 +1,170 @@
+package store
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"maps"
+	"slices"
+	"strings"
+)
+
+// The steps of the key fill that direct posts need besides the walks over each table. A step writes one table, so there are
+// three. The last one has the name that says to others that every direct post, and all that names one, has its keys.
+const (
+	directPostsStep           = "direct_posts"
+	directPostBroadcastsStep  = "direct_posts_broadcasts"
+	directPostRequestKeysStep = "direct_posts_request_keys"
+)
+
+// MovedPostWritersStep is the row of key_fills that the release pass CopyMovedPostWriters writes. The key fill runs no step of
+// that name.
+const MovedPostWritersStep = "moved_post_writers"
+
+func (l RowSecurityList) finishedDirectPost(row string) string {
+	return row + ".direct_session_id is not null and not (" + l.unfilledRow("comments", row) + ")"
+}
+
+// directPostStep is the step that follows the walk over the table: a row there can look finished although it was written
+// while the comments that it takes projects from had none, and the walk passes by a finished row.
+func (l RowSecurityList) directPostStep(table string) (keyFill, bool) {
+	if !l.holdDirectPosts() {
+		return keyFill{}, false
+	}
+	switch table {
+	case "broadcasts":
+		return keyFill{table: table, over: "comments", progress: directPostBroadcastsStep, statement: `
+	with owed as materialized (
+		select distinct sent.id
+		from public.comments copied
+		join public.broadcasts sent on sent.id = copied.broadcast_id
+		where copied.ctid >= $1::tid and copied.ctid < $2::tid and ` + l.finishedDirectPost("copied") + `
+			and (not array_remove(copied.target_project_keys || copied.project_key, null) <@ coalesce(sent.copied_project_keys, '{}')
+				or copied.project_key is null and not coalesce(sent.copied_owner_required, false))
+	), changed as (
+		update public.broadcasts sent set project_key = sent.project_key
+		from owed
+		where sent.id = owed.id
+		returning 1
+	)
+	select (select count(*) from owed), (select count(*) from changed), 0
+`}, true
+	case "request_keys":
+		return keyFill{table: table, over: "comments", progress: directPostRequestKeysStep, statement: `
+	with sent as materialized (
+		select distinct sent.id::text as id, sent.target_project_keys, sent.target_owner_required
+		from public.comments copied
+		join public.broadcasts sent on sent.id = copied.broadcast_id
+		where copied.ctid >= $1::tid and copied.ctid < $2::tid and ` + l.finishedDirectPost("copied") + `
+	), owed as materialized (
+		select kept.ctid as row_place
+		from sent
+		join public.request_keys kept on kept.recovery ->> 'broadcast_id' = sent.id
+		where not sent.target_project_keys <@ coalesce(kept.target_project_keys, '{}')
+			or sent.target_owner_required and not coalesce(kept.target_owner_required, false)
+	), changed as (
+		update public.request_keys kept set copied_project_keys = null, copied_owner_required = null
+		from owed
+		where kept.ctid = owed.row_place
+		returning 1
+	)
+	select (select count(*) from owed), (select count(*) from changed), 0
+`}, true
+	}
+	return keyFill{}, false
+}
+
+func (l RowSecurityList) directPostsStep() keyFill {
+	return keyFill{table: "events", over: "comments", progress: directPostsStep, render: RowSecurityList.eventsOfDirectPostsSQL, waitsFor: (*Store).directPostsWaitFor}
+}
+
+// eventsOfDirectPostsSQL stamps the events again that a direct post wrote while no rule said who reads them: they are marked
+// for readers of every project.
+func (l RowSecurityList) eventsOfDirectPostsSQL() (string, error) {
+	keys, stale, err := l.staleKeys("events")
+	if err != nil {
+		return "", err
+	}
+	return `
+	with posts as materialized (
+		select post.id::text as id from public.comments post
+		where post.ctid >= $1::tid and post.ctid < $2::tid and ` + l.finishedDirectPost("post") + `
+	), named as materialized (
+		select event.id from posts join public.events event on event.type in ('comment.answered', 'comment.created', 'comment.deleted', 'comment.edited') and event.payload ->> 'id' = posts.id
+		union
+		select event.id from posts join public.events event on event.type = 'comment.delivery' and event.payload ->> 'comment_id' = posts.id
+	), owed as materialized (
+		select t.id from named join public.events t on t.id = named.id
+		where exists (select from (` + keys + `) k where ` + stale + `) and ` + plannedAsFewRows("t") + `
+	), changed as (
+		update public.events event set subject_project = event.subject_project
+		from owed
+		where event.id = owed.id
+		returning 1
+	)
+	select (select count(*) from owed), (select count(*) from changed), 0
+`, nil
+}
+
+// stepsBeforeDirectPosts are the steps that end before the last one of the direct posts begins: comments, and each table
+// that takes keys from one, also by way of another table, with the steps for the errors of its attempts.
+func (l RowSecurityList) stepsBeforeDirectPosts() []string {
+	reached := map[string]bool{"comments": true}
+	l.holdDependents(reached)
+	steps := []string{directPostBroadcastsStep, directPostRequestKeysStep}
+	for _, name := range slices.Sorted(maps.Keys(reached)) {
+		if l[name].installed() && name != filledLast {
+			steps = append(steps, withErrorSteps(name)...)
+		}
+	}
+	return steps
+}
+
+func withErrorSteps(table string) []string {
+	if _, written := errorReceipts[table]; written {
+		return []string{table, errorAuthorStepOf(table), errorReceiptsStep(table)}
+	}
+	return []string{table}
+}
+
+// directPostsWaitFor says what the last step of the direct posts waits for. Only a database that holds a direct post needs
+// the pass that brings the facts of the messages, and only until that pass has once found nothing more to bring: a comment
+// made from a message after this file has them from its stamp.
+func (s *Store) directPostsWaitFor(ctx context.Context) (string, error) {
+	var writers bool
+	var steps []string
+	if err := s.Pool.QueryRow(ctx, `select exists (select from public.comments where direct_session_id is not null)
+			and not exists (select from public.key_fills where table_name = $2 and done_at is not null),
+		array(select step from unnest($1::text[]) step where not exists (select from public.key_fills where table_name = step and done_at is not null) order by step)`,
+		RowSecurityClasses.stepsBeforeDirectPosts(), MovedPostWritersStep).Scan(&writers, &steps); err != nil {
+		return "", fmt.Errorf("read what the last step of the direct posts waits for: %w", ProgressRowGone(ErrKeyFillsGone, err))
+	}
+	switch {
+	case writers:
+		return "the release pass moved-post-writers-copy", nil
+	case len(steps) != 0:
+		return "the steps " + strings.Join(steps, ", "), nil
+	}
+	return "", nil
+}
+
+// walksItsTable says whether the step gives each row of its table the keys that the registry says, rather than running a
+// statement of its own.
+func (fill keyFill) walksItsTable() bool {
+	return fill.statement == "" && fill.places == "" && fill.render == nil
+}
+
+func errorAuthorStepOf(table string) string { return table + "_error_author" }
+
+func errorReceiptsStep(table string) string { return table + "_error_receipts" }
+
+func (s *Store) stepWaits(ctx context.Context, log *slog.Logger, fill keyFill) (bool, error) {
+	if fill.waitsFor == nil {
+		return false, nil
+	}
+	reason, err := fill.waitsFor(s, ctx)
+	if err == nil && reason != "" {
+		log.Info("dispatch: a step of the key fill waits", "step", fill.progress, "for", reason)
+	}
+	return reason != "", err
+}

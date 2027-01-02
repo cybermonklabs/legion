@@ -1,4 +1,5 @@
 import { createHash } from "node:crypto";
+import { writeFileSync } from "node:fs";
 import { RelayHeader } from "@legion/envoy-client/relay-frame";
 import { consumerDelivery } from "@legion/envoy-client/test/subscribe-answer";
 import type { SessionContext as HostSessionContext, PiApi } from "@legion/pi-shared/pi-types";
@@ -15,12 +16,20 @@ import {
   sessionContext,
   settle,
 } from "./extension-harness";
-import { natsState, pushNatsStatus, response, rowCheck, stillOn } from "./listener-stand-in";
+import {
+  natsState,
+  noCheckIns,
+  pushNatsStatus,
+  response,
+  rowCheck,
+  stillOn,
+} from "./listener-stand-in";
 import type { SessionContext } from "./stand-in-host";
 
 type HostContextMembers = Pick<HostSessionContext, "hasPendingMessages" | "runEphemeralTurn">;
 
 const DISPATCH_TOKEN = fixtureSecret("dsp");
+export const WRITTEN_DISPATCH_TOKEN = fixtureSecret("written");
 
 export const SESSION = "ses_delivery";
 export const AGENT = `notifications.agent.${SESSION}`;
@@ -134,13 +143,24 @@ export async function bootConsumer(
     readonly clock?: PassClock;
     readonly registry?: InterestEntry;
     readonly refuseEntry?: (customType: string, data: unknown) => boolean;
+    readonly dispatchCredential?: "broker" | "written";
   } = {}
 ) {
   const ownRow = rowCheck();
   stillOn(ownRow, "booting a consumer session");
   process.env.ENVOY_RESUBSCRIBE_DELAY_MS = "10";
   process.env.DISPATCH_URL = "http://dispatch.test";
-  process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
+  if (options.dispatchCredential === undefined) process.env.DISPATCH_TOKEN = DISPATCH_TOKEN;
+  else delete process.env.DISPATCH_TOKEN;
+  if (options.dispatchCredential === "written") {
+    delete process.env.DISPATCH_URL;
+    const written = {
+      dispatch: { serverUrl: "http://dispatch.test", token: WRITTEN_DISPATCH_TOKEN },
+    };
+    writeFileSync(process.env.ENVOY_CONFIG_FILE ?? "", `${JSON.stringify(written)}\n`, {
+      mode: 0o600,
+    });
+  }
   let refusing = options.refuse;
   let holding: { readonly promise: Promise<void>; readonly resolve: () => void } | undefined;
   const registrations: Registration[] = [];
@@ -217,7 +237,7 @@ export async function bootConsumer(
     }
     const read = await options.dispatch?.(url, init);
     if (read !== undefined) return read;
-    return response({});
+    return noCheckIns(url) ?? response({});
   }) as typeof fetch;
   const listenerClock = options.listenerClock;
   globalThis.fetch =

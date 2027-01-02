@@ -6,6 +6,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/jackc/pgerrcode"
 	"github.com/jackc/pgx/v5"
 )
 
@@ -121,7 +122,7 @@ func TestAgentStateEventsRequireTheirNamedSessionsProject(t *testing.T) {
 				'{"login":"carol","session_id":"private-event-session"}', false, 1)`)
 		return err
 	})
-	if !ReadSQLState(err).Is("42501") {
+	if !ReadSQLState(err).Is(pgerrcode.InsufficientPrivilege) {
 		t.Errorf("the request role's append of a mark on a hidden session = %v, want SQLSTATE 42501", err)
 	}
 	changeRow(t, database, `insert into user_agent_pin (login, session_id, pinned_at) values ('carol', 'private-event-session', now())`)

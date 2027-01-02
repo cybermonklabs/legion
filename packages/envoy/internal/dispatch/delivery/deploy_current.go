@@ -108,24 +108,6 @@ func keepRouteDeployPointer(ctx context.Context, tx pgx.Tx, deploy model.Deploy)
 	return pointer == deploy.ID, nil
 }
 
-// KeepDeployPointer recomputes one pair's current row under that pair's writer lock. A writer that
-// inserts deploys outside RecordDeploy and RecordProductionDeploys calls it, so its rows can be
-// current once deploys.current serves.
-func KeepDeployPointer(ctx context.Context, pool *store.Pool, repo, program string) error {
-	tx, err := pool.Begin(ctx)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if err := lockDeployProgram(ctx, tx, repo, program); err != nil {
-		return err
-	}
-	if _, err := keepDeployPointer(ctx, tx, repo, program); err != nil {
-		return err
-	}
-	return tx.Commit(ctx)
-}
-
 // DeployPointerDisagreement is a pair whose current row, Pointer, is another row than the greatest
 // (deployed_at, id) of its deploys, the row the release before the switch reads as current. Pointer
 // is 0 where no row of the pair is current.
@@ -258,17 +240,9 @@ func deployPointerDisagreements(ctx context.Context, q store.Queryer) ([]DeployP
 	return disagree, pairs, rows.Err()
 }
 
-// CurrentDeployByPointer and CurrentDeployByLatest are the two readers a cutover compares: the row
-// that deploys.current names, and the greatest (deployed_at, id) the release before the switch
-// reads. A row of a pair that holds a same_clock or order_unresolved receipt row can be the second
-// and not the first.
-func CurrentDeployByPointer(ctx context.Context, q store.Queryer, repo, program string) (model.Deploy, error) {
-	return scanCurrent(q.QueryRow(ctx, `select `+deployColumns+` from deploys
-		where repo = $1 and program = $2 and current`, repo, program))
-}
-
-// CurrentDeployByLatest reads the greatest (deployed_at, id) of a pair: today's selection, which no
-// build after the switch serves.
+// CurrentDeployByLatest reads the greatest (deployed_at, id) of a pair, the row that the release before the switch reads
+// as current. A row of a pair that holds a same_clock or order_unresolved receipt row can be this one and not the row
+// that deploys.current names.
 func CurrentDeployByLatest(ctx context.Context, q store.Queryer, repo, program string) (model.Deploy, error) {
 	return scanCurrent(q.QueryRow(ctx, `select `+deployColumns+` from deploys where id = `+latestDeployOfPair, repo, program))
 }

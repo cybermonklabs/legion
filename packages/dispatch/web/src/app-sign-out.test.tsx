@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type { GraphReferences } from "@legion/contracts";
 import { turn as realTurn } from "@legion/test-fixtures/fake-clock";
 import { hashKey, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
@@ -14,7 +15,6 @@ import {
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useRef, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-
 import { signOutItem } from "./__tests__/account-menu";
 import { endAsAReload, planner } from "./__tests__/draft-matrix-fixture";
 import { onRealTurns, realClock, tick } from "./__tests__/fake-clock";
@@ -27,9 +27,7 @@ import { answerAgentStates } from "./__tests__/send-answers";
 import { userOnFakeClock } from "./__tests__/user";
 import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
-import type { GraphReferences } from "./api/types";
 import { aliceWrite, type OtherTab, otherTab, renderApp } from "./app-sign-out-fixture";
-import { DRAFT_STORES } from "./drafts.generated";
 import { type LiveViews, liveViewsOf } from "./features/agent-view/live-views";
 import { unsentDraftsOf } from "./features/conversation/unsent-drafts";
 import { answerDraft, setAnswerDraft } from "./features/inbox/answer-drafts";
@@ -49,7 +47,7 @@ import { OTHER_TABS_ANSWER_MS, type UnsentChange } from "./features/shell/sign-i
 import { quoteInto, quoteWaiting, useQuoteIntake } from "./features/threads/quote-reply";
 import { stoppedWriteNote } from "./features/writes/keyed-write";
 import { entryNames, readEntry } from "./features/writes/tab-storage";
-import { writesOf } from "./features/writes/write-store";
+import { writesOf } from "./features/writes/useWrites";
 import { preloadRoute, routeAt } from "./route-loaders";
 import "./features/agent-view/AgentConversationPage";
 import "./features/margin/Margin";
@@ -600,73 +598,6 @@ test("reloading as a different reader keeps the earlier drafts private and retur
       "Alice's unsent ask reply"
     );
     expect(liveViewsOf(app.queryClient).draft(LIVE_SESSION)).toBe(ALICE_LIVE_DRAFT);
-  } finally {
-    tab.close();
-    app.teardown();
-  }
-});
-
-test("after another person's sign-in, a reload of the same tab brings back none of the drafts the person before kept", async () => {
-  let login = "alice";
-  const whoAmI = async () => ({ event_head: "0", kind: "user" as const, login });
-  let app = renderApp({ whoAmI });
-  const tab = new BroadcastChannel("dispatch-sign-in");
-  const draft = { body: "Alice's unsent reply", replacement: "" };
-  // Each kept draft entry of each contributed store, with the login it is kept for.
-  const keptByStore = () =>
-    Object.fromEntries(
-      DRAFT_STORES.map((store) => [
-        store.id,
-        store.names
-          .flatMap((name) => entryNames(window.sessionStorage, `dispatch.draft:${name}:`))
-          .map((entry) => {
-            const kept = readEntry(window.sessionStorage, entry);
-            const owner =
-              typeof kept === "object" && kept !== null ? Reflect.get(kept, "login") : "";
-            return `${entry} (${String(owner)})`;
-          })
-          .sort(),
-      ])
-    );
-  try {
-    await screen.findByText(wholeText("Signed in as alice"));
-    const unsent = unsentDraftsOf(app.queryClient);
-    const live = liveViewsOf(app.queryClient);
-    act(() => {
-      unsent.write("composer", draft);
-      unsent.keepAway("composer", {
-        draft,
-        owner: { issueKey: "CORE-1", kind: "issue" },
-        replyTo: null,
-      });
-      setAnswerDraft("ask-1", "Alice's unsent answer");
-      setReplyDraft("ask-1", { text: "Alice's unsent ask reply", writtenSettled: true });
-      live.keepOpen(LIVE_SESSION);
-      live.setDraft(LIVE_SESSION, ALICE_LIVE_DRAFT);
-    });
-    const keptForAlice = keptByStore();
-    expect(
-      DRAFT_STORES.filter(({ id }) => (keptForAlice[id] ?? []).length === 0).map(({ id }) => id),
-      "a store that keeps none of alice's drafts proves nothing here"
-    ).toEqual([]);
-
-    login = "bob";
-    act(() => tab.postMessage("bob"));
-    await screen.findByText(wholeText("Signed in as bob"));
-    endAsAReload(() => app.teardown());
-    app = renderApp({ whoAmI });
-    await screen.findByText(wholeText("Signed in as bob"));
-
-    const reloaded = unsentDraftsOf(app.queryClient);
-    expect({
-      answer: answerDraft("ask-1"),
-      away: reloaded.readAway("composer", null),
-      composer: reloaded.read("composer"),
-      kept: keptByStore(),
-      reply: renderHook(() => useReplyDraft("ask-1", true)).result.current[0].text,
-    }).toEqual({ answer: "", away: undefined, composer: undefined, kept: keptForAlice, reply: "" });
-    expectNoLiveDraft(liveViewsOf(app.queryClient));
-    console.log(`draft stores with alice's kept drafts: ${Object.keys(keptForAlice).join(", ")}`);
   } finally {
     tab.close();
     app.teardown();

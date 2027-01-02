@@ -1,8 +1,7 @@
+import type { IssueSummary } from "@legion/contracts";
 import { Button } from "@legion/design/ui";
 import type { Row } from "@tanstack/react-table";
 import type { ReactNode } from "react";
-
-import type { IssueSummary } from "../../api/types";
 import { selectedCardBg } from "../../theme/classes";
 import { listFocusRing } from "../../theme/shell-classes";
 import { DataTableCells } from "../DataTable";

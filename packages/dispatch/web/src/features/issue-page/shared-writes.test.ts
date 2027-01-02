@@ -1,4 +1,12 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
+import type {
+  ArchitectureSource,
+  Issue,
+  IssueComponents,
+  IssueDetails,
+  UserIssueState,
+  UserState,
+} from "@legion/contracts";
 import {
   hashKey,
   QueryClient,
@@ -19,14 +27,6 @@ import { ApiError, api, NetworkError } from "../../api/client";
 import { landIssueWrite } from "../../api/issue-cache";
 import { userStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import type {
-  ArchitectureSource,
-  Issue,
-  IssueComponents,
-  IssueDetails,
-  UserIssueState,
-  UserState,
-} from "../../api/types";
 import { withoutEllipsis } from "../../components/tooltips";
 import { ApprovalSteps } from "../issue/ApprovalSteps";
 import { AssigneeControl, assigneeControlName } from "../issue/AssigneeControl";
@@ -39,7 +39,7 @@ import { issue as marginIssue } from "../margin/margin-fixture";
 import { IssuePriorityLine } from "../priorities/IssuePriorityLine";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { stoppedWriteNote } from "../writes/keyed-write";
-import { writesOf } from "../writes/write-store";
+import { writesOf } from "../writes/useWrites";
 import { narrowIssue } from "./issue-fixtures";
 import { ANSWER_LINES, CONTROL_LABELS } from "./page-words";
 import {

@@ -105,7 +105,7 @@ func TestAnAgentThatEndedWaitsForTheAnswerToItsWait(t *testing.T) {
 			t.Parallel()
 			synctest.Test(t, func(t *testing.T) {
 				r := start(t)
-				r.mayStart(firstLaunch)
+				r.startTask(firstLaunch)
 				r.daemon.dispatchAway(true)
 				r.save(tc.saved())
 				r.host.die()

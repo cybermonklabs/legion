@@ -5,10 +5,8 @@
 
 import { setTimeout as sleep } from "node:timers/promises";
 import { isDeepStrictEqual } from "node:util";
-
+import type { Issue } from "@legion/contracts";
 import type { TestInfo } from "@playwright/test";
-
-import type { Issue } from "../web/src/api/types";
 import { buildIssuePath } from "../web/src/features/refs/page-routes";
 import { setLiveSessions } from "./agents";
 import { createAsk, createIssue, createProject, getIssue, patchIssue } from "./api";
@@ -26,6 +24,7 @@ import {
   seedMessageThread,
   THREAD_SESSION,
 } from "./inbox-threads";
+import { pressChord } from "./keyboard";
 import { sql } from "./psql";
 import { sqlLiteral } from "./seed";
 import { type Browser, expect, type Locator, type Page, test } from "./test";
@@ -1175,8 +1174,7 @@ test("on the Threads tab y on the question's row, the thread the tab shows first
   ] as const) {
     await clickRow("message")(page, THREADS, seeded);
     await expect(threadsRow(page, seeded.rows.message)).toBeFocused();
-    await page.keyboard.press("t");
-    await page.keyboard.press(second);
+    await pressChord(page, "t", second);
     await expect
       .poll(
         () => new URL(page.url()).pathname,

@@ -2,8 +2,13 @@
 // in the tracked files of packages/dispatch and packages/proof-editor that Biome reads: scripts,
 // and the JSON, CSS, GraphQL, HTML, Vue, Svelte and Astro files. Each rule a directive names is
 // one entry keyed by the file, the rule and the reason, so a directive moved to another file is a
-// new entry. lint/correctness/useExhaustiveDependencies is INFRA-7736's; any other rule has no
-// owner. A tree that holds neither package gives null.
+// new entry, unless its old file is gone (../ratchets.ts). lint/correctness/useExhaustiveDependencies
+// is INFRA-7736's; any other rule has no owner. A tree that holds neither package gives null.
+//
+// The reader leaves out lint/plugin and each lint/plugin/<name> of a plain biome-ignore: the plugins
+// are those of biome.design.jsonc, whose check refuses each new finding itself and takes a directive
+// with a reason in place of the finding. It counts them in biome-ignore-all and biome-ignore-start,
+// which also hide each later finding.
 //
 // The reader refuses a directive whose rule part holds `(` and names the file, the line and the
 // directive: Biome 2.5 reads a rule after a parenthesized part that holds a `:`, so the reader
@@ -47,10 +52,15 @@ const TEXT_SYNTAX: readonly (readonly [RegExp, CommentSyntax])[] = [
   ],
 ];
 const TAG_START = /<[A-Za-z/!]/y;
-const RAW_TEXT_START = /<(script|style|textarea)(?=[\s/>])/iy;
-const ATTRIBUTE = /([^\s"'<>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+)))?/gu;
-const JAVASCRIPT_TYPE = /^(?:module|text\/javascript|application\/(?:java|ecma)script)$/iu;
+// HTML separates a tag name and attributes with ASCII whitespace only (tab, LF, FF, CR, space),
+// and Biome compares tag names and script types without case in ASCII only: these patterns take
+// the `i` flag without `u`, under which `ſ` does not match `s`.
+const RAW_TEXT_START = /<(script|style|textarea)(?=[\t\n\f\r />])/iy;
+const ATTRIBUTE =
+  /([^\t\n\f\r "'<>/=]+)(?:[\t\n\f\r ]*=[\t\n\f\r ]*(?:"([^"]*)"|'([^']*)'|([^\t\n\f\r "'=<>`]+)))?/gu;
+const JAVASCRIPT_TYPE = /^(?:module|text\/javascript|application\/(?:java|ecma)script)$/i;
 const EXHAUSTIVE_DEPS = "lint/correctness/useExhaustiveDependencies";
+const PLUGIN_RULE = /^lint\/plugin(?:\/|$)/u;
 const COMMENT_DIRECTIVE = /^[^\S\r\n]*\*?[^\S\r\n]*(biome-ignore(?:-all|-start)?)[^\S\r\n]+/gmu;
 
 function addDirective(
@@ -78,10 +88,12 @@ function addDirective(
     .trim()
     .replace(/\s+/gu, " ");
   for (const rule of rules.split(/\s+/u)) {
+    if (directive === "biome-ignore" && PLUGIN_RULE.test(rule)) continue;
     records.push({
       rule,
       owner: rule === EXHAUSTIVE_DEPS ? "INFRA-7736" : null,
       key: JSON.stringify([path, rule, reason]),
+      place: { files: [path], rest: reason },
     });
   }
 }
@@ -190,7 +202,7 @@ function textComments(syntax: CommentSyntax, text: string): { start: number; end
       const tag = element === undefined ? "" : text.slice(nameEnd, at);
       at++;
       if (element !== undefined && at < text.length) {
-        const closeTag = new RegExp(`</${element}(?=[\\s/>])`, "giu");
+        const closeTag = new RegExp(`</${element}(?=[\\t\\n\\f\\r />])`, "gi");
         closeTag.lastIndex = at;
         const end = closeTag.exec(text)?.index ?? text.length;
         for (const comment of embeddedComments(element, tag, text.slice(at, end))) {

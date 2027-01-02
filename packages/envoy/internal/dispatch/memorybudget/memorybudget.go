@@ -12,13 +12,34 @@ const Ceiling = 1 << 30
 
 const Divisor = 16
 
+const GoLimitPercent = 75
+
+var startGoLimit = debug.SetMemoryLimit(-1)
+
+func StartGoLimit() int64 { return startGoLimit }
+
+func SetGoLimit(setting string) (memory, goLimit int64) {
+	memory = Limit()
+	if limit := goLimitFor(setting, memory); limit > 0 {
+		debug.SetMemoryLimit(limit)
+	}
+	return memory, debug.SetMemoryLimit(-1)
+}
+
+func goLimitFor(setting string, memory int64) int64 {
+	if setting != "" {
+		return 0
+	}
+	return memory / 100 * GoLimitPercent
+}
+
 const cgroupMemoryMax = "/sys/fs/cgroup/memory.max"
 
 func Limit() int64 {
 	if limit, set := limitForTest(); set {
 		return limit
 	}
-	return limitOf(debug.SetMemoryLimit(-1), func() ([]byte, error) { return os.ReadFile(cgroupMemoryMax) })
+	return limitOf(startGoLimit, func() ([]byte, error) { return os.ReadFile(cgroupMemoryMax) })
 }
 
 func limitOf(goLimit int64, readCgroup func() ([]byte, error)) int64 {

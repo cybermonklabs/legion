@@ -7,6 +7,7 @@ import { type ReactNode, useEffect } from "react";
 import { MemoryRouter, useLocation } from "react-router-dom";
 
 import { ApiError, api } from "../api/client";
+import { userStateQuery } from "../api/queries";
 import { DispatchQueryClient } from "../api/query-client";
 import type {
   Actor,
@@ -20,9 +21,8 @@ import type {
   MyReplyRow,
   UserState,
 } from "../api/types";
-import type { DraftStoreContribution } from "../contributions/draft";
-import { DRAFT_STORES } from "../drafts.generated";
 import { ConversationTab } from "../features/conversation/ConversationTab";
+import { draftStoresReloaded, draftStoresSignedIn } from "../features/conversation/unsent-drafts";
 import { DocumentRuntime } from "../features/doc/runtime";
 import { ReadingPane } from "../features/inbox/ReadingPane";
 import { Margin } from "../features/margin/Margin";
@@ -38,7 +38,7 @@ import { buildIssuePath } from "../features/refs/page-routes";
 import { KeymapProvider } from "../features/shell/KeymapProvider";
 import { SendStoppedError } from "../features/writes/keyed-write";
 import { entryNames, removeEntry } from "../features/writes/tab-storage";
-import { writesOf } from "../features/writes/write-store";
+import { writesOf } from "../features/writes/useWrites";
 import { SAME_KEY_CHANGE_NOTE, SEND_KIND_WORDS } from "../features/writes/write-words";
 import { commentDeliveryFields, commentThreadPage } from "./comment-fixture";
 import { fakeDocumentRuntime } from "./document-runtime";
@@ -253,12 +253,10 @@ export function newQueryClient(): QueryClient {
 
 const READER_LOGIN = "alice";
 
-const draftStores: readonly DraftStoreContribution[] = DRAFT_STORES;
-
 export function signedInAsReader(queryClient: QueryClient): QueryClient {
   queryClient.setQueryData(["whoami"], { event_head: "0", kind: "user", login: READER_LOGIN });
   writesOf(queryClient).signedIn(READER_LOGIN);
-  for (const store of draftStores) store.signedIn(queryClient, READER_LOGIN);
+  draftStoresSignedIn(queryClient, READER_LOGIN);
   writesOf(queryClient).resume(READER_LOGIN);
   return queryClient;
 }
@@ -271,7 +269,7 @@ export function endAsAReload(end: () => void): void {
     (name) => [name, sessionStorage.getItem(name) ?? ""] as const
   );
   end();
-  for (const store of draftStores) store.reload?.();
+  draftStoresReloaded();
   for (const name of entryNames(sessionStorage, "")) removeEntry(sessionStorage, name);
   for (const [name, value] of left) sessionStorage.setItem(name, value);
 }
@@ -288,6 +286,7 @@ export function tab(
   issueArtifacts: ReadonlyMap<string, Artifact> = new Map(),
   focusItemId?: string
 ): ReactNode {
+  queryClient.setQueryData(userStateQuery().queryKey, state);
   return (
     <MemoryRouter future={{ v7_relativeSplatPath: true, v7_startTransition: true }}>
       <KeymapProvider>

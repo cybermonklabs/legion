@@ -90,7 +90,7 @@ func TestTheRecordComesBeforeTheStoredPath(t *testing.T) {
 		{"an open record whose way back has made its first step", sessionpath.Read{Found: sessionpath.Recorded, Open: true, Change: native.SideLegacy}, sessionpath.NotOld},
 		{"an open record that permits the delete", sessionpath.Read{Found: sessionpath.Recorded, Open: true, Delete: true, Change: native.SideNative}, sessionpath.NotOld},
 		{"a closed record on the new side", sessionpath.Read{Found: sessionpath.Recorded, Change: native.SideNative}, sessionpath.NotOld},
-		{"a closed record that went back", sessionpath.Read{Found: sessionpath.Recorded, Change: native.SideLegacy, Kept: true}, sessionpath.Old},
+		{"a closed record that went back", sessionpath.Read{Found: sessionpath.Recorded, Change: native.SideLegacy, Place: 3, Kept: true}, sessionpath.Old},
 	} {
 		t.Run(row.name, func(t *testing.T) { decided(t, row.read, recorded, nil, row.side) })
 	}
@@ -184,6 +184,8 @@ func TestAnAnswerThatIsNotKnownNamesWhatIsMissing(t *testing.T) {
 	h := newHub(t)
 	h.makeBucket("one")
 	h.putRecord("ses_given_up", closed, kept)
+	h.putRecord("ses_back", closed, went(native.SideLegacy, morning), startsOnTheOldSide)
+	require.Equal(t, sessionpath.Old, h.Ask(h.ctx, "ses_back", moved("legacy", 1)).Side)
 	for _, c := range []struct {
 		session string
 		told    *sessionpath.Told
@@ -194,11 +196,14 @@ func TestAnAnswerThatIsNotKnownNamesWhatIsMissing(t *testing.T) {
 		{"ses_none", moved("unknown", 2), sessionpath.LacksPath},
 		{"ses_none", moved("legacy", 2), sessionpath.LacksMove},
 		{"ses_given_up", moved("legacy", 2), sessionpath.LacksMove},
+		{"ses_back", moved("legacy", 2), sessionpath.LacksMove},
 	} {
-		require.Equal(t, sessionpath.Answer{Lack: c.lacks}, h.Ask(h.ctx, c.session, c.told), "%s told %+v", c.session, *c.told)
+		answer := h.Ask(h.ctx, c.session, c.told)
+		answer.Back = sessionpath.Return{}
+		require.Equal(t, sessionpath.Answer{Lack: c.lacks, Moved: c.session == "ses_back"}, answer, "%s told %+v", c.session, *c.told)
 	}
 	h.fails(down)
-	require.Equal(t, sessionpath.Answer{Lack: sessionpath.LacksRead}, h.Ask(h.ctx, "ses_none", tryAgain(path("none"))))
+	require.Equal(t, sessionpath.Answer{Lack: sessionpath.LacksRead, Unanswered: true}, h.Ask(h.ctx, "ses_none", tryAgain(path("none"))))
 }
 
 func TestTheWordThatAnotherListenerHeardCountsHere(t *testing.T) {
@@ -221,7 +226,10 @@ func TestTheWordThatAnotherListenerHeardCountsHere(t *testing.T) {
 	says(old, true, h.Hear(session, false))
 
 	h.putRecord(session)
-	require.Equal(t, sessionpath.Answer{Side: sessionpath.NotOld}, h.Ask(h.ctx, session, nil), "the record alone")
-	says(elsewhere, true, h.Hear(session, true))
-	says(sessionpath.Answer{Side: sessionpath.NotOld}, true, h.Hear(session, false))
+	open := sessionpath.Answer{Side: sessionpath.NotOld, Moved: true}
+	require.Equal(t, open, h.Ask(h.ctx, session, nil), "the record alone")
+	open.Word = true
+	says(open, true, h.Hear(session, true))
+	open.Word = false
+	says(open, true, h.Hear(session, false))
 }

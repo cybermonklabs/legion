@@ -1,9 +1,8 @@
-import { Button, CONTROL_ROW, IconButton, PaletteScope } from "@legion/design/ui";
+import { Button, ButtonLink, CONTROL_ROW, IconButton, PaletteScope } from "@legion/design/ui";
 import { type QueryClient, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ComponentProps,
   lazy,
-  memo,
   type ReactNode,
   type RefObject,
   Suspense,
@@ -17,14 +16,12 @@ import {
 } from "react";
 import {
   createPath,
-  createRoutesFromElements,
   Link,
   matchRoutes,
   NavigationType,
-  Route,
   useLocation,
+  useNavigate,
   useNavigationType,
-  useRoutes,
 } from "react-router-dom";
 
 import { ApiError, api, isNoIdentity, isUnauthorized, type WriteBounds } from "./api/client";
@@ -34,41 +31,37 @@ import { useLiveSocketPill } from "./api/live-socket";
 import { type SignedInUser, userAgentStateQuery, whoAmIQuery } from "./api/queries";
 import { askSignInAgain, removeReaderReads } from "./api/query-client";
 import { backgroundRead, readingAs, sameRead } from "./api/read-purpose";
-import { armHandOff } from "./components/focus-place";
+import { armHandOff, endPressOnLeaving } from "./components/focus-place";
 import { armBarFor } from "./components/narrow-bar";
 import { loadPanelParts } from "./components/panel-parts-store";
-import {
-  type ShellMountPlace,
-  ShellMountProvider,
-  SignInLinkWordsProvider,
-  useShellMount,
-} from "./contributions/mount";
-import { DRAFT_STORES } from "./drafts.generated";
 import {
   type AgentWorkspace,
   hasPaneFocus,
   useAgentWorkspace,
 } from "./features/agent-view/agent-workspace";
+import { liveViewsSignedIn, liveViewsSignedOut } from "./features/agent-view/live-views";
 import { MountedLiveViews } from "./features/agent-view/MountedLiveViews";
 import { clampColumnWidth, DEFAULT_COLUMN_WIDTH } from "./features/agent-view/workspace-width";
 import { legacyPinnedIds, useAgentPinWrite } from "./features/agents/pins";
+import { draftStoresSignedIn, draftStoresSignedOut } from "./features/conversation/unsent-drafts";
 import { lineSavesAnswered, unsentLines } from "./features/conversation-tree/kept-lines";
 import { useConversationHere } from "./features/conversation-tree/tree-here";
 import { classifyDocumentParagraph } from "./features/doc/document-paragraphs";
 import { TextAskBlockCard } from "./features/doc/TextAskBlockCard";
+import { DraftsNotKept } from "./features/inbox/DraftsNotKept";
 import { inboxSignInAddress } from "./features/inbox/entry-state";
 import { useInboxFillsViewport } from "./features/inbox/fills-viewport";
-import { preloadInboxDrawer } from "./features/inbox/inbox-drawer-loader";
+import { LazyInboxDrawer, preloadInboxDrawer } from "./features/inbox/inbox-drawer-loader";
 import {
   useDrawnInboxCount,
   useInboxCount,
   useInboxCountReads,
 } from "./features/inbox/useInboxCount";
-import { ISSUE_TAB_LABELS } from "./features/issue/issue-tab-list";
 import { ChoiceSwapRange } from "./features/issue-page/ChoiceSwapRange";
 import { useIssuePageChoice } from "./features/issue-page/choice";
 import { PageDrawings } from "./features/issue-page/drawing";
 import { IconRail } from "./features/issue-page/IconRail";
+import { IssueLoadingStatus } from "./features/issue-page/IssuePageFrame";
 import {
   type MarginDrawer,
   MarginSlotProvider,
@@ -80,10 +73,14 @@ import { continuesExpiredFollowing } from "./features/issue-page/slots/following
 import { MarginColumn } from "./features/margin/MarginColumn";
 import { MarginProvider } from "./features/margin/margin-context";
 import { DEFAULT_MARGIN_WIDTH } from "./features/margin/margin-width";
+import { AgentRegistryPoller } from "./features/refs/agent-registry";
 import { setGitHubSnippetReader } from "./features/refs/github-snippets";
+import { LinkClickHost } from "./features/refs/link-open";
 import { TextAskCard } from "./features/refs/markdown-cards";
 import * as markdownEngine from "./features/refs/markdown-engine";
+import { PictureViewerHost } from "./features/refs/PictureViewer";
 import {
+  buildProjectPath,
   parseIssuePath,
   parseProjectPath,
   routeFillsViewport,
@@ -92,13 +89,14 @@ import {
   routeProjectOf,
   threadsTabRoute,
 } from "./features/refs/page-routes";
-import { isPlainClick } from "./features/refs/picture-lightbox";
+import { RefPreviewHost } from "./features/refs/RefPreview";
 import { NO_HOVER_PREVIEW_ATTRIBUTE } from "./features/refs/ref-preview-card";
 import { ReferenceNamesProvider } from "./features/refs/reference-names";
-import { PageReadTogether, usePageReadsPending } from "./features/refs/reference-reads-together";
+import { PageReadTogether } from "./features/refs/reference-reads-together";
 import { StandaloneParagraphClassifier } from "./features/refs/standalone-paragraphs";
 import { AgentWorkspaceNavigation, useWorkspaceDocumentLinks } from "./features/refs/WorkspaceLink";
 import { useRecordRecents } from "./features/search/recents";
+import { AppDialog } from "./features/shell/AppDialog";
 import { loadDialogParts } from "./features/shell/dialog-parts-store";
 import { ErrorBoundary } from "./features/shell/ErrorBoundary";
 import { KeymapProvider } from "./features/shell/KeymapProvider";
@@ -111,7 +109,7 @@ import {
 import { PlaceAfterBack } from "./features/shell/PlaceAfterBack";
 import { RailButton } from "./features/shell/RailButton";
 import { focusPageMain } from "./features/shell/roving";
-import { ShellShortcuts } from "./features/shell/ShellDialogs";
+import { ShellDialogs, ShellSearch } from "./features/shell/ShellDialogs";
 import { UNSAVED_HOLD_WORDS, usePersonReload } from "./features/shell/save-before-reload";
 import {
   type OpenNavigation,
@@ -128,36 +126,42 @@ import {
   INBOX_PHONE_VIEWPORT_QUERY,
   INBOX_TIGHT_HEAD_QUERY,
   MD_VIEWPORT_QUERY,
-  useDialog,
+  useCloseOnNavigation,
   useMediaQuery,
 } from "./features/shell/useDialog";
 import { AccountMenu } from "./features/sidebar/AccountMenu";
-import { NAV_GROUPS, NAV_INSET, NAV_ROWS, NAV_WIDTH } from "./features/sidebar/nav-look";
+import {
+  NAV_DRAWER_WIDTH,
+  NAV_GROUPS,
+  NAV_INSET,
+  NAV_ROWS,
+  NAV_WIDTH,
+} from "./features/sidebar/nav-look";
 import { Sidebar } from "./features/sidebar/Sidebar";
 import { resetQuotes } from "./features/threads/quote-reply";
+import { SelectedWordsBar } from "./features/threads/SelectedWordsBar";
 import { useKeyboardFit } from "./hooks/useKeyboardFit";
 import { legacyPinnedAgentsKey, useUserPreference } from "./hooks/userPreference";
 import { AGENT_WORKSPACE_PATH } from "./lib/app-route-paths";
-import "./writes.generated";
+import { isPlainClick } from "./lib/plain-click";
+import "./features/writes/kinds";
+import { KeptWrites } from "./features/writes/KeptWrites";
 import { doubtedNote } from "./features/writes/keyed-write";
+import { PendingWritesIndicator } from "./features/writes/PendingWritesIndicator";
 import { useKeyedWrite, useRefusalOfSubject } from "./features/writes/useKeyedWrite";
-import { type Write, writesOf } from "./features/writes/write-store";
+import { writesOf } from "./features/writes/useWrites";
+import type { Write } from "./features/writes/write-rows";
 import { useColumnEdges, useFloatEdges } from "./hooks/useColumnEdges";
 import { DOCUMENT_SCROLL_ATTRIBUTE, useFootInset } from "./hooks/useFootInset";
 import { type BrowserScreen, identifyBrowserUser, startBrowserVisit } from "./lib/browser-timings";
 import { addressPath, copyAddress } from "./lib/page-address";
 import { rumTracking } from "./lib/rum";
-import { MOUNTS } from "./mounts.generated";
-import { ROUTES } from "./route-data";
+import { IssueFrameFallback, PageFallback, ShellSkeleton } from "./loading-frames";
 import { routeAt } from "./route-loaders";
-import { ROUTE_COMPONENTS } from "./route-table";
+import { DASHBOARD_ROUTES, ShellRoutes } from "./route-table";
 import { pagePaperBg } from "./theme/classes";
 import {
-  backdrop50,
   badgeBlocking,
-  borderDefault,
-  borderStrong,
-  borderTransparent,
   calloutDangerBg,
   calloutDangerBorder,
   calloutWarningBorder,
@@ -165,9 +169,6 @@ import {
   card,
   linkHoverText,
   linkText,
-  primaryButtonBg,
-  primaryButtonHoverBg,
-  railActiveBg,
   railBg,
   railBorder,
   railFocusOverlayBg,
@@ -179,24 +180,24 @@ import {
   shellLeftRailInset,
   shellMainInset,
   shellRightRailInset,
-  skeletonBg,
   statusConnecting,
   textMutedOnSurface,
   textSecondaryOnSurface,
-  textTransparent,
 } from "./theme/shell-classes";
 
+const noPushUI = () => ({ default: () => null });
+const PushBrowser = lazy(() =>
+  import("./features/push/PushBrowser").then(
+    ({ PushBrowser }) => ({ default: PushBrowser }),
+    noPushUI
+  )
+);
 const CloseFormerPush = lazy(() =>
   import("./features/push/PushBrowser").then(
     ({ CloseFormerPush }) => ({ default: CloseFormerPush }),
-    () => ({ default: () => null })
+    noPushUI
   )
 );
-
-/** The mounts of one place of the frame, in their order (web/src/contributions/mount.ts). */
-function Mounts({ place }: { place: ShellMountPlace }): ReactNode {
-  return MOUNTS[place].map(({ id, Mount }) => <Mount key={id} />);
-}
 
 async function signOutWithDeviceCleanup(
   login: string,
@@ -220,115 +221,12 @@ async function signOutWithDeviceCleanup(
   }
 }
 
-type ScreenHandle = { screen: BrowserScreen };
-
-export const DASHBOARD_ROUTES = createRoutesFromElements(
-  ROUTES.flatMap((route) => {
-    const Page = ROUTE_COMPONENTS[route.id];
-    const handle =
-      "screen" in route ? ({ screen: route.screen } satisfies ScreenHandle) : undefined;
-    return route.paths.map((path) => (
-      <Route element={<Page route={route} />} handle={handle} key={path} path={path} />
-    ));
-  })
-);
-
-const ShellRoutes = memo(function ShellRoutes(): ReactNode {
-  return useRoutes(DASHBOARD_ROUTES);
-});
-
-function IssuePageFallback(): ReactNode {
-  usePageReadsPending(true);
-  return (
-    <div aria-busy="true">
-      <header className={`mb-6 border-b pb-6 ${borderDefault}`}>
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <p className={`text-sm font-semibold ${linkText}`}>
-            <span
-              // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-              className={`inline-block h-4 w-16 animate-pulse rounded align-middle ${skeletonBg}`}
-            />
-          </p>
-          {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-          <button
-            className={`rounded-lg border px-3 py-2 text-sm font-medium ${textTransparent} ${borderStrong}`}
-            disabled
-            type="button"
-          >
-            Pin issue
-          </button>
-        </div>
-        <h1
-          // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-          className={`mt-2 w-full rounded-lg border px-2 py-1 text-2xl font-semibold ${borderTransparent}`}
-        >
-          <span
-            // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-            className={`inline-block h-7 w-2/3 animate-pulse rounded align-middle ${skeletonBg}`}
-          />
-        </h1>
-      </header>
-      {}
-      {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-      <div className={`mb-4 flex gap-2 overflow-hidden border-b ${borderDefault}`} role="tablist">
-        {ISSUE_TAB_LABELS.map((label) => (
-          <span
-            // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-            className={`animate-pulse rounded px-3 py-2 text-sm ${textTransparent} ${skeletonBg}`}
-            key={label}
-          >
-            {label}
-          </span>
-        ))}
-      </div>
-      <div className="space-y-3">
-        {[0, 1, 2, 3].map((row) => (
-          // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-          <div className={`h-4 w-full animate-pulse rounded ${skeletonBg}`} key={row} />
-        ))}
-      </div>
-    </div>
-  );
-}
-
-function IssueFrameFallback(): ReactNode {
-  usePageReadsPending(true);
-  return (
-    <div aria-busy="true" className="px-3 pt-2 min-[761px]:px-6">
-      {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-      <div className={`h-4 w-16 animate-pulse rounded ${skeletonBg}`} />
-      {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-      <div className={`mt-2 h-7 w-2/3 animate-pulse rounded ${skeletonBg}`} />
-      <div
-        className={`mt-4 mb-4 flex min-w-0 gap-2 overflow-hidden border-b pb-2 ${borderDefault}`}
-        role="toolbar"
-      >
-        {[0, 1, 2, 3, 4].map((box) => (
-          // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-          <span className={`h-5 w-16 shrink-0 animate-pulse rounded ${skeletonBg}`} key={box} />
-        ))}
-      </div>
-      <div className="space-y-3">
-        {[0, 1, 2, 3].map((row) => (
-          // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-          <div className={`h-4 w-full animate-pulse rounded ${skeletonBg}`} key={row} />
-        ))}
-      </div>
-    </div>
-  );
-}
-
 function ShellMessagePage({ children, title }: { children?: ReactNode; title: string }): ReactNode {
   return (
     <main className={`grid min-h-dvh place-items-center px-6 ${canvasText}`}>
-      {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-      <section className={`w-full max-w-md rounded-2xl p-8 shadow-sm ${card}`}>
-        {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-        <p className={`text-sm font-medium tracking-wide uppercase ${textMutedOnSurface}`}>
-          Dispatch
-        </p>
-        {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-        <h1 className="mt-3 text-2xl font-semibold">{title}</h1>
+      <section className={`w-full max-w-md rounded-lg border p-8 ${card}`}>
+        <p className={`text-xs font-medium ${textMutedOnSurface}`}>Dispatch</p>
+        <h1 className="mt-2 text-xl font-semibold">{title}</h1>
         {children}
       </section>
     </main>
@@ -343,25 +241,23 @@ function SignInPage(): ReactNode {
   query.set("next", inboxSignInAddress(pathname, search, state));
   return (
     <ShellMessagePage title="Make the next decision clear.">
-      <p className={`mt-3 ${textSecondaryOnSurface}`}>
+      <p className={`mt-2 text-sm ${textSecondaryOnSurface}`}>
         Sign in to review your team&apos;s open decisions.
       </p>
-      <a
-        aria-describedby={notKeptWordsId}
-        className={`mt-8 inline-flex rounded-lg px-4 py-2 font-semibold ${primaryButtonBg} ${primaryButtonHoverBg}`}
-        href={addressPath("/auth/start", query)}
-        onClick={(event) => {
-          if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-          writesOf(queryClient).leavingToSignIn();
-        }}
-      >
-        Sign in with Google
-      </a>
-      <ShellMountProvider>
-        <SignInLinkWordsProvider id={notKeptWordsId}>
-          <Mounts place="signed-out" />
-        </SignInLinkWordsProvider>
-      </ShellMountProvider>
+      <div className="mt-6 flex">
+        <ButtonLink
+          aria-describedby={notKeptWordsId}
+          href={addressPath("/auth/start", query)}
+          onClick={(event) => {
+            if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+            writesOf(queryClient).leavingToSignIn();
+          }}
+          variant="primary"
+        >
+          Sign in with Google
+        </ButtonLink>
+      </div>
+      <KeptWrites notKeptWordsId={notKeptWordsId} />
     </ShellMessagePage>
   );
 }
@@ -375,40 +271,6 @@ function ConnectionErrorPage({ onRetry }: { onRetry: () => void }): ReactNode {
         </Button>
       </div>
     </ShellMessagePage>
-  );
-}
-
-function ShellSkeleton(): ReactNode {
-  return (
-    <div aria-busy="true" className={`xl:flex ${canvasText}`}>
-      <header
-        className={`flex items-center px-3 xl:hidden ${railBorder} ${railBg} ${railText} border-b`}
-      >
-        {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-        <span className="text-lg font-semibold">Dispatch</span>
-      </header>
-      <aside
-        // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-        className={`hidden ${NAV_INSET} xl:block xl:min-h-dvh ${NAV_WIDTH} xl:border-r ${railBorder} ${railBg} ${railText}`}
-      >
-        {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-        <span className="text-lg font-semibold">Dispatch</span>
-        <div aria-label="Loading navigation" className="mt-6 space-y-2" role="status">
-          {[0, 1, 2, 3].map((row) => (
-            // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-            <div className={`h-4 w-full animate-pulse rounded ${railActiveBg}`} key={row} />
-          ))}
-        </div>
-      </aside>
-      <main className="min-w-0 flex-1 p-6">
-        <div aria-label="Loading Dispatch" className="space-y-3" role="status">
-          {[0, 1, 2].map((row) => (
-            // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-            <div className={`h-4 w-full animate-pulse rounded ${skeletonBg}`} key={row} />
-          ))}
-        </div>
-      </main>
-    </div>
   );
 }
 
@@ -427,7 +289,10 @@ function NavigationContents({
   closeButtonRef,
   compact,
   onClose,
+  onCreateIssue,
   onHideSidebar,
+  onOpenInboxDrawer,
+  onSearch,
   onSignOut,
   signOutError,
   signOutPending,
@@ -436,15 +301,15 @@ function NavigationContents({
   closeButtonRef: RefObject<HTMLButtonElement | null>;
   compact: boolean;
   onClose: () => void;
+  onCreateIssue: () => void;
   onHideSidebar: () => void;
+  onOpenInboxDrawer: () => void;
+  onSearch: () => void;
   onSignOut: () => void;
   signOutError: string | undefined;
   signOutPending: boolean;
   user: SignedInUser;
 }): ReactNode {
-  const [, setSearchOpen] = useShellMount("search");
-  const [, setCreateOpen] = useShellMount("create-issue");
-  const [, setInboxDrawerOpen] = useShellMount("inbox-drawer");
   return (
     <PaletteScope name="rail">
       <div className={`bg-surface text-text ${NAV_GROUPS}`} data-palette="rail">
@@ -464,7 +329,7 @@ function NavigationContents({
             label="Search"
             onOpen={() => {
               onClose();
-              setSearchOpen(true);
+              onSearch();
             }}
             shortcut={MOD_KEY_LABEL === "⌘" ? "⌘K" : "Ctrl K"}
           />
@@ -474,7 +339,7 @@ function NavigationContents({
             label="New issue"
             onOpen={() => {
               onClose();
-              setCreateOpen(true);
+              onCreateIssue();
             }}
             shortcut="c"
           />
@@ -482,7 +347,7 @@ function NavigationContents({
         <Sidebar
           onHide={compact ? undefined : onHideSidebar}
           onNavigate={onClose}
-          onOpenInboxDrawer={compact ? undefined : () => setInboxDrawerOpen(true)}
+          onOpenInboxDrawer={compact ? undefined : onOpenInboxDrawer}
           user={user}
         />
       </div>
@@ -539,21 +404,6 @@ function CompactInboxBadge({ onInboxPage }: { onInboxPage: boolean }): ReactNode
   );
 }
 
-function PeekAtInbox(): ReactNode {
-  const [, setInboxDrawerOpen] = useShellMount("inbox-drawer");
-  return (
-    <Button
-      aria-label="Peek at the inbox without leaving this page"
-      onClick={() => setInboxDrawerOpen(true)}
-      onFocus={preloadInboxDrawer}
-      onPointerEnter={preloadInboxDrawer}
-      variant="plain"
-    >
-      Peek
-    </Button>
-  );
-}
-
 function ShellIconRail(props: Omit<ComponentProps<typeof IconRail>, "inboxCount">): ReactNode {
   return <IconRail {...props} inboxCount={useInboxCount()} />;
 }
@@ -581,6 +431,10 @@ function LiveUpdatesStopped(): ReactNode {
 function AppShell({ user }: { user: SignedInUser }): ReactNode {
   const queryClient = useQueryClient();
   const [navigationOpen, setNavigationOpen] = useState(false);
+  const [inboxDrawer, setInboxDrawer] = useState<"unopened" | "open" | "closed">("unopened");
+  const closeInboxDrawer = useCallback(() => setInboxDrawer("closed"), []);
+  useCloseOnNavigation(inboxDrawer === "open", closeInboxDrawer);
+  const [barOpen, setBarOpen] = useState(false);
   useRecordRecents();
   useOpenedDocumentAsks();
   const [sidebarHidden, setSidebarHidden] = useUserPreference(
@@ -732,17 +586,12 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
   const statusCornerRef = useRef<HTMLDivElement>(null);
   useFootInset(statusCornerRef, true, "status");
   useFloatEdges(statusCornerRef);
-  const drawer = useDialog<HTMLElement>({
-    initialFocusRef: closeButtonRef,
-    onClose: () => setNavigationOpen(false),
-    open: navigationOpen && (isCompactViewport || issueFrame),
-    restoreFocusTo: () => {
-      const opener = openedByMenu.current;
-      openedByMenu.current = null;
-      if (opener === null || opener.isConnected) return undefined;
-      return menuButton.current ?? pageMenuButton.current ?? undefined;
-    },
-  });
+  const menuThatOpened = () => {
+    const opener = openedByMenu.current;
+    openedByMenu.current = null;
+    if (opener === null || opener.isConnected) return undefined;
+    return menuButton.current ?? pageMenuButton.current ?? undefined;
+  };
   const shellNavigation = useMemo<ShellNavigation | undefined>(
     () =>
       (issueFrame && !railFits) || inboxOnPhone
@@ -750,25 +599,104 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
         : undefined,
     [holdNavigation, inboxOnPhone, issueFrame, navigationOpen, openNavigation, railFits]
   );
+  const navigate = useNavigate();
+  const goTo = (path: string) => {
+    if (path !== location.pathname) endPressOnLeaving();
+    navigate(path);
+  };
   const [helpSnapshot, setHelpSnapshot] = useState<readonly KeyBindingDescription[] | null>(null);
   const openHelp = useCallback(() => setHelpSnapshot(appKeymap.describe()), []);
+  const [createOpen, setCreateOpen] = useState(false);
   const unknownRoute = conversationHere.unknownToShell;
   const routeProject = unknownRoute ? undefined : routeProjectOf(location.pathname);
   useKeymap("global", [
     {
       effect: "moves the reader",
+      id: "search",
+      inEditable: true,
+      keys: "$mod+k",
+      label: "Search and actions",
+      run: () => setBarOpen(true),
+    },
+    {
+      effect: "moves the reader",
+      id: "search-only",
+      keys: "/",
+      label: "Search",
+      palette: false,
+      run: () => setBarOpen(true),
+    },
+    {
+      effect: "moves the reader",
       id: "help",
       keys: "?",
       label: "Keyboard shortcuts",
-      order: 30,
       run: () => setHelpSnapshot(appKeymap.describe()),
+    },
+    {
+      effect: "moves the reader",
+      id: "create",
+      keys: "c",
+      label: "Create issue",
+      run: () => setCreateOpen(true),
+    },
+    {
+      effect: "moves the reader",
+      id: "go-inbox",
+      keys: "g i",
+      label: "Go to Inbox",
+      run: () => goTo("/"),
+    },
+    {
+      effect: "moves the reader",
+      id: "go-agents",
+      keys: "g a",
+      label: "Go to Agents",
+      run: () => goTo("/agents"),
+    },
+    {
+      effect: "moves the reader",
+      id: "go-settings",
+      keys: "g s",
+      label: "Go to Settings",
+      run: () => goTo("/settings"),
+    },
+    {
+      effect: "moves the reader",
+      id: "go-documents",
+      keys: "g d",
+      label: "Go to Documents",
+      run: () => {
+        if (routeProject !== undefined) {
+          goTo(buildProjectPath({ kind: "documents", project: routeProject }));
+        }
+      },
+      when: () => routeProject !== undefined,
+    },
+    {
+      effect: "moves the reader",
+      id: "go-project",
+      keys: "g p",
+      label: "Go to project…",
+      palette: false,
+      run: () => setBarOpen(true),
+    },
+    {
+      effect: "moves the reader",
+      id: "inbox-drawer",
+      keys: "i",
+      label: "Open the inbox",
+      run: () => {
+        void preloadInboxDrawer();
+        setInboxDrawer((state) => (state === "open" ? "closed" : "open"));
+      },
+      when: () => !routeIsInbox(location.pathname),
     },
     {
       effect: "moves nothing",
       id: "toggle-sidebar",
       keys: "Shift+S",
       label: "Toggle sidebar",
-      order: 110,
       run: () => {
         const focused = document.activeElement;
         const region = workspace.area.current?.parentElement;
@@ -786,7 +714,6 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
           id: "toggle-margin",
           keys: "Shift+M",
           label: "Toggle margin",
-          order: 120,
           run: () => {
             armBarFor(document.activeElement);
             setMarginHidden(!marginHidden);
@@ -798,7 +725,6 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
           id: "toggle-details",
           keys: "Shift+M",
           label: "Open or close Details",
-          order: 120,
           run: () => detailsDrawer.setOpen(!detailsDrawer.open, "reader"),
         },
   ]);
@@ -850,7 +776,10 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
       closeButtonRef={closeButtonRef}
       compact={isCompactViewport || issueFrame}
       onClose={() => setNavigationOpen(false)}
+      onCreateIssue={() => setCreateOpen(true)}
       onHideSidebar={() => setSidebarHidden(true)}
+      onOpenInboxDrawer={() => setInboxDrawer("open")}
+      onSearch={() => setBarOpen(true)}
       onSignOut={() => {
         if (askingTabs) return;
         setAskingTabs(true);
@@ -900,11 +829,13 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
         </a>
         {}
         <div
+          aria-live="off"
           // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
           className="pointer-events-none fixed right-[calc(var(--page-end,0px)_+_1rem)] bottom-[max(var(--foot-floor),calc(var(--foot-layer-inset,0px)_+_1rem))] z-50 flex w-[min(28rem,calc(100%_-_var(--page-start,0px)_-_var(--page-end,0px)_-_2rem))] flex-col items-end gap-2 [--foot-floor:5rem] xl:[--foot-floor:0px] *:pointer-events-auto"
           ref={statusCornerRef}
         >
-          <Mounts place="status-corner" />
+          <PendingWritesIndicator />
+          <DraftsNotKept />
           {connection === "stuck" ? (
             <LiveUpdatesStopped />
           ) : connection === "reconnecting" ? (
@@ -924,8 +855,7 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
               className={`flex flex-wrap items-center justify-between border-b px-3 xl:hidden ${railBorder} ${railBg} ${railText}`}
             >
               <div className="flex min-w-min flex-1 flex-wrap items-center gap-x-2 gap-y-1">
-                {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-                <Link className="shrink-0 text-lg font-semibold" to="/">
+                <Link className="shrink-0 text-sm font-semibold" to="/">
                   Dispatch
                 </Link>
                 <span className="flex min-w-0 max-w-full flex-wrap items-center gap-x-2 gap-y-1">
@@ -933,7 +863,15 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
                     <CompactInboxBadge onInboxPage />
                   ) : (
                     <>
-                      <PeekAtInbox />
+                      <Button
+                        aria-label="Peek at the inbox without leaving this page"
+                        onClick={() => setInboxDrawer("open")}
+                        onFocus={preloadInboxDrawer}
+                        onPointerEnter={preloadInboxDrawer}
+                        variant="plain"
+                      >
+                        Peek
+                      </Button>
                       <CompactInboxBadge onInboxPage={false} />
                     </>
                   )}
@@ -966,21 +904,12 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
           </PaletteScope>
         ) : null}
         {(isCompactViewport || issueFrame) && navigationOpen ? (
-          <>
-            {}
-            <div
-              aria-hidden="true"
-              // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-              className={`fixed inset-0 z-50 ${backdrop50}`}
-              onClick={() => setNavigationOpen(false)}
-            />
-            {/* biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change */}
-            {/* biome-ignore lint/a11y/useKeyWithClickEvents: observes activation of links by pointer or keyboard */}
-            <aside
-              aria-label="Navigation"
-              aria-modal="true"
-              // biome-ignore lint/plugin: main's existing markup, which INFRA-5939's Inbox split does not change
-              className={`fixed inset-y-0 left-0 z-50 flex ${NAV_WIDTH} max-w-[calc(100vw-2rem)] flex-col overflow-y-auto border-b ${NAV_INSET} shadow-2xl ${railBorder} ${railBg} ${railText}`}
+          <PaletteScope name="rail">
+            <AppDialog
+              backdrop={50}
+              className={`flex flex-col ${NAV_INSET}`}
+              initialFocusRef={closeButtonRef}
+              label="Navigation"
               onClick={(event) => {
                 if (!event.defaultPrevented || !isPlainClick(event.nativeEvent)) return;
                 const link = event.target instanceof Element && event.target.closest("a[href]");
@@ -992,12 +921,15 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
                   drawerDeparture.current = pageMenuButton.current;
                 }
               }}
-              ref={drawer.containerRef}
-              role="dialog"
+              onClose={() => setNavigationOpen(false)}
+              padded={false}
+              placement="left"
+              restoreFocusTo={menuThatOpened}
+              width={NAV_DRAWER_WIDTH}
             >
               {navigation}
-            </aside>
-          </>
+            </AppDialog>
+          </PaletteScope>
         ) : null}
         {iconRailShown ? (
           <ShellIconRail
@@ -1062,8 +994,9 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
             tabIndex={-1}
           >
             <ChoiceSwapRange entry={location.key} frame={issueFrame} main={mainRef} />
+            {issueFrame ? <IssueLoadingStatus /> : null}
             <ErrorBoundary region="this page" resetKey={location.pathname}>
-              <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <IssuePageFallback />}>
+              <Suspense fallback={issueFrame ? <IssueFrameFallback /> : <PageFallback />}>
                 <PageDrawings
                   drawerDeparture={drawerDeparture}
                   navigationTrigger={pageMenuButton}
@@ -1096,8 +1029,28 @@ function AppShell({ user }: { user: SignedInUser }): ReactNode {
             />
           </ErrorBoundary>
         </PageReadTogether>
-        <Mounts place="overlay" />
-        <ShellShortcuts onClose={() => setHelpSnapshot(null)} snapshot={helpSnapshot} />
+        <ShellSearch onClose={() => setBarOpen(false)} open={barOpen} />
+        {inboxDrawer !== "unopened" ? (
+          <ErrorBoundary
+            onDismiss={() => setInboxDrawer("unopened")}
+            region="the Inbox drawer"
+            resetKey={`${inboxDrawer} ${location.pathname}`}
+          >
+            <Suspense fallback={null}>
+              <LazyInboxDrawer onClose={closeInboxDrawer} open={inboxDrawer === "open"} />
+            </Suspense>
+          </ErrorBoundary>
+        ) : null}
+        <ShellDialogs
+          creating={createOpen}
+          onCreateClose={() => setCreateOpen(false)}
+          onHelpClose={() => setHelpSnapshot(null)}
+          shortcuts={helpSnapshot}
+        />
+        <LinkClickHost />
+        <RefPreviewHost surface="reference-hover-card" />
+        <PictureViewerHost />
+        <SelectedWordsBar />
       </div>
     </ShellProviders>
   );
@@ -1121,14 +1074,17 @@ function AuthenticatedApp({ user }: { user: SignedInUser }): ReactNode {
   useEventFeed();
   return (
     <KeymapProvider>
-      <ShellMountProvider>
-        <Mounts place="signed-in" />
-        <TextAskCard.Provider value={TextAskBlockCard}>
-          <StandaloneParagraphClassifier.Provider value={classifyDocumentParagraph}>
-            <AppShell user={user} />
-          </StandaloneParagraphClassifier.Provider>
-        </TextAskCard.Provider>
-      </ShellMountProvider>
+      <AgentRegistryPoller />
+      {navigator.serviceWorker ? (
+        <Suspense fallback={null}>
+          <PushBrowser login={login} />
+        </Suspense>
+      ) : null}
+      <TextAskCard.Provider value={TextAskBlockCard}>
+        <StandaloneParagraphClassifier.Provider value={classifyDocumentParagraph}>
+          <AppShell user={user} />
+        </StandaloneParagraphClassifier.Provider>
+      </TextAskCard.Provider>
     </KeymapProvider>
   );
 }
@@ -1209,7 +1165,8 @@ export function AuthGate(): ReactNode {
       writesOf(queryClient).onSignedOut((person) => {
         if (person === login) resetQuotes();
         setGitHubSnippetReader("");
-        for (const store of DRAFT_STORES) store.signedOut(queryClient, person);
+        liveViewsSignedOut(queryClient, person);
+        draftStoresSignedOut(queryClient, person);
       }),
     [login, queryClient]
   );
@@ -1229,7 +1186,8 @@ export function AuthGate(): ReactNode {
     }
     readsFor.current = login;
     writesOf(queryClient).signedIn(login);
-    for (const store of DRAFT_STORES) store.signedIn(queryClient, login);
+    liveViewsSignedIn(queryClient, login);
+    draftStoresSignedIn(queryClient, login);
     signIns.signedIn(login ?? null);
     if (login !== undefined) setShellFor(login);
   }, [known, login, queryClient]);
@@ -1260,7 +1218,7 @@ export function AuthGate(): ReactNode {
         <Suspense fallback={null}>
           <CloseFormerPush />
         </Suspense>
-        <p className={`mt-3 ${textSecondaryOnSurface}`}>
+        <p className={`mt-2 text-sm ${textSecondaryOnSurface}`}>
           Open Dispatch at{" "}
           <a className={`underline ${linkText} ${linkHoverText}`} href={canonical}>
             {canonical}

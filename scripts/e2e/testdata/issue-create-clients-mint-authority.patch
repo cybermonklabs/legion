@@ -11,7 +11,7 @@
  		}
 --- a/packages/envoy/internal/dispatch/api/core/server.go
 +++ b/packages/envoy/internal/dispatch/api/core/server.go
-@@ -1372,7 +1372,7 @@
+@@ -1401,7 +1401,7 @@
  	if !ok {
  		return model.Actor{}, ErrNoAdmittedCaller
  	}

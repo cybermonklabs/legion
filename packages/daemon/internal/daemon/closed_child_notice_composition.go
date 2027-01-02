@@ -88,7 +88,7 @@ func (r *outbox) deliverClosedChildCheckNotice(ctx context.Context, row record.O
 		key := record.AfterRefusals(queued.Notice.PublishKey(row), row.Refusals)
 		topic := notify.RoleTopicPrefix + string(owner)
 		first := record.FirstPublish{Message: noticeSummary(notice.Kind, row.Issue), DedupeKey: key, Topic: topic}
-		kept, _, err := r.keepFirstPublish(ctx, row, first, notice, nil)
+		kept, _, err := r.keepFirstPublish(ctx, row, first, notice, nil, nil)
 		if err != nil {
 			return err
 		}

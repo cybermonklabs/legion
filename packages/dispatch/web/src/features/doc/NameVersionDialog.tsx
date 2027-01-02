@@ -8,8 +8,8 @@ import {
   useHeldThroughAnswer,
 } from "../../components/held-press";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
-import { dangerText, textSecondaryOnSurface } from "../../theme/shell-classes";
-import { AppDialog } from "../shell/AppDialog";
+import { dangerText } from "../../theme/shell-classes";
+import { AppDialog, AppDialogActions, AppDialogTitle } from "../shell/AppDialog";
 import { doubtedNote } from "../writes/keyed-write";
 
 const BLANK_REFUSAL = "The new version needs a summary of what changed.";
@@ -65,7 +65,7 @@ export function NameVersionDialog({
       placement="top-card"
       width="sm"
     >
-      <h2 className={`text-sm font-semibold ${textSecondaryOnSurface}`}>Name this version</h2>
+      <AppDialogTitle>Name this version</AppDialogTitle>
       <Field label="What changed?">
         <Input
           {...heldField(held)}
@@ -81,7 +81,7 @@ export function NameVersionDialog({
             "Could not name this version. Try again."}
         </p>
       )}
-      <div className="flex items-center justify-end gap-2">
+      <AppDialogActions>
         <Button onClick={onClose}>Cancel</Button>
         <Button
           onClick={(event) => {
@@ -94,7 +94,7 @@ export function NameVersionDialog({
         >
           {held ? "Saving…" : "Save"}
         </Button>
-      </div>
+      </AppDialogActions>
     </AppDialog>
   );
 }

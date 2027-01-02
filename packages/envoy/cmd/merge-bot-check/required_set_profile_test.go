@@ -2,19 +2,15 @@ package main
 
 import (
 	"bytes"
-	"cmp"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/sjawhar/envoy/cmd/merge-bot-check/internal/evidence"
 )
@@ -86,10 +82,6 @@ func TestCurrentSingleJobInventory(t *testing.T) {
 		if len(got.failures) != 0 {
 			t.Fatalf("FAIL: %s", strings.Join(got.failures, "\n"))
 		}
-		record := readFixture[requiredSetRecord](t, "required-set", "cutover-base")
-		withCI(text)(&record)
-		code, output := runRequiredSet(t, record, nil)
-		checkResult(t, fixtureCase{code: 0}, code, output)
 	})
 }
 
@@ -208,10 +200,6 @@ func setMainParameter(kind, key string, value any) func(map[string]any) {
 	}
 }
 
-func withDispatchApp(app *int64) func(*requiredSetRecord) {
-	return func(r *requiredSetRecord) { r.DispatchAppID = app }
-}
-
 func rulesetJSON(rules ruleset) json.RawMessage {
 	b, err := json.Marshal(rules)
 	if err != nil {
@@ -265,19 +253,33 @@ func both(edits ...func(*requiredSetRecord)) func(*requiredSetRecord) {
 	}
 }
 
-// Each recorded read of c-required-set's negative control, each under its profile, and the four
-// profiles' passing reads.
+// Each recorded read of c-required-set's negative control in Verification v155, each under its
+// profile, and the two profiles' passing reads.
 func TestRequiredSetProfiles(t *testing.T) {
 	t.Parallel()
 	const (
 		cutover    = "profile-cutover"
-		removed    = "profile-trigger-removed"
 		rollback   = "profile-cutover-rollback"
-		unwritten  = "profile-cutover-rollback-unwritten"
-		triggered  = stagingOn + ciJobs + "\n"
-		untriggerd = "on:\n  pull_request:\n" + ciJobs + "\n"
+		cutoverSet = "ci from App 15368, merge-bot from App 5341240, merge-window from App 5341240"
 	)
-	later := time.Date(2026, 12, 25, 17, 0, 0, 0, time.UTC)
+	withMergeQueue := func(r *requiredSetRecord) {
+		r.Ruleset.Rules = appendJSON(r.Ruleset.Rules, `{"type":"merge_queue","parameters":{"max_entries_to_build":5,"max_entries_to_merge":10,"grouping_strategy":"HEADGREEN","merge_method":"SQUASH","min_entries_to_merge":1,"min_entries_to_merge_wait_minutes":0,"check_response_timeout_minutes":180}}`)
+		*r.MainRules = append(*r.MainRules, branchRule{Type: "merge_queue", RulesetID: cutoverRulesetID, SourceType: "Repository", Source: r.Repo})
+	}
+	beforeCheckFrom := func(name string, app int64) func(*requiredSetRecord) {
+		return editBefore(func(before *ruleset) {
+			for i := range before.Rules {
+				for j := range before.Rules[i].Parameters.RequiredChecks {
+					if check := &before.Rules[i].Parameters.RequiredChecks[j]; check.Context == name {
+						check.IntegrationID = &app
+					}
+				}
+			}
+		})
+	}
+	emptyBypass := func(r *requiredSetRecord) { r.Ruleset.BypassActors = []bypassActor{} }
+	requiresACheck := withProtection(`{"http_status":200,"required_status_checks":{"contexts":["ci"],"checks":[{"context":"ci","app_id":15368}]}}`)
+	admin := bypassActor{new(int64(5)), "RepositoryRole", "always"}
 	for _, tc := range []struct {
 		name, base string
 		edit       func(*requiredSetRecord)
@@ -285,82 +287,78 @@ func TestRequiredSetProfiles(t *testing.T) {
 		code       int
 		fault      string
 	}{
-		{"cutover", cutover, nil, nil, 0, ""},
-		{"trigger-removed", removed, nil, nil, 0, ""},
-		{"cutover-rollback", rollback, nil, nil, 0, ""},
-		{"cutover-rollback-unwritten", unwritten, nil, nil, 0, ""},
-		{"cutover-with-dispatch-verification", cutover, both(withCheck("Dispatch verification", testDispatchApp), withBeforeCheck("Dispatch verification", testDispatchApp)), nil, 0, ""},
-		{"cutover-rollback-with-dispatch-verification", rollback, both(withCheck("Dispatch verification", testDispatchApp), withBeforeCheck("Dispatch verification", testDispatchApp)), nil, 0, ""},
+		{"cutover", cutover, nil, nil, 0, "ci: ci from App 15368"},
+		{"cutover-rollback", rollback, nil, nil, 0, "ci: ci from App 15368"},
+		{"cutover-keeps-dispatch-verification", cutover, both(withCheck("Dispatch verification", testDispatchApp), withBeforeCheck("Dispatch verification", testDispatchApp)), nil, 0, ""},
+		{"cutover-rollback-keeps-dispatch-verification", rollback, both(withCheck("Dispatch verification", testDispatchApp), withBeforeCheck("Dispatch verification", testDispatchApp)), nil, 0, ""},
+		{"main-lists-the-required-checks-in-another-order", cutover, editMainChecks(func(checks []requiredCheck) []requiredCheck { slices.Reverse(checks); return checks }), nil, 0, ""},
 
-		{"cutover-requires-ci-beside-merge-bot", cutover, withCheck("ci", githubActionsAppID), nil, 1, "ruleset has extra required check ci"},
-		{"cutover-requires-ci-in-place-of-merge-bot", cutover, both(withoutCheck("merge-bot"), withCheck("ci", githubActionsAppID)), nil, 1, "ruleset lacks required check merge-bot"},
-		{"trigger-removed-requires-ci", removed, withCheck("ci", githubActionsAppID), nil, 1, "ruleset has extra required check ci"},
-		{"cutover-rollback-requires-merge-bot", rollback, withCheck("merge-bot", legionAppID), nil, 1, "ruleset has extra required check merge-bot"},
-		{"cutover-rollback-lacks-ci", rollback, both(withoutCheck("ci"), withCheck("Dispatch verification", testDispatchApp)), nil, 1, "ruleset lacks required check ci"},
-		{"private-names-in-cutover", cutover, withCheck("private-names", githubActionsAppID), nil, 1, "ruleset has extra required check private-names"},
-		{"legion-verification-from-app-5341240", cutover, withCheck("Legion verification", legionAppID), nil, 1, "ruleset has extra required check Legion verification"},
-		{"legion-verification-from-app-5341305", rollback, withCheck("Legion verification", testDispatchApp), nil, 1, "ruleset has extra required check Legion verification"},
+		{"ci-missing-after-the-cutover", cutover, withoutCheck("ci"), nil, 1, "ruleset lacks required check ci"},
+		{"ci-missing-on-main-after-the-cutover", cutover, dropMainCheck("ci"), nil, 1, "main lacks required check ci"},
+		{"ci-replaced-by-the-rollback", rollback, both(withoutCheck("ci"), withCheck("lint", githubActionsAppID)), nil, 1, "ruleset lacks required check ci"},
+		{"ci-from-another-app-after-the-cutover", cutover, checkFrom("ci", new(legionAppID)), nil, 1, "ruleset accepts ci from App 5341240, not App 15368"},
 
-		{"unwritten-after-a-cutover-write-whose-removal-of-merge-bot-failed", unwritten, func(r *requiredSetRecord) {
-			withCheck("merge-bot", legionAppID)(r)
-			r.Ruleset.UpdatedAt = &later
-		}, nil, 1, "ruleset has extra required check merge-bot"},
-		{"unwritten-required-checks-differ-from-the-record", unwritten, withCheck("merge-bot", legionAppID), nil, 1, "the profile cutover-rollback-unwritten allows exactly ci from App 15368"},
-		{"unwritten-ruleset-written-after-the-record", unwritten, func(r *requiredSetRecord) { r.Ruleset.UpdatedAt = &later }, nil, 1, "was written at 2026-12-25T17:00:00Z, after the --before record's 2026-12-24T19:13:50Z"},
-		{"unwritten-record-taken-after-the-rollback-started", unwritten, func(r *requiredSetRecord) { r.BeforeTaken = &later }, nil, 1, "the --before record was taken at 2026-12-25T17:00:00Z, after the rollback started at 2026-12-25T15:58:00Z"},
-		{"unwritten-taken-time-unrecorded", unwritten, func(r *requiredSetRecord) { r.BeforeTaken = nil }, nil, 3, "recording is missing before_taken"},
-		{"unwritten-rollback-start-unrecorded", unwritten, func(r *requiredSetRecord) { r.RollbackStarted = nil }, nil, 3, "recording is missing rollback_started"},
-		{"unwritten-updated-at-unread", unwritten, func(r *requiredSetRecord) { r.Ruleset.UpdatedAt = nil }, nil, 3, "updated_at is unread"},
-
-		{"cutover-main-still-requires-ci", cutover, addMainCheck("ci", githubActionsAppID), nil, 1, "main has extra required check ci"},
-		{"cutover-main-lacks-merge-bot", cutover, dropMainCheck("merge-bot"), nil, 3, "required_status_checks"},
-		{"trigger-removed-main-still-requires-ci", removed, addMainCheck("ci", githubActionsAppID), nil, 1, "main has extra required check ci"},
-		{"trigger-removed-main-lacks-merge-bot", removed, dropMainCheck("merge-bot"), nil, 3, "required_status_checks"},
-
-		{"cutover-with-the-trigger-absent", cutover, withCI(untriggerd), nil, 1, "has no push trigger for automation/merge-bot/**"},
-		{"trigger-removed-with-the-trigger-present", removed, withCI(triggered), nil, 1, "has a push trigger, but under the profile trigger-removed it has none"},
-		{"cutover-rollback-with-the-trigger-absent", rollback, withCI(untriggerd), nil, 1, "has no push trigger for automation/merge-bot/**"},
-
-		{"merge-bot-with-no-integration-id", cutover, checkFrom("merge-bot", nil), nil, 1, "ruleset accepts merge-bot from any App, not only App 5341240"},
+		{"merge-bot-missing", cutover, withoutCheck("merge-bot"), nil, 1, "ruleset lacks required check merge-bot"},
+		{"merge-window-missing", cutover, withoutCheck("merge-window"), nil, 1, "ruleset lacks required check merge-window"},
+		{"merge-window-missing-on-main", cutover, dropMainCheck("merge-window"), nil, 1, "main lacks required check merge-window"},
 		{"merge-bot-from-another-app", cutover, checkFrom("merge-bot", new(githubActionsAppID)), nil, 1, "ruleset accepts merge-bot from App 15368, not App 5341240"},
-		{"ci-from-another-app", rollback, checkFrom("ci", new(legionAppID)), nil, 1, "ruleset accepts ci from App 5341240, not App 15368"},
+		{"merge-window-from-another-app", cutover, checkFrom("merge-window", new(testDispatchApp)), nil, 1, "ruleset accepts merge-window from App 5341305, not App 5341240"},
+		{"merge-bot-from-any-app", cutover, checkFrom("merge-bot", nil), nil, 1, "ruleset accepts merge-bot from any App, not only App 5341240"},
+		{"merge-window-from-any-app", cutover, checkFrom("merge-window", nil), nil, 1, "ruleset accepts merge-window from any App, not only App 5341240"},
+		{"merge-bot-also-from-another-app", cutover, withCheck("merge-bot", githubActionsAppID), nil, 1, "ruleset accepts merge-bot from App 15368, not App 5341240"},
+		{"merge-bot-from-app-0", cutover, checkFrom("merge-bot", new(int64(0))), nil, 1, "ruleset accepts merge-bot from App 0, not App 5341240"},
+		{"merge-bot-kept-by-the-rollback", rollback, withCheck("merge-bot", legionAppID), nil, 1, "ruleset requires merge-bot, which the profile cutover-rollback removes"},
+		{"merge-window-kept-by-the-rollback", rollback, withCheck("merge-window", legionAppID), nil, 1, "ruleset requires merge-window, which the profile cutover-rollback removes"},
+		{"merge-bot-kept-on-main-by-the-rollback", rollback, addMainCheck("merge-bot", legionAppID), nil, 1, "main requires merge-bot, which the profile cutover-rollback removes"},
 
-		{"merge-queue-rule", cutover, func(r *requiredSetRecord) {
-			r.Ruleset.Rules = appendJSON(r.Ruleset.Rules, `{"type":"merge_queue","parameters":{"max_entries_to_build":5,"max_entries_to_merge":10,"grouping_strategy":"HEADGREEN","merge_method":"SQUASH","min_entries_to_merge":1,"min_entries_to_merge_wait_minutes":0,"check_response_timeout_minutes":180}}`)
-		}, nil, 1, "ruleset 12331919 has a merge_queue rule"},
+		{"merge-queue-rule-after-the-cutover", cutover, withMergeQueue, nil, 1, "ruleset 12331919 has a merge_queue rule"},
+		{"merge-queue-rule-after-the-rollback", rollback, withMergeQueue, nil, 1, "ruleset 12331919 has a merge_queue rule"},
+		{"merge-queue-rule-on-main-from-another-ruleset", cutover, func(r *requiredSetRecord) {
+			*r.MainRules = append(*r.MainRules, branchRule{Type: "merge_queue", RulesetID: 99, SourceType: "Repository", Source: r.Repo})
+		}, nil, 1, "main has a merge_queue rule from ruleset 99"},
+
 		{"merge-method-other-than-squash", cutover, nil, setParameter("ruleset", "pull_request", "allowed_merge_methods", []any{"squash", "rebase"}), 1, "ruleset 12331919 allows merge method rebase, not squash alone"},
-		{"no-deletion-rule", cutover, withoutRule("deletion"), nil, 1, "ruleset 12331919 has no deletion rule"},
-		{"no-non-fast-forward-rule", cutover, withoutRule("non_fast_forward"), nil, 1, "ruleset 12331919 has no non_fast_forward rule"},
-		{"no-required-linear-history-rule", cutover, withoutRule("required_linear_history"), nil, 1, "ruleset 12331919 has no required_linear_history rule"},
-		{"approval-of-the-last-push", cutover, nil, setParameter("ruleset", "pull_request", "require_last_push_approval", true), 1, "requires an approval of the last push"},
+		{"merge-method-other-than-squash-after-the-rollback", rollback, nil, setParameter("ruleset", "pull_request", "allowed_merge_methods", []any{"merge"}), 1, "ruleset 12331919 allows merge method merge, not squash alone"},
+
+		{"bypass-list-empty", cutover, emptyBypass, nil, 1, "ruleset has 0 bypass actors, not exactly one"},
+		{"bypass-list-empty-after-the-rollback", rollback, emptyBypass, nil, 1, "ruleset has 0 bypass actors, not exactly one"},
+		{"bypass-list-names-another-actor", cutover, withBypass(admin, bypassActor{new(legionAppID), "Integration", "always"}), nil, 1, `ruleset bypass actor Integration 5341240 in mode "always" is not RepositoryRole 5 in mode "always"`},
+		{"bypass-list-names-another-actor-alone", rollback, withBypass(bypassActor{new(int64(1)), "OrganizationAdmin", "always"}), nil, 1, `ruleset bypass actor OrganizationAdmin 1 in mode "always" is not RepositoryRole 5 in mode "always"`},
+		{"bypass-list-names-the-admin-twice", cutover, withBypass(admin, admin), nil, 1, "ruleset has 2 bypass actors, not exactly one"},
+		{"bypass-admin-in-mode-pull-request", cutover, withBypass(bypassActor{new(int64(5)), "RepositoryRole", "pull_request"}), nil, 1, `ruleset bypass actor RepositoryRole 5 in mode "pull_request" is not RepositoryRole 5 in mode "always"`},
+
+		{"classic-protection-requires-a-check", cutover, requiresACheck, nil, 1, "main's classic branch protection requires status checks ci"},
+		{"classic-protection-requires-a-check-after-the-rollback", rollback, requiresACheck, nil, 1, "main's classic branch protection requires status checks ci"},
 
 		{"a-pull-request-parameter-changed-since-the-record", cutover, nil, setParameter("before", "pull_request", "dismiss_stale_reviews_on_push", true), 1, "ruleset 12331919's pull_request rule differs between ruleset.rules[3].parameters.dismiss_stale_reviews_on_push and before.rules[3].parameters.dismiss_stale_reviews_on_push"},
 		{"a-pull-request-parameter-the-check-names-no-field-for", cutover, nil, setParameter("ruleset", "pull_request", "require_extra_approval_for_unattributed_changes", false), 1, "pull_request rule differs between ruleset.rules[3].parameters.require_extra_approval_for_unattributed_changes and before.rules[3].parameters.require_extra_approval_for_unattributed_changes"},
 		{"a-nested-pull-request-parameter", rollback, nil, setParameter("ruleset", "pull_request", "dismissal_restriction", map[string]any{"enabled": true, "allowed_actors": []any{}}), 1, "pull_request rule differs between ruleset.rules[3].parameters.dismissal_restriction.enabled and before.rules[3].parameters.dismissal_restriction.enabled"},
-		{"a-required-pull-request-parameter-only-in-the-record", cutover, nil, setParameter("ruleset", "pull_request", "required_review_thread_resolution", nil), 3, "parameters.required_review_thread_resolution"},
-		{"the-approving-review-count-changed", cutover, nil, setParameter("ruleset", "pull_request", "required_approving_review_count", 0), 1, "pull_request rule differs between ruleset.rules[3].parameters.required_approving_review_count and before.rules[3].parameters.required_approving_review_count"},
-		{"a-required-checks-parameter-changed", removed, nil, setParameter("ruleset", "required_status_checks", "do_not_enforce_on_create", true), 1, "required_status_checks rule differs between ruleset.rules[4].parameters.do_not_enforce_on_create and before.rules[4].parameters.do_not_enforce_on_create"},
+		{"the-approving-review-count-changed", cutover, nil, setParameter("ruleset", "pull_request", "required_approving_review_count", 2), 1, "pull_request rule differs between ruleset.rules[3].parameters.required_approving_review_count and before.rules[3].parameters.required_approving_review_count"},
+		{"code-owner-review-turned-off-by-the-write", cutover, nil, setParameter("ruleset", "pull_request", "require_code_owner_review", false), 1, "pull_request rule differs between ruleset.rules[3].parameters.require_code_owner_review and before.rules[3].parameters.require_code_owner_review"},
+		{"last-push-approval-turned-on-by-the-write", rollback, nil, setParameter("ruleset", "pull_request", "require_last_push_approval", true), 1, "pull_request rule differs between ruleset.rules[3].parameters.require_last_push_approval and before.rules[3].parameters.require_last_push_approval"},
+		{"strict-policy-turned-on-by-the-write", cutover, nil, setParameter("ruleset", "required_status_checks", "strict_required_status_checks_policy", true), 1, "required_status_checks rule differs between ruleset.rules[4].parameters.strict_required_status_checks_policy and before.rules[4].parameters.strict_required_status_checks_policy"},
+		{"a-required-checks-parameter-changed", rollback, nil, setParameter("ruleset", "required_status_checks", "do_not_enforce_on_create", true), 1, "required_status_checks rule differs between ruleset.rules[4].parameters.do_not_enforce_on_create and before.rules[4].parameters.do_not_enforce_on_create"},
+		{"the-deletion-rule-removed-by-the-write", cutover, withoutRule("deletion"), nil, 1, "ruleset 12331919 has 0 deletion rules, and the --before record has 1"},
+		{"the-non-fast-forward-rule-removed-by-the-write", rollback, withoutRule("non_fast_forward"), nil, 1, "ruleset 12331919 has 0 non_fast_forward rules, and the --before record has 1"},
+		{"the-linear-history-rule-removed-by-the-write", cutover, withoutRule("required_linear_history"), nil, 1, "ruleset 12331919 has no required_linear_history rule"},
 		{"a-rule-added-since-the-record", cutover, func(r *requiredSetRecord) {
 			r.Ruleset.Rules = append(r.Ruleset.Rules, rulesetEntry{Type: "creation"})
 		}, nil, 1, "ruleset 12331919 has 1 creation rules, and the --before record has 0"},
-		{"a-record-of-another-ruleset", cutover, nil, func(m map[string]any) { m["before"].(map[string]any)["id"] = 99 }, 3, "before.id: the --before record holds ruleset 99, not 12331919"},
-		{"no-record", cutover, func(r *requiredSetRecord) { r.Before = nil }, nil, 3, "the record holds no --before record of ruleset 12331919"},
-		{"a-record-that-is-not-a-ruleset", cutover, func(r *requiredSetRecord) { r.Before = json.RawMessage(`[1]`) }, nil, 3, `"before" is not an object`},
-		{"a-record-with-no-rules", cutover, editBefore(func(before *ruleset) { before.Rules = []rulesetEntry{} }), nil, 3, "the --before record of ruleset 12331919 enumerated no rules"},
-
+		{"another-check-added-by-the-cutover", cutover, withCheck("lint", githubActionsAppID), nil, 1, "ruleset 12331919 requires ci from App 15368, lint from App 15368, merge-bot from App 5341240, merge-window from App 5341240; from the --before record's ci from App 15368, the profile cutover allows exactly " + cutoverSet},
+		{"another-check-added-by-the-rollback", rollback, withCheck("lint", githubActionsAppID), nil, 1, "the profile cutover-rollback allows exactly ci from App 15368"},
+		{"dispatch-verification-added-by-the-write", cutover, withCheck("Dispatch verification", testDispatchApp), nil, 1, "the profile cutover allows exactly " + cutoverSet},
+		{"dispatch-verification-dropped-by-the-write", cutover, withBeforeCheck("Dispatch verification", testDispatchApp), nil, 1, "ruleset 12331919 requires " + cutoverSet + "; from the --before record's Dispatch verification from App 5341305, ci from App 15368, the profile cutover allows exactly Dispatch verification from App 5341305, " + cutoverSet},
+		{"dispatch-verification-moved-to-another-app", rollback, both(withCheck("Dispatch verification", legionAppID), withBeforeCheck("Dispatch verification", testDispatchApp)), nil, 1, "the profile cutover-rollback allows exactly Dispatch verification from App 5341305, ci from App 15368"},
 		{"conditions-changed-after-the-record", cutover, nil, func(m map[string]any) {
 			include := m["ruleset"].(map[string]any)["conditions"].(map[string]any)["ref_name"].(map[string]any)
 			include["include"] = append(include["include"].([]any), "refs/heads/staging")
 		}, 1, "ruleset 12331919 has conditions that differ between ruleset.conditions.ref_name.include and before.conditions.ref_name.include"},
 		{"name-changed-after-the-record", cutover, func(r *requiredSetRecord) { r.Ruleset.Name = "main-renamed" }, nil, 1, `ruleset 12331919 has name "main-renamed", and the --before record has "main"`},
-		{"target-changed-after-the-record", cutover, func(r *requiredSetRecord) { r.Ruleset.Target = "tag" }, nil, 3, `ruleset.target is "tag"`},
-		{"a-record-with-an-empty-bypass-list", cutover, editBefore(func(before *ruleset) { before.BypassActors = []bypassActor{} }), nil, 3, "no bypass actor was read from before.bypass_actors"},
-		{"a-record-with-no-bypass-list", cutover, nil, func(m map[string]any) { delete(m["before"].(map[string]any), "bypass_actors") }, 3, "before.bypass_actors"},
-		{"a-record-with-an-empty-required-check-list", cutover, nil, setParameter("before", "required_status_checks", "required_status_checks", []any{}), 3, "before.rules[4].parameters.required_status_checks"},
-		{"a-post-cutover-ruleset-as-the-record", cutover, func(r *requiredSetRecord) { r.Before = rulesetJSON(r.Ruleset) }, nil, 1, "the --before record has extra required check merge-bot"},
-		{"a-pre-cutover-ruleset-as-the-rollback-record", rollback, func(r *requiredSetRecord) { r.Before = rulesetJSON(r.Ruleset) }, nil, 1, "the --before record has extra required check ci"},
-		{"dispatch-verification-dropped-by-the-write", cutover, withBeforeCheck("Dispatch verification", testDispatchApp), nil, 1, "ruleset 12331919 requires merge-bot from App 5341240; from the --before record's Dispatch verification from App 5341305, ci from App 15368, the profile cutover allows exactly Dispatch verification from App 5341305, merge-bot from App 5341240"},
-		{"dispatch-verification-added-by-the-write", cutover, withCheck("Dispatch verification", testDispatchApp), nil, 1, "the profile cutover allows exactly merge-bot from App 5341240"},
+		{"enforcement-changed-after-the-record", rollback, func(r *requiredSetRecord) { r.Ruleset.Enforcement = "evaluate" }, nil, 1, `ruleset 12331919 has enforcement "evaluate", and the --before record has "active"`},
+		{"bypass-list-changed-by-the-write", cutover, editBefore(func(before *ruleset) {
+			before.BypassActors = append(before.BypassActors, bypassActor{new(int64(7)), "Team", "always"})
+		}), nil, 1, "ruleset 12331919's bypass_actors are [RepositoryRole 5 in mode always], and the --before record's are [RepositoryRole 5 in mode always; Team 7 in mode always]"},
+		{"a-record-with-an-empty-bypass-list", cutover, editBefore(func(before *ruleset) { before.BypassActors = []bypassActor{} }), nil, 1, "ruleset 12331919's bypass_actors are [RepositoryRole 5 in mode always], and the --before record's are []"},
 		{"main-has-a-pull-request-rule-from-another-ruleset", cutover, func(r *requiredSetRecord) {
 			*r.MainRules = appendJSON(*r.MainRules, `{"type":"pull_request","ruleset_id":99,"ruleset_source_type":"Repository","ruleset_source":"cybermonklabs/legion","parameters":{"required_approving_review_count":0,"require_code_owner_review":false,"allowed_merge_methods":["merge"]}}`)
 		}, nil, 1, "main has a pull_request rule from ruleset 99, not only rules from ruleset 12331919"},
@@ -368,32 +366,33 @@ func TestRequiredSetProfiles(t *testing.T) {
 			*r.MainRules = slices.DeleteFunc(*r.MainRules, func(rule branchRule) bool { return rule.Type != "required_status_checks" })
 		}, nil, 1, "main holds 0 deletion rules from ruleset 12331919, and the ruleset has 1, so GitHub does not apply the ruleset to main as recorded"},
 		{"main-pull-request-parameter-differs", cutover, nil, setMainParameter("pull_request", "dismiss_stale_reviews_on_push", true), 1, "main's pull_request rule from ruleset 12331919 differs between main_rules[3].parameters.dismiss_stale_reviews_on_push and ruleset.rules[3].parameters.dismiss_stale_reviews_on_push"},
-		{"dispatch-app-5341240-pinned-on-both-reads", cutover, both(withDispatchApp(new(legionAppID)), withCheck("Dispatch verification", legionAppID), withBeforeCheck("Dispatch verification", legionAppID)), nil, 0, ""},
-		{"dispatch-verification-from-5341305-while-the-dispatch-app-is-5341240", cutover, both(withDispatchApp(new(legionAppID)), withCheck("Dispatch verification", testDispatchApp), withBeforeCheck("Dispatch verification", testDispatchApp)), nil, 1, "ruleset accepts Dispatch verification from App 5341305, not App 5341240"},
-		{"dispatch-verification-with-no-dispatch-app", cutover, both(withDispatchApp(nil), withCheck("Dispatch verification", testDispatchApp), withBeforeCheck("Dispatch verification", testDispatchApp)), nil, 3, "recording is missing dispatch_app_id"},
 
+		{"a-post-cutover-ruleset-as-the-record", cutover, func(r *requiredSetRecord) { r.Before = rulesetJSON(r.Ruleset) }, nil, 1, "the --before record already requires merge-bot, so it is not the ruleset before the profile cutover adds it"},
+		{"a-pre-cutover-ruleset-as-the-rollback-record", rollback, func(r *requiredSetRecord) { r.Before = rulesetJSON(r.Ruleset) }, nil, 1, "the --before record lacks required check merge-bot"},
+		{"a-rollback-record-whose-merge-window-takes-another-app", rollback, beforeCheckFrom("merge-window", githubActionsAppID), nil, 1, "the --before record accepts merge-window from App 15368, not App 5341240"},
+
+		{"a-read-that-github-refused", cutover, nil, func(m map[string]any) {
+			m["read_error"] = "GitHub GET /repos/cybermonklabs/legion/rulesets/12331919: HTTP 403"
+		}, 3, "UNKNOWN: GitHub GET /repos/cybermonklabs/legion/rulesets/12331919: HTTP 403"},
+		{"classic-protection-refused", cutover, withProtection(`{"http_status":403,"message":"Resource not accessible by integration"}`), nil, 3, "main's classic branch protection is unreadable: HTTP 403"},
+		{"a-record-whose-ci-comes-from-another-app", cutover, beforeCheckFrom("ci", 902), nil, 1, "the --before record accepts ci from App 902, not App 15368"},
+		{"a-record-of-another-ruleset", cutover, nil, func(m map[string]any) { m["before"].(map[string]any)["id"] = 99 }, 3, "before.id: the --before record holds ruleset 99, not 12331919"},
+		{"no-record", cutover, func(r *requiredSetRecord) { r.Before = nil }, nil, 3, "the record holds no --before record of ruleset 12331919"},
+		{"a-record-that-is-not-a-ruleset", cutover, func(r *requiredSetRecord) { r.Before = json.RawMessage(`[1]`) }, nil, 3, `"before" is not an object`},
+		{"a-record-with-no-rules", cutover, editBefore(func(before *ruleset) { before.Rules = []rulesetEntry{} }), nil, 3, "the --before record of ruleset 12331919 enumerated no rules"},
+		{"target-changed-after-the-record", cutover, func(r *requiredSetRecord) { r.Ruleset.Target = "tag" }, nil, 3, `ruleset.target is "tag"`},
+		{"a-record-with-no-bypass-list", cutover, nil, func(m map[string]any) { delete(m["before"].(map[string]any), "bypass_actors") }, 3, "before.bypass_actors"},
+		{"a-record-with-an-empty-required-check-list", cutover, nil, setParameter("before", "required_status_checks", "required_status_checks", []any{}), 3, "before.rules[4].parameters.required_status_checks"},
+		{"bypass-null", cutover, func(r *requiredSetRecord) { r.Ruleset.BypassActors = nil }, nil, 3, "ruleset.bypass_actors"},
+		{"bypass-absent", cutover, nil, withoutRulesetKey("bypass_actors"), 3, "ruleset.bypass_actors"},
 		{"conditions-unread-in-both-reads", cutover, nil, func(m map[string]any) {
 			delete(m["ruleset"].(map[string]any), "conditions")
 			delete(m["before"].(map[string]any), "conditions")
 		}, 3, "ruleset 12331919's conditions are unread"},
 		{"a-record-with-no-conditions", cutover, nil, func(m map[string]any) { delete(m["before"].(map[string]any), "conditions") }, 3,
 			"the --before record holds no conditions"},
-		{"a-recorded-dispatch-app-of-0", cutover, both(withDispatchApp(new(int64(0))), withCheck("Dispatch verification", legionAppID), withBeforeCheck("Dispatch verification", legionAppID)), nil, 3,
-			"the record's dispatch_app_id 0 is not an App id"},
-		{"a-recorded-dispatch-app-and-pins-of-minus-1", cutover, both(withDispatchApp(new(int64(-1))), withCheck("Dispatch verification", -1), withBeforeCheck("Dispatch verification", -1)), nil, 3,
-			"the record's dispatch_app_id -1 is not an App id"},
-		{"an-integration-id-of-0", cutover, checkFrom("merge-bot", new(int64(0))), nil, 1, "ruleset accepts merge-bot from App 0, which is no App"},
-		{"main-lists-the-required-checks-in-another-order", cutover, both(withCheck("Dispatch verification", testDispatchApp), withBeforeCheck("Dispatch verification", testDispatchApp),
-			editMainChecks(func(checks []requiredCheck) []requiredCheck { slices.Reverse(checks); return checks })), nil, 0, ""},
-		{"bypass-empty", cutover, func(r *requiredSetRecord) { r.Ruleset.BypassActors = []bypassActor{} }, nil, 3, "no bypass actor was read from ruleset.bypass_actors"},
-		{"bypass-second-entry", cutover, withBypass(bypassActor{new(int64(5)), "RepositoryRole", "always"}, bypassActor{new(int64(5)), "RepositoryRole", "always"}), nil, 1, "ruleset has 2 bypass actors, not exactly one"},
-		{"bypass-admin-in-mode-pull-request", cutover, withBypass(bypassActor{new(int64(5)), "RepositoryRole", "pull_request"}), nil, 1, `ruleset bypass actor RepositoryRole 5 in mode "pull_request" is not RepositoryRole 5 in mode "always"`},
-		{"bypass-null", cutover, func(r *requiredSetRecord) { r.Ruleset.BypassActors = nil }, nil, 3, "ruleset.bypass_actors"},
-		{"bypass-absent", cutover, nil, withoutRulesetKey("bypass_actors"), 3, "ruleset.bypass_actors"},
-		{"classic-protection-requires-a-check", cutover, withProtection(`{"http_status":200,"required_status_checks":{"contexts":["ci"],"checks":[{"context":"ci","app_id":15368}]}}`), nil, 1, "main's classic branch protection requires status checks ci"},
-		{"classic-protection-refused", cutover, withProtection(`{"http_status":403,"message":"Resource not accessible by integration"}`), nil, 3, "main's classic branch protection is unreadable: HTTP 403"},
-
-		{"an-unknown-profile", cutover, func(r *requiredSetRecord) { r.Profile = "stage" }, nil, 3, `the record names the profile "stage", not one of cutover, cutover-rollback, cutover-rollback-unwritten, trigger-removed`},
+		{"a-removed-profile", cutover, func(r *requiredSetRecord) { r.Profile = "trigger-removed" }, nil, 3, `the record names the profile "trigger-removed", not one of cutover, cutover-rollback`},
+		{"another-removed-profile", rollback, func(r *requiredSetRecord) { r.Profile = "cutover-rollback-unwritten" }, nil, 3, `the record names the profile "cutover-rollback-unwritten", not one of cutover, cutover-rollback`},
 		{"no-profile", cutover, func(r *requiredSetRecord) { r.Profile = "" }, nil, 3, "recording is missing profile"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -416,21 +415,26 @@ func TestRequiredSetProfileArguments(t *testing.T) {
 		t.Fatal(err)
 	}
 	record := filepath.Join("testdata", "required-set", "profile-cutover.json")
-	for _, tc := range []struct {
+	type argumentCase struct {
 		name  string
 		args  []string
 		fault string
-	}{
-		{"no profile", []string{"--before", before}, "--profile must be one of cutover, cutover-rollback, cutover-rollback-unwritten, trigger-removed"},
-		{"an unknown profile", []string{"--profile", "stage", "--before", before}, "--profile must be one of"},
+	}
+	// The line ends after the second profile: no other profile follows it.
+	const twoProfiles = "--profile must be one of cutover, cutover-rollback\n"
+	cases := []argumentCase{
+		{"no profile", []string{"--before", before}, twoProfiles},
+		{"an unknown profile", []string{"--profile", "stage", "--before", before}, twoProfiles},
+		{"the removed profile trigger-removed", []string{"--profile", "trigger-removed", "--before", before}, twoProfiles},
+		{"the removed profile cutover-rollback-unwritten", []string{"--profile", "cutover-rollback-unwritten", "--before", before}, twoProfiles},
 		{"no record taken before the write", []string{"--profile", "cutover"}, "--before must name the ruleset JSON taken before the write"},
-		{"unwritten with no times", []string{"--profile", "cutover-rollback-unwritten", "--before", before}, "--before-taken must be an RFC 3339 time"},
-		{"unwritten with no rollback start", []string{"--profile", "cutover-rollback-unwritten", "--before", before, "--before-taken", "2026-12-25T15:50:00Z"}, "--rollback-started must be an RFC 3339 time"},
-		{"a time that is not RFC 3339", []string{"--profile", "cutover", "--before", before, "--before-taken", "yesterday"}, "--before-taken must be an RFC 3339 time"},
-		{"workflow outside Actions directory", []string{"--profile", "cutover", "--before", before, "--workflow", "docs/verify.yml"}, "--workflow must name a .yml or .yaml file directly under .github/workflows/"},
 		{"a profile beside a recorded input", []string{"--from-file", record, "--profile", "cutover"}, "the record names its own"},
 		{"a record beside a recorded input", []string{"--from-file", record, "--before", before}, "the record names its own"},
-	} {
+	}
+	for _, removed := range []string{"workflow", "before-taken", "rollback-started", "ci-job", "merge-bot-check", "ref-prefix"} {
+		cases = append(cases, argumentCase{"the removed flag --" + removed, []string{"--profile", "cutover", "--before", before, "--" + removed, "x"}, "flag provided but not defined: -" + removed})
+	}
+	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			var stdout, stderr bytes.Buffer
@@ -443,15 +447,45 @@ func TestRequiredSetProfileArguments(t *testing.T) {
 	}
 }
 
-// The Dispatch App comes from DISPATCH_APP_ID, as c-required-set names it, and the record keeps it
-// for the replay.
-func TestRequiredSetRecordsTheDispatchApp(t *testing.T) {
-	fixture := readFixture[requiredSetRecord](t, "required-set", "profile-cutover")
-	repoPath := "/repos/" + fixture.Repo
+// If this test fails because it is brittle, delete it.
+func TestRequiredSetHelpNamesTheTwoProfilesAndTheKeptFlags(t *testing.T) {
+	t.Parallel()
+	var stdout, stderr bytes.Buffer
+	if code := run(t.Context(), []string{"required-set", "--help"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("help exit = %d: %s%s", code, &stdout, &stderr)
+	}
+	help := stdout.String() + stderr.String()
+	for _, want := range []string{
+		"cutover:", "cutover-rollback:", "one of cutover, cutover-rollback", "merge-bot", "merge-window",
+		"-repo", "-profile", "-before", "-ci-app-id", "-ci-check", "-merge-bot-app-id", "-ruleset-id", "-branch", "-from-file",
+	} {
+		if !strings.Contains(help, want) {
+			t.Errorf("required-set help does not name %q:\n%s", want, help)
+		}
+	}
+	for _, gone := range []string{
+		"trigger-removed", "cutover-rollback-unwritten", "DISPATCH_APP_ID",
+		"-workflow", "-before-taken", "-rollback-started", "-ci-job", "-merge-bot-check", "-ref-prefix",
+	} {
+		if strings.Contains(help, gone) {
+			t.Errorf("required-set help names %q, which v155 removed:\n%s", gone, help)
+		}
+	}
+}
+
+// legionRequiredSetServer answers the reads of a live required-set run from a fixture of
+// cybermonklabs/legion, and refuses the read of the path refuse with HTTP 403.
+func legionRequiredSetServer(t *testing.T, fixture requiredSetRecord, refuse string) *httptest.Server {
+	t.Helper()
+	const repoPath = "/repos/cybermonklabs/legion"
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == refuse {
+			http.Error(w, `{"message":"Resource not accessible by integration"}`, http.StatusForbidden)
+			return
+		}
 		switch r.URL.Path {
 		case repoPath:
-			_, _ = fmt.Fprintf(w, `{"full_name":%q,"default_branch":"main"}`, fixture.Repo)
+			_, _ = fmt.Fprint(w, `{"full_name":"cybermonklabs/legion","default_branch":"main"}`)
 		case repoPath + "/rulesets/12331919":
 			_ = json.NewEncoder(w).Encode(fixture.Ruleset)
 		case repoPath + "/rules/branches/main":
@@ -459,47 +493,77 @@ func TestRequiredSetRecordsTheDispatchApp(t *testing.T) {
 		case repoPath + "/branches/main/protection":
 			w.WriteHeader(http.StatusNotFound)
 			_, _ = fmt.Fprint(w, `{"message":"Branch not protected","status":"404"}`)
-		case repoPath + "/contents/.github/workflows/ci.yaml":
-			_, _ = fmt.Fprintf(w, `{"path":".github/workflows/ci.yaml","sha":%q,"encoding":"base64","content":%q}`, fixture.CIWorkflow.SHA, base64.StdEncoding.EncodeToString([]byte(fixture.CIWorkflow.Text)))
 		default:
+			t.Errorf("unexpected request %s", r.URL)
 			http.NotFound(w, r)
 		}
 	}))
-	defer server.Close()
-	before := filepath.Join(t.TempDir(), "before.json")
+	t.Cleanup(server.Close)
+	return server
+}
+
+// The run line of c-required-set in Verification v155 passes --repo, --profile, --before,
+// --merge-bot-app-id and --ci-app-id alone: the ruleset comes from the --before record and the
+// branch from GitHub's default branch. A read GitHub refuses is UNKNOWN, live and in replay.
+func TestRequiredSetV155RunLine(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, profile, fixture, refuse string
+		code                           int
+		want                           string
+	}{
+		{"cutover", "cutover", "profile-cutover", "", 0, "PASS: required-set"},
+		{"cutover-rollback", "cutover-rollback", "profile-cutover-rollback", "", 0, "PASS: required-set"},
+		{"cutover with the ruleset read refused", "cutover", "profile-cutover", "/repos/cybermonklabs/legion/rulesets/12331919", 3,
+			"UNKNOWN: GitHub GET /repos/cybermonklabs/legion/rulesets/12331919: HTTP 403"},
+		{"cutover-rollback with the branch rules read refused", "cutover-rollback", "profile-cutover-rollback", "/repos/cybermonklabs/legion/rules/branches/main", 3,
+			"UNKNOWN: GitHub GET /repos/cybermonklabs/legion/rules/branches/main"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fixture := readFixture[requiredSetRecord](t, "required-set", tc.fixture)
+			server := legionRequiredSetServer(t, fixture, tc.refuse)
+			dir := t.TempDir()
+			before, record := filepath.Join(dir, "before.json"), filepath.Join(dir, "record.json")
+			if err := os.WriteFile(before, fixture.Before, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"required-set", "--repo", "cybermonklabs/legion", "--profile", tc.profile, "--before", before,
+				"--merge-bot-app-id", "5341240", "--ci-app-id", "15368", "--github-api", server.URL, "--record", record}, &stdout, &stderr)
+			checkResult(t, fixtureCase{"live", tc.code, tc.want}, code, stdout.String()+stderr.String())
+			stdout.Reset()
+			stderr.Reset()
+			code = run(t.Context(), []string{"required-set", "--from-file", record}, &stdout, &stderr)
+			checkResult(t, fixtureCase{"replay", tc.code, tc.want}, code, stdout.String()+stderr.String())
+		})
+	}
+}
+
+// v155 names no Dispatch verification, so a live run reads no DISPATCH_APP_ID and its record
+// holds no Dispatch App.
+func TestRequiredSetReadsNoDispatchApp(t *testing.T) {
+	t.Setenv("DISPATCH_APP_ID", "Dispatch")
+	fixture := readFixture[requiredSetRecord](t, "required-set", "profile-cutover")
+	server := legionRequiredSetServer(t, fixture, "")
+	dir := t.TempDir()
+	before, record := filepath.Join(dir, "before.json"), filepath.Join(dir, "record.json")
 	if err := os.WriteFile(before, fixture.Before, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	for _, tc := range []struct {
-		env  string
-		code int
-		want string
-		app  *int64
-	}{
-		{"5341240", 0, "PASS: required-set", new(legionAppID)},
-		{"", 0, "PASS: required-set", nil},
-		{"Dispatch", 3, `UNKNOWN: DISPATCH_APP_ID "Dispatch" is not an App id`, nil},
-	} {
-		t.Run(cmp.Or(tc.env, "unset"), func(t *testing.T) {
-			t.Setenv("DISPATCH_APP_ID", tc.env)
-			record := filepath.Join(t.TempDir(), "record.json")
-			var stdout, stderr bytes.Buffer
-			args := []string{"required-set", "--repo", fixture.Repo, "--github-api", server.URL, "--profile", "cutover", "--before", before, "--record", record}
-			code := run(t.Context(), append(args, legionRequiredSetFlags()...), &stdout, &stderr)
-			if code != tc.code || !strings.Contains(stdout.String()+stderr.String(), tc.want) {
-				t.Fatalf("exit=%d, want %d naming %q: %s%s", code, tc.code, tc.want, &stdout, &stderr)
-			}
-			data, err := os.ReadFile(record)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var recorded requiredSetRecord
-			if err := json.Unmarshal(data, &recorded); err != nil {
-				t.Fatal(err)
-			}
-			if !reflect.DeepEqual(recorded.DispatchAppID, tc.app) {
-				t.Fatalf("recorded dispatch_app_id %v, want %v", recorded.DispatchAppID, tc.app)
-			}
-		})
+	var stdout, stderr bytes.Buffer
+	code := run(t.Context(), []string{"required-set", "--repo", "cybermonklabs/legion", "--profile", "cutover", "--before", before,
+		"--merge-bot-app-id", "5341240", "--ci-app-id", "15368", "--github-api", server.URL, "--record", record}, &stdout, &stderr)
+	checkResult(t, fixtureCase{"DISPATCH_APP_ID=Dispatch", 0, "PASS: required-set"}, code, stdout.String()+stderr.String())
+	data, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(data, &fields); err != nil {
+		t.Fatal(err)
+	}
+	if app, found := fields["dispatch_app_id"]; found {
+		t.Fatalf("the record holds dispatch_app_id %s", app)
 	}
 }

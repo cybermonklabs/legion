@@ -75,18 +75,10 @@ func documentTestHooks(boot bootConfig, built *docs.Deps) {
 }
 
 func applyRoomSettings(boot bootConfig, documents *docs.Service) error {
-	if testHooksOff {
+	if testHooksOff || boot.RoomOutageRenewalPeriod == 0 {
 		return nil
 	}
-	if boot.RoomOutageRenewalPeriod > 0 {
-		if err := documents.SetAwarenessOutageRenewalForTest(boot.RoomOutageRenewalPeriod); err != nil {
-			return err
-		}
-	}
-	if !boot.RoomOutageRenewalOff {
-		return nil
-	}
-	return documents.DisableAwarenessOutageRenewalForTest()
+	return documents.SetAwarenessOutageRenewalForTest(boot.RoomOutageRenewalPeriod)
 }
 
 func appTestHooks(boot bootConfig, built *routes.AppContextOptions) {
@@ -102,20 +94,25 @@ func appTestHooks(boot bootConfig, built *routes.AppContextOptions) {
 
 // processIDTestHook gives the forget hook this process's serving registration ID, by which each
 // process acknowledges a forget call.
-func processIDTestHook(registered func() string, built *routes.AppContextOptions) {
+func processIDTestHook(startup *startupState, built *routes.AppContextOptions) {
 	if testHooksOff {
 		return
 	}
-	built.TestHooks.ProcessID = registered
+	built.TestHooks.ProcessID = func() string {
+		if registration := startup.registered.Load(); registration != nil {
+			return registration.ID
+		}
+		return ""
+	}
 }
 
 // registrationTestHooks makes the registration notify the test hooks' fanout at its
 // deregistration. Only the test hooks listen there, so a process without them sends nothing.
-func registrationTestHooks(registration *processes.Registration) {
-	if testHooksOff {
-		return
+func registrationTestHooks(registration *processes.Registration, err error) (*processes.Registration, error) {
+	if err == nil && !testHooksOff {
+		registration.AnnounceDeregistration()
 	}
-	registration.AnnounceDeregistration()
+	return registration, err
 }
 
 const deliveryHoldMessage = "test hold: delivery write held before commit"
@@ -182,11 +179,12 @@ func applyMigrateRetryBudget(database *store.Store, boot bootConfig) {
 	}
 }
 
-func testHookIntakeOptions(boot bootConfig) []delivery.IntakeOption {
-	return []delivery.IntakeOption{
+func testHookIntakeOptions(boot bootConfig, holds testHolds) []delivery.IntakeOption {
+	return append(boot.takeOptions(),
 		delivery.WithShortTestHolds(boot.DeliveryShortHolds),
+		delivery.WithIntakeLimits(holds.limits),
 		delivery.WithTestStandbyReports(boot.DeliveryStandbyReports),
-	}
+	)
 }
 
 func reserveExtraLeaseCaller(boot bootConfig, leaseCallers *store.LeaseCallers) {

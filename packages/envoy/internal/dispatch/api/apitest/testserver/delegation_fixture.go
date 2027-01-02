@@ -11,9 +11,9 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/sjawhar/envoy/internal/cipher/ciphertest"
-	"github.com/sjawhar/envoy/internal/ciphertoken"
-	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/ciphertest"
+	"github.com/sjawhar/envoy/ciphertoken"
+	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
@@ -77,7 +77,7 @@ func NewDelegationAPIRigOn(t *testing.T, roles *apitest.RoleRouteListener, servi
 		options := ciphertoken.Options{
 			BrokerURL: fixture.Broker.URL,
 			Account:   ciphertoken.NewAccountToken("DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE", apitest.AccountTokenFile(t, fixture.Broker.UIToken)),
-			Origins:   []string{apitest.TestServerURL}, Replay: dpopreplay.NewPatientDPoPProofsForTest(database.Pool), Address: auth.ForwardedAddress,
+			Origins:   []string{apitest.TestServerURL}, Replay: dpopreplay.NewArmedDPoPProofs(database.Pool, apitest.StubBrokerArm(t)), Address: auth.ForwardedAddress,
 			ServesReadOnly: true, ServesResults: true, ServesApproveOnly: true,
 		}
 		apitest.ServeDelegationForTest(&options)

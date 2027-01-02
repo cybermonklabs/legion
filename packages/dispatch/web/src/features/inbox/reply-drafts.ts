@@ -1,6 +1,5 @@
 import { type Dispatch, type SetStateAction, useCallback } from "react";
 
-import { defineDraftStore } from "../../contributions/draft";
 import { type DraftKind, draftStore } from "../writes/draft-store";
 
 export interface ReplyDraft {
@@ -53,13 +52,8 @@ export const setReplyDraft = store.set;
 
 export const replyDraftsSignedIn = store.signedIn;
 
+export const replyDraftsSignedOut = store.signedOut;
+
 export const reloadReplyDrafts = store.reload;
 
-export const replyDraftStore = defineDraftStore({
-  id: "reply",
-  names: ["reply"],
-  reload: store.reload,
-  reset: store.reset,
-  signedIn: (_client, login) => store.signedIn(login),
-  signedOut: (_client, login) => store.signedOut(login),
-});
+export const resetReplyDrafts = store.reset;

@@ -32,8 +32,8 @@ func RoleTopic(role string) string {
 // agent subject; for a role topic that names a claim, the role prefix and the claim's key
 // (RoleClaim), which is the old form for every claim keyed by its bare role and the name itself for
 // a free-form role under a project, the listener's claim of that project and another destination;
-// and subject itself for every other name. An issue's two forms are two destinations of its event,
-// each stored under its own name, so neither is the other's old form.
+// and subject itself for every other name. An issue's two forms stay two names, because an older
+// build stored its event under each, so neither is the other's old form.
 //
 // A copy sent on another form of a session's or a role's name, Dispatch's form included, keeps the
 // old form's publication id, so the stream drops the second of the two copies that two builds send

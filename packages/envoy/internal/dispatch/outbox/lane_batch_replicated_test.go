@@ -76,7 +76,7 @@ func (s *laneScene) assertStoredOnEachMember(t *testing.T, cluster *testnats.Clu
 // gets, which only the stream's leader answers, once that member leads.
 func TestABatchStoresEachEventOnceInOrderOnEachMemberWhenItsStreamChangesItsLeader(t *testing.T) {
 	t.Parallel()
-	const events, sends, copied = 10, 20, 9
+	const sends, copied = 20, 9
 	cluster, scene, _ := newReplicatedLaneScene(t)
 	js, err := scene.conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
@@ -98,11 +98,11 @@ func TestABatchStoresEachEventOnceInOrderOnEachMemberWhenItsStreamChangesItsLead
 		if !t.Run(row.name, func(t *testing.T) {
 			moveLaneLeader(t, cluster, row.leader)
 			first, before := len(written), scene.mark()
-			stored := uint64(2*first + copied)
-			written = append(written, scene.append(t, events, first, 0, 0)...)
-			next := scene.proxy.Withhold(laneSubjects()[1], fmt.Sprintf("lane-event-%03d-only", first+5))
+			stored := uint64(first + copied)
+			written = append(written, scene.append(t, sends, first, 0, 0)...)
+			next := scene.proxy.Withhold(laneSubjects()[0], fmt.Sprintf("lane-event-%03d-only", first+copied+1))
 			defer next.Drop()
-			behind := scene.proxy.WithholdFrom(laneSubjects()[0], fmt.Sprintf("lane-event-%03d-only", first+6))
+			behind := scene.proxy.WithholdFrom(laneSubjects()[0], fmt.Sprintf("lane-event-%03d-only", first+copied+2))
 			defer behind.Drop()
 			run := scene.scan(t)
 			waitFor(t, "the batch handed off, withheld from its 10th message on", func() bool { return next.Count()+behind.Count() == sends-copied })
@@ -151,7 +151,7 @@ func TestABatchThatItsLeaderAloneHoldsMarksNoEvent(t *testing.T) {
 	cluster, scene, acknowledgements := newReplicatedLaneScene(t)
 	moveLaneLeader(t, cluster, 0)
 	written := scene.append(t, 10, 0, 0, 0)
-	commit := scene.proxy.Withhold(laneSubjects()[1], "lane-event-010-only")
+	commit := scene.proxy.Withhold(laneSubjects()[0], "lane-event-010-only")
 	defer commit.Drop()
 	thaw := cluster.FreezeRoutes(t)
 	defer thaw()

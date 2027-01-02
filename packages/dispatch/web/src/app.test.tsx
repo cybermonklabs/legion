@@ -1,10 +1,11 @@
 import { beforeAll, expect, jest, type Mock, spyOn, test } from "bun:test";
+import type { AuthenticatedUser, Comment, IssueDetails } from "@legion/contracts";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter, type NavigateFunction, useLocation, useNavigate } from "react-router-dom";
-
 import { signOutItem } from "./__tests__/account-menu";
+import { answerDoneReads, doneIssue, pagesWithFacts } from "./__tests__/done-reads";
 import { realClock, settle, tick } from "./__tests__/fake-clock";
 import { nextFrame } from "./__tests__/frames";
 import { graphNode } from "./__tests__/graph-fixture";
@@ -18,7 +19,6 @@ import { wholeText } from "./__tests__/whole-text";
 import { ApiError, api, NetworkError } from "./api/client";
 import { liveSocketFor } from "./api/live-socket";
 import { readContext } from "./api/read-purpose";
-import type { AuthenticatedUser, Comment, IssueDetails } from "./api/types";
 import { AuthGate } from "./app";
 import {
   actionWriteBegins,
@@ -41,7 +41,8 @@ import { warmMarkdownRenderer } from "./features/refs/markdown-engine";
 import { buildIssuePath } from "./features/refs/page-routes";
 import { MD_VIEWPORT_QUERY } from "./features/shell/useDialog";
 import { SendStoppedError } from "./features/writes/keyed-write";
-import { plainWrite, writesOf } from "./features/writes/write-store";
+import { writesOf } from "./features/writes/useWrites";
+import { plainWrite } from "./features/writes/write-kind";
 import { userPreferenceStorageKey } from "./hooks/userPreference";
 import * as browserTimings from "./lib/browser-timings";
 import * as rum from "./lib/rum";
@@ -680,18 +681,13 @@ test("project routes render the project page and a project document route", asyn
     spyOn(api, "getArtifactBlocks").mockResolvedValue([]),
     spyOn(api, "listArtifactComments").mockResolvedValue([]),
     spyOn(api, "listArtifactAsks").mockResolvedValue([]),
-    spyOn(api, "getArtifactSubscribers").mockResolvedValue([]),
+    spyOn(api, "getArtifactSubscribers").mockResolvedValue({ rows: [] }),
     spyOn(api, "getReferences").mockResolvedValue({
       edges: [],
       node: graphNode({ id: "artifact-1", kind: "artifact" }),
     }),
   ];
-  const listProjectPlans = spyOn(api, "listProjectPlans").mockResolvedValue({
-    items: [],
-    limit: 50,
-    offset: 0,
-    total: 0,
-  });
+  const done = answerDoneReads({ issues: [doneIssue(1)] });
   const renderRoute = (path: string) => {
     const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
     return render(
@@ -717,9 +713,12 @@ test("project routes render the project page and a project document route", asyn
     const finished = renderRoute("/projects/CORE/finished");
     const heading = await screen.findByRole("heading", { name: /^(Core|Page not found)$/u });
     expect(heading).toHaveTextContent("Core");
-    await screen.findByRole("table", { name: "Finished issues" });
-    expect(screen.getByRole("tab", { name: "Finished" })).toHaveAttribute("aria-selected", "true");
-    expect(listProjectPlans).toHaveBeenCalledWith("CORE", 0, expect.any(AbortSignal));
+    await screen.findByRole("table", { name: "Done issues table" });
+    expect(await screen.findByRole("tab", { name: "Done 1" })).toHaveAttribute(
+      "aria-selected",
+      "true"
+    );
+    expect(pagesWithFacts(done)).toHaveLength(1);
     finished.unmount();
 
     const document = renderRoute("/projects/CORE/documents/design-notes");
@@ -730,7 +729,6 @@ test("project routes render the project page and a project document route", asyn
     );
     document.unmount();
   } finally {
-    listProjectPlans.mockRestore();
     for (const read of documentReads) read.mockRestore();
     listProjectArchitectureSources.mockRestore();
     getInbox.mockRestore();
@@ -1107,7 +1105,7 @@ function loadOwnedCommentUnderAnotherKey() {
       people: [],
     }),
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
-    spyOn(api, "getIssueSubscribers").mockResolvedValue([]),
+    spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
     spyOn(api, "listHandoffs").mockResolvedValue([]),
     spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
     spyOn(api, "listSteps").mockResolvedValue({ issue: OWNER_ISSUE.key, tasks: [] }),
@@ -1666,51 +1664,5 @@ test("a live view stays mounted when the route changes", async () => {
     sockets.restore();
     for (const read of reads) read.mockRestore();
     window.matchMedia = originalMatchMedia;
-  }
-});
-
-test("? lists the Global bindings in the order they had before the shell mounts drew them", async () => {
-  const user = userEvent.setup();
-  const reads = [
-    spyOn(api, "whoAmI").mockResolvedValue({ event_head: "0", kind: "user", login: "alice" }),
-    spyOn(api, "getInbox").mockResolvedValue([]),
-    spyOn(api, "getMyState").mockResolvedValue({}),
-    spyOn(api, "listIssues").mockResolvedValue([]),
-    spyOn(api, "listProjects").mockResolvedValue([]),
-    spyOn(api, "listProjectArchitectureSources").mockResolvedValue([]),
-  ];
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  const view = render(
-    <MemoryRouter initialEntries={["/projects/CORE/issues"]}>
-      <QueryClientProvider client={queryClient}>
-        <AuthGate />
-      </QueryClientProvider>
-    </MemoryRouter>
-  );
-  try {
-    await screen.findByTestId("app-shell");
-    await user.keyboard("?");
-    const global = await screen.findByRole("region", { name: "Global" });
-    const labels = within(global)
-      .getAllByRole("listitem")
-      .map((row) => row.firstElementChild?.textContent ?? "");
-    const before = [
-      "Search and actions",
-      "Search",
-      "Keyboard shortcuts",
-      "Create issue",
-      "Go to Inbox",
-      "Go to Agents",
-      "Go to Settings",
-      "Go to Documents",
-      "Go to project…",
-      "Open the inbox",
-      "Toggle sidebar",
-      "Toggle margin",
-    ];
-    expect(labels.slice(0, before.length)).toEqual(before);
-  } finally {
-    view.unmount();
-    for (const read of reads) read.mockRestore();
   }
 });

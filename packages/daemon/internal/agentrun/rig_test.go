@@ -67,7 +67,7 @@ func newRig(t *testing.T) *rig {
 	}
 	agent := &agentruntest.Agent{ConfigDir: filepath.Join(dir, "config")}
 	r := &rig{t: t, dir: dir, agent: agent, daemon: &daemon{}, settings: agentrun.Settings{
-		Agent:          agentrun.Agent{Issue: "LEG-7", Role: "leg-7-implementer"},
+		Agent:          agentrun.Agent{Issue: "LEG-7", Role: "architect"},
 		Directory:      filepath.Join(dir, "work"),
 		Environment:    []string{"PATH=/usr/bin"},
 		SkillInstaller: "/opt/legion/bin/activate-role",
@@ -237,8 +237,13 @@ func (l *logged) String() string {
 }
 
 func (r *rig) readJournal() (*journal.Journal, error) {
-	dir := filepath.Join(r.t.TempDir(), "journal")
-	if err := os.CopyFS(dir, os.DirFS(r.settings.Journal)); err != nil {
+	const file = "state.json"
+	dir := r.t.TempDir()
+	state, err := os.ReadFile(filepath.Join(r.settings.Journal, file))
+	if err != nil {
+		return nil, err
+	}
+	if err := os.WriteFile(filepath.Join(dir, file), state, 0o600); err != nil {
 		return nil, err
 	}
 	return journal.Open(dir, time.Now)
@@ -284,9 +289,20 @@ func (r *rig) identity() launcherwire.AgentIdentity {
 	return identity
 }
 
-func (r *rig) startTask() launcherwire.StartTaskAnswer {
+// startTask writes what `dispatch task start` writes when it gives the agent a task.
+func (r *rig) startTask(launch journal.Launch) {
 	r.t.Helper()
-	return send(r, launcherwire.StartTaskRequest{ID: uuid.NewString()}, launcherwire.DecodeStartTaskAnswer).next()
+	r.taskState(launcherwire.TaskStarted{Issue: launch.Issue, TaskKey: launch.Task, Attempt: launch.Attempt, Launch: launch.Number,
+		BindingID: launch.BindingID, TeamRun: "t1", Session: "s1", At: time.Now().UTC().Truncate(time.Millisecond)})
+}
+
+func (r *rig) taskState(state launcherwire.TaskState) {
+	r.t.Helper()
+	data, err := json.Marshal(state)
+	path := filepath.Join(r.settings.Saved, launcherwire.TaskFile)
+	if err := errors.Join(err, os.WriteFile(path+".tmp", data, 0o600), os.Rename(path+".tmp", path)); err != nil {
+		r.t.Error(err)
+	}
 }
 
 func (r *rig) declareWait(key string) launcherwire.DeclareWaitAnswer {
@@ -638,12 +654,10 @@ type daemon struct {
 	got          []journal.End
 	waits        []launcherwire.SavedWait
 	reports      []string
-	asked        int
 	down         bool
 	away         error
 	receipt      string
 	refusal      string
-	answer       agentrun.StartAnswer
 	onEnd        func()
 	onReport     func()
 	onChange     func(agentrun.State)
@@ -651,7 +665,7 @@ type daemon struct {
 	answerWait   func(launcherwire.SavedWait) (int, string, error)
 	takes        agentrun.Orders
 
-	sendTakes, waitTakes, askTakes time.Duration
+	sendTakes, waitTakes time.Duration
 }
 
 var (
@@ -713,22 +727,6 @@ func after(ctx context.Context, takes time.Duration) error {
 	case <-ctx.Done():
 		return ctx.Err()
 	}
-}
-
-func (d *daemon) StartTask(ctx context.Context) (agentrun.StartAnswer, error) {
-	d.mu.Lock()
-	d.asked++
-	takes := d.askTakes
-	d.mu.Unlock()
-	if err := after(ctx, takes); err != nil {
-		return agentrun.StartAnswer{}, err
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.down {
-		return agentrun.StartAnswer{}, errDown
-	}
-	return d.answer, nil
 }
 
 func (d *daemon) TurnEnded(_ context.Context, end journal.End) error {

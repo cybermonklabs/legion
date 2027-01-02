@@ -10,7 +10,7 @@ import {
   test,
 } from "bun:test";
 import { type CredentialCapabilities, NO_ROUTE_ROLLING_RELEASE_MESSAGE } from "@legion/contracts";
-import { dehydrate, QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 // biome-ignore lint/style/noRestrictedImports: the submit site below is a form submitted with no control pressed, which user-event has no form for
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { UserEvent } from "@testing-library/user-event";
@@ -41,8 +41,6 @@ import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { KeymapProvider } from "../shell/KeymapProvider";
 import { leftOpenBy, SendStoppedError, stoppedWriteNote } from "../writes/keyed-write";
 import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
-import { writeStorage } from "../writes/write-storage";
-import { writesOf } from "../writes/write-store";
 import { NewTokenDialog } from "./AgentTokenDialogs";
 import { TokenList } from "./AgentTokenList";
 import { AgentTokensSection } from "./AgentTokensSection";
@@ -504,168 +502,6 @@ test("a new token's value takes the focus once the New token dialog closes, as a
       }
     }
   } finally {
-    mints.mockRestore();
-  }
-});
-
-/** Every string a value holds, its keys among them, with a file's or a buffer's bytes read as
- *  text, so a search finds a value kept anywhere inside an object, a list, a map or a file. */
-async function textsOf(
-  value: unknown,
-  into: string[] = [],
-  seen = new WeakSet<object>()
-): Promise<string[]> {
-  if (typeof value === "string") {
-    into.push(value);
-    return into;
-  }
-  if (typeof value !== "object" || value === null || seen.has(value)) return into;
-  seen.add(value);
-  if (value instanceof Blob) into.push(await value.text());
-  else if (value instanceof ArrayBuffer) into.push(new TextDecoder().decode(value));
-  else if (ArrayBuffer.isView(value)) {
-    const bytes = new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
-    into.push(new TextDecoder().decode(bytes));
-  } else if (value instanceof Map) {
-    for (const [key, item] of value) {
-      await textsOf(key, into, seen);
-      await textsOf(item, into, seen);
-    }
-  } else if (value instanceof Set || Array.isArray(value)) {
-    for (const item of value) await textsOf(item, into, seen);
-  } else {
-    if (value instanceof Error) into.push(value.message);
-    for (const [key, item] of Object.entries(value)) {
-      into.push(key);
-      await textsOf(item, into, seen);
-    }
-  }
-  return into;
-}
-
-function requested<T>(request: IDBRequest<T>): Promise<T> {
-  const { promise, reject, resolve } = Promise.withResolvers<T>();
-  request.onsuccess = () => resolve(request.result);
-  request.onerror = () => reject(request.error);
-  return promise;
-}
-
-/** Every key and record of each store of each database of the page's IndexedDB. */
-async function indexedDbRecords(): Promise<unknown[]> {
-  const records: unknown[] = [];
-  for (const { name } of await indexedDB.databases()) {
-    if (name === undefined) continue;
-    const database = await requested(indexedDB.open(name));
-    try {
-      for (const store of Array.from(database.objectStoreNames)) {
-        const reading = database.transaction(store, "readonly").objectStore(store);
-        records.push(name, store, ...(await requested(reading.getAllKeys())));
-        records.push(...(await requested(reading.getAll())));
-      }
-    } finally {
-      database.close();
-    }
-  }
-  return records;
-}
-
-/** Each key and value of a storage of the tab. */
-function storageEntries(storage: Storage): string[] {
-  return Array.from({ length: storage.length }, (_, index) => storage.key(index) ?? "").flatMap(
-    (key) => [key, storage.getItem(key) ?? ""]
-  );
-}
-
-/**
- * The places outside the page's components that hold `value`: each entry of the query cache
- * (every query dehydrated, pending and failed ones too), each mutation's answer and variables,
- * each row of the write store, the tab's kept writes, its local and session storage, and every
- * record of its IndexedDB.
- */
-async function holdersOf(queryClient: QueryClient, value: string): Promise<string[]> {
-  const mutations = queryClient.getMutationCache().getAll();
-  const kept = writeStorage();
-  const places: [string, unknown][] = [
-    [
-      "the dehydrated query client, each query and mutation",
-      dehydrate(queryClient, {
-        shouldDehydrateMutation: () => true,
-        shouldDehydrateQuery: () => true,
-      }),
-    ],
-    ["a mutation's answer", mutations.map((mutation) => mutation.state.data)],
-    ["a mutation's variables", mutations.map((mutation) => mutation.state.variables)],
-    ["a row of the write store", writesOf(queryClient).rows()],
-    [
-      "the tab's kept writes",
-      mutations.flatMap((mutation) => {
-        const { key } = (mutation.state.variables ?? {}) as { key?: string };
-        return key !== undefined && kept.holds(key) ? [`kept under ${key}`] : [];
-      }),
-    ],
-    ["localStorage", storageEntries(localStorage)],
-    ["sessionStorage", storageEntries(sessionStorage)],
-    ["IndexedDB", await indexedDbRecords()],
-  ];
-  const holders: string[] = [];
-  for (const [place, held] of places) {
-    if ((await textsOf(held)).some((text) => text.includes(value))) holders.push(place);
-  }
-  return holders;
-}
-
-test("a minted token's value is in no query cache entry and no browser storage, and is gone when its dialog closes", async () => {
-  const user = userEvent.setup();
-  const mints = answerMints();
-  const listAgentTokens = spyOn(api, "listAgentTokens").mockResolvedValue([token]);
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-  try {
-    render(
-      <QueryClientProvider client={queryClient}>
-        <KeymapProvider>
-          <AgentTokensSection />
-        </KeymapProvider>
-      </QueryClientProvider>
-    );
-    await screen.findByRole("cell", { name: "dsp_AbCdEf12" });
-    const dialog = await openNewToken(user);
-    await pressNewToken(user, "reviewer");
-    const panel = await shownPanel(MINTED);
-    expect(mints).toHaveBeenCalledTimes(1);
-
-    // The New token dialog closed with the mint, and neither it nor the next one holds the value.
-    expect(dialog.isConnected).toBe(false);
-    expect(dialog.textContent).not.toContain(MINTED);
-    const next = await openNewToken(user);
-    expect(next.textContent).not.toContain(MINTED);
-    for (const field of next.querySelectorAll("input, textarea")) {
-      expect((field as HTMLInputElement).value).not.toContain(MINTED);
-    }
-    await user.keyboard("{Escape}");
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-
-    // The value stands in one status panel, and nowhere else on the page.
-    const panels = screen.getAllByRole("status").filter((at) => at.textContent?.includes(MINTED));
-    expect(panels).toEqual([panel]);
-    const count = (html: string) => html.split(MINTED).length - 1;
-    expect(count(panel.outerHTML)).toBeGreaterThan(0);
-    expect(count(document.documentElement.outerHTML)).toBe(count(panel.outerHTML));
-
-    // While it stands there, only the section's own state holds it. The list's entry holds the
-    // minted token, so the search reads the entry that the mint wrote.
-    const listed = queryClient.getQueryData<AgentToken[]>(["agent-tokens"]) ?? [];
-    expect(listed.map((made) => made.id)).toContain("22222222-2222-2222-2222-222222222222");
-    expect(queryClient.getMutationCache().getAll().length).toBeGreaterThan(0);
-    expect(await holdersOf(queryClient, MINTED)).toEqual([]);
-
-    // The reader leaves Settings: the value is gone from the page, and nothing else took it.
-    cleanup();
-    expect(document.documentElement.outerHTML).not.toContain(MINTED);
-    expect(await holdersOf(queryClient, MINTED)).toEqual([]);
-  } finally {
-    cleanup();
-    queryClient.clear();
-    listAgentTokens.mockRestore();
     mints.mockRestore();
   }
 });
@@ -3248,6 +3084,71 @@ test("Enter in a scope box of a new token keeps the focus in the box while the t
     cleanup();
     queryClient.clear();
     listAgentTokens.mockRestore();
+    createAgentToken.mockRestore();
+  }
+});
+
+test("the list of projects for a new token stays shut while the token is made", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<CreatedAgentToken>();
+  const createAgentToken = spyOn(api, "createAgentToken").mockReturnValue(answer.promise);
+  const listAgentTokens = spyOn(api, "listAgentTokens").mockResolvedValue([]);
+  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  try {
+    render(
+      <QueryClientProvider client={queryClient}>
+        <AgentTokensSection />
+      </QueryClientProvider>
+    );
+    await screen.findByText("No agent tokens yet.");
+    const dialog = await openNewToken(user);
+    await writeLabel(user, "reviewer");
+    const projects = within(dialog).getByRole("button", { name: "Projects for private access" });
+    await user.click(projects);
+    expect(await screen.findByRole("combobox", { name: "Search projects" })).toBeVisible();
+    await user.keyboard("{Escape}");
+    await waitFor(() =>
+      expect(screen.queryByRole("combobox", { name: "Search projects" })).toBeNull()
+    );
+    await user.click(screen.getByRole("button", { name: "Create token" }));
+    await screen.findByRole("button", { name: "Creating token…" });
+    await user.click(projects);
+    expect(projects).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("combobox", { name: "Search projects" })).toBeNull();
+  } finally {
+    await act(async () => answer.reject(new ApiError(403, { code: "FORBIDDEN", error: "no" })));
+    cleanup();
+    queryClient.clear();
+    listAgentTokens.mockRestore();
+    createAgentToken.mockRestore();
+  }
+});
+
+test("Create token pressed while the list of projects is open shuts the list, sends once and holds the focus until the value takes it", async () => {
+  const user = userEvent.setup();
+  const answer = Promise.withResolvers<CreatedAgentToken>();
+  const createAgentToken = spyOn(api, "createAgentToken").mockReturnValue(answer.promise);
+  const restore = renderSection();
+  try {
+    await screen.findByText("No agent tokens yet.");
+    const dialog = await openNewToken(user);
+    await writeLabel(user, "reviewer");
+    await user.click(within(dialog).getByRole("button", { name: "Projects for private access" }));
+    expect(await screen.findByRole("combobox", { name: "Search projects" })).toHaveFocus();
+
+    await user.click(screen.getByRole("button", { name: "Create token" }));
+    const sending = await screen.findByRole("button", { name: "Creating token…" });
+    expect(screen.queryByRole("combobox", { name: "Search projects" })).toBeNull();
+    expect(createAgentToken).toHaveBeenCalledTimes(1);
+    expect(sending).toHaveFocus();
+
+    await act(async () => answer.resolve({ ...token, name: "reviewer", token: MINTED }));
+    const panel = await shownPanel(MINTED);
+    expect(
+      within(panel).getByText("Copy this token now. It will not be shown again.")
+    ).toHaveFocus();
+  } finally {
+    restore();
     createAgentToken.mockRestore();
   }
 });

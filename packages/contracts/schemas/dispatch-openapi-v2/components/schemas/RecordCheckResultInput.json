@@ -37,9 +37,6 @@
     "request_id": {
       "type": "string"
     },
-    "role": {
-      "type": "string"
-    },
     "run": {
       "type": "string"
     },

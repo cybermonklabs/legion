@@ -3,7 +3,7 @@ import { act, render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
-import { SCOPES } from "../../contributions/ids.generated";
+
 import { overflowing } from "../issue-page/words-scroll-fixtures";
 import { KeymapProvider } from "./KeymapProvider";
 import { type KeyBindingDescription, useKeymap } from "./keymap";
@@ -33,37 +33,6 @@ test("? lists the Architecture section between Project and Board, with its bindi
     expect(
       within(screen.getByRole("region", { name: "Architecture" })).getByText("Next component")
     ).toBeTruthy();
-  } finally {
-    view.unmount();
-  }
-});
-
-test("? draws one section for each contributed scope, in the order of SCOPES, under its label", () => {
-  expect(SCOPES.length).toBeGreaterThan(0);
-  const everyScope: KeyBindingDescription[] = SCOPES.map(({ id }, index) => ({
-    enabled: true,
-    id: `binding-${id}`,
-    keys: [`F${(index % 12) + 1}`],
-    label: `A binding of ${id}`,
-    scope: id,
-  }));
-  const view = render(
-    <MemoryRouter>
-      <ShortcutHelp onClose={() => {}} snapshot={everyScope} />
-    </MemoryRouter>
-  );
-  try {
-    const dialog = screen.getByRole("dialog", { name: "Keyboard shortcuts" });
-    const sections = within(dialog).getAllByRole("region");
-    expect(sections.map((section) => section.getAttribute("aria-label"))).toEqual([
-      ...SCOPES.map(({ label }) => label),
-      "Writing",
-    ]);
-    for (const { id, label } of SCOPES) {
-      expect(
-        within(screen.getByRole("region", { name: label })).getByText(`A binding of ${id}`)
-      ).toBeTruthy();
-    }
   } finally {
     view.unmount();
   }

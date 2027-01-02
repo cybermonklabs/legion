@@ -64,6 +64,10 @@ import {
   waiting,
 } from "./session-state";
 import { canGo, heldUp, idle, opened, type Pace, regular, sent, wanted } from "./session-waits";
+import { PAUSES } from "./wait";
+
+/** @internal The service works on a list for up to 9 seconds and then names a pause, so a sooner try has the same work done twice. */
+const LIST_PAUSES = { ...PAUSES, first: 10_000 };
 
 export function can(turn: Turn, pace: Pace): boolean {
   if (canGo(pace, turn.now)) return true;
@@ -101,7 +105,7 @@ export function callList(turn: Turn): void {
   const { call, version, sentAt, over, savedNews, debts, changes, notices, ...request } = next.call;
   update(turn, { follows: next.state, listRow: rowSent(listRow, next.call, turn.now) });
   const number = send(turn, { verb: "list", request }, { kind: "list", list: next.call });
-  waiting(turn, "list", number);
+  waiting(turn, "list", number, LIST_PAUSES);
 }
 
 function readNow(turn: Turn, read: ReadCall): ReadCall | undefined {
@@ -271,7 +275,7 @@ export function owed(state: Session): boolean {
   return (
     [...refusals.pending].some(
       ([id, refusal]) =>
-        (canShow(id) && isRefusalInTime(state, refusal)) ||
+        (canShow(id) && isRefusalInTime(state, shown.get(id) ?? refusal)) ||
         attempts.some((open) => open.kind === "refuse" && open.messageId === id)
     ) ||
     isPlaceOut ||
@@ -379,9 +383,9 @@ export function callRefusals(turn: Turn): void {
   const shown = numbered(turn.state.refusals, turn.state);
   const refusals = paced(turn.state.refusals, (value, messageId) => {
     const at = shown.get(messageId);
-    const naming = { kind: "refuse", store: storeOf(value.store) } as const;
-    const isHeld = isHeldElsewhere(turn, naming);
-    if (at === undefined || isHeld || !can(turn, value)) return value;
+    if (at === undefined) return value;
+    const naming = { kind: "refuse", store: storeOf(at.store) } as const;
+    if (isHeldElsewhere(turn, naming) || !can(turn, value)) return value;
     const call = send(
       turn,
       {
@@ -393,12 +397,12 @@ export function callRefusals(turn: Turn): void {
           reason: value.reason,
         },
       },
-      { kind: "refuse", messageId, store: value.store }
+      { kind: "refuse", messageId, store: at.store }
     );
     update(turn, { elsewhere: named(turn.state.elsewhere, naming) });
     const pace = sent(value, call, turn.now, turn.random);
     later(turn, pace.wait?.until);
-    return pace;
+    return { ...pace, store: at.store };
   });
   update(turn, { refusals });
 }

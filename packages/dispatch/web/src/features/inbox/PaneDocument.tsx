@@ -1,4 +1,4 @@
-import { foldAnchor } from "@legion/proof-editor/fold-anchor";
+import { foldAnchor, openSourceAround } from "@legion/proof-editor/fold-anchor";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   Component,
@@ -19,7 +19,7 @@ import {
   type SignedInUser,
   whoAmIQuery,
 } from "../../api/queries";
-import type { ShownArtifact } from "../../api/types";
+import type { ShownArtifact } from "../../api/read-shapes";
 import { ARM_ON_PRESS, focusLost, focusNoScroll } from "../../components/focus-place";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { PANE_SCROLLER_SELECTOR } from "../../components/list-pane/ReadingView";
@@ -90,6 +90,7 @@ function bringMarkIntoView(content: HTMLElement, markId: string, column: HTMLEle
   let top = Number.POSITIVE_INFINITY;
   let bottom = Number.NEGATIVE_INFINITY;
   for (const span of spans) {
+    openSourceAround(span);
     const rect = foldAnchor(span).getBoundingClientRect();
     top = Math.min(top, rect.top);
     bottom = Math.max(bottom, rect.bottom);
@@ -307,6 +308,7 @@ function useDocumentAtBlock({
           bringMarkIntoView(drawn, markId, column);
         }
         recordSectionPlacement(column, before);
+        if (openAt === "start") hold.release();
       }
       const bar = sectionBarOf(drawn, heading, block);
       setSectionBar((current) => (sameBar(current, bar) ? current : bar));

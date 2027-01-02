@@ -7,6 +7,7 @@
   "scripts": {
     "dev": "bun --bun vite --config web/vite.config.ts",
     "ui": "bun e2e/fake/ui.ts",
+    "ui:shot": "bun e2e/fake/shot.ts",
     "build:web": "bun --bun vite build --config web/vite.config.ts",
     "build:web:test": "DISPATCH_TEST_HOOKS=1 bun run build:web",
     "check:bundle-budget": "bun web/scripts/bundle-budget.ts dist",
@@ -55,8 +56,8 @@
     "@testing-library/react": "^16.3.3",
     "@testing-library/user-event": "14.6.8",
     "@types/bun": "1.4.2",
-    "@types/react": "^19.2.18",
-    "@types/react-dom": "^19.2.7",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^4.3.4",
     "ajv": "8.20.0",
     "fake-indexeddb": "^6.2.5",

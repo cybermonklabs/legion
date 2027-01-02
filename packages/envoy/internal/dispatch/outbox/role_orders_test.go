@@ -304,8 +304,8 @@ var orderLimits = []struct {
 	{"where Dispatch stops before it records that the post is kept, and the attempt ends by its age, a copy goes under the post's key, so a session that takes the copy first has the text alone, without the mode and the way to reply", orderCounts{besideFollowerLost: 2, besideRouteLost: 2, beforeFollowerLost: 2, beforeRouteLost: 2, endedFollowerLost: 2, endedRouteLost: 2}, func(o order, wrong string) bool {
 		return o.try == stoppedKept && o.then == thenAway && o.next == nextAge && wrong == "a has the text of the post alone, by a copy"
 	}},
-	{"where Dispatch could not read who held the role at a send whose answer nobody knows, the copy of a follower goes under the post's key, and where the follower takes the role later, it has the text alone, without the mode and the way to reply", orderCounts{beforeFollowerLost: 1, beforeRouteLost: 1, endedFollowerLost: 1, endedRouteLost: 1}, func(o order, wrong string) bool {
-		return o.answerLost() && o.read == readsNoAnswer && o.then == thenLeaves && wrong == "f has the text of the post alone, by a copy"
+	{"where Dispatch could not read who held the role at a send whose answer nobody knows, and the attempt ends by its age, the copy of a follower goes under the post's key, and where the follower takes the role later, it has the text alone, without the mode and the way to reply", orderCounts{beforeFollowerLost: 1, beforeRouteLost: 1, endedFollowerLost: 1, endedRouteLost: 1}, func(o order, wrong string) bool {
+		return o.answerLost() && o.read == readsNoAnswer && o.then == thenLeaves && o.next == nextAge && wrong == "f has the text of the post alone, by a copy"
 	}},
 	{"after an answer that nobody knows and a next try that was kept, each copy goes under a key of its own, since a session that took one under the mention's key before the mention would lose the mention, so the session that has it already is shown the comment again", orderCounts{besideFollowerLost: 24, beforeFollowerLost: 25, endedFollowerLost: 24}, func(o order, wrong string) bool {
 		decidedOnceKept := o.then == thenLeaves && o.read != readsNobody || o.then == thenAway && o.read == readsNoMode
@@ -405,6 +405,11 @@ func TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfARouteAfterALostAnswer(t *t
 }
 
 //nolint:paralleltest // see above.
+func TestNoOrderLosesOrRepeatsAMentionBeforeTheCopyOfALookedUpRouteAfterALostAnswer(t *testing.T) {
+	playOrders(t, beforeRouteLost, true)
+}
+
+//nolint:paralleltest // see above.
 func TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfAFollower(t *testing.T) {
 	playEveryOrder(t, endedFollower)
 }
@@ -426,10 +431,15 @@ func TestNoOrderLosesOrRepeatsAnEndedMentionBeforeTheCopyOfARouteAfterALostAnswe
 
 var ordersPlayed = orderCounts{ofMessages: 1208, besideFollower: 470, besideFollowerLost: 737, besideRoute: 470, besideRouteLost: 737, beforeFollower: 568, beforeFollowerLost: 743, beforeRoute: 568, beforeRouteLost: 737, endedFollower: 569, endedFollowerLost: 738, endedRoute: 568, endedRouteLost: 737}
 
-// playEveryOrder plays the orders of part side by side in a few worlds. It fails where another number of orders
-// ran, or where a reason leaves out or a limit excuses another number than it says, so that no change of them
-// takes orders away unseen.
+// playEveryOrder plays the orders of part side by side in a few worlds, with the comment's recipients recorded by
+// its write. It fails where another number of orders ran, or where a reason leaves out or a limit excuses another
+// number than it says, so that no change of them takes orders away unseen.
 func playEveryOrder(t *testing.T, part orderPart) {
+	t.Helper()
+	playOrders(t, part, false)
+}
+
+func playOrders(t *testing.T, part orderPart, byLookup bool) {
 	t.Helper()
 	const worlds = 4
 	orders, left := everyOrder(part)
@@ -446,6 +456,9 @@ func playEveryOrder(t *testing.T, part orderPart) {
 			t.Run(fmt.Sprint(first+1), func(t *testing.T) {
 				t.Parallel()
 				world := newOrderWorld(t)
+				if byLookup {
+					world.broker.LeaveRecipients()
+				}
 				for index := first; index < len(orders); index += worlds {
 					wrong := world.run(t, orders[index])
 					mu.Lock()
