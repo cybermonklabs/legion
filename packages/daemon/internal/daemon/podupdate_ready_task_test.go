@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
 	"github.com/sjawhar/legion/daemon/internal/phase"
 	"github.com/sjawhar/legion/daemon/internal/record"
+	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -275,13 +277,25 @@ func TestAReplacedPhaseWorkerGetsItsUnfinishedTaskOnceWhenItsNewProcessIsReady(t
 	rig.podGone()
 	rig.awaitSwept(worker, "its round to end with the pod", func(c supervise.Claim) bool { return c.UpdateRound == "" })
 	rig.reportsNothingRunning(worker)
-	rig.displacedFor(worker, podUpdateReplacementPod)
+	next := podUpdateLocator(token, podUpdateIssue, podUpdateReplacementPod)
+	next.Sandbox.Name = sandbox.SandboxName(token)
+	next.Sandbox.Generation = first.ProcessGeneration + 1
+	next.Incarnation = runtime.SandboxIncarnation(podUpdateReplacementPod, next.Sandbox.Generation)
+	rig.displacedFor(worker, next)
 	if l := rig.latest(); l.Launch != 1 || len(rig.rt.CallsOf("Resume")) != 0 {
 		t.Fatalf("the displacement left launch %d and %d resumed processes, want both left to the task workflow", l.Launch, len(rig.rt.CallsOf("Resume")))
 	}
-	rig.reconcile("retire the replaced process's launch and start the next")
+	if err := rig.workflow.launchSelectedTask(rig.ctx, rig.snapshot, rig.slot); !errors.Is(err, supervise.ErrLaunchWaits) {
+		t.Fatalf("a drift report alone must hold the next launch, got %v", err)
+	}
+	if resumed := len(rig.rt.CallsOf("Resume")); resumed != 0 {
+		t.Fatalf("resumed %d processes without proof of the first pod's loss", resumed)
+	}
+	rig.snapshot.Attempts[0].Launches[0].Retired = slices.Contains(rig.client.retired, first.Launch)
+	rig.rt.ScriptPodLost(podUpdatePod)
+	rig.reconcile("resume the unfinished task after the first pod's loss")
 	second := rig.latest()
-	if second.Launch != 2 || second.Claim != token || second.BindingID == first.BindingID || second.ProcessGeneration <= first.ProcessGeneration ||
+	if second.Launch != 2 || second.Claim != token || second.BindingID == first.BindingID || second.ProcessGeneration != next.Sandbox.Generation ||
 		len(rig.rt.CallsOf("Resume")) != 1 || !slices.Equal(rig.client.retired, []uint64{1}) {
 		t.Fatalf("after the replacement the launch is %+v, with %d resumed processes and the retired launches %v; want launch 2 with one new process and launch 1 retired",
 			second, len(rig.rt.CallsOf("Resume")), rig.client.retired)
@@ -295,7 +309,6 @@ func TestAReplacedPhaseWorkerGetsItsUnfinishedTaskOnceWhenItsNewProcessIsReady(t
 		rig.handle(worker, supervise.StreamPromptResult{Claim: token, DeliveryID: notice.ID, AgentInvoked: true, Status: "completed"})
 		rig.awaitClaim(worker, "the notice to retire", func(c supervise.Claim) bool { return c.Pending == nil })
 	}
-	rig.snapshot.Attempts[0].Launches[0].Retired = true
 	rig.boundAndGiven(2)
 	work, _, marked := strings.Cut(task, "\n\nTask report identity: ")
 	if !marked {

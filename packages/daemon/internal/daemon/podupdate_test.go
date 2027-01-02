@@ -517,11 +517,11 @@ func (r *podUpdateRig) startInPod(role claim.Role, pod string) {
 
 func (r *podUpdateRig) displacedInto(role claim.Role, pod string) {
 	r.t.Helper()
-	r.displacedFor(role, pod)
+	r.displacedFor(role, podUpdateLocator(r.tokens[role], podUpdateIssue, pod))
 	r.registerInto(role, pod)
 }
 
-func (r *podUpdateRig) displacedFor(role claim.Role, pod string) {
+func (r *podUpdateRig) displacedFor(role claim.Role, next *runtime.Locator) {
 	r.t.Helper()
 	token := r.tokens[role]
 	ended := r.claimOf(role).Locator
@@ -531,7 +531,7 @@ func (r *podUpdateRig) displacedFor(role claim.Role, pod string) {
 	conn := fake.NewConn()
 	r.conns.Register(token, conn)
 	r.workers[role] = conn
-	r.rt.ScriptResume(fake.SpawnResult{Locator: *podUpdateLocator(token, podUpdateIssue, pod)})
+	r.rt.ScriptResume(fake.SpawnResult{Locator: *next})
 	r.handle(role, supervise.RuntimeObservation{Observation: runtime.Observation{
 		Locator: *ended, Kind: runtime.Gone, At: r.clock.Now(), Displaced: true,
 	}})
