@@ -27,6 +27,8 @@ bun scripts/e2e/dispatch-link-reads.ts --before before.json --after after.json \
 
 It reads for the 100 issues, documents, blocks of documents, questions and parts of questions with the most links, and for 1,000 others of each, which a hash of their ids picks (`--most`, `--others`).
 It reads the parts of as many comments and questions, first those that have the most parts, and it searches for a fixed list of words.
+It picks no item of a project that is not public.
+A search has no such limit, so its line can name a row of such a project, by id alone.
 For each item it plans and runs both statements with `explain (analyze, buffers)`, and then counts the rows that only one of them answers.
 
 - The view `graph_ties` comes from its migration and is written into the statement, so the database needs no migration of this build but the tables `text_links` and `text_editions`.
@@ -63,6 +65,7 @@ For it the script counts under `differs` the rows whose value differs, and under
 It also names each table that the statement of this build reads as a whole.
 A small table is read that way where the same table in production is read by its key, so judge such a line on a database of production's size.
 The pages of an item are those of tables and indexes, in memory or on disk, and the temporary pages that a large sort or hash writes and reads.
+Each connection runs both statements once before it counts, since a first run also reads the catalog.
 For each list with an item that reads more pages now, `plans/` in the state directory holds both plans of the item with the largest excess.
 
 It exits 1 where a row is gone or new with no reason, where a column changed in another way than to a later time, or where an item was not compared.

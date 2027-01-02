@@ -233,7 +233,7 @@ const itemReads: Record<Target, string> = {
     select a.id from (${linked("artifact")}) cited join artifacts a on a.ref_key = cited.key
     union
     (select id from artifacts where kind = 'doc' order by md5(id::text) limit ${others}))
-  select jsonb_build_object('document_id', chosen.id, 'document_ref', doc.ref_key, 'other_id', other.id, 'other_ref', other.ref_key)
+  select json_build_object('document_id', chosen.id, 'document_ref', doc.ref_key, 'other_id', other.id, 'other_ref', other.ref_key)
   from chosen join artifacts doc on doc.id = chosen.id
   left join lateral (
     select a.id, a.ref_key from text_links l join artifacts a on a.ref_key = split_part(l.to_id, '#', 1)
@@ -261,10 +261,33 @@ const itemReads: Record<Target, string> = {
     (${linked("ask")}) union (select id::text from asks order by md5(id::text) limit ${others})) chosen`,
 };
 
+/** The project that an item is in, from the fields that its choice gives. An item of no project that is public is left out. */
+const artifactOf = (
+  address: string
+) => `(select a.project_key from artifacts a where a.ref_key = split_part(${address}, '#', 1)
+  or a.id::text = split_part(split_part(${address}, '#', 1), 'artifact/', 2) limit 1)`;
+const issueOf = (table: string, id: string) =>
+  `(select i.project_key from ${table} o join issues i on i.key = o.issue_key where o.id::text = ${id})`;
+const projectOf: Partial<Record<Target, string>> = {
+  issue: "(select i.project_key from issues i where i.key = item->>'issue')",
+  document: "(select a.project_key from artifacts a where a.id::text = item->>'document_id')",
+  block: artifactOf("item->>'block'"),
+  question: issueOf("asks", "item->>'question'"),
+  part: issueOf("asks", "split_part(split_part(item->>'part', '#', 1), '/', 2)"),
+  comment: issueOf("comments", "item->>'comment'"),
+  reply: issueOf("comments", "item->>'reply'"),
+  "part of a comment": issueOf("comments", "item->>'item'"),
+  "part of a question": issueOf("asks", "item->>'item'"),
+};
+const inPublic = (target: Target) =>
+  projectOf[target]
+    ? `select item from (select to_jsonb(given) -> 'chosen_item' as item from (${itemReads[target]}) as given(chosen_item)) items
+  where exists (select from projects p where p.key = ${projectOf[target]} and p.visibility = 'public')`
+    : itemReads[target];
 const itemsOf = (target: Target): Item[] => {
   const file = join(state, `items-${target}.json`);
   if (!existsSync(file)) {
-    const answer = run(`${itemReads[target]};`);
+    const answer = run(`${inPublic(target)};`);
     const items = answer.split("\n").filter((line) => line.startsWith("{"));
     if (items.length === 0) throw new Error(`no ${target} to read: ${answer.trim().slice(0, 500)}`);
     writeFileSync(file, `[${items.join(",\n")}]`);
@@ -276,15 +299,18 @@ const statementsOf = (file: string): Map<string, Statement> => {
   const numbered = new Map<string, Statement>();
   const sent = new Map<string, number>();
   for (const statement of JSON.parse(readFileSync(file, "utf8")) as Statement[]) {
+    const named = statement.arguments.some((argument) => argument.item);
     // One request reads the replies to comments and those to questions, in either order.
     // A request with no reply to a question still sends the read of one, with nothing to ask for.
     if (statement.read === "the parts that replies answer") {
-      if (!statement.arguments.some((argument) => argument.item)) continue;
+      if (!named) continue;
       statement.read = `the parts of ${/\basks\b/.test(statement.sql) ? "questions" : "comments"} that replies answer`;
     }
+    // The request for a comment's parts also sends the reads of what replies answer, with nothing to ask for.
+    if (statement.read === "the parts of a comment" && !named) continue;
     const number = (sent.get(statement.read) ?? 0) + 1;
     sent.set(statement.read, number);
-    if (!statement.arguments.some((argument) => argument.item)) continue;
+    if (!named) continue;
     numbered.set(number === 1 ? statement.read : `${statement.read} (${number})`, statement);
   }
   return numbered;
@@ -474,7 +500,8 @@ const pairs: Pair[] = [];
 const alone: string[] = [];
 const paired = new Set<string>();
 for (const [name, statement] of before) {
-  const other = renamed.get(name);
+  const moved = renamed.get(name);
+  const other = moved && !before.has(moved.name) ? moved : undefined;
   const now = after.get(other?.name ?? name);
   if (now) {
     pairs.push({
@@ -528,9 +555,16 @@ for (const pair of pairs.filter((pair) => pair.name.includes(options.only))) {
       return `prepare ${side}_read${types && ` (${types})`} as ${withThisBuildsNames(pair[side].sql)};
 \\set ${side}_mode ${mode}`;
     });
+    const whole = items.find((item) => Object.values(item).every((value) => value !== null));
     const answer = run(
       [
         ...prepared,
+        // The first run in a connection also reads the catalog, which is no cost of the statement.
+        ...(["before", "after"] as const).flatMap((side) => [
+          `set plan_cache_mode = :${side}_mode;`,
+          `\\echo @first ${side}`,
+          planOf(pair, side, whole ?? items[0]),
+        ]),
         ...items.flatMap((item, index) => [
           ...(index % 2 ? (["after", "before"] as const) : (["before", "after"] as const)).flatMap(
             (side) => [
