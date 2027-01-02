@@ -120,7 +120,7 @@ func (r *outbox) recordDefaultPlanOffer(ctx context.Context, tx pgx.Tx, row reco
 		return nil
 	}
 	if _, err := tx.Exec(ctx, `insert into processed_events (source, event_id, processed_at) values ($1, $2, $3) on conflict do nothing`,
-		defaultPlanToldSource, defaultPlanKey(row.Issue, notice.Version), r.now()); err != nil {
+		defaultPlanToldSource, defaultPlanKey(row.Issue, notice.Version), r.now().Add(-3*time.Second)); err != nil {
 		return fmt.Errorf("record when the architect of %s was asked about its default plan: %w", row.Issue, err)
 	}
 	if r.wakeFoldTasks != nil {
@@ -180,7 +180,7 @@ func reportedBackgroundWork(ctx context.Context, tx pgx.Tx, architects []record.
 			tokens = append(tokens, string(c.Token))
 		}
 	}
-	rows, err := tx.Query(ctx, `select token from claims where token = any($1::text[]) and activity_background`, tokens)
+	rows, err := tx.Query(ctx, `select token from claims where token = any($1::text[]) and activity_background and (last_turn_start is null or activity_at >= last_turn_start)`, tokens)
 	if err != nil {
 		return nil, fmt.Errorf("read the background work of the architect: %w", err)
 	}
@@ -204,7 +204,7 @@ func (w *workflowRuntime) helperWorks(ctx context.Context, snapshot dispatch.Wor
 			}
 			continue
 		}
-		if w.launcherSaysWork(ctx, launcherAgent{token: c.Token, run: run}) != claim.WorkSettled {
+		if w.launcherSaysWork(ctx, launcherAgent{token: c.Token, run: run}) != claim.WorkSettled && reported[c.Token] {
 			if w.taskIssues != nil {
 				w.taskIssues.deferRead(intake.IssueHint{Issue: snapshot.Issue, Revision: snapshot.Revision})
 			}
