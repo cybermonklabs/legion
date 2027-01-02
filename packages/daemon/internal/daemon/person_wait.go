@@ -219,8 +219,8 @@ func (w *workflowRuntime) tellUnwaitedAnswers(ctx context.Context, tx pgx.Tx, is
 		return err
 	}
 	var current string
-	var left []byte
-	err = tx.QueryRow(ctx, `select session, abandoned_session from claims where token = $1`, string(token)).Scan(&current, &left)
+	var left, departures []byte
+	err = tx.QueryRow(ctx, `select session, abandoned_session, left_sessions from claims where token = $1`, string(token)).Scan(&current, &left, &departures)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil
 	}
@@ -231,6 +231,12 @@ func (w *workflowRuntime) tellUnwaitedAnswers(ctx context.Context, tx pgx.Tx, is
 	if len(left) > 0 {
 		if err := json.Unmarshal(left, &abandoned); err != nil {
 			return fmt.Errorf("read the session the architect's claim of %s left: %w", issue.Key, err)
+		}
+	}
+	departed := map[string]time.Time{}
+	if len(departures) > 0 {
+		if err := json.Unmarshal(departures, &departed); err != nil {
+			return fmt.Errorf("read the sessions the architect's claim of %s left: %w", issue.Key, err)
 		}
 	}
 	answers = slices.DeleteFunc(slices.Clone(answers), func(ask dispatch.WorkflowAsk) bool { return ask.Author.ID == current })
@@ -257,7 +263,7 @@ func (w *workflowRuntime) tellUnwaitedAnswers(ctx context.Context, tx pgx.Tx, is
 		return fmt.Errorf("read the sessions of the architect's claim of %s: %w", issue.Key, err)
 	}
 	for _, ask := range answers {
-		gone, ok := sessionLeft(ask.Author.ID, recorded, abandoned)
+		gone, ok := sessionLeft(ask.Author.ID, departed, recorded, abandoned)
 		if !ok || !ask.Answered.At.After(gone) {
 			continue
 		}
@@ -284,7 +290,10 @@ func (w *workflowRuntime) tellUnwaitedAnswers(ctx context.Context, tx pgx.Tx, is
 	return nil
 }
 
-func sessionLeft(asker string, recorded map[string]time.Time, abandoned supervise.AbandonedSession) (time.Time, bool) {
+func sessionLeft(asker string, departed, recorded map[string]time.Time, abandoned supervise.AbandonedSession) (time.Time, bool) {
+	if at := departed[asker]; !at.IsZero() {
+		return at, true
+	}
 	if abandoned.Session == asker && !abandoned.At.IsZero() {
 		return abandoned.At, true
 	}

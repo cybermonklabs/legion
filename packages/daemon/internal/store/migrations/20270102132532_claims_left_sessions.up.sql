@@ -1,0 +1,36 @@
+-- 20270102132532_claims_left_sessions.up.sql — each session a claim left, and when it left it.
+--
+-- abandoned_session (20261029121200_claim_abandoned_session) holds only the last session a claim
+-- left: the next abandonment replaces it. A person can answer a question that a left session asked
+-- while no architect session holds the role, and the daemon owes that answer to the next architect
+-- only if the answer came after the asking session left (internal/daemon's tellUnwaitedAnswers and
+-- sessionLeft). When a second session takes the role and leaves before the daemon reads the answer,
+-- its abandonment replaces the first one, and the time the asking session left is lost with it: the
+-- daemon then takes the registration of the second session as the time the first one left, which
+-- comes after the answer, and drops the answer it owes.
+--
+-- left_sessions is an object of session name to the time the claim left that session, in the text
+-- that Go writes for a time (RFC 3339). Each claim write that records an abandoned session with a
+-- time adds that session (the claim store's upsertClaim). A write keeps every entry the row already
+-- holds, and for a session the row already holds it keeps the earlier of the two times, so a write
+-- that carries no abandoned session, or the same one again, changes nothing. A claim leaves a
+-- session only on a launch failure, an operator's request or a session store that lost it, so the
+-- object grows by one short entry on each of those events alone.
+--
+-- The column is nullable with no default, so adding it rewrites no row, and no index reads it. Every
+-- existing row takes null, which is "no departure recorded here": the daemon then reads the time from
+-- abandoned_session, and from the registration of the next session, as the release before did.
+--
+-- The release before this one names each column of claims it reads and writes (the claim store's
+-- claimSelect and upsertClaim), so it boots with the column standing, reads none of it, and leaves
+-- it as it is on every write: a rollback needs nothing taken off. What it costs is the departures of
+-- the sessions that release leaves: after the roll forward, such a session has no entry, and the
+-- daemon reads its time as the release before did.
+--
+-- To drop the column anyway, run this transaction with every daemon sharing the database stopped:
+--
+-- begin;
+-- alter table claims drop column if exists left_sessions;
+-- delete from schema_version where version = 20270102132532;
+-- commit;
+alter table claims add column left_sessions jsonb;

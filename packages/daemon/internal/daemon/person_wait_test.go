@@ -885,6 +885,54 @@ func TestAnAnswerAfterTheAskingSessionLeftReachesTheNextArchitect(t *testing.T) 
 	}
 }
 
+func TestAnAnswerOwedAcrossASecondReplacementReachesTheNextArchitect(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	pool, w, _ := handoffClaim(t, "session-asker", false, map[string]time.Time{"session-asker": askerRegistered})
+	st := openOutboxStore(t, pool)
+	const token = claim.Token("legion-capture-capture-100-architect")
+	hold := func(session string, left supervise.AbandonedSession, registered time.Time) {
+		t.Helper()
+		c, found, err := st.ReadClaim(ctx, token)
+		if err != nil || !found {
+			t.Fatalf("read the architect's claim: found %t, %v", found, err)
+		}
+		if left.Session != "" {
+			c.Abandoned = left
+		}
+		c.Session = session
+		if _, err := st.PutClaim(ctx, c); err != nil {
+			t.Fatalf("write the architect's claim in session %q: %v", session, err)
+		}
+		if session == "" {
+			return
+		}
+		seedCatchUp(t, pool, func(ctx context.Context, tx pgx.Tx, _ *record.Postgres) error {
+			_, err := tx.Exec(ctx, `insert into claim_sessions (project, kind, name, claim, recorded_at)
+				values ('CAPTURE', 'session', $1, $2, $3)`, session, string(token), registered)
+			return err
+		})
+	}
+	secondLeft := nextRegistered.Add(30 * time.Minute)
+	hold("", supervise.AbandonedSession{Session: "session-asker", Why: "a fresh session was asked for", At: askerLeft}, time.Time{})
+	hold("session-next", supervise.AbandonedSession{}, nextRegistered)
+	hold("", supervise.AbandonedSession{Session: "session-next", Why: "a fresh session was asked for", At: secondLeft}, time.Time{})
+	hold("session-third", supervise.AbandonedSession{}, secondLeft.Add(15*time.Minute))
+	for range 2 {
+		if err := w.reconcilePersonWaits(ctx, answeredBefore(gapAnswer)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	count, task := queuedAnswerTask(t, pool)
+	at := gapAnswer.UTC().Format(time.RFC3339)
+	if count != 1 || !strings.Contains(task, "dispatch://CAPTURE-100/ask/ask-q") || !strings.Contains(task, at) ||
+		!strings.Contains(task, "session-asker") || !strings.Contains(task, "alice") {
+		t.Fatalf("queued %d architect tasks %s %q, want one that names the ask, the answer time %s, the person and the asking session: "+
+			"the person answered after the asking session left, and a second session took the role and left before the answer was read",
+			count, gapAnswerID, task, at)
+	}
+}
+
 func TestADroppedPersonTaskIsQueuedAgainOnceItIsCurrent(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {

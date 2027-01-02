@@ -401,6 +401,11 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		}
 		abandoned = encoded
 	}
+	var leftSession, leftAt *string
+	if c.Abandoned.Session != "" && c.Abandoned.At.After(time.Time{}) {
+		at := c.Abandoned.At.UTC().Format(time.RFC3339Nano)
+		leftSession, leftAt = &c.Abandoned.Session, &at
+	}
 	var endedWork []byte
 	if c.EndedWork.Cause != "" {
 		encoded, err := json.Marshal(c.EndedWork)
@@ -501,12 +506,13 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		process_ended_at, process_ended_generation, process_turn_start, process_turn_closed_at, process_turn_end_before,
 		start_owed_since, process_ended_incarnation, start_owed_generation, end_kept_task, wake_place, answered_model, start_obligation,
 		release_stopped, terminal_capability_hash, terminal_capability_generation, stopped_start_row, native_task_start_binding, boot_relaunch_owed,
-		exhausted_at, architect_exit_streak, architect_exit_step, end_cause)
+		exhausted_at, architect_exit_streak, architect_exit_step, end_cause, left_sessions)
 		values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, nullif($89::text, ''),
 		$26, $27, $28, $29, $30, $31, $32, $33, $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45, $46, $47, $48, $49, $50, $51, $52, $53,
 		$54, $55, $56, $57, $58, $59, $60, $61, $62, $63, $64, $65, $66, $67, $68, $69, $70, $71, $72, $73, $74, $75::jsonb, $76, $77,
 		case when $11 = any($78::text[]) then now() end,
-		$79, $80, $81, $82, $83, $84, $85, $86, $90, $91::jsonb, $92::jsonb, $93::jsonb, $94, $95, $96, $97, nullif($98::text, '')::uuid, $99, $101, $102, $103, $104::jsonb)
+		$79, $80, $81, $82, $83, $84, $85, $86, $90, $91::jsonb, $92::jsonb, $93::jsonb, $94, $95, $96, $97, nullif($98::text, '')::uuid, $99, $101, $102, $103, $104::jsonb,
+		case when $105::text is not null then jsonb_build_object($105::text, $106::text) end)
 		on conflict (token) do update set
 		-- Of the six columns an index of claims reads that this write sets, the five below keep their
 		-- stored datum where the write sends the same value: PostgreSQL makes an update HOT only
@@ -572,6 +578,9 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		last_start_failure_digest = excluded.last_start_failure_digest,
 		last_ready = excluded.last_ready, turn_outcomes = excluded.turn_outcomes,
 		abandoned_session = excluded.abandoned_session,
+		left_sessions = case when excluded.left_sessions is null
+				or (claims.left_sessions ->> $105::text)::timestamptz <= $106::text::timestamptz then claims.left_sessions
+			else coalesce(claims.left_sessions, '{}'::jsonb) || excluded.left_sessions end,
 		update_round = excluded.update_round, update_reasons = excluded.update_reasons,
 		update_opened_at = excluded.update_opened_at, update_tasked_at = excluded.update_tasked_at,
 		update_signalled_at = excluded.update_signalled_at, update_head = excluded.update_head,
@@ -699,7 +708,7 @@ func upsertClaim(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bool, error
 		c.ProcessEnded.Incarnation, int64(c.StartOwedGeneration), c.LaunchProfile, endedSignOff, c.PodSessionRegistered, c.EndKeptTask, wakePlace,
 		answeredModel, startObligation, c.ProjectReleaseStopped, c.TerminalCapabilityHash, int64(c.TerminalCapabilityGeneration),
 		c.StoppedStartRow, c.NativeTaskStartBinding, c.BootRelaunchOwed, c.BootRelaunchCancelled, exhaustedAtOf(c),
-		c.ArchitectExitStreak, string(c.ArchitectExitStep), endCause,
+		c.ArchitectExitStreak, string(c.ArchitectExitStep), endCause, leftSession, leftAt,
 	).Scan(&over)
 	if errors.Is(err, pgx.ErrNoRows) {
 		stored, err := lockedClaim(ctx, tx, c)
