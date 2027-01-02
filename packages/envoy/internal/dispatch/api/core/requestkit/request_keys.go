@@ -302,7 +302,8 @@ func (s *Server) PrepareKeyedBody(
 			prepared.Body = nil
 		}
 	}
-	if r, ready = s.CallerAfterBody(w, r); !ready {
+	r, stands := s.CallerAfterBody(w, r)
+	if !stands {
 		return r, prepared, false
 	}
 	if inspect == nil || prepared.Err != nil || prepared.Size > mounted.BodyLimit.Bytes {
