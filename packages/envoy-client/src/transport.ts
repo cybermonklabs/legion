@@ -455,8 +455,6 @@ export type UnsubscribeInput = {
   readonly holderEpochs?: Readonly<Record<string, number>>;
 };
 
-export class WildcardTopicError extends TypeError {}
-
 export function expandSubscriptionTopics(
   topics: readonly string[],
   options?: { readonly preserveSpelling?: boolean }
@@ -473,7 +471,7 @@ export function expandSubscriptionTopics(
     }
     const segments = base.split(".");
     if (segments.length < 2 || segments.some((segment) => segment.length === 0)) {
-      throw new WildcardTopicError(
+      throw new TypeError(
         `cannot expand Envoy wildcard topic "${topic}": its concrete base must have at least two non-empty segments`
       );
     }
