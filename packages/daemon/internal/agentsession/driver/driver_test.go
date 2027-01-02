@@ -1118,6 +1118,19 @@ func TestAnUnconfirmedKillIsRetriedAndEndsTheTurn(t *testing.T) {
 			}
 			r.await(sid, "the cancelled turn to end", turnEnded(1))
 			if stopSession {
+				// The kill was never confirmed and the rig has no delegated cgroup, so the stop
+				// waits for this executor's evidence until a reboot's fence. A reboot ends the tool
+				// that the kill could not, so the fixture ends it before it claims the new boot.
+				r.await(sid, "the driver to ask for evidence", kind(event.KindEvidenceAsked))
+				path := filepath.Join(r.execDir, sid.String(), decode[event.ToolStarted](t, started).CallID+".json")
+				var rec toolwrap.Record
+				if data, err := os.ReadFile(path); err != nil || json.Unmarshal(data, &rec) != nil || rec.PGID <= 0 {
+					t.Fatalf("the unkilled call's record %s reads %+v (%v); want its tool's group", path, rec, err)
+				}
+				_ = syscall.Kill(rec.Supervisor, syscall.SIGKILL)
+				_ = syscall.Kill(-rec.PGID, syscall.SIGKILL)
+				testwait.Eventually(t, "the unkilled tool to end", func() bool { return toolwrap.GroupGone(rec.PGID) })
+				r.fenceByNewBoot(sid)
 				r.await(sid, "the session stop to complete", kind(event.KindStopComplete))
 			}
 		})

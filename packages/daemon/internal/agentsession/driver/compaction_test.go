@@ -386,6 +386,10 @@ func testAutomaticCompactionStop(t *testing.T, split bool) {
 		t.Fatal(err)
 	}
 	close(release)
+	// The turn's tool ran, so the stop waits for this executor's evidence, which a rig with no
+	// delegated cgroup cannot give. A reboot's fence ends that wait, as it does in production.
+	r.await(sid, "the driver to ask for evidence", kind(event.KindEvidenceAsked))
+	r.fenceByNewBoot(sid)
 	complete := r.awaitStopComplete(sid, "the stop to complete")
 	var outcomeSeq, manualEndSeq, turnEndSeq int64
 	for _, ev := range r.events(sid) {

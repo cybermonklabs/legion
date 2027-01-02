@@ -141,11 +141,20 @@ func (e *Executor) sessionState(session uuid.UUID) *sessionState {
 // credential is this executor's current registration, which the log authenticates on every
 // admission. It is not valid before BindRegistration.
 func (e *Executor) credential() (sessionlog.ExecutorCredential, error) {
-	incarnation, err := uuid.Parse(e.incarnation)
+	bound := e.incarnationID()
+	incarnation, err := uuid.Parse(bound)
 	if err != nil || incarnation == uuid.Nil {
-		return sessionlog.ExecutorCredential{}, fmt.Errorf("executor: this process has no registry incarnation: %q", e.incarnation)
+		return sessionlog.ExecutorCredential{}, fmt.Errorf("executor: this process has no registry incarnation: %q", bound)
 	}
 	return sessionlog.ExecutorCredential{ExecutorID: e.cfg.ID, Incarnation: incarnation, Token: e.cfg.Token}, nil
+}
+
+// incarnationID is the registry incarnation BindRegistration installed, or "" before it. Work that
+// New starts in the background reads it, so it is read under incarnationMu.
+func (e *Executor) incarnationID() string {
+	e.incarnationMu.Lock()
+	defer e.incarnationMu.Unlock()
+	return e.incarnation
 }
 
 // openGeneration makes sure this session has an open reaper generation on this incarnation, and
