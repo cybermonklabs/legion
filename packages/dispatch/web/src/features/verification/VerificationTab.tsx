@@ -1,4 +1,9 @@
-import type { CheckBasis, CheckBlock, CheckResult, ResultCommitStands } from "@legion/contracts";
+import type {
+  CheckBasis,
+  CheckPassStands,
+  CheckResult,
+  ResultCommitStands,
+} from "@legion/contracts";
 import {
   derivedResult,
   mergedPullRequestsWords,
@@ -6,6 +11,7 @@ import {
   subjectPlace,
   subjectStateWords,
 } from "@legion/contracts/check-results-words";
+import type { CheckV2 } from "@legion/contracts/dispatch-api-v2";
 import { Button } from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
@@ -36,28 +42,29 @@ import { ReferenceLink } from "../refs/ReferenceLink";
 import { useReadFailure } from "../refs/reference-target";
 import type { ItemReference } from "../refs/routes";
 
-const PASS_STANDS_LABELS: Record<CheckBlock["pass_stands"]["answer"], string> = {
+const PASS_STANDS_LABELS: Record<CheckPassStands["answer"], string> = {
   no: "No pass stands",
   unknown: "Dispatch cannot say whether a pass stands",
   yes: "A pass stands",
 };
 
-const PASS_STANDS_TEXT: Record<CheckBlock["pass_stands"]["answer"], string> = {
+const PASS_STANDS_TEXT: Record<CheckPassStands["answer"], string> = {
   no: dangerText,
   unknown: textMutedOnSurfaceMuted,
   yes: successText,
 };
 
 const REASON_WORDS: Record<
-  NonNullable<CheckBlock["compared_nothing"]>,
+  NonNullable<CheckV2["compared_nothing"]>,
   (repo: string | undefined) => string
 > = {
   no_github_reader: (repo) =>
     repo === undefined
       ? NO_GITHUB_READER_REASON
       : `Dispatch has no GitHub reader configured, so it could not read ${repo}.`,
+  no_pull_request: () => "This issue has no pull request to compare with.",
   no_pull_request_on_branches: () => NO_PULL_REQUEST_ON_BRANCHES_REASON,
-  no_pull_request_or_branch: () => "This issue holds no pull request and no branch.",
+  no_repository: () => "This issue resolves to no repository.",
   not_merged: () => "Dispatch knows of no merge into a default branch.",
   read_failed: (repo) =>
     repo === undefined
@@ -167,12 +174,13 @@ function CommitStands({ stands }: { stands: ResultCommitStands | undefined }): R
   return `Not known. ${reasonWords(stands.reason, stands.repo)}`;
 }
 
-function checkWordsText(result: CheckResult, checkVersion: number): string | undefined {
+function checkWordsText(result: CheckResult, checkVersion: number | undefined): string | undefined {
   if (result.check_words_moved === undefined) {
     return undefined;
   }
+  const now = checkVersion === undefined ? "" : `, the check is at ${checkVersion}`;
   return result.check_words_moved
-    ? `An older wording of this check (version ${result.check_version}, the check is at ${checkVersion})`
+    ? `An older wording of this check (version ${result.check_version}${now})`
     : `This check's words (version ${result.check_version})`;
 }
 
@@ -180,7 +188,7 @@ function Result({
   checkVersion,
   result,
 }: {
-  checkVersion: number;
+  checkVersion: number | undefined;
   result: CheckResult;
 }): ReactNode {
   const retracted = result.retracted;
@@ -268,7 +276,7 @@ function Result({
   );
 }
 
-function ComparedWith({ check }: { check: CheckBlock }): ReactNode {
+function ComparedWith({ check }: { check: CheckV2 }): ReactNode {
   const bases = check.compared_with ?? [];
   if (bases.length === 0) {
     return check.compared_nothing === undefined ? "" : reasonWords(check.compared_nothing);
@@ -281,8 +289,8 @@ function ComparedWith({ check }: { check: CheckBlock }): ReactNode {
   ));
 }
 
-function Heads({ check }: { check: CheckBlock }): ReactNode {
-  const subjects = check.pass_stands.subjects ?? [];
+function Heads({ check }: { check: CheckV2 }): ReactNode {
+  const subjects = check.pass_stands?.subjects ?? [];
   if (subjects.length === 0) return null;
   const merged = mergedPullRequestsWords(check);
   return (
@@ -316,13 +324,14 @@ function Check({
   issueKey,
 }: {
   active: boolean;
-  check: CheckBlock;
+  check: CheckV2;
   issueKey: string;
 }): ReactNode {
-  const stands = check.pass_stands.answer;
+  const pass = check.pass_stands;
+  const stands = pass?.answer ?? "unknown";
   const label = PASS_STANDS_LABELS[stands];
   const tone = PASS_STANDS_TEXT[stands];
-  const from = passFromWords(check.pass_stands);
+  const from = pass === undefined ? "" : passFromWords(pass);
   return (
     <li
       className={`space-y-3 rounded-lg p-3 ${card}`}
@@ -390,7 +399,7 @@ function CheckResults({
   issueKey,
 }: {
   active: boolean;
-  check: CheckBlock;
+  check: CheckV2;
   issueKey: string;
 }): ReactNode {
   const kept = check.results ?? [];

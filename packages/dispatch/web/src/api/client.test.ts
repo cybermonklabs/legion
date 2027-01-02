@@ -89,6 +89,44 @@ test("the machine logins and the sign-ins are read whole from /api/v2, and a rev
   ]);
 });
 
+test("every form of an issue's checks is read to the last page, with its own query", async () => {
+  const checks = Array.from({ length: 201 }, (_, index) => ({ block_id: `c-${index}` }));
+  const page = (rows: readonly object[], offset: number) => () =>
+    Response.json({
+      issue: "CORE-1",
+      items: rows.slice(offset, offset + 200),
+      limit: 200,
+      offset,
+      total: rows.length,
+      verification_artifact_id: "artifact-verification",
+    });
+  const { fetch, requests } = scriptedFetch([
+    page(checks, 0),
+    page(checks, 199),
+    page([], 0),
+    page(checks.slice(0, 1), 0),
+  ]);
+  const client = createApiClient(fetch);
+
+  const whole: unknown = await client.getIssueResults("CORE-1");
+  await client.getIssueResults("CORE-1", { comparisons: "none", results: "standing" }, false);
+  await client.getIssueResults("CORE-1", { check: "c-0" });
+
+  expect(whole).toEqual({
+    checks,
+    issue: "CORE-1",
+    verification_artifact_id: "artifact-verification",
+  });
+  expect(
+    requests.map(({ init, path }) => [path, new Headers(init?.headers).get("Dispatch-Trees")])
+  ).toEqual([
+    ["/api/v2/issues/CORE-1/checks?limit=200&offset=0", "1"],
+    ["/api/v2/issues/CORE-1/checks?limit=200&offset=199", "1"],
+    ["/api/v2/issues/CORE-1/checks?comparisons=none&results=standing&limit=200&offset=0", null],
+    ["/api/v2/issues/CORE-1/checks?check=c-0&limit=200&offset=0", "1"],
+  ]);
+});
+
 const activeCheckIn = {
   id: "check-in-1",
   interval_hours: 4,

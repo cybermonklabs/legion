@@ -1,5 +1,6 @@
 import { beforeAll, expect, type Mock, spyOn, test } from "bun:test";
-import type { Actor, CheckBlock, IssueCheckResults, IssueCoverage } from "@legion/contracts";
+import type { Actor, IssueCoverage } from "@legion/contracts";
+import type { CheckV2 } from "@legion/contracts/dispatch-api-v2";
 import { onlineManager, QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -18,6 +19,7 @@ import { issueSummary, pictureDocument } from "../../../__tests__/document-rows"
 import { jump, onFakeClock } from "../../../__tests__/fake-clock";
 import { installIntersectionObserver } from "../../../__tests__/intersection-observer";
 import { ApiError, api } from "../../../api/client";
+import type { IssueChecks } from "../../../api/read-shapes";
 import { KeymapProvider } from "../../../components/KeymapProvider";
 import { appKeymap } from "../../../hooks/keymap";
 import { shortCommit } from "../../../lib/commits";
@@ -107,7 +109,7 @@ function testClient(): QueryClient {
 
 function bodyOf(
   statements: readonly TreeNode[],
-  checks: readonly CheckBlock[],
+  checks: readonly CheckV2[],
   {
     named = [],
     published: givenPublished,
@@ -149,7 +151,7 @@ function bodyOf(
 
 function drawBody(
   statements: readonly TreeNode[],
-  checks: readonly CheckBlock[],
+  checks: readonly CheckV2[],
   options: DrawOptions = {}
 ): RenderResult {
   return render(bodyOf(statements, checks, options));
@@ -166,7 +168,7 @@ function textsOf(view: RenderResult, selector: string): string[] {
   );
 }
 
-function passing(blockId: string): CheckBlock {
+function passing(blockId: string): CheckV2 {
   return check({
     block_id: blockId,
     pass_stands: { answer: "yes" },
@@ -174,7 +176,7 @@ function passing(blockId: string): CheckBlock {
   });
 }
 
-function failing(blockId: string): CheckBlock {
+function failing(blockId: string): CheckV2 {
   return check({
     block_id: blockId,
     pass_stands: { answer: "no" },
@@ -212,7 +214,7 @@ const NO_COVERAGE: IssueCoverage = {
   spec_artifact_id: "",
 };
 
-const NO_RESULTS: IssueCheckResults = {
+const NO_RESULTS: IssueChecks = {
   checks: [],
   issue: ISSUE_KEY,
   verification_artifact_id: "",
@@ -220,7 +222,7 @@ const NO_RESULTS: IssueCheckResults = {
 
 const LINKED_WORDS = "Read [the runbook](https://example.com/runbook) and dispatch://CORE-2 first.";
 
-function linkedCheckNode(block: CheckBlock): TreeNode {
+function linkedCheckNode(block: CheckV2): TreeNode {
   return { ...checkNode(block), tree: displayTree(LINKED_WORDS) };
 }
 
@@ -320,7 +322,7 @@ test("checks in different states are drawn with distinct words and shapes", () =
     created_at: "2026-11-15T10:00:00Z",
     reason: "The run was wrong.",
   };
-  const blocks: readonly CheckBlock[] = [
+  const blocks: readonly CheckV2[] = [
     passing("c-passed"),
     failing("c-failed"),
     check({ block_id: "c-no-result", pass_stands: { answer: "no" }, results: [] }),
@@ -996,7 +998,7 @@ test("a check under a statement keeps the reader's focus and its open earlier re
   const before = check({ block_id: "c-one", results: [earlier, newest] });
   const after = check({ block_id: "c-one", results: [earlier, newest, landed] });
   const client = testClient();
-  const drawn = (block: CheckBlock) =>
+  const drawn = (block: CheckV2) =>
     bodyOf([statementNode("r1", "The page draws it.", [checkNode(block)])], [block], {}, client);
   const view = render(drawn(before));
   try {
@@ -2092,7 +2094,7 @@ test("a check under two statements names the other by its words with no mark of 
   const all = [plain, marked, picture, numbered, stranger];
   const reads = blockReads(issueDetails(), all);
   const { chipOf } = treeContext(reads);
-  const under = (block: CheckBlock, others: readonly TreeNode[]): TreeNode => ({
+  const under = (block: CheckV2, others: readonly TreeNode[]): TreeNode => ({
     ...checkNode(block),
     alsoUnder: others.map((other) => chipOf(other.reference ?? "")),
   });
@@ -2115,7 +2117,7 @@ test("a check under two statements names the other by its words with no mark of 
     { published: publishedStatements(all, reads) }
   );
   try {
-    const trailOf = (statement: TreeNode, block: CheckBlock) => {
+    const trailOf = (statement: TreeNode, block: CheckV2) => {
       const trails = view.container.querySelectorAll(
         `[data-verification-card][data-node-id="${statement.id}"] [data-verification-check][data-node-id="${checkNode(block).id}"] [data-node-trail]`
       );

@@ -1,15 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-
-import type {
-  CheckBlock,
-  CheckResult,
-  IssueAskRow,
-  IssueCheckResults,
-  IssueCoverage,
-  IssueDetails,
-} from "@legion/contracts";
+import type { CheckResult, IssueAskRow, IssueCoverage, IssueDetails } from "@legion/contracts";
+import type { CheckV2 } from "@legion/contracts/dispatch-api-v2";
+import type { IssueChecks } from "../../api/read-shapes";
 import { checkStanding } from "../issue-page/statement-rules";
 import {
   childrenTile,
@@ -30,16 +24,16 @@ function captured<Body>(name: string): Body {
 
 const ISSUE: IssueDetails = captured("issue.json");
 const COVERAGE: IssueCoverage = captured("coverage.json");
-const RESULTS: IssueCheckResults = captured("results.json");
+const RESULTS: IssueChecks = captured("results.json");
 const ASKS: readonly IssueAskRow[] = captured("asks-open.json");
 
-function checkOf(id: string): CheckBlock {
+function checkOf(id: string): CheckV2 {
   const found = (RESULTS.checks ?? []).find((check) => check.block_id === id);
   if (found === undefined) throw new Error(`the captured results hold no check ${id}`);
   return found;
 }
 
-function resultOf(check: CheckBlock): CheckResult {
+function resultOf(check: CheckV2): CheckResult {
   const [result] = check.results ?? [];
   if (result === undefined) throw new Error(`the captured check ${check.block_id} has no result`);
   return result;
@@ -93,16 +87,16 @@ test("the passed tile counts the checks that read Passed at the commit the page 
     id: "6f7e8d9c-0b1a-4c2d-9e8f-7a6b5c4d3e2f",
     verdict: "fail",
   };
-  const failedBefore: CheckBlock = {
+  const failedBefore: CheckV2 = {
     ...c1,
     results: [pass, { ...failElsewhere, created_at: "2026-11-25T22:20:00.000001Z" }],
   };
   expect(checkStanding(failedBefore).state).toBe("passed");
   expect(passedTile({ ...RESULTS, checks: [failedBefore] }).counted).toEqual([failedBefore]);
-  const passedHere: CheckBlock = { ...c1, results: [failElsewhere, pass] };
+  const passedHere: CheckV2 = { ...c1, results: [failElsewhere, pass] };
   expect(checkStanding(passedHere).state).toBe("passed");
   expect(passedTile({ ...RESULTS, checks: [passedHere] }).counted).toEqual([]);
-  const failHere: CheckBlock = {
+  const failHere: CheckV2 = {
     ...c1,
     results: [{ ...failElsewhere, commit_stands: pass.commit_stands }, pass],
   };
@@ -112,7 +106,7 @@ test("the passed tile counts the checks that read Passed at the commit the page 
 
 test("the passed tile leaves out a production check after the merge with no deploy of its program, over a pass at its basis", () => {
   const c1 = checkOf("c1");
-  const live: CheckBlock = {
+  const live: CheckV2 = {
     ...c1,
     pass_stands: { answer: "unknown", reason: "no_deploy" },
     subject: "production",
@@ -120,7 +114,7 @@ test("the passed tile leaves out a production check after the merge with no depl
   };
   expect(checkStanding(live).state).toBe("unmarked");
   expect(passedTile({ ...RESULTS, checks: [live] })).toEqual({ counted: [], whole: 1 });
-  const beforeMerge: CheckBlock = { ...c1, subject: "production" };
+  const beforeMerge: CheckV2 = { ...c1, subject: "production" };
   expect(passedTile({ ...RESULTS, checks: [beforeMerge] })).toEqual({
     counted: [beforeMerge],
     whole: 1,
@@ -132,7 +126,7 @@ test("a statement whose two checks passed at different commits is in no Met tile
   const pass = resultOf(c1);
   const olderHead = "e".repeat(40);
   const statement = "dispatch://ACME-1/spec#b-r5";
-  const servingR5 = (blockId: string, commit: string, at: string, id: string): CheckBlock => ({
+  const servingR5 = (blockId: string, commit: string, at: string, id: string): CheckV2 => ({
     ...c1,
     block_id: blockId,
     compared_with: [
@@ -164,7 +158,7 @@ test("a statement whose two checks passed at different commits is in no Met tile
     "2026-11-25T22:25:00.100001Z",
     "1b2c3d4e-5f6a-4b7c-9d8e-0f1a2b3c4d5e"
   );
-  const results: IssueCheckResults = { ...RESULTS, checks: [...(RESULTS.checks ?? []), c6, c7] };
+  const results: IssueChecks = { ...RESULTS, checks: [...(RESULTS.checks ?? []), c6, c7] };
   const coverage: IssueCoverage = {
     ...COVERAGE,
     requirements: [
@@ -234,7 +228,7 @@ test("a reference to an ancestor's statement, in the forms real Verification doc
         text: block_id,
       })),
     };
-    const checksServing = (serving: readonly string[]): IssueCheckResults => ({
+    const checksServing = (serving: readonly string[]): IssueChecks => ({
       ...RESULTS,
       checks: serving.map((reference, index) => ({
         ...checkOf("c1"),
