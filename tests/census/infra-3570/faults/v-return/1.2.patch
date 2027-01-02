@@ -1,0 +1,15 @@
+Fault: the return decided for the implementer opens the next attempt on the failed reviewer's task, so the successor carries the reviewer's task identity
+Expect: the first successor after \S+ did not return only work
+diff --git a/packages/envoy/internal/dispatch/workflowstore/task_custody.go b/packages/envoy/internal/dispatch/workflowstore/task_custody.go
+--- a/packages/envoy/internal/dispatch/workflowstore/task_custody.go
++++ b/packages/envoy/internal/dispatch/workflowstore/task_custody.go
+@@ -311,4 +311,9 @@
+ 		return report.TaskGrant{}, err
+ 	}
++	for _, member := range round.Members {
++		if m := w.Attempt(member); m != nil && m.Definition.Role == "reviewer" && m.Report != nil && slices.Contains(retry.Findings, m.Report.ID) {
++			slot, task = w.MatchTask(m.TaskKey)
++		}
++	}
+ 	taskForAttempt := *task
+ 	taskForAttempt.DependencyInputs = dependencies
