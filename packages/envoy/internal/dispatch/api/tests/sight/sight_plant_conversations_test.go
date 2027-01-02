@@ -202,9 +202,19 @@ func (p sightPlanter) plantVerdicts(login, on string, issue sightSeeded, word fu
 func (p sightPlanter) plantTouching() apitest.ProjectFixture {
 	p.t.Helper()
 	alice, visible := "alice", p.f.Seen
-	parent := p.inHidden("planted10parent", "a hidden parent of a visible issue", map[string]any{})
+	apitest.SeedExec(p.t, p.tour.Database, "a component of SEEN's architecture", `
+		with source as (
+			insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
+			values ($1, 'acme/visible', 'main', 7, '{"kind":"user","id":"alice"}') returning id
+		), snapshot as (
+			insert into architecture_snapshots (project_key, commit, files) values ($1, 'c1', '{}') returning id
+		)
+		insert into components (project_key, id, title, prose, snapshot_id, source_id)
+		select $1, 'visible-part', 'A visible part', '', snapshot.id, source.id from source, snapshot`, apitest.SightSeen)
+	parent := p.inHidden("planted10parent", "a hidden parent of a visible issue", map[string]any{"priority": 1})
 	blocker := p.inHidden("planted12blocker", "a hidden blocker of a visible issue", map[string]any{})
-	body := map[string]any{"project": apitest.SightSeen, "title": "A visible issue among hidden ones"}
+	body := map[string]any{"project": apitest.SightSeen, "title": "A visible issue among hidden ones",
+		"components": map[string]any{"mode": "explicit", "ids": []string{"visible-part"}}}
 	if parent.Key != "" {
 		body["parent"] = parent.Key
 	}
