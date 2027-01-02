@@ -66,6 +66,7 @@ func TestTheCallsOfTheLastTurnWithoutAnAnswer(t *testing.T) {
 		"one of two commands ended":                {[]string{begun, runs("call_1", build), runs("call_3", lint), answered("call_1", still("45447")), answered("call_3", still("8032")), ended("45447", 0)}, []journal.Call{other}},
 		"a command printed the words of another":   {[]string{begun, runs("call_1", build), ended("45447", 0), answered("call_1", exits+still("7")+session)}, nil},
 		"a command of an earlier turn":             {[]string{runs("call_1", build), begun, runs("call_3", lint)}, []journal.Call{other}},
+		"the number of an ended process again":     {[]string{begun, runs("call_1", build), answered("call_1", still("45447")), ended("45447", 0), begun, runs("call_3", lint), answered("call_3", still("45447"))}, []journal.Call{other}},
 		"a message came while a command ran":       {[]string{begun, runs("call_1", build), steered}, []journal.Call{command}},
 		"another tool has no answer":               {[]string{begun, called("call_1", "wait_agent", `{"timeout_ms":3600000}`)}, []journal.Call{{ID: "call_1", Title: "wait_agent"}}},
 		"a patch has no answer":                    {[]string{begun, patched}, []journal.Call{{ID: "call_1", Title: "apply_patch: *** Begin Patch"}}},
