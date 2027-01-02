@@ -765,8 +765,8 @@ func TestAnItemKeepsTheBlocksItWasStoredWith(t *testing.T) {
 		}{
 			{`update ` + kind + `_blocks set type = 'paragraph', position = 2 where ` + kind + `_id = $1 and block_id = 'b2'`, []any{item.id}},
 			{`update ` + kind + `_blocks set type = 'paragraph', text_sha256 = $2 where ` + kind + `_id = $1 and block_id = 'b1'`, []any{item.id, itemblocks.Hash("Results 😀:")}},
-			{`insert into ` + kind + `_blocks (` + kind + `_id, block_id, node_id, position, type, text_sha256, excerpt, changed_at` + item.column + `)
-				values ($1::uuid, 'b3', '` + kind + `/' || $1::text || '#b3', 1, 'table', $2, '| a |', now()` + item.revision + `)`, []any{item.id, itemblocks.Hash(table)}},
+			{`insert into ` + kind + `_blocks (` + kind + `_id, block_id, node_id, position, type, text_sha256, excerpt, made_at, changed_at` + item.column + `)
+				values ($1::uuid, 'b3', '` + kind + `/' || $1::text || '#b3', 1, 'table', $2, '| a |', now(), now()` + item.revision + `)`, []any{item.id, itemblocks.Hash(table)}},
 		} {
 			if tag, err := tx.Exec(t.Context(), write.statement, write.args...); err != nil || tag.RowsAffected() != 1 {
 				t.Fatalf("store the %s's blocks as another reader divides its text: %s: %v (%v)", kind, write.statement, tag, err)
