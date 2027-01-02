@@ -1,0 +1,25 @@
+Fault: use the parent from before the first recorded architect failure when deciding who may cancel a moved child
+Expect: the former parent stopped work it no longer owned: Dispatch answered 200
+diff --git a/packages/envoy/internal/dispatch/api/core/issue_status_rights.go b/packages/envoy/internal/dispatch/api/core/issue_status_rights.go
+--- a/packages/envoy/internal/dispatch/api/core/issue_status_rights.go
++++ b/packages/envoy/internal/dispatch/api/core/issue_status_rights.go
+@@ -130,6 +130,19 @@ func authorizeManagingParentClose(ctx context.Context, q Queryer, writer IssueWri
+ 	if parent == nil || !provesManagingCloseSession(writer, project) {
+ 		return refuse()
+ 	}
++	if reasoned {
++		var failedUnder *string
++		if err := q.QueryRow(ctx, `select (select m.payload->>'parent' from events m
++			where m.issue_key=$1 and (m.type='issue.created' or (m.type='issue.updated' and m.payload->'changed' ? 'parent'))
++			and m.seq < (select min(f.seq) from events f where f.issue_key=$1 and f.type='issue.role_failed'
++				and f.payload->>'role'='architect' and f.payload->>'kind'='start_failed')
++			order by m.seq desc limit 1)`, key).Scan(&failedUnder); err != nil {
++			return err
++		}
++		if failedUnder != nil {
++			parent = failedUnder
++		}
++	}
+ 	scope, err := ReadChildStatusScope(ctx, q, key, parent, nil, writer.Actor.ID, closeGuardProvenSessions)
+ 	if err != nil {
+ 		return err
