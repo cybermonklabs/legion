@@ -69,13 +69,13 @@ func TestThePeopleHoldWhatTheOldListsAnswerEachCaller(t *testing.T) {
 	sawKinds, sawNames, refused := 0, 0, 0
 	for _, caller := range peopleCallers(t, f.Rig) {
 		read := func(path string) (int, peopleAnswer) {
-			response := caller.Send(t, http.MethodGet, path, nil, "")
+			response := caller.Send(t, http.MethodGet, path, nil)
 			return response.Code, apitest.DecodeBody[peopleAnswer](t, response)
 		}
 		status, people := read("/api/v2/people?limit=200")
 		usersStatus, users := read("/api/v2/users?limit=200")
 		membersStatus, members := read("/api/v2/members?limit=100")
-		v1 := caller.Send(t, http.MethodGet, "/api/v1/people", nil, "")
+		v1 := caller.Send(t, http.MethodGet, "/api/v1/people", nil)
 		if v1.Code != usersStatus {
 			t.Fatalf("%s: GET /api/v1/people answers %d and GET /api/v2/users %d", caller.Name, v1.Code, usersStatus)
 		}

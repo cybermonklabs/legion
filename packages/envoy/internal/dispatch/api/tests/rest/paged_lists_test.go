@@ -213,7 +213,7 @@ func declaredListFaults(t *testing.T, lists map[string]declaredList, offsetAlone
 		listed := slices.Contains(offsetAlone, name) || slices.Contains(offsetAlone, list.address)
 		_, fixture := fixtures[name]
 		switch ordered := len(list.route.Orders) > 0; {
-		case !ordered && !listed && list.route.OwnPage == nil:
+		case !ordered && !listed:
 			faults = append(faults, fmt.Sprintf("GET %s takes a limit and declares no order to page it in: give its row Orders, and add its fixture to pagedLists", name))
 		case ordered && listed:
 			faults = append(faults, fmt.Sprintf("GET %s declares its orders: remove it from listsPagedByOffsetAlone", name))
@@ -422,21 +422,6 @@ func TestAListIsReadByTheSortThatItsQueryDeclares(t *testing.T) {
 		if got := declaredListFaults(t, map[string]declaredList{two.address: two}, nil, fixtures); !slices.Equal(got, want) {
 			t.Errorf("a list of two orders, with sort declared: %t, has the faults %q, want %q", sorts, got, want)
 		}
-	}
-}
-
-// TestAListWithAPageOfItsOwnMayDeclareNoOrder is the control of declaredListFaults on a list whose pages
-// another server makes.
-func TestAListWithAPageOfItsOwnMayDeclareNoOrder(t *testing.T) {
-	t.Parallel()
-	const name = "/api/v2/made-up-list"
-	list := declaredList{address: name}
-	if faults := declaredListFaults(t, map[string]declaredList{name: list}, nil, nil); len(faults) != 1 {
-		t.Errorf("a list with no order and no page of its own has the faults %q, want one", faults)
-	}
-	list.route.OwnPage = func(url.Values) bool { return true }
-	if faults := declaredListFaults(t, map[string]declaredList{name: list}, nil, nil); len(faults) != 0 {
-		t.Errorf("a list with a page of its own has the faults %q", faults)
 	}
 }
 
@@ -662,8 +647,6 @@ func TestThePeopleAreReadWholeByTheirNextPages(t *testing.T) {
 	}
 }
 
-// pagedPeople gives its people emails that sort before those of the server's own people, so that only its people
-// leave and change.
 func pagedPeople(t *testing.T) pagedList {
 	t.Helper()
 	handler, database, _, _ := testserver.NewInteractionServer(t, nil)

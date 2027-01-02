@@ -7,32 +7,27 @@ import (
 	"testing"
 
 	"github.com/sjawhar/envoy/ciphertoken"
-	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // AddressCaller sends requests as one kind of caller, so a test can compare the answers of two addresses.
 type AddressCaller struct {
-	Name   string
-	Bearer bool
-	Send   func(t *testing.T, method, path string, body any, key string) *httptest.ResponseRecorder
+	Name string
+	Send func(t *testing.T, method, path string, body any) *httptest.ResponseRecorder
 }
 
 func (r *BrokerTokenRig) PersonCaller(name, login string) AddressCaller {
-	return AddressCaller{Name: name, Send: func(t *testing.T, method, path string, body any, key string) *httptest.ResponseRecorder {
+	return AddressCaller{Name: name, Send: func(t *testing.T, method, path string, body any) *httptest.ResponseRecorder {
 		t.Helper()
-		return apitest.KeyedRequest(t, r.Handler, method, path, body, login, key)
+		return apitest.DispatchRequest(t, r.Handler, method, path, body, login)
 	}}
 }
 
 func (r *BrokerTokenRig) BearerCaller(name, token string) AddressCaller {
-	return AddressCaller{Name: name, Bearer: true, Send: func(t *testing.T, method, path string, body any, key string) *httptest.ResponseRecorder {
+	return AddressCaller{Name: name, Send: func(t *testing.T, method, path string, body any) *httptest.ResponseRecorder {
 		t.Helper()
 		request := apitest.NewAgentRequest(t, method, path, body, token)
-		if key != "" {
-			request.Header.Set(contracts.IdempotencyKeyHeader, key)
-		}
 		return r.Serve(request)
 	}}
 }
@@ -47,12 +42,9 @@ func (r *BrokerTokenRig) ProvenCaller(t *testing.T, name string, token func(jkt 
 	caller := NewBrokerCaller(t)
 	spoken := name + " " + caller.Jkt
 	r.Broker.Says(spoken, token(caller.Jkt))
-	return AddressCaller{Name: name, Bearer: true, Send: func(t *testing.T, method, path string, body any, key string) *httptest.ResponseRecorder {
+	return AddressCaller{Name: name, Send: func(t *testing.T, method, path string, body any) *httptest.ResponseRecorder {
 		t.Helper()
 		request := caller.Presenting(t, method, path, spoken, body)
-		if key != "" {
-			request.Header.Set(contracts.IdempotencyKeyHeader, key)
-		}
 		return r.Serve(request)
 	}}
 }
