@@ -80,8 +80,7 @@ func egressRules(cfg *config.Actors) ([]substrate.Rule, error) {
 		return nil, fmt.Errorf("actor egress: %v get the Google token of an exchange at the workload identity provider, and the configuration names none", inspected)
 	}
 	for _, endpoint := range inspected {
-		add(substrate.Rule{Kind: substrate.RuleHTTPS, Hostnames: []string{endpoint.Host}, Ports: []int32{int32(endpoint.Port)},
-			Headers: []substrate.CredentialHeader{googleToken(cfg.WorkloadIdentityProvider)}})
+		add(substrate.Rule{Kind: substrate.RuleHTTPS, Hostnames: []string{endpoint.Host}, Ports: []int32{int32(endpoint.Port)}})
 	}
 	if conflict != nil {
 		return nil, conflict
