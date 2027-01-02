@@ -34,10 +34,10 @@ const Cause = "signin_list"
 // its record. A row of nats_cuts with both has all of them cut.
 const LabelKind = "signin_list"
 
-// Margin is how much sooner than its real deadline a login by the list ends. The hub can send its last byte up to 3.04
-// seconds after the time that the auth service means: up to one second as the service rounds what is left up to a whole
-// second, up to one as the hub counts from the start of the current second while an answer takes that long, and a little
-// more than one for a reader that is slow. The rest is for a slower answer and the network.
+// Margin is how much sooner than its real deadline a login by the list ends. The hub can end a login up to two seconds
+// after the time that the auth service means: up to one second as the service rounds what is left up to a whole second,
+// and up to one as the hub counts from the start of the current second while an answer takes that long. The rest is for a
+// slower answer and the network. It does not bound how long the hub goes on sending to a slow reader what it had queued.
 const Margin = 5 * time.Second
 
 // Contact is how long a sign-in may rest on the last confirmation of the list, counted from the time of its
@@ -178,6 +178,10 @@ func (s Store) move(ctx context.Context, tx pgx.Tx, reply signinends.Reply) erro
 			}
 		}
 		return s.stop(ctx, tx, first, inDoubt+reply.Why)
+	case signinends.Unknown:
+		if len(reply.Ends) == 0 {
+			return nil
+		}
 	}
 	if err := s.undoubted(ctx, tx); err != nil {
 		return err
