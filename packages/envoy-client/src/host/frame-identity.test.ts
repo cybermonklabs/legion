@@ -220,7 +220,10 @@ describe("a message that an older server sent and the session ended before its u
       delivery: { attempt, mode: "steer" },
     };
     const payload = asLateMessage(JSON.stringify(sent));
-    const names = { event_id: `late-${attempt}`, dedupe_key: `agent.${SESSION}.${ID}:steer` };
+    const names = {
+      event_id: `late-${attempt}-${edited_at}`,
+      dedupe_key: `agent.${SESSION}.${ID}:steer`,
+    };
     return arrives(mail({ ...names, source: "dispatch", source_session: undefined, payload }))
       .identity;
   };
