@@ -695,9 +695,14 @@ export function isMessageRouteRequest(request: Pick<WriteRequest, "method" | "pa
 
 export function agentSettingRequest(
   sessionID: string,
-  input: Body<"/api/v2/agents/{session_id}", "patch">
+  input: Body<"/api/v2/agents/{session_id}/settings", "patch">
 ) {
-  return writeRequest("patch", "/api/v2/agents/{session_id}", { session_id: sessionID }, input);
+  return writeRequest(
+    "patch",
+    "/api/v2/agents/{session_id}/settings",
+    { session_id: sessionID },
+    input
+  );
 }
 
 export function interruptRequest(

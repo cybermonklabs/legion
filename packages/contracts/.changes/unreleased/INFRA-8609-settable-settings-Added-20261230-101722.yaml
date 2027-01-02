@@ -1,6 +1,6 @@
 kind: Added
 body: |-
-  The `settings` frame of the agent stream can carry `settable`, which says that Dispatch itself changes the model and the thinking level, with `PATCH /api/v2/agents/{session_id}`, whose body holds exactly one of `model` and `thinking` with the new value. The Dispatch API description has that route; a body with any other member, with both, or with an empty value is `400 INVALID_BODY`.
+  The `settings` frame of the agent stream can carry `settable`, which says that Dispatch itself changes the model and the thinking level, with `PATCH /api/v2/agents/{session_id}/settings`, whose body holds exactly one of `model` and `thinking` with the new value. The Dispatch API description has that route; a body with any other member, with both, or with an empty value is `400 INVALID_INPUT`.
 time: 2026-12-30T10:17:22Z
 custom:
   Issue: INFRA-8609

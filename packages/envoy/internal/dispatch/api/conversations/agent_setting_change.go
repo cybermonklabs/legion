@@ -75,6 +75,13 @@ func (input agentSettingInput) setting() (setting, value string) {
 	return agentstream.Model, input.Model
 }
 
+type agentSettingChangeResponse struct {
+	Setting string `json:"setting" enum:"model,thinking"`
+	Value   string `json:"value"`
+	Outcome string `json:"outcome" enum:"set,refused"`
+	Reason  string `json:"reason,omitempty"`
+}
+
 const noSettingResponder = "no session is listening for the change"
 
 func (s *Server) changeAgentSetting(w http.ResponseWriter, r *http.Request) {
@@ -104,7 +111,7 @@ func (s *Server) changeAgentSetting(w http.ResponseWriter, r *http.Request) {
 	err := s.Deps.AgentStream.Set(wait, sessionID, setting, value, agentWriter(actor))
 	elapsed := clock.Now().Sub(started)
 
-	answer := agentSettingResponse{Setting: setting, Value: value, Outcome: "set"}
+	answer := agentSettingChangeResponse{Setting: setting, Value: value, Outcome: "set"}
 	outcome, cause := "no_answer", ""
 	var refused *agentstream.Refused
 	switch {

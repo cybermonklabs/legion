@@ -18,7 +18,7 @@ import (
 
 func asTheRuleAdmits(route core.ApiRouteForTest) (header, value string) {
 	switch route.Caller.Kind {
-	case core.CallerBearerForTest, core.CallerLegionDaemonForTest, core.CallerRoleHolderDaemonForTest, core.CallerIssuePlanForTest, core.CallerNamedSessionForTest:
+	case core.CallerBearerForTest, core.CallerLegionDaemonForTest, core.CallerRoleHolderDaemonForTest, core.CallerIssuePlanForTest:
 		return "Authorization", "Bearer agent-token"
 	}
 	return "X-Dispatch-User", "alice"

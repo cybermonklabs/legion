@@ -64,7 +64,7 @@ func waitedRequests(message string) []waitedRequest {
 		}
 	}
 	for value, content := range map[string]string{"refused": vaultWords, "unanswered": `"timeout"`, "unheard": `"no_responder"`, "unsent": `"STREAM_UNAVAILABLE"`} {
-		requests = append(requests, waitedRequest{what: "a change of the model, " + value, method: http.MethodPatch, path: "/api/v2/agents/%s", content: content, body: map[string]any{"model": value}})
+		requests = append(requests, waitedRequest{what: "a change of the model, " + value, method: http.MethodPatch, path: "/api/v2/agents/%s/settings", content: content, body: map[string]any{"model": value}})
 	}
 	return requests
 }
@@ -281,9 +281,6 @@ func TestEachAnswerThatStandsOnTheReadBeforeTheWaitIsLoggedOnce(t *testing.T) {
 			for index, asked := range requests {
 				if !heard {
 					path, _, _ := strings.Cut(fmt.Sprintf(asked.path, "{session_id}"), "?")
-					if asked.body != nil {
-						path += "/settings"
-					}
 					want[asked.method+" "+path] = 1
 				}
 				if shows := strings.Contains(answers[index].Body.String(), vaultWords); shows == heard || (answers[index].Code >= http.StatusInternalServerError) != heard {

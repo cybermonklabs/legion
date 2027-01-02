@@ -15,6 +15,7 @@ import (
 var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itself, []string{
 	// A credential that holds no scope, and a session's own token, are held to what the request names.
 	"GET /api/v2/agents/{session_id}/answers",
+	"PATCH /api/v2/agents/{session_id}",
 })
 
 var _ = apitest.AddRows(postCalls, "postCalls", map[string]postCall{
@@ -54,13 +55,13 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 		{Name: "no session answers", Change: refusalPath("session_id", "cccccccc-cccc-4ccc-accc-cccccccccccc"), Code: apicode.AgentNoAnswer},
 		{Name: "a person-scoped broker token naming another session", Change: refusalAnotherSession, Code: apicode.ActorSessionMismatch},
 	},
-	"PATCH /api/v2/agents/{session_id}": {
-		{Name: "an id that is no uuid", Change: fromAgentSetting(refusalPath("session_id", "not-a-uuid")), Code: apicode.InvalidInput},
-		{Name: "both model and thinking", Change: fromAgentSetting(refusalBody("thinking", "high")), Code: apicode.InvalidInput},
-		{Name: "an empty model", Change: fromAgentSetting(refusalBody("model", "")), Code: apicode.InvalidInput},
-		{Name: "a member that is no setting", Change: fromAgentSetting(refusalBody("effort", "high")), Code: apicode.InvalidInput},
-		{Name: "no session answers", Change: fromAgentSetting(refusalPath("session_id", "cccccccc-cccc-4ccc-accc-cccccccccccc")), Code: apicode.AgentNoAnswer},
-		{Name: "a person-scoped broker token naming another session", Change: fromAgentSetting(refusalAnotherSession), Code: apicode.ActorSessionMismatch},
+	"PATCH /api/v2/agents/{session_id}/settings": {
+		{Name: "an id that is no uuid", Change: refusalPath("session_id", "not-a-uuid"), Code: apicode.InvalidInput},
+		{Name: "both model and thinking", Change: refusalBody("thinking", "high"), Code: apicode.InvalidInput},
+		{Name: "an empty model", Change: refusalBody("model", ""), Code: apicode.InvalidInput},
+		{Name: "a member that is no setting", Change: refusalBody("effort", "high"), Code: apicode.InvalidInput},
+		{Name: "no session answers", Change: refusalPath("session_id", "cccccccc-cccc-4ccc-accc-cccccccccccc"), Code: apicode.AgentNoAnswer},
+		{Name: "a person-scoped broker token naming another session", Change: refusalAnotherSession, Code: apicode.ActorSessionMismatch},
 	},
 	"GET /api/v2/agents": {
 		{Name: "an after outside the order of session_id", Change: refusalAfterInTheOrderOfHeartbeats, Code: apicode.InvalidInput},

@@ -43,9 +43,13 @@ func keyedRestore(route core.ApiRouteForTest) bool {
 		(route.Pattern == "/api/v1/artifacts/{id}/restores" || route.Pattern == "/api/v2/artifacts/{id}/restores")
 }
 
+// asksTheAgentAlone names the routes that send the agent a request and store nothing, so that no commit
+// of theirs can fail. The walk over the computations holds them to that.
+var asksTheAgentAlone = []string{"PATCH /api/v2/agents/{session_id}/settings"}
+
 func keyedWrite(route core.ApiRouteForTest) bool {
 	method, pattern := route.KeyedAddress()
-	return usecases.KeyedMethodForTest(route) && (!core.ApiRouteStoresNothingForTest(&route) ||
+	return usecases.KeyedMethodForTest(route) && !slices.Contains(asksTheAgentAlone, method+" "+pattern) && (!core.ApiRouteStoresNothingForTest(&route) ||
 		method == http.MethodPost && pattern == "/api/v2/projects/{key}/legion-outages")
 }
 

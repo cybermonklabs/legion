@@ -4,7 +4,6 @@ package conversations_test
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -24,11 +23,11 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-const agentPath = "/api/v2" + apitest.AgentTestPath
+const settingsPath = "/api/v2/agents/" + apitest.InterruptTestSession + "/settings"
 
 func pick(t *testing.T, handler http.Handler, setting, value string) *httptest.ResponseRecorder {
 	t.Helper()
-	return apitest.DispatchRequest(t, handler, http.MethodPatch, agentPath, map[string]string{setting: value}, "alice")
+	return apitest.DispatchRequest(t, handler, http.MethodPatch, settingsPath, map[string]string{setting: value}, "alice")
 }
 
 func expectSettingRefusal(t *testing.T, response *httptest.ResponseRecorder, status int, code, words string) {
@@ -47,13 +46,13 @@ func TestAChangeOfASettingGoesToTheAgentInTheCallersName(t *testing.T) {
 	token := apitest.MintPersonalToken(t, handler, "alice", apitest.ActingTokenName, nil).Token
 
 	model := pick(t, handler, "model", "opus")
-	if got := apitest.DecodeBody[conversations.AgentSettingResponseForTest](t, model); model.Code != http.StatusOK || got != (conversations.AgentSettingResponseForTest{Setting: "model", Value: "opus", Outcome: "set"}) {
+	if got := apitest.DecodeBody[conversations.AgentSettingChangeResponseForTest](t, model); model.Code != http.StatusOK || got != (conversations.AgentSettingChangeResponseForTest{Setting: "model", Value: "opus", Outcome: "set"}) {
 		t.Errorf("the change of the model answered %d %s", model.Code, model.Body)
 	}
 	if recipients := apitest.DecodeBody[core.WriteRecipientFieldsForTest](t, model).Recipients; recipients == nil || recipients.Known {
 		t.Errorf("the change named the recipients %+v, want an unknown audience", recipients)
 	}
-	thinking := apitest.AgentRequest(t, handler, http.MethodPatch, agentPath+"?session="+apitest.ActingSession,
+	thinking := apitest.AgentRequest(t, handler, http.MethodPatch, settingsPath+"?session="+apitest.ActingSession,
 		map[string]string{"thinking": "high"}, token)
 	if thinking.Code != http.StatusOK {
 		t.Errorf("the change of the thinking level answered %d %s", thinking.Code, thinking.Body)
@@ -73,8 +72,8 @@ func TestAChangeThatTheAgentRefusesSaysWhy(t *testing.T) {
 	stream.SetAnswer(apitest.InterruptTestSession, fmt.Errorf("over the relay: %w", &agentstream.Refused{Reason: "Unknown model"}))
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: stream})
 	response := pick(t, handler, "model", "gpt-9")
-	want := conversations.AgentSettingResponseForTest{Setting: "model", Value: "gpt-9", Outcome: "refused", Reason: "Unknown model"}
-	if got := apitest.DecodeBody[conversations.AgentSettingResponseForTest](t, response); response.Code != http.StatusOK || got != want {
+	want := conversations.AgentSettingChangeResponseForTest{Setting: "model", Value: "gpt-9", Outcome: "refused", Reason: "Unknown model"}
+	if got := apitest.DecodeBody[conversations.AgentSettingChangeResponseForTest](t, response); response.Code != http.StatusOK || got != want {
 		t.Errorf("the change answered %d %s, want %+v", response.Code, response.Body, want)
 	}
 }
@@ -133,36 +132,27 @@ func TestAChangeThatNamesNotExactlyOneSettingReachesNoAgent(t *testing.T) {
 	stream := agentstream.NewMemory()
 	stream.SetAnswer(apitest.InterruptTestSession, nil)
 	handler, _, _ := testserver.NewTestServer(t, testserver.TestServerOptions{AgentStream: stream})
-	namesNone := "a request names one of held_messages, model, thinking"
 	for _, row := range []struct {
-		body  any
-		code  string
+		body  map[string]any
 		words string
 	}{
-		{map[string]any{}, "INVALID_BODY", namesNone},
-		{map[string]any{"model": "opus", "thinking": "high"}, "INVALID_INPUT", "names both model and thinking"},
-		{map[string]any{"model": ""}, "INVALID_INPUT", "new value of model is empty"},
-		{map[string]any{"thinking": nil}, "INVALID_BODY", namesNone},
-		{json.RawMessage(`{"thinking":"high","thinking":null}`), "INVALID_BODY", "names thinking twice"},
-		{json.RawMessage(`{"model":"opus","model":null}`), "INVALID_BODY", "names model twice"},
-		{map[string]any{"effort": "high"}, "INVALID_BODY", namesNone},
-		{map[string]any{"model": "opus", "stop_turn": true}, "INVALID_INPUT", `names "stop_turn"`},
-		{map[string]any{"stop_turn": "turn-1"}, "INVALID_BODY", namesNone},
-		{map[string]any{"take_back_turn": "turn-1"}, "INVALID_BODY", namesNone},
-		{map[string]any{"setting": "model", "value": "opus"}, "INVALID_BODY", namesNone},
+		{map[string]any{}, "names no setting"},
+		{map[string]any{"model": "opus", "thinking": "high"}, "names both model and thinking"},
+		{map[string]any{"model": ""}, "new value of model is empty"},
+		{map[string]any{"thinking": nil}, "new value of thinking is empty or null"},
+		{map[string]any{"effort": "high"}, `names "effort"`},
+		{map[string]any{"model": "opus", "stop_turn": true}, `names "stop_turn"`},
+		{map[string]any{"held_messages": map[string]any{"count": 0}}, `names "held_messages"`},
 	} {
-		expectSettingRefusal(t, apitest.DispatchRequest(t, handler, http.MethodPatch, agentPath, row.body, "alice"), http.StatusBadRequest, row.code, row.words)
+		expectSettingRefusal(t, apitest.DispatchRequest(t, handler, http.MethodPatch, settingsPath, row.body, "alice"), http.StatusBadRequest, "INVALID_INPUT", row.words)
 	}
 	for _, member := range []string{"model", "thinking"} {
-		response := apitest.DispatchRequest(t, handler, http.MethodPatch, agentPath, map[string]any{member: 1}, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodPatch, settingsPath, map[string]any{member: 1}, "alice")
 		expectSettingRefusal(t, response, http.StatusBadRequest, "INVALID_JSON", member+" takes a string, not a number")
 	}
 	for _, id := range []string{"%3E", "a.b", "not-a-uuid"} {
-		response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/agents/"+id, map[string]string{"model": "opus"}, "alice")
+		response := apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/agents/"+id+"/settings", map[string]string{"model": "opus"}, "alice")
 		expectSettingRefusal(t, response, http.StatusBadRequest, "INVALID_INPUT", "session uuid")
-	}
-	if old := apitest.DispatchRequest(t, handler, http.MethodPost, agentPath+"/settings", map[string]string{"setting": "model", "value": "opus"}, "alice"); old.Code < 400 || old.Code >= 500 {
-		t.Errorf("the POST of the settings that the PATCH replaced answers %d %s, want a refusal", old.Code, old.Body)
 	}
 	if got := stream.Sets(apitest.InterruptTestSession); len(got) != 0 {
 		t.Errorf("the agent was asked for %+v", got)
@@ -194,7 +184,7 @@ func TestTheChangeOfAnAgentHasTheSightOfItsStop(t *testing.T) {
 	t.Parallel()
 	_, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{})
 	sights := map[string]core.SightClassForTest{}
-	for _, route := range core.RoutesAndEntries(api.ServerRoutesForTest(served)) {
+	for _, route := range api.ServerRoutesForTest(served) {
 		sights[route.Method+" "+route.Pattern] = route.Sight
 	}
 	stop, stopMounted := sights["POST /api/v2/agents/{session_id}/interrupts"]

@@ -14,8 +14,6 @@ const OtherInterruptTestSession = "d903e748-7771-45f7-a83f-ed0246c7832a"
 
 const InterruptTestPath = "/agents/" + InterruptTestSession + "/interrupts"
 
-const AgentTestPath = "/agents/" + InterruptTestSession
-
 func WithdrawalListenerURL(t *testing.T) string {
 	t.Helper()
 	return NewQueueingListener(t, map[string]FakeSession{

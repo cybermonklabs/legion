@@ -1,10 +1,6 @@
 {
+  "additionalProperties": false,
   "oneOf": [
-    {
-      "required": [
-        "held_messages"
-      ]
-    },
     {
       "required": [
         "model"
@@ -17,16 +13,12 @@
     }
   ],
   "properties": {
-    "actor": {
-      "$ref": "#/components/schemas/Actor"
-    },
-    "held_messages": {
-      "$ref": "#/components/schemas/HeldMessages"
-    },
     "model": {
+      "minLength": 1,
       "type": "string"
     },
     "thinking": {
+      "minLength": 1,
       "type": "string"
     }
   },

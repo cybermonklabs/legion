@@ -538,10 +538,10 @@ func TestAWriteToAPrivateProjectsAgentAnswersAnOutsiderAsForOneNobodyKnows(t *te
 		}
 	}
 
-	t.Run("PATCH /api/v2/agents/{session_id}", func(t *testing.T) {
+	t.Run("PATCH /api/v2/agents/{session_id}/settings", func(t *testing.T) {
 		set := func(agent, login string) *httptest.ResponseRecorder {
 			t.Helper()
-			return f.patch(t, "/api/v2/agents/"+agent, login, uuid.NewString(), map[string]any{"model": "opus"})
+			return f.patch(t, "/api/v2/agents/"+agent+"/settings", login, uuid.NewString(), map[string]any{"model": "opus"})
 		}
 		private := set(privateAgent, apitest.SightOutsider)
 		requireAnswersAsUnknown(t, "a setting", private, set(unknownAgent, apitest.SightOutsider))
@@ -633,7 +633,7 @@ func TestARepeatToAnAgentThatTurnedPrivateHoldsBackWhatTheAgentSaid(t *testing.T
 	requests := []request{
 		{"a stop on v1", http.MethodPost, publicAgent, "/api/v1/agents/%s/interrupts", stop, http.StatusOK},
 		{"a stop on v2", http.MethodPost, publicAgent, "/api/v2/agents/%s/interrupts", stop, http.StatusOK},
-		{"a setting", http.MethodPatch, publicAgent, "/api/v2/agents/%s", setting, http.StatusOK},
+		{"a setting", http.MethodPatch, publicAgent, "/api/v2/agents/%s/settings", setting, http.StatusOK},
 		{"a stop without a turn", http.MethodPost, publicAgent, "/api/v2/agents/%s/interrupts", map[string]any{"turn_id": ""}, http.StatusBadRequest},
 	}
 	first := map[string]string{}

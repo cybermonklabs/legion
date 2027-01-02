@@ -1,5 +1,8 @@
 import type { CommentWithTrees, DisplayTree } from "@legion/contracts";
-import type { AgentSettingResponse, DirectPostInput } from "@legion/contracts/dispatch-api-v2";
+import type {
+  AgentSettingChangeResponse,
+  DirectPostInput,
+} from "@legion/contracts/dispatch-api-v2";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentCommentRow } from "../../api/read-shapes";
 
@@ -18,7 +21,7 @@ export interface SwitchRequest {
   readonly settable?: true;
 }
 
-export type SwitchAnswer = CommentWithTrees | AgentSettingResponse;
+export type SwitchAnswer = CommentWithTrees | AgentSettingChangeResponse;
 
 export function switchMessageInput(request: SwitchRequest): DirectPostInput {
   return {

@@ -109,12 +109,8 @@ interface RouteDeclaration extends Record<Declaration, boolean> {
   path: string;
 }
 
-function callersOf(auth: string): string[] {
-  return auth.split(" or ");
-}
-
 function checkCaller(route: Record<string, unknown>, scopes: unknown): void {
-  if (!callersOf(String(route.auth)).every((caller) => Object.hasOwn(CALLERS, caller))) {
+  if (!Object.hasOwn(CALLERS, route.auth as string)) {
     throw new Error(`route ${route.method} ${route.path} has unknown auth ${route.auth}`);
   }
   if (!Array.isArray(scopes)) {
@@ -251,8 +247,7 @@ function callerSections(pastTime: string, introspection: string): string[] {
 
 function routeLines(route: Route): string[] {
   const lines = [`### ${route.method} ${route.path}`, "", inline(route.description), ""];
-  const callers = callersOf(route.auth).map((caller) => CALLERS[caller]?.label);
-  lines.push(`- **Who may call:** ${callers.join(", or ")}`);
+  lines.push(`- **Who may call:** ${CALLERS[route.auth]?.label}`);
   if (route.scopes !== undefined && route.scopes.length > 0) {
     lines.push(`- **Needs the scope:** ${codeList(route.scopes)}`);
   }

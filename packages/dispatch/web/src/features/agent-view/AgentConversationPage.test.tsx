@@ -44,7 +44,7 @@ import {
   DISPATCH_TIMING_HEADER,
   DISPATCH_TIMING_ID_HEADER,
 } from "@legion/contracts/dispatch-api-limits";
-import type { AgentSettingResponse } from "@legion/contracts/dispatch-api-v2";
+import type { AgentSettingChangeResponse } from "@legion/contracts/dispatch-api-v2";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   act,
@@ -7699,12 +7699,12 @@ function changeOf(input: SettingChange) {
 }
 
 async function renderAnAgentOverAcp(
-  answer: (input: SettingChange) => Promise<AgentSettingResponse>
+  answer: (input: SettingChange) => Promise<AgentSettingChangeResponse>
 ) {
   const messages = spyOnSwitchSends();
   const changes = answerRoute<
-    (session: string, input: SettingChange) => Promise<AgentSettingResponse>
-  >("PATCH", "/api/v2/agents/*").mockImplementation((_session, input) => answer(input));
+    (session: string, input: SettingChange) => Promise<AgentSettingChangeResponse>
+  >("PATCH", "/api/v2/agents/*/settings").mockImplementation((_session, input) => answer(input));
   spies.push(changes);
   const view = await renderWithPickers([settingsFrame(1, { settable: true })]);
   return { changes, messages, view };

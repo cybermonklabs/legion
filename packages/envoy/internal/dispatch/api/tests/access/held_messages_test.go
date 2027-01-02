@@ -11,7 +11,6 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"slices"
-	"strings"
 	"testing"
 
 	"github.com/jackc/pgerrcode"
@@ -269,25 +268,24 @@ func TestAHeldReportOfAnUnknownValueIsRefused(t *testing.T) {
 	rig.report(t, "the report", rig.reporter, 2, model.HeldRecordUnsaved)
 	held, _ := rig.stored(t)
 	for _, refused := range []struct {
-		name, code string
-		body       map[string]any
+		name string
+		body map[string]any
 	}{
-		{"no change", "INVALID_BODY", map[string]any{}},
-		{"a null change", "INVALID_BODY", map[string]any{"held_messages": nil}},
-		{"held_messages beside a setting", "INVALID_BODY", map[string]any{"held_messages": map[string]any{"count": 0}, "model": "opus"}},
-		{"a member the route does not take", "INVALID_INPUT", map[string]any{"held_messages": map[string]any{"count": 0}, "zz_unknown": 1}},
-		{"a member held_messages does not take", "INVALID_INPUT", map[string]any{"held_messages": map[string]any{"count": 0, "since": 1}}},
-		{"an unknown reason", "INVALID_INPUT", map[string]any{"held_messages": map[string]any{"count": 1, "reason": "full_disk"}}},
-		{"a count without a reason", "INVALID_INPUT", map[string]any{"held_messages": map[string]any{"count": 1}}},
-		{"a reason without a count", "INVALID_INPUT", map[string]any{"held_messages": map[string]any{"reason": model.HeldRecordUnsaved}}},
-		{"a null count", "INVALID_INPUT", map[string]any{"held_messages": map[string]any{"count": nil}}},
-		{"a reason for nothing held", "INVALID_INPUT", map[string]any{"held_messages": map[string]any{"count": 0, "reason": model.HeldRecordUnsaved}}},
-		{"a negative count", "INVALID_INPUT", map[string]any{"held_messages": map[string]any{"count": -1, "reason": model.HeldRecordUnsaved}}},
-		{"a count too large for the column", "INVALID_INPUT", map[string]any{"held_messages": map[string]any{"count": int64(1) << 31, "reason": model.HeldRecordUnsaved}}},
+		{"no change", map[string]any{}},
+		{"a null change", map[string]any{"held_messages": nil}},
+		{"a member the route does not take", map[string]any{"held_messages": map[string]any{"count": 0}, "zz_unknown": 1}},
+		{"a member held_messages does not take", map[string]any{"held_messages": map[string]any{"count": 0, "since": 1}}},
+		{"an unknown reason", map[string]any{"held_messages": map[string]any{"count": 1, "reason": "full_disk"}}},
+		{"a count without a reason", map[string]any{"held_messages": map[string]any{"count": 1}}},
+		{"a reason without a count", map[string]any{"held_messages": map[string]any{"reason": model.HeldRecordUnsaved}}},
+		{"a null count", map[string]any{"held_messages": map[string]any{"count": nil}}},
+		{"a reason for nothing held", map[string]any{"held_messages": map[string]any{"count": 0, "reason": model.HeldRecordUnsaved}}},
+		{"a negative count", map[string]any{"held_messages": map[string]any{"count": -1, "reason": model.HeldRecordUnsaved}}},
+		{"a count too large for the column", map[string]any{"held_messages": map[string]any{"count": int64(1) << 31, "reason": model.HeldRecordUnsaved}}},
 	} {
 		response := rig.reporter(http.MethodPatch, heldPath, refused.body)
-		if code := apitest.DecodeBody[apitest.RefusedWrite](t, response).Code; response.Code != http.StatusBadRequest || code != refused.code {
-			t.Errorf("%s: the report answered %d %s, want 400 %s", refused.name, response.Code, response.Body.String(), refused.code)
+		if code := apitest.DecodeBody[apitest.RefusedWrite](t, response).Code; response.Code != http.StatusBadRequest || code != "INVALID_INPUT" {
+			t.Errorf("%s: the report answered %d %s, want 400 INVALID_INPUT", refused.name, response.Code, response.Body.String())
 		}
 		if after, _ := rig.stored(t); after != held {
 			t.Errorf("%s: the refused report left the session holding %s, want %s", refused.name, after, held)
@@ -295,18 +293,14 @@ func TestAHeldReportOfAnUnknownValueIsRefused(t *testing.T) {
 	}
 }
 
-func TestAHeldReportThatNamesAMemberTwiceIsRefused(t *testing.T) {
+func TestAHeldReportThatNamesAMemberTwiceTakesTheLastValue(t *testing.T) {
 	t.Parallel()
 	rig := newHeldRig(t)
 	rig.report(t, "the report", rig.reporter, 2, model.HeldRecordUnsaved)
-	held, _ := rig.stored(t)
 	twice := json.RawMessage(`{"held_messages": {"count": 2, "reason": "` + model.HeldRecordUnsaved + `"}, "held_messages": {"count": 0}}`)
-	response := rig.reporter(http.MethodPatch, heldPath, twice)
-	if refusal := apitest.DecodeBody[apitest.RefusedWrite](t, response); response.Code != http.StatusBadRequest || refusal.Code != "INVALID_BODY" || !strings.Contains(refusal.Error, "names held_messages twice") {
-		t.Errorf("a body that names held_messages twice answered %d %s, want 400 INVALID_BODY naming the member twice", response.Code, response.Body.String())
-	}
-	if left, _ := rig.stored(t); left != held {
-		t.Errorf("the session holds %s after a refused body, want %s", left, held)
+	apitest.RequireTaken(t, "the clear named after a report", rig.reporter(http.MethodPatch, heldPath, twice), http.StatusOK)
+	if left, _ := rig.stored(t); left != "nothing" {
+		t.Errorf("the session holds %s after a body whose last held_messages clears it, want nothing", left)
 	}
 }
 
