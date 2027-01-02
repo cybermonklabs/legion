@@ -21,6 +21,7 @@ package="github.com/sjawhar/envoy/internal/dispatch/${BASH_REMATCH[2]}"
 
 python3 - "$table" "$report" "$package" "$@" <<'PY'
 import json
+import os
 import re
 import sys
 import xml.etree.ElementTree as ET
@@ -41,7 +42,24 @@ def names(flag, pattern):
     return set(values)
 
 
+def read_report(report):
+    try:
+        root = ET.parse(report).getroot()
+    except (OSError, ET.ParseError) as error:
+        unknown(f"cannot read test.xml {report}: {error}")
+    if root.tag != "testsuites":
+        unknown(f"{report} is not a testsuites report")
+    return root
+
+
 table, report, package, *args = sys.argv[1:]
+if os.environ.get("GO_TEST_DISJOINT_SELECTION") == "1":
+    if next(read_report(report).iter("testcase"), None) is not None:
+        unknown(f"the disjoint selection has a test case in {report}")
+    print("api-no-database-skips: the target's selection and the caller's filter have no tests in common")
+    print("database_skips=0")
+    sys.exit(0)
+
 run = skip = None
 it = iter(args)
 for arg in it:
@@ -81,12 +99,7 @@ for line in match.group(1).splitlines():
         allowed.add(row[1])
 expected = (allowed & selected) - excluded
 
-try:
-    root = ET.parse(report).getroot()
-except (OSError, ET.ParseError) as error:
-    unknown(f"cannot read test.xml {report}: {error}")
-if root.tag != "testsuites":
-    unknown(f"{report} is not a testsuites report")
+root = read_report(report)
 held = set()
 skipped = set()
 failed = set()

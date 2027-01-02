@@ -35,7 +35,8 @@
 # Exclusions from the target, the caller and --test_filter apply together.
 # A nonempty inclusion must match a top-level name declared by the binary across all shards.
 # When all such names are outside the target's selection, the wrapper can write an empty
-# case record and check its cap. With --check it runs the binary and the check as usual.
+# case record and check its cap. With --check it runs the binary and passes the proof of
+# disjoint selection to the check. Checks that require specific cases still reject their absence.
 #
 # deadline.sh's TERM reaches this script and tee as well as the inner, which ignores it (rules_go's
 # test main does when TEST_TIMEOUT is set) and writes its own failure, or Go's goroutine dump at
@@ -553,7 +554,7 @@ check_case_records
 # Required-case checks use this to decide whether XML contains passing cases.
 export GO_TEST_WRAP_TESTV=1
 check_status=0
-"$check" "$log" "$@" || check_status=$?
+GO_TEST_DISJOINT_SELECTION="$disjoint" "$check" "$log" "$@" || check_status=$?
 if [ "$check_status" -ne 0 ]; then
   echo "wrapper.sh: the inner passed, and its check $check failed (status $check_status) over $log" >&2
   exit "$check_status"

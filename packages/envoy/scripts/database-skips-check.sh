@@ -63,6 +63,18 @@ export PATH="$pinned_jq:$PATH"
 events=$(mktemp)
 trap 'rm -f "$events" "$events.selected"' EXIT
 "$test2json" -p "$import" <"$log" >"$events"
+if [[ ${GO_TEST_DISJOINT_SELECTION:-} == 1 ]]; then
+  if ! jq -es --arg pkg "$import" '
+    any(.[]; .Package == $pkg and .Action == "pass" and .Test == null)
+    and all(.[]; .Test == null and .Action != "fail")
+  ' "$events" >/dev/null; then
+    say "the disjoint selection requires a passing package with no case events"
+    exit 1
+  fi
+  say "the target's selection and the caller's filter have no tests in common"
+  echo 'database_skips=0'
+  exit 0
+fi
 if [[ -n ${LEGION_GO_SHARD_FILTER:-} ]]; then
   jq -r --arg package "$import" 'select(.Package == $package and .Action == "run" and .Test != null) | .Test | split("/")[0]' "$events" >"$events.selected"
   selection=(--selected "$events.selected")
