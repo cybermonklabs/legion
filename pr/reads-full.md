@@ -21,7 +21,7 @@ The contract is three new addresses under `/api/internal` and one new refusal co
 
 | Address | What it takes over | Who will call it |
 | --- | --- | --- |
-| `GET /projects/{key}/work` | `GET /api/v2/projects/{key}/rank-order`, and `POST /api/v2/projects/{key}/delivery-rank` where there is no order | the daemon, `legion rank-readers` |
+| `GET /projects/{key}/work` | `GET /api/v2/projects/{key}/rank-order`, and `POST /api/v2/projects/{key}/delivery-rank` where there is no order | the daemon |
 | `GET /projects/{key}/held-tasks` | `GET /api/v2/projects/{key}/outside-task-grants` | the daemon |
 | `GET /projects/{key}/admission-block` | `GET /api/v2/legion/admission-blocks` | `legion rank-readers` |
 
