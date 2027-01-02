@@ -1,0 +1,12 @@
+kind: Changed
+body: |-
+  A check that holds results recorded by hand can take `ci_check`. The document write is stored,
+  settlement keeps the `ci_check`, and the check reads as CI from the version whose words carry it,
+  also in a read at a past cut (`as_of`) after that version.
+  The results recorded before stay listed with their `check_version` and `check_sha256`, and do not
+  stand for the new words. A write or settlement still refuses `ci_check` on a check that holds a
+  result recorded by hand against the same words. Before, Dispatch refused `ci_check` on any check
+  that held a recorded result, so such a check needed a new block id.
+time: 2027-01-02T06:17:33Z
+custom:
+  Issue: INFRA-10581

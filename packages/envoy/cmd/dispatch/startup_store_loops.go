@@ -47,6 +47,12 @@ var filePiecesPauseLines = textversions.PauseLines{
 	ReadError: "dispatch: the fill of the long files' pieces could not read database load",
 }
 
+var fileTextPauseLines = textversions.PauseLines{
+	Paused:    "dispatch: the file text extractor's backlog lane paused: database load reached the bound",
+	Continues: "dispatch: the file text extractor's backlog lane continues: database load fell below the bound",
+	ReadError: "dispatch: the file text extractor's backlog lane could not read database load",
+}
+
 func (startup *startupState) fillPause(database store.Queryer, lines textversions.PauseLines) func(context.Context) error {
 	return textversions.NewPause(textversions.NewLoadSignal(database), startup.boot.TextFillPauseBackends, clock.Real(), slog.Default(), lines)
 }
@@ -95,7 +101,7 @@ func (startup *startupState) startStoreLoops() {
 	runner.startJob(jobSearchItemsWorker, func() { search.RunSearchItemsWorker(ctx, database, wakes.searchItemsQueue) })
 	runner.startJob(jobFileTextExtractor, func() {
 		// kept for one release: file-search-roll-repair
-		documents.RunFileTextExtractor(ctx, database, startup.fileStore, buildCommit, wakes.fileText)
+		documents.RunFileTextExtractor(ctx, database, startup.fileStore, buildCommit, startup.fillPause(database.Pool, fileTextPauseLines), wakes.fileText)
 	})
 	runner.startJob(jobFilePieces, func() {
 		documents.RunFilePieces(ctx, database, startup.fillPause(database.Pool, filePiecesPauseLines), wakes.filePieces)

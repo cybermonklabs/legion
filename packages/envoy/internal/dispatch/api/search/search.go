@@ -249,6 +249,7 @@ func (s *Server) searchAnswer(r *http.Request, origin searchorigin.Origin, param
 		return displaymodel.SearchResponse{}, s.searchRefusal(ctx, span, err)
 	}
 	response.Query.Operators = engine.Operators()
+	response.FileBytesSearched = searchkit.Of(s.Server).FileBytesSearched(parameters)
 	trace := searchkit.SearchTraceOf(ctx)
 	if trace != nil && trace.Shape == searchkit.SearchShapeIssueKey {
 		response.Query.Operators = []string{}

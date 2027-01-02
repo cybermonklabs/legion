@@ -1,7 +1,7 @@
 diff --git a/tests/models/role-service/role_service.qnt b/tests/models/role-service/role_service.qnt
 --- a/tests/models/role-service/role_service.qnt
 +++ b/tests/models/role-service/role_service.qnt
-@@ -113,7 +113,7 @@
+@@ -93,7 +93,7 @@
    /// only while its copy is stored at its number. Else it leaves the copy: GONE.
    pure def taken(x: Message, a: Act): str =
      val says = endFor(x, a.number)

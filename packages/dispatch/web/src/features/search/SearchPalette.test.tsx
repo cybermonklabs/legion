@@ -1860,6 +1860,40 @@ test("a broadened answer marks no form in use and says no item met them", async 
   }
 });
 
+test("a search that reads the first part of each file says so under an empty result and at a hit in a longer file", async () => {
+  const user = userOnFakeClock();
+  const [first, ...rest] = results;
+  if (first === undefined) throw new Error("the fixture holds no result");
+  const search = spyOn(api, "search").mockResolvedValue({
+    ...searchAnswer([]),
+    file_bytes_searched: 65536,
+  });
+  const view = renderPalette();
+  const atHit = "Only the first 64 KiB of this file is searched.";
+
+  try {
+    await typeAndWait(user, "brass astrolabe", 150);
+    const line = await screen.findByTestId("search-files-in-part");
+    expect(line.textContent).toBe(
+      "Only the first 64 KiB of an uploaded file is searched, so words further back are not found."
+    );
+    search.mockResolvedValue({
+      ...searchAnswer([{ ...first, file_bytes_searched: 65536 }, ...rest]),
+      file_bytes_searched: 65536,
+    });
+    await searchFor(user, "brass quillfeather");
+    await waitFor(() => expect(screen.getAllByText(atHit)).toHaveLength(1));
+    search.mockResolvedValue(searchAnswer(results));
+    await searchFor(user, "brass sextant");
+    await waitFor(() => expect(screen.queryByTestId("search-files-in-part")).toBeNull());
+    expect(screen.queryByText(atHit)).toBeNull();
+  } finally {
+    search.mockRestore();
+    view.unmount();
+    view.queryClient.clear();
+  }
+});
+
 test("an answer whose keyword half left words out says how many, and one that used every word says nothing", async () => {
   const user = userOnFakeClock();
   const search = spyOn(api, "search").mockResolvedValue({
