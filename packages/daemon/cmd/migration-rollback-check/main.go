@@ -35,7 +35,7 @@ func main() {
 		flag.PrintDefaults()
 	}
 	flag.Parse()
-	if (*apply == "") != (*columns == "") && flag.NArg() == 0 && !*replay && !*static && !*records && !*release {
+	if (*apply != "" || *columns != "") && flag.NArg() == 0 && !*replay && !*static && !*records && !*release {
 		if *apply != "" {
 			exitOnError(applyReplayMigrations(context.Background(), os.Stdout, *apply))
 		} else {
