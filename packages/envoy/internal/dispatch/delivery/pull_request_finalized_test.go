@@ -189,7 +189,7 @@ func TestAForecastNamesTheBlockersThatTheWrittenMergesDeliver(t *testing.T) {
 	if want := []string{"MERGE-302", "MERGE-303", "MERGE-304"}; err != nil || !slices.Equal(written, want) {
 		t.Fatalf("the written merges deliver the blockers %v, want %v: %v", written, want, err)
 	}
-	if _, err := tx.Exec(ctx, `update pull_request_heads set state = 'open', head_sha = 'before-' || number, merge_commit_sha = null
+	if _, err := tx.Exec(ctx, `update pull_request_heads set state = 'open', head_sha = 'before-' || number, merge_commit_sha = ''
 		where number in ($1, 302)`, storetest.MergeSourcesChain); err != nil {
 		t.Fatal(err)
 	}
