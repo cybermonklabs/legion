@@ -248,8 +248,11 @@
 //     later share of the index. validator.used holds a version byte, 1, then the 8-byte IDs of the
 //     pages loaded since the last Save, oldest first, at most validatorUsedPages: a listener writes
 //     it, by compare-and-set, at most once every 8 seconds while its Loads find answers, each write
-//     ending within validatorUsedEvery, 10 seconds, of the first Load it names since the last
-//     write, and once more at a graceful stop; a Save puts those pages first in the index and then
+//     sent only before validatorUsedEvery, 10 seconds, after the first Load it names since the last
+//     write (a write already sent may be stored later), and once more before its sweep lets another
+//     process take the hook's lease: at the end of each pass, before it marks the lease idle, and
+//     at a stop, before it releases the lease; a write where no Load found an answer since the last
+//     write that succeeded writes nothing. A Save puts those pages first in the index and then
 //     deletes it by compare-and-set, so a page read before a restart keeps its place. The listener
 //     writes validator.<page> by compare-and-set over the revision it last read, so an answer saved
 //     from an older read never replaces a newer one, and only once that write won writes
@@ -269,8 +272,8 @@
 //     the keys of the pages it evicts: for pages of one key, 1 read a page, and 1 more for each URL
 //     a redirect names, and 4 reads and 2 writes for each page it saves, a refresh 3 reads and 2
 //     writes, and at most 1 read and 1 write of validator.used per 8 seconds of Loads that find
-//     answers, and 1 of each at a graceful stop. Dispatch and the operator's command neither read
-//     nor write them.
+//     answers, 1 of each at the end of each pass, and 1 of each at a stop after a pass whose last
+//     write failed. Dispatch and the operator's command neither read nor write them.
 //   - counted.<batch>: a report of the sweep's GitHub calls Dispatch claimed, then counted, on its
 //     GitHub rate counter (bus.DispatchRedeliveryRequest.Batch). Before it counts the report, an
 //     attempt of Dispatch's creates the key holding "claimed <token> <ms>", its own token and the

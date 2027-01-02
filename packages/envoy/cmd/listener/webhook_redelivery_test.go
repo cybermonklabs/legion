@@ -744,6 +744,59 @@ func TestANewListenerSendsTheListingValidatorAnEarlierOneKept(t *testing.T) {
 	}
 }
 
+// The listener's sweep writes the pages it read since its listing validator's last Save to the
+// bucket's validator.used before it lets another process take the hook's lease (holdLease,
+// redeliver.Sweeper.BeforeLeaseYield), so that the sweeper that takes the lease next places them
+// first (redeliver's TestThePagesUsedAreWrittenBeforeTheLeasePasses). Here a listener's sweeper,
+// set up as the listener sets it up, reads the listing's first page twice, in full and then
+// answered 304, a read that loads the kept answer and so notes the page; validator.used must hold
+// nothing yet. The sweeper's BeforeLeaseYield must be set, and running it must leave validator.used
+// holding a key. Fails with the control whose listener sets no BeforeLeaseYield
+// (controls/round9/listener-no-write-before-yield.patch): the sweeper has none.
+func TestTheListenersSweepWritesThePagesItReadBeforeItYieldsTheLease(t *testing.T) {
+	t.Parallel()
+	github := newConditionalGitHub(t)
+	_, url := testnats.Start(t)
+	conn := testnats.Connect(t, url)
+	t.Cleanup(conn.Close)
+	js, err := conn.JetStream(testnats.MaxWait(t))
+	if err != nil {
+		t.Fatalf("JetStream: %v", err)
+	}
+	state, err := redeliver.OpenState(t.Context(), conn, js, 1)
+	if err != nil {
+		t.Fatalf("open the redelivery bucket as the listener's sweep does: %v", err)
+	}
+	settings, err := webhookRedeliverySetting(redeliveryEnv(redeliveryOn(t, map[string]string{webhookRedeliveryAPIBaseEnv: github.server.URL})))
+	if err != nil || settings == nil {
+		t.Fatalf("read the sweep's settings: %+v, %v", settings, err)
+	}
+	logger, _ := sweepLogger()
+	sweeper := newWebhookRedeliverySweeper(settings, &bus.Client{}, 1, logger)
+	settings.holdLease(sweeper, func(context.Context) (bus.KeyValue, error) { return state, nil }, "listener-a")
+	for range 2 {
+		if _, err := sweeper.GitHub.DeliveryPage(t.Context(), ""); err != nil {
+			t.Fatalf("the sweeper's listing: %v", err)
+		}
+	}
+	if _, full, notModified := github.answered(); full != 1 || notModified != 1 {
+		t.Fatalf("UNKNOWN: GitHub answered %d listings in full and %d with 304, want 1 and 1: the second read must load the kept answer, which notes the page",
+			full, notModified)
+	}
+	used := strings.TrimPrefix(settings.hook+".validator.used", ".")
+	if _, err := state.Legacy().Get(used); err == nil {
+		t.Fatalf("UNKNOWN: before the yield %s already holds a key, want none: the check cannot tell the yield's write from the timed one", used)
+	}
+	if sweeper.Holder != "listener-a" || sweeper.BeforeLeaseYield == nil {
+		t.Fatalf("the listener's sweeper holds as %q with BeforeLeaseYield set: %t, want listener-a and set: a sweeper that takes the lease next may save before the pages this one read are written",
+			sweeper.Holder, sweeper.BeforeLeaseYield != nil)
+	}
+	sweeper.BeforeLeaseYield(t.Context())
+	if entry, err := state.Legacy().Get(used); err != nil || len(entry.Value()) <= 1 {
+		t.Errorf("after BeforeLeaseYield %s reads %v, want a key naming the page read", used, err)
+	}
+}
+
 // listingGitHub answers the App webhook's listing as GitHub answers conditional reads of a listing
 // that does not change: each page in full, a 200 with the page's own ETag, and a 304 to a request
 // whose If-None-Match names that ETag. Each page but the last links to the next by its cursor. It

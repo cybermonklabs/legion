@@ -255,6 +255,15 @@ type Sweeper struct {
 	MaxDecisions    int
 	MaxListingPages int
 
+	// BeforeLeaseYield, when set, runs before the sweeper lets another process take the hook's
+	// lease: in Run at the end of each pass, before it marks the lease idle (pauseHolding), and at
+	// a stop, before it releases the lease (stopHolding); in RunUntilComplete before it releases the
+	// lease. It runs with a context the stop does not cancel. The listener writes there the pages its
+	// listing validator loaded (FlushListingValidator), so that no sweeper that takes the lease, and
+	// with it the hook's sweeps and their Saves, saves a page between this sweeper's last read and
+	// that write.
+	BeforeLeaseYield func(context.Context)
+
 	state             bucket
 	unprocessable     int
 	unprocessableAt   time.Time
@@ -286,6 +295,8 @@ var jittered = func(interval time.Duration) time.Duration {
 // Run requests failed webhook redeliveries at startup and then waits between passes.
 // A configured holder marks its lease idle between passes so an operator can take over.
 // A capped pass leaves time for the operator's lease check before the holder resumes.
+// Before it marks the lease idle, and before it releases the lease as ctx ends, it runs
+// BeforeLeaseYield.
 func (s *Sweeper) Run(ctx context.Context, interval time.Duration) {
 	c := s.clock()
 	for {
@@ -294,7 +305,7 @@ func (s *Sweeper) Run(ctx context.Context, interval time.Duration) {
 		if s.Holder == "" && capped && ctx.Err() == nil {
 			continue
 		}
-		s.markLeaseIdle(ctx)
+		s.pauseHolding(ctx)
 		wait := 2 * leaseRetry
 		if !capped {
 			wait = jittered(interval)
@@ -303,7 +314,7 @@ func (s *Sweeper) Run(ctx context.Context, interval time.Duration) {
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			s.releaseLease(ctx)
+			s.stopHolding(ctx)
 			return
 		case <-timer.C():
 		}

@@ -20,72 +20,89 @@ body: |-
   last or partly filled page, it evicts the least recently used page, at most 1 charged full GET
   per page so evicted; Dispatch's memory, bounded by bytes alone (at most 1 GiB, 256 MiB for a
   Dispatch of 4 GiB, shared with its other conditional reads), evicted such pages too only where
-  their charge passed that bound. A page read since the last save keeps its place across a
-  restart: the listener writes the pages it read to `validator.used` at most once every 8 seconds,
-  each write ending within 10 seconds of the first read it names since the last write, and once
-  more when it stops gracefully, and the next save puts them first; a failed read or write of
-  `validator.used` is logged. Named limit: a page read less than 10 seconds before its listener
-  stops without a stop write (a kill, or a stop write that fails), and, past 32,767 pages read since
-  the last save, each but the newest 32,767, keep the place the last save gave them: at most 1
-  charged full GET per such page, only where the byte bound or the count evicts it before its next
-  read. Dispatch, which ran the sweep, kept every place across a stop of the listener; a stop of
-  Dispatch lost every kept answer, which the bucket keeps across it, so Dispatch shares a stop of
-  the listener only where it stopped too. Named limit, recency, failed writes: where this process's
+  their charge passed that bound. A page read since the last save keeps its place across a restart:
+  the listener writes the pages it read to `validator.used` at most once every 8 seconds, each write
+  sent only within 10 seconds of the first read it names since the last write (a write already sent
+  may be stored later), and once more before it lets another process take the hook's lease: at the
+  end of each pass, before it marks the lease idle, and at a stop, before it releases the lease; the
+  next save puts them first, and a failed read or write of `validator.used` is logged. Named limit:
+  a page read less than 10 seconds before its listener stops or stalls without a write of it before
+  the hook's lease passes on (a kill; a write that fails; or a stall past the lease's 5 minutes, in
+  which another process takes the lease and saves first), and, past 32,767 pages read since the last
+  save, each but the newest 32,767, keep the place the last save gave them: at most 1 charged full
+  GET per such page, only where the byte bound or the count evicts it before its next read.
+  Dispatch, which ran the sweep, kept every place across a stop of the listener; a stop of Dispatch
+  lost every kept answer, which the bucket keeps across it, so Dispatch shares a stop of the
+  listener only where it stopped too. Named limit, recency, failed writes: where this process's
   writes of validator.used fail (a read or compare-and-set of the key fails, another writer's write
-  overtakes it, or its end, validatorUsedEvery after the Load that set it, passes first), or a
-  Save's read of that key fails, the pages this process loaded since its last Save, and the pages
-  that key names, keep the places the last Save gave them until a write of the key lands or a Save
-  places them: this process's next Save places its own pages, and the next Save whose read of the
-  key lands places the key's. A stop of this process before then, or another process's Save in that
-  time, leaves them in those places. Each failure is logged at WARN, and a failed write runs again
-  validatorUsedEvery less githubapp.DurableReadTimeout later while pages stay noted. At most 1
-  charged full GET per such page at its next read, only where the byte bound or the count evicts it
-  before that read, on the listing's App JWT. Main shares no such event: main's LRU noted each read
-  in the memory of its Dispatch, with no write that could fail; a stop of main's Dispatch lost every
-  answer main kept, not these places alone. Per hour, while the writes keep failing: at most 1
-  charged full GET per page the byte bound or the count evicts in that hour, and the bounds evict at
-  most 461,558 pages of a hook's index in any one hour, and over H hours at most 65,536 plus 396,022
-  for each hour, and 22 more for each time the hook's lease passes to another process. The
+  overtakes it, or the write's end passes before it is sent or before its reply comes:
+  validatorUsedEvery after the Load that set a timed write, githubapp.DurableReadTimeout after the
+  start of the write before the lease passes on; a write whose reply came late may still be stored),
+  or a Save's read of that key fails, the pages this process loaded since its last Save, and the
+  pages that key names, keep the places the last Save gave them until a write of the key lands or a
+  Save places them: this process's next Save places its own pages, and the next Save whose read of
+  the key lands places the key's. A stop of this process before then, or another process's Save in
+  that time, leaves them in those places. Each failure is logged at WARN, and a failed timed write
+  runs again validatorUsedEvery less githubapp.DurableReadTimeout later while pages stay noted. At
+  most 1 charged full GET per such page at its next read, only where the byte bound or the count
+  evicts it before that read, on the listing's App JWT. Main shares no such event: main's LRU noted
+  each read in the memory of its Dispatch, with no write that could fail; a stop of main's Dispatch
+  lost every answer main kept, not these places alone. Per hour, while the writes keep failing: at
+  most 1 charged full GET per page the byte bound or the count evicts in that hour. The bounds evict
+  at most 461,558 pages of a hook's index in an hour in which the lease passes to no other listener
+  process, and over H such hours at most 65,536 plus 396,022 for each hour; each time the lease
+  passes to another listener process adds at most 22, and 44 where it passes because the holder's
+  lease lapsed. No code bounds how often the lease passes in an hour: a listener releases it at each
+  stop (Sweeper.Run), and the operator's command at the end of each run (RunUntilComplete), and no
+  code bounds how often listeners stop or the command runs. The lease passes by lapsing at most once
+  per LeaseFor, 13 times an hour, where the processes' clocks agree, since each take or renewal of
+  it sets its end LeaseFor ahead (acquireLease). So an hour in which the lease passes K times, L of
+  them by lapsing, evicts at most 461,558 + 22*K + 22*L pages, and K has no bound in the code. The
   derivation: only the holder of the hook's lease sweeps (Sweeper.Holder, LeaseFor); its sweep sends
   a listing request at most once per ListingPace, 200 ms, within a pass (sweepRun.read), and waits
   at least twice leaseRetry, 10 s, after each pass (Sweeper.Run), and the listener sets no
-  MaxListingPages, so no count of pages ends a pass: at most 18,001 listing requests an hour, and 1
-  more each time the lease passes to another process. A request follows at most 10 redirects,
+  MaxListingPages, so no count of pages ends a pass: at most 18,001 listing requests an hour from
+  one process. Its sweep reads the lease right before each request (limitHeld), so each time the
+  lease passes, the new holder's first request may follow the last request of the one before by less
+  than ListingPace, 1 request more; where it passed because the old holder's lease lapsed, as only a
+  holder that stalled past LeaseFor less leaseRenewAfter between that read and its request lets it,
+  the old holder may still send that request, 1 more. A request follows at most 10 redirects,
   net/http's default, since the client sets no CheckRedirect: at most 11 trips, each a page of its
   own. A request loads each trip's page at most once, that Load saves it again at most once (a
   refresh), and the request saves each page's answer at most once (durableStep): at most 22 Saves a
-  request, 396,022 an hour. A Save adds at most 1 page to the index, since place drops the saved
-  page's own entry, and each eviction removes a page the index names: one of at most validatorPages,
-  65,536, at the start of the hour, or one a Save added in it. Where GitHub redirects no listing
-  request: at most 36,002 Saves and 101,538 evictions in one hour. One Save evicts at most 1 page by
-  the count, and by the byte bound pages that, but the first of them, charge less in all than the
-  page saved, so one Save of a large page can evict many small ones; the totals above still hold. A
-  page GitHub redirects keeps the answer of each URL that answered it as a page of its own, under
-  the SHA-256 of that URL's key, so a restarted listener sends each redirected request with its
-  ETag, as Dispatch did, and the bucket holds no text of any URL. It reads a page's kept answer
-  before the page's GitHub request starts, and that of a URL a redirect names between the request's
-  trips, with the request's end moved as late as that read took, and saves after the request ends,
-  so the request keeps all of its 20-second timeout for GitHub. It writes a page by compare-and-set,
-  so an answer saved from an older read never replaces a newer one, and only then the index, by
-  compare-and-set, naming the page only while the bucket keeps it at the revision that write
-  answered; a page whose index write fails is deleted and the index is written once more, without
-  it. A page whose write's reply is lost is read back, and loads whole or not at all; a kept page it
-  cannot read whole loads as none and is logged, as is a read of the bucket that fails. It saves the
-  answer a 304 confirms where the bucket holds none, or where the 304 changes the Link GitHub pages
-  by. It saves a page's answer again at a read an hour or more after the NATS server stored it, on
-  the server's clock, which runs the TTL, so only a page no sweep reads for 71 hours (less the time
-  a listener's clock runs behind the server's) loses its answer to the bucket's 72-hour TTL: at most
-  1 charged full GET per page after 71 hours without a read. A refresh that fails is logged and
-  counts as a failed save. A failed validator load or save gives at most 1 charged full GET per page
-  per failed load, and per failed save at most 1 at a later load of that page plus, when its index
-  clean-up also fails, at most 1 for one page the stale entry displaces; on the listing's App JWT.
-  Named limit: at the 1 GiB bound a stale entry displaces, at a save, pages that, but the first of
-  them, charge less in all than it does, at most 1 charged full GET per page, each page at most
-  once; Dispatch, which kept its answers in memory with no write that could fail, had no such entry.
-  For a page of one key the listener makes 1 NATS read a page and 1 more for each URL a redirect
-  names, 4 reads and 2 writes for each page it saves, 3 reads and 2 writes for each refresh, and at
-  most 1 read and 1 write of `validator.used` per 8 seconds of reads and 1 of each at a graceful
-  stop.
+  request, 396,022 an hour from one process. A Save adds at most 1 page to the index, since place
+  drops the saved page's own entry, and each eviction removes a page the index names: one of at most
+  validatorPages, 65,536, at the start of the hour, or one a Save added in it. Where GitHub
+  redirects no listing request: at most 36,002 Saves and 101,538 evictions in such an hour. One Save
+  evicts at most 1 page by the count, and by the byte bound pages that, but the first of them,
+  charge less in all than the page saved, so one Save of a large page can evict many small ones; the
+  totals above still hold. A page GitHub redirects keeps the answer of each URL that answered it as
+  a page of its own, under the SHA-256 of that URL's key, so a restarted listener sends each
+  redirected request with its ETag, as Dispatch did, and the bucket holds no text of any URL. It
+  reads a page's kept answer before the page's GitHub request starts, and that of a URL a redirect
+  names between the request's trips, with the request's end moved as late as that read took, and
+  saves after the request ends, so the request keeps all of its 20-second timeout for GitHub. It
+  writes a page by compare-and-set, so an answer saved from an older read never replaces a newer
+  one, and only then the index, by compare-and-set, naming the page only while the bucket keeps it
+  at the revision that write answered; a page whose index write fails is deleted and the index is
+  written once more, without it. A page whose write's reply is lost is read back, and loads whole or
+  not at all; a kept page it cannot read whole loads as none and is logged, as is a read of the
+  bucket that fails. It saves the answer a 304 confirms where the bucket holds none, or where the
+  304 changes the Link GitHub pages by. It saves a page's answer again at a read an hour or more
+  after the NATS server stored it, on the server's clock, which runs the TTL, so only a page no
+  sweep reads for 71 hours (less the time a listener's clock runs behind the server's) loses its
+  answer to the bucket's 72-hour TTL: at most 1 charged full GET per page after 71 hours without a
+  read. A refresh that fails is logged and counts as a failed save. A failed validator load or save
+  gives at most 1 charged full GET per page per failed load, and per failed save at most 1 at a
+  later load of that page plus, when its index clean-up also fails, at most 1 for one page the stale
+  entry displaces; on the listing's App JWT. Named limit: at the 1 GiB bound a stale entry
+  displaces, at a save, pages that, but the first of them, charge less in all than it does, at most
+  1 charged full GET per page, each page at most once; Dispatch, which kept its answers in memory
+  with no write that could fail, had no such entry. For a page of one key the listener makes 1 NATS
+  read a page and 1 more for each URL a redirect names, 4 reads and 2 writes for each page it saves,
+  3 reads and 2 writes for each refresh, and at most 1 read and 1 write of `validator.used` per 8
+  seconds of reads, 1 of each at the end of each pass, and 1 of each at a stop after a pass whose
+  last write failed.
   `envoy-dispatch redeliver-webhooks --since <d> [--dry-run]` and `--continuous` run the sweep with
   the database and NATS while no Dispatch server runs, as before the move; the `ci-backfill` Job now
   carries `DISPATCH_REDELIVERY_HOOK`. A dry run saves no backoff and no strike. Each sweep reports
