@@ -286,9 +286,10 @@ The runner saves each check's output as `inductive-<model>-<fault, or baseline>.
 Without `MODELS_JAVA=1` the stage reports `NOTRUN` with the `job` command that runs it.
 A run with `--stage exhaustive` on a model with inductive holds also runs the inductive baseline, though none of its fault rows: it is the base of the TLC searches of those holds' faults.
 
-The witness run of `simulate` also passes `--invariants` with each selected inductive hold, so Quint's evaluator checks those holds a second time.
+The witness run of `simulate` also passes `--invariants` with each inductive hold that the run selects at its depth, so Quint's evaluator checks those holds a second time.
+A leg of `depths.<depth>.legs` that runs the witnesses passes them too where another leg decides them, as the witness run of the whole depth does.
 A violation gives that hold a `FAIL` row in `simulate`, with the trace; a clean run gives it no row, and its inductive row decides it.
-A depth whose `simulate` checks no witness makes no witness run, so no second check of its inductive holds.
+A run whose `simulate` checks no witness makes no witness run, so no second check of its inductive holds.
 
 ### Deep input families
 

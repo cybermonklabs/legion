@@ -441,6 +441,7 @@ quint run tests/models/agentsession/agentsession.qnt --main agentsession --max-s
 ```
 
 The hosted `deep` run splits the depth into two legs, each a job of its own at `--jobs 4`: `holds` runs `typecheck`, the scripted runs, `inductive`, `simulate` and `exhaustive` for the 20 holds and all 34 faults, and `witnesses` runs `typecheck`, `simulate` and `exhaustive` for the eight witnesses.
+The witness run in `witnesses` also checks the nine `inductive` holds a second time, as the witness run of the whole depth does; `holds` decides them.
 Together the legs run every check of the whole depth; only `typecheck` runs in both.
 On the hosted runner, with every check at its full bound, each leg fits the fit rule at `--jobs 4`, while the whole depth in one job fits at no `--jobs`.
 Run one leg with `MODELS_JAVA=1 go -C tools run ./models/cmd/models run agentsession --depth deep --leg holds --jobs 4`, or `--leg witnesses`.

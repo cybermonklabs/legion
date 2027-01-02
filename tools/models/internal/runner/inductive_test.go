@@ -391,15 +391,20 @@ func TestJobStageExhaustiveRunsFaultSearches(t *testing.T) {
 }
 
 // The witness run checks the inductive holds again on Quint's evaluator: a violation fails the hold
-// in simulate, with the trace, and a clean run gives it no row.
+// in simulate, with the trace, and a clean run gives it no row. A leg that runs the witnesses checks
+// the inductive holds that another leg decides, as the witness run of the whole depth does, so a
+// violation fails that leg.
 func TestWitnessRunChecksInductiveHolds(t *testing.T) {
 	const violation = "[violation] Found an issue (2ms).\n  ❌ proved\n"
 	for _, tc := range []struct {
-		name, witness string
-		want          []string
+		name, witness, leg string
+		want               []string
+		status             int
 	}{
-		{"clean", "", []string{"mutex simulate PASS", "reached simulate PASS"}},
-		{"a violation", violation, []string{"mutex simulate PASS", "reached simulate NORESULT", "proved simulate FAIL"}},
+		{"clean", "", "", []string{"mutex simulate PASS", "reached simulate PASS"}, 0},
+		{"a violation", violation, "", []string{"mutex simulate PASS", "reached simulate NORESULT", "proved simulate FAIL"}, 1},
+		{"the witnesses leg, clean", "", "witnesses", []string{"reached simulate PASS"}, 0},
+		{"the witnesses leg, a violation", violation, "witnesses", []string{"reached simulate NORESULT", "proved simulate FAIL"}, 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s, m, _ := inductiveFixture(t)
@@ -412,13 +417,30 @@ func TestWitnessRunChecksInductiveHolds(t *testing.T) {
 				}
 				return inner(ctx, c)
 			}
-			s.runSearchForTest(t, *m, []string{"simulate"})
+			if tc.leg == "" {
+				s.runSearchForTest(t, *m, []string{"simulate"})
+			} else {
+				ci := m.Depths["ci"]
+				ci.Legs = []manifest.Leg{
+					{Name: "holds", Stages: []string{"typecheck", "simulate", "exhaustive", "inductive"}, Properties: []string{"mutex", "proved"}},
+					{Name: "witnesses", Stages: []string{"simulate"}, Properties: []string{"reached"}},
+				}
+				m.Depths["ci"] = ci
+				selected, err := selection.Select(t.Context(), "", []manifest.Model{*m}, selection.Options{Models: []string{m.ID}, Depth: "ci", Leg: tc.leg, Jobs: 1}, nil, io.Discard)
+				if err != nil || len(selected) != 1 || !slices.Equal(selected[0].Stages, []string{"simulate"}) || len(selected[0].Properties) != 1 || selected[0].Properties[0].Name != "reached" {
+					t.Fatalf("--leg %s selected %+v (%v), want the witness alone in simulate", tc.leg, selected, err)
+				}
+				s.model(t.Context(), selected[0], nil)
+			}
 			at := slices.Index(witnessArgs, "--invariants")
 			if at < 0 || !slices.Equal(witnessArgs[at:at+4], []string{"--invariants", "proved", "--witnesses", "reached"}) || slices.Contains(witnessArgs, "--no-invariant") {
 				t.Fatalf("witness run args %q, want --invariants proved --witnesses reached", witnessArgs)
 			}
 			if got := rowsOf(s.results.Rows); !slices.Equal(got, tc.want) {
 				t.Fatalf("rows %q, want %q", got, tc.want)
+			}
+			if status := s.results.ExitCode(); status != tc.status {
+				t.Fatalf("exit status %d, want %d: %q", status, tc.status, rowsOf(s.results.Rows))
 			}
 			if tc.witness != "" {
 				if row := rowFor(t, s.results.Rows, "proved", "", "simulate"); row.Verdict.Detail != "proved was violated" || !strings.Contains(row.Verdict.Trace, "❌ proved") {
