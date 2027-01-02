@@ -32,6 +32,8 @@ func TestFixEndScenario(t *testing.T) {
 		{"A_pending_then_failed_job", fixEndPendingThenFailed},
 		{"B_unchanged_fix_then_passing_job", fixEndUnchangedFixThenPass},
 		{"C_containing_tester_returns_named_input", fixEndContainingTester},
+		{"E_merger_refusal_reaches_the_tester_before_Q_returns", fixEndMergerRefusal},
+		{"F_checker_names_one_unmerged_input", fixEndCheckerDelivery},
 		{"D_failure_while_the_retro_runs", TestCIFailureDuringRetroAndMergeWaitsForTheMerger},
 		{"fallback_architect_without_implementer_or_checker", fixEndArchitectFallback},
 	} {
@@ -60,6 +62,13 @@ type fixEnd struct {
 
 func newFixEnd(t *testing.T, afterMerge bool, plan func(link func(...string) string) string) *fixEnd {
 	t.Helper()
+	return newFixEndOn(t, afterMerge, func(_ *tasksRig, link func(...string) string) string { return plan(link) }, nil)
+}
+
+// newFixEndOn lets the plan prepare the repository on the rig before it names its tasks, and lets bound wait on
+// Dispatch between the plan's registration and its approval.
+func newFixEndOn(t *testing.T, afterMerge bool, plan func(r *tasksRig, link func(...string) string) string, bound func(r *tasksRig)) *fixEnd {
+	t.Helper()
 	r, client := newAttestationRig(t, "DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL=1s")
 	f := &fixEnd{t: t, r: r, client: client, provider: attestationProvider(r), base: r.repo.Head(t, "main"), architect: r.worker(claim.RoleArchitect)}
 	if _, err := f.provider.Exec(t.Context(), `insert into ci_lane_controls
@@ -81,8 +90,11 @@ func newFixEnd(t *testing.T, afterMerge bool, plan func(link func(...string) str
 		}
 		return strings.Join(links, " ")
 	}
-	if status, body := r.registerPlan(r.document("plan.md", plan(link)), 1); status != http.StatusOK {
+	if status, body := r.registerPlan(r.document("plan.md", plan(r, link)), 1); status != http.StatusOK {
 		t.Fatalf("register the plan = %d %s", status, body)
+	}
+	if bound != nil {
+		bound(r)
 	}
 	approveTypedPlan(r)
 	if _, err := f.provider.Exec(t.Context(), `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
@@ -831,4 +843,274 @@ func fixEndContainingTester(t *testing.T) {
 		t.Fatalf("P returned %d times across the whole case, want once: %+v", len(back), back)
 	}
 	_ = fixReport
+}
+
+const fixEndMergerRefusalPlan = `:::plan_task{#m role="implementer" merges="true" workspace="worktree"}
+Implement M, which merges on its own.
+:::
+
+:::plan_task{#mt role="tester" needs=%[1]q attests=%[1]q}
+Test M.
+:::
+
+:::plan_task{#q role="implementer" merges="false" workspace="worktree"}
+Implement Q.
+:::
+
+:::plan_task{#e role="tester" needs=%[2]q attests=%[3]q merges="true" workspace="worktree"}
+Test Q on its pull request once M is on main. If the required build fails, name only the failed input.
+:::
+`
+
+// fixEndMergerRefusal proves E: E has no implementer, and its tester needs the separately merged M and attests Q.
+// The tester passes at E's candidate and the generated merger takes the merge; the required build then fails at
+// that candidate and the protected merge refuses it. The build result alone returns nothing and wakes no tester.
+// The merger's own report of the refusal and its cause returns the tester's work once, with the merger's receipt in
+// the tester's brief and no CI fix; Q returns once only on the tester's report that names it, and E tests the
+// corrected Q before the merge delivers it. M keeps its delivered work throughout.
+func fixEndMergerRefusal(t *testing.T) {
+	f := newFixEnd(t, false, func(link func(...string) string) string {
+		return fmt.Sprintf(fixEndMergerRefusalPlan, link("m"), link("m", "q"), link("q"))
+	})
+	m := f.take("m", claim.RoleImplementer, f.base, 0)
+	q := f.take("q", claim.RoleImplementer, f.base, 0)
+
+	// M reaches main through its own tested protected merge.
+	branchM := f.branchOf(m)
+	headM := f.r.repo.Commit(t, branchM, map[string]string{"m.txt": "M's change\n"}, "Implement M")
+	_, pullM := attestationPull(f.r, branchM, headM, f.base)
+	mReport := f.report(m, pullFacts("Implemented M.", headM, pullM))
+	mTester := f.take("mt", claim.RoleTester, headM, pullM)
+	f.ci(headM, branchM, "success")
+	f.report(mTester, report.Facts{Summary: "M behaves as planned.", Commit: headM, Verdict: "pass"})
+	mMerger := f.take(f.mergerID(f.view(), "m"), claim.RoleMerger, headM, pullM)
+	if status, merge, message := f.merge(pullM, headM); status != http.StatusOK || merge == "" {
+		t.Fatalf("the protected merge of M's #%d at %s answered %d %q", pullM, headM, status, message)
+	} else {
+		f.recordMerge(pullM, headM, merge)
+	}
+	f.report(mMerger, report.Facts{Summary: "Merged M.", Commit: headM, Verdict: "pass"})
+	var view dispatch.WorkflowSnapshot
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to record M's delivery", func() bool {
+		view = f.view()
+		current := typedPlanSlot(t, view, "m").Attempt
+		return current != "" && attestationAttempt(t, view, current).Delivered
+	})
+	if delivered := typedPlanSlot(t, view, "m").Attempt; delivered != mReport.Run {
+		t.Fatalf("M was delivered by attempt %s, not by its one reported attempt %s", delivered, mReport.Run)
+	}
+	mKept := func(stage string, view dispatch.WorkflowSnapshot) {
+		t.Helper()
+		if m := typedPlanSlot(t, view, "m"); m.Attempt != mReport.Run || !attestationAttempt(t, view, m.Attempt).Delivered || len(f.returns(view, mReport.Run)) != 0 {
+			t.Fatalf("%s: delivered M did not keep its work %s: slot %+v, returns %+v", stage, mReport.Run, m, f.returns(view, mReport.Run))
+		}
+	}
+
+	// Q finishes its unmerged work, and E's tester passes it while the required build is still in progress.
+	branchQ := f.branchOf(q)
+	headQ := f.r.repo.Commit(t, branchQ, map[string]string{"q.txt": "Q's change\n"}, "Implement Q")
+	db, pullQ := attestationPull(f.r, branchQ, headQ, f.base)
+	qReport := f.report(q, pullFacts("Implemented Q.", headQ, pullQ))
+	tester := f.take("e", claim.RoleTester, headQ, pullQ)
+	f.ci(headQ, branchQ, "")
+	pass := f.report(tester, report.Facts{Summary: "Q behaves as planned on E's candidate.", Commit: headQ, Verdict: "pass"})
+	f.requireUnfinished("the required build is in progress at E's candidate", "e", 3*time.Second)
+	f.ci(headQ, branchQ, "success")
+	merger := f.take(f.mergerID(f.view(), "e"), claim.RoleMerger, headQ, pullQ)
+
+	// The required build then fails at the candidate. That result alone returns nothing and wakes no tester.
+	testerLaunches := launchesOfToken(f.r.rt, tester.worker.token)
+	f.ci(headQ, branchQ, "failure")
+	if testwait.Holds(5*time.Second, testwait.Poll, func() bool {
+		view := f.view()
+		return len(view.CIFailures) != 0 || len(view.FailureRounds) != 0 || typedPlanSlot(t, view, "q").Attempt != qReport.Run ||
+			typedPlanSlot(t, view, "e").Attempt != pass.Run || len(f.returns(view, pass.Run)) != 0 ||
+			launchesOfToken(f.r.rt, tester.worker.token) != testerLaunches
+	}) {
+		view := f.view()
+		t.Fatalf("the failed build alone returned work or woke the tester: failures %+v, rounds %+v, Q %s, E %s, returns of E %+v, tester launches %d (was %d)",
+			view.CIFailures, view.FailureRounds, typedPlanSlot(t, view, "q").Attempt, typedPlanSlot(t, view, "e").Attempt,
+			f.returns(view, pass.Run), launchesOfToken(f.r.rt, tester.worker.token), testerLaunches)
+	}
+	mKept("the failed build at E's candidate", f.view())
+
+	// The protected merge refuses the candidate, and the merger reports the refusal and its cause.
+	status, merged, refused := f.merge(pullQ, headQ)
+	if status == http.StatusOK || merged != "" || refused == "" {
+		t.Fatalf("the protected merge of #%d at %s answered %d %q at %q, want a refusal", pullQ, headQ, status, refused, merged)
+	}
+	cause := "The protected merge refused E's candidate because its required build failed: " + refused
+	refusal := f.report(merger, report.Facts{Summary: cause, Commit: headQ, Verdict: "fail",
+		FailedTasks: []string{typedPlanSlot(t, f.view(), "e").Key}})
+	view = f.awaitReturn("e", pass.Run, "the merger's refusal to return the tester's work")
+	back := f.returns(view, pass.Run)
+	if len(back) != 1 || !slices.Contains(back[0].Findings, refusal.ID) || back[0].FixCheck != "" || len(view.CIFailures) != 0 {
+		t.Fatalf("the merger's refusal did not return the tester's work once with receipt %s and no CI fix: returns %+v, failures %+v",
+			refusal.ID, back, view.CIFailures)
+	}
+	if typedPlanSlot(t, view, "q").Attempt != qReport.Run || len(f.returns(view, qReport.Run)) != 0 || len(view.Defects) != 0 {
+		t.Fatalf("the merger's refusal returned Q or recorded a defect: Q %s, returns %+v, defects %+v",
+			typedPlanSlot(t, view, "q").Attempt, f.returns(view, qReport.Run), view.Defects)
+	}
+	mKept("the merger's refusal", view)
+	retest := f.take("e", claim.RoleTester, headQ, pullQ)
+	if retest.start.Run != back[0].ID || !strings.Contains(retest.message, refused) {
+		t.Fatalf("the returned tester %s did not receive the merger's refusal and cause %q:\n%s", retest.start.Run, refused, retest.message)
+	}
+
+	// The tester's report naming Q returns Q once; E tests the corrected Q before the merge delivers it.
+	f.report(retest, report.Facts{Summary: "Q fails the required build.", Commit: headQ, Verdict: "fail", FailedTasks: []string{"q"}})
+	view = f.awaitReturn("q", qReport.Run, "the tester's report to return Q")
+	if back := f.returns(view, qReport.Run); len(back) != 1 {
+		t.Fatalf("the tester's report returned Q %d times, want once: %+v", len(back), back)
+	}
+	mKept("the tester's report naming Q", view)
+	fix := f.take("q", claim.RoleImplementer, headQ, pullQ)
+	headFix := f.r.repo.Commit(t, branchQ, map[string]string{"q.txt": "Q's corrected change\n"}, "Repair Q")
+	moveAttestationPull(f.r, db, pullQ, headQ, headFix)
+	f.report(fix, pullFacts("Repaired Q.", headFix, pullQ))
+	fresh := f.take("e", claim.RoleTester, headFix, pullQ)
+	if fresh.start.Run == retest.start.Run {
+		t.Fatalf("E did not test the corrected Q at %s: %+v", headFix, fresh.start)
+	}
+	f.ci(headFix, branchQ, "success")
+	f.report(fresh, report.Facts{Summary: "The corrected Q behaves as planned.", Commit: headFix, Verdict: "pass"})
+	final := f.take(f.mergerID(f.view(), "e"), claim.RoleMerger, headFix, pullQ)
+	status, merge, message := f.merge(pullQ, headFix)
+	if status != http.StatusOK || merge == "" || !f.r.ancestor(headFix, merge) {
+		t.Fatalf("the protected merge of #%d at %s answered %d %q at %q, want the merge", pullQ, headFix, status, message, merge)
+	}
+	f.recordMerge(pullQ, headFix, merge)
+	f.report(final, report.Facts{Summary: "Merged the tested Q.", Commit: headFix, Verdict: "pass"})
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to record E's delivery", func() bool {
+		view = f.view()
+		current := typedPlanSlot(t, view, "e").Attempt
+		return current != "" && attestationAttempt(t, view, current).Delivered
+	})
+	if back := f.returns(view, qReport.Run); len(back) != 1 || len(view.CIFailures) != 0 {
+		t.Fatalf("Q returned %d times across the case, want once; failures %+v", len(back), view.CIFailures)
+	}
+	mKept("E's delivery", view)
+}
+
+const fixEndCheckerDeliveryPlan = `:::plan_task{#n role="implementer" merges="false" workspace="worktree"}
+Implement input N.
+:::
+
+:::plan_task{#o role="implementer" merges="false" workspace="worktree"}
+Implement input O.
+:::
+
+:::plan_task{#f role="tester" needs=%[1]q attests=%[1]q pull_request=%[2]q merges="true"}
+Check both inputs on the joined pull request. If the required build fails, name only the failed input.
+:::
+`
+
+// fixEndCheckerDelivery proves F: N and O finish unmerged work that only F delivers, on a joined pull request F's
+// checker holds; F has no implementer. The required build fails at F's head: Dispatch tells the checker, and F is
+// neither cancelled nor passed, nor merged, and no fix starts. The checker names only N, so N returns once and O
+// keeps its work, with no defect in its place. The corrected N joins O's unchanged input, passes its required build
+// and merges; one required result after the merge stays pending, so the issue stays open and no new change starts.
+func fixEndCheckerDelivery(t *testing.T) {
+	var branchN, joinBranch, headN, headO, joined string
+	var provider *pgx.Conn
+	var pull int
+	f := newFixEndOn(t, true, func(r *tasksRig, link func(...string) string) string {
+		issue := claim.IssueBranch(r.key)
+		branchN, joinBranch = issue+".n", issue+".join"
+		branchO := issue + ".o"
+		headN = r.repo.Commit(t, branchN, map[string]string{"n.txt": "N's broken change\n"}, "Implement N")
+		headO = r.repo.Commit(t, branchO, map[string]string{"o.txt": "O's change\n"}, "Implement O")
+		r.git.Run(r.repo.Dir(), "git", "update-ref", "refs/heads/"+joinBranch, headN)
+		joined = mergeAttestationInput(r, joinBranch, branchO)
+		provider, pull = attestationPull(r, joinBranch, joined, r.repo.Head(t, "main"))
+		return fmt.Sprintf(fixEndCheckerDeliveryPlan, link("n", "o"), fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, pull))
+	}, func(r *tasksRig) {
+		testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to read the joined pull from GitHub", func() bool {
+			var read bool
+			if err := provider.QueryRow(t.Context(), `select facts_at is not null or verified_repository_event_at is distinct from event_at
+				from pull_request_heads where repo = $1 and number = $2`, liveRepo, pull).Scan(&read); err != nil {
+				t.Fatalf("read the provider mirror after reconciliation: %v", err)
+			}
+			return read
+		})
+	})
+	n := f.take("n", claim.RoleImplementer, f.base, 0)
+	o := f.take("o", claim.RoleImplementer, f.base, 0)
+	first := f.report(n, report.Facts{Summary: "Implemented N.", Commit: headN})
+	other := f.report(o, report.Facts{Summary: "Implemented O.", Commit: headO})
+	implementers := taskRoleRuntimeStarts(f.r, claim.RoleImplementer)
+	checker := f.take("f", claim.RoleTester, joined, pull)
+
+	// The required build fails at F's head. Dispatch tells F's checker; F is held, and no fix starts.
+	failLog := f.ci(joined, joinBranch, "failure")
+	var told []fixEndDelivery
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch's current failure to F's checker", func() bool {
+		told = f.commentsTo(checker.worker.session, fixEndCheck, joined)
+		return len(told) != 0
+	})
+	if len(told) != 1 || !strings.Contains(told[0].body, failLog) {
+		t.Fatalf("F's checker heard %+v, want one notice of the current failure with its log %s", told, failLog)
+	}
+	f.requireUnfinished("the required build fails at F's head", "f", 3*time.Second)
+	view := f.view()
+	if slot := typedPlanSlot(t, view, "f"); slot.Cancelled || slot.Attempt != checker.start.Run || attestationAttempt(t, view, checker.start.Run).PassStands ||
+		len(view.CIFailures) != 0 || typedPlanSlot(t, view, "n").Attempt != first.Run || typedPlanSlot(t, view, "o").Attempt != other.Run ||
+		taskRoleRuntimeStarts(f.r, claim.RoleImplementer) != implementers {
+		t.Fatalf("the failed build cancelled or passed F, or started a fix: F %+v, failures %+v, N %s, O %s, implementer starts %d (was %d)",
+			slot, view.CIFailures, typedPlanSlot(t, view, "n").Attempt, typedPlanSlot(t, view, "o").Attempt,
+			taskRoleRuntimeStarts(f.r, claim.RoleImplementer), implementers)
+	}
+
+	// The checker names only N: N returns once, O keeps its work, and Dispatch records no defect in their place.
+	f.report(checker, report.Facts{Summary: "The build fails in N. Repair only N.", Commit: joined, Verdict: "fail", FailedTasks: []string{"n"}})
+	view = f.awaitReturn("n", first.Run, "the checker's report to return N")
+	if back := f.returns(view, first.Run); len(back) != 1 || typedPlanSlot(t, view, "o").Attempt != other.Run ||
+		len(f.returns(view, other.Run)) != 0 || len(view.Defects) != 0 {
+		t.Fatalf("the checker's report naming N returned %+v, O %s with returns %+v, defects %+v; want N once and O kept",
+			back, typedPlanSlot(t, view, "o").Attempt, f.returns(view, other.Run), view.Defects)
+	}
+
+	// N corrects its work; the join takes N's new input beside O's unchanged one, and F checks it again.
+	repair := f.take("n", claim.RoleImplementer, f.base, 0)
+	fixed := f.r.repo.Commit(t, branchN, map[string]string{"n.txt": "N's corrected change\n"}, "Repair N")
+	corrected := mergeAttestationInput(f.r, joinBranch, branchN)
+	if !f.r.ancestor(fixed, corrected) || !f.r.ancestor(headO, corrected) || !f.r.ancestor(joined, corrected) {
+		t.Fatalf("the corrected join %s lacks N's repair %s or O's unchanged input %s", corrected, fixed, headO)
+	}
+	moveAttestationPull(f.r, provider, pull, joined, corrected)
+	second := f.report(repair, report.Facts{Summary: "Repaired N.", Commit: fixed})
+	fresh := f.take("f", claim.RoleTester, corrected, pull)
+	inputs := attestationAttempt(t, f.view(), fresh.start.Run).Inputs
+	if len(inputs) != 2 || !slices.ContainsFunc(inputs, func(in dispatch.WorkflowInput) bool { return in.Attempt == second.Run && in.Attests }) ||
+		!slices.ContainsFunc(inputs, func(in dispatch.WorkflowInput) bool { return in.Attempt == other.Run && in.Attests }) {
+		t.Fatalf("F's new check does not attest N's repair %s and O's unchanged attempt %s: %+v", second.Run, other.Run, inputs)
+	}
+	f.ci(corrected, joinBranch, "success")
+	f.report(fresh, report.Facts{Summary: "Both inputs pass on the corrected join.", Commit: corrected, Verdict: "pass"})
+	merger := f.take(f.mergerID(f.view(), "f"), claim.RoleMerger, corrected, pull)
+	status, merge, message := f.merge(pull, corrected)
+	if status != http.StatusOK || merge == "" || !f.r.ancestor(fixed, merge) || !f.r.ancestor(headO, merge) {
+		t.Fatalf("the protected merge of #%d at %s answered %d %q at %q, want a merge holding N's repair and O's input", pull, corrected, status, message, merge)
+	}
+	f.recordMerge(pull, corrected, merge)
+	f.report(merger, report.Facts{Summary: "Merged the corrected join.", Commit: corrected, Verdict: "pass"})
+	testwait.WithinPolling(t, stepRecordsWait, testwait.Poll, "Dispatch to record F's delivery", func() bool {
+		view = f.view()
+		current := typedPlanSlot(t, view, "f").Attempt
+		return current != "" && attestationAttempt(t, view, current).Delivered
+	})
+
+	// One required result after the merge is still pending: the issue stays open and no new change starts.
+	starts, generation := taskRoleRuntimeStarts(f.r, claim.RoleImplementer), view.Plan.Generation
+	if testwait.Holds(5*time.Second, testwait.Poll, func() bool {
+		view = f.view()
+		return !view.Open || view.Status == "done" || view.Plan.Generation != generation || taskRoleRuntimeStarts(f.r, claim.RoleImplementer) != starts
+	}) {
+		t.Fatalf("with a required result after the merge pending, the issue closed or a new change started: open %t, status %s, generation %d (was %d), implementer starts %d (was %d)",
+			view.Open, view.Status, view.Plan.Generation, generation, taskRoleRuntimeStarts(f.r, claim.RoleImplementer), starts)
+	}
+	if back := f.returns(view, first.Run); len(back) != 1 || len(f.returns(view, other.Run)) != 0 {
+		t.Fatalf("across F, N returned %d times and O %d times, want once and never", len(back), len(f.returns(view, other.Run)))
+	}
 }
