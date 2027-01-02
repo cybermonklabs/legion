@@ -38,14 +38,14 @@ func witnessed(t *testing.T, tour *testserver.RouteTour) *testserver.RouteTour {
 
 const tourWalkGroups = 2
 
-func inTourWalkGroups(t *testing.T, walk func(t *testing.T, steps []testserver.TourStep)) {
+func inTourWalkGroups(t *testing.T, steps []testserver.TourStep, walk func(t *testing.T, steps []testserver.TourStep)) {
 	t.Helper()
-	steps := testserver.TourSteps()
-	for group := range tourWalkGroups {
-		t.Run(fmt.Sprintf("group %d of %d", group+1, tourWalkGroups), func(t *testing.T) {
+	groups := min(len(steps), tourWalkGroups)
+	for group := range groups {
+		t.Run(fmt.Sprintf("group %d of %d", group+1, groups), func(t *testing.T) {
 			t.Parallel()
 			var dealt []testserver.TourStep
-			for index := group; index < len(steps); index += tourWalkGroups {
+			for index := group; index < len(steps); index += groups {
 				dealt = append(dealt, steps[index])
 			}
 			walk(t, dealt)
@@ -87,13 +87,51 @@ func inTourWalkGroups(t *testing.T, walk func(t *testing.T, steps []testserver.T
 //     continuation=true answers 200 again: its next holds the token of the list that the read keeps.
 func TestV2RouteTour(t *testing.T) {
 	t.Parallel()
+	v2RouteTour(t, tableInventory(t, apptest.ReadOnlyTable()))
+
+	t.Run("refused-writer-on-a-key-of-no-issue", func(t *testing.T) {
+		t.Parallel()
+		tour := witnessedTour(t)
+		sent, steps := map[string]bool{}, testserver.TourSteps()
+		var daemonWrites []string
+		for _, mount := range writesOfADaemon(apptest.ReadOnlyTable()) {
+			daemonWrites = append(daemonWrites, mount.Name())
+			refusal := core.CallerRuleRefusalCodeForTest(mount.Route.Caller).Name()
+			for _, write := range writesOnNoIssue(t, tour, steps, mount) {
+				answer := write.tour.Send(t, write.route, write.request, "")
+				sent[mount.Name()] = true
+				if code, _ := testserver.RefusalOf(t, answer); answer.Code != http.StatusForbidden || code != refusal {
+					t.Errorf("%s, for %s: a writer the rule refuses, on a key of no issue: answered %d %s, want 403 %s", write.step, mount.Name(),
+						answer.Code, answer.Body.String(), refusal)
+				}
+			}
+		}
+		slices.Sort(daemonWrites)
+		if reached := slices.Sorted(maps.Keys(sent)); !slices.Equal(reached, daemonWrites) {
+			t.Errorf("sent a refused writer on a key of no issue to %d writes:\n\t%s\nwant every toured write of a Legion daemon's rule, %d:\n\t%s",
+				len(reached), strings.Join(reached, "\n\t"), len(daemonWrites), strings.Join(daemonWrites, "\n\t"))
+		}
+	})
+
+	t.Run("command-sign-in-replays", func(t *testing.T) {
+		t.Parallel()
+		testCommandSignInReplays(t)
+	})
+}
+
+func v2RouteTour(t *testing.T, inventory routeInventory) {
 	t.Run("contract", func(t *testing.T) {
 		t.Parallel()
-		visits := apptest.VisitsOf(t, true, testserver.Toured)
-		inTourWalkGroups(t, func(t *testing.T, steps []testserver.TourStep) {
+		visits := inventory.visits(t, true, testserver.Toured)
+		for _, step := range inventory.tour {
+			if !inventory.sends(step.Route()) {
+				visits.AddNamed(step.Route())
+			}
+		}
+		inTourWalkGroups(t, inventory.sentSteps(), func(t *testing.T, steps []testserver.TourStep) {
 			gates := &testserver.GateReads{Timed: map[string]bool{}, Untimed: map[string]string{}}
-			tour := witnessed(t, testserver.NewRouteTourTimed(t, apptest.RegisterModules, gates))
-			contract := testserver.NewTourContract(t)
+			tour := witnessed(t, testserver.NewRouteTourTimed(t, inventory.register, gates))
+			contract := testserver.NewTourContractOver(t, inventory.document)
 			for _, step := range steps {
 				t.Run(step.NameMethod(), func(t *testing.T) {
 					route := tour.StepRoute(t, step)
@@ -115,10 +153,10 @@ func TestV2RouteTour(t *testing.T) {
 
 	t.Run("unknown-keys", func(t *testing.T) {
 		t.Parallel()
-		inTourWalkGroups(t, func(t *testing.T, steps []testserver.TourStep) {
-			tour := witnessedTour(t)
+		inTourWalkGroups(t, inventory.sentSteps(), func(t *testing.T, steps []testserver.TourStep) {
+			tour := witnessed(t, inventory.routeTour(t))
 			testserver.EnsureRelayBeside(t, tour.Database)
-			contract := testserver.NewTourContract(t)
+			contract := testserver.NewTourContractOver(t, inventory.document)
 			for _, step := range steps {
 				t.Run(step.NameMethod(), func(t *testing.T) {
 					route := tour.StepRoute(t, step)
@@ -147,8 +185,8 @@ func TestV2RouteTour(t *testing.T) {
 
 	t.Run("undeclared-members", func(t *testing.T) {
 		t.Parallel()
-		tour := witnessedTour(t)
-		steps := testserver.TourSteps()
+		tour := witnessed(t, inventory.routeTour(t))
+		steps := inventory.sentSteps()
 		for _, step := range steps {
 			if step.Method == http.MethodGet {
 				continue
@@ -187,9 +225,9 @@ func TestV2RouteTour(t *testing.T) {
 
 	t.Run("missing-objects", func(t *testing.T) {
 		t.Parallel()
-		tour := witnessedTour(t)
-		steps := testserver.TourSteps()
-		contract := testserver.NewTourContract(t)
+		tour := witnessed(t, inventory.routeTour(t))
+		steps := inventory.sentSteps()
+		contract := testserver.NewTourContractOver(t, inventory.document)
 		for _, step := range steps {
 			for _, missing := range step.Missing {
 				t.Run(step.NameMethod()+" "+missing.Param, func(t *testing.T) {
@@ -227,35 +265,11 @@ func TestV2RouteTour(t *testing.T) {
 		}
 	})
 
-	t.Run("refused-writer-on-a-key-of-no-issue", func(t *testing.T) {
-		t.Parallel()
-		tour := witnessedTour(t)
-		sent, steps := map[string]bool{}, testserver.TourSteps()
-		var daemonWrites []string
-		for _, mount := range writesOfADaemon(apptest.ReadOnlyTable()) {
-			daemonWrites = append(daemonWrites, mount.Name())
-			refusal := core.CallerRuleRefusalCodeForTest(mount.Route.Caller).Name()
-			for _, write := range writesOnNoIssue(t, tour, steps, mount) {
-				answer := write.tour.Send(t, write.route, write.request, "")
-				sent[mount.Name()] = true
-				if code, _ := testserver.RefusalOf(t, answer); answer.Code != http.StatusForbidden || code != refusal {
-					t.Errorf("%s, for %s: a writer the rule refuses, on a key of no issue: answered %d %s, want 403 %s", write.step, mount.Name(),
-						answer.Code, answer.Body.String(), refusal)
-				}
-			}
-		}
-		slices.Sort(daemonWrites)
-		if reached := slices.Sorted(maps.Keys(sent)); !slices.Equal(reached, daemonWrites) {
-			t.Errorf("sent a refused writer on a key of no issue to %d writes:\n\t%s\nwant every toured write of a Legion daemon's rule, %d:\n\t%s",
-				len(reached), strings.Join(reached, "\n\t"), len(daemonWrites), strings.Join(daemonWrites, "\n\t"))
-		}
-	})
-
 	t.Run("unauthenticated", func(t *testing.T) {
 		t.Parallel()
-		tour := witnessedTour(t)
-		steps := testserver.TourSteps()
-		contract := testserver.NewTourContract(t)
+		tour := witnessed(t, inventory.routeTour(t))
+		steps := inventory.sentSteps()
+		contract := testserver.NewTourContractOver(t, inventory.document)
 		for _, step := range steps {
 			if tour.StepRoute(t, step).Caller.Kind == core.CallerNoneForTest {
 				continue
@@ -276,8 +290,8 @@ func TestV2RouteTour(t *testing.T) {
 
 	t.Run("replays", func(t *testing.T) {
 		t.Parallel()
-		tour := witnessedTour(t)
-		steps := testserver.TourSteps()
+		tour := witnessed(t, inventory.routeTour(t))
+		steps := inventory.sentSteps()
 		for _, step := range steps {
 			route := tour.StepRoute(t, step)
 			if !usecases.KeyedMethodForTest(route) {
@@ -319,14 +333,10 @@ func TestV2RouteTour(t *testing.T) {
 		}
 	})
 
-	t.Run("command-sign-in-replays", func(t *testing.T) {
-		t.Parallel()
-		testCommandSignInReplays(t)
-	})
 	t.Run("conditional-reads", func(t *testing.T) {
 		t.Parallel()
-		tour := witnessedTour(t)
-		steps := testserver.TourSteps()
+		tour := witnessed(t, inventory.routeTour(t))
+		steps := inventory.sentSteps()
 		held := 0
 		for _, step := range steps {
 			if step.Method != http.MethodGet || step.Status != http.StatusOK {

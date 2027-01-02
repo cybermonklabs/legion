@@ -13,7 +13,10 @@ go_library(
         "turns.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/goingrun",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/internal/dispatch/access",
         "//packages/envoy/internal/dispatch/graphstore",

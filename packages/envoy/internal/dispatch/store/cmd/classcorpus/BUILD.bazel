@@ -17,7 +17,10 @@ go_library(
 go_binary(
     name = "classcorpus",
     embed = [":classcorpus_lib"],
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
 )
 
 go_test(

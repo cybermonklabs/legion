@@ -23,7 +23,7 @@ import (
 // reaches has to be one that its drive expects to be refused with 403.
 func TestAReadFromMemoryRunsNoStatement(t *testing.T) {
 	t.Parallel()
-	world := newDriveWorld(t)
+	world := newDriveWorld(t, apptest.RegisterModules)
 	served := world.Rig.Served
 	table := api.ServerRoutesForTest(served)
 	senders := []apitest.DriveSend{
