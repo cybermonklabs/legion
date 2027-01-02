@@ -75,7 +75,6 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "close_root",
     "read_record",
     "handoff_complete",
-    "ready_for_update",
     "declare_wait",
     "acknowledge_wait",
     "read_build",
@@ -85,7 +84,6 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
     "request_backward_move",
     "read_record",
     "handoff_complete",
-    "ready_for_update",
     "declare_wait",
     "read_build",
     "report_defect",
@@ -93,7 +91,6 @@ const OPERATIONS: Readonly<Record<LegionToolRole, readonly string[]>> = {
   controller: [
     "read_build",
     "read_state",
-    "replace_pod",
     ...AGENT_ACTIONS,
     "pause",
     "resume",
@@ -114,7 +111,6 @@ const OPERATION_FIELDS: Readonly<Record<string, readonly string[]>> = {
   read_build: [],
   read_state: ["issue", "issues", "phase", "settings"],
   read_goal_context: ["part", "after"],
-  replace_pod: ["issue"],
   ...Object.fromEntries(AGENT_ACTIONS.map((operation) => [operation, AGENT_FIELDS])),
   pause: ["reason"],
   resume: [],
@@ -500,7 +496,6 @@ function toolSchema(pi: PiApi): unknown {
     failed_tasks: phaseOp.failed_tasks,
     report: phaseOp.report,
     task_report: phaseOp.task_report,
-    round: phaseOp.round,
     defect: phaseOp.defect,
     head: phaseOp.head,
     check: phaseOp.check,
@@ -630,11 +625,9 @@ export function createLegionTool(deps: {
   readonly session: (context: SessionContext) => LegionToolSession;
   readonly controllerGrant: (sessionId: string) => Promise<LegionGrant>;
 
-  readonly onUpdateAnswered: (context: SessionContext) => void;
   readonly onWaitDeclared?: (context: SessionContext, id: string) => void;
   readonly env?: PhaseOpRuntime["env"];
   readonly handoffReport: PhaseOpRuntime["handoffReport"];
-  readonly branchHead: PhaseOpRuntime["branchHead"];
   readonly dispatch: (
     sessionID?: string,
     options?: Pick<DispatchClientOptions, "deadlineMs" | "retryNoRoute" | "signal">
@@ -643,17 +636,7 @@ export function createLegionTool(deps: {
   readonly publishWait?: PhaseOpRuntime["publishWait"];
   readonly restartClock?: Pick<DaemonRestartRetry, "now" | "sleep">;
 }): RegisteredTool {
-  const {
-    pi,
-    daemon,
-    session,
-    controllerGrant,
-    onUpdateAnswered,
-    handoffReport,
-    branchHead,
-    dispatch,
-    restartClock,
-  } = deps;
+  const { pi, daemon, session, controllerGrant, handoffReport, dispatch, restartClock } = deps;
   return {
     name: "legion",
     label: "legion",
@@ -807,7 +790,7 @@ export function createLegionTool(deps: {
         "  - For an administrative close, or when Dispatch refuses the ended close with `CLOSE_CALLER_FORBIDDEN`, ask the project controller (`escalate`) or a person to set the child to `done` in Dispatch.\n" +
         "- If the child's open pull request should not merge, remove it from the merge queue first (`dequeuePullRequest` in GraphQL). " +
         "Close it with your own GitHub App (`gh pr close`) before you message the child's architect, or immediately if the child already closed.\n" +
-        "- Cancellation stops the child's local work. On an ordinary or verified close, Legion can keep an open retro, with the current turn and the pod it still needs. " +
+        "- Cancellation stops the child's local work. On an ordinary or verified close, Legion can keep an open retro, with the current turn it still needs. " +
         "The notice to the retro worker ends its phase work and tells it that the retro follows.\n" +
         "- Say why in a Dispatch comment on the child; a fold or an ended close also records its reason on the close. Leave children already at `done` unchanged.\n" +
         "- Read the child with `dispatch read --issue <KEY>` to confirm its status. For a recorded child, check `read_record` before you rely on Legion having applied that status. " +
@@ -841,31 +824,6 @@ export function createLegionTool(deps: {
         "  3. When all those claims are queued, failed to start or exhausted, ask a person to set it to `todo`. You do not move a root you parked back to `todo`.\n" +
         "  4. If a claim has not stopped, comment within 10 minutes of the `backlog` write. " +
         "Start with `Parked by Legion while it waits on:` and give the reason. End the turn and check on the next wake.\n" +
-        "\n#### Pods\n\n" +
-        "- `replace_pod (issue)`: Request replacement of an issue's pod in your project. " +
-        "Under the actors runtime Legion replaces no pod: a round this opens replaces nothing and stays open, so do not use it there. " +
-        "Before requesting, read the issue and note `locator.sandbox.podUid`. Give `issue` to `read_state`. Push work you can save. " +
-        "Legion asks no role to answer. The round replaces the pod once nothing holds it, with no time limit: no turn runs, " +
-        "no role has begun a task that is still unfinished, and no role's last activity report names background work that runs. " +
-        "What is not on origin when Legion replaces the pod is lost with its disk. Nobody looks for it first. " +
-        "A role that is queued or failed to start holds nothing, so make sure that its work is on origin before you request.\n" +
-        "  - Use this response's `reasons`, even if `opened` is false and the round was already open.\n" +
-        "  - The result gives `round`, `reasons` and `opened`. If `opened` is false, the request returned an existing round. " +
-        "Read the same issue again with `read_state`. While any claim's `updateRound` matches `round`, the round is still open. " +
-        "An unchanged pod UID at that point means only that replacement has not happened yet. Do not retry because the round is still open. " +
-        "Once no claim carries that round, compare the current pod UID with the original. An unchanged UID then means the round ended without a replacement. " +
-        "A failed read or a record with no current pod UID does not show whether Legion replaced the pod.\n" +
-        "  - Wait for resume on `PROJECT_PAUSED` or `POD_HELD_BY_PAUSE`. The latter means the project paused after Legion read it as running. " +
-        "No update round opens while paused.\n" +
-        "  - On `POD_UPDATE_ADMISSION_CONFLICT`, the `codex_issues` selection differs from the issue's recorded admission. " +
-        "On `POD_UPDATE_DISK_INCOMPATIBLE`, the storage settings cannot reuse the retained disk. " +
-        "Ask the operator to apply the selection the refusal names, or to restore compatible storage settings, and retry after that configuration is active. " +
-        "This request opens no new round, replaces no pod and deletes no disk.\n" +
-        "  - Retry after the reported change, limit or delay clears (`POD_CHANGING`, `POD_UPDATE_LIMITED`, `POD_UPDATE_BUSY`). " +
-        "On `NO_CLAIM`, check the issue's project. For your project, wait for a live claim. " +
-        "For another project, leave the pod to that project's controller. For `NO_POD`, check the message. " +
-        "If no claim has a process in a pod, wait for one to run. If a pod has no worker that can answer, retry a failed agent or wait for registration. " +
-        "On `POD_UPDATE_NOT_RECORDED` or `POD_UPDATE_FAILED`, check the claims' `updateRound` before retrying. The round can still open.\n" +
         "\n#### Agents\n\n" +
         "- For `stop`, `retry`, `fresh_session` and `compact`, give only `claim`, the agent token from `read_state`. " +
         "Do not pass `issue` or `role`. These actions cannot target the controller's own claim. " +
@@ -893,8 +851,8 @@ export function createLegionTool(deps: {
         "A missing or unreadable process record is not proof that the process is gone.\n\n" +
         "\n#### Project controls\n\n" +
         "- `pause (reason)`: Pause the project without naming an issue. Legion holds new admissions, starts and task delivery. " +
-        "Running agents keep their processes, conversations and pods. The controller can still receive work during its own pause. " +
-        "`stop` still works during a pause. `fresh_session`, `compact`, `retry` and `replace_pod` are refused for held roles. " +
+        "Running agents keep their processes and conversations. The controller can still receive work during its own pause. " +
+        "`stop` still works during a pause. `fresh_session`, `compact` and `retry` are refused for held roles. " +
         "A release in progress can prevent a pause. A second pause does not replace the current one.\n" +
         "- `resume`: End the project's pause, including one the operator started. " +
         "Legion releases eligible work. Starts follow the configured wake rate, or happen immediately if none is set. " +
@@ -945,7 +903,6 @@ export function createLegionTool(deps: {
               claim: active,
               build: BUILD,
               handoffReport,
-              branchHead,
               dispatch: () => dispatch(active.sessionID),
               restart,
               onWaitDeclared: (id) => deps.onWaitDeclared?.(context, id),
@@ -955,7 +912,6 @@ export function createLegionTool(deps: {
             },
             parameters
           );
-          if (operation === "ready_for_update") onUpdateAnswered(context);
           return jsonSuccess(answer);
         }
         assertOperationInput(parameters, operation);
@@ -1052,11 +1008,6 @@ export function createLegionTool(deps: {
             const reason = requiredString(parameters, operation, "reason");
             const { grantId } = await controllerGrant(active.sessionID);
             return jsonSuccess(await client.intakeDiscard({ grantId, ...selection, reason }));
-          }
-          if (operation === "replace_pod") {
-            const issue = requiredString(parameters, operation, "issue");
-            const { grantId } = await controllerGrant(active.sessionID);
-            return jsonSuccess(await client.issuePodUpdate({ grantId, issue }));
           }
           throw new Error(`Unsupported legion operation: ${operation}`);
         }

@@ -584,9 +584,6 @@ test("a state from a daemon a release ahead parses without its unknown top-level
         claim,
         build: { name: "@sjawhar/pi-shared", version: "0.0.0", pluginContract: CONTRACT },
         handoffReport: async () => ({ commit: "a".repeat(40) }),
-        branchHead: async () => {
-          throw new Error("no branch-head lookup expected");
-        },
       },
       { op: "read_record", issue: "LEGION-208" }
     )
@@ -601,7 +598,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
     readonly compact: (body: object) => Promise<unknown>;
     readonly stopAgent: (body: object) => Promise<unknown>;
     readonly retryAgent: (body: object) => Promise<unknown>;
-    readonly issuePodUpdate: (body: object) => Promise<unknown>;
     readonly projectPause: (body: object) => Promise<unknown>;
     readonly projectResume: (body: object) => Promise<unknown>;
     readonly intakeReplay: (body: object) => Promise<unknown>;
@@ -665,12 +661,6 @@ test("posts every Stage 3 workflow request through its matching route", async ()
       "/legion/v1/agents/retry",
       { grantId: "grant-208", claim: "legion-legion-legion-209-implementer" },
       "agent-retry.json",
-    ],
-    [
-      "issuePodUpdate",
-      "/legion/v1/issues/pod-update",
-      { grantId: "grant-208", issue: "LEGION-209" },
-      "issue-pod-update.json",
     ],
     [
       "projectPause",

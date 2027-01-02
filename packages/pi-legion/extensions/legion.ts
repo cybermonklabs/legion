@@ -21,7 +21,7 @@ import {
 } from "@legion/pi-shared/daemon-client";
 import { currentSessionID } from "@legion/pi-shared/dispatch-session-id";
 import { readGoalContext, readGoalState } from "@legion/pi-shared/goal-context";
-import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record";
+import { paneHandoffReport } from "@legion/pi-shared/handoff-record";
 import { hostAgentRegistry } from "@legion/pi-shared/host-agent-registry";
 import { withoutHostIntent } from "@legion/pi-shared/host-intent";
 import { matchInjectedUserTurn } from "@legion/pi-shared/injected-user-turns";
@@ -68,7 +68,6 @@ import {
 import { integerSetting, stallLimits } from "@legion/pi-shared/stall-limits";
 import { clearStartupTurn } from "@legion/pi-shared/startup-turn";
 import { liveSessionCompacting, subagentSessionCheck } from "@legion/pi-shared/subagent-session";
-import { markUpdateAnswered } from "@legion/pi-shared/update-answered";
 import { logger } from "@oh-my-pi/pi-utils";
 import pkg from "../package.json";
 import {
@@ -1102,11 +1101,6 @@ export default function legionExtension(pi: PiApi): void {
     if (phaseReminder.continuationDropped()) await reportActivity(context, { turnEnd: true });
   });
 
-  const onUpdateAnswered = (context: SessionContext): void => {
-    markUpdateAnswered(context.sessionManager.getSessionId());
-    if (reminderSession(context)) phaseReminder.apply({ kind: "update-answered" });
-  };
-
   const offerLegionTool = async (): Promise<void> => {
     if (launcherRuns) return;
     registerLegionTool();
@@ -1143,11 +1137,9 @@ export default function legionExtension(pi: PiApi): void {
             throw new Error("legion is available only to this session's registered claim");
           },
           controllerGrant: (sessionId) => controllerSession.mintGrant(sessionId),
-          onUpdateAnswered,
           onWaitDeclared: (_context, id) => phaseReminder.waitDeclared(id),
           env: process.env,
           handoffReport: paneHandoffReport(process.env),
-          branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
           dispatch: sessionDispatchClient,
           tellAgent,
           publishWait,

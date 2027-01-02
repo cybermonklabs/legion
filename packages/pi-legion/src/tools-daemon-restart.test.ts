@@ -146,9 +146,7 @@ function toolFor(
     controllerGrant: async () => {
       throw new Error("no controller grant expected");
     },
-    onUpdateAnswered: () => undefined,
     handoffReport: async () => ({ commit: COMMIT, report: REPORT }),
-    branchHead: async () => "",
     dispatch: async () => {
       throw new Error("no Dispatch read expected");
     },

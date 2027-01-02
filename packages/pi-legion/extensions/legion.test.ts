@@ -83,7 +83,6 @@ import { inventory, type Registrations } from "@legion/pi-shared/test/inventory"
 import { usedBy } from "@legion/pi-shared/test/lazy-schema-checks";
 import { deliveryFor } from "@legion/pi-shared/test/omp-harness";
 import { stageSkills } from "@legion/pi-shared/test/skills-guard";
-import { clearUpdateAnswered, hasUpdateAnswered } from "@legion/pi-shared/update-answered";
 import { bunCacheOff } from "@legion/test-fixtures/bun-child-environment";
 import { bunModuleRoot } from "@legion/test-fixtures/bun-module-root";
 import { useRowGuard } from "@legion/test-fixtures/deadline";
@@ -2428,9 +2427,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
           if (url.pathname === "/legion/v1/claims/activity") {
             return options.activity?.(init) ?? new Response(null, { status: 204 });
           }
-          if (url.pathname === "/legion/v1/claims/ready-for-update") {
-            return new Response(null, { status: 204 });
-          }
           return undefined;
         },
       });
@@ -3900,48 +3896,7 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       ]);
     });
 
-    test("a ready_for_update answer earns no continuation: the answering turn ends, and no timer is armed in the wait", async () => {
-      onTestFinished(() => clearUpdateAnswered("ses_stall"));
-      const worker = await bootStalling({});
-      await worker.arrives(assignment);
-
-      expect(hasUpdateAnswered("ses_stall")).toBe(false);
-      const before = worker.requests.length;
-      const result = await worker.legionTool.execute(
-        "call-update",
-        { op: "ready_for_update", round: "pod:9d3f0c7a-2b41-4a39-9f6b-6c1d0a7e5b22" },
-        undefined,
-        undefined,
-        worker.context
-      );
-
-      expect(result).toEqual({ content: [{ type: "text", text: "{}" }], details: {} });
-      expect(hasUpdateAnswered("ses_stall")).toBe(true);
-      expect(daemonRequests(worker.requests.slice(before)).map((call) => call.path)).toEqual([
-        "/legion/v1/issues/REPO-43/record",
-        "/legion/v1/claims/ready-for-update",
-      ]);
-      expect(recorded(worker).at(-1)).toEqual({ state: "waiting", count: 0, reported: false });
-
-      await hook(worker.handlers, "message_end")(ranTool, worker.context);
-      const answered = "Pushed everything and answered; waiting for the new pod.";
-
-      expect(await worker.settles(answered)).toBeUndefined();
-      expect(steered(worker)).toEqual([]);
-      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.resumeMs]);
-      expect(recorded(worker).at(-1)).toEqual({
-        state: "waiting",
-        count: 0,
-        reported: false,
-        lastMessage: answered,
-      });
-
-      expect(await worker.settles("Still waiting for the pod.")).toBeUndefined();
-      expect(worker.timers.map((timer) => timer.delayMs)).toEqual([DEFAULT_STALL_LIMITS.resumeMs]);
-      expect(steered(worker)).toEqual([]);
-    });
-
-    test("a turn that ends with no ready_for_update leaves no update mark, and pi-legion's stop answer is one the runner joins with another extension's continuation", async () => {
+    test("pi-legion's stop answer is one the runner joins with another extension's continuation", async () => {
       type StopAnswer = {
         readonly decision?: string;
         readonly continue?: boolean;
@@ -3973,7 +3928,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       const reminded = await worker.settles("Pushed.");
       expect(reminded).toEqual(followUp("handoff_complete"));
       expect(reminded).not.toHaveProperty("decision");
-      expect(hasUpdateAnswered("ses_stall")).toBe(false);
       const reminder = (reminded as StopAnswer).additionalContext;
       expect(joinedStopAnswers([reminded, staleAsks])).toEqual({
         continue: true,
@@ -3989,7 +3943,6 @@ describe.skipIf(skip)("Legion OMP extension", () => {
       worker.answersOwed(owesNothing);
       const quiet = await worker.settles("Answered the reviewer.");
       expect(quiet).toBeUndefined();
-      expect(hasUpdateAnswered("ses_stall")).toBe(false);
       expect(joinedStopAnswers([quiet, staleAsks])).toBe(staleAsks);
     });
 
@@ -5455,11 +5408,7 @@ interface LaunchedControllerOptions {
   readonly daemonContract?: number;
 }
 
-const CONTROLLER_POD_UPDATE = {
-  round: "pod:9d3f0c7a-2b41-4a39-9f6b-6c1d0a7e5b22",
-  reasons: "the project's controller asked for the replacement of this pod",
-  opened: true,
-};
+const CONTROLLER_RESUME = { released: 2 };
 
 async function launchedController(options: LaunchedControllerOptions): Promise<LaunchedController> {
   const project = options.project ?? "omp";
@@ -5532,8 +5481,8 @@ async function launchedController(options: LaunchedControllerOptions): Promise<L
           : { headers: { "Legion-Daemon-Contract": String(options.daemonContract) } }
       );
     }
-    if (url.pathname === "/legion/v1/issues/pod-update") {
-      return Response.json(CONTROLLER_POD_UPDATE);
+    if (url.pathname === "/legion/v1/project/resume") {
+      return Response.json(CONTROLLER_RESUME);
     }
     if (url.pathname === "/legion/v1/claims/ready") return new Response(null, { status: 204 });
     if (url.pathname.startsWith("/legion/")) {
@@ -6177,16 +6126,10 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       content: [{ type: "text", text: expect.stringContaining("project OMP") }],
     });
     await expect(
-      legion.execute(
-        "start-turn-replace-pod",
-        { op: "replace_pod", issue: "REPO-42" },
-        undefined,
-        undefined,
-        context
-      )
+      legion.execute("start-turn-resume", { op: "resume" }, undefined, undefined, context)
     ).resolves.toEqual({
-      content: [{ type: "text", text: JSON.stringify(CONTROLLER_POD_UPDATE) }],
-      details: CONTROLLER_POD_UPDATE,
+      content: [{ type: "text", text: JSON.stringify(CONTROLLER_RESUME) }],
+      details: CONTROLLER_RESUME,
     });
     expect(daemonRequests(controller.requests.slice(requestsBeforeTool))).toEqual([
       { path: "/legion/v1/state", body: undefined },
@@ -6195,8 +6138,8 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         body: { sessionId: "ses_controller_role_refused", secret: controller.registration.secret },
       },
       {
-        path: "/legion/v1/issues/pod-update",
-        body: { grantId: "controller-grant-1", issue: "REPO-42" },
+        path: "/legion/v1/project/resume",
+        body: { grantId: "controller-grant-1" },
       },
     ]);
 
@@ -6899,7 +6842,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
   test("a controller the daemon launched registers with its boot token, then reports ready once it holds the role", async () => {
     const markAtReady: EnvoyPluginInterface["startupTurn"][] = [];
     const controller = await launchedController({
-      sessionId: "ses_controller_pod",
+      sessionId: "ses_controller_launched",
       stateFixture: "state-controller-claim.json",
       onRequest: (path) => {
         if (path === "/legion/v1/claims/ready")
@@ -6917,9 +6860,12 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     try {
       await controller.handlers.get("session_start")?.(
         {},
-        controller.context("ses_controller_pod")
+        controller.context("ses_controller_launched")
       );
-      commandNotices = await runStartCommand(controller, controller.context("ses_controller_pod"));
+      commandNotices = await runStartCommand(
+        controller,
+        controller.context("ses_controller_launched")
+      );
     } finally {
       setSystemTime();
       delete process.env.LEGION_BOOT_TOKEN_FILE;
@@ -6929,9 +6875,9 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         path: "/legion/v1/claims/register",
         body: {
           bootToken: LAUNCH_BOOT_TOKEN,
-          sessionId: "ses_controller_pod",
-          ompSessionFile: "/tmp/ses_controller_pod.jsonl",
-          agentId: "ses_controller_pod",
+          sessionId: "ses_controller_launched",
+          ompSessionFile: "/tmp/ses_controller_launched.jsonl",
+          agentId: "ses_controller_launched",
           pluginContract: PLUGIN_CONTRACT,
         },
       },
@@ -6939,7 +6885,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         path: "/legion/v1/claims/ready",
         body: {
           claimToken: controller.token,
-          sessionId: "ses_controller_pod",
+          sessionId: "ses_controller_launched",
           secret: controller.registration.secret,
           generation: controller.registration.generation,
         },
@@ -6948,7 +6894,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     const paths = controller.requests.map((request) => request.path);
     expect(paths.indexOf("/v1/roles/set")).toBeLessThan(paths.indexOf("/legion/v1/claims/ready"));
     expect(controller.sentUserMessages).toEqual([]);
-    expect(markAtReady).toEqual([{ session: "ses_controller_pod", sentAt: readyAt }]);
+    expect(markAtReady).toEqual([{ session: "ses_controller_launched", sentAt: readyAt }]);
     expect(commandNotices).toEqual([NOTHING_TO_DO]);
     expect(controller.sentUserMessages).toEqual([]);
     expect(controller.exits).toEqual([]);
@@ -6956,7 +6902,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
 
   test("a daemon-launched controller whose registration is refused exits", async () => {
     const controller = await launchedController({
-      sessionId: "ses_controller_pod",
+      sessionId: "ses_controller_launched",
       register: () => Response.json({ error: "invalid boot token" }, { status: 403 }),
     });
     const staleBootToken = fixtureSecret("boot");
@@ -6967,7 +6913,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     try {
       await controller.handlers.get("session_start")?.(
         {},
-        controller.context("ses_controller_pod")
+        controller.context("ses_controller_launched")
       );
     } catch {
     } finally {
@@ -7475,7 +7421,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
   });
 
   // If this test fails because it is brittle, delete it.
-  test("replace_pod reports the daemon's refusal to mint a controller grant", async () => {
+  test("resume reports the daemon's refusal to mint a controller grant", async () => {
     const controller = await launchedController({
       sessionId: "ses_controller_refused",
       grant: () => Response.json({ error: "Invalid controller capability" }, { status: 403 }),
@@ -7485,13 +7431,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     const legion = controller.tools.find((tool) => tool.name === "legion");
 
     await expect(
-      legion?.execute(
-        "controller-refused",
-        { op: "replace_pod", issue: "REPO-42" },
-        undefined,
-        undefined,
-        context
-      )
+      legion?.execute("controller-refused", { op: "resume" }, undefined, undefined, context)
     ).resolves.toMatchObject({
       isError: true,
       content: [
@@ -7502,7 +7442,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
       ],
     });
     expect(controller.requests.map((request) => request.path)).not.toContain(
-      "/legion/v1/issues/pod-update"
+      "/legion/v1/project/resume"
     );
   });
 
@@ -7602,7 +7542,7 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
     });
   }
 
-  test("the controller reads state without a grant and requests pod replacement with a grant minted from its registration secret", async () => {
+  test("the controller reads state without a grant and resumes the project with a grant minted from its registration secret", async () => {
     const controller = await launchedController({ sessionId: "ses_controller_tool" });
     const context = controller.context("ses_controller_tool");
     expect(controller.tools.map((tool) => tool.name)).not.toContain("legion");
@@ -7631,32 +7571,20 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         },
       ],
     });
-    const requestsBeforeReplacement = controller.requests.length;
+    const requestsBeforePause = controller.requests.length;
     await expect(
-      legion.execute(
-        "controller-replace-no-issue",
-        { op: "replace_pod" },
-        undefined,
-        undefined,
-        context
-      )
+      legion.execute("controller-pause-no-reason", { op: "pause" }, undefined, undefined, context)
     ).resolves.toEqual({
-      content: [{ type: "text", text: "replace_pod requires issue" }],
+      content: [{ type: "text", text: "pause requires reason" }],
       details: {},
       isError: true,
     });
-    expect(daemonRequests(controller.requests.slice(requestsBeforeReplacement))).toEqual([]);
+    expect(daemonRequests(controller.requests.slice(requestsBeforePause))).toEqual([]);
     await expect(
-      legion.execute(
-        "controller-replace-pod",
-        { op: "replace_pod", issue: "REPO-42" },
-        undefined,
-        undefined,
-        context
-      )
+      legion.execute("controller-resume", { op: "resume" }, undefined, undefined, context)
     ).resolves.toEqual({
-      content: [{ type: "text", text: JSON.stringify(CONTROLLER_POD_UPDATE) }],
-      details: CONTROLLER_POD_UPDATE,
+      content: [{ type: "text", text: JSON.stringify(CONTROLLER_RESUME) }],
+      details: CONTROLLER_RESUME,
     });
     expect(daemonRequests(controller.requests.slice(requestsAfterClaim))).toEqual([
       { path: "/legion/v1/state", body: undefined },
@@ -7665,8 +7593,8 @@ describe.skipIf(skip)("the operator-launched controller (LEGION_CONTROLLER=1)", 
         body: { sessionId: "ses_controller_tool", secret: controller.registration.secret },
       },
       {
-        path: "/legion/v1/issues/pod-update",
-        body: { grantId: "controller-grant-1", issue: "REPO-42" },
+        path: "/legion/v1/project/resume",
+        body: { grantId: "controller-grant-1" },
       },
     ]);
     await expect(

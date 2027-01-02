@@ -197,7 +197,7 @@ import {
   MOVED_BTW_REFUSAL,
   MOVED_COMMAND_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn"
-import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record"
+import { paneHandoffReport } from "@legion/pi-shared/handoff-record"
 import {
   replayPendingTaskReports,
   taskReportWaitPublisher,
@@ -6641,7 +6641,6 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
   const phaseLog = paneReminderLog(logLegionLine)
   const claimBooted = Promise.withResolvers<void>()
   let reportFirstTurn: (() => void) | undefined
-  const sessionStateDirectory = (): string => dispatchSessionDirectory(process.env, identity.id)
   const activeClaim = () => {
     const active = claim?.capability()
     return active?.sessionID === identity.id ? active : undefined
@@ -6671,7 +6670,6 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
           claim: () => claim?.capability(),
           booted: claimBooted.promise,
           firstTurnStarted: () => reportFirstTurn?.(),
-          sessionStateDirectory,
           readOwed: (input, signal) => daemon.owed(input, { signal }),
           readTask: (input, signal) => daemon.task(input, { signal }),
           reportNews: (input, signal) => daemon.waitNews(input, { signal }),
@@ -6712,7 +6710,6 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
         claim: activeClaim,
         env: process.env,
         handoffReport: paneHandoffReport(process.env),
-        branchHead: (step) => findPushedBranchHead({ env: process.env, step }),
         dispatch: claimDispatch,
         publishWait,
         ...agentTold,
@@ -6720,12 +6717,7 @@ export async function runEnvoyChannelServer(nativePath?: NativeBuild): Promise<v
       const answer = await answerLegionTool(
         legionRuntime,
         request.params.arguments ?? {},
-        {
-          updateAnswered: () => phaseHook?.updateAnswered(),
-          waitDeclared: (id) => phaseHook?.waitDeclared(id),
-          sessionStateDirectory,
-          warn: logLegionLine,
-        },
+        { waitDeclared: (id) => phaseHook?.waitDeclared(id) },
         extra.signal,
       )
       return mcpResult(answer)

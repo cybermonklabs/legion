@@ -224,7 +224,6 @@ export interface CodexRelayDelivery {
   readonly consumed: boolean
   readonly declarationSequence: number | undefined
   readonly observedWaitId: string | undefined
-  readonly updateMark: string | undefined
   readonly bindWait: (binding: CodexRelayBinding) => Promise<void>
   readonly remove: () => Promise<void>
 }
@@ -305,7 +304,6 @@ export async function readCodexRelayDelivery(
     consumed: consumed !== undefined,
     declarationSequence: consumed?.declarationSequence,
     observedWaitId: consumed?.observedWaitId,
-    updateMark: consumed?.updateMark,
     bindWait: (binding) => writeAtomicStateFile(file, JSON.stringify({ ...receipt, binding })),
     remove: async () => {
       await rename(file, join(directory, `handled-${clientId}.json`))

@@ -91,10 +91,6 @@ const noHandoffReport = async (
   throw new Error(`no handoff report expected for the ${role} at ${issue.phase}`);
 };
 
-const noBranchHead = async (): Promise<string> => {
-  throw new Error("branchHead is not expected in this test");
-};
-
 const CLAIM_SECRET = fixtureSecret("claim");
 const DISPATCH_TOKEN = fixtureSecret("dispatch");
 
@@ -139,7 +135,6 @@ function recordingDaemon(options: {
     "compact",
     "stopAgent",
     "retryAgent",
-    "issuePodUpdate",
     "intakeReplay",
     "intakeDiscard",
     "handoffComplete",
@@ -235,9 +230,7 @@ const toolFor = (active: LegionToolSession) =>
     pi,
     daemon: recordingDaemon({}).daemon,
     controllerGrant: noControllerGrant,
-    onUpdateAnswered: () => undefined,
     handoffReport: noHandoffReport,
-    branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => active,
   });
@@ -262,16 +255,6 @@ test("the Legion tool tells a planner how to link subordinate plan tasks before 
 test("the Legion tool omits guidance for the retired rerun_child operation", () => {
   const { description } = toolFor(claimSession("architect"));
   expect(description).not.toContain("rerun_child");
-});
-
-test("the Legion tool tells a controller that a pod update asks no role and has no bound", () => {
-  const { description } = toolFor(CONTROLLER_SESSION);
-  expect(description).toContain("Legion asks no role to answer.");
-  expect(description).toContain(
-    "The round replaces the pod once nothing holds it, with no time limit"
-  );
-  expect(description).not.toContain("update-stalled");
-  expect(description).not.toContain("its bound");
 });
 
 test("the schema exposed to Oh My Pi includes the phase operation fields", () => {
@@ -322,7 +305,6 @@ test.each(["pushed", "merged"] as const)(
       daemon,
       env,
       controllerGrant: noControllerGrant,
-      onUpdateAnswered: () => undefined,
       handoffReport: (issue, role, given) =>
         findHandoffReport({
           ...issue,
@@ -340,7 +322,6 @@ test.each(["pushed", "merged"] as const)(
             return "";
           },
         }),
-      branchHead: noBranchHead,
       dispatch: async () =>
         new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport),
       session: () => claimSession("implementer"),
@@ -450,9 +431,7 @@ test("Oh My Pi publishes a wait notice from its handoff tool's report sender", a
     daemon,
     env,
     controllerGrant: noControllerGrant,
-    onUpdateAnswered: () => undefined,
     handoffReport: noHandoffReport,
-    branchHead: noBranchHead,
     dispatch: async () =>
       new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport),
     session: () => claimSession("implementer", issue),
@@ -518,9 +497,7 @@ test("Oh My Pi completes a bound retro through Dispatch with its plan rating", a
     daemon,
     env: { DISPATCH_STATE_DIR: reportState() },
     controllerGrant: noControllerGrant,
-    onUpdateAnswered: () => undefined,
     handoffReport: noHandoffReport,
-    branchHead: noBranchHead,
     dispatch: async () =>
       new DispatchClient("http://dispatch.test", bearerCredential("session-token"), fetchReport),
     session: () => ({ ...active, role: "retro" }),
@@ -580,9 +557,7 @@ test("a root architect's handoff_complete whose record says its claim serves no 
       pi,
       daemon,
       controllerGrant: noControllerGrant,
-      onUpdateAnswered: () => undefined,
       handoffReport: async () => ({ commit: "c".repeat(40) }),
-      branchHead: noBranchHead,
       dispatch: noDispatch,
       session: () => claimSession("architect"),
     });
@@ -604,9 +579,7 @@ test("a root architect's retro report, rated or not, is posted to the daemon wit
       pi,
       daemon,
       controllerGrant: noControllerGrant,
-      onUpdateAnswered: () => undefined,
       handoffReport: async () => ({ commit: "c".repeat(40) }),
-      branchHead: noBranchHead,
       dispatch: noDispatch,
       session: () => claimSession("architect"),
     });
@@ -638,9 +611,7 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
       pi,
       daemon,
       controllerGrant: noControllerGrant,
-      onUpdateAnswered: () => undefined,
       handoffReport: noHandoffReport,
-      branchHead: noBranchHead,
       dispatch: noDispatch,
       session: () => session,
     }).execute("", parameters, undefined, undefined, context());
@@ -650,9 +621,7 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
     pi,
     daemon,
     controllerGrant: noControllerGrant,
-    onUpdateAnswered: () => undefined,
     handoffReport: noHandoffReport,
-    branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => worker,
   });
@@ -766,15 +735,6 @@ test("the legion tool exposes only the workflow operations each role owns", asyn
         },
       ],
     });
-    await expect(run(session, { op: "replace_pod", issue: "LEGION-208" })).resolves.toMatchObject({
-      isError: true,
-      content: [
-        {
-          type: "text",
-          text: `replace_pod is not available to ${session.kind === "architect" ? "an" : "a"} ${session.kind} session`,
-        },
-      ],
-    });
   }
   await expect(run(architect, { op: "spawn_worker", issue: "LEGION-208" })).resolves.toMatchObject({
     isError: true,
@@ -792,9 +752,7 @@ test("architect legion refuses retry_or_escalate without contacting the daemon",
     pi,
     daemon,
     controllerGrant: noControllerGrant,
-    onUpdateAnswered: () => undefined,
     handoffReport: noHandoffReport,
-    branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => claimSession("architect"),
   });
@@ -836,9 +794,7 @@ test("architect legion refuses stop_task without contacting the daemon", async (
     pi,
     daemon,
     controllerGrant: noControllerGrant,
-    onUpdateAnswered: () => undefined,
     handoffReport: noHandoffReport,
-    branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => claimSession("architect"),
   });
@@ -866,9 +822,7 @@ test("sign_off and request_backward_move send the task they name", async () => {
       pi,
       daemon,
       controllerGrant: noControllerGrant,
-      onUpdateAnswered: () => undefined,
       handoffReport: noHandoffReport,
-      branchHead: noBranchHead,
       dispatch: noDispatch,
       session: () => claimSession("architect"),
     }).execute("", parameters, undefined, undefined, context());
@@ -918,9 +872,7 @@ test("architect operations refuse unknown fields before minting a grant and name
     pi,
     daemon,
     controllerGrant: noControllerGrant,
-    onUpdateAnswered: () => undefined,
     handoffReport: noHandoffReport,
-    branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => claimSession("architect"),
   });
@@ -961,9 +913,7 @@ test("a workflow refusal tells the agent both its code and message", async () =>
       signOff: async () => Promise.reject(refusal),
     })) as never,
     controllerGrant: noControllerGrant,
-    onUpdateAnswered: () => undefined,
     handoffReport: noHandoffReport,
-    branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => claimSession("architect"),
   });
@@ -987,9 +937,7 @@ test("take_task sends the source task with a grant for the architect's current i
     pi,
     daemon,
     controllerGrant: noControllerGrant,
-    onUpdateAnswered: () => undefined,
     handoffReport: noHandoffReport,
-    branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => claimSession("architect", "LEGION-209"),
   });
@@ -1070,9 +1018,7 @@ test("register_plan takes the document reference the Dispatch tools take and ans
       pi,
       daemon: client,
       controllerGrant: noControllerGrant,
-      onUpdateAnswered: () => undefined,
       handoffReport: noHandoffReport,
-      branchHead: noBranchHead,
       dispatch,
       session: () => claimSession("architect", sessionIssue),
     }).execute("", { op: "register_plan", ...parameters }, undefined, undefined, context());
@@ -1184,9 +1130,7 @@ test("register_plan forwards native disposition from the public tool schema to t
     pi,
     daemon: real.daemon,
     controllerGrant: noControllerGrant,
-    onUpdateAnswered: () => undefined,
     handoffReport: noHandoffReport,
-    branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => claimSession("architect"),
   });
@@ -1231,9 +1175,7 @@ test("register_plan passes on the daemon's refusal of a plan with its code and e
     pi,
     daemon,
     controllerGrant: noControllerGrant,
-    onUpdateAnswered: () => undefined,
     handoffReport: noHandoffReport,
-    branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => claimSession("architect"),
   }).execute(
@@ -1331,12 +1273,10 @@ test("a reviewer of a task that stands behind the issue's phase reports its own 
     daemon,
     env,
     controllerGrant: noControllerGrant,
-    onUpdateAnswered: () => undefined,
     handoffReport: async (issue, role) => {
       reports.push({ role, step: issue.step, completionPhase: issue.completionPhase });
       return { commit: TIP };
     },
-    branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => claimSession("reviewer"),
   });
@@ -1366,9 +1306,7 @@ test("a named look's report posts its check_opened_at and look_id, and a step's 
     pi,
     daemon,
     controllerGrant: noControllerGrant,
-    onUpdateAnswered: () => undefined,
     handoffReport: async () => ({ commit: TIP, report: REPORT }),
-    branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => claimSession("tester"),
   });
@@ -1423,11 +1361,7 @@ const defectTool = (
     pi,
     daemon,
     controllerGrant: noControllerGrant,
-    onUpdateAnswered: () => {
-      throw new Error("no update answer expected");
-    },
     handoffReport: noHandoffReport,
-    branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => active,
     ...(env === undefined ? {} : { env }),
@@ -1626,9 +1560,7 @@ test("handoff_complete posts the report it is given and the head it names, with 
       pi,
       daemon,
       controllerGrant: noControllerGrant,
-      onUpdateAnswered: () => undefined,
       handoffReport: paneReport(jj),
-      branchHead: noBranchHead,
       dispatch: noDispatch,
       session: () => session,
     }).execute("", parameters, undefined, undefined, context());
@@ -1763,11 +1695,9 @@ test("the planner, the tester and the reviewer post their report and the head it
       pi,
       daemon,
       controllerGrant: noControllerGrant,
-      onUpdateAnswered: () => undefined,
       handoffReport: paneReport(async (args) => {
         throw new Error(`no jj expected for the ${role}: ${args.join(" ")}`);
       }),
-      branchHead: noBranchHead,
       dispatch: noDispatch,
       session: () => claimSession(role),
     }).execute(
@@ -1806,9 +1736,7 @@ test("the retro's handoff_complete posts its rating of the plan as planRating an
     pi,
     daemon,
     controllerGrant: noControllerGrant,
-    onUpdateAnswered: () => undefined,
     handoffReport: paneReport(),
-    branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => claimSession("implementer"),
   }).execute(
@@ -1849,9 +1777,7 @@ test("a completion once the issue moved on posts the report it gives of the phas
       pi,
       daemon,
       controllerGrant: noControllerGrant,
-      onUpdateAnswered: () => undefined,
       handoffReport: paneReport(),
-      branchHead: noBranchHead,
       dispatch: noDispatch,
       session: () => claimSession(role, issue),
     }).execute(
@@ -1890,12 +1816,10 @@ test("an implementer whose issue is in testing posts its implement report, thoug
     pi,
     daemon,
     controllerGrant: noControllerGrant,
-    onUpdateAnswered: () => undefined,
     handoffReport: paneReport((args, cwd) => {
       asked.push(args.join(" "));
       return workspace(args, cwd);
     }),
-    branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => claimSession("implementer"),
   }).execute(
@@ -1929,9 +1853,7 @@ test("a tester with no report on a held issue posts @-, and the daemon's answer 
     pi,
     daemon,
     controllerGrant: noControllerGrant,
-    onUpdateAnswered: () => undefined,
     handoffReport: paneReport(),
-    branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => claimSession("tester"),
   }).execute(
@@ -1983,9 +1905,7 @@ test("a report on its issue's production check carries a verdict and no commit, 
       pi,
       daemon,
       controllerGrant: noControllerGrant,
-      onUpdateAnswered: () => undefined,
       handoffReport: noHandoffReport,
-      branchHead: noBranchHead,
       dispatch: noDispatch,
       session: () => session,
     }).execute("", parameters, undefined, undefined, context());
@@ -2050,9 +1970,7 @@ test("a report on its issue's production check carries a verdict and no commit, 
     pi,
     daemon: testerDaemon,
     controllerGrant: noControllerGrant,
-    onUpdateAnswered: () => undefined,
     handoffReport: noHandoffReport,
-    branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => claimSession("tester"),
   }).execute(
@@ -2089,9 +2007,7 @@ test("a report on its issue's production check carries a verdict and no commit, 
     pi,
     daemon: closedDaemon,
     controllerGrant: noControllerGrant,
-    onUpdateAnswered: () => undefined,
     handoffReport: noHandoffReport,
-    branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => claimSession("implementer"),
   }).execute(
@@ -2123,9 +2039,7 @@ function testerReport(daemon: () => LegionDaemonClient) {
     pi,
     daemon,
     controllerGrant: noControllerGrant,
-    onUpdateAnswered: () => undefined,
     handoffReport: noHandoffReport,
-    branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => claimSession("tester"),
   });
@@ -2230,9 +2144,7 @@ test("a refused completion surfaces the daemon's code", async () => {
     pi,
     daemon,
     controllerGrant: noControllerGrant,
-    onUpdateAnswered: () => undefined,
     handoffReport: paneReport(paneJj(TIP)),
-    branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => claimSession("implementer"),
   });
@@ -2274,12 +2186,10 @@ function waitingTool(daemon: () => LegionDaemonClient, declared: string[]): Regi
     pi,
     daemon,
     controllerGrant: noControllerGrant,
-    onUpdateAnswered: () => undefined,
     onWaitDeclared: (_context, id) => {
       declared.push(id);
     },
     handoffReport: noHandoffReport,
-    branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => WAITING_TESTER,
   });
@@ -2451,9 +2361,7 @@ test("read_goal_context returns the three cuts using the root architect's state 
     pi,
     daemon,
     controllerGrant: noControllerGrant,
-    onUpdateAnswered: () => undefined,
     handoffReport: noHandoffReport,
-    branchHead: noBranchHead,
     dispatch: async () => (boardAvailable ? dispatch : undefined),
     session: () => active,
   });
@@ -2548,9 +2456,7 @@ test("read_goal_context refuses a non-root caller, subagent, or invalid part wit
       pi,
       daemon,
       controllerGrant: noControllerGrant,
-      onUpdateAnswered: () => undefined,
       handoffReport: noHandoffReport,
-      branchHead: noBranchHead,
       dispatch: async () => {
         throw new Error("Dispatch should not be read");
       },
@@ -2594,9 +2500,7 @@ describe("a Legion tool given tellAgent beside the bounded dispatch and daemon r
       },
       env: { DISPATCH_STATE_DIR: reportState() },
       controllerGrant: noControllerGrant,
-      onUpdateAnswered: () => undefined,
       handoffReport: noHandoffReport,
-      branchHead: noBranchHead,
       dispatch: async (...asked) => {
         dispatched.push(asked);
         return client;
@@ -2861,11 +2765,7 @@ function controllerTool(daemon: () => LegionDaemonClient, minted: string[]): Reg
       minted.push(sessionId);
       return { grantId: "controller-grant-1", expiresAt: "2099-01-01T00:00:00Z" };
     },
-    onUpdateAnswered: () => {
-      throw new Error("a controller answers no update message");
-    },
     handoffReport: noHandoffReport,
-    branchHead: noBranchHead,
     dispatch: noDispatch,
     session: () => CONTROLLER_SESSION,
   });
@@ -3234,69 +3134,6 @@ test.each([
   expect(posted).toEqual([[route, { grantId: "controller-grant-1", claim }]]);
 });
 
-test("the controller asks for the replacement of an issue's pod with its own grant", async () => {
-  const minted: string[] = [];
-  const opened = {
-    round: "pod:9d3f0c7a-2b41-4a39-9f6b-6c1d0a7e5b22",
-    reasons: "the project's controller asked for the replacement of this pod",
-    opened: true,
-  };
-  const { calls, daemon } = recordingDaemon({ answers: { issuePodUpdate: opened } });
-  const tool = controllerTool(daemon, minted);
-  const run = (parameters: Record<string, unknown>) =>
-    tool.execute("", parameters, undefined, undefined, context("ses_controller"));
-
-  await expect(run({ op: "replace_pod", issue: "LEGION-209" })).resolves.toEqual({
-    content: [{ type: "text", text: JSON.stringify(opened) }],
-    details: opened,
-  });
-  expect(calls.at(-1)).toEqual([
-    "issuePodUpdate",
-    { grantId: "controller-grant-1", issue: "LEGION-209" },
-  ]);
-  expect(minted).toEqual(["ses_controller"]);
-
-  const before = calls.length;
-  for (const [parameters, message] of [
-    [{ op: "replace_pod" }, "replace_pod requires issue"],
-    [
-      { op: "replace_pod", issue: "LEGION-209", role: "tester" },
-      'replace_pod does not accept field "role"; it takes issue',
-    ],
-  ] as const) {
-    const result = await run(parameters);
-    expect(result.isError).toBe(true);
-    expect(result.content).toEqual([{ type: "text", text: expect.stringContaining(message) }]);
-  }
-  expect(calls).toHaveLength(before);
-  expect(minted).toHaveLength(1);
-
-  const refusing = recordingDaemon({
-    answers: {
-      issuePodUpdate: new LegionDaemonApiError(
-        "POST",
-        "/legion/v1/issues/pod-update",
-        409,
-        "POD_UPDATE_LIMITED",
-        "the project's pod_update_max_open_rounds (2) holds back the update round of LEGION-209",
-        true,
-        0
-      ),
-    },
-  });
-  const refused = await controllerTool(refusing.daemon, []).execute(
-    "",
-    { op: "replace_pod", issue: "LEGION-209" },
-    undefined,
-    undefined,
-    context("ses_controller")
-  );
-  expect(refused.isError).toBe(true);
-  expect(refused.content).toEqual([
-    { type: "text", text: expect.stringContaining("POD_UPDATE_LIMITED") },
-  ]);
-});
-
 // If this test fails because it is brittle, delete it.
 test("an architect's operation set is the tree's operations and none of the agent actions", async () => {
   const opSchema = z.toJSONSchema(toolFor(claimSession("architect")).parameters as z.ZodType)
@@ -3337,7 +3174,6 @@ test("an architect's operation set is the tree's operations and none of the agen
       "close_root",
       "read_record",
       "handoff_complete",
-      "ready_for_update",
       "declare_wait",
       "acknowledge_wait",
       "read_build",
@@ -3363,7 +3199,6 @@ test("an architect's operation set is the tree's operations and none of the agen
   expect(controllerAvailable).toEqual([
     "read_build",
     "read_state",
-    "replace_pod",
     "fresh_session",
     "compact",
     "stop",
@@ -3384,9 +3219,7 @@ test("an architect's agent action is refused as unavailable before any grant", a
       pi,
       daemon,
       controllerGrant: noControllerGrant,
-      onUpdateAnswered: () => undefined,
       handoffReport: noHandoffReport,
-      branchHead: noBranchHead,
       dispatch: noDispatch,
       session: () => architect,
     });
@@ -3416,9 +3249,7 @@ test("an architect's register_gate is refused as an op the tool does not have, a
       pi,
       daemon,
       controllerGrant: noControllerGrant,
-      onUpdateAnswered: () => undefined,
       handoffReport: noHandoffReport,
-      branchHead: noBranchHead,
       dispatch: noDispatch,
       session: () => architect,
     });
@@ -3463,9 +3294,7 @@ test("read_build answers the package and version this process loaded, both contr
       pi,
       daemon,
       controllerGrant: noControllerGrant,
-      onUpdateAnswered: () => undefined,
       handoffReport: noHandoffReport,
-      branchHead: noBranchHead,
       dispatch: noDispatch,
       session: () => claimSession("implementer"),
     });
@@ -3492,9 +3321,7 @@ test("read_build says the daemon stated no contract, and belongs to the controll
       pi,
       daemon,
       controllerGrant: noControllerGrant,
-      onUpdateAnswered: () => undefined,
       handoffReport: noHandoffReport,
-      branchHead: noBranchHead,
       dispatch: noDispatch,
       session: () => active,
     });
@@ -3743,9 +3570,7 @@ test("pause and resume are offered to no architect and no phase worker", async (
       pi,
       daemon,
       controllerGrant: noControllerGrant,
-      onUpdateAnswered: () => undefined,
       handoffReport: noHandoffReport,
-      branchHead: noBranchHead,
       dispatch: noDispatch,
       session: () => session,
     });
@@ -3896,9 +3721,7 @@ test("a phase worker and an architect have neither replay_give_up nor discard_gi
       pi,
       daemon,
       controllerGrant: noControllerGrant,
-      onUpdateAnswered: () => undefined,
       handoffReport: noHandoffReport,
-      branchHead: noBranchHead,
       dispatch: noDispatch,
       session: () => session,
     });
@@ -4512,9 +4335,7 @@ test("read_goal_context names the goal view's 502 refusal for the task lines and
     pi,
     daemon: refusing,
     controllerGrant: noControllerGrant,
-    onUpdateAnswered: () => undefined,
     handoffReport: noHandoffReport,
-    branchHead: noBranchHead,
     dispatch: async () => dispatch,
     session: () => active,
   });
@@ -4611,9 +4432,7 @@ test("read_goal_context gives, for each cause the goal view's 502 names, that ca
       pi,
       daemon: () => client,
       controllerGrant: noControllerGrant,
-      onUpdateAnswered: () => undefined,
       handoffReport: noHandoffReport,
-      branchHead: noBranchHead,
       dispatch: async () => dispatch,
       session: () => active,
     });

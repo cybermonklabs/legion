@@ -153,9 +153,6 @@ function runtime(
       lookups.push(given === undefined ? of : `${of} with a report`);
       return report;
     },
-    branchHead: async () => {
-      throw new Error("no branch-head lookup expected");
-    },
   };
   return { ops, routes, requested, bytes, posted, lookups, claims };
 }
@@ -1595,7 +1592,6 @@ test("the phase ops' fields, as a host declares them, are every field of every o
       to: { enum: [...LEGION_PHASE_BACKWARD_TARGETS] },
       reason: { type: "string" },
       task: { type: "string" },
-      round: { type: "string" },
       defect: { type: "string" },
       head: { type: "string" },
       check: { type: "string" },
@@ -1630,11 +1626,11 @@ test("the description sets the host's texts before and after handoff_complete's 
   const contract = at + before.length;
   const op = placed.indexOf("handoff_complete", at);
   expect(op, "handoff_complete's contract does not follow `before`").toBe(contract);
-  const update = placed.indexOf("ready_for_update", contract);
-  expect(update, "ready_for_update's part is not after the contract").toBeGreaterThan(contract);
-  expect(update, "ready_for_update's part is not before `after`").toBeLessThan(later);
-  const updatePart = placed.slice(update, later);
-  expect(updatePart).toContain("`round`");
+  const wait = placed.indexOf("`declare_wait` does not complete a step", contract);
+  expect(wait, "declare_wait's part is not after the contract").toBeGreaterThan(contract);
+  expect(wait, "declare_wait's part is not before `after`").toBeLessThan(later);
+  const waitPart = placed.slice(wait, later);
+  expect(waitPart).toContain("`wake_at`");
   const tool = placed.lastIndexOf(publish);
   expect(tool, "the Envoy publish tool is not named after `after`").toBeGreaterThan(later);
   expect(placed.slice(tool + publish.length)).toMatch(/^\W*$/);
@@ -2637,10 +2633,6 @@ test("a field an op does not take is refused naming the fields the op takes", as
   const { ops, routes } = runtime();
   const refusals = [
     [
-      { op: "ready_for_update", round: "r1", issue: "LEGION-208" },
-      'ready_for_update does not accept field "issue"; it takes round',
-    ],
-    [
       { op: "read_record", issue: "LEGION-208", reason: "why" },
       'read_record does not accept field "reason"; it takes issue, plan_in_force',
     ],
@@ -2710,9 +2702,6 @@ function closedRuntime(
     build: BUILD,
     handoffReport: async (issue, role) => {
       throw new Error(`no handoff report expected for the ${role} at ${issue.phase}`);
-    },
-    branchHead: async () => {
-      throw new Error("no branch-head lookup expected");
     },
   };
   return { ops, posted };
@@ -3220,9 +3209,6 @@ test("request_backward_move names the issue an architect returns from accepting,
     claim,
     build: BUILD,
     handoffReport: async () => REPORT,
-    branchHead: async () => {
-      throw new Error("no branch-head lookup expected");
-    },
   });
   for (const architect of [
     { ...implementer, role: "architect" as const },
@@ -3357,9 +3343,6 @@ test("report_defect mints a grant, posts the defect, its head and its check, and
     build: BUILD,
     handoffReport: async () => {
       throw new Error("no handoff report expected");
-    },
-    branchHead: async () => {
-      throw new Error("no branch-head lookup expected");
     },
   });
   const grant = {
@@ -3566,9 +3549,6 @@ test("an ordinary read_record answers the local record while the daemon's Dispat
       handoffReport: async () => {
         throw new Error("no handoff report expected");
       },
-      branchHead: async () => {
-        throw new Error("no branch-head lookup expected");
-      },
     };
 
     await expect(
@@ -3687,156 +3667,6 @@ test("a failed claim carries its cause", async () => {
   });
 });
 
-test("ready_for_update answers for the round its task named, with the branch head, and leaves the head out when the branch is not on the remote", async () => {
-  const posted: { route: string; body: unknown }[] = [];
-  const stub = (async (input, init) => {
-    const route = new URL(input.toString()).pathname;
-    posted.push({
-      route,
-      body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
-    });
-    if (RECORD_ROUTE.test(route)) return Response.json({ phase: "implementing" });
-    return new Response(null, { status: 204 });
-  }) as typeof fetch;
-  const head = "9f1c0a7d4b2e6f8a3c5d1e7b9a0f2c4d6e8b1a35";
-  const round = "pod:9d3f0c7a-2b41-4a39-9f6b-6c1d0a7e5b22";
-  const runtimeFor = (branchHead: () => Promise<string>): PhaseOpRuntime => ({
-    daemon: createLegionDaemonClient("http://daemon.test", {
-      pluginContract: CONTRACT,
-      fetch: stub,
-    }),
-    claim: implementer,
-    build: BUILD,
-    handoffReport: async () => {
-      throw new Error("no handoff report expected");
-    },
-    branchHead,
-  });
-  await expect(
-    executePhaseOp(
-      runtimeFor(async () => head),
-      { op: "ready_for_update", round }
-    )
-  ).resolves.toEqual({});
-  expect(posted).toEqual([
-    { route: "/legion/v1/issues/LEGION-208/record", body: undefined },
-    {
-      route: "/legion/v1/claims/ready-for-update",
-      body: {
-        claimToken: "legion-legion-legion-208-implementer",
-        sessionId: "ses_implementer",
-        secret: "U2VjcmV0",
-        generation: 5,
-        round,
-        head,
-      },
-    },
-  ]);
-
-  await expect(
-    executePhaseOp(
-      runtimeFor(async () => ""),
-      { op: "ready_for_update", round }
-    )
-  ).resolves.toEqual({});
-  expect(posted.at(-1)?.body).toEqual({
-    claimToken: "legion-legion-legion-208-implementer",
-    sessionId: "ses_implementer",
-    secret: "U2VjcmV0",
-    generation: 5,
-    round,
-  });
-
-  await expect(
-    executePhaseOp(
-      runtimeFor(async () => head),
-      { op: "ready_for_update", round, head }
-    )
-  ).rejects.toThrow(new Error('ready_for_update does not accept field "head"; it takes round'));
-  expect(posted).toHaveLength(4);
-});
-
-test("ready_for_update with no round is refused before any daemon request", async () => {
-  const posted: string[] = [];
-  const stub = (async (input) => {
-    posted.push(new URL(input.toString()).pathname);
-    return new Response(null, { status: 204 });
-  }) as typeof fetch;
-  const ops: PhaseOpRuntime = {
-    daemon: createLegionDaemonClient("http://daemon.test", {
-      pluginContract: CONTRACT,
-      fetch: stub,
-    }),
-    claim: implementer,
-    build: BUILD,
-    handoffReport: async () => {
-      throw new Error("no handoff report expected");
-    },
-    branchHead: async () => {
-      throw new Error("no branch-head lookup expected");
-    },
-  };
-  for (const input of [{ op: "ready_for_update" }, { op: "ready_for_update", round: "  " }]) {
-    await expect(executePhaseOp(ops, input)).rejects.toThrow(
-      new Error("ready_for_update requires round")
-    );
-  }
-  expect(posted).toEqual([]);
-});
-
-test("ready_for_update signals without a head when the branch-head lookup fails, and says so", async () => {
-  const posted: { route: string; body: unknown }[] = [];
-  const stub = (async (input, init) => {
-    const route = new URL(input.toString()).pathname;
-    posted.push({
-      route,
-      body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
-    });
-    if (RECORD_ROUTE.test(route)) return Response.json({ phase: "implementing" });
-    return new Response(null, { status: 204 });
-  }) as typeof fetch;
-  const failure =
-    'jj log -r remote_bookmarks(exact:"legion/LEGION-208", exact:"origin") failed: Error: The lockfile at \'/workspace/.jj/working_copy/working_copy.lock\' might need manual deletion';
-  await expect(
-    executePhaseOp(
-      {
-        daemon: createLegionDaemonClient("http://daemon.test", {
-          pluginContract: CONTRACT,
-          fetch: stub,
-        }),
-        claim: implementer,
-        build: BUILD,
-        handoffReport: async () => {
-          throw new Error("no handoff report expected");
-        },
-        branchHead: async () => {
-          throw new Error(failure);
-        },
-      },
-      { op: "ready_for_update", round: "plugin:44" }
-    )
-  ).resolves.toEqual({
-    note:
-      "The daemon has your ready_for_update signal. The signal reports no branch head, because " +
-      "the branch-head lookup (the issue's record, your step's working copy and branch, then jj) " +
-      "failed. The daemon checks no head, so your signal counts without one. Repair what the " +
-      `lookup's message names before your next jj command. The lookup said: ${failure}`,
-  });
-  expect(posted).toEqual([
-    { route: "/legion/v1/issues/LEGION-208/record", body: undefined },
-    {
-      route: "/legion/v1/claims/ready-for-update",
-      body: {
-        claimToken: "legion-legion-legion-208-implementer",
-        sessionId: "ses_implementer",
-        secret: "U2VjcmV0",
-        generation: 5,
-        round: "plugin:44",
-      },
-    },
-  ]);
-});
-
 function opsOver(stub: typeof fetch): PhaseOpRuntime {
   return {
     daemon: createLegionDaemonClient("http://daemon.test", {
@@ -3847,9 +3677,6 @@ function opsOver(stub: typeof fetch): PhaseOpRuntime {
     build: BUILD,
     handoffReport: async () => {
       throw new Error("no handoff report expected");
-    },
-    branchHead: async () => {
-      throw new Error("no branch-head lookup expected");
     },
   };
 }

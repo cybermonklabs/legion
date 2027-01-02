@@ -974,29 +974,18 @@ export async function completeCodexHookOutput(
   entries: readonly string[],
   digest: string,
   reservation: string,
-  updateMark?: string,
 ): Promise<void> {
   if (entries.length === 0) return
   return withPhaseNews(source, (database) => {
-    const complete = database.query<
-      unknown,
-      [string, string | null, string, number, string, string, string]
-    >(`
-      UPDATE phase_input SET output_digest = ?, update_mark = ?
+    const complete = database.query<unknown, [string, string, number, string, string, string]>(`
+      UPDATE phase_input SET output_digest = ?
       WHERE claim_token = ? AND take_generation = ? AND inbox = ? AND entry = ? AND reservation = ?
     `)
     database.transaction(() => {
       for (const entry of entries) {
         if (
-          complete.run(
-            digest,
-            updateMark ?? null,
-            source.claimToken,
-            source.generation,
-            inbox,
-            entry,
-            reservation,
-          ).changes !== 1
+          complete.run(digest, source.claimToken, source.generation, inbox, entry, reservation)
+            .changes !== 1
         ) {
           throw new Error("The Codex hook output receipt is missing")
         }
@@ -1040,7 +1029,6 @@ export interface HookNews {
   readonly inbox: string
   readonly entry: string
   readonly outputDigest: string | null
-  readonly updateMark: string | null
   readonly reservation: string | null
   readonly hostConfirmed: number
   readonly generation: number
@@ -1058,7 +1046,6 @@ export async function readCodexPhaseNews(source: PhaseSource, includeHookTakes: 
     const hooks = database
       .query<HookNews, [string, number]>(`
       SELECT hook.sequence, hook.inbox, hook.entry, hook.output_digest AS outputDigest,
-        hook.update_mark AS updateMark,
         hook.reservation, hook.host_confirmed AS hostConfirmed,
         hook.take_generation AS generation, hook.message_id AS messageId, hook.turn_id AS turnId,
         declared.sequence AS declaration, COALESCE(declared.wait_id, target.observed_wait_id) AS waitId

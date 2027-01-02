@@ -54,7 +54,6 @@ import {
 import { readCodexThreadMarker } from "../src/legion/codex-role-binding"
 import { SessionIdentity } from "../src/session-identity"
 import { recordTakenMessage, takenMarkerName, takenMessagesDirectory } from "../src/taken-messages"
-import { markVersionedUpdateAnswered, readUpdateAnsweredMark } from "../src/update-answered-marker"
 import { FakeNats, optionsWithRecords } from "./channel-session-harness"
 import { codexDelivery, managedHandoffs, takesOf } from "./codex-delivery-options"
 import { codexWrites, inputRows } from "./codex-record-fixture"
@@ -289,7 +288,6 @@ export async function startPhaseFixture(options: {
     waitingInputs: queue.waiting,
     releaseQueue: queueHold.resolve,
     transcriptPath,
-    updateDirectory: `${marker}.update`,
     env: child.env,
     declareWait,
     stderr: errors.text,
@@ -439,8 +437,6 @@ async function checkNativePhaseWait(
     | "consumed relay"
     | "legacy relay"
     | "relay with zero declaration sequence"
-    | "relay update mark"
-    | "newer relay update mark"
     | "uncommitted replacement"
     | "committed replacement"
     | "refused replacement"
@@ -457,8 +453,6 @@ async function checkNativePhaseWait(
   const consumedRelay = control === "consumed relay"
   const zeroFence = control === "relay with zero declaration sequence"
   const legacyRelay = control === "legacy relay" || zeroFence
-  const newerRelayUpdateMark = control === "newer relay update mark"
-  const relayUpdateMark = control === "relay update mark" || newerRelayUpdateMark
   const refusedReplacement = control === "refused replacement"
   const programMail = control === "program mail"
   const beforeOwed =
@@ -468,7 +462,6 @@ async function checkNativePhaseWait(
     interruptedRelay ||
     consumedRelay ||
     refusedReplacement ||
-    relayUpdateMark ||
     programMail
   const interruptedHook = control === "interrupted hook"
   const crashedHook = control === "crashed hook"
@@ -485,7 +478,7 @@ async function checkNativePhaseWait(
   const topic = roleTopic(registration.claimToken)
   const programTopic = "notifications.team.program.deploys"
   const ordinaryKey = "envoy.role.forward.publish.fixture-ordinary-notice"
-  const text = "The issue pod needs an update. Push your work and call ready_for_update."
+  const text = "The daemon asks this claim for an update."
   const owedBy = new Map<string, number>()
   const owedWaitIds = new Set<string>()
   let owedBeforeFirstParentReport: boolean | undefined
@@ -754,7 +747,7 @@ Database.prototype.run = function (query, ...args) {
             )
             return
           }
-          if (consumedRelay || relayUpdateMark) {
+          if (consumedRelay) {
             const source = {
               home,
               sessionID: threadId,
@@ -965,13 +958,12 @@ Database.prototype.run = function (query, ...args) {
             expect(queued).toHaveLength(seq)
             return queuedInput
           }
-          const markRelayConsumed = async (clientId: string, updateMark?: string) => {
+          const markRelayConsumed = async (clientId: string) => {
             expect(waitingInputs.delete(clientId)).toBe(true)
             const path = join(codexPhaseNewsDirectory(home, threadId), `${clientId}.consumed.json`)
             const marker = {
               threadId,
               clientId,
-              ...(updateMark === undefined ? {} : { updateMark }),
               ...(zeroFence ? { declarationSequence: 0 } : {}),
             }
             await writeFile(path, `${JSON.stringify(marker)}\n`, { mode: 0o600, flag: "wx" })
@@ -1235,50 +1227,6 @@ Bun.write = async (destination, value, ...options) => {
                     : { event: "turn-ended", lastAssistantText: "Waiting for CI." },
                   { event: "turn-started" },
                 ]
-            if (relayUpdateMark) {
-              await role.send(...nextTurn)
-              await role.handled()
-              const writeUpdateMark = async () => {
-                await markVersionedUpdateAnswered(role.updateDirectory)
-                const mark = readUpdateAnsweredMark(role.updateDirectory)
-                if (mark === undefined)
-                  throw new Error("the fixture did not write an update marker")
-                return mark
-              }
-              const originalMark = await writeUpdateMark()
-              await markRelayConsumed(input.clientId, originalMark)
-              expect(await readCodexRelayDelivery(home, threadId, input.clientId)).toMatchObject({
-                consumed: true,
-                updateMark: originalMark,
-              })
-              let newerMark: string | undefined
-              if (newerRelayUpdateMark) {
-                newerMark = await writeUpdateMark()
-                expect(newerMark).not.toBe(originalMark)
-              }
-
-              await role.send({ event: "probe" })
-              await role.handled()
-              expect(reports).toEqual([report])
-              expect(owedBeforeFirstParentReport).toBe(false)
-              expect(await codexRelayDeliveryWasHandled(home, threadId, input.clientId)).toBe(true)
-              expect(await readCodexRelayDelivery(home, threadId, input.clientId)).toBeUndefined()
-
-              await role.send({ event: "turn-input", ...input })
-              await role.handled()
-              expect(reports).toEqual([report])
-              expect(readUpdateAnsweredMark(role.updateDirectory)).toBe(newerMark ?? originalMark)
-              await role.send({ event: "turn-ended", lastAssistantText: "The CI result is noted." })
-              await role.handled()
-              const phase = await Bun.file(join(home, `phase-${threadId}.json`)).json()
-              expect(phase).toMatchObject({
-                state: newerRelayUpdateMark ? "waiting" : "active",
-                count: 0,
-              })
-              expect(reports).toEqual([report])
-              await role.close()
-              return
-            }
             if (consumedRelay) {
               const deletedKey = "envoy.role.forward.publish.fixture-deleted-notice"
               const deleted = await deliver(
@@ -1695,14 +1643,7 @@ process.stdout.write = (chunk, ...args) => {
               expect(waiting.get(threadId)).toBe(waitId)
             }
 
-            const createUpdateMark = async () => {
-              await markVersionedUpdateAnswered(role.updateDirectory)
-              const version = readUpdateAnsweredMark(role.updateDirectory)
-              if (version === undefined)
-                throw new Error("the fixture did not write an update marker")
-              return version
-            }
-            const originalUpdateMark = control === "hook" ? await createUpdateMark() : undefined
+            const hookControl = control === "hook"
             const output = z
               .object({
                 hookSpecificOutput: z.object({
@@ -1713,30 +1654,24 @@ process.stdout.write = (chunk, ...args) => {
               .parse(JSON.parse(await runCodexPostToolUse(role.env)))
             expect(output.hookSpecificOutput.additionalContext).toContain(dispatchAcceptedBody)
             expect(output.hookSpecificOutput.additionalContext).not.toContain(relayBody)
-            if (originalUpdateMark !== undefined) {
-              expect(readUpdateAnsweredMark(role.updateDirectory)).toBe(originalUpdateMark)
-            }
             await role.send({ event: "probe" })
             await role.handled()
             await expectHookUnacknowledged(reply)
             expect(reports).toEqual([updateReport])
             const additionalContext = output.hookSpecificOutput.additionalContext
-            if (originalUpdateMark !== undefined) {
+            if (hookControl) {
               await appendSyntheticHookContext(role.transcriptPath, additionalContext)
               await role.send({ event: "probe" })
               await role.handled()
               await expectHookUnacknowledged(reply)
               expect(reports).toEqual([updateReport])
-              expect(readUpdateAnsweredMark(role.updateDirectory)).toBe(originalUpdateMark)
 
               await role.send(hookContextEvent(additionalContext, Bun.randomUUIDv7()))
               await role.handled()
               await expectHookUnacknowledged(reply)
               expect(reports).toEqual([updateReport])
-              expect(readUpdateAnsweredMark(role.updateDirectory)).toBe(originalUpdateMark)
               const { hooks } = await readCodexPhaseNews(source, true)
               expect(hooks.find((receipt) => receipt.entry === entry)).toMatchObject({
-                updateMark: originalUpdateMark,
                 hostConfirmed: 0,
               })
             }
@@ -1758,11 +1693,6 @@ process.stdout.write = (chunk, ...args) => {
               return
             }
 
-            let laterUpdateMark: string | undefined
-            if (originalUpdateMark !== undefined) {
-              laterUpdateMark = await createUpdateMark()
-              expect(laterUpdateMark).not.toBe(originalUpdateMark)
-            }
             refuseNews = interruptedHook
             await showHookContext(additionalContext)
             if (interruptedHook) {
@@ -1773,18 +1703,6 @@ process.stdout.write = (chunk, ...args) => {
             } else {
               await role.handled()
               await expectHookAcknowledged(entry, reply)
-            }
-            if (laterUpdateMark !== undefined) {
-              expect(readUpdateAnsweredMark(role.updateDirectory)).toBe(laterUpdateMark)
-              const phase = Bun.file(join(home, `phase-${threadId}.json`))
-              expect(await phase.json()).toMatchObject({ state: "active" })
-              await role.send({
-                event: "turn-ended",
-                turnId: hookTurnId,
-                lastAssistantText: "The update is acknowledged.",
-              })
-              await role.handled()
-              expect(await phase.json()).toMatchObject({ state: "waiting", count: 0 })
             }
             await delivery.turnEnded()
             expect(queued).toEqual([input])

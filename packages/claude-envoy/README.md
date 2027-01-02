@@ -420,11 +420,8 @@ leave open each due ask (`@legion/envoy-client/stale-asks`).
   written atomically before the block is printed, so an ask left open is not named again until
   another full span has passed.
 - **When the hook stays quiet:** it exits 0 with empty stdout and skips Dispatch resolution, `!`
-  token commands, and HTTP whenever `stop_hook_active` is `true` (so a continued turn never loops),
-  whenever `ENVOY_STALE_ASK_HOURS` is `0`, and whenever the session's state directory holds the
-  `update-answered` marker that a Claude Code Legion pane writes after its `legion` tool's
-  `ready_for_update` answers (`src/update-answered-marker.ts`, cleared at the next
-  `UserPromptSubmit` before the claim gate). Dispatch outages and read timeouts (`3 s`) print one
+  token commands, and HTTP whenever `stop_hook_active` is `true` (so a continued turn never loops)
+  and whenever `ENVOY_STALE_ASK_HOURS` is `0`. Dispatch outages and read timeouts (`3 s`) print one
   `envoy:` line to stderr and exit 0 with empty stdout; a pending secrets-broker credential trade
   with no device-login lock held is cut once output drains (`endOnceWritten`), so the hook never
   stalls past its 20 s timeout.

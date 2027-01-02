@@ -25,11 +25,7 @@ import {
 import manifest from "../../packages/pi-legion/package.json" with { type: "json" };
 import { createLegionTool } from "../../packages/pi-legion/src/tools";
 import { createLegionDaemonClient } from "../../packages/pi-shared/src/daemon-client";
-import {
-  findPushedBranchHead,
-  paneHandoffReport,
-  type StepCopy,
-} from "../../packages/pi-shared/src/handoff-record";
+import { paneHandoffReport } from "../../packages/pi-shared/src/handoff-record";
 import {
   executePhaseOp,
   mintClaimGrant,
@@ -133,7 +129,6 @@ async function hostReminder(
       claim: () => claim,
       booted: new Promise<void>(() => undefined),
       firstTurnStarted: () => undefined,
-      sessionStateDirectory: () => dir,
       readOwed,
       readTask,
       reportNews,
@@ -150,7 +145,6 @@ async function hostReminder(
 async function hostTool(host: string, input: Record<string, unknown>): Promise<unknown> {
   const reminder = await hostReminder(host);
   const handoffReport = paneHandoffReport(process.env);
-  const branchHead = (step: StepCopy) => findPushedBranchHead({ env: process.env, step });
   if (host === "omp") {
     const tool = createLegionTool({
       // The tool reads only the host's zod, so the driver hands it nothing else.
@@ -163,11 +157,9 @@ async function hostTool(host: string, input: Record<string, unknown>): Promise<u
       controllerGrant: async () => {
         throw new Error("owner-client: no controller grant");
       },
-      onUpdateAnswered: () => undefined,
       onWaitDeclared: (_context: Loose, id: string) => reminder.waitDeclared(id),
       env: process.env,
       handoffReport,
-      branchHead,
       dispatch,
     });
     const result = await tool.execute("owner-client", input, undefined, undefined, {} as Loose);
@@ -178,14 +170,9 @@ async function hostTool(host: string, input: Record<string, unknown>): Promise<u
     return result.details;
   }
   return answerLegionTool(
-    { daemon: client, claim: () => claim, env: process.env, handoffReport, branchHead, dispatch },
+    { daemon: client, claim: () => claim, env: process.env, handoffReport, dispatch },
     input,
-    {
-      updateAnswered: () => undefined,
-      sessionStateDirectory: stateDirectory,
-      warn: (line: string) => console.error(line),
-      waitDeclared: (id: string) => reminder.waitDeclared(id),
-    }
+    { waitDeclared: (id: string) => reminder.waitDeclared(id) }
   );
 }
 
@@ -207,7 +194,6 @@ async function call(): Promise<unknown> {
           build: pluginBuildOf(manifest, pluginDir),
           env: process.env,
           handoffReport: paneHandoffReport(process.env),
-          branchHead: (step: StepCopy) => findPushedBranchHead({ env: process.env, step }),
           dispatch,
         },
         { op: "handoff_complete", ...args }

@@ -41,15 +41,12 @@ import {
   LegionPhaseBackwardRequest,
   LegionPlanRegisterRequest,
   LegionPlanRegisterResponse,
-  LegionPodUpdateRequest,
-  LegionPodUpdateResponse,
   LegionProjectP0BoundClearRequest,
   LegionProjectP0BoundRequest,
   LegionProjectPauseRequest,
   LegionProjectPauseResponse,
   LegionProjectResumeRequest,
   LegionProjectResumeResponse,
-  type LegionReadyForUpdateRequest,
   type LegionReadyRequest,
   LegionRegisterResponse,
   type LegionRegistration,
@@ -80,8 +77,6 @@ export interface RegisterInput {
 }
 
 export type ReadyInput = z.input<typeof LegionReadyRequest>;
-
-export type ReadyForUpdateInput = z.input<typeof LegionReadyForUpdateRequest>;
 
 export interface ExitInput {
   readonly claimToken: string;
@@ -124,7 +119,6 @@ export interface LegionDaemonClient {
     signal?: AbortSignal
   ) => Promise<LegionControllerRegistration>;
   readonly ready: (input: ReadyInput, options?: { readonly signal?: AbortSignal }) => Promise<void>;
-  readonly readyForUpdate: (input: ReadyForUpdateInput) => Promise<void>;
   readonly declareWait: (
     input: z.input<typeof LegionWaitRequest>
   ) => Promise<z.output<typeof LegionWaitResponse>>;
@@ -170,9 +164,6 @@ export interface LegionDaemonClient {
   readonly retryAgent: (
     input: z.input<typeof LegionClaimRequest>
   ) => Promise<z.output<typeof LegionAgentActionResponse>>;
-  readonly issuePodUpdate: (
-    input: z.input<typeof LegionPodUpdateRequest>
-  ) => Promise<z.output<typeof LegionPodUpdateResponse>>;
   readonly controllerNotice: (
     input: z.input<typeof LegionControllerNoticeRequest>
   ) => Promise<z.output<typeof LegionControllerNoticeResponse>>;
@@ -706,7 +697,6 @@ export function createLegionDaemonClient(
     registerController: (input, signal) =>
       read("POST", "/legion/v1/claims/register", LegionControllerRegisterResponse, input, signal),
     ready: (input, options) => acknowledge("/legion/v1/claims/ready", input, options?.signal),
-    readyForUpdate: (input) => acknowledge("/legion/v1/claims/ready-for-update", input),
     exit: (input) => acknowledge("/legion/v1/claims/exit", input),
     turnOutcome: async (input, options) => {
       try {
@@ -779,8 +769,6 @@ export function createLegionDaemonClient(
       post("/legion/v1/agents/stop", LegionClaimRequest, LegionAgentActionResponse, input),
     retryAgent: (input) =>
       post("/legion/v1/agents/retry", LegionClaimRequest, LegionAgentActionResponse, input),
-    issuePodUpdate: (input) =>
-      post("/legion/v1/issues/pod-update", LegionPodUpdateRequest, LegionPodUpdateResponse, input),
     controllerNotice: (input) =>
       post(
         "/legion/v1/controller/notice",

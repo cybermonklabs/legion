@@ -2751,7 +2751,6 @@ The reviewer uses the runtime's normal Git path and configuration, without a rev
 Ordinary Git configuration can select external diff commands and text conversions.
 Ordinary Git and jj commands in tmux workspaces use Git's maintenance defaults unless Git configuration overrides them.
 The ordinary credential routing and commit trailers remain unchanged.
-The `ready_for_update` signal reads the remote bookmark without taking a Jujutsu snapshot of the working copy.
 
 Before the daemon sends a review task or a conflict notice to the reviewer, it compares the recorded head with the head the review process received.
 If the head moved, the daemon starts a new process in the same session before sending the message.

@@ -1,5 +1,4 @@
 import type { DispatchClient } from "@legion/envoy-client/dispatch-http"
-import { messageFor } from "@legion/envoy-client/errors"
 import type { LegionDaemonClient } from "@legion/pi-shared/daemon-client"
 import {
   type ClaimCapability,
@@ -13,7 +12,6 @@ import {
 } from "@legion/pi-shared/legion-phase-ops"
 import { z } from "zod"
 import pkg from "../package.json" with { type: "json" }
-import { markUpdateAnswered } from "./update-answered-marker"
 
 const BUILD = pluginBuildOf(pkg, import.meta.dir)
 
@@ -39,7 +37,6 @@ export interface LegionToolRuntime {
   readonly claim: () => ClaimCapability | undefined
   readonly env?: PhaseOpRuntime["env"]
   readonly handoffReport: PhaseOpRuntime["handoffReport"]
-  readonly branchHead: PhaseOpRuntime["branchHead"]
   readonly dispatch?: (sessionID: string) => Promise<DispatchClient | undefined>
   readonly onWaitDeclared?: (id: string) => void | Promise<void>
   readonly tellAgent?: PhaseOpRuntime["tellAgent"]
@@ -64,7 +61,6 @@ export async function executeLegionTool(
       claim,
       build: BUILD,
       handoffReport: runtime.handoffReport,
-      branchHead: runtime.branchHead,
       ...(dispatch === undefined ? {} : { dispatch: () => dispatch(claim.sessionID) }),
       ...(runtime.onWaitDeclared === undefined ? {} : { onWaitDeclared: runtime.onWaitDeclared }),
       ...(runtime.tellAgent === undefined ? {} : { tellAgent: runtime.tellAgent }),
@@ -77,9 +73,6 @@ export async function executeLegionTool(
 }
 
 export interface LegionToolHooks {
-  readonly updateAnswered: () => void | Promise<void>
-  readonly sessionStateDirectory: () => string
-  readonly warn: (line: string) => void
   readonly waitDeclared?: (id: string) => void | Promise<void>
 }
 
@@ -89,7 +82,7 @@ export async function answerLegionTool(
   hooks: LegionToolHooks,
   signal?: AbortSignal,
 ): Promise<unknown> {
-  const answer = await executeLegionTool(
+  return executeLegionTool(
     {
       ...runtime,
       ...(hooks.waitDeclared === undefined ? {} : { onWaitDeclared: hooks.waitDeclared }),
@@ -97,15 +90,4 @@ export async function answerLegionTool(
     args,
     signal,
   )
-  if (args["op"] === "ready_for_update") {
-    try {
-      markUpdateAnswered(hooks.sessionStateDirectory())
-    } catch (error) {
-      hooks.warn(
-        `legion: could not mark ready_for_update answered for the turn-end stale-ask check — ${messageFor(error)}`,
-      )
-    }
-    await hooks.updateAnswered()
-  }
-  return answer
 }

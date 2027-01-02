@@ -2,7 +2,7 @@ import { cutText } from "@legion/contracts/text-cut";
 import { lastCustomEntry } from "./custom-entry";
 import { LOCAL_ENVOY_NOTICE } from "./envoy-notice";
 
-export type PhaseStall = "active" | "waiting" | "awaiting-update";
+export type PhaseStall = "active" | "waiting";
 
 export interface PhaseStallState {
   readonly state: PhaseStall;
@@ -11,7 +11,6 @@ export interface PhaseStallState {
 
 export type PhaseStallInput =
   | { readonly kind: "inbound" }
-  | { readonly kind: "update-answered" }
   | { readonly kind: "tool-call" }
   | {
       readonly kind: "settle";
@@ -80,8 +79,6 @@ export function stepPhaseStall(state: PhaseStallState, input: PhaseStallInput): 
   switch (input.kind) {
     case "inbound":
       return { state: { state: "active", count: 0 } };
-    case "update-answered":
-      return { state: { state: "awaiting-update", count: 0 } };
     case "tool-call":
       return { state: { state: state.state, count: 0 } };
     case "refused":
@@ -163,15 +160,9 @@ export function turnEndOf(message: unknown): TurnEnd {
     : { kind: "refused", message: refusal };
 }
 
-export type RecordedPhaseStall = Exclude<PhaseStall, "awaiting-update">;
-
-export function recordedPhaseStall(state: PhaseStall): RecordedPhaseStall {
-  return state === "awaiting-update" ? "waiting" : state;
-}
-
 function phaseStallFrom(
   data: object
-): { readonly state: RecordedPhaseStall; readonly count: number } | undefined {
+): { readonly state: PhaseStall; readonly count: number } | undefined {
   if (!("state" in data) || typeof data.state !== "string") return undefined;
   const recorded = "count" in data ? data.count : undefined;
   const count =
@@ -205,7 +196,7 @@ export interface WaitNewsReport {
 }
 
 export interface PhaseStallEntry {
-  readonly state: RecordedPhaseStall;
+  readonly state: PhaseStall;
   readonly count: number;
   readonly reported: boolean;
   readonly reportKey?: string;

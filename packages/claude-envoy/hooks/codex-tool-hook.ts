@@ -30,7 +30,6 @@ import {
   readCodexThreadMarker,
   readPrivateRoleState,
 } from "../src/legion/codex-role-binding"
-import { readUpdateAnsweredMark } from "../src/update-answered-marker"
 
 async function managedParent(sessionID: string) {
   const home = process.env["CODEX_HOME"]
@@ -50,7 +49,6 @@ async function managedParent(sessionID: string) {
     sessionID,
     claimToken: binding.claimToken,
     generation,
-    updateDirectory: `${markerFile}.update`,
     retryLockedUntil: AbortSignal.abort(),
   }
 }
@@ -132,9 +130,7 @@ async function postToolUse(text: string): Promise<void> {
     }
   }
   const additionalContext = inboxContext(taken.map(({ item }) => item))
-  let updateMark: string | undefined
   try {
-    if (parent !== undefined) updateMark = readUpdateAnsweredMark(parent.updateDirectory)
     await writeHookContext("PostToolUse", additionalContext)
   } catch (error) {
     await requeue()
@@ -153,7 +149,6 @@ async function postToolUse(text: string): Promise<void> {
           entries,
           codexHookContextDigest(additionalContext),
           reservation,
-          updateMark,
         )
       } catch (error) {
         process.exitCode = 1

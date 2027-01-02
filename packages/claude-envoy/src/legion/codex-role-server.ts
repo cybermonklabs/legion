@@ -14,7 +14,7 @@ import {
   LegionDaemonApiError,
   type LegionDaemonClient,
 } from "@legion/pi-shared/daemon-client"
-import { findPushedBranchHead, paneHandoffReport } from "@legion/pi-shared/handoff-record"
+import { paneHandoffReport } from "@legion/pi-shared/handoff-record"
 import { registerWhileDaemonStarts } from "@legion/pi-shared/legion-claim-core"
 import {
   type ClaimCapability,
@@ -32,7 +32,6 @@ import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprot
 import { z } from "zod"
 import pkg from "../../package.json" with { type: "json" }
 import { writeAtomicStateFile } from "../session-state"
-import { markVersionedUpdateAnswered } from "../update-answered-marker"
 import {
   codexEnvoyPublisher,
   REMIND_COMMAND,
@@ -67,7 +66,6 @@ const ImplementerOp = z.enum([
   "prepare_working_copy",
   "handoff_complete",
   "request_backward_move",
-  "ready_for_update",
   "declare_wait",
   "read_build",
   "report_defect",
@@ -86,7 +84,6 @@ const tool = {
     "Follow its remedy and retry only when the response tells you to. " +
     "Use request_backward_move to request an earlier phase of your own task. " +
     "Use declare_wait to tell the daemon what you are waiting on and when to wake you. " +
-    "Use ready_for_update for the round named in the daemon's pod update message after pushing your work. " +
     "Use report_defect for a defect the daemon permits this claim to report, or read_build for the plugin and daemon contract versions.",
   inputSchema: z.toJSONSchema(ToolInput),
 }
@@ -95,7 +92,6 @@ interface RoleConfig {
   readonly generation: number
   readonly home: string
   readonly markerFile: string
-  readonly updateDirectory: string
   readonly bootTokenFile: string
   readonly claimFile: string
   readonly issue: string
@@ -127,7 +123,6 @@ function roleConfig(): RoleConfig {
     generation,
     home,
     markerFile,
-    updateDirectory: `${markerFile}.update`,
     bootTokenFile,
     claimFile,
     issue: requiredEnv("LEGION_ISSUE"),
@@ -353,7 +348,6 @@ async function serveRole(config: RoleConfig): Promise<void> {
               ...runtime,
               build: BUILD,
               handoffReport: paneHandoffReport(process.env, jj),
-              branchHead: (step) => findPushedBranchHead({ env: process.env, step, jj }),
               dispatch: () => roleDispatch(claim.sessionID),
               publishWait: publishWaitFor(claim),
               restart: { signal },
@@ -370,13 +364,6 @@ async function serveRole(config: RoleConfig): Promise<void> {
     const answer = await running.catch((error: unknown) => {
       throw scrubError(error)
     })
-    if (operation.data.op === "ready_for_update") {
-      try {
-        await markVersionedUpdateAnswered(config.updateDirectory)
-      } catch {
-        process.stderr.write("legion: could not mark the Codex update acknowledgment locally\n")
-      }
-    }
     return { content: [{ type: "text" as const, text: scrub(JSON.stringify(answer)) }] }
   })
   await server.connect(new StdioServerTransport())
@@ -411,7 +398,6 @@ async function runCommand(command: readonly string[]): Promise<void> {
       claim,
       home,
       stateFile: join(home, `phase-${claim.sessionID}.json`),
-      updateDirectory: config.updateDirectory,
     })
   } else throw new Error("usage: codex-role-server [register | lifecycle <Codex executable>]")
 }

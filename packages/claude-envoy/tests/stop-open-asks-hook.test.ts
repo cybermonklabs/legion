@@ -12,7 +12,6 @@ import { settled } from "@legion/test-fixtures/wait"
 import type { Server, Subprocess } from "bun"
 import { OPEN_ASKS_TIMEOUT_MS } from "../hooks/open-asks-bounds"
 import { version as packageVersion } from "../package.json" with { type: "json" }
-import { markUpdateAnswered } from "../src/update-answered-marker"
 import { hostKillsWaitingHook } from "./device-login-hooks"
 import type { Census } from "./hook-timed-waits"
 import { collected } from "./row-deadline"
@@ -249,7 +248,7 @@ test("stays quiet on a young ask and obeys a custom ENVOY_STALE_ASK_HOURS", asyn
 })
 
 // If this test fails because it is brittle, delete it.
-test("stop_hook_active, ENVOY_STALE_ASK_HOURS=0 and update-answered each skip config, token command and HTTP", async () => {
+test("stop_hook_active and ENVOY_STALE_ASK_HOURS=0 each skip config, token command and HTTP", async () => {
   const scratch = makeScratch("guards")
   const stateRoot = join(scratch, "state")
   const sessionId = "ses-guards"
@@ -284,13 +283,6 @@ test("stop_hook_active, ENVOY_STALE_ASK_HOURS=0 and update-answered each skip co
     { ...baseEnv, ENVOY_STALE_ASK_HOURS: "0" },
   )
   expect(disabledRun).toEqual({ exitCode: 0, stdout: "", stderr: "" })
-  expect(existsSync(tokenRanFile)).toBe(false)
-  expect(dispatch.requests).toEqual([])
-
-  const stateDir = sessionDirectory(baseEnv, sessionId)
-  markUpdateAnswered(stateDir)
-  const markedRun = await runStopHook({ session_id: sessionId, stop_hook_active: false }, baseEnv)
-  expect(markedRun).toEqual({ exitCode: 0, stdout: "", stderr: "" })
   expect(existsSync(tokenRanFile)).toBe(false)
   expect(dispatch.requests).toEqual([])
 

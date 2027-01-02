@@ -34,34 +34,6 @@ function relaunched(cause: string): string {
   );
 }
 
-const UPDATE_ROUND = "pod:5b2e9d41-7c3a-4f0e-9a61-2d8c4b7e1f03";
-
-const UPDATE_ASK = [
-  "The daemon must replace the pod that runs this issue's roles. The reasons are: the worker image changed.",
-  "",
-  `The round is ${UPDATE_ROUND}. The round ends at 2026-11-19T20:30:00Z (UTC). When the round ends, the daemon deletes the pod and the disk. The disk holds your workspace. Only your own push keeps your work. Work that you do not push before the pod goes is lost.`,
-  "",
-  "If every role answers, the round can end before that moment. The round then ends when no role is in a turn. If a role does not answer, the round still ends at 2026-11-19T20:30:00Z. A turn in progress does not delay that moment.",
-  "",
-  "This message can arrive while you are in a turn. Do these three steps now:",
-  "",
-  "1. Push every commit that you want to keep to the branch of the working copy that holds it.",
-  `2. Call the \`legion\` tool with op: "ready_for_update" and round: "${UPDATE_ROUND}".`,
-  "3. End your turn.",
-  "",
-  'If your `legion` tool has no "ready_for_update" operation, do step 1 now. Then end your turn. The round ends at 2026-11-19T20:30:00Z whatever you do.',
-  "",
-  "These things go with the pod when the round ends:",
-  "",
-  "- The turn that is in progress.",
-  "- The background jobs of that turn.",
-  "- Each commit and each file that you did not push.",
-  "- The pod's test database.",
-  "- The pod's caches.",
-  "",
-  "The daemon starts your process again on the new pod, in this same session. The daemon holds your next task until your process runs again. Do not start new work now.",
-].join("\n");
-
 const ROLE_MESSAGE_WAKE =
   "The wake is a message somebody published to your role topic (legion-stall-stall-2-implementer). " +
   "Envoy keeps a role message for one hour: a message kept for your role " +
@@ -109,56 +81,6 @@ test.skipIf(skip)(
       pane.owedAnswers(),
       { 2: { turnEnd: OWES_NOTHING }, 4: { turnEnd: OWES_NOTHING } }
     );
-    await expectRemindedOfNothing(pane);
-  },
-  60_000
-);
-
-test.skipIf(skip)(
-  "a role that answered an update round in a phase that is not current runs in the replacement process with no reminder, and its architect gets no notice",
-  async () => {
-    useRowGuard(PANE_ROW_GUARD_MS);
-    const pane = await stallPane(
-      setup(),
-      [
-        COMPLETE,
-        [{ type: "text", text: "Completed STALL-2." }],
-        [
-          {
-            type: "tool_use",
-            name: "legion",
-            input: { op: "ready_for_update", round: UPDATE_ROUND },
-          },
-        ],
-        [{ type: "text", text: "Everything of mine is pushed, and the daemon has my answer." }],
-      ],
-      {
-        env: QUICK_LIMITS,
-        settledWhen: SETTLED_WITH_NO_WAKE,
-        prompt: ["Implement STALL-2.", (scene) => scene.roleMessage(UPDATE_ASK)],
-      }
-    );
-    expect(
-      pane.requests
-        .filter((request) => request.path === "/legion/v1/claims/ready-for-update")
-        .map((request) => request.body.round)
-    ).toEqual([UPDATE_ROUND]);
-
-    await pane.resume(
-      [[{ type: "text", text: "STALL-2 stands in testing; nothing of it is mine to do." }], NEVER],
-      [relaunched(`the daemon replaced the pod in update round ${UPDATE_ROUND}`)]
-    );
-
-    expect(
-      pane.requests.filter((request) => request.path === "/legion/v1/claims/register")
-    ).toHaveLength(2);
-    expect(pane.turns()).toHaveLength(5);
-    expect(pane.completions()).toHaveLength(1);
-    expect(pane.owedAnswers()).toEqual([OWES_NOTHING, OWES_NOTHING]);
-    expectOwedAnswers(pane, pane.owedAnswers(), {
-      2: { turnEnd: OWES_NOTHING },
-      5: { turnEnd: OWES_NOTHING },
-    });
     await expectRemindedOfNothing(pane);
   },
   60_000

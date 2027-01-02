@@ -1495,27 +1495,6 @@ test("a refused turn whose claim the daemon failed reminds nothing", async () =>
   expect(sent).toEqual([]);
 });
 
-test("the wait an update answer creates arms no reminder, where background work still arms one", async () => {
-  const { reminder, timers, sent, entries, asked } = rig({});
-
-  reminder.apply({ kind: "update-answered" });
-  expect(await reminder.settle(said("Pushed and answered."))).toBeUndefined();
-
-  expect(timers).toEqual([]);
-  expect(sent).toEqual([]);
-  expect(asked()).toBe(0);
-  expect(entries.at(-1)).toMatchObject({ state: "waiting", count: 0 });
-
-  expect(await reminder.settle(said("Still waiting for the pod."))).toBeUndefined();
-  expect(timers).toEqual([]);
-
-  reminder.apply({ kind: "inbound" });
-  expect(await reminder.settle(inBackground("Started the reviewer's checks."))).toBeUndefined();
-
-  expect(timers).toHaveLength(1);
-  expect(timers[0]?.delayMs).toBe(DEFAULT_STALL_LIMITS.reminderMs);
-});
-
 const DECLARED_AT = "2026-12-08T12:00:00Z";
 const WAKE_AT = "2026-12-08T13:00:00Z";
 
@@ -2011,7 +1990,7 @@ test("an architect's boot timer sends the task Legion records for it, uncounted,
   expect(published).toEqual([]);
 });
 
-test("an architect's settle arms its timer at the reminder's interval, but not in the wait an update answer creates", async () => {
+test("an architect's settle arms its timer at the reminder's interval", async () => {
   const { reminder, timers, sent } = rig({ claim: () => architect });
 
   expect(await reminder.settle(said("Released the wave."))).toBeUndefined();
@@ -2021,10 +2000,6 @@ test("an architect's settle arms its timer at the reminder's interval, but not i
     DEFAULT_STALL_LIMITS.reminderMs,
     DEFAULT_STALL_LIMITS.reminderMs,
   ]);
-
-  reminder.apply({ kind: "update-answered" });
-  expect(await reminder.settle(said("Pushed and answered."))).toBeUndefined();
-  expect(timers).toHaveLength(2);
   expect(sent).toEqual([]);
 });
 

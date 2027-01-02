@@ -37,7 +37,6 @@ import {
 } from "./background-tasks"
 import { configuredValue } from "./claude-session"
 import type { BridgeStopOutcome } from "./legion-inbox"
-import { clearUpdateAnswered } from "./update-answered-marker"
 
 export const PHASE_HOOK_TOOL_NAME = "legion_phase_hook"
 
@@ -86,7 +85,6 @@ export interface PhaseHookAnswer {
 export interface PhaseHookEndpoint {
   readonly handle: (input: unknown) => Promise<PhaseHookAnswer>
   readonly bridgeStopSettled: (outcome: BridgeStopOutcome["outcome"]) => void
-  readonly updateAnswered: () => void
   readonly news: (deliveryKey?: string) => Promise<void>
   readonly waitDeclared: (id: string) => void
   readonly stop: () => void
@@ -97,7 +95,6 @@ export interface PhaseHookDeps {
   readonly claim: () => ClaimCapability | undefined
   readonly booted: Promise<void>
   readonly firstTurnStarted: () => void
-  readonly sessionStateDirectory: () => string
   readonly readOwed: (input: OwedInput, signal: AbortSignal) => Promise<LegionOwed>
   readonly readTask: (input: TaskInput, signal: AbortSignal) => Promise<LegionClaimTask>
   readonly reportNews: (input: WaitNewsInput, signal: AbortSignal) => Promise<LegionWaitNews>
@@ -474,7 +471,6 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
         return undefined
       })
     },
-    updateAnswered: () => reminder.apply({ kind: "update-answered" }),
     news: (deliveryKey) => reminder.news(deliveryKey),
     waitDeclared: (id) => reminder.waitDeclared(id),
     stop() {
@@ -488,14 +484,6 @@ export function createPhaseHookEndpoint(deps: PhaseHookDeps): PhaseHookEndpoint 
       const event = parsed.data
       if (event.event === "UserPromptSubmit") {
         deps.firstTurnStarted()
-        try {
-          clearUpdateAnswered(deps.sessionStateDirectory())
-        } catch (error) {
-          deps.log.warn(
-            "legion: could not clear this session's ready_for_update mark for the turn-end stale-ask check",
-            { error: messageFor(error) },
-          )
-        }
       }
       const claim = deps.claim()
       if (claim === undefined) return {}

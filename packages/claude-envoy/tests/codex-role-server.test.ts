@@ -222,7 +222,6 @@ esac
             "prepare_working_copy",
             "handoff_complete",
             "request_backward_move",
-            "ready_for_update",
             "declare_wait",
             "read_build",
             "report_defect",
@@ -1104,7 +1103,7 @@ test("a Codex thread that ends and is resumed while its claim waits goes on with
 
 test("the shared native consumption receipt recovers an unbound ordinary input", async () => {
   const home = scratch()
-  const { threadId, clientId, updateMark, declarationSequence } = relayConsumptionWire
+  const { threadId, clientId, declarationSequence } = relayConsumptionWire
   const directory = codexPhaseNewsDirectory(home, threadId)
   await mkdir(directory, { recursive: true, mode: 0o700 })
   await writeFile(join(directory, `${clientId}.json`), JSON.stringify({ threadId }), {
@@ -1120,7 +1119,6 @@ test("the shared native consumption receipt recovers an unbound ordinary input",
     expect.objectContaining({
       consumed: true,
       declarationSequence,
-      updateMark,
       deliveryKey: undefined,
       prepared: undefined,
       binding: undefined,

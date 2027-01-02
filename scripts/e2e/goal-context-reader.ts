@@ -396,9 +396,7 @@ const tool = createLegionTool({
   session: () => fixture.claim,
   dispatch: async (_sessionID, options) => dispatch(options),
   controllerGrant: unused,
-  onUpdateAnswered: unused,
   handoffReport: unused,
-  branchHead: unused,
 });
 const context: SessionContext = {
   cwd: process.cwd(),

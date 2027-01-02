@@ -136,28 +136,11 @@ test("every message from outside the session is one inbound input, and the remin
   expect(isInbound({ role: "custom", customType: "envoy-message", details: {} })).toBe(true);
   expect(isInbound({ role: "custom", customType: "legion-phase-reminder" })).toBe(false);
   expect(isInbound({ role: "assistant", content: [] })).toBe(false);
-  for (const state of ["active", "waiting", "awaiting-update"] as const) {
+  for (const state of ["active", "waiting"] as const) {
     expect(stepPhaseStall({ state, count: 3 }, { kind: "inbound" })).toEqual({
       state: { state: "active", count: 0 },
     });
   }
-});
-
-test("a worker that answered the update message stands in awaiting-update, where a settle earns no reminder", () => {
-  const answered = stepPhaseStall({ state: "active", count: 2 }, { kind: "update-answered" });
-  expect(answered).toEqual({ state: { state: "awaiting-update", count: 0 } });
-  expect(
-    stepPhaseStall(answered.state, { kind: "settle", lastAssistantText: "Pushed and answered." })
-  ).toEqual({ state: { state: "awaiting-update", count: 0 } });
-  expect(stepPhaseStall(answered.state, { kind: "tool-call" })).toEqual({
-    state: { state: "awaiting-update", count: 0 },
-  });
-  expect(stepPhaseStall(answered.state, { kind: "inbound" })).toEqual({
-    state: { state: "active", count: 0 },
-  });
-  expect(stepPhaseStall(answered.state, { kind: "reminded" })).toEqual({
-    state: { state: "active", count: 1 },
-  });
 });
 
 test("a settle with the worker's own background work running earns no reminder", () => {

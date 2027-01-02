@@ -23,7 +23,6 @@ import {
   type PhaseStallInput,
   type PhaseStallState,
   quietReminderText,
-  recordedPhaseStall,
   recordedTaskText,
   reminderText,
   stepPhaseStall,
@@ -199,7 +198,7 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
   const mayLogTaskUnread = createFailureLogGate(now);
 
   const entryOf = (): PhaseStallEntry => ({
-    state: recordedPhaseStall(stall.state),
+    state: stall.state,
     count: stall.count,
     reported,
     ...(reportKey === undefined ? {} : { reportKey }),
@@ -634,18 +633,14 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     if (turn.kind === "refused") {
       advance(turn);
       continued = false;
-      if (stall.state !== "awaiting-update") {
-        const check = declaredWait ?? (standing === undefined ? undefined : await owedCheck());
-        if (!check?.reminds || !check.quiet) armReminder("", deps.limits.reminderMs);
-        else armForWait("");
-      }
+      const check = declaredWait ?? (standing === undefined ? undefined : await owedCheck());
+      if (!check?.reminds || !check.quiet) armReminder("", deps.limits.reminderMs);
+      else armForWait("");
       return undefined;
     }
     if (deps.claim()?.role === "architect") {
       continued = false;
-      if (stall.state !== "awaiting-update") {
-        armReminder(turn.lastAssistantText, deps.limits.reminderMs);
-      }
+      armReminder(turn.lastAssistantText, deps.limits.reminderMs);
       return undefined;
     }
     const text = turn.lastAssistantText;
@@ -653,7 +648,6 @@ export function createPhaseReminder(deps: PhaseReminderDeps): PhaseReminder {
     const before = stall.count;
     let remind = advance(turn);
 
-    if (stall.state === "awaiting-update") return undefined;
     const check =
       declaredWait ??
       (standing === undefined && (!remind || before !== 0 || continued)

@@ -69,7 +69,6 @@ export const PHASE_OPS = [
   "read_record",
   "handoff_complete",
   "request_backward_move",
-  "ready_for_update",
   "declare_wait",
   "acknowledge_wait",
   "read_build",
@@ -342,7 +341,6 @@ export const PhaseOpArguments = z.discriminatedUnion(
         .refine((value) => value.trim() !== "", { error: BACKWARD_TASK_REFUSAL })
         .optional(),
     }),
-    operation("ready_for_update", { round: requiredString("ready_for_update", "round") }),
     operation("read_build", {}),
     operation("report_defect", {
       issue: requiredString("report_defect", "issue"),
@@ -571,21 +569,6 @@ export function legionToolDescription(host: {
     "- If a new change after a recorded merge only corrects an external record, follow the refusal's independent-check instructions. " +
     "Use that route only if the new change has no pull request. Send the architect the exact record, its version and your evidence. " +
     "Stop without an empty commit, an empty pull request or a completion claim.\n\n" +
-    "ready_for_update answers the daemon's update message on this issue's pod: `round` is the round id that message names, and the " +
-    "daemon takes your answer for that round alone. " +
-    "Treat the time in the message as your deadline. Save work in this order.\n" +
-    "1. Push existing commits you want to keep and deliverable work to your assigned branch if safe and permitted. If you are the merger, include your merge of the base. " +
-    "If you cannot safely use the assigned branch, follow the pod's recovery procedure. Save only your own work on a new branch outside `legion/`. " +
-    "Record the repository, full branch ref and exact commit on the Dispatch task. A recovery push does not deliver work, advance a review or complete a handoff.\n" +
-    "2. Let each subagent and background job you started finish. Stop any that cannot finish by the deadline. " +
-    "Commit and push the output you take into your own work as in step 1. Have each subagent commit and push its own work as in step 1 before you answer.\n" +
-    "3. Answer with `ready_for_update`, then end your turn.\n\n" +
-    "If a subagent or a background job finishes after you answer, save its output as in steps 1 and 2. " +
-    "Answer again with `ready_for_update` and the same `round` before ending that turn. " +
-    "The daemon replaces the pod and its disk when the round ends. What is not on origin then is lost with the disk, and nobody looks for it first. " +
-    "The round ends at the moment the message names. It can end earlier, once every role has answered, no role is in a turn and each role's " +
-    "last report names no running subagent or background job. No answer delays that moment, and the end of a turn is no answer. " +
-    "The call ends no phase. The daemon holds your next task until your process comes back on the new pod, in this same session.\n\n" +
     "`declare_wait` does not complete a step. For a worker wait, give `waiting_on` and `wake_at`. " +
     "Use an RFC 3339 time with seconds. Give a time at most 24 hours ahead. A past time is due immediately.\n\n" +
     "Only the issue's architect can declare or acknowledge a wait on a person. " +
@@ -621,7 +604,6 @@ export interface PhaseOpRuntime {
   readonly build: PluginBuild;
   readonly env?: NodeJS.ProcessEnv;
   readonly handoffReport: HandoffReporter;
-  readonly branchHead: (step: StepCopy) => Promise<string>;
   readonly onWaitDeclared?: (id: string) => void | Promise<void>;
   readonly restart?: DaemonRestartRetry;
   readonly dispatch?: () => Promise<DispatchClient | undefined>;
@@ -851,34 +833,6 @@ export async function executePhaseOp(
         ...(args.task === undefined ? {} : { task: args.task.trim() }),
       });
       return {};
-    }
-    case "ready_for_update": {
-      let head = "";
-      let failure: string | undefined;
-      try {
-        const record = await recordFrom(daemon, claim, claim.issue);
-        head = await runtime.branchHead(claimStep(runtime, record));
-      } catch (error) {
-        failure = error instanceof Error ? error.message : String(error);
-      }
-      await daemon.readyForUpdate({
-        claimToken: claim.claimToken,
-        sessionId: claim.sessionID,
-        secret: claim.secret,
-        generation: claim.generation,
-        round: args.round,
-        ...(head === "" ? {} : { head }),
-      });
-      return failure === undefined
-        ? {}
-        : {
-            note:
-              "The daemon has your ready_for_update signal. The signal reports no branch head, " +
-              "because the branch-head lookup (the issue's record, your step's working copy and " +
-              "branch, then jj) failed. The daemon checks no head, so your signal " +
-              "counts without one. Repair what the lookup's message names before your next jj " +
-              `command. The lookup said: ${failure}`,
-          };
     }
     case "report_defect":
       return daemon.reportDefect({

@@ -35,7 +35,6 @@ import {
 } from "../codex/codex-cli"
 import { hookTakeState, recordCodexTake } from "../codex/codex-inbox"
 import { writeAtomicStateFile } from "../session-state"
-import { clearUpdateAnswered, readUpdateAnsweredMark } from "../update-answered-marker"
 import {
   type CodexWaitDeclaration,
   completeCodexHookNews,
@@ -169,7 +168,6 @@ export async function runCodexPhaseLifecycle(deps: {
   readonly entry: string
   readonly home: string
   readonly stateFile: string
-  readonly updateDirectory: string
   readonly claim: ClaimCapability
   readonly daemon: LegionDaemonClient
 }): Promise<void> {
@@ -378,7 +376,6 @@ export async function runCodexPhaseLifecycle(deps: {
     return confirmed.id
   }
 
-  const ignoredUpdateMarks = new Set<string>()
   const applyPhaseNews = async (
     options: {
       readonly declarationsOnly?: boolean
@@ -403,7 +400,6 @@ export async function runCodexPhaseLifecycle(deps: {
           continue
         if (!(await confirmCodexHookTake(phaseSource, receipt))) continue
       }
-      if (receipt.updateMark !== null) ignoredUpdateMarks.add(receipt.updateMark)
       await recordCodexTake(pluginData, taken)
       const target: CodexRelayNewsTarget =
         receipt.waitId === null && receipt.declaration !== null
@@ -449,7 +445,6 @@ export async function runCodexPhaseLifecycle(deps: {
       binding = { claimToken: claim.claimToken, generation: claim.generation, target }
     }
     if (binding.claimToken !== claim.claimToken || binding.generation > claim.generation) return
-    if (delivery.updateMark !== undefined) ignoredUpdateMarks.add(delivery.updateMark)
     if (delivery.binding === undefined) await delivery.bindWait(binding)
     if (delivery.consumed) await recordManagedCodexNativeTake(phaseSource, delivery.clientId)
     const waitId = await resolveNewsWait(binding.target)
@@ -504,7 +499,6 @@ export async function runCodexPhaseLifecycle(deps: {
       lastReminder = undefined
       return
     }
-    if (delivery?.consumed !== true) clearUpdateAnswered(deps.updateDirectory)
     const target: CodexRelayNewsTarget =
       wait?.id === null
         ? { kind: "declaration", sequence: wait.sequence }
@@ -618,10 +612,6 @@ export async function runCodexPhaseLifecycle(deps: {
           turn = undefined
           if (report) await reportOutcome(event.outcome, carried)
           await applyPhaseNews()
-          const updateMark = readUpdateAnsweredMark(deps.updateDirectory)
-          if (updateMark !== undefined && !ignoredUpdateMarks.has(updateMark)) {
-            reminder.apply({ kind: "update-answered" })
-          }
           await reminder.settleClosed(
             event.refused === true
               ? { kind: "refused", message: "" }

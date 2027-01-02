@@ -4,7 +4,6 @@ import { dirname, join, resolve } from "node:path"
 import {
   LegionGrantRequest,
   LegionHandoffCompleteRequest,
-  LegionReadyForUpdateRequest,
   LegionReadyRequest,
 } from "@legion/contracts/legion-api"
 import { stateAtPhase } from "@legion/pi-shared/test/daemon-state"
@@ -234,8 +233,6 @@ test("managed Codex handoff snapshots without reading private role authority", a
   }) as { issues: Record<string, Record<string, unknown>> }
   const calls: string[] = []
   const recordScopes: Array<string | null> = []
-  const readyHeads: { round: string; head: string | undefined }[] = []
-  const round = "fixture-update-round"
   const report = JSON.stringify({ head, note: "The fixture branch is ready for testing." })
   const summary = "Complete the fixture implementation"
   const completions: { commit: string | undefined; report: string | undefined; summary: string }[] =
@@ -282,19 +279,6 @@ test("managed Codex handoff snapshots without reading private role authority", a
             return refused()
           recordScopes.push(scope)
           return Response.json({ ...issues["LEGION-208"], repo })
-        }
-        case "/legion/v1/claims/ready-for-update": {
-          const body = LegionReadyForUpdateRequest.parse(await request.json())
-          if (
-            body.claimToken !== registration.claimToken ||
-            body.sessionId !== threadId ||
-            body.secret !== registration.secret ||
-            body.generation !== registration.generation ||
-            body.round !== round
-          )
-            return refused()
-          readyHeads.push({ round: body.round, head: body.head })
-          return new Response(null, { status: 204 })
         }
         case "/legion/v1/grants": {
           const body = LegionGrantRequest.parse(await request.json())
@@ -396,28 +380,6 @@ test("managed Codex handoff snapshots without reading private role authority", a
 
     await writeFile(jjWitness, "")
     await writeFile(join(workspace, "guarded-proof.txt"), proof)
-    const beforeReady = calls.length
-    const ready = await client.callTool({
-      name: "legion",
-      arguments: { op: "ready_for_update", round },
-      _meta: { threadId },
-    })
-    expect(ready.content).toEqual([{ type: "text", text: "{}" }])
-    expect(calls.slice(beforeReady)).toEqual([
-      "/legion/v1/issues/LEGION-208/record",
-      "/legion/v1/claims/ready-for-update",
-    ])
-    expect(readyHeads).toEqual([{ round, head }])
-    expect(recordScopes).toEqual([registration.claimToken, null])
-    expect(await readFile(jjWitness, "utf8")).toBe("read-only masked\n")
-    const recordedFiles = await checked(
-      [jj, "-R", workspace, "file", "list", "--ignore-working-copy", "-r", "@"],
-      workspace,
-      execEnv,
-    )
-    expect(recordedFiles.split("\n")).toContain("clean-proof.txt")
-    expect(recordedFiles.split("\n")).not.toContain("guarded-proof.txt")
-    await writeFile(jjWitness, "")
 
     expect(await Bun.file(join(workspace, ".jj", "workspace-config-id")).exists()).toBe(false)
     await writeFile(
@@ -464,7 +426,7 @@ test("managed Codex handoff snapshots without reading private role authority", a
       { commit: head, report, summary },
       { commit: head, report, summary },
     ])
-    expect(recordScopes).toEqual([registration.claimToken, null, registration.claimToken])
+    expect(recordScopes).toEqual([registration.claimToken, registration.claimToken])
     expect(await readFile(jjWitness, "utf8")).toBe("snapshot masked\nsnapshot masked\n")
     expect(
       await checked(

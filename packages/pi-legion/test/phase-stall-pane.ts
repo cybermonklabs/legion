@@ -667,9 +667,6 @@ async function stallPane(
           record.phase = to;
           return Response.json({});
         }
-        if (url.pathname === "/legion/v1/claims/ready-for-update") {
-          return new Response(null, { status: 204 });
-        }
         if (url.pathname === "/v1/messages/publish") return published(body);
         if (url.pathname !== "/api/v1/asks/open") return undefined;
         const questions = options.openAskQuestions ?? [];
@@ -720,11 +717,7 @@ async function stallPane(
   };
 }
 
-const RECORD_READING_OPS: readonly unknown[] = [
-  "handoff_complete",
-  "read_record",
-  "ready_for_update",
-];
+const RECORD_READING_OPS: readonly unknown[] = ["handoff_complete", "read_record"];
 
 function recordReadingCalls(pane: StallPane): number {
   const calls = new Set<string>();

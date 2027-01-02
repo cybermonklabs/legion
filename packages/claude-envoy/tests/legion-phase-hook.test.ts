@@ -28,7 +28,6 @@ import {
   phaseStallFile,
 } from "../src/legion-phase-hook"
 import { SessionIdentity } from "../src/session-identity"
-import { markUpdateAnswered, updateAnsweredMarked } from "../src/update-answered-marker"
 import { FakeNats, sessionOptions, useScratchState, waitFor } from "./channel-session-harness"
 
 const scratchState = useScratchState()
@@ -76,7 +75,6 @@ interface Harness {
   readonly answersOwed: (answer: () => Response) => void
   readonly boot: () => void
   readonly turnsStarted: () => number
-  readonly stateDirectory: string
   readonly lines: readonly string[]
   readonly close: () => Promise<void>
 }
@@ -105,7 +103,6 @@ async function harness(
 ): Promise<Harness> {
   const directory = await mkdtemp(join(tmpdir(), "claude-envoy-phase-hook-"))
   const file = phaseStallFile(directory, SESSION)
-  const stateDirectory = join(directory, "dispatch-state", SESSION)
   if (options.record !== undefined) await writeFile(file, options.record)
   const record = async (): Promise<unknown> => {
     const raw = await readFile(file, "utf8").catch(() => undefined)
@@ -169,7 +166,6 @@ async function harness(
     firstTurnStarted: () => {
       turnsStarted += 1
     },
-    sessionStateDirectory: () => stateDirectory,
     readOwed: (question, signal) => tracked(() => daemon.owed(question, { signal })),
     readTask: (question, signal) => tracked(() => daemon.task(question, { signal })),
     reportNews: (input, signal) => tracked(() => daemon.waitNews(input, { signal })),
@@ -250,7 +246,6 @@ async function harness(
       booted.resolve()
     },
     turnsStarted: () => turnsStarted,
-    stateDirectory,
     lines,
     close: async () => {
       endpoint.stop()
@@ -1433,37 +1428,6 @@ test("a refused turn whose claim the daemon has failed is reminded of nothing", 
   }
 })
 
-test("a ready_for_update answer blocks no Stop: the answering turn ends, and nothing is armed in the wait", async () => {
-  jest.useFakeTimers()
-  const { endpoint, record, inbox, drained, close } = await harness({
-    record: recorded("active", 1),
-    claim: implementer,
-  })
-  try {
-    endpoint.updateAnswered()
-    expect(await record()).toEqual({ state: "waiting", count: 0, reported: false })
-    expect(await endpoint.handle({ event: "PostToolUse" })).toEqual({})
-    expect(await record()).toEqual({
-      state: "waiting",
-      count: 0,
-      reported: false,
-      ...backgroundReading(false, true),
-    })
-
-    const answered = "Pushed everything and answered; waiting for the new pod."
-    expect(await endpoint.handle({ event: "Stop", lastAssistantMessage: answered })).toEqual({})
-    const said = { reported: false, lastMessage: answered }
-    expect(await record()).toEqual({ state: "waiting", count: 0, ...said })
-    jest.advanceTimersByTime(200)
-    await drained()
-    expect(inbox).toEqual([])
-    expect(await record()).toEqual({ state: "waiting", count: 0, ...said })
-  } finally {
-    await close()
-    jest.useRealTimers()
-  }
-})
-
 test("the prompt that carries this endpoint's own reminder does not reset its count", async () => {
   const { endpoint, record, inbox, close } = await harness({
     record: recorded("active", 1),
@@ -1508,35 +1472,6 @@ test("every prompt submitted says a turn of this session has started, before the
   })
   expect(worker.turnsStarted()).toBe(2)
   await worker.close()
-})
-
-test("UserPromptSubmit removes the update-answered marker, with or without a claim and for an architect", async () => {
-  for (const [label, claim] of [
-    ["with no claim yet", undefined],
-    ["for an architect", { ...implementer, role: "architect" as const }],
-    ["for a phase worker", implementer],
-  ] as const) {
-    const run = await harness(claim === undefined ? {} : { claim })
-    try {
-      markUpdateAnswered(run.stateDirectory)
-      expect(updateAnsweredMarked(run.stateDirectory), `${label}: marked before`).toBe(true)
-      expect(await run.endpoint.handle({ event: "WhateverIsThis" })).toEqual({
-        error: PHASE_HOOK_REFUSAL,
-      })
-      expect(updateAnsweredMarked(run.stateDirectory), `${label}: still marked after refusal`).toBe(
-        true,
-      )
-      expect(
-        await run.endpoint.handle({ event: "UserPromptSubmit", prompt: "Start the next turn." }),
-      ).toEqual({})
-      expect(
-        updateAnsweredMarked(run.stateDirectory),
-        `${label}: cleared on UserPromptSubmit`,
-      ).toBe(false)
-    } finally {
-      await run.close()
-    }
-  }
 })
 
 test("every other prompt is an inbound message, which starts the count again", async () => {
