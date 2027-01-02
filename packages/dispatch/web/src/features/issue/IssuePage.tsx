@@ -51,6 +51,7 @@ import type { EditorHandle } from "../doc/editor";
 import type { DocumentToolbar, ProofDocumentProps } from "../doc/ProofDocument";
 import { FocusedNodeProvider } from "../issue-page/focused-node";
 import { IssueLoadError } from "../issue-page/IssueLoadError";
+import { useInShortReads } from "../issue-page/in-short-reads";
 import { ContinuedRedirect, FollowingReaderActsProvider } from "../issue-page/reader-acts";
 import type { RoleDocumentTabProps } from "../issue-page/role-document-tab";
 import { PlanTab } from "../plan/PlanTab";
@@ -464,6 +465,7 @@ function IssueDetail({
     route.kind === "conversation" && opensIssueDocumentQuote(navigation)
       ? false
       : conversationPage.tree;
+  useInShortReads(issue.data, conversationTree === true && activeTab === "conversation");
   const treeViews = conversationPage.views;
   const blockLanding = useBlockLanding(address, issue.data, conversationTree, whole);
   const pushed = useNavigationType() === NavigationType.Push;
