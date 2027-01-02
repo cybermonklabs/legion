@@ -121,7 +121,11 @@ func (s *Server) deletedProjectRefusal(ctx context.Context, q core.Queryer, rout
 	if !addressed {
 		return nil
 	}
+	defer core.AuthTimeOf(ctx).Span()()
 	ctx = asof.WithoutCut(ctx)
+	if deleted, err := access.AnyDeleted(ctx, q); err != nil || !deleted {
+		return err
+	}
 	project, _, err := resolve(ctx, q, path)
 	if err != nil {
 		return fmt.Errorf("read the project of the write's target: %w", err)

@@ -129,8 +129,9 @@ func ResolveArgumentSQL(parameter string) string {
 		'person', credential.person, 'session', credential.session, 'own_sign_in', not credential.agent,
 		'open', not resolved.restricted, 'all', false, 'sees', resolved.sees, 'private', resolved.private,
 		'lists', case when resolved.keep_list then to_jsonb(credential.listed) else '[]'::jsonb end,
-		'issued', credential.issued, 'shown', resolved.sees - resolved.gone,
+		'issued', credential.issued,
 		'login', case when credential.agent then coalesce(to_jsonb(credential.listed), '[]'::jsonb) end)
+			|| case when resolved.sees ?| resolved.gone then jsonb_build_object('shown', resolved.sees - resolved.gone) else '{}'::jsonb end
 		from jsonb_to_record(` + parameter + `::jsonb)
 			as credential(person text, session text, broker boolean, agent boolean, listed text[], lost boolean, own text, issued text[], without_deleted boolean)
 		cross join lateral (` + visibleProjectsMarker + visibleProjectsForCredential + `)

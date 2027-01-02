@@ -26,6 +26,17 @@ var unreachedDeletedWrites = map[string]string{
 	"POST /api/v1/projects/{key}/results": "only the token of a CI run posts results",
 }
 
+// callersOfOtherWrites says, for each refusal that the owner and the project's agent meet before PROJECT_DELETED, whose write it is.
+var callersOfOtherWrites = map[string]string{
+	"FENCE_WRITER":           "the project's own Legion daemon",
+	"NOTICE_DAEMON_REQUIRED": "the project's own Legion daemon",
+	"PRIVACY_STORE_REQUIRED": "a listed privacy store",
+	"RESULTS_SCOPE_REQUIRED": "a CI job",
+	"ROLE_HOLDER_FORBIDDEN":  "a Legion daemon",
+	"RUN_REPORT_FORBIDDEN":   "the worker of the launch, or its daemon",
+	"STEP_WRITER":            "the session that holds the step, or its daemon",
+}
+
 type deletedListRead struct {
 	route  string
 	target string
@@ -138,7 +149,7 @@ func TestADeletedProjectIsInNoListUntilItIsRestored(t *testing.T) {
 		}
 	}
 
-	refused := 0
+	refused, met := 0, map[string]bool{}
 	for _, route := range routes {
 		if !usecases.RefusesDeletedProject(route) {
 			continue
@@ -151,14 +162,23 @@ func TestADeletedProjectIsInNoListUntilItIsRestored(t *testing.T) {
 				t.Errorf("%s as %s writes to a deleted project: %d %.400s", name, writer, response.Code, response.Body)
 			}
 		}
-		reached := slices.Contains(codes, apicode.ProjectDeleted.Name())
-		if reached == (unreachedDeletedWrites[name] != "") {
-			t.Errorf("%s at a deleted project answers %q to its owner and its agent, and unreachedDeletedWrites says %q", name, codes, unreachedDeletedWrites[name])
+		whose := unreachedDeletedWrites[name]
+		if whose == "" && codes[0] == codes[1] {
+			whose = callersOfOtherWrites[codes[0]]
+			met[codes[0]] = whose != ""
+		}
+		if reached := slices.Contains(codes, apicode.ProjectDeleted.Name()); reached == (whose != "") {
+			t.Errorf("%s at a deleted project answers %q to its owner and its agent, and it is a write of %q", name, codes, whose)
 		}
 		refused++
 	}
 	if refused == 0 {
 		t.Error("no write was sent to the deleted project")
+	}
+	for code := range callersOfOtherWrites {
+		if !met[code] {
+			t.Errorf("no write at a deleted project answers %s, so callersOfOtherWrites needs no line for it", code)
+		}
 	}
 
 	for _, path := range []string{"/api/v2/issues/" + f.Hidden.Issue, "/api/v2/issues/" + f.Hidden.Issue + "?exclude=artifacts", "/api/v2/artifacts/" + f.Hidden.Document} {

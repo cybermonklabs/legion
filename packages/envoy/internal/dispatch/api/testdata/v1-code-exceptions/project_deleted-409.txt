@@ -1,0 +1,2 @@
+PROJECT_DELETED 409
+a write to a deleted project, which no version could hold before a project could be deleted; the refusal is one layer of the router before the handlers of both versions

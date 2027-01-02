@@ -46,6 +46,15 @@ func Live(ctx context.Context, q store.Queryer, key string) error {
 	return &deleted
 }
 
+// AnyDeleted is whether a project is deleted at all. Most of the time none is, and then a write needs no read of its own project.
+func AnyDeleted(ctx context.Context, q store.Queryer) (bool, error) {
+	var deleted bool
+	if err := q.QueryRow(ctx, `select exists (select from project_deletions)`).Scan(&deleted); err != nil {
+		return false, fmt.Errorf("read whether a project is deleted: %w", err)
+	}
+	return deleted, nil
+}
+
 // ReadDeletion answers who deleted project key and when, and nil while nobody has.
 func ReadDeletion(ctx context.Context, q store.Queryer, key string) (*model.ProjectDeletion, error) {
 	var deleted *DeletedError

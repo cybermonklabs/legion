@@ -764,7 +764,7 @@ func TestARepeatReadsAsBeforeWhileNoProjectIsPrivate(t *testing.T) {
 		rig.Handler.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), apitest.CountedRead{}, true)))
 	}))
 	statements := map[string]int{
-		"an issue on v1": 10, "an issue on v2": 10, "a comment on v1": 8, "a comment on v2": 8,
+		"an issue on v1": 10, "an issue on v2": 10, "a comment on v1": 9, "a comment on v2": 9,
 		"a question of the project": 6, "a question of every project": 6,
 	}
 	for _, write := range repeatedWrites(of) {

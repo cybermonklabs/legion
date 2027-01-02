@@ -55,5 +55,6 @@ var _ = everySettingsWriteByModule.Add("everySettingsWriteByModule", map[string]
 })
 
 var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
-	"POST /api/v2/projects": {postCall: noObject},
+	"POST /api/v2/projects/{key}/restores": {postCall: noObject},
+	"POST /api/v2/projects":                {postCall: noObject},
 })

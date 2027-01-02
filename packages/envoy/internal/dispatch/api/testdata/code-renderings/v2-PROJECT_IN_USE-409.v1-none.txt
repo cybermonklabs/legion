@@ -1,0 +1,2 @@
+v2 problem v2 PROJECT_IN_USE 409, v1 none	409	application/problem+json	{}	{"type":"https://cybermonklabs.github.io/legion/dispatch/reference/problems/#project_in_use","title":"Conflict","status":409,"detail":"m","code":"PROJECT_IN_USE","error":"m"}
+v2 v2 PROJECT_IN_USE 409, v1 none	409	application/json	{}	{"code":"PROJECT_IN_USE","error":"m"}

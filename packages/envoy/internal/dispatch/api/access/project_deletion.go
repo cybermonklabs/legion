@@ -2,11 +2,13 @@ package access
 
 import (
 	"context"
+	"errors"
 	"net/http"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/access"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -45,7 +47,8 @@ var projectDeletionNumbersSQL = `
 		(select count(*) from ` + askrows.Unchecked(askrows.ArtifactID, askrows.ProjectKey, askrows.RowOpen, askrows.IssueOpen) + ` a
 			left join artifact_deletions deletion on deletion.artifact_id = a.artifact_id
 			where a.project_key = $1 and a.row_open and a.issue_open and deletion.deleted_at is null),
-		exists (select 1 from legion_settings where project = $1)`
+		exists (select 1 from legion_settings where project = $1)
+	from projects where key = $1`
 
 var deletedProjectsFrom = `
 	from project_deletions d join projects p on p.key = d.project_key
@@ -63,6 +66,9 @@ func (s *Server) getProjectDeletion(w http.ResponseWriter, r *http.Request) {
 	numbers := projectDeletionNumbers{Project: r.PathValue("key")}
 	if err := pool.QueryRow(ctx, projectDeletionNumbersSQL, numbers.Project).Scan(&numbers.Issues, &numbers.UnfinishedIssues,
 		&numbers.ClaimedIssues, &numbers.Artifacts, &numbers.OpenAsks, &numbers.LegionAddressSet); err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			err = core.Errorf(apicode.ProjectNotFound, "project not found")
+		}
 		s.WriteHandlerError(w, r, err)
 		return
 	}
