@@ -243,6 +243,7 @@ GRANT = 'packages/envoy/natsgrant'
 ENVOY = 'packages/envoy'
 MOUNTS_ROUTES = (API, DISPATCH + '/routes', DISPATCH + '/app', DISPATCH + '/platform/routing', ENVOY + '/cmd/dispatch')
 DEAD_CODE = ENVOY + '/checks/dead-code'
+UNUSED_INPUTS = (ENVOY + '/cmd/dispatch', DISPATCH, DISPATCH_MODULE, 'tools/unusedcheck')
 SUBJECT_ORDER = ENVOY + '/checks/subject-order'
 ENVOY_CHECKS = {ENVOY + '/checks/graph-kinds', SUBJECT_ORDER}
 RELEASE_LISTS = {'.github/agent-secrets-client-targets.json', '.github/go-release-targets.json'}
@@ -696,9 +697,9 @@ def changes_envoy_module(changed):
 
 
 def dead_code_targets(changed):
-    if not changes_envoy_module(changed):
+    server = 'tools' in changed or any(within(name, tree) for name in changed for tree in UNUSED_INPUTS)
+    if not server and not changes_envoy_module(changed):
         return {}
-    server = any(within(name, tree) for name in changed for tree in (ENVOY + '/cmd/dispatch', DISPATCH))
     return {DEAD_CODE: RELATED_TESTS[DEAD_CODE] if server else {'deadcode_test'}}
 
 

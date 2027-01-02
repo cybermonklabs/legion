@@ -42,6 +42,7 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - A change in a package of `packages/envoy`, but not in one of `packages/envoy/infra`, also selects `//packages/envoy/checks/dead-code:deadcode_test`, since any program there can call Dispatch's server, and the tests of `//packages/envoy/checks/graph-kinds` and `//packages/envoy/checks/subject-order`.
   A change in a package of that server, under `packages/envoy/cmd/dispatch` or `packages/envoy/internal/dispatch`, also selects `//packages/envoy/checks/dead-code:unused_test`.
+  A change under `dispatch/internal`, to the check's tool in `tools/unusedcheck`, or to the package `tools`, whose `go.mod` pins the tool's analyzer, selects both dead-code tests.
   A change to a mutant patch under `packages/envoy`, or to a file that one names, also selects the tests that check that each patch still applies.
 
 - A change to `BUILD` or `BUILD.bazel` also selects `//:gazelle_test`, and so does a change to a path that `GAZELLE_INPUTS` in the comparison base's `.github/scripts/ci-required.py` names, a change to a Go source outside its package's `testdata` directory, or a file added to or deleted from a directory whose file names Gazelle reads for a Go package.
