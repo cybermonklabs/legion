@@ -357,13 +357,31 @@ func TestTwoPodsARelayedFrameAnsweredInsideTheGraceOfAReceiveLostReleaseIsTakenO
 	})
 	released := mpLineTime(t, releasedLine)
 	t.Logf("the session answered done %s after %s's relays stopped; the lease was released %s after the stop", answered.Sub(stopped), a.instance, released.Sub(stopped))
+	var started time.Time
 	select {
-	case started := <-pulled:
+	case started = <-pulled:
 		if started.Before(answered) {
 			t.Fatalf("%s began pulling %s before the reply was released", b.instance, sessionID)
 		}
 	case <-time.After(mpHardBound):
 		t.Fatalf("%s did not begin pulling %s after the grace", b.instance, sessionID)
+	}
+	// The reply's deadline above runs from the stop, so a release later than 600 ms would keep the
+	// successor from pulling before the reply even with no wait of its own. The successor's wait is
+	// read apart: from its acquisition of the released lease, it pulls the session's consumer no
+	// sooner than relayFormerSettle, less the moment between its acquisition and its log line.
+	var acquiredLine string
+	mpEventually(t, mpHardBound, b.instance+" to log its acquisition of the released lease", func() bool {
+		acquiredLine = lineWith(b.Output.String(), `"msg":"listener lease acquired"`)
+		return acquiredLine != ""
+	})
+	acquired := mpLineTime(t, acquiredLine)
+	if acquired.Before(released) {
+		t.Fatalf("UNKNOWN: %s logged a lease acquisition at %s, before %s's release at %s, so it is not the acquisition of the released lease", b.instance, acquired, a.instance, released)
+	}
+	t.Logf("%s acquired the lease %s after the release and began pulling %s after its acquisition", b.instance, acquired.Sub(released), started.Sub(acquired))
+	if waited := started.Sub(acquired); waited < relayFormerSettle-100*time.Millisecond {
+		t.Fatalf("%s began pulling %s %s after it acquired the lease, want no sooner than relayFormerSettle (%s)", b.instance, sessionID, waited, relayFormerSettle)
 	}
 	mpEventually(t, mpHardBound, b.instance+" to take the lease over", b.active)
 

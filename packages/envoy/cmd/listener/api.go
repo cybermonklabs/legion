@@ -931,7 +931,7 @@ func deleteSessionHandler(d *listenerDeps, logger *logging.Logger) http.HandlerF
 		}
 		ctx, cancel := clock.WithShownTimeout(d.clk(), r.Context(), listenerSendRequestBudget)
 		defer cancel()
-		hidden, rule, err := sessionMutationHidden(ctx, r, d.privateProjects, d.sessions, d.known, sessionID)
+		hidden, rule, _, err := sessionMutationHidden(ctx, r, d.privateProjects, d.sessions, d.known, sessionID)
 		if err != nil {
 			writeSessionMutationError(ctx, w, err)
 			return
@@ -2010,7 +2010,7 @@ func adminInterestsHandler(clk clock.Timeouts, registry *store.Registry, session
 			}
 			ctx, cancel := clock.WithShownTimeout(clk, r.Context(), listenerSendRequestBudget)
 			defer cancel()
-			hidden, _, err := sessionMutationHidden(ctx, r, private, sessions, known, sessionID)
+			hidden, _, _, err := sessionMutationHidden(ctx, r, private, sessions, known, sessionID)
 			if err != nil {
 				writeSessionMutationError(ctx, w, err)
 				return
@@ -4221,14 +4221,14 @@ func answerRegistration(w http.ResponseWriter, r *http.Request, d *listenerDeps,
 	return stored, landed
 }
 
-func removeInterests(ctx context.Context, d *listenerDeps, sessionID string, topics []string, authority store.RoleReleaseAuthority) (removal store.InterestRemoval, unrecorded, err error) {
+func removeInterests(ctx context.Context, d *listenerDeps, sessionID string, own session.SessionEntry, topics []string, authority store.RoleReleaseAuthority) (removal store.InterestRemoval, unrecorded, err error) {
 	defer d.lists.forget()
 	if err := d.consumers.takeReturnBeforeRemoval(ctx, d, sessionID); err != nil {
 		return store.InterestRemoval{}, nil, err
 	}
 	mutation := &interestMutation{sent: sentSeries(d.checkCounters.RecordWrites, "term", "unsubscribe")}
 	removal, err = d.registry.Remove(ctx, sessionID, topics, authority, mutation)
-	unrecorded = reconcileRemoval(ctx, d, sessionID, removal, err, mutation)
+	unrecorded = reconcileRemoval(ctx, d, sessionID, own, removal, err, mutation)
 	if err != nil {
 		return store.InterestRemoval{}, unrecorded, err
 	}
@@ -4265,7 +4265,7 @@ func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, log
 		logger.Info("listener unsubscribe", slog.String("session_id", body.SessionID), slog.Any("topics", body.Topics))
 		ctx, cancel := unsubscribeContext(r, d.clk(), body.Topics)
 		defer cancel()
-		hidden, _, err := sessionMutationHidden(ctx, r, d.privateProjects, d.sessions, d.known, body.SessionID)
+		hidden, _, own, err := sessionMutationHidden(ctx, r, d.privateProjects, d.sessions, d.known, body.SessionID)
 		if err != nil {
 			writeSessionMutationError(ctx, w, err)
 			return
@@ -4284,7 +4284,7 @@ func registerV1Routes(mux *http.ServeMux, d *listenerDeps, machineID string, log
 			ClientInstanceID: body.ClientInstanceID, Stated: store.NewHolderStatement(epochs, holderShown(r, d, body.SessionID)), Rule: rule,
 			Elsewhere: d.roleReleaserFor(r, body.SessionID, body.ClientInstanceID, false),
 		}
-		removal, unrecorded, err := removeInterests(ctx, d, body.SessionID, body.Topics, release)
+		removal, unrecorded, err := removeInterests(ctx, d, body.SessionID, own, body.Topics, release)
 		warnTopicsUnrecorded(logger, body.SessionID, unrecorded)
 		if errors.Is(err, errPrivateProjectsUnknown) {
 			writePrivateHoldError(w, err)

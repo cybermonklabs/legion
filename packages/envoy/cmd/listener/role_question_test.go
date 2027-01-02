@@ -174,49 +174,72 @@ func TestARoleQuestionDoesNotShowAHolderFromAnotherPrivateProject(t *testing.T) 
 	}
 }
 
-// A role question answers the holder's last_seen from its known-session record alone: once a
-// public record replaced the one a stop under PRIV left, every caller is answered the public
-// record's time and none the private stop's.
+// A role question answers the holder's last_seen from its known-session record alone, judged by that
+// record's projects for every caller, a project's daemon too. While the record that a stop under PRIV
+// left is current, a caller without PRIV is told no time of it, whether or not it may know the holder;
+// once a public record replaced it, every caller is answered the public record's time and none the
+// private stop's.
 func TestARoleQuestionAnswersTheTimeOfTheHoldersKnownRecord(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
 		name   string
 		caller native.VerifiedDelegatedCaller
 		also   string
+		holder bool // the caller is told the holder while the stop's record is current
+		shown  bool // the caller is told the stop's time while the stop's record is current
 	}{
-		{"session_without_PRIV", passSession(passSender, "INFRA"), ""},
-		{"session_names_PRIV", passSession(passSender, "INFRA", "PRIV"), ""},
-		{"session_names_PRIV_and_not_the_private_PRIW", passSession(passSender, "INFRA", "PRIV"), "PRIW"},
-		{"Dispatch", passDispatch(), ""},
-		{"daemon_of_the_roles_project", passDaemon("INFRA"), ""},
+		{"session_without_PRIV", passSession(passSender, "INFRA"), "", false, false},
+		{"session_names_PRIV", passSession(passSender, "INFRA", "PRIV"), "", true, true},
+		{"session_names_PRIV_and_not_the_private_PRIW", passSession(passSender, "INFRA", "PRIV"), "PRIW", true, true},
+		{"Dispatch", passDispatch(), "", true, true},
+		{"daemon_of_the_roles_project", passDaemon("INFRA"), "", true, false},
 	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Parallel()
-			rig, _ := questionRig(t)
-			rig.makePrivate(t, "PRIV")
-			if row.also != "" {
-				rig.makePrivate(t, row.also)
+		for _, replaced := range []bool{false, true} {
+			record := "stops_record_current"
+			if replaced {
+				record = "public_record_replaced_it"
 			}
-			rig.claimed(t, passHolder, passRole, "INFRA")
-			rig.harness.sessionClock.Advance(time.Minute)
-			stopped := stopUnderPRIVWith(t, rig.privateRig, rig.personToken(passHolder, "PRIV"), passHolder)
-			public := publicSnapshot(passHolder, rig.harness.sessionClock.Now().Add(-10*time.Minute).UnixMilli())
-			putSnapshotRecord(t, rig.privateRig, public)
-			if stopped.LastSeen == public.LastSeen {
-				t.Fatalf("UNKNOWN: the stop's record and the public record both name last_seen %d, so no answer tells them apart", public.LastSeen)
-			}
-			answer := askRoleQuestion(t, rig.service, native.RolePassRead{Role: passRole, Project: "INFRA", Caller: row.caller})
-			if answer.Result != native.LeaseResultLease || answer.Holder == nil || answer.Holder.Session != passHolder {
-				t.Fatalf("the question answered %+v, want the lease of %s, so its time is not under test", answer, passHolder)
-			}
-			var lastSeen int64
-			if answer.Holder.LastSeen != nil {
-				lastSeen = *answer.Holder.LastSeen
-			}
-			if lastSeen != public.LastSeen {
-				t.Errorf("the question answered last_seen %d, want the public record's %d (the stop under PRIV left %d)", lastSeen, public.LastSeen, stopped.LastSeen)
-			}
-		})
+			t.Run(row.name+"/"+record, func(t *testing.T) {
+				t.Parallel()
+				rig, _ := questionRig(t)
+				rig.makePrivate(t, "PRIV")
+				if row.also != "" {
+					rig.makePrivate(t, row.also)
+				}
+				rig.claimed(t, passHolder, passRole, "INFRA")
+				rig.harness.sessionClock.Advance(time.Minute)
+				stopped := stopUnderPRIVWith(t, rig.privateRig, rig.personToken(passHolder, "PRIV"), passHolder)
+				holder, want := row.holder, int64(0)
+				if row.shown {
+					want = stopped.LastSeen
+				}
+				if replaced {
+					public := publicSnapshot(passHolder, rig.harness.sessionClock.Now().Add(-10*time.Minute).UnixMilli())
+					putSnapshotRecord(t, rig.privateRig, public)
+					if stopped.LastSeen == public.LastSeen {
+						t.Fatalf("UNKNOWN: the stop's record and the public record both name last_seen %d, so no answer tells them apart", public.LastSeen)
+					}
+					holder, want = true, public.LastSeen
+				}
+				answer := askRoleQuestion(t, rig.service, native.RolePassRead{Role: passRole, Project: "INFRA", Caller: row.caller})
+				if !holder {
+					if answer.Result != native.LeaseResultNoLease || answer.Holder != nil || answer.HolderEpoch != 0 {
+						t.Fatalf("the question answered %+v, holder %+v; want no lease: the holder's record names only PRIV", answer, answer.Holder)
+					}
+					return
+				}
+				if answer.Result != native.LeaseResultLease || answer.Holder == nil || answer.Holder.Session != passHolder {
+					t.Fatalf("the question answered %+v, want the lease of %s, so its time is not under test", answer, passHolder)
+				}
+				var lastSeen int64
+				if answer.Holder.LastSeen != nil {
+					lastSeen = *answer.Holder.LastSeen
+				}
+				if lastSeen != want {
+					t.Errorf("the question answered last_seen %d, want %d (the stop under PRIV left %d)", lastSeen, want, stopped.LastSeen)
+				}
+			})
+		}
 	}
 }
 

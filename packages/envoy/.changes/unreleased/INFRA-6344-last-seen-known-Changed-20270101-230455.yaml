@@ -2,16 +2,25 @@ kind: Changed
 body: |-
   The listener answers a lapsed session's `last_seen` from `last_seen` in its known-session record
   (`envoy_known_sessions`), for the session TTL and retention after that time (4 h by default), as
-  before. Every listener pod holds the same records, so every pod answers alike, a pod started after
-  the session lapsed too, and the record's projects decide which callers may see the time. The
-  listener no longer opens, writes or reads the store `envoy_last_seen`, and the listener grants
-  (`natsgrant.LastSeen`, also in the `dispatch-listener` entry) and the NATS layout no longer name it.
-  A topic change moves the record's `last_seen` to now only for a registration inside the live
-  window, so a session gone unresponsive does not look fresh once it lapses.
-  Operators: move the listeners to this release first, then the login services. A listener from
-  98.0.0 up to this release tries to open `envoy_last_seen`; where the grant no longer allows it,
-  NATS refuses each try, and the listener logs an error and goes on serving. The store
-  `envoy_last_seen` can be deleted once no listener runs an earlier release.
+  before. Every listener pod watches the same records, so pods answer alike once each pod's copy of
+  the store has caught up, a pod started after the session lapsed too. The record's projects decide
+  which callers may see the time, a project's daemon that asks who holds a role included. The record
+  now also names the client instance whose registration wrote it, so a lookup of a role names the
+  holder's time only where the registration or record is of the holder's process; for a role that
+  the role service serves, that time comes before the service's own, which stands only where the
+  listener knows none. A topic change moves the record's `last_seen` to now only for a registration
+  inside the live window, judged at the session bucket's leader for the session's own unsubscribe,
+  so a session gone unresponsive does not look fresh once it lapses.
+  The listener no longer opens, writes or reads the store `envoy_last_seen`. The grants of the
+  listener, the webhook listener, the Dispatch listener and the listener host (`natsgrant.LastSeen`)
+  and the NATS layout no longer name it, which takes back the `dispatch-listener` right to it that
+  INFRA-8535 added. The store itself stays until an operator deletes it.
+  Deploy the auth service before the listener, as for the other grant changes of this release. A
+  listener from 98.0.0 up to this release still tries to open `envoy_last_seen`: once the auth
+  service of this release runs, NATS refuses each try, and that listener logs an error, keeps
+  last-seen times in its own memory and goes on serving until it moves. A listener of this release
+  opens nothing of the store, so an auth service of an earlier release costs it nothing. Delete the
+  store `envoy_last_seen` once no listener runs an earlier release.
 time: 2027-01-01T23:04:55Z
 custom:
     Issue: INFRA-6344

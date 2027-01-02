@@ -1108,10 +1108,18 @@ func (h *privateHold) shownHolder(sessions *session.SessionRegistry, known *sess
 	if err != nil || hidden {
 		return roles.Resolution{State: roles.Unclaimed}, err
 	}
-	if h.over(result.Holder).mayHide() {
-		result.LastSeen = h.shownHeartbeat(result.Holder, result.LastSeenEntry)
-	}
+	result.LastSeen = h.shownLastSeen(result)
 	return result, nil
+}
+
+// shownLastSeen is the holder's time that result names, where h may see it: where h may hide a
+// project, the time of result's LastSeenEntry judged by that entry's scope, so none where the
+// resolution took its time from elsewhere.
+func (h *privateHold) shownLastSeen(result roles.Resolution) int64 {
+	if h.over(result.Holder).mayHide() {
+		return h.shownHeartbeat(result.Holder, result.LastSeenEntry)
+	}
+	return result.LastSeen
 }
 
 func (h *privateHold) shownHeartbeat(sessionID string, registration session.SessionEntry) int64 {

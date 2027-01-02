@@ -54,7 +54,8 @@ func seenUntil(at int64, ttl, retention time.Duration) time.Time {
 // seenEntry is the entry LastSeenEntry answers from the record: its last_seen as UpdatedAt and,
 // where the record holds a recorded scope, that scope's projects and credential, recorded at that
 // time (CredentialAt), so the private-project rule judges the time by the projects the session
-// last registered with, also where they are none. A record without a recorded scope gives an
+// last registered with, also where they are none. The record is the session's and names no
+// process, so the entry names no client instance. A record without a recorded scope gives an
 // entry without one, which that rule shows only to a caller from whom it hides no project.
 func (k KnownSession) seenEntry() SessionEntry {
 	entry := SessionEntry{SessionID: k.SessionID, UpdatedAt: k.LastSeen}

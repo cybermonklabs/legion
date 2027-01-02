@@ -60,8 +60,12 @@ func TestTheListenersInterestReaperReadsTheSessionsLastHeartbeat(t *testing.T) {
 				if rr.Code != http.StatusOK {
 					t.Fatalf("clean stop: %d %s", rr.Code, rr.Body.String())
 				}
-				if got := harness.sessions.LastSeen(t.Context(), known, id); got != heartbeat.UnixMilli() {
-					t.Fatalf("LastSeen after clean stop = %d; want %d", got, heartbeat.UnixMilli())
+				testwait.Eventually(t, "the registry to drop "+id+"'s registration at its clean stop", func() bool {
+					_, err := harness.sessions.Get(id)
+					return err != nil
+				})
+				if seen := harness.sessions.LastSeenEntry(t.Context(), known, id); seen.MachineID != "" || seen.UpdatedAt != heartbeat.UnixMilli() {
+					t.Fatalf("LastSeenEntry after clean stop = %+v; want the known record's entry, with no machine and last_seen %d", seen, heartbeat.UnixMilli())
 				}
 			}
 			passTime := heartbeat.Add(store.InterestReapAllowance(store.InterestReapGrace) + time.Millisecond)

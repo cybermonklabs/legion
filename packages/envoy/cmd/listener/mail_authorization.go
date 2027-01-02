@@ -272,21 +272,35 @@ func entryAdmittedWithoutKnownSessions(hold *privateHold, entry session.SessionE
 	return nil
 }
 
-func sessionMutationHidden(ctx context.Context, r *http.Request, private *privateProjects, sessions *session.SessionRegistry, known *session.KnownSessions, sessionID string) (bool, *entryRule, error) {
+// sessionMutationHidden says whether the call may not change sessionID because the caller may not see
+// it. For the session's own call it answers the rule of its authority and the session's registration
+// as the session bucket's leader holds it, which the write of the session's record after the change
+// judges in place of this pod's copy (reconcileTopicsOf): the registration that rule was checked
+// against, or where the rule checks none (a key-held session), one read for that write alone, whose
+// failure leaves the write to this pod's copy.
+func sessionMutationHidden(ctx context.Context, r *http.Request, private *privateProjects, sessions *session.SessionRegistry, known *session.KnownSessions, sessionID string) (bool, *entryRule, session.SessionEntry, error) {
 	if caller, bound := brokerCaller(r); bound && caller.Session == sessionID {
 		authority, err := ownSessionAuthority(ctx, r, known, sessionID)
-		if err == nil {
-			_, err = authority.rule.checkStored(ctx, sessions, sessionID)
+		if err != nil {
+			return false, authority.rule, session.SessionEntry{}, err
 		}
-		return false, authority.rule, err
+		if authority.rule == nil {
+			stored, found, err := sessions.StoredByWriter(ctx, sessionID)
+			if err != nil || !found {
+				stored = session.SessionEntry{}
+			}
+			return false, nil, stored, nil
+		}
+		stored, err := authority.rule.checkStored(ctx, sessions, sessionID)
+		return false, authority.rule, stored, err
 	}
 	hidden, err := private.holdOf(r).hidesNamed(sessions, known, sessionID)
-	return hidden, nil, err
+	return hidden, nil, session.SessionEntry{}, err
 }
 
 func roleClaimHidden(ctx context.Context, r *http.Request, d *listenerDeps, sessionID string) (bool, sessionAuthority, error) {
 	if caller, bound := brokerCaller(r); !bound || caller.Session != sessionID {
-		hidden, _, err := sessionMutationHidden(ctx, r, d.privateProjects, d.sessions, d.known, sessionID)
+		hidden, _, _, err := sessionMutationHidden(ctx, r, d.privateProjects, d.sessions, d.known, sessionID)
 		return hidden, sessionAuthority{}, err
 	}
 	authority, err := ownSessionAuthority(ctx, r, d.known, sessionID)

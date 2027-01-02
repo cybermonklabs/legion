@@ -445,42 +445,61 @@ func TestInterestAndRoleAnswersShowAStoppedPrivateRegistrationsTimesOnlyToACalle
 		{name: "role_publish_kept", method: http.MethodPost, path: publishRoute, body: publish(""), status: http.StatusAccepted},
 	} {
 		for _, namesPRIV := range []bool{false, true} {
-			reader := "token_without_PRIV"
-			if namesPRIV {
-				reader = "control_token_names_PRIV"
+			for _, replaced := range []bool{false, true} {
+				reader, record := "token_without_PRIV", "stops_record_current"
+				if namesPRIV {
+					reader = "control_token_names_PRIV"
+				}
+				if replaced {
+					record = "public_record_replaced_it"
+				}
+				t.Run(view.name+"/"+reader+"/"+record, func(t *testing.T) {
+					t.Parallel()
+					rig, token := newSnapshotRig(t, namesPRIV)
+					privToken := rig.namedToken(target, "PRIV")
+					requireStatus(t, rig.subscribe(t, privToken, target), http.StatusOK, "the first registration of "+target+" under PRIV")
+					requireStatus(t, rig.claimAs(t, privToken, target, role), http.StatusOK, "the claim of "+role+" by "+target)
+					rig.harness.sessionClock.Advance(time.Minute)
+					stopped := stopUnderPRIV(t, rig, target)
+					written := storedInterestRow(t, rig, target).UpdatedAt
+					// The known-session record is the one source of last_seen, judged by that record's
+					// projects. While the stop's record under PRIV is current, only a caller naming PRIV
+					// is told its time; once a public record replaced it, every caller is answered the
+					// public record's time and none the private stop's. The interest row's time stays the
+					// private registration's, shown only under PRIV.
+					wantSeen, wantUpdated := stopped.LastSeen, int64(0)
+					if replaced {
+						public := publicSnapshot(target, rig.harness.sessionClock.Now().Add(-10*time.Minute).UnixMilli())
+						putSnapshotRecord(t, rig, public)
+						if stopped.LastSeen == public.LastSeen {
+							t.Fatalf("UNKNOWN: the stop's record and the public record both name last_seen %d, so no answer tells them apart", public.LastSeen)
+						}
+						wantSeen = public.LastSeen
+					}
+					if written == 0 || stopped.LastSeen == 0 {
+						t.Fatalf("the interest row is dated %d and the stop's record %d, want both dated", written, stopped.LastSeen)
+					}
+					answer := rig.call(t, view.method, token, view.path, view.body)
+					if !namesPRIV && !replaced {
+						if strings.Contains(answer.Body.String(), fmt.Sprint(stopped.LastSeen)) {
+							t.Errorf("%s %s answered the time %d that the stop under PRIV left on the known record to a caller without PRIV: %s", view.method, view.path, stopped.LastSeen, answer.Body.String())
+						}
+						return
+					}
+					requireStatus(t, answer, view.status, view.method+" "+view.path)
+					got := readAnsweredTimes(t, answer, target)
+					if namesPRIV && view.row {
+						wantUpdated = written
+					}
+					if got.LastSeen != wantSeen || got.UpdatedAt != wantUpdated {
+						t.Errorf("%s %s answered last_seen %d and updated_at %d; want %d and %d (the last_seen the stop under PRIV left on the known record: %d, the time of the interest row it wrote: %d): %s",
+							view.method, view.path, got.LastSeen, got.UpdatedAt, wantSeen, wantUpdated, stopped.LastSeen, written, answer.Body.String())
+					}
+					if wantText := fmt.Sprintf("(last seen %d)", wantSeen); view.status == http.StatusNotFound && !strings.Contains(got.Error, wantText) {
+						t.Errorf("%s %s answered the error %q; want it to say %q", view.method, view.path, got.Error, wantText)
+					}
+				})
 			}
-			t.Run(view.name+"/"+reader, func(t *testing.T) {
-				t.Parallel()
-				rig, token := newSnapshotRig(t, namesPRIV)
-				privToken := rig.namedToken(target, "PRIV")
-				requireStatus(t, rig.subscribe(t, privToken, target), http.StatusOK, "the first registration of "+target+" under PRIV")
-				requireStatus(t, rig.claimAs(t, privToken, target, role), http.StatusOK, "the claim of "+role+" by "+target)
-				rig.harness.sessionClock.Advance(time.Minute)
-				stopped := stopUnderPRIV(t, rig, target)
-				public := publicSnapshot(target, rig.harness.sessionClock.Now().Add(-10*time.Minute).UnixMilli())
-				putSnapshotRecord(t, rig, public)
-				written := storedInterestRow(t, rig, target).UpdatedAt
-				if written == 0 || stopped.LastSeen == 0 || stopped.LastSeen == public.LastSeen {
-					t.Fatalf("the interest row is dated %d, the stop's record %d and the public record %d, want all dated and the two records apart", written, stopped.LastSeen, public.LastSeen)
-				}
-				answer := rig.call(t, view.method, token, view.path, view.body)
-				requireStatus(t, answer, view.status, view.method+" "+view.path)
-				got := readAnsweredTimes(t, answer, target)
-				// The known-session record is the one source of last_seen: every caller is answered the
-				// public record that replaced the stop's private one, and none the private stop's time.
-				// The interest row's time stays the private registration's, shown only under PRIV.
-				wantSeen, wantUpdated, wantText := public.LastSeen, int64(0), fmt.Sprintf("(last seen %d)", public.LastSeen)
-				if namesPRIV && view.row {
-					wantUpdated = written
-				}
-				if got.LastSeen != wantSeen || got.UpdatedAt != wantUpdated {
-					t.Errorf("%s %s answered last_seen %d and updated_at %d; want %d and %d (the last_seen the stop under PRIV left on the known record: %d, the time of the interest row it wrote: %d): %s",
-						view.method, view.path, got.LastSeen, got.UpdatedAt, wantSeen, wantUpdated, stopped.LastSeen, written, answer.Body.String())
-				}
-				if view.status == http.StatusNotFound && !strings.Contains(got.Error, wantText) {
-					t.Errorf("%s %s answered the error %q; want it to say %q", view.method, view.path, got.Error, wantText)
-				}
-			})
 		}
 	}
 }
@@ -922,6 +941,62 @@ func TestAnInterestChangeWritesOntoAKnownRecordOnlyARegistrationItsScopeCovers(t
 				}
 			})
 		}
+	}
+}
+
+// A session's own unsubscribe moves its known record's last_seen to now by the registration that the
+// session bucket's leader holds, not by this pod's copy: a pod whose watch has not seen the session's
+// latest heartbeat would take the session for one that stopped, and leave last_seen where it was.
+func TestASessionsOwnUnsubscribeStampsItsRecordByTheLeadersRegistrationWhileThePodsCopyLags(t *testing.T) {
+	t.Parallel()
+	const target = "ses_snapshot_unsubscribe_behind"
+	const kept, dropped = "notifications.team.behind-kept", "notifications.team.behind-dropped"
+	rig, _ := newSnapshotRig(t, false)
+	// The known-session store reads the wall clock and the session registry the rig's session clock:
+	// the registration is written a live window and a minute ago by the latter, so this pod's copy of
+	// it is no live registration by the store's clock, while the heartbeat that the leader gets below
+	// is one.
+	rig.harness.sessionClock.Set(time.Now().Add(-session.LiveWindow - time.Minute))
+	startSessionStandIn(t, rig.url, target, answerDone)
+	registered := rig.namedToken(target, "PUB")
+	subscribe := fmt.Sprintf(`{"session_id":%q,"self_subscribed":true,"title":"registration under PUB","capabilities":["steer"],"topics":[%q,%q],"delivery":{"consumer":true,"epoch":"epoch-1"}}`, target, kept, dropped)
+	requireStatus(t, rig.call(t, http.MethodPost, registered, "/v1/interests/subscribe", subscribe), http.StatusOK, "the registration of "+target)
+	kv, err := rig.harness.client.JS().KeyValue(bus.SessionBucket)
+	if err != nil {
+		t.Fatalf("open the session bucket: %v", err)
+	}
+	stored, err := kv.Get(target)
+	if err != nil {
+		t.Fatalf("read the registration of %s: %v", target, err)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(stored.Value(), &fields); err != nil {
+		t.Fatal(err)
+	}
+	rig.deps.sessions.StopWatch()
+	heartbeat := time.Now().UnixMilli()
+	if fields["updated_at"], err = json.Marshal(heartbeat); err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(fields)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := kv.Put(target, body); err != nil {
+		t.Fatalf("write the heartbeat of %s at the leader: %v", target, err)
+	}
+	if copied, err := rig.deps.sessions.Get(target); err == nil && heartbeat-copied.UpdatedAt <= session.LiveWindow.Milliseconds() {
+		t.Fatalf("UNKNOWN: this pod's copy holds a registration of %d, inside the live window of the heartbeat %d, so the leader's registration is not under test", copied.UpdatedAt, heartbeat)
+	}
+	before, found := rig.deps.known.Get(target)
+	if !found || before.LastSeen >= heartbeat {
+		t.Fatalf("UNKNOWN: the known record of %s names last_seen %d (found %t) before the unsubscribe, want one older than the heartbeat %d", target, before.LastSeen, found, heartbeat)
+	}
+	unsubscribe := fmt.Sprintf(`{"session_id":%q,"topics":[%q]}`, target, dropped)
+	requireStatus(t, rig.call(t, http.MethodPost, registered, "/v1/interests/unsubscribe", unsubscribe), http.StatusOK, "the unsubscribe of "+target)
+	after, _ := rig.deps.known.Get(target)
+	if after.LastSeen < heartbeat {
+		t.Errorf("the session's own unsubscribe left its record's last_seen at %d, want it moved to the heartbeat's %d or later: this pod judged its lagging copy", after.LastSeen, heartbeat)
 	}
 }
 
