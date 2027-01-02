@@ -69,6 +69,14 @@ dispatch-exit 1 setting view new-issue
 ! stdout .
 stderr 'FORBIDDEN'
 fake-fed dispatch stderr GET /api/v2/openapi
+
+
+# leaf: setting view old-forms
+fake-mark dispatch
+dispatch-exit 2 config get new-issue
+! stdout .
+stderr 'dispatch setting view'
+fake-idle dispatch
 -- schema.route --
 [{"body_file": "schema.json"}]
 

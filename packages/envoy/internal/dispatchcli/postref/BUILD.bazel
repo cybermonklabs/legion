@@ -1,0 +1,34 @@
+load("//bazel/go:defs.bzl", "go_library", "go_test")
+
+go_library(
+    name = "postref",
+    srcs = [
+        "postref.go",
+        "resolve.go",
+    ],
+    importpath = "github.com/sjawhar/envoy/internal/dispatchcli/postref",
+    visibility = ["//packages/envoy:__subpackages__"],
+    deps = [
+        "//packages/envoy/clikit",
+        "//packages/envoy/dispatchclient",
+        "//packages/envoy/dispatchwire",
+        "//packages/envoy/dispatchwire/posts",
+        "//packages/envoy/internal/dispatchcli",
+        "//packages/envoy/internal/dispatchcli/docref",
+    ],
+)
+
+go_test(
+    name = "postref_test",
+    srcs = [
+        "postref_test.go",
+        "resolve_test.go",
+    ],
+    embed = [":postref"],
+    deps = [
+        "//packages/envoy/clikit",
+        "//packages/envoy/dispatchclient",
+        "//packages/envoy/dispatchwire",
+        "//packages/envoy/internal/dispatchcli/cmdtest",
+    ],
+)
