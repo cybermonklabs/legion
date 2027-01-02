@@ -17,6 +17,8 @@ import (
 	"github.com/nats-io/nats.go"
 
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/presence"
+	"github.com/sjawhar/envoy/roundtrip"
 	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
@@ -229,6 +231,744 @@ func TestSettledCloseRefusalReachesTheArchitectSession(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestSignedDirectCheckTellsTheOriginalArchitectWhatStillLacksAPass(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	const project, repo, first, second = "LEGION", "acme/widgets", "merge-smoke", "merge-storage"
+	merge := fmt.Sprintf("%040x", 1000)
+	laterMerge := fmt.Sprintf("%040x", 1001)
+	unmerged := fmt.Sprintf("%040x", 42)
+	github := newDoneByChecksGitHub(t)
+	board := startScratchDispatchOn(t, scratchDispatchOptions{github: github.url})
+	issue := createScratchDispatchIssue(t, board.base, "legion")
+	dispatchCall(t, board.base, http.MethodPatch, "/api/v2/projects/"+project, map[string]any{"default_repository": repo}, nil)
+	setDispatchStatus(t, board.base, issue, "in_progress")
+	github.open(42, claim.IssueBranch(issue), unmerged)
+	github.merge(42, merge)
+	failedBuild := github.commitOnMain(fmt.Sprintf("%040x", 1044))
+	repairedBuild := github.commitOnMain(fmt.Sprintf("%040x", 1045))
+	repeatedFailureBuild := github.commitOnMain(fmt.Sprintf("%040x", 1047))
+	secondRepairBuild := github.commitOnMain(fmt.Sprintf("%040x", 1048))
+	github.open(43, claim.IssueBranch(issue), fmt.Sprintf("%040x", 43))
+	github.merge(43, laterMerge)
+	retainedBuild := github.commitOnMain(fmt.Sprintf("%040x", 1046))
+	priorRepairBuild := github.commitOnMain(fmt.Sprintf("%040x", 1049))
+	thirdMerge := fmt.Sprintf("%040x", 1002)
+	fourthMerge := fmt.Sprintf("%040x", 1003)
+	github.open(44, claim.IssueBranch(issue), fmt.Sprintf("%040x", 44))
+	github.merge(44, thirdMerge)
+	github.open(45, claim.IssueBranch(issue), fmt.Sprintf("%040x", 45))
+	github.merge(45, fourthMerge)
+	recordScratchProtectedMerges(t, board.database,
+		scratchProtectedMerge{issue: issue}, scratchProtectedMerge{issue: issue},
+		scratchProtectedMerge{issue: issue}, scratchProtectedMerge{issue: issue})
+	setMergeVisible := func(visible bool, pulls ...int) {
+		t.Helper()
+		conn, err := pgx.Connect(ctx, board.database)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close(ctx)
+		tag, err := conn.Exec(ctx, `update pull_request_heads set attribution_complete = $1
+			where issue_key = $2 and number = any($3)`, visible, issue, pulls)
+		if err != nil || tag.RowsAffected() != int64(len(pulls)) {
+			t.Fatalf("set merge visibility of %v to %v: %v, %v", pulls, visible, tag, err)
+		}
+	}
+	setMergeVisible(false, 44, 45)
+	token := mustClaimToken(t, issue, claim.RoleArchitect)
+	mail := newRealServiceRigFor(t, project, nil, string(token))
+	session, epoch := mail.claims(t, string(token))
+	conn := mail.daemon(t, tokenAccount, true)
+	service, err := notify.NewRoleService(project, func() *nats.Conn { return conn })
+	if err != nil {
+		t.Fatal(err)
+	}
+	publisher := notify.BySide(service, notify.New(mail.listener.url, mail.listener.bearer))
+	st := openOutboxStore(t, isolatedOutboxPool(t))
+	pool, records := st.Pool(), record.NewStore()
+	putOutboxIssue(t, pool, records, record.Issue{
+		Key: issue, Project: project, Tree: issue, Title: issue, Repo: repo, GitHubRepo: repo, DefaultBranch: "main",
+		Generation: 1, Status: "in_progress", DispatchStatus: "in_progress", Phase: phase.Verifying, Rank: "U",
+	})
+	sup, _ := newOutboxSupervisor(t, "legion", t.TempDir())
+	architectClaimOn(t, sup, issue, supervise.StateWorking, session)
+	client := dispatch.New(board.base, api.DaemonAPIVersion(), signedScratchDaemonTransport(t, project, nil))
+	if err := client.PutRoleHolders(ctx, issue, []dispatch.RoleHolder{{Role: string(claim.RoleArchitect), Session: session, Claim: string(token)}}); err != nil {
+		t.Fatalf("publish the architect's role: %v", err)
+	}
+	signed := &provenSessionsRun{stepRecordsRig: &stepRecordsRig{liveProof: liveProof{t: t, cfg: config.Config{Project: project}}, dispatch: board}}
+	engine := func() *workflow.Engine {
+		return workflow.New(records, workflow.Config{Project: project, Repositories: testRepositories}, quietLogger(), workflowtest.Core)
+	}
+	var outboxClockAdvance time.Duration
+	runner := func() *outbox {
+		return &outbox{pool: pool, records: records, project: "legion", dispatchProject: project, supervisor: sup,
+			notices: publisher, dispatch: client, closeState: client.ReadCloseState, log: quietLogger(),
+			now:           func() time.Time { return time.Now().Add(outboxClockAdvance) },
+			owedDelivered: tellCoreNothing, corePoint: refuseCorePoint, coreNow: time.Now}
+	}
+	recordResult := func(check, verdict, commit string) intake.IssueHint {
+		t.Helper()
+		before, err := client.ReadCloseState(ctx, issue)
+		if err != nil {
+			t.Fatal(err)
+		}
+		status, answer := signed.provenAs(session, http.MethodPost, "/api/v2/issues/"+issue+"/results",
+			map[string]any{"check": check, "verdict": verdict, "commit": commit, "observed": "The approved procedure ran on the named build.",
+				"negative_control": "Remove the storage round-trip and verify that the build no longer returns the stored widgets."})
+		var recorded struct {
+			Result struct{ ID, Role string }
+		}
+		if status != http.StatusCreated || json.Unmarshal(answer, &recorded) != nil || recorded.Result.ID == "" || recorded.Result.Role != "architect" {
+			t.Fatalf("the signed %s of %s by %s at %s answered %d %s", verdict, check, session, commit, status, answer)
+		}
+		events, err := client.EventsAfter(ctx, issue, before.Revision)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, raw := range events {
+			var event dispatch.Event
+			var payload struct {
+				Result string `json:"result_id"`
+			}
+			if json.Unmarshal(raw, &event) != nil || event.Type != "result.recorded" ||
+				json.Unmarshal(event.Payload, &payload) != nil || payload.Result != recorded.Result.ID {
+				continue
+			}
+			if event.Actor.ID != session || !event.Actor.Proven {
+				t.Fatalf("stored result %s has actor %+v, want the proved architect %s", payload.Result, event.Actor, session)
+			}
+			return intake.IssueHint{Issue: issue, Event: event.ID, Revision: event.Seq, Kind: event.Type}
+		}
+		t.Fatalf("Dispatch recorded result %s without publishing its fact", recorded.Result.ID)
+		return intake.IssueHint{}
+	}
+	apply := func(fact intake.Fact, id string) {
+		t.Helper()
+		if result, err := intake.ApplyFact(ctx, pool, "dispatch", id, fact, engine()); err != nil || result.Refusal != nil {
+			t.Fatalf("apply %s: %+v, %v", id, result, err)
+		}
+	}
+	applyResult := func(hint intake.IssueHint) {
+		t.Helper()
+		fact, err := intake.ReadTaskIssueFact(ctx, client.IssueEvent, hint)
+		if err != nil {
+			t.Fatalf("decode stored result event %d: %v", hint.Event, err)
+		}
+		if result, err := intake.ApplyFact(ctx, pool, "direct-verification-result", intake.DispatchEventID(hint.Event), fact, engine()); err != nil || result.Refusal != nil {
+			t.Fatalf("apply stored result event %d: %+v, %v", hint.Event, result, err)
+		}
+	}
+	retained := func(label string, pull int, commit string, boot int64) {
+		t.Helper()
+		opened := time.Now().UTC().Add(-time.Hour)
+		putProductionCheck(t, pool, records, record.ProductionCheck{
+			Issue: issue, Project: project, Tree: issue, Repo: repo, Number: pull, MergeSHA: commit,
+			Role: claim.RoleTester, OpenedAt: opened, BoundAt: opened.Add(2 * time.Hour), Looks: 1, Generation: 1, OpenedGeneration: 1,
+		})
+		apply(intake.DaemonBooted{Boot: boot}, label)
+		if check := readProductionCheck(t, pool, records, issue); check.Open() || check.Outcome != record.CheckNotRun {
+			t.Fatalf("the boot did not finish retained production for %s#%d: %+v", repo, pull, check)
+		}
+	}
+	reason := func(pull int, commit, check string) string {
+		return fmt.Sprintf("%s#%d at %s still needs a passing result for %s.", repo, pull, commit, check)
+	}
+	var after uint64
+	receiveFrom := func(r *outbox, label string) []string {
+		t.Helper()
+		for range 2 {
+			if err := r.RunOnce(ctx); err != nil {
+				t.Fatalf("deliver notices after %s: %v", label, err)
+			}
+		}
+		barrier := "after " + label
+		if sent, err := publisher.Publish(ctx, notify.RoleTopicPrefix+string(token), barrier, nil, "check-notice-"+label); err != nil || sent.Holder != session || sent.Epoch != epoch {
+			t.Fatalf("send barrier to %s: %+v, %v", session, sent, err)
+		}
+		request, err := native.EncodeRoleCatchupRequest(native.RoleCatchupRequest{
+			HeldRole: native.HeldRole{Role: string(token), Project: project, HolderEpoch: epoch}, After: after})
+		if err != nil {
+			t.Fatal(err)
+		}
+		page, err := native.DecodeRoleCatchupAnswer(mail.calls(t, session, native.RoleCallVerbCatchup, request))
+		if err != nil || page.Result != native.RoleCatchupResultPage || page.More || page.GapAt != 0 || len(page.Copies) == 0 {
+			t.Fatalf("read %s's mailbox after %s: %+v, %v", session, label, page, err)
+		}
+		var reasons []string
+		barrierSeen := false
+		for i, copy := range page.Copies {
+			var envelope idleRigEnvelope
+			if err := json.Unmarshal([]byte(copy.Body), &envelope); err != nil {
+				t.Fatal(err)
+			}
+			if i == len(page.Copies)-1 && envelope.PayloadSummary == barrier {
+				barrierSeen = true
+				break
+			}
+			var notice record.Notice
+			if err := json.Unmarshal([]byte(envelope.Payload), &notice); err != nil ||
+				notice.Kind != record.ProductionVerificationEndedNotice && notice.Kind != "pull-request-missing" {
+				t.Fatalf("unexpected notice in %s's mailbox after %s: %v %s", session, label, err, copy.Body)
+			}
+			t.Logf("%s mailbox copy after %s: %s", session, label, copy.Body)
+			reasons = append(reasons, notice.Reason)
+		}
+		if !barrierSeen {
+			t.Fatalf("%s's mailbox did not contain the barrier after %s", session, label)
+		}
+		after = page.Next
+		t.Logf("%s after %s received %d notices %q", session, label, len(reasons), reasons)
+		return reasons
+	}
+	receive := func(label string) []string {
+		t.Helper()
+		return receiveFrom(runner(), label)
+	}
+	await := func(label string, expected ...string) {
+		t.Helper()
+		reasons := receive(label)
+		if !slices.Equal(reasons, expected) {
+			close, err := client.ReadVerificationCloseState(ctx, issue, "")
+			_, results := signed.provenAs(session, http.MethodGet, "/api/v2/issues/"+issue+"/checks", nil)
+			t.Fatalf("%s's mailbox after %s has %d notices %q, want %d notices %q. Dispatch's deliveries: %+v (%v). Results: %s",
+				session, label, len(reasons), reasons, len(expected), expected, close.Verification, err, results)
+		}
+	}
+
+	retained("boot-without-required-checks", 42, merge, 1)
+	await("no-required-checks")
+	fixture := &personHandoverRig{t: t, baseURL: board.base}
+	document := fixture.uploadDocument(issue, "verification.md", fmt.Sprintf(
+		":::check{#%s when=\"after_merge\"}\nVerify the smoke path on the build.\n:::\n\n:::check{#%s when=\"after_merge\"}\nVerify storage on the build.\n:::\n", first, second))
+	fixture.approve(document)
+	applyResult(recordResult(second, "pass", unmerged))
+	await("unmerged-build")
+	var waiting bool
+	if err := pool.QueryRow(ctx, `select exists(select from outbox where issue = $1 and kind = $2)`,
+		issue, record.OutboxKindOutstandingDeliveryCheckRead).Scan(&waiting); err != nil || waiting {
+		t.Fatalf("verification reads still waiting after a known unrelated build = %v, %v", waiting, err)
+	}
+	setMergeVisible(false, 42, 43)
+	passed := recordResult(first, "pass", merge)
+	applyResult(passed)
+	apply(intake.DaemonBooted{Boot: 2}, "boot-before-first-receipt")
+	applyResult(passed)
+	await("first-pass-before-protected-merge")
+	setMergeVisible(true, 42, 43)
+	outboxClockAdvance += 2 * time.Minute
+	await("first-pass", reason(42, merge, second))
+	applyResult(passed)
+	await("replay-after-restart")
+	applyResult(recordResult(first, "pass", merge))
+	await("same-outstanding-list")
+	applyResult(recordResult(second, "pass", merge))
+	await("last-pass")
+	failed := recordResult(second, "fail", failedBuild)
+	applyResult(failed)
+	await("failure-after-all-passed", reason(42, merge, second))
+	applyResult(failed)
+	await("replayed-failure")
+	applyResult(recordResult(second, "pass", repairedBuild))
+	applyResult(recordResult(second, "fail", repeatedFailureBuild))
+	await("pass-and-failure-before-the-outbox-drains", reason(42, merge, second))
+	applyResult(recordResult(second, "pass", secondRepairBuild))
+	await("earlier-delivery-repaired")
+	applyResult(recordResult(first, "pass", laterMerge))
+	await("later-delivery", reason(43, laterMerge, second))
+	applyResult(recordResult(second, "pass", laterMerge))
+	await("later-delivery-complete")
+	recordResult(second, "fail", retainedBuild)
+	setMergeVisible(false, 43)
+	retained("boot-with-retained-production", 43, laterMerge, 3)
+	await("retained-production-before-protected-merge")
+	setMergeVisible(true, 43)
+	outboxClockAdvance += 2 * time.Minute
+	await("retained-production-ended", reason(43, laterMerge, second))
+	apply(intake.DaemonBooted{Boot: 4}, "boot-after-retained-production")
+	await("retained-production-restart")
+	applyResult(recordResult(second, "pass", priorRepairBuild))
+	await("original-deliveries-complete")
+	finalized := func(pull int, merge string) intake.IssueHint {
+		t.Helper()
+		setMergeVisible(true, pull)
+		conn, err := pgx.Connect(ctx, board.database)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close(ctx)
+		hint := intake.IssueHint{Issue: issue, Kind: intake.PullRequestFinalizedEventType, Reload: true}
+		err = conn.QueryRow(ctx, `with next as (
+			update issues set last_seq = last_seq + 1 where key = $1 returning last_seq
+		)
+		insert into events (issue_key, seq, type, actor, payload, notify)
+		select $1, last_seq, $2, '{"kind":"system","id":"pull-request-finalized"}',
+			jsonb_build_object('repository', $3::text, 'number', $4::int, 'merge', $5::text,
+				'base', 'main', 'state', 'merged', 'protected', true), false from next
+		returning id, seq`, issue, hint.Kind, repo, pull, merge).Scan(&hint.Event, &hint.Revision)
+		if err != nil {
+			t.Fatalf("store the finalization of %s#%d: %v", repo, pull, err)
+		}
+		return hint
+	}
+	applyFinalized := func(hint intake.IssueHint) {
+		t.Helper()
+		work := &workflowRuntime{pool: pool, dispatch: client, engine: engine(), records: records,
+			dispatchProject: project, log: quietLogger(), now: time.Now}
+		queue, err := newTaskIssueQueue(work, client, func(context.Context, dispatch.WorkflowSnapshot) error { return nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		work.taskIssues = queue
+		done := make(chan error, 1)
+		applyCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		if !work.offerIssueWithVerification(applyCtx, hint, nil, func(err error) { done <- err }) {
+			t.Fatalf("the issue worker refused pull finalization %d", hint.Event)
+		}
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatalf("apply stored pull finalization %d: %v", hint.Event, err)
+			}
+		case <-applyCtx.Done():
+			t.Fatalf("apply stored pull finalization %d: %v", hint.Event, applyCtx.Err())
+		}
+	}
+	applyFinalized(finalized(44, thirdMerge))
+	await("protected-merge-without-result")
+	if err := pool.QueryRow(ctx, `select exists(select from outbox where issue = $1 and kind = $2)`,
+		issue, record.OutboxKindOutstandingDeliveryCheckRead).Scan(&waiting); err != nil || waiting {
+		t.Fatalf("verification reads still waiting after a merge with no covering result = %v, %v", waiting, err)
+	}
+	applyResult(recordResult(first, "pass", fourthMerge))
+	await("joint-build-with-newer-merge-hidden", reason(44, thirdMerge, second))
+	later := finalized(45, fourthMerge)
+	applyFinalized(later)
+	firstRead := runner()
+	due, err := firstRead.listDue(ctx, issue, []record.OutboxKind{record.OutboxKindOutstandingDeliveryCheckRead}, firstRead.now())
+	if err != nil || len(due) != 1 {
+		t.Fatalf("before the first read of the finalized delivery, got %v, %v, want one outbox row", due, err)
+	}
+	finalizedReads := func() (leased, waiting int, newest int64) {
+		t.Helper()
+		if err := pool.QueryRow(ctx, `select count(*) filter (where lease_until is not null),
+			count(*) filter (where lease_until is null), coalesce(max(id), 0)
+			from outbox where issue = $1 and kind = $2 and payload->>'onlyWithResult' = 'true'`,
+			issue, record.OutboxKindOutstandingDeliveryCheckRead).Scan(&leased, &waiting, &newest); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	var successor int64
+	firstRead.dispatch = dispatch.New(board.base, api.DaemonAPIVersion(), roundtrip.Func(func(req *http.Request) (*http.Response, error) {
+		if req.Method != http.MethodGet || req.URL.Path != "/api/v2/issues/"+issue+"/close" || req.URL.Query().Get("verification") != "all" {
+			t.Fatalf("first finalized read requested %s %s", req.Method, req.URL)
+		}
+		applyFinalized(finalized(45, fourthMerge))
+		leased, waiting, newest := finalizedReads()
+		if leased != 1 || waiting != 1 || newest <= due[0].ID {
+			t.Fatalf("while the first read is running, found %d leased and %d waiting rows, with newest ID %d after %d", leased, waiting, newest, due[0].ID)
+		}
+		successor = newest
+		t.Logf("first finalized read leased, successor %d waiting", successor)
+		return nil, errors.New("the first finalized delivery read lost its connection")
+	}))
+	if err := firstRead.runRow(ctx, due[0]); err != nil {
+		t.Fatal(err)
+	}
+	if leased, waiting, newest := finalizedReads(); successor == 0 || leased != 0 || waiting != 1 || newest != successor {
+		t.Errorf("after the first finalized read failed, found %d leased and %d waiting rows, newest ID %d, want only waiting successor %d",
+			leased, waiting, newest, successor)
+	} else {
+		t.Logf("after the first finalized read failed, only successor %d remained", successor)
+	}
+	await("newer-merge-now-visible", reason(45, fourthMerge, second))
+	outboxClockAdvance += 2 * time.Minute
+	apply(intake.DaemonBooted{Boot: 5}, "boot-after-newer-merge")
+	applyFinalized(later)
+	await("replayed-newer-merge")
+	applyResult(recordResult(first, "pass", fourthMerge))
+	await("later-result-with-the-same-list")
+	recordResult(second, "fail", fourthMerge)
+	pendingFinalizations := func(pull int) int {
+		t.Helper()
+		var count int
+		if err := pool.QueryRow(ctx, `select count(*) from outbox where issue = $1 and kind = $2
+			and payload->>'pullRequest' = $3::text and payload->>'onlyWithResult' = 'true'`,
+			issue, record.OutboxKindOutstandingDeliveryCheckRead, fmt.Sprint(pull)).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	withdrawAttribution := func(pull int) {
+		t.Helper()
+		conn, err := pgx.Connect(ctx, board.database)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close(ctx)
+		tag, err := conn.Exec(ctx, `update pull_request_heads set issue_key = null where issue_key = $1 and number = $2`, issue, pull)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("withdraw %s#%d's attribution: %v, %v", repo, pull, tag, err)
+		}
+	}
+	restoreAttribution := func(pull int) {
+		t.Helper()
+		conn, err := pgx.Connect(ctx, board.database)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close(ctx)
+		tag, err := conn.Exec(ctx, `update pull_request_heads set issue_key = $1, attribution_complete = true
+			where number = $2 and repo = $3 and issue_key is null`, issue, pull, repo)
+		if err != nil || tag.RowsAffected() != 1 {
+			t.Fatalf("restore %s#%d's attribution: %v, %v", repo, pull, tag, err)
+		}
+	}
+	outstanding := func(pull int, merged string) []dispatch.CloseOutstandingCheck {
+		t.Helper()
+		state, err := client.ReadVerificationCloseState(ctx, issue, "")
+		if err == nil && state.Verification != nil {
+			for _, delivery := range state.Verification.Deliveries {
+				if delivery.PullRequest == pull && delivery.MergeCommit == merged {
+					if len(delivery.Checks) != 1 || delivery.Checks[0].Check != second || delivery.Checks[0].ResultID == "" {
+						t.Fatalf("outstanding checks on %s#%d: %+v, want only %s with its recorded result", repo, pull, delivery.Checks, second)
+					}
+					return delivery.Checks
+				}
+			}
+		}
+		t.Fatalf("read outstanding checks on %s#%d: %+v, %v", repo, pull, state.Verification, err)
+		return nil
+	}
+	withdrawFinalized := func(label string, pull int, merge string, otherDeliveries bool) {
+		t.Helper()
+		hint := finalized(pull, merge)
+		applyFinalized(hint)
+		applyFinalized(hint)
+		if count := pendingFinalizations(pull); count != 1 {
+			t.Errorf("%s: replayed event left %d pending reads, want 1", label, count)
+		} else {
+			t.Logf("%s: replayed event left one pending read", label)
+		}
+		if otherDeliveries {
+			applyFinalized(finalized(pull, merge))
+			if count := pendingFinalizations(pull); count != 1 {
+				t.Errorf("%s: another event for the same merge left %d pending reads, want 1", label, count)
+			} else {
+				t.Logf("%s: another event for the same merge left one pending read", label)
+			}
+		}
+		withdrawAttribution(pull)
+		state, err := client.ReadVerificationCloseState(ctx, issue, "")
+		if err != nil || state.State != "open" || (state.Verification != nil) != otherDeliveries {
+			t.Fatalf("%s: expected open issue with other deliveries = %t, got %+v, %v", label, otherDeliveries, state, err)
+		}
+		if state.Verification != nil && (len(state.Verification.Deliveries) == 0 || slices.ContainsFunc(state.Verification.Deliveries,
+			func(delivery dispatch.CloseVerificationDelivery) bool { return delivery.PullRequest == pull })) {
+			t.Fatalf("%s: expected only other deliveries, got %+v", label, state.Verification.Deliveries)
+		}
+		await(label)
+		if count := pendingFinalizations(pull); count != 0 {
+			t.Errorf("%s: %d reads still waiting after Dispatch withdrew attribution, want 0", label, count)
+		} else {
+			t.Logf("%s: zero reads waiting after Dispatch withdrew attribution", label)
+		}
+	}
+	withdrawFinalized("attribution-withdrawn-with-other-deliveries", 45, fourthMerge, true)
+	setMergeVisible(false, 42, 43)
+	withdrawFinalized("attribution-withdrawn-with-no-other-deliveries", 44, thirdMerge, false)
+
+	runVerificationRead := func() {
+		t.Helper()
+		r := runner()
+		reads, err := r.listDue(ctx, issue, []record.OutboxKind{record.OutboxKindOutstandingDeliveryCheckRead}, r.now())
+		if err != nil || len(reads) != 1 {
+			t.Fatalf("before staging the notice: %d reads, want 1, %v", len(reads), err)
+		}
+		if err := r.runRow(ctx, reads[0]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	queueNotice := func(pull int, merged string) (intake.IssueHint, record.OutboxRow) {
+		t.Helper()
+		hint := finalized(pull, merged)
+		applyFinalized(hint)
+		runVerificationRead()
+		r := runner()
+		notices, err := r.listDue(ctx, issue, []record.OutboxKind{record.OutboxKindNotice}, r.now())
+		if err != nil || len(notices) != 1 {
+			t.Fatalf("before publication for pull %d: %d notices, want 1, %v", pull, len(notices), err)
+		}
+		payload, err := record.DecodeOutboxPayload(notices[0])
+		notice, ok := payload.(record.Notice)
+		if err != nil || !ok || notice.Kind != record.ProductionVerificationEndedNotice || notice.Reason != reason(pull, merged, second) {
+			t.Fatalf("queued notice for pull %d: %+v, %v", pull, payload, err)
+		}
+		t.Logf("notice row %d queued before publishing the checks of %s#%d", notices[0].ID, repo, pull)
+		return hint, notices[0]
+	}
+	checkNoticeFinished := func(row record.OutboxRow) {
+		t.Helper()
+		var queued bool
+		if err := pool.QueryRow(ctx, `select exists(select from outbox where id = $1)`, row.ID).Scan(&queued); err != nil || queued {
+			t.Errorf("notice row %d should have finished: still queued %t, %v", row.ID, queued, err)
+		}
+	}
+	checkBeforeRecovery := func(row record.OutboxRow, label string, statuses ...int) {
+		t.Helper()
+		for attempt, status := range statuses {
+			reads := 0
+			r := runner()
+			r.dispatch = dispatch.New(board.base, api.DaemonAPIVersion(), roundtrip.Func(func(req *http.Request) (*http.Response, error) {
+				if req.Method != http.MethodGet || req.URL.RequestURI() != "/api/v2/issues/"+issue+"/close?verification=all" {
+					t.Fatalf("unexpected Dispatch request during verification publication: %s %s", req.Method, req.URL.RequestURI())
+				}
+				reads++
+				return &http.Response{StatusCode: status, Status: http.StatusText(status), Body: http.NoBody}, nil
+			}))
+			name := fmt.Sprintf("%s-http-%d", label, status)
+			following := "The pull request is missing during " + name + "."
+			enqueueOutbox(t, pool, records, mustOutboxRow(t, issue, record.Notice{
+				Kind: "pull-request-missing", Role: claim.RoleArchitect, Reason: following,
+			}, r.now()))
+			received := receiveFrom(r, name)
+			kept, queued := outboxRowOf(t, pool, row.ID)
+			if reads != 1 || !queued || kept.Attempts != attempt+1 || !slices.Equal(received, []string{following}) {
+				t.Errorf("%s: rereads %d, row %d queued %t after %d attempts, mailbox %q; want one reread, the same row queued after %d attempts, and only %q",
+					name, reads, row.ID, queued, kept.Attempts, received, attempt+1, following)
+			} else {
+				t.Logf("%s: row %d still queued after %d attempts, later notice reached the architect", name, row.ID, kept.Attempts)
+			}
+			outboxClockAdvance += 2 * time.Minute
+		}
+	}
+	_, withdrawnNotice := queueNotice(42, merge)
+	withdrawnChecks := outstanding(42, merge)
+	withdrawAttribution(42)
+	if state, err := client.ReadVerificationCloseState(ctx, issue, ""); err != nil || state.State != "open" || state.Verification != nil {
+		t.Fatalf("Dispatch should show no deliveries after withdrawing the queued delivery: %+v, %v", state, err)
+	}
+	checkBeforeRecovery(withdrawnNotice, "withdrawn-delivery", http.StatusInternalServerError)
+	if notices := receive("queued-notice-after-delivery-withdrawn"); len(notices) != 0 {
+		t.Errorf("the withdrawn delivery's queued list was published: %q", notices)
+	}
+	checkNoticeFinished(withdrawnNotice)
+	restoreAttribution(42)
+	reattributed := recordResult(first, "pass", github.commitOnMain(fmt.Sprintf("%040x", 1053)))
+	if restored := outstanding(42, merge); !slices.Equal(restored, withdrawnChecks) {
+		t.Fatalf("reattributed delivery has checks %+v, want the original checks and results %+v", restored, withdrawnChecks)
+	}
+	applyResult(reattributed)
+	if received := receive("reattributed-after-withdrawn-unsent"); !slices.Equal(received, []string{reason(42, merge, second)}) {
+		t.Errorf("reattributed delivery with the same missing result reached the architect with %q, want exactly %q", received, reason(42, merge, second))
+	}
+	apply(intake.DaemonBooted{Boot: 6}, "boot-after-reattributed-delivery")
+	applyResult(reattributed)
+	applyFinalized(finalized(42, merge))
+	await("reattributed-after-restart-and-replay")
+	withdrawAttribution(42)
+	_, passedNotice := queueNotice(43, laterMerge)
+	recordResult(second, "pass", github.commitOnMain(fmt.Sprintf("%040x", 1050)))
+	state, err := client.ReadVerificationCloseState(ctx, issue, "")
+	if err != nil || state.State != "open" || state.Verification == nil || len(state.Verification.Deliveries) != 1 ||
+		state.Verification.Deliveries[0].PullRequest != 43 || len(state.Verification.Deliveries[0].Checks) != 0 {
+		t.Fatalf("Dispatch should show the queued delivery with no missing checks: %+v, verification %+v, %v", state, state.Verification, err)
+	}
+	checkBeforeRecovery(passedNotice, "passed-last-check", http.StatusInternalServerError)
+	if notices := receive("queued-notice-after-last-check-passed"); len(notices) != 0 {
+		t.Errorf("the passing delivery's queued list was published: %q", notices)
+	}
+	checkNoticeFinished(passedNotice)
+
+	source := fmt.Sprintf("%s/%s/%s/%d/%s", record.ProductionVerificationEndedNotice, issue, repo, 43, laterMerge)
+	marks := func() int {
+		t.Helper()
+		var count int
+		if err := pool.QueryRow(ctx, `select count(*) from processed_events where source = $1`, source).Scan(&count); err != nil {
+			t.Fatal(err)
+		}
+		return count
+	}
+	before := marks()
+	recordResult(second, "fail", github.commitOnMain(fmt.Sprintf("%040x", 1051)))
+	owed, notice := queueNotice(43, laterMerge)
+	if count := marks(); count != before+1 {
+		t.Fatalf("queuing notice row %d added %d marks, want one", notice.ID, count-before)
+	}
+	t.Logf("queuing notice row %d wrote a new delivery mark before publication", notice.ID)
+	release, err := native.EncodeRoleReleaseRequest(native.RoleReleaseRequest{
+		HeldRole: native.HeldRole{Role: string(token), Project: project, HolderEpoch: epoch}, Mode: native.RoleReleaseModeRelease,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if answer, err := native.DecodeRoleEndAnswer(mail.calls(t, session, native.RoleCallVerbRelease, release)); err != nil || answer.Result != native.RoleEndResultDone {
+		t.Fatalf("end the original architect's role: %+v, %v", answer, err)
+	}
+	if err := presence.End(ctx, mail.admin, session, "process-1"); err != nil {
+		t.Fatalf("end the original architect's presence: %v", err)
+	}
+	sup, _ = newOutboxSupervisor(t, "legion", t.TempDir())
+	probe := &verificationNoticePublisher{Roles: publisher}
+	withoutArchitect := runner()
+	withoutArchitect.notices = probe
+	if err := withoutArchitect.runRow(ctx, notice); err != nil {
+		t.Fatal(err)
+	}
+	if probe.calls != 1 || !errors.Is(probe.err, notify.ErrNoHolder) {
+		t.Fatalf("the real Envoy publication returned %v in %d attempts, want one no-holder refusal", probe.err, probe.calls)
+	}
+	t.Logf("real Envoy refused notice row %d with no holder: %v", notice.ID, probe.err)
+	var attempts int
+	if err := pool.QueryRow(ctx, `select attempts from outbox where id = $1`, notice.ID).Scan(&attempts); err != nil || attempts != 1 {
+		t.Errorf("the marked notice row %d after the real no-holder refusal has attempts %d, %v, want the same row waiting", notice.ID, attempts, err)
+	}
+	apply(intake.DaemonBooted{Boot: 7}, "boot-after-no-architect")
+	applyFinalized(owed)
+	applyFinalized(finalized(43, laterMerge))
+	runVerificationRead()
+	if count := pendingFinalizations(43); count != 0 {
+		t.Fatalf("after the repeated delivery read, %d finalized reads remain, want none", count)
+	}
+	var pending []int64
+	if err := pool.QueryRow(ctx, `select coalesce(array_agg(id order by id), '{}') from outbox where issue = $1 and kind = $2`,
+		issue, record.OutboxKindNotice).Scan(&pending); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(pending, []int64{notice.ID}) || marks() != before+1 {
+		t.Errorf("after restart, replay and another read, pending notices %v with %d new marks, want just original row %d and one new mark",
+			pending, marks()-before, notice.ID)
+	} else {
+		t.Logf("after restart, replay and another read, only marked notice row %d still waits for a holder", notice.ID)
+	}
+	oldSession, oldEpoch := session, epoch
+	session, epoch = mail.claims(t, string(token))
+	if session == oldSession || epoch == oldEpoch {
+		t.Fatalf("successor claim is %s at epoch %d, want a new session and epoch after %s at %d", session, epoch, oldSession, oldEpoch)
+	}
+	architectClaimOn(t, sup, issue, supervise.StateWorking, session)
+	if err := client.PutRoleHolders(ctx, issue, []dispatch.RoleHolder{{Role: string(claim.RoleArchitect), Session: session, Claim: string(token)}}); err != nil {
+		t.Fatalf("publish the successor architect's role: %v", err)
+	}
+	outboxClockAdvance += 2 * time.Minute
+	await("successor-architect-received-owed-notice", reason(43, laterMerge, second))
+	checkNoticeFinished(notice)
+	apply(intake.DaemonBooted{Boot: 8}, "boot-after-successor-architect")
+	applyFinalized(owed)
+	await("replayed-after-successor-architect")
+
+	recordResult(second, "fail", github.commitOnMain(fmt.Sprintf("%040x", 1052)))
+	recovering, owedNotice := queueNotice(43, laterMerge)
+	checkBeforeRecovery(owedNotice, "still-owed", http.StatusInternalServerError, http.StatusForbidden, http.StatusTooManyRequests)
+	await("still-owed-after-recovery", reason(43, laterMerge, second))
+	checkNoticeFinished(owedNotice)
+	applyFinalized(recovering)
+	await("still-owed-replay-after-recovery")
+	receivedChecks := outstanding(43, laterMerge)
+	withdrawAttribution(43)
+	await("withdrawn-after-architect-received-the-list")
+	restoreAttribution(43)
+	another := recordResult(first, "pass", github.commitOnMain(fmt.Sprintf("%040x", 1054)))
+	if restored := outstanding(43, laterMerge); !slices.Equal(restored, receivedChecks) {
+		t.Fatalf("previously received list changed after reattribution: %+v, want %+v", restored, receivedChecks)
+	}
+	applyResult(another)
+	await("reattributed-after-architect-already-received-the-list")
+	for i, lostReply := range []bool{false, true} {
+		label := "cut-before-request"
+		var arrived []string
+		if lostReply {
+			label = "reply-lost-after-delivery"
+			arrived = []string{reason(43, laterMerge, second)}
+		}
+		recordResult(second, "fail", github.commitOnMain(fmt.Sprintf("%040x", 1060+i*2)))
+		_, row := queueNotice(43, laterMerge)
+		checks := outstanding(43, laterMerge)
+		probe := &verificationNoticePublisher{Roles: publisher, fail: errors.New("the publication had no answer"), failBefore: !lostReply}
+		probe.before = func(call record.FirstPublish) {
+			var pinned *record.FirstPublish
+			err := pool.QueryRow(ctx, `select first_publish from outbox where id = $1`, row.ID).Scan(&pinned)
+			if err != nil || pinned == nil || pinned.DedupeKey != call.DedupeKey ||
+				pinned.Message != call.Message || pinned.Payload != call.Payload {
+				t.Fatalf("%s: the request approached Envoy before its identity was committed: %+v, %v", label, pinned, err)
+			}
+			t.Logf("%s: row %d committed publication %q to %s before the cut", label, row.ID, call.DedupeKey, call.Topic)
+		}
+		r := runner()
+		r.notices = probe
+		if err := r.runRow(ctx, row); err != nil || probe.calls != 1 || probe.err != nil {
+			t.Fatalf("%s: the cut returned %v with %d attempts and Envoy error %v", label, err, probe.calls, probe.err)
+		}
+		withdrawAttribution(43)
+		outboxClockAdvance += 2 * time.Minute
+		apply(intake.DaemonBooted{Boot: int64(9 + i)}, "boot-after-"+label)
+		await("withdrawn-after-"+label, arrived...)
+		checkNoticeFinished(row)
+		restoreAttribution(43)
+		result := recordResult(first, "pass", github.commitOnMain(fmt.Sprintf("%040x", 1061+i*2)))
+		if restored := outstanding(43, laterMerge); !slices.Equal(restored, checks) {
+			t.Fatalf("%s: reattribution changed the outstanding checks or result ids from %+v to %+v", label, checks, restored)
+		}
+		applyResult(result)
+		retried := &verificationNoticePublisher{Roles: publisher}
+		r = runner()
+		r.notices = retried
+		resent := receiveFrom(r, "reattributed-after-"+label)
+		if total := append(arrived, resent...); !slices.Equal(total, []string{reason(43, laterMerge, second)}) {
+			t.Errorf("%s: the architect received %q across withdrawal and return, want one outstanding list", label, total)
+		}
+		if retried.calls != 1 || retried.attempt != probe.attempt || retried.err != nil {
+			t.Errorf("%s: the restored list sent %d attempts, %+v, %v, want one under the original publication %+v",
+				label, retried.calls, retried.attempt, retried.err, probe.attempt)
+		} else {
+			t.Logf("%s: retry reused publication %q to %s with the original message and payload", label, retried.attempt.DedupeKey, retried.attempt.Topic)
+		}
+		applyResult(result)
+		applyFinalized(finalized(43, laterMerge))
+		await("replayed-after-" + label)
+	}
+	recordResult(second, "pass", github.commitOnMain(fmt.Sprintf("%040x", 1064)))
+	applyResult(recordResult(first, "fail", github.commitOnMain(fmt.Sprintf("%040x", 1065))))
+	await("a-different-list-after-restoration", reason(43, laterMerge, first))
+	if state, err := client.ReadCloseState(ctx, issue); err != nil || state.State != "open" || state.Request != nil {
+		t.Fatalf("the architect's notices must arrive before a close request: %+v, %v", state, err)
+	}
+}
+
+type verificationNoticePublisher struct {
+	notify.Roles
+	calls      int
+	err        error
+	attempt    record.FirstPublish
+	before     func(record.FirstPublish)
+	fail       error
+	failBefore bool
+}
+
+func (p *verificationNoticePublisher) Publish(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
+	p.calls++
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		return notify.Published{}, err
+	}
+	p.attempt = record.FirstPublish{Topic: topic, Message: message, Payload: string(raw), DedupeKey: key}
+	if p.before != nil {
+		p.before(p.attempt)
+	}
+	if p.failBefore {
+		return notify.Published{}, p.fail
+	}
+	published, err := p.Roles.Publish(ctx, topic, message, payload, key)
+	p.err = err
+	if err == nil && p.fail != nil {
+		return notify.Published{}, p.fail
+	}
+	return published, err
 }
 
 func TestTheDaemonsCloseRequestIsAskedAgainOnScratchDispatchAfterAnEventOvertakesItsRead(t *testing.T) {
@@ -485,10 +1225,16 @@ func architectClosesTheCurrentRoot(t *testing.T, pool *store.Pool, engine *workf
 type scratchProtectedMerge struct {
 	issue   string
 	taskKey string
+	commit  string
 }
 
 // recordScratchProtectedMerges records attributed delivery and the owning task for native pulls.
 func recordScratchProtectedMerges(t *testing.T, database string, merges ...scratchProtectedMerge) {
+	t.Helper()
+	recordScratchProtectedMergesIn(t, database, "acme/widgets", 1, merges...)
+}
+
+func recordScratchProtectedMergesIn(t *testing.T, database, repository string, repositoryID int, merges ...scratchProtectedMerge) {
 	t.Helper()
 	ctx := t.Context()
 	conn, err := pgx.Connect(ctx, database)
@@ -496,24 +1242,30 @@ func recordScratchProtectedMerges(t *testing.T, database string, merges ...scrat
 		t.Fatalf("open scratch Dispatch's database: %v", err)
 	}
 	defer conn.Close(ctx)
-	const repositoryID, firstPullID = 1, 1000
+	const firstPullID = 1000
 	branchHead := fmt.Sprintf("%040x", firstPullID+len(merges)-1)
+	if len(merges) > 0 && merges[len(merges)-1].commit != "" {
+		branchHead = merges[len(merges)-1].commit
+	}
 	if err := pgx.BeginFunc(ctx, conn, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(ctx, `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-			values ('acme/widgets', 'main', $1, '{}', now())`, branchHead); err != nil {
-			return fmt.Errorf("record the default branch of acme/widgets: %w", err)
+			values ($1, 'main', $2, '{}', now())`, repository, branchHead); err != nil {
+			return fmt.Errorf("record the default branch of %s: %w", repository, err)
 		}
 		for i, work := range merges {
 			number, pullID := 42+i, firstPullID+i
 			head, merge := fmt.Sprintf("%040x", number), fmt.Sprintf("%040x", pullID)
+			if work.commit != "" {
+				merge = work.commit
+			}
 			branch := claim.IssueBranch(work.issue)
 			if _, err := tx.Exec(ctx, `insert into pull_request_heads
 				(repo, number, head_sha, head_ref, base_ref, state, issue_key, event_at, checked_at, merge_commit_sha, merged_at,
 				attribution_complete, verified_head_repository, verified_repository_head_sha, verified_repository_event_at,
 				pull_repository_id, pull_request_id, verified_repository_pull_repository_id, verified_repository_pull_request_id)
-				values ('acme/widgets', $1, $2, $3, 'main', 'merged', $4, now(), now(), $5, now(), true,
-				        'acme/widgets', $2, now(), $6, $7, $6, $7)`,
-				number, head, branch, work.issue, merge, repositoryID, pullID); err != nil {
+				values ($1, $2, $3, $4, 'main', 'merged', $5, now(), now(), $6, now(), true,
+				        $1, $3, now(), $7, $8, $7, $8)`,
+				repository, number, head, branch, work.issue, merge, repositoryID, pullID); err != nil {
 				return fmt.Errorf("record the merge of %s: %w", work.issue, err)
 			}
 			if work.taskKey == "" {
@@ -521,8 +1273,8 @@ func recordScratchProtectedMerges(t *testing.T, database string, merges ...scrat
 			}
 			if _, err := tx.Exec(ctx, `insert into workflow_task_pull_requests
 				(repo, number, issue_key, task_key, original_branch, original_repository_id, original_pull_request_id)
-				values ('acme/widgets', $1, $2, $3, $4, $5, $6)`,
-				number, work.issue, work.taskKey, branch, repositoryID, pullID); err != nil {
+				values ($1, $2, $3, $4, $5, $6, $7)`,
+				repository, number, work.issue, work.taskKey, branch, repositoryID, pullID); err != nil {
 				return fmt.Errorf("bind the merge of %s to task %s: %w", work.issue, work.taskKey, err)
 			}
 		}

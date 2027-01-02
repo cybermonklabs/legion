@@ -44,7 +44,13 @@ const AFTER_SHELL =
 
 function ask(method: string, target: string): Ask {
   const url = new URL(target, "http://fake.test");
-  return { body: null, method, path: url.pathname, query: url.searchParams };
+  return {
+    body: null,
+    headers: new Headers(),
+    method,
+    path: url.pathname,
+    query: url.searchParams,
+  };
 }
 
 function marked(path: string, mark: string): Endpoint {

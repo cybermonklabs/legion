@@ -19,7 +19,6 @@ import (
 	"github.com/sjawhar/envoy/internal/kvchunk"
 	"github.com/sjawhar/envoy/internal/roleframe"
 	"github.com/sjawhar/envoy/internal/session"
-	"github.com/sjawhar/envoy/listenerwire/native"
 )
 
 func (m *sessionRelays) expiryCheckedSkips(stored bus.StoredMessage, frame copyrules.StoredFrame, maxAge time.Duration) bool {
@@ -28,10 +27,10 @@ func (m *sessionRelays) expiryCheckedSkips(stored bus.StoredMessage, frame copyr
 }
 
 // expiryNeverTold reports whether no session is told when stored expires unread: a message that the listener does not
-// admit, one on the listener's own lane, a session's list, and one whose sender gave it a shorter life than the stream
-// does.
+// admit, one on the listener's own lane, one that no session reads (readByNoSession), and one whose sender gave it a
+// shorter life than the stream does.
 func expiryNeverTold(stored bus.StoredMessage, frame copyrules.StoredFrame, maxAge time.Duration) bool {
-	return frame.Refusal() != "" || bus.ListenerOwnLaneOf(stored.Subject) != "" || strings.HasPrefix(stored.Subject, native.SessionListPrefix) || maxAge > 0 && stored.EndsBefore(maxAge)
+	return frame.Refusal() != "" || bus.ListenerOwnLaneOf(stored.Subject) != "" || readByNoSession(stored.Subject) || maxAge > 0 && stored.EndsBefore(maxAge)
 }
 
 // expiryReceipt is the receipt before frame, by its subject and its place, where frame is the reference of a CI copy at

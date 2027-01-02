@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
@@ -136,7 +137,7 @@ func TestAStatusChangeWhoseIssueTurnedPrivateAnswersAsAMissingOne(t *testing.T) 
 		request := rig.Caller.Presenting(t, http.MethodPost, "/api/v1/issues/"+key+"/status-change", token, body)
 		request.SetPathValue("key", key)
 		recorder := httptest.NewRecorder()
-		api.ServerChangeIssueStatusForTest(rig.Served, recorder, testserver.WithAdmittedCaller(t, rig.Served, request))
+		api.ServerChangeIssueStatusForTest(rig.Served, recorder, testserver.WithAdmittedCaller(t, rig.Served, request), core.RecoveryHandle[core.StatusChangeRecoveryForTest]{})
 		return recorder
 	}
 

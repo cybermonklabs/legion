@@ -52,7 +52,7 @@ func (r *docsWriterRig) settledAskTies() docsWriter {
 			r.docsEventAppendStep(),
 			docsCausedTuplesStep("the follows' tuple append", "", holdDocsTableWrites(r, "graph_tuples")),
 			docsCausedPlainTuplesStep("the ties' tuples", "", gatedDocsWrites(r, "insert", "graph_tuples", func() string {
-				return "new.from_kind = 'ask' and new.kind = " + docsLiteral(refs.TupleShaped)
+				return "new.from_kind = 'ask' and new.kind = " + docsLiteral(graphstore.TupleShaped)
 			})),
 		},
 		ready: func(t *testing.T, ctx context.Context) docsRun {
@@ -85,7 +85,7 @@ func (r *docsWriterRig) tiesCaused(ctx context.Context, document, block string) 
 		join graph_tuples t on t.from_kind = $3 and t.from_id = a.id::text and t.kind = $4
 		join events e on e.id = t.source_event and e.type = 'ask.opened'
 		where a.block_artifact_id = $1 and a.block_id = $2
-	`, document, block, graphstore.KindAsk, refs.TupleShaped).Scan(&ties); err != nil {
+	`, document, block, graphstore.KindAsk, graphstore.TupleShaped).Scan(&ties); err != nil {
 		return fmt.Errorf("read the ties of the ask of block %s: %w", block, err)
 	}
 	if ties == 0 {

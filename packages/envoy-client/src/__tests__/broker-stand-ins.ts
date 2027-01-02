@@ -128,7 +128,7 @@ export interface Minted {
 export function natsBrokerStandIns(prefix: string) {
   const { servers, tempDir } = standInScope(prefix);
 
-  function stubBroker(lifeSeconds: number) {
+  function stubBroker(lifeSeconds: number, releaseFailure?: Promise<void>) {
     const minted: Minted[] = [];
     const state = {
       down: false,
@@ -136,6 +136,7 @@ export function natsBrokerStandIns(prefix: string) {
       minted,
       revoked: new Set<string>(),
       trades: 0,
+      failuresSent: 0,
       seconds: lifeSeconds,
       badProofs: 0,
       pathProblem: "",
@@ -163,7 +164,11 @@ export function natsBrokerStandIns(prefix: string) {
           });
         }
         state.trades += 1;
-        if (state.down) return new Response("the broker is away", { status: 503 });
+        if (state.down) {
+          if (releaseFailure) await releaseFailure;
+          state.failuresSent += 1;
+          return new Response("the broker is away", { status: 503 });
+        }
         if (state.unregistered) return unregisteredPodResponse(form.get("session") ?? "");
         let header: { readonly jwk: JsonWebKey };
         try {

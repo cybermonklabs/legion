@@ -34,6 +34,7 @@ type taskPartsRig struct {
 	document string
 	callers  *store.LeaseCallers
 	settles  int
+	limit    int
 }
 
 func newTaskPartsRig(t *testing.T, tasks ...map[string]any) *taskPartsRig {
@@ -100,6 +101,9 @@ func (r *taskPartsRig) settle(t *testing.T, between func(part int, stop func()))
 		t.Fatal(err)
 	}
 	settler := apidelivery.NewCheckStatesSettlerForTest(*api.ServerDepsForTest(r.Served), leases, testserver.CheckStatesTestSchedule, core.CheckStatesHooksForTest{})
+	if r.limit > 0 {
+		*core.CheckStatesSchedulePartForTest(apidelivery.CheckStatesSettlerScheduleForTest(settler)) = r.limit
+	}
 	ctx, stop := context.WithCancel(poolguard.WithTransactionTracking(t.Context()))
 	defer stop()
 	parts := 0
@@ -444,6 +448,40 @@ func TestALostPassIsNoticedOnceAcrossAStoppedSettle(t *testing.T) {
 	}
 	if most > 50 {
 		t.Errorf("one transaction wrote %d events, its notices included, want at most 50", most)
+	}
+}
+
+func TestChangesThatNoEventTellsTakeNoPassFromATaskForAMoment(t *testing.T) {
+	t.Parallel()
+	rig := newTaskPartsRig(t,
+		map[string]any{"id": "test", "role": "tester"}, map[string]any{"id": "after", "role": "reviewer", "needs": []string{"test"}})
+	tested, sendTest := rig.StartOn(t, "test", apitest.SettlementRepo, partsLastPull, partsLastHead)
+	rig.passAt(t, partsFirstHead, apitest.TaskWorkflowHead, partsLastHead)
+	rig.settle(t, nil)
+	rig.requireDecision(t, "before the change", sendTest(), "pass")
+	rig.StartOn(t, "after", apitest.SettlementRepo, partsLastPull, partsLastHead)
+
+	apitest.SeedExec(t, rig.Database, "store the log of an earlier CI run", `
+		update check_states set ci_log_url = 'https://ci.example/an-earlier-run' where issue_key = $1`, rig.Issue.Key)
+	apitest.SeedExec(t, rig.Database, "owe a settle", `select check_states_owe($1)`, rig.Issue.Key)
+	requireStands := func(when string) {
+		t.Helper()
+		if !apitest.TaskAttemptIn(t, rig.Workflow(t), tested).PassStands {
+			t.Errorf("%s the tester's pass does not stand, though no verdict changed", when)
+		}
+	}
+	rig.limit = 1
+	rig.settle(t, func(part int, _ func()) { requireStands(fmt.Sprintf("after part %d", part)) })
+	requireStands("after the settle")
+	var earlier int
+	if err := rig.Database.Pool.QueryRow(t.Context(), `select count(*) from check_states where issue_key = $1 and ci_log_url is not null`, rig.Issue.Key).Scan(&earlier); err != nil {
+		t.Fatal(err)
+	}
+	if earlier != 0 {
+		t.Errorf("%d check states still name the earlier CI run, want none", earlier)
+	}
+	if notices := taskNoticeDeliveries(t, rig.TaskSettlementFixture); len(notices) != 0 {
+		t.Errorf("notices about a pass that stood all the time = %+v, want none", notices)
 	}
 }
 

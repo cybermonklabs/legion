@@ -11,7 +11,7 @@ body: |-
   The alert `envoy_catchup_handover_old` is new: a handover that has to stand was not written again for two
   days, so the older session's mail is a day from being lost. `alerts/README.md` says what to do.
   `envoy_catchup_cases_total` has two new cases, `handover_old` and `left_out_stays`.
-  No deployment runs the service yet.
+  No session gets its mail from the service yet.
 time: 2027-01-01T06:00:00Z
 custom:
   Issue: INFRA-8632

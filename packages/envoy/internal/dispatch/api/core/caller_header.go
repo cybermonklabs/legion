@@ -39,6 +39,22 @@ func HoldSignedInPerson(ctx context.Context, login string) {
 	HoldCaller(ctx, signedInPerson(login), true)
 }
 
+// KeepHeldCaller is the function that puts back the caller that ctx's request holds now, whatever is
+// held on it in between. A write that runs again calls it before each run, so an answer never names a
+// person whom only an earlier run accepted.
+func KeepHeldCaller(ctx context.Context) (putBack func()) {
+	held := HeldCallerOf(ctx)
+	if held == nil {
+		return func() {}
+	}
+	actor, human, resolved := held.Caller()
+	return func() {
+		held.guard.Lock()
+		held.resolved, held.actor, held.human = resolved, actor, human
+		held.guard.Unlock()
+	}
+}
+
 // ForgetCaller leaves ctx's request with no resolved caller for its answer to name.
 func ForgetCaller(ctx context.Context) {
 	if held := HeldCallerOf(ctx); held != nil {

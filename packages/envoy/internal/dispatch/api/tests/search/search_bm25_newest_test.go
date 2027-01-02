@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -136,6 +137,79 @@ func TestTheNewestItemsOfAnAuthorPassNoNewerItemOfTheOthers(t *testing.T) {
 	control := explain()
 	explaintest.RequireControlFails(t, "bob's read on the index without the time", "the control", "a read of bob's items from one that passes the newer items of alice", control,
 		func(tb testing.TB) { requireConditionsReadBounded(tb, "the control", control, len(want)) })
+}
+
+func TestASearchSinceADateReadsNoItemFromBeforeIt(t *testing.T) {
+	t.Parallel()
+	handler, database := testserver.NewTestHandlerWithStore(t)
+	ctx := t.Context()
+	issue := apitest.CreateInteractionIssue(t, handler, "RSINCE", "Ledger survey", "")
+	const late = 3
+	start := time.Now().Truncate(time.Second).Add(time.Hour)
+	if _, err := database.Pool.Exec(ctx, `
+		insert into comments (issue_key, author, body, created_at)
+		select $1, '{"kind":"user","id":"alice"}', 'A routine remark ' || n,
+		       $4::timestamptz - case when n <= $2::int then interval '0' else interval '12 hours' end + n * interval '1 second'
+		  from generate_series(1, $2::int + $3::int) n`, issue.Key, late, 10*contracts.SearchKindDepth, start); err != nil {
+		t.Fatalf("write the comments: %v", err)
+	}
+	apitest.DrainThenAnalyze(t, ctx, database, "vacuum analyze search_items")
+	var want []string
+	if err := database.Pool.QueryRow(ctx, "select array_agg(id::text order by created_at desc) from comments where created_at >= $1", start).Scan(&want); err != nil || len(want) != late {
+		t.Fatalf("the comments since the start are %d, %v; want %d", len(want), err, late)
+	}
+	comments, _ := search.ParseSearchKindsForTest([]string{"comment"})
+	const ofTheColumn = "\n     and ($6::timestamptz is null or s.written_at >= $6)"
+	for _, author := range []string{"", "alice"} {
+		name := fmt.Sprintf("-ferry of the author %q since the start", author)
+		parameters := *searchkit.NewSearchParametersForTest(searchkit.SearchParametersFieldsForTest{Text: "-ferry", Author: author, Since: &start, Kinds: comments,
+			Limit: searchkit.SearchDefaultLimitForTest, Viewer: apitest.EveryProjectViewer})
+		tx, err := database.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		read, err := testserver.ReadBM25ForTest(ctx, tx, parameters, searchkit.SearchStatementBound)
+		_ = tx.Rollback(context.WithoutCancel(ctx))
+		if err != nil {
+			t.Fatalf("%s: run the read: %v", name, err)
+		}
+		if got := searchkit.SearchBM25ReadIdsForTest(&read); !slices.Equal(got, want) {
+			t.Errorf("%s answered %v, want %v", name, got, want)
+		}
+		text, path := testserver.Bm25ReadOf(t, database, parameters)
+		if !strings.Contains(text, ofTheColumn) {
+			t.Fatalf("%s tests the start date nowhere as %q:\n%s", name, ofTheColumn, text)
+		}
+		explain := func(read string) json.RawMessage {
+			return testserver.ExplainBM25Read(t, ctx, database, "explain (analyze, buffers, format json) ", read, path, parameters)
+		}
+		requireConditionsReadBounded(t, name, explain(text), late)
+		control := explain(strings.ReplaceAll(text, ofTheColumn, ""))
+		explaintest.RequireControlFails(t, name, "the control", "a read of the items since the start from one that passes every older item", control,
+			func(tb testing.TB) { requireConditionsReadBounded(tb, name+" control", control, late) })
+		if author != "" {
+			requireCountSinceStart(t, ctx, database, name+", its count", parameters, late)
+		}
+	}
+}
+
+func requireCountSinceStart(t *testing.T, ctx context.Context, database *store.Store, name string, parameters searchkit.SearchParametersForTest, since int) {
+	t.Helper()
+	const ofTheColumn = "\n     and ($6::timestamptz is null or s.kind = 'issue' or s.written_at >= $6)"
+	count := searchkit.SearchParametersBm25CountForTest(parameters)
+	if !strings.Contains(count, ofTheColumn) {
+		t.Fatalf("%s tests the start date nowhere as %q:\n%s", name, ofTheColumn, count)
+	}
+	engine, err := searchkit.ReadSearchEngineForTest(ctx, database.Pool, (*searchkit.SearchParametersTextForTest(&parameters)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings, _ := searchkit.SearchParametersCountScanForTest(parameters)
+	arguments := searchkit.SearchBM25CountArgumentsForTest(parameters, engine)
+	requireCountReads(t, name, explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, count, settings, arguments...), float64(since))
+	control := explaintest.AnalyzedPlanUnder(t, ctx, database.Pool, strings.ReplaceAll(count, ofTheColumn, ""), settings, arguments...)
+	explaintest.RequireControlFails(t, name, "the control", "a count of the items since the start from one that reads every item of the author", control,
+		func(tb testing.TB) { requireCountReads(tb, name+" control", control, float64(since)) })
 }
 
 func requireConditionsReadBounded(tb testing.TB, name string, plan json.RawMessage, answered int) {

@@ -41,6 +41,7 @@ type DocumentTestHooks interface {
 	ReleaseCompactionPause(artifactID string, point docs.CompactionPausePoint) (bool, error)
 	ForceCompaction(ctx context.Context, artifactID string, hold time.Duration) (docs.ForcedCompaction, error)
 	PauseWrite(ctx context.Context, artifactID string, point docs.WritePausePoint)
+	HoldFailedEviction(artifactID string, hold func()) error
 	ReadTaskProgressWorker() (docs.TaskProgressWorkerState, error)
 	PauseTaskProgressWorker(ctx context.Context) (docs.TaskProgressWorkerState, error)
 	ResumeTaskProgressWorker() (docs.TaskProgressWorkerState, error)

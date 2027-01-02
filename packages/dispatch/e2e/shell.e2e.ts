@@ -596,7 +596,8 @@ test("shared Inter, monospace and notices on each registered route", async ({ br
     expect(interNotice(text.replace(/^Inter@4\.1\nLicense: OFL-1\.1$/gm, ""))).toBe(false);
     expect(interNotice(text)).toBe(true);
     for (const route of ROUTES) {
-      const reviewed = reviewedRoutes.find((r) => route.paths.some((p) => p === r.pattern));
+      const ofRoute = reviewedRoutes.filter((r) => route.paths.some((p) => p === r.pattern));
+      const reviewed = ofRoute.find((r) => r.name === route.id) ?? ofRoute[0];
       let url: string | undefined = reviewed?.path(seed) ?? route.paths[0];
       if (!url) throw new Error(`missing path for ${route.id}`);
       if (route.id === "agent-artifact") url = `/agents/${session}/artifacts/${slug}`;

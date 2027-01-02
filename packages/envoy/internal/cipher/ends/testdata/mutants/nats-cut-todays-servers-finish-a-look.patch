@@ -1,0 +1,14 @@
+# nats-cut-todays-servers-finish-a-look: a session gets in with another list once today's servers alone hold none of its connections.
+# package: ./cmd/cipherd/
+# must fail: TestTodaysServersAloneFinishNothing/one_process
+--- a/packages/envoy/cmd/cipherd/connection_cut.go
++++ b/packages/envoy/cmd/cipherd/connection_cut.go
+@@ -227,7 +227,7 @@
+ 			return err
+ 		}
+ 	}
+-	if l.ends.OtherServers || len(report.Unnamed) > 0 || len(report.Unheld) == len(l.servers) {
++	if len(report.Unnamed) > 0 || len(report.Unheld) == len(l.servers) {
+ 		return nil
+ 	}
+ 	return l.lists.FinishLooks(ctx, l.servers)

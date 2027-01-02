@@ -634,7 +634,7 @@ test("tree-check-after-check: #check typed in a row opened under a check makes i
       [...document.querySelectorAll<HTMLElement>('[role="treeitem"]')].map((row) => [
         row.getAttribute("data-tree-kind") ?? "",
         row.getAttribute("aria-level") ?? "",
-        row.textContent ?? "",
+        row.querySelector("textarea")?.value ?? row.textContent ?? "",
       ])
     );
   const standing = await order();

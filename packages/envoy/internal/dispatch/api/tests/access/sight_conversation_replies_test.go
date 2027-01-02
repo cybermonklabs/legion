@@ -756,7 +756,7 @@ func TestNoAttemptNamesAReplyThatItsReaderMayNotRead(t *testing.T) {
 	}
 
 	target, delivery := "session:"+asked, "btw"
-	own, _, err := conversationkit.Of(f.Rig.Served.Server).CreateStoredMessage(t.Context(), "", nil, core.CreateMessageInputForTest{Body: "What did you mean?", Target: &target, Delivery: &delivery}, delivery, false, conversationkit.ReviewerActorForTest)
+	own, _, err := conversationkit.Of(f.Rig.Served.Server).CreateStoredMessage(t.Context(), "", nil, core.CreateMessageInputForTest{Body: "What did you mean?", Target: &target, Delivery: &delivery}, delivery, false, conversationkit.ReviewerActorForTest, nil)
 	if err != nil || len(own.Deliveries) != 1 || own.Deliveries[0].ReplyID == nil || *own.Deliveries[0].ReplyID != reply {
 		t.Errorf("a question of Dispatch's own has the attempts %+v, %v, want one with the reply %s", own.Deliveries, err, reply)
 	}

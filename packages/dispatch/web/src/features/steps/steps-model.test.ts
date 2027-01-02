@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import type { IssueSteps, StepRecord } from "../../api/types";
+import type { IssueSteps, StepRecord } from "@legion/contracts";
 import planBeforeAnyRun from "./fixtures/plan-before-any-run.json";
 import { taskNeedsLine } from "./StepsTab";
 import { defaultRuns, stepRecord as record } from "./step-record-fixture";

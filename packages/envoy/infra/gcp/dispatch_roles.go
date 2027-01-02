@@ -193,6 +193,12 @@ const dispatchSharedPoolSetting = "DISPATCH_POOL_SIZE_SHARED"
 
 const dispatchIndexBuildConnections = 6
 
+const (
+	dispatchRequestPoolConnections = 4
+	dispatchRequestPoolFloor       = 2
+	dispatchSystemPoolFloor        = 3
+)
+
 type dispatchPoolRow struct {
 	name         string
 	roles        roles.Set
@@ -204,7 +210,7 @@ type dispatchPoolRow struct {
 }
 
 var dispatchPoolTable = [...]dispatchPoolRow{
-	{"shared", roles.All, true, dispatchSharedPoolSetting, 48, 3, func(s *DispatchPoolSizesArgs) **int { return &s.Shared }},
+	{"shared", roles.All, true, dispatchSharedPoolSetting, 48, dispatchRequestPoolFloor + dispatchSystemPoolFloor, func(s *DispatchPoolSizesArgs) **int { return &s.Shared }},
 	{"health", roles.All, false, "", 1, 0, nil},
 	{"health retirement", roles.All, false, "", 1, 0, nil},
 	{"registry", roles.All, false, "", 1, 0, nil},

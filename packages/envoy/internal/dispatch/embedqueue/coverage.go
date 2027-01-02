@@ -291,14 +291,10 @@ var notIndexedPositions = func() map[string]int {
 
 const coverageDeltaBound = 100000
 
-// CoverageDeltaBound is how many rows of writes that are not in the counts yet a coverage read takes in before it refuses
-// with ErrCoverageFoldBehind.
-func CoverageDeltaBound() int { return coverageDeltaBound }
-
 // ErrCoverageNotFilled is the answer while the search upkeep has not activated and the older count triggers are gone.
 var ErrCoverageNotFilled = errors.New("the search coverage counts are not filled yet")
 
-// ErrCoverageFoldBehind is the answer while more than CoverageDeltaBound rows of writes wait for the counts.
+// ErrCoverageFoldBehind is the answer while more than coverageDeltaBound rows of writes wait for the counts.
 var ErrCoverageFoldBehind = fmt.Errorf(
 	"more than %s rows of writes are not folded into the search coverage counts yet", pgmigrate.Thousands(coverageDeltaBound))
 

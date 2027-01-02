@@ -4,7 +4,7 @@ package core
 
 import (
 	"context"
-
+	"net/http"
 	"sync/atomic"
 	"time"
 
@@ -100,6 +100,8 @@ type IssueWriterFieldsForTest struct {
 
 const KeptRefusalTextForTest = keptRefusalText
 
+func KeyedRouteReplayForTest(v *KeyedRoute) KeyedReplay { return v.Replay }
+
 type LegionBoardIssueFieldsForTest struct {
 	Key   string
 	State legion.IssueState
@@ -129,6 +131,10 @@ func NewIssueWriterForTest(f IssueWriterFieldsForTest) *IssueWriter {
 
 func NewLegionBoardIssueForTest(f LegionBoardIssueFieldsForTest) *legionBoardIssue {
 	return &legionBoardIssue{key: f.Key, state: f.State}
+}
+
+func NewRecoverableWriteForTest(f RecoverableWriteFieldsForTest) *RecoverableWrite[StatusChangeRecovery] {
+	return &RecoverableWrite[StatusChangeRecovery]{Replay: f.Replay}
 }
 
 func NewRouteRosterForTest(f RouteRosterFieldsForTest) *RouteRoster {
@@ -165,6 +171,16 @@ func QueuedRouteRosterSentForTest(v *QueuedRouteRoster) time.Time { return v.sen
 func QueuedRouteRosterSetNowForTest(v *QueuedRouteRoster, now time.Time) { v.now = now }
 
 var ReadOutageItemForTest = ReadOutageItem
+
+type RecoverableWriteFieldsForTest struct {
+	Replay func(http.ResponseWriter, *http.Request, StatusChangeRecovery, []byte)
+}
+
+var RecoveryHandleDecodeForTest = RecoveryHandle[StatusChangeRecovery].decode
+
+const RecoveryPointReadForTest = RecoveryPointRead
+
+func RecoveryRouteKeyedForTest(v *RecoveryRoute) *KeyedRoute { return &v.Keyed }
 
 type RepoScanForTest = RepoScan
 

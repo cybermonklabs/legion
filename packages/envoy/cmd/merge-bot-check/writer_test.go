@@ -38,7 +38,6 @@ var legionWriter = writerTarget{
 	RulesetID: 12331919,
 	AppID:     5341240,
 	Check:     "merge-bot",
-	Bot:       runActor{Login: "legion-implementer[bot]", ID: 343353655},
 }
 
 func writerTargetFlags(target writerTarget) []string {
@@ -47,13 +46,15 @@ func writerTargetFlags(target writerTarget) []string {
 		"--ruleset-id", strconv.FormatInt(target.RulesetID, 10),
 		"--merge-bot-app-id", strconv.FormatInt(target.AppID, 10),
 		"--merge-bot-check", target.Check,
-		"--bot-login", target.Bot.Login,
-		"--bot-user-id", strconv.FormatInt(target.Bot.ID, 10),
 	}
 }
 
+// legionBot is the GitHub user that merged the bot's merges in the fixtures. The check reads no
+// identity: a bot merge is the merge its journal row records.
+var legionBot = runActor{Login: "legion-implementer[bot]", ID: 343353655}
+
 func botActor() *runActor {
-	bot := legionWriter.Bot
+	bot := legionBot
 	return &bot
 }
 
@@ -199,7 +200,7 @@ func TestWriterFromFile(t *testing.T) {
 		{"day-pass", "day-pass", nil, 0, "found done: #104 at " + sha("a104") + " onto " + sha("c103") + ", merged 2026-12-22T03:00:03Z, 3s after its merge-bot success (check run 9104)"},
 		{"empty", "empty", nil, 3, "main's first-parent history holds no commit on 2026-12-22"},
 		{"merging-at-day-end", "day-pass", mergingAtDayEnd, 0, ""},
-		{"other-actor", "day-pass", func(r *writerRecord) { r.Merges[sha("c104")][0].MergedBy = otherBot }, 1, "#104's merged_by is sjawhar-agent[bot] (329211056), not legion-implementer[bot] (343353655)"},
+		{"other-actor", "day-pass", func(r *writerRecord) { r.Merges[sha("c104")][0].MergedBy = otherBot }, 0, "found done: #104 at " + sha("a104") + " onto " + sha("c103") + ", merged 2026-12-22T03:00:03Z, 3s after its merge-bot success (check run 9104)"},
 		{"no-journal-row", "day-pass", func(r *writerRecord) {
 			insertBelow(r, sha("c107"), sha("c1b0"), "2026-12-22T06:00:00Z", "2026-12-22T06:00:00Z", "pr_merge")
 			r.Merges[sha("c1b0")] = []writerPull{mergedPull(110, sha("a110"), sha("c1b0"), "2026-12-22T06:00:00Z", botActor())}
@@ -285,7 +286,7 @@ func TestWriterFromFile(t *testing.T) {
 		{"merge-unconfirmed-other-actor", "day-pass", func(r *writerRecord) {
 			unconfirmed(r)
 			r.Merges[sha("c104")][0].MergedBy = otherBot
-		}, 1, "#104's merged_by is sjawhar-agent[bot] (329211056), not legion-implementer[bot] (343353655)"},
+		}, 3, "commit " + sha("c104") + " on main is the merge of #104 at " + sha("a104") + ", whose journal row the bot has not confirmed"},
 		{"merge-unconfirmed-other-parent", "day-pass", func(r *writerRecord) {
 			unconfirmed(r)
 			r.Journal[1].MainBefore = sha("c102")

@@ -75,7 +75,7 @@ func TestALegionV34StoreBootsTwiceAndItsUnpreparedTaskStartsAtTheImplementer(t *
 	o.controllerFirstWake = stopTickInterval
 	o.outboxSweep = time.Second
 	cfg := workflowConfigOn(t, workflowNATS(t), func(t *testing.T, project string) string {
-		return newJoinedUpgradeBoard().serve(t, pool, project, project+"-1424", joinedCase{})
+		return newJoinedUpgradeBoard(t).serve(t, pool, project, project+"-1424", joinedCase{})
 	})
 	cfg.PostgresDSN = dsn
 	cfg.ControllerWakeInterval = stopTickInterval
@@ -612,9 +612,10 @@ type joinedUpgradeBoard struct {
 	launches   chan joinedLaunchRequest
 	retry      chan struct{}
 	inputReady chan struct{}
+	events     *liveDispatch
 }
 
-func newJoinedUpgradeBoard() *joinedUpgradeBoard {
+func newJoinedUpgradeBoard(t *testing.T) *joinedUpgradeBoard {
 	return &joinedUpgradeBoard{
 		checks:     make(chan joinedPullObservation, 16),
 		imports:    make(chan joinedImportRequest, 16),
@@ -622,6 +623,7 @@ func newJoinedUpgradeBoard() *joinedUpgradeBoard {
 		launches:   make(chan joinedLaunchRequest, 16),
 		retry:      make(chan struct{}),
 		inputReady: make(chan struct{}),
+		events:     &liveDispatch{t: t},
 	}
 }
 
@@ -716,7 +718,7 @@ func (b *joinedUpgradeBoard) workflow(project, issue string, imported joinedImpo
 
 func (b *joinedUpgradeBoard) serve(t *testing.T, pool *store.Pool, project, issue string, c joinedCase) string {
 	t.Helper()
-	origin, err := url.Parse(startedAgainDispatch(t, project, nil))
+	origin, err := url.Parse(startedAgainDispatch(t, project, b.events))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1395,7 +1397,7 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 	}
 	o.controllerFirstWake = stopTickInterval
 	o.outboxSweep = time.Second
-	board := newJoinedUpgradeBoard()
+	board := newJoinedUpgradeBoard(t)
 	if c.inputPassed {
 		close(board.inputReady)
 	}
@@ -1604,7 +1606,9 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 	recordOutboxWrites(t, pool)
 	queuedBeforeBoot := map[string]string{}
 	if c.rollback {
-		for _, row := range textRows(t, pool, `select concat_ws(' ', o.id::text, `+v34OutboxSnapshot+`) from outbox o where issue = $1 order by id`, key) {
+		for _, row := range textRows(t, pool, `select concat_ws(' ', o.id::text,
+			jsonb_set((`+v34OutboxSnapshot+`)::jsonb, '{row,task_check_failure}', 'null'::jsonb)::text)
+			from outbox o where issue = $1 order by id`, key) {
 			id, whole, _ := strings.Cut(row, " ")
 			queuedBeforeBoot[id] = whole
 		}
@@ -1909,7 +1913,7 @@ func begunTaskPreserved(t *testing.T, c joinedCase) {
 			}
 			return found
 		})
-		reconcileJoinedPull(t, natsURL, cfg.Project, key)
+		reconcileJoinedPull(t, natsURL, cfg.Project, key, board.events)
 		daemon.stop()
 		if len(board.launches) != 0 || reviewerSpawns("") != 0 {
 			t.Fatalf("a contradictory snapshot sent %d native launch requests and started %d reviewers", len(board.launches), reviewerSpawns(""))
@@ -2094,7 +2098,7 @@ func seedV34Tree(t *testing.T, pool *store.Pool, cfg config.Config, key string) 
 	openTree(t, pool, cfg.Project, key)
 }
 
-func reconcileJoinedPull(t *testing.T, natsURL, project, issue string) {
+func reconcileJoinedPull(t *testing.T, natsURL, project, issue string, events *liveDispatch) {
 	t.Helper()
 	const kind = "pull_request.finalized"
 	event := busEvent{
@@ -2106,7 +2110,9 @@ func reconcileJoinedPull(t *testing.T, natsURL, project, issue string) {
 		},
 	}
 	subject := fmt.Sprintf("notifications.dispatch.issue.%s.%s.%s", project, issue, kind)
-	raw, err := json.Marshal(dispatchEnvelope(subject, event.ID, event.raw()))
+	stored := event.raw()
+	events.storeEvent(issue, event.ID, stored)
+	raw, err := json.Marshal(dispatchEnvelope(subject, event.ID, stored))
 	if err != nil {
 		t.Fatal(err)
 	}

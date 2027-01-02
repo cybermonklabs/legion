@@ -40,7 +40,7 @@ func askBlockID(node, address string) string {
 func placedLinks(kinds string) string {
 	return `(select coalesce(string_agg(placed.link, ',' order by placed.link), '')
 	 from (
-		select held.*, bool_or(held.kind = '` + refs.TupleInDocument + `') over () as states_document
+		select held.*, bool_or(held.kind = '` + graphstore.TupleInDocument + `') over () as states_document
 		from (
 			` + graphstore.CurrentTupleRead(`t.kind, t.to_kind, t.to_id`, `t.kind, t.to_kind, t.to_id, t.asserted`,
 		`t.from_kind = '`+refs.BlockNodeKind+`' and t.from_id = n.id
@@ -64,7 +64,7 @@ func placedLinks(kinds string) string {
 			where first.from_kind = '` + refs.BlockNodeKind + `' and first.from_id = n.id
 			  and first.to_kind <> '` + graphstore.KindValue + `' and first.kind = '` + graphstore.TuplePartOf + `'
 			order by first.seq limit 1),
-		 '` + refs.TupleInDocument + `>artifact:' || split_part(n.id, '#', 1))
+		 '` + graphstore.TupleInDocument + `>artifact:' || split_part(n.id, '#', 1))
 	 ) as placed (stands, link)
 	 where held.asserted and placed.stands)`
 }

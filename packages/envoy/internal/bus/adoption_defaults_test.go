@@ -38,7 +38,7 @@ func TestACandidateStoredFromItsFamilysCreateNeedsNoCorrection(t *testing.T) {
 		stored  func(*jetstream.ConsumerConfig)
 		changed bool
 	}{
-		{name: "the session family's create", create: consumers.freshConfig("session~DEFAULTS", session, 1, filters)},
+		{name: "the session family's create", create: consumers.freshConfig("session~DEFAULTS", session, 1, filters, 0)},
 		{name: "a durable's create that leaves the defaulted settings unset", create: unset("delivery-defaults~A")},
 		{name: "a candidate stored with max deliver 5, which the create leaves unset", create: unset("delivery-defaults~B"),
 			stored: func(c *jetstream.ConsumerConfig) { c.MaxDeliver = 5 }, changed: true},

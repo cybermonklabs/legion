@@ -114,7 +114,7 @@ func TestTheCensusHoldsAnAgentWhoseOnlyActsAreADecisionAndAReading(t *testing.T)
 		t.Fatalf("the agent or its person wrote %d comment, ask or follower row(s), want none: the decision and the reading are their only acts", otherActs)
 	}
 	apitest.RequireTheCensusAgreesOver(t, rig.Database, "over an agent whose only acts are a decision and a reading",
-		graphstore.KindSession, graphstore.KindPerson, graphstore.TupleDecidedBy, refs.TupleShaped, "reading_parent")
+		graphstore.KindSession, graphstore.KindPerson, graphstore.TupleDecidedBy, graphstore.TupleShaped, "reading_parent")
 }
 
 func TestTheCensusHoldsAPersonWhoseAnswerWasTakenOff(t *testing.T) {

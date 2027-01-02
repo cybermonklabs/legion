@@ -39,10 +39,10 @@ class RoutingTest(unittest.TestCase):
     def test_contracts_with_shared_server_packages_split_without_the_dispatch_command(self):
         contracts = '//packages/contracts:bun_test'
         delivery = '//packages/envoy/internal/dispatch/delivery:delivery_test_shard_1'
-        load = '//packages/envoy/loadtest:loadtest_test'
+        load = '//packages/envoy/loadtest:loadtest_test_shard_1'
         search = '//packages/envoy/internal/dispatch/api/tests/search:search_test_shard_1'
         store = '//packages/envoy/internal/dispatch/store:store_test_shard_1'
-        telemetry = '//packages/envoy/internal/dispatch/telemetry:telemetry_test'
+        telemetry = '//packages/envoy/internal/dispatch/telemetry:telemetry_test_shard_1'
         text = '//packages/envoy/internal/dispatch/text:text_test'
         vet = '//packages/envoy:go_vet_linux'
         self.assert_parts(client=[store, load], tools=[contracts], events=[telemetry], vets=[vet],

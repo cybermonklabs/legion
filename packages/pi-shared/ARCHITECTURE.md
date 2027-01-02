@@ -26,6 +26,12 @@ This file owns the interface between those two plugins and the rules both follow
 
 - The steps every host takes alike: a person's turn from Dispatch, the live view's session side, the commit trailers and the role skills.
 
+- The check-in timer (`src/check-in-timer.ts`): it reads the check-ins that name a session, waits for each due time, has Dispatch record the reminder and gives the host the message Dispatch composed for the agent, unchanged.
+  It keeps the request key while the write's outcome is unknown and reads the schedule again after a refusal or an unavailable answer.
+  When Dispatch confirms a write without returning the reminder, the timer waits for the next due time.
+  A Dispatch that has no check-in routes gets one info line and no retry each minute: the timer reads the list again only at the next Envoy connection or `check_in.changed` notice.
+  pi-envoy runs it today; the Dispatch plugin takes it over when the plugins split.
+
 - The harness both plugins' tests share, which runs them on a real Oh My Pi host.
 
 ## The interface between the plugins
@@ -98,8 +104,9 @@ This file owns the interface between those two plugins and the rules both follow
   A row whose parts moved still answers with the same picture, and a row that no longer holds it answers nothing, never another picture.
   A message or a tool result counts in `imagesOmitted` each picture part it does not list: past the limit, a stored `blob:` reference that holds no bytes, a missing or empty type, a type longer than the wire carries, data that is not base64, or no attached history.
   Base64 without padding or with line breaks is listed and sent padded.
-  A picture part with no data lists nothing and counts nothing, so it keeps its `[image]` text: Claude Code passes a picture in a message that way.
-  Claude Code passes a picture in a tool result as the text `[image]`, and Codex passes the text `[image]` only for a generated image.
+  A picture part with neither data nor a byte count lists nothing and counts nothing, so it keeps its `[image]` text.
+  A picture part with a type and a byte count but no data is a picture whose bytes only the runtime's record keeps, as Claude Code's mod posts a picture too large for its post: it is listed, its cursor names the picture by that byte count in place of a digest, and the record answers with the part at that place when its bytes have that count, and with no other part.
+  Claude Code's publisher gives a picture part its type and bytes wherever Claude Code recorded the picture as base64, in a message, an event or a tool result, and Codex passes the text `[image]` only for a generated image.
   An event row lists its pictures as a message does: an Envoy card, a collaborator's prompt, an `@file` mention, `!command` output, developer and hook context, generated input and Legion turns.
   A tool result also lists the pictures it records in its own facts rather than its content, as `generate_image` does in `details.images` and a device dispatch in `details.xdev.inner.images`.
   A row keeps a description of each such picture, its place, type, byte count and digest, and never its bytes: the facts are read once for the description, and again when a viewer asks for a picture's bytes.

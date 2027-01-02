@@ -1879,7 +1879,11 @@ func (s *shim) send(frame shimwire.Frame) {
 
 func (s *shim) next() shimwire.Frame {
 	s.t.Helper()
-	return s.nextBefore(time.Now().Add(5 * time.Second))
+	deadline, bounded := s.t.Deadline()
+	if bounded {
+		deadline = deadline.Add(-testwait.Margin())
+	}
+	return s.nextBefore(deadline)
 }
 
 func (s *shim) nextBefore(deadline time.Time) shimwire.Frame {

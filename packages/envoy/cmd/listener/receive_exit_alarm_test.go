@@ -101,7 +101,7 @@ func TestTheMonitorAlarmsAtExitOnlyWhenNoPodCanDeliver(t *testing.T) {
 				}
 			case "active delivering", "active with a lost binding", "active with unread copies", "without a lease and receiving", "without a lease and disconnected":
 				if strings.HasPrefix(row.name, "without a lease") {
-					rig.receiver.lease = nil
+					rig.receiver.lease.Store(nil)
 				} else {
 					rig.lease.Start(context.Background(), rig.receiver.receiveUp)
 				}
@@ -128,7 +128,7 @@ func TestTheMonitorAlarmsAtExitOnlyWhenNoPodCanDeliver(t *testing.T) {
 					}
 				}
 			case "without a lease and unavailable":
-				rig.receiver.lease = nil
+				rig.receiver.lease.Store(nil)
 				rig.receiver.setState(receivePreparing)
 				rig.receiver.failed(time.Now().Add(-time.Second), errors.New("read the durable consumer: test request unanswered"))
 			}

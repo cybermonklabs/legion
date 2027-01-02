@@ -16,7 +16,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/goingplan"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -192,7 +191,7 @@ func TestAnUndoThatChangesNothingWaitsWithNoConnection(t *testing.T) {
 		BeforeIssue: func(ctx context.Context, tx pgx.Tx) error {
 			return tx.QueryRow(ctx, `select last_seq from issues where key = $1`, issue).Scan(&sequence)
 		},
-		Keep: func(context.Context, pgx.Tx, *goingplan.Effect, int) error {
+		Keep: func(context.Context, pgx.Tx, core.GoingKept) error {
 			kept++
 			return nil
 		},

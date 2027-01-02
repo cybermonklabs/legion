@@ -1155,9 +1155,12 @@ func (p *outcomesProof) handOver(t *testing.T) {
 func (p *outcomesProof) overlapRestart(t *testing.T, step string, recreates bool) {
 	id := "ses_outcomes_" + strings.ToLower(step)
 	var atB atomic.Bool
-	var uCopies atomic.Int32
+	var uCopies, tCopies atomic.Int32
 	stand, _ := p.session(t, id, func(f listenertest.Frame) []string {
 		data := string(f.Msg.Data)
+		if strings.Contains(data, step+" T") {
+			tCopies.Add(1)
+		}
 		switch {
 		case !atB.Load():
 			if strings.Contains(data, step+" T") {
@@ -1211,10 +1214,17 @@ func (p *outcomesProof) overlapRestart(t *testing.T, step string, recreates bool
 	awaitRelayLeft(t, p.a, mark, id)
 	handOver := awaitLogRecords(t, p.a, relayEventForget, map[string]any{"session_id": id, "cause": string(relayForgetHandOver)}, 1)[0]
 	if got := recordSeqs(t, handOver); !slices.Equal(got, []uint64{tSeq}) {
-		t.Fatalf("A's hand-over gave back %v, want T at %d", got, tSeq)
+		t.Fatalf("A's hand-over forgot %v, want T at %d", got, tSeq)
 	}
 	p.a.Control.Release(t, aPull.ID)
-	movedFrame(t, stand, step+" T", aInbox, "2")
+	whole, _ := relayHandOverLines(relayCancelNotOurs)
+	stopped := testwait.Until(t, "A's hand-over line of "+id, func() ([]map[string]any, bool) {
+		found := linesIn(p.a.Output.String(), whole, map[string]any{"session_id": id, "reason": relayCancelNotOurs.String()})
+		return found, len(found) > 0
+	})
+	if stopped[0]["returned"] != float64(0) {
+		t.Fatalf("A's hand-over line of %s is %v, want nothing returned: the consumer B's restart left takes no nak from A, so the session takes T only from B", id, stopped[0])
+	}
 	p.delta(t, p.a, beforeA, outcomeCounts{
 		outcomeSeries(outcomeSent): 1, outcomeSeries(outcomeReceived): 1, openReceiptsTotalMetric: 1,
 	})
@@ -1229,6 +1239,9 @@ func (p *outcomesProof) overlapRestart(t *testing.T, step string, recreates bool
 	}
 	p.settled(t, id, uSeq)
 	p.delta(t, p.b, beforeDone, outcomeCounts{outcomeSeries(outcomeDone): 2, openReceiptsMetric: -2})
+	if got := tCopies.Load(); got != 2 {
+		t.Fatalf("the session took T %d times, want twice: once from A, which it answered with a receipt, and once from B's restart, since A gave nothing back", got)
+	}
 }
 
 func (p *outcomesProof) overlapKept(t *testing.T) {

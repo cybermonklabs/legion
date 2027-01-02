@@ -7,8 +7,6 @@ package core
 
 var AgentOwnerKeyForTest = agentOwnerKey
 
-var ApiRouteKeyedForTest = ApiRoute.Keyed
-
 var ArtifactDeletedErrorForTest = ArtifactDeletedError
 
 type ArtifactTargetForTest = ArtifactTarget

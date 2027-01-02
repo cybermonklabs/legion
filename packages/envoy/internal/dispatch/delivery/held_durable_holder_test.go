@@ -354,7 +354,7 @@ func TestAFormerHoldersWriteOfADeliveryIsRefusedAndItsSuccessorsLands(t *testing
 			}
 		}, func(_ *testing.T, pool *store.Pool) func(context.Context) error {
 			return func(ctx context.Context) error {
-				return UpsertRunJobs(ctx, pool, deliveryRepo, attemptRunID, new(1), attemptJobs(1), ListedAfterEnd(new(1)))
+				return UpsertRunJobs(ctx, pool, deliveryRepo, attemptRunID, new(1), attemptJobs(1), listedAfterEndNaming(new(1)))
 			}
 		}, text(`select count(*)::text from delivery_run_jobs`)},
 		{"a merged pull request", nil, func(_ *testing.T, pool *store.Pool) func(context.Context) error {

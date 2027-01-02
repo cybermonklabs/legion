@@ -142,11 +142,16 @@ var operatorHeldShared = []string{
 	"$JS.API.CONSUMER.DELETE.*.*",
 }
 
+func asksTheReadService(entry string) bool {
+	return slices.Contains(natsgrant.CatchupOperatorCalls(), entry)
+}
+
 // Given every stream Operator(held)'s entries name, in any order, OperatorHeldIn is Operator(held)
-// itself, entry for entry and in its order.
+// without its calls to the read service, entry for entry and in its order.
 func TestOperatorHeldInEveryStreamIsTheHeldGrant(t *testing.T) {
 	t.Parallel()
 	held := natsgrant.Operator(natsgrant.OperatorPhaseHeld)
+	held.Publish = slices.DeleteFunc(held.Publish, asksTheReadService)
 	require.Equal(t, held, natsgrant.OperatorHeldIn(heldStreams))
 	reversed := slices.Clone(heldStreams)
 	slices.Reverse(reversed)
@@ -191,13 +196,13 @@ func TestOperatorHeldInNamesNoOtherAccountsStream(t *testing.T) {
 	}
 }
 
-// Every entry of Operator(held) names exactly one stream or is one of the shared entries, never
-// both and never neither, so no entry reaches every account unseen. A wildcard over the stream
+// Every entry of Operator(held) but its calls to the read service names exactly one stream or is one of the shared
+// entries, never both and never neither, so no entry reaches every account unseen. A wildcard over the stream
 // token that the shared list does not hold is attributed to nothing, and the rule refuses it.
 func TestEveryHeldEntryIsAttributed(t *testing.T) {
 	t.Parallel()
 	require.Equal(t, operatorHeldShared, natsgrant.OperatorHeldShared())
-	held := natsgrant.Operator(natsgrant.OperatorPhaseHeld).Publish
+	held := slices.DeleteFunc(natsgrant.Operator(natsgrant.OperatorPhaseHeld).Publish, asksTheReadService)
 	attributed := func(entry string) bool {
 		return (natsgrant.HeldEntryStream(entry) != "") != slices.Contains(natsgrant.OperatorHeldShared(), entry)
 	}

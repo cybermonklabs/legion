@@ -115,7 +115,7 @@ func joinEveryKind(t testing.TB, outlivesExit bool, last string) {
 		<-agentSubscription
 	})
 	worker := hold("workers")
-	if !served.GoReadWorker(func() {
+	if !served.GoReadWorker(t.Context(), func() {
 		defer note("workers")
 		<-worker
 	}) {
