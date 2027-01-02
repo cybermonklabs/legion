@@ -2940,6 +2940,29 @@ describe("the room that Envoy cards take in a context", () => {
     expect(frames.waiting()).toBe(0);
   });
 
+  test("an inert card whose send the untagged host takes into its new queue only after a context clear comes twice, and the inert total counts one card fewer until the next request", async () => {
+    const { frames, state, handed } = harness();
+    const card = githubOf(1);
+    const fresh = githubOf(2);
+    const sending = Promise.withResolvers<void>();
+    const hostQueue: HandledIdentity[] = [];
+    let sends = 0;
+    state.rejectHand = () => (sends++ === 0 ? sending.promise : undefined);
+    state.onHand = (identity) => hostQueue.push(identity);
+    frames.sendCard("s1", "a".repeat(CARD_MAX), "inert", card, notingClaim().claim);
+    state.lines = [RESET];
+    frames.contextCleared("s1");
+    hostQueue.push(card);
+    sending.resolve();
+    await settled();
+    frames.sendCard("s1", "b".repeat(CARD_MAX), "inert", fresh, notingClaim().claim);
+
+    expect(hostQueue).toEqual([card, card, fresh]);
+    expect(bytesOf(handed[0]?.content)).toBe(CARD_MAX);
+    expect(bytesOf(handed[1]?.content)).toBeLessThanOrEqual(STUB_MAX);
+    expect(frames.waitingForRequest()).toEqual([]);
+  });
+
   test("a card a context clear gives back while admission is closed keeps its place before a later card", async () => {
     const { frames, state, handed } = harness();
     const first = githubOf(1);

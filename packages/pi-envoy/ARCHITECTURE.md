@@ -460,6 +460,7 @@ claude-envoy is the same design for Claude Code.
   On a host that tags cards, the heartbeat's withdrawal check finds each dropped card gone and gives it back, so the clear itself gives back nothing.
   In a task subagent and on a host without tags, the plugin gives back each card that has no line and no running save and was handed while the journal's newest `reset_boundary` entry was not the clear's, so Envoy delivers it again, and a card handed after that entry stays;
   a card accepted in the moment between Oh My Pi's queue reset and that entry can come twice, as can a card whose send Oh My Pi takes into its new queue only after the clear, and nothing is lost.
+  When such a card is inert, the inert total counts one card fewer than Oh My Pi holds until the next request, since the plugin cannot tell that Oh My Pi kept the first send.
   On a host without tags, a card handed before that entry whose send Oh My Pi accepts only after the clear is given back once Oh My Pi accepts it, if it has no line then, and a card whose relay has closed frees its room then.
   An inert card that a clear finds with no line takes its bytes out of the inert total at once, since Oh My Pi dropped it and will not add it to the next request.
   A card given back at a clear starts no turn while admission is closed, and it waits in its place, before the cards that came after it.
