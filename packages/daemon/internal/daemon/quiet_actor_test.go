@@ -219,6 +219,13 @@ func (q *quietActors) actor(issue string) (substrate.Actor, quiet.Agent) {
 	return actor, q.agent(issue, actor.UID)
 }
 
+// noWaits gives the daemon's one own-job read the issue with no wait of its agents. The daemon holds an issue from the
+// quiet suspend until that read has read it (ownJobPods.holdsLocked), so an issue that the read never saw stays awake.
+func (q *quietActors) noWaits(issue string) {
+	q.t.Helper()
+	q.p.ownJobPods.read(waitsOn(ownJobLaunch(issue)), nil)
+}
+
 // agent waits until the tester's launcher of the actor uid runs its agent, and returns the agent as its connection
 // shows it.
 func (q *quietActors) agent(issue, uid string) quiet.Agent {
@@ -436,6 +443,7 @@ func TestAQuietActorSuspendsAndAMessageResumesTheSameActor(t *testing.T) {
 	d, w := q.decider()
 	issue := testpg.Project + "-1"
 	actor, agent := q.actor(issue)
+	q.noWaits(issue)
 	d.Told(quiet.Report{Agent: agent, Admits: true})
 	q.timers.Advance(quiet.Period)
 	d.Wait()
@@ -487,6 +495,7 @@ func TestAMessageDuringTheReleaseCallsTheSuspendOff(t *testing.T) {
 	d, w := q.decider()
 	issue := testpg.Project + "-1"
 	actor, agent := q.actor(issue)
+	q.noWaits(issue)
 	woke := make(chan error, 1)
 	q.launchers.OnOrder(func(order quiettest.Order) {
 		if order.Op == shimwire.AdmissionOpRelease {
