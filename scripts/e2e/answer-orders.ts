@@ -72,15 +72,36 @@ async function route(): Promise<number> {
     must(asPerson(sys, "POST", "/api/v1/issues", { project: sys.project, title: "answer-orders route", force: true }), "the issue")
   );
   const key = text(issue, "key");
+  // The message goes to one session, which no agent holds: its first delivery attempt names that
+  // session, so the stand-in may answer it as that session (the legacy unkeyed path; MODE route runs
+  // Dispatch with no answer-key overlay).
+  const session = crypto.randomUUID();
+  record.session = session;
   const message = key
     ? await step("message", () =>
-        must(asPerson(sys, "POST", `/api/v1/issues/${key}/messages`, { body: "[answer-orders route] a question for the route check" }), "the message")
+        must(
+          asPerson(sys, "POST", `/api/v1/issues/${key}/messages`, {
+            body: "[answer-orders route] a question for the route check",
+            target: `session:${session}`,
+            delivery: "steer",
+          }),
+          "the message"
+        )
       )
     : undefined;
   const origin = text(message, "id");
   record.issue = key || null;
   record.origin = origin || null;
   if (origin) {
+    record.deliveries = await step("deliveries", async () =>
+      JSON.parse(
+        (await query(
+          sys,
+          `select coalesce(json_agg(json_build_object('attempt', attempt, 'session', session_id, 'state', state, 'delivery', delivery) order by attempt), '[]') from message_deliveries where message_id = '${origin.replace(/'/g, "''")}'`
+        )) || "[]"
+      )
+    );
+    const out = join(directory, "synthetic-writer.json");
     await step("stand-in post", async () => {
       const post = await run([
         "bun",
@@ -90,21 +111,28 @@ async function route(): Promise<number> {
         "--token-file",
         sys.dispatch.token_file,
         "--origin",
-        JSON.stringify({ recipient: "role:architect", delivery: `${origin}:steer`, route: "dispatch.message_reply", origin }),
+        JSON.stringify({ recipient: `session:${session}`, delivery: `${origin}:steer`, route: "dispatch.message_reply", origin }),
         "--attempt",
         "1",
         "--session",
-        "00000000-0000-4000-8000-000000000000",
+        session,
         "--body",
         "SYNTHETIC route reply",
+        "--no-key",
         "--out",
-        join(directory, "synthetic-writer.json"),
+        out,
       ]);
-      return { exit: post.code, stderr: post.err.slice(0, 2000) };
+      if (post.code !== 0) throw new Error(`the stand-in exited ${post.code}: ${post.err.slice(0, 2000)}`);
+      const posted = JSON.parse(readFileSync(out, "utf8")).posts?.[0];
+      if (!posted || posted.status < 200 || posted.status > 299)
+        throw new Error(`Dispatch answered the stand-in ${posted?.status}: ${String(posted?.response).slice(0, 2000)}`);
+      return { status: posted.status };
     });
-    record.replies = await step("stored replies", async () =>
-      Number(await query(sys, `select count(*) from messages where in_reply_to = '${origin.replace(/'/g, "''")}'`))
-    );
+    record.replies = await step("stored replies", async () => {
+      const count = Number(await query(sys, `select count(*) from messages where in_reply_to = '${origin.replace(/'/g, "''")}' and deleted_at is null`));
+      if (count !== 1) throw new Error(`Dispatch stored ${count} replies to the origin, want 1`);
+      return count;
+    });
   }
   record.answer_tables = await step("answer tables", () =>
     query(sys, "select coalesce(string_agg(table_name, ',' order by table_name), '') from information_schema.tables where table_name like 'answer_%'")

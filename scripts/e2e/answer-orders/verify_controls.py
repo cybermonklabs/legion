@@ -25,7 +25,10 @@ REFUSED = 'no transfer record while the engine post was held (the move was refus
 CONTROLS = {
     'bypass-answer-key': (RQ, BOTH, orders.ORDERS, ('permanent reservation stored 2 replies',), 'bypass'),
     'drop-held-post': (RQ, BOTH, ('engine-held', 'harness-held'), ('request records hold 1 request(s)',), 'dropped'),
-    'drain-keyed-post': (RQ, BOTH, ('engine-held',), ('no transfer record while the engine post was held',), 'drained'),
+    # A drained keyed attempt either makes the move refuse, or lets it through with a terminal read
+    # in a keyed cell; both are the control failing on its own guarantee.
+    'drain-keyed-post': (RQ, BOTH, ('engine-held',), ('no transfer record while the engine post was held',
+                                                      'Dispatch made '), 'drained'),
     'post-without-key': (RQ, BOTH, ('engine-held', 'harness-held'),
                          ('request records do not carry one recipient-derived key: engine request has no answer_key',
                           "request records hold 1 request(s) ['harness']"), 'unkeyed'),

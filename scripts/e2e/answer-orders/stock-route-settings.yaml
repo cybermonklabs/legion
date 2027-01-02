@@ -1,0 +1,7 @@
+# Laid over the copy's legion.yaml for the stock 60b21e0b pair in MODE route
+# (scripts/e2e/docs/answer-orders.md). The stock launcher runs only the implementer through ACP
+# ("legion start: acp_roles names planner, and the launcher runs only the implementer this way so
+# far"), and the stock e2e wrote the design gate as off where the copy writes an empty list.
+acp_roles: [implementer]
+gates:
+  design: "off"

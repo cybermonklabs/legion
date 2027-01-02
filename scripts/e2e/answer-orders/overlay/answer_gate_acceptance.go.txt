@@ -1,0 +1,229 @@
+//go:build answergate
+
+package conversations
+
+// The gate observer of the INFRA-204 acceptance runner (scripts/e2e/docs/answer-orders.md). It reads
+// DISPATCH_ANSWER_GATE_DIR: armed.json names the case the driver runs
+// ({"case","origin","recipient","hold":["engine"|"harness"],"control"}), and a file
+// release-<case>-<writer> or release-<case>-both lets a held reply go on (its content is the
+// barrier's id). Each reply to the armed origin adds arrive, release and finish events to
+// gate.jsonl. The writer is the engine for attempt 1 and the harness for a later attempt; the
+// driver checks that against the sessions. Only the first reply of each writer named in hold is
+// held, before its first lock.
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+type answerGateArm struct {
+	Case      string   `json:"case"`
+	Origin    string   `json:"origin"`
+	Recipient string   `json:"recipient"`
+	Hold      []string `json:"hold"`
+	Control   string   `json:"control"`
+}
+
+type answerGateState struct {
+	mu    sync.Mutex
+	dir   string
+	start time.Time
+	seen  map[string]int
+}
+
+// answerGateLongest bounds a hold, so that a driver that died cannot hold Dispatch forever.
+const answerGateLongest = 5 * time.Minute
+
+var (
+	answerGateOn *answerGateState
+	// answerControlsBuilt is set by the answercontrols build: only then does the gate act on a control.
+	answerControlsBuilt bool
+)
+
+type answerBypassKey struct{}
+
+func init() {
+	dir := os.Getenv("DISPATCH_ANSWER_GATE_DIR")
+	if dir == "" {
+		return
+	}
+	answerGateOn = &answerGateState{dir: dir, start: time.Now(), seen: map[string]int{}}
+	answerGate = answerGateOn.gate
+	answerGateOn.write(map[string]any{"event": "boot", "controls": answerControlsBuilt})
+}
+
+// answerGateArmed is the armed case, if any.
+func answerGateArmed() (answerGateArm, bool) {
+	var arm answerGateArm
+	if answerGateOn == nil {
+		return arm, false
+	}
+	data, err := os.ReadFile(filepath.Join(answerGateOn.dir, "armed.json"))
+	if err != nil || json.Unmarshal(data, &arm) != nil || arm.Case == "" || arm.Origin == "" {
+		return arm, false
+	}
+	return arm, true
+}
+
+// answerGateControl is the armed control for origin in a controls build, or "".
+func answerGateControl(origin string) string {
+	arm, ok := answerGateArmed()
+	if !ok || !answerControlsBuilt || !strings.EqualFold(arm.Origin, origin) {
+		return ""
+	}
+	return arm.Control
+}
+
+func (g *answerGateState) write(event map[string]any) {
+	event["mono_ns"] = time.Since(g.start).Nanoseconds()
+	event["at"] = time.Now().UTC().Format(time.RFC3339Nano)
+	line, err := json.Marshal(event)
+	if err != nil {
+		return
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	f, err := os.OpenFile(filepath.Join(g.dir, "gate.jsonl"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	_, _ = f.Write(append(line, '\n'))
+}
+
+func (g *answerGateState) gate(w http.ResponseWriter, r *http.Request, req answerGateRequest) (http.ResponseWriter, *http.Request, func(), bool) {
+	arm, ok := answerGateArmed()
+	if !ok || !strings.EqualFold(req.Origin, arm.Origin) {
+		return w, r, nil, false
+	}
+	writer := "engine"
+	if req.Attempt > 1 {
+		writer = "harness"
+	}
+	g.mu.Lock()
+	g.seen[arm.Case+"/"+writer]++
+	n := g.seen[arm.Case+"/"+writer]
+	g.mu.Unlock()
+
+	binding := answerBinding(req.Caller)
+	base := func(event string) map[string]any {
+		return map[string]any{"event": event, "case": arm.Case, "writer": writer, "n": n}
+	}
+	arrive := base("arrive")
+	arrive["method"], arrive["path"], arrive["route"], arrive["origin"] = r.Method, r.URL.Path, req.Route, req.Origin
+	arrive["target"], arrive["attempt"], arrive["request_body"] = req.Target, req.Attempt, req.Body
+	arrive["authenticated"] = req.Caller.Credential != nil && req.Caller.Kind != ""
+	arrive["session"], arrive["principal"] = binding.Session, binding.Principal
+	arrive["actor"] = map[string]string{"kind": req.Actor.Kind, "id": req.Actor.ID}
+	arrive["caller"] = map[string]string{"kind": req.Caller.Kind, "id": req.Caller.ID}
+	if c := req.Caller.Credential; c != nil {
+		arrive["credential"] = map[string]any{"session": c.Session, "principal": c.Principal, "delegated": c.Delegated,
+			"acting_session": c.ActingSession, "read_only": c.ReadOnly, "proven": req.Caller.Proven}
+	}
+	arrive["key"], arrive["recipient"], arrive["delivery"] = req.Answer.AnswerKey, req.Answer.AnswerRecipient, req.Answer.AnswerDelivery
+	held := n == 1 && slices.Contains(arm.Hold, writer)
+	arrive["held"], arrive["control"] = held, arm.Control
+	g.write(arrive)
+
+	if answerControlsBuilt && arm.Control == "drop-held-post" && slices.Contains(arm.Hold, writer) {
+		dropped := base("finish")
+		dropped["dropped"] = true
+		// ResponseController unwraps the middleware's writers down to the connection.
+		if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+			_ = conn.Close()
+		} else {
+			dropped["hijack_error"] = err.Error()
+			http.Error(w, "dropped by the acceptance gate", http.StatusServiceUnavailable)
+		}
+		g.write(dropped)
+		return w, r, nil, true
+	}
+
+	if held {
+		began := time.Now()
+		barrier, gone, timedOut := "", false, false
+		names := []string{"release-" + arm.Case + "-" + writer, "release-" + arm.Case + "-both"}
+	wait:
+		for {
+			for _, name := range names {
+				if data, err := os.ReadFile(filepath.Join(g.dir, name)); err == nil {
+					barrier = string(data)
+					break wait
+				}
+			}
+			if r.Context().Err() != nil {
+				gone = true
+			}
+			if time.Since(began) > answerGateLongest {
+				timedOut = true
+				break
+			}
+			time.Sleep(2 * time.Millisecond)
+		}
+		release := base("release")
+		release["barrier"], release["hold_ms"], release["client_gone"], release["timed_out"] =
+			barrier, time.Since(began).Milliseconds(), gone || r.Context().Err() != nil, timedOut
+		g.write(release)
+		if answerControlsBuilt && arm.Control == "bypass-answer-key" {
+			r = r.WithContext(context.WithValue(r.Context(), answerBypassKey{}, true))
+		}
+	}
+
+	gw := &answerGateWriter{ResponseWriter: w}
+	done := func() {
+		finish := base("finish")
+		finish["status"], finish["client_gone"] = gw.status, r.Context().Err() != nil
+		finish["replay_header"] = gw.Header().Get(AnswerReplayedHeader)
+		finish["response_body"] = gw.body.String()
+		var parsed map[string]any
+		if json.Unmarshal(gw.body.Bytes(), &parsed) == nil {
+			finish["post"], finish["body"] = parsed["id"], parsed["body"]
+			finish["code"] = parsed["code"]
+			if nested, ok := parsed["error"].(map[string]any); ok && finish["code"] == nil {
+				finish["code"] = nested["code"]
+			}
+		}
+		g.write(finish)
+	}
+	return gw, r, done, false
+}
+
+// answerGateWriter passes a response through and keeps its status and first MiB.
+type answerGateWriter struct {
+	http.ResponseWriter
+	status int
+	body   bytes.Buffer
+}
+
+func (w *answerGateWriter) WriteHeader(code int) {
+	if w.status == 0 {
+		w.status = code
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *answerGateWriter) Write(p []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	if w.body.Len() < 1<<20 {
+		w.body.Write(p)
+	}
+	return w.ResponseWriter.Write(p)
+}
+
+func (w *answerGateWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
+func (w *answerGateWriter) Flush() {
+	if f, ok := w.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}

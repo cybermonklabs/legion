@@ -1,0 +1,117 @@
+//go:build answergate && answerfixture
+
+package conversations
+
+// The test adapter of the stock-interoperability matrix (scripts/e2e/docs/answer-orders.md): the
+// stock 60b21e0b pair declares no answer_key/v1 capability, so the releases of the two writers come
+// from a fixture inventory, DISPATCH_ANSWER_FIXTURE:
+//   {"engine_sessions": [...], "harness_sessions": [...], "targets": [...]}
+// A binding whose session the inventory lists passes its release check; any other fails. targets,
+// when given, names the Dispatch targets; otherwise the production adapter reads them. The probe and
+// the drain are always the production adapter's. Every record of this matrix says "stock writer
+// interoperability, fixture inventories; not release qualification".
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"slices"
+
+	"github.com/sjawhar/envoy/internal/dispatch/answerstore"
+)
+
+type answerFixture struct {
+	production answerstore.AnswerTransferEvidence
+	file       string
+}
+
+type answerFixtureInventory struct {
+	EngineSessions  []string `json:"engine_sessions"`
+	HarnessSessions []string `json:"harness_sessions"`
+	Targets         []string `json:"targets"`
+}
+
+func init() {
+	file := os.Getenv("DISPATCH_ANSWER_FIXTURE")
+	if file == "" {
+		return
+	}
+	answerGateEvidence = func(production answerstore.AnswerTransferEvidence) answerstore.AnswerTransferEvidence {
+		return answerFixture{production: production, file: file}
+	}
+}
+
+func (f answerFixture) inventory() (answerFixtureInventory, error) {
+	var inventory answerFixtureInventory
+	data, err := os.ReadFile(f.file)
+	if err != nil {
+		return inventory, fmt.Errorf("read the fixture inventory: %w", err)
+	}
+	return inventory, json.Unmarshal(data, &inventory)
+}
+
+func (f answerFixture) note(event map[string]any) {
+	if answerGateOn != nil {
+		event["event"], event["adapter"] = "fixture", "test-fixture-adapter"
+		answerGateOn.write(event)
+	}
+}
+
+func (f answerFixture) release(which string, listed func(answerFixtureInventory) []string, b answerstore.Binding) error {
+	inventory, err := f.inventory()
+	if err == nil && !slices.Contains(listed(inventory), b.Session) {
+		err = fmt.Errorf("the fixture inventory lists no %s release for session %s", which, b.Session)
+	}
+	f.note(map[string]any{"check": which + "_release", "session": b.Session, "ok": err == nil})
+	return err
+}
+
+func (f answerFixture) VerifyOhMyPiKeyedRelease(_ context.Context, _ answerstore.Grant, b answerstore.Binding) error {
+	return f.release("engine", func(i answerFixtureInventory) []string { return i.EngineSessions }, b)
+}
+
+func (f answerFixture) VerifyHarnessKeyedRelease(_ context.Context, _ answerstore.Grant, b answerstore.Binding) error {
+	return f.release("harness", func(i answerFixtureInventory) []string { return i.HarnessSessions }, b)
+}
+
+func (f answerFixture) DispatchTargets(ctx context.Context, g answerstore.Grant) ([]string, error) {
+	inventory, err := f.inventory()
+	if err != nil {
+		return nil, err
+	}
+	if len(inventory.Targets) > 0 {
+		f.note(map[string]any{"check": "targets", "source": "fixture", "targets": inventory.Targets})
+		return inventory.Targets, nil
+	}
+	if f.production == nil {
+		return nil, errors.New("the production transfer evidence is not wired")
+	}
+	targets, err := f.production.DispatchTargets(ctx, g)
+	f.note(map[string]any{"check": "targets", "source": "production", "targets": targets, "ok": err == nil})
+	return targets, err
+}
+
+func (f answerFixture) ProbeAnswerReservation(ctx context.Context, target string) (answerstore.AnswerReservationProbe, error) {
+	if f.production == nil {
+		return answerstore.AnswerReservationProbe{}, errors.New("the production transfer evidence is not wired")
+	}
+	return f.production.ProbeAnswerReservation(ctx, target)
+}
+
+func (f answerFixture) DrainUnkeyedAnswer(ctx context.Context, g answerstore.Grant, session string, attempt int) (answerstore.UnkeyedAnswerSettlement, error) {
+	if f.production == nil {
+		return answerstore.UnkeyedAnswerSettlement{}, errors.New("the production transfer evidence is not wired")
+	}
+	return f.production.DrainUnkeyedAnswer(ctx, g, session, attempt)
+}
+
+// OriginalAnswerPrincipal passes through when the production adapter has it.
+func (f answerFixture) OriginalAnswerPrincipal(ctx context.Context, g answerstore.Grant, session string) (string, error) {
+	prior, ok := f.production.(answerstore.PriorAnswerRegistration)
+	if !ok {
+		return "", errors.New("historical evidence of the unkeyed receiving principal is unavailable")
+	}
+	return prior.OriginalAnswerPrincipal(ctx, g, session)
+}

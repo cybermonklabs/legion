@@ -25,10 +25,19 @@ export TMPDIR=$work/tmp
 mkdir -p "$run/evidence" "$run/gate" "$run/model"
 say() { printf 'answer-orders job %s: %s\n' "$(date -u +%FT%TZ)" "$*"; }
 pack() {
-  # Tokens stay out: every tokens directory, and any file named like a token or a key, is left behind.
-  # The copies' own directories (agent-system.ts makes them under TMPDIR) give their logs and legion.yaml.
-  (cd "$work" && find run tmp \( -name tokens -o -name '*token*' -o -name '*.key' -o -name '*.sock' \) -prune -o -type f -print 2>/dev/null) |
-    tar -czf "$out/answer-orders.tar.gz" -C "$work" -T -
+  # An allowlist, so that no secret of a copy leaves the pod: the driver's run directory without its
+  # tokens, and of each copy (agent-system.ts makes them under TMPDIR) its logs, its legion.yaml and
+  # addresses.json. A copy's cluster/ (its kubeconfig and etcd), postgres/, nats/, node/pods/,
+  # node/running/, github/ keys and certificates and broker/ state stay behind.
+  (cd "$work" && {
+    find run \( -name tokens -o -name '*token*' -o -name '*.key' -o -name '*.pem' -o -name '*.sock' \) -prune -o -type f -print
+    for copy in tmp/agent-system.*; do
+      [[ -d $copy ]] || continue
+      find "$copy/logs" "$copy/node/logs" -type f 2>/dev/null
+      for file in legion.yaml addresses.json broker/broker.log; do [[ -f $copy/$file ]] && echo "$copy/$file"; done
+      find "$copy/github" -maxdepth 1 -type f -name '*.log' 2>/dev/null
+    done
+  } 2>/dev/null) | tar -czf "$out/answer-orders.tar.gz" -C "$work" -T -
   say "evidence packed: $(du -h "$out/answer-orders.tar.gz" | cut -f1) in $out/answer-orders.tar.gz"
 }
 trap pack EXIT
@@ -74,7 +83,10 @@ copy() { # MATRIX BINARIES EVIDENCE [driver options]
   shift 3
   printf 'DISPATCH_ANSWER_GATE_DIR=%s\n' "$run/gate" >"$run/dispatch.env"
   [[ $matrix == stock-interoperability ]] && printf 'DISPATCH_ANSWER_FIXTURE=%s\n' "$run/gate/fixture.json" >>"$run/dispatch.env"
-  [[ $matrix != route ]] && settings=(--settings scripts/e2e/answer-orders/legion-settings.yaml)
+  case $matrix in
+    route) [[ -n ${ROUTE_SETTINGS:-} ]] && settings=(--settings "$ROUTE_SETTINGS") ;;
+    *) settings=(--settings scripts/e2e/answer-orders/legion-settings.yaml) ;;
+  esac
   local successor=()
   [[ -n ${SUCCESSOR_HEAD:-} ]] && successor=(--successor "$dir/successor/driver.test")
   say "copy: matrix $matrix, binaries $binaries, evidence $evidence"
@@ -101,14 +113,21 @@ case $MODE in
       cp -p "$dir/built/legion" "$dir/built/legiond" "$pair/legion/bin/"
     copy route "$pair" "$run/evidence/route-built-pair" --synthetic
     built_code=$?
-    copy route "$dir" "$run/evidence/route-stock-pair" --synthetic
+    ROUTE_SETTINGS=scripts/e2e/answer-orders/stock-route-settings.yaml copy route "$dir" "$run/evidence/route-stock-pair" --synthetic
     stock_code=$?
-    # The stock loader's own verdict on the legion.yaml that the copy wrote for it.
+    # The stock loader's own verdict on the legion.yaml that each copy wrote for its daemon. The
+    # loader wants a database name; the copies' databases are gone by now, so the name is the copy's
+    # own if addresses.json kept it, else one that reaches nothing.
     for config in "$TMPDIR"/agent-system.*/legion.yaml; do
       [[ -f $config ]] || continue
+      copy_dir=$(dirname "$config")
+      dsn=$(jq -r '.postgres.databases.legion // empty' "$copy_dir/addresses.json" 2>/dev/null)
+      report=$run/stock-config-check-$(basename "$copy_dir").log
       say "stock config check of $config"
-      "$dir/stock/legion" config check --config "$config" >"$run/stock-config-check-$(basename "$(dirname "$config")").log" 2>&1
-      echo "exit $?" >>"$run/stock-config-check-$(basename "$(dirname "$config")").log"
+      LEGION_POSTGRES_DSN=${dsn:-postgres://answer-orders@127.0.0.1:1/legion} \
+        "$dir/stock/legion" config check --config "$config" >"$report" 2>&1
+      echo "exit $?" >>"$report"
+      cp "$config" "$run/legion-$(basename "$copy_dir").yaml"
     done
     say "route legs: built pair exit $built_code, stock pair exit $stock_code"
     code=$((built_code != 0 ? built_code : stock_code)) ;;

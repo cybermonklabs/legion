@@ -1,16 +1,26 @@
 package conversations
 
 import (
+	"context"
 	"net/http"
 
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/answerstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// answerGate is nil in every Dispatch build but the INFRA-204 acceptance runner's, where
-// scripts/e2e/answer-orders/overlay/apply_overlay.py adds this file and the build tag answergate
-// sets the gate (answer_gate_acceptance.go). It sees each authenticated delivery reply before the
-// reply takes its first lock (precheckAnswer), may hold it there, and records its response.
-var answerGate func(w http.ResponseWriter, r *http.Request, req answerGateRequest) (http.ResponseWriter, *http.Request, func(), bool)
+// This file exists only in the Dispatch build of the INFRA-204 acceptance runner:
+// scripts/e2e/answer-orders/overlay/apply_overlay.py copies it into the tree of a cluster Job and
+// routes seven calls through the hooks below. With no build tag every hook does what the code did
+// before, so the untagged build of an overlaid tree behaves like the tree it came from. The tag
+// answergate sets answerGate (answer_gate_acceptance.go); answercontrols sets the control hooks
+// (answer_controls_acceptance.go); answerfixture sets answerGateEvidence (answer_fixture_acceptance.go).
+
+// answerGate sees each authenticated delivery reply before the reply takes its first lock
+// (precheckAnswer). It may hold the reply there, answer it itself (stop), or give a writer that
+// records the response; done runs when the handler returns.
+var answerGate func(w http.ResponseWriter, r *http.Request, req answerGateRequest) (gw http.ResponseWriter, gr *http.Request, done func(), stop bool)
 
 // answerGateRequest is what the gate records of one delivery reply.
 type answerGateRequest struct {
@@ -21,3 +31,38 @@ type answerGateRequest struct {
 	Answer        AnswerRequest
 	Body          *string
 }
+
+// answerGateReserve and answerGateReplay are answerstore.Reserve and answerstore.Replay, unless the
+// control bypass-answer-key marked the request: then the held writer neither replays the stored
+// answer nor takes the existing reservation, so a second reply is stored.
+var answerGateBypass = func(context.Context) bool { return false }
+
+func answerGateReserve(ctx context.Context, tx pgx.Tx, g answerstore.Grant, key, post string) (string, error) {
+	replay, err := answerstore.Reserve(ctx, tx, g, key, post)
+	if err == nil && answerGateBypass(ctx) {
+		return "", nil
+	}
+	return replay, err
+}
+
+func answerGateReplay(ctx context.Context, tx pgx.Tx, g answerstore.Grant, key string) (string, error) {
+	if answerGateBypass(ctx) {
+		return "", nil
+	}
+	return answerstore.Replay(ctx, tx, g, key)
+}
+
+// answerGateGrant is the grant of a stopped answer worker's delivery; wrong-original-recipient
+// names the receiving session in place of the original recipient.
+var answerGateGrant = func(g answerstore.Grant, _ string) answerstore.Grant { return g }
+
+// answerGateFrame puts the answer origin in a stopped answer worker's frame; post-without-key
+// leaves it out.
+var answerGateFrame = withAnswerOrigin
+
+// answerGateDrainsKeyed says whether a move settles a keyed attempt through DrainUnkeyedAnswer as if
+// it were unkeyed; drain-keyed-post says yes for attempt 1.
+var answerGateDrainsKeyed = func(answerstore.Grant, int) bool { return false }
+
+// answerGateEvidence is the AnswerTransferEvidence a move uses.
+var answerGateEvidence = func(e answerstore.AnswerTransferEvidence) answerstore.AnswerTransferEvidence { return e }
