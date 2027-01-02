@@ -5,6 +5,9 @@ body: |-
   several subjects for the API, and every lower subject's rule refuses them. An issue row's state in
   GET /api/v2/activity lists the issue statuses in the OpenAPI document, and the route says why a
   restricted member may call it: it answers only the issues that the caller may read.
+  The stuck list asks whether an issue's holder is hidden through dispatch_session_hidden, which
+  the request's own role may call, so the route answers on the request pool as it does on the
+  writer's pool, where it answered 500 before.
 time: 2027-01-02T08:24:41Z
 custom:
     Issue: INFRA-9398

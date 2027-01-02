@@ -145,7 +145,7 @@ const creditedReviews = `
 // session that holds the claim.
 var creditedParties = `
 	select i.key, coalesce(i.claimed_by->>'kind', ''), coalesce(i.claimed_by->>'id', ''), coalesce(i.assignee, ''),
-		coalesce(i.claimed_by->>'kind' = 'session' and ` + access.HiddenSessionClause(`i.claimed_by->>'id'`, "$2") + `, false)
+		coalesce(i.claimed_by->>'kind' = 'session' and ` + access.HiddenSessionOfRequestClause(`i.claimed_by->>'id'`, "$2") + `, false)
 	from issues i
 	where i.key = any($1::text[])`
 

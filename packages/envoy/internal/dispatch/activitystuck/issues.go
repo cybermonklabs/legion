@@ -65,7 +65,7 @@ func issueOpenAt(issue string) string {
 
 func hiddenHolder(claim, viewer string) string {
 	return `coalesce(` + claim + `->>'kind' = 'session' and ` +
-		access.HiddenSessionClause(claim+`->>'id'`, viewer) + `, false)`
+		access.HiddenSessionOfRequestClause(claim+`->>'id'`, viewer) + `, false)`
 }
 
 var issuesStatement = `
