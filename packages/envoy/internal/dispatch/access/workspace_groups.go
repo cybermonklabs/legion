@@ -137,7 +137,7 @@ func PutWorkspaceGroups(ctx context.Context, tx pgx.Tx, ev *events.Broker, set W
 // own actor. It takes the same advisory lock as PutWorkspaceGroups before reading the set. It
 // changes nothing while the set is younger.
 func ExpireWorkspaceGroups(ctx context.Context, tx pgx.Tx, ev *events.Broker, now time.Time) (WorkspaceGroupsWritten, error) {
-	if err := LockGroupName(ctx, tx, workspaceGroupSetLockName); err != nil {
+	if err := LockGroupName(ctx, tx, workspaceGroupSetLockName+"expiry"); err != nil {
 		return WorkspaceGroupsWritten{}, err
 	}
 	var asOf time.Time
