@@ -120,23 +120,23 @@ func searchBM25OwnerTest(projects searchProjectScope, viewer, kind string) strin
 	case "issue":
 		return `exists (select from issues i where i.key = s.id and ` + projects.ofReadableBy("i.project_key", viewer) + ` offset 0)`
 	case "document":
-		return `exists (select from artifacts a
+		return `exists (select from ` + store.RowByKey("artifacts", "a", "id", store.CastableUUID("s.id")) + `
 	    join projects p on p.key = a.project_key
-	    where a.id = ` + store.CastableUUID("s.id") + `
-	      and (a.kind = 'doc' and exists (select from document_search d where d.artifact_id = a.id)
+	    where (a.kind = 'doc' and exists (select from document_search d where d.artifact_id = a.id)
 	           or a.kind = 'file' and exists (select from file_text f where f.artifact_id = a.id and f.state = 'text'))
 	      and not exists (select 1 from artifact_deletions ad where ad.artifact_id = a.id and ad.deleted_at is not null)
 	      and ` + projects.ofReadableBy("a.project_key", viewer) + ` offset 0)`
 	case "comment":
-		return `exists (select from comments c
+		return `exists (select from ` + store.RowByKey("comments", "c", "id", store.CastableUUID("s.id")) + `
 	    left join issues i on i.key = c.issue_key
 	    left join artifacts a on a.id = c.artifact_id
-	    where c.id = ` + store.CastableUUID("s.id") + ` and c.deleted_at is null and ` + core.SearchCommentOwned("c") + ` and ` + projects.ofOwnedReadableBy("coalesce(i.project_key, a.project_key)", "a.session_id", viewer) + ` offset 0)`
+	    where c.deleted_at is null and ` + core.SearchCommentOwned("c") + ` and ` + projects.ofOwnedReadableBy("coalesce(i.project_key, a.project_key)", "a.session_id", viewer) + ` offset 0)`
 	case "ask":
-		return `exists (select from ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID) + ` k
+		return `exists (select from ` + store.RowByKey(askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.BlockArtifactID), "k", "id", store.CastableUUID("s.id")) + `
 	    left join issues i on i.key = k.issue_key
-	    left join artifacts a on a.id = coalesce(k.artifact_id, k.block_artifact_id)
-	    where k.id = ` + store.CastableUUID("s.id") + ` and ` + projects.ofOwnedReadableBy("coalesce(i.project_key, a.project_key)", "a.session_id", viewer) + ` offset 0)`
+	    left join lateral (select coalesce(k.artifact_id, k.block_artifact_id) as id offset 0) a_key on true
+	    left join artifacts a on a.id = a_key.id
+	    where ` + projects.ofOwnedReadableBy("coalesce(i.project_key, a.project_key)", "a.session_id", viewer) + ` offset 0)`
 	}
 	return "false"
 }

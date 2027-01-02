@@ -1,6 +1,6 @@
 kind: Changed
 body: |-
-  A search finds the rows of its hits by the index of their key under the row policies too: the search page, its texts and snippets, the check for related items and the nearest answered questions in other projects compute each key before they look it up, and answer the same as before.
+  A search finds the rows of its hits by the index of their key under the row policies too: the search page, its texts and snippets, the check for related items and the nearest answered questions in other projects compute each key before they look it up, and answer the same as before. So do the test of whether the reader may read a candidate, the owner of a question that a search by meaning finds, and the read of a document's address where the graph decides whether a reader sees it.
 time: 2027-01-02T09:08:40Z
 custom:
   Issue: INFRA-8556
