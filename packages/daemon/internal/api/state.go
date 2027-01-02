@@ -849,7 +849,9 @@ func ClaimWordOf(state supervise.ClaimState) ClaimWord {
 	}
 }
 
-func InTurn(state supervise.ClaimState) bool { return state == supervise.StateWorking }
+func InTurn(state supervise.ClaimState) bool {
+	return state == supervise.StateWorking || state == supervise.StateExhausted
+}
 
 func (v ClaimView) WithRegistration(c *supervise.Claim, watch supervise.RegistrationWatch) ClaimView {
 	if c == nil || c.Locator == nil || c.Token != watch.Claim || c.Locator.Incarnation != watch.Incarnation ||
