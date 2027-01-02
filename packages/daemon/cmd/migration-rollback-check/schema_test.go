@@ -767,6 +767,55 @@ func TestAPreviousMigrationThatDoesNotParseFailsTheCheck(t *testing.T) {
 	}
 }
 
+// TestATemporaryRelationEndsWithThePreviousMigrationThatMadeIt runs check where the previous release
+// has two migrations. Each runs in its own session, which ends with DISCARD ALL, and that drops each
+// temporary table with its indexes. The first makes an index lodge_key on a table of public, and a
+// temporary index lodge_key. The second makes its own temporary index lodge_key and drops it with
+// DROP INDEX lodge_key, which finds the one in pg_temp first, so public keeps its index, and a table
+// lodge_key with no schema refuses. PostgreSQL agrees: after the two migrations, each in its own
+// session, CREATE TABLE lodge_key fails with "relation "lodge_key" already exists". The same holds
+// when the first migration makes no temporary index. A temporary table of the first migration is gone
+// in the second too: a DROP TABLE of its name there drops the table of public, and a table of that
+// name passes. So does a table of the name of an index of public that the second migration drops.
+func TestATemporaryRelationEndsWithThePreviousMigrationThatMadeIt(t *testing.T) {
+	const (
+		first   = daemon + "/internal/store/migrations/20260101000000_previous.up.sql"
+		second  = daemon + "/internal/store/migrations/20260101000100_previous_next.up.sql"
+		lodge   = "create table lodge (id integer);\ncreate index lodge_key on lodge (id);\ncreate temp table lodge_scratch (id integer);\n"
+		scratch = "create temp table lodge_scratch (id integer);\ncreate index lodge_key on lodge_scratch (id);\ndrop index lodge_key;\n"
+		index   = "create table lodge_key (token text);"
+	)
+	for _, tc := range []struct {
+		name, first, second, sql string
+		refused                  []refusal
+	}{
+		{"a table that takes the name of an index of public, past a temporary index of that name in each migration",
+			lodge + "create index lodge_key on lodge_scratch (id);\n", scratch, index, []refusal{{"CREATE", index, takesName("lodge_key")}}},
+		{"control: a table that takes the name of an index of public, past a temporary index of that name in the second migration only",
+			lodge, scratch, index, []refusal{{"CREATE", index, takesName("lodge_key")}}},
+		{"control: a table of the name of an index of public that the second migration dropped",
+			lodge, "drop index lodge_key;\n", index, nil},
+		{"control: a table of the name of a table of public that the second migration dropped, past a temporary table of that name in the first",
+			"create table kept (id integer);\ncreate temp table kept (id integer);\n", "drop table kept;\n", "create table kept (id integer);", nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			before := maps.Clone(claimsReader)
+			before[first], before[second] = tc.first, tc.second
+			gitRepository(t, before, map[string]string{recordedProbe: tc.sql + "\n"})
+			useRecords(t)
+			var out strings.Builder
+			err := check(&out, "HEAD~1", "HEAD", runStandalone)
+			if len(tc.refused) == 0 {
+				if err != nil {
+					t.Errorf("check = %v with output %q, want no refusal", err, out.String())
+				}
+				return
+			}
+			assertRefusals(t, out.String(), err, tc.refused)
+		})
+	}
+}
+
 // TestTheStoreTablesOfTheShippedMigrationsAreNamesThePreviousReleaseHas runs check where the previous
 // release holds every store migration this commit embeds. The store's CREATE TABLE IF NOT EXISTS
 // claims, which names no schema, refuses, since the shipped migrations leave claims in public. A table
