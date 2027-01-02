@@ -1238,13 +1238,21 @@ export async function claudeProcess(
       jest.useFakeTimers()
       try {
         let hasEnded = false
+        const hurry = store.passTime(100)
+        let rest: (() => void)[] | undefined
         const ending = session.shutdown().finally(() => {
           hasEnded = true
         })
         await turnsUntil(
           "the killed process to end, with no call of a store left on the fake clock",
           () => hasEnded && stores.every(({ areOver }) => areOver()),
-          { each: store.passTime(100) },
+          {
+            each: () => {
+              if (!hasEnded) return hurry()
+              rest ??= stores.map((one) => one.passTime(0))
+              for (const pass of rest) pass()
+            },
+          },
         )
         await ending
       } finally {
