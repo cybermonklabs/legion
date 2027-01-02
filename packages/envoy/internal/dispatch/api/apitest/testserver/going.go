@@ -7,6 +7,9 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"maps"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -99,3 +102,40 @@ func GoingCallOf(catalogue core.GoingCatalogue, action string, arguments map[str
 	}
 	return call, nil
 }
+
+// WriteCatalogue is the going catalogue that the write tests send their calls by: the legacy
+// table's (goingtools.WritesV2), and the rows of the tools that the catalogue leaves out whose routes
+// those tests still reach by the tool (goingtools.LeftOutWritesV2). Each of those tools is one that
+// going.GoingToolsLeftOut names, and none is bound by the legacy table.
+func WriteCatalogue(t *testing.T) core.GoingCatalogue {
+	t.Helper()
+	built := writeCatalogue()
+	if built.err != nil {
+		t.Fatal(built.err)
+	}
+	return built.catalogue
+}
+
+var writeCatalogue = sync.OnceValue(func() (built struct {
+	catalogue core.GoingCatalogue
+	err       error
+}) {
+	table := maps.Clone(goingtools.WritesV2())
+	for _, tool := range slices.Sorted(maps.Keys(goingtools.LeftOutWritesV2())) {
+		if _, bound := table[tool]; bound {
+			built.err = fmt.Errorf("the legacy table binds %s, which goingtools.LeftOutWritesV2 holds as left out of the catalogue", tool)
+			return built
+		}
+		if !slices.ContainsFunc(going.GoingToolsLeftOutForTest, func(left struct{ Tool, Reason string }) bool { return left.Tool == tool }) {
+			built.err = fmt.Errorf("goingtools.LeftOutWritesV2 holds %s, which going.GoingToolsLeftOut does not name", tool)
+			return built
+		}
+		table[tool] = goingtools.LeftOutWritesV2()[tool]
+	}
+	catalogue, err := going.BuildGoingCatalogueWithForTest(api.ServerRoutesForTest(&api.ServerForTest{Server: &core.Server{}}), table)
+	if err != nil {
+		built.err = fmt.Errorf("build the write tests' going catalogue: %w", err)
+	}
+	built.catalogue = catalogue
+	return built
+})

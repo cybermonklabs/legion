@@ -23,6 +23,8 @@ var GoingToolsLeftOut = []struct{ Tool, Reason string }{
 	{"dispatch_api", "dispatch_api sends a request of any route of the table under /api/v1 and /api/v2, the writes the catalogue leaves out among them"},
 	{"dispatch_issue_blocker_add", "dispatch_issue_blocker_add would send its blocked_by list as the body member of that name, since the catalogue's caller sends each argument as the member of its own name (GoingCaller.Do), and that member replaces the issue's whole list of blocked-by links"},
 	{"dispatch_issue_blocker_remove", "dispatch_issue_blocker_remove would send its list the same way, so the catalogue has no action that changes an issue's blocked-by links"},
+	{"dispatch_artifact_restore", "a restore a person may make is never one the bar reaches: it always refuses"},
+	{"dispatch_edit_comment", "PUT /api/v2/comments/{id}/body makes the same edit over the body its editor read"},
 }
 
 func mutatingRoutes(routes []core.ApiRoute) map[string]bool {

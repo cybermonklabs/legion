@@ -131,7 +131,7 @@ func buildUnreadableState(t *testing.T, rig *testserver.BrokerTokenRig, routes m
 		targets[name] = id
 	}
 	arguments := callArguments(targets, state.each.arguments)
-	call, row, err := unreadableStateCallAt(api.ServerGoingV2ForTest(rig.Served), routes, state.each.tool, arguments, built.missing)
+	call, row, err := unreadableStateCallAt(testserver.WriteCatalogue(t), routes, state.each.tool, arguments, built.missing)
 	if err != nil {
 		return built, err
 	}

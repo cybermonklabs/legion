@@ -9194,7 +9194,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_memory_test	go	["TestAColdReadOfAHeavyMultiUpdateHistoryStaysWithinTheMemoryBound"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_memory_test	go	["TestASpecOfFrontMatterAndTheMostHeadingsIsStored"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_memory_test	go	["TestAnAsksTextIsWeighedBeforeItIsRendered"]	300	-
-//packages/envoy/cmd/dispatch:dispatch_memory_test	go	["TestBlockPathsOfTheHeaviestTablesStayWithinTheMemoryBound"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_memory_test	go	["TestConcurrentColdReadsStayWithinTheMemoryBound"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_memory_test	go	["TestEveryQuoteAtTheCapStaysWithinTheMemoryBound"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_memory_test	go	["TestEveryUploadAtTheCapStaysWithinTheMemoryBound"]	300	-
@@ -9269,6 +9268,8 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestTwoProcessesKeepPlansWritableWhenOneLearnsTaskPullRequests"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestTwoProcessesNeverAdmitAStaleSchemaWrite"]	300	-
 //packages/envoy/cmd/dispatch:dispatch_multiprocess_test	go	["TestTwoProcessesSyncingOneProjectNeverWriteTheOlderCommit"]	300	-
+//packages/envoy/cmd/dispatch:dispatch_run_bounds_heap_test	go	["TestTheServerHeapWithEveryRunPlaceInUse"]	300	["//packages/envoy/internal/dispatch/api/tests/going:going_test","go",["TestTheGoingCatalogueIsMountedOnTheServedTable"]]
+//packages/envoy/cmd/dispatch:dispatch_run_bounds_soak_test	go	["TestBackgroundRunsHoldNoMemory"]	300	["//packages/envoy/internal/dispatch/api/tests/routes:routes_test","go",["TestTheV2CatalogueServesEachArgumentsBounds"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestABootCreatesPgTextsearchInADatabaseMadeFromTemplate0"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_4","go",["TestABootCreatesPgTextsearchInADatabaseMadeFromTemplate0"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_9","go",["TestABootOnALargeSearchTableBuildsTheSearchIndexesWhileItServes"]]
 //packages/envoy/cmd/dispatch:dispatch_test	go	["TestABootOnASmallSearchTableBuildsTheSearchIndexesBeforeItServes"]	120	["//packages/envoy/cmd/dispatch:dispatch_test_shard_8","go",["TestABootOnASmallSearchTableBuildsTheSearchIndexesBeforeItServes"]]
@@ -9667,6 +9668,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestAPersonalTokenHoldingP0KeepsItsRoutesOnBothBuilds"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestAPlantedMigrationThePreviousBuildCannotReadFailsThePair"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestAReadOnlyPersonalTokenWritesThroughNeitherBuild"]	120	-
+//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestARunSurvivesTheReleaseBeforeIt"]	120	["//packages/envoy/cmd/dispatch:dispatch_memory_test","go",["TestBlockPathsOfTheHeaviestTablesStayWithinTheMemoryBound"]]
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestAStagedElementIsCreatableOnlyAfterAReleaseThatReadsIt"]	120	-
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestATokenThePreviousBuildMintedExpiresNinetyDaysAfterItsMint"]	120	["//packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test","go",["TestATokenTheBaseMintedExpiresNinetyDaysAfterTheHeadsMigration"]]
 //packages/envoy/cmd/dispatch:dispatch_twobuild_previous_test	go	["TestBothBuildsWriteOneDatabaseAtOnce"]	120	-
@@ -11345,6 +11347,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/going/eval:eval_test	go	["TestAChangeTaskFailsOnAChangeItDidNotAskFor"]	300	-
 //packages/envoy/going/eval:eval_test	go	["TestAChartShowsItsPriorityRowsByTheNumberItDraws"]	300	-
 //packages/envoy/going/eval:eval_test	go	["TestAChartShowsItsRowsByTheWeeksItDraws"]	300	-
+//packages/envoy/going/eval:eval_test	go	["TestALineReportCountsACaseRightOnlyWhenEachTryIsRight"]	300	["//packages/envoy/going/eval:eval_test","go",["TestTheCheckerMatchesAWriteToTheRequestThatMadeIt"]]
 //packages/envoy/going/eval:eval_test	go	["TestASeededClaimNamesItsHolderByTitle"]	300	-
 //packages/envoy/going/eval:eval_test	go	["TestAStatusCountIsReadByItsValueOrThePagesWord"]	300	-
 //packages/envoy/going/eval:eval_test	go	["TestASuggestionInsideAWordOrTiedIsGradedTheSameWhateverItsID"]	300	-
@@ -11358,14 +11361,13 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/going/eval:eval_test	go	["TestAnAnswerIsRenderedAsTheBarDrawsItsLinks"]	300	-
 //packages/envoy/going/eval:eval_test	go	["TestAnAnswerLinksAnItemByItsDashboardPath"]	300	-
 //packages/envoy/going/eval:eval_test	go	["TestAnAnswerWhoseLinksKeepTheirWordsRendersThem"]	300	-
-//packages/envoy/going/eval:eval_test	go	["TestPersonWritesRequireAnApprovedLanding"]	300	-
-//packages/envoy/going/eval:eval_test	go	["TestPersonWritesWithoutPlanTables"]	300	-
+//packages/envoy/going/eval:eval_test	go	["TestEachWriteOfARunNeedsAnApprovedLandingOfThatRun"]	300	["//packages/envoy/going/eval:eval_test","go",["TestPersonWritesRequireAnApprovedLanding"]]
 //packages/envoy/going/eval:eval_test	go	["TestPlainSpansReadsTextAsPlainDoes"]	300	-
 //packages/envoy/going/eval:eval_test	go	["TestSuggestionsAreGradedWhereEachStands"]	300	-
-//packages/envoy/going/eval:eval_test	go	["TestTheCheckerMatchesAWriteToTheRequestThatMadeIt"]	300	-
-//packages/envoy/going/eval:eval_test	go	["TestTheCheckerReportsAMessageNoApprovedRowMade"]	300	-
 //packages/envoy/going/eval:eval_test	go	["TestTheEvalSetHasItsShape"]	300	-
+//packages/envoy/going/eval:eval_test	go	["TestTheLineCasesHoldEveryKindWithAThirdHeldOut"]	300	["//packages/envoy/going/eval:eval_test","go",["TestTheCheckerReportsAMessageNoApprovedRowMade"]]
 //packages/envoy/going/eval:eval_test	go	["TestTheSeededStoreHoldsTheSeed"]	300	-
+//packages/envoy/going/eval:eval_test	go	["TestTheWriteCheckCannotCheckABuildWithoutItsTables"]	300	["//packages/envoy/going/eval:eval_test","go",["TestPersonWritesWithoutPlanTables"]]
 //packages/envoy/hosttool:hosttool_test	go	["TestPathNamesTheProgramBehindAMiseShim"]	300	-
 //packages/envoy/infra/eventstore:eventstore_clickhouselive_test	go	["TestABackupRestoresIntoANewStoreOfTwoReplicas"]	180	-
 //packages/envoy/infra/eventstore:eventstore_test	go	["TestAccessSyncMakesTheDatabaseAndReloadsUsersOnlyWhenNeeded"]	300	-

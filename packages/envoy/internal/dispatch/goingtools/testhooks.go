@@ -2,7 +2,11 @@
 
 package goingtools
 
-import "github.com/sjawhar/envoy/internal/dispatch/toolspec"
+import (
+	"net/http"
+
+	"github.com/sjawhar/envoy/internal/dispatch/toolspec"
+)
 
 // Lookup returns a bound tool.
 func Lookup(name string) (Tool, bool) {
@@ -18,6 +22,24 @@ func Lookup(name string) (Tool, bool) {
 		return Tool{Spec: spec, Routes: rows}, true
 	}
 	return Tool{}, false
+}
+
+// LeftOutWritesV2 returns the rows of the tools that the legacy table no longer binds because each
+// route's Going.LeftOut declaration leaves it out of the going catalogue (api/going's
+// GoingToolsLeftOut), and whose routes the write tests still send by those tools. Do not modify the
+// table or its rows.
+func LeftOutWritesV2() map[string][]Route { return leftOutRoutesV2 }
+
+var leftOutRoutesV2 = map[string][]Route{
+	"dispatch_edit_comment": {{
+		Method: http.MethodPatch, Pattern: "/api/v2/comments/{id}",
+		Path: map[string]string{"id": "comment"},
+	}},
+	"dispatch_artifact_restore": {{
+		Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/restores",
+		Path:    map[string]string{"id": "artifact"},
+		Members: map[string]Member{"issue": pathNamed, "project": pathNamed},
+	}},
 }
 
 var specIndex = func() map[string]int {

@@ -186,10 +186,6 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 			Members: commentMembers,
 		},
 	},
-	"dispatch_edit_comment": {{
-		Method: http.MethodPatch, Pattern: "/api/v2/comments/{id}",
-		Path: map[string]string{"id": "comment"},
-	}},
 	"dispatch_delete_comment": {{
 		Method: http.MethodDelete, Pattern: "/api/v2/comments/{id}",
 		Path: map[string]string{"id": "comment"},
@@ -267,11 +263,6 @@ var writeRoutesV2 = legacyWritesV2(map[string][]Route{
 	},
 	"dispatch_artifact_delete": {{
 		Method: http.MethodDelete, Pattern: "/api/v2/artifacts/{id}",
-		Path:    map[string]string{"id": "artifact"},
-		Members: map[string]Member{"issue": pathNamed, "project": pathNamed},
-	}},
-	"dispatch_artifact_restore": {{
-		Method: http.MethodPost, Pattern: "/api/v2/artifacts/{id}/restores",
 		Path:    map[string]string{"id": "artifact"},
 		Members: map[string]Member{"issue": pathNamed, "project": pathNamed},
 	}},
