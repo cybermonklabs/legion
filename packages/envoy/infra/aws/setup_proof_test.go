@@ -169,7 +169,7 @@ func newAWSSetup(t *testing.T) *awsSetup {
 func (s *awsSetup) constructHub(t *testing.T) {
 	t.Helper()
 	args := clusterNatsArgs()
-	args.MaxFileStoreGb, args.NatsImage = pulumi.IntRef(200), envoyaws.DefaultNatsImage
+	args.MaxFileStoreGb, args.NatsImage = pulumi.IntRef(1200), envoyaws.DefaultNatsImage
 	args.NatsReplicas, args.RoutePasswordSecretArn, args.SyncAlways = pulumi.IntRef(1), nil, true
 	publish, subscribe := buckets.Grant()
 	var provision []string
