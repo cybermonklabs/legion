@@ -704,7 +704,7 @@ func TestASuccessorBehindAnEdgeListenerGetsTheDirectMailOnceItClaimsThroughAList
 		"target_session": sidesHolder, "source_session": writer, "message": "for the predecessor itself",
 	}), http.StatusOK, "a direct message")
 
-	shared.serve(t, onListener(sidesSmall), onService())
+	shared.serve(t, onListener(sidesSmall), placedAt(onService(), rolelease.Place{Number: shared.lastInLog(t), At: time.Now()}))
 	testwait.Eventually(t, "the edge listener to follow the group", func() bool { return edge.deps.sides.of(sidesRole).service() })
 	edge.takes(t, first, sidesHolder, sidesRole)
 	next := edge.register(t, sidesOther, "epoch-1", "INFRA")
