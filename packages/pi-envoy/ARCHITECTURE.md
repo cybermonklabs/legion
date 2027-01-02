@@ -403,7 +403,12 @@ claude-envoy is the same design for Claude Code.
   An answer that ended in an error does not count, nor does one that the program's stop cut off.
   Oh My Pi shows such a stop by its entry `session_exit` before the answer, or by a fixed error text, which the next start also writes after a kill.
   A turn that a person ended does count.
+  A `/clear` takes the lines before it out of the agent's view, so they bring no wake.
   The check comes one second after the start's handlers, since Oh My Pi gives the start's own prompt after them, and that turn goes first.
+  Only the prompt of Legion's controller holds the wake back for longer, so in another session whose start takes more than that second, the wake can come before the prompt.
+  A run with a prompt of its own (`omp -p`) gets no wake, and a card that comes before the prompt starts no turn: Oh My Pi refuses a prompt during a turn, and the run would end without it.
+  Its prompt's turn reads those messages, and the next start wakes the agent for the ones that it did not.
+  Oh My Pi writes no `session_exit` before a conversation's first answer, so a plain quit in that first turn brings no wake.
 
 - A `task` subagent's private address is an exact subject on its parent's consumer, so broker-bound pods do not need a new token or connection.
   The plugin advertises it only after the listener confirms support and accepts the subject.
