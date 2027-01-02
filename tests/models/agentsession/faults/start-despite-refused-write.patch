@@ -5,7 +5,7 @@
 # staleRunStartsNothingTest.
 --- a/tests/models/agentsession/protocol_executor.qnt
 +++ b/tests/models/agentsession/protocol_executor.qnt
-@@ -64,7 +64,6 @@
+@@ -67,7 +67,6 @@
      all {
        not(stale(cmd)),
        records.get(c) == "none",
@@ -13,7 +13,7 @@
        not(cancelled(turnOf(c))),
        not(startedIn(c)),
        not(finished(c)),
-@@ -103,13 +102,13 @@
+@@ -106,13 +105,13 @@
        busyCall' = if (writes) c else busyCall,
        busyEpoch' = if (writes) cmd.epoch else busyEpoch,
        records' = if (writes) records.set(c, "starting") else records,

@@ -32,12 +32,12 @@ module agentsessionInd {
   pure val INSTANCES = 1.to(3)
   pure val GEN_RECORDS = tuples(INCS, GENS, INSTANCES).map(t => { inc: t._1, generation: t._2, instance: t._3 })
   pure val PROCESSES =
-    tuples(CALLS.union(Set("")), INCS, GENS, INSTANCES).map(t => { call: t._1, inc: t._2, generation: t._3, instance: t._4 })
+    tuples(CALLS.union(Set("", P::HELPER)), INCS, GENS, INSTANCES).map(t => { call: t._1, inc: t._2, generation: t._3, instance: t._4 })
   // A cutoff and a retirement head are log sequences now, not start counts, so their range is
   // the log's. ROWS_MAX bounds the rows one trace of this instance can commit.
   pure val ROWS_MAX = 64
   pure val ROWS = 0.to(ROWS_MAX)
-  pure val REPORTS = tuples(INCS, GENS, 1.to(2), ROWS).map(t => { inc: t._1, generation: t._2, request: t._3, cutoff: t._4 })
+  pure val REPORTS = tuples(INCS, GENS, 0.to(2), ROWS).map(t => { inc: t._1, generation: t._2, request: t._3, cutoff: t._4 })
   pure val CGROUP_REPORTS = tuples(INCS, INSTANCES, 1.to(2), ROWS).map(t => { inc: t._1, instance: t._2, request: t._3, cutoff: t._4 })
   pure val DEATHS = tuples(INCS, INSTANCES).map(t => { inc: t._1, instance: t._2 })
   pure val START_MARKS = tuples(GEN_RECORDS, ROWS).map(t => { gen: t._1, seq: t._2 })
@@ -129,6 +129,10 @@ module agentsessionInd {
     P::retirements.in(CGROUP_REPORTS.powerset()),
     // The log's sequence and the per-generation starts read from it.
     P::rowSeq.in(ROWS), P::genStarts.in(START_MARKS.powerset()),
+    P::ticketEvents.forall(e => e.ticket.in(PROCESSES) and e.seq.in(ROWS) and e.leaf.in(0.to(4)) and
+      e.kind.in(Set("reserved", "discharged", "revoked", "exec_failed"))),
+    P::reaperDrains.forall(d => d.report.in(REPORTS) and d.covers.in(ROWS)),
+    P::drainedGenerations.in(GEN_RECORDS.powerset()),
     P::cgroupKilled.in(CGROUP_REPORTS.powerset()), P::cgroupEmpty.in(CGROUP_REPORTS.powerset()),
     P::cgroupSent.in(CGROUP_REPORTS.powerset()), P::cgroupAccepted.in(CGROUP_REPORTS.powerset()),
     P::badStopComplete.in(Bool), P::badRetiredStart.in(Bool),

@@ -3,7 +3,7 @@
 # NoStartAfterCancel.
 --- a/tests/models/agentsession/protocol_executor.qnt
 +++ b/tests/models/agentsession/protocol_executor.qnt
-@@ -65,7 +65,6 @@
+@@ -68,7 +68,6 @@
        not(stale(cmd)),
        records.get(c) == "none",
        fenceOk(cmd.epoch),

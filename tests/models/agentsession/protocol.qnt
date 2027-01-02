@@ -56,6 +56,7 @@ module protocol {
     settledThrough' = INCARNATIONS.mapBy(_ => 0), settledBasis' = INCARNATIONS.mapBy(_ => ""),
     pendingDeath' = Set(),
     rowSeq' = 0, genStarts' = Set(),
+    ticketEvents' = Set(), reaperDrains' = Set(), drainedGenerations' = Set(),
   }
 
   action gatewayStep = any {
@@ -89,8 +90,10 @@ module protocol {
     exReleaseFails,
     all {
       reservedLaunch != Set(),
+      inbox != Set(),
       nondet t = reservedLaunch.oneOf()
-      keepNoForkProof(t),
+      nondet cmd = inbox.oneOf()
+      keepNoForkProof(t, cmd),
     },
     all {
       unfinishedStarted != Set(),
@@ -112,16 +115,21 @@ module protocol {
   action reaperStep =
     nondet i = INCARNATIONS.oneOf()
     nondet d = DRIVERS.oneOf()
-    nondet k = REQUESTS.oneOf()
-    any { reaperDies(i), processesLost(i), endProcesses(i), deliverReport, cgroupRetired(i, k), confirmDrained(i, k), settleEvidence(i), cgroupKill(i, k), cgroupObserveEmpty(i, k), cgroupEnded(i, k), deliverCgroupReport, fenceExecutor(d, i) }
+    nondet k = REQUESTS.union(Set(0)).oneOf()
+    any {
+      reaperDies(i), processesLost(i), endProcesses(i), endIdleGeneration(i), confirmReaperDrained(i, k),
+      deliverReport, deliverDrainedReport, cgroupRetired(i, k), confirmDrained(i, k), settleEvidence(i),
+      cgroupKill(i, k), cgroupObserveEmpty(i, k), cgroupEnded(i, k), deliverCgroupReport, fenceExecutor(d, i),
+    }
 
   action launchStep = any {
-    nondet c = CALLS.union(Set("")).oneOf()
+    nondet c = CALLS.union(Set("", HELPER)).oneOf()
     reserveLaunch(c),
     all {
       reservedLaunch != Set(),
       nondet t = reservedLaunch.oneOf()
-      any { dupReserveLaunch(t), claimLaunch(t), handoffLaunch(t), abortLaunch(t) },
+      nondet leaf = 1.to(4).oneOf()
+      any { dupReserveLaunch(t), claimLaunch(t), handoffLaunch(t), abortLaunch(t), closeExecFailed(t, leaf) },
     },
   }
 
@@ -186,6 +194,14 @@ module protocol {
 
   val NoLiveProcessAtStopComplete = not(badStopComplete)
   val NoStartInRetiredInstance = not(badRetiredStart)
+  val GenerationAdmissionFollowsEvidence = INCARNATIONS.forall(i => {
+    val g = gen.get(i)
+    if (g == 0) nextGeneration(i) == 1 and nextGenerationAllowed(i)
+    else if (generationLost(i)) nextGeneration(i) == g + 1 and nextGenerationAllowed(i)
+    else if (generationDrained(i)) nextGeneration(i) == g + 1
+    else nextGeneration(i) == g and not(nextGenerationAllowed(i)) and
+      (canSpawn(i) implies reaperAlive.get(i))
+  })
   val FenceClosesOpenCalls = CALLS.forall(c =>
     (fenced.contains(callInc.get(c)) and planned(c)) implies finished(c))
 
@@ -334,7 +350,7 @@ module protocol {
     cgroupKilled.forall(r => physicalLive.forall(p => p.inc != r.inc or p.instance != r.instance)),
     usedGenerations.forall(g => g.generation <= gen.get(g.inc)),
     physicalLive.forall(p =>
-      INCARNATIONS.contains(p.inc) and (p.call == "" or CALLS.contains(p.call)) and
+      INCARNATIONS.contains(p.inc) and (p.call == "" or p.call == HELPER or CALLS.contains(p.call)) and
       usedGenerations.contains({ inc: p.inc, generation: p.generation, instance: p.instance }) and
       not(covered({ inc: p.inc, generation: p.generation, instance: p.instance }))),
     CALLS.forall(c => (fenced.contains(callInc.get(c)) and planned(c)) implies finished(c)),
@@ -348,7 +364,8 @@ module protocol {
     CALLS.forall(c => keptProofs.filter(t => t.call == c).size() <= 1),
     cgroupEmpty.subseteq(drainIssued),
     not(badLaunch), not(badDrain),
-    reservedLaunch.forall(t => INCARNATIONS.contains(t.inc) and (t.call == "" or CALLS.contains(t.call))),
+    reservedLaunch.forall(t => INCARNATIONS.contains(t.inc) and (t.call == "" or t.call == HELPER or CALLS.contains(t.call))),
+    drainedGenerations.subseteq(usedGenerations),
     drainIssued.forall(r => INCARNATIONS.contains(r.inc)),
   }
 

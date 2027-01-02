@@ -23,7 +23,20 @@ module protocol_reaper {
   }
 
   action endProcesses(i: int): bool = all {
-    INCARNATIONS.contains(i), stopPending, reaperAlive.get(i), gen.get(i) > 0, busyCall == "",
+    stopPending,
+    endReaperGeneration(i, pendingStops),
+  }
+
+  action endIdleGeneration(i: int): bool = all {
+    not(stopPending), i == currentInc, running == 0,
+    reaperDrains.exists(d => d.report.inc == i and d.report.generation == gen.get(i) and
+      d.report.request == 0 and not(d.answered)),
+    not(reservedLaunch.exists(t => t.inc == i and t.generation == gen.get(i) and not(closedLaunch.contains(t)))),
+    endReaperGeneration(i, Set(0)),
+  }
+
+  action endReaperGeneration(i: int, requests: Set[int]): bool = all {
+    INCARNATIONS.contains(i), reaperAlive.get(i), gen.get(i) > 0, busyCall == "",
     reaperAlive' = reaperAlive.set(i, false),
     physicalLive' = physicalLive.filter(p => p.inc != i or p.generation != gen.get(i)),
     // The cutoff is the log sequence of the last `tool_started` this exact generation committed,
@@ -31,7 +44,7 @@ module protocol_reaper {
     // incarnation's watermark and never from a call's latest placement. Each pending request has
     // its own challenge (`stop_drains` is unique on the request, the incarnation and the
     // generation), so the reaper answers each under that request, all with the one cutoff.
-    reportsSent' = reportsSent.union(pendingStops.map(k => { inc: i, generation: gen.get(i), request: k, cutoff: cutoffOf(i, gen.get(i)) })),
+    reportsSent' = reportsSent.union(requests.map(k => reaperReceipt(i, k))),
     reportsDelivered' = reportsDelivered, lost' = lost,
     // The recovery pass writes before the reaper starts ending processes. In particular, the
     // process removals of this step do not help the proof's own evidence transaction settle.
@@ -48,21 +61,40 @@ module protocol_reaper {
 
   action deliverReportOne(r: ReaperReport): bool = all {
     reportsSent.contains(r),
+    r.request != 0,
+    deliverReaperReport(r, false),
+  }
+
+  action deliverReaperReport(r: ReaperReport, drained: bool): bool = all {
     val accepted = reportAccepted(r)
     val rd = if (accepted) reportsDelivered.union(Set(r)) else reportsDelivered
     // The aggregate commits with the discharge that completes it, and an accepted report is the
     // durable positive observation that answers an unanswered death.
     val cleared = if (accepted) pendingDeath.filter(d => not(answeredBy(d, r))) else pendingDeath
-    val settles = dischargedAfter(r.inc, rd, cgroupAccepted, closedLaunch, physicalLive, cleared) and
+    val marks = if (drained) drainedReportMarks(r) else Set()
+    val closed = closedLaunch.union(marks.map(e => e.ticket))
+    val settles = dischargedAfter(r.inc, rd, cgroupAccepted, closed, physicalLive, cleared) and
       settledThrough.get(r.inc) < watermarkOf(r.inc)
     all {
       pendingDeath' = cleared,
       reportsDelivered' = rd,
+      closedLaunch' = closed,
       settledThrough' = if (settles) settledThrough.set(r.inc, watermarkOf(r.inc)) else settledThrough,
       settledBasis' = if (settles) settledBasis.set(r.inc, basisWith(r.inc, cgroupAccepted)) else settledBasis,
+      if (drained) all {
+        val pending = pendingReaperDrain(r)
+        all {
+          reaperDrains' = reaperDrains.exclude(pending).union(pending.map(d => { ...d, answered: true })),
+          drainedGenerations' = drainedGenerations.union(usedGenerations.filter(g =>
+            g.inc == r.inc and g.generation == r.generation)),
+          ticketEvents' = ticketEvents.union(marks),
+          rowSeq' = rowSeq + 1 + (if (settles and marks != Set()) 1 else 0),
+          genStarts' = genStarts,
+        },
+      } else advanceLog(if (not(reportsDelivered.contains(r)) and accepted) 1 else 0),
     },
     reaperAlive' = reaperAlive, lost' = lost, reportsSent' = reportsSent, physicalLive' = physicalLive,
-    keepReaperFixedNoLaunch, keepLaunchCore, keepStopCore, keepStopInputs,
+    keepReaperFixedNoLaunch, keepLaunchExceptClosed, keepStopCore, keepStopInputs,
     refusedBefore' = refusedBefore, completedAfterRefusal' = completedAfterRefusal, stoppedOnce' = stoppedOnce,
     continuedAfterCompletion' = continuedAfterCompletion, badTurnAfterCut' = badTurnAfterCut,
     stopCancelledTurns' = stopCancelledTurns, completedWithFence' = completedWithFence, fenceClosedCalls' = fenceClosedCalls,
@@ -70,15 +102,53 @@ module protocol_reaper {
       (stopPending and stopCount >= 2 and reportsDelivered.contains(r) and r.generation < gen.get(r.inc) and r.cutoff < lastStartSeqOf(r.inc))),
     keepModel,
     keepGw, keepLease, keepDrivers, keepEx, keepLog, keepCrashes, keepGhostOnly,
-    // An accepted report commits its `processes_ended` answer once. A refused one is an error
-    // and commits no row, so redelivering it cannot grow the log.
-    advanceLog(if (not(reportsDelivered.contains(r)) and reportAccepted(r)) 1 else 0),
   }
 
   action deliverReport: bool = all {
     reportsSent != Set(),
     nondet r = reportsSent.oneOf()
     deliverReportOne(r),
+  }
+
+  action deliverDrainedReport: bool = all {
+    reaperDrains != Set(),
+    nondet drain = reaperDrains.oneOf()
+    deliverDrainedReportOne(drain.report),
+  }
+
+  def reaperReceipt(i: int, k: int): ReaperReport =
+    { inc: i, generation: gen.get(i), request: k, cutoff: cutoffOf(i, gen.get(i)) }
+
+  def reaperTickets(r: ReaperReport): Set[Process] =
+    reservedLaunch.filter(t => t.inc == r.inc and t.generation == r.generation)
+
+  action confirmReaperDrained(i: int, k: int): bool = all {
+    INCARNATIONS.contains(i), gen.get(i) > 0, reaperAlive.get(i), not(fenced.contains(i)),
+    val r = reaperReceipt(i, k)
+    val tickets = reaperTickets(r)
+    all {
+      not(reaperDrains.exists(d => d.report == r)),
+      if (k == 0) i == currentInc and not(stopPending) and tickets.subseteq(closedLaunch)
+      else pendingStops.contains(k) and
+        tickets.filter(t => t.call == "").subseteq(closedLaunch),
+      reaperDrains' = reaperDrains.union(Set({ report: r, covers: coveredBy(tickets), answered: false })),
+    },
+    rowSeq' = rowSeq, genStarts' = genStarts, ticketEvents' = ticketEvents, drainedGenerations' = drainedGenerations,
+    keepGw, keepLease, keepDrivers, keepEx, keepLog, keepCrashes, keepGhost,
+  }
+
+  def pendingReaperDrain(r: ReaperReport): Set[ReaperDrain] =
+    reaperDrains.filter(d => d.report == r and not(d.answered))
+
+  def drainedReportMarks(r: ReaperReport): Set[TicketEvent] =
+    pendingReaperDrain(r).fold(Set(), (acc, d) => acc.union(dischargeMarks(reaperTickets(r), d.covers)))
+
+  action deliverDrainedReportOne(r: ReaperReport): bool = all {
+    reportsSent.contains(r),
+    pendingReaperDrain(r) != Set(), reportAccepted(r), not(fenced.contains(r.inc)),
+    if (r.request == 0) not(stopPending) and reaperTickets(r).subseteq(closedLaunch)
+    else pendingStops.contains(r.request),
+    deliverReaperReport(r, true),
   }
 
   // Whether request k retired incarnation i's current instance.
@@ -242,19 +312,29 @@ module protocol_reaper {
     // The aggregate commits with the discharge that completes it, and an accepted group report is
     // the durable positive observation that answers the kill.
     val cleared = if (accepted) pendingDeath.exclude(Set({ inc: r.inc, instance: r.instance })) else pendingDeath
-    val settles = dischargedAfter(r.inc, reportsDelivered, ca, closedLaunch, physicalLive, cleared) and
+    val marks = if (accepted and not(cgroupAccepted.contains(r))) groupDischargeMarks(r) else Set()
+    val closed = closedLaunch.union(marks.map(e => e.ticket))
+    val settles = dischargedAfter(r.inc, reportsDelivered, ca, closed, physicalLive, cleared) and
       settledThrough.get(r.inc) < watermarkOf(r.inc)
     all {
       cgroupAccepted' = ca,
       pendingDeath' = cleared,
+      closedLaunch' = closed,
       settledThrough' = if (settles) settledThrough.set(r.inc, watermarkOf(r.inc)) else settledThrough,
       settledBasis' = if (settles) settledBasis.set(r.inc, basisWith(r.inc, ca)) else settledBasis,
+      writeRows(if (not(cgroupAccepted.contains(r)) and accepted)
+        1 + (if (settles and marks != Set()) 1 else 0) else 0, marks),
     },
     reaperAlive' = reaperAlive, physicalLive' = physicalLive, cgroupKilled' = cgroupKilled,
     cgroupEmpty' = cgroupEmpty, cgroupSent' = cgroupSent,
-    keepCgroupFixedNoLaunch, keepLaunchCore,
-    // The group report's own `processes_ended` row, written once and only when accepted.
-    advanceLog(if (not(cgroupAccepted.contains(r)) and cgroupReportAccepted(r)) 1 else 0),
+    keepCgroupFixedNoLaunch, keepLaunchExceptClosed,
+  }
+
+  def groupDischargeMarks(r: CgroupReport): Set[TicketEvent] = {
+    // The model's cgroup identity is the incarnation's instance. A process in another
+    // incarnation's independently opened instance can share its local number.
+    val tickets = reservedLaunch.filter(t => t.inc == r.inc and t.instance == r.instance)
+    dischargeMarks(tickets, coveredBy(tickets))
   }
 
   action deliverCgroupReport: bool = all {
@@ -265,7 +345,7 @@ module protocol_reaper {
 
   action fenceExecutor(d: str, i: int): bool = all {
     INCARNATIONS.contains(i), stopPending, drvPhase.get(d) == "active", fenceOk(drvEpoch.get(d)),
-    not(fenced.contains(i)), usedGenerations.exists(g => g.inc == i),
+    not(fenced.contains(i)), usedGenerations.exists(g => g.inc == i) or reservedLaunch.exists(t => t.inc == i),
     i < currentInc or lost.exists(g => g.inc == i) or not(reaperAlive.get(i)),
     val closed = CALLS.filter(c => callInc.get(c) == i and planned(c) and not(finished(c)))
     all {
@@ -300,7 +380,7 @@ module protocol_reaper {
     keepModel,
     keepGw, keepLease, keepDrivers, keepCrashes, keepGhostOnly,
     // The fence row, and one `tool_result` for each call it closes.
-    advanceLog(1 + CALLS.filter(c => callInc.get(c) == i and planned(c) and not(finished(c))).size()),
+    writeRows(1 + CALLS.filter(c => callInc.get(c) == i and planned(c) and not(finished(c))).size(), fenceMarks(i)),
   }
 
 }

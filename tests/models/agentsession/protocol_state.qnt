@@ -91,9 +91,12 @@ module protocol_state {
   pure val GENERATIONS = 1.to(CALLS.size() + MAX_CRASHES)
   type Generation = { inc: int, generation: int, instance: int }
   type Process = { call: str, inc: int, generation: int, instance: int }
+  pure val HELPER = "helper"
+  type TicketEvent = { ticket: Process, kind: str, seq: int, leaf: int }
   // A reaper challenge is one `stop_drains` row: the Stop request it was issued for, the
   // incarnation and the generation. Its report carries all three.
   type ReaperReport = { inc: int, generation: int, request: int, cutoff: int }
+  type ReaperDrain = { report: ReaperReport, covers: int, answered: bool }
   type CgroupReport = { inc: int, instance: int, request: int, cutoff: int }
   type Death = { inc: int, instance: int }
   var currentInc: int
@@ -151,6 +154,9 @@ module protocol_state {
   // the same call in a later generation cannot move an earlier generation's figure.
   type StartMark = { gen: Generation, seq: int }
   var genStarts: Set[StartMark]
+  var ticketEvents: Set[TicketEvent]
+  var reaperDrains: Set[ReaperDrain]
+  var drainedGenerations: Set[Generation]
 
   // A generation that committed no start reports 0; that answer is recorded, not dropped.
   def startSeqOf(g: Generation): int =
@@ -167,14 +173,40 @@ module protocol_state {
   // `lastStart` counts starts instead, so the two are never compared.
   def lastStartSeqOf(i: int): int =
     usedGenerations.filter(g => g.inc == i).fold(0, (acc, g) => max(acc, startSeqOf(g)))
-  action keepSeq = all { rowSeq' = rowSeq, genStarts' = genStarts }
-  // One transaction's rows: `k` of them, none of which is a start.
-  action advanceLog(k: int): bool = all { rowSeq' = rowSeq + k, genStarts' = genStarts }
-  // A transaction whose last row is the `tool_started` of generation `g`.
+  action keepSeq = advanceLog(0)
+
+  action advanceLog(k: int): bool = writeRows(k, Set())
+
+  action writeRows(k: int, events: Set[TicketEvent]): bool = all {
+    rowSeq' = rowSeq + k, genStarts' = genStarts,
+    ticketEvents' = ticketEvents.union(events),
+    reaperDrains' = reaperDrains, drainedGenerations' = drainedGenerations,
+  }
+
+  action reserveRow(t: Process): bool = writeRows(1, Set(reservationEvent(t)))
+
+  def reservationEvent(t: Process): TicketEvent =
+    { ticket: t, kind: "reserved", seq: rowSeq + 1, leaf: 0 }
+
   action advanceLogStart(k: int, g: Generation): bool = all {
     rowSeq' = rowSeq + k,
-    genStarts' = genStarts.union(Set({ gen: g, seq: rowSeq + k })),
+    genStarts' = if (k == 0) genStarts else genStarts.union(Set({ gen: g, seq: rowSeq + k })),
+    reaperDrains' = reaperDrains, drainedGenerations' = drainedGenerations,
   }
+
+  def coveredBy(ts: Set[Process]): int =
+    ticketEvents.filter(e => e.kind == "reserved" and ts.contains(e.ticket))
+      .fold(0, (n, e) => max(n, e.seq))
+
+  def dischargeMarks(ts: Set[Process], covers: int): Set[TicketEvent] =
+    ticketEvents.filter(e => e.kind == "reserved" and ts.contains(e.ticket) and
+      e.seq <= covers and e.ticket.call != "" and launchOpen(e.ticket))
+      .map(e => { ticket: e.ticket, kind: "discharged", seq: rowSeq + 1, leaf: 0 })
+
+  def fenceMarks(i: int): Set[TicketEvent] =
+    reservedLaunch.filter(t => t.inc == i and not(closedLaunch.contains(t)))
+      .map(t => { ticket: t, kind: if (claimedLaunch.contains(t)) "discharged" else "revoked",
+        seq: rowSeq + 1, leaf: 0 })
 
   def deathsIn(i: int): Set[Death] = pendingDeath.filter(d => d.inc == i)
 
@@ -195,11 +227,12 @@ module protocol_state {
   action keepStopNonModelHistory = all { refusedBefore' = refusedBefore, completedAfterRefusal' = completedAfterRefusal, stoppedOnce' = stoppedOnce, continuedAfterCompletion' = continuedAfterCompletion, badTurnAfterCut' = badTurnAfterCut, stopCancelledTurns' = stopCancelledTurns, completedWithFence' = completedWithFence, fenceClosedCalls' = fenceClosedCalls, oldReportRedelivered' = oldReportRedelivered }
   action keepStopHistory = all { keepStopNonModelHistory, keepModel }
   action keepStop = all { keepStopCore, keepStopInputs, keepStopHistory }
-  action keepLaunchCore = all {
-    reservedLaunch' = reservedLaunch, claimedLaunch' = claimedLaunch, closedLaunch' = closedLaunch,
+  action keepLaunchExceptClosed = all {
+    reservedLaunch' = reservedLaunch, claimedLaunch' = claimedLaunch,
     dupLaunch' = dupLaunch, badLaunch' = badLaunch, badDrain' = badDrain, drainIssued' = drainIssued,
     lastReserve' = lastReserve, drainCovers' = drainCovers,
   }
+  action keepLaunchCore = all { keepLaunchExceptClosed, closedLaunch' = closedLaunch }
   action keepLaunchWithoutSettled = all { keepLaunchCore, pendingDeath' = pendingDeath }
   action keepLaunch = all {
     keepLaunchWithoutSettled,
@@ -288,13 +321,13 @@ module protocol_state {
   // A call that forked has a tracked child. Its inside right can still be unresolved for another
   // reservation, while the drain already knows which process it must cover.
   def callChildTracked(t: Process): bool =
-    if (t.call == "") false else trackedProcess(t, t.call)
+    if (CALLS.contains(t.call)) trackedProcess(t, t.call) else false
 
   def outsideLaunchOpen(t: Process): bool =
     launchOpen(t) and not(callChildTracked(t))
 
   def openRights(i: int, n: int): Set[Process] =
-    claimedLaunch.filter(t => t.inc == i and t.instance == n and outsideLaunchOpen(t))
+    reservedLaunch.filter(t => t.inc == i and t.instance == n and t.call == "" and not(closedLaunch.contains(t)))
 
   def sealedAdmission(i: int): bool = stopPending and retired.contains(i)
 
@@ -323,11 +356,7 @@ module protocol_state {
   def dischargedAfter(i: int, rd: Set[ReaperReport], ca: Set[CgroupReport], cl: Set[Process], live: Set[Process], pd: Set[Death]): bool = all {
     watermarkOf(i) > 0,
     generationsOf(i).forall(g => genCoveredIn(g, rd, ca)),
-    // An unresolved reservation blocks discharge until the log can account for its fork.
-    // An inside right that became a tracked child is discharged by its generation's evidence.
-    reservedLaunch.filter(t => t.inc == i and not(cl.contains(t))).forall(t =>
-      claimedLaunch.contains(t) and callChildTracked(t) and
-        genCoveredIn({ inc: t.inc, generation: t.generation, instance: t.instance }, rd, ca)),
+    reservedLaunch.filter(t => t.inc == i and not(cl.contains(t))) == Set(),
     not(live.exists(p => p.inc == i)),
     // A death is an operating system event, not evidence. While one of this incarnation's
     // instances is unanswered the discharge needs a later durable positive observation of that

@@ -1,0 +1,13 @@
+# generation-accepts-sent-drain refutes idleDrainSelectsSuccessorOnlyAfterDeliveryTest.
+--- a/tests/models/agentsession/protocol_executor.qnt
++++ b/tests/models/agentsession/protocol_executor.qnt
+@@ -28,7 +28,8 @@
+ 
+   def canSpawn(i: int): bool =
+     not(fenced.contains(i)) and nextGeneration(i) <= GENERATIONS.size() and
+-    ((reaperAlive.get(i) and not(generationDrained(i))) or nextGenerationAllowed(i))
++    ((reaperAlive.get(i) and not(generationDrained(i))) or nextGenerationAllowed(i) or
++      reportsSent.exists(r => r.inc == i and r.generation == gen.get(i)))
+ 
+   // ErrStaleGeneration: a reaper-kind reservation opens the next generation, and only the next.
+   // A predecessor that was not lost must have closed every ticket and discharged its evidence.

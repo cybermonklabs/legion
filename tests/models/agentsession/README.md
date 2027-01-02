@@ -55,18 +55,19 @@ And `step` takes `stepWeighted`'s branches with its weights.
 
 ## Launch tickets, retirement and the drain
 
-Every fork-capable admission takes a durable ticket before anything forks, and a stop closes those
-tickets before it believes an empty cgroup.
+Every fork-capable admission takes a durable ticket before anything forks.
+The drain waits for outside rights to close, then its authenticated evidence can discharge inside rights.
 
 | Model | Harness |
 | --- | --- |
-| `reserveLaunch(c)` | `ReserveToolAttempt` commits `launch_reserved` under the current lease epoch. The row binds the admission to the executor incarnation, generation and cgroup instance, and raises `lastReserve`. An empty `c` represents a reaper or helper. A reaper reservation records the next generation before handoff. A helper uses the open reaper's generation and cgroup instance. |
+| `reserveLaunch(c)` | `ReserveToolAttempt` commits `launch_reserved` under the current lease epoch. The row binds the admission to the executor incarnation, generation and cgroup instance, and raises `lastReserve`. An empty `c` represents a reaper. The helper identity uses the open reaper's generation and cgroup instance. |
 | `dupReserveLaunch(t)` | The same `AttemptID` reserved again: the log returns the receipt it already holds. No watermark, and no second fork right. |
 | `claimLaunch(t)` | The single-use consume. One designated launcher takes the fork right once; a second claim, a revoked ticket, a sealed admission and a fenced incarnation all refuse it. |
-| `handoffLaunch(t)` | The launcher proves the child exists and hands it over, which closes the right and makes the child a tracked process. A call's fork carries its own start record, so only the reaper and helper kind takes this path. |
+| `handoffLaunch(t)` | A reaper or helper hands off the child when its launch succeeds. A call's right stays consumed through `tool_started`. Release hands it off. Proven failure before release closes it with the call's result. |
 | `abortLaunch(t)` | The launcher proves no process was forked, which closes the right. A launcher that cannot prove it leaves the right open. |
+| `closeExecFailed(t, leaf)` | An inside call or helper that cloned without leaving a named child can close on its own positive, empty leaf. The generation's cgroup and an absent leaf give no such evidence. |
 | `cgroupRetired(i, k)` | Pending request `k` seals incarnation `i`'s current cgroup instance. Retirement revokes its unconsumed reservations and refuses new reservations and claims for that instance. Each request records its own retirement and head (`retirements`). |
-| `confirmDrained(i, k)` | `ConfirmDrained`, under the stop's own serialization and only once every matching fork right is closed. The log mints the challenge (`DrainID` and cutoff) bound to this session, pending request `k`, incarnation, instance and that request's retirement. |
+| `confirmDrained(i, k)`, `confirmReaperDrained(i, k)` | A challenge requires the outside rights of its scope to be closed. The challenge snapshots the reservations it covers. An authenticated empty closes those still-consumed inside rights and uses the `processes_ended` sequence as their `closed_seq`. |
 | `cgroupKill(i, k)`, `cgroupObserveEmpty(i, k)` | The kill through the pinned handle and the populated-zero read, both of which need request `k`'s challenge first. An observation taken before its challenge cannot be relabelled later. |
 
 Stop requests overlap, as `stoptree.go`'s `requestStop` lets them: `stopRequest` adds the next
@@ -80,6 +81,15 @@ settled the incarnation is accepted and settles nothing again. The runs
 `overlappingStopsLaterAnswerFirstTest`, `overlappingStopsEarlierAnswerFirstTest` and
 `overlappingStopsGroupChallengesTest` cover both answer orders, both completion orders, the
 refused replay of an answer with another cutoff, and one launch and one settlement throughout.
+
+The first reservation for an incarnation uses generation 1.
+An accepted matching drain or a recorded loss permits the next generation, with debt kept under the old incarnation.
+While a drain is only sent, or an answer carries no drain identity, the executor retries the cached generation with the same attempt.
+An idle reaper drain carries request 0, requires all its tickets to be closed, and yields to a new Stop until its answer is accepted.
+
+A `calls_fenced` row discharges consumed tickets and revokes untouched reservations of its incarnation in the same transaction.
+An unchallenged report, a loss and a retirement leave consumed rights open.
+The model represents a cgroup by incarnation and local instance, since every new incarnation opens its own group here.
 
 An exact retry returns the original receipt without adding a log row or advancing `lastReserve`.
 The designated launcher can still consume the receipt's right if it is open and unspent.

@@ -233,6 +233,7 @@
         { "name": "NoTurnFromInputAfterStop", "kind": "hold", "stage": "simulate" },
         { "name": "NoLiveProcessAtStopComplete", "kind": "hold", "stage": "simulate" },
         { "name": "NoStartInRetiredInstance", "kind": "hold", "stage": "simulate" },
+        { "name": "GenerationAdmissionFollowsEvidence", "kind": "hold", "stage": "simulate" },
         { "name": "FenceClosesOpenCalls", "kind": "hold", "stage": "simulate" },
         { "name": "ChargesOnce", "kind": "hold", "stage": "simulate" },
         { "name": "NoUnticketedFork", "kind": "hold", "stage": "simulate" },
@@ -445,6 +446,42 @@
           "patch": "tests/models/agentsession/faults/run-crash-admits-during-stop.patch",
           "violates": "NoLaunchAfterSeal",
           "tests": ["runCrashDuringStopAdmitsNothingTest"]
+        },
+        {
+          "name": "generation-skips-first",
+          "patch": "tests/models/agentsession/faults/generation-skips-first.patch",
+          "violates": "GenerationAdmissionFollowsEvidence",
+          "tests": ["firstGenerationStartsAtOneTest"]
+        },
+        {
+          "name": "generation-reuses-lost",
+          "patch": "tests/models/agentsession/faults/generation-reuses-lost.patch",
+          "violates": "GenerationAdmissionFollowsEvidence",
+          "tests": ["lostGenerationSelectsSuccessorTest"]
+        },
+        {
+          "name": "generation-reuses-drained",
+          "patch": "tests/models/agentsession/faults/generation-reuses-drained.patch",
+          "violates": "GenerationAdmissionFollowsEvidence",
+          "tests": ["drainedGenerationRetiresWithoutLossTest"]
+        },
+        {
+          "name": "generation-skips-retry",
+          "patch": "tests/models/agentsession/faults/generation-skips-retry.patch",
+          "violates": "GenerationAdmissionFollowsEvidence",
+          "tests": ["unknownGenerationRetriesOriginalAttemptTest"]
+        },
+        {
+          "name": "generation-accepts-sent-drain",
+          "patch": "tests/models/agentsession/faults/generation-accepts-sent-drain.patch",
+          "violates": "GenerationAdmissionFollowsEvidence",
+          "tests": ["idleDrainSelectsSuccessorOnlyAfterDeliveryTest"]
+        },
+        {
+          "name": "generation-accepts-legacy-evidence",
+          "patch": "tests/models/agentsession/faults/generation-accepts-legacy-evidence.patch",
+          "violates": "GenerationAdmissionFollowsEvidence",
+          "tests": ["legacyReportDoesNotAdvanceGenerationTest"]
         }
       ],
       "depths": {

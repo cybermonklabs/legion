@@ -83,7 +83,7 @@ module liveness {
     (P::cgroupKilled, P::cgroupEmpty, P::cgroupSent, P::cgroupAccepted, P::badStopComplete, P::badRetiredStart),
     (P::reservedLaunch, P::claimedLaunch, P::closedLaunch, P::dupLaunch, P::badLaunch, P::badDrain, P::drainIssued),
     (P::lastReserve, P::drainCovers, P::settledThrough, P::settledBasis, P::pendingDeath),
-    (P::rowSeq, P::genStarts),
+    (P::rowSeq, P::genStarts, P::ticketEvents, P::reaperDrains, P::drainedGenerations),
     failures, reason,
   )
   // At the finite lease bound, a healthy session still has a driver. Production lease epochs do

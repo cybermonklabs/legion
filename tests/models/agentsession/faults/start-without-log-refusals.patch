@@ -4,7 +4,7 @@
 # tool: refutes NoSecondStart (and NotStartedOnlyWithoutStart).
 --- a/tests/models/agentsession/protocol_executor.qnt
 +++ b/tests/models/agentsession/protocol_executor.qnt
-@@ -66,8 +66,6 @@
+@@ -69,8 +69,6 @@
        records.get(c) == "none",
        fenceOk(cmd.epoch),
        not(cancelled(turnOf(c))),
