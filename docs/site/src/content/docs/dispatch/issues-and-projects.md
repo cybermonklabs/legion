@@ -519,9 +519,9 @@ Now and then Dispatch makes a change but its answer is lost on the way back. The
 the page says so (for example **The issue “…” was made, but Dispatch lost its answer, so it may
 take a moment to appear.**) and clears the form, so pressing again makes nothing twice. A new agent
 token made that way has lost its value with the answer: the **New token** dialog closes, and opens
-again on an empty label. The page looks for the live tokens of that label made since you pressed
+again on an empty name. The page looks for the live tokens of that name made since you pressed
 **Create token** and offers to revoke the one it finds and mint another in its place, with the same
-scopes and the same expiry; if it finds more than one, you pick which, and if it finds none, it
+permissions and the same expiry; if it finds more than one, you pick which, and if it finds none, it
 says so and revokes nothing. Every revoke asks you to confirm first, since agents using the token
 stop working at once.
 
