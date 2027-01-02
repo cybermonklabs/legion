@@ -912,15 +912,14 @@ Three settings have the broker also read the signed list of what has ended at a 
 It then cuts the connections of each token, credential, sign-in, person and service on that list within 10 seconds, as above, and refuses the next sign-in by one of them.
 The list also has registrations and bindings that have ended, and the broker cannot tell which connections are theirs.
 So such an end stops the list, as one of a kind that the release does not know.
-No release has a client for such a service yet, so the broker refuses to start with these settings.
-Without them it reads no list, and no sign-in rests on one.
+Without these settings it reads no list, and no sign-in rests on one.
 They are set together or not at all, and only with `BROKER_NATS_SERVER_NAMES`:
 
 - `BROKER_NATS_SIGNIN_LIST_URL`, the `https` address of the service.
-  Plain `http` is for a loopback host alone.
+  Plain `http` is for a loopback address alone, such as `127.0.0.1`, and not for the name `localhost`.
 
 - `BROKER_NATS_SIGNIN_LIST_SOURCE`, the name that the service signs its list with.
-  It stays the same when the service is restored.
+  It stays the same when the service is restored, and has 512 bytes at most.
 
 - `BROKER_NATS_SIGNIN_LIST_KEYS`, each key that may sign the list, as `<key id>=<public key>`, parted by commas or spaces.
   The public key is the unpadded base64url of an Ed25519 key's 32 bytes.
@@ -942,32 +941,34 @@ The list does not count for one of these reasons, and the log says which:
 | No confirmation for ten minutes | with the next confirmation |
 | Entries are missing after the place that was applied last, or the service cannot go on from it | by itself: a broker reads the whole list, and the confirmation after that lets sessions in |
 | An end of a registration, of a binding or of a kind that this release does not know | in the same way, once a release that can tell its connections runs |
-| The list went back to a lower number, or has another entry at the place that was applied last | only by somebody who looks at the service |
-| A signed reply contradicts itself, has one entry ID two times, or has an entry that no database can store: an ID that is empty or has a zero byte, or a record's ID of more than 2,048 bytes. The other ends of that reply are applied | only by somebody who looks at the service |
+| The list is at a lower number than the service had signed before, has another entry at a number that it had signed, or has begun another history | only by somebody who looks at the service |
+| A signed reply contradicts itself, has one entry ID two times, or has what no database can store: an ID that is empty or has a zero byte, a record's ID of more than 2,048 bytes, or the ID of an entry or of the history of more than 1,024 bytes. The ends that the client still gives of that reply are applied | only by somebody who looks at the service |
 
-For the last two, no good reply, no restart and no other broker ends the stop.
+For the last two, no good reply, no new history, no restart and no other broker ends the stop.
 Find out whether the service was restored from a backup.
-If it was, it has to begin a new history, and with that the stop ends by itself.
-If the list is right as it is, run this in a one-off pod of the auth process's image that has its settings:
+If it was, complete the restore first: the former primary no longer answers, the service has begun a new history under a new signing key, and `BROKER_NATS_SIGNIN_LIST_KEYS` names that key alone.
+Where you set the new key, and also where the list is right as it is, run this in a one-off pod of the auth process's image that has its settings:
 
 ```sh
 envoy-broker clear-signin-doubt <source>
 ```
 
 The source is the value of `BROKER_NATS_SIGNIN_LIST_SOURCE`.
-The command prints the source, the reason, the time of the stop and the last number that was applied.
+The command prints the source, the reason, the time of the stop, the last number that was applied and each number that the service had signed beyond it.
 It exits 1 and changes nothing where the source has no such stop.
-It deletes the source's row in `signin_list_positions`, so a broker reads the whole list again, and the confirmation after that lets sessions in.
+It deletes the source's rows in `signin_list_positions` and `signin_list_seen`, so a broker reads the whole list again, and the confirmation after that lets sessions in.
 Each end that the list has named stays ended, also one that the list has lost.
 If the reply at fault comes again, the list stays closed, and the log says so again.
-Before a broker has applied a first reply there is no row that could hold such a stop, so the command finds none then, and the list stays closed while its replies are at fault.
+Before a broker has applied a first reply, only `signin_list_seen` can hold such a stop, and the command then deletes whatever the service had signed.
+One limit remains until then: a reply that contradicts itself in another way, such as with one entry ID two times, leaves no row.
+The log and the counter tell of it and nobody gets in, but a broker that starts again does not know of it, and lets sessions in once the list is right.
 
 Three series tell how the list is read:
 
 - `broker_nats_signin_list_confirmed_timestamp_seconds` is the time of the request that the service last confirmed.
   Alert where it is a minute old.
 
-- `broker_nats_signin_list_breaks_total` counts the times that the list did not go on, had gone back or contradicted itself.
+- `broker_nats_signin_list_breaks_total` counts the times that the list did not go on, had gone back, contradicted itself or begun another history.
   Alert on each: the log says why, and whether somebody has to look at the service.
 
 - `broker_nats_signin_list_unknown_ends_total` counts ends of a kind that this release does not know.
@@ -984,6 +985,7 @@ Three more tables stand beside them, and nothing uses them yet.
 `login_contacts` is for the addresses at which a copy of the login has asked the broker.
 `old_path` has one row, for the time at which the old mail path ends for every session.
 With [the list of a sign-in service](#the-ends-at-a-sign-in-service), `signin_list_positions` holds how far the login has applied it, and `signin_list_ends` each record that it has ended, for good.
+`signin_list_seen` holds each position that the list has named and that the login has not applied yet.
 `BROKER_NATS_LOGIN_DATABASE_URL` names the Postgres database that all these tables stand in.
 Unset, they stand in the broker's own database, and rows that are there stay.
 

@@ -64,7 +64,7 @@ func TestTheBinaryClearsADoubtInTheSignInListAndNoOtherStop(t *testing.T) {
 	}
 	out := run(0, "example-signin")
 	for _, want := range []string{
-		"source: example-signin\n", "reason: the list has gone back from entry 2 to entry 1\n", "in the history: h1\n", "stopped since: 20", "applied up to: entry 2 of the history h1\n",
+		"source: example-signin\n", "reason: the list has gone back from entry 2 to entry 1\n", "stopped since: 20", "applied up to: entry 2 of the history h1\n",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("the command printed %q, want %q in it", out, want)

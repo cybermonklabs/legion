@@ -1410,14 +1410,13 @@ type Config struct {
 	// both has answered. Without it, the new servers are not asked, what today's answer finishes no cut, and
 	// the start says so.
 	//
-	// BROKER_NATS_SIGNIN_LIST_URL is the https address of a sign-in service, or http on a loopback host, whose
+	// BROKER_NATS_SIGNIN_LIST_URL is the https address of a sign-in service, or http on a loopback address, whose
 	// signed list of ends the broker reads: it cuts the connections of each record on that list and refuses the
 	// record's next sign-in, and no session gets in ten minutes after the service last confirmed the list.
 	// BROKER_NATS_SIGNIN_LIST_SOURCE is the name that the service signs its list with, which stays through a
 	// restore of the service. BROKER_NATS_SIGNIN_LIST_KEYS is each key that may sign it, parted by commas or
 	// spaces, each <key id>=<the unpadded base64url of an Ed25519 public key>. The broker refuses to start with
-	// one or two of the three, without BROKER_NATS_SERVER_NAMES, and, until a release has a client for such a
-	// service, with all three. Unset, it reads no list.
+	// one or two of the three, and without BROKER_NATS_SERVER_NAMES. Unset, it reads no list.
 	//
 	// BROKER_NATS_LOGIN_DATABASE_URL is the Postgres database of the login's own tables
 	// (internal/cipher/logindb): the writer hold, the sessions' mail paths, their lists of projects and

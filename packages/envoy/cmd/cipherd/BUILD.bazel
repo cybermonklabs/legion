@@ -39,7 +39,6 @@ go_library(
         "session_paths_boot.go",
         "signin_list.go",
         "stored_sessions.go",
-        "test_signin_client.go",
         "test_time_unit.go",
     ],
     importpath = "github.com/sjawhar/envoy/cmd/cipherd",
@@ -111,6 +110,7 @@ go_library(
         "//packages/envoy/natscred",
         "//packages/envoy/natsgrant",
         "//packages/envoy/natslayout",
+        "//packages/envoy/signinclient",
         "//packages/envoy/signinends",
         "@com_github_aws_aws_sdk_go_v2//aws",
         "@com_github_aws_aws_sdk_go_v2_feature_rds_auth//:auth",
@@ -192,14 +192,6 @@ go_binary(
         "github.com/sjawhar/envoy/internal/cipher/sessionlist.reserveBuild": "2s",
         "github.com/sjawhar/envoy/internal/cipher/sessionpath.fromPathLastsBuild": "5s",
     },
-)
-
-# keep
-go_binary(
-    name = "cipherd_test_signin_list",
-    testonly = True,
-    embed = [":cipherd_lib"],
-    gotags = ["cipher_test_time_unit"],
 )
 
 # keep
@@ -454,16 +446,6 @@ _CIPHERD_BINARIES = [
         ],
         "command": "cipherd-test-native",
     },
-    {
-        "binaries": [{
-            "flags": [
-                "-tags",
-                "cipher_test_time_unit",
-            ],
-            "path": "$(rlocationpath :cipherd_test_signin_list)",
-        }],
-        "command": "cipherd-test-signin-list",
-    },
     _HUBPROCESS_BINARIES,
 ]
 
@@ -669,7 +651,6 @@ go_test(
         ":cipherd_test_native",  # keep
         ":cipherd_test_native_frozen",  # keep
         ":cipherd_test_native_no_reserve",  # keep
-        ":cipherd_test_signin_list",  # keep
         ":cipherd_test_time_unit",  # keep
         ":cipherd_test_time_unit_in_cluster",  # keep
         ":cipherd_test_uppercase_off",  # keep

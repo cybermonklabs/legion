@@ -3,6 +3,7 @@ package signinlist
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"sync/atomic"
 	"time"
@@ -21,9 +22,12 @@ const (
 	poolSize             = 3
 	connectionsOfTheList = 1
 
+	// maxSource leaves room for a history and an entry of signinends.MaxPlaceID each in an index of PostgreSQL.
+	maxSource = 512
+
 	unknownKindMessage = "broker: the sign-in service has ended records of a kind that this release does not know, so their NATS connections stay, and no session gets in until a release that knows the kind has read the whole list"
 	brokenMessage      = "broker: the sign-in service's list of ends does not go on from where it was applied, so no session gets in until the whole list is read and confirmed"
-	doubtedMessage     = "broker: the sign-in service's list of ends has gone back or contradicts itself, so no session gets in until the service begins a new history, or until somebody has looked at it and runs envoy-broker " + ClearDoubtCommand
+	doubtedMessage     = "broker: the sign-in service's list of ends has gone back, contradicts itself or has begun another history, so no session gets in until somebody has looked at the service and runs envoy-broker " + ClearDoubtCommand
 )
 
 // CountsMessage is what the log says each time the list begins to count.
@@ -67,6 +71,9 @@ type List struct {
 func Open(settings Settings) (*List, error) {
 	if settings.Source == "" {
 		return nil, nil
+	}
+	if len(settings.Source) > maxSource {
+		return nil, fmt.Errorf("signinlist: the name of the source has %d bytes, and the most is %d", len(settings.Source), maxSource)
 	}
 	store := Store{Schema: settings.Database.Schema, Source: settings.Source}
 	pool, err := settings.Database.OpenPool("the list of the sign-in service", poolSize, store.PrepareStanding)
@@ -214,7 +221,7 @@ func newListMetrics(registry *metrics.Registry) *listMetrics {
 		unknown: registry.NewCounter("broker_nats_signin_list_unknown_ends_total",
 			"Ends on the sign-in service's list of a kind that this release does not know, each counted once by each auth process that was running. Their NATS connections stay."),
 		breaks: registry.NewCounter("broker_nats_signin_list_breaks_total",
-			"Times that the sign-in service's list did not go on from where it was applied, had gone back or contradicted itself, each reason in a row counted once. The log says why, and when sessions get in again."),
+			"Times that the sign-in service's list did not go on from where it was applied, had gone back, contradicted itself or begun another history, each reason in a row counted once. The log says why, and when sessions get in again."),
 	}
 	m.unknown.Declare()
 	m.breaks.Declare()

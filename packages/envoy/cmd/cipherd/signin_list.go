@@ -2,7 +2,8 @@ package main
 
 import (
 	"context"
-	"errors"
+	"fmt"
+	"net/http"
 	"sync"
 	"time"
 
@@ -10,19 +11,24 @@ import (
 	"github.com/sjawhar/envoy/internal/cipher/config"
 	"github.com/sjawhar/envoy/internal/cipher/natscallout"
 	"github.com/sjawhar/envoy/internal/cipher/signinlist"
+	"github.com/sjawhar/envoy/signinclient"
 	"github.com/sjawhar/envoy/signinends"
 )
 
-var errNoSignInClient = errors.New(config.NATSSignInListURLVariable + " is set, and this release has no client that reads a sign-in service's list of ends: unset it until a release has one")
-
-// newSignInClient is replaced in the build for the tests (test_signin_client.go).
-var newSignInClient = func(config.SignInList, []signinends.Kind) (signinends.Client, error) { return nil, errNoSignInClient }
+// signInAnswerLimit is well over the second or so that the service waits for an end.
+const signInAnswerLimit = 10 * time.Second
 
 func openSignInClient(list config.SignInList) (signinends.Client, error) {
 	if !list.On() {
 		return nil, nil
 	}
-	return newSignInClient(list, signinlist.Kinds())
+	client, err := signinclient.New(signinclient.Config{
+		URL: list.URL, Source: list.Source, Keys: list.Keys, Kinds: signinlist.Kinds(), HTTP: &http.Client{Timeout: signInAnswerLimit},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("%s, %s and %s: %w", config.NATSSignInListURLVariable, config.NATSSignInListSourceVariable, config.NATSSignInListKeysVariable, err)
+	}
+	return signinends.Authority{Client: client}, nil
 }
 
 // lookWaits has a caller wait for a look that begins after it asks, and wakes the looks for it.

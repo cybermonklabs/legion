@@ -83,6 +83,7 @@ func stored(t *testing.T, s signinlist.Store) string {
 	t.Helper()
 	return value[string](t, s, `select jsonb_build_array(
 		(select jsonb_agg(p order by source) from signin_list_positions p),
+		(select jsonb_agg(p order by source, history, number) from signin_list_seen p),
 		(select jsonb_agg(e order by kind, record) from signin_list_ends e),
 		(select jsonb_agg(c order by number) from nats_cuts c))::text`)
 }
@@ -197,7 +198,7 @@ func TestTwoCopiesThatReadTheWholeListFirstWriteNothingTwice(t *testing.T) {
 
 func TestACopyWithAnOldPositionStoresNothing(t *testing.T) {
 	t.Parallel()
-	for _, step := range []signinends.Step{signinends.Current, signinends.Broken, signinends.Doubted, signinends.Whole, signinends.CaughtUp, signinends.Unknown} {
+	for _, step := range []signinends.Step{signinends.Seen, signinends.Current, signinends.Broken, signinends.Doubted, signinends.Whole, signinends.CaughtUp, signinends.Unknown} {
 		for name, from := range map[string]signinends.Position{
 			"none": {}, "an older number": {History: "h1", Number: 1, EntryID: "h1-1"},
 			"another entry": {History: "h1", Number: 2, EntryID: "other"}, "another history": {History: "h0", Number: 2, EntryID: "h1-2"},
@@ -218,8 +219,10 @@ func TestACopyWithAnOldPositionStoresNothing(t *testing.T) {
 				switch step {
 				case signinends.Current, signinends.CaughtUp:
 					reply.Position, reply.Signed = signinends.Position{History: "h1", Number: 3, EntryID: "h1-3"}, []byte("signed")
+				case signinends.Seen:
+					reply.Ends, reply.Position = nil, signinends.Position{History: "h1", Number: 3, EntryID: "h1-3"}
 				case signinends.Broken, signinends.Doubted:
-					reply.Ends, reply.History, reply.Why = nil, "h1", "a fault"
+					reply.Ends, reply.Why = nil, "a fault"
 				}
 				require.ErrorIs(t, s.Apply(t.Context(), reply), signinlist.ErrSuperseded)
 				require.Equal(t, before, stored(t, s))
@@ -239,7 +242,8 @@ func TestAnOlderRequestMovesNothing(t *testing.T) {
 	for _, reply := range []signinends.Reply{
 		{Step: signinends.Current, Position: older.Position, Signed: []byte("older")},
 		{Step: signinends.Broken, Why: "an alarm of an older request"},
-		{Step: signinends.Doubted, History: "h1", Why: "an alarm of an older request"},
+		{Step: signinends.Doubted, Why: "an alarm of an older request"},
+		{Step: signinends.Seen, Position: signinends.Position{History: "h1", Number: 9, EntryID: "h1-9"}},
 	} {
 		reply.Start = older
 		require.ErrorIs(t, s.Apply(t.Context(), reply), signinlist.ErrSuperseded)
@@ -256,6 +260,9 @@ func TestAnEndIsForGoodAndCutOnce(t *testing.T) {
 	service.End("token", "token-1")
 	require.NoError(t, read(t, s, service))
 	service.Restore("h2")
+	require.ErrorIs(t, read(t, s, service), signinends.ErrBroken)
+	_, err := s.ClearDoubt(t.Context())
+	require.NoError(t, err)
 	following(t, s, service)
 	require.Equal(t, first, value[string](t, s, `select to_jsonb(e)::text from signin_list_ends e`))
 	require.Equal(t, []string{"token token-1 signin_list"}, cuts(t, s))
@@ -402,11 +409,11 @@ func stop(t *testing.T, s signinlist.Store) string {
 	return value[string](t, s, `select stopped_at || ' ' || stopped_why from signin_list_positions`)
 }
 
-func TestADoubtOutlivesEachGoodReplyUntilANewHistory(t *testing.T) {
+func TestADoubtOutlivesEachGoodReplyAndANewHistory(t *testing.T) {
 	t.Parallel()
 	s, service := inDoubt(t)
 	doubt := stop(t, s)
-	require.Contains(t, doubt, `in doubt, in the history "h1": the list has gone back from entry 3 to entry 1`)
+	require.Contains(t, doubt, "in doubt: the list has gone back from entry 3 to entry 1")
 	for _, token := range []string{"token-4", "token-5", "token-6"} {
 		service.End("token", token)
 		require.ErrorIs(t, read(t, s, service), signinends.ErrBroken, "a list that is whole and consistent again")
@@ -415,13 +422,13 @@ func TestADoubtOutlivesEachGoodReplyUntilANewHistory(t *testing.T) {
 	require.Error(t, read(t, s, service))
 	start, confirmed, err := s.Start(t.Context())
 	require.NoError(t, err)
-	require.Equal(t, []any{"h1", true, time.Time{}}, []any{start.Doubted, start.Broken, confirmed})
+	require.Equal(t, []any{true, true, time.Time{}}, []any{start.Doubted, start.Broken, confirmed})
 	require.NoError(t, s.Apply(t.Context(), signinends.Reply{Step: signinends.Broken, Start: start, Why: "a gap"}))
 	require.Equal(t, doubt, stop(t, s), "the stop after a gap and an unknown kind")
 	require.Equal(t, signinlist.Standing{Ended: true}, standing(t, s, signinlist.Record{Kind: "token", ID: "token-6"}), "an end that came during the doubt")
 
 	unaware := start
-	unaware.Doubted = ""
+	unaware.Doubted = false
 	require.ErrorIs(t, s.Apply(t.Context(), signinends.Reply{
 		Step: signinends.CaughtUp, Start: unaware, Position: start.Position, Signed: []byte("signed"),
 	}), signinlist.ErrSuperseded, "the whole list as another copy read it before the doubt")
@@ -429,10 +436,83 @@ func TestADoubtOutlivesEachGoodReplyUntilANewHistory(t *testing.T) {
 
 	service.Learn("person")
 	service.Restore("h2")
-	require.NoError(t, read(t, s, service))
-	require.LessOrEqual(t, standing(t, s).Left, time.Duration(0))
-	require.NoError(t, read(t, s, service))
-	require.Positive(t, standing(t, s).Left)
+	for range 2 {
+		require.ErrorIs(t, read(t, s, service), signinends.ErrBroken, "a new history")
+		require.Equal(t, doubt, stop(t, s))
+	}
+	_, err = s.ClearDoubt(t.Context())
+	require.NoError(t, err)
+	following(t, s, service)
+	require.Equal(t, service.Position().History, value[string](t, s, `select history from signin_list_positions`))
+}
+
+func TestASignedPositionIsStoredUntilTheListHasPassedIt(t *testing.T) {
+	t.Parallel()
+	s, service := storeAt(t, storetest.URL(t)), signinendstest.New("h1")
+	following(t, s, service)
+	start, _, err := s.Start(t.Context())
+	require.NoError(t, err)
+	require.Empty(t, start.Seen)
+	before := value[string](t, s, `select to_jsonb(p)::text from signin_list_positions p`)
+	seen := func(number int64, entry string) signinends.Reply {
+		return signinends.Reply{Step: signinends.Seen, Start: start, Position: signinends.Position{History: "h1", Number: number, EntryID: entry}}
+	}
+	for _, reply := range []signinends.Reply{seen(2, "h1-2"), seen(4, "h1-4"), seen(2, "h1-2")} {
+		require.NoError(t, s.Apply(t.Context(), reply))
+	}
+	require.Equal(t, before, value[string](t, s, `select to_jsonb(p)::text from signin_list_positions p`), "the applied position and its time")
+	restarted, _, err := storeAt(t, s.Pool.Config().ConnString()).Start(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, []signinends.Position{seen(2, "h1-2").Position, seen(4, "h1-4").Position}, restarted.Seen)
+
+	current := signinends.Reply{
+		Step: signinends.Current, Start: restarted, Position: signinends.Position{History: "h1", Number: 3, EntryID: "h1-3"}, Signed: []byte("signed"), Ends: ends(1, 2, 3),
+	}
+	require.ErrorIs(t, s.Apply(t.Context(), current), signinlist.ErrSuperseded, "a read that began before the position was stored")
+	require.Empty(t, cuts(t, s))
+	current.Seen = restarted.Seen
+	require.NoError(t, s.Apply(t.Context(), current))
+	after, _, err := s.Start(t.Context())
+	require.NoError(t, err)
+	require.Equal(t, []signinends.Position{seen(4, "h1-4").Position}, after.Seen)
+}
+
+func TestTwoEntriesOfOneNumberAreAStopUntilTheCommand(t *testing.T) {
+	t.Parallel()
+	for name, applied := range map[string]bool{"with an applied position": true, "before the first one": false} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, service := storeAt(t, storetest.URL(t)), signinendstest.New("h1")
+			if applied {
+				following(t, s, service)
+			}
+			start, _, err := s.Start(t.Context())
+			require.NoError(t, err)
+			for _, entry := range []string{"A", "B", "A"} {
+				require.NoError(t, s.Apply(t.Context(), signinends.Reply{
+					Step: signinends.Seen, Start: start, Position: signinends.Position{History: "h1", Number: 2, EntryID: entry},
+				}))
+			}
+			stopped, _, err := s.Start(t.Context())
+			require.NoError(t, err)
+			require.Equal(t, []any{true, true, 2}, []any{stopped.Doubted, stopped.Broken, len(stopped.Seen)})
+			require.LessOrEqual(t, standing(t, s).Left, time.Duration(0), "before anybody stores a doubt")
+			for _, step := range []signinends.Step{signinends.Current, signinends.CaughtUp} {
+				if step == signinends.Current && !applied {
+					continue
+				}
+				require.ErrorIs(t, s.Apply(t.Context(), signinends.Reply{
+					Step: step, Start: start, Position: signinends.Position{History: "h1", Number: 1, EntryID: "h1-1"}, Signed: []byte("signed"), Ends: ends(1),
+				}), signinlist.ErrSuperseded, "a reply that another copy asked for before")
+			}
+			require.ErrorIs(t, read(t, s, service), signinends.ErrBroken)
+			doubt, err := s.ClearDoubt(t.Context())
+			require.NoError(t, err)
+			require.Len(t, doubt.Seen, 2)
+			require.Equal(t, start.Position, doubt.At)
+			following(t, s, service)
+		})
+	}
 }
 
 func TestOnlyADoubtIsClearedAndItTakesThePositionWithIt(t *testing.T) {
@@ -455,6 +535,21 @@ func TestOnlyADoubtIsClearedAndItTakesThePositionWithIt(t *testing.T) {
 		require.NoError(t, s.Apply(t.Context(), signinends.Reply{Step: signinends.Broken, Start: start, Why: "a gap"}))
 		refused(t, s)
 	})
+	t.Run("positions that were signed before one was applied", func(t *testing.T) {
+		t.Parallel()
+		s, service := storeAt(t, storetest.URL(t)), signinendstest.New("h1")
+		service.End(signinendstest.UnknownKind, "room-1")
+		require.Error(t, read(t, s, service))
+		signed := service.Position()
+		service.Rewind(0)
+		require.ErrorIs(t, read(t, s, service), signinends.ErrBroken, "a list that has lost an entry that nobody had applied")
+		refused(t, signinlist.Store{Pool: s.Pool, Schema: s.Schema, Source: "another-source"})
+		doubt, err := s.ClearDoubt(t.Context())
+		require.NoError(t, err)
+		require.Equal(t, signinlist.Doubt{Seen: []signinends.Position{signed}, Why: "the service has signed what was not applied"}, doubt)
+		refused(t, s)
+		following(t, s, service)
+	})
 	t.Run("a doubt", func(t *testing.T) {
 		t.Parallel()
 		s, service := inDoubt(t)
@@ -464,8 +559,10 @@ func TestOnlyADoubtIsClearedAndItTakesThePositionWithIt(t *testing.T) {
 		require.NoError(t, err)
 		require.True(t, since.Equal(doubt.Since))
 		doubt.Since = time.Time{}
+		require.Empty(t, doubt.Seen)
+		doubt.Seen = nil
 		require.Equal(t, signinlist.Doubt{
-			At: signinends.Position{History: "h1", Number: 3, EntryID: "h1-3"}, History: "h1", Why: "the list has gone back from entry 3 to entry 1",
+			At: signinends.Position{History: "h1", Number: 3, EntryID: "h1-3"}, Why: "the list has gone back from entry 3 to entry 1",
 		}, doubt)
 		refused(t, s)
 		require.Equal(t, signinlist.Standing{Ended: true}, standing(t, s, signinlist.Record{Kind: "token", ID: "token-3"}), "an end that the list has lost, with no position")
@@ -650,6 +747,8 @@ func TestEachStatementFindsItsRowsByTheirKeysAfterTheTablesFilled(t *testing.T) 
 				t.Helper()
 				exec(t, s, `insert into signin_list_positions (source, history, number, entry, state, sent_at)
 					select $1::text || i, 'h', 1, 'e', 'signed', now() from generate_series(1, $2::int) i`, prefix, count)
+				exec(t, s, `insert into signin_list_seen (source, history, number, entry)
+					select $1::text || i, 'h', i, 'e' from generate_series(1, $2::int) i`, prefix, count)
 				exec(t, s, `insert into signin_list_ends (kind, record, source, history, number, entry, ended_at)
 					select kind, $1::text || i, 'example', 'h', i, 'e' || i, now() from generate_series(1, $2::int) i, unnest('{token,credential}'::text[]) kind`, prefix, count)
 				exec(t, s, `insert into nats_cuts (kind, record, cause, finished_at)
@@ -677,11 +776,11 @@ func TestEachStatementFindsItsRowsByTheirKeysAfterTheTablesFilled(t *testing.T) 
 				return value[int](t, s, `select (select sum(seq_tup_read) from pg_stat_user_tables where schemaname = $1 and relname similar to 'signin_list_%|nats_cuts')
 					+ (select sum(idx_tup_read) from pg_stat_user_indexes where schemaname = $1 and relname similar to 'signin_list_%|nats_cuts')`, s.Schema)
 			}
-			for _, table := range []string{"signin_list_positions", "signin_list_ends", "nats_cuts"} {
+			for _, table := range []string{"signin_list_positions", "signin_list_seen", "signin_list_ends", "nats_cuts"} {
 				exec(t, s, `alter table `+table+` set (autovacuum_enabled = false)`)
 			}
 			fill("few-", few)
-			exec(t, s, `analyze signin_list_positions, signin_list_ends, nats_cuts`)
+			exec(t, s, `analyze signin_list_positions, signin_list_seen, signin_list_ends, nats_cuts`)
 			following(t, login, service)
 			for _, turn := range turns {
 				turn()
@@ -690,7 +789,7 @@ func TestEachStatementFindsItsRowsByTheirKeysAfterTheTablesFilled(t *testing.T) 
 			for what, turn := range turns {
 				before := tuples()
 				turn()
-				require.Less(t, tuples()-before, 100, "the rows that %s reads of 20000 positions, 40000 ends and 40000 finished rows", what)
+				require.Less(t, tuples()-before, 100, "the rows that %s reads of 40000 positions, 40000 ends and 40000 finished rows", what)
 			}
 		})
 	}

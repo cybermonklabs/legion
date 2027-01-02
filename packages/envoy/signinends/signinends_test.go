@@ -12,6 +12,7 @@ import (
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/sjawhar/envoy/signinclient"
 	"github.com/sjawhar/envoy/signinends"
 	"github.com/sjawhar/envoy/signinends/signinendstest"
 )
@@ -21,6 +22,7 @@ var asked = time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)
 type consumer struct {
 	stored  signinends.Start
 	replies []signinends.Reply
+	order   []string
 	refuses map[signinends.Step]error
 }
 
@@ -28,23 +30,35 @@ func (c *consumer) apply(_ context.Context, reply signinends.Reply) error {
 	if err := c.refuses[reply.Step]; err != nil {
 		return err
 	}
+	c.order = append(c.order, step(reply))
+	if reply.Step == signinends.Seen {
+		c.stored.Seen = append(c.stored.Seen, reply.Position)
+		return nil
+	}
 	c.replies = append(c.replies, reply)
 	switch reply.Step {
 	case signinends.Current, signinends.CaughtUp:
+		for _, seen := range c.stored.Seen {
+			if !slices.Contains(reply.Seen, seen) || seen.Number > reply.Position.Number {
+				return fmt.Errorf("the position %v goes unseen", seen)
+			}
+		}
 		c.stored = signinends.Start{Position: reply.Position, Asked: c.stored.Asked}
 	case signinends.Broken, signinends.Unknown:
 		c.stored.Broken = true
 	case signinends.Doubted:
-		c.stored.Broken, c.stored.Doubted = true, reply.History
+		c.stored.Broken, c.stored.Doubted = true, true
 	}
 	return nil
 }
 
+// read answers each step but Seen, which stands in order.
 func (c *consumer) read(t *testing.T, client signinends.Client) ([]string, error) {
 	t.Helper()
+	c.stored.Seen = slices.Clone(c.stored.Seen)
 	c.stored.Asked = c.stored.Asked.Add(time.Second)
 	start := c.stored
-	c.replies = nil
+	c.replies, c.order = nil, nil
 	_, err := signinends.Reader{Client: client}.Read(t.Context(), start, c.apply)
 	var steps []string
 	for _, reply := range c.replies {
@@ -117,8 +131,8 @@ type endsAfterTheLastPage struct {
 	*signinendstest.Service
 }
 
-func (s endsAfterTheLastPage) Snapshot(ctx context.Context, from signinends.Cursor) (signinends.Page, error) {
-	page, err := s.Service.Snapshot(ctx, from)
+func (s endsAfterTheLastPage) Snapshot(ctx context.Context, from signinends.Cursor, highest signinends.Position) (signinends.Page, error) {
+	page, err := s.Service.Snapshot(ctx, from, highest)
 	if page.Last {
 		s.End("token", "a late one")
 	}
@@ -163,11 +177,7 @@ func TestAListThatDoesNotGoOnIsStoppedBeforeItIsReadWhole(t *testing.T) {
 		"a-position-too-old": {func(s *signinendstest.Service) {
 			s.End("token", "token-4")
 			s.Forget(4)
-		}, "too_old", []string{"broken [] at 0", "whole [1 2 3 4] at 0", "caught_up [] at 4"}},
-		"a-new-history": {func(s *signinendstest.Service) { s.Restore("h2") },
-			"another_history", []string{"broken [] at 0", "whole [1 2 3] at 0", "caught_up [] at 3"}},
-		"a-new-and-shorter-history": {func(s *signinendstest.Service) { s.Restore("h2"); s.Rewind(1) },
-			"another_history", []string{"broken [] at 0", "whole [1] at 0", "caught_up [] at 1"}},
+		}, "(gap)", []string{"broken [] at 0", "whole [1 2 3 4] at 0", "caught_up [] at 4"}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
@@ -210,57 +220,183 @@ func TestAStoppedListIsReadWholeAlsoWhereItGoesOnAgain(t *testing.T) {
 	require.Equal(t, []string{"changes h1 3", "page 0", "page 2", "changes h1 4"}, since(service, before))
 }
 
-func TestAListThatLostItsLastEntriesStaysStoppedUntilANewHistory(t *testing.T) {
+// forget is what somebody has the caller do who has looked at the service.
+func (c *consumer) forget() { c.stored = signinends.Start{Asked: c.stored.Asked} }
+
+func TestADoubtEndsOnlyWhereTheCallerForgetsItsPosition(t *testing.T) {
 	t.Parallel()
-	service := listOf(3)
-	c := follower(t, service)
-	applied := c.stored.Position
-	service.Rewind(1)
-	steps, err := c.read(t, service)
-	require.ErrorIs(t, err, signinends.ErrBroken)
-	require.Equal(t, []string{"doubted [] at 0", "whole [1] at 0"}, steps)
-	require.Equal(t, "the list has gone back from entry 3 to entry 1", c.replies[0].Why)
-	require.Equal(t, "h1", c.replies[0].History)
-	require.Equal(t, applied, c.stored.Position)
-
-	for _, want := range []string{"whole [1 2] at 0", "whole [1 2 3] at 0", "whole [1 2 3 4] at 0"} {
-		service.End("token", "another one")
-		steps, err = c.read(t, service)
-		require.ErrorIs(t, err, signinends.ErrBroken, "good replies of a history in doubt")
-		require.Equal(t, []string{want}, steps)
+	for name, row := range map[string]struct {
+		does func(*signinendstest.Service)
+		why  string
+		then []string
+	}{
+		"fewer entries": {
+			func(s *signinendstest.Service) { s.Rewind(1) }, "the list has gone back from entry 3 to entry 1",
+			[]string{"", "", "whole [1 2 3 4] at 0"},
+		},
+		"a new history": {
+			func(s *signinendstest.Service) { s.Restore("h2") }, "the service has begun another history", []string{"", "", ""},
+		},
+		"a new and shorter history": {
+			func(s *signinendstest.Service) { s.Restore("h2"); s.Rewind(1) }, "the service has begun another history", []string{"", "", ""},
+		},
+		"another entry at the applied place": {
+			func(s *signinendstest.Service) { s.Rewind(2); s.End("token", "another one") }, "entry 3 has another ID than before",
+			[]string{"whole [1 2 3 4] at 0", "whole [1 2 3 4 5] at 0", "whole [1 2 3 4 5 6] at 0"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			service := listOf(3)
+			c := follower(t, service)
+			applied := c.stored.Position
+			row.does(service)
+			steps, err := c.read(t, service)
+			require.ErrorIs(t, err, signinends.ErrBroken)
+			require.Equal(t, []string{"doubted [] at 0"}, steps)
+			require.Equal(t, row.why, c.replies[0].Why)
+			for _, want := range row.then {
+				service.End("token", "another one")
+				steps, err = c.read(t, service)
+				require.ErrorIs(t, err, signinends.ErrBroken, "good replies after a doubt")
+				require.Equal(t, want, strings.Join(steps, ", "))
+				require.Equal(t, applied, c.stored.Position)
+			}
+			c.forget()
+			_, err = c.read(t, service)
+			require.NoError(t, err)
+			steps, err = c.read(t, service)
+			require.NoError(t, err)
+			require.Equal(t, []string{fmt.Sprintf("current [] at %d", service.Position().Number)}, steps)
+		})
 	}
-
-	service.Restore("h2")
-	steps, err = c.read(t, service)
-	require.NoError(t, err)
-	require.Equal(t, []string{"whole [1 2 3 4] at 0", "caught_up [] at 4"}, steps)
-	require.Empty(t, c.stored.Doubted)
 }
 
-func TestADoubtInANewHistoryEndsWithNeitherOfTheTwo(t *testing.T) {
+func TestAPositionThatIsNotAppliedAtOnceIsHandedOverFirst(t *testing.T) {
 	t.Parallel()
-	c := &consumer{stored: signinends.Start{Position: at(2), Asked: asked}}
-	other := func(number int64) signinends.Position {
-		return signinends.Position{History: "h2", Number: number, EntryID: fmt.Sprintf("e%d", number)}
-	}
-	steps, err := c.read(t, &scripted{restart: &signinends.RestartError{Reason: "another_history", Latest: other(3)}, pages: []signinends.Page{
-		{Position: other(3), Entries: again("e1", 2, entries(1)), Next: signinends.Cursor{At: other(3), After: 2}},
-	}})
-	require.ErrorIs(t, err, signinends.ErrBroken)
-	require.Equal(t, []string{"broken [] at 0", "doubted [] at 0"}, steps)
-	require.Equal(t, "h2", c.stored.Doubted)
-	for _, history := range []string{"h2", "h1"} {
-		service := listOf(3)
-		service.Restore(history)
-		steps, err := c.read(t, service)
-		require.ErrorIs(t, err, signinends.ErrBroken)
-		require.Equal(t, []string{"whole [1 2 3] at 0"}, steps, history)
-	}
 	service := listOf(3)
-	service.Restore("h3")
-	steps, err = c.read(t, service)
-	require.NoError(t, err)
-	require.Equal(t, []string{"whole [1 2 3] at 0", "caught_up [] at 3"}, steps)
+	c := &consumer{stored: signinends.Start{Asked: asked}}
+	requireOrder := func(when string, want ...string) {
+		t.Helper()
+		_, _ = c.read(t, service)
+		require.Equal(t, want, c.order, when)
+	}
+	requireOrder("at the first page", "seen [] at 3", "whole [1 2 3] at 0", "caught_up [] at 3")
+	require.Empty(t, c.stored.Seen)
+	service.End("token", "token-4")
+	requireOrder("where nothing is wrong", "current [4] at 4")
+	service.End("token", "token-5")
+	service.Forget(5)
+	requireOrder("at a gap", "seen [] at 5", "broken [] at 0", "whole [1 2 3 4 5] at 0", "caught_up [] at 5")
+	service.End(signinendstest.UnknownKind, "room-6")
+	requireOrder("at a kind that is not known", "seen [] at 6", "unknown [] at 0")
+	require.Equal(t, []signinends.Position{service.Position()}, c.stored.Seen)
+	requireOrder("where it is stored", "unknown [] at 0")
+
+	c.forget()
+	requireOrder("at such a kind on a page", "seen [] at 6", "unknown [1 2 3 4 5] at 0")
+}
+
+func TestAListThatIsBehindAPositionThatItHadSignedIsInDoubt(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		does func(*signinendstest.Service)
+		why  string
+		want []string
+	}{
+		"fewer entries":    {func(s *signinendstest.Service) { s.Rewind(5) }, "the list has gone back from entry 9 to entry 5", []string{"doubted [] at 0"}},
+		"another last one": {func(s *signinendstest.Service) { s.Rewind(8); s.End("token", "another one") }, "entry 9 has another ID than before", []string{"doubted [] at 0"}},
+		"another one in between": {func(s *signinendstest.Service) {
+			s.Rewind(8)
+			s.End("token", "another one")
+			s.End("token", "token-10")
+		},
+			"entry 9 has another ID than before", []string{"whole [3 4 5 6 7 8 9 10] at 0", "doubted [] at 0", "whole [1 2 3 4 5 6 7 8 9 10] at 0"}},
+		"another one before a kind that is not known": {func(s *signinendstest.Service) {
+			s.Rewind(8)
+			s.End("token", "another one")
+			s.End(signinendstest.UnknownKind, "room-10")
+		}, "entry 9 has another ID than before", []string{"unknown [3 4 5 6 7 8 9] at 0", "doubted [] at 0"}},
+		"more entries": {func(s *signinendstest.Service) { s.End("token", "token-10") }, "", []string{"whole [1 2 3 4 5 6 7 8 9 10] at 0", "caught_up [] at 10"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			service := listOf(2)
+			c := follower(t, service)
+			for number := 3; number <= 9; number++ {
+				service.End("token", fmt.Sprintf("token-%d", number))
+			}
+			service.Forget(9)
+			c.refuses = map[signinends.Step]error{signinends.Whole: errors.New("the program ends")}
+			_, err := c.read(t, service)
+			require.Error(t, err)
+			require.Equal(t, []string{"seen [] at 9", "broken [] at 0"}, c.order)
+
+			c.refuses = nil
+			service.Forget(0)
+			row.does(service)
+			steps, err := c.read(t, service)
+			require.Equal(t, row.want, steps)
+			if row.why == "" {
+				require.NoError(t, err)
+				require.Empty(t, c.stored.Seen)
+				return
+			}
+			require.ErrorIs(t, err, signinends.ErrBroken)
+			require.Contains(t, err.Error(), row.why)
+			require.Equal(t, int64(2), c.stored.Position.Number)
+		})
+	}
+}
+
+// stopped is a program that ends after the first page.
+type stopped struct {
+	*signinendstest.Service
+}
+
+func (s stopped) Snapshot(ctx context.Context, from signinends.Cursor, highest signinends.Position) (signinends.Page, error) {
+	if from != (signinends.Cursor{}) {
+		return signinends.Page{}, errors.New("the program ends")
+	}
+	return s.Service.Snapshot(ctx, from, highest)
+}
+
+func TestAnEntryThatTheServiceReplacedIsFoundAfterARestartBetweenThePages(t *testing.T) {
+	t.Parallel()
+	for name, row := range map[string]struct {
+		replaced bool
+		want     []string
+	}{
+		"another entry": {true, []string{"whole [1 2 3 4 5 6 7 8 9 10 11 12] at 0", "doubted [] at 0"}},
+		"the same":      {false, []string{"whole [1 2 3 4 5 6 7 8 9 10 11 12] at 0", "caught_up [] at 12"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			service := listOf(9)
+			nine := service.Position()
+			c := &consumer{stored: signinends.Start{Asked: asked}}
+			_, err := c.read(t, stopped{service})
+			require.Error(t, err)
+			taken := service.Rewind(5)
+			if !row.replaced {
+				service.Return(taken)
+			}
+			for service.Position().Number < 12 {
+				service.End("token", "a later one")
+			}
+			_, err = c.read(t, stopped{service})
+			require.Error(t, err)
+			require.Equal(t, []signinends.Position{nine, service.Position()}, c.stored.Seen)
+			steps, err := c.read(t, service)
+			require.Equal(t, row.want, steps)
+			require.Equal(t, row.replaced, errors.Is(err, signinends.ErrBroken))
+			if row.replaced {
+				require.Equal(t, []string{"seen [] at 9", row.want[0], row.want[1]}, c.order, "the other entry is stored too, before the ends")
+				require.Equal(t, service.Position().History, c.stored.Seen[2].History)
+				require.NotEqual(t, nine, c.stored.Seen[2])
+			}
+		})
+	}
 }
 
 type anotherEntry struct {
@@ -268,12 +404,12 @@ type anotherEntry struct {
 	at int64
 }
 
-func (s anotherEntry) Changes(context.Context, signinends.Position) (signinends.Changes, error) {
-	return signinends.Changes{}, &signinends.RestartError{Reason: "unknown_entry"}
+func (s anotherEntry) Changes(context.Context, signinends.Position, signinends.Position) (signinends.Changes, error) {
+	return signinends.Changes{}, &signinends.RestartError{Reason: signinclient.ReasonGap, Latest: s.Position()}
 }
 
-func (s anotherEntry) Snapshot(ctx context.Context, from signinends.Cursor) (signinends.Page, error) {
-	page, err := s.Service.Snapshot(ctx, from)
+func (s anotherEntry) Snapshot(ctx context.Context, from signinends.Cursor, highest signinends.Position) (signinends.Page, error) {
+	page, err := s.Service.Snapshot(ctx, from, highest)
 	for i := range page.Entries {
 		if page.Entries[i].Number == s.at {
 			page.Entries[i].ID = "another entry"
@@ -373,7 +509,7 @@ type scripted struct {
 	unknown   *signinends.UnsupportedKindError
 }
 
-func (s *scripted) Snapshot(context.Context, signinends.Cursor) (signinends.Page, error) {
+func (s *scripted) Snapshot(context.Context, signinends.Cursor, signinends.Position) (signinends.Page, error) {
 	if s.malformed == "a page" {
 		return signinends.Page{}, fmt.Errorf("read a page: %w", signinends.ErrMalformed)
 	}
@@ -382,7 +518,7 @@ func (s *scripted) Snapshot(context.Context, signinends.Cursor) (signinends.Page
 	return page, nil
 }
 
-func (s *scripted) Changes(context.Context, signinends.Position) (signinends.Changes, error) {
+func (s *scripted) Changes(context.Context, signinends.Position, signinends.Position) (signinends.Changes, error) {
 	if s.malformed == "the changes" {
 		return signinends.Changes{}, fmt.Errorf("read the changes: %w", signinends.ErrMalformed)
 	}
@@ -498,7 +634,7 @@ func TestAMalformedReplyPutsTheListInDoubt(t *testing.T) {
 			})
 			require.ErrorIs(t, err, signinends.ErrBroken)
 			require.Equal(t, want, steps)
-			require.Contains(t, c.replies[slices.Index(want, "doubted [] at 0")].Why, "is malformed")
+			require.Contains(t, c.replies[slices.Index(want, "doubted [] at 0")].Why, "breaks the format")
 		})
 	}
 }
@@ -537,19 +673,23 @@ func TestChangesThatDoNotFollowOneByOneStopTheList(t *testing.T) {
 func TestAPositionThatTheServiceRefusesIsAGapOrADoubt(t *testing.T) {
 	t.Parallel()
 	for name, row := range map[string]struct {
+		reason signinclient.Reason
 		latest signinends.Position
 		want   signinends.Step
 	}{
-		"forgotten":                 {at(9), signinends.Broken},
-		"another history":           {signinends.Position{History: "h2", Number: 1, EntryID: "e1"}, signinends.Broken},
-		"no word of the latest":     {signinends.Position{}, signinends.Broken},
-		"a lower number":            {at(1), signinends.Doubted},
-		"another ID at that number": {signinends.Position{History: "h1", Number: 2, EntryID: "other"}, signinends.Doubted},
+		"forgotten":                 {signinclient.ReasonGap, at(9), signinends.Broken},
+		"another history":           {signinclient.ReasonHistory, signinends.Position{History: "h2", Number: 1, EntryID: "e1"}, signinends.Doubted},
+		"no word of the latest":     {signinclient.ReasonGap, signinends.Position{}, signinends.Doubted},
+		"a lower number":            {signinclient.ReasonConflict, at(1), signinends.Doubted},
+		"a gap at a lower number":   {signinclient.ReasonGap, at(1), signinends.Doubted},
+		"another ID at that number": {signinclient.ReasonConflict, signinends.Position{History: "h1", Number: 2, EntryID: "other"}, signinends.Doubted},
+		"another ID before the end": {signinclient.ReasonConflict, at(9), signinends.Doubted},
+		"a reason of no text":       {"refused\x00\xff", at(9), signinends.Doubted},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			c := &consumer{stored: signinends.Start{Position: at(2), Asked: asked}}
-			_, err := c.read(t, &scripted{restart: &signinends.RestartError{Reason: "refused\x00\xff", Latest: row.latest}, malformed: "a page"})
+			_, err := c.read(t, &scripted{restart: &signinends.RestartError{Reason: row.reason, Latest: row.latest}, malformed: "a page"})
 			require.ErrorIs(t, err, signinends.ErrBroken)
 			require.Equal(t, row.want, c.replies[0].Step)
 			require.NotContains(t, c.replies[0].Why, "\x00")
@@ -575,6 +715,8 @@ func TestAnEntryThatNobodyCanStorePutsTheListInDoubtAndKeepsTheOtherEnds(t *test
 		"no record":                     {record(""), false, "the record of entry 4 has an ID that is empty or no text"},
 		"a zero byte in the record":     {record("token\x004"), false, "the record of entry 4 has an ID that is empty or no text"},
 		"damaged text in the record":    {record("token\xff4"), false, "the record of entry 4 has an ID that is empty or no text"},
+		"an entry ID of 1024 bytes":     {func(entry *signinends.Entry) { entry.ID = strings.Repeat("e", signinends.MaxPlaceID) }, true, ""},
+		"an entry ID of 1025 bytes":     {func(entry *signinends.Entry) { entry.ID = strings.Repeat("e", signinends.MaxPlaceID+1) }, false, "entry 4 has an ID of 1025 bytes, and the most is 1024"},
 		"no entry ID":                   {func(entry *signinends.Entry) { entry.ID = "" }, false, "entry 4 has an ID that is empty or no text"},
 		"a zero byte in the entry's ID": {func(entry *signinends.Entry) { entry.ID = "e\x004" }, false, "entry 4 has an ID that is empty or no text"},
 	} {
@@ -595,7 +737,7 @@ func TestAnEntryThatNobodyCanStorePutsTheListInDoubtAndKeepsTheOtherEnds(t *test
 				},
 				"the changes after a doubt": {
 					&scripted{changes: signinends.Changes{Position: at(5), Entries: after}, pages: []signinends.Page{whole}},
-					signinends.Start{Position: at(2), Broken: true, Doubted: "h1"}, "whole [1 2 3 4 5] at 0", []string{"whole [3 5] at 0", "whole [1 2 3 5] at 0"},
+					signinends.Start{Position: at(2), Broken: true, Doubted: true}, "whole [1 2 3 4 5] at 0", []string{"whole [3 5] at 0", "whole [1 2 3 5] at 0"},
 				},
 				"a page": {
 					&scripted{changes: signinends.Changes{Position: at(5)}, pages: []signinends.Page{whole}},
@@ -634,13 +776,12 @@ func TestAnEntryThatNobodyCanStorePutsTheListInDoubtAndKeepsTheOtherEnds(t *test
 
 func TestAWholeListWithoutAHistoryIsRefused(t *testing.T) {
 	t.Parallel()
-	for _, history := range []string{"", "h\x002"} {
+	for _, history := range []string{"", "h\x002", strings.Repeat("h", signinends.MaxPlaceID+1)} {
 		place := signinends.Position{History: history, Number: 1, EntryID: "e1"}
 		c := &consumer{stored: signinends.Start{Position: at(2), Broken: true, Asked: asked}}
 		steps, err := c.read(t, &scripted{changes: signinends.Changes{Position: at(2)}, pages: []signinends.Page{{Position: place, Entries: entries(1), Last: true}}})
 		require.ErrorIs(t, err, signinends.ErrBroken)
 		require.Equal(t, []string{"doubted [] at 0"}, steps)
-		require.Equal(t, "h1", c.replies[0].History, "the doubt is about the history that was applied")
 	}
 }
 

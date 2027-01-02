@@ -2,8 +2,13 @@ load("//bazel/go:defs.bzl", "go_library")
 
 go_library(
     name = "signinendstest",
+    testonly = True,
     srcs = ["signinendstest.go"],
     importpath = "github.com/sjawhar/envoy/signinends/signinendstest",
     visibility = ["//visibility:public"],
-    deps = ["//packages/envoy/signinends"],
+    deps = [
+        "//packages/envoy/signinclient",
+        "//packages/envoy/signinclient/signinclienttest",
+        "//packages/envoy/signinends",
+    ],
 )

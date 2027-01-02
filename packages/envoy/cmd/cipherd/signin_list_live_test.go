@@ -3,6 +3,8 @@
 package main
 
 import (
+	"crypto/ed25519"
+	"encoding/base64"
 	"fmt"
 	"net/url"
 	"slices"
@@ -10,29 +12,29 @@ import (
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess"
+	"github.com/sjawhar/envoy/internal/cipher/projectaccess/projectaccesstest"
 	"github.com/sjawhar/envoy/internal/cipher/signinlist"
-	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/signinends/signinendstest"
 )
 
-// signInListBuild keeps the deployed times, and asks a signinendstest.Service.
-func signInListBuild() cmdtest.Command {
-	return cmdtest.Command{Name: "cipherd-test-signin-list", Flags: []string{"-tags", "cipher_test_time_unit"}}
-}
-
-func signInListSettings(address string) []string {
+func signInListSettings(address string, keys map[string]ed25519.PublicKey) []string {
+	var trusted []string
+	for id, key := range keys {
+		trusted = append(trusted, id+"="+base64.RawURLEncoding.EncodeToString(key))
+	}
 	return []string{
-		"BROKER_NATS_SIGNIN_LIST_URL=" + address, "BROKER_NATS_SIGNIN_LIST_SOURCE=example-signin",
-		"BROKER_NATS_SIGNIN_LIST_KEYS=k1=" + strings.Repeat("A", 43),
+		"BROKER_NATS_SIGNIN_LIST_URL=" + address, "BROKER_NATS_SIGNIN_LIST_SOURCE=" + signinendstest.Source,
+		"BROKER_NATS_SIGNIN_LIST_KEYS=" + strings.Join(trusted, " "),
 	}
 }
 
-func startSignInService(t *testing.T) (service *signinendstest.Service, address string) {
+func startSignInService(t *testing.T) (service *signinendstest.Service, settings []string) {
 	t.Helper()
 	service = signinendstest.New("h1")
-	service.Hold, service.Kinds = time.Second, signinlist.Kinds()
-	return service, service.Start(t)
+	service.Hold = time.Second
+	return service, signInListSettings(service.Start(t))
 }
 
 // listed is somebody whose session an end of kind closes, and another one whose session it leaves. named is the
@@ -53,6 +55,8 @@ func (s *rightsStand) listed(t *testing.T, kind string) (holder, other rightHold
 		holder = s.login(t, name, "first-machine")
 		return holder, s.login(t, "beside-"+name, "second-machine"), func(string) string { return strings.ToUpper(holder.person) }
 	case "service":
+		s.dispatch.SetRow(fleetProject, projectaccesstest.Row{Visibility: "public"})
+		s.dispatch.SetMemberKind(fleetPerson, projectaccess.MemberFull)
 		holder = rightHolder{rightsStand: s, key: proofKey(t), asks: func(session string) url.Values {
 			return machineForm(mintMachineToken(t, s.google, s.googleKey, pinnedFleetAccount, machineAudience, true, fleetCloudProject, fleetInstanceName), session)
 		}}
@@ -71,8 +75,8 @@ func (s *rightsStand) listed(t *testing.T, kind string) (holder, other rightHold
 
 func TestAnEndAtTheSignInServiceIsCutWithinTenSeconds(t *testing.T) {
 	t.Parallel()
-	service, address := startSignInService(t)
-	s := newRightsStandWith(t, signInListBuild(), func(s *rightsStand) { s.env = append(s.env, signInListSettings(address)...) })
+	service, settings := startSignInService(t)
+	s := newRightsStandWith(t, deployedTimesBuild(), func(s *rightsStand) { s.env = append(s.env, settings...) })
 	for _, broker := range s.brokers {
 		broker.AwaitRecord(t, signinlist.CountsMessage, nil)
 	}
@@ -103,8 +107,8 @@ func TestAnEndAtTheSignInServiceIsCutWithinTenSeconds(t *testing.T) {
 
 func TestWithoutTheAddressOfASignInServiceNothingOfItRuns(t *testing.T) {
 	t.Parallel()
-	service, address := startSignInService(t)
-	s := newRightsStandWith(t, signInListBuild(), func(*rightsStand) {})
+	service, settings := startSignInService(t)
+	s := newRightsStandWith(t, deployedTimesBuild(), func(*rightsStand) {})
 	t.Run("an-end-there-cuts-nothing", func(t *testing.T) {
 		t.Parallel()
 		login := s.login(t, "unlisted", "first-machine")
@@ -123,13 +127,13 @@ func TestWithoutTheAddressOfASignInServiceNothingOfItRuns(t *testing.T) {
 			}
 		}
 	})
-	t.Run("a-release-without-a-client-refuses-the-address", func(t *testing.T) {
+	t.Run("an-address-that-can-lead-elsewhere-is-refused", func(t *testing.T) {
 		t.Parallel()
 		env := slices.DeleteFunc(slices.Clone(s.env), func(line string) bool { return strings.HasPrefix(line, "BROKER_TEST_GIVE_UP=") })
-		exit, out := startRefusedBroker(t, buildBroker(t), append(env, signInListSettings(address)...))
+		exit, out := startRefusedBroker(t, buildBroker(t), append(env, strings.Replace(settings[0], "127.0.0.1", "localhost", 1), settings[1], settings[2]))
 		refusals := recordsWith(out, "broker: fatal", nil)
-		if exit == 0 || len(refusals) != 1 || !strings.Contains(fmt.Sprint(refusals[0]["error"]), errNoSignInClient.Error()) {
-			t.Errorf("the start exited %d with %v, want a refusal that says %q", exit, refusals, errNoSignInClient)
+		if exit == 0 || len(refusals) != 1 || !strings.Contains(fmt.Sprint(refusals[0]["error"]), "http to a literal loopback address") {
+			t.Errorf("the start exited %d with %v, want a refusal that names the address the client takes", exit, refusals)
 		}
 	})
 }

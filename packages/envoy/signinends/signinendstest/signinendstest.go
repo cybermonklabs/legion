@@ -1,30 +1,35 @@
-// Package signinendstest is a sign-in service for tests, with the list of ends that signinends reads. It signs
-// nothing: what it gives for a signed reply is a text that names the reply, so that a test can tell which one
-// a program has stored.
+// Package signinendstest is a sign-in service for tests, with the list of ends that signinends reads. A program asks it
+// over HTTP through package signinclient, and a test of one step can ask it as a signinends.Client in its own process.
+// That one signs nothing: what it gives for a signed reply is a text that names the reply, so that a test can tell
+// which one a program has stored.
 package signinendstest
 
 import (
 	"context"
+	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
-	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/sjawhar/envoy/signinclient"
+	"github.com/sjawhar/envoy/signinclient/signinclienttest"
 	"github.com/sjawhar/envoy/signinends"
 )
+
+// Source is the name that the service signs its replies with.
+const Source = signinclienttest.Source
 
 // UnknownKind is a kind that no program asks for.
 const UnknownKind signinends.Kind = "room"
 
-// Service is the list and what a test does to it. It is a signinends.Client itself, and Start also serves it
-// over HTTP. Hold is how long Changes waits for an entry while there is none, and PageSize is the most entries
-// of a page. Kinds are those that the program names, and nil is each but UnknownKind. Set them before the first
+// Service is the list and what a test does to it. It is a signinends.Client itself, and Start serves it over HTTP.
+// Hold is how long Changes waits for an entry while there is none, and PageSize is the most entries of a page. Kinds
+// are those that the program in the same process names, and nil is each but UnknownKind. Set them before the first
 // request.
 type Service struct {
 	Hold     time.Duration
@@ -37,6 +42,10 @@ type Service struct {
 	kept     int64
 	fault    error
 	skips    bool
+	repeats  bool
+	forges   bool
+	rewinds  int
+	replied  string
 	changed  chan struct{}
 	requests []string
 }
@@ -72,7 +81,7 @@ func (s *Service) End(kind signinends.Kind, parts ...string) signinends.Entry {
 	s.change(func() {
 		number := int64(len(s.entries)) + 1
 		entry = signinends.Entry{
-			Number: number, ID: fmt.Sprintf("%s-%d", s.history, number), Time: time.Now().UTC().Truncate(time.Microsecond),
+			Number: number, ID: fmt.Sprintf("%s-%d", s.history, number) + strings.Repeat("-again", s.rewinds), Time: time.Now().UTC().Truncate(time.Microsecond),
 			Kind: kind, Parts: parts, RecordID: RecordID(parts...),
 		}
 		s.entries = append(s.entries, entry)
@@ -108,10 +117,27 @@ func (s *Service) Restore(history string) {
 	})
 }
 
-// Rewind takes the list back to its first entries, as a restore from a backup would without a new history.
-func (s *Service) Rewind(entries int) {
-	s.change(func() { s.entries = slices.Clone(s.entries[:entries]) })
+// Rewind takes the list back to its first entries, as a restore from a backup would without a new history, and answers
+// the ones it took. Each later entry has another ID than the lost one of its number.
+func (s *Service) Rewind(entries int) (taken []signinends.Entry) {
+	s.change(func() {
+		taken = slices.Clone(s.entries[entries:])
+		s.entries = slices.Clone(s.entries[:entries])
+		s.rewinds++
+	})
+	return taken
 }
+
+// Return brings entries back that a Rewind took from the end of the list.
+func (s *Service) Return(taken []signinends.Entry) {
+	s.change(func() { s.entries = append(s.entries, taken...) })
+}
+
+// Repeat has each later signed reply be the one before it, which answers another request.
+func (s *Service) Repeat(repeats bool) { s.change(func() { s.repeats = repeats }) }
+
+// Forge has another key sign each later reply, under the ID of the service's own one.
+func (s *Service) Forge(forges bool) { s.change(func() { s.forges = forges }) }
 
 // Fail has each later request end with err, or succeed again where err is nil.
 func (s *Service) Fail(err error) { s.change(func() { s.fault = err }) }
@@ -138,7 +164,7 @@ func (s *Service) Requests() []string {
 	return slices.Clone(s.requests)
 }
 
-func (s *Service) restart(reason signinends.Reason) error {
+func (s *Service) restart(reason signinclient.Reason) error {
 	return &signinends.RestartError{Reason: reason, Latest: s.position()}
 }
 
@@ -149,30 +175,27 @@ func (s *Service) signed(request string) []byte {
 func (s *Service) follows(after signinends.Position) error {
 	switch {
 	case after.History != s.history:
-		return s.restart("another_history")
-	case after.Number < s.kept:
-		return s.restart("too_old")
+		return s.restart(signinclient.ReasonHistory)
 	case after.Number > int64(len(s.entries)), after.Number > 0 && s.entries[after.Number-1].ID != after.EntryID:
-		return s.restart("unknown_entry")
+		return s.restart(signinclient.ReasonConflict)
+	case after.Number < min(s.kept, int64(len(s.entries))):
+		return s.restart(signinclient.ReasonGap)
 	}
 	return s.fault
 }
 
-func (s *Service) unknown(entries []signinends.Entry) error {
+func (s *Service) unknown(at signinends.Position, entries []signinends.Entry) error {
 	known := slices.DeleteFunc(slices.Clone(entries), func(entry signinends.Entry) bool {
 		return entry.Kind == UnknownKind || s.Kinds != nil && !slices.Contains(s.Kinds, entry.Kind)
 	})
 	if len(known) == len(entries) {
 		return nil
 	}
-	return &signinends.UnsupportedKindError{Count: len(entries) - len(known), Known: known}
+	return &signinends.UnsupportedKindError{Count: len(entries) - len(known), Known: known, Latest: at}
 }
 
-// Changes is the one of signinends.Client.
-func (s *Service) Changes(ctx context.Context, after signinends.Position) (signinends.Changes, error) {
-	request := fmt.Sprintf("changes %s %d", after.History, after.Number)
-	s.mu.Lock()
-	s.requests = append(s.requests, request)
+// after waits for an entry after the position, and is to be called with the lock held.
+func (s *Service) after(ctx context.Context, after signinends.Position) ([]signinends.Entry, error) {
 	over := time.NewTimer(s.Hold)
 	defer over.Stop()
 	for waiting := s.Hold > 0; waiting && s.follows(after) == nil && int64(len(s.entries)) == after.Number; {
@@ -183,102 +206,139 @@ func (s *Service) Changes(ctx context.Context, after signinends.Position) (signi
 		case <-over.C:
 			waiting = false
 		case <-ctx.Done():
-			return signinends.Changes{}, ctx.Err()
 		}
 		s.mu.Lock()
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
 	}
-	defer s.mu.Unlock()
 	if err := s.follows(after); err != nil {
-		return signinends.Changes{}, err
+		return nil, err
 	}
 	entries := slices.Clone(s.entries[after.Number:])
-	if err := s.unknown(entries); err != nil {
-		return signinends.Changes{}, err
-	}
 	if s.skips && len(entries) > 0 {
 		entries = entries[1:]
 	}
-	return signinends.Changes{Position: s.position(), Entries: entries, Signed: s.signed(request)}, nil
+	return entries, nil
+}
+
+func (s *Service) page(from signinends.Cursor) (at signinends.Position, entries []signinends.Entry, err error) {
+	if s.fault != nil {
+		return at, nil, s.fault
+	}
+	at = from.At
+	if from == (signinends.Cursor{}) {
+		at = s.position()
+	} else if err := s.follows(at); err != nil {
+		return at, nil, err
+	}
+	return at, slices.Clone(s.entries[from.After:min(from.After+int64(s.PageSize), at.Number)]), nil
+}
+
+func (s *Service) asked(request string) string {
+	s.requests = append(s.requests, request)
+	return request
+}
+
+func (s *Service) against(highest, at signinends.Position) error {
+	if reason := signinends.Against(highest, at); reason != "" {
+		return s.restart(reason)
+	}
+	return nil
+}
+
+// Changes is the one of signinends.Client.
+func (s *Service) Changes(ctx context.Context, after, highest signinends.Position) (signinends.Changes, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	request := s.asked(fmt.Sprintf("changes %s %d", after.History, after.Number))
+	entries, err := s.after(ctx, after)
+	at := s.position()
+	if err == nil {
+		err = s.against(highest, at)
+	}
+	if err == nil {
+		err = s.unknown(at, entries)
+	}
+	if err != nil {
+		return signinends.Changes{}, err
+	}
+	return signinends.Changes{Position: at, Entries: entries, Signed: s.signed(request)}, nil
 }
 
 // Snapshot is the one of signinends.Client.
-func (s *Service) Snapshot(_ context.Context, from signinends.Cursor) (signinends.Page, error) {
-	request := fmt.Sprintf("page %d", from.After)
+func (s *Service) Snapshot(_ context.Context, from signinends.Cursor, highest signinends.Position) (signinends.Page, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.requests = append(s.requests, request)
-	if s.fault != nil {
-		return signinends.Page{}, s.fault
+	request := s.asked(fmt.Sprintf("page %d", from.After))
+	at, entries, err := s.page(from)
+	if err == nil {
+		err = s.against(highest, at)
 	}
-	at := from.At
-	if from == (signinends.Cursor{}) {
-		at = s.position()
-	} else if at.History != s.history || at.Number > int64(len(s.entries)) {
-		return signinends.Page{}, s.restart("another_history")
+	if err == nil {
+		err = s.unknown(at, entries)
 	}
-	end := min(from.After+int64(s.PageSize), at.Number)
-	entries := slices.Clone(s.entries[from.After:end])
-	if err := s.unknown(entries); err != nil {
+	if err != nil {
 		return signinends.Page{}, err
 	}
+	end := from.After + int64(len(entries))
 	return signinends.Page{
 		Position: at, Entries: entries, Next: signinends.Cursor{At: at, After: end}, Last: end == at.Number, Signed: s.signed(request),
 	}, nil
 }
 
-// Answer is the body of each answer over HTTP, with one of its members set. A POST of a signinends.Position to
-// /changes and one of a signinends.Cursor to /snapshot ask for it.
-type Answer struct {
-	Changes     *signinends.Changes              `json:",omitempty"`
-	Page        *signinends.Page                 `json:",omitempty"`
-	Restart     *signinends.RestartError         `json:",omitempty"`
-	Unsupported *signinends.UnsupportedKindError `json:",omitempty"`
-}
-
-// Start serves the list over HTTP until the end of the test, and answers its address.
-func (s *Service) Start(t testing.TB) string {
+// Start serves the list over HTTP until the end of the test, and answers its address and the keys that sign it.
+func (s *Service) Start(t testing.TB) (address string, keys map[string]ed25519.PublicKey) {
 	t.Helper()
-	routes := http.NewServeMux()
-	routes.HandleFunc("POST /changes", func(w http.ResponseWriter, r *http.Request) {
-		var after signinends.Position
-		if !read(w, r, &after) {
-			return
+	own, stranger := signinclienttest.New(t), signinclienttest.New(t)
+	address = signinclienttest.Serve(t, func(question signinclienttest.Question) string {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		content := s.content(question)
+		switch {
+		case content == nil:
+			return "the service is at fault"
+		case s.repeats:
+			return s.replied
+		case s.forges:
+			return stranger.Reply(content)
 		}
-		changes, err := s.Changes(r.Context(), after)
-		write(w, Answer{Changes: &changes}, err)
+		s.replied = own.Reply(content)
+		return s.replied
 	})
-	routes.HandleFunc("POST /snapshot", func(w http.ResponseWriter, r *http.Request) {
-		var from signinends.Cursor
-		if !read(w, r, &from) {
-			return
-		}
-		page, err := s.Snapshot(r.Context(), from)
-		write(w, Answer{Page: &page}, err)
-	})
-	server := httptest.NewServer(routes)
-	t.Cleanup(server.Close)
-	return strings.TrimSuffix(server.URL, "/")
+	return address, map[string]ed25519.PublicKey{signinclienttest.KeyID: own.Public}
 }
 
-func read(w http.ResponseWriter, r *http.Request, into any) bool {
-	if err := json.NewDecoder(r.Body).Decode(into); err != nil {
-		http.Error(w, err.Error(), http.StatusBadRequest)
-		return false
+func (s *Service) content(question signinclienttest.Question) signinclienttest.Fields {
+	var at signinends.Position
+	var entries []signinends.Entry
+	var err error
+	outcome := "changes"
+	if question.After != nil {
+		after := signinends.Position(*question.After)
+		s.asked(fmt.Sprintf("changes %s %d", after.History, after.Number))
+		entries, err = s.after(context.Background(), after)
+		at = s.position()
+	} else {
+		outcome = "page"
+		from := signinends.Cursor{At: signinends.Position(question.Snapshot.At), After: question.Snapshot.After}
+		s.asked(fmt.Sprintf("page %d", from.After))
+		at, entries, err = s.page(from)
 	}
-	return true
-}
-
-func write(w http.ResponseWriter, answer Answer, err error) {
 	var restart *signinends.RestartError
-	var unsupported *signinends.UnsupportedKindError
 	switch {
 	case errors.As(err, &restart):
-		answer = Answer{Restart: restart}
-	case errors.As(err, &unsupported):
-		answer = Answer{Unsupported: unsupported}
+		return question.Answer(string(restart.Reason), signinclienttest.Position(restart.Latest))
 	case err != nil:
-		http.Error(w, err.Error(), http.StatusServiceUnavailable)
-		return
+		return nil
 	}
-	_ = json.NewEncoder(w).Encode(answer)
+	var ends []signinclienttest.Entry
+	for _, entry := range entries {
+		ends = append(ends, signinclienttest.Entry{Number: entry.Number, EntryID: entry.ID, Time: entry.Time, Kind: string(entry.Kind), Parts: entry.Parts})
+	}
+	content := question.Answer(outcome, signinclienttest.Position(at), ends...)
+	if outcome == "page" {
+		content["more"] = question.Snapshot.After+int64(len(entries)) != at.Number
+	}
+	return content
 }

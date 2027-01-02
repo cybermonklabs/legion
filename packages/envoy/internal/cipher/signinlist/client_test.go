@@ -1,0 +1,386 @@
+package signinlist
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/sjawhar/envoy/internal/cipher/logindb"
+	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/metrics"
+	"github.com/sjawhar/envoy/signinclient"
+	"github.com/sjawhar/envoy/signinends"
+	"github.com/sjawhar/envoy/signinends/signinendstest"
+)
+
+// signedList is a program that reads the list over HTTP, with the client that checks each signature. Its steps run
+// one by one. refused are the reasons of the client's RestartErrors, answered is called with the answer to each request
+// for changes before the program has it, and endsAfter has the program end after that many pages.
+type signedList struct {
+	*List
+	service   *signinendstest.Service
+	client    signinends.Client
+	database  *logindb.Database
+	registry  *metrics.Registry
+	logged    *logtest.Buffer
+	refused   []signinclient.Reason
+	answered  func()
+	endsAfter int
+}
+
+var errProgramEnds = errors.New("the program ends")
+
+func (l *signedList) noted(err error) error {
+	var restart *signinends.RestartError
+	if errors.As(err, &restart) {
+		l.refused = append(l.refused, restart.Reason)
+	}
+	return err
+}
+
+func (l *signedList) Changes(ctx context.Context, after, highest signinends.Position) (signinends.Changes, error) {
+	changes, err := l.client.Changes(ctx, after, highest)
+	if l.answered != nil {
+		l.answered()
+	}
+	return changes, l.noted(err)
+}
+
+func (l *signedList) Snapshot(ctx context.Context, from signinends.Cursor, highest signinends.Position) (signinends.Page, error) {
+	if l.endsAfter == 0 {
+		return signinends.Page{}, errProgramEnds
+	}
+	l.endsAfter--
+	page, err := l.client.Snapshot(ctx, from, highest)
+	return page, l.noted(err)
+}
+
+func (l *signedList) restart(t *testing.T) {
+	t.Helper()
+	l.Close()
+	l.logged, l.registry, l.refused, l.endsAfter = &logtest.Buffer{}, metrics.New(), nil, -1
+	logtest.SetDefault(t, slog.NewTextHandler(l.logged, nil))
+	list, err := Open(Settings{Client: l, Source: signinendstest.Source, Database: l.database, Registry: l.registry})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(list.Close)
+	list.begun = func(context.Context) error { return nil }
+	l.List = list
+}
+
+// unread is a program that has read nothing of a list with ends tokens, token-1 and so on.
+func unread(t *testing.T, ends int) *signedList {
+	t.Helper()
+	l := &signedList{service: signinendstest.New("h1"), database: loginDatabase(t)}
+	address, keys := l.service.Start(t)
+	client, err := signinclient.New(signinclient.Config{URL: address, Source: signinendstest.Source, Keys: keys, Kinds: Kinds()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l.client = signinends.Authority{Client: client}
+	l.grow(ends)
+	l.restart(t)
+	return l
+}
+
+// signed is a program that lets sessions in by such a list.
+func signed(t *testing.T, ends int) *signedList {
+	t.Helper()
+	l := unread(t, ends)
+	for range 2 {
+		l.requireRound(t, nil)
+	}
+	l.requireOpen(t, true)
+	return l
+}
+
+func (l *signedList) grow(to int) {
+	for number := l.service.Position().Number + 1; number <= int64(to); number++ {
+		l.service.End("token", fmt.Sprintf("token-%d", number))
+	}
+}
+
+func (l *signedList) requireRound(t *testing.T, want error) {
+	t.Helper()
+	_, err := l.read(t.Context())
+	l.log(err)
+	if !errors.Is(err, want) {
+		t.Fatalf("the read of the list ended with %v, want %v\n%s", err, want, l.logged)
+	}
+}
+
+func (l *signedList) standing(t *testing.T, number int) Standing {
+	t.Helper()
+	standing, err := l.Standing(t.Context(), []Record{{Kind: "token", ID: fmt.Sprintf("token-%d", number)}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return standing
+}
+
+func (l *signedList) requireOpen(t *testing.T, open bool) {
+	t.Helper()
+	if left := l.standing(t, 0).Left; left > 0 != open {
+		t.Errorf("the list counts for %v more, want that sessions get in: %v\n%s", left, open, l.logged)
+	}
+}
+
+func (l *signedList) requireEnded(t *testing.T, want map[int]bool) {
+	t.Helper()
+	for number, ended := range want {
+		if got := l.standing(t, number).Ended; got != ended {
+			t.Errorf("token-%d has ended: %v, want %v", number, got, ended)
+		}
+	}
+}
+
+func (l *signedList) start(t *testing.T) signinends.Start {
+	t.Helper()
+	start, _, err := l.store.Start(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return start
+}
+
+// requireAlert is for a doubt that stopped the list: the operator is told once, and no session gets in.
+func (l *signedList) requireAlert(t *testing.T, why string) {
+	t.Helper()
+	text := l.logged.String()
+	if strings.Count(text, doubtedMessage) != 1 || !strings.Contains(text, why) || !strings.Contains(text, "level=ERROR") {
+		t.Errorf("the log has no single alert that says %q:\n%s", why, text)
+	}
+	requireSeries(t, l.registry, "after the doubt", map[string]string{"unknown_ends_total": "0", "breaks_total": "1"})
+	l.requireOpen(t, false)
+}
+
+// requireStopLasts is for a list in doubt, which only the operator's command opens again.
+func (l *signedList) requireStopLasts(t *testing.T) {
+	t.Helper()
+	applied := l.start(t).Position
+	l.restart(t)
+	l.requireRound(t, signinends.ErrBroken)
+	l.grow(20)
+	l.requireRound(t, signinends.ErrBroken)
+	l.service.Restore("h2")
+	l.requireRound(t, signinends.ErrBroken)
+	if got := l.start(t); got.Position != applied || !got.Doubted {
+		t.Errorf("good replies moved the list in doubt from %v to %v", applied, got)
+	}
+	l.requireOpen(t, false)
+	l.requireCommandOpens(t)
+}
+
+func (l *signedList) requireCommandOpens(t *testing.T) {
+	t.Helper()
+	if _, err := l.store.ClearDoubt(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	l.requireOpen(t, false)
+	l.requireRound(t, nil)
+	l.requireOpen(t, false)
+	l.requireRound(t, nil)
+	l.requireOpen(t, true)
+	if start := l.start(t); start.Position != l.service.Position() || len(start.Seen) != 0 {
+		t.Errorf("the list is applied up to %v, and %v is signed beyond, want %v", start.Position, start.Seen, l.service.Position())
+	}
+}
+
+//nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
+func TestTheListIsReadWithTheServicesOwnClient(t *testing.T) {
+	t.Run("a-new-end-is-applied", func(t *testing.T) {
+		l := signed(t, 1)
+		l.requireEnded(t, map[int]bool{1: true, 2: false})
+		l.grow(2)
+		l.requireRound(t, nil)
+		l.requireEnded(t, map[int]bool{1: true, 2: true})
+		l.requireOpen(t, true)
+		if got := l.start(t).Position; got != l.service.Position() {
+			t.Errorf("the list is applied up to %v, want %v", got, l.service.Position())
+		}
+	})
+	for name, does := range map[string]func(*signinendstest.Service, bool){
+		"a-reply-to-the-challenge-of-another-request-is-refused": (*signinendstest.Service).Repeat,
+		"a-signature-of-a-key-that-is-not-trusted-is-refused":    (*signinendstest.Service).Forge,
+	} {
+		t.Run(name, func(t *testing.T) {
+			l := signed(t, 1)
+			before, confirmed, err := l.store.Start(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			l.grow(2)
+			does(l.service, true)
+			l.requireRound(t, signinclient.ErrUnverified)
+			l.requireEnded(t, map[int]bool{2: false})
+			after, still, err := l.store.Start(t.Context())
+			if err != nil || after.Position != before.Position || after.Broken || !still.Equal(confirmed) {
+				t.Errorf("the reply moved the list from %v, confirmed at %v, to %v, confirmed at %v (%v)", before, confirmed, after, still, err)
+			}
+			if !strings.Contains(l.logged.String(), "cannot be read or applied") {
+				t.Errorf("the log does not name the fault:\n%s", l.logged)
+			}
+			does(l.service, false)
+			l.requireRound(t, nil)
+			l.requireEnded(t, map[int]bool{2: true})
+		})
+	}
+	t.Run("a-reply-that-lacks-an-entry-is-refused", func(t *testing.T) {
+		l := signed(t, 1)
+		l.grow(3)
+		l.service.Skip(true)
+		l.requireRound(t, signinends.ErrBroken)
+		l.requireAlert(t, "not consecutive")
+		if got := l.start(t).Position.Number; got != 1 {
+			t.Errorf("the list is applied up to entry %d, want 1", got)
+		}
+		l.service.Skip(false)
+		l.requireStopLasts(t)
+	})
+	t.Run("after-a-gap-the-whole-list-is-read", func(t *testing.T) {
+		l := signed(t, 1)
+		l.grow(5)
+		l.service.Forget(5)
+		before := len(l.service.Requests())
+		l.requireRound(t, nil)
+		if got, want := l.service.Requests()[before:], []string{"changes h1 1", "page 0", "page 2", "page 4", "changes h1 5"}; !slices.Equal(got, want) {
+			t.Errorf("the program asked %q, want %q", got, want)
+		}
+		l.requireEnded(t, map[int]bool{2: true, 3: true, 4: true, 5: true})
+		l.requireOpen(t, false)
+		l.requireRound(t, nil)
+		l.requireOpen(t, true)
+		if text := l.logged.String(); strings.Count(text, brokenMessage) != 1 {
+			t.Errorf("the log does not tell of the gap once:\n%s", text)
+		}
+	})
+	for name, row := range map[string]struct {
+		restored func(*signedList)
+		why      string
+	}{
+		"fewer-entries":                {func(l *signedList) { l.service.Rewind(5) }, "has gone back from entry 9 to entry 5"},
+		"another-entry-at-that-number": {func(l *signedList) { l.service.Rewind(8); l.grow(9) }, "entry 9 has another ID than before"},
+	} {
+		t.Run("a-database-restored-behind-a-signed-position-stops-the-list/"+name, func(t *testing.T) {
+			l := signed(t, 2)
+			l.grow(9)
+			nine := l.service.Position()
+			l.service.Forget(9)
+			l.endsAfter = 0
+			l.requireRound(t, errProgramEnds)
+			if got := l.start(t); got.Position.Number != 2 || !slices.Equal(got.Seen, []signinends.Position{nine}) {
+				t.Fatalf("after the gap the list is at %v, want entry 2, and %v signed", got, nine)
+			}
+			l.restart(t)
+			l.service.Forget(0)
+			row.restored(l)
+			l.requireRound(t, signinends.ErrBroken)
+			if want := []signinclient.Reason{signinclient.ReasonConflict, signinclient.ReasonConflict}; !slices.Equal(l.refused, want) {
+				t.Errorf("the client refused the replies with %q, want %q", l.refused, want)
+			}
+			l.requireAlert(t, row.why)
+			l.requireStopLasts(t)
+		})
+	}
+	for name, replaced := range map[string]bool{"another-entry-stops-the-list": true, "the-same-entry-is-applied": false} {
+		t.Run("a-signed-position-is-looked-for-after-a-restart-between-the-pages/"+name, func(t *testing.T) {
+			l := signed(t, 2)
+			l.grow(9)
+			nine := l.service.Position()
+			l.service.Forget(9)
+			l.endsAfter = 0
+			l.requireRound(t, errProgramEnds)
+			taken := l.service.Rewind(5)
+			if !replaced {
+				l.service.Return(taken)
+			}
+			l.grow(12)
+			l.service.Forget(12)
+			l.restart(t)
+			l.endsAfter = 1
+			l.requireRound(t, errProgramEnds)
+			if got, want := l.start(t).Seen, []signinends.Position{nine, l.service.Position()}; !slices.Equal(got, want) {
+				t.Fatalf("after page one %v are signed, want %v", got, want)
+			}
+			l.restart(t)
+			if !replaced {
+				l.requireRound(t, nil)
+				l.requireRound(t, nil)
+				l.requireOpen(t, true)
+				if got := l.start(t); got.Position != l.service.Position() || len(got.Seen) != 0 {
+					t.Errorf("the list is at %v, want %v and nothing signed beyond", got, l.service.Position())
+				}
+				return
+			}
+			l.requireRound(t, signinends.ErrBroken)
+			l.requireAlert(t, "entry 9 has another ID than before")
+			l.requireStopLasts(t)
+		})
+	}
+	t.Run("two-entries-of-one-number-stop-the-list-before-anything-is-applied", func(t *testing.T) {
+		l := unread(t, 9)
+		nine := l.service.Position()
+		l.endsAfter = 1
+		l.requireRound(t, errProgramEnds)
+		taken := l.service.Rewind(8)
+		l.grow(9)
+		l.restart(t)
+		l.requireRound(t, signinends.ErrBroken)
+		l.requireAlert(t, "entry 9 has another ID than before")
+		if got, want := l.start(t), []signinends.Position{nine, l.service.Position()}; got.Position != (signinends.Position{}) || !slices.Equal(got.Seen, want) {
+			t.Errorf("the list is at %v, want no applied position, and %v signed", got, want)
+		}
+		l.service.Rewind(8)
+		l.service.Return(taken)
+		l.restart(t)
+		l.requireRound(t, signinends.ErrBroken)
+		l.requireStopLasts(t)
+	})
+	t.Run("the-operators-command-takes-a-restored-list-and-keeps-each-end", func(t *testing.T) {
+		l := signed(t, 9)
+		l.service.Rewind(5)
+		l.requireRound(t, signinends.ErrBroken)
+		l.requireAlert(t, "has gone back from entry 9 to entry 5")
+		l.requireCommandOpens(t)
+		l.requireEnded(t, map[int]bool{5: true, 6: true, 7: true, 8: true, 9: true, 10: false})
+	})
+	t.Run("a-reply-that-a-newer-one-has-overtaken-changes-nothing", func(t *testing.T) {
+		l := signed(t, 1)
+		l.grow(2)
+		l.service.Forget(2)
+		var confirmed int64
+		l.answered = func() {
+			l.answered = nil
+			l.service.Forget(0)
+			start, _, err := l.store.Start(t.Context())
+			if err == nil {
+				_, err = signinends.Reader{Client: l.client}.Read(t.Context(), start, l.store.Apply)
+			}
+			if err != nil {
+				t.Error(err)
+			}
+			_, at, err := l.store.Start(t.Context())
+			if err != nil {
+				t.Error(err)
+			}
+			confirmed = at.UnixNano()
+		}
+		l.requireRound(t, ErrSuperseded)
+		if !slices.Equal(l.refused, []signinclient.Reason{signinclient.ReasonGap}) {
+			t.Errorf("the overtaken reply was %q, want a gap", l.refused)
+		}
+		start, at, err := l.store.Start(t.Context())
+		if err != nil || start.Broken || len(start.Seen) != 0 || at.UnixNano() != confirmed || start.Position.Number != 2 {
+			t.Errorf("the overtaken reply left %v, confirmed at %v (%v)", start, at, err)
+		}
+		if text := l.logged.String(); strings.Contains(text, "level=ERROR") {
+			t.Errorf("the overtaken reply raised an alarm:\n%s", text)
+		}
+		l.requireOpen(t, true)
+	})
+}

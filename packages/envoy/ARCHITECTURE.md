@@ -6032,6 +6032,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The tables by which the auth service decides a login (`internal/cipher/logindb`: the writer hold, the sessions' paths, their lists of projects, the key of the connections' labels and the ended records) stand in a database that a stack can name apart from the broker's, with a list of migrations of their own.
   Three more tables stand with them, and nothing uses them yet: `login_database` holds an id that tells one database from another, `login_contacts` is for the addresses at which a copy of the login has asked the broker, and the row of `old_path` is for the time at which the old mail path ends for every session.
   `signin_list_positions` holds how far the login has applied the list of ends that a sign-in service signs, and `signin_list_ends` holds each record that such a list has ended (`internal/cipher/signinlist`).
+  `signin_list_seen` holds each position that such a list has named and that the login has not applied yet.
   All of them leave the broker with the login in a later release, so no statement reads a table of both databases, and each use of them takes its connection from the login's database.
   The broker hands out secrets and tokens while that database is away; a login that needs it is refused, and never decided without it.
   The login's own pools (`logindb.OpenPool`) run with `enable_seqscan = off`: PostgreSQL can keep a plan from the time when a table was nearly empty, and would then read all of it at each login once it is full.
@@ -6128,8 +6129,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - With `BROKER_NATS_SIGNIN_LIST_URL` the login also reads the signed list of what has ended at a sign-in service, and cuts the connections of it in the same way.
   The package `signinends` reads the list, for each program that lets agents in by that service's word.
   It imports nothing of the login, keeps no state and reads no clock, and it hands each checked reply over once and whole.
-  The service's client is not in this module yet, so `signinends/client.go` has its shapes, and the client takes their place in that file alone.
-  Until then no release can read a list, and the broker refuses to start with the address.
+  It asks through the service's own client, `signinclient`, which checks the signature of each reply, and `signinends/client.go` adds the comparison with the highest position that the service has signed.
   `signinlist.Open` opens the list for any program that has the login's database, from its settings alone, and `List.Run` reads it where the program also cuts.
   One transaction stores the ends of a reply, their rows for the cut, the new position and the time of the request by the database's clock (`internal/cipher/signinlist`).
   It stores them only while the stored position is still the one that the request named, so of several processes one stores a reply and the others drop it.
@@ -6141,11 +6141,17 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A reply that also has ends of an unknown kind has the known ones applied and is such a stop, and neither the position nor the time of the last confirmation moves.
   Registrations and bindings count as unknown kinds (`signinlist.Kinds`): a token names its registration by other parts than the service and no binding, so an end of one would be stored, confirmed and find no connection.
   The end of a person is stored under the address in lower case, as a connection's label has it, since the service writes the name with its capitals.
-  A list that has gone back or contradicts itself is in doubt, and no number of good replies ends that stop.
-  Only a new history of the service does, or an operator who has looked at it and runs `envoy-broker clear-signin-doubt`.
-  The stop names the history that is in doubt, and a gap or an unknown kind does not take its place.
+  A list that has gone back, contradicts itself or has begun another history is in doubt, and no reply ends that stop.
+  Only an operator does, who has looked at the service and runs `envoy-broker clear-signin-doubt`.
+  A gap or an unknown kind does not take the place of that stop.
   The command deletes the stored position, and a list without one lets nobody in until it is read whole and confirmed.
-  So a fault before the first position has nothing to stop, and only the log and a counter tell of it.
+  `signin_list_seen` keeps each position that the service has signed and that is not applied yet, from a gap, an unknown kind or the first page of the whole list.
+  It is stored before anything else of its reply, so a list that the service restored to an older backup is found also where the login had applied none of the lost entries, and after a restart.
+  The transaction that moves the applied position deletes the rows that it passes, and only where the read has found each of them in the list.
+  An entry that has another ID than the stored one of its number gets a row beside it, and two rows of one number are a stop for every process until the command.
+  The command deletes those rows too.
+  Before the first applied position, a list that contradicts itself in another way, such as with one entry ID two times, leaves no row.
+  Nobody gets in by it, and the log and a counter tell of it, but a process that starts again does not know of it and takes the list once it is right.
   The same transaction finds out whether another process has gone on meanwhile, so a fault that is out of date stops nothing and raises no alarm.
   An entry that the database refuses puts the list in doubt too, since an end that cannot be stored must not be skipped: one with an ID that is empty or has a zero byte, or with a record's ID of more than 2,048 bytes.
   The other ends of its reply are applied all the same.

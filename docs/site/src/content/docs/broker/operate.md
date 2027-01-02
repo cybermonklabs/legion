@@ -492,10 +492,9 @@ either: its connections stay until their logins end, 10 minutes at most.
   and one that they are cut again,
   `broker: the NATS connections of tokens, credentials and bindings that end are cut again`.
 
-**The list of what has ended at a sign-in service** is for a later release.
+**The list of what has ended at a sign-in service** closes connections too.
 `BROKER_NATS_SIGNIN_LIST_URL`, `BROKER_NATS_SIGNIN_LIST_SOURCE` and `BROKER_NATS_SIGNIN_LIST_KEYS` name such a service, its list and the keys that may sign it.
-This release has no client for one, so the broker refuses to start with them.
-With a client, the broker cuts the connections of each token, credential, sign-in, person and service on the list as above, with the `cause` `signin_list`, and refuses the next sign-in by one of them.
+With them, the broker cuts the connections of each token, credential, sign-in, person and service on the list as above, with the `cause` `signin_list`, and refuses the next sign-in by one of them.
 An end of a registration or of a binding stops the list, since the broker cannot tell which connections are theirs.
 No session gets in while the list does not count.
 [The ends at a sign-in service](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/nats-hub.md#the-ends-at-a-sign-in-service) says when that is and how each such stop ends.
@@ -3225,14 +3224,14 @@ and `issuer-keys` with the image that serves now, `versions` with the image you 
 `after-restore` with the image that serves after the restore, and `policy-head` with a released image,
 never a build of a branch.
 
-`envoy-broker clear-signin-doubt <source>` is for a sign-in service's list of ends that has gone back or contradicts itself.
-No good reply and no restart ends that stop.
+`envoy-broker clear-signin-doubt <source>` is for a sign-in service's list of ends that has gone back, contradicts itself or has begun another history.
+No good reply, no new history and no restart ends that stop.
 The source is the value of `BROKER_NATS_SIGNIN_LIST_SOURCE`.
 Look at the service first.
-If it was restored from a backup, it has to begin a new history, and with that the stop ends without the command.
-Run the command only where the list is right as it is.
-It prints the source, the reason, the history that is in doubt, the time of the stop and the last entry that was applied.
-It deletes the stored place in the list and keeps each end that the list has named.
+If it was restored from a backup, complete the restore first: it has begun a new history under a new signing key, and `BROKER_NATS_SIGNIN_LIST_KEYS` names that key alone.
+Run the command then, or where the list is right as it is.
+It prints the source, the reason, the time of the stop, the last entry that was applied and each entry that the service had signed beyond it.
+It deletes the stored places in the list and keeps each end that the list has named.
 Sessions get in again once a broker has read the whole list and the service has confirmed it.
 It exits 0 after that, and 1 with nothing changed where the source has no such stop, also during a stop that ends by itself.
 It exits 2 for a usage error or a setting that the broker refuses, and 3 for a failure to open, read or write the database.
@@ -5590,7 +5589,7 @@ own listing, and a profile's name only from the profiles file.
 | `broker_nats_cut_last_look_timestamp_seconds` | gauge | `part` | When any pod was last done with a look, by the database's clock, as this pod last read it. 0 until it has read one. |
 | `broker_nats_cut_unlabelled_total` | counter | | Each connection of a session or a service that a look found without a label. Nothing tells whose it is, so it was cut with the first right that ended. |
 | `broker_nats_signin_list_confirmed_timestamp_seconds` | gauge | | When the last request was sent after which the sign-in service confirmed its list of ends and any pod had applied it, by the database's clock, as this pod last read it. 0 until it has read one. Ten minutes after it no session gets in. This series and the next two are there only where the broker reads such a list. |
-| `broker_nats_signin_list_breaks_total` | counter | | Each time that the list did not go on from where it was applied, had gone back or contradicted itself. The same reason again in a row is not counted. The log says why, and when sessions get in again. |
+| `broker_nats_signin_list_breaks_total` | counter | | Each time that the list did not go on from where it was applied, had gone back, contradicted itself or begun another history. The same reason again in a row is not counted. The log says why, and when sessions get in again. |
 | `broker_nats_signin_list_unknown_ends_total` | counter | | Each end on the list of a kind that this release does not know, once in each pod that was running. Its connections stay. |
 
 Each pod counts its own answers, attempts and reads, from zero at its start.

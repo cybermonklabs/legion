@@ -24,6 +24,7 @@ go_test(
     name = "signinlist_test",
     size = "small",
     srcs = [
+        "client_test.go",
         "list_test.go",
         "signinlist_test.go",
     ],
@@ -35,6 +36,7 @@ go_test(
         "//packages/envoy/internal/logtest",
         "//packages/envoy/internal/metrics",
         "//packages/envoy/internal/testwait",
+        "//packages/envoy/signinclient",
         "//packages/envoy/signinends",
         "//packages/envoy/signinends/signinendstest",
         "//packages/envoy/testpool",

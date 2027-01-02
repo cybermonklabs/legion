@@ -2,8 +2,9 @@ package main
 
 import (
 	"context"
-	"errors"
+	"crypto/ed25519"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -72,9 +73,9 @@ type notedSignInClient struct {
 	rig *signInRig
 }
 
-func (c notedSignInClient) Changes(ctx context.Context, after signinends.Position) (signinends.Changes, error) {
+func (c notedSignInClient) Changes(ctx context.Context, after, highest signinends.Position) (signinends.Changes, error) {
 	c.rig.note("changes from " + after.EntryID)
-	return c.Service.Changes(ctx, after)
+	return c.Service.Changes(ctx, after, highest)
 }
 
 func newSignInRig(t *testing.T, service *signinendstest.Service) *signInRig {
@@ -164,12 +165,17 @@ func TestACopyConfirmsTheEndsOfAnotherOneOnlyAfterALookOfItsOwn(t *testing.T) {
 	r.requireBefore(t, "hub label-of-token-token-1", "changes from h1-1")
 }
 
-func TestAReleaseWithoutAClientTakesNoSignInList(t *testing.T) {
+func TestTheSignInClientNeedsAnAddressThatItCanTrust(t *testing.T) {
 	t.Parallel()
 	if client, err := openSignInClient(config.SignInList{}); client != nil || err != nil {
 		t.Errorf("without an address the client is %v (%v), want none", client, err)
 	}
-	if _, err := openSignInClient(config.SignInList{URL: "https://signin.example.com"}); !errors.Is(err, errNoSignInClient) {
-		t.Errorf("with an address the error is %v, want %v", err, errNoSignInClient)
+	list := config.SignInList{URL: "https://signin.example.com/ends", Source: "example-signin", Keys: map[string]ed25519.PublicKey{"k1": make(ed25519.PublicKey, ed25519.PublicKeySize)}}
+	if client, err := openSignInClient(list); client == nil || err != nil {
+		t.Errorf("with an address the client is %v (%v), want one", client, err)
+	}
+	list.URL = "http://localhost:8080/ends"
+	if client, err := openSignInClient(list); client != nil || err == nil || !strings.Contains(err.Error(), config.NATSSignInListURLVariable) {
+		t.Errorf("at a name that can lead elsewhere the client is %v (%v), want a refusal that names the setting", client, err)
 	}
 }

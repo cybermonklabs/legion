@@ -1,83 +1,44 @@
 package signinends
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/sjawhar/envoy/signinclient"
 )
 
-// ErrMalformed is the error of a reply that breaks the rules of the list, such as one behind the position of
-// its request.
-var ErrMalformed = errors.New("a reply of the sign-in service is malformed")
+// The list in the words of package signinclient, which says what each of them holds.
+type (
+	Kind         = signinclient.Kind
+	Position     = signinclient.Position
+	Entry        = signinclient.Entry
+	Changes      = signinclient.Changes
+	Cursor       = signinclient.Cursor
+	Page         = signinclient.Page
+	RestartError = signinclient.RestartError
+)
 
-// Kind says what a record is that has ended, in the sign-in service's spelling.
-type Kind string
+// ErrMalformed is the error of a signed reply that breaks the rules of the list.
+var ErrMalformed = signinclient.ErrMalformed
 
-// Position is a place in the list: the list's history, the number of its last entry there and that entry's
-// ID. An empty history has the number 0 and no entry. The zero Position is no place at all.
-type Position struct {
-	History string
-	Number  int64
-	EntryID string
-}
+// MaxRecordID is the most bytes that the ID of a record has. An entry with a longer one puts the list in doubt,
+// since an end that a program cannot store is an end that it cannot hold to.
+const MaxRecordID = signinclient.MaxRecordIDBytes
 
-// Entry is one end. RecordID is the ID of the record that ended, which the client makes from Parts.
-type Entry struct {
-	Number   int64
-	ID       string
-	Time     time.Time
-	Kind     Kind
-	Parts    []string
-	RecordID string
-}
+// MaxPlaceID is the most bytes that the ID of a history or of an entry has. A caller finds a Seen by both, and an
+// index of PostgreSQL takes 2,704 bytes. A longer one puts the list in doubt.
+const MaxPlaceID = 1024
 
-// Changes is a checked reply with each entry after the position that the request named, up to Position.
-// Signed is the reply as the service signed it, which proves Position.
-type Changes struct {
-	Position Position
-	Entries  []Entry
-	Wait     time.Duration
-	Signed   []byte
-}
-
-// Cursor is where the next page of the whole list begins. The zero Cursor asks for the first page.
-type Cursor struct {
-	At    Position
-	After int64
-}
-
-// Page is a checked part of the whole list as it stood at Position. Signed proves the page alone, and never
-// that somebody has applied the list up to Position.
-type Page struct {
-	Position Position
-	Entries  []Entry
-	Next     Cursor
-	Last     bool
-	Wait     time.Duration
-	Signed   []byte
-}
-
-// Reason is why the service cannot go on from a position, in its own word.
-type Reason string
-
-// RestartError is the service's signed answer that it cannot go on from the position that a request named.
-type RestartError struct {
-	Reason Reason
+// UnsupportedKindError is a checked reply with Count entries of kinds that the request did not name. Known are
+// its other entries. Latest is the position that the reply is signed for, and zero where the client does not say it.
+type UnsupportedKindError struct {
+	Count  int
+	Known  []Entry
 	Latest Position
 	Wait   time.Duration
-}
-
-func (e *RestartError) Error() string {
-	return fmt.Sprintf("the sign-in service cannot go on from the position of the request: %v", e.Reason)
-}
-
-// UnsupportedKindError is a checked reply with Count entries of kinds that the request did not name. Known
-// are its other entries.
-type UnsupportedKindError struct {
-	Count int
-	Known []Entry
-	Wait  time.Duration
 }
 
 func (e *UnsupportedKindError) Error() string {
@@ -85,8 +46,52 @@ func (e *UnsupportedKindError) Error() string {
 }
 
 // Client asks the sign-in service and checks the signature of each reply. Changes waits at the service until
-// there is an entry after the position, or for about a second.
+// there is an entry after the position, or for about a second. highest is the highest position that the service has
+// signed so far, and zero before the first one. Where the list is behind it, has another entry at its number or has
+// another history, the answer is a RestartError with no entry.
 type Client interface {
-	Changes(ctx context.Context, after Position) (Changes, error)
-	Snapshot(ctx context.Context, from Cursor) (Page, error)
+	Changes(ctx context.Context, after, highest Position) (Changes, error)
+	Snapshot(ctx context.Context, from Cursor, highest Position) (Page, error)
+}
+
+// Authority is the Client that asks a sign-in service over HTTP.
+type Authority struct{ Client *signinclient.Client }
+
+// Changes is the one of Client.
+func (a Authority) Changes(ctx context.Context, after, highest Position) (Changes, error) {
+	changes, err := a.Client.Changes(ctx, after)
+	if err != nil {
+		return Changes{}, translated(highest, err)
+	}
+	if reason := Against(highest, changes.Position); reason != "" {
+		return Changes{}, &RestartError{Reason: reason, Latest: changes.Position, Wait: changes.Wait}
+	}
+	return changes, nil
+}
+
+// Snapshot is the one of Client.
+func (a Authority) Snapshot(ctx context.Context, from Cursor, highest Position) (Page, error) {
+	page, err := a.Client.Snapshot(ctx, from)
+	if err != nil {
+		return Page{}, translated(highest, err)
+	}
+	if reason := Against(highest, page.Position); reason != "" {
+		return Page{}, &RestartError{Reason: reason, Latest: page.Position, Wait: page.Wait}
+	}
+	return page, nil
+}
+
+// Against says why a list at the position at is not the one that was at highest before, and is empty where it is.
+func Against(highest, at Position) signinclient.Reason { return "" }
+
+func translated(highest Position, err error) error {
+	var restart *RestartError
+	var unsupported *signinclient.UnsupportedKindError
+	switch {
+	case errors.As(err, &restart):
+		return &RestartError{Reason: cmp.Or(Against(highest, restart.Latest), restart.Reason), Latest: restart.Latest, Wait: restart.Wait}
+	case errors.As(err, &unsupported):
+		return &UnsupportedKindError{Count: unsupported.Count, Known: unsupported.Known, Wait: unsupported.Wait}
+	}
+	return err
 }

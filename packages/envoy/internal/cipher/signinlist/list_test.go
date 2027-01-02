@@ -2,9 +2,11 @@ package signinlist
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"log/slog"
 	"maps"
+	"math/rand/v2"
 	"strings"
 	"sync"
 	"testing"
@@ -76,6 +78,35 @@ func TestNothingOfTheListRunsWithoutASource(t *testing.T) {
 	list.Close()
 	if text := string(registry.Text("broker_nats_signin_list_breaks_total")); strings.Contains(text, "broker_nats_signin_list") {
 		t.Errorf("a program without a list shows its series:\n%s", text)
+	}
+}
+
+// unpackable is text that PostgreSQL does not shorten in an index.
+func unpackable(seed byte, length int) string {
+	text := make([]byte, length)
+	_, _ = rand.NewChaCha8([32]byte{seed}).Read(text)
+	return base64.RawURLEncoding.EncodeToString(text)[:length]
+}
+
+func TestASourceWhosePositionsNoIndexTakesIsRefused(t *testing.T) {
+	t.Parallel()
+	settings := Settings{Source: unpackable(1, maxSource+1), Database: loginDatabase(t), Registry: metrics.New()}
+	if list, err := Open(settings); list != nil || err == nil {
+		t.Errorf("the list is %v (%v), want a refusal", list, err)
+	}
+	settings.Source = settings.Source[1:]
+	list, err := Open(settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(list.Close)
+	start, _, err := list.store.Start(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	longest := signinends.Position{History: unpackable(2, signinends.MaxPlaceID), Number: 1, EntryID: unpackable(3, signinends.MaxPlaceID)}
+	if err := list.store.Apply(t.Context(), signinends.Reply{Step: signinends.Seen, Start: start, Position: longest}); err != nil {
+		t.Errorf("the longest position of the longest source is not stored: %v", err)
 	}
 }
 
@@ -156,6 +187,10 @@ func TestTheListIsCountedAndLoggedOnceForEachChange(t *testing.T) {
 	rounds(3)
 	lines(map[string]int{doubtedMessage: 2})
 	service.Restore("h2")
+	rounds(1)
+	if _, err := list.store.ClearDoubt(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	rounds(2)
 	lines(map[string]int{"is read again": 1, CountsMessage: 3, brokenMessage: 0, "level=ERROR": 5})
 	requireSeries(t, registry, "after a restore", map[string]string{"unknown_ends_total": "2", "breaks_total": "1"})
@@ -173,9 +208,9 @@ type overtaken struct {
 	before func()
 }
 
-func (o overtaken) Changes(ctx context.Context, after signinends.Position) (signinends.Changes, error) {
+func (o overtaken) Changes(ctx context.Context, after, highest signinends.Position) (signinends.Changes, error) {
 	o.before()
-	return o.Client.Changes(ctx, after)
+	return o.Client.Changes(ctx, after, highest)
 }
 
 //nolint:paralleltest // it captures the process's default logger, whose records are every test's that logs meanwhile (logtest.SetDefault, logtest.Swap, slog.SetDefault).
