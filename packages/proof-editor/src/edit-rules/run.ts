@@ -95,8 +95,9 @@ export class Run {
   }
 
   settledTo(doc: ProseMirrorNode): readonly PlacedNodes[] {
-    return this.#given(() => movedSeats(this.start, doc, { seats: this.#startSeats, byBlock: true }))
-      .puts;
+    return this.#given(() =>
+      movedSeats(this.start, doc, { seats: this.#startSeats, byBlock: true })
+    ).puts;
   }
 
   get idsLacking(): number | undefined {
@@ -152,9 +153,7 @@ export class Run {
   }
 
   step(next: ProseMirrorNode, deleted?: Step["deleted"]): Step {
-    const { puts, seats } = this.#given(() =>
-      movedSeats(this.#doc, next, { seats: this.#seats })
-    );
+    const { puts, seats } = this.#given(() => movedSeats(this.#doc, next, { seats: this.#seats }));
     this.#doc = next;
     this.#seats = seats;
     const read = this.read?.map((node) => node.toJSON());

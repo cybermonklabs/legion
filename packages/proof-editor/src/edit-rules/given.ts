@@ -80,6 +80,8 @@ export function givenDocument(schema: Schema, request: EditRequest): GivenDocume
     doc,
     seats: seats as Seats,
     markdown,
-    whole: request.given.length === request.blockCount && request.given.every(({ is }) => is === "block"),
+    whole:
+      request.given.length === request.blockCount &&
+      request.given.every(({ is }) => is === "block"),
   };
 }

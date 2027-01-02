@@ -141,7 +141,8 @@ class Settling {
       nodes = settled;
       writing = write(nodes);
     }
-    if (writing.kind === "refused") throw new Error(`the edit cannot be written: ${writing.reason}`);
+    if (writing.kind === "refused")
+      throw new Error(`the edit cannot be written: ${writing.reason}`);
     const counts = "counts" in writing ? writing.counts : undefined;
     return {
       put: putOf({ where: placed.where, nodes }),
@@ -204,10 +205,9 @@ class Settling {
     return nodes.map((node, index) => {
       if (!holdsDerived(node)) return node;
       const id = blockIdOf(node);
-      const previous = this.#run.start.children.findLast((block) => blockIdOf(block) === id);
+      const previous = this.#run.start.children.filter((block) => blockIdOf(block) === id).at(-1);
       if (previous !== undefined && sameButIds(previous, node)) return node;
-      const back =
-        together?.length === nodes.length ? together[index] : readOf(write([node]))?.[0];
+      const back = together?.length === nodes.length ? together[index] : readOf(write([node]))?.[0];
       return this.#settled(node, back);
     });
   }

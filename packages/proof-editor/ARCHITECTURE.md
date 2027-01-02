@@ -29,7 +29,7 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 - The engine's file (`src/engine-bundle.ts`): the headless engine as one script for a bare JavaScript engine inside another process, such as V8 in a Go server.
   It needs no global of a browser or of Node, and Dispatch's server runs it (`packages/envoy/internal/dispatch/editorengine`).
   It sets the global `dispatchEngine`, whose `install` takes the block schema, whose `ready` says when the engine is built, and whose `call` takes one request and gives its answer, both as JSON.
-  The operations come from the modules that it lists in `MODULES`: `src/engine-host.ts` reads, writes and changes blocks, and `src/server-text-ops.ts` gives the server's reader and writer.
+  The operations come from the modules that it lists in `MODULES`: `src/engine-host.ts` reads, writes and changes blocks, `src/server-text-ops.ts` gives the server's reader and writer, and `src/edit-rules/` the rules for an agent's edit.
 
 - The server's reader and writer (`src/server-text.ts`): `createServerText` builds one headless engine with the writing settings of the server (`src/server-writing.ts`) and answers in the engine's nodes.
   `writeRuns` writes blocks that stand one after the other, says at which byte each block stands, and reads its own text back to say whether that gives the same blocks (`src/read-back.ts`).
@@ -39,6 +39,13 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   It refuses each text that the server's Go code refuses (`src/server-refusals.ts`), because what Dispatch takes must not depend on which code reads it.
   A rule that the block schema states stays in Go: there the answer names the typed block and its attributes as written.
   `src/engine-host.ts` takes the same writing settings and the same reading of a part (`src/part-reading.ts`).
+
+- The rules for an agent's edit of a document (`src/edit-rules/`), which the server asks through the engine's file.
+  `createEditRules` takes the server's reader and writer and gives one function, from a request to its answer.
+  A request holds every change of the edit, in order, and the blocks that they can touch.
+  The answer holds the step that each change makes, then each changed block with its Markdown, or the refusal of the first change that is refused.
+  What needs the database or belongs to Dispatch alone stays in the server's Go code: the guards of an edit, the anchors of comments and the rules of an open question.
+  `src/edit-rules/messages.ts` holds the shapes that cross.
 
 - The undo history of a native text box (`./textarea-history`), which the web app's textareas keep in place of the browser's: prosemirror-history over a state that mirrors the box's text, and the key rule by which both a box and the editor read Undo and Redo.
   It loads neither prosemirror-view nor Milkdown nor Yjs, which `.` loads, so a textarea takes it with no editor and no collaboration library.
@@ -80,6 +87,13 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 
 - A position that the server's reader and writer answer counts the bytes of UTF-8 (`src/utf8-offsets.ts`), because Go counts bytes and JavaScript does not.
   The writer takes each position while it writes (`src/written-blocks.ts`), so it holds where the text reads back otherwise too.
+
+- The rules for an agent's edit keep nothing between two calls and make no block id: a request brings the ids that new blocks take.
+  Where a request lacks something, such as a block, the number of blocks with one id or a fresh id, the answer names it and decides nothing, and the server asks again with it.
+  Each rule counts the rows and the children of a block by the places that the request gives, because the request can hold some of them alone.
+
+- No file that the engine's file loads imports Yjs, `@milkdown/core` or a Milkdown preset, which `tests/engine-bundle.test.ts` checks.
+  A rule that a page and the server share therefore stands in a file without them, such as `src/promoted-header.ts`.
 
 - A change inside a long block costs what its piece costs, and gives what the whole block gives.
   `src/engine-piece.ts` cuts one piece for each change that stands apart from the others, at spaces that the block's stored Markdown shows as they are, and the engine reads the written pieces back.

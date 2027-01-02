@@ -10,7 +10,15 @@ const RULES: Readonly<Record<string, Rule<AgentChange>>> = {
   delete_row: deleteRow,
 };
 
-const WITHOUT_A_RULE = new Set(["accept", "delete", "insert", "move", "reject", "replace", "retype"]);
+const WITHOUT_A_RULE = new Set([
+  "accept",
+  "delete",
+  "insert",
+  "move",
+  "reject",
+  "replace",
+  "retype",
+]);
 
 function refuseInto({ op, after, before, into }: AgentChange): void {
   if (!into) return;

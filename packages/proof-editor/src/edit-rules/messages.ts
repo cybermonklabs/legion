@@ -234,7 +234,11 @@ export type Refusal =
       readonly quote: string;
       readonly current: string;
     }
-  | { readonly kind: "heading not found"; readonly title: string; readonly nearest: readonly string[] }
+  | {
+      readonly kind: "heading not found";
+      readonly title: string;
+      readonly nearest: readonly string[];
+    }
   | {
       readonly kind: "quote not found";
       readonly quote: string;

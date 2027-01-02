@@ -78,7 +78,11 @@ function attributeReasons(
 ): string[] {
   const names = Object.keys(want.type.spec.attrs ?? {}).sort();
   return names.flatMap((name) => {
-    if (aside.has(name) || name === BLOCK_ID_ATTR || (!pairing && want.type.name === "heading" && name === "id")) {
+    if (
+      aside.has(name) ||
+      name === BLOCK_ID_ATTR ||
+      (!pairing && want.type.name === "heading" && name === "id")
+    ) {
       return [];
     }
     const wanted = writtenValue(want, name);

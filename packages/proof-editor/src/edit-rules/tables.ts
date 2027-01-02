@@ -94,7 +94,11 @@ export const deleteColumn: Rule<AgentChange> = (run, change) => {
   }
   const rows = node.children.map((row) => {
     const before = row.children.slice(0, at).reduce((size, cell) => size + cell.nodeSize, 0);
-    return row.copy(row.content.cut(0, before).append(row.content.cut(before + row.child(at).nodeSize)));
+    return row.copy(
+      row.content.cut(0, before).append(row.content.cut(before + row.child(at).nodeSize))
+    );
   });
-  return run.step(new Transform(run.doc).replaceWith(pos + 1, pos + 1 + node.content.size, rows).doc);
+  return run.step(
+    new Transform(run.doc).replaceWith(pos + 1, pos + 1 + node.content.size, rows).doc
+  );
 };

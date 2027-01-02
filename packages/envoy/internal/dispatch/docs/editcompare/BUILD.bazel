@@ -47,3 +47,13 @@ go_test_part(
         "source_tree",
     ],
 )
+
+# keep
+filegroup(
+    name = "reads_proof_editor",
+    srcs = [
+        "testdata/answers.jsonl",
+        "testdata/ruled.json",
+    ],
+    visibility = ["//packages/proof-editor:__pkg__"],
+)
