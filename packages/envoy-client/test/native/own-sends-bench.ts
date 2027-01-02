@@ -27,7 +27,13 @@ export const toReviewer = (text = "hello"): SendRequest => ({
 });
 
 /** What the log or the role service does with one try: it stores the message or not, and answers or not. */
-export type Turn = "stores" | "stores in silence" | "is silent" | "nobody listens" | "is full";
+export type Turn =
+  | "stores"
+  | "stores in silence"
+  | "is silent"
+  | "nobody listens"
+  | "is full"
+  | { readonly fails: number };
 
 interface Try {
   readonly at: number;
@@ -145,6 +151,12 @@ export class SendsBench {
     const turn = this.turns.shift() ?? this.otherwise;
     const reply = message.reply ?? "";
     if (turn === "is silent") return;
+    if (typeof turn === "object") {
+      const failure = headers();
+      failure.set("Nats-Service-Error-Code", String(turn.fails));
+      this.#server.publish(reply, "", { headers: failure });
+      return;
+    }
     if (turn === "nobody listens") {
       this.#server.publish(reply, "", { headers: headers(503) });
       return;

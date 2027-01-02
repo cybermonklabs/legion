@@ -128,6 +128,17 @@ test("a message to a role goes out under the session's present rights with its o
   expect(b.stored).toHaveLength(1);
 });
 
+test("a fault of the role service is waited for, and its refusal is not", async () => {
+  const b = await started();
+  b.turns.push({ fails: 500 }, "stores", { fails: 403 });
+  const answer = await b.sent(toReviewer());
+  expect(answer).toMatchObject({ outcome: "kept", reason: "service_error" });
+  const word = lastWord(answer);
+  await b.run(2_000);
+  expect(word.end?.outcome).toBe("stored");
+  expect(await b.sent(toReviewer())).toMatchObject({ outcome: "refused", reason: "role_service" });
+});
+
 test("what the form refuses never goes out, and says why", async () => {
   const b = await started();
   const refusals = [
