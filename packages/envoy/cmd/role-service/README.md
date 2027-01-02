@@ -560,7 +560,8 @@ Four sends are kept only for a holder that runs: a `connected_only` one, a daemo
 To anyone else they are `refused`, as a listener refuses them.
 
 If a store fails while the service serves a send, the answer is `unavailable`, and its reason says whether the message can be stored.
-`maybe_stored` stands from the moment that the service hands the message to its stream of role mail: the caller sends the same words again under the same id, and hears what became of them.
+If the stream of role mail does not confirm the message, the service looks for it there and hands it over again under the same id, for up to 4 seconds.
+`maybe_stored` stands where that look gets no answer either, where those seconds are over, or where a store fails after the message was handed over: the caller sends the same words again under the same id, and hears what became of them.
 Without that reason, this call stored nothing.
 A caller that heard `maybe_stored` for an earlier try keeps its id whatever a later try answers, since a store that does not answer cannot say what the earlier one left.
 

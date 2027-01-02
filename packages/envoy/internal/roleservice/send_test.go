@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/bus"
@@ -303,6 +304,84 @@ func TestASendThatFailsAfterItsFirstTryCanBeStored(t *testing.T) {
 			t.Errorf("%s: the same send again = %+v with %d copies, want stored and one", what, got, waiting(t, s))
 		}
 	}
+}
+
+func TestASendLooksForItsMessageWhereTheStoreDidNotConfirmIt(t *testing.T) {
+	no := fmt.Errorf("%w: no answer", rolemailbox.ErrTryAgain)
+	lands := func(do func() error) error { return errors.Join(no, do()) }
+	fails := func(func() error) error { return no }
+	type answers map[string]func(do func() error) error
+	for what, row := range map[string]struct {
+		calls  answers
+		result string
+		stored int
+	}{
+		"the message was stored":                       {answers{"Mail.Put 1": lands}, rolelease.SendStored, 1},
+		"the message was not stored":                   {answers{"Mail.Put 1": fails}, rolelease.SendStored, 1},
+		"three tries get no answer":                    {answers{"Mail.Put 1": fails, "Mail.Put 2": fails, "Mail.Put 3": fails}, rolelease.SendStored, 1},
+		"the search gets no answer, and it was stored": {answers{"Mail.Put 1": lands, "Mail.Read 1": fails}, rolelease.SendUnavailable, 1},
+		"the search gets no answer, and it was not":    {answers{"Mail.Put 1": fails, "Mail.Read 1": fails}, rolelease.SendUnavailable, 0},
+		"the store is full at the next try":            {answers{"Mail.Put 1": fails, "Mail.Put 2": func(func() error) error { return rolemailbox.ErrFull }}, rolelease.SendUnavailable, 0},
+		"the next try cannot read the outcome":         {answers{"Mail.Put 1": fails, "Outcomes.Read 2": fails}, rolelease.SendUnavailable, 0},
+	} {
+		t.Run(what, func(t *testing.T) {
+			s, made := plainScene(t), map[string]int{}
+			s.engine = s.world.EngineOn(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+				made[call.Name]++
+				if answer := row.calls[fmt.Sprintf("%s %d", call.Name, made[call.Name])]; answer != nil {
+					return answer(do)
+				}
+				return do()
+			}))
+			reason := ""
+			if row.result == rolelease.SendUnavailable {
+				reason = native.RoleUnavailableMaybeStored
+			}
+			if got := s.send(sender, "m-1", nil); got.Result != row.result || got.Reason != reason || waiting(t, s) != row.stored {
+				t.Errorf("the send = %+v with %d copies, want %s for the reason %q with %d", got, waiting(t, s), row.result, reason, row.stored)
+			}
+			s.engine = s.world.Engine()
+			if got := s.send(sender, "m-1", nil); got.Result != rolelease.SendStored || waiting(t, s) != 1 {
+				t.Errorf("the same send again = %+v with %d copies, want stored and one", got, waiting(t, s))
+			}
+		})
+	}
+}
+
+// Only a holder that runs gets a daemon's message, and it stops while the service looks for the message. The first put can
+// still land, and a daemon that hears a refusal may send the message again under another id.
+func TestASendIsNotRefusedAfterATryThatGotNoAnswer(t *testing.T) {
+	s, puts := plainScene(t), 0
+	s.holds(agent(sessionA))
+	s.engine = s.world.EngineOn(storetest.Around(s.world.Stores(), func(_ context.Context, call storetest.Call, do func() error) error {
+		if call.Name != "Mail.Put" {
+			return do()
+		}
+		puts++
+		s.world.Gone(sessionA, "p")
+		return rolemailbox.ErrTryAgain
+	}))
+	if got := s.send(daemon, "m-1", nil); got.Result != rolelease.SendUnavailable || got.Reason != native.RoleUnavailableMaybeStored || puts != 1 {
+		t.Errorf("the send = %+v after %d puts, want it unavailable for %q after one", got, puts, native.RoleUnavailableMaybeStored)
+	}
+}
+
+func TestASendLooksForItsMessageOnlyWhileItsCallerWaits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := stopScene(t, nil, func(ctx context.Context, call storetest.Call, do func() error) error {
+			if call.Name != "Mail.Put" && call.Name != "Mail.Read" {
+				return do()
+			}
+			wait, end := context.WithTimeout(ctx, 3*time.Second)
+			defer end()
+			<-wait.Done()
+			return rolemailbox.ErrTryAgain
+		})
+		began := time.Now()
+		if got, took := s.send(sender, "m-2", nil), time.Since(began); got.Reason != native.RoleUnavailableMaybeStored || took != roleservice.StopWait {
+			t.Errorf("the send = %+v after %v, want %q after %v", got, took, native.RoleUnavailableMaybeStored, roleservice.StopWait)
+		}
+	})
 }
 
 func TestASendWhoseMessageIsStoredSaysSoWhenItsHolderIsUnknown(t *testing.T) {
