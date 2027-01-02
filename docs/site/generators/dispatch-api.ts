@@ -315,8 +315,6 @@ function unboundPaths(routes: RouteV2[]): string {
 function renderV2(routes: RouteV2[], declarations: readonly RouteDeclaration[]): string {
   const unbound = unboundPaths(routes);
   const introspection = declaring(declarations, "caller_introspection");
-  const unboundRefusals =
-    unbound === "" ? "" : `the refusals of their own that the routes at ${unbound} answer, `;
   return [
     `Dispatch serves ${routes.length} routes under \`/api/v2\`, from ${V2_FIRST_RELEASE}. A running server lists the same table at \`GET /api/v2\`, which needs no credential. \`/api/v1\` is deprecated and its routes go one by one: [HTTP API v1](/legion/dispatch/reference/api-v1/) lists the routes that are left and says what a removed one answers.`,
     "",
@@ -324,7 +322,7 @@ function renderV2(routes: RouteV2[], declarations: readonly RouteDeclaration[]):
     "",
     "- A list answers `{items, total, limit, offset}`. A `limit` outside the route's bounds is refused `400 INVALID_LIMIT`, and an `offset` that is not a whole number of 0 or more `400 INVALID_OFFSET`. A list whose description names an `include` that renders each listed row takes at most 20 items, whatever its own bounds, when the request names that `include`. The global event log (`GET /api/v2/events`) and the caller's dismissed threads (`GET /api/v2/me/threads?state=dismissed`) answer `total: null`, since counting either costs more than its page.",
     "- A log reads `after` and `before` in its one position field. An `after` past the log's last position, and a value not written as that field is, are refused `400 POSITION_INVALID`, naming the parameter and the field. `GET /api/v2/me/threads` reads them only with `state=dismissed`, and refuses them `400 INVALID_QUERY` in every other state.",
-    `- A refusal is a problem (RFC 9457), served as \`application/problem+json\`: \`type\`, \`title\`, \`status\` and \`detail\`, then its \`code\`, its \`error\` and the members some codes add beside them, such as the \`candidates\` of \`409 TARGET_AMBIGUOUS\`. \`detail\` equals \`error\`, and \`type\` names the code's entry in [Problem types](/legion/dispatch/reference/problems/). Some refusals keep \`{code, error}\` and those members under \`application/json\`: ${unboundRefusals}each refusal that a test hook under \`/api/v2/_test/\` writes itself, and each refusal outside \`/api/v2\` and \`/api/internal\`. Each code is one of one list the server declares, and one condition takes one code on every route.`,
+    `- A refusal is a problem (RFC 9457), served as \`application/problem+json\`: \`type\`, \`title\`, \`status\` and \`detail\`, then its \`code\`, its \`error\` and the members some codes add beside them, such as the \`candidates\` of \`409 TARGET_AMBIGUOUS\`. \`detail\` equals \`error\`, and \`type\` names the code's entry in [Problem types](/legion/dispatch/reference/problems/). Some refusals keep \`{code, error}\` and those members under \`application/json\`: each refusal that the route of a test hook under \`/api/v2/_test/\` writes, its layers' included, and each refusal outside \`/api/v2\` and \`/api/internal\`, except that \`GET /assets/{chunk}.js.map\`, a source map of the web page, answers its own as problems. Each code is one of one list the server declares, and one condition takes one code on every route.`,
     "- A query key the route does not declare is refused `400 QUERY_KEY_UNKNOWN`, whose body also names the `key` and every key the route `declared`. A body member the route does not declare is ignored.",
     `- Every \`POST\`, \`PATCH\`, \`PUT\` and \`DELETE\` takes an \`Idempotency-Key\` header, except the routes declared without request keys: ${declaring(declarations, "no_request_key")}; a key sent to one of them keeps no keyed answer. Once a request runs under its key, the key keeps a \`2xx\` answer, a \`503 CHECK_STATES_UNSETTLED\`, and each \`4xx\` but \`401\`, \`403 ISSUE_CREATE_SCOPE_REQUIRED\`, \`408\`, \`429\`, the \`403 THREAD_FORBIDDEN\` of a comment that has neither an issue nor a document, and a \`409\` with the code \`STALE_EPOCH\`, \`PARENT_CONTENDED\` or \`KEY_IN_FLIGHT\`. The key of ${declaring(declarations, "releases_refusals")} keeps no \`4xx\` at all, since such a refusal can name a node of the graph that another sender of the key may not read: a repeat after a refusal runs again, so it may succeed, and a request with a different body under the same key runs too. A repeat of a request whose answer the key keeps is marked \`Idempotency-Replayed: ?1\`. A refusal made before the request runs, such as \`409 EPOCH_NOT_RAISED\`, takes no key, and no other \`5xx\` is kept. The mint of a personal agent token keeps no answer however it is answered, since its answer holds the token: a repeat of a mint that made one answers \`409 KEY_COMMITTED\`, and of one that made none runs again.`,
     "- A `PUT` whose whole body equals the object's present state and fields, sent by whoever set them, answers `200` with the object and writes nothing.",
@@ -334,7 +332,7 @@ function renderV2(routes: RouteV2[], declarations: readonly RouteDeclaration[]):
     ...(unbound === ""
       ? []
       : [
-          `The routes at ${unbound} keep the shape and the answers they have at the same path under \`/api/v1\`, and they name nothing of what they serve below.`,
+          `The routes at ${unbound} answer a refusal as a problem too. They keep the shape and the other answers they have at the same path under \`/api/v1\`, and they name nothing of what they serve below.`,
           "",
         ]),
     ...callerSections(
@@ -355,7 +353,7 @@ function renderV1(routes: Route[], declarations: readonly RouteDeclaration[]): s
   return [
     `\`/api/v1\` is deprecated. [HTTP API](/legion/dispatch/reference/api/) lists the \`/api/v2\` routes that replace it, which Dispatch serves from ${V2_FIRST_RELEASE}. From that release on, an \`/api/v1\` answer carries a \`Deprecation\` header (RFC 9745) and a \`Link\` header with \`rel="successor-version"\` that names the \`/api/v2\` route answering for it, or \`GET /api/v2\` for a post-freeze \`/api/v1\` route awaiting its \`/api/v2\` route.`,
     "",
-    "Its routes go one by one. A request under `/api/v1` that no route serves answers `410 API_V1_ENDED`: its `error` names the request, points to `GET /api/v2` and says how to update the `dispatch` command. For a request of the web app these words are in `hint`, and `error` tells the person to reload the page.",
+    "Its routes go one by one. A request under `/api/v1` that no route serves answers `410 API_V1_ENDED`: its `error` names the request and, where the server knows it, the call to make in its place, points to `GET /api/v2` and says how to update the `dispatch` command. For a request of the web app these words are in `hint`, and `error` tells the person to reload the page.",
     "",
     `Dispatch serves ${routes.length} routes under \`/api/v1\`. A running server lists the same table at \`GET /api/v1\`, which needs no credential.`,
     "",

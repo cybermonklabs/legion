@@ -158,6 +158,8 @@ type ListEntry struct {
 	Successor   string
 	Seq         uint64
 	StoredAt    int64
+	// OwnSeq is the number at which the log holds the entry, where Seq is only the one from which it counts.
+	OwnSeq uint64
 }
 
 // Rights is what route keeps of an entry's rights: their context id, and the projects they hold, of
@@ -205,18 +207,11 @@ type Judgement struct {
 	Message
 }
 
-// Shown is the text of a copy with what its session may not see taken out, and the projects that it speaks of
-// and does not name (visible.Verdict.SourceProjects).
-type Shown struct {
-	Text           []byte
-	SourceProjects []string
-}
-
-// Visibility judges how much of one copy one session may see. This package calls it visible. What it shows
-// counts only with Cut: with NotNow fan-out obeys the answer alone. An error with Withheld is that of
-// visible.Verdict, and goes on in Drop.Err. With any other answer it means that there is no judgement.
+// Visibility judges how much of one copy one session may see. This package calls it visible. The verdict's data
+// and its projects count only with Cut, and its error only with Withheld, where it goes on in Drop.Err: with NotNow
+// fan-out obeys the answer alone.
 type Visibility interface {
-	Judge(j Judgement) (answer Answer, shown Shown, err error)
+	Judge(j Judgement) visible.Verdict
 }
 
 const entryLife = int64(72 * time.Hour)
@@ -251,7 +246,7 @@ type Option func(*State)
 // InstructionsFrom sets the border of daemon instructions: route copies a message of a daemon's
 // instruction lane only if the log stored it at or after from. Without it route copies none.
 func InstructionsFrom(from time.Time) Option {
-	return func(s *State) { s.border, s.borderSet = from.UnixNano(), true }
+	return func(s *State) { s.border, s.borderSet = from, true }
 }
 
 // CheckSources turns on the check of a message's stated source against the subject it came on.
@@ -283,7 +278,7 @@ type State struct {
 	owns    func(session string) bool
 	keeps   func(session string) bool
 
-	border       int64
+	border       time.Time
 	borderSet    bool
 	checkSources bool
 

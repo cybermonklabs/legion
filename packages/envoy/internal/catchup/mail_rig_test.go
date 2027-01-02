@@ -95,6 +95,17 @@ func mailHubOn(t *testing.T, started *hub) *mailHub {
 
 func mailHubOver(t *testing.T, log, mail *hub) *mailHub {
 	t.Helper()
+	h := newMailHub(t, log, mail)
+	mailStores(t, log, mail)
+	for store, stream := range lossStores {
+		h.losses[store] = native.FanoutLoss{Value: lossValue, At: 1, StreamID: h.ids[stream]}
+	}
+	h.compared()
+	return h
+}
+
+func newMailHub(t *testing.T, log, mail *hub) *mailHub {
+	t.Helper()
 	h := &mailHub{
 		hub: mail, log: log, t: t,
 		ids:    map[string]string{bus.Stream: "log-a", native.MailboxStream: "mail-a", recordsStream: recordsID, fanoutStream: fanoutID},
@@ -103,11 +114,6 @@ func mailHubOver(t *testing.T, log, mail *hub) *mailHub {
 	for _, url := range h.store.URLs() {
 		h.members = append(h.members, testnats.Connect(t, url))
 	}
-	mailStores(t, log, mail)
-	for store, stream := range lossStores {
-		h.losses[store] = native.FanoutLoss{Value: lossValue, At: 1, StreamID: h.ids[stream]}
-	}
-	h.compared()
 	return h
 }
 
@@ -747,7 +753,11 @@ func (h *mailHub) plants(session string, list listentry.List) {
 	ack, err := h.log.stored.PublishMsg(&natsgo.Msg{Subject: native.SessionListPrefix + session, Header: header, Data: body})
 	require.NoError(h.t, err)
 	copied.Before = before
-	copied.Newest = &stores.FinishedList{Seq: ack.Sequence, FirstSeq: ack.Sequence, Write: entry.Write, FirstWrite: entry.Write, Count: entry.Count, List: body}
+	firstSeq, firstWrite := ack.Sequence, entry.Write
+	if list.FirstSeq != nil {
+		firstSeq, firstWrite = *list.FirstSeq, list.FirstWrite
+	}
+	copied.Newest = &stores.FinishedList{Seq: ack.Sequence, FirstSeq: firstSeq, Write: entry.Write, FirstWrite: firstWrite, Count: entry.Count, List: body}
 	value, err := stores.EncodeListCopy(copied)
 	require.NoError(h.t, err)
 	h.put(h.t, recordsKey+"list."+session, value)
