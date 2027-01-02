@@ -1,11 +1,11 @@
 import { createContext, type ReactNode, useContext } from "react";
+import type { IssueSummary } from "../../api/types";
 import { pageLabelChip, surfaceMutedStrongBg } from "../../theme/classes";
 import { textSecondaryOnSurface } from "../../theme/shell-classes";
 import { CappedGroup, type CappedGroupOpenState, type OpenedGroups } from "../CappedGroup";
 import { LabelPill } from "../Pill";
 import { TruncatedText } from "../TruncatedText";
 import { type PageWords, usePageWords } from "../tooltips";
-import type { IssueSummary } from "../../api/types";
 
 export const OpenedLabelsContext = createContext<OpenedGroups | undefined>(undefined);
 

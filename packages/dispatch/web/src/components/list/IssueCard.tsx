@@ -2,6 +2,7 @@ import { useSortable } from "@dnd-kit/sortable";
 import { Count } from "@legion/design/ui";
 import { type CSSProperties, type ReactNode, useCallback } from "react";
 import { Link } from "react-router-dom";
+import type { IssueSummary } from "../../api/types";
 import { issuePriority } from "../../features/issue/issue-priority";
 import { ProgressChips } from "../../features/issue/ProgressChips";
 import { UnreachableRouteMarker } from "../../features/issue/RouteReach";
@@ -13,7 +14,6 @@ import { ClaimChip } from "./holder";
 import { LabelsGroup } from "./labels";
 import { PriorityControl } from "./priority";
 import { UnreadDot } from "./UnreadDot";
-import type { IssueSummary } from "../../api/types";
 
 export function IssueCard({
   firstScreen,

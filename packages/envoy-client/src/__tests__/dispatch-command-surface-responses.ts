@@ -23,7 +23,7 @@ export function issueBody(key = ISSUE) {
     rank: "0|hzzzzz:",
     labels: ["infra"],
     parent: null,
-    blocked_by: [],
+    needs: [],
     advances: [
       { id: "ship-the-daemon", inherited: false },
       { id: "legion-first", inherited: true },
@@ -96,7 +96,7 @@ export function needsChangeBody(
   const removed = (sent.needs_remove ?? []).filter((blocker) => held.includes(blocker));
   return {
     ...issueBody(key),
-    blocked_by: [...held.filter((blocker) => !removed.includes(blocker)), ...added].sort(),
+    needs: [...held.filter((blocker) => !removed.includes(blocker)), ...added].sort(),
     needs_change: { added, removed },
   };
 }

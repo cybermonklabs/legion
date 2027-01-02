@@ -1,4 +1,3 @@
-import type { IssueSummary } from "@legion/contracts";
 import { hashKey, notifyManager, type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useSyncExternalStore } from "react";
 import {
@@ -17,6 +16,7 @@ import { issuePriority } from "../issue/issue-priority";
 import { cardsInPages, withCardByRank } from "./board-lanes";
 import { laneColumnId, priorityLanes } from "./board-model";
 import type { BoardMoveView } from "./board-moves";
+import type { IssueSummary } from "../../api/types";
 
 export const boardCellId = ({ status, lane }: BoardCellAddress) =>
   lane === undefined ? `status:${status}` : laneColumnId(status, lane);

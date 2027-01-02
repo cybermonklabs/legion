@@ -1,6 +1,6 @@
 import type {
-  IssueSummary as IssueSummaryV1,
   IssueSummaryPage as IssueSummaryPageV1,
+  IssueSummary as IssueSummaryV1,
 } from "@legion/contracts";
 
 export type {

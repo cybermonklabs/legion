@@ -1,5 +1,4 @@
 import { expect, test } from "bun:test";
-import type { IssueSummary } from "@legion/contracts";
 import { QueryClient } from "@tanstack/react-query";
 import { http } from "msw";
 import { issue } from "../__tests__/issue-picks";
@@ -7,6 +6,7 @@ import { answerRequests } from "../__tests__/network";
 import { issuePageOf } from "../features/project/issue-page-fixture";
 import type { AdvancesListing } from "../features/project/issues-table-data";
 import { advancesIssuesQuery, issueListingQuery, projectIssuesQuery } from "./queries";
+import type { IssueSummary } from "./types";
 
 const rows: IssueSummary[] = Array.from({ length: 251 }, (_, index) => ({
   ...issue,

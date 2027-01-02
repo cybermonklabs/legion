@@ -1,4 +1,3 @@
-import type { IssueSummary } from "@legion/contracts";
 import type { QueryClient } from "@tanstack/react-query";
 import {
   type BoardPages,
@@ -8,6 +7,7 @@ import {
   withTotalChanged,
 } from "../../api/board-reads";
 import { issuePriority } from "../issue/issue-priority";
+import type { IssueSummary } from "../../api/types";
 
 const NO_CARDS: IssueSummary[] = [];
 

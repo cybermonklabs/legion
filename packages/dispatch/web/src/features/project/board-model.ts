@@ -1,6 +1,7 @@
-import type { IssuePriority, IssueSummary, UpdateIssueInput } from "@legion/contracts";
+import type { IssuePriority, UpdateIssueInput } from "@legion/contracts";
 import { type IssueStatus, isIssueStatus, issueStatuses } from "../../lib/issue-status";
 import { issuePriority } from "../issue/issue-priority";
+import type { IssueSummary } from "../../api/types";
 
 export interface BoardColumn {
   readonly status: IssueStatus;

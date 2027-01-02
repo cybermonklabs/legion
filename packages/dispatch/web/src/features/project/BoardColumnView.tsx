@@ -1,6 +1,6 @@
 import { useDroppable } from "@dnd-kit/core";
 import { SortableContext, verticalListSortingStrategy } from "@dnd-kit/sortable";
-import type { IssueSummary, UserState } from "@legion/contracts";
+import type { UserState } from "@legion/contracts";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import type { ReactNode, RefObject } from "react";
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -30,6 +30,7 @@ import {
   type PriorityLane,
 } from "./board-model";
 import { CollapsedColumn } from "./CollapsedColumn";
+import type { IssueSummary } from "../../api/types";
 
 const CARD_PX = 120;
 const CARD_GAP_PX = 12;

@@ -1,4 +1,3 @@
-import type { IssueSummary } from "@legion/contracts";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { issueListingQuery, listingFirstPageQuery } from "../../api/queries";
@@ -8,6 +7,7 @@ import { actorLabelText, useAgentText } from "../refs/AgentName";
 import { useAgentRegistry } from "../refs/agent-registry";
 import { claimHolders } from "./issue-filters";
 import { buildItems, createdBy } from "./issues-table-model";
+import type { IssueSummary } from "../../api/types";
 
 const agentsOf = (issues: readonly IssueSummary[]): readonly string[] => [
   ...issues.flatMap((issue) => {

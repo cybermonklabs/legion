@@ -4,6 +4,7 @@ import { type ColumnDef, flexRender } from "@tanstack/react-table";
 import { type ReactNode, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { documentIssueQuery } from "../../api/issue-query";
 import { userStateQuery } from "../../api/queries";
+import type { IssueSummary } from "../../api/types";
 import { ColumnFilter } from "../../components/ColumnFilter";
 import {
   DataTable,
@@ -35,7 +36,6 @@ import {
   SERVER_ORDER,
 } from "./issues-table-model";
 import { useTableView } from "./issues-table-view";
-import type { IssueSummary } from "../../api/types";
 
 const layoutSpec: LayoutColumns = {
   ids: ISSUE_QUERY_COLUMNS,

@@ -1,4 +1,3 @@
-import type { IssueSummary } from "@legion/contracts";
 import { useCallback } from "react";
 import {
   cappedTextParam,
@@ -6,6 +5,7 @@ import {
   repeatedParam,
   useAddressFields,
 } from "../../lib/page-address";
+import type { IssueSummary } from "../../api/types";
 
 export interface IssueFiltersState {
   readonly labels: readonly string[];
