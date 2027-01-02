@@ -136,7 +136,7 @@ function wouldDeleteWhatItDidNotDrag(view: EditorView, event: DragEvent): boolea
   if (dragging === null || __draggedNode(view) !== undefined || !__dragMoves(view, event)) {
     return false;
   }
-  return !view.state.selection.content().eq(dragging.slice);
+  return !view.serializeForClipboard(view.state.selection.content()).slice.eq(dragging.slice);
 }
 
 interface Open {

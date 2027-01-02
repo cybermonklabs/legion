@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  In a document, a page goes on taking letters after a numbered item comes first in a bullet list. An edit in or above a list no longer moves or loses what another person types at the same moment. Where another person deletes the block that you have selected whole, your next letter no longer replaces the block after it.
+time: 2027-01-02T06:00:00Z
+custom:
+  Issue: INFRA-10575

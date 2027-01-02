@@ -34,6 +34,7 @@ import {
   remarkLineBreak,
   remarkMarker,
   remarkPreserveEmptyLinePlugin,
+  syncListOrderPlugin,
 } from "@milkdown/preset-commonmark";
 import { remarkGFMPlugin, tableEditingPlugin } from "@milkdown/preset-gfm";
 import { nord } from "@milkdown/theme-nord";
@@ -83,6 +84,7 @@ import {
 import { breakBeforeTheLastKeymap } from "./break-before-the-last";
 import { caretAfterTypingPlugin } from "./caret-after-typing";
 import { caretBeforeEnterPlugin } from "./caret-before-enter";
+import { caretBeforeInputPlugin } from "./caret-before-input";
 import { caretOnFocusPlugin } from "./caret-on-focus";
 import { caretThroughTheirChangesPlugin } from "./caret-through-their-changes";
 import { cellLineWidthsPlugin } from "./cell-line-widths-plugin";
@@ -91,6 +93,7 @@ import type { CodeHighlighter } from "./code-highlighting";
 import { codeHighlightingPlugin } from "./code-highlighting-plugin";
 import { collabCursorPlugin } from "./collab-cursor-plugin";
 import { compositionPastePlugin } from "./composition-paste";
+import { copiedItemsPlugin } from "./copied-items";
 import { copySelectionPlugin } from "./copy-selection";
 import { type CursorPlace, type CursorReturn, cursorPlace, returnCursor } from "./cursor-place";
 import type { ProofEditorAccess } from "./dispatch-action-bar";
@@ -547,7 +550,9 @@ const PRESET_REMARK_PLUGINS: ReadonlySet<MilkdownPlugin> = new Set(
   ].flat()
 );
 
-const commonmarkPreset = commonmark.filter((plugin) => !PRESET_REMARK_PLUGINS.has(plugin));
+const commonmarkPreset = commonmark.filter(
+  (plugin) => plugin !== syncListOrderPlugin && !PRESET_REMARK_PLUGINS.has(plugin)
+);
 
 const gfmPreset = outlinerGfm.filter((plugin) => !PRESET_REMARK_PLUGINS.has(plugin));
 
@@ -574,6 +579,7 @@ async function theConstruction(
     .use(commonmarkPreset)
     .use(linkedImageSchemas(opts.nativeLinkPath))
     .use(clipboardPastePlugin)
+    .use(copiedItemsPlugin)
     .use(
       gfmPreset.map((plugin) =>
         plugin === tableEditingPlugin
@@ -656,6 +662,7 @@ async function theConstruction(
     .use(trailingNewlineInputPlugin)
     .use(caretAfterTypingPlugin)
     .use(caretThroughTheirChangesPlugin(opts.ydoc))
+    .use(caretBeforeInputPlugin)
     .use(caretBeforeEnterPlugin)
     .use(caretOnFocusPlugin)
     .use(breakBeforeTheLastKeymap)

@@ -1,0 +1,169 @@
+import { expect, test } from "bun:test";
+import { NodeSelection } from "@milkdown/kit/prose/state";
+import type { EditorView } from "@milkdown/kit/prose/view";
+import * as Y from "yjs";
+import type { ProofEditorHandle } from "../src/lib";
+import { typeText } from "./marks-editor";
+import { endOfText, placeCaret } from "./paste";
+import { SHARED_UNDO, withTwoEditors } from "./two-editors";
+
+const LIST = "first\n\n- one\n- two\n- three\n\nlast\n";
+
+function words(handle: ProofEditorHandle): string {
+  return handle.getMarkdown().replace(/<\/?span[^>]*>/g, "");
+}
+
+function selectItem(view: EditorView, text: string): void {
+  const item = view.state.doc.resolve(endOfText(view.state.doc, text)).before(-1);
+  view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, item)));
+}
+
+function typeAfter(view: EditorView, text: string, letters: string): void {
+  placeCaret(view, endOfText(view.state.doc, text));
+  typeText(view, letters);
+}
+
+function selectPicture(view: EditorView): void {
+  const pictures: number[] = [];
+  view.state.doc.descendants((node, pos) => {
+    if (node.type.name === "image") pictures.push(pos);
+  });
+  view.dispatch(view.state.tr.setSelection(NodeSelection.create(view.state.doc, pictures[0])));
+}
+
+const PICTURE = "![p](https://example.com/p.png)";
+const SECOND_PICTURE = "![q](https://example.com/q.png)";
+
+interface Loss {
+  stored: string;
+  select: (view: EditorView) => void;
+  typedAfter: string;
+  markdown: string;
+}
+
+const LOSSES: Record<string, Loss> = {
+  "the last item of a list": {
+    stored: LIST,
+    select: (view) => selectItem(view, "three"),
+    typedAfter: "first",
+    markdown: "first word\n\n* one\n* two\n\nXlast\n",
+  },
+  "an item with another below it": {
+    stored: LIST,
+    select: (view) => selectItem(view, "two"),
+    typedAfter: "three",
+    markdown: "first\n\n* one\n* Xthree word\n\nlast\n",
+  },
+  "the last item of a list with a divider below it": {
+    stored: "first\n\n- one\n- two\n\n---\n\nlast\n",
+    select: (view) => selectItem(view, "two"),
+    typedAfter: "first",
+    markdown: "first word\n\n* one\n\n***\n\nXlast\n",
+  },
+  "a picture at the end of a paragraph": {
+    stored: `first\n\nsee ${PICTURE}\n`,
+    select: selectPicture,
+    typedAfter: "first",
+    markdown: "first word\n\nsee X\n",
+  },
+  "a picture between words and another picture": {
+    stored: `first\n\nsee ${PICTURE}${SECOND_PICTURE}\n`,
+    select: selectPicture,
+    typedAfter: "first",
+    markdown: `first word\n\nsee X${SECOND_PICTURE}\n`,
+  },
+};
+
+for (const [what, { stored, select, typedAfter, markdown }] of Object.entries(LOSSES)) {
+  test(`a page with ${what} selected whole, which another page deletes, takes the deletion, and its next letter replaces nothing`, async () => {
+    await withTwoEditors(
+      stored,
+      ({ alice, aliceHandle, bob, bobHandle, sync }) => {
+        select(bob);
+        select(alice);
+        alice.dispatch(alice.state.tr.deleteSelection());
+        typeAfter(alice, typedAfter, " word");
+        sync();
+        typeText(bob, "X");
+        sync();
+        for (const handle of [aliceHandle, bobHandle]) expect(words(handle)).toBe(markdown);
+      },
+      SHARED_UNDO
+    );
+  });
+}
+
+test("a page with a picture selected whole, which the server takes from between two texts, types its next letter between them", async () => {
+  await withTwoEditors(
+    `see ${PICTURE} there\n`,
+    ({ bob, bobHandle, server, sync }) => {
+      selectPicture(bob);
+      const paragraph = server.getXmlFragment("prosemirror").get(0);
+      if (!(paragraph instanceof Y.XmlElement)) throw new Error("the document holds no paragraph");
+      paragraph.delete(1, 1);
+      sync();
+      typeText(bob, "X");
+      expect(words(bobHandle)).toBe("see X there\n");
+    },
+    SHARED_UNDO
+  );
+});
+
+interface Stay {
+  stored: string;
+  select: (view: EditorView) => void;
+  change: (alice: EditorView) => void;
+  text: string;
+}
+
+const STAYS: Record<string, Stay> = {
+  "an item, while another page types beside it and in it": {
+    stored: LIST,
+    select: (view) => selectItem(view, "two"),
+    change: (alice) => {
+      typeAfter(alice, "one", " word");
+      typeAfter(alice, "two", " word");
+    },
+    text: "first|one word|two word|three|last",
+  },
+  "a picture behind words, while another page types elsewhere": {
+    stored: `first\n\nsee ${PICTURE} there\n`,
+    select: selectPicture,
+    change: (alice) => typeAfter(alice, "first", " word"),
+    text: "first word|see  there",
+  },
+  "a picture behind words, while another page types on those words": {
+    stored: `first\n\nsee ${PICTURE}\n`,
+    select: selectPicture,
+    change: (alice) => typeAfter(alice, "see ", "word "),
+    text: "first|see word ",
+  },
+  "a picture behind words that another page deletes": {
+    stored: `first\n\nsee ${PICTURE} there\n`,
+    select: selectPicture,
+    change: (alice) => {
+      const end = endOfText(alice.state.doc, "see ");
+      alice.dispatch(alice.state.tr.delete(end - "see ".length, end));
+    },
+    text: "first| there",
+  },
+};
+
+for (const [what, { stored, select, change, text }] of Object.entries(STAYS)) {
+  test(`a page keeps its whole selection of ${what}`, async () => {
+    await withTwoEditors(
+      stored,
+      ({ alice, bob, sync }) => {
+        select(bob);
+        const { node } = bob.state.selection as NodeSelection;
+        change(alice);
+        sync();
+        const { doc, selection } = bob.state;
+        expect(doc.textBetween(0, doc.content.size, "|").replace(/\|+/g, "|")).toBe(text);
+        expect(selection).toBeInstanceOf(NodeSelection);
+        expect((selection as NodeSelection).node.attrs).toEqual(node.attrs);
+      },
+      SHARED_UNDO
+    );
+  });
+}

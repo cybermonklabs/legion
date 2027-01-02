@@ -88,6 +88,16 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
 - A fix to the editor's or a parser's dependency is a patch in the root `patchedDependencies`.
   The micromark tokenizer used by `src/directive-container.ts` must provide `_closeFlow` and `resolveAll` across upgrades.
 
+- Only a list says what kind its items are and counts them, and no page corrects the `label` or the `listType` of an item that is in the shared document.
+  `src/lib.ts` leaves out Milkdown's `syncListOrderPlugin`, which corrects them together with the person's own edit: y-prosemirror then no longer recognizes the list and writes the blocks above it anew, and what another page types there at that moment is lost.
+  A copy, a cut and a drag give each item the `listType` of the list that it leaves, because ProseMirror puts a bullet list around items that arrive without one (`src/copied-items.ts`).
+  That bullet list becomes a numbered one when all its items are numbered and it has no block id yet.
+  A list that has a block id never changes its type: Yjs stores that as a new list, and two pages that do it at once leave two.
+
+- A handler of `beforeinput` or `compositionstart` finds the selection that the browser shows.
+  ProseMirror reads the browser's selection at `selectionchange` and at each key, but text from an input method, an emoji picker or dictation can come before both, right after a click.
+  A handler that acts on the selection from before the click deletes what was selected then, so `src/caret-before-input.ts` has ProseMirror read it in a capture listener, before every handler.
+
 - React and the editor stack (`prosemirror-*`, `yjs`, `y-prosemirror`, `y-protocols` and `@milkdown/*`) use one range per package from the root `package.json`'s `catalog`.
   Every workspace declares those packages with `catalog:`.
 

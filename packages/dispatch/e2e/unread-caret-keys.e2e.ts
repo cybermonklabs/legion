@@ -7,10 +7,12 @@ import {
   expectStored,
   freshDocument,
   holdSelectionReads,
+  INPUTS_WITHOUT_A_KEY,
   keepDocumentView,
   labelAt,
   openAs,
   paragraph,
+  putInAfterAnUnreadClick,
   readCarets,
 } from "./unread-caret";
 
@@ -121,6 +123,26 @@ for (const run of cases) {
       await expect.poll(() => labelAt(alice.page, 2, "bob")).not.toBeNull();
     } finally {
       await bob.context.close();
+      await alice.context.close();
+    }
+  });
+}
+
+for (const [how, put] of Object.entries(INPUTS_WITHOUT_A_KEY)) {
+  // SLOW(>=2s): a document opened in a signed-in editor, and the stored text read back.
+  test(`text that ${how} right after a click stands at the click, and the whole document that was selected before it stays`, async ({
+    browser,
+  }) => {
+    const { artifactId, key } = await freshDocument();
+    const alice = await openAs(browser, "alice", key);
+    try {
+      await placeCaret(alice.page, "after", "abcdef", paragraph(alice.page, 1));
+      await alice.page.keyboard.press("ControlOrMeta+a");
+      await putInAfterAnUnreadClick(alice.page, paragraph(alice.page, 2), () =>
+        put(alice.page, "かな")
+      );
+      await expectStored(alice.page, artifactId, ["abcdef", "abcdefかな", "abcdef"]);
+    } finally {
       await alice.context.close();
     }
   });
