@@ -10,7 +10,7 @@ const SPEC =
   `# ${ISSUE_TITLE}\n\n` +
   "When a customer's endpoint answers with an error, the delivery is dropped. Retry it with " +
   "backoff, and tell the endpoint's owner when it keeps failing.\n\n" +
-  "## Requirements\n\n" +
+  "## Statements\n\n" +
   ":::requirement{#r1}\n" +
   "A delivery the customer's endpoint answers with an error is tried again with backoff rather " +
   "than dropped.\n:::\n\n" +
