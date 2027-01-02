@@ -1,0 +1,8 @@
+kind: Added
+body: >-
+  The worker image's CodeGraph tool (pi-codegraph b519d50) can ask the hosted CodeGraph query service about pushed
+  code: the read actions take `repo` and `ref`. The pod's warm-up rule stops only local `codegraph` calls; a call
+  with `repo` or `ref` does not use the pod's index, so the warm-up does not stop it.
+time: 2027-01-02T07:17:58Z
+custom:
+  Issue: INFRA-6812
