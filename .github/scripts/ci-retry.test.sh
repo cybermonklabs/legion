@@ -276,6 +276,12 @@ https_proxy=$base HTTPS_PROXY=$base no_proxy= NO_PROXY= run "$curl_permanent" 5 
 check "it fails" "$(is "$status" 22)"
 check "it asks once" "$(is "$(hits "CONNECT deny-403.invalid:443")" 1)"
 check "it names the answer" "$(contains "$(cat "$work/err")" "returned error: 403")"
+echo "DIAG status=$status hits=$(hits "CONNECT deny-403.invalid:443") sh=$(readlink -f "$(command -v sh)") curl=$(command -v curl)"
+curl --version | sed 's/^/DIAG /'
+sed 's/^/DIAG err: /' "$work/err"
+env | grep -i proxy | sed 's/^/DIAG env: /'
+https_proxy=$base HTTPS_PROXY=$base no_proxy= NO_PROXY= curl -sS -v -L --connect-timeout 15 --max-time 2 -D "$work/h" -w "DIAG w=%{http_code} %{http_connect}\n" -o "$work/o" "https://deny-403.invalid/file" 2>&1 | sed 's/^/DIAG v: /'; echo "DIAG exit=${PIPESTATUS[0]}"
+sed 's/^/DIAG hdr: /' "$work/h"
 
 echo "fetch_url through a proxy that answers the tunnel with 504"
 https_proxy=$base HTTPS_PROXY=$base no_proxy= NO_PROXY= run "$curl_permanent" 5 "probe" sh -c "$fetch_url" sh 2 "$work/file" "https://busy-504.invalid/file"
