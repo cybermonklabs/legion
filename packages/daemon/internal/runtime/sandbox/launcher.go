@@ -453,7 +453,7 @@ func takesEnvoyProgram(l launch, env []string) bool {
 			return false
 		}
 	}
-	return shimwire.EnvValue(env, "NATS_AUTH") == "broker"
+	return true
 }
 
 func runEnvoyProgram(command *shimwire.LauncherStart, l launch, stateHome string) {
