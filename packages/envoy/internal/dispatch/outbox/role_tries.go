@@ -74,7 +74,8 @@ func (s *chainSend) roleTry(now time.Time) *roleTry {
 }
 
 // roleTries is the row of each copy for a role that the batch tried, with its try, and of each that it opened a try
-// for and did not try, with none: the record takes that opening back.
+// for and did not try, with none: the record takes that opening back. A row of a copy the batch forwarded to the
+// role's holder, and that reached it, names that session too (reachedHolder).
 func (d Deps) roleTries(event *batchEvent) []eventRecipient {
 	reachedByBatchAlone := event.reachedByBatchAlone()
 	var rows []eventRecipient
@@ -85,10 +86,28 @@ func (d Deps) roleTries(event *batchEvent) []eventRecipient {
 		}
 		rows = append(rows, eventRecipient{
 			Kind: model.RecipientKindRole, Addressee: send.dest.role, Reason: send.dest.reason, Place: event.placeOf(send.dest),
-			Batched: reachedByBatchAlone(send.dest), try: try,
+			Batched: reachedByBatchAlone(send.dest), try: try, holder: send.reachedHolder(),
 		})
 	}
 	return rows
+}
+
+// reachedHolder is the session that a role's send reached: the role service's answer names it where the send went
+// through the service, and otherwise it is the holder the forward was sent to. It is empty for a send that did not
+// reach its role, a keep, which reaches no session, a skip, which sends nothing, and a service's answer that names no
+// session. A take-back of an answer reaches this session whoever holds the role by then (recipients.AnswerReached).
+func (s *chainSend) reachedHolder() string {
+	forward := s.dest.forward
+	if s.state != reached || forward == nil || forward.keptFor != "" || forward.skip != "" {
+		return ""
+	}
+	if forward.service != nil {
+		if answered := forward.service.answered.Load(); answered != nil {
+			return answered.Holder
+		}
+		return ""
+	}
+	return forward.holder
 }
 
 // opensTry is whether a send of the batch is going to try its role's copy, as far as the batch knows before its sends.
