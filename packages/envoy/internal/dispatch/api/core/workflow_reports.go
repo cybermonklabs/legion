@@ -5,8 +5,6 @@ import (
 
 	"github.com/google/uuid"
 
-	"github.com/sjawhar/envoy/dispatchwire/report"
-
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 )
 
