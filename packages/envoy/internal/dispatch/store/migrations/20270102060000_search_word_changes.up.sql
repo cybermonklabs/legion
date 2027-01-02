@@ -29,6 +29,9 @@
 -- 0 only where no open row was left to see. One call runs at a time, under an advisory lock of its own,
 -- and a second call waits. The rows it takes are named by their ids, so a row that commits meanwhile,
 -- with a lower id too, stays for the next call. Call it in a transaction of its own at read committed.
+-- The order of the ids makes no count fall below zero between two passes: a statement counts a row out
+-- only after the statement that counted it in has committed, so its change has the higher id, and a
+-- pass that sees it takes the other one first or with it.
 --
 -- A count wrong. The check for a count below zero, and the new listing of its project
 -- (20261219040000, "A count wrong"), moved from the writing statement into the pass. The pass then takes

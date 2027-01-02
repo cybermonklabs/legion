@@ -584,18 +584,25 @@ func searchTotalFilledSQL(projects searchProjectScope, seesEveryRow bool) string
 	unsure := `select from search_items_queue
             union all
            select from artifact_deletions removed where removed.deleted_at is not null`
+	hidden, sure, held := "", "", "held.items"
 	if !seesEveryRow {
 		unsure = `select from (select waiting.kind, waiting.item_id as id from search_items_queue waiting
                            union all
-                          select 'document', removed.artifact_id::text from artifact_deletions removed where removed.deleted_at is not null
-                           union all
-                          select 'comment', c.id::text from public.comments c where ` + refs.ViewerHidesProjectsSQL(viewer) + ` and ` + refs.StatusCommentAuthorSQL("c.author") + `) named
+                          select 'document', removed.artifact_id::text from artifact_deletions removed where removed.deleted_at is not null) named
              join search_items s on s.kind = named.kind and s.id = named.id
             where ` + readable("s.project_key")
+		hidden = fmt.Sprintf(`,
+     hidden as materialized (select s.search from public.comments c join search_items s on s.kind = 'comment' and s.id = c.id::text
+                              where `+refs.ViewerHidesProjectsSQL(viewer)+` and `+refs.StatusCommentAuthorSQL("c.author")+`
+                                and `+readable("s.project_key")+` limit %d + 1)`, searchKeywordListUnsure)
+		sure = fmt.Sprintf(" and (select count(*) <= %d from hidden)", searchKeywordListUnsure)
+		held = "held.items - (select count(*) from hidden where hidden.search @@ quote_literal(held.word)::tsquery)"
 	}
-	return fmt.Sprintf(`with unsure as materialized (select count(*) as rows from (`+unsure+` limit %[1]d + 1) read)
-select coalesce(max(held.items), 0) > %[2]d + (select unsure.rows from unsure) and (select unsure.rows <= %[1]d from unsure)
-  from (select sum(kept.items) as items
+	return fmt.Sprintf(`with unsure as materialized (select count(*) as rows from (`+unsure+` limit %[1]d + 1) read),
+     removed as materialized (select coalesce(sum(change.removed), 0) as rows from search_word_changes change where `+readable("change.project_key")+`)`+hidden+`
+select coalesce(max(`+held+`), 0) > %[2]d + (select unsure.rows from unsure) + (select removed.rows from removed)
+       and (select unsure.rows <= %[1]d from unsure)`+sure+`
+  from (select kept.word, sum(kept.items) as items
           from search_word_counts kept
          where kept.word = any(tsvector_to_array(to_tsvector('english', $1)))
            and `+readable("kept.project_key")+`
