@@ -370,6 +370,7 @@ func TestALookEndsAPodThatNeverAnsweredKubernetesOnlyIfItsLaunchersAreSilentToTh
 		replaced   = "another pod takes its place while a start holds the turn"
 		released   = "the project is released"
 		lateDials  = "the launcher of another role connects after the wait and before the end"
+		lateAnswer = "a launcher answers while the daemon waits for the turn of the pod"
 	)
 	for _, tc := range []struct {
 		launcher string
@@ -389,6 +390,7 @@ func TestALookEndsAPodThatNeverAnsweredKubernetesOnlyIfItsLaunchersAreSilentToTh
 		{launcher: replaced, age: frozenTestBoot},
 		{launcher: released, age: frozenTestBoot},
 		{launcher: lateDials, age: frozenTestBoot},
+		{launcher: lateAnswer, age: frozenTestBoot},
 	} {
 		t.Run(fmt.Sprintf("%s %s after the start", tc.launcher, tc.age), func(t *testing.T) {
 			t.Parallel()
@@ -403,7 +405,7 @@ func TestALookEndsAPodThatNeverAnsweredKubernetesOnlyIfItsLaunchersAreSilentToTh
 			if tc.launcher == closing {
 				close(listenerClosed)
 			}
-			g.asksBrieflyIf(tc.ends || tc.launcher == closing || tc.launcher == released)
+			g.asksBrieflyIf(tc.ends || tc.launcher == closing || tc.launcher == released || tc.launcher == lateAnswer)
 			switch tc.launcher {
 			case lateDials:
 				g.r.answerWait = 50 * time.Millisecond
@@ -416,7 +418,7 @@ func TestALookEndsAPodThatNeverAnsweredKubernetesOnlyIfItsLaunchersAreSilentToTh
 			}
 			g.neverAnswered(name, tc.age)
 			startEnds := func() {}
-			if tc.launcher == starting || tc.launcher == replaced {
+			if tc.launcher == starting || tc.launcher == replaced || tc.launcher == lateAnswer {
 				release, err := g.r.lockPod(g.ctx, name)
 				if err != nil {
 					t.Fatal(err)
@@ -439,9 +441,12 @@ func TestALookEndsAPodThatNeverAnsweredKubernetesOnlyIfItsLaunchersAreSilentToTh
 				g.connectRunning(workerToken, loc.Sandbox.Generation)
 			case otherDials, otherLives:
 				g.connectRunning(otherToken, loc.Sandbox.Generation)
-			case starting:
+			case starting, lateAnswer:
 				if testwait.Holds(4*g.r.answerWait, testwait.Poll, func() bool { return g.endedAsFrozen(name) }) {
 					t.Error("the daemon ended the pod under the turn of a start")
+				}
+				if tc.launcher == lateAnswer {
+					g.r.launchers.Lives(recorded)
 				}
 				startEnds()
 			case replaced:
@@ -548,6 +553,8 @@ func TestTheEndOfASilentPodAndANewLauncherExcludeEachOther(t *testing.T) {
 						if _, _, err := k8stesting.ObjectReaction(rig.dyn.Tracker())(a); err != nil {
 							t.Error(err)
 						}
+						rig.endPod(patch.GetName())
+						rig.eventually("the pod store to hold the ended pod no more", func() bool { return rig.r.storedPod(patch.GetName()) == nil })
 					}
 					if tc.thaws {
 						rig.answers(patch.GetName())
@@ -1318,7 +1325,7 @@ func TestAPodWhoseLauncherNeverAnswersIsEndedWhenItsStartRunsOut(t *testing.T) {
 	}{
 		{name: "it never answers", runsFor: frozenTestBoot, ended: true, podsFailed: true},
 		{name: "its container is younger than the limit of a start", podsFailed: true},
-		{name: "the daemon no longer reads the pods from Kubernetes", unseen: true},
+		{name: "the daemon no longer reads the pods from Kubernetes", unseen: true, podsFailed: true},
 		{name: "it answers the probe, and one agent's launcher does not connect", runsFor: frozenTestBoot, answers: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1347,7 +1354,7 @@ func TestAPodWhoseLauncherNeverAnswersIsEndedWhenItsStartRunsOut(t *testing.T) {
 			}
 
 			if err := testwait.Receive(t, "the start", failed); err == nil || errors.Is(err, runtime.ErrPodFailed) != tc.podsFailed {
-				t.Fatalf("the start answered %v, want the failure of the pod: %t", err, tc.podsFailed)
+				t.Fatalf("the start answered %v, want no charge for its agent: %t", err, tc.podsFailed)
 			}
 
 			if got := g.endedAsFrozen(name); got != tc.ended {
@@ -1368,7 +1375,7 @@ func TestAPodWhoseLauncherNeverAnswersIsEndedWhenItsStartRunsOut(t *testing.T) {
 			if (freezes == 1) != tc.ended || freezes > 1 {
 				t.Errorf("the daemon was told of %d frozen pods, want one: %t", freezes, tc.ended)
 			}
-			if counted := tc.podsFailed && !tc.ended; (starts == 1) != counted || starts > 1 {
+			if counted := tc.podsFailed && !tc.ended && !tc.unseen; (starts == 1) != counted || starts > 1 {
 				t.Errorf("the daemon was told of %d failed starts of the pod, want one: %t", starts, counted)
 			}
 		})

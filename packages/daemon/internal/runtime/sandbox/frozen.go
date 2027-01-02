@@ -7,9 +7,11 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"sync/atomic"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/types"
 
 	"github.com/sjawhar/legion/daemon/internal/backoff"
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -17,6 +19,19 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 )
+
+var errFroze = errors.New("its pod stopped answering during the start")
+
+// unjudgedStart is a start that failed while the daemon could not ask whether its pod answers.
+type unjudgedStart struct{ error }
+
+func (e unjudgedStart) Error() string {
+	return "the daemon lost its view of the pods and cannot tell whether the pod of this start answers, so the failure counts for nobody and the start is tried again: " + e.error.Error()
+}
+
+func (e unjudgedStart) Unwrap() error { return e.error }
+
+func (unjudgedStart) Is(target error) bool { return target == runtime.ErrPodFailed }
 
 // probed says that Kubernetes asks the launcher of an issue pod whether it answers.
 func probed(pod *corev1.Pod) bool {
@@ -49,12 +64,29 @@ func frozenFrom(pod *corev1.Pod) (time.Time, bool) {
 }
 
 func oneWholeProbe(pod *corev1.Pod) time.Duration {
+	probe := probeOf(pod)
+	return time.Duration(probe.PeriodSeconds+probe.TimeoutSeconds) * time.Second
+}
+
+func probeOf(pod *corev1.Pod) corev1.Probe {
 	for _, c := range pod.Spec.Containers {
 		if c.Name == runtime.IssuePodContainer && c.ReadinessProbe != nil {
-			return time.Duration(c.ReadinessProbe.PeriodSeconds+c.ReadinessProbe.TimeoutSeconds) * time.Second
+			return *c.ReadinessProbe
 		}
 	}
-	return 0
+	return corev1.Probe{}
+}
+
+// oneAnswer is how long Kubernetes waits for one answer of the launcher of an issue pod.
+func (r *Runtime) oneAnswer(pod *corev1.Pod) time.Duration {
+	return time.Duration(probeOf(pod).TimeoutSeconds) * r.probeSecond
+}
+
+// foundSilentWithin is how long it takes at most until a pod whose launcher just stopped counts as frozen: the
+// failed probes, the one that runs at that moment, and the whole one after the kubelet's mark.
+func (r *Runtime) foundSilentWithin(pod *corev1.Pod) time.Duration {
+	probe := probeOf(pod)
+	return time.Duration(probe.FailureThreshold*probe.PeriodSeconds+2*(probe.PeriodSeconds+probe.TimeoutSeconds)) * r.probeSecond
 }
 
 func (r *Runtime) frozen(pod *corev1.Pod) bool {
@@ -244,23 +276,147 @@ func (r *Runtime) watchView() (stood func() bool) {
 	}
 }
 
-func (r *Runtime) askAfterFailedStart(ctx context.Context, sandbox string, cause error) error {
-	pod := r.storedPod(sandbox)
-	if !r.neverReady(pod) || errors.Is(cause, context.Canceled) {
+func (r *Runtime) askAfterFailedStart(ctx context.Context, sandbox string, startedIn types.UID, of claim.Token, cause error) error {
+	if errors.Is(cause, context.Canceled) && !errors.Is(cause, errFroze) {
 		return cause
 	}
-	loc := runtime.Locator{Sandbox: &runtime.SandboxLocator{Name: sandbox, PodUID: string(pod.UID)}}
+	pod := r.storedPod(sandbox)
+	asked, judge := startedIn, r.askWhatBecameOf
+	if r.neverReady(pod) {
+		asked, judge = pod.UID, r.askWhetherSilent
+	} else if startedIn == "" || errors.Is(cause, runtime.ErrPodFailed) {
+		return cause
+	}
+	viewStood := r.watchView()
+	heard, stop := r.launchers.Listen(string(asked))
+	defer stop()
+	judged := judge(ctx, runtime.Locator{Sandbox: &runtime.SandboxLocator{Name: sandbox, PodUID: string(asked)}}, of, cause)
+	select {
+	case <-heard:
+		return judged
+	default:
+	}
+	if errors.Is(judged, runtime.ErrPodFailed) || viewStood() {
+		return judged
+	}
+	return unjudgedStart{judged}
+}
+
+func (r *Runtime) askWhetherSilent(ctx context.Context, loc runtime.Locator, _ claim.Token, cause error) error {
 	ended := r.endIfSilent(ctx, loc)
 	if !ended {
 		ctx, cancel := call(ctx)
 		defer cancel()
-		s, err := r.readSandbox(ctx, sandbox)
+		s, err := r.readSandbox(ctx, loc.Sandbox.Name)
 		ended = err == nil && frozenPod(s, loc)
 	}
 	if ended {
 		return fmt.Errorf("%w: %w", runtime.ErrPodFailed, cause)
 	}
 	return cause
+}
+
+// askWhatBecameOf decides whether a start that failed in the pod of loc, which was ready, counts for that pod or for
+// the agent.
+func (r *Runtime) askWhatBecameOf(ctx context.Context, loc runtime.Locator, of claim.Token, cause error) error {
+	if pod := r.storedPod(loc.Sandbox.Name); !r.goneOrFrozen(pod, loc) {
+		_, marked := frozenFrom(pod)
+		if !marked && !podServes(pod) || r.answersAtOnce(ctx, pod) || !r.fateKnown(ctx, pod, loc, of) {
+			return cause
+		}
+	}
+	ended := r.endFrozenAfterStart(ctx, loc)
+	ctx, cancel := call(context.WithoutCancel(ctx))
+	defer cancel()
+	s, err := r.readSandbox(ctx, loc.Sandbox.Name)
+	switch {
+	case ended || err == nil && s != nil && (s.mode() == modeSuspended || frozenPod(s, loc)):
+		return fmt.Errorf("%w: %w", runtime.ErrPodFailed, cause)
+	case err != nil || s == nil:
+		return cause
+	}
+	return r.podFailed(ctx, s, of, loc.Sandbox.PodUID, cause)
+}
+
+func (r *Runtime) answersAtOnce(ctx context.Context, pod *corev1.Pod) bool {
+	heard, stop := r.launchers.Listen(string(pod.UID))
+	defer stop()
+	_, silent := r.silent(ctx, string(pod.UID), heard, r.oneAnswer(pod))
+	return !silent
+}
+
+// fateKnown waits until the launcher of a pod that was ready answers again, or the pod ends or is frozen. It waits
+// no longer than Kubernetes needs to find a silent launcher.
+func (r *Runtime) fateKnown(ctx context.Context, pod *corev1.Pod, loc runtime.Locator, of claim.Token) bool {
+	bound := r.foundSilentWithin(pod)
+	r.log.Warn("sandbox runtime: a start failed and no launcher of its pod answers; the daemon waits to see what becomes of the pod",
+		"sandbox", loc.Sandbox.Name, "pod", loc.Sandbox.PodUID, "claim", of, "atMost", bound)
+	waiting, cancel := context.WithTimeout(ctx, bound)
+	defer cancel()
+	heard, stop := r.launchers.Listen(loc.Sandbox.PodUID)
+	defer stop()
+	var answered atomic.Bool
+	go func() {
+		_, silent := r.silent(waiting, loc.Sandbox.PodUID, heard, bound)
+		answered.Store(!silent && waiting.Err() == nil)
+		cancel()
+	}()
+	err := r.await(waiting, bound, "the pod of a failed start to answer or to end", func(context.Context) (bool, error) {
+		return r.goneOrFrozen(r.storedPod(loc.Sandbox.Name), loc), nil
+	})
+	select {
+	case <-r.launchersClosed:
+		return false
+	default:
+		return err == nil || answered.Load()
+	}
+}
+
+func (r *Runtime) goneOrFrozen(pod *corev1.Pod, loc runtime.Locator) bool {
+	return pod == nil || string(pod.UID) != loc.Sandbox.PodUID || pod.DeletionTimestamp != nil || terminal(pod) || r.frozen(pod)
+}
+
+func (r *Runtime) endFrozenAfterStart(ctx context.Context, loc runtime.Locator) (ended bool) {
+	if !r.frozen(r.storedPod(loc.Sandbox.Name)) {
+		return false
+	}
+	release, err := r.lockPod(ctx, loc.Sandbox.Name)
+	if err != nil {
+		return false
+	}
+	defer release()
+	ended, _ = r.endOrWarn(ctx, r.frozen, loc)
+	return ended
+}
+
+// untilFrozen ends the waits of a start when the pod of loc is frozen, because no launcher answers in it then.
+func (r *Runtime) untilFrozen(ctx context.Context, loc runtime.Locator) (watched context.Context, frozen func() bool, stop func()) {
+	watched, cancel := context.WithCancelCause(ctx)
+	go func() {
+		for watched.Err() == nil {
+			r.mu.Lock()
+			changed := r.changed
+			r.mu.Unlock()
+			pod := r.storedPod(loc.Sandbox.Name)
+			if pod != nil && string(pod.UID) == loc.Sandbox.PodUID && r.frozen(pod) {
+				cancel(errFroze)
+				return
+			}
+			var due <-chan struct{}
+			stop := func() {}
+			if _, marked := frozenFrom(pod); marked {
+				recheck, end := r.clock.WithTimeout(watched, recheckInterval)
+				due, stop = recheck.Done(), end
+			}
+			select {
+			case <-changed:
+			case <-due:
+			case <-watched.Done():
+			}
+			stop()
+		}
+	}()
+	return watched, func() bool { return errors.Is(context.Cause(watched), errFroze) }, func() { cancel(nil) }
 }
 
 func (r *Runtime) silent(ctx context.Context, podUID string, heard <-chan struct{}, wait time.Duration) (quiet func(*launcherconn.Session) bool, silent bool) {
@@ -276,16 +432,11 @@ func (r *Runtime) silent(ctx context.Context, podUID string, heard <-chan struct
 			defer cancel()
 			ask := shimwire.LauncherRefreshGitHub{ID: rand.Text()}
 			_, _, err := r.launchers.RequestSession(asking, session, ask, ask.ID)
-			if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, os.ErrDeadlineExceeded) {
+			if !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, os.ErrDeadlineExceeded) && !session.Unread() {
 				r.launchers.Lives(podUID)
 			}
 		}()
 	}
-	go func() {
-		if _, err := r.launchers.AwaitOther(waiting, podUID, asked); err == nil {
-			r.launchers.Lives(podUID)
-		}
-	}()
 	select {
 	case <-heard:
 		return nil, false

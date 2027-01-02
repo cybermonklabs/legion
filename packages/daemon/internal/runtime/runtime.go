@@ -272,8 +272,8 @@ type PodFailure struct {
 	Cause             string
 }
 
-// ErrPodFailed is a start that failed because of the issue's pod. The daemon counts it for the pod, so the
-// agent is not charged for it.
+// ErrPodFailed is a start that failed because of the issue's pod, or one of which the daemon could not tell whether
+// the pod failed. The agent is not charged for it. The daemon counts a failure of the pod for the pod.
 var ErrPodFailed = errors.New("the pod of the issue failed")
 
 type IssuePodReader interface {

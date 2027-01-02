@@ -170,6 +170,7 @@ go_test(
         "evict_test.go",
         "exchange_identity_test.go",
         "experiments_test.go",
+        "frozen_start_test.go",
         "frozen_test.go",
         "gateway_class_launch_test.go",
         "gateway_class_template_test.go",

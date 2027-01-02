@@ -101,6 +101,6 @@ func (s *Session) answer(ctx context.Context, frame shimwire.Frame) {
 	}
 	s.mu.Unlock()
 	if err != nil {
-		s.Close()
+		s.closeUnwritten(err)
 	}
 }

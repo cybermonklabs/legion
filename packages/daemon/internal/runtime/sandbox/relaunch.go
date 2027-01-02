@@ -81,7 +81,8 @@ func (r *Runtime) Resume(ctx context.Context, prev *runtime.Locator, spec runtim
 }
 
 func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runtime.SpawnSpec) (locator runtime.Locator, failed error) {
-	issued := false
+	var startedIn types.UID
+	issued, froze := false, func() bool { return false }
 	defer func() {
 		if failed != nil && !issued {
 			failed = runtime.NoProcessStarted(failed)
@@ -105,7 +106,10 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 		if failed == nil {
 			return
 		}
-		if cause := r.askAfterFailedStart(ctx, l.name, failed); !issued {
+		if froze() {
+			failed = fmt.Errorf("launch %s: %w: %w", spec.Claim, errFroze, failed)
+		}
+		if cause := r.askAfterFailedStart(ctx, l.name, startedIn, spec.Claim, failed); !issued || errors.Is(cause, runtime.ErrPodFailed) {
 			failed = cause
 		}
 	}()
@@ -627,14 +631,18 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 	if taskPod {
 		loc.Sandbox.TaskRepository = spec.Repository.String()
 	}
-	ended, deadline, err := r.awaitRoleLauncher(bounded, loc, s, spec.Role, nativeTaskStart)
+	startedIn = pod.UID
+	answering, frozeMeanwhile, endWatch := r.untilFrozen(bounded, loc)
+	defer endWatch()
+	froze = frozeMeanwhile
+	ended, deadline, err := r.awaitRoleLauncher(answering, loc, s, spec.Role, nativeTaskStart)
 	if err != nil {
 		if pod := r.storedPod(s.Name); !podServes(pod) && !r.neverReady(pod) {
 			err = r.podFailed(ctx, s, spec.Claim, loc.Sandbox.PodUID, err)
 		}
 		return fail("wait for its role launcher", errors.Join(err, r.endAfterFailedStart(ctx, loc, err)))
 	}
-	starting, cancel := r.clock.WithDeadline(bounded, deadline.Add(r.terminationGrace))
+	starting, cancel := r.clock.WithDeadline(answering, deadline.Add(r.terminationGrace))
 	defer cancel()
 	if ended {
 		if cause := endedInStart(r.storedPod(s.Name), loc.Sandbox.PodUID); cause != nil {
@@ -828,7 +836,10 @@ func (r *Runtime) relaunch(ctx context.Context, prev *runtime.Locator, spec runt
 				return fail("start through its authenticated launcher", errors.Join(runtime.ErrTaskPreparation, runtime.ErrTaskPodHeld, err))
 			}
 		}
-		stopErr := r.stopIssuedChild(ctx, spec.Claim, string(pod.UID), spec.Generation, err)
+		answering, frozeThen, endWatch := r.untilFrozen(context.WithoutCancel(ctx), loc)
+		stopErr := r.stopIssuedChild(ctx, answering, spec.Claim, string(pod.UID), spec.Generation, err)
+		endWatch()
+		froze = func() bool { return frozeMeanwhile() || frozeThen() }
 		var refused launcherconn.StartRefusal
 		refusedStart := errors.As(err, &refused)
 		noProcess := errors.Is(err, runtime.ErrNoProcessStarted)
@@ -1160,13 +1171,14 @@ func (r *Runtime) awaitingPodRound(l *launch, pod *corev1.Pod, missing string) e
 	})
 }
 
-func (r *Runtime) stopIssuedChild(ctx context.Context, token claim.Token, podUID string, generation uint64, startErr error) error {
+func (r *Runtime) stopIssuedChild(ctx, answering context.Context, token claim.Token, podUID string, generation uint64, startErr error) error {
 	var refused launcherconn.StartRefusal
 	if errors.As(startErr, &refused) {
 		return nil
 	}
 	stopping, cancel := context.WithTimeout(context.WithoutCancel(ctx), r.bootTimeout+r.terminationGrace)
 	defer cancel()
+	defer context.AfterFunc(answering, cancel)()
 	awaiting, endAwait := context.WithCancel(stopping)
 	defer endAwait()
 	if closed := r.launchersClosed; closed != nil {

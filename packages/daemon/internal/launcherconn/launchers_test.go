@@ -622,7 +622,10 @@ func TestAnAnswerThatNobodyWaitsForAnyMoreIsASignOfLifeAndAStateIsNone(t *testin
 		line, _ := shimwire.NewReader(peer).ReadLine()
 		sent <- line
 	}()
+	first, stop := launchers.Listen("pod")
 	send(shimwire.LauncherState{})
+	testwait.Receive(t, "the sign of life of the first state", first)
+	stop()
 	heard, stop := launchers.Listen("pod")
 	defer stop()
 	ctx, cancel := context.WithCancel(t.Context())
@@ -669,6 +672,9 @@ func TestARequestCancelledWhileItsFrameIsUntakenEndsWithTheCancel(t *testing.T) 
 	began := time.Now()
 	_, _, err := launchers.RequestSession(ctx, session, shimwire.LauncherStart{ID: "start-1", Generation: 1}, "start-1")
 	took := time.Since(began)
+	if !session.Unread() {
+		t.Error("the connection ended for a message that its launcher did not take, and the session does not say so")
+	}
 	if !errors.Is(err, context.Canceled) || !errors.Is(err, os.ErrDeadlineExceeded) {
 		t.Fatalf("the request cancelled while the launcher took none of its frame = %v, want the cancel and the cut write's timeout", err)
 	}

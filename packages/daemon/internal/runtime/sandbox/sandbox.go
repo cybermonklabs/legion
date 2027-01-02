@@ -149,7 +149,7 @@ type Runtime struct {
 	gitCA                                    []byte
 	originTips                               workspace.OriginTips
 	launchersClosed                          <-chan struct{}
-	answerWait, lastAnswerWait               time.Duration
+	answerWait, lastAnswerWait, probeSecond  time.Duration
 
 	lifetime                          context.Context
 	dyn                               dynamic.Interface
@@ -423,7 +423,7 @@ func configureProber(opts Options) (*Runtime, error) {
 		memoryGuard: opts.MemoryGuard, earlierMemoryGuard: earlierMemoryGuard, controllerMemoryGuard: opts.ControllerMemoryGuard, volumeTrim: opts.VolumeTrim,
 		tokens: opts.Tokens, newGitHubBundles: opts.GitHubBundles, githubRepositoryCredential: opts.GitHubRepositoryCredential, controllerCredential: opts.ControllerCredential,
 		gitHubDirs: opts.GitHubDirs,
-		store:      opts.Store, conns: opts.Conns, launchersClosed: opts.LaunchersClosed, answerWait: launcherAnswerWait, lastAnswerWait: apiTimeout + opts.TerminationGrace, projectReleaseHolds: opts.ProjectReleaseHolds, now: opts.Now, log: opts.Log, marks: opts.MarkClient,
+		store:      opts.Store, conns: opts.Conns, launchersClosed: opts.LaunchersClosed, answerWait: launcherAnswerWait, lastAnswerWait: apiTimeout + opts.TerminationGrace, probeSecond: time.Second, projectReleaseHolds: opts.ProjectReleaseHolds, now: opts.Now, log: opts.Log, marks: opts.MarkClient,
 		changed: make(chan struct{}), launcherChanged: make(chan struct{}), watch: map[claim.Token]runtime.Locator{}, podTurns: map[string]chan struct{}{}, stranded: map[string]string{},
 		intendedEnds: map[string]intendedEnd{}, endReadings: map[string]endReading{},
 		taken: map[string]sandboxTaken{}, sessions: map[claim.Token]launchedSession{}, dispatchTokenClaims: map[claim.Token]string{},

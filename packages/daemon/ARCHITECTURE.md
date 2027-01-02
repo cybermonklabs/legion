@@ -1198,6 +1198,18 @@ Where the disk lacks entries of that list and the transcript there holds no word
   So a pod stays where the launcher of one agent hangs and that of another one answers, and a failed start there counts for its agent alone once the container of the pod has run for `worker_boot_timeout_seconds`.
   A start that runs out before that counts for the pod.
 
+- A start that fails in a pod that was ready counts for its agent only once the daemon knows what became of the pod (`Runtime.askAfterFailedStart`).
+  Otherwise each agent of an issue could spend its tries in one frozen pod, and would stand still after the controller let the issue go on.
+  Where a launcher of the pod answers a question at once, the failure is the agent's.
+  A connection that the daemon closed, because its launcher took a message too slowly, is no answer (`Session.Unread`): without that, the second of two starts in one frozen pod would count for its agent.
+  Where none does, the daemon waits for as long as Kubernetes needs to find a silent launcher, which it reads from the pod's own readiness probe.
+  If the pod is frozen in that time, its end is the one failure, and it is the pod's, however many starts failed in it.
+  If the pod ends in another way, or a launcher answers again, that start is one failed start of the pod: the agent starts again, and after `launch_failure_limit` of them in a row the controller hears.
+  If nothing of this happens, the failure counts for the agent, so that its architect hears of it.
+  Where the daemon lost its view of the pods while it asked, in a pod that was ready or in one that never was, it cannot tell: the failure counts for nobody (`unjudgedStart`), and the next try of that start asks anew.
+  The rule is the same for a start whose order the launcher already had.
+  A start and the stop after it stop waiting for an answer once their pod is frozen (`Runtime.untilFrozen`), because the daemon can end that pod only after they give its launch turn back.
+
 - A replacement evicts the pod through the Eviction API, with the pod's UID as a precondition, and suspends the Sandbox only after Kubernetes accepted the eviction: Agent Sandbox at once makes a running Sandbox's pod again from its old template.
   A refused eviction keeps the pod, and the next sweep asks again for the same pod; after a 403 the daemon reads its permission and the pod again, and it never deletes the pod instead.
   An admission policy keeps the daemon's evictions in its own project (`docs/site/src/content/docs/legion/running-legion.md`, "An identity for the daemon", gives it).
