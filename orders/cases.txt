@@ -1,0 +1,15 @@
+1 compared answer ahead of a push, then the push's own late answer|Mn Mn DN:2 QNP:3 ANPt:3 QNT:2 ANT:2
+2 the older build's answer from before a push|Mn DN:2 QOT:1 AOT:1
+3 a lost push in the second of the answer before it|Mn QNT:2 ANT:2 Mn Mn DN:4
+4 the older window's pass with a commit that an answer and a push left behind|Mn Mn QNT:2 ANT:2 DN:3 QOP:2 AOP:2
+5 an older push that follows a lost one, after the older build took a waiting one|Mn Mn Mn T DO:2 DN:4
+6 two pushes of one second swapped, then a late answer|Mn Mn DN:3 DN:2 QNT:2 ANT:2
+7 a push repeated after the older build took the next one, then an answer from between|Mn DO:2 DN:1 QNT:1 ANT:1
+8 the older build's push over an unknown commit, then a late answer|Mn Mn DN:3 s Mn DO:4 QNT:3 ANT:3
+9 away and back with the first push lost, then a late answer|Mn DN:2 T Mn Mb DN:4 QNT:3 ANT:3
+10 a compared answer with no push recorded, then a late one|Mn Mn QNP:3 ANPt:3 QNT:2 ANT:2
+11 an answer ahead of a plain one, within its minute|Mn QNT:2 ANT:2 s Mn H QNP:3 ANPt:3
+12 the older build's answer after a lost push, then an older push|Mn Mb T QOT:3 AOT:3 DN:2|lost
+13 a push to the former default branch|Mp DN:3|renamed
+14 the former default branch is deleted|Mx DN:3|renamed
+15 the older build's push over a commit that a push left unknown a moment ago, then a late answer|Mn DO:2 QNT:1 ANT:1|justlost
