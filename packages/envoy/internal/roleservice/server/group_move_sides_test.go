@@ -27,7 +27,6 @@ import (
 	"github.com/sjawhar/envoy/topology"
 )
 
-// moveStores are the stores that a mover reads and writes, as the group rest sees them.
 type moveStores struct {
 	t      *testing.T
 	p      *programs
@@ -117,7 +116,6 @@ func (s *moveStores) all(t *testing.T, stream, subjects string) []readMessage {
 	return s.p.read(t, stream, subjects, 1, func(_ *nats.Msg, _, behind uint64) bool { return behind == 0 })
 }
 
-// holders reads the records of one store of holders. of makes a holder of the newest value of a role.
 func (s *moveStores) holders(bucket string, keeps int, small []string, of func(role rolelease.Role, stored readMessage) rolemove.Holder) (rolemove.CutoffRead, []rolemove.Holder) {
 	kind := rolemove.StoreClaims
 	if bucket == bus.RoleLeasesBucket {

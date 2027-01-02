@@ -68,8 +68,6 @@ func TestAMoveBackIsKilledAtEachStep(t *testing.T) {
 	killsAMover(t, rolelease.SideListener)
 }
 
-// killsAMover lets a mover die at each kind of write of each step on one way, and a new one starts with an empty memory.
-// The last writes of the dead one are done, or they arrive once the new one has begun.
 func killsAMover(t *testing.T, goal rolelease.Side) {
 	t.Helper()
 	for name, late := range map[string]bool{"its last writes are done": false, "its last writes arrive late": true} {
@@ -88,7 +86,6 @@ func killsAMover(t *testing.T, goal rolelease.Side) {
 	}
 }
 
-// moveBench is two listeners, the role service and a hub, with agents that hold roles of the group rest and get mail.
 type moveBench struct {
 	p, second   *programs
 	here, there *agent
@@ -97,8 +94,7 @@ type moveBench struct {
 	stores      *moveStores
 	helper      *groupMover
 	away        []*agent
-	// open says that a move has begun and not ended, so the listeners read the note at their short pace.
-	open bool
+	open        bool
 }
 
 func startMoveBench(t *testing.T) *moveBench {
@@ -131,8 +127,6 @@ func (b *moveBench) goesOn(t *testing.T) {
 	b.traffic.goesOn(t, b.here, b.there)
 }
 
-// holderAsHeard is the holder of a role, by the session that asks for it: one that sees the private project, and one
-// that does not.
 func (b *moveBench) holderAsHeard(t *testing.T, role string) map[string]string {
 	t.Helper()
 	heard := map[string]string{}
@@ -145,7 +139,6 @@ func (b *moveBench) holderAsHeard(t *testing.T, role string) map[string]string {
 	return heard
 }
 
-// startsAgain lets a second session of the same person take the role over from a session that still lives.
 func (b *moveBench) startsAgain(t *testing.T, before *agent, sessionID string) *agent {
 	t.Helper()
 	next := b.p.newAgent(t, sessionID)
@@ -164,7 +157,6 @@ func (b *moveBench) startsAgain(t *testing.T, before *agent, sessionID string) *
 	return next
 }
 
-// personOf is the person that the listener has recorded for a session, as a lease names one.
 func (p *programs) personOf(t *testing.T, s *session) string {
 	t.Helper()
 	stored, found := p.record(t, bus.KnownSessionBucket, s.identity)
@@ -222,7 +214,6 @@ func (b *moveBench) finishes(t *testing.T, m *rolemove.Mover) {
 	require.False(t, end.Alarm, "%s", end.Cause)
 }
 
-// runs carries out the decisions of a mover until it ends, or until one of them stops it. That one is not carried out.
 func (b *moveBench) runs(t *testing.T, m *rolemove.Mover, stops func(rolemove.Decision) bool) rolemove.Decision {
 	t.Helper()
 	ctx, paced, stoppedAt := testwait.Context(t), uint64(0), time.Time{}
@@ -269,10 +260,8 @@ func (b *moveBench) runs(t *testing.T, m *rolemove.Mover, stops func(rolemove.De
 	}
 }
 
-// longestRealWait is above each wait of a mover that other programs have to live through, and below the other ones.
 const longestRealWait = 2 * time.Second
 
-// passes lets a wait of the mover be over: a long one by what the mover remembers, since its clock also writes records.
 func (b *moveBench) passes(t *testing.T, m *rolemove.Mover, wait time.Duration) {
 	t.Helper()
 	if wait <= longestRealWait {
@@ -287,9 +276,6 @@ func (b *moveBench) passes(t *testing.T, m *rolemove.Mover, wait time.Duration) 
 	}
 }
 
-// diesAtEachWrite moves the group while each mover dies at the first kind of write at which none has died yet, until one
-// comes to the end. It returns how many died. The last writes of a dead one are done, or late: then they arrive before
-// the second write of the one after it.
 func (b *moveBench) diesAtEachWrite(t *testing.T, goal rolelease.Side, late bool) int {
 	t.Helper()
 	killed := map[string]bool{}
