@@ -144,11 +144,12 @@ func TestCredentialSessionMismatchStopsBeforeSending(t *testing.T) {
 		t.Fatalf("trade User-Agents = %q", agents)
 	}
 	bearer := newCaller(t, listenerclient.Options{BaseURL: cs.Listener.URL(), Bearer: cs.ControlBearer, Lookup: cs.Broker.Lookup, OwnerSession: cs.Owner, Managed: true})
-	if e := wantError(t, send(bearer, cs.Owner), "FORBIDDEN", "no"); e.Status != 403 {
-		t.Fatalf("status = %d", e.Status)
+	if err := send(bearer, cs.Owner); err != nil {
+		t.Fatalf("a managed call beside a configured bearer = %v; want it sent with the owner's traded login", err)
 	}
-	if len(cs.Listener.Requests()) != len(cs.Accepted)+1 || len(cs.Broker.Sessions()) != 1 {
-		t.Fatal("bearer control did not reach the listener without trading")
+	requests := cs.Listener.Requests()
+	if len(requests) != len(cs.Accepted)+1 || strings.Contains(requests[len(requests)-1].Header.Get("Authorization"), cs.ControlBearer) || !slices.Equal(cs.Broker.Sessions(), []string{cs.Owner, cs.Owner}) {
+		t.Fatalf("a managed call beside a configured bearer: %d requests, trades %q; want it sent once with a trade for the owner and never with the bearer", len(requests), cs.Broker.Sessions())
 	}
 }
 
