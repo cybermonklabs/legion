@@ -25,8 +25,11 @@ type lockWait struct {
 }
 
 func (w lockWait) stops(t *turn, lock turnLock) bool {
+	if w.each || w == (lockWait{}) {
+		return w.each
+	}
 	mode := t.known[lock]
-	return w.each || w.mode.conflicts(mode) || w.work.conflicts(mode) && !t.waitedRound || w.stepped && (mode == turnExclusive || t.foundBusy(lock))
+	return w.mode.conflicts(mode) || w.work.conflicts(mode) && !t.waitedRound || w.stepped && (mode == turnExclusive || t.foundBusy(lock))
 }
 
 func (q *turnQueue) order() *turnOrder {
@@ -112,7 +115,7 @@ func (o *turnOrder) standsAside(t *turn, lock turnLock) bool {
 func (o *turnOrder) waitsForARead(t *turn) bool {
 	return len(o.queue.loads) > 0 && slices.ContainsFunc(t.order, func(lock turnLock) bool {
 		return lock.load != "" && (o.queue.loads[lock] != nil || slices.ContainsFunc(o.queue.byLock[lock], func(other *turn) bool {
-			return o.waits[other].aside && o.holdsUp(other, t, lock)
+			return o.waits[other].aside && o.holdsUp(other, t, lock, t.known[lock])
 		}))
 	})
 }
@@ -130,8 +133,7 @@ func (o *turnOrder) passes(t, step *turn) bool {
 	return true
 }
 
-func (o *turnOrder) holdsUp(t, other *turn, lock turnLock) bool {
-	mode := other.known[lock]
+func (o *turnOrder) holdsUp(t, other *turn, lock turnLock, mode turnMode) bool {
 	switch {
 	case t == other:
 		return false
@@ -148,8 +150,8 @@ func (o *turnOrder) isHeldUp(t *turn) bool {
 	if known {
 		return held
 	}
-	for lock := range t.known {
-		if slices.ContainsFunc(o.queue.byLock[lock], func(other *turn) bool { return o.holdsUp(other, t, lock) }) {
+	for lock, mode := range t.known {
+		if slices.ContainsFunc(o.queue.byLock[lock], func(other *turn) bool { return o.holdsUp(other, t, lock, mode) }) {
 			held = true
 			break
 		}
@@ -158,10 +160,9 @@ func (o *turnOrder) isHeldUp(t *turn) bool {
 	return held
 }
 
-func (o *turnOrder) stopsAt(t *turn, lock turnLock) bool {
+func (o *turnOrder) stopsAt(t *turn, lock turnLock, mode turnMode) bool {
 	return slices.ContainsFunc(o.queue.byLock[lock], func(other *turn) bool {
-		mode := t.known[lock]
-		return other != t && (other.stops(lock, mode) || o.holdsUp(other, t, lock) ||
+		return other != t && (other.stops(lock, mode) || o.holdsUp(other, t, lock, mode) ||
 			(o.wants(other, lock, mode) || t.foundBusy(lock) && !other.yieldsAt(lock) && o.wants(other, lock, turnExclusive)) && other.goesBefore(t) && !o.isHeldUp(other))
 	})
 }
@@ -171,8 +172,8 @@ func (t *turn) goesBefore(other *turn) bool {
 }
 
 func (o *turnOrder) mayGo(t *turn) bool {
-	for lock := range t.known {
-		if o.stopsAt(t, lock) {
+	for lock, mode := range t.known {
+		if o.stopsAt(t, lock, mode) {
 			return false
 		}
 	}

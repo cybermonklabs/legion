@@ -191,9 +191,16 @@ func (q *turnQueue) claim(t *turn, locks []turnLock, mode turnMode, listed bool,
 	for _, lock := range locks {
 		q.learn(t, lock, mode, ask)
 	}
-	if slices.ContainsFunc(locks, func(lock turnLock) bool { return len(q.byLock[lock]) > 1 }) {
-		order := q.order()
-		if slices.ContainsFunc(locks, func(lock turnLock) bool { return t.claims[lock] < t.known[lock] && order.stopsAt(t, lock) }) {
+	var order *turnOrder
+	for _, lock := range locks {
+		known := t.known[lock]
+		if t.claims[lock] >= known || len(q.byLock[lock]) < 2 {
+			continue
+		}
+		if order == nil {
+			order = q.order()
+		}
+		if order.stopsAt(t, lock, known) {
 			t.found = nil
 			return false
 		}
@@ -432,7 +439,7 @@ func (q *turnQueue) leave(t *turn, locks []turnLock) {
 func (q *turnQueue) wakeAll() {
 	var order *turnOrder
 	for _, t := range q.turns {
-		if t.state != turnWaiting {
+		if t.state != turnWaiting || len(t.wake) > 0 {
 			continue
 		}
 		if order == nil {
@@ -501,8 +508,10 @@ func (q *turnQueue) busyNow(t *turn) turnLock {
 	order := q.order()
 	for _, busy := range []func(turnLock) bool{
 		t.foundBusy,
-		func(lock turnLock) bool { return slices.Contains(order.waits[t].locks, lock) && order.stopsAt(t, lock) },
-		func(lock turnLock) bool { return order.stopsAt(t, lock) },
+		func(lock turnLock) bool {
+			return slices.Contains(order.waits[t].locks, lock) && order.stopsAt(t, lock, t.known[lock])
+		},
+		func(lock turnLock) bool { return order.stopsAt(t, lock, t.known[lock]) },
 	} {
 		if at := slices.IndexFunc(t.order, busy); at >= 0 {
 			return t.order[at]
