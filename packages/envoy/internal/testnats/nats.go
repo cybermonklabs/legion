@@ -871,7 +871,8 @@ func (s *Server) Log() string { return s.log.String() }
 
 // CutStream stops the server, cuts stream's first block to keep's size, removes its index, starts the
 // server again and waits until the server lists each named client that it had. A member of a cluster
-// must have no named client, which could connect to another member. An unfinished shutdown fails t
+// must have no named client, which could connect to another member, so there it waits before the stop
+// until the server lists none: it still lists one that has just closed. An unfinished shutdown fails t
 // without calling keep or changing files, and returns zero for both sizes.
 func (s *Server) CutStream(t testing.TB, stream string, keep func(size int64) int64) (before, after int64) {
 	t.Helper()
@@ -924,7 +925,12 @@ func (s *Server) FlipStored(t testing.TB, stream string, bodies ...[]byte) {
 func (s *Server) restartForNamedClients(t testing.TB, change func()) {
 	t.Helper()
 	var connected map[string]int
-	if s.running() {
+	if srv := s.natsServer(); srv != nil && srv.ClusterAddr() != nil {
+		until(t, boundOf(t), fmt.Sprintf("the server at %s, a member of a cluster, to have no named client", s.url), func() (map[string]int, bool) {
+			named := s.namedClients(t)
+			return named, len(named) == 0
+		})
+	} else if srv != nil {
 		connected = s.namedClients(t)
 	}
 	if !s.whileStopped(t, change) {

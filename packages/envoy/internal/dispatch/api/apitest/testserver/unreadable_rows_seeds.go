@@ -414,8 +414,8 @@ func (s *UnreadableRowSeeds) DirectMessage(t *testing.T, _ apitest.UnreadableRow
 
 func (s *UnreadableRowSeeds) olderDirectMessage(t *testing.T, _ apitest.UnreadableRowPlace) (string, string) {
 	id := uuid.NewString()
-	apitest.SeedExec(t, s.Rig.Database, "a direct message an older build wrote", `insert into messages (id, issue_key, author, body, target) values ($1::uuid, $2, $3::jsonb, $4, $5)`,
-		id, nil, apitest.UnreadableRowOwnerAuthor, "A direct message an older build wrote.", "session:"+apitest.UnreadableRowRecipient)
+	apitest.SeedExec(t, s.Rig.Database, "a direct message an older build wrote", `insert into comments (id, direct_session_id, author, body, moved) values ($1::uuid, $2, $3::jsonb, $4, true)`,
+		id, apitest.UnreadableRowRecipient, apitest.UnreadableRowOwnerAuthor, "A direct message an older build wrote.")
 	return id, ""
 }
 

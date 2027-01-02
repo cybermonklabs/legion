@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/going"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 )
@@ -39,6 +41,14 @@ func TestARunFromTheCommandBarReadsWhatItsPersonSees(t *testing.T) {
 			where project_key = '`+apitest.PrivateTestProject+`';
 		insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
 			values ('`+apitest.PrivateTestProject+`', 'acme/arch', 'main', 1, '{"kind":"system","id":"test"}')`)
+	if err := pgx.BeginFunc(t.Context(), rig.Database.Pool, func(tx pgx.Tx) error {
+		_, err := graphstore.AddLensKind(t.Context(), tx, graphstore.LensKind{
+			ID: "long-kind", Words: strings.Repeat("w", agentwire.CallBodyLimit), Source: "a source", Reference: "its reference",
+		}, time.Now().UTC())
+		return err
+	}); err != nil {
+		t.Fatalf("add a lens kind that makes the schema longer than a call's answer: %v", err)
+	}
 	rig.MakePrivate(t)
 	listener, err := api.ServerListenAgentAtItsDirectoryForTest(rig.Served, "")
 	if err != nil {
@@ -79,7 +89,7 @@ func TestARunFromTheCommandBarReadsWhatItsPersonSees(t *testing.T) {
 		limits := reader.read("dispatch_limits", `{}`)
 		schema := apitest.DecodeBody[struct{ Limits json.RawMessage }](t,
 			apitest.DispatchRequest(t, rig.Handler, http.MethodGet, "/api/v2/schema", nil, reader.login))
-		if limits.Status != http.StatusOK || string(limits.Body) != string(schema.Limits) || len(schema.Limits) == 0 {
+		if limits.Status != http.StatusOK || limits.Cut || string(limits.Body) != string(schema.Limits) || len(schema.Limits) == 0 {
 			t.Errorf("%s's run reads the limits as %d\n%s\nwant 200 and the limits of /api/v2/schema alone\n%s", reader.login, limits.Status, limits.Body, schema.Limits)
 		}
 

@@ -1017,7 +1017,7 @@ func TestASearchRecordOfAnIssueKeyIsListedOnlyToAReaderWhoMaySeeItsProject(t *te
 
 	searches := []struct {
 		words, login, project string
-		direct                bool
+		direct, every         bool
 		count                 int
 		hidden                string
 	}{
@@ -1045,6 +1045,10 @@ func TestASearchRecordOfAnIssueKeyIsListedOnlyToAReaderWhoMaySeeItsProject(t *te
 		{words: "SECRET999", login: "alice", direct: true, count: 3, hidden: "SECRET"},
 		{words: "SECRET-1", login: "alice", project: "OPEN", direct: true, count: 2, hidden: "SECRET"},
 		{words: "SECRET-1", login: "alice", project: "SECRET", direct: true, count: 1, hidden: "SECRET"},
+		{words: "OPEN-1", login: "alice", project: "OPEN", direct: true, every: true, count: 1},
+		{words: "SECRET-1", login: "alice", project: "OPEN", direct: true, every: true, count: 2, hidden: "SECRET"},
+		{words: "secret-999", login: "alice", direct: true, every: true, count: 1, hidden: "SECRET"},
+		{words: "SECRET-1", login: erin, every: true},
 		{words: "VAULT21", login: "alice", direct: true, count: 2, hidden: "VAULT2"},
 		{words: "VAULT2999", login: "alice", direct: true, count: 4, hidden: "VAULT2"},
 	}
@@ -1053,11 +1057,15 @@ func TestASearchRecordOfAnIssueKeyIsListedOnlyToAReaderWhoMaySeeItsProject(t *te
 	for _, search := range searches {
 		query := url.Values{"q": {search.words}, "kind": {"issue"}}
 		what := search.login + ": " + search.words
+		if search.every {
+			query.Del("kind")
+			what += " among every kind"
+		}
 		if search.project != "" {
 			query.Set("project", search.project)
 			what += " in " + search.project
 		}
-		id := apitest.SearchIDOf(t, search.login+"'s search of issues for "+search.words,
+		id := apitest.SearchIDOf(t, search.login+"'s search for "+search.words,
 			apitest.ServeSearch(handler, apitest.SearchAs("/api/v1/search?"+query.Encode(), search.login, "")))
 		all, words[id] = append(all, id), what
 		listed := func(reader string) bool { return search.project != "" || search.login == reader }
@@ -1078,8 +1086,12 @@ func TestASearchRecordOfAnIssueKeyIsListedOnlyToAReaderWhoMaySeeItsProject(t *te
 	})
 	for index, search := range searches {
 		record := oneSearchRecord(t, database, "id = $1::uuid", all[index])
-		if (record.Shape == searchkit.SearchShapeIssueKey) != search.direct {
-			t.Fatalf("%s's search of issues for %s has the shape %s, want the direct key read: %t", search.login, search.words, record.Shape, search.direct)
+		shape := searchkit.SearchShapeIssueKey
+		if search.every {
+			shape = searchkit.SearchShapeReferences
+		}
+		if (record.Shape == shape) != search.direct {
+			t.Fatalf("the search %q has the shape %s, want %s: %t", words[all[index]], record.Shape, shape, search.direct)
 		}
 		if record.Filters.ProjectCount != search.count {
 			t.Errorf("the record of the search %q counts %d projects, want %d", words[all[index]], record.Filters.ProjectCount, search.count)

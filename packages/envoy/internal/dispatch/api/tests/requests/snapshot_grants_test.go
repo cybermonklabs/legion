@@ -378,9 +378,9 @@ func TestTheShortReferencesReadsHoldTheirRowsToTheGrantsOfTheirOwnSnapshot(t *te
 // caller sees again, on the snapshot it is given, and answers that person's own read, which no
 // project the caller lost since the gate's read is in. A write by a CI run's results token keeps the
 // project the token lists on the context (HoldListed), so the holds behind it (viewerFrom) read that
-// project as the gate's read held it, and so does a limited member's token; every other caller holds
-// none. A viewer held for no credential is answered as it stands, with no read; a context that
-// carries no read, and a carried read that failed, fail closed.
+// project as the gate's read held it; every other caller holds none. A viewer held for no credential
+// is answered as it stands, with no read; a context that carries no read, and a carried read that
+// failed, fail closed.
 func TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld(t *testing.T) {
 	t.Parallel()
 	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
@@ -427,6 +427,46 @@ func TestASnapshotsReadOfTheCallerKeepsWhatTheGatesReadHeld(t *testing.T) {
 	mismatched := core.WithRequestViewerForTest(core.WithRequestViewerForTest(context.Background(), reader), model.BrowserActor(apitest.BrokerTestPerson))
 	if _, _, err := core.SnapshotViewerOfForTest(mismatched, rig.Database.Pool); !errors.Is(err, core.ErrViewerCallerMismatchForTest) {
 		t.Errorf("a carried read that failed answers %v, want %v", err, core.ErrViewerCallerMismatchForTest)
+	}
+}
+
+func TestAfterAWaitALimitedMembersTokenHoldsItsProjectOnlyWhileItsPersonSeesIt(t *testing.T) {
+	t.Parallel()
+	const limited = "limited@example.com"
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	for _, row := range []struct {
+		name  string
+		token model.Credential
+		leave bool
+		keeps bool
+	}{
+		{"an agent's token, whose person stays in the project", model.Credential{}, false, true},
+		{"an agent's token, whose person leaves the project during the wait", model.Credential{}, true, false},
+		{"a token that only writes results, whose entry's person leaves the project during the wait", model.Credential{ResultsOnly: true}, true, true},
+	} {
+		testserver.SeedMember(t, rig.Database, rig.Deps, limited, "restricted", apitest.PrivateTestProject)
+		caller := model.BrowserActor(limited)
+		caller.Credential = &row.token
+		ctx := core.WithRequestViewerForTest(t.Context(), caller)
+		gate, err := api.ServerRequestViewerForTest(rig.Served, ctx)
+		if err != nil {
+			t.Fatalf("%s: the gate's read: %v", row.name, err)
+		}
+		apiaccess.HoldListedProjectForTest(ctx, caller.Credential, gate, apitest.PrivateTestProject)
+		if before, _ := core.ViewerFromForTest(ctx); !before.Reads(apitest.PrivateTestProject) {
+			t.Fatalf("%s: before the wait the request holds %v, want %s among them", row.name, before.Sees, apitest.PrivateTestProject)
+		}
+		if row.leave {
+			apitest.SeedExec(t, rig.Database, "the person leaves the project", `delete from project_access where project_key = $1 and principal = $2`,
+				apitest.PrivateTestProject, limited)
+		}
+		ctx, err = rig.Served.CallerAfterWait(ctx)
+		if err != nil {
+			t.Fatalf("%s: the read after the wait: %v", row.name, err)
+		}
+		if after, _ := core.ViewerFromForTest(ctx); after.Reads(apitest.PrivateTestProject) != row.keeps {
+			t.Errorf("%s: after the wait the request holds %v, want %s among them: %t", row.name, after.Sees, apitest.PrivateTestProject, row.keeps)
+		}
 	}
 }
 

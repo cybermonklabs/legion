@@ -1,5 +1,5 @@
 import { Database } from "bun:sqlite";
-import { beforeAll, describe, expect, test } from "bun:test";
+import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { type ChildProcessWithoutNullStreams, spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import {
@@ -228,6 +228,20 @@ describe("A — registered tool and prompt", () => {
     const { hook } = registration();
     expect(hook({ systemPrompt: `original\n\n${marker}` })).toBeUndefined();
     expect(hook({ systemPrompt: ["original", marker, "last"] })).toBeUndefined();
+  });
+  test("A5 — the warm-up rule stops only local calls; a call with a nonempty repo or ref stays allowed", async () => {
+    const { tool } = registration();
+    const help = textOf(await route({ action: "help" }));
+    for (const [where, text] of [
+      ["guidelines", tool.promptGuidelines.join("\n")],
+      ["help", help],
+    ] as const) {
+      expect(text, where).toContain("make no local `codegraph` call");
+      expect(text, where).toContain(
+        "A call with a nonempty `repo` or `ref` asks the hosted CodeGraph service, not this index, so the warm-up does not stop it."
+      );
+      expect(text, where).not.toContain("make no `codegraph` call");
+    }
   });
 });
 
@@ -684,6 +698,150 @@ describe("G — returned data is not advice", () => {
     test(label, () => {
       expect(formatted({ action, stdout })).toBe(stdout);
     });
+});
+
+describe("I — hosted answers and refusals carry no maintenance advice", () => {
+  // repo and ref send a read action to the hosted query service. A local server stands in for the service and the
+  // plugin's credential seam gives a fixed token, so these rows run no git and reach no network.
+  const repo = "github.com/cybermonklabs/legion";
+  const ref = "pr:1";
+  const commit = "a".repeat(40);
+  const hostedArgs = { action: "callers", symbol: "main", repo: "cybermonklabs/legion", ref };
+  const header = `Hosted CodeGraph answer for ${repo} at ${commit.slice(0, 12)} (ref ${ref}).`;
+  const stderr = `✗ CodeGraph not initialized in /proj\n⚠ ${rebuildNotice}\n`;
+  let reply: { status: number; body: Record<string, unknown> } = { status: 500, body: {} };
+  let url = "";
+  let stopServer = () => {};
+  beforeAll(async () => {
+    // The plugin's path comes from CODEGRAPH_PLUGIN at run time, as for every plugin module here.
+    const { HOSTED } = await import(join(pluginSrc, "hosted.ts"));
+    HOSTED.read_token = async () => "hosted-test-token";
+    const server = Bun.serve({
+      hostname: "127.0.0.1",
+      port: 0,
+      fetch: () => Response.json(reply.body, { status: reply.status }),
+    });
+    url = `http://127.0.0.1:${server.port}`;
+    stopServer = () => void server.stop(true);
+  });
+  afterAll(() => stopServer());
+  function ask(status: number, body: Record<string, unknown>) {
+    reply = { status, body };
+    return withEnv(
+      {
+        CODEGRAPH_QUERY_URL: url,
+        TMPDIR: scratch,
+        HTTP_PROXY: undefined,
+        http_proxy: undefined,
+      },
+      () => route(hostedArgs)
+    );
+  }
+  const answered = (fields: Record<string, unknown>) => ({
+    state: "answered",
+    repo,
+    ref,
+    commit,
+    requestedCommit: commit,
+    stdout: "",
+    stderr: "",
+    exitCode: 0,
+    ...fields,
+  });
+  test("an answer rewrites the CLI's advice as a local run does", async () => {
+    const text = textOf(
+      await ask(200, answered({ stdout: "main  src/main.ts:1", stderr, exitCode: 1 }))
+    );
+    clean(text, "hosted answer");
+    expect(text).toStartWith(`${header}\nmain  src/main.ts:1`);
+    includes(text, `/proj. ${NO_INDEX}`, "hosted answer");
+    includes(text, BUILD_RUNNING, "hosted answer");
+    // The build stops only local calls: a hosted answer must not tell the agent to stop hosted calls too.
+    includes(text, "make no local `codegraph` call until it ends", "hosted answer");
+    expect(text).not.toContain("make no `codegraph` call");
+  });
+  test("a truncated answer saves filtered output", async () => {
+    const stdout = Array.from({ length: 3100 }, (_, i) => `caller${i}  src/c${i}.ts:1`).join("\n");
+    const result = await ask(200, answered({ stdout, stderr, exitCode: 1 }));
+    clean(textOf(result), "truncated hosted answer");
+    const path = String(result.details.output_path);
+    expect(dirname(path)).toBe(scratch);
+    const saved = readFileSync(path, "utf8");
+    clean(saved, "hosted saved output");
+    expect(saved).toStartWith("caller0  src/c0.ts:1\n");
+    includes(saved, "caller3099  src/c3099.ts:1", "hosted saved output");
+    includes(saved, `/proj. ${NO_INDEX}`, "hosted saved error");
+    includes(saved, BUILD_RUNNING, "hosted saved warning");
+  });
+  for (const [label, status, body, expected] of [
+    [
+      "preparing",
+      202,
+      { state: "preparing", requestedCommit: commit, etaSeconds: 30 },
+      `The hosted CodeGraph service is indexing ${repo} at ${commit.slice(0, 12)} (ref ${ref}); ask again in about 30 seconds.`,
+    ],
+    [
+      "no credential",
+      401,
+      { state: "refused", reason: "no credential" },
+      `The hosted CodeGraph service refused to answer about ${repo}: no credential.`,
+    ],
+    [
+      "refused",
+      403,
+      { state: "refused", reason: `the caller's GitHub credential cannot clone ${repo}` },
+      `The hosted CodeGraph service refused to answer about ${repo}: the caller's GitHub credential cannot clone ${repo}.`,
+    ],
+    [
+      "missing ref",
+      404,
+      { state: "error", reason: "the ref does not exist in the repository" },
+      `The hosted CodeGraph service has no answer for ${repo} (ref ${ref}): the ref does not exist in the repository.`,
+    ],
+    [
+      "bad ref",
+      400,
+      { state: "error", reason: "the ref is not a branch name, pr:<N> or a 40-hex commit" },
+      "The hosted CodeGraph service refused these arguments: the ref is not a branch name, pr:<N> or a 40-hex commit.",
+    ],
+    [
+      "busy",
+      503,
+      { state: "busy", retryAfterSeconds: 5 },
+      "The hosted CodeGraph service is busy; ask again in 5 seconds.",
+    ],
+    [
+      "failed build",
+      500,
+      { state: "error", reason: "the index build of this commit failed" },
+      "The hosted CodeGraph service failed with HTTP 500: the index build of this commit failed.",
+    ],
+  ] as const)
+    test(`${label} reply`, async () => {
+      const text = textOf(await ask(status, body));
+      clean(text, `hosted ${label} reply`);
+      expect(text).toBe(expected);
+    });
+  for (const action of maintenance)
+    test(`${action} with repo runs nothing`, async () => {
+      const { result, argv } = await stub({
+        action,
+        project_path: projectDir,
+        repo: "cybermonklabs/legion",
+      });
+      expect(argv).toEqual([]);
+      const text = textOf(result);
+      clean(text, `${action} with repo`);
+      includes(text, "runs on the local checkout only", `${action} with repo`);
+    });
+  test("a call whose repo and ref are empty runs the local CLI, so the rule says a nonempty repo or ref", async () => {
+    const { result, argv } = await stub(
+      { action: "impact", symbol: "target", depth: 3, project_path: "/p", repo: "", ref: "" },
+      { stdout: "stub ran" }
+    );
+    expect(argv).toEqual(["impact", "target", "--depth", "3", "--path", "/p"]);
+    expect(textOf(result)).toBe("stub ran");
+  });
 });
 
 const originalWal =
@@ -1318,7 +1476,6 @@ async function holdWalReader(project: string, env: Env, work: () => Promise<void
 
 for (const { label, warning, ...terminal } of terminalModes)
   describe(`H — pinned CLI ${label}`, () => {
-    const timeout = 35_000;
     let base: string;
     let root: string;
     let env: Env;

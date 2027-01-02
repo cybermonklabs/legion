@@ -419,10 +419,10 @@ func messageShapes(database *store.Store, rows ...answerRows) (map[string]messag
 		}
 	}
 	found, err := database.Pool.Query(context.Background(), `
-		select m.id::text, m.in_reply_to is not null, array(
-			select distinct coalesce(receipt.payload->>'session_id', '') from `+postReceipts("receipt", "m.id::text")+`
+		select c.id::text, c.answers is not null, array(
+			select distinct coalesce(receipt.payload->>'session_id', '') from `+postReceipts("receipt", "c.id::text")+`
 			  and receipt.type = 'message.delivery' and receipt.payload->>'state' in `+model.DeliveryTakenStatesSQL+`
-		) from messages m where m.id::text = any($1::text[])
+		) from comments c where c.moved and c.id::text = any($1::text[])
 	`, ids)
 	if err != nil {
 		return nil, fmt.Errorf("read the shapes of the messages: %w", err)
