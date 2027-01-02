@@ -3,7 +3,6 @@ package storetest
 import (
 	"slices"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -29,12 +28,15 @@ func TestOnlyARowWithAPartPassesItsCondition(t *testing.T) {
 	}
 	comment := insert(`insert into comments (issue_key, author, body) values ('CORE-1', '{"kind":"user","id":"bob"}', 'Is it lit?')`)
 	ask := insert(`insert into asks (issue_key, author, question) values ('CORE-1', '{"kind":"session","id":"s1"}', 'Who lights it?')`)
-	direct := insert(`insert into messages (author, body, target) values ('{"kind":"user","id":"bob"}', 'Hi', 'session:s1')`)
+	direct := insert(`insert into comments (author, body, direct_session_id) values ('{"kind":"user","id":"bob"}', 'Hi', 's1')`)
 	LetThreadRowsLackAPart(t, database)
 	PlantSnoozeAlone(t, database, "bob", "ask", ask)
-	PlantConversation(t, database, "bob", direct, ConversationMark{ReadThrough: time.Now()})
+	if _, err := database.Pool.Exec(t.Context(), `insert into user_threads (login, thread_id, kind, agent_session_id, read_through)
+		select 'bob', id, 'comment', direct_session_id, created_at from comments where id = $1`, direct); err != nil {
+		t.Fatalf("mark the conversation: %v", err)
+	}
 	if rows := ThreadRowsOf(t, database, "bob"); len(rows) != 3 {
-		t.Fatalf("bob holds the rows %v, want the comment's and the two planted ones", rows)
+		t.Fatalf("bob holds the rows %v, want those of the comment, the ask and the conversation", rows)
 	}
 
 	rows, err := database.Pool.Query(t.Context(), `select thread_id::text from user_threads u where login = $1 and `+store.ProjectThreadPartSQL("u"), "bob")

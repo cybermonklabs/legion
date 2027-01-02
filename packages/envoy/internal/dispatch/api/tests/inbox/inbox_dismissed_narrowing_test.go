@@ -95,15 +95,10 @@ func seedDismissedNarrowing(t *testing.T) *apitest.DismissedScaleShape {
 		), threads as (
 			update user_threads u set dismissed_at = (select at from tie)
 			from ordered o
-			where o.n between $2 and $3 and o.kind <> 'agent' and u.login = $1 and u.thread_id = o.id
-			returning 1
-		), roots as (
-			update user_agent_comment_thread_dismissed d set dismissed_at = (select at from tie)
-			from ordered o
-			where o.n between $2 and $3 and o.kind = 'agent' and d.login = $1 and d.comment_id = o.id
-			returning 1
+			where o.n between $2 and $3 and u.login = $1 and u.thread_id = o.id
+			returning u.agent_session_id
 		)
-		select (select count(*) from threads) + (select count(*) from roots), (select count(*) from roots)
+		select count(*), count(agent_session_id) from threads
 	`, apitest.DismissedScaleLogin, dismissedNarrowingTieFirst, dismissedNarrowingTieLast).Scan(&tied, &agents); err != nil {
 		t.Fatalf("tie the threads across the first page's edge: %v", err)
 	}
@@ -117,10 +112,8 @@ func seedDismissedNarrowing(t *testing.T) *apitest.DismissedScaleShape {
 }
 
 const dismissedNarrowingMarks = `
-	select dismissed_at as at, kind, thread_id as id from user_threads
-	where login = $1 and dismissed_at is not null
-	union all
-	select dismissed_at, 'agent', comment_id from user_agent_comment_thread_dismissed where login = $1`
+	select dismissed_at as at, case when agent_session_id is null then kind else 'agent' end as kind, thread_id as id from user_threads
+	where login = $1 and dismissed_at is not null`
 
 func dismissedNarrowingOrder(t *testing.T, shape *apitest.DismissedScaleShape) []string {
 	t.Helper()
@@ -136,7 +129,7 @@ func putBackOldestReplies(t *testing.T, shape *apitest.DismissedScaleShape, coun
 		update user_threads set dismissed_at = null
 		where login = $1 and thread_id in (
 			select thread_id from user_threads
-			where login = $1 and dismissed_at is not null
+			where login = $1 and dismissed_at is not null and agent_session_id is null
 			order by dismissed_at, thread_id limit $2
 		)`, apitest.DismissedScaleLogin, count)
 	if err != nil {

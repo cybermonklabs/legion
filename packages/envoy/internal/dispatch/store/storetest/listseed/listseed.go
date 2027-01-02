@@ -627,9 +627,9 @@ const (
 	from generate_series(0, $4::int - 1) i
 	where i % 7 = 3 and i + cardinality($3::text[]) < $4::int`
 	messageMarksStatement = `
-	insert into user_agent_comment_thread_dismissed (login, comment_id, dismissed_at)
-	select $2::text, md5($1::text || 'root/' || i)::uuid, $4::timestamptz + i * interval '2 minutes' + interval '10 minutes'
-	from generate_series(0, $3::int - 1) i`
+	insert into user_threads (login, thread_id, kind, agent_session_id, read_through, dismissed_at)
+	select $2::text, root.id, 'comment', root.direct_session_id, root.created_at, $4::timestamptz + i * interval '2 minutes' + interval '10 minutes'
+	from generate_series(0, $3::int - 1) i join comments root on root.id = md5($1::text || 'root/' || i)::uuid`
 	issueMarksStatement = `
 	insert into user_issue_state (login, issue_key, pinned, last_read_seq, dismissed, seq)
 	select $1::text, '` + SecondProject + `-' || (n + 2), n % 10 = 0, n % 5,

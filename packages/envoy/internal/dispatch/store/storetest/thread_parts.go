@@ -3,18 +3,17 @@ package storetest
 import (
 	"fmt"
 	"testing"
-	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-// LetThreadRowsLackAPart lets a row of user_threads in database stand without a read_through and without a project, which
-// the migrated schema refuses.
+// LetThreadRowsLackAPart lets a row of user_threads in database stand without a read_through, which the migrated schema
+// refuses.
 func LetThreadRowsLackAPart(t testing.TB, database *store.Store) {
 	t.Helper()
-	if _, err := database.Pool.Exec(t.Context(), `alter table user_threads alter column read_through drop not null, alter column project_key drop not null`); err != nil {
+	if _, err := database.Pool.Exec(t.Context(), `alter table user_threads alter column read_through drop not null`); err != nil {
 		t.Fatalf("storetest: let the rows of user_threads lack a part: %v", err)
 	}
 }
@@ -53,22 +52,6 @@ func PlantSnoozeAlone(t testing.TB, database *store.Store, login, kind, thread s
 		left join issues i on i.key = root.issue_key
 		left join artifacts a on a.id = root.artifact_id
 		where root.id = $2 and root.kind = $3`, kind)
-}
-
-// ConversationMark is how far a person read and dismissed a conversation with an agent, and its last reply.
-type ConversationMark struct {
-	ReadThrough            time.Time
-	RepliedAt, DismissedAt *time.Time
-	LastReply              *string
-}
-
-// PlantConversation gives login a row, without a project, for the conversation with an agent that the message root starts.
-// The row replaces the one that login holds there.
-func PlantConversation(t testing.TB, database *store.Store, login, root string, mark ConversationMark) {
-	t.Helper()
-	plantThreadRow(t, database, "a conversation", login, root, `
-		insert into user_threads (login, thread_id, kind, read_through, replied_at, last_reply_id, dismissed_at)
-		values ($1, $2, 'message', $3, $4, $5, $6)`, mark.ReadThrough, mark.RepliedAt, mark.LastReply, mark.DismissedAt)
 }
 
 // ThreadRowsOf are the rows of user_threads that login holds, each whole as JSON, in the order of their threads.

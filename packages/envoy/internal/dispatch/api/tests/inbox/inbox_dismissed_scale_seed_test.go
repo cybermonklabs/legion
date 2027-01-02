@@ -127,9 +127,9 @@ func assertDismissedScaleSeed(t *testing.T, shape *apitest.DismissedScaleShape) 
 		statement string
 		want      int64
 	}{
-		{"dismissed Reply threads", `select count(*) from user_threads where login = $1 and dismissed_at is not null`,
+		{"dismissed Reply threads", `select count(*) from user_threads where login = $1 and agent_session_id is null and dismissed_at is not null`,
 			int64(shape.DismissedReplies)},
-		{"dismissed Agent threads", `select count(*) from user_agent_thread_dismissed where login = $1`,
+		{"dismissed Agent threads", `select count(*) from user_threads where login = $1 and agent_session_id is not null and dismissed_at is not null`,
 			int64(shape.DismissedAgents)},
 		{"undismissed Reply threads", `select count(*) from user_threads where login = $1 and replied_at is not null and dismissed_at is null`,
 			int64(dismissedScaleInboxReplies + dismissedScaleMarkAll)},
