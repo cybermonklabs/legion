@@ -186,13 +186,6 @@ var errKeptCopyBusy = errors.New("another transaction holds an attempt of the ke
 func deleteKeptDeliveryForward(ctx context.Context, pool *store.Pool, holder uuid.UUID, kept store.KeptDeliveryCopy) (int64, error) {
 	var deleted int64
 	err := pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		locked, err := store.TryLockKeptCopyAttempts(ctx, tx, kept)
-		if err != nil {
-			return err
-		}
-		if !locked {
-			return errKeptCopyBusy
-		}
 		tag, err := tx.Exec(ctx, `
 			delete from kept_delivery_forwards k
 			where k.envelope_id = $1 and k.role = $2 and k.post_kind = $3 and k.post_id = $4
