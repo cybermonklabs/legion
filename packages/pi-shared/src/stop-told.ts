@@ -1,4 +1,4 @@
-import { DELIVERY_DUPLICATE_WINDOW_MS, USER_TURN_ACCEPT_TIMEOUT_MS } from "@legion/contracts";
+import { DELIVERY_DUPLICATE_WINDOW_MS } from "@legion/contracts";
 import { AGENT_STREAM_LIMITS } from "@legion/contracts/agent-stream";
 import { lazySchema } from "@legion/contracts/lazy-schema";
 import type { ConsumerFrame } from "@legion/envoy-client/consumer-delivery";
@@ -90,9 +90,12 @@ export function returnsLog(log: (line: string) => void): (sessionId: string, err
 }
 
 type DispatchSource = UserTurnAcceptOptions["dispatch"];
-type Attempt = Pick<DispatchDelivery, "resource" | "id" | "attempt" | "mode">;
+type Attempt = Pick<DispatchDelivery, "resource" | "id" | "attempt" | "mode"> & {
+  readonly target?: string;
+  readonly replyFields?: DispatchDelivery["replyFields"];
+};
 
-const READ_TIMEOUT_MS = USER_TURN_ACCEPT_TIMEOUT_MS.message;
+const READ_TIMEOUT_MS = 10_000;
 
 const ShownDeliverySchema = /* @__PURE__ */ lazySchema("StopShownDeliverySchema", () =>
   z.object({
@@ -123,18 +126,23 @@ export async function readAttempt(
     if (client === undefined) return undefined;
     const { comment, replies } = await client.getComment(post.id, {}, undefined, sessionId);
     const stored = [comment, ...(replies ?? [])].find(({ id }) => id === post.id);
-    const sent = stored?.deliveries ?? [];
-    const own = sent.filter(({ session_id }) => session_id === sessionId);
-    const delivery = own.find(({ attempt }) => attempt === post.attempt);
+    const sentTarget = post.target ?? post.replyFields?.["target"];
+    const numbered = (stored?.deliveries ?? []).filter(
+      ({ session_id, attempt }) => session_id === sessionId && attempt === post.attempt
+    );
+    const delivery = numbered.find(({ target }) => target === sentTarget) ?? numbered[0];
     if (stored === undefined || delivery === undefined) return undefined;
+    const sent = (stored.deliveries ?? []).filter(({ target }) => target === delivery.target);
     return {
       body: stored.body,
       issueKey: stored.issue_key,
       delivery: ShownDeliverySchema.parse(delivery),
       isRetried: sent.some(({ attempt }) => attempt > post.attempt),
-      accepted: own.flatMap((each) =>
-        ShownDeliverySchema.parse(each).accepted_at == null ? [] : [each.attempt]
-      ),
+      accepted: sent
+        .filter(({ session_id }) => session_id === sessionId)
+        .flatMap((each) =>
+          ShownDeliverySchema.parse(each).accepted_at == null ? [] : [each.attempt]
+        ),
     };
   } catch (error) {
     throw new StopUnreadError(error);

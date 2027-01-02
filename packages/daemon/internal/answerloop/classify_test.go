@@ -77,7 +77,7 @@ func TestEveryHandoffIsClassifiedBeforeAnyModelCall(t *testing.T) {
 		{name: "a post to the agent on its issue", handoff: postHandoff("ses_tester", "m-1", 1, "Why plum?"), kind: KindMention},
 		{name: "a direct post to the agent", handoff: direct, kind: KindMention},
 		{name: "a late message to the agent", handoff: lateMessage("m-3", new("LEGION-9"), 1, "Why plum?"), kind: KindMention},
-		{name: "a message not sent to the agent", wake: wakesAgent, handoff: dispatchHandoff("ses_tester", bare("message.created", person, new("LEGION-9"),
+		{name: "a message not sent to the agent", because: "with no delivery to answer", wake: wakesAgent, handoff: dispatchHandoff("ses_tester", bare("message.created", person, new("LEGION-9"),
 			map[string]any{"id": "m-3", "body": "status?"}))},
 		{name: "a comment mentioning the agent", kind: KindMention,
 			handoff: dispatchHandoff("ses_tester", frame("comment.created", agent, new("LEGION-9"), comment("c-1", nil, "@tester why?"), mention))},

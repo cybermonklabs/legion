@@ -181,7 +181,16 @@ export async function closeWithReason(
       actor,
     });
   } catch (error) {
-    if (error instanceof DispatchWriteLandedError) throw error;
+    if (error instanceof DispatchWriteLandedError) {
+      if (written === undefined) throw error;
+      const account = afterWrittenChanges(
+        "that write holds the close and its reason",
+        written,
+        true
+      );
+      error.message = withAccount(error, account).message;
+      throw error;
+    }
     const account = closeAccount(error, before.key, written);
     if (error instanceof DispatchServiceError) throw refusalWithCode(error, account);
     if (error instanceof DispatchWriteUnsettledError) throw unsettledWithAccount(error, account);

@@ -37,9 +37,13 @@ def refs($projects):
       | select(($token | sub("-[0-9]+$"; "")) as $prefix | any($projects[]; . == $prefix))
       | {offset, key: $token}) ];
 $row[0].closed_at as $closed
-| ([.[] | select(.reply_to == null and .ask_id == null and .anchor == null)
-    | select(.body != null and $closed != null and (.created_at | t) <= $closed)]
-   | sort_by(.created_at | t) | last) as $reason
+| ([$events[] | select(.type == "issue.closed")] | last | .created_at) as $written
+| ([$events[] | select(.type == "comment.created" and .actor.kind != "system" and .created_at == $written) | .payload.id]
+   | last) as $recorded
+| (first(.[] | select(.id == $recorded)) //
+   ([.[] | select(.reply_to == null and .ask_id == null and .anchor == null)
+     | select(.body != null and $closed != null and (.created_at | t) <= $closed)]
+    | sort_by(.created_at | t) | last)) as $reason
 | ($reason.body // "") as $body
 | ($body | refs($projects)) as $refs
 | ([$refs[].key | select(. != $key)] | unique) as $others
@@ -65,7 +69,9 @@ while read -r key; do
   row="$workdir/issues/$key.json"
   [[ "$(jq -r .status "$row")" == "done" ]] || continue
   list_rows "/issues/$(uri "$key")/comments" id "$workdir/comments"
-  jq -sc --arg key "$key" --argjson projects "$projects" --slurpfile row "$row" "$times$close_reason" "$workdir/comments" >>"$workdir/closes.jsonl"
+  list_events "$key" "$workdir/events"
+  jq -sc --arg key "$key" --argjson projects "$projects" --slurpfile row "$row" --slurpfile events "$workdir/events" \
+    "$times$close_reason" "$workdir/comments" >>"$workdir/closes.jsonl"
 done <"$workdir/keys"
 
 jq -sc 'map(select(.kind == "pair")) | group_by([.closed, .survivor] | sort) | map(sort_by(.closed_at) | .[0] + {closes: length})
