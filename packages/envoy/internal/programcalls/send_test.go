@@ -482,6 +482,9 @@ func TestAMessageToASleepingLegionAgentWithoutAListIsStored(t *testing.T) {
 		"moved back to the old way": func(h *hub) {
 			h.moves("ses_asleep", closedMove(h.t, "ses_asleep", native.SideLegacy))
 		},
+		"moved back, with the end of its list still in the log": func(h *hub) {
+			h.writeList("ses_asleep", []string{"CORE"}, listentry.List{Topics: []string{}, Ended: "move", LeftBy: new(uint64(9))})
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			h := newHub(t)
