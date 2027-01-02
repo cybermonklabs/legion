@@ -1848,8 +1848,6 @@ function stepFactsOf(row: HTMLElement): [string, string][] {
   ]);
 }
 
-// Under Steps a task's row says its estimate as its row in the chart does, and a task that holds
-// no size says "No estimate": a fact of the row's body, which the focused row draws.
 test("under Steps a task says its estimate, and a task with no size says No estimate", async () => {
   setViewport(1440);
   const view = renderBody(issue([task("t1"), task("t2")]), { sizes: { t1: 45 } });
@@ -1913,8 +1911,6 @@ test("while the plan's blocks read is out no row says No estimate, and once it a
   }
 });
 
-// With both documents' blocks answered and the steps read out, the view draws no row - no task
-// drawn as one Legion never ran before Legion's runs are in - and its tree reads busy.
 test("with the blocks answered and the steps read out, the timeline draws its rows and waits for nothing", async () => {
   setViewport(1440);
   const listSteps = spyOn(api, "listSteps").mockReturnValue(new Promise<never>(() => {}));
@@ -2330,8 +2326,6 @@ test("an issue with no plan task draws the empty line only once the timeline rea
   }
 });
 
-// An issue with no plan task and a steps read with no task draws the empty line and no switch,
-// after the one steps read the view sends.
 test("an issue with no plan task and no Legion task draws the empty line and no switch, after one steps read", async () => {
   setViewport(1440);
   const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);
@@ -2423,8 +2417,6 @@ test("an open issue past its due day with no plan task, output or issue under it
   }
 });
 
-// An address that names a task, with the steps read out: the timeline draws its rows, the task's
-// row takes the focus, and the view tells the stage it draws the task only with that row drawn.
 test("an address naming a task lands on its row while the steps read is out, and the view tells the stage only with its row drawn", async () => {
   setViewport(1440);
   const listSteps = spyOn(api, "listSteps").mockReturnValue(new Promise<never>(() => {}));
@@ -2575,9 +2567,6 @@ test("a failed read again of a timeline that holds the addressed row keeps the r
   }
 });
 
-// A refresh that reaches the steps read - here one that names it exactly, as an event of the
-// issue that comes with a phase moving does (`changesSteps`) - starts the Steps tab's catch-up: a
-// read at once and again at 2 s. The view mounted over a steps read its cache holds sent none.
 test("a refresh that reaches the steps read asks it again at once, and again at the catch-up's 2 s", async () => {
   setViewport(1440);
   const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);
@@ -2601,9 +2590,6 @@ test("a refresh that reaches the steps read asks it again at once, and again at 
   }
 });
 
-// The view's reads follow events, never the age of an answer: mounted again past the steps
-// read's 30 s of freshness with no event between, it sends no steps read and draws its rows as
-// before; nor does it read at 2, 5 or 15 s after the mount.
 test("the view mounted again past 30 s with no event between sends no steps read", async () => {
   setViewport(1440);
   const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);
@@ -2640,8 +2626,6 @@ test("the view mounted again past 30 s with no event between sends no steps read
   }
 });
 
-// A refresh marked the steps read stale while the view was not mounted; the view mounted reads it
-// once, and starts no catch-up: no read at 2, 5 or 15 s after it.
 test("a steps read a refresh marked stale while the view was not mounted is read once as it mounts, with no catch-up", async () => {
   setViewport(1440);
   const listSteps = spyOn(api, "listSteps").mockResolvedValue(NO_STEPS);
@@ -2670,9 +2654,6 @@ test("a steps read a refresh marked stale while the view was not mounted is read
   }
 });
 
-// R4: the chart allows one tick for each 3 rem of its axis column, 48 px in a font of 16 px, and
-// never more than 12: no tick on a column too narrow for one label, one tick below 96 px and two
-// from 96 px, and 12 from 576 px up.
 test("`axisTicksFor` allows 0 ticks at 47 px, 1 at 95 px, 2 at 96 px, 4 at 228 px, 12 at 624 px and 12 at 700 px, and one for each 96 px in a font of 32 px", () => {
   const widths = [47, 95, 96, 228, 624, 700];
   expect(widths.map((width) => axisTicksFor(width, 16))).toEqual([0, 1, 2, 4, 12, 12]);

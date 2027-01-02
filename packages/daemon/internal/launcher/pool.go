@@ -242,9 +242,6 @@ func (p *poolLink) converse(ctx context.Context, conn net.Conn, address string) 
 			p.logf("launcher: adoption %s refused: %s", adopt.ID, answer.Error)
 		}
 		err = writer.WriteFrame(answer)
-		// The roles start only once the daemon has the answer, so no role's hello reaches it before
-		// the adoption it is the token of; a write that failed starts them all the same, and the
-		// daemon's next adoption on the next connection finds the pod adopted.
 		p.markReady()
 		if err != nil {
 			return true, fmt.Errorf("answer launcher_adopt: %w", err)

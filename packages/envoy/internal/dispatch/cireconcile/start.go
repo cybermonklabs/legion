@@ -339,7 +339,6 @@ func (r *Reconciler) askRollups(ctx context.Context, asked []rollupHead, c *coun
 	clock := r.deadlineClock()
 	share := r.period() / RollupShare
 	until := clock.Now().Add(share)
-	// spent reports whether the read's share has run out by at, which ends the read there.
 	spent := func(at time.Time) bool {
 		if at.Before(until) {
 			return false
