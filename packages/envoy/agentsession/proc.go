@@ -64,6 +64,9 @@ func readStat(fs procfs, name string) (Process, int, error) {
 	if len(fields) < 2 {
 		return Process{}, 0, fmt.Errorf("/proc/%s/stat has %d fields after its comm", name, len(fields))
 	}
+	if state := fields[0]; state == "Z" || state == "X" {
+		return Process{}, 0, fmt.Errorf("/proc/%s/stat gives the state %s: the process is not live", name, state)
+	}
 	parent, err := strconv.Atoi(fields[1])
 	if err != nil {
 		return Process{}, 0, fmt.Errorf("/proc/%s/stat names the parent %q: %w", name, fields[1], err)
