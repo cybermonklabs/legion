@@ -59,8 +59,8 @@ func (w *TaskWorkflow) inputStillStands(input *TaskAttempt, usePublishedScope bo
 	if slot.ClosedAt != nil {
 		return false
 	}
-	return w.reportedBefore(fix) == input && fix.FixCheck != "" && fix.Report != nil &&
-		fix.Decision == report.TaskPass && input.Report.Commit != "" && input.Report.Commit == fix.Report.Commit
+	return w.reportedBefore(fix) == input && fix.Report != nil &&
+		fix.Decision == report.TaskPass && input.Report.Commit != ""
 }
 
 func (w *TaskWorkflow) testPassBeforeScopeSettlement(a *TaskAttempt) bool {
