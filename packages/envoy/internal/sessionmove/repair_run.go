@@ -33,6 +33,7 @@ type repairing struct {
 	stands       bool
 	letter       bool
 	leavesMail   bool
+	newLink      string
 	untold       []native.TransferLoss
 }
 
@@ -84,6 +85,8 @@ func (r *run) repairOnce(ctx context.Context) (end *Result, waited bool) {
 	case found == isInOrder:
 		result := r.inOrder(ctx, path, entry, entries.last())
 		return &result, false
+	case r.repair.newLink != "":
+		return refuse(Reason{"other_runs", "its path, its record or the log has changed since this run gave the path a new link, and a run gives only one. End each other run for it first"})
 	case r.repair.oldPathEnded && newest != nil && newest.Side == native.SideLegacy:
 		return refuse(Reason{"old_path_ended", fmt.Sprintf("the sign-in service names %s, and the old path has ended, so nobody knows what came after. %s", changeWords(newest), setAsideWords)})
 	case found == goesOn:
@@ -116,11 +119,7 @@ func (r *run) repairOnce(ctx context.Context) (end *Result, waited bool) {
 		return nil, true
 	}
 	link, refusal := r.fence(ctx, path)
-	switch {
-	case refusal != nil && (refusal.Code == "other_path" || refusal.Code == "no_path"):
-		r.waits(ctx, "the sign-in service", errors.New(otherPathWords), retry)
-		return nil, false
-	case refusal != nil:
+	if refusal != nil {
 		return refuse(*refusal)
 	}
 	if record.State == native.TransferOpen {
@@ -298,22 +297,39 @@ func (r *run) fence(ctx context.Context, path Path) (link string, refusal *Reaso
 	if path.Link == "" {
 		return "", nil
 	}
+	r.repair.newLink = "may have"
+	link, err := r.Operator.NewLink(ctx, r.Session, native.Side(path.Path), path.Link)
 	var refused *Refused
-	err := r.firstRead(ctx, "the sign-in service", func() (err error) {
-		link, err = r.Operator.NewLink(ctx, r.Session, native.Side(path.Path), path.Link)
-		return err
-	}, func(err error) bool { return errors.As(err, &refused) })
 	switch {
-	case refused != nil && refused.Code == "not_operator":
-		return "", &Reason{"not_operator", "the sign-in service does not take the token of --operator-token-file as the operator's, and only the operator gives a path a new link"}
-	case refused != nil:
-		why := refusalReason(refused.Code, native.Side(path.Path))
-		return "", &why
-	case err != nil:
-		return "", &Reason{"sign_in_unread", "the sign-in service does not answer the request for a new link: " + err.Error()}
+	case err == nil:
+		r.repair.newLink = "has"
+		r.say("fenced", "requests from before are void")
+		return link, nil
+	case !errors.As(err, &refused):
+		return "", &Reason{"link_unanswered", "the sign-in service gave no clear answer to the request for a new link, and a run sends it only once: " + err.Error()}
 	}
-	r.say("fenced", "requests from before are void")
-	return link, nil
+	r.repair.newLink = ""
+	switch refused.Code {
+	case "other_path", "no_path":
+		return "", &Reason{"other_path", otherPathWords}
+	case "not_operator":
+		return "", &Reason{"not_operator", "the sign-in service does not take the token of --operator-token-file as the operator's, and only the operator gives a path a new link"}
+	}
+	why := refusalReason(refused.Code, native.Side(path.Path))
+	return "", &why
+}
+
+func (r *run) writtenWords() string {
+	did := cmp.Or(r.repair, &repairing{})
+	switch {
+	case did.newLink == "" && !did.stands:
+		return "Nothing was written."
+	case did.newLink == "":
+		return "Its record was written."
+	case did.stands:
+		return fmt.Sprintf("The path %s a new link, and its record was written.", did.newLink)
+	}
+	return fmt.Sprintf("The path %s a new link, and no record was written.", did.newLink)
 }
 
 func (r *run) readForward(ctx context.Context) *Result {

@@ -246,7 +246,7 @@ func TestALostWayBackStaysLostUntilItsPlaceIsRead(t *testing.T) {
 		stopped string
 	}{
 		"damaged": {func(n *nativeSide) { n.damage("{") }, "not known: the record of ses_moved cannot be read, so a move can be open.\n"},
-		"missing": {func(n *nativeSide) { n.raw, n.revision, n.decodedAt, n.decoded = nil, 0, 0, native.Transfer{} }, "stopped: no move of ses_moved is open. Nothing was written.\n"},
+		"missing": {func(n *nativeSide) { n.raw, n.revision, n.decodedAt, n.decoded = nil, 0, 0, native.Transfer{} }, "stopped: no move of ses_moved is open. The path has a new link, and no record was written.\n"},
 	} {
 		n := wentBackBefore(t)
 		tc.lose(n)
@@ -580,13 +580,57 @@ func TestARepairWithoutAStoredPathNeedsNoNewLink(t *testing.T) {
 	}
 }
 
-func TestARepairReadsEverythingAgainAfterALinkThatChanged(t *testing.T) {
+func TestARepairAsksForANewLinkOnlyOnce(t *testing.T) {
 	t.Parallel()
-	n := damaged(onNative)(t)
-	n.world.before("ask for a new link", func() { n.Link = n.NewLink() })
+	const cannotBeRead = "refused: the sign-in service says native, the record of ses_moved cannot be read. "
+	whole := damaged(onNative)(t)
+	whole.repairs(context.Background(), sessionmove.Repair{})
+	request := slices.Index(whole.trace, "ask for a new link") + 1
+	for name, tc := range map[string]struct {
+		set     func(n *nativeSide)
+		says    string
+		changed bool
+	}{
+		"the answer is lost after the write": {func(n *nativeSide) { n.cutAt, n.mode = request, losesTheAnswer },
+			cannotBeRead + "The path may have a new link, and no record was written.\n  link_unanswered: the sign-in service gave no clear answer to the request for a new link, and a run sends it only once: ", true},
+		"the service takes no request for now": {func(n *nativeSide) {
+			n.FenceAnswer = &sessionmove.Unanswered{Code: "unavailable", Closed: true, Err: errors.New("it answered unavailable")}
+		}, cannotBeRead + "The path may have a new link, and no record was written.\n  link_unanswered: ", false},
+		"another request has changed the path": {func(n *nativeSide) { n.world.before("ask for a new link", func() { n.Link = n.NewLink() }) },
+			cannotBeRead + "Nothing was written.\n  other_path: another request has changed its path meanwhile. The same command goes by the path that stands then\n", true},
+		"another writer changes the record that the run has closed": {func(n *nativeSide) {
+			n.on(func() bool { return n.Fences == 1 && n.record().State == native.TransferClosed }, func() { n.store(unknown()) })
+		}, "refused: the sign-in service says native, the record of ses_moved does not say who serves it. The path has a new link, and its record was written.\n  other_runs: ", true},
+	} {
+		n := damaged(onNative)(t)
+		tc.set(n)
+		before := n.Link
+		out := n.repairs(context.Background(), sessionmove.Repair{})
+		if out.Code != sessionmove.ExitRefused || n.Fences != 1 || (n.Link != before) != tc.changed || !strings.HasPrefix(out.Text, tc.says) {
+			t.Errorf("%s: the repair ended with %d after %d requests, the link has changed: %t, and it said\n%s", name, out.Code, n.Fences, n.Link != before, out.Text)
+		}
+		n.cutAt, n.FenceAnswer = 0, nil
+		revision, link := n.revision, n.Link
+		if out = n.repairs(context.Background(), sessionmove.Repair{Check: true}); out.Code != sessionmove.ExitDone || n.Fences != 1 || n.revision != revision || n.Link != link {
+			t.Errorf("%s: the dry run after it ended with %d after %d requests and %d writes, and said\n%s", name, out.Code, n.Fences, n.revision-revision, out.Text)
+		}
+		if out = n.repairs(context.Background(), sessionmove.Repair{}); out.Code != sessionmove.ExitDone || n.record().State != native.TransferClosed {
+			t.Errorf("%s: the same command again ended with %d and\n%s", name, out.Code, out.Text)
+		}
+	}
+}
+
+func TestAPathThatLapsesEndsTheRepairThatAsksForItsLink(t *testing.T) {
+	t.Parallel()
+	n := damaged(neverMoved)(t)
+	n.world.before("ask for a new link", func() { n.Path, n.Link = sessionmove.PathNone, "" })
 	out := n.repairs(context.Background(), sessionmove.Repair{})
-	if out.Code != sessionmove.ExitDone || n.Fences != 2 {
-		t.Errorf("the repair ended with %d after %d new links and\n%s", out.Code, n.Fences, out.Text)
+	requireText(t, "the repair", out.Text, "refused: the sign-in service says legacy, the record of ses_moved cannot be read. Nothing was written.\n"+
+		"  other_path: another request has changed its path meanwhile. The same command goes by the path that stands then\n")
+	out = n.repairs(context.Background(), sessionmove.Repair{})
+	requireText(t, "the same command again", out.Text, "repaired: legacy serves ses_moved. It goes on where it was.\n")
+	if n.Fences != 1 {
+		t.Errorf("the two runs asked for a new link %d times", n.Fences)
 	}
 }
 

@@ -576,6 +576,7 @@ The six share one module, which pins their dependency versions, and one image; t
 - A repair (`envoy-admin session repair`) makes the record of moves say again what the sign-in service, the log and the two sides show.
   It takes no side: the path that the sign-in service names serves the session afterwards, and no flag names another one.
   Before it writes a new record it lets the operator give the path a new link, so no request of an earlier run can take effect any more, and that run's writes name a revision that is gone.
+  A run asks for that link once for each session, and ends where it would need another one: after a lost answer the path can have a link that nobody was told, so whoever repeats the command decides that, and not the command itself.
   Where the side that the path names already holds the session's place, the new record is closed at once.
   Else it opens the change that the sign-in service stores, and goes on by the steps of a move, but never turns back: where a move would, it stays open and names the reason.
   Where the lost record was one of a way back, the command writes the new one only once the native logins have ended and the place is read: a record has room for a loss only from that step on, and a run that stops earlier leaves the record lost, so the next one still knows that the agent has to hear of it.

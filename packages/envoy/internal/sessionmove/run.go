@@ -588,7 +588,7 @@ func (r *run) refuse(ctx context.Context, reasons ...Reason) Result {
 	if r.record.State == native.TransferOpen || r.unsure {
 		return *r.end(ctx, &reasons[0])
 	}
-	return refused(r.Session, r.path, r.recordWords(), reasons...)
+	return refused(r.Session, r.path, r.recordWords(), r.writtenWords(), reasons...)
 }
 
 func (r *run) end(ctx context.Context, why *Reason) *Result {
@@ -618,7 +618,7 @@ func (r *run) end(ctx context.Context, why *Reason) *Result {
 	case held:
 		result = notKnown(r.Session, r.path, r.recordWords(), why, recordGone)
 	default:
-		result = stoppedBeforeTheMove(r.Session, r.path, r.recordWords())
+		result = stoppedBeforeTheMove(r.Session, r.path, r.recordWords(), r.writtenWords())
 	}
 	return &result
 }

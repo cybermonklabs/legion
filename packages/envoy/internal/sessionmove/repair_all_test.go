@@ -694,6 +694,22 @@ func TestARunForAllSettlesWhatAWayBackStillOwes(t *testing.T) {
 	}
 }
 
+func TestARunForAllLeavesASessionWhoseNewLinkHasNoAnswer(t *testing.T) {
+	t.Parallel()
+	n, other := damaged(onNative)(t), damaged(onNative)(t)
+	s := newStack(t, map[string]*nativeSide{"ses_silent": n, "ses_other": other})
+	n.FenceAnswer = &sessionmove.Unanswered{Code: "unavailable", Closed: true, Err: errors.New("it answered unavailable")}
+	out := s.repairs(context.Background(), sessionmove.RepairAll{})
+	requireText(t, "the run", out.Text, "repaired: 1 record. Left: 1.\n  left ses_silent: refused: the sign-in service says native, the record of ses_silent cannot be read. The path may have a new link, and no record was written.\n"+
+		"    link_unanswered: the sign-in service gave no clear answer to the request for a new link, and a run sends it only once: it answered unavailable\n")
+	if out.Code != sessionmove.ExitRefused || n.Fences != 1 || other.Fences != 1 {
+		t.Errorf("the run ended with %d after %d and %d requests", out.Code, n.Fences, other.Fences)
+	}
+	n.FenceAnswer = nil
+	out = s.repairs(context.Background(), sessionmove.RepairAll{})
+	requireText(t, "the run again", out.Text, "repaired: 1 record. Nothing is left.\n")
+}
+
 func TestARunForAllThatIsStoppedBeforeItsFirstReadSaysSo(t *testing.T) {
 	t.Parallel()
 	for _, check := range []bool{true, false} {

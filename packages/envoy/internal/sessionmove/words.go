@@ -102,7 +102,7 @@ func sideWords(path string) string {
 	return fmt.Sprintf("The sign-in service says %s.", path)
 }
 
-func refused(sessionID, path, record string, reasons ...Reason) Result {
+func refused(sessionID, path, record, written string, reasons ...Reason) Result {
 	var who string
 	switch {
 	case path == "" || path == PathUnknown:
@@ -117,7 +117,7 @@ func refused(sessionID, path, record string, reasons ...Reason) Result {
 	if record != "" {
 		who += fmt.Sprintf(", the record of %s %s", sessionID, record)
 	}
-	return Result{ExitRefused, fmt.Sprintf("refused: %s. Nothing was written.\n%s", who, lines(reasons))}
+	return Result{ExitRefused, fmt.Sprintf("refused: %s. %s\n%s", who, written, lines(reasons))}
 }
 
 // NotReached is the result of a call that found no hub, for err. A call for every session names none.
@@ -249,12 +249,12 @@ func stillOpen(record native.Transfer, path string, person *Reason, now time.Tim
 	return Result{ExitOpen, fmt.Sprintf("%s  %s %s Run the same command again.\n", text, sideWords(path), servedWords(record))}
 }
 
-func stoppedBeforeTheMove(sessionID, path, record string) Result {
+func stoppedBeforeTheMove(sessionID, path, record, written string) Result {
 	says := sideWords(path)
 	if record != "" {
 		says += fmt.Sprintf(" The record %s.", record)
 	}
-	return Result{ExitOpen, fmt.Sprintf("stopped: no move of %s is open. Nothing was written.\n  %s Run the same command again.\n", sessionID, says)}
+	return Result{ExitOpen, fmt.Sprintf("stopped: no move of %s is open. %s\n  %s Run the same command again.\n", sessionID, written, says)}
 }
 
 func takenOver(record native.Transfer, path string) Result {

@@ -111,6 +111,7 @@ The token is the operator's, and not the one of the tool that moves sessions.
 | --- | --- | --- |
 | `no_list` | The native path has no list of the agent's topics, so it makes no copies of their mail. So `waiting: 0` says nothing about that mail, and `log_may_hold_more: true` is the sign that some can wait. | Start the agent once more. If it has not answered five minutes later either, take the session [back](#the-way-back). |
 | `nothing holds it back`, with mail that waits | The read service has the mail, and the agent does not fetch it or does not get the answer. | The same. |
+| `old_mail`, whatever stands beside it | More than 256 messages wait for the agent, or the next one has become old, and the agent gets none of them until the replica that reads [old mail](../cmd/catchup/README.md#old-mail) has read on. | Do not start the agent again, since that does not help. `envoy_catchup_duty_held{duty="backlog"}` has to be 1 in one replica of the read service. Where it is 0 in each, give a replica `ENVOY_CATCHUP_OLD_MAIL_GIB` and the memory for it, and the mail goes on by itself. If the agent still has no mail after 15 minutes, take the session [back](#the-way-back). |
 
 A session that has not moved also shows `no_list`, and there it means nothing.
 
@@ -282,6 +283,7 @@ It needs two tokens.
 `--token-file` is the one of the tool, as for a move.
 `--operator-token-file` is the one of the operator's entry at the sign-in service, since only the operator gives a path a new link.
 With the new link, each request of an earlier run is void.
+Each run asks for it once, and ends where it would need another one.
 
 1. End each run of the command for the session.
 
@@ -311,7 +313,7 @@ Its result has the same lines as the one of a move.
 | 0 | `would repair` | The answer of a dry run. Run the command without `--check`. |
 | 0 | `repaired` | Nothing, unless a line below it tells you to tell the agent. |
 | 1 | `would repair`, with `It would stay open for a person` | Act on the reasons below it first, such as with `--served-roles`. |
-| 1 | `refused` | Act on the reason below it. Nothing was written. |
+| 1 | `refused` | Act on the reason below it. The line says whether the path may have a new link and whether a record was written. |
 | 75 | `still open`, `stopped`, `not known`, `taken over` | As [for a move](#how-it-ends), with the repair as the same command. |
 
 Two lines ask you for an act:
@@ -340,7 +342,11 @@ These reasons come from a repair alone:
 | `path_unknown` | Run the release of the sign-in service that wrote the path. |
 | `old_path_ended` | The newest change goes to the old path, which has ended, so nobody knows what came after. [Set the session aside](#setting-a-session-aside). |
 | `list_damaged` | Use the newest version of the command, or recover the log. |
+| `link_unanswered` | The answer to the request for a new link was lost or unclear, so the path may have one. Run the command with `--check`, which writes nothing, and then without it. |
+| `other_path` | Another request changed the path while the repair ran. Do the same as after `link_unanswered`. |
 | `other_runs` | End each other run for the session, and run the command again. |
+
+Where a Job repairs the sessions of a list, put the session on a new list before the command runs again without `--check`.
 
 ## After the loss of the sign-in service's database
 
