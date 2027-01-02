@@ -213,6 +213,7 @@ accounts {
 			routeConfig = append(routeConfig, cfg)
 		}
 		attempt := filepath.Join(h.dir, rand.Text())
+		var failure error
 		for i := range 3 {
 			dir := filepath.Join(attempt, fmt.Sprintf("n%d", i+1))
 			require.NoError(t, os.MkdirAll(dir, 0o700))
@@ -227,7 +228,7 @@ cluster {
   routes: [ %s ]
 %s}
 %s`, i+1, address(ports[3*i]), address(ports[3*i+2]), filepath.Join(dir, "store"),
-				int64(testnats.LargeFileStoreLimit), address(ports[3*i+1]), strings.Join(routes, ", "), routeConfig[i], authConf)
+				int64(testnats.LargeFileStoreLimit), address(ports[3*i+1]), strings.Join(routes[:i+1], ", "), routeConfig[i], authConf)
 			path := filepath.Join(dir, "nats.conf")
 			require.NoError(t, os.WriteFile(path, []byte(conf), 0o600))
 			h.confs = append(h.confs, path)
@@ -236,29 +237,26 @@ cluster {
 			cmd := exec.Command(bin.server, "-c", path)
 			cmd.Env = cleanEnvironment()
 			t.Logf("$ %s", cmd.String())
-			h.members = append(h.members, cmdtest.Start(t, fmt.Sprintf("n%d", i+1), cmd))
-		}
-		var failure error
-		testwait.Until(t, "every member to log that its server is ready", func() (string, bool) {
-			ready := 0
-			for _, p := range h.members {
-				out := p.Output.String()
+			member := cmdtest.Start(t, fmt.Sprintf("n%d", i+1), cmd)
+			h.members = append(h.members, member)
+			testwait.Until(t, fmt.Sprintf("member n%d to start listening for routes", i+1), func() (string, bool) {
+				out := member.Output.String()
 				if strings.Contains(out, "address already in use") {
 					failure = errors.New(out)
 					return "", true
 				}
 				select {
-				case <-p.Exited:
+				case <-member.Exited:
 					failure = fmt.Errorf("member exited before ready:\n%s", out)
 					return "", true
 				default:
 				}
-				if strings.Contains(out, "Server is ready") {
-					ready++
-				}
+				return out, strings.Contains(out, "Server is ready") && strings.Contains(out, "Listening for route connections on ")
+			})
+			if failure != nil {
+				break
 			}
-			return fmt.Sprintf("%d of %d members ready", ready, len(h.members)), ready == len(h.members)
-		})
+		}
 		if failure != nil {
 			for _, p := range h.members {
 				_ = p.Cmd.Process.Kill()
@@ -436,11 +434,11 @@ func (h *hub) stop(t *testing.T, i int, afterContinue func(time.Time, error)) (c
 }
 
 type route struct {
-	Rid        uint64    `json:"rid"`
-	RemoteName string    `json:"remote_name"`
-	Account    string    `json:"account"`
-	Start      time.Time `json:"start"`
-	Subjects   []string  `json:"subscriptions_list"`
+	Rid        uint64   `json:"rid"`
+	RemoteName string   `json:"remote_name"`
+	Account    string   `json:"account"`
+	RTT        string   `json:"rtt"`
+	Subjects   []string `json:"subscriptions_list"`
 }
 
 func (h *hub) routes(i int, query string) ([]route, error) {
@@ -657,19 +655,56 @@ func (h *hub) expectPeerOffline(t *testing.T, member int) {
 }
 
 func (h *hub) settledRoutes() (string, error) {
-	members := make([]string, len(h.monitors))
-	conns := map[string][]testnats.RouteConn{}
+	pools := make([]int, len(h.monitors))
 	for i := range h.monitors {
-		members[i] = fmt.Sprintf("n%d", i+1)
+		var info struct {
+			Cluster struct {
+				PoolSize int `json:"pool_size"`
+			} `json:"cluster"`
+		}
+		if err := h.monitor(i, "/varz", &info); err != nil {
+			return "", fmt.Errorf("read member n%d's route pool size: %w", i+1, err)
+		}
+		if info.Cluster.PoolSize < 2 {
+			return "", fmt.Errorf("member n%d reports a route pool size of %d", i+1, info.Cluster.PoolSize)
+		}
+		pools[i] = info.Cluster.PoolSize
+	}
+	var snapshot []string
+	for i := range h.monitors {
 		routes, err := h.routes(i, "")
 		if err != nil {
-			return "", fmt.Errorf("read member %s's routes: %w", members[i], err)
+			return "", fmt.Errorf("read member n%d's routes: %w", i+1, err)
 		}
-		for _, route := range routes {
-			conns[members[i]] = append(conns[members[i]], testnats.RouteConn{Rid: route.Rid, Peer: route.RemoteName, Account: route.Account, Start: route.Start})
+		for j := range h.monitors {
+			if i == j {
+				continue
+			}
+			peer := fmt.Sprintf("n%d", j+1)
+			pool, system := 0, 0
+			for _, route := range routes {
+				if route.RemoteName != peer {
+					continue
+				}
+				if rtt, err := time.ParseDuration(route.RTT); err != nil || rtt <= 0 {
+					return "", fmt.Errorf("member n%d's route %d to %s has not measured a round trip", i+1, route.Rid, peer)
+				}
+				switch route.Account {
+				case "":
+					pool++
+				case "$SYS":
+					system++
+				}
+				snapshot = append(snapshot, fmt.Sprintf("n%d/%s/%s/%d", i+1, peer, route.Account, route.Rid))
+			}
+			poolSize := max(pools[i], pools[j])
+			if pool != poolSize || system != 1 {
+				return "", fmt.Errorf("member n%d has %d pooled routes and %d system routes to %s, want %d and 1", i+1, pool, system, peer, poolSize)
+			}
 		}
 	}
-	return testnats.SettledRoutes(members, conns)
+	slices.Sort(snapshot)
+	return strings.Join(snapshot, " "), nil
 }
 
 func (h *hub) request(reads *testnats.ReadLimit, conn *nats.Conn, subject string, body []byte) (*nats.Msg, error) {
