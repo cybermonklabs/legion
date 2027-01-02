@@ -52,7 +52,7 @@ judge_notices() {
     elif $notices == [] then "UNKNOWN nobody saw a message about a task"
     elif any($notices[]; .key == "") then "UNKNOWN a message has no key"
     elif $again != [] then $again[] | "launch \(.of.launch) of \(.of.task) was announced with \(.keys) messages"
-    elif any($asked[]; .refused == null and .at != null and .at >= $fault[0].start) | not then "the start that Dispatch did not answer never gave the task"
+    elif any($asked[]; .refused == null and .text != null and .at >= $fault[0].start) | not then "the start that Dispatch did not answer never gave the task"
     elif ($attempts | length) < 2 then "the implementer did not get its second task"
     elif any($attempts[]; .report == null) then "a task has no report"
     else "" end'
@@ -65,7 +65,7 @@ judge_pods() {
     [$work[0].attempts[] | select(.definition.role == "implementer")] as $attempts |
     [$published[0][] | select(.payload.kind? == "task-waiting")] as $notices |
     ($notices | group_by([.payload.attempt, .payload.launch]) | map({of: .[0].payload, keys: (map(.key) | unique | length)})) as $told |
-    [$starts[0][] | select(.refused == null and .at != null)] as $given |
+    [$starts[0][] | select(.refused == null and .text != null and .at != null)] as $given |
     ([$pods[0][].uid] | unique | length) as $count |
     if $count < 11 then "UNKNOWN the pod was replaced \($count - 1) times"
     elif ([$pods[0][].launch] | unique | length) < 11 then "UNKNOWN \([$pods[0][].launch] | unique | length) launches stood in the \($count) pods"
@@ -654,11 +654,13 @@ late_end() { gathered && wrong=$(judge_cancelled "$dir") && [[ $wrong != "the ne
 late_read() { gathered && wrong=$(judge_cancelled "$dir") && [[ $wrong != *"cancelled launch is not in the conversation" && $wrong != *"after the message of the cancelled launch" ]]; }
 
 read_program='' agents=''
+runs_for_issue() { works_now && runs; }
 mark=mark-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')
 begin_run "agent-tasks-$program-$case"
 if [ "$case" = one-message ]; then
   faulty=yes began_at=$(date +%s)
   staging on "$issue" dispatch status:503 --from pod --match '^GET /api/internal/agents/[^/]+/task([?]|$)' || unknown "the fault did not start"
+  within 900 "the implementer runs $program" runs_for_issue || unknown "the implementer runs ${read_program:-no program that anybody saw}, expected $program"
   within 3600 "Dispatch gave no answer to a start of a task" met_start || unknown "no agent asked for a task"
   sleep 60
   met_start || unknown "nobody can read which requests the fault met"
@@ -677,10 +679,16 @@ fi
 if [ "$case" = ten-pods ]; then
   faulty=yes began_at=$(date +%s)
   staging on "$issue" dispatch status:503 --from pod --match '^GET /api/internal/agents/[^/]+/task([?]|$)' || unknown "the fault did not start"
+  within 900 "the implementer runs $program" runs_for_issue || unknown "the implementer runs ${read_program:-no program that anybody saw}, expected $program"
   echo '[]' >"$dir/pods.json"
   for count in {0..10}; do
     within 3600 "pod $((count + 1)) runs" another_pod || break
     within 1200 "Envoy has a message about the task for its agent" announced || break
+    within 900 "the implementer runs $program in pod $((count + 1))" runs_for_issue ||
+      unknown "the implementer runs ${read_program:-no program that anybody saw} in pod $((count + 1)), expected $program"
+    if ! { keep pod pod-with-program && jq -e --slurpfile expected "$dir/pod-now.json" '.uid == $expected[0].uid' "$dir/pod-with-program.json" >/dev/null; }; then
+      unknown "pod $((count + 1)) changed before its program was verified"
+    fi
     jq --slurpfile now "$dir/pod-now.json" --slurpfile launch "$dir/launch.json" '. + [{uid: $now[0].uid, launch: $launch[0]}]' "$dir/pods.json" >"$dir/pods-now.json" && mv "$dir/pods-now.json" "$dir/pods.json"
     [ "$count" = 10 ] || staging "do" "$issue" end-pod >/dev/null || unknown "the pod was not ended"
   done

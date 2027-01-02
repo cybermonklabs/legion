@@ -33,9 +33,9 @@ matched_in() {
 }
 told_in() {
   jq '{worker: [.[] | select((.kind == "message" and (.text | test("A report that you saved was refused[.] The answer has the status [0-9]+: ")))
-    or (.kind == "result" and (.text // "" | test("dispatch report: refused [(][0-9]+[)]: ")))) | .text]}'
+    or (.kind == "result" and (.diagnostic // .text // "" | test("dispatch report: refused [(][0-9]+[)]: ")))) | .diagnostic // .text]}'
 }
-printed_in() { jq '[.[] | select(.kind == "result" and (.text // "" | contains("\"saved\":true"))) | .text]'; }
+printed_in() { jq '[.[] | select(.kind == "result") | (.diagnostic // .text // "") | select(contains("\"saved\":true"))]'; }
 disk_of() { jq --arg running "$1" --arg program "$2" '{pod, agent: ($running == $program), reports}'; }
 held_in() {
   jq --arg pod "$1" '[.[] | select((.msg | tostring | contains("the pod of this update round is held")) and .pod == $pod)] | last

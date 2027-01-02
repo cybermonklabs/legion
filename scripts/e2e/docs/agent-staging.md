@@ -104,10 +104,12 @@ The order fails when the issue has no open launch, and the daemon starts again i
 `project roles immovable ROLE...` prints those of the roles that run neither Oh My Pi nor Claude Code, and writes nothing.
 
 `project backend` prints `worker_backends` from the same ConfigMap.
+Both `project backend` and `project roles` take no issue argument.
 `project backend ROLE PROGRAM` sets the program of one role, starts the daemon again and returns when the new one serves.
 A run that uses it must be the only one in the project.
 It changes only the line `  ROLE: PROGRAM` of the block `worker_backends`, the form that the deployment writes, and leaves every other byte, so the old program written back gives the old file.
 It refuses a role that has no such line, a role or a program that is not lowercase letters, digits and dashes, a role of `acp_roles` on a program other than `claude`, `omp` and `legion`, and `legion` for a role outside `acp_roles` or in a file without the setting `harness:`.
+Before either command writes, it runs `legion config check` on the candidate in the current daemon's container.
 
 ## The readings
 
@@ -137,9 +139,13 @@ Times are in Unix seconds.
   An answer of Oh My Pi's model that failed is an `answer` with the text `API Error:` and the reason, in the form that Claude Code writes by itself.
   An answer that was cut off gives no line.
   Oh My Pi runs no call of an answer that failed or was cut off, so those calls and their results are left out.
-  In the log of the Go harness, each input is a `message` with an empty `name`, each text of the model's reply an `answer`, and each of its function calls a `call`, whose arguments are JSON, and whose `result` is the text of the tool's result.
+  In the Go harness log, inputs are messages, model text is an answer, and function calls carry their arguments as JSON.
+  A result has a structured `status`. A successful result holds its output in `text`, and a failed result has null `text` and keeps the tool output in `diagnostic`.
+  Conversation readings also include tool starts, model errors and messages from completed subagents.
   The `id` of a message or an answer is the number of its event, and that of a call and its result is the call's ID; the model's reasoning gives no line.
   The conversations of other programs cannot be read.
+
+- `child ROLE SESSION` reads a Go harness child session when the selected role's history records that child's completion.
 
 - `saved`: the `reports` and `waits` that are saved on the disk of the pod, each with the time of its save (`saved_at`) and Dispatch's answer or null.
 
@@ -194,7 +200,7 @@ Their account needs, in that namespace only: get, list and delete pods, `pods/ex
 `project roles` and `project backend` also need get and patch of the daemon's ConfigMap.
 `--lose` needs `AGENT_STAGING_DATABASE`, a file with the URL of a login that may call that one function.
 Without the file it writes nothing.
-The Go harness's log is read on the machine of the run, with `LEGION_HARNESS_BIN`, `LEGION_HARNESS_DSN_FILE`, `LEGION_HARNESS_MODELS_FILE` and `LEGION_HARNESS_AGENTS_DIR`, which `agent-system.ts` gives its command: all four or none.
+The caller supplies `LEGION_HARNESS_BIN`, `LEGION_HARNESS_DSN_FILE`, `LEGION_HARNESS_MODELS_FILE` and `LEGION_HARNESS_AGENTS_DIR` together to read the Go harness log on the machine that runs the script.
 The program then runs `legion-harness client` with a gateway on the harness's database as the operator `agent-staging@staging.invalid`, and asks for `_dev.theorem.legion/history` page by page.
 Without them no central harness is asked, and a session that only it holds is left out.
 
