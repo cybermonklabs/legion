@@ -235,6 +235,14 @@ func searchBM25StatementArguments(arguments []any, read searchBM25Read, addedIss
 	if lists == nil {
 		lists, kinds, ids, written = []string{}, []string{}, []string{}, []time.Time{}
 	}
+	if n := len(ids); n > 1 && len(lists) == n && len(kinds) == n && len(written) == n {
+		lists, kinds, ids = append([]string(nil), lists...), append([]string(nil), kinds...), append([]string(nil), ids...)
+		written = append([]time.Time(nil), written...)
+		lists[0], lists[n-1] = lists[n-1], lists[0]
+		kinds[0], kinds[n-1] = kinds[n-1], kinds[0]
+		ids[0], ids[n-1] = ids[n-1], ids[0]
+		written[0], written[n-1] = written[n-1], written[0]
+	}
 	if read.broadened {
 		arguments[0] = searchBroadenedSnippetQuery(read.engine.ranked)
 	}
