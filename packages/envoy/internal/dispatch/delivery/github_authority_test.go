@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jackc/pgx/v5"
+
 	wireevents "github.com/sjawhar/envoy/dispatchwire/events"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -246,6 +248,47 @@ func TestAnAccessEventWhoseRetryCannotBeSavedLeavesARecoverableLog(t *testing.T)
 	}, func() string {
 		return fmt.Sprintf("the original envelope was not logged with the save error: %v", logs())
 	})
+}
+
+func TestAnAccessEventSurvivesATemporaryFailureToSaveItsRetry(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	githubtest.SeedGeneration(t, pool, "acme/widgets", 3130)
+	restoreGenerations := githubtest.HideGenerations(t, pool)
+	if _, err := pool.Exec(ctx, `
+		create sequence authority_saves;
+		create function briefly_refuse_authority_save() returns trigger language plpgsql as $$
+		begin
+			if nextval('authority_saves') <= 2 then
+				raise lock_not_available using message = 'the test temporarily refuses the retry save';
+			end if;
+			return new;
+		end $$;
+		create trigger briefly_refuse_authority_save before insert on delivery_owed_envelopes
+			for each row execute function briefly_refuse_authority_save()
+	`); err != nil {
+		t.Fatal(err)
+	}
+	redeliverHeadWritesSoon(t)
+	ackWaitPastTheRun(t)
+	client := intakeTestClient(t)
+	in := newIntake(tuningFor(t), client, pool, deliveryTestLeases(t, pool), noGitHubRequests(t), events.NewBroker(), NewAttributor())
+	startIntake(t, in)
+	awaitBoundDurable(t, client)
+	envelope := authorityTestEnvelope(t, "retry-save-recovers", "privatized")
+	if err := client.Publish(*envelope); err != nil {
+		t.Fatal(err)
+	}
+	awaitAcknowledged(t, client)
+	if saved := count(t, ctx, pool, `select count(*) from delivery_owed_envelopes where delivery_guid = 'retry-save-recovers'`); saved != 1 {
+		t.Fatalf("saved %d retries after the first two saves were refused, want one", saved)
+	}
+	restoreGenerations()
+	waitFor(t, func() bool {
+		generation, effects, notices := authorityApplicationState(t, ctx, pool)
+		return generation == 1 && effects == 1 && notices == 1 &&
+			count(t, ctx, pool, `select count(*) from delivery_owed_envelopes where delivery_guid = 'retry-save-recovers'`) == 0
+	}, func() string { return "the saved revocation did not retry automatically after its write was restored" })
 }
 
 func TestGitHubAuthorityEventInstallationsNameTheirRepositoriesToPages(t *testing.T) {
@@ -618,4 +661,76 @@ func TestFourFailedAccessEventsDoNotHoldTheNextPullRequest(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestBlockedGrantMarksDoNotHoldTheNextPullRequest(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	seedDeliveryProject(t, ctx, pool)
+	lock, err := pool.BeginTx(ctx, pgx.TxOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Rollback(ctx)
+	if _, err := lock.Exec(ctx, `select pg_advisory_xact_lock(3663)`); err != nil {
+		t.Fatal(err)
+	}
+
+	client := intakeTestClient(t)
+	in := newIntake(tuningFor(t), client, pool, deliveryTestLeases(t, pool),
+		noGitHubRequests(t), events.NewBroker(), NewAttributor())
+	in.pushes = &blockedGrantMark{}
+	startIntake(t, in)
+	awaitBoundDurable(t, client)
+	for range 4 {
+		publishGitHubEnvelope(t, client, "notifications.github.unknown.unknown.installation",
+			`{"kind":"installation","action":"created","installation_id":"2","account":"acme"}`)
+	}
+	waitFor(t, func() bool {
+		var blocked bool
+		err := pool.QueryRow(ctx, `select exists (
+			select from pg_stat_activity where datname = current_database()
+			and wait_event = 'advisory' and query like '%refuse a grant mark%'
+		)`).Scan(&blocked)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return blocked
+	}, func() string { return "the injected grant-mark lock was never reached" })
+	publishPullRequestEnvelope(t, client, "acme", "widgets", 42, map[string]string{
+		"kind": "pr", "action": "opened", "repo": "acme/widgets", "number": "42",
+		"state": "open", "body_truncated": "true",
+		"head_repo": "acme/widgets", "head_ref": "feature", "base_ref": "main",
+		"head_sha": "5555555555555555555555555555555555555555",
+	})
+
+	wait, cancel := context.WithTimeout(ctx, 3*time.Second)
+	defer cancel()
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for wait.Err() == nil {
+		var applied bool
+		if err := pool.QueryRow(wait, `select exists (
+			select from pull_request_heads where repo = 'acme/widgets' and number = 42
+		)`).Scan(&applied); err != nil && wait.Err() == nil {
+			t.Fatal(err)
+		}
+		if applied {
+			return
+		}
+		select {
+		case <-tick.C:
+		case <-wait.Done():
+		}
+	}
+	t.Fatal("the later pull request did not apply while the grant-mark write waited on a lock")
+}
+
+type blockedGrantMark struct{ recordingPushes }
+
+func (*blockedGrantMark) MarkGranted(ctx context.Context, tx pgx.Tx, _ int64, _ string, _ []string) error {
+	if _, err := tx.Exec(ctx, `select pg_advisory_xact_lock(3663) /* refuse a grant mark */`); err != nil {
+		return err
+	}
+	return errors.New("the test refuses the grant mark")
 }
