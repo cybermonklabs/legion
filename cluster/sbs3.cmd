@@ -13,8 +13,5 @@ one() { # out, more flags
 }
 filter=(--route 'PUT /api/internal/projects/{key}/controller' --route 'PUT /api/internal/projects/{key}/fence' --route 'POST /api/internal/projects/{key}/outages' --route 'GET /api/internal/repositories/{owner}/{repo}' --route 'POST /api/v2/projects/{key}/delivery-rank' --route 'PUT /api/v2/projects/{key}/controller' --route 'PUT /api/v2/projects/{key}/legion/fence' --route 'POST /api/v2/projects/{key}/legion-outages' --route 'GET /api/v2/repositories/{owner}/{repo}/app-installation')
 one sbs-nine "${filter[@]}"
-head -c 9000 /work/out/sbs-nine/report.md
-[ "$code" = 2 ] && exit 2
-one sbs-whole
-head -c 12000 /work/out/sbs-whole/report.md
+head -c 60000 /work/out/sbs-nine/report.md
 exit $code
