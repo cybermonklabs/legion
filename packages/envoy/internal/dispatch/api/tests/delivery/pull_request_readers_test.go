@@ -57,19 +57,16 @@ func TestEachReaderGetsTheSameFactsOfAPullRequest(t *testing.T) {
 				want := map[string]string{
 					"the issue's page": "", "the issue's pull requests": "", "the results of its checks": "", "the merge window": "", "the merge bot": "",
 				}
-				credited := w.issue
-				if fork {
-					credited = ""
-				} else {
+				if !fork {
 					want["the issue's page"] = fmt.Sprintf("%q is %s", event.title, event.state)
 					want["the issue's pull requests"] = event.state
-				}
-				if event.state != "closed" {
-					want["the results of its checks"] = fmt.Sprintf("%s at %s, in a fork: %t", event.state, event.commit, fork)
+					if event.state != "closed" {
+						want["the results of its checks"] = fmt.Sprintf("%s at %s, in a fork: false", event.state, event.commit)
+					}
 				}
 				if event.state == "open" {
-					want["the merge window"] = fmt.Sprintf("%q at %s for %q, in a fork: %t", event.title, event.commit, credited, fork)
-					want["the merge bot"] = fmt.Sprintf("%s for %q, in a fork: %t", event.commit, credited, fork)
+					want["the merge window"] = fmt.Sprintf("%q at %s for %q, in a fork: %t", event.title, event.commit, w.issue, fork)
+					want["the merge bot"] = fmt.Sprintf("%s for %q, in a fork: %t", event.commit, w.issue, fork)
 				}
 				for reader, got := range w.read(t) {
 					if got != want[reader] {

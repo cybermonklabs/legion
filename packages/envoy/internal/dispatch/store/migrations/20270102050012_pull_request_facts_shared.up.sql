@@ -14,6 +14,7 @@ drop function public.copy_pull_request_facts(integer);
 alter table public.pull_request_heads validate constraint pull_request_heads_named_issue_key_check;
 
 -- Where the copies differ, the record decides, and the old places get its answer.
+-- A row of the window that does not know the repository of the branch learns it with its next write.
 update public.pull_request_window_facts f
 set cross_repository = lower(h.verified_head_repository) <> lower(h.repo),
     verified_cross_repository = case when f.verified_cross_repository is not null then lower(h.verified_head_repository) <> lower(h.repo) end
