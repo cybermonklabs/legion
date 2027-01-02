@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  The reads that need the event with which an ask opened keep their index once their routes read as the caller: they no longer read every event of every ask.
+time: 2027-01-02T08:30:00Z
+custom:
+  Issue: INFRA-7181
