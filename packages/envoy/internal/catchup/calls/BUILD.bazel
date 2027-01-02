@@ -8,6 +8,7 @@ go_library(
         "again.go",
         "answer.go",
         "calls.go",
+        "daemon_session.go",
         "elsewhere.go",
         "end.go",
         "give_again.go",

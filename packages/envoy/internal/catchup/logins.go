@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/stores"
+	"github.com/sjawhar/envoy/listenerwire/native"
 	"github.com/sjawhar/envoy/natsconn"
 	"github.com/sjawhar/envoy/natscred"
 	"github.com/sjawhar/envoy/natsgrant"
@@ -40,7 +41,8 @@ const (
 
 	clocksApart = 10 * time.Second
 
-	nativeStoreName = natsgrant.KindCatchupStore + "-native"
+	nativeStoreName  = natsgrant.KindCatchupStore + "-native"
+	daemonAnswerName = natsgrant.KindCatchupAnswer + "-log"
 )
 
 type login struct {
@@ -60,6 +62,7 @@ type login struct {
 
 type logins struct {
 	answer, store, nativeStore *login
+	daemons                    *login
 	renewBefore                time.Duration
 	unfollow                   func()
 
@@ -105,7 +108,7 @@ func (p *logins) close() {
 	if p.unfollow != nil {
 		p.unfollow()
 	}
-	for _, l := range p.all() {
+	for _, l := range append(p.all(), p.daemons) {
 		if l != nil {
 			l.Close()
 		}
@@ -191,6 +194,11 @@ func (s *Service) newLogins(ctx context.Context) (_ *logins, err error) {
 			return nil, err
 		}
 	}
+	if p.daemons = p.answer; !oneSet {
+		if p.daemons, err = s.dial(daemonAnswerName, natsgrant.KindCatchupAnswer, servers, natsgrant.CatchupAnswerInbox); err != nil {
+			return nil, err
+		}
+	}
 	s.mu.Lock()
 	if s.logins == nil {
 		s.first = p
@@ -250,7 +258,11 @@ func (s *Service) dial(name, user string, servers []string, inbox string) (*logi
 		switch p := s.standing(); {
 		case !refusesSubscription(err):
 		case verb != "":
-			s.logger.Error("the NATS server refuses catch-up the calls of "+verb+", so no session gets an answer to one", "error", natsconn.ConnectionError(err))
+			caller := "session"
+			if verb == native.DaemonSessionReadVerb || verb == native.DaemonSessionStopVerb {
+				caller = "daemon"
+			}
+			s.logger.Error("the NATS server refuses catch-up the calls of "+verb+", so no "+caller+" gets an answer to one", "error", natsconn.ConnectionError(err))
 			return
 		case user == natsgrant.KindCatchupAnswer && !refusesQueue(err):
 			select {

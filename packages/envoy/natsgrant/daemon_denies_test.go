@@ -124,10 +124,10 @@ func TestGrantsListsTheScopedDaemonGrants(t *testing.T) {
 	require.Equal(t, scoped, grants[key])
 }
 
-func TestAScopedDaemonHasTheRoleServiceRightsOfItsProjectsAlone(t *testing.T) {
+func TestAScopedDaemonHasItsProjectsRightsAtEachServiceAlone(t *testing.T) {
 	rights := func(grant natsgrant.Permissions) (found []string) {
 		for _, entry := range slices.Concat(grant.Publish, grant.Subscribe) {
-			if natsgrant.SubjectsOverlap(entry, "envoy.roles.v1.>") || strings.HasPrefix(entry, natsgrant.ReplyRoot+".") {
+			if natsgrant.SubjectsOverlap(entry, "envoy.roles.v1.>") || natsgrant.SubjectsOverlap(entry, "envoy.catchup.v1.>") || strings.HasPrefix(entry, natsgrant.ReplyRoot+".") {
 				found = append(found, entry)
 			}
 		}
@@ -137,7 +137,9 @@ func TestAScopedDaemonHasTheRoleServiceRightsOfItsProjectsAlone(t *testing.T) {
 	require.NoError(t, err)
 	require.ElementsMatch(t, []string{
 		"envoy.roles.v1.send.daemon.capture", "envoy.roles.v1.read.daemon.capture", "_INBOX_envoy.daemon.capture.roles.>",
+		"envoy.catchup.v1.session_state.daemon.capture", "envoy.catchup.v1.session_stop.daemon.capture", "_INBOX_envoy.daemon.capture.catchup.>",
 		"envoy.roles.v1.send.daemon.legion", "envoy.roles.v1.read.daemon.legion", "_INBOX_envoy.daemon.legion.roles.>",
+		"envoy.catchup.v1.session_state.daemon.legion", "envoy.catchup.v1.session_stop.daemon.legion", "_INBOX_envoy.daemon.legion.catchup.>",
 	}, rights(scoped))
 	require.Empty(t, rights(natsgrant.Daemon()))
 }

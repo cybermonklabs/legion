@@ -5,8 +5,8 @@
 # must fail: TestTheAnsweringLoginAnswersSessionsAndWritesToNoStore/as-answered
 --- a/packages/envoy/natsgrant/catchup.go
 +++ b/packages/envoy/natsgrant/catchup.go
-@@ -79,7 +79,7 @@
- // prefixes alone, and its own replicas ask each other for old mail.
+@@ -81,7 +81,7 @@
+ // their dedicated prefixes alone, and its own replicas ask each other for old mail.
  // It holds LoginSubject because a session's mail goes out only while the service knows when this login ends.
  func CatchupAnswer() Permissions {
 -	subscribe := []string{CatchupHeartbeats, CatchupHeartbeats + " " + CatchupQueue, CatchupOldMail}

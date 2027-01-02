@@ -13,6 +13,8 @@ const (
 	catchupReplyToken = "catchup"
 )
 
+var daemonSessionVerbs = []string{native.DaemonSessionReadVerb, native.DaemonSessionStopVerb}
+
 const (
 	// CatchupHeartbeats permits duplicate receipt during a replica's initial unqueued interval.
 	CatchupHeartbeats = native.CatchupPrefix + native.HeartbeatVerb + ".session.*.*"
@@ -76,8 +78,8 @@ func CatchupStore() Permissions {
 	})
 }
 
-// CatchupAnswer cannot publish into a store. It answers sessions, the operator and the move tool on their dedicated
-// prefixes alone, and its own replicas ask each other for old mail.
+// CatchupAnswer cannot publish into a store. It answers sessions, the operator, the move tool and the Legion daemons on
+// their dedicated prefixes alone, and its own replicas ask each other for old mail.
 // It holds LoginSubject because a session's mail goes out only while the service knows when this login ends.
 func CatchupAnswer() Permissions {
 	subscribe := []string{CatchupHeartbeats, CatchupHeartbeats + " " + CatchupQueue, CatchupOldMail}
@@ -88,8 +90,11 @@ func CatchupAnswer() Permissions {
 		subscribe = append(subscribe, call+" "+CatchupQueue)
 	}
 	subscribe = append(subscribe, CatchupMoveEnds+" "+CatchupQueue)
+	for _, verb := range daemonSessionVerbs {
+		subscribe = append(subscribe, native.CatchupPrefix+verb+".daemon.* "+CatchupQueue)
+	}
 	return built(Permissions{
-		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>", CatchupOperatorInbox + ".>", CatchupSessionMoveInbox + ".>", LoginSubject, CatchupOldMail, CatchupAnswerInbox + ".>"},
+		Publish:   []string{native.SessionInboxPrefix + "*.*." + catchupReplyToken + ".>", CatchupOperatorInbox + ".>", CatchupSessionMoveInbox + ".>", native.DaemonInboxPrefix + "*." + catchupReplyToken + ".>", LoginSubject, CatchupOldMail, CatchupAnswerInbox + ".>"},
 		Subscribe: append(subscribe, CatchupAnswerInbox+".>"),
 	})
 }

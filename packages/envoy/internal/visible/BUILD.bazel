@@ -4,6 +4,7 @@ go_library(
     name = "visible",
     srcs = [
         "direct.go",
+        "hidden.go",
         "private.go",
         "projects.go",
         "subject.go",
@@ -25,6 +26,7 @@ go_test(
     size = "small",
     srcs = [
         "event_test.go",
+        "hidden_test.go",
         "private_test.go",
         "subject_test.go",
         "visible_test.go",

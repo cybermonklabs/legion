@@ -92,7 +92,9 @@ func (s *Service) leaveQueue(ctx context.Context, p *logins, connection uint64) 
 	s.end(p, &p.own)
 	s.end(p, &p.shared)
 	for i := range p.calls {
-		s.end(p, &p.calls[i])
+		if !s.served[i].daemons || p.daemons.IsConnected() {
+			s.end(p, &p.calls[i])
+		}
 	}
 	if !p.joined || s.standing() == p {
 		return

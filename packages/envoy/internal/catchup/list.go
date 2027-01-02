@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -44,33 +45,39 @@ type sessionCalls interface {
 	GiveAgain(ctx context.Context, conns stores.Conns, request calls.GiveAgainRequest) (calls.Given, error)
 	SetPlace(ctx context.Context, conns stores.Conns, session string) (calls.PlaceSet, error)
 	EndByMove(ctx context.Context, conns stores.Conns, session string, request native.MoveEndRequest) (native.MoveEndResult, error)
+	ServesDaemon(ctx context.Context, conns stores.Conns, project, session string) (bool, error)
 }
 
 type servedCall struct {
 	verb, subject string
 	places        chan struct{}
 	take          func(p *logins, msg *nats.Msg)
+	daemons       bool
 }
 
 func (s *Service) servedCalls() []servedCall {
 	ofSession := func(verb string, limit time.Duration, atOnce int, serve serves) servedCall {
 		return s.inTurn(verb, callPrefix(verb)+"*.*", limit, make(chan struct{}, atOnce), serve)
 	}
-	return append([]servedCall{
+	return slices.Concat([]servedCall{
 		{verb: native.SessionCallVerbList, subject: callPrefix(native.SessionCallVerbList) + "*.*", take: s.takeList},
 		ofSession(native.SessionCallVerbMail, callLimit, 2048, s.serveMail),
 		ofSession(native.SessionCallVerbReceipt, callLimit, 2048, s.serveReceipt),
 		ofSession(native.SessionCallVerbRefuse, callLimit, 256, s.serveRefuse),
 		ofSession(native.SessionCallVerbRead, readLimit, 256, s.serveRead),
 		s.inTime(verbMoveEnd, native.CatchupMoveEndPrefix+"*", newFewCalls(moveEndsAtOnce), s.serveMoveEnd),
-	}, s.operatorCalls()...)
+	}, s.operatorCalls(), s.daemonCalls())
 }
 
 func callPrefix(verb string) string { return native.CatchupPrefix + verb + ".session." }
 
 func (s *Service) subscribeCalls(p *logins) error {
 	for _, call := range s.served {
-		sub, err := p.answer.QueueSubscribe(call.subject, natsgrant.CatchupQueue, func(msg *nats.Msg) { call.take(p, msg) })
+		answering := p.answer
+		if call.daemons {
+			answering = p.daemons
+		}
+		sub, err := answering.QueueSubscribe(call.subject, natsgrant.CatchupQueue, func(msg *nats.Msg) { call.take(p, msg) })
 		if err != nil {
 			return fmt.Errorf("subscribe to the calls of %s: %w", call.verb, err)
 		}
@@ -98,7 +105,7 @@ func refusesHeartbeats(err error) bool {
 type serves func(ctx context.Context, p *logins, msg *nats.Msg) (outcome string)
 
 func (s *Service) inTurn(verb, subject string, limit time.Duration, places chan struct{}, serve serves) servedCall {
-	return servedCall{verb, subject, places, func(p *logins, msg *nats.Msg) {
+	return servedCall{verb: verb, subject: subject, places: places, take: func(p *logins, msg *nats.Msg) {
 		ctx, cancel := clock.WithShownTimeout(s.clock, context.Background(), limit)
 		s.countDroppedCalls(p, msg.Sub)
 		places <- struct{}{}
@@ -111,7 +118,7 @@ func (s *Service) inTurn(verb, subject string, limit time.Duration, places chan 
 }
 
 func (s *Service) inTime(verb, subject string, turns *pool, serve serves) servedCall {
-	return servedCall{verb, subject, turns.places, func(p *logins, msg *nats.Msg) {
+	return servedCall{verb: verb, subject: subject, places: turns.places, take: func(p *logins, msg *nats.Msg) {
 		ctx, cancel := clock.WithShownTimeout(s.clock, context.Background(), callLimit)
 		s.countDroppedCalls(p, msg.Sub)
 		answers := func() {
