@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -9,7 +10,10 @@ import (
 	acp "github.com/coder/acp-go-sdk"
 )
 
-const toolRawBytes = 8 << 10
+const (
+	toolRawBytes     = 8 << 10
+	toolContentBytes = chunkTextBytes - 2*toolRawBytes
+)
 
 func capToolCall(u acp.SessionUpdate) acp.SessionUpdate {
 	if u.ToolCall != nil {
@@ -31,32 +35,85 @@ func capToolCall(u acp.SessionUpdate) acp.SessionUpdate {
 }
 
 func capContent(content []acp.ToolCallContent) []acp.ToolCallContent {
-	texts := 0
-	for _, item := range content {
-		if item.Content != nil && item.Content.Content.Text != nil {
-			texts++
-		}
+	costs := make([]int, len(content))
+	total := 0
+	for i, item := range content {
+		costs[i] = itemCost(item)
+		total += costs[i]
 	}
-	if texts == 0 {
+	if total <= toolContentBytes {
 		return content
 	}
-	budget := (chunkTextBytes - 2*toolRawBytes) / texts
 	out := slices.Clone(content)
+	allowed := shares(costs, toolContentBytes)
 	for i, item := range out {
-		if item.Content == nil || item.Content.Content.Text == nil {
-			continue
+		if allowed[i] < costs[i] && !isText(item) {
+			out[i] = note(item, costs[i])
+			costs[i] = itemCost(out[i])
 		}
-		short, ok := elide(item.Content.Content.Text.Text, budget)
-		if !ok {
-			continue
+	}
+	allowed = shares(costs, toolContentBytes)
+	for i, item := range out {
+		if allowed[i] < costs[i] && isText(item) {
+			out[i] = shorten(item, costs[i], allowed[i])
 		}
-		text := *item.Content.Content.Text
-		text.Text = short
-		inner := *item.Content
-		inner.Content = acp.ContentBlock{Text: &text}
-		out[i] = acp.ToolCallContent{Content: &inner}
 	}
 	return out
+}
+
+func isText(item acp.ToolCallContent) bool {
+	return item.Content != nil && item.Content.Content.Text != nil
+}
+
+func note(item acp.ToolCallContent, cost int) acp.ToolCallContent {
+	return acp.ToolContent(acp.TextBlock(fmt.Sprintf("[%s of %d bytes not shown here; /history has the whole result]", itemKind(item), cost)))
+}
+
+func itemCost(item acp.ToolCallContent) int {
+	raw, err := json.Marshal(item)
+	if err != nil {
+		return 0
+	}
+	return len(raw)
+}
+
+func shares(costs []int, budget int) []int {
+	order := make([]int, len(costs))
+	for i := range order {
+		order[i] = i
+	}
+	slices.SortStableFunc(order, func(a, b int) int { return cmp.Compare(costs[a], costs[b]) })
+	out := make([]int, len(costs))
+	left := budget
+	for n, i := range order {
+		out[i] = max(0, min(costs[i], left/(len(order)-n)))
+		left -= out[i]
+	}
+	return out
+}
+
+func shorten(item acp.ToolCallContent, cost, allowed int) acp.ToolCallContent {
+	text := *item.Content.Content.Text
+	short, ok := elide(text.Text, allowed-(cost-encodedCost(text.Text)))
+	if !ok {
+		return item
+	}
+	text.Text = short
+	inner := *item.Content
+	inner.Content = acp.ContentBlock{Text: &text}
+	return acp.ToolCallContent{Content: &inner}
+}
+
+func itemKind(item acp.ToolCallContent) string {
+	switch {
+	case item.Content == nil:
+		return "content"
+	case item.Content.Content.Image != nil:
+		return "an image"
+	case item.Content.Content.Audio != nil:
+		return "audio"
+	}
+	return "content"
 }
 
 func elide(text string, budget int) (string, bool) {

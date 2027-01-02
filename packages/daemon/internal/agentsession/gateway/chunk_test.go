@@ -101,6 +101,92 @@ func TestAToolResultFitsOneFrame(t *testing.T) {
 	}
 }
 
+func toolTexts(t *testing.T, u acp.SessionUpdate) []string {
+	t.Helper()
+	content, _ := u.ToolCallUpdate.Content.Value()
+	texts := make([]string, len(content))
+	for i, item := range content {
+		if item.Content == nil || item.Content.Content.Text == nil {
+			t.Fatalf("tool content %d is %+v, want text", i, item)
+		}
+		texts[i] = item.Content.Content.Text.Text
+	}
+	return texts
+}
+
+func TestAToolResultUnderTheCapKeepsEveryBlock(t *testing.T) {
+	t.Parallel()
+	output := strings.Repeat("x", 33<<10)
+	notice := "Harness notice: this session's namespace is new."
+	u := acp.UpdateToolCall("c1", acp.WithUpdateStatus(acp.ToolCallStatusCompleted),
+		acp.WithUpdateContent([]acp.ToolCallContent{acp.ToolContent(acp.TextBlock(output)), acp.ToolContent(acp.TextBlock(notice))}))
+	pieces := chunkUpdate(u, "9")
+	if len(pieces) != 1 {
+		t.Fatalf("a tool call went out as %d updates, want one", len(pieces))
+	}
+	if n := frameBytes(t, pieces[0]); n > maxChunkBytes {
+		t.Fatalf("the tool call makes a frame of %d bytes, over %d", n, maxChunkBytes)
+	}
+	if got := toolTexts(t, pieces[0]); len(got) != 2 || got[0] != output || got[1] != notice {
+		t.Fatalf("the content shows blocks of %d bytes, want the %d-byte output and the notice unchanged", lens(got), len(output))
+	}
+}
+
+func TestLongBlocksShareWhatShortOnesLeave(t *testing.T) {
+	t.Parallel()
+	a, b := strings.Repeat("<a", 20<<10), strings.Repeat("b", 30<<10)
+	u := acp.UpdateToolCall("c1", acp.WithUpdateContent([]acp.ToolCallContent{
+		acp.ToolContent(acp.TextBlock(a)), acp.ToolContent(acp.TextBlock("short")), acp.ToolContent(acp.TextBlock(b)),
+	}))
+	pieces := chunkUpdate(u, "10")
+	if len(pieces) != 1 {
+		t.Fatalf("a tool call went out as %d updates, want one", len(pieces))
+	}
+	if n := frameBytes(t, pieces[0]); n > maxChunkBytes {
+		t.Fatalf("the tool call makes a frame of %d bytes, over %d", n, maxChunkBytes)
+	}
+	got := toolTexts(t, pieces[0])
+	if len(got) != 3 || got[1] != "short" {
+		t.Fatalf("the content is %d blocks, want the short block whole between two shortened ones", len(got))
+	}
+	content, _ := pieces[0].ToolCallUpdate.Content.Value()
+	costA, costB := itemCost(content[0]), itemCost(content[2])
+	if costA > costB+64 || costB > costA+64 || costA+costB+itemCost(content[1]) > toolContentBytes || costA+costB < toolContentBytes-512 {
+		t.Fatalf("the long blocks cost %d and %d bytes, want near-equal shares of the %d bytes the short one leaves", costA, costB, toolContentBytes)
+	}
+}
+
+func TestAnImageOverTheCapBecomesANote(t *testing.T) {
+	t.Parallel()
+	big, small, text := strings.Repeat("QUJD", 30<<10), strings.Repeat("QUJD", 1<<10), strings.Repeat("y", 30<<10)
+	u := acp.UpdateToolCall("c1", acp.WithUpdateContent([]acp.ToolCallContent{
+		acp.ToolContent(acp.ImageBlock(big, "image/png")), acp.ToolContent(acp.ImageBlock(small, "image/png")),
+		acp.ToolContent(acp.TextBlock(text)),
+	}))
+	pieces := chunkUpdate(u, "11")
+	if n := frameBytes(t, pieces[0]); len(pieces) != 1 || n > maxChunkBytes {
+		t.Fatalf("a tool call went out as %d updates with a first frame of %d bytes, want one of at most %d", len(pieces), n, maxChunkBytes)
+	}
+	content, _ := pieces[0].ToolCallUpdate.Content.Value()
+	if len(content) != 3 || content[0].Content.Content.Text == nil || !strings.HasPrefix(content[0].Content.Content.Text.Text, "[an image of ") {
+		t.Fatalf("the big image is %+v, want a note in its place", content[0])
+	}
+	if img := content[1].Content.Content.Image; img == nil || img.Data != small {
+		t.Fatalf("the small image is %+v, want it whole", content[1])
+	}
+	if got := content[2].Content.Content.Text; got == nil || got.Text != text {
+		t.Fatalf("the text block lost bytes although the note freed the big image's share")
+	}
+}
+
+func lens(texts []string) []int {
+	out := make([]int, len(texts))
+	for i, s := range texts {
+		out[i] = len(s)
+	}
+	return out
+}
+
 func TestOnlyStockClientsGetSplitText(t *testing.T) {
 	t.Parallel()
 	r := newRig(t)
