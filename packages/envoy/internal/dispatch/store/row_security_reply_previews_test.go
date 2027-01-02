@@ -90,6 +90,7 @@ func TestTheKeyFillGivesTheEventOfAnOlderReplyTheKeysOfTheAnsweredMessage(t *tes
 	t.Parallel()
 	database := openTestStore(t)
 	seedContentProjects(t, database)
+	changeRow(t, database, messageBridgeOffForTest)
 	fillClock(t, database)
 	turnRowSecurityOnForTest(t, database)
 	request, err := OpenRequestPoolForTest(t.Context(), database.Pool)

@@ -1,5 +1,5 @@
 /** @stack real each row holds a conversation read open and continues it to a server */
-import { createAsk, createComment, createIssue, createMessage, createProject } from "./api";
+import { createAsk, createComment, createIssue, createProject } from "./api";
 import { boxesApart } from "./layout";
 import { type BrowserContext, expect, type Locator, type Page, type Route, test } from "./test";
 import { asUser } from "./users";
@@ -16,9 +16,9 @@ async function seedConversation(title: string) {
   await createAsk(issue.key, { question: "Which landing should the reader get?" }, session);
   await createComment(issue.key, { body: "A root comment under the ask" });
   for (let index = 0; index < 8; index += 1) {
-    await createMessage(issue.key, { body: `Older message ${index}` }, session);
+    await createComment(issue.key, { body: `Older message ${index}` }, session);
   }
-  const newest = await createMessage(issue.key, { body: "The newest message lands here" }, session);
+  const newest = await createComment(issue.key, { body: "The newest message lands here" }, session);
   return { issue, newest };
 }
 
@@ -28,7 +28,7 @@ function asksThreadRead(issueKey: string): (url: URL) => boolean {
 }
 
 function newestTurn(page: Page, messageId: string): Locator {
-  return page.locator(`ol[aria-label="Conversation turns"] [data-turn="message:${messageId}"]`);
+  return page.locator(`ol[aria-label="Conversation turns"] [data-turn="comment:${messageId}"]`);
 }
 
 async function openPhonePage(context: BrowserContext): Promise<Page> {
@@ -94,17 +94,14 @@ async function expectNewestInView(page: Page, card: Locator, label: string): Pro
   expect(apart, `${label}: the newest card shares a point with the composer: ${where}`).toBe(true);
 }
 
-const READS = ["asks", "comments", "messages"] as const;
+const READS = ["asks", "comments"] as const;
 
 function conversationRead(issueKey: string, read: (typeof READS)[number]): (url: URL) => boolean {
   if (read === "asks") return asksThreadRead(issueKey);
-  if (read === "comments") {
-    return (url) =>
-      url.pathname === `/api/v1/issues/${issueKey}/comments` &&
-      url.searchParams.get("order") === "activity" &&
-      !url.searchParams.has("artifact");
-  }
-  return (url) => url.pathname === `/api/v1/issues/${issueKey}/${read}`;
+  return (url) =>
+    url.pathname === `/api/v1/issues/${issueKey}/comments` &&
+    url.searchParams.get("order") === "activity" &&
+    !url.searchParams.has("artifact");
 }
 
 async function openWithReadLast(
@@ -153,7 +150,7 @@ async function openWithReadLast(
   return page;
 }
 
-// SLOW(>=2s): three opens, each a fresh page because only a page with no history entry is a
+// SLOW(>=2s): two opens, each a fresh page because only a page with no history entry is a
 test("on a phone, the Conversation opens with its newest message in view whichever read answers last @phone", async ({
   browser,
 }) => {

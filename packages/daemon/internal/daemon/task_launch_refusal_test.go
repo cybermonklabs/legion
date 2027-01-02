@@ -262,6 +262,7 @@ func runPacedLaunchRig(t *testing.T, st *store.Store, snapshot *dispatch.Workflo
 	if err != nil {
 		t.Fatal(err)
 	}
+	queue.life = ctx
 	p.w.taskIssues = queue
 	p.w.recheckAfter = func(wait time.Duration) <-chan time.Time {
 		p.mu.Lock()
@@ -689,14 +690,20 @@ func newImportedStart(t *testing.T) *importedStart {
 
 func newImportedStartOf(t *testing.T, task dispatch.WorkflowTask, change func(*dispatch.WorkflowSnapshot)) *importedStart {
 	t.Helper()
+	return newImportedStartOn(t, task, change, supervise.Claim{State: supervise.StateQueued})
+}
+
+// newImportedStartOn gives the imported task to the worker that held describes.
+func newImportedStartOn(t *testing.T, task dispatch.WorkflowTask, change func(*dispatch.WorkflowSnapshot), held supervise.Claim) *importedStart {
+	t.Helper()
 	role := claim.Role(task.Role)
 	p := &importedStart{pacedLaunchRig: newPacedLaunchRig(t, task, change), worker: mustClaimToken(t, custodyTestIssue, role)}
 	p.sup.deps.TaskSessionOwed = p.st.TaskSessionOwed
 	recordImportedQueuedStart(t, p.st, p.worker, role, p.dispatch.snapshot.Attempts[0].TeamRun)
 	p.queued = supervise.Delivery{ID: bootStoreQueuedDelivery, Task: "Build it as the earlier release asked.", Role: role,
 		Generation: 1, Entry: 7, PlanTask: task.ID, QueuedAt: time.Now().UTC().Add(-time.Minute)}
-	held := supervise.Claim{Token: p.worker, Project: p.project, Tree: custodyTestIssue, Issue: custodyTestIssue,
-		Role: role, State: supervise.StateQueued, Pending: &p.queued}
+	held.Token, held.Project, held.Tree, held.Issue = p.worker, p.project, custodyTestIssue, custodyTestIssue
+	held.Role, held.Pending = role, &p.queued
 	if _, err := p.st.PutClaimAndDelivery(p.ctx, held, p.queued); err != nil {
 		t.Fatal(err)
 	}

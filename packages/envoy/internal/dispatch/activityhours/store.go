@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/activity"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
@@ -30,7 +31,7 @@ func (s telemetryStore) ProjectHours(ctx context.Context, scope activity.Scope, 
 		window.From, window.To)
 	if err != nil {
 		for _, code := range tooLargeCodes {
-			if telemetry.IsCode(err, code) {
+			if eventstoreaccess.IsCode(err, code) {
 				return nil, fmt.Errorf("%w: %w", activity.ErrHoursTooLarge, err)
 			}
 		}

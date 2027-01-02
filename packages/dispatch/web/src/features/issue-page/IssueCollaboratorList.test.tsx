@@ -16,6 +16,7 @@ import { api } from "../../api/client";
 import { collaboratorSections } from "../issue/CollaboratorsTab";
 import { emulateChromiumFocusFixup } from "./chromium-focus-fixup";
 import { IssueCollaboratorList } from "./IssueCollaboratorList";
+import { NoTooltips } from "./NoTooltips";
 import { ANSWER_LINES, CONTROL_LABELS, EMPTY_STATE_LINES, STATE_LINES } from "./page-words";
 import { PROPERTY_LABELS } from "./property-labels";
 import { failRefreshOverHeld } from "./refresh-over-held-fixture";
@@ -92,7 +93,8 @@ function renderCollaborators(
         </button>
         <IssueCollaboratorList issueKey="CORE-1" owner={owner} />
       </QueryClientProvider>
-    </MemoryRouter>
+    </MemoryRouter>,
+    { wrapper: NoTooltips }
   );
   return {
     client,

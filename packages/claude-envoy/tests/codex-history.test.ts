@@ -1,7 +1,17 @@
 import { heapStats } from "bun:jsc"
 import { beforeAll, describe, expect, test } from "bun:test"
 import { existsSync, readFileSync } from "node:fs"
-import { mkdir, open, readdir, readFile, rename, stat, truncate, writeFile } from "node:fs/promises"
+import {
+  appendFile,
+  mkdir,
+  open,
+  readdir,
+  readFile,
+  rename,
+  stat,
+  truncate,
+  writeFile,
+} from "node:fs/promises"
 import { join } from "node:path"
 import {
   AGENT_STREAM_HISTORY_CURSOR_BYTES,
@@ -550,27 +560,28 @@ test("a call Codex records as failed says failed live and on a page of earlier t
       "t:shell_ok",
       "t:ok_wait",
     ]
-    expect(calls.map((key) => isErrorOf(live, key))).toEqual([
-      true,
-      true,
-      true,
-      true,
-      true,
-      true,
-      false,
-      false,
-    ])
+    const states = (frames: readonly RowFrame[]): string[] => {
+      const byKey = new Map(frames.map((frame): [string, RowFrame] => [keyOf(frame), frame]))
+      return calls.map((key) => {
+        const frame = byKey.get(key)
+        if (frame?.kind !== "tool-result") return "missing"
+        return frame.result.status ?? (frame.result.isError ? "failed" : "completed")
+      })
+    }
+    const failed = ["failed", "failed", "failed", "failed", "failed", "failed"]
+    expect(states(rows(host.frames()))).toEqual([...failed, "completed", "completed"])
     expect(live.get("t:exec_fail")).toMatchObject({ output: "progress from notify()" })
     const late = rows(host.frames())
       .filter((frame) => keyOf(frame) === "t:outlives_first_result")
-      .map((frame) => shown(frame) as { readonly at: unknown; readonly isError: unknown })
-    expect(late.map(({ isError }) => isError)).toEqual([false, true])
+      .map((frame) => shown(frame) as { readonly at: unknown; readonly status: unknown })
+    expect(late.map(({ status }) => status)).toEqual(["in_progress", "failed"])
     expect(late[1]?.at).toBe(late[0]?.at)
     const replay = await host.ask<AgentStreamReplay>(replayRequest)
     const pages = await host.pages(replay.earlier)
     const paged = older(pages).map(keyOf)
     expect(calls.filter((key) => !paged.includes(key))).toEqual([])
     const all = [...older(pages), ...rows(replay.frames)]
+    expect(states(older(pages))).toEqual([...failed, "completed", "completed"])
     expect(all.map(keyOf)).toEqual([...live.keys()])
     expect(all.map(withoutToolFields).map(shown)).toEqual([
       ...shownByKey(host.frames().map(withoutToolFields)).values(),
@@ -581,10 +592,15 @@ test("a call Codex records as failed says failed live and on a page of earlier t
   }
 })
 
-function backgroundCommand(
+const RUNNING_OUTPUT =
+  "Chunk ID: dcd743\nWall time: 0.3017 seconds\nProcess running with session ID 67591\nOriginal token count: 0\nOutput:\n"
+const FAILED_OUTPUT =
+  "Chunk ID: b1e6b5\nWall time: 0.5537 seconds\nProcess exited with code 3\nOriginal token count: 1\nOutput:\n"
+
+function lateFailure(
   laterCalls: number,
   sentAgain: boolean,
-  firstOutput = "Process running with session ID 1\nOutput:\n",
+  firstOutput = RUNNING_OUTPUT,
 ): string[] {
   let index = 0
   const line = (type: string, payload: object): string =>
@@ -608,10 +624,7 @@ function backgroundCommand(
     output("background", firstOutput),
     ...quick(laterCalls, 0),
     ...(sentAgain
-      ? [
-          output("background", "Process running with session ID 1\nOutput:\nstill going\n"),
-          ...quick(10, laterCalls),
-        ]
+      ? [output("background", `${firstOutput}still going\n`), ...quick(10, laterCalls)]
       : []),
     line("event_msg", {
       item: { exit_code: 2, id: "background", status: "failed", type: "CommandExecution" },
@@ -623,7 +636,7 @@ function backgroundCommand(
 test("a result drawn again after its row left the replay's window keeps its place, and every earlier row stays in the pages", async () => {
   const directory = directories()
   const path = join(directory, "rollout.jsonl")
-  await writeFile(path, rollout(backgroundCommand(300, true)))
+  await writeFile(path, rollout(lateFailure(300, true)))
   const host = viewer()
   try {
     await host.watch()
@@ -635,11 +648,11 @@ test("a result drawn again after its row left the replay's window keeps its plac
         (frame) =>
           shown(frame) as {
             readonly at: unknown
-            readonly isError: unknown
+            readonly status: unknown
             readonly output: unknown
           },
       )
-    expect(drawn.map(({ isError }) => isError)).toEqual([false, false, true])
+    expect(drawn.map(({ status }) => status)).toEqual(["in_progress", "in_progress", "failed"])
     expect(new Set(drawn.map(({ at }) => at)).size).toBe(1)
     expect(drawn.at(-1)?.output).toContain("still going")
     const replay = await host.ask<AgentStreamReplay>(replayRequest)
@@ -666,27 +679,16 @@ test("a result drawn again after its row left the replay's window keeps its plac
   }
 })
 
-test.each([
-  [511, "says failed", true],
-  [512, "still says done, since the live view keeps the last 512 results it drew", false],
-] as const)(
-  "a command whose failure Codex writes after %i later results %s",
-  async (laterCalls, _says, failed) => {
-    const live = await liveRows(backgroundCommand(laterCalls, false))
-    expect(isErrorOf(live, "t:background")).toBe(failed)
-  },
-)
-
 function backgroundDraws(frames: readonly AgentStreamFrame[]) {
   return frames.flatMap((frame) =>
     frame.kind === "tool-result" && frame.result.toolCallId === "background" ? [frame.result] : [],
   )
 }
 
-test("a result drawn again counts the later results from its last draw, not its first", async () => {
+test("a result that says its process exited, drawn again, counts the later results from its last draw, not its first", async () => {
   const directory = directories()
   const path = join(directory, "rollout.jsonl")
-  await writeFile(path, rollout(backgroundCommand(505, true)))
+  await writeFile(path, rollout(lateFailure(505, true, FAILED_OUTPUT)))
   const host = viewer()
   try {
     await host.watch()
@@ -701,10 +703,10 @@ test("a result drawn again counts the later results from its last draw, not its 
 test("a result longer than a frame shows is cut the same way when its failure comes later, live and on a page of earlier turns", async () => {
   const directory = directories()
   const path = join(directory, "rollout.jsonl")
-  const long = `Process running with session ID 1\nOutput:\n${"y".repeat(AGENT_STREAM_LIMITS.toolChars)}`
+  const long = `${FAILED_OUTPUT}${"y".repeat(AGENT_STREAM_LIMITS.toolChars)}`
   const cut = capAgentStreamText(long, AGENT_STREAM_LIMITS.toolChars)
   expect(cut.endsWith(AGENT_STREAM_TRUNCATION_SUFFIX)).toBe(true)
-  await writeFile(path, rollout(backgroundCommand(300, false, long)))
+  await writeFile(path, rollout(lateFailure(300, false, long)))
   const host = viewer()
   try {
     await host.watch()
@@ -727,6 +729,178 @@ test("a result longer than a frame shows is cut the same way when its failure co
   } finally {
     await host.stop()
   }
+})
+
+describe("a Codex command that runs on in the background", () => {
+  const CALL = "background"
+  const EXITED =
+    "Chunk ID: fd0a13\nWall time: 0.0006 seconds\nProcess exited with code 0\nOriginal token count: 0\nOutput:\n"
+  const ANSWERED = AFTER_KINDS + 1
+  const ENDED = AFTER_KINDS + 60_000
+  const RECORDED = ENDED + 1
+  const GONE = RECORDED + 1_000
+  const LATER_RESULTS = 600
+  const line = (at: number, type: string, payload: object): string =>
+    JSON.stringify({ payload, timestamp: new Date(at).toISOString(), type })
+  const call = (at: number, callId: string, name: string, args: object): string =>
+    line(at, "response_item", {
+      arguments: JSON.stringify(args),
+      call_id: callId,
+      name,
+      type: "function_call",
+    })
+  const output = (at: number, callId: string, text: string): string =>
+    line(at, "response_item", { call_id: callId, output: text, type: "function_call_output" })
+  const started = [
+    call(AFTER_KINDS, CALL, "exec_command", { cmd: "sleep 60; exit 4", yield_time_ms: 300 }),
+    output(ANSWERED, CALL, RUNNING_OUTPUT),
+  ]
+  const later = Array.from({ length: LATER_RESULTS }, (_, index) => [
+    call(ANSWERED + 1 + 2 * index, `ok_${index}`, "exec_command", { cmd: "true" }),
+    output(ANSWERED + 2 + 2 * index, `ok_${index}`, EXITED),
+  ]).flat()
+  const ended = (exitCode: number): string =>
+    line(RECORDED, "event_msg", {
+      completed_at_ms: ENDED,
+      item: {
+        aggregated_output: "",
+        command: ["/bin/bash", "-lc", "sleep 60; exit 4"],
+        exit_code: exitCode,
+        id: CALL,
+        process_id: "67591",
+        source: "unified_exec_startup",
+        status: exitCode === 0 ? "completed" : "failed",
+        type: "CommandExecution",
+      },
+      started_at_ms: ANSWERED - 300,
+      type: "item_completed",
+    })
+  type Cell = readonly unknown[]
+  const state = ({ result }: Extract<AgentStreamFrame, { kind: "tool-result" }>): Cell =>
+    result.status === "completed" || result.status === "failed"
+      ? [result.status, result.endedAt]
+      : [result.status]
+  const results = (frames: readonly AgentStreamFrame[]) =>
+    frames.flatMap((frame) =>
+      frame.kind === "tool-result" && frame.result.toolCallId === CALL ? [frame] : [],
+    )
+  const once = (frames: readonly AgentStreamFrame[]): Cell => {
+    const [only, ...more] = results(frames)
+    return only !== undefined && more.length === 0
+      ? state(only)
+      : [`${results(frames).length} results`]
+  }
+  const newest = (frames: readonly AgentStreamFrame[]): Cell => {
+    const last = results(frames)
+      .sort((left, right) => left.seq - right.seq)
+      .at(-1)
+    return last === undefined ? ["none"] : state(last)
+  }
+  const walk = async (host: {
+    readonly ask: <T>(body: object) => Promise<T>
+    readonly pages: (before: string | null | undefined) => Promise<AgentStreamHistoryPage[]>
+  }): Promise<AgentStreamFrame[]> => {
+    const replay = await host.ask<AgentStreamReplay>(replayRequest)
+    return [...older(await host.pages(replay.earlier)), ...rows(replay.frames)]
+  }
+
+  test("reads running until Codex records its end, then one state and the process's end time, in the ring or out of it, seen from the start or only after the end, live, in a replay with its earlier pages, after a restart of the plugin and after a restart of Codex", async () => {
+    const sources = [
+      {
+        end: [ended(0)],
+        name: "completed",
+        shown: ["completed", ENDED],
+        gone: ["completed", ENDED],
+      },
+      { end: [ended(4)], name: "failed", shown: ["failed", ENDED], gone: ["failed", ENDED] },
+      { end: [], name: "no end", shown: ["in_progress"], gone: ["incomplete"] },
+    ] as const
+    const read: unknown[] = []
+    const expected: unknown[] = []
+    for (const source of sources) {
+      for (const dropped of [false, true]) {
+        for (const watching of [true, false]) {
+          const directory = directories()
+          const path = join(directory, "rollout.jsonl")
+          const inbox = join(directory, "inbox")
+          const before = [...started, ...(dropped ? later : [])]
+          await writeFile(path, rollout(watching ? before : [...before, ...source.end]))
+          const cells: Record<string, Cell> = {}
+          const warnings: string[] = []
+          const host = viewer()
+          try {
+            if (watching) {
+              await host.watch()
+              await host.follow(path, inbox)
+              if (source.end.length > 0) await appendFile(path, rollout(source.end))
+              await host.read()
+            } else {
+              await host.follow(path, inbox)
+              await host.watch()
+            }
+            const first = watching ? [] : await walk(host)
+            cells["live"] = newest([...first, ...host.frames()])
+            cells["replay"] = once(await walk(host))
+            warnings.push(...host.warnings)
+          } finally {
+            await host.stop()
+          }
+          for (const [cell, startedAt] of [
+            ["plugin restart", undefined],
+            ["Codex restart", GONE],
+          ] as const) {
+            const again = viewer(startedAt)
+            try {
+              await again.follow(path, inbox)
+              await again.watch()
+              cells[cell] = once(await walk(again))
+              warnings.push(...again.warnings)
+            } finally {
+              await again.stop()
+            }
+          }
+          const where = [source.name, dropped ? "dropped" : "in ring", watching ? "seen" : "cold"]
+          read.push([...where, cells, warnings])
+          expected.push([
+            ...where,
+            {
+              "Codex restart": source.gone,
+              live: source.shown,
+              "plugin restart": source.shown,
+              replay: source.shown,
+            },
+            [],
+          ])
+        }
+      }
+    }
+    expect(read).toEqual(expected)
+  })
+
+  test("a command that prints the words of a running process, and a write to a running process, read done at their result", async () => {
+    const lines = [
+      line(AFTER_KINDS, "event_msg", {
+        item: {
+          content: [{ text: RUNNING_OUTPUT, type: "text" }],
+          id: "quoted-ask",
+          type: "UserMessage",
+        },
+        type: "item_completed",
+      }),
+      call(AFTER_KINDS + 1, "printed", "exec_command", { cmd: "cat notes.txt" }),
+      output(AFTER_KINDS + 2, "printed", `${EXITED}${RUNNING_OUTPUT}`),
+      ...started,
+      call(AFTER_KINDS + 3, "poll", "write_stdin", { chars: "", session_id: 67591 }),
+      output(AFTER_KINDS + 4, "poll", RUNNING_OUTPUT),
+    ]
+    const live = await liveRows(lines)
+    const statusOf = (key: string) => (live.get(key) as { status?: unknown } | undefined)?.status
+    expect([statusOf("t:printed"), statusOf("t:poll"), statusOf(`t:${CALL}`)]).toEqual([
+      "completed",
+      "completed",
+      "in_progress",
+    ])
+  })
 })
 
 describe("a Codex call whose turn ended with no result", () => {

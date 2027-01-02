@@ -93,6 +93,8 @@ func (l RowSecurityList) eventsOfDirectPostsSQL() (string, error) {
 		select event.id from posts join public.events event on event.type in ('comment.answered', 'comment.created', 'comment.deleted', 'comment.edited') and event.payload ->> 'id' = posts.id
 		union
 		select event.id from posts join public.events event on event.type = 'comment.delivery' and event.payload ->> 'comment_id' = posts.id
+		union
+		select event.id from posts join public.events event on event.type in ('comment.accepted', 'comment.withdrawn') and event.payload ->> 'comment_id' = posts.id
 	), owed as materialized (
 		select t.id from named join public.events t on t.id = named.id
 		where exists (select from (` + keys + `) k where ` + stale + `) and ` + plannedAsFewRows("t") + `

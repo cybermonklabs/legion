@@ -2,7 +2,7 @@ package requestkit
 
 import (
 	"net/http"
-
+	"slices"
 	"strconv"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -33,6 +33,15 @@ func CallerRuleAuth(rule routing.Caller) string {
 
 func CallerRuleScopes(rule routing.Caller) routing.Scopes {
 	return core.CallerKindFactsOf(rule.Kind).Scopes
+}
+
+// CallerNamesNoProject reports whether the scope gate of rule admits only credentials that name no
+// project. A token that names one holds at most one scope, legion-status or issue-create
+// (sightkit.BrokerSessionActor), and a rule with an alternative admits a project's controller too.
+func CallerNamesNoProject(rule routing.Caller) bool {
+	facts := core.CallerKindFactsOf(rule.Kind)
+	return facts.Alternative == routing.NoScopeRule && len(facts.Scopes) > 0 &&
+		!slices.Contains(facts.Scopes, model.ScopeLegionStatus) && !slices.Contains(facts.Scopes, model.ScopeIssueCreate)
 }
 
 func CallerRuleAlternative(rule routing.Caller) routing.ScopeRule {

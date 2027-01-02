@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -26,7 +27,7 @@ import (
 const hiddenReadsPriority = "hidden-reads"
 
 type hiddenIssueReads struct {
-	*testserver.SightFixture
+	*routedrives.SightFixture
 	belowHidden, belowHiddenLeaf, belowHiddenChild, waitingChild string
 }
 
@@ -34,7 +35,7 @@ func newHiddenIssueReads(t *testing.T) *hiddenIssueReads {
 	t.Helper()
 	reads := &hiddenIssueReads{}
 	rig := testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{TestHooks: true})
-	reads.SightFixture = testserver.SightFixtureOn(t, rig, func(f *testserver.SightFixture) {
+	reads.SightFixture = routedrives.SightFixtureOn(t, rig, func(f *routedrives.SightFixture) {
 		file := func(title string, fields map[string]any) string {
 			body := map[string]any{"project": apitest.SightSeen, "title": title, "force": true}
 			for name, value := range fields {

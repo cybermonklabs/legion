@@ -5,6 +5,7 @@
 
 import { setLiveSessions } from "./agents";
 import { baseUrl, createIssue, createProject, e2eAgentToken, userHeaders } from "./api";
+import { contrastOf } from "./contrast";
 import { viewPanel } from "./issue-views";
 import { sessionIds } from "./session-ids";
 import { expect, type Locator, type Page, test } from "./test";
@@ -153,23 +154,6 @@ test("tree-full-width: the outline takes the width beside the map, with no cap",
   }
 });
 
-function luminance(colour: string): number {
-  const parts = colour
-    .match(/[\d.]+/g)
-    ?.slice(0, 3)
-    .map(Number) ?? [0, 0, 0];
-  const [r, g, b] = parts.map((value) => {
-    const each = value / 255;
-    return each <= 0.03928 ? each / 12.92 : ((each + 0.055) / 1.055) ** 2.4;
-  });
-  return 0.2126 * (r ?? 0) + 0.7152 * (g ?? 0) + 0.0722 * (b ?? 0);
-}
-
-function contrast(one: string, two: string): number {
-  const [light, dark] = [luminance(one), luminance(two)].sort((a, b) => b - a);
-  return ((light ?? 0) + 0.05) / ((dark ?? 0) + 0.05);
-}
-
 // SLOW(>=2s): one page load in each colour scheme.
 test("tree-here-mark: the mark for 'you are here' stands out from the selected row in both themes", async ({
   page,
@@ -185,18 +169,18 @@ test("tree-here-mark: the mark for 'you are here' stands out from the selected r
     await expect(here).toHaveAttribute("data-tree-here", "");
     await here.getByText("Which first?").click();
     await expect(here).toHaveAttribute("aria-selected", "true");
-    const colours = await here.evaluate((element) => {
-      const mark = element.querySelector("[data-tree-here-mark]");
-      const shadow = mark === null ? "" : getComputedStyle(mark).boxShadow;
-      const drawn = (shadow.match(/rgba?\([^)]*\)/g) ?? []).filter(
-        (colour) => !/,\s*0\)$/.test(colour)
+    const mark = await here
+      .locator("[data-tree-here-mark]")
+      .evaluate(
+        (element) =>
+          (getComputedStyle(element).boxShadow.match(/rgba?\([^)]*\)/g) ?? [])
+            .filter((colour) => !/,\s*0\)$/.test(colour))
+            .at(-1) ?? ""
       );
-      return { background: getComputedStyle(element).backgroundColor, mark: drawn.at(-1) ?? "" };
-    });
-    expect(colours.mark, `${scheme}: the here mark draws no ring`).toMatch(/rgb/);
+    expect(mark, `${scheme}: the here mark draws no ring`).toMatch(/rgb/);
     expect(
-      contrast(colours.mark, colours.background),
-      `${scheme}: the here mark (${colours.mark}) is lost on the selected row (${colours.background})`
+      await contrastOf(here, mark),
+      `${scheme}: the here mark (${mark}) is lost on the selected row`
     ).toBeGreaterThanOrEqual(3);
     await expect(
       page.locator("[data-tree-here-mark]"),

@@ -23,6 +23,7 @@ import {
   MAX_INTEGER_COLUMN,
   named,
   refusal,
+  singleQuery,
   UnmodelledQuery,
   UnmodelledRequest,
 } from "../endpoint";
@@ -113,7 +114,7 @@ const unrouted = { route_holder: null, route_status: null, route_status_reason: 
 
 type SharedFields = Omit<IssueSummary, "open_asks" | "progress" | keyof typeof unrouted>;
 
-function sharedFields(world: World, issue: Issue, state: IssueState): SharedFields {
+function sharedFields(world: World, issue: Issue, state: IssueState) {
   return {
     advances: [],
     advances_revision: 0,
@@ -142,7 +143,7 @@ function sharedFields(world: World, issue: Issue, state: IssueState): SharedFiel
     status: state.status,
     title: issue.title,
     updated_at: state.updatedAt,
-  };
+  } satisfies SharedFields;
 }
 
 export function patchAnswer(world: World, issue: Issue, state: IssueState) {
@@ -330,6 +331,18 @@ const issueRead: Endpoint = {
   path: "/api/v1/issues/{key}",
   queries: [...issueReadOptions.map(([name]) => name), "as_of"],
 };
+
+const issueCheckIn: Endpoint = getEndpoint(
+  "/api/v2/issues/{key}",
+  (world, ask) => {
+    if (singleQuery(ask, "include") !== "check_in" || singleQuery(ask, "exclude") !== "artifacts") {
+      throw new UnmodelledQuery("expected include=check_in and exclude=artifacts");
+    }
+    const issue = heldIssue(world, named(issueCheckIn, ask).key);
+    return { ...patchAnswer(world, issue, stateOf(world, issue)), check_in: null };
+  },
+  ["include", "exclude"]
+);
 
 const issueArtifacts: Endpoint = {
   answer: (world, ask) => {
@@ -630,6 +643,7 @@ const issueSubscribers: Endpoint = getEndpoint(
 export const issueEndpoints: readonly Endpoint[] = [
   issueRead,
   issueReadV2,
+  issueCheckIn,
   issueArtifacts,
   issueReferenceCounts,
   issueStatusWrite,

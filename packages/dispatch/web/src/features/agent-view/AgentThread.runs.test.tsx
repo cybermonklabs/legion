@@ -491,6 +491,20 @@ test("a closed call in an open run holds its command for the browser's find wher
   expect(screen.getByRole("button", { name: "Jump to latest" })).toBeDefined();
 });
 
+test("at the live end the place of Jump to latest stands empty over the transcript and lets every press through, and the button then comes into that same place", () => {
+  draw([command("lint"), TARGET, command("test")], [ended("lint"), ended("target"), ended("test")]);
+  const place = screen.getByTestId("agent-thread").nextElementSibling;
+  expect(place).not.toBeNull();
+  expect(place).toBeEmptyDOMElement();
+  expect(place).toHaveClass("pointer-events-none");
+
+  findWords(screen.getByTestId("agent-tool-run"), "make alpha-command-separate-token");
+  const button = screen.getByRole("button", { name: "Jump to latest" });
+  expect(screen.getByTestId("agent-thread").nextElementSibling).toBe(place);
+  expect(place?.contains(button)).toBe(true);
+  expect(button.parentElement).toHaveClass("pointer-events-auto");
+});
+
 test("finished calls of one kind fold across replies when nothing stands between them, and stay open as more replies come", async () => {
   const turns = [
     reply({ text: "I run each check.", type: "text" }, command("lint")),
