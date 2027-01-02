@@ -169,13 +169,6 @@ func (w *workflowRuntime) taskWorkHold(ctx context.Context, issue string) (taskW
 	if paused {
 		return taskWorkPaused, nil
 	}
-	stoppedBy, err := w.bootStore.IssueStopSource(ctx, issue)
-	if err != nil {
-		return taskWorkUnread, err
-	}
-	if stoppedBy != "" {
-		return taskWorkStopped, nil
-	}
 	return taskWorkFree, nil
 }
 
