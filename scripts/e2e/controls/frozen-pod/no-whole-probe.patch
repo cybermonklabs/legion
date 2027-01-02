@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/runtime/sandbox/frozen.go b/packages/daemon/internal/runtime/sandbox/frozen.go
+index 2e20e22c55ab..f92eb7c232d0 100644
+--- a/packages/daemon/internal/runtime/sandbox/frozen.go
++++ b/packages/daemon/internal/runtime/sandbox/frozen.go
+@@ -40,7 +40,7 @@ func frozenFrom(pod *corev1.Pod) (time.Time, bool) {
+ 		!markedByKubelet.LastTransitionTime.After(containerStatus(pod, runtime.IssuePodContainer).State.Running.StartedAt.Time) {
+ 		return time.Time{}, false
+ 	}
+-	return markedByKubelet.LastTransitionTime.Add(oneWholeProbe(pod)), true
++	return markedByKubelet.LastTransitionTime.Time, true
+ }
+ 
+ func oneWholeProbe(pod *corev1.Pod) time.Duration {

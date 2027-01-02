@@ -1,0 +1,29 @@
+{
+  "architect": [
+    {
+      "tool": "legion",
+      "input": {
+        "op": "register_plan",
+        "issue": "${ISSUE}",
+        "artifactId": "plan-md",
+        "version": 1
+      }
+    }
+  ],
+  "implementer": [
+    {
+      "bash": "dispatch task start"
+    },
+    {
+      "bash": ": agent-restart-call; sleep 930; echo done",
+      "pty": true,
+      "timeout": 0
+    },
+    {
+      "bash": "for i in $(seq 240); do date +%s; sleep 1; done",
+      "pty": true,
+      "timeout": 300,
+      "times": 6
+    }
+  ]
+}

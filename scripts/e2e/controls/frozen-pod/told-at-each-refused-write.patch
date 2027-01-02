@@ -1,0 +1,50 @@
+diff --git a/packages/daemon/internal/daemon/unsaved_conversation.go b/packages/daemon/internal/daemon/unsaved_conversation.go
+index 521e0fc91cf..5636c910af5 100644
+--- a/packages/daemon/internal/daemon/unsaved_conversation.go
++++ b/packages/daemon/internal/daemon/unsaved_conversation.go
+@@ -185,5 +185,5 @@ func (u *unsavedConversations) take(token claim.Token, run taskway.Run, unsaved
+ 	event := unsavedEvent(unsavedRunPrefix(token, run), unsaved.Since)
+ 	u.mu.Lock()
+-	taken := u.told[token] == event
++	taken := false
+ 	u.told[token] = event
+ 	if reported {
+@@ -428,6 +428,5 @@ func (u *unsavedConversations) decide(ctx context.Context, tx pgx.Tx, issue stri
+ 		return unsavedDecision{}, err
+ 	}
+-	saved, err := u.began(ctx, tx, event, unsaved.Since)
+-	if err != nil || saved {
++	if _, err := u.began(ctx, tx, event, unsaved.Since); err != nil {
+ 		return unsavedDecision{}, err
+ 	}
+@@ -439,17 +438,4 @@ func (u *unsavedConversations) decide(ctx context.Context, tx pgx.Tx, issue stri
+ 		return u.keepForController(ctx, tx, issue, event, together, unsaved)
+ 	}
+-	told, err := u.records.Processed(ctx, tx, unsavedNoticeSource, event)
+-	if err != nil || told {
+-		return unsavedDecision{}, err
+-	}
+-	var held bool
+-	if err := tx.QueryRow(ctx, `select exists (select 1 from processed_events
+-		where source in ($1, $2) and starts_with(event_id, $3) and processed_at > now() - $4::interval)`,
+-		unsavedNoticeSource, unsavedControllerSource, string(token)+"/", unsavedNoticesApart).Scan(&held); err != nil || held {
+-		return unsavedDecision{held: held}, err
+-	}
+-	if kept, err := u.records.MarkProcessed(ctx, tx, unsavedNoticeSource, event); err != nil || !kept {
+-		return unsavedDecision{}, err
+-	}
+ 	row, err := record.NewWorkerWarningRow(ctx, tx, u.records, token, issue, u.architectReason(issue, token, event, unsaved), u.now().UTC())
+ 	if err != nil {
+diff --git a/packages/daemon/internal/launcher/agentrun.go b/packages/daemon/internal/launcher/agentrun.go
+index 657c3070250..559ac82c4f3 100644
+--- a/packages/daemon/internal/launcher/agentrun.go
++++ b/packages/daemon/internal/launcher/agentrun.go
+@@ -516,7 +516,6 @@ func (m *manager) conversationMissed(active *child, missed error, now time.Time)
+ 	case missed == nil:
+ 		active.missedSince, active.unsaved = time.Time{}, nil
+-	case active.missedSince.IsZero():
++	default:
+ 		active.missedSince = now
+-	case told == nil && now.Sub(active.missedSince) >= unsavedAfter:
+ 		active.unsaved = &shimwire.LauncherUnsaved{Since: active.missedSince.UTC(), Error: redact.Runes(missed.Error(), unsavedErrorRunes)}
+ 	}

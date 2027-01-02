@@ -1,0 +1,11 @@
+diff --git a/packages/daemon/internal/daemon/unsaved_conversation.go b/packages/daemon/internal/daemon/unsaved_conversation.go
+index 521e0fc91cf..3b7280af52e 100644
+--- a/packages/daemon/internal/daemon/unsaved_conversation.go
++++ b/packages/daemon/internal/daemon/unsaved_conversation.go
+@@ -185,5 +185,5 @@ func (u *unsavedConversations) take(token claim.Token, run taskway.Run, unsaved
+ 	event := unsavedEvent(unsavedRunPrefix(token, run), unsaved.Since)
+ 	u.mu.Lock()
+-	taken := u.told[token] == event
++	taken := true
+ 	u.told[token] = event
+ 	if reported {

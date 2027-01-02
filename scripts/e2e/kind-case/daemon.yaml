@@ -1,0 +1,143 @@
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: legion-daemon}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cluster-admin}
+subjects:
+  - {kind: ServiceAccount, name: legion-daemon, namespace: legion}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: model-route, namespace: legion}
+data:
+  models.yml: |
+    providers:
+      anthropic:
+        baseUrl: http://${PASS_THROUGH}:8790
+        auth: apiKey
+        api: anthropic-messages
+        apiKey: scripted-model-key
+        models:
+          - {id: scripted-model, name: Scripted model, input: [text], contextWindow: 200000, maxTokens: 8192}
+  overlay.yml: |
+    enabledModels: [anthropic/scripted-model]
+    disabledProviders: [amazon-bedrock, bedrock-mantle, google, ollama, llama.cpp, lm-studio, openai]
+    modelRoles:
+      default: anthropic/scripted-model
+      smol: anthropic/scripted-model
+      slow: anthropic/scripted-model
+      vision: anthropic/scripted-model
+      plan: anthropic/scripted-model
+      commit: anthropic/scripted-model
+      tiny: anthropic/scripted-model
+      task: anthropic/scripted-model
+      advisor: anthropic/scripted-model
+      review: anthropic/scripted-model
+      oracle: anthropic/scripted-model
+      deep: anthropic/scripted-model
+---
+apiVersion: v1
+kind: Service
+metadata: {name: github-standin, namespace: legion}
+spec:
+  ports:
+    - {name: https, port: 443, targetPort: 8443}
+---
+apiVersion: discovery.k8s.io/v1
+kind: EndpointSlice
+metadata:
+  name: github-standin
+  namespace: legion
+  labels: {kubernetes.io/service-name: github-standin}
+addressType: IPv4
+ports:
+  - {name: https, port: 8443, protocol: TCP}
+endpoints:
+  - addresses: ["${PODS_REACH}"]
+    conditions: {ready: true}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: legion-daemon, namespace: legion}
+spec:
+  selector: {app: legion-daemon}
+  ports:
+    - {name: api, port: 13370}
+    - {name: stream, port: 13371}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: legion-daemon-state, namespace: legion}
+spec:
+  accessModes: [ReadWriteOnce]
+  storageClassName: standard
+  resources: {requests: {storage: 5Gi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: legion-daemon, namespace: legion}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: legion-daemon}
+  template:
+    metadata:
+      labels: {app: legion-daemon}
+    spec:
+      serviceAccountName: legion-daemon
+      securityContext: {runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, fsGroup: 1000}
+      initContainers:
+        - name: state-owner
+          image: ${LEGION_E2E_IMAGE}
+          command:
+            - sh
+            - -ec
+            - |
+              install -d -o 1000 -g 1000 /legion /legion/home /legion/state
+              install -m 0600 -o 1000 -g 1000 /etc/legion/operator-token /legion/operator-token
+          securityContext: {runAsNonRoot: false, runAsUser: 0}
+          volumeMounts:
+            - {name: state, mountPath: /legion}
+            - {name: files, mountPath: /etc/legion, readOnly: true}
+      containers:
+        - name: legion
+          image: ${LEGION_E2E_IMAGE}
+          command: [/opt/legion/bin/legiond]
+          args: [start, --config, /etc/legion-config/legion.yaml]
+          env:
+            - name: LEGION_POSTGRES_DSN
+              valueFrom: {secretKeyRef: {name: legion-daemon-files, key: postgres-dsn}}
+            - {name: HOME, value: /legion/home}
+            - {name: SSL_CERT_DIR, value: /etc/legion-broker-ca}
+            - {name: AGENT_SECRETS_URL, value: "${BROKER_URL}"}
+            - {name: AGENT_SECRETS_MACHINE_IDENTITY, value: kubernetes}
+            - {name: AGENT_SECRETS_MACHINE_TOKEN_FILE, value: /var/run/secrets/legion/broker-exchange/token}
+          readinessProbe:
+            httpGet: {path: /readyz, port: 13370}
+            periodSeconds: 5
+            timeoutSeconds: 3
+          resources: {requests: {cpu: 200m, memory: 512Mi}}
+          volumeMounts:
+            - {name: config, mountPath: /etc/legion-config, readOnly: true}
+            - {name: files, mountPath: /etc/legion, readOnly: true}
+            - {name: state, mountPath: /legion}
+            - {name: broker-ca, mountPath: /etc/legion-broker-ca, readOnly: true}
+            - {name: broker-token, mountPath: /var/run/secrets/legion/broker, readOnly: true}
+            - {name: broker-exchange, mountPath: /var/run/secrets/legion/broker-exchange, readOnly: true}
+      volumes:
+        - name: config
+          configMap: {name: legion-config}
+        - name: files
+          secret: {secretName: legion-daemon-files, defaultMode: 0440}
+        - name: state
+          persistentVolumeClaim: {claimName: legion-daemon-state}
+        - name: broker-ca
+          configMap: {name: legion-broker-ca}
+        - name: broker-token
+          projected:
+            sources:
+              - serviceAccountToken: {audience: cipher, path: token, expirationSeconds: 3600}
+        - name: broker-exchange
+          projected:
+            sources:
+              - serviceAccountToken: {audience: legion-broker-exchange, path: token, expirationSeconds: 3600}

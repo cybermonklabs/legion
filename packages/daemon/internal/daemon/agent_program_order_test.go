@@ -15,7 +15,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/sjawhar/envoy/dispatchwire/report"
+	"github.com/sjawhar/legion/daemon/internal/api"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/config"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
@@ -24,6 +26,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/launcher"
 	"github.com/sjawhar/legion/daemon/internal/prompts"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
 	"github.com/sjawhar/legion/daemon/internal/runtime/sandbox"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/store"
@@ -1008,6 +1011,97 @@ func TestSandboxRetriesAWorkerWhoseExecFailedOnTheSamePod(t *testing.T) {
 	found, running, err := pods.FindTaskProcess(ctx, worker, 2)
 	if err != nil || !running || found.Incarnation != after.ProcessLocator.Incarnation {
 		t.Fatalf("the original launcher reports location %+v, found %t, error %v, want the successor process", found, running, err)
+	}
+	cluster.requireServed(t)
+}
+
+func TestATaskAgentWhoseContainerRestartedStartsAgainInTheSamePod(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	repo := ghrepo.MustParse("acme/widgets")
+	p := newPacedLaunchRig(t, dispatch.WorkflowTask{
+		ID: "build", Agent: "implementer", Role: "implementer", Type: "production", Repository: repo.String(),
+	}, nil)
+	p.w.dispatch = retiringLaunchDispatch{pacedLaunchDispatch: p.dispatch}
+	if _, err := p.st.OpenTreeLifecycle(ctx, p.project, p.issue, treelifecycle.AuthorityWorkflow); err != nil {
+		t.Fatal(err)
+	}
+	worker := mustClaimToken(t, p.issue, claim.RoleImplementer)
+	podName := sandbox.SandboxName(worker)
+	cluster := newIssueSandboxAPI(suspendedTaskSandbox(podName, "original-sandbox", p.issue))
+	cluster.reportSuspensions()
+	pods, err := sandbox.New(ctx, sandboxRESTConfig(cluster.serve(t)), issueSandboxOptions(t, p.st, quietLogger()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	starts := make(chan shimwire.LauncherStart, 3)
+	running, killContainer := context.WithCancel(ctx)
+	defer killContainer()
+	restarted := make(chan struct{})
+	cluster.onPodReady = func(name, uid string, roles map[string]string) {
+		key := roles[string(claim.RoleImplementer)]
+		if key == "" {
+			return
+		}
+		go func() {
+			_ = serveImplementerOrders(running, pods, name, uid, key, starts, implementerOrderPeer{launcherID: "first-container"})
+			<-restarted
+			_ = serveImplementerOrders(ctx, pods, name, uid, key, starts, implementerOrderPeer{launcherID: "second-container"})
+		}()
+	}
+	cluster.run(t)
+	p.sup.deps.Runtime, p.sup.deps.Specs = pods, recoveredTaskSpecs(t, p.project, repo)
+	p.sup.deps.TaskClaim, p.sup.deps.TaskProcessHeld = p.st.HasTaskClaim, p.st.TaskProcessHeld
+	p.sup.deps.CheckProcessStart, p.sup.deps.LaunchStarted = p.w.checkProcessStart, p.w.launchStarted
+	p.deliverSettled()
+	if got := testwait.Receive(t, "the first Start", starts); got.Generation != 1 {
+		t.Fatalf("the first Start names generation %d, want 1", got.Generation)
+	}
+	before := p.launch()
+	machine, found := p.sup.Machine(worker)
+	if !found || before.ProcessGeneration != 1 || before.ProcessLocator == nil || before.ProcessLocator.Sandbox == nil {
+		t.Fatalf("the first task read left launch %+v, machine found %t, want a process of generation 1", before, found)
+	}
+	p.conns.Register(worker, fake.NewConn())
+	session := uuid.NewString()
+	for _, event := range []supervise.Event{
+		supervise.RequestRegister{Claim: worker, Generation: 1, Session: session, PluginContract: api.DaemonAPIVersion(),
+			SessionFile: "/legion/scratch/state/implementer/claude/projects/-workspaces/" + session + ".jsonl"},
+		supervise.RequestReady{Claim: worker, Generation: 1, Session: session},
+	} {
+		if err := machine.Handle(ctx, event); err != nil {
+			t.Fatalf("handle %T: %v", event, err)
+		}
+	}
+
+	killContainer()
+	cluster.mu.Lock()
+	pod := kubeClone(cluster.objects["pods"][podName])
+	restartedAt := time.Now().UTC().Format(time.RFC3339Nano)
+	pod["status"].(map[string]any)["containerStatuses"] = []any{map[string]any{
+		"name": before.ProcessLocator.Sandbox.Container, "restartCount": 1,
+		"state":     map[string]any{"running": map[string]any{"startedAt": restartedAt}},
+		"lastState": map[string]any{"terminated": map[string]any{"exitCode": 255, "finishedAt": restartedAt}},
+	}}
+	cluster.putLocked("pods", podName, pod)
+	cluster.mu.Unlock()
+	close(restarted)
+	testwait.Eventually(t, "the launcher of the new container to report that it runs nothing", func() bool {
+		_, found, err := pods.FindTaskProcess(ctx, worker, 1)
+		return !found && err == nil
+	})
+	if err := machine.Handle(ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
+		Locator: *before.ProcessLocator, Kind: runtime.Gone, At: time.Now()}}); err != nil {
+		t.Fatal(err)
+	}
+	machine.Wait()
+
+	p.deliverSettled()
+	after := p.launch()
+	if len(starts) != 1 || after.ProcessGeneration != 2 || after.ProcessLocator == nil ||
+		after.ProcessLocator.Sandbox.PodUID != before.ProcessLocator.Sandbox.PodUID {
+		t.Fatalf("after the container restarted, the task has launch %+v and %d new Start frames, want generation 2 in the pod %s\n%s",
+			after, len(starts), before.ProcessLocator.Sandbox.PodUID, p.logs.String())
 	}
 	cluster.requireServed(t)
 }

@@ -1,0 +1,13 @@
+diff --git a/packages/daemon/internal/runtime/sandbox/podkind.go b/packages/daemon/internal/runtime/sandbox/podkind.go
+index c4ddce133808..153d5c5becdd 100644
+--- a/packages/daemon/internal/runtime/sandbox/podkind.go
++++ b/packages/daemon/internal/runtime/sandbox/podkind.go
+@@ -482,7 +482,7 @@ func (k issuePod) launcherContainer(r *Runtime, l launch, resolved []corev1.EnvV
+ 	extra = append(extra, tokenMounts...)
+ 	container := r.rolesDirLauncher(k, l, resolved, providersMounts, shared, flags, extra)
+ 	container.Env = append(slices.Clip(container.Env), corev1.EnvVar{Name: launcher.ProbeAddressVariable, Value: fmt.Sprintf(":%d", launcher.ProbePort)})
+-	container.ReadinessProbe = &corev1.Probe{
++	_ = &corev1.Probe{
+ 		ProbeHandler:  corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{Path: launcher.ProbePath, Port: intstr.FromInt32(launcher.ProbePort)}},
+ 		PeriodSeconds: 10, TimeoutSeconds: 10, FailureThreshold: 30,
+ 	}

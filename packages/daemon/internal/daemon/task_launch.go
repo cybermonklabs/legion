@@ -2298,7 +2298,7 @@ func (w *workflowRuntime) endFormerTaskAgents(ctx context.Context, snapshot disp
 			return false, w.formerAgentStays(ctx, former, former.TaskLaunch, err)
 		}
 	}
-	left := func(launch store.SavedTaskLaunch) bool { return launch.Claim != worker }
+	left := func(launch store.SavedTaskLaunch) bool { return launch.Task == task && launch.Claim != worker }
 	if slices.ContainsFunc(launches, left) {
 		if err := w.dropTurnsOf(ctx, snapshot, []string{task}, left); err != nil {
 			return false, err
