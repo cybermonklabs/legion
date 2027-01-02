@@ -19,6 +19,8 @@ The driver preserves the launch record from before the edit and the exact-head D
 The review case needs an existing branch rule that requires approval and a driver able to read the pull request's review decision.
 The full driver checks for that rule before starting any agent and records an incomplete run when the rule is absent.
 Use `--case retro`, `--case passing-merger`, or `--case required-check-refusal` for a development trial while the review prerequisite is unavailable.
+Set `SINGLE_NODE_FIXTURE_BASE` to use an existing dedicated base branch for the fixture pull requests and the captured rules.
+With the variable unset, the fixture uses the repository default branch.
 
 The mechanical reader checks the exact head, required check state, Dispatch report authorship, same-issue defect, absence or presence of a return, and protection at delivery.
 For a returned change it requires the new attempt to reference the failing merger receipt and requires the distinct finding in that receipt alone.

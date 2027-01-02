@@ -20,35 +20,49 @@ const run = {
   captured: false,
 };
 
-test("opens exactly the recorded pushed head as the proof driver", async () => {
-  const calls: { method: string; path: string; body: unknown }[] = [];
-  const response = {
-    number: 12,
-    user: { login: driver },
-    head: { sha: commit, ref: branch, repo: { full_name: repo } },
-    base: { ref: "main", repo: { full_name: repo } },
-  };
-  const call = async (_target: typeof run.target, path: string, method = "GET", body?: unknown) => {
-    calls.push({ method, path, body });
-    if (calls.length === 1) return { default_branch: "main" };
-    if (calls.length === 2) return { ref: `refs/heads/${branch}`, object: { sha: commit } };
-    return response;
-  };
-  await expect(openOwnWorkPull(run, branch, commit, driver, call)).resolves.toEqual(response);
-  expect(calls.filter(({ method }) => method !== "GET")).toEqual([
-    {
-      method: "POST",
-      path: `repos/${repo}/pulls`,
-      body: {
-        title: "test: independent work SNTEST-1",
-        body: "Dispatch: SNTEST-1",
-        head: branch,
-        base: "main",
-        draft: false,
+test.each([
+  { baseBranch: undefined, expected: "main" },
+  { baseBranch: "fixtures/review", expected: "fixtures/review" },
+])(
+  "opens the recorded pushed head as the proof driver on $expected",
+  async ({ baseBranch, expected }) => {
+    const calls: { method: string; path: string; body: unknown }[] = [];
+    const response = {
+      number: 12,
+      user: { login: driver },
+      head: { sha: commit, ref: branch, repo: { full_name: repo } },
+      base: { ref: expected, repo: { full_name: repo } },
+    };
+    const call = async (
+      _target: typeof run.target,
+      path: string,
+      method = "GET",
+      body?: unknown
+    ) => {
+      calls.push({ method, path, body });
+      if (calls.length === 1) return { default_branch: "main" };
+      if (calls.length === 2) return { ref: `refs/heads/${branch}`, object: { sha: commit } };
+      return response;
+    };
+    const configured = { ...run, target: { ...run.target, baseBranch } };
+    await expect(openOwnWorkPull(configured, branch, commit, driver, call)).resolves.toEqual(
+      response
+    );
+    expect(calls.filter(({ method }) => method !== "GET")).toEqual([
+      {
+        method: "POST",
+        path: `repos/${repo}/pulls`,
+        body: {
+          title: "test: independent work SNTEST-1",
+          body: "Dispatch: SNTEST-1",
+          head: branch,
+          base: expected,
+          draft: false,
+        },
       },
-    },
-  ]);
-});
+    ]);
+  }
+);
 
 test("refuses a foreign branch or a moved head before requesting a write", async () => {
   const calls: { method: string; path: string }[] = [];

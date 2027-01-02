@@ -37,7 +37,14 @@ type Wire = {
   user?: { login: string };
   object?: { sha: string };
 };
-type Target = { mode: string; dispatch: string; project: string; repo: string; github: string };
+type Target = {
+  mode: string;
+  dispatch: string;
+  project: string;
+  repo: string;
+  github: string;
+  baseBranch?: string;
+};
 type Manifest = {
   target: Target;
   issue: string;
@@ -117,7 +124,12 @@ function configuration(): Target {
     mode === "scratch"
       ? origin(env.STAGING_RUN_GITHUB_URL, true, "STAGING_RUN_GITHUB_URL")
       : "https://api.github.com";
-  return { mode, dispatch, project, repo, github };
+  const baseBranch = env.STAGING_RUN_BASE_BRANCH || undefined;
+  requireInput(
+    !baseBranch || (mode === "single-node" && /^[A-Za-z0-9][A-Za-z0-9._/-]*$/.test(baseBranch)),
+    "STAGING_RUN_BASE_BRANCH requires a single-node fixture branch"
+  );
+  return { mode, dispatch, project, repo, github, baseBranch };
 }
 
 function localDispatch(mode: string): boolean {
@@ -275,7 +287,8 @@ function same(target: Target, run: Manifest): boolean {
     target.dispatch === run.target.dispatch &&
     target.project === run.target.project &&
     target.repo === run.target.repo &&
-    target.github === run.target.github
+    target.github === run.target.github &&
+    target.baseBranch === run.target.baseBranch
   );
 }
 
@@ -319,7 +332,7 @@ export async function openOwnWorkPull(
   );
   const repo = `repos/${target.repo}`;
   const repository = await call(target, repo);
-  const base = repository.default_branch;
+  const base = target.baseBranch ?? repository.default_branch;
   requireInput(base && branch !== base, "GitHub returned no separate default branch");
   const ref = await call(target, `${repo}/git/ref/heads/${encodeURIComponent(branch)}`);
   requireInput(
@@ -592,22 +605,33 @@ async function capture(
   if (inventory === undefined)
     errors["prs.json"] = "the run's pull requests were not discovered whole (inventory.json)";
   else
-    pulls = await get("prs.json", () =>
-      Promise.all(run.pulls.map((id) => github(target, `repos/${target.repo}/pulls/${id}`)))
-    );
+    pulls = await get("prs.json", async () => {
+      const rows = await Promise.all(
+        run.pulls.map((id) => github(target, `repos/${target.repo}/pulls/${id}`))
+      );
+      requireInput(
+        !target.baseBranch || rows.every((pull) => pull.base?.ref === target.baseBranch),
+        "a fixture pull request targets a different base branch"
+      );
+      return rows;
+    });
   if (target.mode === "single-node") {
     const repo = `repos/${target.repo}`;
     const repository = await get("repository.json", () => github(target, repo));
-    await get("default-branch-rules.json", async () => {
-      requireInput(repository?.default_branch, "GitHub did not name the default branch");
-      const branch = encodeURIComponent(repository.default_branch);
-      const rules = await github<unknown[]>(
-        target,
-        `${repo}/rules/branches/${branch}?per_page=100`
-      );
-      requireInput(Array.isArray(rules) && rules.length < 100, "could not read the rules whole");
-      return rules;
-    });
+    await get(
+      target.baseBranch ? "fixture-base-rules.json" : "default-branch-rules.json",
+      async () => {
+        const base = target.baseBranch ?? repository?.default_branch;
+        requireInput(base, "GitHub did not name the fixture base branch");
+        const branch = encodeURIComponent(base);
+        const rules = await github<unknown[]>(
+          target,
+          `${repo}/rules/branches/${branch}?per_page=100`
+        );
+        requireInput(Array.isArray(rules) && rules.length < 100, "could not read the rules whole");
+        return rules;
+      }
+    );
   }
   for (const pull of pulls ?? []) {
     if (!Number.isSafeInteger(pull.number) || !run.pulls.includes(pull.number)) continue;

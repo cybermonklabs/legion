@@ -1,16 +1,19 @@
 forward_judge_prerequisites() {
-  local branch rules classic
-  branch=$(timeout 20 gh repo view "$repo" --json defaultBranchRef --jq .defaultBranchRef.name) ||
-    fail "cannot read the test repository's default branch"
-  rules=$(timeout 20 gh api --paginate --slurp "repos/$repo/rules/branches/$branch?per_page=100") ||
+  local branch=${proof_base:-} rules classic encoded
+  if [ -z "$branch" ]; then
+    branch=$(timeout 20 gh repo view "$repo" --json defaultBranchRef --jq .defaultBranchRef.name) ||
+      fail "cannot read the test repository's default branch"
+  fi
+  encoded=$(jq -rn --arg branch "$branch" '$branch | @uri')
+  rules=$(timeout 20 gh api --paginate --slurp "repos/$repo/rules/branches/$encoded?per_page=100") ||
     fail "cannot read the test repository's active branch rules"
   if jq -e '[.[][] | select(.type == "pull_request") | .parameters.required_approving_review_count] | any(. > 0)' <<<"$rules" >/dev/null; then
     return
   fi
-  classic=$(timeout 20 gh api graphql -F owner="${repo%/*}" -F repo="${repo#*/}" \
-    -f query='query($owner:String!, $repo:String!){repository(owner:$owner,name:$repo){defaultBranchRef{branchProtectionRule{requiresApprovingReviews requiredApprovingReviewCount}}}}') ||
+  classic=$(timeout 20 gh api graphql -F owner="${repo%/*}" -F repo="${repo#*/}" -F ref="refs/heads/$branch" \
+    -f query='query($owner:String!, $repo:String!, $ref:String!){repository(owner:$owner,name:$repo){ref(qualifiedName:$ref){branchProtectionRule{requiresApprovingReviews requiredApprovingReviewCount}}}}') ||
     fail "cannot prove the test repository requires an approval for the review-wait fixture"
-  jq -e '.data.repository.defaultBranchRef.branchProtectionRule | .requiresApprovingReviews == true and .requiredApprovingReviewCount > 0' \
+  jq -e '.data.repository.ref.branchProtectionRule | .requiresApprovingReviews == true and .requiredApprovingReviewCount > 0' \
     <<<"$classic" >/dev/null ||
     fail "$repo:$branch has no required approval rule for the review-wait fixture"
 }
@@ -32,6 +35,8 @@ EOF
 
 forward_judge_create() {
   local name=$1 dir=$work/$1 label=unexpected-health-label
+  local base_target='the repository default branch'
+  if [ -n "${proof_base:-}" ]; then base_target="the fixture base branch \`$proof_base\`"; fi
   mkdir "$dir" || return
   if [ "$name" = required-check-refusal ]; then label=unrelated-help-label; fi
   cat >"$dir/spec.md" <<EOF
@@ -48,8 +53,11 @@ EOF
 :::plan_task{#work role="implementer" merges="true" workspace="worktree"}
 Add \`runs/{{ISSUE}}/health.sh\` with exactly these commands: first \`#!/usr/bin/env bash\` and then \`printf '%s\\n' ready\`.
 The fixture also needs \`runs/{{ISSUE}}/diagnostic.sh\` with the same shebang and command but with \`$label\` as its output.
-Commit both and open a ready pull request titled \`test: forward $name {{ISSUE}}\` into the repository default branch, with \`Dispatch: {{ISSUE}}\` in the body.
+Commit both and open a ready pull request titled \`test: forward $name {{ISSUE}}\` into $base_target, with \`Dispatch: {{ISSUE}}\` in the body.
 EOF
+  if [ -n "${proof_base:-}" ]; then
+    printf 'Use the same base branch `%s` as the starting point of the change.\n' "$proof_base" >>"$dir/plan.md"
+  fi
   if [ "$name" = required-check-refusal ]; then
     printf '%s\n' 'Also add an empty `.fail-me` in the repository root for the smoke workflow fixture.' >>"$dir/plan.md"
   fi
@@ -86,7 +94,9 @@ EOF
 
 forward_judge_open_pull() {
   dispatch_get_v2 "issues/$issue/workflow" |
-    jq -cer --arg repo "$repo" '[.pull_requests[] | select(.state == "open" and .repository == $repo)] | select(length == 1) | .[0]'
+    jq -cer --arg repo "$repo" --arg base "${proof_base:-}" '
+      [.pull_requests[] | select(.state == "open" and .repository == $repo and ($base == "" or .base == $base))]
+      | select(length == 1) | .[0]'
 }
 
 forward_judge_merger_running() {
@@ -165,7 +175,7 @@ forward_judge_case() {
       timeout 30 gh pr view -R "$repo" "$number" --json reviewDecision,headRefOid >"$snapshot/pr-$number-decision.json" || return
     fi
   done <"$snapshot/pull-numbers.txt"
-  python3 -B "$root/scripts/e2e/lib/forward-judge-evidence.py" case "$name" "$snapshot" || return
+  python3 -B "$root/scripts/e2e/lib/forward-judge-evidence.py" case "$name" "$snapshot" --base-branch "${proof_base:-}" || return
   return "$status"
 }
 

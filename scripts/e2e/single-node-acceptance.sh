@@ -799,6 +799,7 @@ runner_in() {
     fail "ABORT before the runner's $command: $(<"$evidence/pane-endpoint-violation.txt")"
   fi
   STAGING_RUN_TARGET=single-node STAGING_RUN_PROJECT="$project" STAGING_RUN_REPOSITORY="$repo" \
+    STAGING_RUN_BASE_BRANCH="${proof_base:-}" \
     STAGING_RUN_DISPATCH_URL="$dispatch_base" STAGING_RUN_SCRATCH_TOKEN="$(cat "$work/dispatch-token")" \
     bun "$root/scripts/e2e/staging-run.ts" "$command" --run-dir "$dir" "$@" &
 
@@ -1279,6 +1280,17 @@ agent_key_file=${LEGION_E2E_ANTHROPIC_KEY_FILE:-}
 [ "$model_route" != key-file ] || [ -r "$agent_key_file" ] ||
   fail "LEGION_E2E_MODEL_ROUTE=key-file needs LEGION_E2E_ANTHROPIC_KEY_FILE, a readable file holding the model endpoint's key"
 check_repository
+proof_base=${SINGLE_NODE_FIXTURE_BASE:-}
+if [ -n "$proof_base" ]; then
+  [[ $scenario = v-forward-judge || $scenario = v-own-work ]] ||
+    fail "SINGLE_NODE_FIXTURE_BASE applies only to the role proofs"
+  [[ $proof_base =~ ^[A-Za-z0-9][A-Za-z0-9._/-]*$ ]] && git check-ref-format "refs/heads/$proof_base" ||
+    fail "SINGLE_NODE_FIXTURE_BASE must be an existing GitHub branch name"
+  base_ref=$(jq -rn --arg branch "$proof_base" '$branch | @uri')
+  timeout 20 gh api "repos/$repo/git/ref/heads/$base_ref" |
+    jq -e --arg ref "refs/heads/$proof_base" '.ref == $ref and .object.type == "commit"' >/dev/null ||
+    fail "cannot verify the selected fixture base in $repo"
+fi
 read_github_route
 if [ "$scenario" = v-forward-judge ] && [[ -z $proof_case || $proof_case == review-wait ]]; then
   forward_judge_prerequisites

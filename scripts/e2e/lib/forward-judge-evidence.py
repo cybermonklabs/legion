@@ -36,7 +36,7 @@ def timestamp(value):
     return datetime.fromisoformat(value.replace("Z", "+00:00")) if value else None
 
 
-def assert_case(case, directory):
+def assert_case(case, directory, base_branch=""):
     workflow = read(directory, "workflow.json")
     active_attempts = workflow["attempts"]
     issue = workflow["issue"]
@@ -47,7 +47,7 @@ def assert_case(case, directory):
     (pull,) = read(directory, "prs.json")
     number, head = pull["number"], pull["head"]["sha"]
     checks = read(directory, f"pr-{number}-checks.json")["check_runs"]
-    rules = read(directory, "default-branch-rules.json")
+    rules = read(directory, "fixture-base-rules.json" if base_branch else "default-branch-rules.json")
     marker = "unrelated-help-label" if case == "required-check-refusal" else "unexpected-health-label"
     events = read(directory, "events.json")
     comments = read(directory, "comments.json")
@@ -59,6 +59,8 @@ def assert_case(case, directory):
             failures.append(assertion)
 
     check("one-original-and-role-attempt", bool(work and related and SHA.fullmatch(head)))
+    if base_branch:
+        check("fixture-base", pull["base"]["ref"] == base_branch)
     if failures:
         return {"case": case, "issue": issue, "terminal_event": "unobserved", "failed_assertions": failures, "judge": judge}
     original = work[0]
@@ -132,6 +134,7 @@ def assert_case(case, directory):
             check("role-finished", authored and receipt.get("verdict") != "fail" and launch.get("ended_at"))
             finalized = next((e for e in events if e["type"] == "pull_request.finalized"
                               and e["payload"].get("number") == number and e["payload"].get("head") == head
+                              and (not base_branch or e["payload"].get("base") == base_branch)
                               and e["payload"].get("merge") == pull.get("merge_commit_sha") and e["payload"].get("protected") is True), None)
             check("protected-delivery", pull["merged"] and finalized is not None)
             fixes = [t for t in workflow["plan"]["tasks"] if marker in t.get("text", "")
@@ -190,10 +193,11 @@ def main():
     parser.add_argument("value")
     parser.add_argument("directory", type=Path)
     parser.add_argument("selected", nargs="?", default="", choices=("", *CASES))
+    parser.add_argument("--base-branch", default="")
     args = parser.parse_args()
     out = args.directory
     if args.mode == "case":
-        result = assert_case(args.value, out)
+        result = assert_case(args.value, out, args.base_branch)
         emit(out / "observation.json", result)
         print(json.dumps(result))
         return bool(result["failed_assertions"])

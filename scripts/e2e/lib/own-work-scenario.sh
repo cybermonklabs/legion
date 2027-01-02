@@ -33,6 +33,9 @@ own_work_documents() {
   printf '# %s\n\n%s\n' "$case_name" "${requirement//\{\{ISSUE\}\}/<issue key>}" >"$target/spec.md"
   {
     printf ':::plan_task{#work role="implementer" merges="true"}\n'
+    if [ -n "${proof_base:-}" ]; then
+      printf 'Use `%s` as the starting point of the assigned branch.\n' "$proof_base"
+    fi
     case $case_name in
       review-text)
         cat <<'EOF'

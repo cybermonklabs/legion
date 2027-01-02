@@ -18,6 +18,8 @@ The driver checks the head and pull request author against the GitHub response.
 The implementing worker still records the author pass and its implementation report.
 The proof driver's GitHub actor must differ from the actor that reviews, and the implementing and reviewing Dispatch sessions must differ.
 Use `--case NAME` for one development trial.
+Set `SINGLE_NODE_FIXTURE_BASE` to use an existing dedicated base branch for fixture pull requests and evidence.
+With the variable unset, the fixture uses the repository default branch.
 It uses a scratch Dispatch project and the `sjawhar/legion-smoke` repository.
 The rig creates four issues before opening any pull request and runs them one at a time, with a separate pull request for each.
 
