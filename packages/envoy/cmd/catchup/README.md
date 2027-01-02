@@ -303,6 +303,11 @@ Three calls stand beside `list`, on `envoy.catchup.v1.<call>.session.<session>.<
 
 Each call has its own bound, so reads of mail that hang hold up no receipt.
 
+After the sudden death of a server, a store that it led has no leader for 4 to 10 seconds, and nobody answers a question for it.
+A question from that time never gets an answer, so the service asks again each second, once for all calls of one kind, and goes on as soon as the new leader has answered.
+A `mail` waits for that, and for a free place among the reads, until its 9 seconds are over.
+Each replica writes one line when a store has given no answer for a second, `catch-up gets no answer from a store`, and one when its leader answers again, `catch-up gets answers from a store again`, with the time between in `silent_for`.
+
 A page of `mail` says `more` where the session can read on at once, or names a wait: 1 to 2 seconds where only fan-out's note of the newest copy is behind, where the session's own mail waits only for fan-out to pass a handover that is less than 3 seconds old, or where the replica that reads [old mail](#old-mail) met the session's list while it was being written, else 5 to 30.
 Its texts are judged on the connections that read the stores and on the one that answers.
 If any of them is lost or made anew before the page is sent, the page does not go out: the session hears `unavailable` in its place, and asks again after the wait. The call is counted as `not_sent`.

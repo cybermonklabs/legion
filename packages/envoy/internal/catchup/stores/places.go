@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sync"
 	"time"
 )
@@ -30,15 +31,27 @@ const (
 
 var readLimits = [...]int{300, 300, 120, 30, 80, 50, 40, 20, 20, 20, 20}
 
-const writePlaces = 512
+const (
+	writePlaces = 512
+	placeWithin = time.Second
+)
 
-// ErrNoPlace means that this request kind had no free place within one second.
-var ErrNoPlace = errors.New("stores: no request place became free within one second")
+// ErrNoPlace means that this request kind had no free place in time.
+var ErrNoPlace = errors.New("stores: no request place became free in time")
 
 // Places belongs to one service replica and is shared by its successive storage connections.
 // The presence of a heartbeat keeps its bound outside this type.
+//
+// A question for a stored value that has no answer after a second gives its place back and stays open. Each kind has as
+// many such open questions as places, and a question beyond them keeps its place. So a kind has at most two open
+// questions for each of its places. The questions for a stream's state that calls share need no place: each kind has one
+// for each stream at a time, which is sent again each second until its answer.
 type Places struct {
+	// Log hears once when a store has fallen silent and once when its leader answers again. It can be nil.
+	Log *slog.Logger
+
 	kinds        [kindCount]chan struct{}
+	late         [kindCount]chan struct{}
 	signInWrites chan struct{}
 	otherWrites  chan struct{}
 	snapshotMu   sync.Mutex
@@ -58,17 +71,62 @@ func NewPlaces() *Places {
 	p := &Places{signInWrites: make(chan struct{}, writePlaces), otherWrites: make(chan struct{}, writePlaces)}
 	for kind, limit := range readLimits {
 		p.kinds[kind] = make(chan struct{}, limit)
+		p.late[kind] = make(chan struct{}, limit)
 	}
 	return p
 }
 
-// Take waits at most one second for this read kind alone.
+// Take waits for this read kind alone: for Mail until ctx ends, where it has an end, and for each other kind at most one
+// second.
 func (p *Places) Take(ctx context.Context, kind Kind) (Place, error) {
+	return p.take(ctx, kind, kind == Mail)
+}
+
+func (p *Places) take(ctx context.Context, kind Kind, patient bool) (Place, error) {
 	held, err := p.channel(kind)
 	if err != nil {
 		return Place{}, err
 	}
-	return takePlace(ctx, held)
+	within := placeWithin
+	if ends, limited := ctx.Deadline(); patient && limited {
+		within = time.Until(ends)
+	}
+	return takePlace(ctx, held, within)
+}
+
+type heldPlace struct {
+	mu   sync.Mutex
+	in   chan struct{}
+	late chan struct{}
+}
+
+func (p *Places) hold(ctx context.Context, kind Kind, patient bool) (*heldPlace, error) {
+	place, err := p.take(ctx, kind, patient)
+	if err != nil {
+		return nil, err
+	}
+	return &heldPlace{in: place.held, late: p.late[kind]}, nil
+}
+
+func (h *heldPlace) leave() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.in == nil {
+		return
+	}
+	select {
+	case h.late <- struct{}{}:
+		<-h.in
+		h.in = h.late
+	default:
+	}
+}
+
+func (h *heldPlace) release() {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	<-h.in
+	h.in = nil
 }
 
 // TakeWrite takes a write place for kind without borrowing a read place. Sign-ins have places of their own, so that
@@ -78,12 +136,12 @@ func (p *Places) TakeWrite(ctx context.Context, kind Kind) (Place, error) {
 		return Place{}, errors.New("stores: no write places were supplied")
 	}
 	if kind == SignIn {
-		return takePlace(ctx, p.signInWrites)
+		return takePlace(ctx, p.signInWrites, placeWithin)
 	}
-	return takePlace(ctx, p.otherWrites)
+	return takePlace(ctx, p.otherWrites, placeWithin)
 }
 
-func takePlace(ctx context.Context, held chan struct{}) (Place, error) {
+func takePlace(ctx context.Context, held chan struct{}, within time.Duration) (Place, error) {
 	if err := ctx.Err(); err != nil {
 		return Place{}, err
 	}
@@ -92,7 +150,7 @@ func takePlace(ctx context.Context, held chan struct{}) (Place, error) {
 		return Place{held: held}, nil
 	default:
 	}
-	timer := time.NewTimer(time.Second)
+	timer := time.NewTimer(within)
 	defer timer.Stop()
 	select {
 	case held <- struct{}{}:
