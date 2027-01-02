@@ -49,11 +49,11 @@ func TestATakeOverFindsTheHeadsThatWereOnlyNoted(t *testing.T) {
 	}
 }
 
-// A pull request whose own CI runs holds a lower-ranked one that conflicts with it, and keeps its hold
-// while its view is behind its record. The merge bot's answer makes the hold, and the bot is asked as for
-// Legion's repository, whose rules do not require ci.
-// Mutant: WaitingOwnCI finds no running ci in a view that is behind (#8 is free while #7's view waits).
-func TestARunningPullRequestKeepsItsHoldWhileItsViewIsBehind(t *testing.T) {
+// The merge bot answers that a pull request waits for its own CI, which runs, also while the window's view
+// of it is behind its record, and the pull request holds no lower-ranked one that conflicts with it. The
+// bot is asked as for Legion's repository, whose rules do not require ci.
+// Mutant: WaitingOwnCI finds no running ci in a view that is behind (the bot leaves #7 out while its view waits).
+func TestARunningCIIsSeenInAViewThatIsBehindAndHoldsNobody(t *testing.T) {
 	t.Parallel()
 	r := newCIRig(t, cievents.Default(), ciRigOptions{})
 	ctx, running, lower := t.Context(), repairSHA(914), repairSHA(915)
@@ -76,7 +76,7 @@ func TestARunningPullRequestKeepsItsHoldWhileItsViewIsBehind(t *testing.T) {
 			return mergebot.OwnCI{State: mergebot.OwnCIPassed}
 		},
 	}}
-	holds := func(when string, wantBehind bool) {
+	judge := func(when string, wantBehind bool) {
 		t.Helper()
 		now := windowSnapshotNow(t, ctx, r.pool)
 		s, err := windowAttributor().LoadWindowSnapshot(ctx, r.pool, viewsRepo, now)
@@ -92,16 +92,19 @@ func TestARunningPullRequestKeepsItsHoldWhileItsViewIsBehind(t *testing.T) {
 			takes[pr.Number] = bot.WouldTake(ctx, s, pr, s.BaseSHA)
 		}
 		s.Bot = &mergewindow.BotFacts{Takes: takes}
-		if verdict := verdictsInConflict(s)[lower]; verdict != "failure Held by #7" {
-			t.Errorf("%s: the window judges #8 %q, want it held by #7, whose ci runs", when, verdict)
+		if take := takes[7]; take.Take || !take.Running || take.Unread != "" {
+			t.Errorf("%s: the merge bot answers %+v for #7, want it ready but for its ci, which runs", when, take)
+		}
+		if verdict := verdictsInConflict(s)[lower]; verdict != windowFree(8) {
+			t.Errorf("%s: the window judges #8 %q, want it free, since the ci of #7 runs", when, verdict)
 		}
 	}
 	r.publish(windowLaneEnvelope(t, windowLaneRun{repo: viewsRepo, id: 8102, sha: running, name: "ci", app: 15368, status: "in_progress"}, "ci-runs"))
 	first := r.publish(ciOKStatus(t, running, "success", 0))
 	awaitCIOK(t, ctx, r.pool, running, first)
-	holds("the view of #7 is written", false)
+	judge("the view of #7 is written", false)
 	_, release := holdViewWrites(t, ctx, r.pool)
 	defer release()
 	r.awaitApplied(r.publish(ciOKStatus(t, running, "pending", 1)))
-	holds("the view of #7 waits", true)
+	judge("the view of #7 waits", true)
 }
