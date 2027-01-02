@@ -11,7 +11,7 @@ import (
 var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 	return core.RouteRow{
 		Method: http.MethodGet, Pattern: "/workflow-changes", Caller: routing.Caller{Kind: routing.CallerSignedIn}, Versions: routing.OnlyV2,
-		Sight:    routing.SightFiltered,
+		Sight: routing.SightFiltered, OnRequestPool: true,
 		Resource: "workflow-changes", Kind: routing.KindReport, Read: core.ReadNoHistory,
 		Description: "The writes of issues' plans and of runs of their acceptance steps in a UTC day, oldest first by the " +
 			"time of the write, then by kind and node: each write's workflow node (the plan's or the run's id), kind " +

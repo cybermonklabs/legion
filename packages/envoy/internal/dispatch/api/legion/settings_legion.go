@@ -21,7 +21,7 @@ func (s *Server) getLegionSetting(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	settings, err := legion.GetSettings(r.Context(), s.Deps.Store.Pool, project)
+	settings, err := legion.GetSettings(r.Context(), s.StoreOf(r.Context()).Pool, project)
 	if err != nil {
 		if errors.Is(err, legion.ErrNoSettings) {
 			routing.WriteJSON(w, http.StatusOK, nil)
@@ -141,7 +141,7 @@ func (s *Server) legionProject(w http.ResponseWriter, r *http.Request) (string, 
 		core.WriteError(w, r, apicode.InvalidProject, core.ProjectKeyProblem("project", project))
 		return "", false
 	}
-	if _, err := s.LoadProject(r.Context(), s.Deps.Store.Pool, project); err != nil {
+	if _, err := s.LoadProject(r.Context(), s.StoreOf(r.Context()).Pool, project); err != nil {
 		s.WriteHandlerError(w, r, err)
 		return "", false
 	}

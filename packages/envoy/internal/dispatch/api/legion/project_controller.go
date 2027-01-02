@@ -44,14 +44,9 @@ func (s *Server) getProjectController(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	pool, err := s.ReadyPool()
-	if err != nil {
-		s.WriteHandlerError(w, r, err)
-		return
-	}
 	ctx := r.Context()
 	key := r.PathValue("key")
-	tx, err := pool.Snapshot(ctx)
+	tx, err := s.StoreOf(ctx).Pool.Snapshot(ctx)
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
