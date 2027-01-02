@@ -160,7 +160,7 @@ _PARTS = {
             "resources:memory:5000",
         ],
     )
-    for group in ["caller_reads_%d" % part for part in range(1, 11)] + ["route_inventory_%d" % part for part in range(1, 3)] + ["second_addresses_%d" % part for part in range(1, 7)] + [
+    for group in ["caller_reads_%d" % part for part in range(1, 11)] + ["first_commits_%d" % part for part in range(1, 7)] + ["route_inventory_%d" % part for part in range(1, 3)] + ["second_addresses_%d" % part for part in range(1, 7)] + [
         "other_project_walk_%d" % part
         for part in range(1, 5)
     ] + [
@@ -300,10 +300,16 @@ _PARTS = {
         check = _SKIPS_CHECK,
         tags = ["resources:memory:1400"],
     ),
-    "cut_copies_test": _part(
-        ["cut_copies"],
+    "cut_copies_answers_test": _part(
+        ["cut_copies_answers"],
         check = _SKIPS_CHECK,
-        parallel = 2,
+        parallel = 1,
+        services = ["postgres_dispatch_large"],
+    ),
+    "cut_copies_reads_test": _part(
+        ["cut_copies_reads"],
+        check = _SKIPS_CHECK,
+        parallel = 1,
         services = ["postgres_dispatch_large"],
     ),
     "cut_few_items_test": _part(

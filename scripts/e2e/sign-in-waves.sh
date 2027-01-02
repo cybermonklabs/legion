@@ -10,17 +10,17 @@ root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd -P)
 refuse() { printf 'sign-in-waves: %s\n' "$*" >&2; exit 2; }
 usage() {
   printf '%s\n' 'Usage: bash scripts/e2e/sign-in-waves.sh --baseline <full commit> --evidence-dir <directory>'
-  printf '%s\n' 'Optional: --sessions <count> --rounds <count> --hangs <milliseconds,...> --compile-only'
+  printf '%s\n' 'Optional: --sessions <count> --rounds <count> --hangs <milliseconds,...> --ended-rows <count> --compile-only'
   printf '%s\n' 'Environment: LEGION_WAVES_MORE="<name>=<commit> ..." for more sides, LEGION_WAVES_PLAN=stops|alone'
   printf '%s\n' "Limits: the median wave refuses no more than the baseline's. Its last sign-in takes at most 1.2 times that of the old path up to 500 ms, and above that at most the baseline's ratio and 0.1"
   printf '%s\n' 'Saved events: python3 scripts/e2e/lib/sign-in-waves-judge.py <events.jsonl> <summary.json> judges them again'
 }
-baseline='' evidence='' sessions=21700 rounds=5 hangs=0,200,500,1000 compile_only=0
+baseline='' evidence='' sessions=21700 rounds=5 hangs=0,200,500,1000 ended_rows=0 compile_only=0
 while [ "$#" -gt 0 ]; do
   case $1 in
     --help|-h) usage; exit 0 ;;
     --compile-only) compile_only=1; shift ;;
-    --baseline|--evidence-dir|--sessions|--rounds|--hangs)
+    --baseline|--evidence-dir|--sessions|--rounds|--hangs|--ended-rows)
       [ "$#" -ge 2 ] && [ -n "$2" ] || refuse "$1 requires a value"
       case $1 in
         --baseline) baseline=$2 ;;
@@ -28,6 +28,7 @@ while [ "$#" -gt 0 ]; do
         --sessions) sessions=$2 ;;
         --rounds) rounds=$2 ;;
         --hangs) hangs=$2 ;;
+        --ended-rows) ended_rows=$2 ;;
       esac
       shift 2 ;;
     *) refuse "unknown argument: $1" ;;
@@ -38,6 +39,7 @@ done
 [[ $sessions =~ ^[1-9][0-9]*$ && $rounds =~ ^[1-9][0-9]*$ ]] || refuse '--sessions and --rounds must be positive integers'
 [ "$sessions" -le 21700 ] || refuse '--sessions must not exceed 21700'
 [[ $hangs =~ ^[0-9]+(,[0-9]+)*$ ]] || refuse '--hangs must be milliseconds with commas between them'
+[[ $ended_rows =~ ^(0|[1-9][0-9]{0,5})$ ]] && [ "$ended_rows" -le 200000 ] || refuse '--ended-rows must be a whole number from 0 to 200000'
 plan=${LEGION_WAVES_PLAN:-stops}
 grep -qxF "	case \"$plan\":" "$root/scripts/e2e/lib/sign-in-waves-stops.go.txt" || refuse "LEGION_WAVES_PLAN names $plan, which sign-in-waves-stops.go.txt does not have"
 for more in ${LEGION_WAVES_MORE:-}; do
@@ -90,7 +92,7 @@ host=''
 require_loopback_env host LEGION_TEST_PG_DSN 'the waves create and drop their own databases, and stop the commits of the whole server' || refuse "$host"
 export BROKER_TEST_DATABASE_URL=$LEGION_TEST_PG_DSN
 export LEGION_WAVES_PLAN=$plan LEGION_WAVES_BINARIES=$work/bin LEGION_WAVES_EVIDENCE=$evidence
-export LEGION_WAVES_SESSIONS=$sessions LEGION_WAVES_ROUNDS=$rounds LEGION_WAVES_HANGS=$hangs
+export LEGION_WAVES_SESSIONS=$sessions LEGION_WAVES_ROUNDS=$rounds LEGION_WAVES_HANGS=$hangs LEGION_WAVES_ENDED_ROWS=$ended_rows
 status=0
 (cd "$root/packages/envoy/cmd/cipherd" && "$work/bin/driver.test" -test.run '^TestSignInWaves$' -test.count=1 -test.v -test.timeout=170m 2>&1 |
   grep --line-buffered -avE '^ +(zz_waves_driver_test\.go:[0-9]+: > POST |< [0-9]{3} )' | tee "$evidence/driver.log") || status=$?

@@ -31,6 +31,10 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
+func convertTaskWorkflow(issue string, stage store.TaskWorkflowImportStage, team string, source legacyTaskWorkflow, bindings []store.LegacyTaskBinding) (dispatch.TaskWorkflowImport, error) {
+	return convertTaskWorkflowReadingSteps(issue, stage, team, source, bindings, nil, nil)
+}
+
 func TestTaskWorkflowImportCarriesCompletionWithoutAnEarlierRun(t *testing.T) {
 	t.Parallel()
 	const id = "3c4c93af-ed3a-4cb9-b80c-cd6cc4706fab"

@@ -1,10 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"fmt"
 	"strings"
 	"time"
 
+	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/rolenotice"
 	"github.com/sjawhar/envoy/listenerwire/native"
 )
@@ -16,6 +18,11 @@ func joinLines(first string, lines []string, last string) string {
 }
 
 func shownTime(at time.Time) string { return at.UTC().Format(time.RFC3339) }
+
+func namesATime(change native.TransferChange, mailFrom time.Time) bool {
+	back := change.Start.Back
+	return !missingInReturn(change, mailFrom).IsZero() || back != nil && back.Left != nil && !back.Left.OldestAt.IsZero()
+}
 
 func linesOfLoss(change native.TransferChange, from time.Time) (lines []string) {
 	start := change.Start
@@ -30,6 +37,9 @@ func linesOfLoss(change native.TransferChange, from time.Time) (lines []string) 
 	if start.Reason != "" {
 		lines = append(lines, "Envoy does not know which message your session read last. Messages from "+shownTime(from)+" on can come again, and older ones can be missing.")
 	}
+	if start.Reason == native.FloorUnknownNoList {
+		lines = append(lines, "Envoy no longer knows which topics your session followed last, so check which topics it follows now.")
+	}
 	if start.Back == nil {
 		return lines
 	}
@@ -40,6 +50,28 @@ func linesOfLoss(change native.TransferChange, from time.Time) (lines []string) 
 		lines = append(lines, "Messages for your session from "+shownTime(went.Since)+" on went to the session "+rolenotice.ShownValue(went.SessionID)+".")
 	}
 	return lines
+}
+
+func linesOfTopics(sessionID string, topics []string) []string {
+	var gone int
+	var names []string
+	for _, topic := range topics {
+		if !bus.ReachesPrivateStreamSubject(sessionID, topic, nil) {
+			continue
+		}
+		if gone++; len(topic) <= native.LeftNameMaxBytes {
+			names = append(names, topic)
+		}
+	}
+	if gone == 0 {
+		return nil
+	}
+	them := "it"
+	if gone > 1 {
+		them = "them"
+	}
+	which := cmp.Or(shownNames(names, len(names) < gone), "a topic with a very long name")
+	return []string{"Your session no longer follows " + which + ", because this path does not bring " + them + ". Follow narrower topics instead."}
 }
 
 func linesOfLeft(back *native.TransferBack) (lines []string) {

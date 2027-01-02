@@ -214,8 +214,9 @@ func TestNamesAreLeftClosedOnceNoTakeoverCanRun(t *testing.T) {
 		{"more than a minute ago", closed, at("list"), now - 60001, true},
 		{"a minute ago", closed, at("list"), now - 60000, false},
 		{"its handover has come", closed, at("handover"), 0, false},
-		{"the session has ended", closed, at("session_end"), 0, false},
-		{"no entry stands", closed, nil, 0, false},
+		{"the session has ended", closed, at("session_end"), 0, true},
+		{"a move has ended the session", closed, at("move_end"), 0, true},
+		{"no entry stands", closed, nil, 0, true},
 		{"open names", Names{}, at("list"), 0, false},
 	} {
 		if got := LeftClosed(row.names, row.last, row.writtenAt, now); got != row.want {

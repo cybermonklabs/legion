@@ -52,7 +52,7 @@ func (s *taskStart) readLeft() {
 		// The claim runs the start, so an earlier look that had no answer says nothing more.
 		s.w.unprovedEnds.Delete(launch.TaskLaunch)
 	}
-	s.facts.Outside = s.outside
+	s.facts.Outside, s.facts.RunsByCommand = s.outside, s.w.agentRunOrdered(c.Token, c.Generation)
 	s.facts.Worker.State, s.facts.Worker.Process = startWorkerState(c.State), startProcess(c)
 	s.facts.Launch.Ended = launch.EndedAt != nil
 	open := s.found && launch.EndedAt == nil
@@ -150,7 +150,7 @@ func (s *taskStart) settleLeft(ctx context.Context, step taskgraph.StartStep) (o
 	case taskgraph.FollowTree:
 		err = s.followTree(ctx)
 	case taskgraph.EndOtherLaunches:
-		// A merger can have entered a turn during that read, and then no gate is asked.
+		// A merger can have entered a turn during that read, and then no gate is asked for one that is typed its tasks.
 		err = s.endOtherLaunches(ctx)
 	case taskgraph.ReadMergeGate:
 		return false, s.readMergeGate(ctx)
