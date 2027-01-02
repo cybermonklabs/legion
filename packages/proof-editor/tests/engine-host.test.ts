@@ -99,6 +99,64 @@ describe("write", () => {
       expect(withoutBlockIds(read(block).content)).toEqual(withoutBlockIds([blocks[index]]));
     }
   });
+
+  test("gives the right line for a block after a carriage return", () => {
+    const html = { type: "html", attrs: { value: "<div>\none\rroad\n</div>" } };
+    const paragraph = { type: "paragraph", content: [{ type: "text", text: "one" }] };
+    const { markdown, lines } = write({ type: "doc", content: [html, paragraph] });
+    expect(lines.map((line) => markdown.split("\n")[line])).toEqual(["<div>", "one"]);
+  });
+
+  test("keeps a carriage return that a paragraph holds", () => {
+    const paragraph = { type: "paragraph", content: [{ type: "text", text: "one\rroad" }] };
+    const { markdown } = write({ type: "doc", content: [paragraph] });
+    expect(markdown).toBe("one&#xD;road");
+    expect(texts(read(markdown))).toEqual(["one\rroad"]);
+  });
+
+  test("writes a carriage return in a code block as a line feed", () => {
+    const content = [{ type: "text", text: "a\r\rb\r\nc" }];
+    const code = { type: "code_block", attrs: { language: "" }, content };
+    expect(write({ type: "doc", content: [code] }).markdown).toBe("```\na\n\nb\nc\n```");
+  });
+});
+
+describe("line ends", () => {
+  const texts = {
+    "CR LF everywhere": "a\r\n\r\n```js\r\nx\r\n\r\ny\r\n```\r\n\r\nb\r\n",
+    "a lone CR in code": "a\n\n```js\nx\ry\n```\n\nb\n",
+    "two CR in code": "a\n\n```js\nx\r\ry\n```\n\nb\n",
+    "a lone CR in HTML": "a\n\n<div>\nx\ry\n</div>\n\nb\n",
+    "a lone CR in a paragraph": "a\n\nx\ry\n\nb\n",
+    "a CR before CR LF": "a\n\nx\r\r\ny\n\nb\n",
+    "a lone CR in math": "a\n\n$$\nx\ry\n$$\n\nb\n",
+  };
+  const fed = (markdown: string) => markdown.replace(/\r\n?/g, "\n");
+
+  for (const [name, markdown] of Object.entries(texts)) {
+    test(`reads ${name} as line feeds`, () => {
+      const part = upload({ markdown, whole: true });
+      expect(part).toEqual(upload({ markdown: fed(markdown), whole: true }));
+      expect(part.markdown).not.toContain("\r");
+      expect(read(markdown)).toEqual(read(fed(markdown)));
+    });
+  }
+
+  test("takes the words of an edit with line feeds", () => {
+    const block = blockOf("```\nx\n```");
+    const given = (words: string) => edit({ block, changes: [{ from: 1, to: 1, with: words }] });
+    expect(given("a\r\nb\rc")).toEqual(given("a\nb\nc"));
+  });
+
+  test("takes the stored text of a stretch with line feeds", () => {
+    const stored = { starts: true, ends: true, nested: false, seat: "line" } as const;
+    const given = (markdown: string) =>
+      upload({
+        markdown: "one\nroad",
+        inside: { ...stored, markdown, block: blockOf("one\nway") },
+      });
+    expect(given("one\r\nway")).toEqual(given("one\nway"));
+  });
 });
 
 describe("upload", () => {
