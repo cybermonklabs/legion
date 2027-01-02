@@ -320,7 +320,7 @@ func (statedSession) Schema(huma.Registry) *huma.Schema {
 }
 
 func (statedRevision) Schema(huma.Registry) *huma.Schema {
-	none := 0.0
+	none := 1.0
 	return &huma.Schema{Type: huma.TypeInteger, Minimum: &none}
 }
 
