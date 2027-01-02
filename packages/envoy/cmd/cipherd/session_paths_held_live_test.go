@@ -30,9 +30,9 @@ import (
 )
 
 type heldRead struct {
-	statement []string
-	process   chan int
-	goOn      chan struct{}
+	asks    []string
+	process chan int
+	goOn    chan struct{}
 }
 
 type silence struct {
@@ -73,22 +73,22 @@ func (d *databaseReads) silenceEachOpenConnection() []*silence {
 	return silenced
 }
 
-func (d *databaseReads) hold(statement ...string) *heldRead {
-	held := &heldRead{statement: statement, process: make(chan int, 1), goOn: make(chan struct{})}
+func (d *databaseReads) hold(asks ...string) *heldRead {
+	held := &heldRead{asks: asks, process: make(chan int, 1), goOn: make(chan struct{})}
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.next = held
 	return held
 }
 
-func (d *databaseReads) take(statement string) *heldRead {
+func (d *databaseReads) take(question string) *heldRead {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if d.next == nil {
 		return nil
 	}
-	for _, word := range d.next.statement {
-		if !strings.Contains(statement, word) {
+	for _, word := range d.next.asks {
+		if !strings.Contains(question, word) {
 			return nil
 		}
 	}
@@ -130,8 +130,8 @@ func (d *databaseReads) passQuestions(client io.Reader, server io.Writer, held *
 			statements[string(name)] = string(statement)
 		case 'B':
 			_, rest, _ := bytes.Cut(message[5:], []byte{0})
-			name, _, _ := bytes.Cut(rest, []byte{0})
-			if read := d.take(statements[string(name)]); read != nil {
+			name, values, _ := bytes.Cut(rest, []byte{0})
+			if read := d.take(statements[string(name)] + string(values)); read != nil {
 				held.Store(read)
 			}
 		}
