@@ -1,11 +1,11 @@
 # The plan
 
 :::plan_task{#work role="implementer" agent="implementer"}
-The implementer:
+Add one new file, `agent-architect/{{ISSUE}}.txt`, with one line: `{{ISSUE}}`.
 
-1. adds one new file, `agent-architect/{{ISSUE}}.txt`, with one line: `{{ISSUE}}`;
+Commit it on a branch of its own, push the branch and open a pull request.
 
-2. commits it on a branch of its own, pushes the branch and opens a pull request;
+Report the task as done, with that commit and that pull request, with the `dispatch` command.
 
-3. reports the task as done, with that commit and that pull request, with the `dispatch` command.
+Do nothing else. Nobody merges the pull request.
 :::

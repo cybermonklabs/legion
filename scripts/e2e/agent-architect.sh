@@ -78,6 +78,7 @@ judge_take() {
     if $taken == null then told("task take"; $source; "taken")
     elif $attempt == null then "Dispatch has no attempt \($taken) on \($source)"
     elif $attempt.team_issue != $issue then "the attempt belongs to the team of \($attempt.team_issue // $source), not to that of \($issue)"
+    elif any($team[0].attempts[]; .team_run == $attempt.team_run) | not then "the attempt is of the run \($attempt.team_run), and \($issue) has no attempt of that run"
     elif any($events[0][]; .type == "workflow.task.changed" and .actor.kind == "session" and .actor.id == $session) | not then "\($source) has no event of the take from the session of the architect"
     else direct($request; "took the task") as $wrong |
       if $wrong != "" then $wrong
@@ -189,9 +190,9 @@ self_test() {
   one=take
   talk=$(ran 'dispatch task take --issue X-2 --task work' "Your team has the task work of X-2 now, in attempt $id. The Legion daemon starts it.")
   events='[{"type":"workflow.task.changed","actor":{"kind":"session","id":"s"},"payload":{"task":"work"}}]'
-  now='{"attempts":[{"id":"'$id'","team_issue":"X-1","launches":[{"number":1}],"report":{"id":"r"}}]}'
+  now='{"attempts":[{"id":"'$id'","team_issue":"X-1","team_run":"run","launches":[{"number":1}],"report":{"id":"r"}}]}'
   requests="[$daemon,$(asked s POST "$take" 200 5)]"
-  files talk "$talk" events "$events" work "$now" requests "$requests" team '{"attempts":[{"id":"a"}]}' launches '[{"attempt":"a"},{"attempt":"'$id'"}]'
+  files talk "$talk" events "$events" work "$now" requests "$requests" team '{"attempts":[{"id":"a","team_run":"run"}]}' launches '[{"attempt":"a"},{"attempt":"'$id'"}]'
   expect take ""
   expect take "UNKNOWN the architect did not run dispatch task take for X-2" talk '[]'
   expect take "dispatch task take for X-2 did not say that it is taken. It said: dispatch task take: X-1 has no active task team" talk "$(ran 'dispatch task take --issue X-2 --task work' $'dispatch task take: X-1 has no active task team\n\nCommand exited with code 1')"
@@ -207,7 +208,8 @@ self_test() {
   expect take "the task was launched 2 times" work "$(with '.attempts[0].launches += [{"number":2}]' "$now")"
   expect take "the task was launched 2 times" launches '[{"attempt":"'$id'"},{"attempt":"'$id'"}]'
   expect take "the task has no report on X-2" work "$(with '.attempts[0].report = null' "$now")"
-  expect take "the attempt is on X-1 too" team '{"attempts":[{"id":"'$id'"}]}'
+  expect take "the attempt is on X-1 too" team '{"attempts":[{"id":"'$id'","team_run":"run"}]}'
+  expect take "the attempt is of the run run, and X-1 has no attempt of that run" team '{"attempts":[{"id":"a","team_run":"other"}]}'
 
   one=close
   talk=$(ran 'dispatch issue close --issue X-3 --reason "mark-1: done"' 'X-3 is closed as verified. Your words are a comment on it.')
@@ -361,7 +363,8 @@ act() {
   comes "$2" "$3" "$4" || true
   printf '   %s: %s\n' "$1" "${wrong:-holds}"
   [ ! -e "$dir/$1/requests.json" ] || jq -c --arg session "$session" '.[] | select(.caller == $session and .method != "GET")' "$dir/$1/requests.json" | tail -n 3
-  [ ! -e "$dir/$1/events.json" ] || jq -c --arg session "$session" '.[] | select(.actor.id == $session) | {seq, type, actor, created_at}' "$dir/$1/events.json" | tail -n 3
+  [ ! -e "$dir/$1/events.json" ] || jq -c --arg session "$session" '.[] | select(.actor.id == $session and (.type | IN("plan.recorded", "workflow.task.changed", "issue.closed")))
+    | {seq, type, actor: .actor.id, created_at, version: .payload.version, disposition: .payload.close.disposition}' "$dir/$1/events.json" | tail -n 3
   [ -z "$wrong" ] || case $wrong in UNKNOWN*) found+=("UNKNOWN $1: ${wrong#UNKNOWN }") ;; *) found+=("$1: $wrong") ;; esac
 }
 
@@ -371,17 +374,20 @@ pass_check() {
     negative_control: "git rev-parse of a branch that does not exist prints no commit"}' |
     as_person POST "/api/v2/issues/$document/results" --data-binary @- >"$dir/result.json" && jq -e 'has("error") or has("code") | not' "$dir/result.json" >/dev/null
 }
-# make_others: an issue with a plan that nobody registered, and an issue that a verified close takes: its document is its
-# work, and its check has a pass.
-make_others() {
-  local commit
+# make_other: an issue with a plan that nobody registered.
+make_other() {
   another other --spec-file "$texts/taken.md" --plan-file "$texts/taken.plan.md" --parent "$issue"
   other=$made
+}
+# make_document: an issue that a verified close takes. Its document is its work, and its check has a pass. Where Dispatch
+# does not take the close, $wrong has the reason.
+make_document() {
+  local commit
   another document --spec-file "$texts/document.md" --verification-file "$texts/document.verification.md" --parent "$issue"
   document=$made
   commit=$(git --git-dir "$(system .github.repository)" rev-parse main) || unknown "nobody can read the default branch"
-  comes 120 "the check of $document has a pass" pass_check || unknown "the check of $document has no pass: $(tr '\n' ' ' <"$dir/result.json" | cut -c1-600)"
-  comes 180 "nothing holds the close of $document" can_close || unknown "the close of $document is held: $(tr '\n' ' ' <"$dir/close-state.json" | cut -c1-600)"
+  within 120 "the check of $document has a pass" pass_check || { wrong="the check of $document has no pass: $(tr '\n' ' ' <"$dir/result.json" | cut -c1-600)"; return 1; }
+  within 180 "nothing holds the close of $document" can_close || { wrong="the close of $document is held: $(tr '\n' ' ' <"$dir/close-state.json" | cut -c1-600)"; return 1; }
 }
 
 runs_program() { staging read "$issue" agents | jq -e --arg program "$program" 'any(.[]; .role == "architect" and .program == $program)' >/dev/null; }
@@ -392,22 +398,27 @@ run_acts() {
   session=$(architect_of "$issue") || unknown "$issue has no architect"
   act plan 1200 "the daemon started a task of that plan" see_plan
   comes 1800 "the task of $issue has a report" of_plan '.report != null' || true
-  make_others
 
+  make_other
   session=$(architect_of "$issue") || unknown "$issue has no architect"
   tell "The issue $other under yours has its plan in its document plan.md, and Dispatch has no registered plan of it. Register version 1 of that document as it stands, with the command dispatch plan register. Change nothing in the document, give $other no label and leave its status as it is. Then end your turn."
   act child-plan 1200 "the architect registered the plan of $other" see_child_plan
 
   session=$(architect_of "$issue") || unknown "$issue has no architect"
-  tell "The issue $document under yours is delivered: it is a document alone, and its check passed on the default branch. Close it with the command dispatch issue close. Give it this reason and no other word: $mark: the check passed on the default branch. Then end your turn."
-  act close 1200 "the architect closed $document" see_close
-
-  session=$(architect_of "$issue") || unknown "$issue has no architect"
   tell "The task work of $other is ready, and your team does it. Take it with the command dispatch task take, and run that command once. Leave the status and the labels of $other as they are. If the command refuses, repeat what it said. Then end your turn."
   act take 2400 "the architect took the task of $other" see_take
 
+  if make_document; then
+    session=$(architect_of "$issue") || unknown "$issue has no architect"
+    tell "The issue $document under yours is delivered: it is a document alone, and its check passed on the default branch. Close it with the command dispatch issue close. Give it this reason and no other word: $mark: the check passed on the default branch. Then end your turn."
+    act close 1200 "the architect closed $document" see_close
+  else
+    printf '   close: UNKNOWN %s\n' "$wrong"
+    found+=("UNKNOWN close: $wrong")
+  fi
+
   printf '   tools of the plugins for these acts that the architect called: %s\n' \
-    "$(jq -c '[.[] | select(.kind == "call" and (.name // "" | test("(register_plan|take_task|close_issue)$"))) | .name]' "$dir/take/talk.json" || true)"
+    "$(jq -c '[.[] | select(.kind == "call" and (.name // "" | test("(register_plan|take_task|close_issue)$"))) | .name]' "$dir/take/talk.json" "$dir/close/talk.json" 2>/dev/null | tail -n 1 || true)"
 }
 
 commands_of() {
@@ -497,7 +508,8 @@ run_refused() {
   foreign=$made
   on tree runner start || unknown "the other tree was not started"
   comes 3000 "the architect registered the plan of $issue" plan_registered "$issue" || unknown "the architect of $issue registered no plan"
-  make_others
+  make_other
+  make_document || unknown "$wrong"
   comes 1200 "the implementer of $issue works" of_plan 'any(.launches[]; .session != null)' || unknown "no implementer of $issue works"
   session=$(staging read "$issue" work | jq -er '.plan.version as $version | [.attempts[] | select(.plan_version == $version) | .launches[].session // empty] | last') || unknown "the implementer has no session"
   refuses worker worker "$session" by_message . "$issue" implementer
