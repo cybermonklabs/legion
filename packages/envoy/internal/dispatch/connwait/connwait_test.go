@@ -644,6 +644,91 @@ func TestAReadWhoseRequestsWereAllRefusedEndsBeforeItsFirstWriteIsSent(t *testin
 	})
 }
 
+func TestASharedReadGoesOnWhileOneRequestWaitsForItWhoeverLeaves(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		read := &connwait.Shared{}
+		wanted, done := connwait.WhileWanted(read.Carry(t.Context()))
+		defer done()
+		read.Begin(bounds)
+		refused, leaveRefused := read.Join(requestOn(t.Context()))
+		time.Sleep(bounds.First / 2)
+		waits, leaveWaiting := read.Join(requestOn(t.Context()))
+		defer leaveWaiting()
+		client, leaves := context.WithCancel(t.Context())
+		_, leaveClient := read.Join(requestOn(client))
+		refusedAfter(t, refused, bounds.First/2, false)
+		leaves()
+		leaveClient()
+		leaveRefused()
+		if connwait.EndedOnRefusal(wanted) != nil || waits.Err() != nil {
+			t.Errorf("a read that one request still waits for ended: %v, %v", context.Cause(wanted), waits.Err())
+		}
+	})
+}
+
+func TestASharedReadThatHasStoredSomethingGoesOnOnceItsRequestsHaveLeft(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		read := &connwait.Shared{}
+		ctx := read.Carry(t.Context())
+		wanted, done := connwait.WhileWanted(ctx)
+		defer done()
+		read.Begin(bounds)
+		refused, leaveRefused := read.Join(requestOn(t.Context()))
+		time.Sleep(bounds.First / 2)
+		client, leaves := context.WithCancel(t.Context())
+		_, leaveClient := read.Join(requestOn(client))
+		refusedAfter(t, refused, bounds.First/2, false)
+		read.End(true)
+		connwait.Unbound(ctx)
+		leaves()
+		leaveClient()
+		leaveRefused()
+		if connwait.EndedOnRefusal(wanted) != nil {
+			t.Errorf("a read that has stored something ended: %v", context.Cause(wanted))
+		}
+	})
+}
+
+func TestAReadThatEndsLateLeavesTheNewerReadToItsCallers(t *testing.T) {
+	t.Parallel()
+	synctest.Test(t, func(t *testing.T) {
+		var reads connwait.Group
+		runs, slow, free := 0, make(chan struct{}), make(chan struct{})
+		read := func(ctx context.Context) (any, error) {
+			runs++
+			run := runs
+			if run == 1 {
+				shared := connwait.SharedOf(ctx)
+				shared.Begin(bounds)
+				<-ctx.Done()
+				shared.End(false)
+				<-slow
+				return run, ctx.Err()
+			}
+			<-free
+			return run, nil
+		}
+		ended, first, leaveFirst := reads.DoChan(requestOn(t.Context()), "key", read)
+		refusedAfter(t, first, bounds.First, false)
+		leaveFirst()
+		second, _, leaveSecond := reads.DoChan(requestOn(t.Context()), "key", read)
+		defer leaveSecond()
+		synctest.Wait()
+		close(slow)
+		<-ended
+		synctest.Wait()
+		third, _, leaveThird := reads.DoChan(requestOn(t.Context()), "key", read)
+		defer leaveThird()
+		synctest.Wait()
+		close(free)
+		if two, three := <-second, <-third; two.Val != 2 || three.Val != 2 {
+			t.Errorf("the requests after the ended read got the answers of runs %v and %v, want run 2 for both", two.Val, three.Val)
+		}
+	})
+}
+
 func TestBoundsThatNoWaitCouldKeepAreRefused(t *testing.T) {
 	t.Parallel()
 	for _, refused := range []connwait.Bounds{{}, {First: time.Second}, {First: 2 * time.Second, Later: time.Second}, {First: -1, Later: 1}} {
