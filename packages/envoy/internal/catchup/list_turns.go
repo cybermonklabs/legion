@@ -13,12 +13,13 @@ import (
 )
 
 const (
-	signInsAtOnce = 1792
+	signInsAtOnce = 256
 	changesAtOnce = 256
 )
 
 type pool struct {
 	places chan struct{}
+	newest *newestFirst
 	wait   time.Duration
 	crowds bool
 	calls  int
@@ -30,7 +31,7 @@ type pool struct {
 }
 
 func newSignIns(atOnce, calls, bytes int) *pool {
-	return &pool{places: make(chan struct{}, atOnce), wait: lists.SignInWait, crowds: true, calls: calls, bytes: bytes}
+	return &pool{newest: &newestFirst{atOnce: atOnce}, wait: lists.SignInWait, crowds: true, calls: calls, bytes: bytes}
 }
 
 func newChanges(atOnce, calls, bytes int) *pool {
@@ -60,6 +61,12 @@ func (p *pool) leave(bytes int) {
 }
 
 func (p *pool) take(waiting context.Context) (release func(), err error) {
+	if p.newest != nil {
+		if !p.newest.take(waiting) {
+			return nil, p.refuses(waiting.Err())
+		}
+		return p.newest.release, nil
+	}
 	release = func() { <-p.places }
 	select {
 	case p.places <- struct{}{}:

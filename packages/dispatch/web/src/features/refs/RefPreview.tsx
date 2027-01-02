@@ -19,6 +19,9 @@ import { PriorityBadge } from "../../components/list/priority";
 import { StatusPill } from "../../components/list/status";
 import { PANEL_ATTRIBUTE } from "../../components/panel-attribute";
 import { inputMethodKey } from "../../hooks/inputMethodKey";
+import { statusText } from "../../lib/issue-status";
+import * as previewCard from "../../lib/ref-preview-card";
+import { REF_PREVIEW_CARD_ID, refPreviewCardContains } from "../../lib/ref-preview-card";
 import { valueStore } from "../../lib/value-store";
 import { textPrimaryOnSurface } from "../../theme/classes";
 import {
@@ -28,7 +31,6 @@ import {
   textSecondaryOnSurface,
 } from "../../theme/shell-classes";
 import { issuePriority } from "../issue/issue-priority";
-import { statusText } from "../project/board-model";
 import { AgentName } from "./AgentName";
 import { type BlockItemKind, itemOfBlock } from "./block-reference";
 import { focusedCopyOf } from "./focus-copies";
@@ -37,8 +39,6 @@ import { renderWithEngine } from "./markdown-engine";
 import { PostPreview } from "./PostBody";
 import { EditedMark } from "./PostMarks";
 import { type PostDeletion, postDeletion } from "./post-marks";
-import * as previewCard from "./ref-preview-card";
-import { REF_PREVIEW_CARD_ID, refPreviewCardContains } from "./ref-preview-card";
 import { REF_PREVIEW_CLOSE_DELAY_MS, REF_PREVIEW_OPEN_DELAY_MS } from "./ref-preview-timing";
 import { ReferenceHostIs } from "./reference-host";
 import {

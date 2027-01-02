@@ -346,9 +346,7 @@
     "operation": "request",
     "subject": "$JS.API.STREAM.CREATE.KV_envoy_consumer_repairs",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "listener",
@@ -361,117 +359,91 @@
     "operation": "request",
     "subject": "$JS.API.STREAM.CREATE.KV_envoy_refusals",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_interests",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_roles",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_sessions",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_known_sessions",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_legion_agents",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_ci_state",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_merge_state",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_listener",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_refusals",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_last_seen",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "listener",
@@ -784,108 +756,84 @@
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "webhook-listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_interests",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "webhook-listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_roles",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "webhook-listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_sessions",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "webhook-listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_known_sessions",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "webhook-listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_legion_agents",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "webhook-listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_ci_state",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "webhook-listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_merge_state",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "webhook-listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "webhook-listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_listener",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "webhook-listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_refusals",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "webhook-listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_last_seen",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "webhook-listener",
@@ -1360,117 +1308,91 @@
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "dispatch",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_interests",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "dispatch",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_roles",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "dispatch",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_sessions",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "dispatch",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_known_sessions",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "dispatch",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_legion_agents",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "dispatch",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_ci_state",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "dispatch",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_merge_state",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "dispatch",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "dispatch",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_listener",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "dispatch",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_refusals",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "dispatch",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_last_seen",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "dispatch",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "dispatch",
@@ -1735,90 +1657,70 @@
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.ENVOY_NOTIFICATIONS",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "dispatch-listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_interests",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "dispatch-listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_roles",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "dispatch-listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_sessions",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "dispatch-listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_known_sessions",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "dispatch-listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_legion_agents",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "dispatch-listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_ci_state",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "dispatch-listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_merge_state",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "dispatch-listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_dpop_proofs",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "dispatch-listener",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_listener",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "dispatch-listener",
@@ -2292,9 +2194,7 @@
     "operation": "request",
     "subject": "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "topology",
@@ -2343,27 +2243,21 @@
     "operation": "request",
     "subject": "$JS.API.STREAM.INFO.ENVOY_INTAKE_DELIVERIES",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "topology",
     "operation": "request",
     "subject": "$JS.API.STREAM.INFO.OBJ_envoy_intake_bodies",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "topology",
     "operation": "request",
     "subject": "$JS.API.STREAM.INFO.KV_envoy_presence",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "topology",
@@ -2376,45 +2270,35 @@
     "operation": "request",
     "subject": "$JS.API.CONSUMER.CREATE.ENVOY_CI_EVENTS.clickhouse-ci.notifications.ci.acme.repo.workflow_run",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "topology",
     "operation": "request",
     "subject": "$JS.API.CONSUMER.INFO.ENVOY_INTAKE_DELIVERIES.envoy-intake-github",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "topology",
     "operation": "request",
     "subject": "$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-github.envoy.intake.deliveries.github.h1.r1",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "topology",
     "operation": "request",
     "subject": "$JS.API.CONSUMER.INFO.ENVOY_INTAKE_DELIVERIES.envoy-intake-slack",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "topology",
     "operation": "request",
     "subject": "$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-slack.envoy.intake.deliveries.slack.h1.r1",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "topology",
@@ -2427,9 +2311,7 @@
     "operation": "request",
     "subject": "$JS.API.CONSUMER.CREATE.ENVOY_CI_COPIES.dispatch-ci.envoy.ci.copies.acme.repo.workflow_run.1",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "topology",
@@ -2442,27 +2324,21 @@
     "operation": "request",
     "subject": "$JS.API.CONSUMER.CREATE.ENVOY_CI_RECEIPTS.dispatch-ci-receipts.envoy.ci.receipts.acme.repo.workflow_run.1",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "topology",
     "operation": "request",
     "subject": "$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-github",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "topology",
     "operation": "request",
     "subject": "$JS.API.CONSUMER.CREATE.ENVOY_INTAKE_DELIVERIES.envoy-intake-slack",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "topology",
@@ -2475,9 +2351,7 @@
     "operation": "request",
     "subject": "$JS.API.CONSUMER.CREATE.ENVOY_CI_COPIES.dispatch-ci",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "topology",
@@ -2490,225 +2364,175 @@
     "operation": "request",
     "subject": "$JS.API.CONSUMER.CREATE.ENVOY_CI_RECEIPTS.dispatch-ci-receipts",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "topology",
     "operation": "request",
     "subject": "$JS.API.STREAM.CREATE.ENVOY_CI_COPIES",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "topology",
     "operation": "request",
     "subject": "$JS.API.STREAM.CREATE.ENVOY_CI_EVENTS",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "topology",
     "operation": "request",
     "subject": "$JS.API.STREAM.CREATE.ENVOY_CI_RECEIPTS",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "topology",
     "operation": "request",
     "subject": "$JS.API.STREAM.CREATE.ENVOY_INTAKE_DELIVERIES",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "topology",
     "operation": "request",
     "subject": "$JS.API.STREAM.CREATE.ENVOY_MEASURE",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "topology",
     "operation": "request",
     "subject": "$JS.API.STREAM.CREATE.KV_envoy_listener",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "topology",
     "operation": "request",
     "subject": "$JS.API.STREAM.CREATE.KV_envoy_merge_state",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "topology",
     "operation": "request",
     "subject": "$JS.API.STREAM.CREATE.KV_envoy_presence",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "topology",
     "operation": "request",
     "subject": "$JS.API.STREAM.CREATE.KV_envoy_private_projects",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "topology",
     "operation": "request",
     "subject": "$JS.API.STREAM.CREATE.KV_envoy_webhook_redelivery",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "topology",
     "operation": "request",
     "subject": "$JS.API.STREAM.CREATE.KV_legion_tasks",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "topology",
     "operation": "request",
     "subject": "$JS.API.STREAM.CREATE.OBJ_envoy_intake_bodies",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "topology",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.ENVOY_CI_COPIES",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "topology",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.ENVOY_CI_EVENTS",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "topology",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.ENVOY_CI_RECEIPTS",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "topology",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.ENVOY_INTAKE_DELIVERIES",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "topology",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.ENVOY_MEASURE",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "topology",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_listener",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "topology",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_merge_state",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "topology",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_presence",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "topology",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_private_projects",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "topology",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_envoy_webhook_redelivery",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "topology",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.KV_legion_tasks",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "topology",
     "operation": "request",
     "subject": "$JS.API.STREAM.UPDATE.OBJ_envoy_intake_bodies",
     "crosses": true,
-    "steps": [
-      "first-hold"
-    ]
+    "steps": ["first-hold"]
   },
   {
     "kind": "consumer-age",
@@ -2816,6 +2640,30 @@
     "kind": "session-move",
     "operation": "request",
     "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_known_sessions",
+    "crosses": true
+  },
+  {
+    "kind": "session-move",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_fanout",
+    "crosses": true
+  },
+  {
+    "kind": "session-move",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_fanout",
+    "crosses": true
+  },
+  {
+    "kind": "session-move",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.INFO.KV_envoy_session_records",
+    "crosses": true
+  },
+  {
+    "kind": "session-move",
+    "operation": "request",
+    "subject": "$JS.API.STREAM.MSG.GET.KV_envoy_session_records",
     "crosses": true
   },
   {

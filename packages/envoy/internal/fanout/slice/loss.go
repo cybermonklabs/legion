@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -20,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/fanout/state"
 	"github.com/sjawhar/envoy/internal/id"
 	"github.com/sjawhar/envoy/listenerwire/native"
+	"github.com/sjawhar/envoy/topology"
 )
 
 // ErrLossUnproven ends Take where a store's loss value is missing, copies stand, and neither a recovery nor a
@@ -31,6 +34,12 @@ const (
 	recoveryBefore  = "envoy_recovery.before"
 	recoveryThrough = "envoy_recovery.through"
 	recoveryAt      = "envoy_recovery.at"
+
+	// A slice's newest wholeCopies copies say how far it had come, and wholeReads entries hold them where eight slices
+	// have mail alike. A slice with less mail has a few of them or none there. Of all slices together, as many are
+	// compared with the log before a new loss value.
+	wholeCopies = 100
+	wholeReads  = 4000
 )
 
 // Store is a store's complete identity and what it says of the one before.
@@ -44,21 +53,24 @@ type Store struct {
 func (s Store) ID() string { return s.Now.String() }
 
 // Stores are the log and the mailboxes under their complete identities. Resume is the log number from which
-// a session is owed its mail where its stored position means nothing under the log's present identity.
+// a session of the slice is owed its mail where its stored position means nothing under the log's present identity.
 type Stores struct {
 	Log, Mailboxes Store
 	Resume         uint64
 }
 
 type lossOf struct {
-	name    string
-	leader  *look.StreamLeader
-	info    logread.Info
-	before  string
-	through uint64
-	last    time.Time
-	now     string
-	older   string
+	name     string
+	leader   *look.StreamLeader
+	key      native.FanoutLoss
+	revision uint64
+	missing  bool
+	info     logread.Info
+	before   string
+	through  uint64
+	last     time.Time
+	now      string
+	older    look.Identity
 }
 
 type losses struct {
@@ -66,32 +78,89 @@ type losses struct {
 	d              Takeover
 	log, mailboxes *lossOf
 	copies, unread bool
+	renewed        bool
 }
 
+// logLoss ends settleLosses where the mailboxes have a new identity and the log lost messages under its present one. The
+// log's own new identity is still to come then, and a new loss value would hide the loss. sign is nil where a note
+// stands already.
+type logLoss struct{ sign *native.FanoutSign }
+
+func (*logLoss) Error() string { return "slice: the log lost messages and has no new identity yet" }
+
 func settleLosses(ctx context.Context, cfg Config, d Takeover) (Stores, error) {
+	for {
+		l, err := readLosses(ctx, cfg, d)
+		if err != nil {
+			return Stores{}, err
+		}
+		s := l.log
+		if l.stands(s) {
+			s = l.mailboxes
+		}
+		if l.stands(s) {
+			stores := Stores{Log: l.log.under(l.log.key), Mailboxes: l.mailboxes.under(l.mailboxes.key)}
+			stores.Resume, err = l.resume(ctx, stores)
+			return stores, err
+		}
+		next, err := l.next(ctx, s)
+		if err != nil {
+			return Stores{}, err
+		}
+		slog.WarnContext(ctx, "fanout: a store gets its loss value written", "store", s.name, "stream_id", next.StreamID,
+			"adopted", next.Value == s.now, "first_use", s.missing && s.before == "" && s.now == "", "through", next.Through, "at", next.At)
+		if err := l.write(ctx, s, next); err != nil {
+			return Stores{}, err
+		}
+	}
+}
+
+// readLosses reads the keys before the stores' identities, so that a key which another owner writes meanwhile is the
+// older one here, and the write over it is refused. It reads the mailboxes' key first, since that is written last:
+// where it is the new one, the log's is too. What the copies say counts only under the identities read before them.
+func readLosses(ctx context.Context, cfg Config, d Takeover) (*losses, error) {
 	l := &losses{
 		cfg: cfg, d: d,
 		log:       &lossOf{name: native.FanoutLossStoreLog, leader: look.NewStreamLeader(d.Log, bus.Stream)},
 		mailboxes: &lossOf{name: native.FanoutLossStoreMailboxes, leader: look.NewStreamLeader(d.Mailboxes, native.MailboxStream)},
 	}
+	for _, s := range []*lossOf{l.mailboxes, l.log} {
+		var err error
+		s.key, s.revision, err = d.Kept.ReadLoss(ctx, s.name)
+		if s.missing = errors.Is(err, nats.ErrKeyNotFound); err != nil && !s.missing {
+			return nil, err
+		}
+	}
 	for _, s := range []*lossOf{l.log, l.mailboxes} {
 		if err := s.readInfo(ctx); err != nil {
-			return Stores{}, err
+			return nil, err
 		}
 	}
 	if err := l.readCopies(ctx); err != nil {
-		return Stores{}, err
+		return nil, err
 	}
-	var stores Stores
-	var err error
-	if stores.Log, err = l.settle(ctx, l.log); err != nil {
-		return Stores{}, err
+	for _, s := range []*lossOf{l.log, l.mailboxes} {
+		if now, err := s.leader.Info(ctx); err != nil {
+			return nil, err
+		} else if now.LogID != s.info.LogID {
+			return nil, ErrStoreChanged
+		}
 	}
-	if stores.Mailboxes, err = l.settle(ctx, l.mailboxes); err != nil {
-		return Stores{}, err
-	}
-	stores.Resume, err = l.resume(ctx, stores)
-	return stores, err
+	l.renewed = !l.mailboxes.missing && l.mailboxes.now == "" && l.mailboxes.key.StreamID != l.mailboxes.info.LogID
+	return l, nil
+}
+
+// renewal is the log's loss value under the mailboxes' present identity, behind the value before. Mailboxes with a new
+// identity give the log a new value also where the log lost nothing, and every position in the log then counts as one
+// of an earlier identity, which is how the slices go back to what the mailboxes lost. Every owner finds the same value.
+// The log gets it in a recovery of both stores too, so alone it does not show that the log lost nothing.
+func (l *losses) renewal(before string) string {
+	return id.Keyed("the log's loss value under the mailboxes " + l.mailboxes.info.LogID + " after " + before)
+}
+
+func (l *losses) stands(s *lossOf) bool {
+	return !s.missing && s.key.StreamID == s.info.LogID && (s.now == "" || s.now == s.key.Value || s.now == s.key.Before) &&
+		(s != l.log || !l.renewed || s.key.Value == l.renewal(s.key.Before))
 }
 
 func (s *lossOf) readInfo(ctx context.Context) error {
@@ -138,8 +207,8 @@ func (l *losses) readCopies(ctx context.Context) error {
 		log, _ := look.ParseIdentity(header.LogID)
 		switch {
 		case mailbox.Stream != m.info.LogID:
-			if m.older == "" {
-				m.older, l.log.older = mailbox.Loss, log.Loss
+			if m.older == (look.Identity{}) {
+				m.older, l.log.older = mailbox, log
 			}
 			if m.before == "" || m.now != "" || seq <= m.through {
 				return nil
@@ -149,7 +218,7 @@ func (l *losses) readCopies(ctx context.Context) error {
 			if log.Stream == l.log.info.LogID {
 				l.log.now = log.Loss
 			}
-			if m.before == "" || m.older != "" {
+			if m.before == "" || m.older != (look.Identity{}) {
 				return nil
 			}
 			seq = min(seq, m.through+1)
@@ -158,31 +227,9 @@ func (l *losses) readCopies(ctx context.Context) error {
 	return nil
 }
 
-func (l *losses) settle(ctx context.Context, s *lossOf) (Store, error) {
+func (l *losses) write(ctx context.Context, s *lossOf, next native.FanoutLoss) error {
 	for {
-		key, revision, err := l.d.Kept.ReadLoss(ctx, s.name)
-		if err != nil && !errors.Is(err, nats.ErrKeyNotFound) {
-			return Store{}, err
-		}
-		missing := err != nil
-		if !missing && key.StreamID == s.info.LogID && (s.now == "" || s.now == key.Value || s.now == key.Before) {
-			return s.under(key), nil
-		}
-		next, err := l.next(ctx, s, key, missing)
-		if err != nil {
-			return Store{}, err
-		}
-		slog.WarnContext(ctx, "fanout: a store gets its loss value written", "store", s.name, "stream_id", next.StreamID,
-			"adopted", next.Value == s.now, "first_use", missing && s.before == "" && s.now == "", "through", next.Through, "at", next.At)
-		if err := l.write(ctx, s, next, revision); err != nil {
-			return Store{}, err
-		}
-	}
-}
-
-func (l *losses) write(ctx context.Context, s *lossOf, next native.FanoutLoss, revision uint64) error {
-	for {
-		answer, err := l.d.Kept.WriteLoss(ctx, s.name, next, revision)
+		answer, err := l.d.Kept.WriteLoss(ctx, s.name, next, s.revision)
 		switch {
 		case errors.Is(err, bus.ErrUnreadableSubject):
 			return err
@@ -196,23 +243,33 @@ func (l *losses) write(ctx context.Context, s *lossOf, next native.FanoutLoss, r
 	}
 }
 
-func (l *losses) next(ctx context.Context, s *lossOf, key native.FanoutLoss, missing bool) (native.FanoutLoss, error) {
-	next := native.FanoutLoss{Value: id.New(), Before: key.Value, StreamID: s.info.LogID}
-	if missing {
-		next.Before = s.older
+// next is the value that the key of s gets. A value that the copies name counts as good up to the highest number proven
+// under it. The one before it shares that only where the log lost nothing between the two, so where the mailboxes alone
+// got a new identity and the log's stream kept its own: else another message can stand at a number that counts under it.
+func (l *losses) next(ctx context.Context, s *lossOf) (native.FanoutLoss, error) {
+	before := look.Identity{Stream: s.key.StreamID, Loss: s.key.Value}
+	if s.missing {
+		before = s.older
+	}
+	next := native.FanoutLoss{Value: id.New(), Before: before.Loss, StreamID: s.info.LogID}
+	if s == l.log && l.renewed {
+		next.Value = l.renewal(next.Before)
 	}
 	lost := look.Identity{Stream: cmp.Or(s.before, s.info.LogID), Loss: next.Before}.String()
 	named := func(logID string) bool { return logID == lost }
 	switch {
-	case missing && l.unread:
+	case s.missing && l.unread:
 		return next, fmt.Errorf("%w: the %s", ErrLossUnproven, s.name)
 	case s.now != "" && s == l.log:
-		through, at, verdict, err := l.proven(ctx, s)
+		highest, verdict, err := l.proven(ctx, look.Identity{Stream: s.info.LogID, Loss: s.now})
 		switch {
 		case err != nil:
 			return next, err
 		case verdict == look.NoLoss:
-			next.Value, next.Through, next.At = s.now, through, at
+			if before.Stream != s.info.LogID || s.now != l.renewal(before.Loss) {
+				next.Before = ""
+			}
+			next.Value, next.Through, next.At = s.now, highest.Seq, millis(highest.StoredAt)
 			return next, nil
 		case verdict == look.Sign:
 			next.Before, named = s.now, func(string) bool { return true }
@@ -221,11 +278,21 @@ func (l *losses) next(ctx context.Context, s *lossOf, key native.FanoutLoss, mis
 		}
 	case s.now != "":
 		next.Value = s.now
-	case missing && s.before == "" && l.copies:
+	case s.missing && s.before == "" && l.copies:
 		return next, fmt.Errorf("%w: the %s", ErrLossUnproven, s.name)
-	case !missing && s.before == key.StreamID:
+	case !s.missing && s.before == s.key.StreamID:
 		var err error
-		if next.Through, next.At, err = l.boundary(ctx, s, key); err != nil || next.At != 0 {
+		if next.Through, next.At, err = l.boundary(ctx, s); err != nil || next.At != 0 {
+			return next, err
+		}
+	case !s.missing && s.key.StreamID == s.info.LogID:
+		if err := l.logWhole(ctx, s); err != nil {
+			return next, err
+		}
+		next.Through = s.info.Last
+		last, err := s.standing(ctx, next.Through)
+		if err != nil || last.Seq != 0 {
+			next.At = uint64(last.StoredAt / 1e6)
 			return next, err
 		}
 	}
@@ -234,24 +301,60 @@ func (l *losses) next(ctx context.Context, s *lossOf, key native.FanoutLoss, mis
 	return next, err
 }
 
-func (l *losses) proven(ctx context.Context, s *lossOf) (through, at uint64, verdict look.Verdict, err error) {
-	id := look.Identity{Stream: s.info.LogID, Loss: s.now}
-	var highest look.Known
-	err = l.places(ctx, func(place native.FanoutPlace) {
-		for _, known := range []look.Known{
-			{LogID: place.LogID, Seq: place.LogSeq, StoredAt: place.LogAt},
-			{LogID: place.NamedLogID, Seq: place.NamedSeq, StoredAt: place.NamedAt},
-		} {
-			if known.LogID == id.String() && known.Seq > highest.Seq && known.StoredAt > 0 {
-				highest = known
-			}
+// logWhole compares the log with what still names a message of it, before a new loss value hides a loss: the number
+// that the loss value has proved, and those that the places and the newest copies of every slice name. Each number
+// counts for itself: where another message took the number of a lost one, a higher number shows nothing.
+func (l *losses) logWhole(ctx context.Context, s *lossOf) error {
+	log := s.under(s.key)
+	noted, err := l.earliestSign(ctx, log.ID())
+	switch {
+	case err != nil:
+		return err
+	case noted != 0:
+		return &logLoss{}
+	}
+	looks := l.d.Look(Stores{Log: log})
+	if log.LossThrough != 0 {
+		switch _, sign, err := log.atLimit(ctx, looks); {
+		case err != nil:
+			return err
+		case sign != nil:
+			return &logLoss{sign: sign}
 		}
-	})
+	}
+	named, err := l.placed(ctx, log.ID())
+	if err != nil {
+		return err
+	}
+	if err := l.newestEntries(ctx, l.mailboxes.info.Last, func(raw *nats.RawStreamMsg) bool {
+		r, err := resultOf(raw)
+		if err == nil {
+			named = append(named, knownOf(namedBy(r, raw.Data, log.ID()))...)
+		}
+		return err == nil && ofMessage(r.Header.Kind)
+	}); err != nil {
+		return err
+	}
+	found, err := looks.Compare(ctx, func(look.Lead) []look.Known { return named })
+	if err == nil && found.Verdict == look.Sign {
+		return &logLoss{sign: signAt(found.Known, "")}
+	}
+	return err
+}
+
+// proven compares the highest number that the places name under the log's identity id.
+func (l *losses) proven(ctx context.Context, id look.Identity) (highest look.Known, verdict look.Verdict, err error) {
+	named, err := l.placed(ctx, id.String())
+	for _, known := range named {
+		if known.Seq > highest.Seq {
+			highest = known
+		}
+	}
 	if err != nil || highest.Seq == 0 {
-		return 0, 0, look.Uncounted, err
+		return highest, look.Uncounted, err
 	}
 	verdict, err = l.d.Look(Stores{Log: Store{Ancestry: look.Ancestry{Now: id}}}).Number(ctx, highest)
-	return highest.Seq, uint64(highest.StoredAt / 1e6), verdict, err
+	return highest, verdict, err
 }
 
 func (l *losses) firstLost(ctx context.Context, s *lossOf, lost string) (time.Time, error) {
@@ -265,7 +368,7 @@ func (l *losses) firstLost(ctx context.Context, s *lossOf, lost string) (time.Ti
 		return first, nil
 	}
 	err := l.places(ctx, func(place native.FanoutPlace) {
-		start := lookStart(place)
+		start := look.StartOf(place)
 		switch at := time.Unix(0, start.StoredAt); {
 		case place.LogID != lost || first.IsZero():
 		case start.Seq == 0 || start.StoredAt == 0:
@@ -277,8 +380,8 @@ func (l *losses) firstLost(ctx context.Context, s *lossOf, lost string) (time.Ti
 	return first, err
 }
 
-func (l *losses) boundary(ctx context.Context, s *lossOf, key native.FanoutLoss) (through, at uint64, err error) {
-	lost, err := l.firstLost(ctx, s, look.Identity{Stream: key.StreamID, Loss: key.Value}.String())
+func (l *losses) boundary(ctx context.Context, s *lossOf) (through, at uint64, err error) {
+	lost, err := l.firstLost(ctx, s, look.Identity{Stream: s.key.StreamID, Loss: s.key.Value}.String())
 	if err != nil || lost.IsZero() {
 		return 0, 0, err
 	}
@@ -336,13 +439,28 @@ func (l *losses) places(ctx context.Context, each func(native.FanoutPlace)) erro
 	return nil
 }
 
+func (l *losses) placed(ctx context.Context, logID string) ([]look.Known, error) {
+	var named []look.Known
+	err := l.places(ctx, func(place native.FanoutPlace) {
+		for _, known := range []look.Known{
+			{LogID: place.LogID, Seq: place.LogSeq, StoredAt: place.LogAt},
+			{LogID: place.NamedLogID, Seq: place.NamedSeq, StoredAt: place.NamedAt},
+		} {
+			if known.LogID == logID && known.Seq > 0 && known.StoredAt > 0 {
+				named = append(named, known)
+			}
+		}
+	})
+	return named, err
+}
+
 func (l *losses) beforePlaces(ctx context.Context, s *lossOf, lost func(id string) bool) (time.Time, error) {
 	var newest, earliest int64
 	err := l.places(ctx, func(place native.FanoutPlace) {
 		switch {
 		case s == l.log && lost(place.LogID) && place.LogAt > 0:
 			newest = max(newest, place.LogAt)
-			if start := lookStart(place); start.StoredAt > 0 {
+			if start := look.StartOf(place); start.StoredAt > 0 {
 				earliest = min(cmp.Or(earliest, start.StoredAt), start.StoredAt)
 			}
 		case s == l.mailboxes && lost(place.MailboxID) && place.NamedSeq > 0:
@@ -371,7 +489,73 @@ func (l *losses) resume(ctx context.Context, stores Stores) (uint64, error) {
 	case !errors.Is(err, nats.ErrMsgNotFound):
 		return 0, err
 	}
-	return resume, nil
+	if resume < l.log.info.First {
+		return resume, nil
+	}
+	behind, err := l.behindAt(ctx, stores)
+	return min(resume, behind), err
+}
+
+// behindAt is the last log number that the slice had passed at the end of the mailboxes' whole part, where it was behind
+// by more than the margin then, and else the highest number. The copies that it lost were of later messages, and the
+// time of the loss does not tell it. The message of its highest copy is not passed, since another session can have lost
+// a copy of it, but a copy of a message above the log's whole part shows that the slice had passed that part. A lower
+// copy can be of a session that was behind alone, and of two that count alike the one stored last counts. A copy under a
+// log that the present one does not name counts as of the log's first message.
+func (l *losses) behindAt(ctx context.Context, stores Stores) (uint64, error) {
+	var own []*nats.RawStreamMsg
+	if err := l.newestEntries(ctx, min(stores.Mailboxes.LossThrough, l.mailboxes.info.Last), func(raw *nats.RawStreamMsg) bool {
+		name, ok := mailboxSession(raw.Subject)
+		ok = ok && topology.FanoutSliceOf(name) == l.cfg.Slice
+		if ok {
+			own = append(own, raw)
+		}
+		return ok
+	}); err != nil {
+		return 0, err
+	}
+	slices.SortFunc(own, func(a, b *nats.RawStreamMsg) int { return cmp.Compare(b.Sequence, a.Sequence) })
+	var highest uint64
+	var late time.Duration
+	found := false
+	for _, raw := range own[:min(len(own), wholeCopies)] {
+		header, err := native.ParseCopyHeader(raw.Header)
+		if err != nil || !ofMessage(header.Kind) {
+			continue
+		}
+		log, _ := look.ParseIdentity(header.LogID)
+		through, _ := stores.Log.Bound(log)
+		if seq := min(max(header.LogSeq, 1)-1, through); !found || seq > highest {
+			found, highest, late = true, seq, raw.Time.Sub(time.Unix(0, header.LogTime))
+		}
+	}
+	if late <= l.cfg.LossMargin {
+		return math.MaxUint64, nil
+	}
+	return highest, nil
+}
+
+// newestEntries gives take the entries of the mailboxes up to last, the newest first by the hundred, until it has
+// counted wholeCopies of them.
+func (l *losses) newestEntries(ctx context.Context, last uint64, take func(*nats.RawStreamMsg) bool) error {
+	mail, err := newEntries(l.d.Mailboxes, l.cfg.Slice)
+	if err != nil {
+		return err
+	}
+	counted := 0
+	floor := max(l.mailboxes.info.First, last-min(last, wholeReads)+1)
+	for counted < wholeCopies && last >= floor {
+		first := max(floor, last-min(last, wholeCopies)+1)
+		if _, err := mail.once(ctx, numbers(first, last), func(raw *nats.RawStreamMsg) {
+			if take(raw) {
+				counted++
+			}
+		}); err != nil {
+			return err
+		}
+		last = first - 1
+	}
+	return nil
 }
 
 func (s *lossOf) under(key native.FanoutLoss) Store {
