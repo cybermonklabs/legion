@@ -359,10 +359,11 @@ const countKind = "count"
 //
 // The columns it leaves out change without a schema change: a relation's relfilenode, relpages,
 // reltuples, relallvisible, relallfrozen, relfrozenxid and relminmxid, which VACUUM, ANALYZE and a
-// rewrite of the rows change; relhasindex, relhasrules, relhastriggers and relhassubclass, which VACUUM
-// clears after the last such object goes; relnatts and relchecks, which its columns and constraints
-// give; a database's datfrozenxid and datminmxid, and dathasloginevt, which a connection clears after
-// the last login event trigger goes; and a subscription's subskiplsn, which its apply worker clears.
+// rewrite of the rows change; relhasindex, relhasrules and relhastriggers, which VACUUM clears after
+// the last such object goes, and relhassubclass, which ANALYZE clears after the last child goes;
+// relnatts and relchecks, which its columns and constraints give; a database's datfrozenxid and
+// datminmxid, and dathasloginevt, which a connection clears after the last login event trigger goes;
+// and a subscription's subskiplsn, which its apply worker clears.
 // The rows it leaves out are these. A temporary schema as PostgreSQL makes it, owned by the bootstrap
 // superuser with no privileges: PostgreSQL makes one the first time a session makes a temporary
 // object, and keeps it, so a migration that makes and drops a temporary table adds one; the objects in
