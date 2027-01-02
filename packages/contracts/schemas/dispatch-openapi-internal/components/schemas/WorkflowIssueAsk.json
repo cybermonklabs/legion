@@ -108,6 +108,7 @@
     }
   },
   "required": [
+    "wait",
     "id",
     "link",
     "kind",
@@ -121,8 +122,7 @@
     "answered",
     "answer",
     "resolution",
-    "approval",
-    "wait"
+    "approval"
   ],
   "type": "object"
 }

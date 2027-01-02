@@ -71,6 +71,7 @@ type nullForms struct {
 	Cleared   *string      `json:"cleared,omitempty" nullable:"true"`
 	Emptied   []string     `json:"emptied,omitempty" nullable:"true"`
 	Handed    *nullOwner   `json:"handed,omitempty" ornull:"true"`
+	Told      *nullOwner   `json:"told" description:"who was told"`
 	*NullHead
 }
 
@@ -79,6 +80,7 @@ type nullForms struct {
 // says that the server never does, and nullable:"true" that it does though the field is left out
 // when it is empty, as ornull:"true" says of a pointer to an object. A pointer to a number has no format but the one that its tag gives. An embedded
 // pointer has no member of its own, and neither has a field that is not exported.
+// The tag description gives a text as doc does.
 func TestThePassReadsTheGoField(t *testing.T) {
 	t.Parallel()
 	for _, version := range []int{1, 2} {
@@ -118,6 +120,7 @@ func TestThePassReadsTheGoField(t *testing.T) {
 			"cleared": {"type": ["string", "null"]},
 			"emptied": {"type": ["array", "null"], "items": {"type": "string"}},
 			"handed": {"anyOf": [{"$ref": "#/components/schemas/NullOwner"}, {"type": "null"}]},
+			"told": {"description": "who was told", "anyOf": [{"$ref": "#/components/schemas/NullOwner"}, {"type": "null"}]},
 			"lead": {"anyOf": [{"$ref": "#/components/schemas/NullOwner"}, {"type": "null"}]}
 		}`)
 	}

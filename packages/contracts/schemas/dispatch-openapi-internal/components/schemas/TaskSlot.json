@@ -13,8 +13,8 @@
     "cancel_reason": {
       "description": "The reason for the most recent cancellation. It stays on the slot when a plan restores the task. Null means no reason is stored. Use cancelled for the current status.",
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "cancellation": {
@@ -71,8 +71,8 @@
     },
     "merge_occurrence": {
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "readiness_revision": {
@@ -93,8 +93,8 @@
     },
     "serves": {
       "type": [
-        "null",
-        "string"
+        "string",
+        "null"
       ]
     },
     "state": {
