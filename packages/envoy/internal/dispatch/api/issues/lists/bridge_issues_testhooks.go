@@ -4,12 +4,15 @@ package lists
 
 import (
 	apicontext "context"
+
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 var AppendActorJSONForTest = appendActorJSON
@@ -56,8 +59,6 @@ const IssueListFiltersParametersForTest = issueListFiltersParameters
 const IssueListProjectFilterForTest = issueListProjectFilter
 
 type IssueListQueryForTest = issueListQuery
-
-var IssueListReadBeginForTest = (*issueListRead).begin
 
 var IssueListReadReleaseForTest = (*issueListRead).release
 
@@ -179,8 +180,8 @@ var RankProjectListingsV1ForTest = rankProjectListingsV1
 
 var ReadIssueKeysForTest = readIssueKeys
 
-var ServerTakeIssueListReadForTest = func(s *apiissues.Server, ctx apicontext.Context) (apicontext.Context, *issueListRead, error) {
-	return Of(s.Server).takeIssueListRead(ctx)
+var ServerBeginIssueListReadForTest = func(s *apiissues.Server, ctx apicontext.Context, queue func(batch *pgx.Batch)) (apicontext.Context, *issueListRead, error) {
+	return Of(s.Server).beginIssueListRead(core.WithHeldViewer(ctx, *model.ServerViewer), func(_ apicontext.Context, batch *pgx.Batch) { queue(batch) })
 }
 
 var WriteIssueSummaryJSONForTest = writeIssueSummaryJSON

@@ -65,7 +65,7 @@ func (s *Server) TasksAtTheCut(ctx context.Context, keys []string) (map[string]*
 	if len(keys) == 0 {
 		return tasks, nil
 	}
-	rows, err := s.Deps.Store.Pool.Query(ctx, tasksAtTheCutStatement, keys)
+	rows, err := s.StoreOf(ctx).Pool.Query(ctx, tasksAtTheCutStatement, keys)
 	if err != nil {
 		return nil, fmt.Errorf("read the primary documents' versions at the cut: %w", err)
 	}

@@ -130,13 +130,20 @@ func (s *Server) listIssues(w http.ResponseWriter, r *http.Request) {
 			everyRow, limited = rankProjectsListingsV1, rankProjectsListingsV1Limited
 		}
 	}
-	texts, viewerArgument := apiissues.TextsForViewer(r.Context(), everyRow, limited)
-	arguments := []any{project, statuses, parent, store.MicrosecondCeiling(updatedSince), labels, open, priorities, unsetPriority,
-		store.MicrosecondCeiling(closedSince), store.MicrosecondCeiling(closedBefore), advances, noAdvances, anyAdvances, moved, own,
-		labelsFrom, labelsTo}
-	arguments = append(arguments, viewerArgument...)
-	if pinned {
-		arguments = append(arguments, login)
+	asked := func(ctx context.Context) (listingTexts, []any) {
+		advances, noAdvances, anyAdvances := advances, noAdvances, anyAdvances
+		if _, limitedMember := core.RestrictedPersonViewer(ctx); limitedMember {
+			advances, noAdvances, anyAdvances = AdvancesFilterWithoutPriorities(advances, noAdvances, anyAdvances, own), false, false
+		}
+		texts, viewerArgument := apiissues.TextsForViewer(ctx, everyRow, limited)
+		arguments := []any{project, statuses, parent, store.MicrosecondCeiling(updatedSince), labels, open, priorities, unsetPriority,
+			store.MicrosecondCeiling(closedSince), store.MicrosecondCeiling(closedBefore), advances, noAdvances, anyAdvances, moved, own,
+			labelsFrom, labelsTo}
+		arguments = append(arguments, viewerArgument...)
+		if pinned {
+			arguments = append(arguments, login)
+		}
+		return texts, arguments
 	}
 	deadline := time.Now().Add(apiissues.Of(s.Server).IssueStreamBound())
 	if streamed {
@@ -144,8 +151,10 @@ func (s *Server) listIssues(w http.ResponseWriter, r *http.Request) {
 	}
 	if priority, onePriority := priorityPageRequest(query, advances, noAdvances, anyAdvances); onePriority && s.servesPriorityPage(r.Context()) {
 		if page == nil {
-			listing, viewerArgument := apiissues.TextsForViewer(r.Context(), priorityListings, priorityListingsLimited)
-			s.streamIssues(w, r, deadline, listing.keys, append([]any{priority, open}, viewerArgument...), false, nil, priorityStreamFirstBlocks)
+			s.streamIssues(w, r, deadline, func(ctx context.Context) (string, []any) {
+				texts, arguments, viewerArgument := priorityListingFor(ctx, priority, open)
+				return texts.keys, append(arguments, viewerArgument...)
+			}, false, nil, priorityStreamFirstBlocks)
 			return
 		}
 		s.listPriorityPage(w, r, priority, open, page)
@@ -159,7 +168,10 @@ func (s *Server) listIssues(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidQuery, refusal)
 		return
 	}
-	read := texts.now.pick(pinned)
+	listing := func(ctx context.Context) (ListingText, []any) {
+		texts, arguments := asked(ctx)
+		return texts.now.pick(pinned), arguments
+	}
 	var roster *core.RouteRoster
 	if routeStatus != "" {
 		bounded := r
@@ -168,30 +180,45 @@ func (s *Server) listIssues(w http.ResponseWriter, r *http.Request) {
 			defer cancel()
 			bounded = r.WithContext(ctx)
 		}
+		read, arguments := listing(r.Context())
 		judged, argument, ok := s.routeStatusRoster(w, bounded, routeStatus, read, arguments)
 		if !ok {
 			return
 		}
-		read, roster, arguments = texts.routed.pick(pinned), &judged, append(arguments, argument)
+		roster, listing = &judged, func(ctx context.Context) (ListingText, []any) {
+			texts, arguments := asked(ctx)
+			return texts.routed.pick(pinned), append(arguments, argument)
+		}
 	}
 	if streamed {
-		s.streamIssues(w, r, deadline, read.keys, arguments, moved, roster, 1)
+		s.streamIssues(w, r, deadline, func(ctx context.Context) (string, []any) {
+			read, arguments := listing(ctx)
+			return read.keys, arguments
+		}, moved, roster, 1)
 		return
 	}
+	ctx := r.Context()
 	var issues []displaymodel.IssueSummary
 	total := 0
 	switch {
 	case !atCut:
-		issues, total, err = s.ReadIssuePage(r.Context(), read, arguments, page, moved)
+		ctx, issues, total, err = s.ReadIssuePage(ctx, listing, page, moved)
 	case page != nil:
-		issues, total, err = s.ScanIssuePage(r.Context(), texts.pagedAtCut, append(arguments, cut.Time(), page.limit, page.offset))
+		ctx, issues, total, err = s.ScanIssuePage(ctx, func(ctx context.Context) (string, []any) {
+			texts, arguments := asked(ctx)
+			return texts.pagedAtCut, append(arguments, cut.Time(), page.limit, page.offset)
+		})
 	default:
-		issues, err = s.ScanIssueSummaries(r.Context(), texts.atCut, append(arguments, cut.Time()))
+		ctx, issues, err = s.ScanIssueSummaries(ctx, func(ctx context.Context) (string, []any) {
+			texts, arguments := asked(ctx)
+			return texts.atCut, append(arguments, cut.Time())
+		})
 	}
 	if err != nil {
 		s.WriteHandlerError(w, r, err)
 		return
 	}
+	r = r.WithContext(ctx)
 	if !s.FinishIssueListing(w, r, issues, page != nil, roster) {
 		return
 	}

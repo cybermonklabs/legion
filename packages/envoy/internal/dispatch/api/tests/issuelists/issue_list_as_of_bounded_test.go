@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 
 	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	askrows "github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/issuelist"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/labelfold"
@@ -32,6 +33,12 @@ const mainListingProgressGrouped = `left join (
 		where c.parent_key in (select key from subjects)
 		group by c.parent_key
 	) progress on progress.parent_key = i.key`
+
+var mainListingOpenAsks = `left join lateral (
+		select count(*) as total
+		from ` + askrows.Unchecked(askrows.IssueKey, askrows.RowOpen) + ` a
+		where a.issue_key = i.key and a.row_open
+	) open_asks on true`
 
 // mainListingAtCut is main's text of a listing at a cut from before the lists read an untouched
 // issue from its row: it builds every issue from its events before it filters one.
@@ -73,7 +80,7 @@ func mainListingAtCut(projectFilter, order string, paged bool) string {
 	), ` + refs.IssueChainTerm(lists.ListingChainAtCutForTest, seed) + `, ` + lists.ListingReadsAdvancesTermsForTest(&reads) + `, ` + values + `
 	select ` + total + lists.IssueSummaryColumnsForTest(issuekit.IssueAdvancesColumnsForTest, lists.ListingReadsValuesForTest(&reads)) + `
 	from ` + from + `
-	` + lists.IssueSummaryJoinsForTest(lists.ListingReadsValuesForTest(&reads), progress, lists.IssueMovedJoinForTest) + `
+	` + lists.IssueSummaryJoinsForTest(lists.ListingReadsValuesForTest(&reads), mainListingOpenAsks, progress, lists.IssueMovedJoinForTest) + `
 	order by ` + order
 }
 
