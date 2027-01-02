@@ -496,7 +496,7 @@ func TestADocumentOfEmptyParagraphsAloneReadsBack(t *testing.T) {
 	}
 }
 
-func TestEmptyParagraphsWhoseTextDoesNotParseAreRefused(t *testing.T) {
+func TestAnItemEmptiedBeforeMoreEmptyParagraphsIsStored(t *testing.T) {
 	t.Parallel()
 	before, err := Parse("- Outer.\n\n  - Inner.\n\n    Two.\n\n    Three.\n\n  After.\n")
 	if err != nil {
@@ -510,7 +510,25 @@ func TestEmptyParagraphsWhoseTextDoesNotParseAreRefused(t *testing.T) {
 	inner(after).Children[0].Children = nil
 	after = SettleDerived(before, after, nil)
 	markdown, verdict := judgeEditedText(t, before, after)
-	if _, err := Parse(markdown); !errors.Is(err, ErrSchema) {
+	if want := "- Outer.\n\n  - \n  After.\n"; markdown != want {
+		t.Errorf("the item is stored as %q, want %q", markdown, want)
+	}
+	if verdict.Refusal != nil || len(verdict.Excused) > 0 {
+		t.Errorf("the text %q is refused with %v and excuses %v, want it taken", markdown, verdict.Refusal, verdict.Excused)
+	}
+}
+
+func TestATextThatNoLongerParsesIsRefusedWithoutABlock(t *testing.T) {
+	t.Parallel()
+	before, err := Parse("Intro.\n\nfoo <div>\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	EnsureBlockIDs(before)
+	after := cloneNode(before)
+	after.Children[1].Children = after.Children[1].Children[1:]
+	markdown, verdict := judgeEditedText(t, before, after)
+	if _, err := Parse(markdown); !errors.Is(err, ErrBlockHTML) {
 		t.Fatalf("the text %q parses (%v), so nothing here is tested", markdown, err)
 	}
 	if verdict.Refusal == nil || verdict.Block != "" {

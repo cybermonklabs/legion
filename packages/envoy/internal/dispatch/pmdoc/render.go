@@ -12,7 +12,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/blockwire"
 )
 
-const RendererVersion = 16
+const RendererVersion = 20
 
 type renderer struct {
 	renderCounts
@@ -36,6 +36,8 @@ type renderer struct {
 	scopes                             []scope
 	asteriskRule                       bool
 	otherListMarker                    bool
+	belowText                          bool
+	keepsUnwrittenLines                bool
 	footnoteLabels                     footnoteLabelSet
 	bareEmptyCode, wroteBlankEmptyCode bool
 	spanBudget                         int
@@ -62,8 +64,8 @@ func Render(doc *Node) (string, error) {
 	return r.b.String(), nil
 }
 
-func renderSpanless(doc *Node) (string, error) {
-	r, err := render(doc, 0)
+func renderSpanless(doc *Node, keepsUnwrittenLines bool) (string, error) {
+	r, err := renderDocument(doc, renderer{keepsUnwrittenLines: keepsUnwrittenLines}, true, false)
 	if err != nil {
 		return "", err
 	}
@@ -94,7 +96,7 @@ func (d ValidDocument) RenderWithBlockOffsets() (string, []BlockOffset, error) {
 }
 
 func renderWithBlockOffsets(doc *Node, validate bool) (string, []BlockOffset, error) {
-	r, err := renderDocument(doc, maxSpanCells, validate, false)
+	r, err := renderDocument(doc, renderer{spanBudget: maxSpanCells}, validate, false)
 	if err != nil {
 		return "", nil, err
 	}
@@ -102,10 +104,10 @@ func renderWithBlockOffsets(doc *Node, validate bool) (string, []BlockOffset, er
 }
 
 func render(doc *Node, spanCells int) (*renderer, error) {
-	return renderDocument(doc, spanCells, true, false)
+	return renderDocument(doc, renderer{spanBudget: spanCells}, true, false)
 }
 
-func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *renderer, err error) {
+func renderDocument(doc *Node, settings renderer, validate, recordLayout bool) (r *renderer, err error) {
 	defer recoverPanic(&r, &err, "rendering a document")
 	if doc == nil || doc.Type != "doc" {
 		if doc == nil {
@@ -122,30 +124,33 @@ func renderDocument(doc *Node, spanCells int, validate, recordLayout bool) (r *r
 	breakLineHTML := htmlOnBreakLines(doc, written)
 	doc = written
 	if holdsOnlyAnEmptyParagraph(doc) {
-		r = &renderer{spanBudget: spanCells, written: written}
+		r = &renderer{spanBudget: settings.spanBudget, written: written}
 		if recordLayout {
 			r.layout = onlyAnEmptyParagraphLayout()
 		}
 		return r, nil
 	}
-	labels, size := definedFootnoteLabels(doc), bufferSize(doc)
-	r = renderBlocks(doc, labels, size, breakLineHTML, false, spanCells, recordLayout)
+	size := bufferSize(doc)
+	settings.footnoteLabels, settings.breakLineHTML = definedFootnoteLabels(doc), breakLineHTML
+	r = renderBlocks(doc, settings, size, recordLayout)
 	blankEmptyCode := r.wroteBlankEmptyCode
 	if r.err == nil && r.wroteBlankEmptyCode && holdsBrowserOnlyShape(r.b.Bytes()) {
-		r = renderBlocks(doc, labels, size, breakLineHTML, true, spanCells, recordLayout)
+		settings.bareEmptyCode = true
+		r = renderBlocks(doc, settings, size, recordLayout)
 	}
 	if r.err != nil {
 		return nil, r.err
 	}
 	r.written = written
 	if recordLayout {
-		r.layout.finish(doc, spanCells, r, blankEmptyCode)
+		r.layout.finish(doc, settings.spanBudget, r, blankEmptyCode)
 	}
 	return r, nil
 }
 
-func renderBlocks(doc *Node, labels footnoteLabelSet, size int, breakLineHTML map[*Node]bool, bareEmptyCode bool, spanCells int, recordLayout bool) *renderer {
-	r := &renderer{footnoteLabels: labels, breakLineHTML: breakLineHTML, bareEmptyCode: bareEmptyCode, spanBudget: spanCells}
+func renderBlocks(doc *Node, settings renderer, size int, recordLayout bool) *renderer {
+	run := settings
+	r := &run
 	r.b.Grow(size)
 	if recordLayout {
 		r.layout = newLayout(len(doc.Children))
@@ -247,7 +252,7 @@ func (r *renderer) blocks(nodes []*Node, prefix string) {
 		}
 		r.otherListMarker = otherMarkers[i]
 		spans := r.spanBudget
-		r.block(n, prefix)
+		r.block(r.spacedAsItsLists(n), prefix)
 		if r.layout != nil {
 			r.layout.record(r, n, otherMarkers[i], spans)
 		}
@@ -442,7 +447,7 @@ func loosenessReadsSpread(list *Node) bool {
 }
 
 func holdsOnlyAnEmptyParagraph(n *Node) bool {
-	return len(n.Children) == 1 && n.Children[0].Type == "paragraph" && len(n.Children[0].Children) == 0
+	return len(n.Children) == 1 && isUnwritten(n.Children[0])
 }
 
 func typedFence(n *Node, column int) int {
@@ -590,6 +595,7 @@ func (r *renderer) itemBlocks(blocks []*Node, spread bool, prefix, indent string
 		}
 		r.asteriskRule = child.Type == "hr" && (afterParagraph && !spread || firstRule && index == 0)
 		r.otherListMarker = otherMarkers[index]
+		r.belowText = child.Type == "table" && afterParagraph && !spread
 		r.block(child, indent)
 	}
 }

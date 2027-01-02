@@ -197,10 +197,14 @@ func opensAfterParagraphAlone(block *Node) bool {
 		if block.Type == "ordered_list" && IntOr(attrsOf[OrderedListAttrs](block.Attrs.Core).Order, 1) != 1 {
 			return false
 		}
-		if item := block.Children[0]; opensWithUnwrittenParagraph(item) && isList(item.Children[1]) {
-			return opensAfterParagraphAlone(item.Children[1])
+		item := block.Children[0]
+		if !opensWithUnwrittenParagraph(item) {
+			return !isUnwritten(item.Children[0])
 		}
-		return !holdsOnlyAnEmptyParagraph(block.Children[0])
+		if onMarkerLine := item.Children[1]; !isList(onMarkerLine) {
+			return !isUnwritten(onMarkerLine)
+		}
+		return opensAfterParagraphAlone(item.Children[1])
 	}
 	return false
 }

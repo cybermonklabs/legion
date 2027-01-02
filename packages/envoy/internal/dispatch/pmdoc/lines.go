@@ -70,7 +70,7 @@ func (reader markdownReader) read(source []byte, unclosedFrontmatter bool, budge
 }
 
 func (reader markdownReader) readContext(unclosedFrontmatter bool, budget *WriteBudget, server int) (parser.Context, *parseCount) {
-	pc := parser.NewContext()
+	pc := contextOfPageNames{parser.NewContext()}
 	if unclosedFrontmatter {
 		pc.Set(unclosedFrontmatterKey, true)
 	}
@@ -386,6 +386,24 @@ func columnOf[unit byte | uint16](text []unit) int {
 		}
 	}
 	return column
+}
+
+type backslashBeforeBreak struct{}
+
+func (backslashBeforeBreak) Trigger() []byte { return []byte{'\\'} }
+
+func (backslashBeforeBreak) Parse(_ ast.Node, block gmtext.Reader, _ parser.Context) ast.Node {
+	line, segment := block.PeekLine()
+	length := 1
+	switch string(line) {
+	case "\\  \n":
+	case `\\\` + "\n":
+		length = 2
+	default:
+		return nil
+	}
+	block.Advance(length)
+	return ast.NewTextSegment(segment.WithStop(segment.Start + length))
 }
 
 type taskList struct{}

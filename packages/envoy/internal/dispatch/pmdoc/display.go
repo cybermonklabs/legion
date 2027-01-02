@@ -116,6 +116,7 @@ func displayDocument(markdown string, mode DisplayMode, visit displayVisitor) (d
 
 func displayRoot(body []byte, unclosedFrontmatter bool, budget *WriteBudget, definitions displayDefinitions) (ast.Node, parser.Context, error) {
 	context, count := displayReader.readContext(unclosedFrontmatter, budget, 0)
+	context.Set(documentNotesKey, definitions.notes)
 	if definitions.document != nil {
 		context = documentReferences{Context: context, document: definitions.document}
 	}

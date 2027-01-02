@@ -26,7 +26,7 @@ type escapeContext struct {
 	heading                       bool
 	paragraph                     bool
 	marked                        bool
-	afterMarker                   bool
+	afterMarker, afterNote        bool
 	opener, closer                byte
 	flankFirst, flankLast         bool
 	pairBackslash, tildeBackslash bool

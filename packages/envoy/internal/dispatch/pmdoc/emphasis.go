@@ -25,7 +25,7 @@ func inlineParsers(rules delimiterRules) []util.PrioritizedValue {
 			parsers[index].Value = inlineRawHTMLParser{prioritized.Value.(parser.InlineParser)}
 		}
 	}
-	return append(parsers, util.Prioritized(tildeParser{rules: rules}, 500))
+	return append(parsers, util.Prioritized(tildeParser{rules: rules}, 500), util.Prioritized(backslashBeforeBreak{}, 500))
 }
 
 type delimiterRules uint8
@@ -46,8 +46,8 @@ func (r delimiterRules) neutral(char rune) bool {
 }
 
 func (r delimiterRules) flanks(before, after rune) (canOpen, canClose bool) {
-	canOpen = !util.IsSpaceRune(after) && (!util.IsPunctRune(after) || r.neutral(before))
-	canClose = !util.IsSpaceRune(before) && (!util.IsPunctRune(before) || r.neutral(after))
+	canOpen = !jsWhitespace(after) && (!util.IsPunctRune(after) || r.neutral(before))
+	canClose = !jsWhitespace(before) && (!util.IsPunctRune(before) || r.neutral(after))
 	return canOpen, canClose
 }
 

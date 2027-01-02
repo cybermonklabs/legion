@@ -358,16 +358,17 @@ func (footnoteReferenceParser) Parse(parent ast.Node, block gmtext.Reader, pc pa
 		return nil
 	}
 	label := line[start+1 : start+1+closure]
-	definitions := footnoteDefinitionsOf(pc)
 	written := lineSeeker{Reader: block, lines: parent.Lines()}.Value(gmtext.NewSegment(segment.Start+start+1, segment.Start+start+1+closure))
-	definition, exact := definitions.byLabel[string(written)], true
-	if definition == nil {
-		definition, exact = definitions.byKey[FootnoteLabelKey(string(label))], false
+	definition, exact := footnoteDefinitionsOf(pc).find(string(written), string(label))
+	inOtherBlock := definition == nil
+	if inOtherBlock {
+		notes, _ := pc.Get(documentNotesKey).(footnoteDefinitions)
+		definition, exact = notes.find(string(written), string(label))
 	}
-	if definition == nil {
+	if definition == nil || opener == 1 && opensPicture(block, start+1+closure, pc) {
 		return nil
 	}
-	if definition.Index < 0 {
+	if definition.Index < 0 && !inOtherBlock {
 		list := definition.Parent().(*extensionast.FootnoteList)
 		list.Count++
 		definition.Index = list.Count
@@ -377,17 +378,69 @@ func (footnoteReferenceParser) Parse(parent ast.Node, block gmtext.Reader, pc pa
 	if !exact {
 		link.SetAttribute(referenceLabelAttr, string(label))
 	}
+	if inOtherBlock {
+		link.SetAttribute(otherBlockNoteAttr, string(definition.Ref))
+	}
 	if line[0] == '!' {
 		parent.AppendChild(parent, ast.NewTextSegment(gmtext.NewSegment(segment.Start, segment.Start+1)))
 	}
 	return link
 }
 
+type contextOfReferences struct {
+	parser.Context
+	references parser.Context
+}
+
+func (c contextOfReferences) Reference(label string) (parser.Reference, bool) {
+	return c.references.Reference(label)
+}
+
+func opensPicture(block gmtext.Reader, labelEnd int, pc parser.Context) bool {
+	line, _ := block.PeekLine()
+	if labelEnd+1 >= len(line) || line[labelEnd+1] != '(' && line[labelEnd+1] != '[' {
+		return false
+	}
+	number, position := block.Position()
+	defer block.SetPosition(number, position)
+	links, paragraph := parser.NewLinkParser(), ast.NewParagraph()
+	alone := contextOfReferences{Context: parser.NewContext(), references: pc}
+	paragraph.AppendChild(paragraph, links.Parse(paragraph, block, alone))
+	block.Advance(labelEnd - len("!["))
+	return links.Parse(paragraph, block, alone) != nil
+}
+
 type footnoteDefinitions struct {
 	byLabel, byKey map[string]*extensionast.Footnote
 }
 
-var footnoteKeysKey = parser.NewContextKey()
+var (
+	footnoteKeysKey    = parser.NewContextKey()
+	documentNotesKey   = parser.NewContextKey()
+	otherBlockNoteAttr = []byte("pmdoc-other-block-note")
+)
+
+func (d footnoteDefinitions) find(written, label string) (definition *extensionast.Footnote, exact bool) {
+	if definition = d.byLabel[written]; definition != nil {
+		return definition, true
+	}
+	return d.byKey[FootnoteLabelKey(label)], false
+}
+
+func (d footnoteDefinitions) among(labels map[string]bool) footnoteDefinitions {
+	kept := footnoteDefinitions{byLabel: map[string]*extensionast.Footnote{}, byKey: map[string]*extensionast.Footnote{}}
+	for label, definition := range d.byLabel {
+		if labels[label] {
+			kept.byLabel[label] = definition
+		}
+	}
+	for key, definition := range d.byKey {
+		if labels[string(definition.Ref)] {
+			kept.byKey[key] = definition
+		}
+	}
+	return kept
+}
 
 func footnoteDefinitionsOf(pc parser.Context) footnoteDefinitions {
 	if definitions, ok := pc.Get(footnoteKeysKey).(footnoteDefinitions); ok {

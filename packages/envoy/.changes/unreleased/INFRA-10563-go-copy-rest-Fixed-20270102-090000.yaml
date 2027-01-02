@@ -1,0 +1,13 @@
+kind: Fixed
+body: |-
+  A write reads more forms as the editor does. A line that continues a link definition stays in its
+  list item. A table whose header reads like a link definition is a table. A label followed by brackets
+  that name nothing is text, and so is a definition whose address leaves a parenthesis open. A picture
+  whose words look like a footnote is a picture. The names `ı` and `I` name one definition. A backslash
+  before a hard break stays a backslash.
+  A write stores a paragraph that opens with a footnote and a colon, and a table headed by hyphens right
+  below the words of a list item. Before, both were refused.
+  A list that a link definition under an empty nested item would split in two is refused.
+time: 2027-01-02T09:00:00Z
+custom:
+    Issue: INFRA-10563

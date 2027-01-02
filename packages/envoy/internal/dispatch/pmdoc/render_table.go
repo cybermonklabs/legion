@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 func (r *renderer) table(table *Node, prefix string) {
@@ -12,7 +14,14 @@ func (r *renderer) table(table *Node, prefix string) {
 		return
 	}
 	grid, _ := r.tableGrid(table)
+	from, belowText := r.b.Len(), r.belowText
+	r.belowText = false
 	r.tableRow(table.Children[0], grid[0], true, prefix)
+	if belowText && r.headerReadsAsRule(from, prefix) {
+		header := string(r.b.Bytes()[from:])
+		r.b.Truncate(from)
+		r.writeSyntax(`| \` + strings.TrimPrefix(header, "| "))
+	}
 	r.writeSyntax("\n" + prefix + "| ")
 	for i, cell := range grid[0] {
 		if i > 0 {
@@ -28,6 +37,17 @@ func (r *renderer) table(table *Node, prefix string) {
 		r.writeSyntax("\n" + prefix)
 		r.tableRow(row, grid[index+1], false, prefix)
 	}
+}
+
+func (r *renderer) headerReadsAsRule(from int, prefix string) bool {
+	written := r.b.Bytes()
+	cells, rule := text.TableRuleCells(written[from:])
+	lineFrom := markdownLineStart(written, from)
+	if !rule || lineFrom == 0 {
+		return false
+	}
+	above := written[markdownLineStart(written, lineFrom-1) : lineFrom-1]
+	return len(above) > len(prefix) && text.TableHeaderCells(above[len(prefix):]) == cells
 }
 
 func (r *renderer) tableRow(row *Node, cells []*Node, header bool, prefix string) {
