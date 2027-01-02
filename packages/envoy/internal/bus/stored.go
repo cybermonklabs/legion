@@ -1325,7 +1325,9 @@ func (c *Client) requestConfirmedOn(ctx context.Context, watch connWatch, msg *n
 	requestCtx, stopWatching := watch.bound(ctx)
 	defer stopWatching()
 	inbox := conn.NewInbox()
-	replies, subscribed, err := subscribedWithin(requestCtx, func() (*nats.Subscription, error) { return conn.SubscribeSync(inbox) })
+	replies, subscribed, err := subscribedWithin(requestCtx, func() (*nats.Subscription, error) {
+		return subscribeReplies(conn, inbox, make(chan *nats.Msg, nats.RequestChanLen))
+	})
 	if !subscribed {
 		return nil, c.endedBeforeSend(ctx, conn, msg.Subject)
 	}
@@ -1390,6 +1392,15 @@ func (c *Client) nextReply(ctx context.Context, replies *nats.Subscription, wait
 	c.replyWaitBeginsForTest()
 	reply, err = replies.NextMsgWithContext(try)
 	return reply, err != nil && errors.Is(err, try.Err()) && ctx.Err() == nil, err
+}
+
+func subscribeReplies(conn *nats.Conn, address string, arrived chan *nats.Msg) (*nats.Subscription, error) {
+	replies, err := conn.ChanSubscribe(address, arrived)
+	if err != nil {
+		return nil, err
+	}
+	replies.SetClosedHandler(func(string) { close(arrived) })
+	return replies, nil
 }
 
 func readyReply(replies *nats.Subscription) (*nats.Msg, error) {
