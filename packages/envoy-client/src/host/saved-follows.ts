@@ -39,6 +39,7 @@ export interface SavedFollows {
   readonly lastAskAt: ReadonlyMap<string, number>;
   readonly leftAt: ReadonlyMap<string, number | undefined>;
   readonly leftSinceListed: ReadonlySet<string>;
+  readonly unansweredAsk: ReadonlyMap<string, string>;
 }
 
 function setsOf(
@@ -131,13 +132,13 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
   const lastAskAt = new Map<string, number>();
   const leftAt = new Map<string, number | undefined>();
   const leftSinceListed = new Set<string>();
-  const newestAsk = new Map<string, string>();
+  const unansweredAsk = new Map<string, string>();
   const takenFrom = new Set<string>();
   const endedBy = (who: "session" | "Envoy", topic: string): void => {
     const forms = formsOf(topic);
     if (forms.some((form) => sets?.topics.has(form))) return;
     for (const form of forms) {
-      newestAsk.delete(form);
+      unansweredAsk.delete(form);
       if (who === "Envoy") leftSinceListed.delete(form);
       else {
         lastAskAt.delete(form);
@@ -185,11 +186,14 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
       }
     }
     if (news?.list !== undefined)
-      for (const [form, id] of newestAsk)
-        if (news.answered?.includes(id) === true) leftSinceListed.delete(form);
+      for (const [form, id] of unansweredAsk) {
+        if (news.answered?.includes(id) !== true) continue;
+        unansweredAsk.delete(form);
+        leftSinceListed.delete(form);
+      }
     for (const { id, topic, kind } of news?.changes ?? []) {
       if (kind === "unfollow") endedBy("session", topic);
-      else for (const form of formsOf(topic)) newestAsk.set(form, id);
+      else for (const form of formsOf(topic)) unansweredAsk.set(form, id);
     }
     if (record?.kind !== "relay-position") continue;
     const { consumer, sequence, follows, ended, drain } = record.payload;
@@ -222,6 +226,7 @@ export function savedFollows({ records }: Pick<RecordView, "records">): SavedFol
     lastAskAt,
     leftAt,
     leftSinceListed,
+    unansweredAsk,
   };
 }
 

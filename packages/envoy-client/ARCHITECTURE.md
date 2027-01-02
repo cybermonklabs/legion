@@ -525,7 +525,7 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   So neither Envoy's answer to that unfollow nor a list from before that answer ends the topic, also where the listener's answer to a registration has closed the open change before (`answeredByListener`).
   Nor does Envoy's word that such a topic was changed elsewhere (`changed_elsewhere`), since that change is the session's own unfollow, and the agent hears nothing of it.
   Any other reason of Envoy ends it.
-  A new list does not take it off, and the next registration asks Envoy for it, or the session would lose a topic that its agent was told it follows.
+  A new list does not take it off, or the session would lose a topic that its agent was told it follows, and Envoy is asked for it at once.
   The first list has none before it, so a saved topic that it lacks stays too, unless an open change or the same news ends it.
   A topic that Envoy takes off ends in both of its spellings, since the relay can have saved the other one.
 
@@ -538,6 +538,15 @@ It depends on `@legion/contracts` and `@legion/cipher-client`, and on no host pa
   The listener's answer to a registration closes that ask too (`answeredByListener`), but it says nothing of Envoy, and its line holds no list of Envoy.
   Until Envoy's answer, an end from elsewhere is passed over as well.
   The host cannot tell such an end from the session's own unfollow, so the topic stays, and no message is lost by that.
+
+- The line that saves a list of Envoy also holds a follow of each topic that the session follows and that list lacks (`asks` of `stepOfNews`), and the host hands it to Envoy right after the save.
+  That is one place for all hosts, and it waits for no heartbeat, in which a message of the topic could be missing.
+  List and follow are one line, so a registration reads both or neither, and repeats no ask, also for a follow of Claude Code or Codex that waited for the path to open (`register` in `packages/claude-envoy/src/native-channel.ts`).
+  The follow has the mark `wasFollowed`, since it only repeats what the saved list has: a person's end that comes while it is open ends the topic.
+  It names nothing in `asked`, so it is no new ask of the agent.
+  A topic with an ask that Envoy has not answered with a list (`unansweredAsk` of `savedFollows`) is left to the next registration, or each list until that answer would bring one more ask, where the listener has closed the first.
+  A topic that Envoy refuses, or that its answer to the ask still lacks, ends, so no ask follows from it.
+  Where another process follows a topic on the relay after the list was saved, nothing tells this process, so its next registration asks.
 
 - Where the newest open change of a topic is an unfollow, and the saved list has the topic, none of its open changes counts for the next list (`standing` in `stepOfNews`).
   The topic was followed on the relay since, and an older open follow would keep it against a person who takes it off.

@@ -1,6 +1,7 @@
 import {
   AGENT_TOPIC_PREFIX,
   normalizeSubscriptionTopic,
+  ROLE_TOPIC_PREFIX,
   topicForms,
   uncapturedTopicWarning,
 } from "@legion/contracts";
@@ -317,7 +318,7 @@ export function stepOfNews(
   view: RecordView,
   heard: SessionNews,
   writer: NewsWriter
-): NativeStep | undefined {
+): { readonly step: NativeStep | undefined; readonly asks: readonly TopicChange[] } {
   const { native } = view;
   const savedBefore = savedFollows(view);
   const saved = savedBefore.state;
@@ -377,12 +378,31 @@ export function stepOfNews(
   const changes = unanswered
     .filter(({ topic, wasFollowed }) => wasFollowed === true && told.has(topic))
     .map(({ wasFollowed: _, ...change }) => change);
+  const asks =
+    list === undefined
+      ? []
+      : notAtEnvoy(view, list)
+          .filter(
+            (topic) =>
+              next?.has(topic) === true &&
+              !waiting.has(topic) &&
+              !savedBefore.unansweredAsk.has(topic) &&
+              !topic.startsWith(ROLE_TOPIC_PREFIX)
+          )
+          .map(
+            (topic): TopicChange => ({
+              id: writer.newId(),
+              topic,
+              kind: "follow",
+              wasFollowed: true,
+            })
+          );
   const isGone = (topic: string): boolean => news.followsGone === true || closed.has(topic);
   const given = list && recordOf(list);
   const listToSave = listWithout(given ?? native.list, isGone) ?? given;
   const payload: NativeSessionPayload = {
     ...(made.length === 0 ? {} : { libraryChanges: made }),
-    ...(changes.length === 0 ? {} : { changes }),
+    ...(changes.length + asks.length === 0 ? {} : { changes: [...changes, ...asks] }),
     ...(answered.size === 0 ? {} : { answered: [...answered] }),
     ...(listToSave === undefined ? {} : { list: listToSave }),
     ...(news.pathChangeSaved === undefined ? {} : { pathChangeSaved: news.pathChangeSaved }),
@@ -396,9 +416,8 @@ export function stepOfNews(
   };
   const follows =
     next === undefined ? undefined : followStep(view.binding.sessionId, savedBefore, next);
-  return follows === undefined && Object.keys(payload).length === 0
-    ? undefined
-    : step(payload, follows);
+  const isNothing = follows === undefined && Object.keys(payload).length === 0;
+  return { step: isNothing ? undefined : step(payload, follows), asks };
 }
 
 export function stepOfWishes(

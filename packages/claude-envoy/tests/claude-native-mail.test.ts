@@ -1406,19 +1406,22 @@ describe("what a session was asked for while it signed in", () => {
   })
 })
 
-test("the first list of Envoy leaves a topic that another process follows on the relay, and Envoy is asked for it", async () => {
+test("the first list of Envoy leaves a topic that another process follows on the relay, and Envoy is asked for it at once, and not again by the next registration", async () => {
   const first = await startNative({ machine: await unlistedMachine() })
   const relay = new StandInEnvoy("legacy")
   const second = await startSession({ envoy: relay, machine: first.machine })
   await relayOpens(relay)
   await tool(second, "envoy_subscribe", { topics: [TEAM_TOPIC] })
   await first.envoy.library.save(firstList(OTHER_TEAM_TOPIC))
+  const atOnce = asksOf(first)
   await tool(second, "envoy_subscribe", { topics: [ISSUE_MESSAGE_TOPIC] })
   const isListed = await isListedBy(second, TEAM_TOPIC)
   await tool(first, "envoy_subscribe", { topics: [OTHER_TEAM_TOPIC] })
-  expect({ isListed, asked: asksOf(first) }).toEqual({
+  const asked = asksOf(first).filter((ask) => ask.includes(TEAM_TOPIC))
+  expect({ isListed, atOnce, asked }).toEqual({
     isListed: true,
-    asked: expect.arrayContaining([`follow ${TEAM_TOPIC}`]),
+    atOnce: [`follow ${TEAM_TOPIC}`],
+    asked: [`follow ${TEAM_TOPIC}`],
   })
 })
 
