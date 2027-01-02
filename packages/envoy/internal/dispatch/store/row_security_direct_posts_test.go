@@ -272,7 +272,7 @@ func belowDirectPost(id string) []belowPost {
 		{"search_text_versions", `insert into search_text_versions (kind, id, project_key, event_id, event_seq, started_at, body, body_from, search)
 			values ('comment', $1, '', 1, 1, now(), 'words', 'row', ''::tsvector)`, "kind = 'comment' and id = $1::text"},
 	}
-	for kind, id := range map[string]string{"comment.created": "id", "comment.answered": "id", "comment.edited": "id", "comment.deleted": "id", "comment.delivery": "comment_id", "comment.accepted": "comment_id", "comment.withdrawn": "comment_id"} {
+	for kind, id := range map[string]string{"comment.created": "id", "comment.answered": "id", "comment.edited": "id", "comment.deleted": "id", "comment.delivery": "comment_id", "comment.accepted": "comment_id", "comment.withdrawn": "comment_id", "comment.written": "comment_id"} {
 		rows = append(rows, belowPost{"events", `insert into events (type, actor, payload, notify, seq)
 			values ('` + kind + `', '{"kind":"user","id":"carol"}', jsonb_build_object('` + id + `', $1::text, 'attempt', 9, 'target', 'session:none'), false, 1)`,
 			"type = '" + kind + "' and payload ->> '" + id + "' = $1::text"})

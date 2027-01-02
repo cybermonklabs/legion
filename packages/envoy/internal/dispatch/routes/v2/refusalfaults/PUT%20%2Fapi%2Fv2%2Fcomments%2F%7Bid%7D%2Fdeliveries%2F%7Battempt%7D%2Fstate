@@ -1,1 +1,2 @@
 ACCEPT_FORBIDDEN accept from a caller that may not take the attempt
+ACCEPT_FORBIDDEN receipt from a session other than the one that took the attempt

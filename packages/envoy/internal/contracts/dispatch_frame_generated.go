@@ -935,6 +935,32 @@ const dispatchFrameSchemaJSON = `{
                   }
                 ]
               },
+              "write_receipt": {
+                "anyOf": [
+                  {
+                    "type": "string",
+                    "enum": [
+                      "pending",
+                      "unconfirmed",
+                      "written",
+                      "not_written"
+                    ]
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "write_receipt_at": {
+                "anyOf": [
+                  {
+                    "type": "string"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
               "first_tried_at": {
                 "type": "string"
               },

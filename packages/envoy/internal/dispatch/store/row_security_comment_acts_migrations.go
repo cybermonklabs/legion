@@ -28,6 +28,29 @@ func beforeCommentActs(classes RowSecurityList) RowSecurityList {
 	return earlier
 }
 
+func beforeCommentWritten(classes RowSecurityList) RowSecurityList {
+	earlier := cloneRowSecurityClasses(classes)
+	acts := withoutCommentWritten(commentActTypes)
+	events := earlier["events"]
+	events.Targets = slices.Clone(events.Targets)
+	for index, target := range events.Targets {
+		if target.Table == "comment_deliveries" {
+			events.Targets[index].On = commentDeliveryOf("t.type in (" + QuoteLiterals(slices.Concat([]string{"comment.delivery"}, acts)) + ")").On
+		}
+	}
+	events.EveryProjectWhen = eventsOfEveryProject(withoutCommentWritten(judgedEventTypes), slices.Concat(ownerlessEventTypes, directPostEventTypes, acts))
+	earlier["events"] = events
+	return earlier
+}
+
+func withoutCommentWritten(types []string) []string {
+	return slices.DeleteFunc(slices.Clone(types), func(kind string) bool { return kind == commentWrittenType })
+}
+
+func contentBeforeCommentWritten() RowSecurityList {
+	return contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeCommentWritten(RowSecurityClasses))))
+}
+
 func contentBeforeCommentActs() RowSecurityList {
 	return contentOnlyRegistry(withDeclaredSurfaces(beforeJoinedStage(beforeCommentActs(RowSecurityClasses))))
 }
@@ -46,7 +69,7 @@ const commentActTablesHead = `-- 20270102002800_comment_act_tables.up.sql: what 
 // RowSecurityCommentActTablesSQL renders the columns and the stamps of commentActTables, the stamp of events with
 // commentActTypes in it, and the policies of commentActTables and commentCopyTables.
 func RowSecurityCommentActTablesSQL() (string, error) {
-	classes := contentNewestRegistry()
+	classes := contentBeforeCommentWritten()
 	changed, err := changedStatements(contentBeforeCommentActs(), classes)
 	if err != nil {
 		return "", err
@@ -72,4 +95,29 @@ func RowSecurityCommentActTablesSQL() (string, error) {
 	}
 	return commentActTablesHead + "set local lock_timeout = '500ms';\n" + lockAtOnce("access exclusive", tables) +
 		columns.String() + readerColumnGrantsSQL(grants.String()) + changed + policies.String(), nil
+}
+
+const commentWrittenEventsMigration = "20270102063943_comment_written_event_keys"
+
+const commentWrittenEventsHead = "-- " + commentWrittenEventsMigration + ".up.sql: a session's write receipt of a comment is for who reads the comment.\n" +
+	"-- The event comment.written takes the keys of its comment and of that delivery, as comment.accepted does.\n" +
+	"-- This replaces the stamp function and takes no locks on tables.\n"
+
+// RowSecurityCommentWrittenSQL renders the stamp of events with comment.written among commentActTypes.
+func RowSecurityCommentWrittenSQL() (string, error) {
+	changed, err := changedStatements(contentBeforeCommentWritten(), contentNewestRegistry())
+	if err != nil {
+		return "", err
+	}
+	return commentWrittenEventsHead + changed, nil
+}
+
+// RowSecurityCommentWrittenDownSQL restores the stamp of events as 20270102002800_comment_act_tables made it.
+func RowSecurityCommentWrittenDownSQL() (string, error) {
+	changed, err := changedStatements(contentNewestRegistry(), contentBeforeCommentWritten())
+	if err != nil {
+		return "", err
+	}
+	return "-- Restores events_row_security_stamp as 20270102002800_comment_act_tables.up.sql made it.\n" +
+		"-- Run it only once no process serves a build that writes comment.written.\n" + changed, nil
 }
