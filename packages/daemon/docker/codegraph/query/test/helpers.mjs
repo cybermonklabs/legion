@@ -32,6 +32,21 @@ export function tmpdir(prefix = "cgq-test.") {
   return fs.realpathSync(dir);
 }
 
+// The acceptance's reference runs (HostedLead's oracle, 2027-01-02): the Legion worker image's environment as CodeGraph
+// and git read it, with no system or global git configuration and a new empty HOME per command.
+export function oracleEnv(home) {
+  return {
+    PATH: process.env.PATH,
+    HOME: home,
+    LANG: "C.UTF-8",
+    LC_ALL: "C.UTF-8",
+    CODEGRAPH_NO_WAL_DEFER: "1",
+    DO_NOT_TRACK: "1",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+  };
+}
+
 export const GIT_ENV = {
   PATH: process.env.PATH,
   HOME: "/nonexistent",
@@ -195,4 +210,84 @@ export async function fakeGitHub(root, tokens) {
     requests,
     close: () => new Promise((resolve) => server.close(resolve)),
   };
+}
+
+function readBody(req) {
+  return new Promise((resolve) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => resolve(Buffer.concat(chunks)));
+  });
+}
+
+async function listen(server) {
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  return `http://127.0.0.1:${server.address().port}`;
+}
+
+// The Kubernetes API's Job endpoints for one namespace. Only a Bearer token in tokens is accepted (403 otherwise).
+// onCreate(job) runs for each Job created; setStatus(name, status) changes what GET returns.
+export async function fakeKube({ namespace = "engineering", tokens = ["kube-token"], onCreate = () => {} } = {}) {
+  const jobs = new Map();
+  const requests = [];
+  const prefix = `/apis/batch/v1/namespaces/${namespace}/jobs`;
+  const server = http.createServer(async (req, res) => {
+    const url = new URL(req.url, "http://x");
+    const auth = req.headers.authorization || "";
+    const body = await readBody(req);
+    requests.push({ method: req.method, path: url.pathname, auth });
+    const send = (status, value) => {
+      res.writeHead(status, { "Content-Type": "application/json" });
+      res.end(JSON.stringify(value));
+    };
+    if (!tokens.some((t) => auth === `Bearer ${t}`)) return send(403, { kind: "Status", code: 403, reason: "Forbidden" });
+    if (req.method === "POST" && url.pathname === prefix) {
+      const job = JSON.parse(body.toString("utf8"));
+      if (jobs.has(job.metadata.name)) return send(409, { kind: "Status", code: 409, reason: "AlreadyExists" });
+      job.status = {};
+      jobs.set(job.metadata.name, job);
+      send(201, job);
+      onCreate(job);
+      return;
+    }
+    if (req.method === "GET" && url.pathname === prefix) return send(200, { items: [...jobs.values()] });
+    if (url.pathname.startsWith(`${prefix}/`)) {
+      const name = url.pathname.slice(prefix.length + 1);
+      const job = jobs.get(name);
+      if (!job) return send(404, { kind: "Status", code: 404, reason: "NotFound" });
+      if (req.method === "GET") return send(200, job);
+      if (req.method === "DELETE") {
+        jobs.delete(name);
+        return send(200, { kind: "Status", status: "Success" });
+      }
+    }
+    send(405, { kind: "Status", code: 405 });
+  });
+  const base = await listen(server);
+  return {
+    base,
+    jobs,
+    requests,
+    setStatus: (name, status) => {
+      const job = jobs.get(name);
+      if (job) job.status = status;
+    },
+    close: () => new Promise((resolve) => server.close(resolve)),
+  };
+}
+
+// The GCE metadata server's token endpoint of the default service account.
+export async function fakeMetadata(token = "metadata-token") {
+  let calls = 0;
+  const server = http.createServer((req, res) => {
+    if (req.headers["metadata-flavor"] !== "Google" || req.url !== "/computeMetadata/v1/instance/service-accounts/default/token") {
+      res.writeHead(403);
+      return res.end();
+    }
+    calls++;
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(JSON.stringify({ access_token: token, expires_in: 3599, token_type: "Bearer" }));
+  });
+  const base = await listen(server);
+  return { host: base.slice("http://".length), calls: () => calls, close: () => new Promise((resolve) => server.close(resolve)) };
 }

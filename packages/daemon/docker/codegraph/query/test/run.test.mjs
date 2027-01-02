@@ -8,7 +8,7 @@ import { before, test } from "node:test";
 import { DatabaseSync } from "node:sqlite";
 import { runCodegraph } from "../run.mjs";
 import { seal } from "../seal.mjs";
-import { GIT_ENV, SOURCES, STOCK_CLI, git, tmpdir, write } from "./helpers.mjs";
+import { GIT_ENV, SOURCES, STOCK_CLI, git, oracleEnv, tmpdir, write } from "./helpers.mjs";
 
 const ARGVS = [
   ["query", "alpha"],
@@ -25,9 +25,7 @@ const ARGVS = [
 
 let tree;
 
-function cleanEnv(home) {
-  return { PATH: process.env.PATH, HOME: home, DO_NOT_TRACK: "1", LANG: process.env.LANG ?? "C.UTF-8" };
-}
+const cleanEnv = oracleEnv;
 
 before(() => {
   tree = path.join(tmpdir("cgq-run."), "legion");
@@ -83,6 +81,23 @@ test("the CLI runs with an empty private HOME, cwd at the tree, and --path appen
   assert.equal(lines[4], `cwd=${tree}`);
   assert.ok(lines[5].startsWith(`home=${tmpRoot}/`));
   assert.equal(lines[6].trim(), "0");
+});
+
+test("the CLI's environment is the reference runs' and nothing of the service's own", async () => {
+  const dir = tmpdir("cgq-fake.");
+  const fake = path.join(dir, "codegraph");
+  fs.writeFileSync(fake, "#!/bin/sh\nenv\n", { mode: 0o755 });
+  const got = await runCodegraph({ cli: fake, argv: ["files"], tree, tmpRoot: tmpdir("cgq-tmp."), env: { ...process.env, SERVICE_SECRET: "x", CODEGRAPH_EXPLORE_DEDUP: "1" } });
+  const env = Object.fromEntries(
+    got.stdout
+      .toString()
+      .trim()
+      .split("\n")
+      .map((l) => [l.slice(0, l.indexOf("=")), l.slice(l.indexOf("=") + 1)])
+      .filter(([k]) => !["PWD", "SHLVL", "_", "OLDPWD"].includes(k)),
+  );
+  const want = { ...oracleEnv(env.HOME), TMPDIR: env.HOME };
+  assert.deepEqual(env, want);
 });
 
 test("a CLI that runs past the time limit is killed with its children", async () => {

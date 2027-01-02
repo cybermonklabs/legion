@@ -9,12 +9,21 @@ export const QUERY_TIMEOUT_MS = 60_000;
 export const STDOUT_CAP = 8 << 20;
 const STDERR_CAP = 1 << 20;
 
-// The environment of a read command: the image's locale and the settings that keep CodeGraph quiet and offline, nothing
-// else of the service's own environment.
-export function queryEnv(home, env = process.env) {
-  const out = { PATH: env.PATH || "/usr/bin:/bin", HOME: home, TMPDIR: home, DO_NOT_TRACK: "1", CODEGRAPH_TELEMETRY: "0", NO_COLOR: "1" };
-  for (const name of ["LANG", "LC_ALL", "LC_CTYPE", "TZ", "CODEGRAPH_NO_WAL_DEFER"]) if (env[name] !== undefined) out[name] = env[name];
-  return out;
+// The environment of every CodeGraph process of the service (read commands and the build Job's init): the variables the
+// Legion worker image sets that CodeGraph or git read, set here explicitly, plus no system or global git configuration,
+// exactly as the acceptance's reference runs have it. Nothing else of the service's own environment passes.
+export function codegraphEnv(home, env = process.env) {
+  return {
+    PATH: env.PATH || "/usr/bin:/bin",
+    HOME: home,
+    TMPDIR: home,
+    LANG: "C.UTF-8",
+    LC_ALL: "C.UTF-8",
+    CODEGRAPH_NO_WAL_DEFER: "1",
+    DO_NOT_TRACK: "1",
+    GIT_CONFIG_NOSYSTEM: "1",
+    GIT_CONFIG_GLOBAL: "/dev/null",
+  };
 }
 
 // { exitCode, stdout (Buffer, or null over the cap), stderr, timedOut, overCap, ms }.
@@ -24,7 +33,7 @@ export function runCodegraph({ cli, argv, tree, tmpRoot, timeoutMs = QUERY_TIMEO
   return new Promise((resolve) => {
     const child = spawn(cli, [...argv, "--path", tree], {
       cwd: tree,
-      env: queryEnv(home, env),
+      env: codegraphEnv(home, env),
       stdio: ["ignore", "pipe", "pipe"],
       detached: true,
     });
