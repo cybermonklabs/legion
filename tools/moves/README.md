@@ -77,7 +77,7 @@ A carry or a move that reads TypeScript or JavaScript files needs Bun on `PATH`.
 
 - `moves` is accepted by `module_merge` alone.
   It names folders that move with the merge, each old path with its new one: `{"packages/envoy/internal/testwait": "internal/testwait"}`.
-  After the merge the carry moves them as a `file_rename` moves its sources, so each import and each path in `non_go_targets` follows, on `main` and on each branch that it carries.
+  The carry moves them as a `file_rename` moves its sources, before `go mod tidy`, so each import and each path in `non_go_targets` follows, on `main` and on each branch that it carries.
   `writes` names both paths of each folder.
 
 ### Patches after a kind transform

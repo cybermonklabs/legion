@@ -25,14 +25,6 @@ var (
 )
 
 var (
-	// DeploymentMemberScoped is a body member that belongs to the deployment rather than to a
-	// project, written by a credential scoped to one project through a row whose own class is a
-	// project's write: PATCH /api/v2/projects/{key}'s default_repository. A row whose whole write
-	// belongs to the deployment is refused the same code in front of its handler, from its class.
-	DeploymentMemberScoped = Condition{"deployment member written under a project scope"}
-)
-
-var (
 	// CallerReadsNoProjectRepositories is a read of a project's repositories by an authenticated
 	// caller that is no listed reader: GET /api/v2/access/projects/{key}/repositories. The
 	// route's caller rule (callerProjectRepositoryReader) decides it in front of every layer that

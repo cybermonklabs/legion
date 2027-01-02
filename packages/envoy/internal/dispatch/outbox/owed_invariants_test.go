@@ -202,7 +202,7 @@ func TestTheOwedCursorsAvoidPublishedHistoryScans(t *testing.T) {
 		}
 	}
 	for _, counting := range []bool{false, true} {
-		trace := &statementTracer{}
+		trace := &storetest.StatementArgsRecorder{}
 		database := tracedStore(t, base, trace)
 		if err := readOwed(t.Context(), Deps{Store: database}, ampleBudget, func(ctx context.Context, reader *owedReader) error {
 			reader.counting = counting
@@ -212,7 +212,7 @@ func TestTheOwedCursorsAvoidPublishedHistoryScans(t *testing.T) {
 			if _, err := reader.tx.Exec(ctx, "close "+owedCursor); err != nil {
 				return err
 			}
-			cursors := trace.matching("declare " + owedCursor)
+			cursors := trace.Matching("declare " + owedCursor)
 			if len(cursors) != 1 {
 				t.Fatalf("counting=%v declared %d cursors, want one", counting, len(cursors))
 			}
@@ -224,12 +224,12 @@ func TestTheOwedCursorsAvoidPublishedHistoryScans(t *testing.T) {
 	}
 }
 
-func requireOwedCursorPlan(t *testing.T, tx pgx.Tx, statement tracedStatement, queued int) {
+func requireOwedCursorPlan(t *testing.T, tx pgx.Tx, statement storetest.RecordedStatement, queued int) {
 	t.Helper()
 	var raw []byte
-	if err := tx.QueryRow(t.Context(), "explain (analyze, buffers, format json) "+statement.sql, statement.args...).Scan(&raw); err != nil {
+	if err := tx.QueryRow(t.Context(), "explain (analyze, buffers, format json) "+statement.SQL, statement.Args...).Scan(&raw); err != nil {
 		t.Fatal(err)
 	}
-	requireOwedLookups(t, explaintest.OnePlan(t, raw), "the cursor "+statement.sql, queued)
-	t.Logf("plan of %s:\n%s", statement.sql, raw)
+	requireOwedLookups(t, explaintest.OnePlan(t, raw), "the cursor "+statement.SQL, queued)
+	t.Logf("plan of %s:\n%s", statement.SQL, raw)
 }

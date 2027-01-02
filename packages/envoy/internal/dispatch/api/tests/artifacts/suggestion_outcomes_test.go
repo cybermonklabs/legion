@@ -240,7 +240,7 @@ func TestWritesMomentsApartAreJudgedTogetherAsActedOn(t *testing.T) {
 	seedOutcomeSuggestion(t, sweep.database, sweep.source, sweep.target, model.Actor{Kind: "user", ID: "alice"})
 
 	postOutcomeMessage(t, sweep.handler, sweep.source, "alice", "Looking into this here first.")
-	comment := newestEventID(t, sweep.database, sweep.source, "message.created")
+	comment := newestEventID(t, sweep.database, sweep.source, "comment.created")
 	testserver.SafeHorizon(t, sweep.server)
 	sweep.wakeForCommit()
 	wait := sweep.runWokenPass(t, "the pass the source comment woke")
