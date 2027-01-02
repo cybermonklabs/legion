@@ -123,7 +123,12 @@ func (p pathSession) awaitAdmitted(t *testing.T, token string) {
 
 func (p pathSession) tokenRequest(ctx context.Context, t *testing.T, broker *brokerProcess) *http.Request {
 	t.Helper()
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+broker.Addr+"/v1/oauth/token", strings.NewReader(p.form(t).Encode()))
+	return tokenRequestOf(ctx, t, broker, p.form(t))
+}
+
+func tokenRequestOf(ctx context.Context, t *testing.T, broker *brokerProcess, form url.Values) *http.Request {
+	t.Helper()
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "http://"+broker.Addr+"/v1/oauth/token", strings.NewReader(form.Encode()))
 	if err != nil {
 		t.Fatal(err)
 	}

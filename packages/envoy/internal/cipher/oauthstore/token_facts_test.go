@@ -182,25 +182,123 @@ func TestADeletionThatCannotKeepATokensFactsFails(t *testing.T) {
 	}
 }
 
-func TestAChangeOfAStoredRequestKeepsTheFactsItReplaces(t *testing.T) {
+// holdFactsLock takes the lock under which a token's facts are written, as a sweep of many tokens holds it, until the
+// test ends.
+func holdFactsLock(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	holder, err := pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = holder.Rollback(context.Background()) })
+	if _, err := holder.Exec(t.Context(), `select pg_advisory_xact_lock(hashtextextended('oauth token facts', 0))`); err != nil {
+		t.Fatalf("hold the lock of the facts: %v", err)
+	}
+}
+
+func TestAPathIsWrittenWhileTheFactsAreLocked(t *testing.T) {
 	t.Parallel()
 	s, pool := newStore(t)
-	ctx := pinIssuer(t, s, t.Context())
+	ctx := pinIssuer(t, s, testwait.Context(t))
+	requests := map[string]*oauth2.Request{}
 	for _, table := range []string{accessTokens, narrowedTokens} {
-		session := "changed-in-" + table
-		issueToken(t, ctx, s, pool, table, session, factsIssued, deletionClaims(session, ""))
-		if _, err := pool.Exec(t.Context(), `update `+table+` set active = false where signature = $1`, session); err != nil {
-			t.Fatal(err)
+		scope := oauthwire.Scope
+		if table == narrowedTokens {
+			scope = oauthwire.ScopeRead
 		}
-		if facts := factsOf(t, pool, session); len(facts) != 0 {
-			t.Errorf("ending the token in %s wrote the facts %q, want none while its row holds them", table, facts)
+		requests[table] = claimsRequest(t, s, table, scope, oauthwire.Claims{Person: "ada@example.com", Projects: []string{"ACME"}})
+		if err := s.CreateAccessTokenSession(ctx, table, requests[table]); err != nil {
+			t.Fatalf("issue the token in %s: %v", table, err)
 		}
-		if _, err := pool.Exec(t.Context(), `update `+table+` set request = jsonb_set(request, '{session,extra,projects}', '"GAMMA"') where signature = $1`, session); err != nil {
-			t.Fatal(err)
-		}
-		if facts := factsOf(t, pool, session); !slices.Equal(facts, []string{deletionFacts}) {
-			t.Errorf("a change of the projects in %s kept %q, want %q", table, facts, deletionFacts)
-		}
+	}
+	holdFactsLock(t, pool)
+	for _, table := range []string{accessTokens, narrowedTokens} {
+		t.Run(table, func(t *testing.T) {
+			session := requests[table].Session.(*oauthstore.ExchangeSession)
+			claims, err := session.Claims()
+			if err != nil {
+				t.Fatal(err)
+			}
+			claims.Path, claims.PathProblem, claims.Programs = "native", "try_again", []string{"legacy", "native"}
+			session.SetClaims(claims)
+			written := make(chan error, 1)
+			go func() { written <- s.SetAccessTokenClaims(ctx, table, requests[table]) }()
+			if err := testwait.Receive(t, "the write of the path", written); err != nil {
+				t.Fatalf("write the path: %v", err)
+			}
+			if _, stored := tokenRow(t, ctx, pool, table, table); stored["envoy_path"] != "native" {
+				t.Errorf("the token's claims are %v, want the path native in them", stored)
+			}
+			err = inTransaction(t, pool, func(tx pgx.Tx) error {
+				if _, err := tx.Exec(ctx, `set local lock_timeout = '50ms'`); err != nil {
+					return err
+				}
+				_, err := tx.Exec(ctx, `update `+table+` set request = jsonb_set(request, '{session,extra,projects}', '"GAMMA"') where signature = $1`, table)
+				return err
+			})
+			var refused *pgconn.PgError
+			if !errors.As(err, &refused) || refused.Code != "55P03" {
+				t.Errorf("a change of the projects answered %v, want it to wait for the lock of the facts", err)
+			}
+		})
+	}
+}
+
+func TestAChangeOfEachFactKeepsTheFactsItReplaces(t *testing.T) {
+	t.Parallel()
+	_, pool := newStore(t)
+	const (
+		before = `{"requestedAt":"2026-12-01T09:00:00Z","session":{"extra":{"session":%q,"person":"","service":"example-service","held_for":"ada@example.com","project_scope":"named","projects":"ACME BETA"}}}`
+		bare   = `{"session":{"extra":{"session":%q}}}`
+	)
+	bareFacts := `[null, null, null, null, null, "-infinity"]`
+	for i, c := range []struct{ name, stored, change, want string }{
+		{"the time of the request", before, `jsonb_set(request, '{requestedAt}', '"2026-12-02T09:00:00Z"')`, deletionFacts},
+		{"no time of the request", before, `request - 'requestedAt'`, deletionFacts},
+		{"a first time of the request", bare, `jsonb_set(request, '{requestedAt}', '"2026-12-02T09:00:00Z"')`, bareFacts},
+		{"the session", before, `jsonb_set(request, '{session,extra,session}', '"another-session"')`, deletionFacts},
+		{"no session", before, `request #- '{session,extra,session}'`, deletionFacts},
+		{"the person", before, `jsonb_set(request, '{session,extra,person}', '"grace@example.com"')`, deletionFacts},
+		{"no person", before, `request #- '{session,extra,person}'`, deletionFacts},
+		{"a first person", bare, `jsonb_set(request, '{session,extra,person}', '""')`, bareFacts},
+		{"the service", before, `jsonb_set(request, '{session,extra,service}', '"another-service"')`, deletionFacts},
+		{"no service", before, `request #- '{session,extra,service}'`, deletionFacts},
+		{"a first service", bare, `jsonb_set(request, '{session,extra,service}', '""')`, bareFacts},
+		{"the holder", before, `jsonb_set(request, '{session,extra,held_for}', '"grace@example.com"')`, deletionFacts},
+		{"no holder", before, `request #- '{session,extra,held_for}'`, deletionFacts},
+		{"a first holder", bare, `jsonb_set(request, '{session,extra,held_for}', '""')`, bareFacts},
+		{"what the projects mean", before, `jsonb_set(request, '{session,extra,project_scope}', '"none"')`, deletionFacts},
+		{"no word for what the projects mean", before, `request #- '{session,extra,project_scope}'`, deletionFacts},
+		{"a first word for what the projects mean", bare, `jsonb_set(request, '{session,extra,project_scope}', '"none"')`, bareFacts},
+		{"the projects", before, `jsonb_set(request, '{session,extra,projects}', '"GAMMA"')`, deletionFacts},
+		{"no projects", before, `request #- '{session,extra,projects}'`, deletionFacts},
+		{"a first list of projects", bare, `jsonb_set(request, '{session,extra,projects}', '""')`, bareFacts},
+		{"the path, its problem and the programs", before, `jsonb_set(request, '{session,extra}', (request #> '{session,extra}')
+			|| '{"envoy_path":"native","envoy_path_problem":"try_again","envoy_paths":"legacy native"}')`, ""},
+		{"the same request", before, `request`, ""},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			for _, table := range []string{accessTokens, narrowedTokens} {
+				session := fmt.Sprintf("changed-%d-in-%s", i, table)
+				storeToken(t, pool, table, session, fmt.Sprintf(c.stored, session))
+				if _, err := pool.Exec(t.Context(), `update `+table+` set active = false where signature = $1`, session); err != nil {
+					t.Fatal(err)
+				}
+				if facts := factsOf(t, pool, session); len(facts) != 0 {
+					t.Errorf("ending the token in %s wrote the facts %q, want none while its row holds them", table, facts)
+				}
+				if _, err := pool.Exec(t.Context(), `update `+table+` set request = `+c.change+` where signature = $1`, session); err != nil {
+					t.Fatal(err)
+				}
+				var want []string
+				if c.want != "" {
+					want = []string{c.want}
+				}
+				if facts := factsOf(t, pool, session); !slices.Equal(facts, want) {
+					t.Errorf("the change in %s kept %q, want %q", table, facts, want)
+				}
+			}
+		})
 	}
 }
 
