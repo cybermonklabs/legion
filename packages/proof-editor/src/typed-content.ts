@@ -24,7 +24,7 @@ export interface ContentBreak {
 }
 
 export function contentBreak(
-  schema: BlockSchema,
+  schema: Pick<BlockSchema, "types">,
   name: string,
   children: readonly string[]
 ): ContentBreak | undefined {

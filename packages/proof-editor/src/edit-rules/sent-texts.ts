@@ -1,0 +1,97 @@
+import { labelKey } from "../piece-reader.js";
+import type { Reading } from "../server-text.js";
+import type { AgentChange, Change, Need } from "./messages.js";
+import { findQuote } from "./quotes.js";
+import { EditRefused, Lacking, type Run } from "./run.js";
+import { eachBlock } from "./writing.js";
+
+function isAgentChange(change: Change): change is AgentChange {
+  return change.op !== "accept" && change.op !== "reject";
+}
+
+function textsOf({ op, markdown, with: words }: AgentChange): readonly string[] {
+  return [markdown, op === "replace" ? undefined : words].flatMap((text) => text || []);
+}
+
+function readAlone({ text }: Run, markdown: string): Reading {
+  return text.readPieces([{ markdown, place: "opening", source: "sent" }])[0];
+}
+
+function labelsDefined({ blocks }: Reading): readonly string[] {
+  const labels: string[] = [];
+  for (const block of blocks) {
+    eachBlock(block, ({ type, attrs }) => {
+      if (type.name === "footnote_definition") labels.push(attrs.label);
+    });
+  }
+  return labels;
+}
+
+function idsNamed({ block, after, before, into }: AgentChange): readonly string[] {
+  const anchors = [after, before, into].flatMap((anchor) =>
+    anchor?.startsWith("block:") ? anchor.slice("block:".length) : []
+  );
+  return [...anchors, block ?? ""].filter((id) => id !== "");
+}
+
+function needsOf(ask: () => unknown): readonly Need[] {
+  try {
+    ask();
+    return [];
+  } catch (error) {
+    if (error instanceof Lacking) return error.needs;
+    if (error instanceof EditRefused) return [];
+    throw error;
+  }
+}
+
+function wordsLacking(run: Run, { find, after, before, occurrence }: AgentChange) {
+  return [find, after, before].flatMap((quote): readonly string[] => {
+    if (!quote || quote === "start" || quote === "end" || quote.startsWith("block:")) return [];
+    if (quote.startsWith("heading:")) {
+      const title = quote.slice("heading:".length);
+      return title === "" || run.request.words.includes(title) ? [] : [title];
+    }
+    const needs = needsOf(() => findQuote(run, "find", quote, occurrence));
+    return needs.flatMap((need) => (need.is === "blocks with words" ? need.words : []));
+  });
+}
+
+function lackingNames(
+  run: Run,
+  changes: readonly AgentChange[],
+  written: readonly string[]
+): readonly Need[] {
+  const { heldIds } = run.request;
+  const named = [...changes.flatMap(idsNamed), ...written];
+  const ids = [...new Set(named)].filter((id) => !Object.hasOwn(heldIds, id));
+  const words = [...new Set(changes.flatMap((change) => wordsLacking(run, change)))];
+  const anchors = changes.flatMap(({ after, before }) => [after, before]);
+  return [
+    ...(ids.length > 0 ? [{ is: "count of ids", ids } as const] : []),
+    ...(words.length > 0 ? [{ is: "blocks with words", words } as const] : []),
+    ...(["start", "end"] as const).flatMap((side) =>
+      anchors.includes(side) ? needsOf(() => run.edge(side)) : []
+    ),
+  ];
+}
+
+export function readSentTexts(run: Run): void {
+  const changes = run.request.changes.filter(isAgentChange);
+  const labels = new Map<string, string>();
+  const ids: string[] = [];
+  for (const text of changes.flatMap(textsOf)) {
+    const mayDefine = text.includes("[^");
+    if (!mayDefine && (run.whole || !text.includes(":::"))) continue;
+    const reading = readAlone(run, text);
+    if (reading.refused !== undefined) continue;
+    for (const label of labelsDefined(reading)) {
+      if (!labels.has(labelKey(label))) labels.set(labelKey(label), label);
+    }
+    ids.push(...reading.source.flatMap(({ id }) => id ?? []));
+  }
+  run.labels = [...labels.values()];
+  if (run.whole) return;
+  const [first, ...others] = lackingNames(run, changes, ids);
+  if (first !== undefined) throw new Lacking(first, ...others);
+}

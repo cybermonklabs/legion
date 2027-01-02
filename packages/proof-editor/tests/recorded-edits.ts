@@ -67,6 +67,14 @@ function heldIn(doc: ProseMirrorNode, id: string): number {
   return held;
 }
 
+function labelsIn(doc: ProseMirrorNode): readonly string[] {
+  const labels: string[] = [];
+  doc.descendants(({ type, attrs }) => {
+    if (type.name === "footnote_definition") labels.push(attrs.label);
+  });
+  return labels;
+}
+
 export type Way = "whole" | "named" | "parts";
 
 class Asking {
@@ -117,7 +125,7 @@ class Asking {
       changes: this.#changes,
       given: [...this.#blocks].sort((one, other) => one - other).map((at) => this.#given(at)),
       blockCount: this.#doc.childCount,
-      footnotes: [],
+      footnotes: labelsIn(this.#doc),
       freshIds: Array.from({ length: this.#ids }, (_, index) => `fresh${index}`),
       heldIds: this.#heldIds,
       words: this.#words,

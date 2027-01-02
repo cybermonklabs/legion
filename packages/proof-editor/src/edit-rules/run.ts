@@ -72,8 +72,11 @@ export class Run {
   readonly markdown: ReadonlyMap<ProseMirrorNode, string>;
   readonly whole: boolean;
   readonly wrote = new Set<string>();
+  readonly spent = { elements: 0, cells: 0, tables: 0 };
   guard: Guard = {};
   read: readonly ProseMirrorNode[] | undefined;
+  labels: readonly string[] = [];
+  deferred: string | undefined;
   #doc: ProseMirrorNode;
   #seats: Seats;
   readonly #startSeats: Seats;
@@ -115,14 +118,34 @@ export class Run {
   begin(): void {
     this.guard = {};
     this.read = undefined;
+    this.deferred = undefined;
+  }
+
+  #timesNotGiven(id: string): number {
+    if (this.whole) return 0;
+    const held = Object.hasOwn(this.request.heldIds, id) ? this.request.heldIds[id] : undefined;
+    if (held === undefined) throw new Lacking({ is: "count of ids", ids: [id] });
+    return held - timesHeld(this.start, id);
+  }
+
+  holds(id: string): boolean {
+    return this.#timesNotGiven(id) > 0 || timesHeld(this.#doc, id) > 0;
+  }
+
+  edge(side: "start" | "end"): number {
+    const atStart = side === "start";
+    const { at, count } = this.#seats;
+    if (atStart ? at[0] !== 0 : (at.at(-1) ?? -1) + 1 !== count) {
+      const given = new Set(this.#startSeats.at);
+      const seats = Array.from({ length: this.request.blockCount }, (_, seat) => seat);
+      const lacking = seats.filter((seat) => !given.has(seat)).at(atStart ? 0 : -1);
+      throw lackingBlock(lacking);
+    }
+    return atStart ? 0 : this.#doc.content.size;
   }
 
   block(id: string): HeldBlock | undefined {
-    if (!this.whole) {
-      const held = Object.hasOwn(this.request.heldIds, id) ? this.request.heldIds[id] : undefined;
-      if (held === undefined) throw new Lacking({ is: "count of ids", ids: [id] });
-      if (held > timesHeld(this.start, id)) throw new Lacking({ is: "document" });
-    }
+    if (this.#timesNotGiven(id) > 0) throw new Lacking({ is: "document" });
     let found: HeldBlock | undefined;
     this.#doc.descendants((node, pos) => {
       if (found === undefined && blockIdOf(node) === id) found = { node, pos };
