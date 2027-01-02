@@ -160,6 +160,19 @@ _STOPPED_WAITS = {
 
 _CLOSE_READ = "TestTheCloseReadARunnerHoldsWhenItsIssueLeavesEndsWithThatAttempt"
 
+_RETURNS_TOGETHER = "TestReturnedWorkAndItsChecksUnderTheDaemon"
+
+_RETURNS_TOGETHER_CASES = {
+    "daemon_returns_together_case1_reviewer_first_test": "case1/reviewer_first",
+    "daemon_returns_together_case1_tester_first_test": "case1/tester_first",
+    "daemon_returns_together_case2_distinct_heads_queued_test": "case2/distinct_heads_queued",
+    "daemon_returns_together_case2_distinct_heads_running_test": "case2/distinct_heads_running",
+    "daemon_returns_together_case2_one_head_queued_test": "case2/one_head_queued",
+    "daemon_returns_together_case2_one_head_running_test": "case2/one_head_running",
+    "daemon_returns_together_case3_test": "case3",
+    "daemon_returns_together_case4_test": "case4",
+}
+
 PART_TESTS = (
     _PLUGIN_PACK
     + _KEPT_PROPERTY
@@ -187,6 +200,7 @@ PART_TESTS = (
     + sorted(_STOPPED_WAITS.values())
     + sorted(_MSGID_CLOSURE.values())
     + [_CLOSE_READ]
+    + [_RETURNS_TOGETHER]
 )
 
 def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
@@ -647,6 +661,30 @@ def daemon_test_parts(daemon_test_env):
             args = [
                 "-test.run",
                 anchored([test]),
+            ],
+            deadline = 60,
+            images = [],
+            services = [
+                "nats_jetstream_pool",
+                "postgres_dispatch",
+            ],
+            shared = True,
+            tags = [
+                "cpu:4",
+                "x86_64",
+            ],
+            tools = ["jj"],
+        )
+
+    for name, case in _RETURNS_TOGETHER_CASES.items():
+        go_test_part(
+            name = name,
+            size = "small",
+            timeout = "short",
+            of = "daemon_test",
+            args = [
+                "-test.run",
+                anchored([_RETURNS_TOGETHER]) + "/" + "/".join(["^" + part + "$$" for part in case.split("/")]),
             ],
             deadline = 60,
             images = [],

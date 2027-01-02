@@ -1,0 +1,18 @@
+Fault: Dispatch takes the report of a launch that its replacement launch superseded as the current launch's report, so the superseded launch's pass becomes the check's accepted report
+Expect: the superseded launch's pass must be history only
+diff --git a/packages/envoy/internal/dispatch/api/issues/task_reports.go b/packages/envoy/internal/dispatch/api/issues/task_reports.go
+index 6546a82f97af..9c822324bacf 100644
+--- a/packages/envoy/internal/dispatch/api/issues/task_reports.go
++++ b/packages/envoy/internal/dispatch/api/issues/task_reports.go
+@@ -93,9 +93,9 @@ func taskReportFor(write *runReportWrite, launch workflowstore.RunLaunch, facts
+ 	}
+ 	slot := workflow.Slot(a.TaskKey)
+ 	latest := a.LatestLaunch()
+-	current := a.Current && latest != nil && latest.Number == launch.Number
++	current := a.Current && latest != nil && (latest.Number == launch.Number || launch.Retired)
+ 	retainedOutside := workflow.RetainsOutsideLaunch(a, launch.Number)
+-	historical := workflow.RevokedByFold(a) || launch.Retired || !workflow.Open && !(current && workflow.HeldRetro(a)) && !retainedOutside ||
++	historical := workflow.RevokedByFold(a) || !workflow.Open && !(current && workflow.HeldRetro(a)) && !retainedOutside ||
+ 		slot != nil && (slot.ClosedAt != nil || slot.Cancelled)
+ 	if !historical && current && !retainedOutside {
+ 		teamIssue := a.TeamIssue
