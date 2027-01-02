@@ -51,19 +51,33 @@ func resolveLaunchers(cfg config.Config, lookup func(string) (string, bool), get
 	return reads, nil
 }
 
-func resolveOmp(cfg config.Config, _ func(string) (string, bool), getenv func(string) string) (launchReads, error) {
+func resolveOmp(cfg config.Config, lookupEnv func(string) (string, bool), getenv func(string) string) (launchReads, error) {
 	invocation, err := omplaunch.Resolve(cfg.OmpInvocation, getenv)
 	if err != nil {
 		return launchReads{}, err
 	}
+	resolved := []any{"invocation", invocation.Words}
+	var skillInstaller string
+	if slices.ContainsFunc(cfg.ACPRoles, func(role claim.Role) bool { return cfg.BackendFor(role) == runtime.BackendOmp }) {
+		if skillInstaller, err = resolveTool(lookupEnv, cfg.StateDir, skillInstallerTool); err != nil {
+			return launchReads{}, err
+		}
+		if skillInstaller == "" {
+			return launchReads{}, fmt.Errorf("acp_roles names a role on Oh My Pi, and boot is missing %s (set %s to an absolute executable path)",
+				skillInstallerTool, toolEnv(skillInstallerTool))
+		}
+		resolved = append(resolved, "skill_installer", skillInstaller)
+	}
 	return launchReads{
-		launcher:   tmux.NewOmpAgentLauncher(cfg.OmpLaunchPrefix, invocation.Words, invocation.File),
+		launcher:   tmux.NewOmpAgentLauncher(cfg.OmpLaunchPrefix, invocation.Words, invocation.File, skillInstaller),
 		invocation: invocation.Words,
 		log: func(log *slog.Logger) {
-			log.Info("legion daemon resolved OMP invocation for boot probes and panes", "invocation", invocation.Words)
+			log.Info("legion daemon resolved OMP invocation for boot probes and panes", resolved...)
 		},
 	}, nil
 }
+
+const skillInstallerTool = "activate-role"
 
 const claudePluginDirEnv = "LEGION_CLAUDE_PLUGIN_DIR"
 
@@ -73,7 +87,7 @@ func resolveClaude(cfg config.Config, lookupEnv func(string) (string, bool), _ f
 	var missing []string
 	tools := map[string]*string{"claude": &launch.Binary, "bun": &launch.Bun}
 	if len(cfg.ACPRoles) > 0 {
-		tools["claude-agent-acp"], tools["activate-role"] = &adapter, &launch.SkillInstaller
+		tools["claude-agent-acp"], tools[skillInstallerTool] = &adapter, &launch.SkillInstaller
 	}
 	for tool, into := range tools {
 		found, err := resolveTool(lookupEnv, cfg.StateDir, tool)

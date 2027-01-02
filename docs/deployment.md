@@ -1308,15 +1308,18 @@ project of the machine's exchange entry and never `legion-status`, so Dispatch r
 as that role's own session and never as the daemon's
 (`docs/site/src/content/docs/broker/operate.md`, `BROKER_PANE_REGISTRARS`).
 While the pane runs, the daemon writes the registration again every 6 hours; after a restart it
-takes up the registration of each pane it adopts from `registration.json`; and when the pane
-ends, it releases the registration. One it could not release lapses 24 hours after its last
+takes up, from `registration.json`, the registration of each pane it adopts that still runs its
+recorded process; and when the pane ends, it releases the registration. After a restart, the
+registration of an adopted pane that ended, or of a launcher pane whose launcher reports that its
+agent ended, is not written again: the daemon releases it once and removes `registration.json`.
+One it could not release lapses 24 hours after its last
 write. The claim's prune removes the directory with the claim's other secret files.
 
 A launcher pane runs the launcher, which starts the agent program (Oh My Pi, Claude Code or Codex) over the Agent Client Protocol.
 The program chooses the ID of its conversation itself, after the pane opens, so the daemon registers that conversation at the broker only when the agent names it to the daemon.
 Before the pane opens, its launch:
 
-- learns the registrar, the machine identity under which the broker keeps this daemon's registrations: the first launcher pane after the daemon starts registers a session and a key made for that alone and releases them at once, and the daemon keeps the machine the broker answered until it stops;
+- takes the registrar, the machine identity under which the broker keeps this daemon's registrations: the daemon learns it at boot, when it registers a session and a key made for that alone and releases them at once, and keeps the machine the broker answered until it stops; if the broker gave no answer at boot, the first launcher pane learns it in the same way;
 
 - makes a key of that launch and writes it as `key.pem` into `launch-<generation>` in the pane's agent-secrets directory, with the modes above, and removes the keys of the claim's earlier launches.
 
@@ -1334,7 +1337,9 @@ kind's variables): the daemon's own trade needs them, and the boot refuses to st
 either. The broker must list that machine identity in `BROKER_PANE_REGISTRARS`,
 and the identity's exchange entry must name a person and give no job list. List it before you run
 the daemon under tmux with `dispatch_token_broker: true`: until the list names it, the broker
-refuses every registration `403 PANE_REGISTRAR_NOT_LISTED` and no Oh My Pi pane starts. The
+refuses every registration `403 PANE_REGISTRAR_NOT_LISTED` and no Oh My Pi pane starts.
+At boot the daemon asks the broker for its registrar, and a daemon that the broker does not list refuses to start with an error that names `BROKER_PANE_REGISTRARS`.
+Any other answer at boot, or none, does not stop the boot, and each launch that the broker then refuses fails. The
 panes' Oh My Pi must take `--session-id`. The boot does not check it: a fresh pane whose Oh My Pi
 does not take it fails at its launch with Oh My Pi's own error.
 
@@ -1690,7 +1695,8 @@ The daemon asks for neither `LEGION_CODEX_PLUGIN_DIR` nor `LEGION_CLAUDE_PLUGIN_
 Codex reads the key of the model gateway from `LEGION_CODEX_TOKEN_FILE`, and its home is `agents/<claim>/codex` in the daemon's `state_dir`, so each start links the skills of the role into a directory of that claim alone.
 Codex also loads the skills in `.agents/skills` of the home of the panes' user.
 Under `dispatch_token_broker` with a secrets broker, the pane signs in with the key of its launch, as every launcher pane does (above), and the daemon registers the conversation that the launcher opened; without one, the agent and the launcher present the token of `dispatch_token_file`.
-Messages reach such a role only through Envoy's own program beside it, which no pane starts yet.
+Messages, and the notice that a task waits, reach such a role only through Envoy's own program beside it, so its pane needs all that [the next section](#a-role-on-oh-my-pi-run-by-the-pods-launcher) names for that program.
+Without one of these the role starts and hears of no task.
 A conversation that the daemon's own bridge to Codex began does not move: the role starts a new one and is told so.
 Kubernetes loads the CLI and both plugin entries from the worker image and requires a non-virtual microVM issue pod with a kept volume.
 An automatic restart never replaces a recorded native thread with a new one. When the prior process has stopped, Legion can resume an exact, saved thread from an interrupted registration or retry an empty launch home.
@@ -1713,6 +1719,35 @@ Oh My Pi must say that it keeps the launcher's message IDs. An older one does no
 Oh My Pi keeps the conversation in the session database (`session_store`), as it does without `acp_roles`, so a new pod goes on with it, and so does a role whose conversation began before you set `acp_roles`.
 Under tmux, without a session database, Oh My Pi keeps the conversation in its files in the home of the panes' user, and the role goes on with the one that it had in the worker shim.
 Under tmux with `dispatch_token_broker`, the agent and its launcher trade at the secrets broker for a token of the agent's own conversation ([What a pane's Dispatch credential is](#what-a-panes-dispatch-credential-is)); a pane that opened without a key of its own presents the token of `dispatch_token_file`, so the daemon still refuses `acp_roles` under tmux without that file.
+Under tmux, the daemon's machine needs `activate-role`, on `PATH` or named by `LEGION_ACTIVATE_ROLE_PATH`, and the skills of each role at `/opt/legion/role-files`.
+The worker image of the daemon's release has both: the program is `/opt/legion/bin/activate-role`.
+Without the program the daemon refuses to start, and without the skills the role does not start.
+The roles of one machine share the home of the panes' user, so each start links the skills of the role into `agents/<claim>/legion/skills` in the daemon's `state_dir`, and Oh My Pi loads the skills and the task agents in that `legion` directory beside those of the home.
+A skill of the role stands in for a skill of the same name in the home.
+Under tmux, the launcher of an Oh My Pi, Claude Code or Codex role runs Envoy's own program (`envoy-agent`) beside the agent, as a pod's launcher does, where all of these hold:
+
+- The pane has its agent's own login at the secrets broker: the panes' environment sets `AGENT_SECRETS_URL`, the broker's address, and the pane gets `AGENT_SECRETS_MACHINE_IDENTITY=pane` with a registrar (`AGENT_SECRETS_PANE_REGISTRAR`).
+
+- The panes' environment sets `ENVOY_URL`, Envoy's address, `ENVOY_NATS_URL`, the hub's address, and `NATS_AUTH: broker`, and it sets no `ENVOY_NATIVE_NATS_URL`.
+
+- An executable `envoy-agent` stands beside the `legion` binary that runs the launcher; where `legion` is a symbolic link, beside the file that it links to.
+
+- For Claude Code, the commands `envoy` and `dispatch` stand beside it too.
+
+Then `envoy-agent` registers the agent's session, holds its role, delivers its messages, also those sent while the daemon is down, and serves its live view in Dispatch.
+Oh My Pi's Envoy plugin gets `ENVOY_INBOUND=off`.
+Claude Code gets no plugin of Envoy's (`claude-envoy`): no plugin directory and no `legion` tool server, as in a pod.
+It sends with the commands `envoy` and `dispatch`, and the launcher adds their directory at the end of the agent's `PATH` where `PATH` does not hold it.
+Its skills for Dispatch and Envoy then come from the role files that `activate-role` installs, as in a pod, so take the role files from the worker image of the same release.
+Where one of them is missing, the plugin of Oh My Pi or Claude Code takes the messages as before, a role on Codex gets none, and the launcher's log says why when the program is not beside `legion`.
+The release archive holds neither `envoy-agent` nor the `envoy` command that its messages tell the agent to answer with: put both beside `legion`, from the worker image (`/opt/legion/bin/`) of the same release or from `go build` in `packages/envoy` (`./cmd/envoy-agent` and `./cmd/envoy`).
+For Claude Code, put `dispatch` beside them too, from the same image or from `./cmd/dispatch` there.
+The program joins the agent on a socket in the launcher's own private directory.
+The agent runs as the same user as its launcher, so no directory hides that socket from it, and whatever joins it can act for any person.
+So the launcher lets join only a process that it started itself beside the agent: it asks the kernel for the process of each connection (`SO_PEERCRED` on Linux, `LOCAL_PEERPID` on macOS), compares the start of that process with the start it saw when it started the program, and closes any other connection at once, the agent's own included.
+The launcher logs a refused connection at most once a minute, with the number refused since its last line.
+That check has one limit: a process of the same user can still trace or replace `envoy-agent`, as it can each process of the launcher's.
+A pod removes that with the roles' own user and namespaces; a pane has neither.
 When the daemon stops the role, Oh My Pi gets up to 12 seconds, and never more than `worker_stop_timeout_seconds`, to save what it has not saved yet.
 Where neither the database nor, under tmux, a file has the conversation, the role does not start, the next starts are refused, and the claim fails.
 The claim keeps the ID of the conversation, and its failure names it.
