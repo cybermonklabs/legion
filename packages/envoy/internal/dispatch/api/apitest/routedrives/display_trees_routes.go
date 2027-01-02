@@ -100,13 +100,13 @@ func answersAtACut(route core.ApiRouteForTest) bool {
 // targets of atTheCut where it names any, since a route may refuse a form of the present there, and
 // at the same targets otherwise. A route that answers a past time fails where no answer at the cut
 // held a stored text. The targets of a case lie at the address of its route, whose document declares
-// what the case answers.
+// what the case answers. No document declares a route that has ended.
 func (w *DriveWorld) DriveStoredText(t *testing.T, route core.ApiRouteForTest, targets, atTheCut []string, body any, paths []apitest.StoredTextPath, document map[string]any, cut string) int {
 	t.Helper()
 	name := route.Method + " " + route.Pattern
 	method, pattern := route.CalledAddress()
 	for _, path := range paths {
-		if path.NoReadFills(name) {
+		if route.HasEnded() || path.NoReadFills(name) {
 			continue
 		}
 		t.Run("the document declares the tree of "+path.At(), func(t *testing.T) {
