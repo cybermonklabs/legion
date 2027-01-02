@@ -258,7 +258,7 @@ func TestAnAcceptedReviewSendIsNeitherStoredAgainNorMovedWhenTheHolderMovesAfter
 
 			if late {
 				rig.moveAfterLookup(t, current)
-				rig.review(t, former, key).require(t, "the repeat whose holder moved after its lookup", http.StatusOK, "")
+				rig.review(t, former, key).require(t, "the repeat whose holder moved after its lookup", http.StatusConflict, listenerwire.ReviewSendHolderMoved)
 			} else {
 				rig.claim(t, current)
 				rig.review(t, former, key).require(t, "the repeat after the holder moved", http.StatusConflict, "")
