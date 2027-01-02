@@ -198,7 +198,7 @@ bothWrite() {
     page=$editor/gen/page-writer.js
     if cmp -s "$page" "$writer"; then page=$writer; fi
   fi
-  bun "$gen/editor-writes.ts" "$editor/schema/blocks.json" "$writer" "$page" "$texts" "$into/editor.jsonl" "$into/written.jsonl" &
+  bun "$gen/editor-writes.ts" "$editor/schema/blocks.json" "$writer" "$page" "$into/editor.jsonl" "$into/written.jsonl" &
   local pids=($!)
   serverRead "$server" "$texts" "$into/editor.jsonl" "$into"
   waitAll "${pids[@]}"

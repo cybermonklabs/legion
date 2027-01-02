@@ -4,10 +4,10 @@ import { lines, writeRow } from "./lines.ts";
 
 type Writer = (doc: object) => string | Promise<string>;
 
-const [schema, module, page, texts, input, output, ...more] = process.argv.slice(2);
-if (!schema || !module || page === undefined || !texts || !input || !output || more.length > 0) {
+const [schema, module, page, input, output, ...more] = process.argv.slice(2);
+if (!schema || !module || page === undefined || !input || !output || more.length > 0) {
   console.error(
-    "usage: bun editor-writes.ts <blocks.json> <writer module> <the page's writer module, or ''> <texts.jsonl> <read.jsonl> <out.jsonl>"
+    "usage: bun editor-writes.ts <blocks.json> <writer module> <the page's writer module, or ''> <read.jsonl> <out.jsonl>"
   );
   process.exit(2);
 }
@@ -27,16 +27,12 @@ const attempted = async (writer: Writer, doc: object) => {
     return { text: null, err: String(error) };
   }
 };
-const oneInTwenty = (text: string) => Bun.hash.crc32(text) % 20 === 0;
 
 const out = openSync(output, "w");
-const sources = lines(texts);
 for (const line of lines(input)) {
-  const source: { id: string; md: string; doc?: object } = JSON.parse(sources.next().value ?? "{}");
   const { id, md }: { id: string; md: { pm?: object } } = JSON.parse(line);
-  if (source.id !== id) throw new Error(`${input} does not follow ${texts} at ${id}`);
   const row = { id, ...(md.pm ? await attempted(write, md.pm) : { text: null }) };
-  if (!md.pm || !page || !(source.doc || oneInTwenty(source.md))) writeRow(out, row);
+  if (!md.pm || !page) writeRow(out, row);
   else {
     const own = pageWrites ? await attempted(pageWrites, md.pm) : row;
     writeRow(out, { ...row, page: own.text });

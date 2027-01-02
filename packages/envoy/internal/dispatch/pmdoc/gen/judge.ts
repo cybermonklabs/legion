@@ -60,6 +60,7 @@ export interface Pair {
 export interface Verdict {
   state: "NEW" | "HELD" | "FOUND";
   kind: string;
+  before?: string;
 }
 
 function marksComment({ type }: Mark): boolean {
@@ -275,11 +276,27 @@ function serverAnswered(side: Side): boolean {
   return Boolean(answers && unprinted.length === 0);
 }
 
+const answersToOneQuestion: readonly (readonly string[])[] = [
+  ["reading", "no reading from the editor"],
+  ["display", "no display from the editor"],
+  ["Parse's reading", refusedByParse],
+  ["server's text", "server's spacing", "no text from the server"],
+  ["editor's text", "editor's spacing", "no text from the editor", "refused for the editor's text"],
+];
+
+function faultBefore(kind: string, before: readonly string[]): string | undefined {
+  if (before.includes(kind)) return kind;
+  const others = answersToOneQuestion.find((kinds) => kinds.includes(kind)) ?? [];
+  return before.find((other) => others.includes(other));
+}
+
 export function verdicts(head: Side, base?: Side): Verdict[] {
   const before = base?.editor ? judge(base) : undefined;
   const found = judge(head).map((kind): Verdict => {
     if (!before || missingAnswers.has(kind)) return { state: "FOUND", kind };
-    return { state: before.includes(kind) ? "HELD" : "NEW", kind };
+    const was = faultBefore(kind, before);
+    if (!was) return { state: "NEW", kind };
+    return was === kind ? { state: "HELD", kind } : { state: "HELD", kind, before: was };
   });
   if (base?.stored && !head.stored && head.refusal) found.push({ state: "NEW", kind: "refused" });
   if (base?.parsed && head.parseRefusal && !found.some(({ kind }) => kind === refusedByParse)) {
@@ -332,11 +349,11 @@ export function summarize(
     if (head.stored) storedTexts++;
     if (readByAll(head)) readTexts++;
     for (const verdict of verdicts(head, base)) {
-      const { state, kind } = verdict;
+      const { state, kind, before } = verdict;
       options.found?.(verdict, pair);
       if (state === "NEW" || missingAnswers.has(kind)) failed = true;
       if (state === "FOUND" && (base || options.failOnFound)) failed = true;
-      const name = `${state} ${kind}`;
+      const name = `${state} ${kind}${before ? `, which was: ${before}` : ""}`;
       const group = groups.get(name);
       if (!group) {
         groups.set(name, { count: 1, shortest: head });
