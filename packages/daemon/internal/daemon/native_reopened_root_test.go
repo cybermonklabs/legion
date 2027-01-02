@@ -1163,6 +1163,9 @@ func TestAReopenedAncestorDecidesItsChildInEveryOrder(t *testing.T) {
 			}
 			twinCase := tc
 			twinCase.order = "RF-E"
+			if tc.root == "R2a" && tc.row == "self" {
+				twinCase.noticeFirst = true
+			}
 			var twin reopenedAncestorOutcome
 			twinDecided := t.Run("root-first", func(t *testing.T) { twin = runReopenedAncestorCase(t, twinCase, "") })
 			switch {
@@ -2122,6 +2125,11 @@ deciding:
 	} else if r.Generation != 1 || r.ReopenSeq != 0 {
 		t.Errorf("END: root has no eligible rule reopen, got %+v\n%s", r, logs.String())
 	}
+	if tc.root == "boundroot" {
+		if r := checkpoint.Root; r.Slotted || r.Phase != phase.Done || r.Tree != rootKey || r.Parent != rootParent {
+			t.Errorf("END: the child decision changed the completed tree bound to the other project: %+v", r)
+		}
+	}
 	if lateRow != nil && strings.HasPrefix(tc.order, "CF-") && !wire.editCommitted.Load() {
 		t.Errorf("WINDOW: the child decided without taking the root observation that precedes the edit\n%s", logs.String())
 	}
@@ -2162,6 +2170,15 @@ deciding:
 		}
 		if err := pass("matrix-early-edit"); err != nil {
 			t.Fatalf("END: admission pass after the early root edit: %v\n%s", err, logs.String())
+		}
+		outcome = read()
+	}
+	if tc.root == "boundroot" && tc.order == "CF-E" {
+		if err := list(rootKey); err != nil {
+			t.Fatalf("END: read the cross-project bound root after the child's decision: %v\n%s", err, logs.String())
+		}
+		if err := pass("matrix-bound-root-after-child"); err != nil {
+			t.Fatalf("END: admission pass after reading the cross-project bound root: %v", err)
 		}
 		outcome = read()
 	}
@@ -2316,6 +2333,11 @@ deciding:
 	}
 	if (reopensRoot || tc.root == "liveroot") && tc.root != "R3a" && !outcome.Root.Slotted {
 		t.Errorf("END: active root did not take its slot, got %+v\n%s", outcome.Root, logs.String())
+	}
+	if tc.root == "boundroot" {
+		if r := outcome.Root; r.Slotted || r.Phase != phase.Done || r.Generation != 1 || r.ReopenSeq != 0 {
+			t.Errorf("END: reading the cross-project bound root admitted its completed tree: %+v", r)
+		}
 	}
 	if liveFormer && (!outcome.Other.Slotted || outcome.Other.Tree != oldRoot || outcome.Other.Phase != phase.Implementing) {
 		t.Errorf("END: joining the child disturbed the running former tree: %+v", outcome.Other)
