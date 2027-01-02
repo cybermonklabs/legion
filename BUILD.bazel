@@ -342,6 +342,7 @@ _CI_REQUIRED_GUARDS_PARTS = 4
         ".github/scripts/ci-required.py",
         ".github/scripts/ci_selector_guards_test.py",
         "MODULE.bazel",
+        ":bun_install_inputs",
     ],
     tags = ["block-network"],
     tools = ["git"],

@@ -164,6 +164,10 @@ waitAll() {
   return "$failed"
 }
 
+said() {
+  awk 'NR <= 12 { print; next } { last[NR] = $0 } END { for (n = NR > 32 ? NR - 19 : 13; n <= NR; n++) print last[n] }' "$1" >&2
+}
+
 shards=${PMDOC_DIFF_SHARDS:-$(( $(nproc) / 4 > 0 ? $(nproc) / 4 : 1 ))}
 editorRead() {
   local editor=$1 in=$2 result=$3
@@ -174,7 +178,7 @@ editorRead() {
     bun "$editor" "$part" "${part/.in./.out.}" "$@" 2>> "$result.log" &
     pids+=($!)
   done
-  waitAll "${pids[@]}" || { tail -n 20 "$result.log" >&2; return 1; }
+  waitAll "${pids[@]}" || { said "$result.log"; return 1; }
   cat "$result".out.* > "$result"
   rm -f "$result".in.* "$result".out.*
 }
@@ -182,7 +186,7 @@ editorRead() {
 serverRead() {
   PMDOC_DIFF_CORPUS=$2 PMDOC_DIFF_ENGINE=$3 PMDOC_DIFF_OUT=$4/server.jsonl \
     "$1" -test.run '^TestDifferentialDump$' -test.count=1 -test.timeout=0 > "$4/server.log" 2>&1 ||
-    { tail -n 20 "$4/server.log" >&2; return 1; }
+    { said "$4/server.log"; return 1; }
 }
 
 editorReads() {

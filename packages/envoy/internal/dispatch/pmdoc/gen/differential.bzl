@@ -59,7 +59,10 @@ def _pmdoc_comparison_install_impl(rctx):
     if rctx.read(state).strip() == "base":
         base = state.dirname.get_child("files")
         head = rctx.path(rctx.attr.package_json).dirname
+        workspaces = json.decode(_bytes(rctx, base, "package.json"))["workspaces"]
+        _require(base, [workspace + "/package.json" for workspace in workspaces])
         inputs = bun_install_inputs(rctx, base)
+        _require(base, inputs[0])
         if inputs != bun_install_inputs(rctx, head) or any([_bytes(rctx, base, path) != _bytes(rctx, head, path) for path in inputs[0]]):
             install = "@pmdoc_base_checkout//:install"
 
@@ -71,6 +74,11 @@ alias(
 )
 """.format(install = repr(str(Label(install)))), executable = False)
     return rctx.repo_metadata(reproducible = True)
+
+def _require(base, paths):
+    for path in paths:
+        if not base.get_child(path).exists:
+            fail("a package.json of the change base names %s, and pmdoc_editor_manifests in MODULE.bazel does not: keep that path in the list until the change after this one" % path)
 
 def _bytes(rctx, root, path):
     return rctx.read(root.get_child(path))

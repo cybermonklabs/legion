@@ -80,6 +80,8 @@ The `AGENTS.md` at the root and beside most packages holds the rules for working
 
 - A change to a path that `COMPARED_COPIES` in that `ci-required.py` names selects `//packages/envoy/internal/dispatch/pmdoc/gen:differential_against_base`, which compares how Dispatch's server and the editor read and write the same Markdown.
   `COMPARED_COPIES` holds each path of `pmdoc_base`, `pmdoc_editor_base` and `pmdoc_editor_manifests` in `MODULE.bazel`, from which the test builds both sides at the comparison base.
+  `pmdoc_editor_manifests` names each workspace's `package.json`, each `file:` archive and the patches.
+  A change that removes one of these files, or gives an archive another name, keeps the old path in the list, because its comparison base still reads it, and the next change takes the path out.
 
 - The selector takes a package of `dispatch/internal`, the Go module that Dispatch's packages move to, for the package of the same path below `packages/envoy/internal/dispatch`.
   So what these rules say of one place holds for the other, and a package that moves between them takes its tests along in one change.
