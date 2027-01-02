@@ -26,6 +26,7 @@ import {
   railHoverBg,
   railText,
 } from "../../theme/shell-classes";
+import { takeOpeningControl } from "../issue-page/DetailsControl";
 import {
   DETAILS_ATTRIBUTE,
   DOCKED_DRAWER_HEIGHT,
@@ -312,13 +313,15 @@ function DetailsDrawer({
   const opener = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
     const leavesFocus = pageNow.current?.takesLeaveFocus() === true;
+    const openingControl = takeOpeningControl(pageNow.current);
     if (!open || isPhoneViewport) return;
     const drawerBox = box.current;
     const active = document.activeElement;
     opener.current =
-      active instanceof HTMLElement && active !== document.body && !drawerBox?.contains(active)
+      openingControl ??
+      (active instanceof HTMLElement && active !== document.body && !drawerBox?.contains(active)
         ? active
-        : null;
+        : null);
     if (!leavesFocus && openedByCallNow.current !== false) {
       closeButton.current?.focus({ preventScroll: true });
     }
