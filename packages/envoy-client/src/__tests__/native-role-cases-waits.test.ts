@@ -122,6 +122,17 @@ for (const names of ["host", "look"] as const) {
   });
 }
 
+test("K25: the answer about a holder in doubt answers the host's question, and no second look goes for it", async () => {
+  const bench = await idle();
+  const { epoch } = bench.service.give("reviewer", OTHER_SESSION);
+  bench.service.plan("read", told(120, epoch));
+  const answer = bench.program.mail.holder(REVIEWER);
+  await bench.run(10 * MINUTE);
+  expect(await answer).toMatchObject({ result: "unavailable", holder_epoch: epoch });
+  expect(bench.asked("claim", "read")).toEqual(["read reviewer"]);
+  expect(bench.hears()).toEqual([]);
+});
+
 test("K25, second run: another session takes the role before that claim arrives, and keeps it", async () => {
   const bench = await idle();
   const { epoch } = bench.service.give("reviewer", OTHER_SESSION);

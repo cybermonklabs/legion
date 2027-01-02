@@ -1286,6 +1286,35 @@
       ]
     },
     {
+      "name": "K25: and the program is ending",
+      "events": [
+        "want",
+        "claim served",
+        "handled",
+        "take blind",
+        "ends",
+        "read told to wait for a holder in doubt"
+      ]
+    },
+    {
+      "name": "K25: the look went out for the host's question, before its claim by force",
+      "events": ["other takes", "ask", "take blind", "read told to wait for a holder in doubt"]
+    },
+    {
+      "name": "K25: the look comes while the soft claim of a claim by force has to wait, and another session takes the role",
+      "events": [
+        "take blind",
+        "read served",
+        "claim told to wait",
+        "other takes",
+        "ask",
+        "read told to wait for a holder in doubt",
+        "hidden session holds",
+        "time",
+        "claim served"
+      ]
+    },
+    {
       "name": "K13, eleventh run: a claim is refused in a third name after a look, and before its answer",
       "events": [
         "want",

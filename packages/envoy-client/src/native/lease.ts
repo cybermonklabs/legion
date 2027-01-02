@@ -675,13 +675,7 @@ function streakWith({ claim, streak }: Lease, now: number): Streak {
   return claim?.isCounted ? { ...streak, at: now } : streak;
 }
 
-export function putOff(
-  lease: Lease,
-  call: number,
-  ms: number,
-  now: number,
-  random: () => number
-): Lease {
+function rested(lease: Lease, call: number, ms: number, now: number, random: () => number): Lease {
   const verb = verbOf(lease, call);
   if (verb === undefined) return lease;
   const others = <T extends { readonly call: number }>(sent: readonly T[]) =>
@@ -700,7 +694,7 @@ export function putOff(
   };
 }
 
-export function readPutOff(
+export function putOff(
   before: Lease,
   call: number,
   { retry_after_ms, holder_epoch: epoch }: ReadPutOff,
@@ -708,15 +702,17 @@ export function readPutOff(
   random: () => number
 ): Lease {
   const isOpen = before.reads.some((one) => one.call === call);
-  const next = putOff(before, call, retry_after_ms, now, random);
+  const next = rested(before, call, retry_after_ms, now, random);
   if (!isOpen || epoch === undefined) return next;
   const { question } = next.looks;
   const isReplied = question !== undefined && call > question;
   const lease = isReplied ? { ...next, looks: { ...next.looks, question: undefined } } : next;
   const { word } = lease;
-  const isOfWish = isBlind(lease) && !word.isLeftToKnown && call > word.after;
+  const isOfWish = !word.isAnswered && !word.isLeftToKnown && call > word.after;
   if (!isOfWish || epoch < lease.newest) return lease;
   const wish = { ...lease, word: { ...word, isByForce: false } };
+  if (word.kind === "want" && word.isForced) return softly(wish);
+  if (!isBlind(lease)) return lease;
   const hasClaimed = lease.claims.some((claim) => claim.call > word.after);
   if (hasClaimed || epoch === epochOf(lease)) return softly(wish);
   return { ...wish, word: { ...wish.word, seen: epoch } };

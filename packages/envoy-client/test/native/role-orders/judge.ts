@@ -528,16 +528,19 @@ export class RoleJudge {
 
   putOffWith(flight: Flight, epoch: bigint, now: number): () => void {
     const { word, words, newest } = this;
-    const isOpen = this.isBlind && word?.isEnded === false && flight.word === words;
+    const isOpen = word?.isEnded === false && flight.word === words;
     if (!isOpen || word.isLeftToKnown || word.isHeldOpen || epoch < newest.epoch) return () => {};
+    word.isForced = false;
     const isOut = (claim: Flight) => claim.word === words && (claim.isPutOff || !claim.isSettled);
     const isOwn = newest.who === OURS && newest.epoch === epoch;
     const { claims } = word;
-    word.mustLook = false;
     word.isByForce = false;
+    if (!this.isBlind) return () => {};
+    word.mustLook = false;
     if (isOwn || this.#calls.of("claim").some(isOut)) word.kind = "want";
     else word.seen = epoch;
     return () => {
+      if (this.endedAt !== undefined) return;
       const isResting = this.restsUntil !== undefined && now < this.restsUntil;
       if (word.claims === claims && this.#canClaim(now) && !isResting)
         this.fail("a look names the epoch of a holder in doubt, and no claim goes at once");

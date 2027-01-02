@@ -68,7 +68,6 @@ import {
   type ReadPutOff,
   type RoleHolder,
   readAnswered,
-  readPutOff,
   released,
   rightsChanged,
   sent,
@@ -550,15 +549,11 @@ class Step {
     const { lease } = this.#role;
     const { random } = this.#role.inputs;
     if (answer.result === "unavailable") {
-      if (verb !== "read") {
-        this.#set({ lease: putOff(lease, call, answer.retry_after_ms, now, random) });
-        return;
-      }
-      const read = answer as ReadPutOff;
-      const { holder_epoch } = read;
+      const wait: ReadPutOff = answer;
+      const { holder_epoch } = wait;
       if (holder_epoch !== undefined)
-        this.#reply(({ after }) => call > after, { ...read, holder_epoch });
-      this.#set({ lease: readPutOff(lease, call, read, now, random) });
+        this.#reply(({ after }) => call > after, { ...wait, holder_epoch });
+      this.#set({ lease: putOff(lease, call, wait, now, random) });
       return;
     }
     switch (verb) {
