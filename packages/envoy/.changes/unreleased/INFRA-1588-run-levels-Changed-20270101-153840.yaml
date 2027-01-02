@@ -1,7 +1,7 @@
 kind: Changed
 body: |-
   A command-bar run has no time limit. Its level sets its bounds: Fast 6 model calls of at most 4,000 output tokens each, Standard 24 of 8,000, Deep 80 of 16,000.
-  A run that reaches a bound stops, keeps its work, names the bound (`CALL_BUDGET`, `OUTPUT_TOKEN_BUDGET` or `MODEL_CALL_TIME`) and offers Continue. A run whose agent was lost stops with `AGENT_LOST` and offers Continue. A run stops within seconds when its person signs out or loses something it read.
+  A run that reaches a bound stops, keeps its work, names the bound (`CALL_BUDGET`, `OUTPUT_TOKEN_BUDGET` or `MODEL_CALL_TIME`) and offers Continue. A run whose agent was lost waits for the next agent, however long that takes, and fails only when its work has stopped three times. A run stops within seconds when its person signs out or loses something it read.
 time: 2027-01-01T15:38:40Z
 custom:
   Issue: INFRA-1588
