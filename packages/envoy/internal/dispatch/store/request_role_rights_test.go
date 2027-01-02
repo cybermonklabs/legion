@@ -119,6 +119,9 @@ func TestTheRolesOfARequestHaveTheSameRightsAfterEachMigration(t *testing.T) {
 					t.Fatalf("after %s: %s", migration.Name, strings.Join(differences, "; "))
 				}
 			}
+			if index == 2 {
+				changeRow(t, database, `revoke delete on public.comments from dispatch_app, dispatch_open`)
+			}
 			each[index] = readNames(t, database.Pool, requestRoleStateSQL)
 		})
 	}
