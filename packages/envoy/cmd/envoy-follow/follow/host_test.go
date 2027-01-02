@@ -512,6 +512,14 @@ func TestHost_AStartBringsTheGapAgainUntilAMessageOfTheListIsHandled(t *testing.
 			l.t.Errorf("15 seconds after the gap is due the program has %d of it, want one, whatever Envoy says meanwhile", got)
 		}
 	}
+	late := func(l *library) {
+		time.Sleep(3 * time.Second)
+		handled(6)(l)
+		time.Sleep(4 * time.Second)
+		if synctest.Wait(); len(l.bodies()) != 0 {
+			l.t.Errorf("4 seconds after the gap is due the program has %q, want none before 5", l.bodies())
+		}
+	}
 	whole := func(l *library) {
 		l.host.WholeList(l.t.Context(), func([]nativeclient.TopicChange, bool, error) {})
 		synctest.Wait()
@@ -539,6 +547,7 @@ func TestHost_AStartBringsTheGapAgainUntilAMessageOfTheListIsHandled(t *testing.
 	}{
 		"the last message is older than the list":          {[]func(*library){slow, list, handled(6), one}, "gap one two"},
 		"the same, and the list comes later":               {[]func(*library){slow, handled(6), one, list}, "gap one two"},
+		"the same, and the word comes later than the list": {[]func(*library){list, late, one}, "gap one two"},
 		"a message of the list has been handled":           {[]func(*library){list, handled(8), one}, "one two"},
 		"the same, and the list comes later than the word": {[]func(*library){handled(8), one, list}, "one two"},
 		"no message has ever been handled":                 {[]func(*library){list, handled(0), one}, "gap one two"},
