@@ -88,7 +88,7 @@ func step3ChangedVersion() string {
 	form := step3Form.Load()
 	if form == nil || form.Cut == 0 {
 		return `(select n.number, n.created_at, ` + versions.SearchOf("n") + ` as search from artifact_versions n
-                         where n.artifact_id = a.id and ` + versions.IsDocument("n") + `
+                         where n.artifact_id = changed.id and ` + versions.IsDocument("n") + `
                          order by n.number desc limit 1)`
 	}
 	filled := form.filled
@@ -101,8 +101,9 @@ func step3ChangedVersion() string {
 	return fmt.Sprintf(`(
       select o.number, o.created_at, %s as search
         from (select n.id, n.number, n.created_at, n.search as stored from artifact_versions n
-               where n.artifact_id = a.id and %s
+               where n.artifact_id = changed.id and %s
                order by n.number desc limit 1) o
+              cross join lateral (select changed.id) a
       offset 0)`, search, versions.IsDocument("n"))
 }
 
