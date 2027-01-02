@@ -1,11 +1,13 @@
 // The shared-page layer (../../cgcow, INFRA-6812) for the cow rows, as the image installs it: a directory that holds
 // cgcow.so and preload.cjs. CODEGRAPH_TEST_CGCOW_DIR names one; Bazel's targets put the built cgcow.so beside its
 // source; in a checkout without it, this builds one with cc into a private directory.
+import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
-import { env, FAKE_CLI, HERE, tmpdir } from "./helpers.mjs";
+import { ENGINE, HISTORY, ID, publish } from "./flow-helpers.mjs";
+import { checkoutAt, env, FAKE_CLI, HERE, repo, run, tmpdir } from "./helpers.mjs";
 
 const SOURCE = path.join(HERE, "..", "..", "cgcow");
 export const POINTER_MAGIC = "CGCOW-POINTER-1\n";
@@ -96,4 +98,21 @@ export function readerRecords(e, engine, id) {
         .filter((n) => n.endsWith(".json"))
         .map((n) => JSON.parse(fs.readFileSync(path.join(dir, n), "utf8")))
     : [];
+}
+
+// Three bases, one checkout of each; the first two prepares keep their bases, the third would retire the oldest.
+export function retentionWorld(e) {
+  const { dir, commits } = repo(HISTORY);
+  const generations = [];
+  const checkouts = [];
+  for (const at of [0, 1, 2]) {
+    assert.equal(publish(e, dir, commits[at]).code, 0);
+    const checkout = checkoutAt(dir, commits[3]);
+    const result = run(["prepare", checkout], e);
+    assert.equal(result.code, 0, result.stderr);
+    assert.equal(result.json.baseCommit, commits[at]);
+    generations.push(result.json.generation);
+    checkouts.push(checkout);
+  }
+  return { generations, checkouts, repoDir: repositoryStore(e, ENGINE, ID) };
 }
