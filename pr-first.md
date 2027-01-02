@@ -31,8 +31,8 @@ These fail. In the five targets, Dispatch refused no call, and this change edits
 
 - The target `daemon_step_models_chain_test` fails on `main` `454c76d704` too, also when it runs alone. A planner's step still counts as running after 30 seconds, or the test's own 55 seconds run out. With this change on the older `main` `d61a40279a` it passed. It fails since #22009. `main` has the revert since `f31eeba27c`, which this branch does not hold yet.
 - `daemon_test_shard_19`: `TestACIFailureReachesASuccessorAfterAnAcceptedReplyWasLost` fails on `main` `05d81a8b1c` too, in two of two runs (`20270102T061454Z-05d81a8b1ce1-0b3d` and `20270102T061454Z-05d81a8b1ce1-4504`).
-@@SHARD28@@
-@@THREE@@
+- `daemon_test_shard_28`: `TestAReviewerRefusedAtA64DigitHeadGetsTheRoundOfItsPod` and `TestAHookPromptAnswered503MaybeStoredReachesItsHolderOnce` ran out of time. Both pass in the run of #22562 (`20270102T061941Z-2945402b0fb9-cd3e`), which holds the same commit.
+- `daemon_test_shard_3` and `//scripts:task_copies_test`: `TestGroupedTaskReportsDoNotReturnWorkDuringDaemonOutage` and `TestTaskCopiesLive` ran out of time. Both pass in the same run of #22562. Runs of these two targets with and without this change are not finished, so I do not know yet whether `main` has the same failure.
 - `first-message-receipt.sh` and `first-message-phase.sh` fail on `main` too, at the same line: a restarted daemon does not find the file of its Dispatch token (`rig_live_test.go:484`).
 - `first-message-scope.sh` fails on `main` too, at the same line: the worker's transcript does not get its first message within 3 minutes (`first_message_scope_live_test.go:112`).
 - `left-session-claims.sh` fails on `main` `454c76d704` too, in the same three cases at the same lines: the daemon does not start the planning of an issue within 5 minutes (`left_session_claims_live_test.go:137`, `:159` and `:178`).
@@ -46,7 +46,7 @@ Each command ran on the remote test runner at a pushed commit.
 | What | Commit | Result |
 |---|---|---|
 | Every target of a changed test, the `//scripts` proofs and `//:gazelle_test` | `5c1a12f0d4`, the head of this pull request | 178 of 183 pass, in run `20270102T061859Z-5c1a12f0d4c0-1822`. The list above names the other five. |
-@@CONTROLROWS@@
+| `daemon_test_shard_3` and `//scripts:task_copies_test`, three times each | `5c1a12f0d4`, and `main` `33a246ccc7` | not finished |
 | The same targets | `a26e820c3b`, before the review and on `main` `454c76d704` | 182 of 183 pass. The other one is `daemon_step_models_chain_test`. |
 | `go vet` of `internal/daemon`, with and without `-tags e2e`, and `gofmt -l` | the same | clean |
 | `handoff-records.sh` | `38d2c414aa`, an earlier state of both pull requests, merged into `main` `a779e9f5e1`. Its test file is the same today. | passes |

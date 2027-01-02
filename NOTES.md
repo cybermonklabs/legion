@@ -139,3 +139,6 @@ Read a finished run: `gcloud storage cat gs://theorem-build-io/out/legion/<run>/
 - R4: final-all1 (7c01ea192d) was red in composed_workflows_test, by our change: the three TestTaskWorkflowImport… tests start released builds that serve no /runs (404 NO_ROUTE). Repair: that caller reads /step-tasks of the released build. The other reds of that run are main's, as above.
 - R4 repair pushed: scratch-final is 92571ae954. composed_workflows_test runs on it as final-composed.
 - Both descriptions are filled by $TMPDIR/bin/fill.py from *.pre10.md; what is open in them is the result of the controls two-* and three-*.
+- 07:25Z: 5c1a12f0d4 is pushed to INFRA-10568/first (#22551), the description is set and the review points are answered. The architect and the reviewer have the head.
+- #22562 is pushed ONCE only, with the join of main, when #22551 has landed (architect, 07:24Z). Its branch stays at a9259afe8a until then. The join is ready at 5747266007 (scratch-joined), its run is joined-all1.
+- When three-* ends: put the result in the description of #22551 (the line of shard 3 and task_copies_test, and the row "not finished"). If the change is the cause, tell the reviewer and the architect at once.
