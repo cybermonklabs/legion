@@ -1924,7 +1924,7 @@ func (w *workflowRuntime) endTaskGrant(ctx context.Context, issue, task, team st
 		return nil, err
 	}
 	for _, launch := range local {
-		if err := w.endReleasedTaskLaunch(ctx, launch, false); err != nil {
+		if err := w.endReleasedTaskLaunch(ctx, launch, true); err != nil {
 			return nil, err
 		}
 	}
@@ -2294,7 +2294,7 @@ func (w *workflowRuntime) endFormerTaskAgents(ctx context.Context, snapshot disp
 		if spared {
 			continue
 		}
-		if err := w.endReleasedTaskLaunch(ctx, former, false); err != nil {
+		if err := w.endReleasedTaskLaunch(ctx, former, true); err != nil {
 			return false, w.formerAgentStays(ctx, former, former.TaskLaunch, err)
 		}
 	}
@@ -2500,7 +2500,7 @@ func (w *workflowRuntime) formerTaskAgentUse(ctx context.Context, snapshot dispa
 	}), false, nil
 }
 
-func (w *workflowRuntime) endReleasedTaskLaunch(ctx context.Context, launch store.SavedTaskLaunch, endsWork bool) error {
+func (w *workflowRuntime) endReleasedTaskLaunch(ctx context.Context, launch store.SavedTaskLaunch, _ bool) error {
 	outside := isOutsideTaskLaunch(launch)
 	if outside && outsideTaskNeverStarted(launch) {
 		return w.bootStore.EndUnstartedTaskLaunch(ctx, launch)
@@ -2590,7 +2590,7 @@ func (w *workflowRuntime) endReleasedTaskLaunch(ctx context.Context, launch stor
 			return w.bootStore.EndUnstartedTaskLaunch(ctx, launch)
 		}
 	}
-	if err := m.StopTaskProcess(ctx, launch.ProcessGeneration, endsWork); err != nil {
+	if err := m.StopTaskProcess(ctx, launch.ProcessGeneration, true); err != nil {
 		return err
 	}
 	return w.bootStore.RecordTaskProcessExit(ctx, launch)

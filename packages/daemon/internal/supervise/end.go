@@ -51,7 +51,7 @@ func endQueuedSession(m *Machine, ctx context.Context, ev Event) error {
 func dropStoppedTurn(m *Machine, ctx context.Context, ev Event) error {
 	request := ev.(RequestEnd)
 	if !request.dropsTurn() || endFenced(m.claim, request) || m.leftTree(request, m.claim.Tree) ||
-		m.endNamesAnotherStart(request) || !m.stopTurn() {
+		m.endNamesAnotherStart(request) || !m.dropTurn() {
 		return nil
 	}
 	return m.persist(ctx)
@@ -86,7 +86,7 @@ func endSession(m *Machine, ctx context.Context, ev Event) error {
 		return ErrInTurn
 	}
 	if request.dropsTurn() {
-		m.stopTurn()
+		m.dropTurn()
 	}
 	if m.claim.State == StateWorking {
 		if !m.deadTurn() {
@@ -264,7 +264,7 @@ func (m *Machine) ended(ctx context.Context, kind endKind, stops endStops) error
 	}
 	m.claim.ProjectReleaseStopped = kind == releaseEnd
 	if kind == closeEnd || kind == exitEnd {
-		m.stopTurn()
+		m.dropTurn()
 	}
 	if kind == askedStopEnd {
 		m.claim.StoppedStartRow = stopMarkOf(max(m.stopRow, m.claim.LastStartRow))

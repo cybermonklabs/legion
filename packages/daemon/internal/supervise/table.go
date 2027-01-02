@@ -50,16 +50,18 @@ type StreamTurnStart struct {
 
 // StreamTurnEnd is the end of the claim's turn the shim reported. Number is the shim's number of
 // that end, 0 from a shim that numbers none, and Generation is the run of the stream that sent it.
+// NoWork is true for the end of a turn that the launcher last told as no work of the agent: it leaves an owed turn owed.
 // Saved is set only for the end that the launcher saved of the turn with that id, one that completed, failed or was
 // stopped: it ends no turn of the claim, and settles only what the claim owes of that turn.
 type StreamTurnEnd struct {
 	Claim      claim.Token
 	Number     uint64
 	Generation uint64
+	NoWork     bool
 	Saved      string
 }
 
-// StreamTurnOwed is the word of the launcher whether the agent of its run owes a turn.
+// StreamTurnOwed is a stand-in.
 type StreamTurnOwed struct {
 	Claim      claim.Token
 	Generation uint64
@@ -768,7 +770,7 @@ func fillTable(t *builder) {
 	t.ignore(onTurnEnd, "the agent is not ready, so no turn of a delivery is in flight", unready...)
 	t.ignore(onTurnEnd, noProcess, gone...)
 
-	t.ignore(onTurnOwed, "the fence took the launcher's word", States()...)
+	t.ignore(onTurnOwed, "nothing reads it", States()...)
 	t.row(onProjectReleaseCleared, "the project release mark cleared: reconsider a pending send",
 		projectReleaseCleared, []ClaimState{StateWorking}, prompted...)
 	t.ignore(onProjectReleaseCleared, "a turn still runs", StateWorking)
@@ -1568,6 +1570,10 @@ func (m *Machine) busyTurnBegun(delivery string) {
 }
 
 func turnEnded(m *Machine, ctx context.Context, ev Event) error {
+	settled := false
+	if end, ok := ev.(StreamTurnEnd); !ok || !end.NoWork {
+		settled = m.dropTurn()
+	}
 	m.clearTurnUndo()
 	m.endTurn()
 	m.asked = askedTask{}
@@ -1580,6 +1586,9 @@ func turnEnded(m *Machine, ctx context.Context, ev Event) error {
 	if m.compacting != nil {
 		m.log.Info("supervise: a turn ended while this claim's session is being compacted; the claim stays working until the compaction ends")
 		m.compacting.inTurn, m.compacting.back = false, StateIdle
+		if settled {
+			return m.persist(ctx)
+		}
 		return nil
 	}
 	m.askFirst, m.busyTurn = false, false
@@ -1617,7 +1626,12 @@ func (m *Machine) afterTurn(ctx context.Context) error {
 	return m.sendPending(ctx)
 }
 
-func blindTurnEnded(m *Machine, ctx context.Context, _ Event) error {
+func blindTurnEnded(m *Machine, ctx context.Context, ev Event) error {
+	if end, ok := ev.(StreamTurnEnd); (!ok || !end.NoWork) && m.dropTurn() {
+		if err := m.persist(ctx); err != nil {
+			return err
+		}
+	}
 	p := m.claim.Pending
 	if p == nil || !p.ConfirmedAt.IsZero() || !p.DeliveredAt.IsZero() {
 		return nil
@@ -2293,7 +2307,7 @@ func stop(m *Machine, ctx context.Context, ev Event) error {
 		return err
 	}
 	if by != AskedByDaemon {
-		m.stopTurn()
+		m.dropTurn()
 	}
 	if m.claim.ProjectReleased() {
 		m.log.Info("supervise: the project release's end already stopped the claim's session; the stop ends it as stopped and reaches no runtime",

@@ -377,7 +377,7 @@ func (s *taskStart) endOtherLaunches(ctx context.Context) (err error) {
 			if other.EndedAt == nil {
 				return nil
 			}
-			if err := s.w.endReleasedTaskLaunch(ctx, other, false); err != nil {
+			if err := s.w.endReleasedTaskLaunch(ctx, other, true); err != nil {
 				return err
 			}
 		case s.outside:
@@ -413,7 +413,7 @@ func (s *taskStart) readMergeGate(ctx context.Context) error {
 func (s *taskStart) tellLaunchEnd(ctx context.Context) (over bool, err error) {
 	w, launch := s.w, s.launch
 	if isOutsideTaskLaunch(launch) && launch.ScopeEnd == nil {
-		if err := w.endReleasedTaskLaunch(ctx, launch, false); err != nil {
+		if err := w.endReleasedTaskLaunch(ctx, launch, true); err != nil {
 			return true, err
 		}
 		proved, err := w.bootStore.ReadTaskLaunch(ctx, launch.TaskLaunch, launch.TeamRun)

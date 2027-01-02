@@ -52,8 +52,8 @@ type SessionRun struct {
 }
 
 // OwesTurn says whether the agent owes a turn. OwedTurnGeneration is the generation of the process that asked
-// the model in it, and StoppedGeneration that of the last process whose work was stopped.
-func (s SessionRun) OwesTurn() bool { return s.OwedTurnGeneration > s.StoppedGeneration }
+// the model in it.
+func (s SessionRun) OwesTurn() bool { return s.OwedTurnGeneration != 0 }
 
 func (s *SessionRun) resetCodexHome(generation uint64) {
 	s.CodexFreshGeneration = generation
@@ -80,27 +80,7 @@ func (m *Machine) dropTurn() bool {
 	return owed
 }
 
-func (m *Machine) stopTurn() bool {
-	run := &m.claim.SessionRun
-	changed := run.OwesTurn() || run.StoppedGeneration != m.claim.Generation
-	run.OwedTurnGeneration, run.StoppedGeneration = 0, m.claim.Generation
-	return changed
-}
-
-func (m *Machine) takeOwedTurn(owes bool) bool {
-	run := &m.claim.SessionRun
-	if owes == run.OwesTurn() {
-		return false
-	}
-	run.OwedTurnGeneration = 0
-	if owes {
-		run.OwedTurnGeneration = m.claim.Generation
-	}
-	return owes == run.OwesTurn()
-}
-
-// DropEndedTurn records that the work of the process of generation was stopped, if the claim runs nothing and that process was
-// the one of the turn that the agent owes, or its last one when it owes none.
+// DropEndedTurn ends the turn that the agent owes from the process of generation, if the claim runs nothing.
 func (m *Machine) DropEndedTurn(ctx context.Context, generation uint64) error {
 	m.mu.Lock()
 	defer m.unlock()
@@ -110,9 +90,7 @@ func (m *Machine) DropEndedTurn(ctx context.Context, generation uint64) error {
 	if err := m.withheld(); err != nil {
 		return err
 	}
-	run := m.claim.SessionRun
-	last := generation == m.claim.Generation && !run.OwesTurn() || generation == run.OwedTurnGeneration
-	drops := m.claim.RunsNothing() && last && m.stopTurn()
+	drops := m.claim.RunsNothing() && m.claim.SessionRun.OwedTurnGeneration == generation && m.dropTurn()
 	if !drops && m.owedWrite == nil {
 		return nil
 	}

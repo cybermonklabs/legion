@@ -654,7 +654,7 @@ func (s *start) agentOrder(c claudeStart) (*shimwire.LauncherAgentOrder, error) 
 		Directory:  directory,
 		Executable: rolestart.ClaudeCodeBinary(s.stateHome, spec.Generation), Model: spec.Model,
 		RoleTextFile: s.promptPath(), PluginDirs: []string{claudePluginDir},
-		SkillInstaller: skillInstaller, NewTries: launcherconn.AgentNewTries, CutTurn: spec.CutTurn, StoppedGeneration: spec.StoppedGeneration, ProviderEnvDir: s.in.ProviderEnvDir,
+		SkillInstaller: skillInstaller, NewTries: launcherconn.AgentNewTries, CutTurn: spec.CutTurn, ProviderEnvDir: s.in.ProviderEnvDir,
 	}
 	if c.resume {
 		order.Conversation = c.session

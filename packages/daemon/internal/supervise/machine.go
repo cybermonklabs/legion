@@ -1537,8 +1537,7 @@ func (m *Machine) startTaskProcess(ctx context.Context, role claim.Role, binding
 	return errors.Join(err, m.persist(ctx))
 }
 
-// StopTaskProcess ends the task's process of generation. With endsWork, the agent does not go on with what it did there.
-func (m *Machine) StopTaskProcess(ctx context.Context, generation uint64, endsWork bool) error {
+func (m *Machine) StopTaskProcess(ctx context.Context, generation uint64, _ bool) error {
 	m.mu.Lock()
 	defer m.unlock()
 	if err := m.rereadWait(); err != nil {
@@ -1547,7 +1546,7 @@ func (m *Machine) StopTaskProcess(ctx context.Context, generation uint64, endsWo
 	if err := m.withheld(); err != nil {
 		return err
 	}
-	return m.stopTaskProcess(ctx, generation, endsWork)
+	return m.stopTaskProcess(ctx, generation, true)
 }
 
 // StopReadyTaskProcess ends the expected idle process and keeps its session for resume.
@@ -1580,7 +1579,7 @@ func (m *Machine) stopTaskProcess(ctx context.Context, generation uint64, endsWo
 		return errors.New("the task process has no recorded locator for this claim")
 	}
 	if !m.claim.ProcessEndedAt().IsZero() && RunsNothingState(m.claim.State) {
-		if endsWork && m.stopTurn() || m.owedWrite != nil {
+		if endsWork && m.dropTurn() || m.owedWrite != nil {
 			return m.persist(ctx)
 		}
 		return nil
@@ -1594,7 +1593,7 @@ func (m *Machine) stopTaskProcess(ctx context.Context, generation uint64, endsWo
 		m.recordEndCause(*daemonAsked("end", "the daemon stopped the task's process"))
 	}
 	if endsWork {
-		m.stopTurn()
+		m.dropTurn()
 	}
 	m.finishTaskProcessEnd()
 	if IsGone(m.claim.State) {
@@ -2471,11 +2470,6 @@ func (m *Machine) fence(ctx context.Context, ev Event) (bool, error) {
 			m.dropStale("StreamTurnStart", "delivery", ev.DeliveryID, pendingID(pending))
 			return false, nil
 		}
-	case StreamTurnOwed:
-		if ev.Generation == m.claim.Generation && m.takeOwedTurn(ev.Owes) {
-			return false, m.persist(ctx)
-		}
-		return false, nil
 	case StreamTurnEnd:
 		if ev.Saved != "" {
 			if m.savedEndSettles(ev) && m.dropTurn() {
@@ -3670,7 +3664,7 @@ func (m *Machine) spawnSpec(ctx context.Context, token string, byAgent bool, pre
 	}
 	spec.Claim, spec.Project, spec.Tree, spec.Issue, spec.Role = m.claim.Token, m.claim.Project, m.claim.Tree, m.claim.Issue, m.claim.Role
 	spec.Generation, spec.BootToken = m.claim.Generation, token
-	spec.CutTurn, spec.StoppedGeneration = m.claim.SessionRun.OwesTurn(), m.claim.SessionRun.StoppedGeneration
+	spec.CutTurn = m.claim.SessionRun.OwesTurn()
 	spec.ResumeSessionFile, spec.ResumeSessionID = "", ""
 	spec.ResumeSession, spec.ResumeByAgent = "", false
 	if runtime.Of(spec.Backend) == runtime.BackendCodex {

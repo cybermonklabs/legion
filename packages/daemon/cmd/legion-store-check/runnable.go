@@ -82,7 +82,7 @@ func outboxRuns(ctx context.Context, tx pgx.Tx, row record.OutboxRow, derived bo
 		}
 	}
 	if payload.Op == "end_session" {
-		return stored && stopReaches(payload, held) && (held.State == supervise.StateQueued || !held.RunsNothing() || held.SessionRun.OwesTurn()) && workflow.StopActs(row.ID, payload, held.LastStartRow, nil), nil
+		return stored && stopReaches(payload, held) && (held.State == supervise.StateQueued || !held.RunsNothing()) && workflow.StopActs(row.ID, payload, held.LastStartRow, nil), nil
 	}
 	if stop, err := store.ClaimStartStop(ctx, tx, token, row.ID); err != nil || stop != 0 || !reachesItsAgent(row.ID, payload, held) || !sessions.belongTo(held) {
 		return false, err

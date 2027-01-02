@@ -524,21 +524,10 @@ func (s *Store) TaskLaunches(ctx context.Context, issue, task string) ([]SavedTa
 	return taskLaunchList(ctx, s.pool, `where l.issue = $1 and l.task_key = $2`, issue, task)
 }
 
-// UnstoppedTaskLaunches reads the launches of the issue's tasks whose process is the last one of their agent, or the one of
-// the turn that the agent still owes, if nobody has stopped the work of that process.
-func (s *Store) UnstoppedTaskLaunches(ctx context.Context, issue string, tasks []string) ([]SavedTaskLaunch, error) {
+// OwedTurnLaunches reads the launches of the issue's tasks that name the process of a turn that their agent still owes.
+func (s *Store) OwedTurnLaunches(ctx context.Context, issue string, tasks []string) ([]SavedTaskLaunch, error) {
 	return taskLaunchList(ctx, s.pool, `where l.issue = $1 and l.task_key = any($2) and exists (select 1 from claims c
-		where c.token = l.claim_token and l.process_generation in (c.generation, (c.session_run->>'owedTurnGeneration')::bigint)
-			and l.process_generation > coalesce((c.session_run->>'stoppedGeneration')::bigint, 0))`, issue, tasks)
-}
-
-// NewestTaskLaunches reads the newest launch of each attempt that the agent of launch has, if it has not ended, or its
-// process is the one of launch or of the turn that the agent owes.
-func (s *Store) NewestTaskLaunches(ctx context.Context, launch SavedTaskLaunch) ([]SavedTaskLaunch, error) {
-	return taskLaunchList(ctx, s.pool, `where l.claim_token = $1 and (l.ended_at is null or l.process_generation = $2
-			or exists (select 1 from claims c where c.token = l.claim_token and (c.session_run->>'owedTurnGeneration')::bigint = l.process_generation))
-		and not exists (select 1 from task_agent_launches later
-			where later.issue = l.issue and later.attempt = l.attempt and later.launch > l.launch)`, launch.Claim, launch.ProcessGeneration)
+		where c.token = l.claim_token and (c.session_run->>'owedTurnGeneration')::bigint = l.process_generation)`, issue, tasks)
 }
 
 // PodPlaceLaunches reads the issue's launches whose claim has the name of a free place of its pod (claim.PodPlace),

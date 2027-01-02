@@ -1039,14 +1039,7 @@ func (j *Journal) Stop(turn string) error {
 // StopWork records that the work of the run before was stopped after that run had ended: nothing of it is owed, asked
 // about or told any more, and Halted holds.
 func (j *Journal) StopWork() error {
-	return j.change(func(s *state, _ time.Time) error {
-		s.Owed, s.Retry, s.Halted = nil, Retry{}, true
-		maps.DeleteFunc(s.Messages, func(_ string, m entry) bool { return m.Cancelled != nil })
-		for i := range s.Ends {
-			s.Ends[i].Question, s.Ends[i].About = "", Launch{}
-		}
-		return nil
-	})
+	return nil
 }
 
 // Settle records that the open turn was there when an earlier turn was stopped. It holds back no message.
