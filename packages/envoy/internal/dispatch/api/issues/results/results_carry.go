@@ -306,9 +306,7 @@ func refuseCarryByItsImplementer(ctx context.Context, q core.Queryer, issues []s
 			}
 			if !strings.EqualFold(a.Report.Commit, from) && !slices.Contains(carried, a.Report.ID) {
 				reported := w.RecordedResultPull(a)
-				if reported == nil || pull.RepositoryID <= 0 || pull.PullID <= 0 ||
-					reported.RepositoryID != pull.RepositoryID || reported.PullID != pull.PullID ||
-					w.TaskResultAttempt(w.Slot(a.TaskKey)) != a {
+				if reported == nil || !sameReportedCarryPull(*reported, pull) {
 					continue
 				}
 			}
@@ -325,4 +323,14 @@ func refuseCarryByItsImplementer(ctx context.Context, q core.Queryer, issues []s
 		}
 	}
 	return nil
+}
+
+func sameReportedCarryPull(reported, current report.ResultPullRequest) bool {
+	if current.Number <= 0 {
+		return false
+	}
+	if reported.RepositoryID > 0 && reported.PullID > 0 && current.RepositoryID > 0 && current.PullID > 0 {
+		return reported.RepositoryID == current.RepositoryID && reported.PullID == current.PullID
+	}
+	return reported.Number == current.Number && strings.EqualFold(reported.Repository, current.Repository)
 }

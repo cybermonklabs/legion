@@ -72,6 +72,21 @@ func TestTheImplementerCannotCarryAPassToItsOwnMergeOfMain(t *testing.T) {
 			apitest.RequireRefused(t, f.Call(t, http.MethodPost, route, joiner, carry), http.StatusConflict, "CARRY_BY_IMPLEMENTER")
 		}
 		r.requireRangeResultCount(t, head, 0)
+		t.Run("after_the_join_slot_takes_a_retry", func(t *testing.T) {
+			ordinary := r.h.Origin.Commit(t, r.worktree, head, "Return the join for ordinary work", map[string]string{"ordinary.txt": "ordinary work\n"})
+			r.readHead(t, ordinary, "main")
+			r.Settle(t)
+			r.requireReturned(t, ordinary)
+			if retry := f.Take(t, "join", f.Team); retry == r.join || apitest.TaskAttemptIn(t, f.Workflow(t), retry).Report != nil {
+				t.Fatalf("expected an unreported replacement for %s, got %s", r.join, retry)
+			}
+			r.readHead(t, head, "main")
+			r.setRangeBase(t, base)
+			for _, route := range []string{"/result-carries/dry-run", "/result-carries"} {
+				apitest.RequireRefused(t, f.Call(t, http.MethodPost, route, joiner, carry), http.StatusConflict, "CARRY_BY_IMPLEMENTER")
+			}
+			r.requireRangeResultCount(t, head, 0)
+		})
 		apitest.WantStatus(t, "the tester carries the earlier merge's pass",
 			f.Call(t, http.MethodPost, "/result-carries", tester, carry), http.StatusCreated)
 		r.requireRangeResultCount(t, head, 1)

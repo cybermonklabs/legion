@@ -517,7 +517,7 @@ func (w *TaskWorkflow) ProducerFreePullCheck(a *TaskAttempt) bool {
 // BoundPullChecker returns the selected result only when its reporting launch holds the exact bound pull.
 func (w *TaskWorkflow) BoundPullChecker(key, boundTask string, pull *TaskPull) (*TaskAttempt, string) {
 	a := w.TaskResultAttempt(w.Slot(key))
-	if a == nil {
+	if a == nil || w.byAttempt[a.ID].decision != report.TaskPass {
 		return nil, ""
 	}
 	p := w.boundPullCheckPlacement(a)
@@ -559,7 +559,7 @@ func (w *TaskWorkflow) boundPullCheckPlacement(a *TaskAttempt) *report.Placement
 		return nil
 	}
 	p := launch.Placement
-	if p.RepositoryID <= 0 || p.PullID <= 0 || p.Revision != checkedCommit(a) {
+	if p.RepositoryID <= 0 || p.PullID <= 0 || (a.Report.Commit != "" && p.Revision != a.Report.Commit) {
 		return nil
 	}
 	if task.PullRequest > 0 {

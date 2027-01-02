@@ -86,8 +86,7 @@ func (c boundPullCheck) selectedCheck(w *workflowstore.TaskWorkflow, key string)
 		return nil, ""
 	}
 	attempt, from := w.BoundPullChecker(key, c.task, pull)
-	if attempt == nil || !attempt.PassStands || attempt.Delivered || attempt.Report == nil ||
-		attempt.Decision != report.TaskPass || !commitid.Valid(from) || from == c.head {
+	if attempt == nil || attempt.Delivered || !commitid.Valid(from) || from == c.head {
 		return nil, ""
 	}
 	return attempt, from
