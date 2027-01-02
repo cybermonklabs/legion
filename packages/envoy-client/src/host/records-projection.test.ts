@@ -642,6 +642,8 @@ describe("the time of a follow, where more than one process saves it", () => {
     follows: since === undefined ? {} : { [T]: since },
   });
 
+  const LEFT_AT = 40;
+
   test.each([
     ["the other process follows the topic too", [followed, at(10), followed, at(30)], 10],
     ["the other process saves a later time with its position", [followed, at(10), at(30)], 10],
@@ -662,6 +664,21 @@ describe("the time of a follow, where more than one process saves it", () => {
       [followed, at(10), left, followed, left, followed, at(10), at(70), at(90)],
       70,
     ],
+    [
+      "the new follow saves its position before its line, and the other process the earlier time after both",
+      [followed, at(10), left, at(50), followed, at(10)],
+      50,
+    ],
+    [
+      "the other process saves the earlier time between the position and the line of the new follow",
+      [followed, at(10), left, at(50), at(10), followed, at(50)],
+      50,
+    ],
+    [
+      "the other process saves a later time of the follow that has ended",
+      [followed, at(10), left, at(30), followed, at(50)],
+      50,
+    ],
     ["the topic was left for good", [followed, at(10), left, at()], undefined],
   ] as const)("where %s", (_what, payloads, since) => {
     const lines = payloads.map((payload, index) =>
@@ -669,7 +686,7 @@ describe("the time of a follow, where more than one process saves it", () => {
         format: 1,
         required: true,
         ...BINDING,
-        recordedAt: T0,
+        recordedAt: LEFT_AT,
         id: `record-${index}`,
         kind: "operation" in payload ? "follow-change" : "relay-position",
         payload,
