@@ -712,10 +712,10 @@ func TestARefusalAnotherSendCouldHaveDrawnCountsTowardTheDurablesAlarmBoundAndAD
 			t.Parallel()
 			logs := &cmdtest.LockedBuffer{}
 			r := &durableReceiver{durableReceiverOptions: durableReceiverOptions{
-				lease:  &lease{},
 				logger: logging.NewWithWriter("test", logs),
 				timing: receiveConfig{alarmAfter: time.Second, alarmEvery: time.Hour},
 			}}
+			r.lease.Store(&lease{})
 			if got := grantRefused(row.err); got != row.refused {
 				t.Fatalf("grantRefused(%v) = %t, want %t", row.err, got, row.refused)
 			}
