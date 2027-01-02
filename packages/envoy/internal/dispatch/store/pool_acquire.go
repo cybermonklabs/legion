@@ -4,6 +4,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/multitracer"
 
+	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/metrics"
 )
 
@@ -36,13 +37,18 @@ var poolLabels = map[string]string{
 	poolTable[githubGraphQLTargetedPool].Name: "github-graphql-targeted",
 }
 
+var sharedPartOf = map[string]accesslog.PoolPart{
+	requestPoolName:            accesslog.RequestPart,
+	poolTable[sharedPool].Name: accesslog.SystemPart,
+}
+
 type poolTracing struct {
 	base  pgx.QueryTracer
 	waits *metrics.Histogram
 }
 
 func (t poolTracing) named(pool string) pgx.QueryTracer {
-	timer := requestTimer{}
+	timer := requestTimer{part: sharedPartOf[pool]}
 	if t.waits != nil {
 		label, renamed := poolLabels[pool]
 		if !renamed {

@@ -22,6 +22,7 @@ type requestPart struct {
 	requestObservation
 	system *Pool
 	form   settingsForm
+	places *requestPlaces
 }
 
 // OpenRequestPool opens a pool of up to size connections, which run as RequestRole and whose SQL requires a viewer.
@@ -118,7 +119,7 @@ func openRequestPool(ctx context.Context, system *Pool, form settingsForm, size 
 	request := (&Pool{
 		pool: opened, roles: system.roles, poolSizes: system.poolSizes, baseAppName: system.baseAppName,
 		identity: system.identity, turns: system.turns,
-		request: &requestPart{requestObservation: newRequestObservation(), system: system, form: form},
+		request: &requestPart{requestObservation: newRequestObservation(), system: system, form: form, places: requestPlacesOf(size)},
 	}).under(system.decorators)
 	if err := system.adopt(request); err != nil {
 		opened.Close()

@@ -24,7 +24,7 @@ func (q *turnQueue) pauseBeforeNextTry(t *turn, mayStand bool) time.Duration {
 func (q *turnQueue) mayStand(t *turn) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
-	free := q.limits.Places - q.places
+	free := q.freePlaces(t)
 	if len(t.known) == 0 || t.yieldsSomewhere() || free <= 0 && !t.outside {
 		return false
 	}
@@ -36,7 +36,7 @@ func (q *turnQueue) mayStand(t *turn) bool {
 		return true
 	}
 	for _, other := range q.turns {
-		if other.wantsPlace && other.number < t.number && !other.yieldsSomewhere() && (other.state == turnTrying || order.mayGo(other)) {
+		if other.wantsPlace && other.requests == t.requests && other.number < t.number && !other.yieldsSomewhere() && (other.state == turnTrying || order.mayGo(other)) {
 			free--
 		}
 	}

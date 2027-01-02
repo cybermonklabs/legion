@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  In Dispatch, writes that wait for a lock of another server hold at most half of the connections of the
+  request pool, and the system pool counts its own waiting writes, so a read finds a connection on either.
+  People who turn push notifications on at one time wait with one connection together.
+  A request's access line gains `request_pool_wait_ms` and `system_pool_wait_ms`, the parts of
+  `db_wait_ms` for the two pools.
+time: 2027-01-02T09:01:00Z
+custom:
+  Issue: INFRA-10018

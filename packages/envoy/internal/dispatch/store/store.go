@@ -256,7 +256,7 @@ func OpenConfig(ctx context.Context, config *pgxpool.Config, opts ...OpenOption)
 	if options.idleSessionEnded != nil {
 		config.ConnConfig.OnPgError = reportingIdleSessionEnds(poolTable[sharedPool].Name, onPgError, options.idleSessionEnded)
 	}
-	tracing := poolTracing{base: config.ConnConfig.Tracer, waits: options.acquireWaits}
+	tracing := &poolTracing{base: config.ConnConfig.Tracer, waits: options.acquireWaits}
 	config.ConnConfig.Tracer = tracing.named(poolTable[sharedPool].Name)
 	config.ConnConfig.OnNotice = pgmigrate.LogWarning
 	stampSearchWrites(config.ConnConfig)

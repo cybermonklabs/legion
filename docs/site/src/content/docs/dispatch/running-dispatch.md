@@ -1281,7 +1281,7 @@ Four series show how writes wait for their turn on an issue, a document or a pro
 `envoy_dispatch_owner_turn_wait_seconds` is a histogram of the time from a write's start to its turn, without the time in which an edit loads its document, also labelled `outcome`: `granted`, `expired` for a wait past its limit, `full` for too many waiting, or `failed`.
 No request has a limit, in time or in number, but the write of an approved Going row, so `full` stays at 0 and `expired` counts such rows alone.
 `envoy_dispatch_owner_turn_held_seconds` is a histogram of the time that a write kept its turn, and `envoy_dispatch_owner_turn_longest_wait_seconds` is the longest wait since the server started.
-`envoy_dispatch_owner_turn_places_in_use`, which has no label, is how many writes of this server stand at a lock that another process holds, each with a connection: at most eight, or, in a pool of two to eight connections, one less than the pool has.
+`envoy_dispatch_owner_turn_places_in_use`, which has no label, is how many writes of this server stand at a lock that another process holds, each with a connection. Together they have at most eight connections of the system pool, or, where it has two to eight, one less than it has, and at most half of the request pool's.
 
 Two series show how document writes leave their block index to the background pass.
 `envoy_dispatch_block_index_left_total` counts each version whose write left it, labelled `write` (`edit`, `upload` or `settlement`), `reason` and `actor`, the kind of actor that wrote.
@@ -1846,7 +1846,7 @@ A process counts each pool and listener once if any of its roles opens it.
 The floor is the smallest size Dispatch accepts; a dash means the size is fixed.
 A server divides its shared pool into a request pool and a system pool.
 The request pool runs callers' statements: what an open page shows in its events and in its live views of Legion, to every full member while a project is private, and to a limited member at any time; the list of projects at `GET /api/v2/projects`; a project's labels; an agent's stream history; the list of past searches; and the search coverage report, which reads its counts there as the tables' owner.
-It has eight connections in a process whose roles include `api` or `rooms`, fewer in a shared pool of less than eleven, and two in any other process.
+It has sixteen connections in a process whose roles include `api` or `rooms`, fewer in a shared pool of less than nineteen, and two in any other process.
 The system pool has the rest, at least three, and runs every other statement, those of the searches too.
 Once row security is on or a person is limited, the statements of the request pool run in the database role of requests, which the row policies hold.
 In a process whose roles include `worker`, the background index builds have a pool of six connections of their own: the owed and search index builds take their sessions and lock watches from it, and the meaning graph pass takes its one session from it, while the graph builds that the pass starts run on the system pool and leave two of its connections to all other callers.

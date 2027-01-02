@@ -88,3 +88,27 @@ func TestAWriteWithoutAPlaceTriesSeldomAndTheLongestWaitingTakesAFreedPlace(t *t
 	commitEach(t, process, others)
 	process.requireNobodyLeft()
 }
+
+// TestAWriteWithoutAPlaceKeepsTheNextPlaceFromItsOwnPoolAlone has an earlier write of the request pool that wants a place,
+// and a later write for another lock. The later one may take the system pool's free place, and not the one of the earlier write.
+func TestAWriteWithoutAPlaceKeepsTheNextPlaceFromItsOwnPoolAlone(t *testing.T) {
+	t.Parallel()
+	queue, requests := newTurnQueue(TurnLimits{Places: 1}), &requestPlaces{most: 1}
+	earlier, later := queue.join(nil, 0, nil), queue.join(nil, 0, nil)
+	queue.standsOn(earlier, requests)
+	for write, lock := range map[*turn]turnLock{earlier: playLock('e'), later: playLock('l')} {
+		if !queue.claim(write, []turnLock{lock}, turnExclusive, false, 0) {
+			t.Fatal("a write finds no other write at its lock and may not try it")
+		}
+		queue.noteFound(write, lock)
+		queue.giveBack(write)
+	}
+	queue.pauseBeforeNextTry(earlier, true)
+	if !queue.mayStand(later) {
+		t.Error("a write of the system pool waits behind a write of the request pool for a place of its own pool")
+	}
+	queue.standsOn(later, requests)
+	if queue.mayStand(later) {
+		t.Error("a later write takes the free place of the request pool before the write that wanted it first")
+	}
+}

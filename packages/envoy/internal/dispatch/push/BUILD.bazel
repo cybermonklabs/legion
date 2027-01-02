@@ -1,5 +1,7 @@
 load("//bazel/go:defs.bzl", "go_library", "go_test")
 
+# gazelle:build_tags testhooks
+
 go_library(
     name = "push",
     srcs = [
@@ -40,6 +42,7 @@ go_test(
         "late_holder_test.go",
         "recipient_test.go",
         "sender_test.go",
+        "turn_on_test.go",
     ],
     deadline = 60,
     embed = [":push"],

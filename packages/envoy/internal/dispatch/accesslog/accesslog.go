@@ -543,6 +543,11 @@ func (rec *recorder) write(r *http.Request, address string, elapsed time.Duratio
 	if spent := rec.timing.accessCheck.Load(); spent > 0 {
 		attrs = append(attrs, slog.Int64(fieldAccessCheckMS, time.Duration(spent).Milliseconds()), slog.Int64(fieldAccessCheckNS, spent))
 	}
+	for part, field := range sharedParts {
+		if waited := rec.timing.partWait[part].Load(); field != "" && waited > 0 {
+			attrs = append(attrs, slog.Int64(field, time.Duration(waited).Milliseconds()))
+		}
+	}
 	if readShape != "" {
 		attrs = append(attrs, slog.String(fieldReadShape, readShape))
 	}
