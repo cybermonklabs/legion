@@ -32,7 +32,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
-	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/peoplestore"
@@ -292,36 +291,6 @@ func AwaitArmedCountAt(t *testing.T, fake *clocktest.Fake, what string, at time.
 		}
 		return armed, n >= count
 	})
-}
-
-func WriteSessionRecord(t *testing.T, w http.ResponseWriter, sessionsJSON, sessionID string) {
-	t.Helper()
-	WriteSessionRecordAt(t, w, sessionsJSON, sessionID, time.Now())
-}
-
-func WriteSessionRecordAt(t *testing.T, w http.ResponseWriter, sessionsJSON, sessionID string, now time.Time) {
-	t.Helper()
-	var rows []map[string]any
-	if err := json.Unmarshal([]byte(sessionsJSON), &rows); err != nil {
-		t.Errorf("decode the stub listener's sessions: %v", err)
-		w.WriteHeader(http.StatusInternalServerError)
-		return
-	}
-	for _, row := range rows {
-		if row["session_id"] != sessionID {
-			continue
-		}
-		if _, named := row["state"]; !named {
-			row["state"] = envoy.StateLive
-		}
-		if _, named := row["last_seen"]; !named {
-			row["last_seen"] = now.UnixMilli()
-		}
-		_ = json.NewEncoder(w).Encode(row)
-		return
-	}
-	w.WriteHeader(http.StatusNotFound)
-	_, _ = w.Write([]byte(`{"error":"no live session ` + sessionID + `"}`))
 }
 
 func WaitForDatabaseLocks(t *testing.T, holder pgx.Tx, want int) {

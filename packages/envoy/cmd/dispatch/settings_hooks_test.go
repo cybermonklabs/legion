@@ -6,7 +6,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -22,14 +21,15 @@ import (
 	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/api/platform"
+	"github.com/sjawhar/envoy/internal/dispatch/apirefusal"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/dpopreplay"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/logtest"
 	"github.com/sjawhar/envoy/internal/oidc"
 	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -358,29 +358,19 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 		var reads atomic.Int32
 		listener := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			reads.Add(1)
-			_, _ = w.Write([]byte("[]"))
+			nobodyHoldsTheRole(w)
 		}))
 		defer listener.Close()
-		agents := func(overrides map[string]string) *httptest.ResponseRecorder {
-			t.Helper()
-			overrides["ENVOY_URL"] = listener.URL
-			response := httptest.NewRecorder()
-			routerFor(t, resolveWith(t, overrides), routes.AppContextOptions{Store: storetest.Open(t)}).
-				ServeHTTP(response, signedIn(t, httptest.NewRequest(http.MethodGet, "/api/v1/agents", nil), "alice"))
-			return response
-		}
-		var logged logtest.Buffer
-		logtest.SetDefault(t, slog.NewTextHandler(&logged, nil))
 		past := clock.DeadlineAt(time.Date(2026, time.January, 1, 0, 0, 0, 0, time.UTC), true)
-		if response := agents(map[string]string{"DISPATCH_TEST_ENVOY_CALL_DEADLINE": past.String()}); response.Code != http.StatusServiceUnavailable || reads.Load() != 0 {
-			t.Errorf("DISPATCH_TEST_ENVOY_CALL_DEADLINE=%q: GET /api/v1/agents answered %d %s after %d listener reads, want 503 and no read",
-				past, response.Code, response.Body.String(), reads.Load())
+		err := askForARole(t, map[string]string{"ENVOY_URL": listener.URL, "DISPATCH_TEST_ENVOY_CALL_DEADLINE": past.String()})
+		if !errors.Is(err, dispatchenvoy.ErrUnavailable) || reads.Load() != 0 {
+			t.Errorf("DISPATCH_TEST_ENVOY_CALL_DEADLINE=%q: the read of a role gave %v after %d listener reads, want the listener unavailable and no read", past, err, reads.Load())
 		}
-		if line, want := logged.Lines("dispatch: the Envoy listener did not answer"), fmt.Sprintf("call_window=%q", "the end "+past.String()); !strings.Contains(line, want) {
-			t.Errorf("DISPATCH_TEST_ENVOY_CALL_DEADLINE=%q: the refusal's log line is %q, want it to hold %s", past, line, want)
+		if logged, want := fmt.Sprint(apirefusal.LogFields(err)), "call_window the end "+past.String(); !strings.Contains(logged, want) {
+			t.Errorf("DISPATCH_TEST_ENVOY_CALL_DEADLINE=%q: the refusal logs %s, want it to hold %q", past, logged, want)
 		}
-		if response := agents(map[string]string{}); response.Code != http.StatusOK || reads.Load() != 1 {
-			t.Errorf("unset: GET /api/v1/agents answered %d %s after %d listener reads, want 200 after one", response.Code, response.Body.String(), reads.Load())
+		if err := askForARole(t, map[string]string{"ENVOY_URL": listener.URL}); !errors.Is(err, dispatchenvoy.ErrNoRoleHolder) || reads.Load() != 1 {
+			t.Errorf("unset: the read of a role gave %v after %d listener reads, want the listener's answer after one", err, reads.Load())
 		}
 	},
 	"DISPATCH_TEST_PARENT_PULL_REQUEST_READ_EVERY": func(t *testing.T) {

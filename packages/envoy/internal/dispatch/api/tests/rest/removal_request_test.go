@@ -27,6 +27,7 @@ import (
 
 	"github.com/sjawhar/envoy/ciphertoken"
 	"github.com/sjawhar/envoy/ciphertoken/ciphertokentest"
+	"github.com/sjawhar/envoy/envoybus"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/cmdtest"
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -44,10 +45,10 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/oidc/oidctest"
 	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
+	"github.com/sjawhar/envoy/natsgrant"
 	"github.com/sjawhar/envoy/roleresolution"
 )
 
@@ -430,14 +431,14 @@ func removalRow16(t *testing.T, rig *removalRig) {
 		database := storetest.Open(t)
 		moveEventIDs(t, database, 48*time.Hour)
 		apitest.SeedPeople(t, database, "alice")
-		server, process := rig.serveBuilt(t, database)
+		held, called := apitest.HoldUnfollow(t)
+		server, process := rig.serveBuilt(t, database, held)
 		apitest.NewUnsubscribeProject(t, server, "RMS")
 		issue := apitest.NewUnsubscribeIssue(t, server, "RMS", "A stop")
 		program := rig.program(t, issue, "ses_removal_16b")
 		program.NameItsSession(removalAgentToken)
 		program.Follow(t, issue.Topic())
 
-		called := rig.front.Hold(program.Session)
 		pressed := make(chan error, 1)
 		go func() { pressed <- issue.TryPress(t, program.Session) }()
 		testwait.Receive(t, "the press to reach its call of the listener", called)
@@ -454,7 +455,7 @@ func removalRow16(t *testing.T, rig *removalRig) {
 			t.Fatalf("the stopped server left the events %+v, want the one request", stored)
 		}
 
-		server, _ = rig.serveBuilt(t, database)
+		server, _ = rig.serveBuilt(t, database, held)
 		issue.Dispatch, program.Dispatch = server.Dispatch, server.Dispatch
 		issue.RequireRequested(t, "after the restart", program.Session, stored[0].EventID())
 		program.Start(t)
@@ -663,9 +664,13 @@ func removalRow21(t *testing.T, rig *removalRig) {
 			len(tries), last.State, conversations.ReceiptErrorForTest(last.Error))
 	}
 	mentioned.Start(t)
-	if message := mentioned.Take(t); message.Subject != contracts.LegacyAgentSubject(mentioned.Session) ||
+	own, _, err := contracts.DispatchSessionCopyNames(removalProject, mentioned.Session)
+	if err != nil {
+		t.Fatalf("name the subject of %s: %v", mentioned.Session, err)
+	}
+	if message := mentioned.Take(t); message.Subject != own ||
 		!strings.Contains(message.Envelope.Payload, comment.ID) {
-		t.Fatalf("%s took %+v, want the mention of comment %s on its own agent subject", mentioned.Session, message, comment.ID)
+		t.Fatalf("%s took %+v, want the mention of comment %s on its own subject", mentioned.Session, message, comment.ID)
 	}
 	var waits bool
 	if err := issue.Database.Pool.QueryRow(t.Context(), `
@@ -699,7 +704,8 @@ type removalRig struct {
 	natsURL  string
 	conn     *natsgo.Conn
 	listener string
-	front    *apitest.ListenerFront
+	front    *apitest.SessionsFront
+	sends    *envoybus.Publisher
 	broker   *ciphertokentest.StubBroker
 	dispatch string
 	server   apitest.UnsubscribeIssue
@@ -733,33 +739,45 @@ func (s refusingSender) PublishAsync(item contracts.Envelope) <-chan error {
 func newRemovalRig(t *testing.T) *removalRig {
 	t.Helper()
 	_, natsURL := testnats.Start(t)
-	issuer := oidctest.New(t)
-	const principal, audience = "system:serviceaccount:dispatch:example-dispatch", "removal-listener"
-	dispatchIdentity := issuer.Mint(t, issuer.PublishKey(t, "removal-key"), issuer.Claims(principal, audience))
-	listener := apitest.StartListener(t, natsURL, removalListenerToken,
-		"ENVOY_OIDC_ISSUER="+issuer.URL(), "ENVOY_OIDC_AUDIENCE="+audience, "ENVOY_OIDC_ACCOUNTS="+principal,
-		"ENVOY_DISPATCH_PRINCIPAL="+principal)
 	conn := testnats.Connect(t, natsURL)
 	js, err := conn.JetStream(testnats.MaxWait(t))
 	if err != nil {
 		t.Fatalf("open JetStream: %v", err)
 	}
-	if err := envoybustest.ProvisionPrivateProjects(js, 1); err != nil {
-		t.Fatalf("provision the private-projects bucket: %v", err)
+	if err := envoybustest.ProvisionDispatchEndpoints(js, 1); err != nil {
+		t.Fatalf("provision what the listener's endpoints for Dispatch read: %v", err)
 	}
 	if err := envoybustest.ProvisionCIEvidence(js, 1); err != nil {
 		t.Fatalf("provision the CI evidence streams: %v", err)
 	}
+	listener := apitest.StartListener(t, natsURL, removalListenerToken)
 	rig := &removalRig{
-		natsURL: natsURL, conn: conn, listener: listenerAs(t, listener, removalListenerToken),
-		front: apitest.NewListenerFront(t, listenerAs(t, listener, dispatchIdentity)), broker: ciphertokentest.NewStubBroker(t),
+		natsURL: natsURL, conn: conn, listener: listenerAs(t, listener, removalListenerToken), broker: ciphertokentest.NewStubBroker(t),
 		dispatch: cmdtest.BuildCommand(t, cmdtest.Command{
 			Name: "envoy-dispatch", Dir: "../../../../../cmd/dispatch", Flags: []string{"-tags", "testhooks"},
 		}),
 	}
+	rig.front, rig.sends = reachSessions(t, natsURL)
 	rig.server, rig.handler, _ = rig.Serve(t, storetest.Open(t))
 	apitest.NewUnsubscribeProject(t, rig.server, removalProject)
 	return rig
+}
+
+// reachSessions has the connections that a server at DISPATCH_SESSION_DELIVERY=envoy makes to Envoy.
+func reachSessions(t *testing.T, natsURL string) (*apitest.SessionsFront, *envoybus.Publisher) {
+	t.Helper()
+	const identity = "removal"
+	sessions, err := envoybus.ConnectDispatchSessions(t.Name(), []string{natsURL}, testnats.SeedOnly(""), natsgrant.DispatchEndpointsReplyPrefix(identity), identity)
+	if err != nil {
+		t.Fatalf("connect to the listener's endpoints for Dispatch: %v", err)
+	}
+	testcleanup.Add(t, sessions.Close)
+	sends, err := envoybus.ConnectPublisher(t.Name(), []string{natsURL}, testnats.SeedOnly(""), natsgrant.DispatchPublisherReplyPrefix(identity), envoybus.PublisherClocks{})
+	if err != nil {
+		t.Fatalf("connect to the notification stream: %v", err)
+	}
+	testcleanup.Add(t, sends.Close)
+	return &apitest.SessionsFront{SessionsClient: sessions}, sends
 }
 
 func listenerAs(t *testing.T, listener, bearer string) string {
@@ -782,7 +800,7 @@ func listenerAs(t *testing.T, listener, bearer string) string {
 func (rig *removalRig) Serve(t *testing.T, database *store.Store) (apitest.UnsubscribeIssue, http.Handler, func()) {
 	t.Helper()
 	handler, deps, served, stopServer := testserver.NewStoppableTestServer(t, testserver.TestServerOptions{
-		Store: database, EnvoyURL: rig.front.URL, SessionsAtListener: true, EnvoyTimeout: apitest.PastAnyRun, BrokerTokens: apitest.StubBrokerTokens(t, rig.broker),
+		Store: database, EnvoyURL: rig.listener, EnvoyDirectory: testserver.Direct(rig.front, rig.sends), BrokerTokens: apitest.StubBrokerTokens(t, rig.broker),
 	})
 	web := httptest.NewServer(handler)
 	client := envoybustest.HeldClient(t, rig.natsURL)
@@ -806,7 +824,7 @@ func (rig *removalRig) Serve(t *testing.T, database *store.Store) (apitest.Unsub
 	return apitest.UnsubscribeIssue{Dispatch: web.URL, Database: database, NATS: rig.conn, Login: "alice"}, handler, stop
 }
 
-func (rig *removalRig) serveBuilt(t *testing.T, database *store.Store) (apitest.UnsubscribeIssue, *cmdtest.Process) {
+func (rig *removalRig) serveBuilt(t *testing.T, database *store.Store, sessionsAt string) (apitest.UnsubscribeIssue, *cmdtest.Process) {
 	t.Helper()
 	cmd := exec.Command(rig.dispatch)
 	held := cmdtest.HoldPort(t)
@@ -814,7 +832,7 @@ func (rig *removalRig) serveBuilt(t *testing.T, database *store.Store) (apitest.
 	cmd.Env = []string{
 		"HOME=" + cmd.Dir, "XDG_CONFIG_HOME=" + cmd.Dir, "XDG_DATA_HOME=" + cmd.Dir, "DISPATCH_WEB_DIST=" + cmd.Dir,
 		"DATABASE_URL=" + database.Pool.Config().ConnString(), "NATS_URLS=" + rig.natsURL,
-		"ENVOY_URL=" + rig.front.URL, "ENVOY_ACCOUNT_TOKEN_FILE=" + apitest.TestEnvoyAccountTokenFile(t, rig.front.URL),
+		"ENVOY_URL=" + sessionsAt, "DISPATCH_TEST_SESSIONS_AT_ENVOY_URL=1", "ENVOY_ACCOUNT_TOKEN_FILE=" + apitest.TestEnvoyAccountTokenFile(t, sessionsAt),
 		"DISPATCH_AGENT_TOKEN=" + removalAgentToken, "DISPATCH_SIGNING_KEY=removal-signing-key",
 		"DISPATCH_IDENTITY=header:X-Dispatch-User", "DISPATCH_IDENTITY_HEADER_TRUSTED=1",
 		"DISPATCH_LISTEN_HOST=127.0.0.1", "DISPATCH_PORT=" + strconv.Itoa(held.Port),

@@ -1,6 +1,7 @@
 package envoybustest
 
 import (
+	"errors"
 	"log/slog"
 	"testing"
 	"time"
@@ -124,6 +125,12 @@ func ProvisionCIEvidence(js natsgo.JetStreamContext, replicas int) error {
 
 func ProvisionPrivateProjects(js natsgo.JetStreamContext, replicas int) error {
 	return bustest.ProvisionPrivateProjects(js, replicas)
+}
+
+// ProvisionDispatchEndpoints makes the buckets that a listener's endpoints for Dispatch read, with the list of
+// private projects complete and empty.
+func ProvisionDispatchEndpoints(js natsgo.JetStreamContext, replicas int) error {
+	return errors.Join(bustest.ProvisionDispatchEndpoints(js, replicas), bustest.MarkPrivateProjectsSynced(js))
 }
 
 type TopologyChange = reconcile.Change

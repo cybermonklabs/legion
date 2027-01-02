@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -29,6 +30,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/config"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	dispatchenvoy "github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -281,6 +283,23 @@ func rumShellConfig(t *testing.T, boot bootConfig) map[string]string {
 	return config
 }
 
+func nobodyHoldsTheRole(w http.ResponseWriter) {
+	w.WriteHeader(http.StatusNotFound)
+	_, _ = w.Write([]byte(`{"error":"nobody holds the role","reason":"unclaimed"}`))
+}
+
+// askForARole has the client for the listener, as a server with overrides builds it, ask who holds a role.
+func askForARole(t *testing.T, overrides map[string]string) error {
+	t.Helper()
+	var client *dispatchenvoy.Client
+	routerFor(t, resolveWith(t, overrides), routes.AppContextOptions{Store: storetest.Open(t), EnvoyDirectory: func(built *dispatchenvoy.Client) dispatchenvoy.Directory {
+		client = built
+		return built
+	}})
+	_, err := client.Role(t.Context(), "controller")
+	return err
+}
+
 func listenerBearers(t *testing.T, overrides map[string]string, taken string) []string {
 	t.Helper()
 	authorizations := make(chan string, 8)
@@ -291,15 +310,12 @@ func listenerBearers(t *testing.T, overrides map[string]string, taken string) []
 			_, _ = w.Write([]byte(`{"error":"unauthorized"}`))
 			return
 		}
-		_, _ = w.Write([]byte("[]"))
+		nobodyHoldsTheRole(w)
 	}))
 	defer listener.Close()
 	overrides["ENVOY_URL"] = listener.URL
-	request := signedIn(t, httptest.NewRequest(http.MethodGet, "/api/v1/agents", nil), "alice")
-	response := httptest.NewRecorder()
-	routerFor(t, resolveWith(t, overrides), routes.AppContextOptions{Store: storetest.Open(t)}).ServeHTTP(response, request)
-	if response.Code != http.StatusOK {
-		t.Fatalf("GET /api/v1/agents: %d %s", response.Code, response.Body.String())
+	if err := askForARole(t, overrides); !errors.Is(err, dispatchenvoy.ErrNoRoleHolder) {
+		t.Fatalf("the read of a role at the listener: %v, want its answer that nobody holds the role", err)
 	}
 	close(authorizations)
 	var got []string
