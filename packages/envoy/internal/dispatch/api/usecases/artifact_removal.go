@@ -45,7 +45,7 @@ func (s *Server) markedDeleteAdmits(ctx context.Context, q core.Queryer, flag de
 		viewer.Projects = *model.ServerViewer
 	}
 	if mentions.IsIDPrefix(id) {
-		whole, err := s.WholeID(ctx, q, "artifact", refs.Scope{}, id, actor.Recorded(), viewer)
+		whole, err := core.WholeID(ctx, q, "artifact", refs.Scope{}, id, actor, viewer)
 		if err != nil || whole == "" {
 			return id, false, err
 		}
