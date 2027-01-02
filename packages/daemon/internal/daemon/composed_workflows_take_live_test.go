@@ -133,7 +133,7 @@ func (team composedTeam) takeOf(issue, repository, role string, revision int64) 
 }
 
 func composedTakePath(issue, task string) string {
-	return "/api/v2/issues/" + issue + "/tasks/" + url.PathEscape(task) + "/take"
+	return "/api/internal/issues/" + issue + "/tasks/" + url.PathEscape(task) + "/take"
 }
 
 func (f *composedOutside) submitTake(label string, team composedTeam, issue, task string, body map[string]any, want int) composedGrant {
