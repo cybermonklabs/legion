@@ -166,6 +166,62 @@ function backendContract(label, make) {
       );
     });
 
+    // Cloud Storage keeps noncurrent versions independently of any live version
+    // (https://cloud.google.com/storage/docs/object-versioning): deleting the live version leaves no live object, and
+    // the older version stays visible only to reads and listings that ask for versions.
+    test("deleting the live version leaves no live object: the older version stays noncurrent, seen only by versioned reads and listings", async () => {
+      const v1 = await backend.upload(
+        "b1",
+        "v1/live/a.json",
+        { data: Buffer.from("one") },
+        { ifGenerationMatch: 0 }
+      );
+      const v2 = await backend.upload(
+        "b1",
+        "v1/live/a.json",
+        { data: Buffer.from("two") },
+        { ifGenerationMatch: v1.generation }
+      );
+      await backend.remove("b1", "v1/live/a.json", { generation: v2.generation });
+      assert.equal(
+        await backend.read("b1", "v1/live/a.json"),
+        null,
+        "a plain read finds no live object"
+      );
+      assert.equal(
+        await backend.stat("b1", "v1/live/a.json"),
+        null,
+        "a plain stat finds no live object"
+      );
+      assert.deepEqual(
+        (await backend.list("b1", "v1/live/")).map((o) => o.name),
+        [],
+        "a plain listing omits the name"
+      );
+      assert.deepEqual(
+        (await backend.list("b1", "v1/live/", { versions: true })).map((o) => [
+          o.name,
+          o.generation,
+        ]),
+        [["v1/live/a.json", v1.generation]],
+        "a versioned listing still shows the older version"
+      );
+      const older = await backend.read("b1", "v1/live/a.json", { generation: v1.generation });
+      assert.equal(older?.data.toString(), "one", "a read at the older generation returns it");
+      // With no live object, a create (ifGenerationMatch=0) succeeds and its version is the live one.
+      const v3 = await backend.upload(
+        "b1",
+        "v1/live/a.json",
+        { data: Buffer.from("three") },
+        { ifGenerationMatch: 0 }
+      );
+      assert.equal((await backend.read("b1", "v1/live/a.json"))?.data.toString(), "three");
+      assert.deepEqual(
+        (await backend.list("b1", "v1/live/", { versions: true })).map((o) => o.generation),
+        [v1.generation, v3.generation]
+      );
+    });
+
     test("updateJson appends under a compare-and-swap and retries a write that lost the race", async () => {
       await updateJson(backend, "b1", "v1/index.json", (old) => ({
         entries: [...(old?.entries ?? []), "a"],

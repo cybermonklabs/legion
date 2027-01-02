@@ -1,7 +1,8 @@
 // The file:// backend: GCS's object semantics on a directory, for tests and for measurement Jobs before the buckets
 // exist. Each generation of an object is a file <dir>/<bucket>/objects/<name>/<generation>; the live object is its
-// highest generation. Generations come from one counter per bucket, and every write holds the bucket's lock, so a
-// precondition is checked and the write made as one step, as GCS does.
+// highest generation, unless deleting the live version ended it (<name>/.live-ended), which leaves no live object and
+// the older generations noncurrent, as a versioned GCS bucket does. Generations come from one counter per bucket, and
+// every write holds the bucket's lock, so a precondition is checked and the write made as one step, as GCS does.
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
@@ -41,7 +42,23 @@ export function createFileBackend(root) {
       throw error;
     }
   };
-  const live = (bucket, name) => generations(bucket, name).at(-1) ?? 0;
+  // The generation whose deletion ended the live object of the name in dir, or 0. Every write takes a generation above
+  // all before it (nextGeneration), so a live version, when there is one, is the highest generation; once it is
+  // deleted, no older generation becomes live again (Cloud Storage keeps noncurrent versions independently of any live
+  // version: https://cloud.google.com/storage/docs/object-versioning). A new write is above the ended one, and live.
+  const liveEnded = (dir) => {
+    try {
+      return Number(fs.readFileSync(path.join(dir, ".live-ended"), "utf8")) || 0;
+    } catch (error) {
+      if (error.code === "ENOENT" || error.code === "ENOTDIR") return 0;
+      throw error;
+    }
+  };
+  const liveOf = (held, dir) => {
+    const newest = held.at(-1) ?? 0;
+    return newest > liveEnded(dir) ? newest : 0;
+  };
+  const live = (bucket, name) => liveOf(generations(bucket, name), objectDir(bucket, name));
   const versionPath = (bucket, name, generation) =>
     path.join(objectDir(bucket, name), String(generation));
 
@@ -165,8 +182,15 @@ export function createFileBackend(root) {
     },
     async remove(bucket, name, { generation } = {}) {
       withLock(bucket, () => {
-        const want = generation ?? live(bucket, name);
+        const current = live(bucket, name);
+        const want = generation ?? current;
         if (!want) return;
+        // Deleting the live version leaves no live object; the older generations stay, noncurrent.
+        if (Number(want) === current) {
+          const marker = path.join(objectDir(bucket, name), ".live-ended");
+          fs.writeFileSync(`${marker}.tmp`, String(current));
+          fs.renameSync(`${marker}.tmp`, marker);
+        }
         fs.rmSync(versionPath(bucket, name, want), { force: true });
         fs.rmSync(`${versionPath(bucket, name, want)}.meta`, { force: true });
       });
@@ -188,7 +212,7 @@ export function createFileBackend(root) {
             .filter((entry) => entry.isFile() && /^[0-9]+$/.test(entry.name))
             .map((entry) => Number(entry.name))
             .sort((a, b) => a - b);
-          for (const generation of versions ? held : held.slice(-1)) {
+          for (const generation of versions ? held : [liveOf(held, dir)].filter(Boolean)) {
             try {
               found.push(listed(bucket, name, generation));
             } catch (error) {
