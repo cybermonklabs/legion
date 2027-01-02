@@ -80,6 +80,7 @@ jobs:
       LEGION_E2E_IMAGE: ${{ needs.worker.outputs.image }}
       TESTED_SHA: ${{ github.sha }}
       CENSUS: tests/census/infra-3570
+      F: tests/census/infra-3570/faults/v-proof-container-limits
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -208,66 +209,17 @@ jobs:
           left_after_runs() { cat "$1"/receipts/*.after 2>/dev/null | grep -c '^listed_after_run=.'; }
           after_runs() { cat "$1"/receipts/*.after 2>/dev/null | grep -c '^listed_after_run='; }
           first_expect() { sed -n 's/^Expect: //p' "$1" | head -n 1; }
+          live_expect() {
+            case $1 in
+              1.3 | 1.5) echo 'NanoCpus=0, not 1000000000' ;;
+              1.4 | 1.6) echo 'Memory=0, not 536870912' ;;
+              2.6) first_expect "$F/2.6.patch" ;;
+              2.7) echo 'Postgres allows [0-9]+ connections, not 1039' ;;
+            esac
+          }
           hexof() { od -An -tx1 -v | tr -d ' \n'; }
           audit_text() { sudo sh -c 'cat /var/log/audit/audit.log*'; }
           LIB
-
-      - name: Write the job's own fault patches
-        run: |
-          set -euo pipefail
-          F=$RUNNER_TEMP/faults
-          mkdir -p "$F" "$E/faults"
-          printf 'F=%s\n' "$F" >> "$GITHUB_ENV"
-          printf 'check_sha256\trunner\ttarget\ttest\tsubtests\trole\tfault_id\tpatch\n' >"$F/controls.tsv"
-          fault() {
-            local id=$1 file=$2 want=$3 expression=$4 fault=$5 live=$6 stand_in=$7 target=$8 test=$9 subtests=${10} got
-            sed -i -e "$expression" "$file"
-            got=$(git diff --numstat | awk '{printf "%s%s %s %s", sep, $1, $2, $3; sep="; "}')
-            { printf 'Fault: %s\nExpect: %s\nExpect: %s\n' "$fault" "$live" "$stand_in"; git diff -- "$file"; } >"$F/$id.patch"
-            git checkout -q -- "$file"
-            git diff --quiet
-            if [ "$got" != "$want $file" ]; then
-              echo "fault $id changed '$got', want '$want $file'" >&2
-              exit 1
-            fi
-            git apply --check "$F/$id.patch"
-            printf '%s\tbazel\t%s\t%s\t%s\tcontrol\t%s\t%s\n' - "$target" "$test" "$subtests" "$id" "$F/$id.patch" >>"$F/controls.tsv"
-            cp "$F/$id.patch" "$E/faults/"
-            sed -n '1,3p' "$F/$id.patch"
-          }
-          reads=scripts/e2e/host-records-pod-kind.sh
-          cleanup=scripts/e2e/first-message-pod-kind.sh
-          both='both:_every_read_is_limited,_bounded_and_by_image_ID'
-          full='full_run:_one_chown_container_gave_the_work_directory_back,_with_1_CPU,_512_MiB,_no_network_and_a_deadline_of_600s'
-          fault 1.3 "$reads" '1 1' 's/--name "$reader" --cpus 1 --memory 512m /--name "$reader" --memory 512m /' \
-            'the six image reads of the preflight run with no CPU limit; their 512 MiB memory limit stays' \
-            'NanoCpus=0, not 1000000000' 'FAIL: both: every read is limited, bounded and by image ID' \
-            //scripts:host_records_pod_kind_test_part_11 preflight-both "$both"
-          fault 1.4 "$reads" '1 1' 's/--name "$reader" --cpus 1 --memory 512m /--name "$reader" --cpus 1 /' \
-            'the six image reads of the preflight run with no memory limit; their 1-CPU limit stays' \
-            'Memory=0, not 536870912' 'FAIL: both: every read is limited, bounded and by image ID' \
-            //scripts:host_records_pod_kind_test_part_11 preflight-both "$both"
-          fault 1.5 "$cleanup" '1 1' 's/--name "$pg-cleanup" --cpus 1 --memory 512m /--name "$pg-cleanup" --memory 512m /' \
-            'the bounded cleanup container that gives the work directory back runs with no CPU limit; its 512 MiB memory limit stays' \
-            'NanoCpus=0, not 1000000000' 'FAIL: full run: one chown container gave the work directory back, with 1 CPU, 512 MiB' \
-            //scripts:first_message_pod_kind_test_part_1 full "$full"
-          fault 1.6 "$cleanup" '1 1' 's/--name "$pg-cleanup" --cpus 1 --memory 512m /--name "$pg-cleanup" --cpus 1 /' \
-            'the bounded cleanup container that gives the work directory back runs with no memory limit; its 1-CPU limit stays' \
-            'Memory=0, not 536870912' 'FAIL: full run: one chown container gave the work directory back, with 1 CPU, 512 MiB' \
-            //scripts:first_message_pod_kind_test_part_1 full "$full"
-          fault 2.6 packages/envoy/internal/skewpostgres/start.go '1 1' \
-            's|^\thost.Mounts = \[\]mount.Mount{{Type: mount.TypeTmpfs, Target: "/var/lib/postgresql"}}$|\thost.Mounts = []mount.Mount{}|' \
-            'the skew Postgres start sends Docker a request with no tmpfs mount for its data directory' \
-            'Docker records the mounts (null|\[\]), not \[\{"Type":"tmpfs","Target":"/var/lib/postgresql"\}\]' \
-            'Docker records the mounts (null|\[\]), not \[\{"Type":"tmpfs","Target":"/var/lib/postgresql"\}\]' \
-            //packages/envoy/internal/skewpostgres:skewpostgres_test TestAValidStartPassesEveryCheckAndTheRemovalTakesTheFinalEvidence -
-          fault 2.7 scripts/e2e/daemon-dispatch-skew.sh '1 1' 's/ -c max_connections=1039 / /' \
-            'the skew driver starts its Postgres with no max_connections setting, so the server keeps its default' \
-            'Postgres allows [0-9]+ connections, not 1039' \
-            'FAIL: [^\n]*: gives its Postgres the six server settings, 1039 connections among them' \
-            //scripts:daemon_dispatch_skew_test daemon-dispatch-skew.test.sh \
-            'historical_ref_owns_group_membership_and_exact_anchored_selection:_gives_its_Postgres_the_six_server_settings,_1039_connections_among_them'
-          cp "$F/controls.tsv" "$E/faults/"
 
       - uses: ./.github/actions/setup-bun
       - run: bun install --frozen-lockfile --ignore-scripts
@@ -469,7 +421,7 @@ jobs:
 
             limit_fault() {
               local id=$1 name=$2 patch=$F/$1.patch expect run=$out/$2 applied=no reverted=no rows found
-              expect=$(first_expect "$patch")
+              expect=$(live_expect "$id")
               if git apply "$patch"; then
                 applied=yes
                 preflight "$name"
@@ -567,7 +519,7 @@ jobs:
 
             cleanup_fault() {
               local id=$1 name=$2 patch=$F/$1.patch expect run=$out/$2 applied=no reverted=no rows found
-              expect=$(first_expect "$patch")
+              expect=$(live_expect "$id")
               if git apply "$patch"; then
                 applied=yes
                 fm_run "$name"
@@ -827,7 +779,7 @@ jobs:
           fault6 2>&1 | tee -a "$E/logs/p2-skew.log"
           skew_fault() {
             local id=$1 name=$2 patch=$F/$1.patch run=$out/$2 expect found status
-            expect=$(first_expect "$patch")
+            expect=$(live_expect "$id")
             status=$(cat "$run/exit" 2>/dev/null)
             found=$(grep -Em1 -- "$expect" "$run/driver.log" 2>/dev/null)
             if grep -Fxq 'reverted=yes' "$run/patch.txt" 2>/dev/null && [ -n "$status" ] && [ "$status" != 0 ] && [ -n "$found" ] &&
@@ -888,9 +840,6 @@ jobs:
 
           with (census / "v-proof-container-limits.tsv").open() as stream:
               rows = [row for row in csv.DictReader(stream, delimiter="\t", quoting=csv.QUOTE_NONE) if row["runner"] == "bazel"]
-          map_rows = len(rows)
-          with (Path(os.environ["F"]) / "controls.tsv").open() as stream:
-              rows += [dict(row, job="yes") for row in csv.DictReader(stream, delimiter="\t", quoting=csv.QUOTE_NONE)]
           testlogs = Path((bep_dir / "testlogs-path").read_text().strip())
 
 
@@ -1047,7 +996,7 @@ jobs:
                   continue
               label, test, fault = row["target"], row["test"], row["fault_id"]
               patch = root / row["patch"]
-              expect = [line[len("Expect: "):] for line in patch.read_text().splitlines() if line.startswith("Expect: ")][-1]
+              expect = next(line[len("Expect: "):] for line in patch.read_text().splitlines() if line.startswith("Expect: "))
               applied = git("apply", str(patch))
               changed = tracked_changes()
               code, found, _ = bazel_test([label], f"fault-{fault}")
@@ -1063,15 +1012,14 @@ jobs:
               read_log(label, f"clean-{fault}.log")
               caught = (applied.returncode == 0 and changed != "" and code == 3 and found.get(label) == "FAILED" and match is not None
                         and named and reverted.returncode == 0 and clean and code2 == 0 and found2.get(label) == "PASSED")
-              origin = "the job's own fault, caught by part 8's stand-in: " if row.get("job") else ""
-              detail = (f"{origin}{label} with {row['patch'].rsplit('/', 1)[-1]} applied: bazel exit {code}, {found.get(label)}, "
+              detail = (f"{label} with {row['patch'].rsplit('/', 1)[-1]} applied: bazel exit {code}, {found.get(label)}, "
                         f"Expect '{expect}' matched '{match.group(0).strip() if match else None}', named case failed {named}; "
                         f"reverted {reverted.returncode == 0 and clean}, clean again: bazel exit {code2}, {found2.get(label)}")
               record("CAUGHT" if caught else "MISSED", f"bazel-{fault}", detail)
 
           if tracked_changes():
               problems.append("the checkout has tracked changes after the controls")
-          text = (f"{len(labels)} targets of the map's {map_rows} Bazel rows passed at {head} with --config=ci --nocache_test_results "
+          text = (f"{len(labels)} targets of the map's {len(rows)} Bazel rows passed at {head} with --config=ci --nocache_test_results "
                   f"and no remote or disk cache (test-target.py run and collect); " + "; ".join(notes))
           if problems:
               record("FAIL", "8-bazel-rows", "; ".join(problems))
@@ -1197,7 +1145,7 @@ jobs:
           set +e
           parts=(1-image 2-skew-named-test 3-skew-empty-selection 4-first-message 5-image-preflight 6-start-receipts 7-no-password 8-bazel-rows)
           faults=(live-c-deliberate-failure live-d-omitted-read live-d-wrong-image live-3-password-argument live-6-kept-credential-file
-            live-1.3 live-1.4 live-1.5 live-1.6 live-2.6 live-2.7 bazel-1.3 bazel-1.4 bazel-1.5 bazel-1.6 bazel-2.6 bazel-2.7)
+            live-1.3 live-1.4 live-1.5 live-1.6 live-2.6 live-2.7)
           mapfile -t -O "${#faults[@]}" faults < <(awk -F'\t' 'NR > 1 && $2 == "bazel" && ($6 == "control" || $6 == "control_case") {print "bazel-" $7}' "$CENSUS/v-proof-container-limits.tsv" | sort -u)
           summary=${E:-$RUNNER_TEMP/evidence}/summary.txt
           touch "$summary"

@@ -1,0 +1,15 @@
+Fault: the skew driver starts its Postgres with no max_connections setting, so the server keeps its default number of connections
+Expect: FAIL: [^\n]*: gives its Postgres the six server settings, 1039 connections among them
+diff --git a/scripts/e2e/daemon-dispatch-skew.sh b/scripts/e2e/daemon-dispatch-skew.sh
+index abc15fdb419d..e0d23da8370d 100755
+--- a/scripts/e2e/daemon-dispatch-skew.sh
++++ b/scripts/e2e/daemon-dispatch-skew.sh
+@@ -357,7 +357,7 @@ password=$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')
+ redact() { LC_ALL=C sed -u -f "$work/redact.sed"; }
+ started_pg=$(TESTCONTAINERS_RYUK_DISABLED=true timeout --foreground -k 10 600 "$skew_postgres" start --image "${SKEW_PG_TAG:-$image}" \
+   --pin "$image" --name "$pg" --prefix "$prefix" --env-file "$work/postgres.env" --evidence "$pg_evidence" --private "$pg_private" -- \
+-  postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off -c max_connections=1039 \
++  postgres -c fsync=off -c full_page_writes=off -c synchronous_commit=off \
+   -c max_prepared_transactions=10 -c pg_textsearch.compress_segments=off) || die "could not start $pg (skew-postgres start exited $?)"
+ step pg-started
+ started_form=$'^id=[0-9a-f]{64}\naddress=([0-9a-f.:]+)$'
