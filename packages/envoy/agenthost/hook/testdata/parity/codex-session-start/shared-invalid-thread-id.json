@@ -1,0 +1,50 @@
+{
+  "name": "shared-invalid-thread-id",
+  "hook": "session-start",
+  "host": "codex",
+  "bun": [
+    "${ROOT}/plugin/dist/codex-hook.js",
+    "session-start"
+  ],
+  "stdin": "{\"session_id\":\"a_b\",\"cwd\":\"/w\",\"transcript_path\":\"${ROOT}/t.json\",\"source\":\"startup\"}",
+  "env": {
+    "CODEX_HOME": "${ROOT}/home/.codex",
+    "ENVOY_CONFIG_FILE": "${ROOT}/off.json",
+    "PLUGIN_DATA": "${ROOT}/pd",
+    "PLUGIN_ROOT": "${ROOT}/plugin"
+  },
+  "files": [
+    {
+      "path": "off.json",
+      "text": "{\"envoy\":{\"enabled\":false},\"dispatch\":{\"enabled\":false}}"
+    },
+    {
+      "path": "plugin/dist/.keep",
+      "text": ""
+    }
+  ],
+  "ignore": [
+    "plugin/dist/codex-hook.js"
+  ],
+  "normalize": [
+    {
+      "pattern": "re:[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}",
+      "replace": "${UUID}"
+    }
+  ],
+  "parent": {
+    "name": "codex",
+    "args": [
+      "app-server"
+    ],
+    "setup": "[ -d \"${REPO}/packages\" ] && { mkdir -p ${ROOT}/plugin/dist && bun build --target=bun --outfile=${ROOT}/plugin/dist/codex-hook.js ${REPO}/packages/claude-envoy/hooks/codex-hook.ts >/dev/null 2>&1; } || true"
+  },
+  "note": "codex-session-record.ts:41: a shared record needs a thread-id-shaped session id",
+  "recorded": {
+    "stdout": "",
+    "stderr": "envoy: could not record the session id — Codex supplied an invalid thread id\n",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

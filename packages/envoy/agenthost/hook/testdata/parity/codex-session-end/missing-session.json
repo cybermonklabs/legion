@@ -1,0 +1,22 @@
+{
+  "name": "missing-session",
+  "hook": "session-end",
+  "host": "codex",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/codex-hook.ts",
+    "session-end"
+  ],
+  "stdin": "{}",
+  "env": {
+    "CODEX_HOME": "${ROOT}/home/.codex",
+    "PLUGIN_DATA": "${ROOT}/pd"
+  },
+  "note": "spec-codex E2",
+  "recorded": {
+    "stdout": "",
+    "stderr": "envoy: codex-hook: [\n  {\n    \"expected\": \"string\",\n    \"code\": \"invalid_type\",\n    \"path\": [\n      \"session_id\"\n    ],\n    \"message\": \"Invalid input: expected string, received undefined\"\n  }\n]\n",
+    "exit": 0,
+    "files": {},
+    "requests": null
+  }
+}

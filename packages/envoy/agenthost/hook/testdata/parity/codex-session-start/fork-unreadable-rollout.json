@@ -1,0 +1,62 @@
+{
+  "name": "fork-unreadable-rollout",
+  "hook": "session-start",
+  "host": "codex",
+  "bun": [
+    "${REPO}/packages/claude-envoy/hooks/codex-hook.ts",
+    "session-start"
+  ],
+  "stdin": "{\"session_id\":\"01a2c32f-41ea-7930-af61-c1b043981a73\",\"cwd\":\"/w\",\"transcript_path\":\"${ROOT}/missing/rollout-2026-01-01T00-00-01-01a2c32f-41ea-7930-af61-c1b043981a73.jsonl\",\"source\":\"fork\"}",
+  "env": {
+    "CODEX_HOME": "${ROOT}/home/.codex",
+    "ENVOY_CONFIG_FILE": "${ROOT}/off.json",
+    "PLUGIN_DATA": "${ROOT}/pd"
+  },
+  "files": [
+    {
+      "path": "off.json",
+      "text": "{\"envoy\":{\"enabled\":false},\"dispatch\":{\"enabled\":false}}"
+    },
+    {
+      "path": "pd/sessions/${PPID}/session-id",
+      "text": "prior\n"
+    },
+    {
+      "path": "pd/sessions/${PPID}/forked-from",
+      "text": "prior\nolder\n"
+    }
+  ],
+  "note": "spec-codex S16: codex-no-proc.test.ts:351: the fork read fails, forked-from is removed, no .left without a served record",
+  "recorded": {
+    "stdout": "",
+    "stderr": "envoy: could not read which session this fork came from, so it follows none of the earlier topics — ENOENT: no such file or directory, open '${ROOT}/missing/rollout-2026-01-01T00-00-01-01a2c32f-41ea-7930-af61-c1b043981a73.jsonl'\n",
+    "exit": 0,
+    "files": {
+      "missing": {
+        "mode": "0700",
+        "dir": true
+      },
+      "missing/rollout-2026-01-01T00-00-01-01a2c32f-41ea-7930-af61-c1b043981a73.envoy-sources.ndjson": {
+        "text": "{\"session\":\"01a2c32f-41ea-7930-af61-c1b043981a73\",\"complete\":false,\"sources\":[]}\n",
+        "mode": "0600"
+      },
+      "pd/codex-sessions": {
+        "mode": "0700",
+        "dir": true
+      },
+      "pd/codex-sessions/${PPID}.json": {
+        "text": "{\"codex_executable\":\"${SELF}\",\"codex_home\":\"${ROOT}/home/.codex\",\"codex_started\":\"${PARENT_START}\",\"cwd\":\"/w\",\"session_id\":\"01a2c32f-41ea-7930-af61-c1b043981a73\",\"source\":\"fork\",\"transcript_path\":\"${ROOT}/missing/rollout-2026-01-01T00-00-01-01a2c32f-41ea-7930-af61-c1b043981a73.jsonl\"}",
+        "mode": "0600"
+      },
+      "pd/sessions/${PPID}/forked-from": {
+        "mode": "",
+        "deleted": true
+      },
+      "pd/sessions/${PPID}/session-id": {
+        "text": "01a2c32f-41ea-7930-af61-c1b043981a73\n",
+        "mode": "0600"
+      }
+    },
+    "requests": null
+  }
+}

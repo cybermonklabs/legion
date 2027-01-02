@@ -344,7 +344,7 @@ func parseMode(raw string, fallback fs.FileMode) fs.FileMode {
 
 func (s *sandbox) write(t testing.TB, files []fileSpec) {
 	for _, file := range files {
-		path := filepath.Join(s.root, filepath.FromSlash(file.Path))
+		path := filepath.Join(s.root, filepath.FromSlash(s.expand(file.Path)))
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatal(err)
 		}
