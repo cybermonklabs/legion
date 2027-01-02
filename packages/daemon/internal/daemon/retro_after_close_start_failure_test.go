@@ -85,6 +85,9 @@ func TestARetroThatStartsAfterTheCloseOnItsOverClaimEndsWhenThatClaimFails(t *te
 		if err := records.MarkRunStarted(ctx, tx, p.issue, 1, p.issue, opened.Add(-time.Hour), true); err != nil {
 			return err
 		}
+		if err := records.MarkRetroStarted(ctx, tx, p.issue, 1, opened); err != nil {
+			return err
+		}
 		return records.OpenRetroAfterClose(ctx, tx, p.issue, 1, p.issue, opened, launch.Claim, 0)
 	}); err != nil {
 		t.Fatalf("open the retro after the close of %s on the retro task's claim %s: %v", p.issue, launch.Claim, err)
