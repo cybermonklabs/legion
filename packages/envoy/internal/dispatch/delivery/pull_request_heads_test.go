@@ -1041,6 +1041,30 @@ func TestTheIntakeStoresWhereAClaimsHeadBranchIs(t *testing.T) {
 	}
 }
 
+// A fork that an older answer left without a name has ” and no ids in the row.
+func TestTheFirstNameOfAForkReplacesAnAnswerWithoutOne(t *testing.T) {
+	t.Parallel()
+	pool, ctx := deliveryTestPool(t)
+	at := time.Date(2026, 2, 4, 0, 0, 0, 0, time.UTC)
+	head := PullRequestHead{Repo: "acme/widgets", Number: 7, HeadSHA: strings.Repeat("a", 40), HeadRef: "work", BaseRef: "main", State: "open",
+		EventAt: &at, CheckedAt: &at, AttributionComplete: true, AttributionSource: string(sourceNone)}
+	if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pool.Exec(ctx, `update pull_request_heads set verified_head_repository = '', verified_repository_head_sha = head_sha,
+		verified_repository_event_at = event_at where repo = 'acme/widgets' and number = 7`); err != nil {
+		t.Fatal(err)
+	}
+	head.VerifiedHeadRepository = "stranger/widgets"
+	if err := UpsertPullRequestHead(ctx, pool, nil, head); err != nil {
+		t.Fatal(err)
+	}
+	var name string
+	if err := pool.QueryRow(ctx, `select verified_head_repository from pull_request_heads where repo = 'acme/widgets' and number = 7`).Scan(&name); err != nil || name != head.VerifiedHeadRepository {
+		t.Errorf("the row names %q (%v), want %q", name, err, head.VerifiedHeadRepository)
+	}
+}
+
 func TestTheNamedIssuesProjectClosesThePullRequestsRow(t *testing.T) {
 	t.Parallel()
 	pool, ctx := deliveryTestPool(t)

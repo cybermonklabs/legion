@@ -5,6 +5,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/http"
 	"strings"
 	"testing"
@@ -93,12 +94,18 @@ func TestTwoBuildsKeepTheFactsOfAPullRequest(t *testing.T) {
 		r.require(t, "both builds ran and each branch was pushed", own.onTheHeadRow("no commit"), fork.onTheHeadRow("no commit"), deleted.onTheHeadRow("no commit"))
 
 		stop(t, old)
-		r.send(t, "closed", own)
-		if _, err := r.database.Pool.Exec(t.Context(), `update pull_request_window_facts set closed_head = head_sha where repo = $1 and number = $2`,
-			windowOffRepo, own.number); err != nil {
-			t.Fatalf("write the older build's sight of the closed #%d: %v", own.number, err)
-		}
-		r.require(t, "the newer build alone took the close of #7", own.onTheHeadRow(own.head[:4]), fork.onTheHeadRow("no commit"), deleted.onTheHeadRow("no commit"))
+		stop(t, current)
+		r.onGitHub("closed", own)
+		readsNow := maps.Clone(r.env)
+		readsNow["DISPATCH_TEST_DELIVERY_RECONCILE_INTERVAL"] = "30m"
+		current = r.serve(r.startCurrent(t, readsNow))
+		testwait.Until(t, "the newer build to read from GitHub that #7 is closed", func() (string, bool) {
+			var state string
+			err := r.database.Pool.QueryRow(t.Context(), `select state from pull_request_heads where repo = $1 and number = $2 and closed_seen_head_sha is not null`,
+				windowOffRepo, own.number).Scan(&state)
+			return fmt.Sprintf("%s (%v)", state, err), state == "closed"
+		})
+		r.require(t, "the newer build alone saw #7 closed", own.onTheHeadRow(own.head[:4]), fork.onTheHeadRow("no commit"), deleted.onTheHeadRow("no commit"))
 		r.send(t, "reopened", own)
 		r.require(t, "the newer build alone took the reopening of #7", own.onTheHeadRow("no commit"), fork.onTheHeadRow("no commit"), deleted.onTheHeadRow("no commit"))
 
@@ -134,6 +141,7 @@ func newPullFactsRoll(t *testing.T, earlier previousBuild) *pullFactsRoll {
 		"DISPATCH_APP_PEM_B64":                      pemText,
 		"DISPATCH_MERGE_WINDOW_REPOS":               windowOffRepo,
 		"DISPATCH_MERGE_BOT_MODES":                  windowOffRepo + "=print",
+		"DISPATCH_MERGE_BOT_GROUP_SIZES":            windowOffRepo + "=4",
 		"DISPATCH_MERGE_WINDOW_WORKER_URL":          listenWindowOffWorker(t, cleanConflictWorker()),
 	}}
 }
@@ -154,10 +162,9 @@ func (r *pullFactsRoll) seedIssues(t *testing.T) {
 	}
 }
 
-func (r *pullFactsRoll) send(t *testing.T, action string, p sentPull) {
-	t.Helper()
+func (r *pullFactsRoll) onGitHub(action string, p sentPull) (repo, pull map[string]any) {
 	r.sent++
-	repo := map[string]any{"id": float64(1), "full_name": windowOffRepo, "name": windowOffName, "owner": map[string]any{"login": windowOffOwner}}
+	repo = map[string]any{"id": float64(1), "full_name": windowOffRepo, "name": windowOffName, "owner": map[string]any{"login": windowOffOwner}}
 	head := map[string]any{"sha": p.head, "ref": fmt.Sprintf("branch-%d", p.number), "repo": nil}
 	if p.branchOf != "" {
 		head["repo"] = map[string]any{"full_name": p.branchOf}
@@ -166,13 +173,19 @@ func (r *pullFactsRoll) send(t *testing.T, action string, p sentPull) {
 	if action == "closed" {
 		state = "closed"
 	}
-	pull := map[string]any{
+	pull = map[string]any{
 		"id": float64(1_000_000_000 + p.number), "number": float64(p.number), "state": state, "title": "The work", "body": "Dispatch: " + p.issue,
 		"user": map[string]any{"login": "octocat"}, "html_url": fmt.Sprintf("https://github.com/%s/pull/%d", windowOffRepo, p.number),
 		"head": head, "base": map[string]any{"ref": "main", "sha": windowOffBase, "repo": repo}, "draft": false, "merged": false,
 		"updated_at": time.Date(2026, 1, 1, 0, r.sent, 0, 0, time.UTC).Format(time.RFC3339),
 	}
 	r.github.others.pulls.answerPull(p.number, pull)
+	return repo, pull
+}
+
+func (r *pullFactsRoll) send(t *testing.T, action string, p sentPull) {
+	t.Helper()
+	repo, pull := r.onGitHub(action, p)
 	id := fmt.Sprintf("pull-facts-%d", r.sent)
 	envelopes := contracts.GithubEnvelopes(contracts.GithubEnvelopeInput{
 		Event: "pull_request", Delivery: id, EventID: id, TraceID: id,
@@ -221,7 +234,7 @@ func (g *pullFactsGitHub) serve(w http.ResponseWriter, r *http.Request) {
 	path, commits := strings.CutSuffix(r.URL.Path, "/commits")
 	switch pull := g.others.pulls.pull(path); {
 	case r.URL.Path == "/graphql":
-		http.NotFound(w, r)
+		g.graphQL(w, r)
 	case pull == "":
 		g.others.serve(w, r)
 	case !commits:
@@ -234,5 +247,64 @@ func (g *pullFactsGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		_ = json.Unmarshal([]byte(pull), &at)
 		_, _ = fmt.Fprintf(w, `[{"sha":%q,"commit":{"message":"the work","author":{"date":"2026-01-01T00:00:00Z"}}}]`, at.Head.SHA)
+	}
+}
+
+func (g *pullFactsGitHub) graphQL(w http.ResponseWriter, r *http.Request) {
+	var asked struct {
+		Query     string         `json:"query"`
+		Variables map[string]any `json:"variables"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&asked); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	page := map[string]any{"hasNextPage": false}
+	repository := map[string]any{"nameWithOwner": windowOffRepo}
+	switch {
+	case strings.Contains(asked.Query, "mergeQueue"):
+		repository["defaultBranchRef"] = map[string]any{"name": "main", "target": map[string]any{"oid": windowOffBase}}
+		repository["mergeQueue"] = map[string]any{"entries": map[string]any{"pageInfo": page, "nodes": []any{}}}
+	case strings.Contains(asked.Query, "pullRequests(states:OPEN"):
+		open := []any{}
+		for number := range 10 {
+			if pull := g.graphQLPull(number); pull != nil && pull["state"] == "OPEN" {
+				open = append(open, pull)
+			}
+		}
+		repository["pullRequests"] = map[string]any{"pageInfo": page, "totalCount": len(open), "nodes": open}
+	default:
+		for i := 0; ; i++ {
+			number, ok := asked.Variables[fmt.Sprintf("n%d", i)].(float64)
+			if !ok {
+				break
+			}
+			repository[fmt.Sprintf("p%d", i)] = g.graphQLPull(int(number))
+		}
+	}
+	_ = json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{"repository": repository, "rateLimit": map[string]any{"cost": 1}}})
+}
+
+func (g *pullFactsGitHub) graphQLPull(number int) map[string]any {
+	var pull struct {
+		ID        int64  `json:"id"`
+		State     string `json:"state"`
+		UpdatedAt string `json:"updated_at"`
+		Head      struct {
+			SHA  string `json:"sha"`
+			Ref  string `json:"ref"`
+			Repo *struct {
+				FullName string `json:"full_name"`
+			} `json:"repo"`
+		} `json:"head"`
+	}
+	if err := json.Unmarshal([]byte(g.others.pulls.pull(fmt.Sprintf("%s/pulls/%d", windowOffRepoPath, number))), &pull); err != nil {
+		return nil
+	}
+	return map[string]any{
+		"number": number, "fullDatabaseId": fmt.Sprint(pull.ID), "repository": map[string]any{"fullDatabaseId": "1"}, "state": strings.ToUpper(pull.State),
+		"updatedAt": pull.UpdatedAt, "headRefOid": pull.Head.SHA, "headRefName": pull.Head.Ref, "baseRefName": "main", "baseRefOid": windowOffBase,
+		"isCrossRepository": pull.Head.Repo == nil || pull.Head.Repo.FullName != windowOffRepo, "isDraft": false, "mergeable": "MERGEABLE",
+		"reviewDecision": nil, "stack": nil, "labels": map[string]any{"pageInfo": map[string]any{"hasNextPage": false}, "nodes": []any{}},
 	}
 }

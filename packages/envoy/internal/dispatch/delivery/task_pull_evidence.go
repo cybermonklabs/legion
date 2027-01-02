@@ -203,11 +203,6 @@ func RecordTaskPullAttribution(ctx context.Context, tx pgx.Tx, broker *events.Br
 	return appended, err
 }
 
-const legacyTaskPullRepositoryObservation = `
-	(lower(h.verified_head_repository) = lower(h.repo)
-	  and h.verified_repository_head_sha = h.head_sha and h.verified_repository_event_at = h.event_at
-	  and h.verified_repository_pull_repository_id is null and h.verified_repository_pull_request_id is null)`
-
 const currentImportedTaskPullPlacements = `
 	select a.task_key, l.placement
 	from workflow_task_imports i
@@ -284,7 +279,7 @@ const legacyTaskPullsNeedingRepositoryProof = `
 		where ((coalesce(nullif(l.placement->>'repository_id', '0'), binding.repository_id::text, opening.repository_id) is not null
 		    and coalesce(nullif(l.placement->>'pull_id', '0'), binding.pull_id::text, opening.pull_id) is not null)
 		    or (binding.disputed is not true and lower(l.placement->>'repository') = lower(h.repo)
-		        and ` + legacyTaskPullRepositoryObservation + `))
+		        and ` + store.LegacyOwnRepositoryObservation + `))
 		  and l.placement->>'place_key' = h.head_ref
 		  and not l.conflicting
 		  and coalesce(opening.repository_id, '0') in ('0', h.pull_repository_id::text)

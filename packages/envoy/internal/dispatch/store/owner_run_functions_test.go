@@ -86,7 +86,6 @@ var ownerRunFunctions = []string{
 	"pull_request_heads_to_claims",
 	"pull_request_heads_to_window_facts",
 	"pull_request_window_facts_from_head",
-	"pull_request_window_facts_lock_head",
 	"pull_request_window_facts_to_head",
 	"refs_grammar_owe_ask_scope",
 	"search_upkeep_artifact_versions_mark",

@@ -236,6 +236,12 @@ const PullRequestRepositoryProof = `case
 		then lower(h.verified_head_repository) = lower(h.repo)
 	end`
 
+// LegacyOwnRepositoryObservation is whether an answer without GitHub's ids says that the branch of h
+// is in its own repository at the present commit and event.
+const LegacyOwnRepositoryObservation = `coalesce(lower(h.verified_head_repository) = lower(h.repo)
+	and h.verified_repository_head_sha = h.head_sha and h.verified_repository_event_at = h.event_at
+	and h.verified_repository_pull_repository_id is null and h.verified_repository_pull_request_id is null, false)`
+
 // HeadCrossRepository is, for the row h of pull_request_heads, whether its branch is in another
 // repository. Null means that Dispatch does not know it for the present commit and event.
 const HeadCrossRepository = `case when h.verified_repository_head_sha = h.head_sha

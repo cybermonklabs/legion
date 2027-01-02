@@ -34,13 +34,17 @@ type readersWindow struct {
 
 func TestEachReaderGetsTheSameFactsOfAPullRequest(t *testing.T) {
 	t.Parallel()
-	for _, row := range []struct{ name, branchOf string }{
-		{"a branch of the repository", mergewindowtest.Repo},
-		{"a branch of a fork", "fork/r"},
+	for _, row := range []struct {
+		name, branchOf string
+		linked         bool
+	}{
+		{"a branch of the repository", mergewindowtest.Repo, true},
+		{"a branch of a fork", "fork/r", true},
+		{"a branch of a fork that no issue links", "fork/r", false},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
-			w := newReadersWindow(t)
+			w := newReadersWindow(t, row.linked)
 			fork := row.branchOf != mergewindowtest.Repo
 			first := w.h.Commit(w.h.Origin.SHA("main"), "the work", map[string]string{"s.txt": "first\n"})
 			second := w.h.Commit(first, "more work", map[string]string{"s.txt": "second\n"})
@@ -78,7 +82,7 @@ func TestEachReaderGetsTheSameFactsOfAPullRequest(t *testing.T) {
 	}
 }
 
-func newReadersWindow(t *testing.T) readersWindow {
+func newReadersWindow(t *testing.T, linked bool) readersWindow {
 	t.Helper()
 	h := mergewindowtest.NewHarness(t, storetest.Open(t), mergewindowtest.ReadsHeads(true))
 	h.GitHub.ServePullReads()
@@ -100,8 +104,10 @@ func newReadersWindow(t *testing.T) readersWindow {
 	w := readersWindow{h: h, handler: handler, issue: apitest.DecodeBody[model.Issue](t, response).Key}
 	h.Exec(`insert into project_repository_ids (project, repo, repository_id) values ('WIN', $1, $2)
 		on conflict (project, repo) do update set repository_id = excluded.repository_id`, mergewindowtest.Repo, mergewindowtest.RepositoryID)
-	h.Exec(`insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
-		w.issue, fmt.Sprintf("https://github.com/%s/pull/%d", mergewindowtest.Repo, readersPull))
+	if linked {
+		h.Exec(`insert into issue_external_links (issue_key, url, kind) values ($1, $2, 'url')`,
+			w.issue, fmt.Sprintf("https://github.com/%s/pull/%d", mergewindowtest.Repo, readersPull))
+	}
 	if uploaded := apitest.UploadVerification(t, handler, w.issue,
 		apitest.CheckStatesBlock("own", apitest.CiCheckOrdinary+` branches="`+readersBranch+`"`, "The work passes on its branch.")+"\n"+
 			apitest.CheckStatesBlock("other", apitest.CiCheckOrdinary, "The work passes elsewhere.")); uploaded.Code >= http.StatusBadRequest {

@@ -1,6 +1,7 @@
 package store
 
 import (
+	"fmt"
 	"math"
 	"strings"
 	"testing"
@@ -21,8 +22,11 @@ const (
 )
 
 const seedFactsPull = `
-	insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, title, url, event_at)
-	values ($1, $2, $3, 'branch', 'main', $4, 'A change', 'https://github.com/' || $1 || '/pull/' || $2::int, $5)`
+	insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, title, url, event_at, pull_repository_id, pull_request_id)
+	values ($1, $2, $3, 'branch', 'main', $4, 'A change', 'https://github.com/' || $1 || '/pull/' || $2::int, $5, 7, 1)`
+
+const factsOfAConfirmed = `cross_repository = %[1]t, verified_cross_repository = %[2]t, verified_pull_repository_id = %[3]d, verified_pull_request_id = 1,
+	verified_repository_head_sha = 'bbbb', verified_repository_event_at = ` + factsPresentAt + `, verified_repository_received_at = now()`
 
 const factsOfTheRow = `
 	select format('%s; seen closed at %s; names %s',
@@ -36,12 +40,16 @@ const factsOfTheRow = `
 func requireTheOldPlacesAgree(t *testing.T, db *Store, after string) {
 	t.Helper()
 	rows, err := db.Pool.Query(t.Context(), `
-		select format('%s#%s: the row %s / %s / %s, the window %s / %s, the claims %s / %s', h.repo, h.number,
-			lower(h.verified_head_repository) <> lower(h.repo), h.closed_seen_head_sha, h.named_issue_key, f.cross_repository, f.closed_head, not c.head_in_repo, c.body_issue_key)
+		select format('%s#%s: the row %s / %s / %s, the window %s (confirmed %s) / %s, the claims %s / %s', h.repo, h.number,
+			lower(h.verified_head_repository) <> lower(h.repo), h.closed_seen_head_sha, h.named_issue_key, f.cross_repository, f.verified_cross_repository, f.closed_head,
+			not c.head_in_repo, c.body_issue_key)
 		from pull_request_heads h
 		left join pull_request_window_facts f on f.repo = lower(h.repo) and f.number = h.number
 		left join merge_bot_pull_request_claims c on c.repo = h.repo and c.number = h.number
 		where f.number is not null and ((lower(h.verified_head_repository) <> lower(h.repo)) is distinct from f.cross_repository or h.closed_seen_head_sha is distinct from f.closed_head)
+			or (lower(h.verified_head_repository) <> lower(h.repo)) is distinct from f.verified_cross_repository
+				and (f.verified_repository_head_sha, f.verified_repository_event_at, f.verified_pull_repository_id, f.verified_pull_request_id)
+					= (h.head_sha, h.event_at, h.pull_repository_id, h.pull_request_id)
 			or c.number is not null and ((lower(h.verified_head_repository) = lower(h.repo)) is distinct from c.head_in_repo
 				or (h.named_issue_key, h.named_issue_head_sha, h.named_issue_event_at) is distinct from (c.body_issue_key, c.head_sha, c.updated_at))`)
 	if err != nil {
@@ -74,10 +82,33 @@ func TestTheFactsOfAPullRequestMoveToItsRow(t *testing.T) {
 			want:  `'Acme/Widgets' bbbb 02 7 1; seen closed at -; names '' bbbb 02`,
 		},
 		{
-			name: "the window says a fork, with GitHub's ids",
-			window: "verified_cross_repository = true, verified_pull_repository_id = 7, verified_pull_request_id = 1, verified_repository_head_sha = 'bbbb', " +
-				"verified_repository_event_at = " + factsPresentAt + ", verified_repository_received_at = now()",
-			want: `'' bbbb 02 - -; seen closed at -; names NULL - -`,
+			name:   "the window says a fork, with GitHub's ids, and ours without them",
+			window: fmt.Sprintf(factsOfAConfirmed, false, true, 7),
+			want:   `'' bbbb 02 - -; seen closed at -; names NULL - -`,
+		},
+		{
+			name:  "the row says ours without GitHub's ids, and the claims have them",
+			row:   "'Acme/Widgets', 'bbbb', " + factsPresentAt + ", null, null",
+			claim: "head_in_repo = true, verified_pull_repository_id = 7, verified_pull_request_id = 1",
+			want:  `'Acme/Widgets' bbbb 02 7 1; seen closed at -; names '' bbbb 02`,
+		},
+		{
+			name:   "the row says ours without GitHub's ids, and the window has them",
+			row:    "'Acme/Widgets', 'bbbb', " + factsPresentAt + ", null, null",
+			window: fmt.Sprintf(factsOfAConfirmed, false, false, 7),
+			want:   `'Acme/Widgets' bbbb 02 7 1; seen closed at -; names NULL - -`,
+		},
+		{
+			name:   "the row says ours, and the window a fork, both with GitHub's ids",
+			row:    "'Acme/Widgets', 'bbbb', " + factsPresentAt + ", " + factsPullIDs,
+			window: fmt.Sprintf(factsOfAConfirmed, true, true, 7),
+			want:   `'' bbbb 02 - -; seen closed at -; names NULL - -`,
+		},
+		{
+			name:   "the row says ours, and the window a fork, with the ids of another pull request",
+			row:    "'Acme/Widgets', 'bbbb', " + factsPresentAt + ", " + factsPullIDs,
+			window: fmt.Sprintf(factsOfAConfirmed, true, true, 8),
+			want:   `'Acme/Widgets' bbbb 02 7 1; seen closed at -; names NULL - -`,
 		},
 		{
 			name:   "the row knows an earlier commit, and the window the present one",
@@ -220,7 +251,7 @@ const (
 		from stamp where repo = $1 and number = $2`
 )
 
-// headWriterNamesTheBranch is the rule of upsertHeadQuery for the repository of the branch, which both builds share.
+// headWriterNamesTheBranch is the rule of upsertHeadQuery for an answer with GitHub's ids, which both builds share.
 const headWriterNamesTheBranch = `
 	update pull_request_heads stored
 	set verified_head_repository = $3, verified_repository_head_sha = stored.head_sha, verified_repository_event_at = stored.event_at,
@@ -339,6 +370,19 @@ func TestBothBuildsShareTheFactsOfAPullRequest(t *testing.T) {
 			p.write("name the branch's repository", headWriterNamesTheBranch, "fork/w")
 			p.want("the name came for the same event", `'fork/w' bbbb 02 7 1; seen closed at -; names NULL - -`)
 		},
+		"the older build confirms a fork where the row says ours": func(p pullOfTwoBuilds) {
+			p.store(factsPresent, 2)
+			p.write("name the branch's repository", headWriterNamesTheBranch, factsRepo)
+			p.olderEvent(factsPresent, 2, new(true), true)
+			p.want("the older build confirmed the fork", `'' bbbb 02 - -; seen closed at -; names NULL - -`)
+		},
+		"the older build brings GitHub's ids": func(p pullOfTwoBuilds) {
+			p.store(factsPresent, 2)
+			p.write("say ours without GitHub's ids", `update pull_request_heads set (verified_head_repository, verified_repository_head_sha, verified_repository_event_at)
+				= (repo, head_sha, event_at) where repo = $1 and number = $2`)
+			p.olderPass(factsPresent, 2, false, true)
+			p.want("the older build confirmed the repository", `'Acme/Widgets' bbbb 02 7 1; seen closed at -; names NULL - -`)
+		},
 		"both write the issue that the text names": func(p pullOfTwoBuilds) {
 			p.store(factsPresent, 2)
 			p.olderClaims("MOVE-1", factsPresent, 2, false)
@@ -404,5 +448,36 @@ func TestBothBuildsShareTheFactsOfAPullRequest(t *testing.T) {
 			t.Parallel()
 			share(pullOfTwoBuilds{T: t, db: openTestStore(t), number: 1})
 		})
+	}
+}
+
+func TestAnInsertOfTheFactsHoldsTheLockOfTheirHead(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	db := openTestStore(t)
+	for number, insert := range map[int]struct {
+		name, sql string
+		free      bool
+	}{
+		1: {"the older build's insert", olderWindowInsert, false},
+		2: {"the read of the merge queue", `insert into pull_request_window_facts (repo, number, head_sha, queued) values ($1, $2, $3, true)`, true},
+	} {
+		tx, err := db.Pool.Begin(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := tx.Exec(ctx, insert.sql, strings.ToLower(factsRepo), number, factsPresent); err != nil {
+			t.Fatalf("%s: %v", insert.name, err)
+		}
+		var free bool
+		if err := db.Pool.QueryRow(ctx, `select pg_try_advisory_xact_lock(`+PullRequestHeadLockKey+`) from (values ($2::bigint)) pr (number)`, factsRepo, number).Scan(&free); err != nil {
+			t.Fatal(err)
+		}
+		if free != insert.free {
+			t.Errorf("%s leaves the lock of the head free: %t, want %t", insert.name, free, insert.free)
+		}
+		if err := tx.Rollback(ctx); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

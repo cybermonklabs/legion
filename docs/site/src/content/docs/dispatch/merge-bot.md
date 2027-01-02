@@ -161,10 +161,11 @@ fork stays out of every group, in every mode and under either tester, as `from_f
 stages no code from a fork. In land mode it stays `from_fork` for a layer of a stack, in place of
 `stack_not_proven`. The fact is the head repository that GitHub named for the pull request's present
 commit and event. Where Dispatch does not know it for them, the pull request stays out as
-`fact_not_read` with the fact `head_repository`, and the window's next read asks GitHub for it. A staging in flight that holds such a pull request ends
-as `not_ready` before it builds or pushes again. In stage and land mode the bot records one
-`from_fork` departure for each head of such a pull request, naming the group that left it out,
-and tells its issue, where it has one.
+`fact_not_read` with the fact `head_repository`, and the window's next read asks GitHub for it.
+A staging in flight that holds a pull request from a fork ends as `not_ready` before it builds or
+pushes again. One whose head repository is not known for the present commit and event ends no
+staging. In stage and land mode the bot records one `from_fork` departure for each head of a pull
+request from a fork, naming the group that left it out, and tells its issue, where it has one.
 
 GitHub's `APPROVED` decision passes the review condition. `REVIEW_REQUIRED` and `CHANGES_REQUESTED`
 do not. An explicit null passes only when the effective rule requires no general approvals.

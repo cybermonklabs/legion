@@ -190,7 +190,7 @@ func windowSourceOf(repos []string, envelope *contracts.Envelope, payload map[st
 		if err != nil {
 			return malformed(err)
 		}
-		p = windowPullRequestFields(event, payload)
+		p = windowPullRequestFields(event)
 	case "pull_request_review":
 		event, err := githubbody.ReviewOf(body)
 		if err != nil {
@@ -304,10 +304,10 @@ func windowTime(t *time.Time) string {
 	if t == nil || t.IsZero() {
 		return ""
 	}
-	return t.UTC().Format(time.RFC3339)
+	return t.UTC().Format(time.RFC3339Nano)
 }
 
-func windowPullRequestFields(event githubbody.PullRequestEvent, payload map[string]string) map[string]string {
+func windowPullRequestFields(event githubbody.PullRequestEvent) map[string]string {
 	pr := event.PullRequest
 	number := pr.Number
 	if number == 0 {
@@ -325,17 +325,6 @@ func windowPullRequestFields(event githubbody.PullRequestEvent, payload map[stri
 	}
 	if pr.Head.Repo != nil {
 		p["head_repo"] = pr.Head.Repo.FullName
-	}
-	flatAt := envelopeTime(payload["updated_at"])
-	sameEvent := flatAt == nil && pr.UpdatedAt == nil ||
-		flatAt != nil && pr.UpdatedAt != nil && flatAt.Equal(*pr.UpdatedAt)
-	if payload["kind"] == "pr" && strings.EqualFold(payload["repo"], repo) && payload["number"] == p["number"] &&
-		payload["head_sha"] == p["head_sha"] && strings.EqualFold(payload["head_repo"], p["head_repo"]) && sameEvent {
-		p["pull_repository_id"], p["pull_request_id"] = payload["pull_repository_id"], payload["pull_request_id"]
-		p["updated_at"] = payload["updated_at"]
-		if pr.Head.Repo == nil {
-			p["head_repo_deleted"] = payload["head_repo_deleted"]
-		}
 	}
 	if pr.Stack != nil && pr.Stack.Number > 0 {
 		p["stack_number"] = strconv.FormatInt(pr.Stack.Number, 10)

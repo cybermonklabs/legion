@@ -618,9 +618,9 @@ Each of these tabs has an address of its own: `/issues/<key>/conversation`, `/is
 
   - A check that names branches applies to a pull request on one of them; a check that names no
     branch applies to each pull request on a branch no check of the issue names.
-  - Dispatch uses the claim's record to decide whether the head comes from a fork.
-    If there is no claim record, it uses the merge window's record.
-    If neither supplies a fact, the stored branch stays eligible.
+  - The head repository that Dispatch holds for the pull request's present commit and event
+    decides whether the head comes from a fork.
+    If Dispatch holds none for them, the stored branch stays eligible.
     A known fork has no branch for this rule, so only checks that name no branch apply to it,
     except for the unreadable `ci_repo` case below.
   - A check names its branches whatever its `when`, so a branch an `after_merge` check names is

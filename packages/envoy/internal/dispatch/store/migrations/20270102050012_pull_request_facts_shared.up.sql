@@ -48,10 +48,6 @@ begin
 end
 $$;
 
--- The read of GitHub's merge queue inserts the facts of several pull requests, without their repository or sight. It must
--- lock no head row, because another write locks several of them in another order.
-create trigger pull_request_window_facts_lock_head before insert on public.pull_request_window_facts
-    for each row when (not new.queued) execute function public.pull_request_window_facts_lock_head();
 create trigger pull_request_window_facts_from_head before insert or update of head_sha, updated_at, cross_repository, closed_head on public.pull_request_window_facts
     for each row execute function public.pull_request_window_facts_from_head();
 

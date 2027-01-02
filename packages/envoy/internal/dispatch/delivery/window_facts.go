@@ -215,7 +215,7 @@ func recordWindowFields(ctx context.Context, tx pgx.Tx, e windowEnvelope) (bool,
 	return false, nil
 }
 
-// holdWindowFacts locks the head row of a pull request and then its facts, and makes the facts' row
+// holdWindowFacts locks the head of a pull request (lockWindowHead) and then its facts, and makes the facts' row
 // where there is none. It answers whether it made the row or, with touch, dated it.
 func holdWindowFacts(ctx context.Context, tx pgx.Tx, repo string, number int, head string, touch bool) (bool, error) {
 	if err := lockWindowHead(ctx, tx, repo, number); err != nil {

@@ -438,7 +438,6 @@ var lockingSQLFunctions = map[string]struct{}{
 	"priority_members_lock_shared":                           {},
 	"priority_members_trigger_lock":                          {},
 	"project_access_changes_row_security_stamp":              {},
-	"pull_request_window_facts_lock_head":                    {},
 	"push_waits_row_security_stamp":                          {},
 	"qualified_need_reader_floor":                            {},
 	"question_document_revisions_row_security_stamp":         {},

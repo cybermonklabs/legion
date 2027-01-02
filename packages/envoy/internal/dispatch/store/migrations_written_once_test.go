@@ -105,7 +105,7 @@ var writtenAgain = map[string]string{
 	"function search_coverage_artifact_versions_refresh":             "the first one goes on writing the older counts once search upkeep has switched, and nothing reads those from then on",
 	"function search_document_text":                                  "the first one leaves part of an ask in the text that search indexes, and a stored item takes the later one when its text is next saved",
 	"function merge_bot_claimed_issue":                               "the later one reads the same issue from the row of the pull request, which holds what the claims hold from its own file on",
-	"function pull_request_head_in_repo":                             "both give the claim's answer where one stands, and where none does the later one reads the row, which holds the answer of the window's facts, and no row keeps what they answered",
+	"function pull_request_head_in_repo":                             "the later one reads the row of the pull request alone, and answers a fork only where the row knows it for the present commit and event, and no row keeps what they answered",
 	"function owe_workflow_task_readiness":                           "both owe the same rows, and the later one only reads fewer to find them",
 	"function session_clause_visible":                                "the first ones take a row that only a migration made for a record of a session, and read the listener's list of its projects, and no row keeps what they answered",
 	"function dispatch_session_content_visible":                      "the first one passes a limited member an agent that somebody else signed in with too, and no row keeps what it answered",

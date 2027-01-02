@@ -499,7 +499,7 @@ var upsertHeadObservesSettledTaskMerge = `(not ` + upsertHeadReplaced + `
 const upsertHeadVerifiedRepositoryIdentity = `($22::text is not null and $20::bigint > 0 and $21::bigint > 0)`
 
 const upsertHeadAppliesRepositoryObservation = `(excluded.verified_head_repository is not null and (
-	stored.verified_head_repository is distinct from '' or
+	stored.verified_head_repository is distinct from '' or stored.verified_repository_pull_request_id is null or
 	(excluded.verified_repository_head_sha, excluded.verified_repository_event_at,
 	 excluded.verified_repository_pull_repository_id, excluded.verified_repository_pull_request_id)
 	is distinct from

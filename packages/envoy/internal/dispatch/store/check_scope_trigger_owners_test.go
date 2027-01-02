@@ -189,6 +189,58 @@ func TestAWriteOwesTheChecksOfAnIssueItsWriterDoesNotSee(t *testing.T) {
 	}
 }
 
+// Each row of this seed answers for the repository of its branch in another way.
+const branchAnswers = `
+	create table branch_answers as
+	select 100 + row_number() over () as number, name, via, commit, event
+	from (values (null), ('example/one'), ('Example/One'), ('example/former'), ('stranger/one'), ('')) names (name),
+		(values (null), ('example/former')) vias (via),
+		(values (null), (repeat('a', 40)), (repeat('b', 40))) commits (commit),
+		(values (null), (timestamptz '2027-01-02'), (timestamptz '2027-01-01')) events (event);
+	insert into issues (key, project_key, number, title, rank, created_by)
+	select 'SEEN-' || number, 'SEEN', number, 'A pull request', to_char(number, 'FM00000000'), '{"kind":"user","id":"owner@example.com"}' from branch_answers;
+	insert into pull_request_heads (repo, number, head_sha, state, issue_key, base_ref, attribution_complete, event_at, read_via)
+	select 'example/one', number, repeat('a', 40), 'open', 'SEEN-' || number, 'main', true, '2027-01-02', via from branch_answers`
+
+func TestEachRuleCallsTheSameBranchesForks(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	database := openTestStore(t)
+	execFixture(t, ctx, database, "seed", checkScopeSeed)
+	execFixture(t, ctx, database, "seed the answers", branchAnswers)
+	forks := func(rule string) string {
+		t.Helper()
+		return readText(t, database, `select coalesce(string_agg(format('%L read through %L', name, via), ', ' order by name, via), 'none')
+			from branch_answers a join pull_request_heads h on h.repo = 'example/one' and h.number = a.number where `+rule)
+	}
+	const clear = `delete from check_state_pull_scope_owed`
+	const owed = `exists (select from check_state_pull_scope_owed o where o.issue_key = h.issue_key)`
+	execFixture(t, ctx, database, "clear what the seed owes", clear)
+	execFixture(t, ctx, database, "answer for each branch", `update pull_request_heads h
+		set verified_head_repository = a.name, verified_repository_head_sha = a.commit, verified_repository_event_at = a.event
+		from branch_answers a where h.repo = 'example/one' and h.number = a.number`)
+	const want = `'' read through 'example/former', '' read through NULL, 'example/former' read through NULL, ` +
+		`'stranger/one' read through 'example/former', 'stranger/one' read through NULL`
+	for _, rule := range []struct{ name, where string }{
+		{"HeadFromFork", HeadFromFork},
+		{"HeadCrossRepository", `(` + HeadCrossRepository + `) and lower(h.verified_head_repository) is distinct from lower(h.read_via)`},
+		{"pull_request_head_in_repo", `not pull_request_head_in_repo(h.repo, h.number)`},
+		{"check_scope_owe_branch_repository", owed},
+	} {
+		if got := forks(rule.where); got != want {
+			t.Errorf("%s takes these branches as a fork's:\n%s\nwant\n%s", rule.name, got, want)
+		}
+	}
+	execFixture(t, ctx, database, "clear what the answers owe", clear)
+	execFixture(t, ctx, database, "send each pull request a later event", `update pull_request_heads set event_at = '2027-01-03' where repo = 'example/one' and number > 100`)
+	if got := forks(HeadFromFork); got != "none" {
+		t.Errorf("after a later event these branches are still a fork's: %s", got)
+	}
+	if got := forks(owed); got != want {
+		t.Errorf("the later event owes the checks of\n%s\nwant those of\n%s", got, want)
+	}
+}
+
 const readerMakesTemporaryTables = `
 	do $$ begin execute format('grant temporary on database %I to dispatch_reader', current_database()); end $$`
 

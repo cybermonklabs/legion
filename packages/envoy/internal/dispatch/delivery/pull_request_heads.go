@@ -64,8 +64,7 @@ const storeNamedIssue = `
 // nobody whatever its body says (headAttribution), so the cut hides no source from it; and so is
 // an envelope whose head repository GitHub named null (`head_repo_deleted`), a deleted fork's head,
 // cut or not, which a read of GitHub holds complete and crediting nobody too (attributePayload);
-// both writers store such a pull request's merge-bot claim as no claim, of a head outside the
-// repository. An envelope that carries the inputs of its whole body is attributed as one that
+// both writers store that such a pull request names no issue. An envelope that carries the inputs of its whole body is attributed as one that
 // carries the body, from those inputs (attributionFacts.body).
 //
 // A write that read the commit messages stores the keys they name with the head and base it read
