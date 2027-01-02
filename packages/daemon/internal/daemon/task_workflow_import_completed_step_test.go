@@ -358,6 +358,7 @@ func TestImportKeepsAcceptedInputsAcrossIntermediateCommits(t *testing.T) {
 		name, reviewHead, mergedHead string
 		retake, stoppedRetro         bool
 		waitingForReturn, joined     bool
+		waitingForAttestation        bool
 		want                         string
 	}{
 		{name: "tester advances the head", reviewHead: fixed, want: "pass"},
@@ -369,6 +370,8 @@ func TestImportKeepsAcceptedInputsAcrossIntermediateCommits(t *testing.T) {
 		{name: "returned work waits for its implementer", reviewHead: fixed, waitingForReturn: true},
 		{name: "a reported group member remains passed while the task waits", reviewHead: fixed,
 			waitingForReturn: true, joined: true},
+		{name: "the last check passed and waits for other tasks", reviewHead: later,
+			waitingForAttestation: true, want: "pass"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -402,6 +405,10 @@ func TestImportKeepsAcceptedInputsAcrossIntermediateCommits(t *testing.T) {
 				if tc.joined {
 					source.Tasks[0].JoinReported = []int{1}
 				}
+			}
+			if tc.waitingForAttestation {
+				source.Tasks[0].State, source.Tasks[0].RunningKind = "running", "step"
+				source.Tasks[0].Position, source.Tasks[0].StepWait = 3, "attestation"
 			}
 			if tc.retake {
 				taken := source.Runs[0]
@@ -442,10 +449,16 @@ func TestImportKeepsAcceptedInputsAcrossIntermediateCommits(t *testing.T) {
 				return
 			}
 			review := findImportAttempt(imported.Attempts, steps[2].ID)
-			if review == nil || review.Report == nil || review.Decision != tc.want {
+			if review == nil || review.Report == nil || review.Decision != tc.want || review.Report.Session != steps[2].Session {
 				t.Fatalf("review = %+v; want original report and decision %s", review, tc.want)
 			}
 			if tc.want == "pass" {
+				for _, step := range steps[:2] {
+					attempt := findImportAttempt(imported.Attempts, step.ID)
+					if attempt == nil || attempt.Report == nil || attempt.Decision != "pass" || attempt.Report.Session != step.Session {
+						t.Errorf("the %s's original pass or reporting session was lost: %+v", step.Role, attempt)
+					}
+				}
 				want := []dispatch.WorkflowInput{{Attempt: steps[1].ID}, {Attempt: steps[0].ID, Attests: true}}
 				if !slices.Equal(review.Inputs, want) {
 					t.Errorf("review inputs = %v; want %v", review.Inputs, want)

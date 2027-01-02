@@ -811,7 +811,8 @@ func (s legacyTaskWorkflow) hasAcceptedAttestationInput(checkID string, check, i
 	// Only the exact accepted check of an earlier place in that same task gets this edge.
 	if input.Task == check.Task && input.BlockID == check.BlockID && input.Generation == check.Generation && input.Place < check.Place {
 		return slices.ContainsFunc(s.Tasks, func(task store.LegacyTaskState) bool {
-			return task.Generation == check.Generation && task.Task == check.Task && task.BlockID == check.BlockID && task.PastStep(check.Place)
+			return task.Generation == check.Generation && task.Task == check.Task && task.BlockID == check.BlockID &&
+				task.CompletedStepPosition(check.Place)
 		}) || s.hasAttestationInput(check, input)
 	}
 	if evidence < 0 {

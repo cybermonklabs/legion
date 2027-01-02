@@ -216,6 +216,13 @@ func (t LegacyTaskState) PastStep(place int) bool {
 	}
 }
 
+// CompletedStepPosition includes waits where the old daemon ended a step without moving its cursor.
+// It does not establish the result of the run at that place.
+func (t LegacyTaskState) CompletedStepPosition(place int) bool {
+	return t.PastStep(place) || (t.State == "running" || t.State == "held") && t.RunningKind == "step" &&
+		(place == t.Position && t.StepWait == "attestation" || slices.Contains(t.JoinReported, place))
+}
+
 type LegacyTaskPhaseReport struct {
 	Task          string     `json:"step_task"`
 	Place         int        `json:"step_place"`
@@ -733,7 +740,7 @@ func (s LegacyTaskSource) unreportedPositionalRuns(generation int64, selected fu
 		if run.Kind == "step" && run.Generation == generation && slices.ContainsFunc(s.Tasks, func(task LegacyTaskState) bool {
 			return task.Task == run.Task && task.Generation == generation && (run.BlockID == "" || task.BlockID == run.BlockID) &&
 				(task.State == "running" || task.State == "held") && task.RunningKind == "step" &&
-				run.Place >= task.Position && !slices.Contains(task.JoinReported, run.Place)
+				!task.CompletedStepPosition(run.Place)
 		}) {
 			continue
 		}
