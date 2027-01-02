@@ -21,6 +21,8 @@ func newProjectCommand(stdout, stderr io.Writer) *cobra.Command {
 		projectCommand("pause", "hold new starts and task delivery while running agents continue", projectPause, stdout, stderr),
 		projectCommand("resume", "end the project's pause and release held work", projectResume, stdout, stderr),
 		newProjectReleaseCommand(stdout, stderr),
+		projectCommand("move", "list the project's move off the Agent Sandbox runtime: each old Sandbox's record, the Sandboxes still listed, and each fault; exits 1 until the project depends on that runtime no more",
+			projectMove, stdout, stderr),
 		projectCommand("set-p0-bound", "set how many P0 issues may hold a slot outside the cap, or none, with no restart",
 			projectSetP0Bound, stdout, stderr),
 		projectCommand("clear-p0-bound", "return the P0 bound to legion.yaml's admission_p0_bound", projectClearP0Bound, stdout, stderr),
@@ -212,8 +214,9 @@ func newProjectReleaseCommand(stdout, stderr io.Writer) *cobra.Command {
 	bound := c.flags.Duration("bound", 0, "how long the release waits for a role in a turn or reporting background work before it stops the pod's roles, which cuts the turn; a started agent's unfinished task holds its pod past it (default the daemon's pod_update_grace_minutes)")
 	wait := c.flags.Duration("wait", 0, "how long the whole command may take before it ends: once the daemon answered, saying the release goes on, and before that, saying it may not have started or, for a dry run, that it records and starts nothing (default the release's bound plus 30m once the daemon answers, and --bound plus 30m — 30m with no --bound — before the daemon answers and for a dry run)")
 	dryRun := c.flags.Bool("dry-run", false, "print what a release would do from the reads now, without the settle of replacement records: read no workspace, and stop and delete nothing")
+	move := c.flags.Bool("move", false, "for the project's move onto Agent Substrate actors: after the release stops an issue pod's roles, push or rescue the work GitHub lacks from the running pod's disk, and leave the pod standing while that fails or a saved report on it has no answer; each save is a record that `legion project move` lists. A dry run reads no disk")
 	cmd.RunE = clicmd.Runs(func(ctx context.Context, _ []string) int {
-		return runProjectRelease(ctx, c.operatorCall, *bound, *wait, *dryRun, *c.asJSON)
+		return runProjectRelease(ctx, c.operatorCall, *bound, *wait, *dryRun, *move, *c.asJSON)
 	})
 	return cmd
 }
@@ -228,7 +231,7 @@ const releaseMayNotHaveStarted = "the release may not have started. Run this com
 
 const releaseDryRunStartsNothing = "a dry run records and starts nothing"
 
-func runProjectRelease(ctx context.Context, c *operatorCall, bound, wait time.Duration, dryRun, asJSON bool) int {
+func runProjectRelease(ctx context.Context, c *operatorCall, bound, wait time.Duration, dryRun, move, asJSON bool) int {
 	if code, ok := c.check("operator-token-file"); !ok {
 		return code
 	}
@@ -241,7 +244,7 @@ func runProjectRelease(ctx context.Context, c *operatorCall, bound, wait time.Du
 	}
 	began := time.Now()
 	c.until = waitUntil(began, wait, bound)
-	request := api.ProjectReleaseRequest{DryRun: dryRun}
+	request := api.ProjectReleaseRequest{DryRun: dryRun, Move: move}
 	if bound > 0 {
 		request.Bound = bound.String()
 	}

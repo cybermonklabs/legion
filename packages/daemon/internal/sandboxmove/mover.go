@@ -240,6 +240,17 @@ func (m *Mover) Issue(ctx context.Context, issue string) (Record, error) {
 	return m.IssueSandbox(ctx, s, true)
 }
 
+// SaveIssue fences the old Sandbox of issue and saves its work, and deletes nothing: the project
+// release under the Sandbox runtime deletes the pod itself and then records the delete with
+// Deleted. ErrNoSandbox is an issue with no Sandbox listed and no unfinished record.
+func (m *Mover) SaveIssue(ctx context.Context, issue string) (Record, error) {
+	s, err := m.find(ctx, KindIssue, issue)
+	if err != nil {
+		return Record{}, err
+	}
+	return m.IssueSandbox(ctx, s, false)
+}
+
 // IssueSandbox moves the issue Sandbox s: it fences s and saves its work while s is short of
 // PhaseSaved, and then deletes it when del says so. The project release under the Sandbox runtime
 // passes del false, deletes the pod as a release does, and records the delete with Deleted.

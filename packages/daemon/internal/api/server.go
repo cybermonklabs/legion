@@ -80,6 +80,7 @@ type Options struct {
 	Stopping             context.Context
 	ProjectReleaseHolds  func() bool
 	ProjectRelease       ProjectRelease
+	ProjectMove          ProjectMove
 	Drained              context.Context
 	Decisions            *RouteDecisions
 	Log                  *slog.Logger
@@ -227,6 +228,7 @@ type server struct {
 	decisions            *RouteDecisions
 	releaseHolds         func() bool
 	projectRelease       ProjectRelease
+	projectMove          ProjectMove
 	log                  *slog.Logger
 	otherViews           otherViewWarnings
 }
@@ -336,6 +338,7 @@ func newServer(opts Options) *server {
 		decisions:            opts.Decisions,
 		releaseHolds:         opts.ProjectReleaseHolds,
 		projectRelease:       opts.ProjectRelease,
+		projectMove:          opts.ProjectMove,
 	}
 	if opts.OperatorToken != "" {
 		s.operatorSet, s.operatorHash = true, sha256.Sum256([]byte(opts.OperatorToken))
@@ -457,6 +460,7 @@ func (s *server) routes() []route {
 		{"POST /legion/v1/operator/project/resume", s.operator(s.operatorProjectResume)},
 		{"POST " + ProjectReleaseRoute, s.operator(s.startProjectRelease)},
 		{"GET " + ProjectReleaseRoute, s.operator(s.readProjectRelease)},
+		{"GET " + ProjectMoveRoute, s.operator(s.readProjectMove)},
 		{"POST /legion/v1/operator/project/p0-bound", s.operator(s.operatorProjectP0Bound)},
 		{"POST /legion/v1/operator/project/p0-bound/clear", s.operator(s.operatorProjectP0BoundClear)},
 		{"POST " + OperatorCheckRescheduleRoute, s.operator(s.operatorCheckReschedule)},

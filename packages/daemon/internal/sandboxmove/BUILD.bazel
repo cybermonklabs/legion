@@ -35,7 +35,17 @@ go_library(
 go_test(
     name = "sandboxmove_test",
     size = "medium",
-    srcs = ["mover_test.go"],
+    srcs = [
+        "cluster_test.go",
+        "mover_test.go",
+    ],
     embed = [":sandboxmove"],
-    deps = ["//packages/envoy/launcherwire"],
+    deps = [
+        "//packages/envoy/launcherwire",
+        "@io_k8s_apimachinery//pkg/runtime",
+        "@io_k8s_apimachinery//pkg/runtime/schema",
+        "@io_k8s_client_go//dynamic/fake",
+        "@io_k8s_client_go//kubernetes/fake",
+        "@io_k8s_client_go//rest",
+    ],
 )

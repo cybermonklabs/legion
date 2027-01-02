@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
+	"github.com/sjawhar/legion/daemon/internal/sandboxmove"
 	"github.com/sjawhar/legion/daemon/internal/store"
 	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -158,6 +159,18 @@ func (r *projectReleaser) stopAndDelete(ctx context.Context, run *releaseRun, po
 		r.leave(ctx, run, pod, "its claims were "+r.stopWaitRanOut()+": "+pendingWords(pending))
 		return
 	}
+	var moved *sandboxmove.Record
+	if run.move && pod.sandbox.Kind == runtime.ProjectSandboxIssue {
+		rec, why := r.saveForMove(ctx, pod)
+		if ctx.Err() != nil {
+			return
+		}
+		if why != "" {
+			r.leave(ctx, run, pod, why)
+			return
+		}
+		moved = &rec
+	}
 	authorized, unsettled := false, ""
 	err = r.pods.SuspendIssue(ctx, pod.sandbox.Issue, pod.sandbox.Tree, func(context.Context) (bool, error) {
 		authorized = ctx.Err() == nil && !r.mark.finished()
@@ -181,8 +194,14 @@ func (r *projectReleaser) stopAndDelete(ctx context.Context, run *releaseRun, po
 	}
 	run.mu.Lock()
 	run.result.Sandboxes[pod.line].Outcome = api.ReleaseDeleted
+	if moved != nil {
+		run.result.Sandboxes[pod.line].Reason = movedWords(*moved)
+	}
 	run.mu.Unlock()
 	r.log.Info("project release: deleted an issue pod", "release", run.id, "sandbox", pod.sandbox.Name)
+	if moved != nil {
+		r.recordMovedDelete(ctx, run, pod, *moved)
+	}
 	if err := r.store.EndPodHoldStreaks(ctx, r.project, pod.sandbox.Issue); err != nil {
 		r.log.Warn("project release: could not end a deleted pod's hold streaks", "release", run.id, "issue", pod.sandbox.Issue, "error", err)
 	}

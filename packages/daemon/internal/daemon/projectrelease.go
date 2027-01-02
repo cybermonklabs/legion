@@ -92,6 +92,9 @@ type projectReleaser struct {
 	settleOnBoundClock bool
 	atFinish           func(context.Context)
 	log                *slog.Logger
+	// move saves each issue pod's work before its delete in a release with move; nil off the
+	// Sandbox runtime.
+	move *releaseMove
 
 	mu  sync.Mutex
 	run *releaseRun
@@ -105,7 +108,7 @@ func newProjectReleaser(s *supervision, st *store.Store, w *workflowRuntime) *pr
 		taskWorkflow: w,
 		defaultBound: s.cfg.PodUpdateGrace, stopTimeout: s.cfg.WorkerStopTimeout,
 		reread: projectReleaseReread, poll: projectReleasePoll, retry: projectReleaseRetry, listPause: projectReleaseListPause,
-		now: time.Now, log: s.log,
+		now: time.Now, log: s.log, move: s.plan.releaseMove,
 	}
 	timing := s.plan.releaseTiming
 	if timing.boundClock != nil {
@@ -158,6 +161,8 @@ type releaseRun struct {
 	id    int64
 	bound time.Time
 	stop  []store.ProjectReleaseClaim
+	// move saves each issue pod's work before the release deletes the pod.
+	move bool
 
 	mu          sync.Mutex
 	result      api.ProjectReleaseResult
@@ -176,7 +181,23 @@ type releasePod struct {
 	stop    []store.ProjectReleaseClaim
 }
 
+// StartMove starts a release that saves each issue pod's work before it deletes the pod, for the
+// project's move onto actors. A release this process already ran is read as Start reads it.
+func (r *projectReleaser) StartMove(ctx context.Context, bound time.Duration) (api.ProjectReleaseResponse, bool, error) {
+	if r.pods == nil {
+		return api.ProjectReleaseResponse{}, false, api.ErrProjectReleaseRunsNoPod
+	}
+	if _, err := r.move.get(); err != nil {
+		return api.ProjectReleaseResponse{}, false, err
+	}
+	return r.start(ctx, bound, false, true)
+}
+
 func (r *projectReleaser) Start(ctx context.Context, bound time.Duration, dryRun bool) (api.ProjectReleaseResponse, bool, error) {
+	return r.start(ctx, bound, dryRun, false)
+}
+
+func (r *projectReleaser) start(ctx context.Context, bound time.Duration, dryRun, move bool) (api.ProjectReleaseResponse, bool, error) {
 	if r.pods == nil {
 		return api.ProjectReleaseResponse{}, false, api.ErrProjectReleaseRunsNoPod
 	}
@@ -216,12 +237,12 @@ func (r *projectReleaser) Start(ctx context.Context, bound time.Duration, dryRun
 		r.mark.unmark()
 		return api.ProjectReleaseResponse{}, false, err
 	}
-	run := &releaseRun{id: release.ID, bound: release.BoundAt, stop: stop, heldRefused: newRefusals()}
+	run := &releaseRun{id: release.ID, bound: release.BoundAt, stop: stop, move: move, heldRefused: newRefusals()}
 	r.mark.recorded(release.ID)
 	r.run = run
 	r.log.Info("project release: recorded; the daemon starts nothing of the project until the release finishes",
 		"release", release.ID, "bound", bound.String(), "boundAt", release.BoundAt.Format(time.RFC3339),
-		"claims", len(stop))
+		"claims", len(stop), "move", move)
 	go r.release(run)
 	view, err := api.ProjectReleaseResponseOf(release)
 	return view, true, err

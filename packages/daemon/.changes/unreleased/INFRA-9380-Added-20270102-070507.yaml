@@ -1,0 +1,28 @@
+kind: Added
+body: |-
+  A project can move from the Agent Sandbox runtime onto Agent Substrate actors
+  without losing work.
+
+  Under the Sandbox runtime, `legion project release --move` stops each issue
+  pod's roles as a release does. Then, before it deletes the pod, it pushes the
+  work that GitHub lacks from the running pod's disk, or rescues it to a branch.
+  A pod whose save fails, or whose disk holds a saved report with no answer, is
+  left standing, and its line says why.
+
+  Under the actor runtime, `runtime.actors.move_from` names the old cluster. The
+  actor runtime takes over the claims that the Sandbox runtime recorded and
+  stops nothing of them. Before an issue's or the controller's first start in an
+  actor, it moves the old Sandbox: it suspends the Sandbox, pushes or rescues an
+  issue's work from the kept disk, waits for each saved report to be answered,
+  confirms that the session store holds the controller's conversation, and then
+  deletes the Sandbox and its disk. Nothing of an old disk is copied into an
+  actor. Each actor starts fresh, and its roles continue their conversations
+  from the session store. A daemon with no `move_from` refuses to boot while a
+  move is unfinished.
+
+  Each step is a `sandbox_moves` record. `legion project move` lists the
+  records, the Sandboxes the old cluster still lists, and each fault. It exits 1
+  until the project no longer depends on the Sandbox runtime.
+time: 2027-01-02T07:05:07Z
+custom:
+  Issue: INFRA-9380

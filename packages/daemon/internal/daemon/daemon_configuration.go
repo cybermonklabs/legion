@@ -247,6 +247,7 @@ type plan struct {
 	orderProcessStart       runtime.OrderProcessStart
 	codexIssues             *codexIssuePolicy
 	release                 *projectRelease
+	releaseMove             *releaseMove // the move `legion project release --move` runs; nil off the Sandbox runtime
 	enqueue                 func(ctx context.Context, issue string, payloads ...record.OutboxPayload) (bool, error)
 	holdOutbox              func(record.OutboxRow) bool
 	outboxLaneCount         func(int)

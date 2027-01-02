@@ -315,6 +315,7 @@ go_test(
         "//packages/daemon/internal/runtime/shellprefix",
         "//packages/daemon/internal/runtime/tmux",
         "//packages/daemon/internal/runtime/workerbin",
+        "//packages/daemon/internal/sandboxmove",
         "//packages/daemon/internal/sessionproxy",
         "//packages/daemon/internal/shim",
         "//packages/daemon/internal/shimwire",

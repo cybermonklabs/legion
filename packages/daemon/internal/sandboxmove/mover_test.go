@@ -605,6 +605,39 @@ func TestASavedReportWithNoAnswerHoldsTheDelete(t *testing.T) {
 	}
 }
 
+// The project release under the Sandbox runtime saves an issue's work and deletes nothing itself:
+// the release deletes the pod, and the move records that delete after it. A record of a delete
+// that no save preceded is refused.
+func TestTheReleaseSavesAnIssuesWorkDeletesNothingAndRecordsItsOwnDeleteAfter(t *testing.T) {
+	w := newIssueWorld(t)
+	store := &memStore{}
+	cluster := issueCluster(t, store, w.disk)
+	m := newMover(store, cluster, w.saver())
+	if _, err := m.Deleted(context.Background(), Record{SandboxUID: cluster.boxes[0].UID, Sandbox: cluster.boxes[0].Name}); err == nil {
+		t.Fatal("Deleted recorded a delete of a Sandbox with no move record")
+	}
+	rec, err := m.SaveIssue(context.Background(), "INFRA-12")
+	if err != nil || rec.Phase != PhaseSaved || cluster.deletes != 0 || rec.Work == nil || rec.Work.Outcome == OutcomeNothing {
+		t.Fatalf("SaveIssue = %+v, %v, with %d deletes; want the work saved and no delete", rec, err, cluster.deletes)
+	}
+	if !w.contains(t, w.unpushed) {
+		t.Fatal("the saved issue's work did not reach GitHub")
+	}
+	if err := cluster.Delete(context.Background(), cluster.boxes[0].Sandbox); err != nil {
+		t.Fatal(err)
+	}
+	if rec, err = m.Deleted(context.Background(), rec); err != nil || rec.Phase != PhaseSaved {
+		t.Fatalf("Deleted = %+v, %v; want the record it replaced, at saved", rec, err)
+	}
+	reading := read(t, m)
+	if faults := reading.Faults(); len(faults) != 0 || len(cluster.early) != 0 {
+		t.Fatalf("faults %v and early deletes %v after the release's delete", faults, cluster.early)
+	}
+	if _, err := m.SaveIssue(context.Background(), "INFRA-12"); !errors.Is(err, ErrNoSandbox) {
+		t.Fatalf("SaveIssue after the delete = %v, want ErrNoSandbox", err)
+	}
+}
+
 func TestAnEphemeralDiskWithARunningPodHoldsAndOneWithNoPodHasNothingToSave(t *testing.T) {
 	store := &memStore{}
 	cluster := &fakeCluster{t: t, store: store}

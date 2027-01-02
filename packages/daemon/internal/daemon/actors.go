@@ -137,8 +137,10 @@ func prepareActors(cfg config.Config, o overrides, reads actorReads, log *slog.L
 		return nil
 	}
 	p.actorOperators = reads.operators
+	p.releaseMove = &releaseMove{}
 	factory := &actorFactory{cfg: cfg, reads: reads, project: p.project, log: log, ownJob: p.ownJobPods, serving: p.repositories.serving,
-		githubAPI: o.githubAPI, served: p.repositories.servesRepository, installed: p.installed, left: p.left, launchReads: p.launchReads}
+		githubAPI: o.githubAPI, served: p.repositories.servesRepository, installed: p.installed, left: p.left, launchReads: p.launchReads,
+		moveRead: p.releaseMove}
 	p.setAgentRuns = func(runs *taskwayRuns) {
 		factory.agentRuns = nil
 		if runs != nil {
@@ -167,7 +169,8 @@ type actorFactory struct {
 	launchReads *appauth.LaunchReads
 	github      actors.GitHubCredentials
 	roleApps    appauth.RoleApps
-	move        *actorMove // the move of the project's old Sandboxes; nil when the block names no move_from
+	move        *actorMove   // the move of the project's old Sandboxes; nil when the block names no move_from
+	moveRead    *releaseMove // the move `legion project move` reads
 }
 
 type actorGitHub struct {
@@ -225,6 +228,7 @@ func (f *actorFactory) build(ctx context.Context, listener *stream.Listener, _ s
 		if f.move, err = newActorMove(f.cfg, f.reads.move, st, f.tokens, f.log); err != nil {
 			return nil, fmt.Errorf("%s: %w", actorMoveKey, err)
 		}
+		f.moveRead.set(f.move.mover, nil)
 	}
 	alerts, err := alertRouteFromEnvironment(ctx, f.log, f.cfg.Project)
 	if err != nil {

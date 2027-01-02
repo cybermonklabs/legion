@@ -44,6 +44,9 @@ const (
 	modeSuspended = "Suspended"
 	copyContainer = "copy"
 	copyDeadline  = int64(3600)
+	// rolesContainer is the container of an issue pod that runs its roles, whose /legion is the
+	// issue's disk (runtime.IssuePodContainer).
+	rolesContainer = "roles"
 )
 
 var copyDigest = regexp.MustCompile(`^[^[:space:]@]+@sha256:[0-9a-f]{64}$`)
@@ -64,6 +67,11 @@ type Kubernetes struct {
 	// Image is the copy pod's image, pinned by digest; it needs sh and tar.
 	Image     string
 	Placement CopyPlacement
+	// InPlace is the project release under the Sandbox runtime, which stopped the pod's claims
+	// itself before the move: the fence then suspends nothing, and the copy tars the disk in the
+	// running pod's roles container, so an issue pod whose only disk goes with it is saved too. A
+	// kept disk with no pod still needs the copy pod and its Image.
+	InPlace bool
 	// Poll is the pause between reads that wait; zero is a second. Bound bounds each wait; zero is
 	// five minutes.
 	Poll  time.Duration
@@ -75,7 +83,7 @@ func (k Kubernetes) Check() error {
 	switch {
 	case k.Project == "" || k.Namespace == "":
 		return errors.New("the move needs the project and the old cluster's namespace")
-	case !copyDigest.MatchString(k.Image):
+	case !k.InPlace && !copyDigest.MatchString(k.Image), k.Image != "" && !copyDigest.MatchString(k.Image):
 		return fmt.Errorf("the move's copy image %q is not pinned by digest", k.Image)
 	case k.Core == nil || k.Dynamic == nil || k.Config == nil:
 		return errors.New("the move needs clients of the old cluster")
@@ -179,8 +187,12 @@ func (k Kubernetes) pod(ctx context.Context, s Sandbox) (*corev1.Pod, error) {
 }
 
 // Fence suspends the Sandbox, with its UID as the precondition, and waits until its pod is gone. A
-// Sandbox whose running pod holds its only disk is refused with ErrDiskGoesWithPod.
+// Sandbox whose running pod holds its only disk is refused with ErrDiskGoesWithPod. In place, the
+// release stopped the pod's claims, and the fence suspends nothing.
 func (k Kubernetes) Fence(ctx context.Context, s Sandbox) error {
+	if k.InPlace {
+		return nil
+	}
 	pod, err := k.pod(ctx, s)
 	if err != nil {
 		return err
@@ -238,18 +250,34 @@ set -- $(for p in "$@"; do if [ -e "$p" ] || [ -L "$p" ]; then printf '%s\n' "$p
 [ "$#" -gt 0 ] || exit 0
 exec tar --numeric-owner --exclude=./scratch/tmp --exclude=./go/build --exclude=./scratch/cache --exclude=./scratch/bun/install/cache -cf - "$@"`
 
-// Copy copies paths of the Sandbox's disk through a copy pod that mounts its claim read-only.
+// Copy copies paths of the Sandbox's disk through a copy pod that mounts its claim read-only, or, in
+// place, through tar in the Sandbox's running pod.
 func (k Kubernetes) Copy(ctx context.Context, s Sandbox, name string, paths []string, out io.Writer) (err error) {
+	for _, p := range paths {
+		if _, err := Name(p); err != nil {
+			return err
+		}
+	}
+	if k.InPlace {
+		pod, err := k.pod(ctx, s)
+		switch {
+		case err != nil:
+			return err
+		case pod != nil && pod.Status.Phase == corev1.PodRunning:
+			ctx, cancel := context.WithTimeout(ctx, time.Duration(copyDeadline)*time.Second)
+			defer cancel()
+			return k.tar(ctx, s, pod.Name, rolesContainer, paths, out)
+		case s.Claim == "":
+			return ErrNoDisk
+		case k.Image == "":
+			return fmt.Errorf("the kept disk of %s has no running pod to tar it in, and the release names no copy image", s.Name)
+		}
+	}
 	if s.Claim == "" {
 		if pod, err := k.pod(ctx, s); err != nil || pod != nil {
 			return errors.Join(err, ErrDiskGoesWithPod)
 		}
 		return ErrNoDisk
-	}
-	for _, p := range paths {
-		if _, err := Name(p); err != nil {
-			return err
-		}
 	}
 	spec, err := k.copyPod(s, name)
 	if err != nil {
@@ -286,9 +314,14 @@ func (k Kubernetes) Copy(ctx context.Context, s Sandbox, name string, paths []st
 	}); err != nil {
 		return fmt.Errorf("wait for the copy pod %s: %w", name, err)
 	}
+	return k.tar(ctx, s, name, copyContainer, paths, out)
+}
+
+// tar runs copyScript in the container of the pod and writes its tar stream to out.
+func (k Kubernetes) tar(ctx context.Context, s Sandbox, pod, container string, paths []string, out io.Writer) error {
 	command := append([]string{"sh", "-c", copyScript, "copy"}, paths...)
-	request := k.Core.RESTClient().Post().Resource("pods").Namespace(k.Namespace).Name(name).SubResource("exec").
-		VersionedParams(&corev1.PodExecOptions{Container: copyContainer, Command: command, Stdout: true, Stderr: true}, scheme.ParameterCodec)
+	request := k.Core.RESTClient().Post().Resource("pods").Namespace(k.Namespace).Name(pod).SubResource("exec").
+		VersionedParams(&corev1.PodExecOptions{Container: container, Command: command, Stdout: true, Stderr: true}, scheme.ParameterCodec)
 	exec, err := remotecommand.NewSPDYExecutor(k.Config, http.MethodPost, request.URL())
 	if err != nil {
 		return err
