@@ -999,6 +999,51 @@ test.describe("on a phone 390 px wide", () => {
     await expect(rowOf(page, `comment/${post}`)).toContainText(`${words} And more words.`);
   });
 
+  // SLOW(>=2s): one page load; words typed by touch, a tap on another row, then a reload.
+  test("tree-touch-tap-away: words typed by touch in the person's own post are stored when a tap on another row leaves it, before the pause in the typing ends, and read back after a reload", async ({
+    page,
+  }) => {
+    const key = await newIssue("An own post left by a tap on a phone");
+    const words = "A post of my own.";
+    const post = await comment(key, `dispatch://${key}`, words);
+    const other = "A post somebody else wrote.";
+    const theirs = await comment(key, `dispatch://${key}`, other, "bob");
+    await page.goto(`/issues/${key}/conversation`);
+    const row = rowOf(page, `comment/${post}`);
+    await expect(rowOf(page, `comment/${theirs}`)).toBeVisible();
+    await tapWords(page, row, words);
+    const field = row.locator("[data-tree-editor]");
+    await expect(field).toBeFocused();
+    await page.keyboard.type(" Typed on a phone.");
+    const saved = page.waitForResponse(
+      (response) =>
+        response.request().method() === "PATCH" &&
+        new URL(response.url()).pathname.endsWith(`/comments/${post}`),
+      { timeout: 5_000 }
+    );
+    await tapWords(page, rowOf(page, `comment/${theirs}`), other);
+    const inPost = `[data-tree-row="comment/${post}"] [data-tree-editor]`;
+    await expect
+      .poll(
+        () => page.evaluate((editor) => document.activeElement?.matches(editor) === true, inPost),
+        {
+          message: "the tap on another row leaves the post",
+        }
+      )
+      .toBe(false);
+    const response = await saved;
+    expect(response.ok(), "the server stored the edit").toBe(true);
+    expect(response.request().postDataJSON(), "the edit holds the typed words").toMatchObject({
+      body: `${words} Typed on a phone.`,
+    });
+    await page.reload();
+    await expect(rowOf(page, `comment/${post}`)).toContainText(`${words} Typed on a phone.`);
+    await expect(
+      page.locator("[data-tree-unsaved]"),
+      "no row says its words are unsaved"
+    ).toHaveCount(0);
+  });
+
   // SLOW(>=2s): one page load; a new row refused by the server, two tab moves, then a save and a reload.
   test("tree-touch-kept: words not yet stored stay in their row when the reader goes to another tab and back, and when the server refuses them; they are stored once it takes them", async ({
     page,

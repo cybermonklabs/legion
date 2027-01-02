@@ -164,6 +164,18 @@ func TestAResumedStartRecordsTheRoleThatItsAgentServesAs(t *testing.T) {
 	}
 }
 
+func TestAClaimThatForgetsItsSessionKeepsTheRoleThatItsAgentServesAs(t *testing.T) {
+	t.Parallel()
+	r := newByIDRig(t, byIDClaim(StateQueued, 2), func(h *harness) {
+		h.deps.Specs = plansRoleSpecs{agentClaudeSpecs{claudeSpecs{h.specs}}}
+	})
+	r.must(RequestSpawn{Claim: testToken})
+	r.m.forgetSession("the test forgets the session")
+	if c := r.claim(); c.Session != "" || c.SessionRun.ServesAs != claim.RoleReviewer {
+		t.Errorf("the claim records session %q and serves as %q, want no session and %q", c.Session, c.SessionRun.ServesAs, claim.RoleReviewer)
+	}
+}
+
 func TestAFreshSessionOfAClaudeAgentRunOpensANewConversation(t *testing.T) {
 	t.Parallel()
 	r := newByIDRig(t, byIDClaim(StateQueued, 2), func(h *harness) {

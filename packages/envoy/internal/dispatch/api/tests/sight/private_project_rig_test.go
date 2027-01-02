@@ -19,6 +19,7 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/routedrives"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/documents"
 
@@ -772,7 +773,7 @@ func TestNearCopyCheckReadsConcealPrivateParent(t *testing.T) {
 
 type ownAnswers struct{ seenIssue, seen, hidden string }
 
-func seedOwnAnswers(t *testing.T, f *testserver.SightFixture, login string) ownAnswers {
+func seedOwnAnswers(t *testing.T, f *routedrives.SightFixture, login string) ownAnswers {
 	t.Helper()
 	testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, login, "full", "")
 	child := apitest.CreatedIssue(t, "file SEEN's issue under HIDDEN's", f.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues",
@@ -793,7 +794,7 @@ func seedOwnAnswers(t *testing.T, f *testserver.SightFixture, login string) ownA
 func TestAPersonsOwnAnswersOnV2LeaveOutAPrivateProject(t *testing.T) {
 	t.Parallel()
 	answers := map[string]ownAnswers{}
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{}), func(f *testserver.SightFixture) {
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{}), func(f *routedrives.SightFixture) {
 		for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
 			answers[login] = seedOwnAnswers(t, f, login)
 		}
@@ -845,7 +846,7 @@ type ownReviews struct{ issue, seen, byParent, hidden string }
 
 var hiddenArchitect = model.Actor{Kind: "session", ID: apitest.SightHiddenSession, Project: new(apitest.SightHidden)}
 
-func seedOwnReviews(t *testing.T, f *testserver.SightFixture, login string) ownReviews {
+func seedOwnReviews(t *testing.T, f *routedrives.SightFixture, login string) ownReviews {
 	t.Helper()
 	filed := func(project string) model.Issue {
 		return apitest.CreatedIssue(t, "file an issue of "+project+" under HIDDEN's", f.Rig.AsPerson(t, http.MethodPost, "/api/v1/issues", map[string]any{
@@ -873,7 +874,7 @@ func seedOwnReviews(t *testing.T, f *testserver.SightFixture, login string) ownR
 func TestAPersonsOwnReviewsOnV2LeaveOutAPrivateProject(t *testing.T) {
 	t.Parallel()
 	reviews := map[string]ownReviews{}
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{}), func(f *testserver.SightFixture) {
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{}), func(f *routedrives.SightFixture) {
 		for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
 			testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, login, "full", "")
 			reviews[login] = seedOwnReviews(t, f, login)
@@ -932,7 +933,7 @@ func TestAPersonsOwnReviewsOnV2LeaveOutAPrivateProject(t *testing.T) {
 func TestAPersonsOwnReviewsNameNoParentOrArchitectTheyMayNotRead(t *testing.T) {
 	t.Parallel()
 	reviews := map[string]ownReviews{}
-	f := testserver.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{}), func(f *testserver.SightFixture) {
+	f := routedrives.SightFixtureOn(t, testserver.NewBrokerTokenRigOn(t, testserver.TestServerOptions{}), func(f *routedrives.SightFixture) {
 		for _, login := range []string{apitest.SightOutsider, apitest.SightControl} {
 			testserver.SeedMember(t, f.Rig.Database, f.Rig.Deps, login, "full", "")
 			reviews[login] = seedOwnReviews(t, f, login)

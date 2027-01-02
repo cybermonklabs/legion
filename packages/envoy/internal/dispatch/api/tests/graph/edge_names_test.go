@@ -22,6 +22,9 @@ type namedLinks struct {
 	parent, child, blocker model.Issue
 	root, middle, leaf     model.Comment
 	onBlock                model.Comment
+	question               model.Ask
+	first, onFirst         model.Comment
+	head, onHead           model.Comment
 }
 
 func (links namedLinks) ids() map[string]string {
@@ -30,6 +33,8 @@ func (links namedLinks) ids() map[string]string {
 		"parent's document": links.parent.PrimaryArtifactID, "child's document": links.child.PrimaryArtifactID,
 		"blocker's document": links.blocker.PrimaryArtifactID,
 		"root":               links.root.ID, "middle": links.middle.ID, "leaf": links.leaf.ID, "on block": links.onBlock.ID,
+		"question": links.question.ID, "first": links.first.ID, "on first": links.onFirst.ID,
+		"head": links.head.ID, "on head": links.onHead.ID,
 	}
 }
 
@@ -74,8 +79,8 @@ func (links namedLinks) requireEdges(t *testing.T, handler http.Handler, target,
 		if edge.DependencyKind != "" {
 			kind += "(" + edge.DependencyKind + ")"
 		}
-		if name, named := names[node]; named {
-			node = name
+		for id, name := range names {
+			node = strings.ReplaceAll(node, id, name)
 		}
 		got = append(got, kind+" "+node)
 	}
@@ -101,6 +106,11 @@ func createNamedLinks(t *testing.T, handler http.Handler, database *store.Store)
 	links.middle = comment(map[string]any{"body": "Alpha.\n\nBeta.", "reply_to": links.root.ID})
 	links.leaf = comment(map[string]any{"body": "On the reply.", "reply_to": links.middle.ID})
 	links.onBlock = comment(map[string]any{"body": "On beta.", "reply_to": links.middle.ID, "reply_to_block": "b2"})
+	links.question = apitest.CreatePartAsk(t, handler, links.parent.Key, "Which berth?")
+	links.first = comment(map[string]any{"body": "North.\n\nSouth.", "ask_id": links.question.ID})
+	links.onFirst = comment(map[string]any{"body": "South, then.", "reply_to": links.first.ID, "reply_to_block": "b2"})
+	links.head = comment(map[string]any{"body": "East.\n\nWest."})
+	links.onHead = comment(map[string]any{"body": "West, then.", "reply_to": links.head.ID, "reply_to_block": "b2"})
 	if _, err := database.Pool.Exec(context.Background(), `
 		with source as (
 			insert into architecture_sources (project_key, repo, branch, installation_id, created_by)
@@ -135,6 +145,8 @@ func TestEachLinkIsAnsweredUnderTheNameItWasAskedBy(t *testing.T) {
 		reply   = "from=dispatch://parent/comment/middle"
 		leaf    = "from=dispatch://parent/comment/leaf"
 		onBlock = "from=dispatch://parent/comment/on block"
+		onFirst = "from=dispatch://parent/comment/on first"
+		onHead  = "from=dispatch://parent/comment/on head"
 	)
 	none := []string{}
 	cases := []struct {
@@ -189,6 +201,10 @@ func TestEachLinkIsAnsweredUnderTheNameItWasAskedBy(t *testing.T) {
 		{node: leaf, kinds: "answers,replies_to", v1: []string{"replies_to middle"}, v2: []string{"replies_to middle"}},
 		{node: leaf, kinds: "replies_to", v1: []string{"replies_to middle"}, v2: []string{"replies_to middle"}},
 		{node: onBlock, kinds: "answers", v1: []string{"answers middle"}, v2: []string{"answers middle"}},
+		{node: onBlock, kinds: "replies_to", v1: []string{"replies_to comment/middle#b2"}, v2: []string{"replies_to comment/middle#b2"}},
+		{node: onFirst, kinds: "replies_to", v1: []string{"replies_to comment/first#b2"}, v2: []string{"replies_to comment/first#b2"}},
+		{node: onFirst, kinds: "answers", v1: []string{"answers first"}, v2: []string{"answers first"}},
+		{node: onHead, kinds: "replies_to", v1: []string{"replies_to comment/head#b2"}, v2: []string{"replies_to comment/head#b2"}},
 	}
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	links := createNamedLinks(t, handler, database)
