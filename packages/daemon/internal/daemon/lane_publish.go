@@ -21,8 +21,8 @@ const (
 func (r *outbox) publishLane(ctx context.Context, row record.OutboxRow, id string, message notify.LaneMessage) error {
 	message.DedupeKey, message.Nonce = record.OutboxPublishKey(row.ID, row.CreatedAt), row.PublishNonce
 	message.ID = message.DedupeKey + id
-	if r.lanes != nil {
-		err := r.lanes.Store(ctx, message)
+	if r.laneStream != nil {
+		err := r.laneStream.Store(ctx, message)
 		var refused *publish.Refused
 		if !errors.As(err, &refused) {
 			return err
