@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # c-write-recipients (INFRA-6331): build envoy-dispatch from the checkout, each server mutant the
-# controls need (a go build -overlay of one changed copy of api/core/write_recipients.go), and natsd.
+# controls need (a go build -overlay of one changed copy of one source file, api/core/write_recipients.go
+# unless the mutant names another), and natsd.
 # Run at the repository root. RECEIVER_BIN_ROOT names the output directory (bin/, mut/).
 # Each mutant's pattern must occur exactly once at the checkout, or the build stops (exit 9).
 set -euo pipefail
@@ -11,15 +12,15 @@ f=packages/envoy/internal/dispatch/api/core/write_recipients.go
 git rev-parse HEAD | tee "$out/head.txt"
 go version | tee "$out/go-version.txt"
 sha256sum "$f" | tee "$out/source.sha256"
-mutate() { # name from to
-  local name=$1 from=$2 to=$3 src count new
-  src=$(<"$f")
-  count=$(grep -cF -- "$from" "$f" || true)
+mutate() { # name from to [file]
+  local name=$1 from=$2 to=$3 file=${4:-$f} src count new
+  src=$(<"$file")
+  count=$(grep -cF -- "$from" "$file" || true)
   [ "$count" = 1 ] || { echo "MUTANT $name: pattern count $count, want 1" >&2; exit 9; }
   new=${src/"$from"/"$to"}
   printf '%s\n' "$new" >"$out/mut/$name.go"
-  diff -u "$f" "$out/mut/$name.go" >"$out/mut/$name.diff" || true
-  printf '{"Replace":{"%s":"%s"}}\n' "$root/$f" "$out/mut/$name.go" >"$out/mut/$name.overlay.json"
+  diff -u "$file" "$out/mut/$name.go" >"$out/mut/$name.diff" || true
+  printf '{"Replace":{"%s":"%s"}}\n' "$root/$file" "$out/mut/$name.go" >"$out/mut/$name.overlay.json"
   echo "MUTANT $name diff:"
   cat "$out/mut/$name.diff"
 }
@@ -38,11 +39,17 @@ mutate wrap-object 'WriteJSON(w.ResponseWriter, status, RecipientJSON{Body: enco
 # A server that reads each comment delivery attempt without its session: a role is named without the holder Dispatch knows.
 mutate no-holder 'select target, session_id, state, attempt, delivery from comment_deliveries where comment_id = $1' \
   'select target, null::text, state, attempt, delivery from comment_deliveries where comment_id = $1'
+# A server that delivers a role mention but writes no holder into the delivery record: the listener
+# resolves and sends to the role's holder, and comment_deliveries.session_id stays empty ($11 stays
+# referenced, through nullif, so PostgreSQL can still type the parameter).
+mutate record-no-holder 'session_id = case when $10::boolean then $11::text else d.session_id end,' \
+  'session_id = case when $10::boolean then nullif($11::text, $11::text) else d.session_id end,' \
+  packages/envoy/internal/dispatch/api/conversations/relay_comment_intent.go
 cd packages/envoy
 start=$(date -u +%s)
 go build -o "$out/bin/envoy-dispatch" ./cmd/dispatch
 echo "BUILD head $(($(date -u +%s) - start))s"
-for name in no-recipients omit-subscriber extra-interest wrap-object no-holder; do
+for name in no-recipients omit-subscriber extra-interest wrap-object no-holder record-no-holder; do
   start=$(date -u +%s)
   go build -overlay "$out/mut/$name.overlay.json" -o "$out/bin/envoy-dispatch-$name" ./cmd/dispatch
   echo "BUILD $name $(($(date -u +%s) - start))s"

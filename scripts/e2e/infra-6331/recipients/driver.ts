@@ -313,6 +313,9 @@ async function runWrite(w: Write): Promise<Json> {
       const r = target.slice(5);
       const holders = delivered.roles.get(r) ?? new Set<string>();
       if (row.session_id) holders.add(String(row.session_id));
+      // The check: a role whose holder Dispatch finds only when it delivers is named as the role,
+      // and the delivery record names the holder. A sent attempt whose record names none fails.
+      else if (row.state === "sent") finding("ROLE_DELIVERY_WITHOUT_HOLDER", `${w.label}:role:${r}`, `the delivery record of role:${r} attempt ${row.attempt} is ${row.state} and names no holder`);
       delivered.roles.set(r, holders);
     } else if (target.startsWith("session:") && (row.state === "sent" || row.state === "queued")) {
       delivered.sessions.set(target.slice(8), `delivery row ${target} attempt ${row.attempt} ${row.state}`);

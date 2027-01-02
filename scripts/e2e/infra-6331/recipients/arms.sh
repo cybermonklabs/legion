@@ -19,6 +19,7 @@ arms=(
   "ctl-omitted-recipient|envoy-dispatch-omit-subscriber|envoy-client|envoy-client|writes|RECIPIENT_OMITTED@1-comment:session:ses-subscriber"
   "ctl-help-without-rule|envoy-dispatch|envoy-client|wr-mut-cli-help|help|HELP_RULE_MISSING@help:comment:--reply-to"
   "ctl-role-without-holder|envoy-dispatch-no-holder|envoy-client|envoy-client|writes|ROLE_HOLDER_NOT_NAMED@2r-mention-role-replay:role:demo-reviewer"
+  "ctl-record-without-holder|envoy-dispatch-record-no-holder|envoy-client|envoy-client|writes|ROLE_DELIVERY_WITHOUT_HOLDER@2-mention-role:role:demo-reviewer"
   "ctl-old-cli-misreads|envoy-dispatch-wrap-object|envoy-client|envoy-client|old|OLD_CLI@old-comment"
   "check|envoy-dispatch|envoy-client|envoy-client|writes,old,help|"
 )
