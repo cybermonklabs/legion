@@ -406,31 +406,35 @@ func TestSignedPullWebhookDelayReplayAndRestart(t *testing.T) {
 
 func TestSignedPullWebhookBypassIntakeWithInsertedRow(t *testing.T) {
 	t.Parallel()
-	r := newWebhookPullRig(t, webhookPullConfig{body: true})
-	p := r.pull
-	apitest.SeedExec(t, r.workflow.Database, "plant a matching row without a signed GitHub delivery", `insert into pull_request_heads
+	t.Run("PlantedRowWithoutSignedDelivery", func(t *testing.T) {
+		r := newWebhookPullRig(t, webhookPullConfig{body: true})
+		p := r.pull
+		apitest.SeedExec(t, r.workflow.Database, "plant a matching row without a signed GitHub delivery", `insert into pull_request_heads
 		(repo, number, head_sha, base_ref, base_sha, head_ref, state, issue_key, attribution_complete,
 		 pull_repository_id, pull_request_id, event_at, verified_head_repository, verified_repository_head_sha,
 		 verified_repository_event_at, verified_repository_pull_repository_id, verified_repository_pull_request_id)
 		values ($1, $2, $3, 'main', $4, 'legion/widgets', 'open', $5, true, $6, $7, $8, $1, $3, $8, $6, $7)`,
-		p.repo, webhookPullNumber, p.head, webhookPullBase, r.workflow.Issue.Key, p.repoID, p.pullID, p.at)
-	r.requireNoWebhook(t, p)
-	r.requirePendingLaunch(t)
+			p.repo, webhookPullNumber, p.head, webhookPullBase, r.workflow.Issue.Key, p.repoID, p.pullID, p.at)
+		r.requireNoWebhook(t, p)
+		r.requirePendingLaunch(t)
+	})
 }
 
 func TestSignedPullWebhookOmittedConsumerWithoutWindow(t *testing.T) {
 	t.Parallel()
-	r := newWebhookPullRig(t, webhookPullConfig{body: true, noConsumer: true})
-	p := r.pull
-	msg := r.sendPull(t, p, uuid.NewString())
-	r.requireNoStoredPull(t, p)
-	r.requirePendingLaunch(t)
-	r.stopDispatch(t)
-	delete(r.env, "DISPATCH_NATS_DISABLED")
-	r.startDispatch(t, true)
-	r.awaitConsumption(t, msg)
-	r.requireStored(t, p, "open", "")
-	r.requireBinding(t, p)
+	t.Run("ConsumerOmittedUntilRestart", func(t *testing.T) {
+		r := newWebhookPullRig(t, webhookPullConfig{body: true, noConsumer: true})
+		p := r.pull
+		msg := r.sendPull(t, p, uuid.NewString())
+		r.requireNoStoredPull(t, p)
+		r.requirePendingLaunch(t)
+		r.stopDispatch(t)
+		delete(r.env, "DISPATCH_NATS_DISABLED")
+		r.startDispatch(t, true)
+		r.awaitConsumption(t, msg)
+		r.requireStored(t, p, "open", "")
+		r.requireBinding(t, p)
+	})
 }
 
 func TestSignedPullWebhookInvalidSignature(t *testing.T) {

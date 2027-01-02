@@ -260,40 +260,42 @@ func TestSignedPullReportWebhookRejectsUnprovedAcceptance(t *testing.T) {
 
 func TestSignedPullReportWebhookAssignedLaunchCounter(t *testing.T) {
 	t.Parallel()
-	r := newWebhookPullRig(t, webhookPullConfig{body: true, github: true})
-	r.calibrateIdentityReads(t, "assigned launch preparation", func() httpAnswer {
-		r.requirePendingLaunch(t)
-		return httpAnswer{}
-	})
-	r.withNoIdentityRead(t, "assigned launch preparation", func() httpAnswer {
-		r.requirePendingLaunch(t)
-		return httpAnswer{}
-	})
-	r.observe(t, r.pull)
-	r.requireStored(t, r.pull, "open", "")
-	r.withNoIdentityRead(t, "assigned launch preparation", func() httpAnswer {
-		r.requireBinding(t, r.pull)
-		return httpAnswer{}
-	})
-	r.stopDispatch(t)
-	apitest.SeedExec(t, r.workflow.Database, "mark the pull head for reconciliation", `update pull_request_heads
+	t.Run("ReconciliationReadsTheUnreadPull", func(t *testing.T) {
+		r := newWebhookPullRig(t, webhookPullConfig{body: true, github: true})
+		r.calibrateIdentityReads(t, "assigned launch preparation", func() httpAnswer {
+			r.requirePendingLaunch(t)
+			return httpAnswer{}
+		})
+		r.withNoIdentityRead(t, "assigned launch preparation", func() httpAnswer {
+			r.requirePendingLaunch(t)
+			return httpAnswer{}
+		})
+		r.observe(t, r.pull)
+		r.requireStored(t, r.pull, "open", "")
+		r.withNoIdentityRead(t, "assigned launch preparation", func() httpAnswer {
+			r.requireBinding(t, r.pull)
+			return httpAnswer{}
+		})
+		r.stopDispatch(t)
+		apitest.SeedExec(t, r.workflow.Database, "mark the pull head for reconciliation", `update pull_request_heads
 		set checked_at = null where repo = $1 and number = $2`, r.pull.repo, webhookPullNumber)
-	if _, err := r.leases.Exec(t.Context(), `select pg_advisory_unlock($1, hashtext($2))`, advisorystore.LeaseNamespace, "delivery-reconcile"); err != nil {
-		t.Fatal(err)
-	}
-	r.env["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
-	before := r.githubReads.Load()
-	r.startDispatch(t, true)
-	ctx, cancel := context.WithTimeout(testwait.Context(t), 8*time.Second)
-	defer cancel()
-	tick := time.NewTicker(20 * time.Millisecond)
-	defer tick.Stop()
-	for r.githubReads.Load() == before {
-		select {
-		case <-ctx.Done():
-			t.Fatalf("reconciliation counter saw no GET %s for the deliberately unread pull", webhookPullIdentityPath)
-		case <-tick.C:
+		if _, err := r.leases.Exec(t.Context(), `select pg_advisory_unlock($1, hashtext($2))`, advisorystore.LeaseNamespace, "delivery-reconcile"); err != nil {
+			t.Fatal(err)
 		}
-	}
-	t.Logf("reconciliation counter detected GET %s after the pull was marked unread", webhookPullIdentityPath)
+		r.env["DISPATCH_TEST_RECONCILE_AT_START"] = "1"
+		before := r.githubReads.Load()
+		r.startDispatch(t, true)
+		ctx, cancel := context.WithTimeout(testwait.Context(t), 8*time.Second)
+		defer cancel()
+		tick := time.NewTicker(20 * time.Millisecond)
+		defer tick.Stop()
+		for r.githubReads.Load() == before {
+			select {
+			case <-ctx.Done():
+				t.Fatalf("reconciliation counter saw no GET %s for the deliberately unread pull", webhookPullIdentityPath)
+			case <-tick.C:
+			}
+		}
+		t.Logf("reconciliation counter detected GET %s after the pull was marked unread", webhookPullIdentityPath)
+	})
 }
