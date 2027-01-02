@@ -1229,7 +1229,7 @@ func copyQueuesLocked(state *roomState) (queued []queuedUpdate, parked []parkedB
 	}
 	parked = slices.Clone(state.parked)
 	for i := range parked {
-		parked[i].update = bytes.Clone(parked[i].update)
+		parked[i].update.Update = bytes.Clone(parked[i].update.Update)
 	}
 	return queued, parked
 }

@@ -788,6 +788,15 @@ func (h *privateHold) refuses(project string) (bool, error) {
 	return slices.Contains(private, project), nil
 }
 
+func (h *privateHold) refusesAny(projects []string) (bool, error) {
+	for _, project := range projects {
+		if refused, err := h.refuses(project); err != nil || refused {
+			return refused, err
+		}
+	}
+	return false, nil
+}
+
 func (h *privateHold) unnamed() ([]string, error) {
 	private, readable := h.source.current()
 	if !readable {
@@ -860,14 +869,7 @@ func (h *privateHold) topicRefused(sessionID, topic string) (bool, error) {
 	if strings.HasPrefix(topic, contracts.AgentTopicPrefix) {
 		return false, nil
 	}
-	if named := contracts.SubjectProjects(topic); len(named) > 0 {
-		for _, project := range named {
-			if refused, err := h.refuses(project); err != nil || refused {
-				return refused, err
-			}
-		}
-	}
-	return false, nil
+	return h.refusesAny(contracts.SubjectProjects(topic))
 }
 
 func (h *privateHold) refusedTopics(sessionID string, topics []string) ([]string, string, error) {

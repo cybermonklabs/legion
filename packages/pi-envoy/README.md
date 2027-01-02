@@ -141,7 +141,9 @@ A client connects, writes one line, `status\n`, `close\n` or `open\n`, and reads
 
 - `turn_running`: a turn runs in any session of the actor, a subagent is running, or Envoy holds
   work the host does not count yet: a message taken from either path and not settled, a card or
-  typed turn waiting to be written, an ask self-check, or a turn start waiting for `open`.
+  typed turn waiting to be written, an ask self-check, or a turn start waiting for `open`. An
+  inert card that waits only for the next model request does not count, since only a new run
+  sends it.
 - `background_jobs`: the host's running background jobs. The top-level session counts the jobs of
   every agent on its job manager and a subagent its own; the answer is the larger of the two
   counts, so it is more than 0 whenever any job runs.
