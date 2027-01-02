@@ -13,7 +13,7 @@ func nestedIssue() (*fakeSpans, fakeRecord) {
 	record := acme
 	record.ties = []RecordTie{
 		{Issue: "ACME-1", SessionID: "R", Role: "implementer", Holds: true},
-		{Issue: "ACME-1", SessionID: "V", Role: "reviewer", Claimed: true, Ended: &SessionEnd{How: "released", At: at(50)}},
+		{Issue: "ACME-1", SessionID: "V", Role: "reviewer", Claimed: true, ClaimedAt: new(at(2)), Ended: &SessionEnd{How: "released", At: at(50)}},
 	}
 	spans := sourceOf(
 		span("R", "r1", SpanTool, "task", 0, 30),
@@ -49,13 +49,14 @@ func TestIssueAgentsSumNestedSubagentsUnderTheirAgent(t *testing.T) {
 		t.Errorf("unplaced = %+v, want an empty sum", got.SubagentsParentUnknown)
 	}
 	v := got.Items[1]
-	if v.StartedAt != nil || v.Alive == nil || *v.Alive || v.Ended == nil || v.Ended.How != "released" || v.Subagents.Count != 0 {
+	if v.StartedAt != nil || v.Alive == nil || *v.Alive || v.Ended == nil || v.Ended.How != "released" || v.Subagents.Count != 0 ||
+		v.ClaimedAt == nil || !v.ClaimedAt.Equal(at(2)) || got.Items[0].ClaimedAt != nil {
 		t.Errorf("reviewer = %+v, want a released agent with no spans", v)
 	}
 	if got.Items[0].Cost == nil || got.Items[0].Cost.Calls != 0 {
 		t.Errorf("R's cost = %+v, want a known zero-call cost", got.Items[0].Cost)
 	}
-	if got.Issue != (IssueRef{Key: "ACME-1", Title: "Build it"}) || got.BucketMs != 15*60000 || got.Buckets != 96 {
+	if got.Issue != (IssueRef{Key: "ACME-1", Title: "Build it"}) || got.BucketMs != 60*60000 || got.Buckets != 24 {
 		t.Errorf("issue %+v, bucket %d x %d", got.Issue, got.BucketMs, got.Buckets)
 	}
 }

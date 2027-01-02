@@ -33,6 +33,7 @@ type IssueAgent struct {
 	Title        *string             `json:"title"`
 	Alive        *bool               `json:"alive"`
 	AliveUnknown *activity.Unknown   `json:"alive_unknown"`
+	ClaimedAt    *time.Time          `json:"claimed_at"`
 	Ended        *SessionEnd         `json:"ended"`
 	StartedAt    *time.Time          `json:"started_at"`
 	LastEventAt  *time.Time          `json:"last_event_at"`

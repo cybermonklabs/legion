@@ -9,13 +9,13 @@ import (
 )
 
 const (
-	shortBucket = 15 * time.Minute
+	shortBucket = 5 * time.Minute
 	longBucket  = time.Hour
-	shortWindow = 48 * time.Hour
+	shortWindow = 8 * time.Hour
 )
 
 // BucketOf is the bucket a detail page divides its window into, in milliseconds, and how many
-// buckets the window holds: 15 minutes for a window of at most 2 days, an hour for a longer one.
+// buckets the window holds: 5 minutes for a window of at most 8 hours, an hour for a longer one.
 // The last bucket may end after the window.
 func BucketOf(window activity.Window) (int64, int) {
 	step := shortBucket

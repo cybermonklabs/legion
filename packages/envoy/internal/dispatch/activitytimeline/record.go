@@ -30,14 +30,16 @@ type Record interface {
 }
 
 // RecordTie is one session that Dispatch's record ties to one issue: the role it holds there, empty
-// when it holds none; whether it holds the issue's claim or a role of it now; whether it claimed the
-// issue at or before the cut; and, for a claim it no longer holds, how and when the claim ended.
+// when it holds none; whether it holds the issue's claim or a role of it now; whether and when it
+// last claimed the issue at or before the cut; and, for a claim it no longer holds, how and when the
+// claim ended.
 type RecordTie struct {
 	Issue     string
 	SessionID string
 	Role      string
 	Holds     bool
 	Claimed   bool
+	ClaimedAt *time.Time
 	Ended     *SessionEnd
 }
 
@@ -126,6 +128,9 @@ func (r PGRecord) Ties(ctx context.Context, issues, sessions []string, window ac
 			return out, err
 		}
 		out.Claimed = claimedAt != nil
+		if claimedAt != nil {
+			out.ClaimedAt = new(claimedAt.UTC())
+		}
 		if !out.Holds && ending != nil && endedAt != nil {
 			how := "released"
 			if *ending == "issue.closed" {

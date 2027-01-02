@@ -136,7 +136,7 @@ func TestAnAgentOfLegionHasNoParentAndSpansWithNoSessionAreDropped(t *testing.T)
 
 func TestWithNoSpanReaderARecordedSessionAnswersItsRecordAndAnUnknownSessionIsNotFound(t *testing.T) {
 	record := acme
-	record.ties = []RecordTie{{Issue: "ACME-1", SessionID: "S", Role: "implementer", Holds: true}}
+	record.ties = []RecordTie{{Issue: "ACME-1", SessionID: "S", Role: "implementer", Holds: true, Claimed: true, ClaimedAt: new(at(1))}}
 	record.titles = map[string]string{"S": "build"}
 	record.events = map[string][]activity.TimelineMark{"S": {{ID: "e1", At: at(3), Kind: "comment", Label: "done"}}}
 	d, err := Session(context.Background(), readOf(nil, record), "S")
@@ -146,8 +146,9 @@ func TestWithNoSpanReaderARecordedSessionAnswersItsRecordAndAnUnknownSessionIsNo
 	if d.SpansUnknown == nil || d.SpansUnknown.Reason != ReasonSpansNotConfigured || d.TimeByPart != nil || d.StartedAt != nil || d.Cost != nil {
 		t.Errorf("spans unknown %+v, time %+v, started %v, cost %+v; want not_configured and no figure", d.SpansUnknown, d.TimeByPart, d.StartedAt, d.Cost)
 	}
-	if d.Alive == nil || !*d.Alive || d.Role == nil || *d.Role != "implementer" || d.Title == nil || *d.Title != "build" {
-		t.Errorf("alive %v, role %v, title %v", d.Alive, d.Role, d.Title)
+	if d.Alive == nil || !*d.Alive || d.Role == nil || *d.Role != "implementer" || d.Title == nil || *d.Title != "build" ||
+		d.ClaimedAt == nil || !d.ClaimedAt.Equal(at(1)) {
+		t.Errorf("alive %v, role %v, title %v, claimed %v", d.Alive, d.Role, d.Title, d.ClaimedAt)
 	}
 	if len(d.Events) != 1 || d.Events[0].Author == nil || *d.Events[0].Author != "implementer" || d.Events[0].AuthorKind == nil || *d.Events[0].AuthorKind != "agent" {
 		t.Errorf("events = %+v, want one written by the implementer", d.Events)
@@ -223,6 +224,16 @@ func TestHoldOf(t *testing.T) {
 		if !reflect.DeepEqual(alive, tc.alive) || !reflect.DeepEqual(end, tc.endedAt) || (unknown == nil) != (tc.reason == "") || (unknown != nil && unknown.Reason != tc.reason) {
 			t.Errorf("%s: alive %v, unknown %+v, ended %+v; want %v, %q, %+v", tc.name, alive, unknown, end, tc.alive, tc.reason, tc.endedAt)
 		}
+	}
+}
+
+func TestClaimedAtIsTheNewestClaim(t *testing.T) {
+	ties := []RecordTie{{ClaimedAt: new(at(5))}, {ClaimedAt: new(at(9))}, {Role: "reviewer"}}
+	if got := claimedAt(ties); got == nil || !got.Equal(at(9)) {
+		t.Errorf("claimed at %v, want %v", got, at(9))
+	}
+	if got := claimedAt([]RecordTie{{Role: "reviewer"}}); got != nil {
+		t.Errorf("claimed at %v with no claim, want none", got)
 	}
 }
 

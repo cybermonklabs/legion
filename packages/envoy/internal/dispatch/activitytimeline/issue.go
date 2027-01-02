@@ -88,6 +88,7 @@ func IssueAgents(ctx context.Context, read Read, key, role string) (IssueSession
 			continue
 		}
 		item.Alive, item.AliveUnknown, item.Ended = holdOf(tiesOf[session])
+		item.ClaimedAt = claimedAt(tiesOf[session])
 		if unknown != nil {
 			item.CostUnknown = unknown
 			item.Subagents = subagentSum(nil, nil)

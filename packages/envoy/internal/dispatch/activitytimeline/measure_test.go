@@ -34,7 +34,7 @@ func handCountedSpans() []Span {
 }
 
 func TestMeasureMatchesAHandCount(t *testing.T) {
-	f := measure(latestSpans(handCountedSpans(), t0.Add(24*time.Hour)), day)
+	f := measure(latestSpans(handCountedSpans(), t0.Add(24*time.Hour)), activityWindow(8*time.Hour))
 	min := func(m float64) int64 { return int64(m * 60000) }
 	wantTime := SpanTime{ActiveMs: min(43), ModelMs: min(5), ToolMs: min(38), WaitingMs: min(30), SpanMs: min(43),
 		ByTool: map[string]ToolTime{"bash": {Ms: min(38), Calls: 2}, "read": {Ms: min(2), Calls: 1}}}
@@ -42,9 +42,15 @@ func TestMeasureMatchesAHandCount(t *testing.T) {
 		t.Errorf("time = %+v, want %+v", f.time, wantTime)
 	}
 	wantBuckets := []SpanBucket{
-		{Bucket: 0, At: at(0), ModelMs: min(3), ToolMs: min(12), WaitingMs: min(4), ModelCalls: 2, ToolStarts: 3},
-		{Bucket: 1, At: at(15), ToolMs: min(15), WaitingMs: min(15), Compactions: 1},
-		{Bucket: 2, At: at(30), ModelMs: min(2), ToolMs: min(11), WaitingMs: min(11), ModelCalls: 1},
+		{Bucket: 0, At: at(0), ModelMs: min(2), ToolMs: min(3), ModelCalls: 1, ToolStarts: 1},
+		{Bucket: 1, At: at(5), ToolMs: min(5), ToolStarts: 1},
+		{Bucket: 2, At: at(10), ModelMs: min(1), ToolMs: min(4), WaitingMs: min(4), ModelCalls: 1, ToolStarts: 1},
+		{Bucket: 3, At: at(15), ToolMs: min(5), WaitingMs: min(5)},
+		{Bucket: 4, At: at(20), ToolMs: min(5), WaitingMs: min(5), Compactions: 1},
+		{Bucket: 5, At: at(25), ToolMs: min(5), WaitingMs: min(5)},
+		{Bucket: 6, At: at(30), ToolMs: min(5), WaitingMs: min(5)},
+		{Bucket: 7, At: at(35), ToolMs: min(5), WaitingMs: min(5)},
+		{Bucket: 8, At: at(40), ModelMs: min(2), ToolMs: min(1), WaitingMs: min(1), ModelCalls: 1},
 	}
 	if !reflect.DeepEqual(f.activity, wantBuckets) {
 		t.Errorf("activity = %+v, want %+v", f.activity, wantBuckets)
@@ -95,10 +101,10 @@ func TestBucketOfTheWindow(t *testing.T) {
 		ms      int64
 		buckets int
 	}{
-		{48 * time.Hour, 15 * 60000, 192},
-		{48*time.Hour + time.Minute, 60 * 60000, 49},
+		{8 * time.Hour, 5 * 60000, 96},
+		{8*time.Hour + time.Minute, 60 * 60000, 9},
 		{7 * 24 * time.Hour, 60 * 60000, 168},
-		{20 * time.Minute, 15 * 60000, 2},
+		{20 * time.Minute, 5 * 60000, 4},
 	} {
 		ms, buckets := BucketOf(activityWindow(tc.length))
 		if ms != tc.ms || buckets != tc.buckets {

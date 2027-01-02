@@ -101,6 +101,7 @@ func Session(ctx context.Context, read Read, session string) (SessionDetail, err
 	}
 	kept := slices.DeleteFunc(slices.Clone(ties), func(tie RecordTie) bool { return !scope[tie.Issue] })
 	d.Alive, d.AliveUnknown, d.Ended = holdOf(kept)
+	d.ClaimedAt = claimedAt(kept)
 	if d.SpansUnknown != nil {
 		d.Role = roleOf(kept, "")
 		d.CostUnknown = d.SpansUnknown
@@ -201,6 +202,16 @@ func holdOf(ties []RecordTie) (*bool, *activity.Unknown, *SessionEnd) {
 		return nil, activity.NewUnknown(ReasonNoHold, "Dispatch's record shows this session holding no issue of the scope, so whether it still works is not known."), nil
 	}
 	return new(false), nil, ended
+}
+
+func claimedAt(ties []RecordTie) *time.Time {
+	var newest *time.Time
+	for _, tie := range ties {
+		if tie.ClaimedAt != nil && (newest == nil || tie.ClaimedAt.After(*newest)) {
+			newest = tie.ClaimedAt
+		}
+	}
+	return newest
 }
 
 func roleOf(ties []RecordTie, fromSpans string) *string {

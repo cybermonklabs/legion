@@ -25,7 +25,8 @@ import (
 // window. SessionID, AgentName, Role, Title and Issues say who it is: AgentName is the name of a
 // subagent's agent and empty for an agent of Legion, ParentSessionID is a subagent's parent when
 // its first span names it, and Issues are the issues of the viewer's scope that it worked on.
-// Alive and Ended say whether Dispatch's record shows it still holding one of them. Every figure
+// Alive and Ended say whether Dispatch's record shows it still holding one of them, and ClaimedAt
+// is when it last claimed one of them, null where the record shows no claim. Every figure
 // of work comes from its spans: StartedAt and LastEventAt are the start of its first span and the
 // end of its newest one, and all of them are null or empty when it has no span in the window.
 // Subagents are the sessions below it, at any depth, each with its own parent. SpansUnknown is set
@@ -44,6 +45,7 @@ type SessionDetail struct {
 	Buckets          int                     `json:"buckets"`
 	Alive            *bool                   `json:"alive"`
 	AliveUnknown     *activity.Unknown       `json:"alive_unknown"`
+	ClaimedAt        *time.Time              `json:"claimed_at"`
 	Ended            *SessionEnd             `json:"ended"`
 	SpansUnknown     *activity.Unknown       `json:"spans_unknown"`
 	StartedAt        *time.Time              `json:"started_at"`
