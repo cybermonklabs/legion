@@ -1166,7 +1166,10 @@
     "TestEventStoreResolverRefusesInvalidInputs/no_Envoy_image",
     "TestEventStoreResolverRefusesInvalidInputs/an_Envoy_image_without_a_digest",
     "TestEventStoreRefusesASeedInAnyPlainInput/envoyImage",
-    "TestEventStoreReaderTokenConfigHasAConfigMapOfItsOwn"
+    "TestEventStoreReaderTokenConfigHasAConfigMapOfItsOwn",
+    "TestAHubWithBucketsRefusesToMoveASeededListenerInTheSameUpdate",
+    "TestAHubWithBucketsRefusesToMoveASeededListenerInTheSameUpdate/gcp:ClusteredNatsHub's_tailnet.listener",
+    "TestAHubWithBucketsRefusesToMoveASeededListenerInTheSameUpdate/gcp:ClusteredNatsHub's_own_listener"
   ],
   "//packages/envoy/infra/provider:provider_test": [
     "TestConstructRefusesAFractionInEveryIntegerInput",

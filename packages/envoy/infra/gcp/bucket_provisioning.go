@@ -1,16 +1,22 @@
 package gcp
 
 import (
+	"context"
+	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/pulumi/pulumi-go-provider/infer"
 	batchv1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/batch/v1"
 	corev1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/core/v1"
 	metav1 "github.com/pulumi/pulumi-kubernetes/sdk/v4/go/kubernetes/meta/v1"
+	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
+	"github.com/pulumi/pulumi/sdk/v3/go/property"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 
 	"github.com/sjawhar/envoy/infra/core"
+	"github.com/sjawhar/envoy/infra/hubfile"
 )
 
 // BucketProvisioningArgs turns on the Job that makes the copied buckets. The Job signs in to NATS through the auth
@@ -60,6 +66,60 @@ func validateBucketProvisioning(hub *ClusteredNatsHubArgs, listener *clusteredHu
 
 func clusteredHubBucketName(release string) string {
 	return release + "-buckets"
+}
+
+const seededListenerMoveGuide = `docs/buckets.md, "A seeded listener moves before the bucket Job"`
+
+func keepSeededListenerBesideBuckets(ctx *pulumi.Context, urn string, s clusteredHubSettings) (pulumi.ResourceTransform, error) {
+	hook, err := ctx.RegisterResourceHook(urn+"::seeded-listener", func(args *pulumi.ResourceHookArgs) error {
+		return refuseSeededListenerMove(resource.FromResourcePropertyMap(args.OldInputs), s)
+	}, &pulumi.ResourceHookOptions{OnDryRun: true})
+	if err != nil {
+		return nil, err
+	}
+	return func(_ context.Context, args *pulumi.ResourceTransformArgs) *pulumi.ResourceTransformResult {
+		if !isSharedConfigMap(args, s) {
+			return nil
+		}
+		return bindHooks(args, func(hooks *pulumi.ResourceHookBinding) {
+			hooks.BeforeUpdate = append(slices.Clone(hooks.BeforeUpdate), hook)
+		})
+	}, nil
+}
+
+func refuseSeededListenerMove(recorded property.Map, s clusteredHubSettings) error {
+	object := fmt.Sprintf("the ConfigMap %s/%s", s.namespace, hubfile.SharedConfigMapName(s.name))
+	unknown := fmt.Errorf("bucketProvisioning: Pulumi's record of %s holds no auth.conf that can be read, so it does not show whether the hub's listener %s signs in with a seed "+
+		"that this update would take away before the bucket Job signs in; leave bucketProvisioning unset for this update, and set it in the next one (%s)", object, s.listener.machineID, seededListenerMoveGuide)
+	data := recorded.Get("data")
+	if !data.IsMap() {
+		return unknown
+	}
+	text := data.AsMap().Get(clusteredHubAuthConf)
+	if !text.IsString() {
+		return unknown
+	}
+	before, err := core.ConfUsers([]byte(text.AsString()))
+	if err != nil {
+		return unknown
+	}
+	after, err := core.ConfUsers([]byte(s.authConf))
+	if err != nil {
+		return err
+	}
+	for _, u := range before {
+		if u.Account != "" || u.Name != s.listener.machineID || u.NKey == "" {
+			continue
+		}
+		if slices.ContainsFunc(after, func(kept core.ConfUser) bool { return kept.NKey == u.NKey }) {
+			continue
+		}
+		return fmt.Errorf("bucketProvisioning: Pulumi's record of %s shows the hub's listener %s signing in with a seed, and this update takes that seed's key out of auth.conf "+
+			"and restarts the hub's servers before the bucket Job signs in, while the listener's new pod, which signs in with its token, waits for that Job: "+
+			"if the auth service refused the Job, the hub would have no listener. Leave bucketProvisioning unset for this update, which moves the listener to natsAudience alone, "+
+			"and set bucketProvisioning: {} in the next one (%s)", object, s.listener.machineID, seededListenerMoveGuide)
+	}
+	return nil
 }
 
 func clusteredHubBucketSelector(release string) map[string]string {

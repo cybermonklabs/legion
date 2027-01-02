@@ -183,6 +183,13 @@ func newClusteredHubKubernetes(ctx *pulumi.Context, comp *ClusteredNatsHub, name
 	chartOpts := []pulumi.ResourceOption{
 		pulumi.Parent(comp), pulumi.Providers(provider), pulumi.Transforms([]pulumi.ResourceTransform{keepForm}),
 	}
+	if s.bucketProvisioning != nil {
+		seeded, err := keepSeededListenerBesideBuckets(ctx, urn, s)
+		if err != nil {
+			return err
+		}
+		chartOpts = append(chartOpts, pulumi.Transforms([]pulumi.ResourceTransform{seeded}))
+	}
 	var classRead []pulumi.Resource
 	if s.priorityClassName != "" {
 		class, err := schedulingv1.GetPriorityClass(ctx, s.name+"-priority-class", pulumi.ID(s.priorityClassName), nil, child...)

@@ -323,6 +323,25 @@ Missing required buckets affect startup, writes, and health checks.
   1 s and backs off to five minutes, and a NATS reconnect makes it try again at once.
   An open store's watcher moves to the new connection at once after a reconnect.
   The listener's 30-second self-health check wakes the store once a read finds the bucket.
+- **A running `gcp:ClusteredNatsHub` whose listener signs in with a seed:** move the listener to
+  its token before the bucket Job runs, in the updates that
+  [A seeded listener moves before the bucket Job](#a-seeded-listener-moves-before-the-bucket-job) gives.
+
+### A seeded listener moves before the bucket Job
+
+`bucketProvisioning` needs a listener with `natsAudience`, and the update that moves a seeded listener to `natsAudience` takes the listener's key out of the hub's `auth.conf` and restarts the hub's servers.
+In the same update, the listener's new pod waits for the bucket Job, so if the auth service refused the Job's login, the hub would have no listener.
+So `gcp:ClusteredNatsHub` refuses that update, in a preview too: the hub's ConfigMap `<name>-config` fails its update where Pulumi's record of its old `auth.conf` holds the listener's seeded user, or holds no `auth.conf` that the component can read.
+The error starts `bucketProvisioning: Pulumi's record of the ConfigMap <namespace>/<name>-config`.
+Do the move in three steps:
+
+1. Add the broker entries `listener/<machine id>/*=system:serviceaccount:<namespace>:<name>-listener` for the listener and `buckets/-/*=system:serviceaccount:<namespace>:<name>-buckets` for the Job, and let the broker roll out with them.
+2. In one update, set the listener's `natsAudience`, unset its `nkey`, `seedSecretName` and `seedSecretKey`, and leave `bucketProvisioning` unset.
+   The copied buckets that the hub already holds stay.
+   This update moves the listener to its token, as [the auth service](nats-hub.md#the-auth-service) describes.
+   Go on when the listener serves again.
+3. In the next update, set `bucketProvisioning: {}`.
+   If the auth service refuses the Job, that update fails when the Job ends, and the listener that signs in with its token keeps running.
 
 ### Raise the role claims' epochs after a restore
 

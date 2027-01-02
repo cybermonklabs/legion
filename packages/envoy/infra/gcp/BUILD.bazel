@@ -199,6 +199,7 @@ go_test(
         "clusteredhub_route_test.go",
         "clusteredhub_routecheck_fixture_live_test.go",
         "clusteredhub_routecheck_live_test.go",
+        "clusteredhub_seeded_listener_test.go",
         "clusteredhub_stray_probe_live_linux_test.go",
         "clusteredhub_tailnet_test.go",
         "clusteredhub_test.go",

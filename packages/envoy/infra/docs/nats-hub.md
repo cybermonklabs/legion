@@ -592,7 +592,9 @@ Move a running listener to `<l>.natsAudience` in this order. First add its entry
 listener presents a token. Then, in one update, set `<l>.natsAudience` and unset `<l>.nkey`,
 `<l>.seedSecretName` and `<l>.seedSecretKey`. That update rolls the listener pod onto the token,
 and, since `auth_users` loses the listener's key, it changes the hub pods' callout annotation and
-restarts them one at a time as well. With `privateProjects` a
+restarts them one at a time as well. Leave `bucketProvisioning` unset in that update, and set it in a
+later one: the hub refuses `bucketProvisioning` in the update that takes a seeded listener's key away
+([A seeded listener moves before the bucket Job](buckets.md#a-seeded-listener-moves-before-the-bucket-job)). With `privateProjects` a
 listener with `<l>.natsAudience` is taken only where it requires a credential on `/v1`, the hub's
 own `listener` or a `tailnet.listener` with `clientNamespaces`; a `tailnet.listener` with no
 `clientNamespaces` is refused, naming `tailnet.listener`, since its `/v1` would answer every

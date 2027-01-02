@@ -139,6 +139,7 @@ For a private-project hub, follow the [operator procedure for a first deployment
 Include the Dispatch namespace in the hub's `clientNamespaces`.
 The hub runs the bucket creation Job after its three message servers are ready and before its listener starts.
 On an existing hub, the Job can retry for up to ten minutes while the auth service takes its new entry.
+On a hub whose listener signs in with a seed, move the listener to `natsAudience` in one update and set `bucketProvisioning` in the next: the hub refuses both in one update, which would leave it with no listener if the auth service refused the Job ([A seeded listener moves before the bucket Job](docs/buckets.md#a-seeded-listener-moves-before-the-bucket-job)).
 
 `gcp:EventStore`'s reader signs in to NATS through the auth service's callout as the user `clickhouse`, with the projected token of its own ServiceAccount for `natsAudience`.
 The component refuses `natsSeedSecretName` and `natsSeedSecretKey`.
