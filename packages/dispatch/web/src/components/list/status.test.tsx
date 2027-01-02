@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { render } from "@testing-library/react";
 
-import { issueStatuses, statusText } from "../../features/project/board-model";
+import { issueStatuses, statusText } from "../../lib/issue-status";
 import {
   pageStatusDoneText,
   pageStatusIdleText,

@@ -3148,7 +3148,7 @@ func (m *Machine) applyDecisionAttempt(ctx context.Context, recordID string, app
 			got.facts, err = m.projectFacts(ctx, pre.holder, pre.names, set)
 			return got, err
 		}
-		got.facts, err = m.decisionFacts(ctx, recordID, who, pre, set)
+		got.facts, err = m.decisionFacts(ctx, recordID, approve, who, pre, set)
 		if err == nil && !who.isJudge() {
 			got.deciderRestricted, got.deciderUnread = m.restrictedPerson(ctx, record.CanonicalLogin(who.login))
 		}

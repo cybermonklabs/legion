@@ -35,7 +35,7 @@ const (
 // tester slot (test-2, which an earlier pass took in Dispatch): it reserves that attempt's first launch for the tester
 // and makes the tester's start for the row's task. In the refused cases the issue is stopped after the pass read the
 // issue's hold (launchSelectedTask, taskLaunchAllowed) and before the start: the pass reads the test's
-// agentProgramRole first as it reads the facts of the start (taskStart.read), and the test writes the stop there, so
+// agentProgramOf first as it reads the facts of the start (taskStart.read), and the test writes the stop there, so
 // only the gate can refuse the start. (a) The refusing pass starts no process, the tester stays as it was, holding the
 // row's task, its machine starts nothing of its own, the roster keeps its ask, and the pass does not answer the
 // machine that it started the tester: it started nothing. While the stop holds, the pass answers no ask under the
@@ -69,7 +69,7 @@ func TestAStartThatTheLaunchGateRefusesIsMadeOnceTheGateAdmitsIt(t *testing.T) {
 			rig.tasks.dispatch = board
 			var stopAtStart atomic.Bool
 			var stops atomic.Int32
-			rig.tasks.agentProgramRole = func(claim.Role) bool {
+			rig.tasks.agentProgramOf = func(role claim.Role) string {
 				if stopAtStart.CompareAndSwap(true, false) {
 					if _, err := rig.st.Pool().Exec(ctx, `update issues set stopped_by = key where key = $1`, rig.issue.Key); err != nil {
 						t.Errorf("stop %s before the start: %v", rig.issue.Key, err)
@@ -77,7 +77,7 @@ func TestAStartThatTheLaunchGateRefusesIsMadeOnceTheGateAdmitsIt(t *testing.T) {
 						stops.Add(1)
 					}
 				}
-				return true
+				return everyRoleOnClaudeCode(role)
 			}
 			answers := func(line string) int { return strings.Count(asks.logs.String(), line) }
 			rig.workTheLaunch("completed")

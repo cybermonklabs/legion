@@ -22,7 +22,7 @@ import (
 // have, so the pass replaces the session (taskgraph.ReplaceSession): main's gate (mayLaunch) reads the hold of the
 // issue, then the pass ends the session (EndIncompatibleTaskSession) and starts a process in a new one
 // (taskStart.start). In the refused case the issue is stopped after the pass read the issue's hold
-// (launchSelectedTask) and before the gate: the pass reads the test's agentProgramRole as it reads the facts of the
+// (launchSelectedTask) and before the gate: the pass reads the test's agentProgramOf as it reads the facts of the
 // start (taskStart.read), and the test writes the stop there. The stop ends after the gate refused and before the pass
 // answers its asks (beforeTaskStartAnswers), so the pass reads no hold. The refusing pass starts no process, the tester
 // stays as it was, in its session, the tester's machine starts nothing of its own, and the roster keeps the tester's
@@ -53,7 +53,7 @@ func TestAReplacementThatTheLaunchGateRefusesIsMadeOnceTheGateAdmitsIt(t *testin
 			rig.tasks.dispatch = board
 			var stopAtStart atomic.Bool
 			var stops, lifts atomic.Int32
-			rig.tasks.agentProgramRole = func(claim.Role) bool {
+			rig.tasks.agentProgramOf = func(claim.Role) string {
 				if stopAtStart.CompareAndSwap(true, false) {
 					if _, err := rig.st.Pool().Exec(ctx, `update issues set stopped_by = key where key = $1`, rig.issue.Key); err != nil {
 						t.Errorf("stop %s before the replacement: %v", rig.issue.Key, err)
@@ -61,7 +61,7 @@ func TestAReplacementThatTheLaunchGateRefusesIsMadeOnceTheGateAdmitsIt(t *testin
 						stops.Add(1)
 					}
 				}
-				return false
+				return ""
 			}
 			answers := func(line string) int { return strings.Count(asks.logs.String(), line) }
 			rig.workTheLaunch("completed")
