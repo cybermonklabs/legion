@@ -50,9 +50,10 @@ func (q *taskIssueQueue) queueGitHubReview(ctx context.Context, snapshot dispatc
 		}
 		key := fmt.Sprintf("%d/%d/%d", review.RepositoryID, review.PullID, review.ReviewID)
 		fresh, err := w.records.MarkProcessed(ctx, tx, "github-review-notice", key)
-		if err != nil || !fresh {
+		if err != nil {
 			return err
 		}
+		_ = fresh
 		payload := record.Notice{Kind: record.GitHubReviewNoticeKind, Role: claim.RoleArchitect,
 			GitHubReview: &record.GitHubReviewNotice{SourceIssue: snapshot.Issue, SourceEvent: hint.Event,
 				SourceRevision: hint.Revision, GitHubReviewSubmitted: review}}
