@@ -1,0 +1,21 @@
+Fault: at recovery the daemon decides from the holder state at the deadline alone: a holder whose process ended after the deadline counts as live, so it gets the deadline notice
+Expect: after recovery and repeated reads, launch = 3, new starts = 1, notices = [1-9][0-9]*, wait ends = \[deadline\]; want launch 3 once, no notice
+diff --git a/packages/daemon/internal/daemon/task_wait.go b/packages/daemon/internal/daemon/task_wait.go
+index 19c03ce09ae4..faf2c2ac9e0c 100644
+--- a/packages/daemon/internal/daemon/task_wait.go
++++ b/packages/daemon/internal/daemon/task_wait.go
+@@ -97,2 +97,14 @@ func endTaskWaitThatIsOver(ctx context.Context, pool *store.Pool, client dispatc
+ 	}
++	if gone && launch.EndedAt == nil {
++		var late bool
++		if late, err = store.ReadOnly(ctx, pool, "read whether the holder of the task wait ended after its deadline", func(ctx context.Context, tx pgx.Tx) (bool, error) {
++			var after bool
++			err := tx.QueryRow(ctx, `select exists (select 1 from claims where token = $1 and process_ended_at > $2)`,
++				string(launch.Claim), taskWait.WakeAt).Scan(&after)
++			return after, err
++		}); err != nil {
++			return taskWait, false, err
++		}
++		gone = !late
++	}
+ 	end := report.TaskWaitEnd{TaskWaitProof: launch.TaskWaitProof()}

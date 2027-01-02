@@ -1,11 +1,23 @@
-Fault: the read of the issue after the late commit of a wait runs no task-wait reconciliation, so the wait that the next turn interrupted stays open
+Fault: the reconciliation after a late commit is off: when no turn runs, a later turn ends a task wait as interrupted only if that turn ended after the daemon first scheduled the wait, so a wait that Dispatch committed after the next turn stays open; a running turn, deadlines, process exits and recovery of known waits still end waits
 Expect: after the late commit Dispatch shows wait \{ID:[0-9a-f-]+ .*EndedAt:<nil> EndReason: Current:true\}, want it ended as interrupted by the next turn
-diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
-index 2491d9a913cb..b37d15255e7a 100644
---- a/packages/daemon/internal/daemon/task_reconcile.go
-+++ b/packages/daemon/internal/daemon/task_reconcile.go
-@@ -3594,3 +3594,3 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
+diff --git a/packages/daemon/internal/daemon/task_wait.go b/packages/daemon/internal/daemon/task_wait.go
+index 19c03ce09ae4..676677b2245a 100644
+--- a/packages/daemon/internal/daemon/task_wait.go
++++ b/packages/daemon/internal/daemon/task_wait.go
+@@ -93,2 +93,16 @@ func endTaskWaitThatIsOver(ctx context.Context, pool *store.Pool, client dispatc
  	}
--	snapshot, waitsErr := w.endTaskWaits(ctx, snapshot)
-+	var waitsErr error
- 	outsideErr := errors.Join(waitsErr, w.endMergersOfDroppedTasks(ctx, snapshot), w.applyOutsideTasks(ctx, snapshot, plans, starts))
++	if passed && runs.turnOf(launch.Claim, taskWait.Session) == "" {
++		passed, err = store.ReadOnly(ctx, pool, "read whether a later turn ended after the daemon scheduled the task wait", func(ctx context.Context, tx pgx.Tx) (bool, error) {
++			var later bool
++			err := tx.QueryRow(ctx, `select exists (select 1 from taskway_turn_ends own
++				join taskway_turn_ends later on later.session = own.session and later.number > own.number
++				join processed_events p on p.source = 'task-wait-deadline' and p.event_id = $2
++				where own.session = $1 and own.record->'saved' ? $2 and later.recorded_at > p.processed_at)`,
++				taskWait.Session, taskWait.ID).Scan(&later)
++			return later, err
++		})
++		if err != nil {
++			return taskWait, false, err
++		}
++	}
+ 	gone, err := store.TaskProcessEnded(ctx, pool, launch)

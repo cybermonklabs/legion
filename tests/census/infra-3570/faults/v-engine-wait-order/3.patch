@@ -1,0 +1,19 @@
+Fault: the registration reconciliation alone is removed: a person wait whose answer came before its registration is never resolved by reconciliation, while the architect may still run from the separate obligation and later answers and deadlines are still reconciled
+Expect: missing wait resolution by reconciliation for [0-9a-f-]+ \(ask [0-9a-f-]+ revision [0-9a-f-]+, answer [0-9a-f-]+\)
+diff --git a/packages/daemon/internal/daemon/task_reconcile.go b/packages/daemon/internal/daemon/task_reconcile.go
+index 2491d9a913cb..7ba29f7ddb03 100644
+--- a/packages/daemon/internal/daemon/task_reconcile.go
++++ b/packages/daemon/internal/daemon/task_reconcile.go
+@@ -3611,3 +3611,11 @@ func (w *workflowRuntime) applyTaskSnapshot(ctx context.Context, snapshot dispat
+ 	}
+-	if err := w.reconcilePersonWaits(ctx, snapshot); err != nil {
++	registered := snapshot
++	if people := snapshot.People; people != nil {
++		kept := *people
++		kept.Waits = slices.DeleteFunc(slices.Clone(people.Waits), func(held dispatch.WorkflowWait) bool {
++			return held.Answered != nil && held.Declared != nil && held.Answered.Sequence < held.Declared.Sequence
++		})
++		registered.People = &kept
++	}
++	if err := w.reconcilePersonWaits(ctx, registered); err != nil {
+ 		return err
