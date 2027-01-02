@@ -16,14 +16,15 @@ const (
 // issue's record in Dispatch. Dispatch keeps one event for each role, task, launch and kind, so a row that
 // runs again adds nothing.
 type RoleFailure struct {
-	Kind    string     `json:"kind"`
-	Role    claim.Role `json:"role"`
-	Task    string     `json:"task,omitempty"`
-	Session string     `json:"session,omitempty"`
-	Cause   string     `json:"cause"`
-	Detail  string     `json:"detail,omitempty"`
-	Launch  uint64     `json:"launch"`
-	At      time.Time  `json:"at"`
+	Kind      string     `json:"kind"`
+	Role      claim.Role `json:"role"`
+	Task      string     `json:"task,omitempty"`
+	TaskIssue string     `json:"task_issue,omitempty"`
+	Session   string     `json:"session,omitempty"`
+	Cause     string     `json:"cause"`
+	Detail    string     `json:"detail,omitempty"`
+	Launch    uint64     `json:"launch"`
+	At        time.Time  `json:"at"`
 }
 
 func (RoleFailure) OutboxKind() OutboxKind { return OutboxKindRoleFailure }

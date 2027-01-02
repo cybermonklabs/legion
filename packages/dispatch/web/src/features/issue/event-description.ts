@@ -409,8 +409,9 @@ function describe(event: DispatchEvent): string | SentencePart[] {
         ? "Role holders cleared"
         : `Roles given: ${event.payload.holders.map((holder) => `${holder.role} ${holder.session || "an agent"}`).join(", ")}`;
     case "issue.role_failed": {
-      const { cause, kind, launch, role, task } = event.payload;
-      const of = task === undefined ? role : `${role} of task ${task}`;
+      const { cause, kind, launch, role, task, task_issue } = event.payload;
+      const owner = task_issue === undefined ? "" : ` of ${task_issue}`;
+      const of = task === undefined ? role : `${role} of task ${task}${owner}`;
       return kind === "start_failed"
         ? `Agent failed to start: ${of}, launch ${launch} (${cause})`
         : `Agent process lost: ${of}, launch ${launch} (${cause})`;

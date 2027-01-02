@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  The activity of an agent failure of a task of another issue names that issue beside the task.
+time: 2027-01-02T07:51:45Z
+custom:
+    Issue: INFRA-3570

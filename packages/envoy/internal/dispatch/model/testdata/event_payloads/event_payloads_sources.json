@@ -5259,7 +5259,8 @@
         "launch",
         "role",
         "session",
-        "task"
+        "task",
+        "task_issue"
       ]
     },
     {

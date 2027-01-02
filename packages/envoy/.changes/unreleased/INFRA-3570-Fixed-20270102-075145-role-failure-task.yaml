@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+  `POST /api/v2/issues/{key}/role-failures` takes the key of a task-graph task as `task`, such as
+  `default/planner`, `@plan` or `ACME-1/plan-md#produce@1`, at most 2048 bytes with no control
+  character, and takes `task_issue`, the other issue that holds the task, where a team of the issue
+  took a task of another issue. Dispatch refused every such key before, and the daemon dropped the
+  failure. A `task_issue` whose task no team of the issue took is 400 `INVALID_BODY`. One event
+  stands for each role, task, task issue, launch and kind, so an outside `@plan` no longer meets the
+  team issue's own `@plan`. A reader who may not see the project of `task_issue`, or of an issue key
+  in `task`, reads `issue.role_failed` without `task` and `task_issue`, and such a reader now keeps
+  the event's `cause`.
+time: 2027-01-02T07:51:45Z
+custom:
+    Issue: INFRA-3570
