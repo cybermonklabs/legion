@@ -199,6 +199,13 @@ func TestTheNewSideGivesWhatItsStoresHold(t *testing.T) {
 
 		mark, err = side.Mark(testwait.Context(t), moved)
 		equal(t, "the mark", mark, &sessionmove.Mark{LogID: nowLog, Seq: 6, Stay: 1, OwesSince: owes}, err)
+		key, err = native.FanoutBehindKey(slice, moved)
+		marked := s.fanout(key, err, native.FanoutBehind{
+			LogID: nowLog, LogSeq: 6, List: json.RawMessage("{}"), ListLogSeq: 2, ListLogID: nowLog, ListWriteID: strings.Repeat("2", 32),
+			Reason: native.FanoutBehindMailWaited, NewSession: &native.FanoutNewSession{LogFirst: 1},
+		})
+		mark, err = side.Mark(testwait.Context(t), moved)
+		equal(t, "the mark of a new session", mark, &sessionmove.Mark{LogID: nowLog, Seq: 6, NewSessionAt: marked}, err)
 		newest, err = side.Newest(testwait.Context(t), moved)
 		equal(t, "the newest copy", newest, &sessionmove.NewestCopy{MailboxID: "box-one.a1", Copy: 3, LogID: nowLog, Stay: 1}, err)
 		want := sessionmove.SessionRecord{MailboxID: "box-one.a1", Place: 2, LogID: nowLog, LogSeq: 4, LostOf: 1, ReplacedNone: true}
