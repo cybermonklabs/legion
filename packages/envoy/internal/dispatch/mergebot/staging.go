@@ -638,7 +638,7 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 	named := record.Named
 	if _, err := b.Store.RecordRunCause(ctx, record); err != nil {
 		if verdict == CauseLands {
-			if state, _ := b.readinessAtConclusion(ctx, s, push); state == readinessPending {
+			if state, _ := b.readinessAtConclusion(ctx, s, push); state == readinessPending || state == readinessReady {
 				b.log().Warn("dispatch: merge bot: red run cause not recorded while its readiness wait holds", "repo", s.Repo, "staging", s.ID, "run", push.Run, "error", err)
 				return false, errPeerReadPending
 			}
