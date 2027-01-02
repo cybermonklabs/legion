@@ -197,10 +197,11 @@ func ProtocolCode(code int) string {
 
 // Ending is what the launcher knows of how a turn ended. CostUSD is the cost of this turn alone, and
 // is zero when the program gave none. NextTry is when the launcher tries again after a failed turn,
-// and is zero when it does not. LastTry says that the failure used up the new tries after a model
-// error, so the launcher does not try again by itself. NextTry and LastTry count only for a turn that
-// ends as failed. Command says that the message of the turn was a command of the program: a failed
-// command is a failed compaction, so work that failed before it keeps its own new try.
+// and is zero when it does not. LastTry says that the launcher does not try again by itself, because the
+// failure used up the new tries after a model error or is one that no new try clears, such as a refusal of
+// the content by the model. NextTry and LastTry count only for a turn that ends as failed. Command says
+// that the message of the turn was a command of the program: a failed command is a failed compaction, so
+// work that failed before it keeps its own new try.
 //
 // Launches are those that the agent worked on in the turn: the one that it has, and the ones of the reports that it
 // saved. Silent is the one that the agent left open without a report or a wait, although the launcher had asked
@@ -492,14 +493,18 @@ func (j *Journal) Conversation() (Conversation, bool) {
 // call stays as it is, for the time when its conversation is back.
 func (j *Journal) SetConversation(conversation Conversation) error {
 	return j.change(func(s *state, _ time.Time) error {
-		if conversation.ID != s.Conversation.ID {
-			s.Held, s.Told, s.Choices, s.Halted = nil, nil, nil, false
-			for id, m := range s.Messages {
-				m.Inside, m.Words = m.Inside && m.Cancelled != nil, nil
-				s.Messages[id] = m
-			}
-		}
-		s.Conversation = conversation
+		s.goesInto(conversation)
+		return nil
+	})
+}
+
+// CutOff opens a conversation whose earlier turn was interrupted together with the disk of its journal, and owes that
+// turn. The end of that turn is in no list of ends: the one who says that it was cut off knows that end already.
+func (j *Journal) CutOff(conversation Conversation) error {
+	return j.change(func(s *state, now time.Time) error {
+		s.goesInto(conversation)
+		s.Owed = &Debt{End: End{Turn: uuid.NewString(), Conversation: conversation.ID, At: now, Confirmed: true,
+			Ending: Ending{Reason: launcherwire.EndReasonInterrupted}}}
 		return nil
 	})
 }

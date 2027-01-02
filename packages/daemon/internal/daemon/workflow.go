@@ -63,6 +63,7 @@ type workflowRuntime struct {
 	dispatch                                                dispatch.Client
 	taskIssues                                              *taskIssueQueue
 	taskReady                                               chan struct{}
+	outsideTaskFits                                         outsideTaskCapabilityCheck
 	completeReport                                          api.ReportCompleter
 	runner                                                  *corerun.Runner[coredaemon.WorkflowState, coredaemon.WorkflowEvent, coredaemon.WorkflowEffect]
 	startFailures                                           *startFailureQueue

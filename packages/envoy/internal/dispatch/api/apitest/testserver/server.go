@@ -38,6 +38,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/checkins"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/docs/docstest"
+	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/files"
 	"github.com/sjawhar/envoy/internal/dispatch/horizontest"
@@ -89,8 +90,16 @@ func RunTests(m *testing.M, first ...func() []storetest.Filled) int {
 // (storetest.RunBesideFrom).
 func RunTestsBeside(m *testing.M, first, beside func() []storetest.Filled) int {
 	return runTests(m, func(run func() int, from []storetest.From, filled ...storetest.Filled) int {
-		return storetest.RunBesideFrom(run, from, filled, beside())
+		return storetest.RunBesideFrom(run, from, filled, storetest.Beside{Filled: beside()})
 	}, first)
+}
+
+// RunTestsBesideFrom is RunTests, except that it also makes the OpenFrom templates that beside names
+// beside the package's parallel tests, as RunTestsBeside makes its Filled ones.
+func RunTestsBesideFrom(m *testing.M, beside ...storetest.From) int {
+	return runTests(m, func(run func() int, from []storetest.From, filled ...storetest.Filled) int {
+		return storetest.RunBesideFrom(run, from, filled, storetest.Beside{From: beside})
+	})
 }
 
 func runTests(m *testing.M, storeRun func(run func() int, from []storetest.From, filled ...storetest.Filled) int, first ...func() []storetest.Filled) int {
@@ -175,6 +184,9 @@ func WithDocumentService(t testing.TB, input api.DepsInput) api.DepsInput {
 // RegisterServer mounts a test's server on mux.
 type RegisterServer func(mux api.RouteMux, lifetime context.Context, deps core.Deps) *api.ServerForTest
 
+// TestServerOptions says what a test changes of its server. An EnvoyTimeout that is longer than
+// core.RouteRosterTimeout replaces that limit too, because a read of the listener's sessions ends at
+// the shorter of the two.
 type TestServerOptions struct {
 	// Register is nil for the server that a deployment mounts, app.MountForTest. A test that serves
 	// other routes gives a mount of its own.
@@ -195,6 +207,7 @@ type TestServerOptions struct {
 	IdentityCache          *identity.Cache
 	IdentityCacheOff       bool
 	EnvoyURL               string
+	EnvoyDirectory         func(*envoy.Client) envoy.Directory
 	EnvoyTimeout           time.Duration
 	Logger                 *slog.Logger
 	Files                  files.Store
@@ -397,6 +410,7 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 		TestHooks:              core.TestHooks{Enabled: options.TestHooks, Models: options.TestModels, SafeDelete: safeDeleteHooks, ProcessID: options.TestHookProcessID, ListenerRosterUncached: options.ListenerRosterUncached},
 		CredentialCheck:        options.CredentialCheck,
 		EnvoyURL:               options.EnvoyURL,
+		EnvoyDirectory:         options.EnvoyDirectory,
 		EnvoyTimeout:           options.EnvoyTimeout,
 		EnvoyAccountTokenFile:  apitest.TestEnvoyAccountTokenFile(t, options.EnvoyURL),
 		ListenerTakeoverWindow: cmp.Or(options.TakeoverWindow, apitest.TestTakeoverWindow),
@@ -464,6 +478,9 @@ func buildTestServer(t testing.TB, options TestServerOptions, atEnd func(func())
 	served := register(apitest.RouteCounting{ServeMux: mux, Own: options.routeRequests}, lifetime, registered)
 	failOnConflict(t, served)
 	noteMountedWrites(served)
+	if options.EnvoyTimeout > core.RouteRosterTimeout {
+		*core.RosterCacheTimeoutForTest(api.ServerRostersForTest(served)) = options.EnvoyTimeout
+	}
 	maps.Copy(api.ServerLiveKindsForTest(served), options.LiveKinds)
 	issuesTestServed(options.IssuesTestOptions, served)
 	graphTestServed(options.GraphTestOptions, served)

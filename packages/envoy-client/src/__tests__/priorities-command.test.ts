@@ -207,7 +207,7 @@ const server = Bun.serve({
         { status: 201 }
       );
     }
-    if (pathname === "/api/v1/issues/DSP-1/comments" && request.method === "POST") {
+    if (pathname === "/api/v2/issues/DSP-1/comments" && request.method === "POST") {
       return Response.json({ id: "comment-1", issue_key: "DSP-1" });
     }
     if (pathname === "/api/v2/issues/DSP-1" && request.method === "PATCH") {
@@ -372,7 +372,7 @@ describe("the priorities an issue advances", () => {
     expect(requests.map(({ method, path }) => `${method} ${path}`)).toEqual([
       "GET /api/v2/issues/DSP-1",
       "PATCH /api/v2/issues/DSP-1",
-      "POST /api/v1/issues/DSP-1/comments",
+      "POST /api/v2/issues/DSP-1/comments",
       "PATCH /api/v2/issues/DSP-1",
     ]);
     expect(requests[1]?.body).toMatchObject({ status: "done", dry_run: true });
