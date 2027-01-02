@@ -528,7 +528,7 @@ func decideAtHead(ctx context.Context, deps Deps, current *policy.Current, decid
 		return decide(ctx, nil)
 	}
 	// Token requests can hold each connection that the head would else be read over.
-	ctx = oauthstore.WithShortReads(ctx)
+	_ = oauthstore.WithShortReads(ctx)
 	var tries policy.Tries
 	for {
 		under, set, err := current.PinHeadGeneration(ctx)

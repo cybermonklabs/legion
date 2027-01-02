@@ -197,11 +197,10 @@ func (p *Provider) beginUnder(ctx context.Context, person string, admit, ask fun
 	if err != nil {
 		return nil, err
 	}
+	if err := accesscount.From(ctx).Unread(); err != nil {
+		return nil, err
+	}
 	for tries := (policy.Tries{}); tries.Under(set); {
-		// What a trade asks of Dispatch can go on after an error, so this is where one whose counts are unread ends.
-		if err := accesscount.From(ctx).Unread(); err != nil {
-			return nil, err
-		}
 		tx, err := p.store.BeginTX(ctx)
 		if err != nil {
 			return nil, oauth2.ErrServerError.WithWrap(err).WithDebugError(err)
