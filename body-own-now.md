@@ -17,9 +17,9 @@
 
 - **The cases:** `native-own-sends.test.ts` plays lost, late and repeated answers, breaks, changed rights, the limits and the end of a session against a stand-in log and role service.
 - **A real NATS server:** `native-own-sends-hub.test.ts` stores a message through a real server, loses an answer, has the server refuse a subject (also one with quotes and characters that don't print), and reads the stream: each message is there once.
-- **Types, Biome and the native and host tests** of `envoy-client` on the build cluster at `87c446bc619ebee5285268c3cca31772960ed01c`: 7,572 pass and none fails in 301 files, Biome and the types are clean.
-- **The tests of `cipher-client`** at that head: 476 pass and 6 fail. The six are the broker's refusals of an ended pod or account, which `main` lacked when this branch took it; #22548 has repaired them on `main` since.
-- **The order searches of the library:** 656 order targets and the targets that depend on the change ran at `ad90016aff20538c3151e361dc573f3703575ade`, and 644 passed. Ten order targets ran into their limit of 60 seconds in that crowded run, and the type check found two errors in a test. All eleven pass at the head, alone. The last is `cipher-client`'s, named above. Between that commit and the head nothing changed in `src/native` or `test/native`.
+- **Types, Biome and the native and host tests** of `envoy-client` on the build cluster at the head, `1f199b90ebc3b09967737096b71e6293dc3ddca8`: 7,580 pass and none fails in 301 files, Biome and the types are clean (run `20270102T073005Z-1f199b90ebc3-57b1`).
+- **The tests of `cipher-client`** at `87c446bc619ebee5285268c3cca31772960ed01c`: 476 pass and 6 fail. The six are the broker's refusals of an ended pod or account, which `main` lacked when this branch took it; #22548 has repaired them on `main` since.
+- **The order searches of the library** and every target that depends on the change, at the head: 654 of 656 pass (run `20270102T073024Z-1f199b90ebc3-61b6`). One is `cipher-client`'s, named above. The other is `TestSessionMail_SU18_TheEndsGoOnAfterTheReturn` of the library in Go, which this doesn't touch. It fails now and then through a fault of that library on `main`: after the return, the pause before the next try of the list's end can grow longer than the connection stays open. INFRA-9024 repairs it. Alone, the same tests pass at the head (run `20270102T075952Z-1f199b90ebc3-6dd5`).
 
 **Not proven:** no run against the role service itself or an auth service that says `own`, and no program uses this yet.
 
@@ -31,4 +31,4 @@
 - **`SessionMail` has one more member, `sends`.** Only `openSessionMail` makes one. The hosts read a type of their own (`src/host/session-mail.ts`), which doesn't change here.
 - **Order of the rollout:** this and the broker's field can go in any order. The programs that call this come after it. A stack sets the field to `own` only after the old way has ended there for every agent: plugins older than pi-envoy 17.36.0 take a message under the new name of an agent's topic, answer that it is done and never show it.
 
-Checks: `dispatch results --issue INFRA-7055` at `87c446bc619ebee5285268c3cca31772960ed01c`.
+Checks: `dispatch results --issue INFRA-7055` at `1f199b90ebc3b09967737096b71e6293dc3ddca8`.
