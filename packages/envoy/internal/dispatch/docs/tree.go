@@ -237,6 +237,20 @@ func parseReplacing(live *pmdoc.Node, markdown string) (*pmdoc.Node, error) {
 
 type uploadParser func(markdown string, live *pmdoc.Node) (*pmdoc.Node, *pmdoc.StandIns, pmdoc.WrittenReadBack, error)
 
+func (s *Service) parserOver(was *pmdoc.RenderedDocument) uploadParser {
+	if was == nil || s.serviceSeams.runReadsUploadWhole() {
+		return pmdoc.ParseWritten
+	}
+	return func(markdown string, live *pmdoc.Node) (*pmdoc.Node, *pmdoc.StandIns, pmdoc.WrittenReadBack, error) {
+		doc, stands, read, decided := was.ParseWrittenParts(markdown, live)
+		s.serviceSeams.runAfterUploadParts(decided)
+		if decided {
+			return doc, stands, read, nil
+		}
+		return pmdoc.ParseWritten(markdown, live)
+	}
+}
+
 type uploadReading struct {
 	live   *pmdoc.Node
 	stored renderedTree
@@ -289,8 +303,8 @@ func writtenInput(markdown string, parsed *pmdoc.Node, read pmdoc.WrittenReadBac
 func checkedInput(markdown string, parsed *pmdoc.Node, read pmdoc.WrittenReadBack, parseErr error) (renderedTree, rendering, error) {
 	checked, err := writtenInput(markdown, parsed, read, parseErr)
 	size := renderingOf(checked.markdown)
-	if reading := checked.layout.Reading(); reading.Known() {
-		size.measured = func() pmdoc.DocumentSize { return reading.Size(checked.markdown) }
+	if measured := checked.measured(); measured != nil {
+		size.measured = measured
 	}
 	return checked, size, err
 }

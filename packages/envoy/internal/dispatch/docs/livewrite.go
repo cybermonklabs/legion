@@ -42,6 +42,7 @@ type liveWrite struct {
 	renderingStored    bool
 	prepared           markedTree
 	forkRendering      *layoutRendering
+	storedReading      pmdoc.ReadingRecord
 	forkRead           forkReadMark
 	anchorsTree        *pmdoc.Node
 	removedMarkBlocks  map[pmdoc.MarkRef]markRecord
@@ -402,7 +403,7 @@ func (w *liveWrite) continueFork(fork *crdt.Doc, generation int64, updates, pend
 		crdt.WithClientID(w.clientID)(fork)
 	}
 	w.clientID = fork.ClientID()
-	w.fork, w.forkRendering = fork, nil
+	w.fork, w.forkRendering, w.storedReading = fork, nil, pmdoc.ReadingRecord{}
 	w.generation = generation
 	return fork, nil
 }
@@ -519,7 +520,7 @@ func (s *Service) warmFork(ctx context.Context, write *liveWrite, live *crdt.Doc
 		write.generation = point.cursor.historyGeneration()
 	}
 	write.fork, write.point, write.forkSeq, write.forkHold, write.cold = fork, point, seq, hold, false
-	write.forkRead, write.forkRendering = read.mark, read.rendering
+	write.forkRead, write.forkRendering, write.storedReading = read.mark, read.rendering, pmdoc.ReadingRecord{}
 	var rendered *pmdoc.RenderedDocument
 	if write.prepared, rendered = copied.prepared(); write.forkRendering == nil {
 		write.rendered = rendered
@@ -583,6 +584,7 @@ func (s *Service) coldDocument(ctx context.Context, write *liveWrite, edit *prel
 		if err := crdt.ApplyUpdateV1(document.Doc, update, nil); err != nil {
 			return preloadedEdit{}, fmt.Errorf("add the text that the transaction stored to the stored document: %w", err)
 		}
+		document.reading = pmdoc.ReadingRecord{}
 	}
 	return preloadedEdit{loaded: document}, nil
 }
@@ -600,6 +602,7 @@ func (w *liveWrite) takeCold(edit preloadedEdit) {
 	w.fork, w.point, w.forkSeq, w.cold = edit.loaded.Doc, roomPoint{}, 0, true
 	w.forkRead, w.forkRendering = forkReadMark{}, nil
 	w.prepared, w.rendered = edit.prepared()
+	w.storedReading = edit.loaded.reading
 	w.forkHold = &roomHold{loaded: edit.loaded.Stamp.Version}
 	w.generation = edit.loaded.Generation
 }
@@ -611,7 +614,7 @@ func (w *liveWrite) reseatRebuilt(seed []byte, generation int64) (*crdt.Doc, err
 	}
 	w.clientID = fork.ClientID()
 	w.fork, w.point, w.forkSeq, w.cold = fork, roomPoint{}, 0, true
-	w.forkRead, w.forkRendering = forkReadMark{}, nil
+	w.forkRead, w.forkRendering, w.storedReading = forkReadMark{}, nil, pmdoc.ReadingRecord{}
 	w.rebuilt, w.rebuiltAt = true, len(w.updates)
 	w.generation = generation
 	return fork, nil
@@ -686,7 +689,8 @@ func (s *Service) renderingBefore(write *liveWrite, before pmdoc.ValidDocument, 
 	if known != nil && known.Schema != schema {
 		known = nil
 	}
-	write.forkRendering = nil
+	stored := write.storedReading
+	write.forkRendering, write.storedReading = nil, pmdoc.ReadingRecord{}
 	if known != nil && known.Schema != pmdoc.ServedSchema() {
 		known = nil
 	}
@@ -704,6 +708,7 @@ func (s *Service) renderingBefore(write *liveWrite, before pmdoc.ValidDocument, 
 		s.renderPaths.beforeRendered.Add(1)
 		rendered, err := renderedDocumentOf(schema, before)
 		if err == nil {
+			rendered.Layout = rendered.Layout.WithReading(stored.Of(rendered.Markdown))
 			write.rendered = rendered
 		}
 		return rendered, err
@@ -712,7 +717,7 @@ func (s *Service) renderingBefore(write *liveWrite, before pmdoc.ValidDocument, 
 
 func (w *liveWrite) releaseFork() {
 	w.fork, w.forkRendering, w.prepared = nil, nil, markedTree{}
-	w.rendered, w.renderingStored, w.anchorsTree = nil, false, nil
+	w.rendered, w.renderingStored, w.anchorsTree, w.storedReading = nil, false, nil, pmdoc.ReadingRecord{}
 }
 
 func (s *Service) releasePassedFork(ctx context.Context, write *liveWrite) {
