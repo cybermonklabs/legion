@@ -16,8 +16,6 @@ package api
 // record names a merged head.
 const workspaceMergedHeadsContract = 20261206024004
 
-func DaemonAPIWorkspaceMergedHeads() int { return entryNumber(workspaceMergedHeadsContract) }
-
 func init() {
 	registerEntry(contractEntry{id: workspaceMergedHeadsContract, slug: "workspace-merged-heads"})
 }

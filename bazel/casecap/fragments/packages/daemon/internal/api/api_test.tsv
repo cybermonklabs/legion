@@ -356,7 +356,6 @@
 ["TestPauseStateTxReadsThePauseThroughTheStatesSnapshot"]	300
 ["TestPlanRatingCasesGolden"]	300
 ["TestPluginSourceOfMasksOnlyTheURLForm"]	300
-["TestProjectReleaseHandsAnAnswerToItsRoundToTheRelease"]	300
 ["TestProjectReleaseOverlapsControllerRetry"]	300
 ["TestProjectReleaseRefusalContractBoundary"]	300
 ["TestProjectReleaseRefusesEveryStartAndPromptOfARole"]	300
@@ -371,6 +370,7 @@
 ["TestProjectReleaseWordsGolden"]	300
 ["TestReadyAndExitRefuseWhatTheyCannotAuthenticateOrFence"]	300
 ["TestReadyForUpdateForAPluginRoundThisBootEndedIsRefusedAndRecordsNothing"]	300
+["TestReadyForUpdateOfAProjectReleaseRoundReachesTheMachine"]	300
 ["TestReadyForUpdateRequestGolden"]	300
 ["TestReadyForUpdateTakesTheOpenRoundsAnswerAndRefusesAnother"]	300
 ["TestReadyHandsTheCapabilityReportAContextTheAgentsDisconnectDoesNotCancel"]	300

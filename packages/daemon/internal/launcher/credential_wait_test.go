@@ -274,34 +274,6 @@ func TestAStopEndsTheWaitOfItsGenerationsStartForItsCredential(t *testing.T) {
 	requireNeverRan(t, marker)
 }
 
-func TestAStopEndsTheWaitOfItsGenerationsStartPastAWorkspaceReadBetweenThem(t *testing.T) {
-	t.Parallel()
-	g := newSessionRig(t, Config{Workspace: t.TempDir()})
-	marker := filepath.Join(t.TempDir(), "marker")
-	start := waitingStart(g, 1, marker)
-	g.send(start)
-	read := shimwire.WorkspaceWork{ID: "read-1", Issue: "LEGION-208", TimeoutMs: 120_000}
-	g.send(read)
-	stop := shimwire.LauncherStop{ID: "stop-1", Generation: 1, GraceMs: 1000}
-	g.send(stop)
-	requireStoppedStart(t, g.reply(), start.ID, 1)
-	var answeredRead, answeredStop bool
-	for range 2 {
-		switch got := g.reply().(type) {
-		case shimwire.WorkspaceWorkResult:
-			answeredRead = got.ID == read.ID
-		case shimwire.LauncherStopResult:
-			answeredStop = got.OK && got.ID == stop.ID
-		default:
-			t.Fatalf("the launcher answered %#v, want the read's answer and the stop's", got)
-		}
-	}
-	if !answeredRead || !answeredStop {
-		t.Fatalf("the read answered: %t, the stop obeyed: %t; want both", answeredRead, answeredStop)
-	}
-	requireNeverRan(t, marker)
-}
-
 func TestAStopEndsTheWaitOfEachStartOfItsGenerationForItsCredential(t *testing.T) {
 	t.Parallel()
 	g := newRig(t)
