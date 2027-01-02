@@ -699,7 +699,11 @@ func newFleetDialed(t *testing.T, grace time.Duration, roles ...string) *fleet {
 
 func newFleetDialedOf(t *testing.T, cfg Config, roles ...string) *fleet {
 	t.Helper()
-	scratch := namespaceScratch(t, fleetSocketHint(roles))
+	return newFleetDialedIn(t, cfg, namespaceScratch(t, fleetSocketHint(roles)), roles...)
+}
+
+func newFleetDialedIn(t *testing.T, cfg Config, scratch string, roles ...string) *fleet {
+	t.Helper()
 	f := &fleet{
 		t: t, rolesDir: filepath.Join(scratch, "roles"), home: filepath.Join(scratch, "home"),
 		fixed: filepath.Join(scratch, "fixed"), temp: filepath.Join(scratch, "role-tmp"), result: make(chan error, 1), stderr: &lockedBuffer{},

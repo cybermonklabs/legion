@@ -242,6 +242,13 @@ func TestASharedTaskStartsInTheSharedCopy(t *testing.T) {
 	}
 }
 
+func newTaskCopyFleet(t *testing.T, role string) *fleet {
+	t.Helper()
+	f := newFleetDialedIn(t, Config{StopGrace: waitBound(t)}, namespaceScratch(t, ""), role)
+	f.role(role).acknowledge()
+	return f
+}
+
 func TestASandboxTaskReceivesOnlyItsOwnWorkspaceRecoveryNotice(t *testing.T) {
 	t.Parallel()
 	p := newTaskCopyPod(t)
@@ -258,7 +265,7 @@ func TestASandboxTaskReceivesOnlyItsOwnWorkspaceRecoveryNotice(t *testing.T) {
 
 	const role, generation = "tester", 1
 	const original = "Read the assigned files.\nKeep the existing edits."
-	f := newFleet(t, waitBound(t), role)
+	f := newTaskCopyFleet(t, role)
 	conn := f.role(role)
 	promptFile := filepath.Join(generationDir(filepath.Join(f.fixed, RolePrivateDir), generation), runtime.SystemPromptFile)
 	start := conn.start(shimwire.LauncherStart{
@@ -311,7 +318,7 @@ func TestASandboxTaskFindsALateWriteInItsRecoveryArchive(t *testing.T) {
 
 	const role, generation = "tester", 1
 	const original = "Read the assigned files."
-	f := newFleet(t, waitBound(t), role)
+	f := newTaskCopyFleet(t, role)
 	conn := f.role(role)
 	promptFile := filepath.Join(generationDir(filepath.Join(f.fixed, RolePrivateDir), generation), runtime.SystemPromptFile)
 	reader, err := os.Executable()
