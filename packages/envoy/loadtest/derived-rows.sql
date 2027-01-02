@@ -50,7 +50,7 @@ select 'embeddings.project_key' as derived, count(*) as source_rows, count(*) fi
 from (select e.kind, e.project_key is null from embeddings e where e.kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part')) s(project, lacks);
 
 select 'meaning_vectors '||e.kind as derived, e.source_rows, greatest(0, e.source_rows - coalesce(m.held, 0)) as lacking
-from (select kind, count(*) as source_rows from embeddings where kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part') and embedding is not null and model is not null group by kind) e
+from (select kind, count(*) as source_rows from embeddings where kind in ('issue', 'document_block', 'comment_block', 'message_block', 'ask_part') and embedding is not null and model is not null and project_key is not null group by kind) e
 left join (select kind, count(*) as held from meaning_vectors group by kind) m on m.kind = e.kind;
 
 select 'document_blocks' as derived, count(*) as source_rows, count(*) filter (where s.lacks) as lacking
