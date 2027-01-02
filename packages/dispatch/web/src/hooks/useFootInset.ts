@@ -1,7 +1,7 @@
 import { innermostModal, watchModals } from "@legion/design/ui";
 import { type RefObject, useLayoutEffect } from "react";
 
-import { putTheBoxAt } from "../features/doc/readers-place";
+import { putTheBoxAt } from "../lib/readers-place";
 import { remPixels } from "../lib/rem-pixels";
 
 const FOOT_LAYERS = [

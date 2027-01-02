@@ -98,6 +98,7 @@ var paneUserEntries = []struct {
 	{"bin", fs.ModeSetgid | 0o750},
 	{"bin/*", 0o750},
 	{"worker-stream.sock", 0o660},
+	{"agents", fs.ModeSetgid | 0o770},
 	{"claude", fs.ModeSetgid | 0o770},
 	{"claude/*/mcp.json", 0o640},
 	{"claude/*", fs.ModeSetgid | 0o770},

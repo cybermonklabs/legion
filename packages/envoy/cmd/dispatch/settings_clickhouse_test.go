@@ -6,8 +6,8 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/sjawhar/envoy/eventstoreaccess"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
 )
 
 var clickHouseSettings = map[string]string{
@@ -62,7 +62,7 @@ var _ = declareSettingReaderCases(map[string]func(t *testing.T){
 	},
 	"DISPATCH_CLICKHOUSE_READ_USER": func(t *testing.T) {
 		boot := resolveWith(t, withClickHouse(nil))
-		if boot.ClickHouse.Reads() || boot.ClickHouse.Read != (telemetry.Login{}) {
+		if boot.ClickHouse.Reads() || boot.ClickHouse.Read != (eventstoreaccess.Login{}) {
 			t.Errorf("no DISPATCH_CLICKHOUSE_READ_USER: Read = %+v, Reads() = %t, want no read login and no reads", boot.ClickHouse.Read, boot.ClickHouse.Reads())
 		}
 		if options := appContextOptions(boot, routes.AppContextOptions{}); options.Telemetry != nil {
@@ -134,20 +134,20 @@ func TestClickHouseSchemaLoginIsRequiredOnlyForWorker(t *testing.T) {
 				refusedWith(t, env, "DISPATCH_CLICKHOUSE_SCHEMA_USER is required")
 			} else {
 				boot := resolveWith(t, env)
-				if !boot.ClickHouse.Enabled() || boot.ClickHouse.Reads() || boot.ClickHouse.Schema != (telemetry.Login{}) {
+				if !boot.ClickHouse.Enabled() || boot.ClickHouse.Reads() || boot.ClickHouse.Schema != (eventstoreaccess.Login{}) {
 					t.Errorf("URL alone: ClickHouse = %+v, want enabled without either login", boot.ClickHouse)
 				}
 				env["DISPATCH_CLICKHOUSE_READ_USER"] = "legion_dispatch"
 				env["DISPATCH_CLICKHOUSE_READ_PASSWORD"] = "<example-read-password>"
 				boot = resolveWith(t, env)
-				if !boot.ClickHouse.Reads() || boot.ClickHouse.Read != (telemetry.Login{User: "legion_dispatch", Password: "<example-read-password>"}) {
+				if !boot.ClickHouse.Reads() || boot.ClickHouse.Read != (eventstoreaccess.Login{User: "legion_dispatch", Password: "<example-read-password>"}) {
 					t.Errorf("read login without schema login: ClickHouse = %+v", boot.ClickHouse)
 				}
 			}
 			env["DISPATCH_CLICKHOUSE_SCHEMA_USER"] = "legion_schema"
 			env["DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD"] = "<example-schema-password>"
 			boot := resolveWith(t, env)
-			if boot.ClickHouse.Schema != (telemetry.Login{User: "legion_schema", Password: "<example-schema-password>"}) {
+			if boot.ClickHouse.Schema != (eventstoreaccess.Login{User: "legion_schema", Password: "<example-schema-password>"}) {
 				t.Errorf("schema login: ClickHouse = %+v, want the supplied login for every role", boot.ClickHouse)
 			}
 			env["DISPATCH_CLICKHOUSE_SCHEMA_PASSWORD_FILE"] = filepath.Join(t.TempDir(), "missing")

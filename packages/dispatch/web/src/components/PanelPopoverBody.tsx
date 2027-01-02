@@ -6,7 +6,7 @@ import {
 } from "@legion/design/ui";
 import { type ReactNode, type RefObject, useLayoutEffect, useMemo, useRef, useState } from "react";
 
-import { dialogOpenWithin } from "../features/shell/useDialog";
+import { dialogOpenWithin } from "../hooks/useDialog";
 import { firstFocusableIn, focusPanelOnPress } from "./focus-place";
 import { EnclosingPanel, usePanelNesting } from "./panel-nesting";
 import { useRoomToOpen } from "./panel-room";

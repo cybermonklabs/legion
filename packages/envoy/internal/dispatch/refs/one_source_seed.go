@@ -1,6 +1,7 @@
 package refs
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -84,10 +85,12 @@ const OneSourceAskOwed = "block_id is not null or ((question ~ " + OneSourceCode
 	") ~ " + OneSourceJSONBareToken + ")"
 
 // oneSourceSeedKind is how the seed reads one kind of source: its batch statement from the kind's
-// start, and past a key, and the arguments each takes after the limit.
+// start, and past a key, the arguments each takes after the limit, and the kind each source it
+// owes is owed as, where that is not its own.
 type oneSourceSeedKind struct {
 	first, after string
 	extra        []any
+	owes         string
 }
 
 // args are the arguments of the kind's batch statement: the limit, extra, and the key past which
@@ -120,15 +123,15 @@ func oneSourceSeedRead(read, predicate, columns string, extra ...any) oneSourceS
 	return oneSourceSeedKind{first: statement(""), after: statement(fmt.Sprintf("where id > $%d::uuid", 2+len(extra))), extra: extra}
 }
 
+func oneSourceSeedOwedAs(owes string, kind oneSourceSeedKind) oneSourceSeedKind {
+	kind.owes = owes
+	return kind
+}
+
 // oneSourceTextColumns is a comment's or an issue message's candidate columns: its text, and no
 // options, answer or block.
 const oneSourceTextColumns = `case when c.candidate then b.%s end, null::jsonb, null::jsonb, false`
 
-// oneSourceSeedKinds is each kind's batch statements (oneSourceSeedRead). A message without an
-// issue is indexed by nothing, so its batch reads it and owes nothing for it. A document's batch
-// reads the artifacts' keys alone and then, for each, its latest markdown version, the one the
-// drain indexes (docs.Service.latestDocumentVersion), by artifact_versions' primary key; an
-// artifact with no markdown version owes nothing.
 func oneSourceSeedKinds() map[string]oneSourceSeedKind {
 	return map[string]oneSourceSeedKind{
 		"ask": oneSourceSeedRead(
@@ -141,10 +144,10 @@ func oneSourceSeedKinds() map[string]oneSourceSeedKind {
 			`select id, body from comments %s order by id limit $1`,
 			OneSourceCodeOwed("body"),
 			fmt.Sprintf(oneSourceTextColumns, "body")),
-		"message": oneSourceSeedRead(
-			`select id, issue_key, body from messages %s order by id limit $1`,
+		"message": oneSourceSeedOwedAs("comment", oneSourceSeedRead(
+			`select id, issue_key, body from (select id, issue_key, body from comments where moved) m %s order by id limit $1`,
 			`issue_key is not null and `+OneSourceCodeOwed("body"),
-			fmt.Sprintf(oneSourceTextColumns, "body")),
+			fmt.Sprintf(oneSourceTextColumns, "body"))),
 		"artifact": oneSourceSeedRead(
 			`select a.id, v.markdown
 		   from (select id from artifacts %s order by id limit $1) a
@@ -373,7 +376,7 @@ func SeedOneSourceBatch(ctx context.Context, begin func(context.Context) (pgx.Tx
 		}
 	}
 	if len(owed) > 0 {
-		tag, err := tx.Exec(ctx, oweOneSourceQuery, batch.Kind, owed)
+		tag, err := tx.Exec(ctx, oweOneSourceQuery, cmp.Or(statements.owes, batch.Kind), owed)
 		if err != nil {
 			return OneSourceSeedBatch{}, fmt.Errorf("owe %d %s sources the one source index: %w", len(owed), batch.Kind, err)
 		}

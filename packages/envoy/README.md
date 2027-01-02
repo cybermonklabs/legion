@@ -15,6 +15,7 @@ A repeat under any other key also arrives again where somebody deleted the copy 
 | `envoy-listener` | [`cmd/listener`](cmd/listener/README.md#run-model-an-active-pod-and-standbys) | the Envoy image, and the `legion-envoy-<arch>` archives of each `legion-envoy-v` release |
 | `envoy-role-service` | `cmd/role-service` | the Envoy image |
 | `envoy-probe` | `cmd/envoy-probe` | the Envoy image |
+| `envoy-follow` | `cmd/envoy-follow` ([for a program's developer](../../docs/site/src/content/docs/dispatch/follow-from-a-program.md)) | the Envoy image, and the `envoy-follow` archives of each `legion-envoy-v` release |
 | `envoy-admin` | `cmd/envoy-admin` ([session mail](deploy/session-mail.md), [session move](deploy/session-move.md)) | the Envoy image |
 | `envoy-dispatch` | `cmd/dispatch` | the Envoy image |
 | `envoy-broker` | `cmd/cipherd` | the Envoy image |

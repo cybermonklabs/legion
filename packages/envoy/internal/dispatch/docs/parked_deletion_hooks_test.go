@@ -207,12 +207,12 @@ func resumeParkedDeletion(t *testing.T, service *Service, artifactID string, set
 	if err := service.resumeOwedSettlements(testwait.Context(t), 0); err != nil {
 		t.Fatal(err)
 	}
-	for owed := true; owed; {
-		settles.AwaitArmedAt(t, "the parked deletion's resumed settlement", settles.Now().Add(service.settle))
+	testwait.Eventually(t, "the parked deletion's debt to settle", func() bool {
 		settles.Advance(service.settle)
-		var err error
-		if owed, err = settlementPending(testwait.Context(t), service.store.Pool, artifactID); err != nil {
+		owed, err := settlementPending(testwait.Context(t), service.store.Pool, artifactID)
+		if err != nil {
 			t.Fatal(err)
 		}
-	}
+		return !owed
+	})
 }

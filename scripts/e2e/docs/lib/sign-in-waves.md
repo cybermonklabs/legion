@@ -36,6 +36,8 @@ These are its parts:
 - `loginURL` is the side's login database, and `mainURL` the broker's.
   On the old path both are the same database.
 
+- `wavesSide.endedRows` counts the ended pods and accounts in each table of the side, and `cutStates` reads from the logs whether its processes cut connections.
+
 - `brokers[i].Log()` is the log of one process of the side.
   Each is also a file of the evidence, `<side>-process-<i>.log`.
 

@@ -12,7 +12,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
+	"github.com/sjawhar/envoy/eventstoreaccess"
 )
 
 const (
@@ -96,7 +96,7 @@ func runMergeProofsJob(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	store, err := newClickhouseGitStore(ctx, endpoint, telemetry.Login{User: user, Password: password})
+	store, err := newClickhouseGitStore(ctx, endpoint, eventstoreaccess.Login{User: user, Password: password})
 	if err != nil {
 		return errors.Join(err, reader.close())
 	}

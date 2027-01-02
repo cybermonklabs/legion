@@ -25,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues/issuekit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -1418,14 +1417,10 @@ func (cmpr v2GatheringComparison) changedPages(t *testing.T) {
 
 func v2GatheringArguments(t *testing.T, projects []string, values url.Values, viewer []byte) []any {
 	t.Helper()
-	labels, err := issuekit.NormalizeLabelsForTest(values["label"], lists.LabelFilterLimitForTest)
+	picks, err := core.LabelFilter(values["label"])
 	if err != nil {
 		t.Fatalf("labels %v: %v", values["label"], err)
 	}
-	for index, label := range labels {
-		labels[index] = issuekit.LabelKeyForTest(label)
-	}
-	labelsFrom, labelsTo := lists.LabelFoldMapForTest(labels)
 	priorities, unsetPriority, err := lists.ParsePriorityFilterForTest(values["priority"])
 	if err != nil {
 		t.Fatalf("priority %v: %v", values["priority"], err)
@@ -1447,11 +1442,11 @@ func v2GatheringArguments(t *testing.T, projects []string, values url.Values, vi
 	}
 	return []any{
 		projects, lists.ParseStatusFilterForTest(values["status"]), strings.TrimSpace(values.Get("parent")),
-		moment("updated_from"), labels, values.Get("open") == "true" || values.Get("route_status") != "",
+		moment("updated_from"), picks.Keys, values.Get("open") == "true" || values.Get("route_status") != "",
 		priorities, unsetPriority,
 		moment("closed_from"), moment("closed_to"),
 		advances, noAdvances, anyAdvances,
-		values.Get("moved") == "true", values.Get("own") == "true", labelsFrom, labelsTo,
+		values.Get("moved") == "true", values.Get("own") == "true", picks.From, picks.To,
 		moment("updated_to"),
 		viewer,
 	}
