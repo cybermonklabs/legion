@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `envoy-login` can let in programs that follow topics, each with its own service account's token. Two settings switch it on, and neither goes without the other: `ENVOY_LOGIN_PROGRAM_GOOGLE_PROJECTS` names the Google Cloud projects whose service accounts may sign in, and `ENVOY_LOGIN_PROGRAM_AGENT_ACCOUNTS` the accounts that agents' pods run as, which may not. Set them only once Cipher's own part of the login is off at each copy, since Cipher lets no such program in.
+time: 2027-01-02T07:00:00Z
+custom:
+  Issue: INFRA-9590
