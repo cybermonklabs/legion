@@ -428,7 +428,7 @@ func (m *Machine) PrepareAskedRetry(ctx context.Context, by Asker, fresh bool) (
 			forgot = m.claim.Session
 			m.log.Info("supervise: a retry in a new session leaves the claim's recorded session behind before the workflow's start reaches the claim",
 				"by", string(by), "session", forgot, "state", m.claim.State)
-			m.forgetSession(why)
+			_ = why
 			changed = true
 		}
 		if m.claim.authorizeFreshCodexLaunch() {
