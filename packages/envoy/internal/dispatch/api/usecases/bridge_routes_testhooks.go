@@ -7,4 +7,8 @@ package usecases
 
 var CallerRuleRefusalsForTest = CallerRuleRefusals
 
+var ErrKeptUnjudgedForTest = errKeptUnjudged
+
+var ServerRefuseKeptForTest = (*Server).refuseKept
+
 var V2DecoderDecodeBodyForTest = (*V2Decoder).decodeBody
