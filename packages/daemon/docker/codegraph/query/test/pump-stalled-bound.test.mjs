@@ -1,9 +1,9 @@
-// An older default build holds back a newer head of its repository for at most D − B, where B is the full build time
-// and D is CODEGRAPH_QUERY_DEFAULT_ANSWER_S (5400 s), the time within which the service answers a default ask. So an
-// older build that stalls (it neither uploads nor ends) leaves the newer head one full build time to be ready within
-// D of the ask. With B = 50 min the older build holds the newer head back for 40 min, not 50. Past its hold, the
-// stalled build's slot counts as lost, not as the default builds' share: the slots left follow the rules of their
-// number, so with two slots one serves both queues, as with CODEGRAPH_QUERY_MAX_BUILDS 1.
+// An older default build holds back a newer head of its repository for min(B, max(0, D − 2B)), where B is the full
+// build time and D is CODEGRAPH_QUERY_DEFAULT_ANSWER_S (5400 s), the time within which the service answers a default
+// ask. So an older build that stalls (it neither uploads nor ends) leaves the newer head one B for a slot to free and
+// one B for its build within D of the ask. With B = 40 min the hold is 10 min; with B = 50 min (2B > D) it is 0. Past
+// its hold, the stalled build's slot counts as lost, not as the default builds' share: the slots left follow the rules
+// of their number, so with two slots one serves both queues, as with CODEGRAPH_QUERY_MAX_BUILDS 1.
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { pushCommit } from "./helpers.mjs";
@@ -23,7 +23,7 @@ after(async () => {
 test("a newer default head starts beside a stalled default build in time to answer within D", async (t) => {
   const q = await quickService({
     shared,
-    settings: { maxBuilds: 2, initialBuildSeconds: 50 * 60 },
+    settings: { maxBuilds: 2, initialBuildSeconds: 40 * 60 },
   });
   t.after(() => q.stop());
   const clock = () => Date.now() + q.clock.offset;
@@ -41,19 +41,20 @@ test("a newer default head starts beside a stalled default build in time to answ
   assert.equal(asked.body.requestedCommit, c3);
   await waitFor("c3 to be queued", () => stateOf(q, c3) === "queued");
 
-  // 39 min after c2's build started, inside D − B: c2's build still holds c3 back, though a slot is free.
-  q.clock.offset = olderStarted + 39 * MIN - Date.now();
+  // 9 min after c2's build started, inside D − 2B = 10 min: c2's build still holds c3 back, though a slot is free.
+  q.clock.offset = olderStarted + 9 * MIN - Date.now();
   await sleep(500); // five Job polls
-  assert.ok(!started(q, c3), "c3 started beside c2's default build inside D − B");
+  assert.ok(!started(q, c3), "c3 started beside c2's default build inside D − 2B");
 
-  // Past D − B = 40 min (B = 50 min would be 10 min too late): c3 takes the free slot at the next Job poll.
-  q.clock.offset = olderStarted + 41 * MIN - Date.now();
+  // Past D − 2B = 10 min (a hold of B = 40 min would leave no time for a slot to free): c3 takes the free slot at the
+  // next Job poll.
+  q.clock.offset = olderStarted + 11 * MIN - Date.now();
   await waitFor("c3's build at the free slot", () => started(q, c3));
   assert.ok(started(q, c3));
   assert.equal(q.service.status().builds.running, 2, "c2's Job is still there");
 
-  // c3's build takes 49 min: the default ask is answered at c3 within 90 min of the first ask.
-  q.clock.offset += 49 * MIN;
+  // c3's build takes 39 min: the default ask is answered at c3 within 90 min of the first ask.
+  q.clock.offset += 39 * MIN;
   await q.upload(c3, "db-c3");
   const answered = await q.ask("");
   assert.equal(answered.status, 200, JSON.stringify(answered.body));
@@ -67,7 +68,7 @@ test("a newer default head starts beside a stalled default build in time to answ
 test("a stalled default build leaves the first slot freed after its hold to the newer head, though an explicit build waits at each release", async (t) => {
   const q = await quickService({
     shared,
-    settings: { maxBuilds: 2, initialBuildSeconds: 50 * 60 },
+    settings: { maxBuilds: 2, initialBuildSeconds: 40 * 60 },
   });
   t.after(() => q.stop());
   const clock = () => Date.now() + q.clock.offset;
@@ -86,7 +87,7 @@ test("a stalled default build leaves the first slot freed after its hold to the 
   };
 
   // c2's build never ends. At minutes 41, 62 and 83 the running explicit Job ends with the next explicit ref queued.
-  // Past c2's hold (40 min), the slot freed at minute 41 goes to c3, not to the explicit ref that waits.
+  // Past c2's hold (10 min), the slot freed at minute 41 goes to c3, not to the explicit ref that waits.
   const releases = [];
   let running = feature;
   for (const [minute, next] of [
@@ -111,8 +112,8 @@ test("a stalled default build leaves the first slot freed after its hold to the 
     `the slots freed after c2's hold went to explicit builds; c3 is ${stateOf(q, c3)}`
   );
 
-  // c3's build takes 48 min: the default ask is answered at c3 within 90 min of the ask.
-  at(89);
+  // c3's build takes 39 min: the default ask is answered at c3 within 90 min of the ask.
+  at(80);
   assert.equal((await q.ask(pr)).status, 202, "pr is asked for again, so it stays queued");
   await q.upload(c3, "db-c3");
   const answered = await q.ask("");
@@ -131,7 +132,7 @@ test("a stalled default build leaves the first slot freed after its hold to the 
 test("beside a stalled default build, a head answered from an ancestor leaves the free slot to a waiting explicit build", async (t) => {
   const q = await quickService({
     shared,
-    settings: { maxBuilds: 2, initialBuildSeconds: 50 * 60 },
+    settings: { maxBuilds: 2, initialBuildSeconds: 40 * 60 },
   });
   t.after(() => q.stop());
   const clock = () => Date.now() + q.clock.offset;
@@ -167,4 +168,43 @@ test("beside a stalled default build, a head answered from an ancestor leaves th
   // Once no explicit build waits, c3 takes the next free slot.
   end(q, pr);
   await waitFor("c3 once no explicit build waits", () => started(q, c3));
+});
+
+test("with B = 50 min no hold: the newer head takes the first free slot beside the older default build, ahead of a waiting explicit build, and answers within D", async (t) => {
+  const q = await quickService({
+    shared,
+    settings: { maxBuilds: 2, initialBuildSeconds: 50 * 60 },
+  });
+  t.after(() => q.stop());
+  const clock = () => Date.now() + q.clock.offset;
+  const { c2, c3, feature, pr } = q.up.commits;
+  q.setMain(c2);
+  await askStarted(q, "", c2);
+  await askStarted(q, feature, feature);
+
+  // Main moves to c3, which has no ready ancestor: the ask is told preparing. Minute 0 is just before it. Both slots
+  // are taken, so c3 and the explicit commit pr wait.
+  q.setMain(c3);
+  const askedAt = clock();
+  await askQueued(q, "", c3);
+  await askQueued(q, pr, pr);
+
+  // 2B > D: c2's build holds nothing back, and its slot counts as lost. The slot freed at minute 5 goes to c3. (With a
+  // 40-min hold pr took it, and c3 waited for pr's build: 50 more min.)
+  q.clock.offset = askedAt + 5 * MIN - Date.now();
+  end(q, feature);
+  await waitFor("a build at the slot freed at minute 5", () => started(q, pr) || started(q, c3));
+  assert.ok(started(q, c3), "c2's build held c3 back; pr took the slot freed at minute 5");
+  assert.ok(!started(q, pr));
+
+  // c3's build takes 50 min: the default ask is answered at c3 within 90 min of the ask.
+  q.clock.offset = askedAt + 55 * MIN - Date.now();
+  await q.upload(c3, "db-c3");
+  const answered = await q.ask("");
+  assert.equal(answered.status, 200, JSON.stringify(answered.body));
+  assert.equal(answered.body.commit, c3);
+  assert.ok(
+    clock() - askedAt <= 90 * MIN,
+    `answered ${(clock() - askedAt) / MIN} min after the ask`
+  );
 });

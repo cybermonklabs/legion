@@ -441,13 +441,13 @@ export function createService(settings, deps = {}) {
 
   // A repository's default build: one started for the default branch's head (build.default). At most one runs per
   // repository: a newer head waits while one that started less than holdMs ago runs (holding). holdMs is the
-  // repository's full build time B (the longest recorded, else the initial estimate), but at most D − B, where D is the
-  // time within which the service answers a default ask (defaultAnswerMs). An older build that has stalled, or is the
-  // slowest yet, so leaves a newer head one full build time to be ready within D of any default ask made after the older
-  // build started, well before the Job's own deadline ends a stalled build. With B ≥ D nothing holds a newer head back.
+  // repository's full build time B (the longest recorded, else the initial estimate), but at most D − 2B (none if 2B ≥
+  // D), where D is the time within which the service answers a default ask (defaultAnswerMs). An older build that has
+  // stalled, or is the slowest yet, so leaves a newer head one B for a slot to free and one B for its build, within D of
+  // any default ask made after the older build started, well before the Job's own deadline ends a stalled build.
   const holdMs = (id) => {
     const full = fullBuildTime(id).ms;
-    return Math.max(0, Math.min(full, settings.defaultAnswerMs - full));
+    return Math.min(full, Math.max(0, settings.defaultAnswerMs - 2 * full));
   };
   // Whether b is a default build inside its hold at time t. One past its hold holds neither its repository (a newer
   // head can start) nor a share of the default builds' slots (plan): its slot counts as lost until it ends (usableSlots).
