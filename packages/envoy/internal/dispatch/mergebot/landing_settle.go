@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/dispatch/githubapp"
 	"github.com/sjawhar/envoy/internal/dispatch/mergewindow"
+	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 type settlement struct {
@@ -385,8 +386,14 @@ func mergeBotPost(id int64, head string, success bool, reason string) githubapp.
 	return githubapp.CheckRunPost{Name: checknames.MergeBotCheck, HeadSHA: head, ExternalID: externalID, Conclusion: "success", Title: title, Summary: title}
 }
 
+const maxCheckTitleBytes = 255
+
+const notMergedTail = ". The pull request waits to be tested again in a later group; the merge bot posts merge-bot success on its head only right before it merges it."
+
 func notMergedPost(head, externalID, reason string) githubapp.CheckRunPost {
-	title := "not merged: " + strings.TrimSuffix(reason, ".")
+	said := "not merged: " + strings.TrimSuffix(reason, ".")
+	title, _ := text.HeadBytes(said, maxCheckTitleBytes)
+	summary, _ := text.HeadBytes(said, mergewindow.MaxSummaryBytes-len(notMergedTail))
 	return githubapp.CheckRunPost{Name: checknames.MergeBotCheck, HeadSHA: head, ExternalID: externalID, Conclusion: "failure", Title: title,
-		Summary: title + ". The pull request waits to be tested again in a later group; the merge bot posts merge-bot success on its head only right before it merges it."}
+		Summary: summary + notMergedTail}
 }

@@ -961,7 +961,8 @@ each unit not merged yet it:
    waits for. The bot posts no success and starts no merge for that unit while it waits.
    Before it reads the stored observations of the remaining members, the bot refuses a member that
    no later observation or window pass can admit at its tested head, on the newest evaluation it
-   has, also where the recorded window input changed since: a member the window no longer reads,
+   has, also where the recorded window input changed since: a refusal posts no success and merges
+   nothing, and the member can join a later group. It refuses a member the window no longer reads,
    such as a closed one (`member #N is absent from the latest window read`), a changed head, and a
    member with no admission (`member #N has no current window admission`) where no pass time is
    stored, where the read bound has passed, or where its verdict names a reason to leave it out. A
@@ -1110,6 +1111,9 @@ reason names the member and the fact, such as `member #N issue facts are unreada
 text of an error. GitHub's own message about the pull request can appear, in a refusal of its
 merge or a stack merge GitHub failed. Where an error caused the failure, the server's warning
 `dispatch: merge bot: landing failed; it merges nothing more` holds it in its `error` field.
+Its title gives the reason cut at GitHub's bound of 255 bytes, at a character's start, and its
+summary gives the whole reason up to the summary's bound of 60,000 bytes, where a longer one is
+cut the same way, so a long reason cannot make GitHub refuse the post that ends the landing.
 
 A GitHub-tested staging lands only when, at the staging commit, each required check of the rules
 the bot judged with passed, from each App the rules take it from, and one of them ended with
