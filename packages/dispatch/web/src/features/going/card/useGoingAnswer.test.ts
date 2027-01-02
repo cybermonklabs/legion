@@ -6,11 +6,11 @@ import {
   GOING_EVENT_ERROR,
   GOING_EVENT_ITEM,
   GOING_EVENT_TEXT,
+  type GoingEvent,
 } from "@legion/contracts";
 
 import { onFakeClock, tick } from "../../../__tests__/fake-clock";
 import { ApiError, api } from "../../../api/client";
-import type { GoingEvent } from "../../../api/types";
 import {
   freshAnswer,
   GOING_STREAM_REOPEN_MS,

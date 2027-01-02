@@ -28,6 +28,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/agentrun"
 	"github.com/sjawhar/legion/daemon/internal/agentrun/journal"
 	"github.com/sjawhar/legion/daemon/internal/dispatch"
+	"github.com/sjawhar/legion/daemon/internal/redact"
 	"github.com/sjawhar/legion/daemon/internal/shimwire"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
@@ -333,6 +334,71 @@ func TestWhatAnAnswerMeansForTheReportAndForTheNextStart(t *testing.T) {
 			}
 			if count, late := m.countReports(); count.unsent != waiting || count.unanswered != unanswered || count.unknown != "" || len(late) != waiting || waiting > 0 && (late[0].Why == "" || !strings.Contains(late[0].Why, tc.says)) {
 				t.Errorf("the launcher counts %+v reports that wait and names %+v as late, want %d with the reason %q, and %d without an answer", count, late, waiting, tc.says, unanswered)
+			}
+		})
+	}
+}
+
+func TestTheLaunchersLogNamesTheBrokersRefusalOfTheLogin(t *testing.T) {
+	t.Parallel()
+	const (
+		issuer    = "https://container.googleapis.com/v1/projects/example-project/locations/us-central1/clusters/example-cluster"
+		session   = "0b9d3f5e-7a41-4c2e-9f8b-1d6a2c3e4f50"
+		malformed = "The request is missing a required parameter, includes an invalid parameter value, includes a parameter more than once, or is otherwise malformed. "
+		grant     = "The provided authorization grant (e.g., authorization code, resource owner credentials) or refresh token is invalid, expired, revoked, does not match the redirection URI used in the authorization request, or was issued to another client. "
+		audience  = malformed + "The subject token was refused: the subject token was not minted for legion-broker-exchange, which is the audience this broker accepts from "
+	)
+	for name, tc := range map[string]struct {
+		code, description string
+		shown, hidden     []string
+	}{
+		"a token minted for another audience": {code: "invalid_request", description: audience + issuer + "."},
+		"a session that the pod may not write under": {code: "invalid_grant",
+			description: "pod_session_not_registered: No registration says this pod may write under the session name '" + session + "'. A pod writes under a session name its deployment registered for it."},
+		"a released registration": {code: "invalid_grant",
+			description: grant + "Refused: this pod's registration for session '" + session + "' was released; a pod trades only under a registration its registrar has not released."},
+		"an issuer that holds a password": {code: "invalid_request", description: audience + strings.Replace(issuer, "https://", "https://demouser7q:demopass9z@", 1) + ".",
+			shown: []string{`\"invalid_request\"`}, hidden: []string{"demopass9z", "The subject token was refused"}},
+		"a token beside the refusal": {code: "invalid_grant", description: grant + "Bearer " + strings.Repeat("a1", 20),
+			shown: []string{`\"invalid_grant\"`}, hidden: []string{strings.Repeat("a1", 20), "Bearer", "The provided authorization grant"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			board := newReportBoard(t)
+			refusal, err := json.Marshal(map[string]string{"error": tc.code, "error_description": tc.description})
+			if err != nil {
+				t.Fatal(err)
+			}
+			board.login = refusesLogin(http.StatusBadRequest, string(refusal))
+			m := managerWithReport(t, board.podWithLogin(t))
+			var log lockedBuffer
+			m.stderr = redact.Writer(&log)
+			ctx, done := context.WithTimeout(t.Context(), 3*time.Second)
+			defer done()
+			m.waitForReports(ctx, startMark{})
+			var line string
+			testwait.Eventually(t, "the launcher's line about the report", func() bool {
+				for each := range strings.SplitSeq(log.String(), "\n") {
+					if strings.Contains(each, "a saved request has no final answer yet") {
+						line = each
+						return true
+					}
+				}
+				return false
+			})
+			shown := tc.shown
+			if shown == nil {
+				shown = []string{"HTTP 400 " + tc.code + ": " + tc.description}
+			}
+			for _, want := range shown {
+				if !strings.Contains(line, want) {
+					t.Errorf("the launcher logged %q, want it to hold %q", line, want)
+				}
+			}
+			for _, unwanted := range tc.hidden {
+				if strings.Contains(line, unwanted) {
+					t.Errorf("the launcher logged %q, which holds %q", line, unwanted)
+				}
 			}
 		})
 	}
