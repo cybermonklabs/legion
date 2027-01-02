@@ -288,6 +288,7 @@ function throughOutages(records: DeliveryRecords, opening: Opening): DeliveryRec
     confirmRow: unless(reads, records.confirmRow),
     prepareCard: unless(reads, records.prepareCard),
     findChangedRow: unless(reads, records.findChangedRow),
+    findHeldRow: unless(reads, records.findHeldRow),
     findNamedRow: unless(reads, records.findNamedRow),
     isFirstStart: unless(reads, records.isFirstStart),
     isUnread: unless(reads, records.isUnread),

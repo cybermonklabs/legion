@@ -1,7 +1,6 @@
 import { randomUUID } from "node:crypto"
 import { parseRoleClaimKey, ROLE_TOPIC_PREFIX } from "@legion/contracts"
 import type { EnvoyPresence } from "@legion/contracts/envoy-native"
-import type { DispatchDelivery } from "@legion/envoy-client/delivery"
 import type { PathServers } from "@legion/envoy-client/envoy-settings"
 import { type LoggableError, messageFor } from "@legion/envoy-client/errors"
 import type { HandledIdentity, PersonIdentity } from "@legion/envoy-client/host/identity"
@@ -40,10 +39,9 @@ import type { NatsServers } from "@legion/envoy-client/nats-connection"
 import type { NatsTokenFunctions } from "@legion/envoy-client/nats-credential"
 import { listenerRoleKey } from "@legion/envoy-client/transport"
 import { handledAttemptKey } from "@legion/pi-shared/dispatch-user-turn"
-import { attemptsTakenBack, tellUnmarkedWithdrawn } from "@legion/pi-shared/stop-told"
 import type { ReopenConnection } from "./channel-connection"
 import type { ChannelConnection } from "./channel-topics"
-import { type ClaudeRecordRuntime, WITHDRAWAL_SAVE_MS } from "./claude-record-delivery"
+import type { ClaudeRecordRuntime } from "./claude-record-delivery"
 import { type ClaudeSessionWay, openClaudeSessionWay } from "./claude-session-way"
 import type { StopQueueMark } from "./claude-stop"
 import { nativeStreamConnection } from "./native-stream"
@@ -91,6 +89,7 @@ export interface NativeChannelHost {
   ) => SessionMailHarness
   readonly removals: () => NativeRemovalHost
   readonly recordOf: (session: string) => Promise<OpenRecord | undefined>
+  readonly isResumed: (session: string) => boolean
   readonly left: (session: string) => Promise<readonly string[]>
   readonly openRelay: (runtime: ClaudeRecordRuntime, link: NativeRelayLink) => Promise<void>
   readonly closeRelay: (link: NativeRelayLink) => Promise<void>
@@ -101,11 +100,6 @@ export interface NativeChannelHost {
   readonly asks: (names: readonly string[]) => void
   readonly pathMoved: () => void
   readonly awaitsRole?: NativeRegistryOptions["awaitsRole"]
-  readonly tell: (
-    runtime: ClaudeRecordRuntime,
-    delivery: DispatchDelivery,
-    error: string,
-  ) => Promise<void>
   readonly tellUntold: () => void
   readonly log: (line: string) => void
 }
@@ -122,7 +116,6 @@ interface NativeMail {
 }
 
 interface NativeStop {
-  readonly runtime: ClaudeRecordRuntime
   readonly named: PromiseWithResolvers<readonly string[] | undefined>
   ends?: Promise<readonly StoppedMessage[]> | undefined
 }
@@ -163,11 +156,7 @@ export interface NativeChannel {
   namesLeft(session: string): Promise<void>
   leave(cleared: { readonly role: string | undefined } | undefined, left: () => void): void
   markStop(relayed: () => StopQueueMark): StopQueueMark
-  stopResults(): Promise<readonly StoppedMessage[]> | undefined
-  stopped(
-    outcome: { readonly outcome: string },
-    namesOf: (results: readonly StoppedMessage[]) => Promise<readonly string[]>,
-  ): Promise<readonly string[]>
+  stopped(): Promise<readonly StoppedMessage[]> | undefined
   close(): Promise<void>
 }
 
@@ -290,7 +279,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
 
   const replacedBefore = async (session: string): Promise<readonly string[]> => {
     const replaced: string[] = []
-    for (const left of await host.left(session)) {
+    for (const left of host.isResumed(session) ? [] : await host.left(session)) {
       const isReplaced = await native.startsNew?.(left, replaced.at(-1) ?? session)
       if (isReplaced === false) break
       replaced.push(left)
@@ -338,6 +327,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
         openSessionMail: native.openSessionMail,
         broker: native.broker,
         runtime,
+        isResumed: host.isResumed(sessionId),
         process: host.clientInstanceID,
         capabilities: {
           durableRecords: true,
@@ -487,7 +477,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
       if (ending === undefined) return relayed()
       const current = standing()
       const own = current === undefined ? relayed() : undefined
-      const marked: NativeStop = { runtime: ending.runtime, named: Promise.withResolvers() }
+      const marked: NativeStop = { named: Promise.withResolvers() }
       stop = marked
       return {
         async ids() {
@@ -503,36 +493,19 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
         },
       }
     },
-    stopResults: () => stop?.ends,
-    async stopped(outcome, namesOf) {
-      const marked = stop
-      if (marked?.ends === undefined) return []
-      const { ends, runtime } = marked
-      marked.ends = undefined
-      const late = Promise.withResolvers<readonly string[]>()
-      const cancel = clock.setTimer(WITHDRAWAL_SAVE_MS, () => late.resolve([]))
-      const inTime = await Promise.race([ends.then(namesOf), late.promise]).catch(() => [])
-      cancel()
-      const named = outcome.outcome === "stopped" ? inTime : []
-      void ends
-        .then(async (all) => {
+    stopped() {
+      const ends = stop?.ends
+      if (stop !== undefined) stop.ends = undefined
+      ends
+        ?.then((all) => {
           const unsure = all.filter(({ end }) => end === "not-known")
           for (const { delivery } of unsure) {
             unnamedStops.add(handledAttemptKey(delivery.id, delivery.attempt))
           }
           if (unsure.length > 0) host.tellUntold()
-          await tellUnmarkedWithdrawn(
-            {
-              tell: (delivery, error) => host.tell(runtime, delivery, error),
-              failed: (messageId, error) =>
-                failed(`the person was not told what a Stop did to message ${messageId}`)(error),
-            },
-            attemptsTakenBack(all),
-            named,
-          )
         })
         .catch(failed("the Stop did not end"))
-      return named
+      return ends
     },
     async close() {
       const ways = [
