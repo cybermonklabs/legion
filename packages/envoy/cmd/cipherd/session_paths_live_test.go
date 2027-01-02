@@ -342,13 +342,13 @@ func (p pathSession) contextAt(conn *nats.Conn) (string, error) {
 
 func (p pathSession) signIn(token string) (*nats.Conn, error) { return p.signInAt(p.hub, token) }
 
-func (p pathSession) signInAt(hub, token string) (*nats.Conn, error) {
+func (p pathSession) signInAt(hub, token string, options ...nats.Option) (*nats.Conn, error) {
 	sign := func(nonce []byte) ([]byte, error) {
 		proof, err := cipherclient.ConnectionProof(p.proof, token, string(nonce))
 		return []byte(proof), err
 	}
-	conn, err := nats.Connect(hub, nats.UserJWT(func() (string, error) { return "-", nil }, sign), nats.Token(token),
-		nats.Timeout(10*time.Second), nats.NoReconnect())
+	conn, err := nats.Connect(hub, append(options, nats.UserJWT(func() (string, error) { return "-", nil }, sign), nats.Token(token),
+		nats.Timeout(10*time.Second), nats.NoReconnect())...)
 	if err == nil {
 		p.presents(conn, func() (string, error) { return p.contextOf(token) })
 	}
@@ -704,6 +704,12 @@ func (s *pathStand) copyPathTables(t *testing.T, restore bool) {
 
 func (s *pathStand) holdWriters(t *testing.T, key ed25519.PrivateKey) {
 	t.Helper()
+	s.holdSteps(t, key, 0, 3)
+}
+
+// holdSteps takes the steps from the first to before the end of those that hold the writers: released, prepare, held.
+func (s *pathStand) holdSteps(t *testing.T, key ed25519.PrivateKey, first, end int) {
+	t.Helper()
 	const holdID = "restore-1"
 	for before, step := range []struct {
 		method, path, phase, holdID, gen string
@@ -713,6 +719,9 @@ func (s *pathStand) holdWriters(t *testing.T, key ed25519.PrivateKey) {
 		{http.MethodPut, "/v1/nats-hold", "prepare", holdID, "expected_gen", 1},
 		{http.MethodPut, "/v1/nats-hold", "held", holdID, "expected_gen", 2},
 	} {
+		if before < first || before >= end {
+			continue
+		}
 		signedAt := time.Now().UTC().Truncate(time.Microsecond)
 		sig, err := signedrecord.Sign(key, signedrecord.HoldRow(uint64(before+1), step.phase, step.holdID, signedAt))
 		if err != nil {

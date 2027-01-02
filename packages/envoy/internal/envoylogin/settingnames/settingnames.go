@@ -6,6 +6,7 @@ package settingnames
 // reads some of them only to refuse a start with them.
 func All() []string {
 	return []string{
+		"BROKER_AWS_OIDC_ISSUER",
 		"BROKER_EXCHANGE_ACCOUNTS",
 		"BROKER_EXCHANGE_DEPLOY_WORKFLOWS",
 		"BROKER_EXCHANGE_GITHUB_AUDIENCE",
@@ -25,6 +26,7 @@ func All() []string {
 		"BROKER_NATIVE_NATS_SERVER_NAMES",
 		"BROKER_NATIVE_NATS_URLS",
 		"BROKER_NATS_ACCOUNT",
+		"BROKER_NATS_AWS_AUDIENCE",
 		"BROKER_NATS_CLICKHOUSE_ISSUER",
 		"BROKER_NATS_GOOGLE_AUDIENCE",
 		"BROKER_NATS_HOLD_READ",
