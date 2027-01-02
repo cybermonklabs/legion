@@ -286,7 +286,7 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 	childPath := "/api/v2/issues/" + child
 	unrelatedPath := "/api/v2/issues/" + unrelated
 	childHistoryPath := "/api/v2/issues/" + child + "/events"
-	childLaunchPath := childPath + "/runs/" + run + "/launches/1"
+	childLaunchPath := internalPath(childPath) + "/runs/" + run + "/launches/1"
 	definition := dispatch.WorkflowTask{ID: taskID, BlockID: block, Role: "implementer", Type: "implementation", Needs: []string{}, Merges: new(false)}
 	plan := &dispatch.WorkflowPlan{ID: planID, Generation: 1, Source: "default", Tasks: []dispatch.WorkflowTask{definition}}
 	cutoverBoard(r, func(w http.ResponseWriter, req *http.Request) bool {
@@ -357,7 +357,7 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 			r.board.ServeHTTP(w, req)
 			signal(childHistoryRead)
 			return true
-		case req.Method == http.MethodPost && req.URL.Path == childPath+"/tasks/"+block+"/take":
+		case req.Method == http.MethodPost && req.URL.Path == internalPath(childPath)+"/tasks/"+block+"/take":
 			var take struct {
 				Team      string `json:"team_run"`
 				Request   string `json:"request_id"`
@@ -400,7 +400,7 @@ func TestTaskAdmissionReadsGatedRootAndChildWithoutPositionalWriter(t *testing.T
 				signal(childStartConfirmed)
 			}
 			return true
-		case req.Method == http.MethodPost && req.URL.Path == unrelatedPath+"/tasks/"+block+"/take":
+		case req.Method == http.MethodPost && req.URL.Path == internalPath(unrelatedPath)+"/tasks/"+block+"/take":
 			t.Errorf("the daemon tried to take a task of unrelated unlabeled root %s", unrelated)
 			w.WriteHeader(http.StatusBadRequest)
 			return true

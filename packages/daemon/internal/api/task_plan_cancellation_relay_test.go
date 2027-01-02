@@ -28,7 +28,7 @@ func TestRegisterTaskPlanRelaysTheExactAuthoredCancellation(t *testing.T) {
 	var recorded *cancellation
 	board := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
-		case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues/"+issue+"/workflow":
+		case r.Method == http.MethodGet && r.URL.Path == "/api/internal/issues/"+issue+"/workflow":
 			_ = json.NewEncoder(w).Encode(dispatch.WorkflowSnapshot{Issue: issue, Project: "LEGION", Open: true,
 				Plan: &dispatch.WorkflowPlan{ID: planID, Generation: 1, Group: "owner"}})
 		case r.Method == http.MethodPut && r.URL.Path == "/api/v2/issues/"+issue+"/plans/"+planID:

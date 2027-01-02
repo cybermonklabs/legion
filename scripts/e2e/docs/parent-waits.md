@@ -101,7 +101,7 @@ A control must reach its named assertion and exit nonzero there.
 - In the unbound todo path of `task_reconcile.go`, take a session's `todo` only where the snapshot names a parent task, and drop the check that a later event superseded it.
   `TestParentWaitsOnTheOlderWireLive` gives up at step 2 waiting for a message on the implementer's role topic.
 
-- In `admit.go`, let `usesLegacyChildWaits` keep the child waits only on a Dispatch without the workflow route (`dispatch.NoRouteAtV2`), so admission drops the child wait of a plan that names no role.
+- In `admit.go`, let `usesLegacyChildWaits` keep the child waits only on a Dispatch without the workflow route (`dispatch.NoRoute`), so admission drops the child wait of a plan that names no role.
   `TestParentWaitsOnTheOlderWireLive` gives up at step 2 waiting for a message on the implementer's role topic.
 
 - Treat every task with no attempt and no bound child as ready, in `taskGraphInputs` and in `launchSelectedTask`.

@@ -76,7 +76,7 @@ func TestSettledTaskSnapshotRequestsItsVerifiedClose(t *testing.T) {
 		defer mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case req.Method == http.MethodGet && req.URL.Path == path+"/workflow":
+		case req.Method == http.MethodGet && req.URL.Path == internalPath(path)+"/workflow":
 			_ = json.NewEncoder(w).Encode(snapshot)
 		case req.Method == http.MethodPost && req.URL.Path == path+"/close":
 			var request dispatch.CloseRequest
@@ -460,7 +460,7 @@ func TestARefusedSettledCloseTellsTheArchitectOncePerCause(t *testing.T) {
 		defer mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
 		switch {
-		case req.Method == http.MethodGet && req.URL.Path == path+"/workflow":
+		case req.Method == http.MethodGet && req.URL.Path == internalPath(path)+"/workflow":
 			_ = json.NewEncoder(w).Encode(snapshot)
 		case req.Method == http.MethodPost && req.URL.Path == path+"/close":
 			closes++
@@ -610,7 +610,7 @@ func TestTheCloseReadARunnerHoldsWhenItsIssueLeavesEndsWithThatAttempt(t *testin
 				defer mu.Unlock()
 				w.Header().Set("Content-Type", "application/json")
 				switch {
-				case req.Method == http.MethodGet && req.URL.Path == path+"/workflow":
+				case req.Method == http.MethodGet && req.URL.Path == internalPath(path)+"/workflow":
 					_ = json.NewEncoder(w).Encode(snapshot)
 				case req.Method == http.MethodPost && req.URL.Path == path+"/close":
 					var request dispatch.CloseRequest
@@ -787,7 +787,7 @@ func TestVerifiedTaskCloseKeepsOnlyItsLiveGeneratedWorkers(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				w.Header().Set("Content-Type", "application/json")
 				switch {
-				case req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues/"+issue+"/workflow":
+				case req.Method == http.MethodGet && req.URL.Path == "/api/internal/issues/"+issue+"/workflow":
 					_ = json.NewEncoder(w).Encode(snapshot)
 				case req.Method == http.MethodGet && req.URL.Path == "/api/v2/issues/"+issue+"/events" && req.URL.Query().Get("ids") == "12":
 					_ = json.NewEncoder(w).Encode(dispatchtest.Page(req.URL.Query(), []map[string]any{{"id": eventID, "seq": revision, "type": "issue.closed",

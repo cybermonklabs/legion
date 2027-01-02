@@ -633,13 +633,6 @@ const ProjectNotFound = "PROJECT_NOT_FOUND"
 
 func NoRoute(err error) bool {
 	var refusal *Error
-	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound &&
-		refusal.Code == noRouteCode &&
-		strings.HasPrefix(refusal.Message, noRouteMessagePrefix)
-}
-
-func NoRouteAtV2(err error) bool {
-	var refusal *Error
 	return errors.As(err, &refusal) && refusal.Status == http.StatusNotFound && refusal.Code == noRouteCode
 }
 
@@ -648,53 +641,4 @@ func routeEnded(err error) bool {
 	return errors.As(err, &refusal) && refusal.Status == http.StatusGone
 }
 
-const (
-	noRouteCode          = "NO_ROUTE"
-	noRouteMessagePrefix = "no route for "
-)
-
-func PermanentRefusal(err error) (*Error, bool) {
-	var refusal *Error
-	if !errors.As(err, &refusal) {
-		return nil, false
-	}
-	switch {
-	case refusal.Code == "ISSUE_CHANGED",
-		refusal.Code == "",
-		refusal.Status < 400 || httpoutage.Is(refusal.Status),
-		refusal.Status == http.StatusUnauthorized,
-		refusal.Status == http.StatusForbidden,
-		refusal.Status == http.StatusConflict && refusal.Code == ParentContended,
-		refusal.Status == http.StatusConflict && (refusal.Code == IdempotencyKeyInFlight || refusal.Code == IdempotencyKeyCommitted):
-		return nil, false
-	}
-	return refusal, true
-}
-
-type TransientError struct{ Err error }
-
-func (e *TransientError) Error() string { return e.Err.Error() }
-func (e *TransientError) Unwrap() error { return e.Err }
-
-func Unreachable(err error) bool {
-	if TransportRefusal(err) {
-		return false
-	}
-	var transient *TransientError
-	if errors.As(err, &transient) {
-		return true
-	}
-	var refusal *Error
-	if !errors.As(err, &refusal) {
-		return false
-	}
-	_, permanent := PermanentRefusal(err)
-	return !permanent
-}
-
-func (e *Error) Error() string {
-	if e.Code == "" {
-		return e.Message
-	}
-	return e.Code + ": " + e.Message
-}
+const noRouteCode = "NO_ROUTE"
