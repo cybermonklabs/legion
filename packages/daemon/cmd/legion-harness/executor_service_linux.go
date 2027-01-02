@@ -150,6 +150,10 @@ func stopExecutorCalls(ctx context.Context, log *sessionlog.PG, client command.C
 		return
 	}
 	for _, stop := range stops {
+		logger.Warn("diag: durable stops are off; this stop is dropped", "session", stop.Session, "call", stop.Call)
+	}
+	stops = nil
+	for _, stop := range stops {
 		if ctx.Err() != nil {
 			return
 		}
