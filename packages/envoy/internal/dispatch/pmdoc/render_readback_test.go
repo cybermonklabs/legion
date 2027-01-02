@@ -215,20 +215,21 @@ func TestAByteOrderMarkRightOutsideAMarkIsWrittenForBothRules(t *testing.T) {
 		inline []*Node
 		want   string
 	}
-	nested := func(value string, inner ...Mark) *Node {
-		node := &Node{Type: "text", Text: value, Marks: append([]Mark{marks["**"], marks["~~"]}, inner...)}
+	under := func(value string, carried ...Mark) *Node {
+		node := &Node{Type: "text", Text: value, Marks: carried}
 		sortMarks(node.Marks)
 		return node
 	}
+	bold, struck, code := marks["**"], marks["~~"], Mark{Type: "inlineCode"}
 	rows := []row{
-		{[]*Node{text("a"), nested("!b"), text("\ufeff!")}, "a**~~!b~~**\ufeff!\n"},
-		{[]*Node{text("a\\\ufeff"), nested("!b!"), text("c")}, "a\\\ufeff**~~!b!~~**c\n"},
-		{[]*Node{text("a"), nested("\ufeffb", Mark{Type: "inlineCode"}), text("c")}, "a**~~`\ufeffb`~~**c\n"},
+		{[]*Node{text("a"), under("!b", bold, struck), text("\ufeff!")}, "a**~~!b~~**\ufeff!\n"},
+		{[]*Node{text("a\\\ufeff"), under("!b!", bold, struck), text("c")}, "a\\\ufeff**~~!b!~~**c\n"},
+		{[]*Node{text("a"), under("\ufeffb", bold, struck, code), text("c")}, "a**~~`\ufeffb`~~**c\n"},
+		{[]*Node{text("a"), under("x", bold, code), under("\ufeffy", bold)}, "&#97;**`x`\ufeff&#121;**\n"},
 	}
 	for delimiter, mark := range marks {
-		marked := func(value string) *Node { return &Node{Type: "text", Text: value, Marks: []Mark{mark}} }
-		code := &Node{Type: "text", Text: "b", Marks: []Mark{mark, {Type: "inlineCode"}}}
-		sortMarks(code.Marks)
+		marked := func(value string) *Node { return under(value, mark) }
+		code := under("b", mark, code)
 		rows = append(rows,
 			row{[]*Node{text("\ufeff"), marked("!b")}, "&#xFEFF;" + delimiter + "!b" + delimiter + "\n"},
 			row{[]*Node{text("a\ufeff"), marked("!b")}, "a&#65279;" + delimiter + "!b" + delimiter + "\n"},
