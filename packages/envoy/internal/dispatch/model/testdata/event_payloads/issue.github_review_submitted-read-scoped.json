@@ -1,0 +1,26 @@
+{
+  "type": "issue.github_review_submitted",
+  "payload": {
+    "repo": "acme/widgets",
+    "number": 7,
+    "repository_id": 800,
+    "pull_id": 900,
+    "branch": "legion/LEGION-17",
+    "review_id": 801,
+    "review_node_id": "PRR_long_review",
+    "author": "octocat",
+    "author_id": 583231,
+    "author_node_id": "MDQ6VXNlcjU4MzIzMQ==",
+    "author_type": "User",
+    "state": "COMMENTED",
+    "body": "Use the returned error in each caller.",
+    "body_truncated": true,
+    "scoped_read": true,
+    "reviewed_commit": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "webhook_head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "webhook_head_at": "2026-09-03T12:02:00Z",
+    "current_head": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "submitted_at": "2026-09-03T12:03:00Z",
+    "delivery_id": "long-review-801"
+  }
+}

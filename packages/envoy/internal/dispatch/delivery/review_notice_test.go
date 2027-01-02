@@ -24,6 +24,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/model/payloadcases"
 	"github.com/sjawhar/envoy/internal/dispatch/outbox"
 	"github.com/sjawhar/envoy/internal/webhook"
 )
@@ -283,6 +284,9 @@ func TestALongOutsideReviewStoresItsCutTextAndTheMark(t *testing.T) {
 	value := windowReviewBody(7, 801, "octocat", "commented", head, head, "2026-09-03T12:03:00Z")
 	value["repository"].(map[string]any)["id"] = 800
 	value["pull_request"].(map[string]any)["id"] = 900
+	value["pull_request"].(map[string]any)["updated_at"] = "2026-09-03T12:02:00Z"
+	value["review"].(map[string]any)["node_id"] = "PRR_long_review"
+	value["review"].(map[string]any)["user"] = map[string]any{"login": "octocat", "id": 583231, "node_id": "MDQ6VXNlcjU4MzIzMQ==", "type": "User"}
 	value["review"].(map[string]any)["body"] = text
 	raw, err := json.Marshal(value)
 	if err != nil {
@@ -331,6 +335,7 @@ func TestALongOutsideReviewStoresItsCutTextAndTheMark(t *testing.T) {
 	}
 	defer rows.Close()
 	var facts []model.Event
+	var payloads []json.RawMessage
 	for rows.Next() {
 		event := model.Event{IssueKey: new(issue), Project: "LEGION", Type: wireevents.GitHubReviewSubmittedEvent}
 		var payload json.RawMessage
@@ -340,7 +345,7 @@ func TestALongOutsideReviewStoresItsCutTextAndTheMark(t *testing.T) {
 		if event.Payload, err = model.DecodeEventPayload(event.Type, payload); err != nil {
 			t.Fatal(err)
 		}
-		facts = append(facts, event)
+		facts, payloads = append(facts, event), append(payloads, payload)
 	}
 	if err := rows.Err(); err != nil {
 		t.Fatal(err)
@@ -348,6 +353,7 @@ func TestALongOutsideReviewStoresItsCutTextAndTheMark(t *testing.T) {
 	if len(facts) != 1 {
 		t.Fatalf("the long review stored %d issue facts, want one", len(facts))
 	}
+	payloadcases.Require(t, "../model/testdata/event_payloads/issue.github_review_submitted-writer-cut.json", payloads[0], nil)
 	read, err := ReadIssueReview(ctx, pool, issue, facts[0])
 	if err != nil {
 		t.Fatal(err)
