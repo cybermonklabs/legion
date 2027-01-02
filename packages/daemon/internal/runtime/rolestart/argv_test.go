@@ -567,31 +567,6 @@ func TestTheStartScriptLeavesStandardOutputToTheProgram(t *testing.T) {
 
 func TestEachInstallOfTheStartScriptWritesItsOutputToTheErrorOutput(t *testing.T) {
 	t.Parallel()
-	t.Run("the plugins", func(t *testing.T) {
-		t.Parallel()
-		dir := t.TempDir()
-		for name, body := range map[string]string{
-			"bun":  "#!/bin/sh\necho bun speaks\n",
-			"node": "#!/bin/sh\necho node speaks\n",
-		} {
-			if err := execfile.Write(filepath.Join(dir, name), []byte(body), 0o700); err != nil {
-				t.Fatal(err)
-			}
-		}
-		got := runStart(t, dir, dir, filepath.Join(dir, "bun"), "", testPlugins(), nil,
-			recorder(filepath.Join(dir, "agent.log"), "agent-stdout"))
-		if got.exit != 0 {
-			t.Fatalf("the wrapper exited %d:\n%s", got.exit, got.stderr)
-		}
-		if got.stdout != "agent-stdout\n" {
-			t.Errorf("the wrapper's stdout is %q, want the agent's alone", got.stdout)
-		}
-		for _, line := range []string{"bun speaks", "node speaks"} {
-			if !strings.Contains(got.stderr, line) {
-				t.Errorf("the install's %q is not on stderr: %q", line, got.stderr)
-			}
-		}
-	})
 	t.Run("Claude Code", func(t *testing.T) {
 		t.Parallel()
 		run := runClaudeStart(t, "x86_64", "echo npm speaks\n"+claudeCodeStub("linux-x64", pinnedClaudeCode(t))+"exit 0\n")

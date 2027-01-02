@@ -479,3 +479,10 @@ func (g *doneByChecksGitHub) prepareRepairBranch(branch string) string {
 	g.refs[branch] = base
 	return base
 }
+
+func inVerifying(issue api.Issue) error {
+	if issue.Phase != phase.Verifying || issue.Status != "in_progress" {
+		return fmt.Errorf("it stands in %s with status %s, want verifying with status in_progress", issue.Phase, issue.Status)
+	}
+	return nil
+}

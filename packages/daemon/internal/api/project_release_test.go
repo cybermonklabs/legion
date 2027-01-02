@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
+	"github.com/sjawhar/legion/daemon/internal/intake"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
@@ -89,7 +90,7 @@ func TestProjectReleaseOverlapsControllerRetry(t *testing.T) {
 			}).Handler
 			grant := controllerGrant(t, h)
 			answer := h.request(http.MethodPost, "/legion/v1/agents/retry",
-				ClaimRequest{GrantID: grant.GrantID, Issue: "LEGION-209", Role: string(claim.RoleImplementer)}, stating(tc.contract))
+				ClaimRequest{GrantID: grant.GrantID, Issue: "LEGION-209", Role: string(claim.RoleImplementer)}, nil)
 			if answer.Code != http.StatusAccepted || !overlapped {
 				t.Fatalf("retry = %d (overlapped=%t): %s", answer.Code, overlapped, answer.Body)
 			}
