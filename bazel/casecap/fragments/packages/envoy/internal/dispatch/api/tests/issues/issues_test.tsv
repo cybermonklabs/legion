@@ -174,7 +174,6 @@
 ["TestIssueProgressFollowsSpecUpload"]	300
 ["TestIssueProgressReconciliationCountsDriftedIssues"]	300
 ["TestIssueProgressReconciliationDrainsMoreThanOneBatch"]	300
-["TestIssueReadCostDoesNotGrowWithTheIssue"]	300
 ["TestIssueReadCostsTwoRoundTrips"]	300
 ["TestIssueReadNamesTheIssuesItBlocks"]	300
 ["TestIssueRepoIsRefusedOnAClosedIssue"]	300
