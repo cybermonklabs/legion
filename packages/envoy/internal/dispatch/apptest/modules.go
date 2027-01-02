@@ -20,7 +20,7 @@ func Serving(name string, bindings ...routing.Binding) app.Module {
 	served := make([]routing.Binding, len(bindings))
 	for index, binding := range bindings {
 		served[index] = binding
-		if binding.Facts().Policy.Versions != routing.OnlyV2 {
+		if versions := binding.Facts().Policy.Versions; versions != routing.OnlyV2 && versions != routing.OnlyInternal {
 			served[index] = binding.AtServedAddress()
 		}
 	}
