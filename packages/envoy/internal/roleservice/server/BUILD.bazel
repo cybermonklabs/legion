@@ -69,6 +69,8 @@ OUTAGE_PARTS = {
 
 OUTAGE_PARTS["TestAMoveHoldsWhenTheLeaderOfAStoreStandsStill"].update({"ahead_%d" % i: "during_the_copying" for i in range(1, 6 + 1)})
 
+OUTAGE_PARTS["TestAMoveHoldsWhenTheLeaderOfAStoreStandsStill"].update({"inside_%d" % i: "inside_the_stop" for i in range(1, 6 + 1)})
+
 # keep
 SERVER_PROCESSES = {
     name: {"hubprocess": "//packages/envoy/internal/testnats/cmd/hubprocess"}
