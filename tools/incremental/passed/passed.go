@@ -1,6 +1,6 @@
 // Command passed notes how Bazel built and started each target that it saw pass.
 //
-//	passed -events <file> -targets <file> [-targets <file>] -built <file>
+//	passed -events <file> -targets <file> [-targets <file>] -built <file> [-parts <file>]
 //	passed -merge <file> -built <file>
 //
 // The record of a test says what the test used, and not that the way passes in which Bazel builds and starts its target: the run that made the record
@@ -10,7 +10,8 @@
 // For each target the file keeps what the latest of Bazel's runs of it showed, and when that run began. A target that did not pass there keeps its
 // status and no way, so that two files that runs wrote at the same time can be merged: -merge takes the file of the other run into -built, and for
 // each target the run that began later counts. A file that cannot be read counts as empty, and the command says so: then no target has a way until
-// Bazel passes it again.
+// Bazel passes it again. A target that -parts names ran in part: where it passed, it keeps what it had, since its pass shows nothing of the tests
+// that it left out.
 package main
 
 import (
@@ -24,6 +25,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -112,12 +114,16 @@ func later(a, b seen) seen {
 }
 
 // note gives the new file: each target that this run tested has what the run saw, a way only where it passed, and every other one keeps what it had.
-func note(was map[string]seen, ended map[string]string, targets map[string]target, began int64) map[string]seen {
+// So does a target that passed in part: its pass shows nothing of the tests that it left out.
+func note(was map[string]seen, ended map[string]string, targets map[string]target, inPart map[string]bool, began int64) map[string]seen {
 	now := maps.Clone(was)
 	if now == nil {
 		now = map[string]seen{}
 	}
 	for label, how := range ended {
+		if inPart[label] && how == "PASSED" {
+			continue
+		}
 		s := seen{Status: how, At: began}
 		if built := targets[label].Built; how == "PASSED" {
 			s.Built = built
@@ -155,11 +161,12 @@ func unread(name string, err error) map[string]seen {
 	return map[string]seen{}
 }
 
-func runIn(eventsFile string, targetsFiles []string, builtFile, listsFile string) error {
-	return run(eventsFile, targetsFiles, builtFile)
+func run(eventsFile string, targetsFiles []string, builtFile string) error {
+	return runIn(eventsFile, targetsFiles, builtFile, "")
 }
 
-func run(eventsFile string, targetsFiles []string, builtFile string) error {
+// runIn notes a run in which the targets that the file lists (what leaveout wrote with -parts) ran in part.
+func runIn(eventsFile string, targetsFiles []string, builtFile, listsFile string) error {
 	events, err := os.Open(eventsFile)
 	if err != nil {
 		return err
@@ -175,11 +182,23 @@ func run(eventsFile string, targetsFiles []string, builtFile string) error {
 			return err
 		}
 	}
+	inPart := map[string]bool{}
+	if listsFile != "" {
+		text, err := os.ReadFile(listsFile)
+		if err != nil {
+			return err
+		}
+		for line := range strings.Lines(string(text)) {
+			if label, _, ok := strings.Cut(line, "\t"); ok {
+				inPart[label] = true
+			}
+		}
+	}
 	was, err := readBuilt(builtFile)
 	if err != nil {
 		was = unread(builtFile, err)
 	}
-	now := note(was, ended, targets, began)
+	now := note(was, ended, targets, inPart, began)
 	if err := write(builtFile, now); err != nil {
 		return err
 	}
@@ -255,16 +274,17 @@ func main() {
 	})
 	other := flag.String("merge", "", "the file that another run wrote at the same time, to merge into -built instead of noting a run")
 	built := flag.String("built", "", "the file to change: for each target what Bazel's last run of it showed")
+	parts := flag.String("parts", "", "what leaveout wrote with -parts: the targets that ran in part, which keep what they had where they passed")
 	flag.Parse()
 	var err error
 	switch {
-	case *built == "" || flag.NArg() > 0 || (*other == "") == (*events == "") || (*events == "") != (len(targets) == 0):
+	case *built == "" || flag.NArg() > 0 || (*other == "") == (*events == "") || (*events == "") != (len(targets) == 0) || (*parts != "" && *events == ""):
 		flag.Usage()
 		os.Exit(2)
 	case *other != "":
 		err = mergeFiles(*other, *built)
 	default:
-		err = run(*events, targets, *built)
+		err = runIn(*events, targets, *built, *parts)
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "passed:", err)

@@ -44,7 +44,7 @@ func TestOnlyATargetThatBazelSawPassHasItsNewWay(t *testing.T) {
 		"//a:passed": {Built: "new", Status: "PASSED", At: 7}, "//a:failed": {Status: "FAILED", At: 7}, "//a:flaky": {Status: "FLAKY", At: 7},
 		"//a:unknown": {Status: "PASSED", At: 7}, "//a:both": {Status: "PASSED and FAILED", At: 7}, "//a:other": old,
 	}
-	if got := note(was, ended, targets, at); !maps.Equal(got, want) {
+	if got := note(was, ended, targets, nil, at); !maps.Equal(got, want) {
 		t.Errorf("the file is\n%v\nwant\n%v", got, want)
 	}
 }
@@ -117,7 +117,7 @@ func TestTheRunThatBeganLaterCounts(t *testing.T) {
 	} {
 		for _, pair := range [][2]seen{{c.a, c.b}, {c.b, c.a}} {
 			got := merge(map[string]seen{"//a:test": pair[0]}, map[string]seen{"//a:test": pair[1]})["//a:test"]
-			noted := note(map[string]seen{"//a:test": pair[0]}, map[string]string{"//a:test": pair[1].Status}, map[string]target{"//a:test": {pair[1].Built}}, pair[1].At)["//a:test"]
+			noted := note(map[string]seen{"//a:test": pair[0]}, map[string]string{"//a:test": pair[1].Status}, map[string]target{"//a:test": {pair[1].Built}}, nil, pair[1].At)["//a:test"]
 			if pair[1] == (seen{}) {
 				noted = got
 			}

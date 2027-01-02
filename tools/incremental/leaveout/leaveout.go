@@ -1,10 +1,13 @@
 // Command leaveout takes the test targets out of a list whose tests all have a record that still holds.
 //
-//	leaveout -list <file> -targets <file> -built <file> -status <file> [-says <file>] [-report <file>]
+//	leaveout -list <file> -targets <file> -built <file> -status <file> [-says <file>] [-report <file>] [-parts <file>]
 //
 // The list is what `bazel test --target_pattern_file` reads, one label a line. It is rewritten in place, and only after everything was read and
 // decided. Bazel then tests what is left as it always does. Where anything is not known, the target stays in the list. A -built file that cannot be
 // read counts as empty, and the report says so: then no target is left out, and the next run of the command passed writes the file anew.
+//
+// With -parts, a target that only some of its tests keep in the list runs in part. The file gets a line for each test that such a target leaves
+// out: the label, the name of the test, and why it is left out, with a tab between them. It is empty until everything was read and decided.
 package main
 
 import (
@@ -99,14 +102,35 @@ type decision struct {
 	recorded records
 }
 
-func decideIn(list []string, targets map[string]target, recorded records, parts bool) *decision {
-	return decide(list, targets, recorded)
+// lists gives the tests that each target which runs in part leaves out, a line for each: the label, the name of the test in its program, and why,
+// with a tab between them.
+func (d *decision) lists() string {
+	var b strings.Builder
+	for _, v := range d.part {
+		for _, test := range v.held {
+			fmt.Fprintf(&b, "%s\t%s\t%s\n", v.label, test[strings.LastIndexByte(test, ' ')+1:], storedPass(d.recorded.Tests[test]))
+		}
+	}
+	return b.String()
 }
 
-func (d *decision) lists() string { return "" }
+func storedPass(h held) string {
+	switch {
+	case h.GapUnknown:
+		return "stored pass recorded at " + h.From + "; nobody knows whether it can reach changed code that its run did not run"
+	case len(h.Gap) > 0:
+		return "stored pass recorded at " + h.From + "; it can reach " + strings.Join(h.Gap, ", ") + ", which changed and which its run did not run"
+	}
+	return "stored pass recorded at " + h.From
+}
 
 // decide goes through the list in its order. A label that is no target with known tests stays, such as that of a library.
 func decide(list []string, targets map[string]target, recorded records) *decision {
+	return decideIn(list, targets, recorded, false)
+}
+
+// decideIn decides as decide does. With parts, a target that only some of its tests keep in the list runs in part: it leaves out the others.
+func decideIn(list []string, targets map[string]target, recorded records, parts bool) *decision {
 	d := &decision{recorded: recorded}
 	for _, line := range list {
 		if manyTargets(line) {
@@ -120,12 +144,19 @@ func decide(list []string, targets map[string]target, recorded records) *decisio
 			d.list = append(d.list, label)
 			continue
 		}
-		v := verdict{label: label, tests: of.Tests, why: whyItRuns(label, of, recorded)}
-		if v.why == "" {
+		why, held := whyItRuns(label, of, recorded)
+		v := verdict{label: label, tests: of.Tests, why: why}
+		switch {
+		case why == "":
 			d.out = append(d.out, v)
 			continue
+		case parts && len(held) > 0:
+			v.held = held
+			d.part = append(d.part, v)
+		default:
+			d.run = append(d.run, v)
 		}
-		d.list, d.run = append(d.list, label), append(d.run, v)
+		d.list = append(d.list, label)
 	}
 	return d
 }
@@ -137,38 +168,46 @@ func manyTargets(line string) bool {
 	return strings.HasPrefix(line, "-") || strings.Contains(line, "...") || strings.Contains(line, "*") || name == "all" || name == "all-targets"
 }
 
-func whyItRuns(label string, of target, recorded records) string {
+// whyItRuns says why a target cannot be left out, or nothing. Where only some of its tests keep it in, held are those of the others that can be
+// left out: a test whose program has no other test of its name, since a run can leave out tests only by their names.
+func whyItRuns(label string, of target, recorded records) (why string, held []string) {
 	was, known := recorded.Built[label]
 	switch {
 	case of.Unknown != "":
-		return of.Unknown
+		return of.Unknown, nil
 	case len(of.Tests) == 0:
-		return "nobody could say which tests it runs"
+		return "nobody could say which tests it runs", nil
 	case of.Built == "":
-		return "nobody knows how Bazel builds and starts it"
+		return "nobody knows how Bazel builds and starts it", nil
 	case !known && recorded.Ended[label] != "" && recorded.Ended[label] != "PASSED":
-		return "Bazel's last run of it ended " + recorded.Ended[label]
+		return "Bazel's last run of it ended " + recorded.Ended[label], nil
 	case !known:
-		return "nobody noted how Bazel built and started it when it last passed"
+		return "nobody noted how Bazel built and started it when it last passed", nil
 	case was != of.Built:
-		return "Bazel builds or starts it in another way than when it last passed"
+		return "Bazel builds or starts it in another way than when it last passed", nil
+	}
+	names := map[string]int{}
+	for _, test := range of.Tests {
+		names[test]++
 	}
 	var missing []string
 	for _, test := range of.Tests {
 		if _, holds := recorded.Tests[test]; !holds {
 			missing = append(missing, test)
+		} else if names[test] == 1 {
+			held = append(held, test)
 		}
 	}
 	switch len(missing) {
 	case 0:
-		return ""
+		return "", nil
 	case 1:
-		return "no record holds of " + missing[0]
+		return "no record holds of " + missing[0], held
 	}
-	return fmt.Sprintf("no record holds of %s and of %d more of its %d tests", missing[0], len(missing)-1, len(of.Tests))
+	return fmt.Sprintf("no record holds of %s and of %d more of its %d tests", missing[0], len(missing)-1, len(of.Tests)), held
 }
 
-// report says for a person what was left out and by which record, what such a record cannot show, and why each other target runs.
+// report says for a person what was left out and by which record, what such a record cannot show, and why each other target or test runs.
 func (d *decision) report() string {
 	var b strings.Builder
 	say := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
@@ -176,15 +215,39 @@ func (d *decision) report() string {
 		say("Nothing is left out: the list holds %s, which asks for all.", d.all)
 		return b.String()
 	}
-	if len(d.out)+len(d.run) == 0 {
+	if len(d.out)+len(d.run)+len(d.part) == 0 {
 		say("Nothing is left out: nobody listed the tests of any target in the list.")
 		return b.String()
 	}
-	say("%d of %d targets with known tests are left out, because a record of each of their tests still holds.", len(d.out), len(d.out)+len(d.run))
+	say("%d of %d targets with known tests are left out, because a record of each of their tests still holds.", len(d.out), len(d.out)+len(d.run)+len(d.part))
+	if len(d.part) > 0 {
+		left, all := 0, 0
+		for _, v := range d.part {
+			left, all = left+len(v.held), all+len(v.tests)
+		}
+		if len(d.part) == 1 {
+			say("1 runs in part: %d of its %d tests are left out, because a record of each still holds.", left, all)
+		} else {
+			say("%d run in part: %d of their %d tests are left out, because a record of each still holds.", len(d.part), left, all)
+		}
+	}
 	if d.recorded.Unread != "" {
 		say("The file of how Bazel built and started each target that it saw pass cannot be read, so it counts as empty: %s", d.recorded.Unread)
 	}
 	gaps, unknown := map[string]bool{}, map[string]bool{}
+	// gap says what the record of a left-out test cannot show, after its name.
+	gap := func(test string) string {
+		h := d.recorded.Tests[test]
+		switch {
+		case h.GapUnknown:
+			unknown[test] = true
+			return fmt.Sprintf("(recorded at %s): nobody knows whether it can reach changed code that its run did not run", h.From)
+		case len(h.Gap) > 0:
+			gaps[test] = true
+			return fmt.Sprintf("(recorded at %s) can reach %s, which changed and which its run did not run", h.From, strings.Join(h.Gap, ", "))
+		}
+		return fmt.Sprintf("(recorded at %s)", h.From)
+	}
 	for _, v := range d.out {
 		var from []string
 		for _, test := range v.tests {
@@ -193,14 +256,21 @@ func (d *decision) report() string {
 		slices.Sort(from)
 		say("left out  %s: %d tests, recorded at %s", v.label, len(v.tests), strings.Join(slices.Compact(from), ", "))
 		for _, test := range v.tests {
-			h := d.recorded.Tests[test]
-			switch {
-			case h.GapUnknown:
-				unknown[test] = true
-				say("          %s (recorded at %s): nobody knows whether it can reach changed code that its run did not run", test, h.From)
-			case len(h.Gap) > 0:
-				gaps[test] = true
-				say("          %s (recorded at %s) can reach %s, which changed and which its run did not run", test, h.From, strings.Join(h.Gap, ", "))
+			if h := d.recorded.Tests[test]; h.GapUnknown || len(h.Gap) > 0 {
+				say("          %s %s", test, gap(test))
+			}
+		}
+	}
+	for _, v := range d.part {
+		say("runs part %s: leaves out %d of %d tests", v.label, len(v.held), len(v.tests))
+		for _, test := range v.tests {
+			switch _, holds := d.recorded.Tests[test]; {
+			case slices.Contains(v.held, test):
+				say("          left out  %s %s", test, gap(test))
+			case holds:
+				say("          runs      %s: the program has more than one test of this name", test)
+			default:
+				say("          runs      %s: no record holds", test)
 			}
 		}
 	}
@@ -221,6 +291,12 @@ type files struct {
 }
 
 func run(f files) error {
+	// Until all was read and decided, no target runs in part.
+	if f.parts != "" {
+		if err := replace(f.parts, ""); err != nil {
+			return err
+		}
+	}
 	text, err := os.ReadFile(f.list)
 	if err != nil {
 		return err
@@ -253,11 +329,16 @@ func run(f files) error {
 		status.Write(append(text, '\n'))
 	}
 	recorded.Tests = heldIn(status.String(), units)
-	d := decide(list, targets, recorded)
+	d := decideIn(list, targets, recorded, f.parts != "")
 	told := d.report()
 	fmt.Print(told)
 	if f.report != "" {
 		if err := os.WriteFile(f.report, []byte(told), 0o644); err != nil {
+			return err
+		}
+	}
+	if f.parts != "" {
+		if err := replace(f.parts, d.lists()); err != nil {
 			return err
 		}
 	}
@@ -322,6 +403,7 @@ func main() {
 	flag.Func("status", "what the engine's status printed. It can be given several times", func(name string) error { f.status = append(f.status, name); return nil })
 	flag.Func("says", "what the plug-in wrote with -says: the tests of each unit, and what changed behind it. It can be given several times", func(name string) error { f.says = append(f.says, name); return nil })
 	flag.StringVar(&f.report, "report", "", "a file for the report, which also goes to the output")
+	flag.StringVar(&f.parts, "parts", "", "a file for the tests that each target which runs in part leaves out; without it each target runs whole or not at all")
 	flag.Parse()
 	if f.list == "" || f.targets == "" || f.built == "" || len(f.status) == 0 || flag.NArg() > 0 {
 		flag.Usage()
