@@ -1,0 +1,11 @@
+kind: Fixed
+body: |-
+  While an agent goes back to the old mail path, or moves to the new one again after that, its task
+  subagents follow the rules of the old path from the start: one that the agent had registered can
+  send and gets its messages, and no other can send. Before, the listener could let a new subagent
+  send, and could answer a message to a registered one with `no live session`. That lasted up to
+  20 seconds after a way back began, and longer where an agent moved again while the end of its
+  earlier list on the new path was still missing.
+time: 2027-01-02T11:30:00Z
+custom:
+  Issue: INFRA-8537-way-back-subagents

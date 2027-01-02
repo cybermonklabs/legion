@@ -46,6 +46,7 @@ type nativeRecipient struct {
 	asked  bool
 	unread bool
 	logged bool
+	listed bool
 	last   *loggedEntry
 	entry  session.SessionEntry
 	known  session.KnownSession
@@ -115,6 +116,7 @@ func (n *nativeRecipients) look(ctx context.Context, sessionID string, entry ses
 		return found
 	}
 	found.path, found.last = onNewPath, last
+	found.listed = listStands(last, side)
 	if last != nil {
 		if found.entry, err = last.registration(sessionID, n.clock.Now()); err != nil {
 			return n.pathUnread(sessionID, err)
@@ -149,6 +151,34 @@ func (n *nativeRecipients) asUnknown(ctx context.Context, sessionID string, away
 		return n.pathUnread(sessionID, &sideNotKnownError{lack: sessionpath.LacksRead})
 	}
 	return nativeRecipient{path: away.path, logged: true}
+}
+
+func listStands(last *loggedEntry, side sessionpath.Answer) bool {
+	cameBack := side.Moved && side.Side == sessionpath.Old
+	return last != nil && last.Kind() != listentry.MoveEnd && !side.GoesBack && !side.StillBack && !cameBack
+}
+
+func (d *listenerDeps) recipientOfSubagent(ctx context.Context, sessionID string, found nativeRecipient) nativeRecipient {
+	if d.delivery == nil {
+		return found
+	}
+	return d.delivery.recipients.ofSubagent(ctx, sessionID, found)
+}
+
+func (n *nativeRecipients) ofSubagent(ctx context.Context, sessionID string, found nativeRecipient) nativeRecipient {
+	if n == nil || found.path != onNewPath {
+		return found
+	}
+	if found.listed && !found.asked {
+		ctx, cancel := clock.WithShownTimeout(n.clock, ctx, sendRequestBound(sendSessionReadTimeout))
+		defer cancel()
+		side := n.delivery.askSide(ctx, sessionID, nil)
+		found.asked, found.unread, found.listed = true, side.Unanswered, listStands(found.last, side)
+	}
+	if found.listed {
+		return found
+	}
+	return nativeRecipient{asked: found.asked, unread: found.unread, logged: found.logged}
 }
 
 func (r nativeRecipient) woken(sessionID string, read legionEntryRead) (string, legionEntryRead) {
