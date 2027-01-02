@@ -59,6 +59,8 @@ CHANGELOG_PACKAGES = CHANGELOG_LIST.read_text().split() if CHANGELOG_LIST.is_fil
 CHANGELOG_ENTRY = re.compile(r'(.+)/\.changes/unreleased/[^/]+\.yaml')
 CHANGELOG_TEST = '//:changelog_fragments_test'
 GAZELLE_TEST = '//:gazelle_test'
+TYPECHECK_READERS_FILE = '.github/typecheck-readers.json'
+BAZEL_LABEL = re.compile(r'//[a-zA-Z0-9_./+-]*:[^\s:*]+')
 
 GUIDES = {
     'AGENTS.md', 'CONTRIBUTING.md', 'docs/testing.md', 'scripts/e2e/README.md',
@@ -107,7 +109,7 @@ DISPATCH_WEB = 'packages/dispatch'
 DISPATCH_TEST_INPUTS = {
     'bazel/sh': {'browser_cover_pod_test'},
     'packages/contracts': {
-        'e2e_cross_build_roster', 'expert_path_access_test', 'fake_broker_pane_sessions_test', 'harness_restart_test',
+        'e2e_cross_build_roster', 'expert_path_access_test', 'harness_restart_test',
         'heavy_bodies_digests_test', 'hookless_reset_test', 'local_instance_support_test', 'preview_copy_test',
         'preview_first_word_timing_test', 'preview_links_seed_test', 'referenced_by_reading_test',
         'stub_recordings_test',
@@ -119,7 +121,7 @@ DISPATCH_TEST_INPUTS = {
     'packages/design': {'route_budget_test'},
     'packages/envoy/scripts': {'pg_url_test', 'release_smoke_test'},
     'packages/test-fixtures': {
-        'fake_broker_pane_sessions_test', 'fake_github_pull_ids_test', 'harness_restart_test',
+        'fake_github_pull_ids_test', 'harness_restart_test',
         'hookless_reset_test', 'listening_addr_test', 'preview_links_seed_test', 'release_smoke_test',
         'run_server_test', 'stub_recordings_test',
     },
@@ -174,6 +176,12 @@ ROUTE_CENSUSES = {
     '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_16_test',
     '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_17_test',
     '//packages/envoy/internal/dispatch/api/tests/routes:caller_writes_18_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:first_commits_1_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:first_commits_2_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:first_commits_3_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:first_commits_4_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:first_commits_5_test',
+    '//packages/envoy/internal/dispatch/api/tests/routes:first_commits_6_test',
     '//packages/envoy/internal/dispatch/api/tests/routes:other_project_walk_1_test',
     '//packages/envoy/internal/dispatch/api/tests/routes:other_project_walk_2_test',
     '//packages/envoy/internal/dispatch/api/tests/routes:other_project_walk_3_test',
@@ -222,6 +230,8 @@ FENCE_INPUTS = {FENCE, 'tests/models', *(DISPATCH + '/' + name for name in (
 ))}
 AGENT_SESSION = 'packages/daemon/internal/core/agentsession'
 AGENT_SESSION_LEAN = AGENT_SESSION + '/lean'
+# Any package of the daemon can take an advisory lock of a new class.
+LOCK_CLASSES = 'packages/daemon/internal/platform/pg/lockorder'
 # legion-store-check refuses a migration that it would apply to a store with data when its reviewed.json does not list
 # it with the sha256 of its SQL, as store.Migrations gives it, without the lines that begin with --. The migrations
 # package holds that SQL, and the store package changes the SQL of one and opens the store that the check reads, so a
@@ -240,11 +250,6 @@ ENVOY_CHECKS = {ENVOY + '/checks/graph-kinds', SUBJECT_ORDER}
 RELEASE_LISTS = {'.github/agent-secrets-client-targets.json', '.github/go-release-targets.json'}
 PLUGINS = ('packages/pi-envoy', 'packages/pi-legion')
 BUNDLED_BY_PLUGINS = ('packages/contracts', 'packages/envoy-client', 'packages/pi-shared')
-# Trees whose type checks compile envoy-client's files with their own compiler options, which envoy-client's check does
-# not see (none of them has the DOM library), and the one file outside envoy-client that its check compiles.
-ENVOY_CLIENT_READERS = ('packages/claude-envoy', 'packages/pi-envoy', 'packages/pi-legion', 'packages/pi-shared')
-ENVOY_CLIENT_SCRIPTS = 'scripts/e2e/lib'
-TYPECHECK = {'typecheck'}
 SCHEMAS_AT_IMPORT = {'bun_test_schemas_at_import'}
 API_DOCUMENT = re.compile(r'packages/contracts/(schemas/dispatch-openapi(-v2|-internal|-test-hooks)?/.+|'
                           r'scripts/(gen-api|openapi-files)\.ts)')
@@ -270,7 +275,7 @@ MODULE_READERS = {
 }
 # scripts/e2e has no BUILD file of its own, and the type check one package below compiles its files.
 E2E_PROGRAM = re.compile(r'scripts/e2e/[^/]+\.ts')
-E2E_PROGRAM_READERS = {'scripts/e2e/lib': TYPECHECK}
+E2E_PROGRAM_READERS = {'scripts/e2e/lib': {'typecheck'}}
 # The same package holds the scan that reads all shell scripts of scripts/e2e together.
 E2E_SCRIPT = re.compile(r'scripts/e2e/.+\.sh')
 E2E_SCRIPT_READERS = {'scripts/e2e/lib': {'bun_test_start_settings_checkout'}}
@@ -287,10 +292,12 @@ MUTANTS = tuple(f':(glob){tree}/**/testdata/mutants/*.patch' for tree in (ENVOY,
 MUTANT_READERS = {ENVOY + '/scripts': {'airlock_mutants_apply*_test'}}
 RELATED_TESTS = {
     'scripts': {'broker_role_inputs_test', 'bun_test_semantic_line_breaks_guides', 'check_biome_design',
-                'check_biome_design_test', 'dispatch_broker_role_test', 'proof_selection_test'},
+                'check_biome_design_test', 'dispatch_broker_role_test', 'proof_selection_test',
+                'typecheck_readers_test'},
     FENCE: {'formal_model_dispatch_fence'},
     SERVED_ROUTES: {'no_database_test'},
     AGENT_SESSION_LEAN: {'step_agentsession_fixed_seed_test', 'step_agentsession_test'},
+    LOCK_CLASSES: {'lockorder_test'},
     'packages/daemon': {'worker_omp_pin_test'},
     'packages/daemon/cmd/legiond': {'legiond_test'},
     'packages/envoy/infra/core': {'core_test'},
@@ -301,16 +308,13 @@ RELATED_TESTS = {
     **MODULE_READERS,
     **API_DOCUMENT_READERS,
     'scripts/e2e/lib': E2E_PROGRAM_READERS['scripts/e2e/lib'] | E2E_SCRIPT_READERS['scripts/e2e/lib'],
-    **{plugin: SCHEMAS_AT_IMPORT | TYPECHECK | API_DOCUMENT_READERS.get(plugin, set()) for plugin in PLUGINS},
+    **{plugin: SCHEMAS_AT_IMPORT | API_DOCUMENT_READERS.get(plugin, set()) for plugin in PLUGINS},
     ENVOY + '/cmd/dispatch': set().union(*(readers[ENVOY + '/cmd/dispatch'] for readers in (
         API_DOCUMENT_READERS, MIGRATION_READERS, REMOVED_ROUTE_READERS))),
     BROKER_REFERENCE_PACKAGE: {'broker_reference_test', 'broker_refusals_test'},
     CLIENT: {'api_document_test'},
     STORE_CHECK: {'legion-store-check_test'},
     DISPATCH_WEB: set().union(*DISPATCH_TEST_INPUTS.values()),
-    'packages/claude-envoy': TYPECHECK,
-    'packages/envoy-client': TYPECHECK,
-    'packages/pi-shared': TYPECHECK,
 }
 
 
@@ -549,6 +553,15 @@ def is_proof_selection_input(path):
         parent != 'scripts/e2e/lib' and (name == 'BUILD.bazel' or name.endswith('.sh'))))
 
 
+def is_typecheck_readers_input(path):
+    """Whether `path` can change which type checks compile a tree's files, as //scripts:typecheck_readers_test lists
+    them: a TypeScript or JavaScript file, a JSON or JSONC file such as a tsconfig, a package manifest or the list, the
+    lockfile, a BUILD file, or a Starlark file."""
+    name = path.rpartition('/')[2]
+    return (name.endswith(('.ts', '.tsx', '.mts', '.cts', '.js', '.jsx', '.mjs', '.cjs', '.json', '.jsonc', '.bzl'))
+            or name in ('BUILD', 'BUILD.bazel') or path == 'bun.lock')
+
+
 def checked_comparison(base, head):
     if not all(re.fullmatch('[0-9a-f]{40}', revision) for revision in (base, head)):
         sys.exit('Expected two full commit hashes')
@@ -602,6 +615,8 @@ def changed_inputs(base, head, *, exclude_docs=False):
             script_tests.add('dispatch_broker_role_test')
         if is_proof_selection_input(path):
             script_tests.add('proof_selection_test')
+        if old_paths.get(TYPECHECK_READERS_FILE) in ('100644', '100755') and is_typecheck_readers_input(path):
+            script_tests.add('typecheck_readers_test')
         if path.startswith(DESIGN_ROOTS) or path in DESIGN_CONFIGS:
             script_tests.add('check_biome_design')
             if PurePosixPath(path).name in DESIGN_CONFIGS:
@@ -674,7 +689,7 @@ def workspace_manifest(paths):
 def reads_dispatch_graph(changed, old_tree, dispatch_inputs):
     """Whether a required selection reads the comparison base's graph of the small tests of packages/dispatch: the
     change has an input of the graph and does not already select each package whose tests the graph serves."""
-    graphed = {DISPATCH_WEB, *(label_package(label) for label in GRAPH_TESTS)}
+    graphed = {DISPATCH_WEB, *(table_name(label_package(label)) for label in GRAPH_TESTS)}
     return (DISPATCH_WEB in old_tree and bool(dispatch_inputs) and
             not graphed <= {table_name(package) for package in changed})
 
@@ -781,17 +796,14 @@ def related_targets(changed, definitions, script_tests, census):
         targets['scripts'] = script_tests
     if any(name == source or name.startswith(source + '/') for name in changed for source in BUNDLED_BY_PLUGINS):
         targets.update(dict.fromkeys(PLUGINS, SCHEMAS_AT_IMPORT))
-    if any(within(name, 'packages/envoy-client') for name in changed):
-        for package in ENVOY_CLIENT_READERS:
-            targets[package] = targets.get(package, set()) | TYPECHECK
-    if ENVOY_CLIENT_SCRIPTS in changed:
-        targets['packages/envoy-client'] = targets.get('packages/envoy-client', set()) | TYPECHECK
     if changed & FENCE_INPUTS:
         targets[FENCE] = RELATED_TESTS[FENCE]
     if any(within(name, tree) for name in changed for tree in MOUNTS_ROUTES):
         targets[SERVED_ROUTES] = RELATED_TESTS[SERVED_ROUTES]
     if any(within(name, AGENT_SESSION) for name in changed):
         targets[AGENT_SESSION_LEAN] = RELATED_TESTS[AGENT_SESSION_LEAN]
+    if 'tests/models' in changed or any(within(name, 'packages/daemon') for name in changed):
+        targets[LOCK_CLASSES] = RELATED_TESTS[LOCK_CLASSES]
     if changed & {'', 'bazel/tools'}:
         targets['packages/daemon'] = RELATED_TESTS['packages/daemon']
     if GRANT in changed:
@@ -809,6 +821,47 @@ def related_targets(changed, definitions, script_tests, census):
     if changed & STORE_INPUTS:
         targets[STORE_CHECK] = RELATED_TESTS[STORE_CHECK]
     return labels_in(targets, definitions)
+
+
+def typecheck_list(revision, which):
+    """For each package, the type checks of other packages that compile its files, as the list of revision holds them,
+    or None where revision has no list."""
+    entry = git('ls-tree', '--full-tree', '-z', revision, '--', TYPECHECK_READERS_FILE)
+    if not entry:
+        return None
+    if entry.split()[0] not in ('100644', '100755'):
+        sys.exit(f'Expected a regular file at {TYPECHECK_READERS_FILE} of {which}')
+    try:
+        listed = json.loads(git('show', f'{revision}:{TYPECHECK_READERS_FILE}'))
+    except json.JSONDecodeError as error:
+        sys.exit(f'{TYPECHECK_READERS_FILE} of {which} is not JSON: {error}')
+    if not isinstance(listed, dict) or not all(isinstance(labels, list) for labels in listed.values()):
+        sys.exit(f'{TYPECHECK_READERS_FILE} of {which} is not an object of lists')
+    for package, labels in listed.items():
+        if bad := [label for label in labels if not isinstance(label, str) or not BAZEL_LABEL.fullmatch(label)
+                   or '...' in label.partition(':')[0]]:
+            sys.exit(f'{TYPECHECK_READERS_FILE} of {which} names no Bazel label for {package!r}: {bad!r}')
+    return {package: set(labels) for package, labels in listed.items()}
+
+
+def typecheck_lists(base, head):
+    """The base's list of the type checks that compile each package's files, that list with each label that the list of
+    the tested commit adds, and the list of the tested commit, which is the base's where the tested commit has none."""
+    listed = typecheck_list(base, 'the comparison base')
+    if listed is None:
+        return {}, {}, {}
+    tested = typecheck_list(head, 'the tested commit')
+    if tested is None:
+        return listed, listed, listed
+    return listed, {package: listed.get(package, set()) | tested.get(package, set())
+                    for package in listed.keys() | tested.keys()}, tested
+
+
+def typecheck_readers(lists, changed, definitions):
+    """The type checks that compile the files of a changed package, in packages that definitions holds. Each mode's
+    query keeps those of its sizes."""
+    return {label for package, labels in lists.items() if package in changed
+            for label in labels if label[2:].partition(':')[0] in definitions}
 
 
 def labels_in(targets, definitions):
@@ -978,6 +1031,12 @@ def public_test(label):
     return re.sub(r'_shard_[1-9][0-9]*$', '', label)
 
 
+def named_by(names, label):
+    """Whether names, labels and label patterns, take label or the test that label is a shard of."""
+    return (label in names or public_test(label) in names
+            or any(fnmatch.fnmatchcase(label, name) for name in names if '*' in name))
+
+
 # The selector asks for these tests, or looks for them in the graph, by this label alone.
 EXACT_TESTS = {GAZELLE_TEST, CHANGELOG_TEST, *label_places(NOTE_CHECK), GO_MOD_TIDY, *WORKSPACE_GUARDS,
                *(name for label in GRAPH_TESTS for name in label_places(label)), *ALWAYS_REQUIRED,
@@ -999,6 +1058,11 @@ def head_name(label, base_tests, head_tests):
     return other if moved and label not in EXACT_TESTS else label
 
 
+def rule_tags(rule):
+    return {tag for attr in rule.get('attribute', []) if attr['name'] == 'tags'
+            for tag in attr.get('stringListValue', [])}
+
+
 def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
     changed = packages
     packages = packages | {label[2:].partition(':')[0] for label in related}
@@ -1007,7 +1071,7 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
     if not patterns:
         return set()
     pool = f'set({" ".join(patterns)})'
-    if mode in ('rules', 'test rules'):
+    if mode in ('rules', 'test rules', 'nonmanual tests'):
         rules = 'kind(".* rule$", $pool)'
     else:
         sizes = {'required': '^small$', 'required medium': '^medium$', 'larger': '^(medium|large|enormous)$',
@@ -1015,7 +1079,6 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
         rules = f'attr(size, "{sizes}", kind(".*_test rule$", $pool))'
     query = f'let pool = {pool} in {rules} ' + r'union filter(":BUILD(\.bazel)?$", $pool)'
     query_flags = ['--lockfile_mode=error'] if mode == 'medium' else []
-    named = [name for name in related if '*' in name]
     loaded, labels, skipped = set(), set(), {}
     for row, entry in query_rows(query, cwd=cwd, attrs='tags', flags=query_flags):
         rule = entry.get('rule')
@@ -1029,17 +1092,14 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
             loaded.add(package)
         elif entry['type'] == 'RULE' and mode == 'rules':
             labels.add(label)
-        elif entry['type'] == 'RULE' and mode == 'test rules':
-            if rule['ruleClass'].endswith('_test'):
+        elif entry['type'] == 'RULE' and mode in ('test rules', 'nonmanual tests'):
+            if rule['ruleClass'].endswith('_test') and (mode == 'test rules' or 'manual' not in rule_tags(rule)):
                 labels.add(label)
         elif entry['type'] == 'RULE' and rule['ruleClass'].endswith('_test'):
             if label in BIOME_TREE_LABELS and not extra:
                 continue
-            tags = {tag for attr in rule.get('attribute', []) if attr['name'] == 'tags'
-                    for tag in attr.get('stringListValue', [])}
-            wanted = (package in changed or label in related or public_test(label) in related or extra
-                      or any(fnmatch.fnmatchcase(label, name) for name in named))
-            if wanted and 'manual' not in tags:
+            tags = rule_tags(rule)
+            if (package in changed or named_by(related, label) or extra) and 'manual' not in tags:
                 blocked = tags & {'requires-userns', 'requires-docker'} if mode == 'medium' else set()
                 if blocked:
                     skipped[label] = ', '.join(sorted(blocked))
@@ -1061,10 +1121,10 @@ def comparison_workspace(base):
     return workspace
 
 
-def base_tests(base, packages, related, extra_tests, protected):
+def base_tests(base, packages, related, extra_tests, protected, listed):
     labels = query_labels(packages, 'required', cwd=comparison_workspace(base), related=related,
                           extra_tests=extra_tests)
-    return labels.difference(set(KNOWN_FAILURES) - NAMED_LABELS) | (labels & protected)
+    return labels.difference(set(KNOWN_FAILURES) - NAMED_LABELS - listed) | (labels & protected)
 
 
 def refuse_missing_extra_tests(missing):
@@ -1584,28 +1644,46 @@ def check_dispatch_graph(base):
         sys.exit(broken)
 
 
-def check_demotions(missing, base_tests, packages, protected):
+def check_demotions(missing, base_tests, packages, protected, listed):
     """Refuse the change where a required test of the base, a key of missing, is still a rule of the head by the name
-    that missing gives it, or where the selector names it."""
+    that missing gives it, or where the selector or listed, the labels of the tested commit's list of type checks,
+    names it."""
     refuse_missing_extra_tests(missing.keys() & protected)
     present = query_labels({label_package(name) for name in missing.values()} & packages, 'rules')
     named = {head_name(label, base_tests, base_tests) for label in NAMED_LABELS}
+    listed = {head_name(label, base_tests, base_tests) for label in listed}
     refused = False
     for label, name in sorted(missing.items()):
-        if name not in present and label not in named:
+        if name not in present and label not in named | listed:
             message = 'Removed or renamed required test'
         elif label in DEMOTION_EXCEPTIONS:
             message = 'Approved change to required test'
         else:
             refused = True
             message = ('Required test is no longer small and nonmanual' if name in present else
-                       'Removed or renamed a required test that the selector names')
+                       'Removed or renamed a required test that the selector names' if label in named else
+                       f'Removed or renamed a required test that {TYPECHECK_READERS_FILE} names')
         print(f'{message}: {label}' + (f', now {name}' if name != label else ''), file=sys.stderr)
     if refused:
         sys.exit('For an intentional change, first get an exception for the exact label in DEMOTION_EXCEPTIONS '
                  'approved and merged separately on main, or for a label that RELATED_TESTS names, merge a selector '
-                 'that no longer names it. Or keep a small nonmanual test at that label '
+                 f'that no longer names it; for a label of {TYPECHECK_READERS_FILE}, remove its bun_script_test and '
+                 'run bun scripts/typecheck-readers.ts --write. Or keep a small nonmanual test at that label '
                  'and add larger coverage at another label.')
+
+
+def check_listed(listed, packages):
+    """Refuse the change where the tested commit's list of type checks names a label that is no nonmanual test rule of
+    the merge, of any size."""
+    listed = listed - DEMOTION_EXCEPTIONS
+    runnable = query_labels({label[2:].partition(':')[0] for label in listed} & packages, 'nonmanual tests')
+    gone = sorted(listed - runnable)
+    for label in gone:
+        print(f'{TYPECHECK_READERS_FILE} names a type check that is no nonmanual test rule: {label}', file=sys.stderr)
+    if gone:
+        sys.exit('A manual or removed type check runs in no selection. For an intentional change, first get an '
+                 'exception for the exact label in DEMOTION_EXCEPTIONS approved and merged separately on main, or '
+                 'remove its bun_script_test and run bun scripts/typecheck-readers.ts --write.')
 
 
 def check_kept(omitted, packages):
@@ -1744,8 +1822,11 @@ def select(base, head, mode='required'):
     (before, packages, modules, native, paths, old_tree, new_tree, entries, build_changed,
      notes_changed, changed_paths, path_patterns, dispatch_inputs, script_tests) = changed_inputs(
          base, head, exclude_docs=mode == 'medium')
-    related, previous, guarded, whole, reached, watched, added = set(), set(), set(), set(), set(), set(), set()
+    related, previous, guarded, kept, whole, reached = set(), set(), set(), set(), set(), set()
+    watched, added = set(), set()
     changed = {table_name(package) for package in before | packages}
+    listed, lists, tested = typecheck_lists(base, head)
+    readers = typecheck_readers(lists, before | packages, new_tree)
     order = ENVOY_CHECKS if mode == 'required' and changes_envoy_module(changed) else set()
     extra_tests = set()
     if mode == 'larger':
@@ -1792,22 +1873,25 @@ def select(base, head, mode='required'):
         # Without a test of GRAPH_TESTS, each selection takes every test of the graph. So a change that could remove or
         # rename one of the base's, tag it manual or make it large, and each label that the change adds to
         # ROUTE_CENSUSES, must keep it or make it a test that the required job runs (check_graph_tests).
-        watched = graphed if macros else {label for label in graphed if label_package(label) in changed}
+        watched = graphed if macros else {label for label in graphed if table_name(label_package(label)) in changed}
         added = added_graph_tests(base, head)
         watched |= added
         if macros:
-            compared |= labels_in(RELATED_TESTS, old_tree)
-            guarded = {label for label in labels_in(RELATED_TESTS, new_tree) - related - reached
-                       if label[2:].partition(':')[0] not in packages | whole}
+            compared |= labels_in(RELATED_TESTS, old_tree) | typecheck_readers(lists, lists.keys(), old_tree)
+            kept = labels_in(RELATED_TESTS, new_tree) | typecheck_readers(lists, lists.keys(), new_tree)
         previous = base_tests(base, before | whole | (order & old_tree.keys()), compared,
-                              {label_at(label, old_tree) for label, selected in triggered.items() if selected}, protected)
+                              {label_at(label, old_tree) for label, selected in triggered.items() if selected},
+                              protected, set().union(*listed.values()))
     workspace_tests = ()
     if mode != 'medium' and go_imports_changed(base, head):
         workspace_tests = (GO_MOD_TIDY if root_module(paths) else GO_WORK_SUM,)
     if mode != 'medium' and workspace_changed(base, head):
         workspace_tests = (GO_MOD_TIDY,) if root_module(paths) else WORKSPACE_GUARDS
-    labels = query_labels(packages | whole | (order & new_tree.keys()), mode,
-                          related=related | guarded | reached, extra_tests=extra_tests.union(workspace_tests))
+    pool = packages | whole | (order & new_tree.keys())
+    chosen = related | reached | readers
+    others = chosen | extra_tests.union(workspace_tests)
+    guarded = {label for label in kept if not named_by(others, label) and label[2:].partition(':')[0] not in pool}
+    labels = query_labels(pool, mode, related=chosen | guarded, extra_tests=extra_tests.union(workspace_tests))
     # The small query above leaves out a medium test of GRAPH_TESTS, which the required job also runs (ci.yaml's
     # test_sizes): take each that the graph reached, and its shards, as that query takes a related test.
     if mode == 'required' and (larger := {label for label in reached if label_places(label) & GRAPH_TESTS} - labels):
@@ -1827,11 +1911,13 @@ def select(base, head, mode='required'):
                  for label, name in moved.items()}
         missing = {label for label in missing if names[label] not in labels}
         check_demotions({label: names[label] for label in missing & previous}, tests_before, new_tree.keys(),
-                        protected)
+                        protected, set().union(*tested.values()))
+        if tested and (build_changed or tested != listed or macros_changed(base, head)):
+            check_listed(set().union(*tested.values()), new_tree.keys())
         unlisted = (missing & related) - DEMOTION_EXCEPTIONS
         if unlisted:
             sys.exit(f'Bazel lists no small nonmanual test at {", ".join(sorted(unlisted))}')
-        shards = {label for label in labels if public_test(label) in guarded} - related - reached
+        shards = {label for label in labels if public_test(label) in guarded and not named_by(others, label)}
         labels.difference_update(guarded, shards)
         if removed:
             labels.update(route_tests(head, new_tree))

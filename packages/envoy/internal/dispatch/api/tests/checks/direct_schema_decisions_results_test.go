@@ -51,7 +51,7 @@ func TestANodeStateJudgmentCannotCommitAfterItsBlockBecomesWaiting(t *testing.T)
 //
 //nolint:paralleltest // it installs a process-wide block schema.
 func TestADecisionKeepTwoInstallsOvertakeStoresOneKeep(t *testing.T) {
-	type kept struct{ status, keeps, ties, events int }
+	type kept struct{ status, keeps, events int }
 	keep := func(installs ...pmdoc.BlockSchema) (kept, int32) {
 		t.Helper()
 		handler, database, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Settle: time.Hour})
@@ -70,9 +70,8 @@ func TestADecisionKeepTwoInstallsOvertakeStoresOneKeep(t *testing.T) {
 		response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/artifacts/"+document+"/blocks/"+block+"/keep", map[string]any{"text_sha256": decision.TextSHA256}, "alice")
 		stored := kept{status: response.Code}
 		if err := database.Pool.QueryRow(context.Background(), `select
-			(select count(*) from decision_keeps where artifact_id = $1),
-			(select count(*) from graph_tuples where kind = 'kept_by'),
-			(select count(*) from events where type = 'decision.kept')`, document).Scan(&stored.keeps, &stored.ties, &stored.events); err != nil {
+			(select count(*) from agreements where artifact_id = $1),
+			(select count(*) from events where type = 'decision.kept')`, document).Scan(&stored.keeps, &stored.events); err != nil {
 			t.Fatal(err)
 		}
 		return stored, checks.Load()
