@@ -253,6 +253,10 @@ _READBACK_ROLE_WAKE_BUILDS = {
     "READBACK_TREE_CLIENT": "//packages/envoy-client:readback_publish_tree",
 }
 
+_JOINED_READBACK = {
+    "daemon_readback_joined_story_test": "TestTheStoredEventDecidesEachNoticeAcrossOneIssuesStory",
+}
+
 _READBACK_BACKLOG = {
     "daemon_readback_backlog_notice_test": "TestReadbackABacklogNoticeEndsTheOriginalAgentAndItsWriterWithinTheCommitBound",
     "daemon_readback_backlog_withheld_gap_test": "TestReadbackAWithheldBacklogMoveSeveralRevisionsPastTheRecordRecoversTheCurrentFacts",
@@ -294,6 +298,7 @@ PART_TESTS = (
     + sorted(_READBACK_ROLE_WAKE.values())
     + sorted(_READBACK_ROLE_WAKE_UNLISTED.values())
     + sorted(_READBACK_BACKLOG.values())
+    + sorted(_JOINED_READBACK.values())
 )
 
 def composed_workflow_test_parts(daemon_test_env, daemon_test_data):
@@ -830,6 +835,35 @@ def daemon_test_parts(daemon_test_env):
         )
 
     for name, test in _READBACK_INTAKE.items():
+        go_test_part(
+            name = name,
+            size = "small",
+            timeout = "short",
+            of = "daemon_test",
+            check = _READBACK_CASES_CHECK,
+            args = [
+                "-test.run",
+                anchored([test]),
+                "-test.v",
+            ],
+            deadline = 60,
+            images = [],
+            services = [
+                "nats_jetstream_pool",
+                "postgres",
+            ],
+            shared = True,
+            tags = [
+                "cpu:4",
+                "x86_64",
+            ],
+            tools = [
+                "jj",
+                "tmux",
+            ],
+        )
+
+    for name, test in _JOINED_READBACK.items():
         go_test_part(
             name = name,
             size = "small",
