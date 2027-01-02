@@ -492,7 +492,7 @@ export function KeptEditsPanel({
   const documentAnswer = answer ?? read.data;
   const recorded = rows === undefined ? undefined : recordedDocument(rows);
   const dispatchName = useQuery({
-    enabled: recorded === undefined && documentAnswer?.kind === "live",
+    enabled: shows && recorded === undefined && documentAnswer?.kind === "live",
     queryFn: () => nameFromDispatch(artifactId),
     queryKey: ["kept-edits", "name", artifactId],
   });
