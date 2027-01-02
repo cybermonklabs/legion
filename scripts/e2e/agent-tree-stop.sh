@@ -215,18 +215,26 @@ within() {
   echo "$(date -u +%FT%TZ) $what"
 }
 
+# writers_found says yes when each issue has an implementer on the program and its two writers, and tells what is new.
+running_then=''
 writers_found() {
-  local name
+  local name roles running='' all=yes
   for name in "${names[@]}"; do
-    staging "$name" agents >"$evidence/$name.agents" 2>>"$evidence/errors" &&
-      jq -e --arg program "$program" 'any(.[]; .role == "implementer" and .program == $program)' "$evidence/$name.agents" >/dev/null ||
-      return 1
-    pod[$name]=$(staging "$name" pod 2>>"$evidence/errors" | jq -r '.name // empty') && [ -n "${pod[$name]}" ] || return 1
-    processes "$name" >"$evidence/$name.processes-start"
-    turn[$name]=$(writer_of agent-stop-turn <"$evidence/$name.processes-start")
-    job[$name]=$(writer_of agent-stop-job <"$evidence/$name.processes-start")
-    [ -n "${turn[$name]}" ] && [ -n "${job[$name]}" ] || return 1
+    roles=$(staging "$name" agents 2>>"$evidence/errors" | tee "$evidence/$name.agents" |
+      jq -r --arg program "$program" '[.[] | .role + (if .program == $program then "" else " on \(.program)" end)] | join(", ")') || return 1
+    pod[$name]=$(staging "$name" pod 2>>"$evidence/errors" | jq -r '.name // empty') || return 1
+    turn[$name]='' job[$name]=''
+    if [ -n "${pod[$name]}" ] &&
+      (there "$name" "$list_processes" "${issue[$name]}") >"$evidence/$name.processes-start" 2>>"$evidence/errors"; then
+      turn[$name]=$(writer_of agent-stop-turn <"$evidence/$name.processes-start")
+      job[$name]=$(writer_of agent-stop-job <"$evidence/$name.processes-start")
+    fi
+    running+="; $name: ${roles:-no agent}${turn[$name]:+, writes in its turn}${job[$name]:+, writes in the background}"
+    [[ $roles =~ (^|, )implementer(,|$) && -n ${turn[$name]} && -n ${job[$name]} ]] || all=''
   done
+  [ "$running" = "$running_then" ] || echo "$(date -u +%FT%TZ) ${running#; }"
+  running_then=$running
+  [ -n "$all" ]
 }
 
 follow() {
@@ -279,11 +287,11 @@ for name in "${names[@]}"; do
 done
 sleep 3
 declare -A before=()
-for name in "${names[@]}"; do before[$name.turn]=$(lines "$name.turn") before[$name.job]=$(lines "$name.job"); done
+for name in "${names[@]}"; do before["$name.turn"]=$(lines "$name.turn") before["$name.job"]=$(lines "$name.job"); done
 sleep 3
 for name in "${names[@]}"; do
   for writer in turn job; do
-    [ "$(lines "$name.$writer")" -gt "${before[$name.$writer]}" ] ||
+    [ "$(lines "$name.$writer")" -gt "${before["$name.$writer"]}" ] ||
       unknown "the $writer file of ${issue[$name]} gets no lines, so its end would show nothing"
   done
   processes "$name" >"$evidence/$name.processes-before"
