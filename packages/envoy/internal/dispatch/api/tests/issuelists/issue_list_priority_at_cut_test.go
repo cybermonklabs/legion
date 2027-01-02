@@ -41,7 +41,7 @@ func TestAPriorityAtACutListsTheIssuesThatItListedThen(t *testing.T) {
 	}
 	change := func(key string, fields map[string]any) {
 		t.Helper()
-		apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+key, fields, "alice")
+		apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/issues/"+key, fields, "alice")
 	}
 	root, other := issue("Advances the queue", "", queue), issue("Advances nothing", "")
 	issue("A child that stays as it is", root)
@@ -143,7 +143,7 @@ func TestAPriorityAtACutReadsTheIssuesOfThePriorityAlone(t *testing.T) {
 	cut := apitest.DatabaseCut(t, database)
 	apitest.AwaitDatabasePast(t, database, cut.Time())
 	for _, changed := range listed[1:4] {
-		apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v1/issues/"+changed, map[string]any{"title": "Renamed after the cut"}, "alice")
+		apitest.AsOfWrite(t, handler, http.MethodPatch, "/api/v2/issues/"+changed, map[string]any{"title": "Renamed after the cut"}, "alice")
 	}
 	apitest.VacuumUntilAllVisible(t, database, "issues")
 	apitest.VacuumUntilAllVisible(t, database, "events")
