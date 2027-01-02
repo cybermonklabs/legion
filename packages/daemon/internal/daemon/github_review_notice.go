@@ -473,7 +473,7 @@ func (r *outbox) moveReviewToHolder(ctx context.Context, row *record.OutboxRow, 
 func gitHubReviewText(review record.GitHubReviewNotice, head string) string {
 	text := fmt.Sprintf("GitHub review %d on %s#%d (%s), by %s, submitted at %s.\nReviewed commit %s. GitHub's head in the review event was %s.",
 		review.ReviewID, review.Repo, review.Number, review.State, review.Author, review.SubmittedAt.Format(time.RFC3339Nano),
-		review.ReviewedCommit, review.WebhookHead)
+		cmp.Or(head, review.ReviewedCommit), review.WebhookHead)
 	if head == "" {
 		text += " Dispatch could not verify the current head."
 	} else {
