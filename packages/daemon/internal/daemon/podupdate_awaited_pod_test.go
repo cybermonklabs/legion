@@ -83,6 +83,9 @@ func (r *podUpdateRig) diesRefused(role claim.Role) {
 	if ended == nil {
 		r.t.Fatalf("the %s records no process to die", role)
 	}
+	if err := r.rt.Stop(r.ctx, *ended); err != nil {
+		r.t.Fatalf("end the %s's previous execution scope: %v", role, err)
+	}
 	err := m.Handle(r.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{Locator: *ended, Kind: runtime.Gone, At: r.clock.Now()}})
 	if !errors.Is(err, runtime.ErrAwaitingPodRound) {
 		r.t.Fatalf("the %s's relaunch answered %v, want the runtime's wait for its pod's round", role, err)
