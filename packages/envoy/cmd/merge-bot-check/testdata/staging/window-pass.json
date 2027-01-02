@@ -500,6 +500,7 @@
       "tree": "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0",
       "started_at": "2026-12-19T22:00:00Z",
       "ended_at": "2026-12-19T22:40:00Z",
+      "tested_at": "2026-12-19T22:40:00Z",
       "verdict": "passed",
       "members": [
         {
@@ -525,6 +526,7 @@
       "tree": "c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1c1",
       "started_at": "2026-12-20T01:00:00Z",
       "ended_at": "2026-12-20T01:40:00Z",
+      "tested_at": "2026-12-20T01:40:00Z",
       "verdict": "passed",
       "members": [
         {

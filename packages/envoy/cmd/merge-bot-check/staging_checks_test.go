@@ -702,6 +702,61 @@ func TestStagingWindowComparesTheJournalVerdictWithTheListedChecks(t *testing.T)
 	}
 }
 
+// TestStagingWindowJudgesAPassAtItsTestedAt: a passed or lands verdict is judged at the journal's
+// tested_at, the time the bot stored the verdict, not at ended_at, which the end of the landing
+// sets in land mode. A pass with no tested_at has no time to be judged at. S1 passed at 01:40 on
+// run 9001, whose ci ran from 01:01:07 to 01:35; here its landing ended at 01:55. S2's run 9003
+// ran ci from 02:10:07 to 02:40, and ci failed.
+func TestStagingWindowJudgesAPassAtItsTestedAt(t *testing.T) {
+	t.Parallel()
+	ended := func(id, endedAt, testedAt, verdict string) func(record map[string]any) {
+		return func(record map[string]any) {
+			s := windowJournalOf(t, record, id)
+			s["ended_at"], s["verdict"] = endedAt, verdict
+			delete(s, "tested_at")
+			if testedAt != "" {
+				s["tested_at"] = testedAt
+			}
+		}
+	}
+	ciEnds := func(id int64, at string) func(checks map[int64]map[string]any) {
+		return func(checks map[int64]map[string]any) {
+			checks[id]["check_runs"].([]any)[0].(map[string]any)["completed_at"] = at
+		}
+	}
+	for _, tc := range []struct {
+		name   string
+		record func(record map[string]any)
+		checks func(checks map[int64]map[string]any)
+		code   int
+		want   string
+	}{
+		{"a pass whose landing ended later", ended(windowS1, "2026-12-20T01:55:00Z", "2026-12-20T01:40:00Z", "passed"), nil, 0, "verdicts: passed 1, splits 1"},
+		{"a pass while a listed check still ran", ended(windowS1, "2026-12-20T01:55:00Z", "2026-12-20T01:40:00Z", "passed"), ciEnds(9001, "2026-12-20T01:50:00Z"), 1,
+			"the journal records staging " + windowS1 + "'s verdict passed, but run 9001's commit has no pass by its listed checks: " +
+				"listed check ci had not ended by 2026-12-20T01:40:00Z at staging commit " + windowSHA + ": check run 79001 of App 15368 completed at 2026-12-20T01:50:00Z"},
+		{"a pass with no tested_at", ended(windowS1, "2026-12-20T01:55:00Z", "", "passed"), nil, 3,
+			"the verdict of staging " + windowS1 + " is unread at run 9001's commit: the journal records no time of the pass (tested_at)"},
+		{"a group that lands once its failed check ended", ended(windowS2, "2026-12-20T03:30:00Z", "2026-12-20T02:45:00Z", "lands"), nil, 0, "verdicts: lands 1, passed 1"},
+		{"a group that lands while its listed check still ran", ended(windowS2, "2026-12-20T03:30:00Z", "2026-12-20T02:45:00Z", "lands"), ciEnds(9003, "2026-12-20T03:00:00Z"), 1,
+			"the journal records staging " + windowS2 + "'s verdict lands, but no listed check failed at run 9003's commit " + windowRedSHA +
+				": listed check ci had not ended by 2026-12-20T02:45:00Z"},
+		{"a group that lands with no tested_at", ended(windowS2, "2026-12-20T03:30:00Z", "", "lands"), nil, 3,
+			"the verdict of staging " + windowS2 + " is unread at run 9003's commit: the journal records no time of the pass (tested_at)"},
+		{"a split judged at its end", ended(windowS2, "2026-12-20T02:50:00Z", "", "splits"), ciEnds(9003, "2026-12-20T02:55:00Z"), 1,
+			"the journal records staging " + windowS2 + "'s verdict splits, but no listed check failed at run 9003's commit " + windowRedSHA +
+				": listed check ci had not ended by 2026-12-20T02:50:00Z"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			path := writeWindowChecksRecordOf(t, tc.record, tc.checks)
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{"staging", "--actions-config", "testdata/staging/actions.json", "--from-file", path}, &stdout, &stderr)
+			checkWindowResult(t, fixtureCase{tc.name, tc.code, tc.want}, code, stdout.String()+stderr.String())
+		})
+	}
+}
+
 // windowRunMap is the run id's entry of a window record read as JSON: the run, its jobs and its
 // checks.
 func windowRunMap(t *testing.T, record map[string]any, id float64) map[string]any {
@@ -787,7 +842,13 @@ func TestStagingWindowFailedVerdictNeedsAFailedListedCheck(t *testing.T) {
 		return status
 	}
 	verdict := func(v string) func(record map[string]any) {
-		return func(record map[string]any) { windowJournalOf(t, record, windowS2)["verdict"] = v }
+		return func(record map[string]any) {
+			s := windowJournalOf(t, record, windowS2)
+			s["verdict"] = v
+			if v == "lands" {
+				s["tested_at"] = s["ended_at"]
+			}
+		}
 	}
 	for _, tc := range []struct {
 		name   string
