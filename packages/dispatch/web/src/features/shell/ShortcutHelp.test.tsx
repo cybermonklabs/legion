@@ -4,6 +4,7 @@ import userEvent from "@testing-library/user-event";
 import { type ReactNode, useState } from "react";
 import { MemoryRouter } from "react-router-dom";
 import { KeymapProvider } from "../../components/KeymapProvider";
+import { SCOPES } from "../../contributions/ids.generated";
 import { type KeyBindingDescription, useKeymap } from "../../hooks/keymap";
 import { overflowing } from "../issue-page/words-scroll-fixtures";
 import { SHORTCUT_LIST, ShortcutHelp } from "./ShortcutHelp";
@@ -32,6 +33,44 @@ test("? lists the Architecture section between Project and Board, with its bindi
     expect(
       within(screen.getByRole("region", { name: "Architecture" })).getByText("Next component")
     ).toBeTruthy();
+  } finally {
+    view.unmount();
+  }
+});
+
+test("? lists every scope under its heading, in one fixed order", () => {
+  const everyScope = SCOPES.map(({ id }) => ({
+    enabled: true,
+    id,
+    keys: ["j"],
+    label: `A key of ${id}`,
+    scope: id,
+  }));
+  const view = render(
+    <MemoryRouter>
+      <ShortcutHelp onClose={() => {}} snapshot={[...everyScope].reverse()} />
+    </MemoryRouter>
+  );
+  try {
+    const sections = screen
+      .getAllByRole("region")
+      .map((section) => section.getAttribute("aria-label"));
+    expect(sections).toEqual([
+      "Ask card",
+      "Global",
+      "Project",
+      "Architecture",
+      "Board",
+      "Issue",
+      "Threads",
+      "Document",
+      "Inbox",
+      "Agents",
+      "Agent workspace",
+      "Tree",
+      "Dialog",
+      "Writing",
+    ]);
   } finally {
     view.unmount();
   }
