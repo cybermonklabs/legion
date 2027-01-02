@@ -39,6 +39,10 @@ from release_workflows_test import (
 )
 
 
+def both_arches(artifact):
+    return (f"{artifact}-amd64", f"{artifact}-arm64")
+
+
 class ReceiverArchiveRun(WorkflowRun):
     require_receiver_archives = True
 
@@ -92,6 +96,18 @@ class ReleaseWorkflowMergeProofsImageTest(ReleaseWorkflowTestCase):
 
 
 class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
+    def test_manual_image_passes_an_empty_cli_version_and_reserves_nothing(self):
+        world = self.world("manual-cli")
+        world.cli = []
+        run = WorkflowRun("manual-cli", world, event="workflow_dispatch", source_commit=world.base_sha)
+        run.assert_published()
+        self.assertEqual(run.ledger("reserve", "attest", "cli-build", "cli-sums", "cli-carry"), [])
+        [worker] = run.ledger("worker-input")
+        [dist] = run.ledger("dist-input")
+        for build in (worker, dist):
+            self.assertIn("LEGION_CLI_VERSION=", build)
+        self.assertNotIn("legion-cli-v", run.planned.read_text())
+
     def test_automatic_receiver_index_requires_both_archives(self):
         arm64_artifact = "intake-receiver-image-oci-arm64"
         amd64_archive = "envoy-intake-receiver-amd64.oci.tar"
@@ -135,10 +151,11 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
         workflow, selected = world.source_sha, world.base_sha
         jobs = ("image_source", "daemon_rollback", "worker_image_test", "envoy_image_test", "merge_window_docker",
                 "intake_receiver_docker", "nats_hub_build", "postgres_fixture_test", "loadtest_image_build", "dist_build")
-        required = {"worker-oci", "envoy-image-oci-amd64", "merge-window-image-oci-amd64", "intake-receiver-image-oci-amd64", "nats-hub-oci"}
+        required = {"worker-oci", *both_arches("envoy-image-oci"), *both_arches("merge-window-image-oci"),
+                    *both_arches("intake-receiver-image-oci"), "nats-hub-oci"}
         optional = {
             "bazel/images/postgres/BUILD.bazel": ("postgres-fixture-oci",),
-            "packages/envoy/docker/loadtest.Dockerfile": ("loadtest-oci-amd64",),
+            "packages/envoy/docker/loadtest.Dockerfile": both_arches("loadtest-oci"),
             "bazel/images/legion-dist/BUILD.bazel": ("legion-dist-oci", "legion-dist-inventory"),
         }
         def reached(run):
@@ -184,10 +201,11 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
                     self.assertEqual(row[2:4], (selected, selected))
                     self.assertIn(f"LEGION_COMMIT={selected}", row)
                 judges = [("judge", "intake", workflow), ("judge", "receiver", f"legion-intake-receiver:{selected}")]
-                self.assertEqual(run.ledger("judge"), judges + ([] if missing else [("judge", "loadtest", workflow, "legion-loadtest:smoke")]))
-                smoke, export = (rows.index(row) for row in images if row[1] == "intake_receiver_docker")
-                order = [smoke, *map(rows.index, judges), export]
-                self.assertEqual(order, sorted(order))
+                loadtest = [] if missing else [("judge", "loadtest", workflow, "legion-loadtest:smoke")]
+                self.assertEqual(run.ledger("judge"), judges * 2 + loadtest * 2)
+                receiver = ["judge" if row in judges else "image" for row in rows
+                            if row in judges or row in images and row[1] == "intake_receiver_docker"]
+                self.assertEqual(receiver, ["image", "judge", "judge", "image"] * 2)
                 self.assertIn(("toolchain", "intake_receiver_docker", workflow), rows)
         world.missing = {}
         self.assert_probe_changes_refused("worker_image_test", ("disabled", "after upload"), event="workflow_dispatch", source_commit=selected)
@@ -202,13 +220,13 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
         self.assertEqual(reached(missing_args), expected)
         self.assertNotIn("worker-oci", missing_args.artifacts)
         world.missing = {}
-        for judge, job, artifact in (("intake", "intake_receiver_docker", "intake-receiver-image-oci-amd64"),
-                                     ("loadtest", "loadtest_image_build", "loadtest-oci-amd64")):
+        for judge, job, artifact in (("intake", "intake_receiver_docker", "intake-receiver-image-oci"),
+                                     ("loadtest", "loadtest_image_build", "loadtest-oci")):
             with self.subTest(judge=judge):
                 run = WorkflowRun("rejected-" + judge, world, event="workflow_dispatch", source_commit=selected, judge_failure=judge)
                 run.assert_published()
                 self.assertEqual(reached(run), dict.fromkeys(jobs, "success") | {job: "failure"})
-                self.assertNotIn(artifact, run.artifacts)
+                self.assertEqual(set(both_arches(artifact)) & set(run.artifacts), set())
         for name, options in (
             ("missing-source", {}),
             ("branch-source", dict(source_commit="main")),
@@ -226,8 +244,8 @@ class ReleaseWorkflowImagesTest(ReleaseWorkflowTestCase):
         world = self.world("manual-alone")
         selected = world.base_sha
         for images, jobs, artifacts in (
-            ("dispatch", ("envoy_image_test", "merge_window_docker"), {"envoy-image-oci-amd64", "merge-window-image-oci-amd64"}),
-            ("loadtest", ("loadtest_image_build",), {"loadtest-oci-amd64"}),
+            ("dispatch", ("envoy_image_test", "merge_window_docker"), {*both_arches("envoy-image-oci"), *both_arches("merge-window-image-oci")}),
+            ("loadtest", ("loadtest_image_build",), set(both_arches("loadtest-oci"))),
         ):
             with self.subTest(images=images):
                 run = WorkflowRun(images, world, event="workflow_dispatch", source_commit=selected, images=images)

@@ -1,0 +1,5 @@
+kind: Added
+body: Release Legion CLI archives and platform bundles on GitHub without requiring npm publication of the platform packages.
+time: 2027-01-02T10:14:05Z
+custom:
+  Issue: INFRA-3469
