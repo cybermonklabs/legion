@@ -13,8 +13,17 @@ The list from `skill://dispatch-decision-support` is not reference material: use
 - **A quick read, with no word limit.** Sometimes you need the space to give proper context.
   Even an expert has not followed your task. Explain the details that they need to catch up.
 
+- **Each item by name.** When a decision covers several items, name each one and say what it does.
+  A count or a category, such as "twelve alert policies", does not tell the person what they decide on.
+
+- **Deletion as its own option.** When you ask whether to keep, route or repair existing items, also offer to delete them.
+  Say what stops when they are gone.
+  Disabling or muting an item does not delete it: offer each as a separate option where it is possible.
+
 - **No coined terms.** Use the standard names for everything.
   This does not mean "avoid jargon". Technical jargon is how domain experts communicate concisely.
+  A name that only your project or task uses is not jargon: say what it means where it first appears.
+  For a requirement number, say what the requirement asks for.
   Do not use vague verbs such as "names" and "pays". Say the literal thing.
 
 - **In the right section of the spec.** Put each question in context, in the section that it is about.
