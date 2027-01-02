@@ -12,6 +12,7 @@ import {
   AGENT_STREAM_TRUNCATION_SUFFIX,
   AGENT_STREAM_WORK_LIMITS,
 } from "../src/agent-stream";
+import { AGENT_STREAM_TOOL_LIMITS } from "../src/agent-stream-tools";
 import {
   ASSIGNEE_ACCEPTANCE_GENERATION,
   ASSIGNEE_ACCEPTANCE_KIND,
@@ -1850,6 +1851,10 @@ const (
 	AgentStreamPartChars = ${AGENT_STREAM_LIMITS.partChars}
 	AgentStreamToolChars = ${AGENT_STREAM_LIMITS.toolChars}
 	AgentStreamToolTitleChars = ${AGENT_STREAM_LIMITS.toolTitleChars}
+	AgentStreamToolLineChars = ${AGENT_STREAM_TOOL_LIMITS.lineChars}
+	AgentStreamToolDiffLines = ${AGENT_STREAM_TOOL_LIMITS.diffLines}
+	AgentStreamToolDiffChars = ${AGENT_STREAM_TOOL_LIMITS.diffChars}
+	AgentStreamToolViewBytes = ${AGENT_STREAM_TOOL_LIMITS.viewBytes}
 	AgentStreamModelChars = ${AGENT_STREAM_LIMITS.modelChars}
 	AgentStreamCommands = ${AGENT_STREAM_LIMITS.commands}
 	AgentStreamCommandNameChars = ${AGENT_STREAM_LIMITS.commandNameChars}

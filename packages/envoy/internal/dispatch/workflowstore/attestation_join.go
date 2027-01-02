@@ -339,11 +339,19 @@ func (w *TaskWorkflow) ResolveAttestationJoins(ctx context.Context, q store.Quer
 			}
 			continue
 		}
-		if launch := check.LatestLaunch(); launch != nil && !launch.Retired {
+		if launch := check.LatestLaunch(); launch != nil {
 			if saved := w.JoinedLaunchBasis(check, launch.Number); saved.Attempt != "" {
 				w.projectJoinedCheck(check, saved.Attempt, launch.Placement.Repository)
 				continue
 			}
+			input, err := w.legacyJoinedInput(ctx, q, check, launch)
+			if err != nil {
+				return err
+			}
+			if input != nil {
+				w.projectJoinedCheck(check, input.ID, launch.Placement.Repository)
+			}
+			continue
 		}
 		repo, problem := w.JoinedCheckRepository(check)
 		if repo == "" || problem != "" {
@@ -415,20 +423,12 @@ func (w *TaskWorkflow) JoinedAttestationInput(ctx context.Context, q store.Query
 
 // LegacyJoinedSuccessor refuses stale pull proof so a retry cannot fall back to the component revision.
 func (w *TaskWorkflow) LegacyJoinedSuccessor(ctx context.Context, q store.Queryer, check *TaskAttempt, latest *AttemptLaunch) (*report.Placement, JoinedLaunchBasis, error) {
-	old := latest.Placement
 	var basis JoinedLaunchBasis
-	if latest.EndResult != "" || latest.Session == "" || old == nil || old.PullRequest != 0 || !check.Current ||
-		w.JoinedLaunchBasis(check, latest.Number).Attempt != "" {
-		return nil, basis, nil
-	}
-	joined, err := w.joinedInputAfterLegacyCheckout(ctx, q, check, old)
-	if err != nil || joined == nil || joined.Report.Commit == old.Revision {
+	joined, err := w.legacyJoinedInput(ctx, q, check, latest)
+	if err != nil || joined == nil {
 		return nil, basis, err
 	}
-	imported, err := ImportedTaskWorktreePlacement(ctx, q, w.Issue, check.ID, old)
-	if err != nil || imported {
-		return nil, basis, err
-	}
+	old := latest.Placement
 	place := *old
 	if ResultPullRequest(joined) == nil {
 		place.Revision = joined.Report.Commit
@@ -444,6 +444,25 @@ func (w *TaskWorkflow) LegacyJoinedSuccessor(ctx context.Context, q store.Querye
 	place.RepositoryID, place.PullID = pull.RepositoryID, pull.PullID
 	named.RepositoryID, named.PullID = pull.RepositoryID, pull.PullID
 	return &place, JoinedLaunchBasis{Attempt: joined.ID, Pull: named}, nil
+}
+
+func (w *TaskWorkflow) legacyJoinedInput(ctx context.Context, q store.Queryer,
+	check *TaskAttempt, launch *AttemptLaunch) (*TaskAttempt, error) {
+	placement := launch.Placement
+	if !check.Current || placement == nil || placement.PullRequest != 0 ||
+		launch.EndResult != "" && (launch.EndResult != report.CheckoutMismatch || launch.Session != "") ||
+		w.JoinedLaunchBasis(check, launch.Number).Attempt != "" {
+		return nil, nil
+	}
+	joined, err := w.joinedInputAfterLegacyCheckout(ctx, q, check, placement)
+	if err != nil || joined == nil || joined.Report.Commit == placement.Revision {
+		return nil, err
+	}
+	imported, err := ImportedTaskWorktreePlacement(ctx, q, w.Issue, check.ID, placement)
+	if err != nil || imported {
+		return nil, err
+	}
+	return joined, nil
 }
 
 func (w *TaskWorkflow) joinedInputAfterLegacyCheckout(ctx context.Context, q store.Queryer,

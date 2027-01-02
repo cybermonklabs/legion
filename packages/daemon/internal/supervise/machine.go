@@ -1078,16 +1078,17 @@ func (m *Machine) handle(ctx context.Context, ev Event, read func(), launched ch
 			return err
 		}
 	}
-	if hello, ok := ev.(StreamHello); ok && hello.AgentSecrets != nil && m.claim.Locator != nil && m.deps.Secrets != nil {
+	hello, _ := ev.(StreamHello)
+	if hello.AgentSecrets != nil && m.claim.Locator != nil {
+		m.pinHelloKey(m.claim.Locator.Incarnation, hello.AgentSecrets.Thumbprint)
+	}
+	if hello.AgentSecrets != nil && m.claim.Locator != nil && m.deps.Secrets != nil {
 		identity := *hello.AgentSecrets
 		if e := m.claim.Enrollment; e != nil && e.Incarnation == m.claim.Locator.Incarnation {
 			identity.PodToken = ""
 		}
 		m.identity = &heldIdentity{incarnation: m.claim.Locator.Incarnation, AgentSecretsIdentity: identity}
 		m.enrollmentSent = false
-		if m.registers() {
-			m.pinHelloKey(m.claim.Locator.Incarnation, identity.Thumbprint)
-		}
 	}
 	dropped := m.dropWakeFor(ev)
 	if err := m.runParkedLaunchNow(ctx, ev); err != nil {
@@ -1513,6 +1514,28 @@ func (m *Machine) StopTaskProcess(ctx context.Context, generation uint64) error 
 		return err
 	}
 	return m.stopTaskProcess(ctx, generation)
+}
+
+// WithIdleTaskProcess runs replace while the exact settled task process cannot take another delivery.
+func (m *Machine) WithIdleTaskProcess(ctx context.Context, expected Claim, replace func(context.Context) error) error {
+	m.mu.Lock()
+	defer m.unlock()
+	if err := m.rereadWait(); err != nil {
+		return err
+	}
+	if err := m.withheld(); err != nil {
+		return err
+	}
+	c := m.claim
+	if c.Generation != expected.Generation || c.Session != expected.Session || c.Locator == nil ||
+		expected.Locator == nil || c.Locator.Incarnation != expected.Locator.Incarnation ||
+		c.State != StateIdle || c.StopHolds() || !c.ProcessEndedAt().IsZero() || c.Pending != nil || m.send != nil || m.awaitsResult() {
+		return nil
+	}
+	if _, open := c.OpenTurn(); open {
+		return nil
+	}
+	return replace(ctx)
 }
 
 // StopReadyTaskProcess ends the expected idle process and keeps its session for resume.
@@ -2122,7 +2145,7 @@ func StoredClaim(c Claim) Claim {
 
 func (m *Machine) publish() {
 	view := &publishedView{ClaimView: ClaimView{Claim: m.current(), Stopping: m.stopping},
-		awaitsReports: m.awaitsPod != nil && m.awaitsPod.forReports, launchParked: m.launchMet()}
+		awaitsReports: m.awaitsPod != nil && m.awaitsPod.forReports, key: m.helloKey, launchParked: m.launchMet()}
 	if w := m.pacedWake(); w != nil {
 		view.place, view.WakeWaiting = w.place, &WakeWaiting{Kind: w.kind}
 	} else if m.waitsOutLaunchFailures() {
@@ -2150,6 +2173,7 @@ type publishedView struct {
 	watching     bool
 
 	awaitsReports bool
+	key           helloKey
 	launchParked  bool
 }
 
@@ -4038,6 +4062,7 @@ func forgetStored(c *Claim, abandoned AbandonedSession) {
 	c.TurnOutcomes = nil
 	c.ProviderErrorRun = 0
 	c.SessionRun = SessionRun{
+		ServesAs:             c.SessionRun.ServesAs,
 		TurnFinishedAt:       c.SessionRun.TurnFinishedAt,
 		CodexFreshGeneration: c.SessionRun.CodexFreshGeneration,
 		CodexHomeGeneration:  c.SessionRun.CodexHomeGeneration,

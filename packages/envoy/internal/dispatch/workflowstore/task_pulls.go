@@ -28,6 +28,7 @@ type taskPullState struct {
 	joinedMerge, pendingJoiner                      string
 	repositoryID, pullRequestID                     int64
 	stateAt                                         *time.Time
+	mergedAt                                        *time.Time
 	unownedJoin                                     bool
 	currentConflict                                 bool
 	namedObservationOnly                            bool
@@ -436,4 +437,27 @@ func ResultPullRequest(attempt *TaskAttempt) *report.ResultPullRequest {
 		}
 	}
 	return nil
+}
+
+// RecordedResultPull returns the result's pull with the immutable identity held by its report or matching launch.
+func (w *TaskWorkflow) RecordedResultPull(attempt *TaskAttempt) *report.ResultPullRequest {
+	ref := ResultPullRequest(attempt)
+	if ref == nil {
+		return nil
+	}
+	resolved := *ref
+	state := w.byAttempt[attempt.ID]
+	if state.pullRepositoryID > 0 || state.pullRequestID > 0 {
+		resolved.RepositoryID, resolved.PullID = state.pullRepositoryID, state.pullRequestID
+		return &resolved
+	}
+	for _, launch := range attempt.Launches {
+		p := launch.Placement
+		if uint64(launch.Number) == attempt.Report.Launch && p != nil && p.PullRequest == resolved.Number &&
+			strings.EqualFold(p.Repository, resolved.Repository) && resolved.MatchesIdentity(p.RepositoryID, p.PullID) {
+			resolved.RepositoryID, resolved.PullID = p.RepositoryID, p.PullID
+			break
+		}
+	}
+	return &resolved
 }

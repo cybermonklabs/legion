@@ -2,6 +2,7 @@ package dispatch
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -16,8 +17,40 @@ type TaskLaunchExecutionClient interface {
 	PutTaskLaunchExecution(context.Context, string, string, uint64, report.LaunchExecution) error
 }
 
-type TaskWorkflowClient interface {
+// TaskHandbackClient gives a held task back open in one Dispatch write, after its team stops before
+// the one launch it reserved starts. The act is the open of the task with the hand_back member.
+type TaskHandbackClient interface {
+	HandBackTaskRelease(context.Context, string, string, TaskReleaseHandback) (TaskRelease, error)
+}
+
+// taskHandbackMismatchCode is Dispatch's refusal of a hand back whose held attempt, launches or
+// binding differ from what the team names. Dispatch wrote nothing.
+const taskHandbackMismatchCode = "TASK_HANDBACK_MISMATCH"
+
+// taskReleaseConflictCode is Dispatch's refusal of a task release whose state differs. A Dispatch
+// that serves the hand back never answers it to the act while the team holds the task.
+const taskReleaseConflictCode = "RUN_REPORT_CONFLICT"
+
+// HandbackMismatch reports whether Dispatch refused a hand back because its held state differs.
+func HandbackMismatch(err error) bool {
+	var refusal *Error
+	return errors.As(err, &refusal) && refusal.Status == http.StatusConflict && refusal.Code == taskHandbackMismatchCode
+}
+
+// HandbackUnread reports whether Dispatch answered a hand back with RUN_REPORT_CONFLICT. A Dispatch
+// that predates the act ignores the hand_back member and reads a plain open, which it refuses so
+// for a task the team holds open under another release. Dispatch did not run the hand back.
+func HandbackUnread(err error) bool {
+	var refusal *Error
+	return errors.As(err, &refusal) && refusal.Status == http.StatusConflict && refusal.Code == taskReleaseConflictCode
+}
+
+type WorkflowSnapshotReader interface {
 	WorkflowSnapshot(context.Context, string) (WorkflowSnapshot, error)
+}
+
+type TaskWorkflowClient interface {
+	WorkflowSnapshotReader
 	TakeTask(context.Context, string, string, TaskTake) (TaskGrant, error)
 	ConfirmTaskLaunch(context.Context, string, string, uint64, report.Binding) (report.Confirmation, error)
 	TaskLaunchEligible(context.Context, claim.TaskLaunch, string, claim.TaskLaunchProof) (bool, error)
@@ -31,7 +64,7 @@ type TaskIssueClient interface {
 }
 
 type TaskPlanClient interface {
-	WorkflowSnapshot(context.Context, string) (WorkflowSnapshot, error)
+	WorkflowSnapshotReader
 	PutTaskPlan(context.Context, string, string, TaskPlanWrite) (WorkflowPlan, error)
 }
 
@@ -134,6 +167,14 @@ func (s WorkflowSnapshot) PositionalPlan() bool {
 		!slices.ContainsFunc(s.Plan.Tasks, func(task WorkflowTask) bool { return task.Role != "" })
 }
 
+// NativePlan returns the selected plan when Dispatch owns task custody.
+func (s WorkflowSnapshot) NativePlan() *WorkflowPlan {
+	if s.PositionalPlan() {
+		return nil
+	}
+	return s.Plan
+}
+
 type WorkflowAdmission struct {
 	Eligible  bool     `json:"eligible"`
 	Rank      *string  `json:"rank"`
@@ -202,11 +243,25 @@ type WorkflowTaskGuidance struct {
 	Docs   string `json:"docs"`
 }
 
+// WorkflowTaskCancellation names the committed plan write that cancelled a slot: the plan and the
+// version of it whose registration cancelled the task. Dispatch clears it when a later version
+// restores the slot, so it is absent on a slot that is not cancelled. Version zero is a default
+// plan's own version, so a nil Version, never a zero one, is a version Dispatch did not name.
+type WorkflowTaskCancellation struct {
+	PlanID  string `json:"plan_id"`
+	Version *int64 `json:"version"`
+}
+
+// WorkflowTaskSlot is a task of the workflow. ChildClosedSeq is the sequence of the issue.closed
+// event that closed its done Child, which names that one closure; an older Dispatch leaves it nil.
 type WorkflowTaskSlot struct {
 	ID                     string                    `json:"id"`
 	Key                    string                    `json:"key"`
 	Role                   string                    `json:"role"`
 	TakeRepository         string                    `json:"take_repository,omitempty"`
+	Authored               bool                      `json:"authored,omitempty"`
+	State                  string                    `json:"state,omitempty"`
+	LastMovedAt            *time.Time                `json:"last_moved_at,omitempty"`
 	Serves                 *string                   `json:"serves"`
 	MergeOccurrence        *string                   `json:"merge_occurrence"`
 	ReadinessRevision      int64                     `json:"readiness_revision"`
@@ -219,9 +274,11 @@ type WorkflowTaskSlot struct {
 	DeliveryReady          *bool                     `json:"delivery_ready,omitempty"`
 	Cancelled              bool                      `json:"cancelled"`
 	CancelReason           *string                   `json:"cancel_reason"`
+	Cancellation           *WorkflowTaskCancellation `json:"cancellation,omitempty"`
 	Ready                  bool                      `json:"ready"`
 	LaunchReady            bool                      `json:"launch_ready"`
 	Child                  *WorkflowIssueState       `json:"child"`
+	ChildClosedSeq         *int64                    `json:"child_closed_seq,omitempty"`
 	DependencyInputs       []WorkflowDependencyInput `json:"dependency_inputs,omitempty"`
 }
 
@@ -464,9 +521,20 @@ type TaskReleaseClose struct {
 }
 
 type TaskReleaseOpen struct {
-	TeamRun   string          `json:"team_run,omitempty"`
-	ReleaseID string          `json:"release_id"`
-	Ended     []TaskLaunchEnd `json:"ended"`
+	TeamRun   string               `json:"team_run,omitempty"`
+	ReleaseID string               `json:"release_id"`
+	Ended     []TaskLaunchEnd      `json:"ended"`
+	HandBack  *report.TaskHandback `json:"hand_back,omitempty"`
+}
+
+// TaskReleaseHandback names the five fields of a hand back: HandBackTaskRelease sends them as an
+// open with an empty ended list and the hand_back member.
+type TaskReleaseHandback struct {
+	TeamRun   string
+	Attempt   string
+	Launch    uint64
+	BindingID string
+	ReleaseID string
 }
 
 type TaskRelease struct {
@@ -662,6 +730,15 @@ func (c *HTTPClient) CloseTaskRelease(ctx context.Context, issue, task string, c
 
 func (c *HTTPClient) OpenTaskRelease(ctx context.Context, issue, task string, open TaskReleaseOpen) (TaskRelease, error) {
 	return c.taskRelease(ctx, issue, task, "open", open)
+}
+
+// HandBackTaskRelease asks for the hand-back act: the task's open with the hand_back member. A
+// Dispatch that predates the act ignores the member; see HandbackUnread.
+func (c *HTTPClient) HandBackTaskRelease(ctx context.Context, issue, task string, handback TaskReleaseHandback) (TaskRelease, error) {
+	return c.taskRelease(ctx, issue, task, "open", TaskReleaseOpen{
+		TeamRun: handback.TeamRun, ReleaseID: handback.ReleaseID, Ended: []TaskLaunchEnd{},
+		HandBack: &report.TaskHandback{Attempt: handback.Attempt, Launch: int64(handback.Launch), BindingID: handback.BindingID},
+	})
 }
 
 func (c *HTTPClient) taskRelease(ctx context.Context, issue, task, operation string, input any) (TaskRelease, error) {

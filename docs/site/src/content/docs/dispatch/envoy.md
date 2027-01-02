@@ -83,6 +83,7 @@ and `notifications.github.<owner>.<repo>.pr.<n>.>` takes no `pr_workflow` topic.
 To follow one, use `notifications.github.<owner>.<repo>.ci.>`, `….stream.>`, `….readiness`, `….body` or `….pr_workflow.<n>.>`.
 The owner and repository may be wildcards (`notifications.github.*.*.body`), but a wildcard in the kind position does not replace the kind name.
 Dispatch's intake leaves out `ci`, `stream`, `body` and `pr_workflow` and names two specific subjects itself, `….stream.*.merge_conflict` and `….readiness`.
+Of the `readiness` messages it applies a ruleset's alone: it acknowledges those of check runs and commit statuses, which the listener sends while its CI copies are on, and the merge window reads these checks from GitHub and the CI record.
 While its NATS grant refuses those filters, Dispatch's intake uses the one filter `notifications.github.>`;
 it then receives the `body` copies and `pr_workflow` topics too and acknowledges each without decoding it, so neither changes a merge window.
 
@@ -250,11 +251,15 @@ Dispatch records the group for its merge window.
 Repository authority events use numeric repository ids, not repository names, to end cached authority.
 The supported repository actions are `created`, `deleted`, `renamed`, `transferred`, `publicized`, `privatized`, `archived` and `unarchived`.
 The payload carries `kind`, `action`, `repository_id`, current `repo` and optional `installation_id`, all as strings.
-Installation events carry `installation_id` and the comma-separated `repository_ids` that GitHub lists.
+Installation events carry `installation_id`, the installation's `account` login and the comma-separated `repository_ids` that GitHub lists.
 Their actions are `deleted`, `suspend`, `created`, `new_permissions_accepted` and `unsuspend`, and, for `installation_repositories`, `removed` and `added`; `added` lists `repositories_added`.
 If that list exceeds 2,048 characters, `repositories_truncated: "true"` replaces it and the event names every repository of the installation.
 On such an event for an action that ends authority, Dispatch invalidates every repository.
-The actions `created`, `new_permissions_accepted`, `unsuspend` and `added` grant the App authority: on them Dispatch ends no authority, invalidates nothing and writes nothing.
+An `added` event also names the added repositories, as `owner/name`, in the comma-separated `added_repositories`.
+The actions `created`, `new_permissions_accepted`, `unsuspend` and `added` grant the App authority: on them Dispatch ends no authority and invalidates nothing.
+On a grant, Dispatch marks each enabled architecture source that the grant reaches, in the transaction that claims the delivery, and asks GitHub nothing.
+For `added`, those are the sources of the repositories that `added_repositories` names; for the other grants, the sources of the installation or of its `account`.
+The mark makes a source whose last read GitHub refused for the App's access due for a read once that refusal is 5 minutes old.
 An authorization revocation carries the sender's numeric `github_user_id`.
 
 The listener publishes one envelope per delivery through the existing JetStream path.
@@ -641,8 +646,8 @@ All of them are kept in the stream. Some are also delivered straight to an agent
   reach it, whether it wrote in the thread, wrote the thread's document, or wrote the issue's spec
   on an issue with no route and no session claim. A reply that mentions it still does, as the
   mention. The session that holds the issue's claim still gets the reply, and so does the session
-  the issue is routed to: as both stand when the outbox sends the reply, or, with
-  `DISPATCH_RECIPIENTS_AT_COMMIT=on`, when it is written. A later comment of the session in the thread rejoins it,
+  the issue is routed to: as both stand when the reply is written, or, with
+  `DISPATCH_RECIPIENTS_AT_COMMIT=off`, when the outbox sends it. A later comment of the session in the thread rejoins it,
   and so does `dispatch follow --comment <id>` (`PUT` on the same path), which also lets a session
   hear a thread it never wrote in. Each change appends `thread.follower_added` or
   `thread.follower_removed`, naming the thread's root comment (`comment_id`), the session and who
@@ -652,8 +657,8 @@ All of them are kept in the stream. Some are also delivered straight to an agent
 - The session holding an issue's claim gets, on its own inbox topic, a person's answers,
   hand-backs and resolutions of asks, comments (new, edited, resolved or reopened) and messages on
   that issue. A message a person sends to one session reaches only that session.
-  Dispatch reads the claim's holder and the route when it sends the copy.
-  With `DISPATCH_RECIPIENTS_AT_COMMIT=on` the write instead records at the event's commit every session that the event goes to, whatever the reason.
+  The write records at the event's commit every session that the event goes to, whatever the reason.
+  With `DISPATCH_RECIPIENTS_AT_COMMIT=off` Dispatch instead reads the claim's holder and the route when it sends the copy.
   A recorded session still gets that copy when, before Dispatch sends it, the session unfollowed the ask, left the comment's thread, or lost the issue's claim or its route.
   With either value, an edit written while a mention of its comment is still being sent waits for that mention where the session left the thread, or only wrote the document of an issue that another session claims: the session gets the edit if the mention fails, and nothing more if it arrives.
   A role route's copy reaches whoever holds the role when the copy is delivered.
@@ -1413,8 +1418,11 @@ topics.
 Without `limit`, the answer is one array of every session the selectors keep, in the order of the
 session's id, from one read of the listener's session copy: each session comes once, however
 sessions register, leave or change meanwhile. `include=unresponsive` adds the sessions that run with
-no entry in the copy. The listener reads those from their records after it has read the copy, so a
-session that registers again during the request can be missing. They name no directory and no
+no entry in the copy. The listener asks each of those whether it runs, at most 128 at a time and for
+one second in all, and lists one that it had no time to ask as `unresponsive`, whether or not it
+runs. Both kinds come from that one read of the copy, so a session that registers again during the
+request is not lost between them. One that registers while the listener waits for its answer is still
+left out where nobody answers for it. The added ones name no directory and no
 machine, so a `dir` or a `machine` leaves them out. `limit=<n>`, from 1 to 1000
 (`listenerwire.MaxSessionPageLimit`), answers the first n of those sessions, cut after every
 selector, the caller's own view and the hold on private projects have applied, in the same array,
@@ -1971,6 +1979,11 @@ the answers that cache holds at most (44,000). The capacity must stay at least t
 Neither has a sample before the listener's NATS connection opens the spent-proof bucket. A
 listener answer is kept until the moment the listener sent its introspection, on its own clock,
 plus `min(valid_for, 6 seconds)`.
+
+`envoy_listener_serves_untold_total` counts the registrations and relay sockets that the listener could
+not tell the auth service of, since its account lacks the right. Give its account the caller name
+`listener` when it is above 0
+([A session's mail path](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/infra/docs/nats-hub.md#a-sessions-mail-path)).
 
 A listener that raises a bucket to `ENVOY_NATS_REPLICAS` copies needs
 `$JS.API.STREAM.UPDATE.KV_<bucket>` for that bucket; the `envoy-infra` grant for a listener includes it.

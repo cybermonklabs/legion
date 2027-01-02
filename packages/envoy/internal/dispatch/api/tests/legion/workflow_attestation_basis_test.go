@@ -231,6 +231,7 @@ func TestLegacyBoundCheckTakesItsJoinedPullAfterOrdinaryRetirement(t *testing.T)
 	}
 	t.Run("join without a pull", func(t *testing.T) { testLegacyBoundCheckSucceedsAtJoin(t, 0, "", false, "") })
 	t.Run("report before retirement without a pull", func(t *testing.T) { testLegacyBoundCheckSucceedsAtJoin(t, 0, "", true, "") })
+	t.Run("unstarted launch", func(t *testing.T) { testLegacyBoundCheckSucceedsAtJoin(t, pull, "", false, "unstarted launch") })
 }
 
 func testLegacyBoundCheckSucceedsAtJoin(t *testing.T, pull int, invalidPull string, reportFirst bool, fence string) {
@@ -278,10 +279,14 @@ func testLegacyBoundCheckSucceedsAtJoin(t *testing.T, pull int, invalidPull stri
 		firstHead, lastHead = lastHead, firstHead
 	}
 	attempt := r.Take(t, "test", r.Team)
+	unstarted := fence == "unstarted launch"
 	path := "/runs/" + attempt + "/launches/"
 	worker := r.Worker(t, "session-legacy-check")
 	first := report.Binding{TeamRun: r.Team, BindingID: uuid.NewString(), Session: worker.Token, AgentKey: worker.Token,
 		Repository: mergewindowtest.Repo, Revision: lastHead, ReadinessRevision: r.LaunchRevision(t, attempt)}
+	if unstarted {
+		first.Session = ""
+	}
 
 	// Bind under the one-revision view, then restore both input reports so the receiver sees the join.
 	setEarlierInputCommit := func(commit string) {
@@ -332,7 +337,7 @@ func testLegacyBoundCheckSucceedsAtJoin(t *testing.T, pull int, invalidPull stri
 	}
 	if len(before.Inputs) != len(wantInputs) || before.JoinedInputAttempt != join.Run || before.Definition.Role != "tester" || before.Definition.PullRequest != 0 ||
 		!before.Current || before.Report != nil || len(before.Launches) != 1 || before.Launches[0].Number != 1 ||
-		before.Launches[0].Session != worker.Token || before.Launches[0].Retired ||
+		before.Launches[0].Session != first.Session || before.Launches[0].Retired ||
 		before.Launches[0].EndedAt != nil || before.Launches[0].ScopeEndedAt != nil ||
 		!reflect.DeepEqual(before.Launches[0].Placement, confirmation.Placement) {
 		t.Fatalf("the unreported legacy launch did not stay live with the exact joined input available: %+v", before)
@@ -340,6 +345,23 @@ func testLegacyBoundCheckSucceedsAtJoin(t *testing.T, pull int, invalidPull stri
 
 	mismatch := r.RequestFor(t, http.MethodDelete, path+"1?result="+report.CheckoutMismatch, r.Daemon, nil)
 	mismatch.Header.Set("X-Dispatch-Task-Binding", first.BindingID)
+	if unstarted {
+		apitest.WantStatus(t, "record the checkout mismatch before the checker attaches", r.Serve(mismatch), http.StatusOK)
+		second := report.Binding{TeamRun: r.Team, BindingID: uuid.NewString(),
+			Repository: mergewindowtest.Repo, Revision: joined, ReadinessRevision: r.LaunchRevision(t, attempt)}
+		after := readJoinedAttestationAttempt(t, r, attempt, r.Daemon)
+		if len(after.Launches) != 1 || !after.Launches[0].Retired || after.Launches[0].EndResult != report.CheckoutMismatch ||
+			after.JoinedInputAttempt != join.Run || after.Report != nil {
+			t.Fatalf("the unstarted component did not retire and select the exact joining attempt: %+v", after)
+		}
+		confirmed := apitest.DecodeBody[report.Confirmation](t, apitest.WantStatus(t, "confirm the projected joined successor",
+			r.Call(t, http.MethodPut, path+"2"+apitest.DurableReportBind, r.Daemon, second), http.StatusOK))
+		if p := confirmed.Placement; p == nil || p.Repository != mergewindowtest.Repo || p.Revision != joined ||
+			p.PullRequest != pull || p.RepositoryID != mergewindowtest.RepositoryID || p.PullID != mergewindowtest.PullRequestID(pull) {
+			t.Fatalf("the projected successor did not get the exact joined pull and revision: %+v", confirmed)
+		}
+		return
+	}
 	apitest.RequireRefused(t, r.Serve(mismatch), http.StatusConflict, "RUN_REPORT_CONFLICT")
 	second := report.Binding{TeamRun: r.Team, BindingID: uuid.NewString(),
 		Repository: mergewindowtest.Repo, Revision: joined, ReadinessRevision: r.LaunchRevision(t, attempt)}

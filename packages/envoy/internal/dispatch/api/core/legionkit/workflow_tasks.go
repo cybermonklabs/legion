@@ -117,6 +117,8 @@ func TaskWriteError(err error) error {
 		return core.Errorf(apicode.IssueClosed, "%s", err)
 	case errors.Is(err, workflowstore.ErrTaskStale):
 		return core.Errorf(apicode.RunReportConflict, "%s", err)
+	case errors.Is(err, workflowstore.ErrTaskHandbackMismatch):
+		return core.Errorf(apicode.TaskHandbackMismatch, "%s", err)
 	case errors.Is(err, workflowstore.ErrTaskReportInput):
 		return core.Errorf(apicode.RunReportInput, "%s", err)
 	default:
@@ -179,21 +181,28 @@ func RequireUnstoppedTaskLaunch(ctx context.Context, tx pgx.Tx, target core.RunR
 	return nil
 }
 
+// AuthorizeTaskLaunchWorker admits the worker of one launch of attempt, and says nothing of whether the
+// launch is current.
+func AuthorizeTaskLaunchWorker(ctx context.Context, tx pgx.Tx, target core.RunReportTarget, number int64, writer core.IssueWriter,
+	attempt *workflowstore.TaskAttempt) error {
+	if attempt.TeamIssue != "" && !writer.CallerProject.Is(attempt.TeamProject) {
+		return core.ErrReportSession
+	}
+	launch, err := workflowstore.ReadTaskLaunch(ctx, tx, target.Issue, attempt.ID, number)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrReportMissing
+	}
+	if err != nil {
+		return err
+	}
+	return core.AuthorizeTaskWorker(writer, attempt.TeamProject, launch.Session, launch.WorkerKey)
+}
+
 func AuthorizeTaskLaunchSession(ctx context.Context, tx pgx.Tx, target core.RunReportTarget, number int64, writer core.IssueWriter,
 	attempt *workflowstore.TaskAttempt, latest *workflowstore.AttemptLaunch, launchReady bool, headers http.Header) error {
 	session := headers.Get("X-Dispatch-Task-Session")
 	team := headers.Get("X-Dispatch-Task-Team")
 	binding := headers.Get("X-Dispatch-Task-Binding")
-	if attempt.TeamIssue != "" && !writer.CallerProject.Is(attempt.TeamProject) {
-		return core.ErrReportSession
-	}
-	if session == "" && team == "" && binding == "" {
-		// The bound worker can still receive a notice that its inputs changed.
-		if latest.Session == "" || latest.Session != writer.Caller.ID {
-			return core.ErrReportSession
-		}
-		return nil
-	}
 	if !writer.ProvesProjectDaemon(attempt.TeamProject) || team == "" || attempt.TeamRun != team ||
 		session == "" || latest.Session != session || binding == "" {
 		return core.ErrReportSession
@@ -253,6 +262,7 @@ func RequireTaskLaunchSourceApproval(ctx context.Context, tx pgx.Tx, workflow *w
 // review commits, held retros) and ReportCustody's rule that every current non-testing checker
 // names the commit bound to its launch. The recorded checks decide a testing task, whatever verdict
 // its report states. A live report that names no commit is judged at its pull request's head now.
+// A live test report at another commit is refused with both commits, so its tester can tell why.
 func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.TaskAttempt, task workflowstore.PlanTask, placement *report.Placement, facts report.Facts, historical, liveSubmission bool) (core.TaskDecision, error) {
 	if facts.ReturnTo != nil || facts.Verdict != "" && facts.Verdict != "pass" && facts.Verdict != "fail" {
 		return core.TaskDecision{}, core.Errorf(apicode.RunReportInput, "a task report has a pass or fail verdict and no positional return")
@@ -293,6 +303,11 @@ func TaskReportDecision(workflow *workflowstore.TaskWorkflow, a *workflowstore.T
 	if checking && !task.ProducesWork() && placement.Revision != "" && facts.Commit != "" && facts.Commit != placement.Revision {
 		if liveSubmission && !historical && !task.Testing() && a.Report == nil && workflow.InputsCurrent(a) {
 			return core.TaskDecision{}, core.Errorf(apicode.RunReportInput, "the check report must name the commit bound to this launch")
+		}
+		if liveSubmission && !historical && task.Testing() {
+			return core.TaskDecision{}, core.Errorf(apicode.RunReportConflict,
+				"the test report names commit %s, and this launch is bound to commit %s: Dispatch judges a test only at the commit its launch is bound to",
+				facts.Commit, placement.Revision)
 		}
 		return core.TaskDecision{}, core.ErrReportStale
 	}

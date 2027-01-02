@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+    Open a root's goal, and start its goal-check interval, only once admission has started the root's work: an approved root that waits in todo for a slot, or that a person moved to in_progress before admission started it, gets no goal check. An open goal keeps its cadence as before.
+time: 2026-12-30T01:32:51Z
+custom:
+    Issue: INFRA-9410

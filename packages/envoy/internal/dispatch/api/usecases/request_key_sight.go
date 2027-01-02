@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	apigoing "github.com/sjawhar/envoy/internal/dispatch/api/going"
 	apiinbox "github.com/sjawhar/envoy/internal/dispatch/api/inbox"
-	apiissues "github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/results"
 )
 
 type keptAnswer int
@@ -194,7 +194,7 @@ func (s *Server) refuseKept(w http.ResponseWriter, r *http.Request, names keptAn
 		return nil
 	}
 	if names == KeptCheck {
-		seen, err := (&apiissues.Server{Server: s.Server}).SeesTheCheckOf(ctx, stored)
+		seen, err := results.Of(s.Server).SeesTheCheckOf(ctx, stored)
 		if err == nil && !seen {
 			err = errKeptUnjudged
 		}

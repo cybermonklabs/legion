@@ -77,12 +77,23 @@ type TaskCloseInput struct {
 	ReleaseID string `json:"release_id,omitempty"`
 }
 
-// TaskOpenInput names the close and every launch the caller confirms has ended.
+// TaskOpenInput names the close and every launch the caller confirms has ended. With HandBack it
+// asks for the hand-back act instead: the team names no ended launch, and the open ends its custody
+// of a task whose one launch never started.
 type TaskOpenInput struct {
-	TeamRun          string      `json:"team_run,omitempty"`
-	ReleaseID        string      `json:"release_id" required:"true"`
-	Ended            []LaunchEnd `json:"ended" required:"true" nullable:"false"`
-	VerifiedTeamStop bool        `json:"verified_team_stop,omitempty"`
+	TeamRun          string        `json:"team_run,omitempty"`
+	ReleaseID        string        `json:"release_id" required:"true"`
+	Ended            []LaunchEnd   `json:"ended" required:"true" nullable:"false"`
+	VerifiedTeamStop bool          `json:"verified_team_stop,omitempty"`
+	HandBack         *TaskHandback `json:"hand_back,omitempty" description:"Asks for the hand-back act, which gives a held task back open, in one write, after its team stops before the one launch it reserved starts. Only the executing team's proven daemon sends it, with its team run, an empty ended list and the release ID it uses on a retry."`
+}
+
+// TaskHandback is the hand-back act an open asks for: the attempt the team holds and the one launch
+// it reserved, with that launch's binding ID. The open's team_run and release_id complete it.
+type TaskHandback struct {
+	Attempt   string `json:"attempt" required:"true"`
+	Launch    int64  `json:"launch" required:"true" minimum:"1"`
+	BindingID string `json:"binding_id" required:"true"`
 }
 
 // TaskRelease names the close, and while closed, the launches the caller must stop.
@@ -248,6 +259,9 @@ type TaskSlot struct {
 	Key                    string                 `json:"key"`
 	Role                   string                 `json:"role"`
 	TakeRepository         string                 `json:"take_repository,omitempty"`
+	Authored               bool                   `json:"authored,omitempty"`
+	State                  string                 `json:"state,omitempty" enum:"waiting,running,held,passed,done,stopped,left"`
+	LastMovedAt            *time.Time             `json:"last_moved_at,omitempty"`
 	Serves                 *string                `json:"serves" nullable:"true"`
 	MergeOccurrence        *string                `json:"merge_occurrence" nullable:"true"`
 	ReadinessRevision      int64                  `json:"readiness_revision"`
@@ -260,9 +274,11 @@ type TaskSlot struct {
 	DeliveryReady          *bool                  `json:"delivery_ready,omitempty"`
 	Cancelled              bool                   `json:"cancelled"`
 	CancelReason           *string                `json:"cancel_reason" description:"The reason for the most recent cancellation. It stays on the slot when a plan restores the task. Null means no reason is stored. Use cancelled for the current status."`
+	Cancellation           *TaskCancellation      `json:"cancellation,omitempty"`
 	Ready                  bool                   `json:"ready"`
 	LaunchReady            bool                   `json:"launch_ready"`
 	Child                  *TaskChild             `json:"child" nullable:"true"`
+	ChildClosedSeq         *int64                 `json:"child_closed_seq,omitempty" description:"The sequence of the issue.closed event that closed the child to done, while the child is done. It names that one closure: a write that leaves the done child done keeps it, and a reopen and a second close give a new one. It is absent while the child is not done, and where no issue.closed event of the child is recorded."`
 	Archive                *TaskArchive           `json:"archive,omitempty"`
 	DependencyInputs       []TaskDependencyResult `json:"dependency_inputs,omitempty"`
 	DelegatedResult        *TaskDependencyResult  `json:"delegated_result,omitempty"`
@@ -273,6 +289,16 @@ type TaskChild struct {
 	Issue  string `json:"issue"`
 	Status string `json:"status" closedset:"issue_status"`
 	Open   bool   `json:"open"`
+}
+
+// TaskCancellation names the committed plan write that cancelled a slot: the plan and its version.
+// The pair names one decision, and a replay of the write names the same pair; where the write
+// named a reason, Dispatch keeps its answer under the same pair. Every removal names its write,
+// with or without a reason, and a default plan's version is zero. A slot cancelled before
+// Dispatch recorded the pair has none unless a single recorded cancellation names it.
+type TaskCancellation struct {
+	PlanID  string `json:"plan_id" format:"uuid"`
+	Version int64  `json:"version"`
 }
 
 // TaskArchive identifies the remote tag that retains a cancelled task's revision.

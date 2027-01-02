@@ -835,7 +835,7 @@ func (s *Store) RecordTaskCheckoutMismatch(ctx context.Context, saved SavedTaskL
 }
 
 func (s *Store) ReserveTaskLaunch(ctx context.Context, launch claim.TaskLaunch, team string, worker claim.Token) (SavedTaskLaunch, error) {
-	return s.reserveTaskLaunch(ctx, launch, team, worker, 0)
+	return s.reserveTaskLaunch(ctx, launch, team, worker, 0, nil)
 }
 
 // ReserveRunningTaskLaunch reserves launch for the process that its claim runs at generation. It binds the
@@ -846,10 +846,21 @@ func (s *Store) ReserveRunningTaskLaunch(ctx context.Context, launch claim.TaskL
 	if generation == 0 {
 		return SavedTaskLaunch{}, ErrTaskCustodyChanged
 	}
-	return s.reserveTaskLaunch(ctx, launch, team, worker, generation)
+	return s.reserveTaskLaunch(ctx, launch, team, worker, generation, nil)
 }
 
-func (s *Store) reserveTaskLaunch(ctx context.Context, launch claim.TaskLaunch, team string, worker claim.Token, generation uint64) (SavedTaskLaunch, error) {
+// ReserveJoinedTaskSuccessor replaces a retired assignment on its still-idle process.
+func (s *Store) ReserveJoinedTaskSuccessor(ctx context.Context, previous SavedTaskLaunch) error {
+	next := previous.TaskLaunch
+	next.Launch++
+	if previous.ProcessGeneration == 0 || previous.Session == "" {
+		return ErrTaskCustodyChanged
+	}
+	_, err := s.reserveTaskLaunch(ctx, next, previous.TeamRun, previous.Claim, previous.ProcessGeneration, &previous)
+	return err
+}
+
+func (s *Store) reserveTaskLaunch(ctx context.Context, launch claim.TaskLaunch, team string, worker claim.Token, generation uint64, predecessor *SavedTaskLaunch) (SavedTaskLaunch, error) {
 	saved := SavedTaskLaunch{TaskLaunch: launch, TaskLaunchProof: claim.TaskLaunchProof{TeamRun: team}}
 	err := Transact(ctx, s.pool, func(ctx context.Context, tx pgx.Tx) error {
 		if generation != 0 {
@@ -874,6 +885,23 @@ func (s *Store) reserveTaskLaunch(ctx context.Context, launch claim.TaskLaunch, 
 		}
 		if previous != 0 && priorTask != launch.Task {
 			return ErrTaskCustodyChanged
+		}
+		if predecessor != nil && previous == predecessor.Launch && ended == nil {
+			err := tx.QueryRow(ctx, `update task_agent_launches l set ended_at = statement_timestamp()
+				from claims c where c.token = l.claim_token and c.issue = l.issue
+				  and l.issue = $1 and l.attempt = $2::uuid and l.launch = $3 and l.binding_id = $4::uuid
+				  and l.team_run = $5::uuid and l.claim_token = $6 and l.ended_at is null
+				  and l.process_generation = $7 and c.generation = $7 and c.locator = l.process_locator
+				  and l.session = $8 and c.session = $8 and c.state = 'idle'
+				  and c.process_ended_generation is distinct from c.generation
+				returning l.ended_at`,
+				launch.Issue, launch.Attempt, previous, predecessor.BindingID, team, worker, generation, predecessor.Session).Scan(&ended)
+			if errors.Is(err, pgx.ErrNoRows) {
+				return ErrTaskCustodyChanged
+			}
+			if err != nil {
+				return err
+			}
 		}
 		if launch.Launch != previous {
 			if launch.Launch != previous+1 || previous != 0 && ended == nil {

@@ -53,6 +53,7 @@ type repairDispatch struct {
 	confirms          map[uint64]int
 	refuse            map[uint64]map[int]error
 	resolveJoinedPull bool
+	retireIdleJoin    func(uint64) (report.Retirement, error)
 }
 
 // ConfirmTaskLaunch refuses the nth confirmation of a launch where the test asked for a refusal
@@ -67,6 +68,13 @@ func (d *repairDispatch) ConfirmTaskLaunch(ctx context.Context, issue, attempt s
 		binding.PullRequest = d.placement.PullRequest
 	}
 	return d.secondDeathDispatch.ConfirmTaskLaunch(ctx, issue, attempt, number, binding)
+}
+
+func (d *repairDispatch) RetireReportLaunch(ctx context.Context, issue, attempt string, number uint64) (report.Retirement, error) {
+	if d.retireIdleJoin != nil && !slices.Contains(d.retired, number) {
+		return d.retireIdleJoin(number)
+	}
+	return d.secondDeathDispatch.RetireReportLaunch(ctx, issue, attempt, number)
 }
 
 func (f *secondDeathRepair) latest() store.SavedTaskLaunch {
@@ -255,10 +263,14 @@ func TestJoinedCheckRelaunchUsesTheRecordedPullInBothReportOrders(t *testing.T) 
 	for _, row := range []struct {
 		name        string
 		reportFirst bool
+		idle        bool
+		joinMoved   bool
 		pull        int
 	}{
 		{name: "retirement_first", pull: joinedPull},
 		{name: "report_first", reportFirst: true, pull: joinedPull},
+		{name: "report_first_idle", reportFirst: true, idle: true, pull: joinedPull},
+		{name: "report_first_idle_join_moved", reportFirst: true, idle: true, joinMoved: true, pull: joinedPull},
 		{name: "pull_free_retirement_first"},
 		{name: "pull_free_report_first", reportFirst: true},
 	} {
@@ -357,17 +369,83 @@ func TestJoinedCheckRelaunchUsesTheRecordedPullInBothReportOrders(t *testing.T) 
 				still.Locator == nil || still.Locator.Incarnation != first.ProcessLocator.Incarnation {
 				t.Fatalf("live component process changed: claim=%+v starts=%d retired=%v", still, f.starts(), f.client.retired)
 			}
+			retireCalls := 0
 
-			f.clock.advance(time.Second)
-			f.rig.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
-			if err := f.m.Handle(f.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
-				Locator: *first.ProcessLocator, Kind: runtime.Gone, At: f.clock.Now(),
-			}}); err != nil {
-				t.Fatal(err)
+			if row.idle {
+				for _, event := range []supervise.Event{
+					supervise.StreamTurnEnd{Claim: first.Claim},
+					supervise.StreamPromptResult{Claim: first.Claim, DeliveryID: first.BindingID, AgentInvoked: true, Status: shimwire.PromptStatusCompleted},
+				} {
+					if err := f.m.Handle(f.ctx, event); err != nil {
+						t.Fatal(err)
+					}
+				}
+				idle := f.persisted()
+				if idle.State != supervise.StateIdle || idle.Session != first.Session || !idle.ProcessEndedAt().IsZero() {
+					t.Fatalf("before retirement the checker is not idle in its original process: %+v", idle)
+				}
+				f.client.retireIdleJoin = func(number uint64) (report.Retirement, error) {
+					retireCalls++
+					c := f.persisted()
+					if number != first.Launch || c.Session != first.Session || !c.ProcessEndedAt().IsZero() ||
+						len(f.rig.rt.CallsOf("Stop")) != 0 {
+						t.Fatalf("Dispatch did not decide retirement while the original process was live: launch=%d claim=%+v", number, c)
+					}
+					if row.joinMoved {
+						return report.Retirement{Receipt: check.Report}, nil
+					}
+					f.client.retired = append(f.client.retired, number)
+					return report.Retirement{}, nil
+				}
 			}
-			dead := f.persisted()
+			f.clock.advance(time.Second)
+			if !row.idle {
+				f.rig.rt.ScriptProbe(fake.ProbeResult{Kind: runtime.Gone})
+				if err := f.m.Handle(f.ctx, supervise.RuntimeObservation{Observation: runtime.Observation{
+					Locator: *first.ProcessLocator, Kind: runtime.Gone, At: f.clock.Now(),
+				}}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			f.client.placement = joined
-			apply("retire the ended component launch")
+			apply("request retirement of the component assignment")
+			dead := f.persisted()
+			if row.joinMoved {
+				if retireCalls != 1 || len(f.client.retired) != 0 || len(f.rig.rt.CallsOf("Stop")) != 0 || f.starts() != 1 ||
+					dead.Session != first.Session || !dead.ProcessEndedAt().IsZero() || f.latest().TaskLaunch != first.TaskLaunch ||
+					f.latest().EndedAt != nil || check.Report == nil || check.Report.ID != "original" {
+					t.Fatalf("refusal of the joined successor ended the original checker: claim=%+v launch=%+v", dead, f.latest())
+				}
+				return
+			}
+			if row.idle {
+				if latest := f.latest(); latest.TaskLaunch != first.TaskLaunch || latest.EndedAt != nil {
+					t.Fatalf("the local assignment changed before reading Dispatch's retirement: %+v", latest)
+				}
+				check.Launches[0].Retired = true
+				check.Report, check.Decision, check.TestedCommit = nil, "", ""
+				f.snapshot.Tasks[0].LaunchReady = true
+				apply("read committed retirement and reserve the joined successor")
+				reserved := f.latest()
+				if retireCalls != 1 || !slices.Equal(f.client.retired, []uint64{first.Launch}) ||
+					reserved.Launch != first.Launch+1 || reserved.ProcessGeneration != first.ProcessGeneration ||
+					dead.Session != first.Session || !dead.ProcessEndedAt().IsZero() || len(f.rig.rt.CallsOf("Stop")) != 0 || f.starts() != 1 {
+					t.Fatalf("the idle checker did not keep its process for one successor: claim=%+v launch=%+v", dead, reserved)
+				}
+				ended, err := f.st.ReadTaskLaunch(f.ctx, first.TaskLaunch, f.team)
+				if err != nil || ended.EndedAt == nil || ended.ExecutionEndedAt != nil {
+					t.Fatalf("handoff must end the assignment, not the checker process: launch=%+v err=%v", ended, err)
+				}
+				apply("deliver the joined assignment on the same checker process")
+				bound := f.latest()
+				got := f.client.confirmed[bound.Launch]
+				if bound.TaskLaunch != reserved.TaskLaunch || bound.ProcessGeneration != first.ProcessGeneration ||
+					bound.ProcessLocator == nil || bound.ProcessLocator.Incarnation != first.ProcessLocator.Incarnation || bound.Session != first.Session ||
+					got.Session != first.Session || got.Revision != joinedHead || got.PullRequest != row.pull || f.starts() != 1 {
+					t.Fatalf("the same checker did not take the exact joined checkout: launch=%+v confirmation=%+v", bound, got)
+				}
+				return
+			}
 			ended, err := f.st.ReadTaskLaunch(f.ctx, first.TaskLaunch, f.team)
 			if err != nil || !slices.Equal(f.client.retired, []uint64{first.Launch}) || ended.EndedAt == nil ||
 				!ended.EndedAt.Equal(dead.ProcessEndedAt()) || ended.Session != first.Session ||
