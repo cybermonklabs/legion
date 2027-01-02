@@ -341,6 +341,26 @@ func TestAnActorsOhMyPiStartSendsTheTagsOfItsSpecsIssue(t *testing.T) {
 	}
 }
 
+// TestAControllersTagHeaderNeverCarriesTheModelToken builds the controller's Oh My Pi start with the
+// operator's model routes where x-litellm-tags has the value of the provider's key: the header that
+// carried the key gets the model-gateway token command, and x-litellm-tags keeps the operator's
+// value. A tag header with the command would have Oh My Pi run it and send the token as a tag.
+func TestAControllersTagHeaderNeverCarriesTheModelToken(t *testing.T) {
+	t.Parallel()
+	in := input(t, controllerSpec(t))
+	routes := strings.Replace(testModels, "x-litellm-tags: legion", "x-litellm-tags: "+testKeyFile, 1)
+	var err error
+	if in.OMPModels, err = actorstart.ParseOMPModels([]byte(routes), testGateway); err != nil {
+		t.Fatal(err)
+	}
+	key, original := tokenCommand(t, in.ModelToken), strings.Trim(testKeyFile, "'")
+	anthropic := readWritten(t, frameOf(t, in).Files["omp-models.yml"]).Providers["anthropic"]
+	if anthropic.Headers["x-litellm-tags"] != original || anthropic.Headers["x-api-key"] != key {
+		t.Errorf("the controller's anthropic headers are %v, want x-litellm-tags %q as the operator wrote it and x-api-key the token command %q",
+			anthropic.Headers, original, key)
+	}
+}
+
 // A start with no model routes, and a Claude Code or Codex start, writes no models.yml and runs its
 // agent's argv as it is.
 func TestAStartWithoutOhMyPiModelRoutesWritesNone(t *testing.T) {

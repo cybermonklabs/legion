@@ -273,9 +273,9 @@ func endpointOf(u *url.URL) string {
 	return net.JoinHostPort(strings.ToLower(u.Hostname()), cmp.Or(u.Port(), "443"))
 }
 
-// setHeaders gives each header of fields whose value is one of originals the value key, and sets
-// own over the headers, removing a header of the same name in any case. It makes the headers only
-// where create is true and own names one.
+// setHeaders gives each header of fields but runtime.SpendTagsHeader whose value is one of originals
+// the value key, and sets own over the headers, removing a header of the same name in any case. It
+// makes the headers only where create is true and own names one.
 func setHeaders(fields map[string]any, originals []string, key string, own map[string]string, create bool) error {
 	raw := fields["headers"]
 	headers, ok := raw.(map[string]any)
@@ -289,7 +289,7 @@ func setHeaders(fields map[string]any, originals []string, key string, own map[s
 		fields["headers"] = headers
 	}
 	for name, value := range headers {
-		if text, _ := value.(string); text != "" && slices.Contains(originals, text) {
+		if text, _ := value.(string); text != "" && slices.Contains(originals, text) && !strings.EqualFold(name, runtime.SpendTagsHeader) {
 			headers[name] = key
 		}
 	}
