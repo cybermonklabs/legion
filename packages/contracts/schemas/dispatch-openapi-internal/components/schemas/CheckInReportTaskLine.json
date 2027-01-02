@@ -1,0 +1,18 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "line": {
+      "description": "What works now and what is left before the task is done.",
+      "type": "string"
+    },
+    "task": {
+      "description": "The task's id in the issue's plan.",
+      "type": "string"
+    }
+  },
+  "required": [
+    "task",
+    "line"
+  ],
+  "type": "object"
+}

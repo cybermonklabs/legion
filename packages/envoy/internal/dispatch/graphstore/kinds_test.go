@@ -3,7 +3,25 @@ package graphstore
 import (
 	"strings"
 	"testing"
+
+	"github.com/sjawhar/envoy/internal/dispatch/statements"
 )
+
+func TestEveryDeclaredKindSaysWhatItIs(t *testing.T) {
+	var declared statements.Kinds
+	for name := range declaredLinks {
+		declared.Links = append(declared.Links, name)
+	}
+	for nodeType := range declaredTypes {
+		declared.Nodes = append(declared.Nodes, statements.Node{Kind: nodeType.Kind(), Type: nodeType.Supertag()})
+	}
+	if len(declared.Links) == 0 || len(declared.Nodes) == 0 {
+		t.Fatal("no link or no type of node is declared, so nothing was compared")
+	}
+	for _, problem := range statements.KindRefusals(declared) {
+		t.Error(problem)
+	}
+}
 
 func named(name string, tuple Tuple) Tuple {
 	tuple.Kind, tuple.Attribute = LinkKind{}, ""

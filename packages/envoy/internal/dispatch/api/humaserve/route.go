@@ -2,16 +2,21 @@ package humaserve
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
+// humasRefusals are what Huma's reader answers a request with, inside the handler of its route.
+var humasRefusals = []apicode.Refusal{core.UndeclaredKeyRefusal, core.ValueInvalidRefusal, core.ValuePastBoundRefusal}
+
 // RouteAt is the route that the server serves the operation of facts as at version, and false where
 // the operation is not served there. facts are a binding's: Compose gives a layer the facts of one
 // version, whose path RouteAt would give a second prefix. The route
-// holds what the declaration states: the server adds what the declarations of its other routes
+// holds what the declaration states, and the codes of Huma's reader where it reads: the server adds what the declarations of its other routes
 // decide (Stamped) and the module's hooks.
 //
 // It is mounted as a row of the route table is: a path that names an issue, a project or another
@@ -36,7 +41,13 @@ func RouteAt(facts routing.OperationFacts, version core.ApiVersion) (core.ApiRou
 	route.Description = registered.Description
 	route.WritesContent = facts.Body.WritesContent
 	route.Columns, route.StoresNothing = true, policy.Kind == routing.KindComputation
-	route.HumaReads = at.Reader == routing.ReadByHuma
+	if route.HumaReads = at.Reader == routing.ReadByHuma; route.HumaReads {
+		for _, refusal := range humasRefusals {
+			if !slices.Contains(route.Refusals, refusal) {
+				route.Refusals = append(slices.Clip(route.Refusals), refusal)
+			}
+		}
+	}
 	if version == core.ApiV1 {
 		next, _ := facts.Registration(int(core.ApiV2))
 		route.Successor = core.Successor{Method: next.Method, Pattern: strings.TrimPrefix(next.Path, core.VersionPrefix(core.ApiV2))}
