@@ -100,4 +100,3 @@
 -- commit;
 drop table if exists public.idle_release_declines;
 drop table if exists public.workspace_no_reader_observations;
-drop table if exists public.workspace_release_confirmations;
