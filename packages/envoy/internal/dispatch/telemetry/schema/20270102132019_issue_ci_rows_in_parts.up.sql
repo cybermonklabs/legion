@@ -683,6 +683,9 @@ LEFT JOIN (
     GROUP BY project, issue_key
 ) AS i ON i.project = n.project AND i.issue_key = n.issue_key;
 
+-- An issue's row from its done parts, while it has each of its parts with each of that part's groups: the plan read
+-- its parts before this read, and a part that its TTL removed between the two leaves the issue no row. The check
+-- reads the grouped rows, as a check of the raw part rows before the GROUP BY held every aggregate state at once.
 CREATE OR REPLACE VIEW events.issue_ci_published_of
 DEFINER = CURRENT_USER SQL SECURITY DEFINER AS
 SELECT project, issue_key, repo, number, job_count, run_only_count, private_repo_count,
@@ -719,44 +722,41 @@ FROM (
             dateDiff('millisecond', boundaries[i].1, boundaries[i + 1].1), 0),
             arrayEnumerate(arrayPopBack(boundaries)))) AS unsplit_ms
     FROM (
-        SELECT g.project AS project, g.issue_key AS issue_key, g.repo AS repo, g.number AS number,
-            uniqExactIfMerge(g.job_count) AS job_count,
-            uniqExactIfMerge(g.run_only_count) AS run_only_count,
-            uniqExactIfMerge(g.closed_job_count) AS closed_job_count,
-            uniqExactIfMerge(g.closed_run_only_count) AS closed_run_only_count,
-            uniqExactIfMerge(g.open_count) AS open_count,
-            uniqExactIfMerge(g.still_running_count) AS still_running_count,
-            uniqExactIfMerge(g.end_missing_count) AS end_missing_count,
-            uniqExactIfMerge(g.unknown_open_count) AS unknown_open_count,
-            uniqExactIfMerge(g.did_not_run_count) AS did_not_run_count,
-            uniqExactIfMerge(g.invalid_run_count) AS invalid_run_count,
-            uniqExactIfMerge(g.private_repo_count) AS private_repo_count,
-            uniqExactIfMerge(g.queue_missing_count) AS queue_missing_count,
-            uniqExactIfMerge(g.run_missing_count) AS run_missing_count,
-            uniqExactIfMerge(g.unsplit_missing_count) AS unsplit_missing_count,
-            sum(g.no_run_queue_missing) AS no_run_queue_missing,
-            min(g.open_since) AS open_since,
-            min(g.ci_due) AS ci_due,
-            groupArrayArray(g.queue_union) AS queues,
-            groupArrayArray(g.run_union) AS runs,
-            groupArrayArray(g.unsplit_union) AS unsplit
-        -- The rows of the issue's done parts, while it has each of its parts with each of that part's groups: the plan
-        -- read its parts before this read, and a part that its TTL removed between the two leaves the issue no row.
-        FROM (
-            SELECT * FROM (
-                SELECT *, uniqExact(part) OVER (PARTITION BY project, issue_key) AS parts_found,
-                    min(part_rows = groups) OVER (PARTITION BY project, issue_key) AS parts_whole
-                FROM (
-                    SELECT *, count() OVER (PARTITION BY project, issue_key, part) AS part_rows
-                    FROM events.issue_ci_parts
-                    WHERE (project, issue_key, part_count, part, computed_at) IN (
-                        SELECT project, issue_key, part_count, part, computed_at FROM events.issue_ci_parts_done
-                        WHERE (toString(project), issue_key, part_count) IN {stored:Array(Tuple(String, String, UInt64))})
-                )
+        SELECT * FROM (
+            SELECT *, arrayFlatten(groupArray(part_groups) OVER (PARTITION BY project, issue_key)) AS all_pg
+            FROM (
+                SELECT g.project AS project, g.issue_key AS issue_key, g.repo AS repo, g.number AS number,
+                    uniqExactIfMerge(g.job_count) AS job_count,
+                    uniqExactIfMerge(g.run_only_count) AS run_only_count,
+                    uniqExactIfMerge(g.closed_job_count) AS closed_job_count,
+                    uniqExactIfMerge(g.closed_run_only_count) AS closed_run_only_count,
+                    uniqExactIfMerge(g.open_count) AS open_count,
+                    uniqExactIfMerge(g.still_running_count) AS still_running_count,
+                    uniqExactIfMerge(g.end_missing_count) AS end_missing_count,
+                    uniqExactIfMerge(g.unknown_open_count) AS unknown_open_count,
+                    uniqExactIfMerge(g.did_not_run_count) AS did_not_run_count,
+                    uniqExactIfMerge(g.invalid_run_count) AS invalid_run_count,
+                    uniqExactIfMerge(g.private_repo_count) AS private_repo_count,
+                    uniqExactIfMerge(g.queue_missing_count) AS queue_missing_count,
+                    uniqExactIfMerge(g.run_missing_count) AS run_missing_count,
+                    uniqExactIfMerge(g.unsplit_missing_count) AS unsplit_missing_count,
+                    sum(g.no_run_queue_missing) AS no_run_queue_missing,
+                    min(g.open_since) AS open_since,
+                    min(g.ci_due) AS ci_due,
+                    groupArrayArray(g.queue_union) AS queues,
+                    groupArrayArray(g.run_union) AS runs,
+                    groupArrayArray(g.unsplit_union) AS unsplit,
+                    any(g.part_count) AS parts_wanted,
+                    groupArray((g.part, g.groups)) AS part_groups
+                FROM events.issue_ci_parts AS g
+                WHERE (g.project, g.issue_key, g.part_count, g.part, g.computed_at) IN (
+                    SELECT project, issue_key, part_count, part, computed_at FROM events.issue_ci_parts_done
+                    WHERE (toString(project), issue_key, part_count) IN {stored:Array(Tuple(String, String, UInt64))})
+                GROUP BY project, issue_key, repo, number
             )
-            WHERE parts_found = part_count AND parts_whole
-        ) AS g
-        GROUP BY project, issue_key, repo, number
+        )
+        WHERE length(arrayDistinct(arrayMap(x -> x.1, all_pg))) = parts_wanted AND length(arrayDistinct(all_pg)) = parts_wanted
+            AND arrayAll(p -> countEqual(arrayMap(x -> x.1, all_pg), p.1) = p.2, arrayDistinct(all_pg))
     )
 );
 
