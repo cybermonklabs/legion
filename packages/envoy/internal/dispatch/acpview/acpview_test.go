@@ -638,6 +638,50 @@ func TestTheEndOfBackgroundWorkIsAnEventAndEndsItsSubagent(t *testing.T) {
 	}
 }
 
+func TestWhatABackgroundJobReturnedStandsInTheRowOfItsEnd(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	runs := func(call, job string) string {
+		return fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":%q,"status":"completed","rawOutput":{"content":[{"type":"text","text":"[backgrounded as %s]"}],"details":{"async":{"state":"running","jobId":%q,"type":"bash"}}}}`, call, job, job)
+	}
+	returned := func(call, status, output, details string) string {
+		return fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":%q,"status":%q,"rawOutput":{"content":[{"type":"text","text":%q}],"details":{%s}},"content":[{"type":"content","content":{"type":"text","text":"$ the command"}},{"type":"content","content":{"type":"text","text":%q}}]}`,
+			call, status, output, details, output)
+	}
+	l.say(programSession,
+		turnStarted("t1"), person("d1", "Start them."),
+		asked("sum"), runs("sum", "sum-1"), asked("lint"), runs("lint", "lint-1"), asked("serve"), runs("serve", "serve-1"),
+		said("m1", "They run."), turnEnded("t1", "end_turn"),
+		returned("sum", "completed", "1646\n\n[took 25.03s]", `"wallTimeMs":25033.6,"async":{"state":"completed","jobId":"sum-1","type":"bash"}`),
+		turnStarted("t2"),
+		text("user_message_chunk", "n1", "Background job sum-1 finished after 25.0s: Sum"),
+		said("m2", "It is 1646."),
+	)
+	partsGiveTheWhole(t, l, 300)
+	l.say(programSession,
+		returned("lint", "failed", "no such file", `"exitCode":2,"async":{"state":"failed","jobId":"lint-1","type":"bash"}`),
+		turnEnded("t2", "end_turn"), turnStarted("t3"),
+		text("user_message_chunk", "n2", "Background job lint-1 failed (exit code 2) after 3.0s: Lint\nBackground job serve-1 was cancelled: Serve"),
+		said("m3", "Lint failed."), turnEnded("t3", "end_turn"),
+	)
+	page := newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames)
+	for _, want := range []string{
+		`user (event)
+  text: Oh My Pi background result:
+  text: Background job sum-1 finished after 25.0s: Sum⏎1646⏎⏎[took 25.03s]
+  job bash sum-1 completed 25034ms`,
+		`user (event)
+  text: Oh My Pi background result:
+  text: Background job lint-1 failed (exit code 2) after 3.0s: Lint⏎no such file⏎Background job serve-1 was cancelled: Serve
+  job bash lint-1 failed 3000ms
+  job bash serve-1 cancelled 0ms`,
+	} {
+		if !strings.Contains(page.text(), want) {
+			t.Errorf("the page does not show\n%s\nbut\n%s", want, page.text())
+		}
+	}
+}
+
 func TestPictures(t *testing.T) {
 	t.Parallel()
 	picture := strings.Repeat("picture!", 70_000)

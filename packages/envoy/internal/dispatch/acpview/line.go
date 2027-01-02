@@ -200,7 +200,9 @@ type toolOutput struct {
 		Async    struct {
 			JobID string `json:"jobId"`
 			Type  string `json:"type"`
+			State string `json:"state"`
 		} `json:"async"`
+		WallTimeMs float64 `json:"wallTimeMs"`
 	} `json:"details"`
 }
 

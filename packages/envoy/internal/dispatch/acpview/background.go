@@ -2,6 +2,7 @@ package acpview
 
 import (
 	"cmp"
+	"math"
 	"regexp"
 	"strconv"
 	"strings"
@@ -29,13 +30,26 @@ type shownJob struct {
 
 const subagentTool = "task"
 
-func (f *fold) jobStarted(output toolOutput) {
-	if started := output.Details.Async; started.JobID != "" {
-		if f.jobTools == nil {
-			f.jobTools = map[string]string{}
-		}
-		f.jobTools[started.JobID] = started.Type
+type job struct {
+	tool   string
+	ended  int64
+	output string
+	took   int64
+}
+
+func (f *fold) jobSaid(l line, c *call, output toolOutput) {
+	said := output.Details.Async
+	if said.JobID == "" {
+		return
 	}
+	known := job{tool: said.Type}
+	if said.State == "completed" || said.State == "failed" || said.State == "cancelled" {
+		known.ended, known.output, known.took = l.number, c.output, int64(math.Round(output.Details.WallTimeMs))
+	}
+	if f.jobs == nil {
+		f.jobs = map[string]job{}
+	}
+	f.jobs[said.JobID] = known
 }
 
 func jobTook(words string) time.Duration {
@@ -69,7 +83,16 @@ func endedJobs(text string) []shownJob {
 }
 
 func (f *fold) jobsEnded(l line, text string, jobs []shownJob) *row {
-	r := f.event(l, "", "", jobEndHeading, text)
+	lines := strings.Split(text, "\n")
+	for i := range jobs {
+		known := f.jobs[jobs[i].ID]
+		delete(f.jobs, jobs[i].ID)
+		jobs[i].Tool, jobs[i].DurationMs = known.tool, cmp.Or(known.took, jobs[i].DurationMs)
+		if known.output != "" {
+			lines[i] += "\n" + known.output
+		}
+	}
+	r := f.event(l, "", "", jobEndHeading, strings.Join(lines, "\n"))
 	r.id, r.jobs = jobEventID+strconv.FormatInt(l.number, 10), jobs
 	changed := false
 	for i, job := range jobs {
@@ -78,8 +101,6 @@ func (f *fold) jobsEnded(l line, text string, jobs []shownJob) *row {
 		if kid == nil && strings.HasPrefix(job.ID, job.label+"-") {
 			kid = f.kid(job.label)
 		}
-		jobs[i].Tool = f.jobTools[job.ID]
-		delete(f.jobTools, job.ID)
 		if kid != nil && !kid.own {
 			jobs[i].Tool = cmp.Or(jobs[i].Tool, subagentTool)
 		}
