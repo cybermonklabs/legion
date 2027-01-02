@@ -302,7 +302,7 @@ func TestAReadOfOneItemsEventsGoesThroughItsOwnIndex(t *testing.T) {
 					name:      "the comment bodies no record holds",
 					statement: asof.CommentBodiesNotGivenStatement,
 					arguments: []any{[]string{post}, cut.Time()},
-					indexes:   []string{"events_comment_state"},
+					indexes:   []string{"events_comment_state", "events_message_state"},
 				},
 				{
 					name:      "the comment anchors orphaned with no event",

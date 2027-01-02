@@ -69,26 +69,33 @@ func commentReceipts(post string) string {
 
 // CommentBodiesNotGivenStatement reads, of the comments whose ids $1 holds (uuid[]), the id of each
 // comment that its author did not delete and whose body at the cut $2 (timestamptz) no record
-// holds (reason T). The first edit of such a comment after the cut was made before
-// post_body_history began, so no history row keeps the body that the edit replaced, and the newest
-// event of the comment at the cut holds only the first part of the body (body_truncated). The
-// comments shadow gives such a body as the empty text (postBodyAtCut), so a past-time answer
-// leaves the body out. A deleted comment is not such a comment: its body is empty at all times
-// (decision 14). The statement names each table by its schema, so the store's binding at a cut
-// does not read a shadow in its place (Bind). It reads the events as they are now, under its own
-// bound $2, each comment's through events_comment_state (postEvents).
+// holds (reason T). The comments shadow gives such a body as the empty text (postBodyAtCut), so a
+// past-time answer leaves the body out. Its first edit after the cut is one of two:
+//   - An edit made before post_body_history began, so no row keeps the body that the edit replaced,
+//     and the newest event of the comment at the cut holds only the first part of the body
+//     (body_truncated). No message is such a post: post_body_history began with the edit and the
+//     delete of a message (migration 20261110224508).
+//   - An edit whose correction text_editions does not hold yet, because the index of the comment
+//     waits. The body is given again once the index has run.
 //
-// No message is such a post. post_body_history began with the edit and the delete of a message
-// (migration 20261110224508), so each edit of a message after the cut has its history row.
+// A deleted comment is not such a comment: its body is empty at all times (decision 14). The
+// statement names each table by its schema, so the store's binding at a cut does not read a shadow
+// in its place (Bind). It reads the events as they are now, under its own bound $2, each comment's
+// through events_comment_state, and a moved post's through events_message_state too (commentStates).
 var CommentBodiesNotGivenStatement = `select c.id::text from public.comments c
 	where c.id = any($1::uuid[]) and c.deleted_at is null
-		and coalesce((
-			select (r.payload->>'body_truncated')::boolean from (` + postEvents("c.id", commentStateList) + `) r
-			where r.created_at <= $2::timestamptz
-			order by r.id desc limit 1), false)
-		and (
-			select f.created_at from (` + rewriteAfterCut(postEvents("c.id", commentStateList), commentRewriteList, "$2::timestamptz") + `) f
-		) < ` + postHistoryBegan
+		and ((coalesce((
+				select (r.payload->>'body_truncated')::boolean from (` + postEvents("c.id", commentStateList) + `) r
+				where r.created_at <= $2::timestamptz
+				order by r.id desc limit 1), false)
+			and (
+				select f.created_at from (` + rewriteAfterCut(postEvents("c.id", commentStateList), commentRewriteList, "$2::timestamptz") + `) f
+			) < ` + postHistoryBegan + `)
+		or ((
+				select f.created_at from (` + rewriteAfterCut(commentStates("c"), movedRewriteList, "$2::timestamptz") + `) f
+			) >= ` + postHistoryBegan + ` and not exists (
+				` + commentHistory + `
+				offset ` + historyEventsCount(commentStates("c"), movedRewriteList, "$2::timestamptz") + ` limit 1)))`
 
 // CommentAnchorsOrphanedNotGivenStatement reads, of the comments whose ids $1 holds (uuid[]), the
 // id of each comment whose anchor at the cut $2 (timestamptz) the comments shadow gives as not

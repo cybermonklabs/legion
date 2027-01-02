@@ -485,6 +485,11 @@ func TestALongCommentEditedAfterTheCutNamesItsBodyAbsent(t *testing.T) {
 		t.Fatalf("begin the history after the edits: %v", err)
 	}
 
+	requireBodyAbsentAtTheCut(t, world, cut, ask, comment, "gannet", "puffin", "cormorant")
+}
+
+func requireBodyAbsentAtTheCut(t *testing.T, world *testserver.AsOfThreadWorld, cut asof.Cut, ask, comment string, words ...string) {
+	t.Helper()
 	issue := "/api/v1/issues/" + world.Issue
 	for _, read := range []struct{ name, target string }{
 		{"the issue's comments", issue + "/comments"},
@@ -495,7 +500,7 @@ func TestALongCommentEditedAfterTheCutNamesItsBodyAbsent(t *testing.T) {
 	} {
 		t.Run(read.name, func(t *testing.T) {
 			doc, absent := world.ReadAt(t, read.target, cut)
-			for _, held := range apitest.StringsHolding(doc, "gannet", "puffin", "cormorant") {
+			for _, held := range apitest.StringsHolding(doc, words...) {
 				t.Errorf("%s gives part of a body the comment did not hold at the cut, or that no record holds", held)
 			}
 			posts := apitest.PostsByID(doc)[comment]
@@ -514,6 +519,29 @@ func TestALongCommentEditedAfterTheCutNamesItsBodyAbsent(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestACommentWhoseCorrectionWaitsForItsIndexNamesItsBodyAbsent: an edit after the cut whose index has not run has left
+// no correction in text_editions, so no read knows the body that it replaced. The answers give neither that edit's words
+// nor an empty body.
+func TestACommentWhoseCorrectionWaitsForItsIndexNamesItsBodyAbsent(t *testing.T) {
+	t.Parallel()
+	world, takeCut := testserver.NewAsOfThreadWorld(t, "ASOW")
+	database := api.ServerDepsForTest(world.Served).Store
+	ask := apitest.DecodeBody[model.Ask](t, apitest.AsOfSessionWrite(t, world.Handler, http.MethodPost, "/api/v1/issues/"+world.Issue+"/asks",
+		map[string]any{"question": "Which body did the reply hold?"})).ID
+	comment := world.Comment(t, map[string]any{"body": "The first body: gannet.", "ask_id": ask})
+	cut := takeCut()
+	apitest.AwaitDatabasePast(t, database, cut.Time())
+	apitest.AsOfWrite(t, world.Handler, http.MethodPatch, "/api/v1/comments/"+comment, map[string]any{"body": "The second body: puffin."}, "alice")
+	world.Settle(t)
+	if doc, _ := world.ReadAt(t, "/api/v1/comments/"+comment, cut); len(apitest.StringsHolding(doc, "gannet")) == 0 {
+		t.Fatalf("the read at the cut does not give the first body while its correction stands: %s", apitest.AbbreviateValue(doc))
+	}
+	if _, err := database.Pool.Exec(t.Context(), `delete from text_editions where comment_id = $1 and correction_id is not null`, comment); err != nil {
+		t.Fatalf("take out the comment's correction: %v", err)
+	}
+	requireBodyAbsentAtTheCut(t, world, cut, ask, comment, "gannet", "puffin")
 }
 
 // TestADeliveryWhoseStateNoEventDatesIsNamedAbsent: a delivery attempt that no receipt event and no
