@@ -21,6 +21,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/requestkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/graph/graphkit"
+	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -60,6 +61,24 @@ func nearCopyKeys(candidates []model.DuplicateCandidate) []string {
 	}
 	slices.Sort(keys)
 	return keys
+}
+
+// TestEveryRouteThatRunsTheNearCopyCheckDeclaresItsRule: each route that creates an issue, and so runs the near-copy
+// check, declares the rule that the check reads its candidates under, and no other route does.
+func TestEveryRouteThatRunsTheNearCopyCheckDeclaresItsRule(t *testing.T) {
+	t.Parallel()
+	var declared []string
+	for _, route := range apptest.Table(false) {
+		if slices.Contains(route.OwnerRules, store.OwnerReadsNearCopies) {
+			declared = append(declared, route.Method+" "+route.Pattern)
+		}
+	}
+	slices.Sort(declared)
+	declared = slices.Compact(declared)
+	if !slices.Equal(declared, nearCopyCreateRoutes) {
+		t.Errorf("the routes that declare %q are %v, want the routes that run the near-copy check, %v",
+			store.OwnerReadsNearCopies, declared, nearCopyCreateRoutes)
+	}
 }
 
 // TestTheNearCopyCheckReadsTheClosedSearchTablesOnTheRequestRole: with search_items, search_items_queue,
