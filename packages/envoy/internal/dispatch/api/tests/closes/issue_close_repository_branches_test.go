@@ -458,23 +458,25 @@ func TestACloseThatWaitsForABranchReadAndForACheckIsRefusedForTheCheck(t *testin
 // A close refused for its check while its merge waits for a read of the default branch is judged
 // again at its repeat, as main judges a repeated refusal at once. The project's criteria gate stops
 // the check from counting and leaves the issue's revision as it was, so the same request is sent
-// again. The repeat reads the branch once, as a first close does: where GitHub answers, it closes at
-// the repeat, not after the pass's next read; where the read fails, it returns the first refusal,
-// and a further repeat within the hour reads nothing.
+// again. The repeat reads the branch once, as a first close does: where GitHub answers the branch,
+// it closes at the repeat, not after the pass's next read. Where GitHub names a new default branch,
+// or the read fails, the repeat returns the first refusal, and a further repeat within the hour
+// reads nothing; after the new branch, a new request is refused for the merge into the old one.
 func TestARepeatOfARefusedCloseReadsTheBranchItsMergeWaitsFor(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct {
-		name   string
-		status int
-		closes bool
+		name, branch string
+		status       int
+		closes       bool
 	}{
-		{name: "GitHub answers the branch", status: http.StatusOK, closes: true},
+		{name: "GitHub answers the branch", status: http.StatusOK, branch: "main", closes: true},
+		{name: "GitHub answers a new default branch", status: http.StatusOK, branch: "trunk"},
 		{name: "the read fails", status: http.StatusInternalServerError},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			r := newBranchWaitRig(t, false)
-			r.answering(tc.status, "main")
+			r.answering(tc.status, tc.branch)
 			apitest.PublishGatedSteps(t, r.Handler, r.Project, []string{})
 			r.Verification(t, ":::check{#d1}\nThe work holds.\n:::\n")
 			r.merge(t, 71, 0, apitest.HeadCommit, apitest.MergeCommit, r.Issue)
@@ -501,13 +503,17 @@ func TestARepeatOfARefusedCloseReadsTheBranchItsMergeWaitsFor(t *testing.T) {
 			repeat := closeReading("the repeat once the check stops counting", 1)
 			if !tc.closes {
 				if !sameCloseRecord(repeat, refused) {
-					t.Fatalf("the repeat whose read failed answered %d %s, want the first refusal %s", repeat.Code, repeat.Body, refused.Body)
+					t.Fatalf("the repeat answered %d %s, want the first refusal %s", repeat.Code, repeat.Body, refused.Body)
 				}
 				if again := closeReading("a further repeat within the hour", 0); !sameCloseRecord(again, refused) {
 					t.Fatalf("a further repeat answered %d %s, want the first refusal %s", again.Code, again.Body, refused.Body)
 				}
 				if records, status := r.CloseRecords(t), r.Status(t); records != 1 || status == "done" {
 					t.Fatalf("the repeats left %d close records and status %s, want the one refusal and the issue open", records, status)
+				}
+				if tc.status == http.StatusOK {
+					testserver.WantCloseRefused(t, r.closeReading(t, 0), apicode.CloseDeliveryMissing, r.repo+"#71",
+						"have no recorded merge commit into their repositories' default branches")
 				}
 				return
 			}
