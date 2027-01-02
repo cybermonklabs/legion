@@ -1,11 +1,11 @@
-# Where things stand at 08:36Z on 2027-01-02, before the pod was replaced
+# Where things stand at 08:47Z on 2027-01-02, before the pod was replaced
 
 Read this first. `README.md` has the commits and the tools.
 
 ## 1. The repair of `dispatch_settings_readers_test` is done
 
 - Head of #20252: `b4296b2d794783998767776180981f49d06bbb2b`, accepted by the architect at 08:35Z. It lands by itself when `ci` is green. Push nothing more to it. Its description has the peaks.
-- My run of the target at that head with `--shm 1Gi` was going on at 08:36Z. If it fails, write to the architect at once.
+- My run of the target at that head with `--shm 1Gi` passed in 21 s, in memory, with all 504 subtests: `20270102T083102Z-b4296b2d7947-f34f`. It is in the description. Nothing is left here.
 - Measured: run `20270102T081748Z-f26e72af82a8-394f`. 2 cases at a time need 409 to 450 MiB, 8 need 820 to 868.
 
 ## 2. The App id change
@@ -21,5 +21,7 @@ Read this first. `README.md` has the commits and the tools.
 
 ## 4. The deletion
 
-- `6c3cc161` on `scratch/INFRA-10507-w2-journal-6` is pushed and has not run. Run `tools/last7.sh <work directory> deletion` next. It reads the commit from `<work directory>/w5.commit`.
+- `6c3cc161` on `scratch/INFRA-10507-w2-journal-6` is pushed. Its full run started at 08:41Z and goes on without the pod: `20270102T084128Z-6c3cc16191bf-d20b`, Job `legion-rt-kq5jw` (namespace `builds`, manager `theorem-multikueue`). All six labels are in it. Expect it to take about 40 minutes.
+  Read it: `gcloud storage cp gs://theorem-build-io/out/legion/20270102T084128Z-6c3cc16191bf-d20b/pod.log <file>` for the list of targets, and `gs://theorem-build-io-us-central1/results/legion/20270102T084128Z-6c3cc16191bf-d20b/artifacts.tar.gz` for the reports. Targets of the store can run out of their own 45 s there: run those alone once more.
+  The reports have to show `--- PASS: TestThisChangesMigrationsTakeNoAccessExclusiveLockOnAHeldRelation`.
 - Then fill in `@@RESULT@@` and `@@LOCK@@` in `notes/w5.comment.md` and post it under `dispatch://INFRA-10507/comment/3750fafb-d556-45d3-b27e-d976043b1c7d`.
