@@ -7,6 +7,8 @@ on:
       - .github/workflows/first-message-pod-kind.yaml
       - scripts/e2e/first-message-pod-kind.sh
       - packages/daemon/internal/daemon/first_message_*_test.go
+  push:
+    branches: [ctl/infra-3570-first-message-pod-kind]
   workflow_dispatch:
     inputs:
       image:
