@@ -259,7 +259,7 @@ test("a bar Comment focuses its composer from the margin's rail and from its Pin
 });
 
 // SLOW(>=2s): one document seeded, its page opened and its margin folded.
-test("on the folded margin only Show margin opens it, and a press on the rest of its strip opens nothing", async ({
+test("a press anywhere on the strip of the folded margin opens it, and Show margin is a small button at its top", async ({
   browser,
 }) => {
   await createProject({ key: "CORE", name: "Core" });
@@ -274,13 +274,27 @@ test("on the folded margin only Show margin opens it, and a press on the rest of
     await expect(strip).toBeVisible();
     const box = await strip.boundingBox();
     if (box === null) throw new Error("UNKNOWN: the strip of the folded margin has no box");
+    const show = strip.getByRole("button", { exact: true, name: "Show margin" });
+    const drawn = await show.boundingBox();
+    expect({ height: drawn?.height, top: drawn?.y, width: drawn?.width }).toEqual({
+      height: 28,
+      top: box.y + 8,
+      width: 28,
+    });
 
-    await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-    await nextFrames(page);
-    await expect(strip, "a press on the middle of the strip opened the margin").toBeVisible();
-
-    await strip.getByRole("button", { exact: true, name: "Show margin" }).click();
-    await expect(strip, "Show margin left the margin folded").toHaveCount(0);
+    const right = box.x + box.width;
+    const bottom = box.y + box.height;
+    for (const [where, x, y] of [
+      ["the middle", box.x + box.width / 2, box.y + box.height / 2],
+      ["the top left corner", box.x + 3, box.y + 3],
+      ["the bottom right corner", right - 3, bottom - 3],
+      ["the button", right - 28, box.y + 22],
+    ] as const) {
+      await page.mouse.click(x, y);
+      await expect(strip, `a press on ${where} of the strip left the margin folded`).toHaveCount(0);
+      await page.getByRole("button", { name: "Hide margin" }).click();
+      await expect(strip).toBeVisible();
+    }
   } finally {
     await alice.close();
   }
