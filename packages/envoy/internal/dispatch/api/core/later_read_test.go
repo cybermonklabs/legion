@@ -5,8 +5,6 @@ import (
 	"errors"
 	"testing"
 	"testing/synctest"
-
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
 type laterOutcome struct {
@@ -15,10 +13,10 @@ type laterOutcome struct {
 }
 
 // askLater returns once the call waits for its answer.
-func askLater(ctx context.Context, shared *LaterRead[int], work *duty.Work, read func() (int, error)) <-chan laterOutcome {
+func askLater(ctx context.Context, shared *LaterRead[int], server *ServerReadWorkersState, read func() (int, error)) <-chan laterOutcome {
 	got := make(chan laterOutcome, 1)
 	go func() {
-		value, err := shared.Get(ctx, work, read)
+		value, err := shared.Get(ctx, &server.ReadWork, read)
 		got <- laterOutcome{value, err}
 	}()
 	synctest.Wait()
@@ -31,7 +29,7 @@ func TestCallersThatAskWhileAReadRunsShareTheNextOne(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		var shared LaterRead[int]
-		var work duty.Work
+		var server ServerReadWorkersState
 		reads, release := 0, make(chan struct{})
 		read := func() (int, error) {
 			reads++
@@ -39,12 +37,12 @@ func TestCallersThatAskWhileAReadRunsShareTheNextOne(t *testing.T) {
 			<-release
 			return value, nil
 		}
-		first := askLater(t.Context(), &shared, &work, read)
+		first := askLater(t.Context(), &shared, &server, read)
 		leaving, leave := context.WithCancel(t.Context())
-		left := askLater(leaving, &shared, &work, read)
+		left := askLater(leaving, &shared, &server, read)
 		var later []<-chan laterOutcome
 		for range 5 {
-			later = append(later, askLater(t.Context(), &shared, &work, read))
+			later = append(later, askLater(t.Context(), &shared, &server, read))
 		}
 		leave()
 		if got := <-left; !errors.Is(got.err, context.Canceled) {
@@ -64,7 +62,7 @@ func TestCallersThatAskWhileAReadRunsShareTheNextOne(t *testing.T) {
 		if reads != 2 {
 			t.Errorf("%d callers took %d reads, want 2", len(later)+2, reads)
 		}
-		again := askLater(t.Context(), &shared, &work, read)
+		again := askLater(t.Context(), &shared, &server, read)
 		release <- struct{}{}
 		if got := <-again; got != (laterOutcome{value: 3}) {
 			t.Errorf("a caller that asked after both reads got %+v, want a third read's answer", got)
@@ -77,13 +75,13 @@ func TestAFailedSharedReadFailsOnlyThoseWhoWaitedForIt(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		var shared LaterRead[int]
-		var work duty.Work
+		var server ServerReadWorkersState
 		broken := errors.New("no connection")
-		if _, err := shared.Get(t.Context(), &work, func() (int, error) { return 0, broken }); !errors.Is(err, broken) {
+		if _, err := shared.Get(t.Context(), &server.ReadWork, func() (int, error) { return 0, broken }); !errors.Is(err, broken) {
 			t.Errorf("the caller of a read that failed got %v, want %v", err, broken)
 		}
 		synctest.Wait()
-		if value, err := shared.Get(t.Context(), &work, func() (int, error) { return 7, nil }); value != 7 || err != nil {
+		if value, err := shared.Get(t.Context(), &server.ReadWork, func() (int, error) { return 7, nil }); value != 7 || err != nil {
 			t.Errorf("the next caller got %d, %v, want 7", value, err)
 		}
 	})
@@ -95,7 +93,7 @@ func TestAStopWaitsForTheSharedReadsThatCallersWaitFor(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		var shared LaterRead[int]
-		var work duty.Work
+		var server ServerReadWorkersState
 		reads, release := 0, make(chan struct{})
 		read := func() (int, error) {
 			reads++
@@ -103,11 +101,11 @@ func TestAStopWaitsForTheSharedReadsThatCallersWaitFor(t *testing.T) {
 			<-release
 			return value, nil
 		}
-		callers := []<-chan laterOutcome{askLater(t.Context(), &shared, &work, read), askLater(t.Context(), &shared, &work, read)}
-		work.Stop()
+		callers := []<-chan laterOutcome{askLater(t.Context(), &shared, &server, read), askLater(t.Context(), &shared, &server, read)}
+		server.ReadWork.Stop()
 		stopped := make(chan struct{})
 		go func() {
-			work.Wait()
+			server.ReadWork.Wait()
 			close(stopped)
 		}()
 		for index, caller := range callers {
@@ -131,14 +129,14 @@ func TestACallerWhoAsksAfterAStopIsRefusedAtOnce(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		var shared LaterRead[int]
-		var work duty.Work
-		work.Stop()
+		var server ServerReadWorkersState
+		server.ReadWork.Stop()
 		for range 2 {
 			ctx, leave := context.WithCancel(t.Context())
-			got := askLater(ctx, &shared, &work, func() (int, error) { return 7, nil })
+			got := askLater(ctx, &shared, &server, func() (int, error) { return 7, nil })
 			leave()
-			if outcome := <-got; !errors.Is(outcome.err, errSharedReadStopped) {
-				t.Errorf("a caller after the stop got %+v, want %v", outcome, errSharedReadStopped)
+			if outcome := <-got; !errors.Is(outcome.err, ErrShuttingDown) {
+				t.Errorf("a caller after the stop got %+v, want %v", outcome, ErrShuttingDown)
 			}
 		}
 	})
