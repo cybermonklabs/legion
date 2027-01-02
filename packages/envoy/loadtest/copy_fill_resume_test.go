@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"maps"
@@ -15,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/versions"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 func fillFixtureExec(t *testing.T, db *store.Store, sql string, args ...any) {
@@ -232,6 +234,56 @@ func TestCopySearchFillLeavesOutATextFileThatPostgreSQLRefuses(t *testing.T) {
 	}
 	if len(record.IndexWorkers) == 0 || record.IndexWorkers[0].Workers != "none" {
 		t.Errorf("copy-fills.json gives the keyword indexes' parallel workers as %+v, want none for each, on a small table", record.IndexWorkers)
+	}
+}
+
+// TestCopySearchFillOfSeveralSessionsGoesOnWithTheRangesLeft holds back the range of the comments. The other
+// session writes every other range meanwhile, and the fill is stopped there. The next fill writes the comments
+// alone, and the tables then hold the rows of the server's own fill, each column of them.
+func TestCopySearchFillOfSeveralSessionsGoesOnWithTheRangesLeft(t *testing.T) {
+	t.Parallel()
+	db, server := openServersFillFixture(t)
+	fillFixtureExec(t, db, `create function public.hold_a_comment() returns trigger language plpgsql as $$ begin perform pg_advisory_xact_lock(9502); return new; end $$;
+		create trigger hold_a_comment before insert on public.search_items for each row when (new.kind = 'comment') execute function public.hold_a_comment()`, pgx.QueryExecModeSimpleProtocol)
+	holder, err := db.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer holder.Rollback(context.WithoutCancel(t.Context()))
+	if _, err := holder.Exec(t.Context(), `select pg_advisory_xact_lock(9502)`); err != nil {
+		t.Fatal(err)
+	}
+	opts := copyOptions{CopyID: "fixture", FillWorkers: 2}
+	ctx, stop := context.WithCancel(t.Context())
+	defer stop()
+	stopped := make(chan error, 1)
+	go func() { stopped <- runCopySearchFill(ctx, db, opts, t.TempDir()) }()
+	testwait.Until(t, "every row but the comments' to be written", func() (int, bool) {
+		rows := len(fillRowVersions(t, db))
+		return rows, rows == 10
+	})
+	stop()
+	if err := testwait.Receive(t, "the stopped fill to end", stopped); !errors.Is(err, context.Canceled) {
+		t.Fatalf("the stopped fill ended with %v", err)
+	}
+	if err := holder.Rollback(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	before := fillRowVersions(t, db)
+	if err := runCopySearchFill(t.Context(), db, opts, t.TempDir()); err != nil {
+		t.Fatal(err)
+	}
+	after := fillRowVersions(t, db)
+	for key, version := range before {
+		if after[key] != version {
+			t.Errorf("the fill that went on wrote %s again", key)
+		}
+	}
+	wrote := searchFillTables(t, db)
+	for _, table := range fillWordTables {
+		if !reflect.DeepEqual(wrote[table], server[table]) {
+			t.Errorf("the fill left %d rows in %s that are not the %d of the server's own fill", len(wrote[table]), table, len(server[table]))
+		}
 	}
 }
 

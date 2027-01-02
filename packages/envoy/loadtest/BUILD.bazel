@@ -422,6 +422,7 @@ go_library(
         "copy_dump_counts.go",
         "copy_empty_columns.go",
         "copy_fill_indexes.go",
+        "copy_fill_ranges.go",
         "copy_fills.go",
         "copy_guard.go",
         "copy_index_sessions.go",

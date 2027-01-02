@@ -98,6 +98,7 @@ func runCopyFills(args []string) error {
 	var cfg copyCLIConfig
 	var copyID, out, plan string
 	var imageMigrated, markServing, beforeMultiply, checkScores bool
+	var fillWorkers int
 	fs := newCommandFlagSet("copy-fills", "-dsn-file FILE -target cloudsql|incluster -image-migrated -after-copy-fill search_items {-copy-id ID -out DIR | -mark-serving} [target flags], or -dsn-file FILE -target cloudsql|incluster -before-multiply [target flags]",
 		"Rebuild search_items with the harness's compiled fill after the copy completes. Keep the target server stopped until the fill succeeds, then use -mark-serving before any server starts. A count mismatch requires a fresh copy; repeat calls return the same refusal. After serving starts, a recorded success is accepted without recounting. This command runs no migrations and changes no server-owned progress row. Before the multiply, -before-multiply writes nothing: it prints the rows of search_items by kind, the live items that ought to have one and those still queued, and refuses only a database whose search_items holds a kind that the copy does not fill.")
 	copyTargetFlags(fs, &cfg, "cloudsql")
@@ -111,6 +112,7 @@ func runCopyFills(args []string) error {
 	fs.BoolVar(&checkScores, "check-word-scores", false, "after the fill, look in the keyword indexes for a row whose score lacks one of its words")
 	fs.IntVar(&cfg.tupleIndexMemory, "index-memory-gib", copyDefaultTupleIndexMemoryGiB, "maintenance_work_mem, in GiB, of the session that builds the indexes of search_items after the fill, which a build's workers share; 1 to 2047")
 	fs.IntVar(&cfg.tupleIndexWorkers, "index-workers", copyDefaultTupleIndexWorkers, "max_parallel_maintenance_workers of that session, 0 to 1024; the server starts no more than its max_worker_processes and max_parallel_workers leave")
+	fs.IntVar(&fillWorkers, "fill-workers", 1, fmt.Sprintf("how many sessions write the rows of search_items at once, each of them another range of keys; 1 to %d", copyWriteWorkers))
 	fs.StringVar(&cfg.publicProjects, "public-projects", "", "the list that the multiply was given, of any age by now: the fill ends with an error if a row of search_items belongs to a project that is neither on it, nor accepted, nor under a key that the scrub made up")
 	acceptPrivateFlags(fs)
 	if err := parseCommandFlags(fs, args); err != nil {
@@ -137,6 +139,9 @@ func runCopyFills(args []string) error {
 	}
 	if cfg.tupleIndexMemory < 1 || cfg.tupleIndexMemory > 2047 || cfg.tupleIndexWorkers < 0 || cfg.tupleIndexWorkers > 1024 {
 		return fmt.Errorf("-index-memory-gib must be 1 to 2047 and -index-workers 0 to 1024, got %d and %d", cfg.tupleIndexMemory, cfg.tupleIndexWorkers)
+	}
+	if fillWorkers < 1 || fillWorkers > copyWriteWorkers {
+		return fmt.Errorf("-fill-workers must be 1 to %d, got %d", copyWriteWorkers, fillWorkers)
 	}
 	raw, err := os.ReadFile(cfg.dsnFile)
 	if err != nil {
@@ -170,7 +175,7 @@ func runCopyFills(args []string) error {
 	if err := checkCopySchemaWithPauses(ctx, db.Pool, []string{plan}, paused); err != nil {
 		return err
 	}
-	if err := runCopySearchFill(ctx, db, copyOptions{CopyID: copyID, TupleIndexMemoryGiB: cfg.tupleIndexMemory, TupleIndexWorkers: cfg.tupleIndexWorkers, PublicProjects: cfg.publicProjects, AcceptPrivate: accepted}, out); err != nil {
+	if err := runCopySearchFill(ctx, db, copyOptions{CopyID: copyID, FillWorkers: fillWorkers, TupleIndexMemoryGiB: cfg.tupleIndexMemory, TupleIndexWorkers: cfg.tupleIndexWorkers, PublicProjects: cfg.publicProjects, AcceptPrivate: accepted}, out); err != nil {
 		return err
 	}
 	if checkScores {
@@ -291,7 +296,7 @@ func runCopySearchFill(ctx context.Context, db *store.Store, opts copyOptions, o
 				return err
 			}
 		}
-		if err := mp.fillSearchItems(ctx, logger, files, indexes); err != nil {
+		if err := mp.fillSearchItems(ctx, logger, files, opts.FillWorkers, indexes); err != nil {
 			return fmt.Errorf("fill search_items: %w", err)
 		}
 	}
@@ -472,6 +477,8 @@ const (
 	copySearchFillBatchTarget = 250 * time.Millisecond
 )
 
+const copySearchUnqueueSQL = `delete from public.search_items_queue where kind=$1 and item_id=any($2::text[])`
+
 type copySearchFillStep struct {
 	kind, id   string
 	size, rows int
@@ -480,7 +487,7 @@ type copySearchFillStep struct {
 	leftOut    map[string]string
 }
 
-func (mp *copyMultiplier) fillSearchItems(ctx context.Context, logger *log.Logger, files bool, indexes copyIndexSet) error {
+func (mp *copyMultiplier) fillSearchItems(ctx context.Context, logger *log.Logger, files bool, workers int, indexes copyIndexSet) error {
 	if err := mp.dropIndexes(ctx, indexes); err != nil {
 		return err
 	}
@@ -490,7 +497,7 @@ func (mp *copyMultiplier) fillSearchItems(ctx context.Context, logger *log.Logge
 	}); err != nil {
 		return fmt.Errorf("turn off the triggers that write the words of search_items: %w", err)
 	}
-	if err := fillCopySearchItems(ctx, mp.db, mp.progress, logger, files); err != nil {
+	if err := mp.fillSearchRows(ctx, logger, files, workers); err != nil {
 		return err
 	}
 	for _, step := range copySearchFillWordSteps {
@@ -602,7 +609,7 @@ func fillCopySearchBatch(ctx context.Context, tx pgx.Tx, form versions.Form, sou
 		return step, fmt.Errorf("read the next %s keys: %w", step.kind, err)
 	}
 	if len(keys) > 0 {
-		if _, err := tx.Exec(ctx, `delete from public.search_items_queue where kind=$1 and item_id=any($2::text[])`, source.kind, keys); err != nil {
+		if _, err := tx.Exec(ctx, copySearchUnqueueSQL, source.kind, keys); err != nil {
 			return step, fmt.Errorf("clear the filled %s items from the search queue: %w", step.kind, err)
 		}
 		write := func(ctx context.Context, tx pgx.Tx, keys []string) error {
