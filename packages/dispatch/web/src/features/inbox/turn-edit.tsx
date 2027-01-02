@@ -12,8 +12,8 @@ import { readAfterOwnEdit } from "../../api/corrected-post";
 import { whoAmIQuery } from "../../api/queries";
 import {
   CommentEditor,
-  DeletedCommentEdit,
   EditButton,
+  type EditorHandOff,
   offersEdit,
   useCommentEditSave,
   useEditing,
@@ -81,35 +81,47 @@ export function useTurnEdits(
   );
 }
 
+export interface TurnEdit {
+  readonly handOff: EditorHandOff;
+  readonly shown: "act" | "editor" | "kept" | undefined;
+}
+
 export function useTurnEdit(
   turn: EditedTurn | undefined,
   place: RefObject<HTMLElement | null>
-): { readonly act: ReactNode; readonly editor: ReactNode; readonly kept: ReactNode } {
+): TurnEdit {
   const edits = useContext(TurnEditsContext);
   const handOff = useEditorHandOff(() => place.current);
-  if (edits === undefined || turn === undefined) return { act: null, editor: null, kept: null };
-  if (edits.editing(turn)) {
-    return {
-      act: null,
-      editor: (
-        <CommentEditor
-          body={turn.body}
-          box="threads-comment-edit"
-          handOff={handOff}
-          id={turn.id}
-          onLeave={() => edits.open(undefined)}
-          owner={edits.owner}
-          saveEdit={edits.saveEdit}
-        />
-      ),
-      kept: null,
-    };
-  }
-  return {
-    act: offersEdit(turn, edits) ? (
-      <EditButton id={turn.id} onPress={() => edits.open(turn.id)} />
-    ) : null,
-    editor: null,
-    kept: turn.deleted === null ? null : <DeletedCommentEdit commentId={turn.id} />,
-  };
+  if (edits === undefined || turn === undefined) return { handOff, shown: undefined };
+  if (edits.editing(turn)) return { handOff, shown: "editor" };
+  if (offersEdit(turn, edits)) return { handOff, shown: "act" };
+  return { handOff, shown: turn.deleted === null ? undefined : "kept" };
+}
+
+export function TurnEditAct({ id }: { readonly id: string }): ReactNode {
+  const edits = useContext(TurnEditsContext);
+  if (edits === undefined) return null;
+  return <EditButton id={id} onPress={() => edits.open(id)} />;
+}
+
+export function TurnEditor({
+  handOff,
+  turn,
+}: {
+  readonly handOff: EditorHandOff;
+  readonly turn: EditedTurn;
+}): ReactNode {
+  const edits = useContext(TurnEditsContext);
+  if (edits === undefined) return null;
+  return (
+    <CommentEditor
+      body={turn.body}
+      box="threads-comment-edit"
+      handOff={handOff}
+      id={turn.id}
+      onLeave={() => edits.open(undefined)}
+      owner={edits.owner}
+      saveEdit={edits.saveEdit}
+    />
+  );
 }

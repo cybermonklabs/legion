@@ -79,6 +79,7 @@ import type { AskFrame } from "../ask-body/AskCompletionCard";
 import { BYLINE_NAME } from "../ask-body/ask-agent";
 import { HeldFoot, HeldFootBox, usePaneHoldsFoot } from "../ask-body/held-foot";
 import { HeadingQuestion, SUBJECT_HEADING } from "../ask-body/question-heading";
+import { DeletedCommentEdit } from "../conversation/CommentEdit";
 import {
   agentThreadOf,
   type ComposerOwner,
@@ -147,7 +148,7 @@ import { replyDraft } from "./reply-drafts";
 import { threadMentionFailures } from "./ThreadMentionFailures";
 import { ThreadOn } from "./ThreadOn";
 import { ThreadLine, threadSubjectSource } from "./ThreadTitle";
-import { TurnEditsContext, useTurnEdit, useTurnEdits } from "./turn-edit";
+import { TurnEditAct, TurnEditor, TurnEditsContext, useTurnEdit, useTurnEdits } from "./turn-edit";
 import { UnreadDot } from "./UnreadDot";
 
 const CheckInDivider = lazy(() =>
@@ -357,24 +358,30 @@ const ThreadTurnView = memo(function ThreadTurnView({
     </>
   );
   const turnRef = useRef<HTMLDivElement>(null);
-  const edit = useTurnEdit(read && turn.kind === "comment" ? turn : undefined, turnRef);
+  const edited = read && turn.kind === "comment" ? turn : undefined;
+  const edit = useTurnEdit(edited, turnRef);
   const shownWords =
-    edit.editor === null ? (
-      words
-    ) : (
+    edit.shown === "editor" && edited !== undefined ? (
       <div className={framed ? "col-start-2 mt-1" : undefined}>
         {root ? <SubjectHeading /> : null}
-        {edit.editor}
+        <TurnEditor handOff={edit.handOff} turn={edited} />
       </div>
+    ) : (
+      words
     );
+  const kept = edit.shown === "kept" ? <DeletedCommentEdit commentId={turn.id} /> : null;
   const acts =
-    actions == null && edit.act === null ? null : (
+    actions == null && edit.shown !== "act" ? null : (
       <span
         className="relative ml-auto flex shrink-0 items-center gap-1"
         data-inbox-turn-actions=""
       >
+        {edit.shown === "act" ? (
+          <span className="mr-2 flex last:mr-0">
+            <TurnEditAct id={turn.id} />
+          </span>
+        ) : null}
         {actions}
-        {edit.act === null ? null : <span className="ml-2 flex first:ml-0">{edit.act}</span>}
       </span>
     );
   if (framed) {
@@ -399,8 +406,8 @@ const ThreadTurnView = memo(function ThreadTurnView({
           {acts}
         </p>
         {shownWords}
-        {edit.kept === null ? null : <div className="col-start-2">{edit.kept}</div>}
-        {edit.editor === null ? <div className="col-start-2">{drawnNote}</div> : null}
+        {kept === null ? null : <div className="col-start-2">{kept}</div>}
+        {edit.shown === "editor" ? null : <div className="col-start-2">{drawnNote}</div>}
       </div>
     );
   }
@@ -430,8 +437,8 @@ const ThreadTurnView = memo(function ThreadTurnView({
         {acts}
       </p>
       {shownWords}
-      {edit.kept}
-      {edit.editor === null ? drawnNote : null}
+      {kept}
+      {edit.shown === "editor" ? null : drawnNote}
     </div>
   );
 });

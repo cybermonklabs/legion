@@ -75,9 +75,9 @@ async function actLine(
         return Math.round(box.top + box.height / 2);
       })
     );
-    const [resolve, edit] = buttons.slice(-2).map((button) => button.getBoundingClientRect());
+    const [edit, next] = buttons.slice(0, 2).map((button) => button.getBoundingClientRect());
     return {
-      apart: Math.round((edit?.left ?? 0) - (resolve?.right ?? 0)),
+      apart: Math.round((next?.left ?? 0) - (edit?.right ?? 0)),
       inside: buttons.every((button) => {
         const box = button.getBoundingClientRect();
         const seen = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
@@ -106,11 +106,11 @@ for (const [width, height] of [
       const acts = turn(pane, seeded.root).locator("[data-inbox-turn-actions]");
       await expect(acts.getByRole("button", { exact: true, name: "Edit" })).toBeVisible();
       if (place === "Threads tab") {
-        expect(await actLine(acts), "Pin, Resolve and Edit stand on one line").toEqual({
+        expect(await actLine(acts), "Edit, Pin and Resolve stand on one line").toEqual({
           apart: 12,
           inside: true,
           lines: 1,
-          names: ["Pin", "Resolve", "Edit"],
+          names: ["Edit", "Pin", "Resolve"],
         });
       }
       await openFootConversation(pane);
