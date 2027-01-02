@@ -15,7 +15,7 @@
  		return PodIdentity{}, ErrNotLive
 --- a/packages/envoy/internal/cipher/proof/proof.go
 +++ b/packages/envoy/internal/cipher/proof/proof.go
-@@ -103,7 +103,7 @@
+@@ -106,7 +106,7 @@
  		}
  		return Subject{}, err
  	}

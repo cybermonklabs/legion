@@ -3,8 +3,8 @@
 # must fail: TestAStaleHarnessEnrollmentProofIsRefused
 --- a/packages/envoy/internal/cipher/proof/proof.go
 +++ b/packages/envoy/internal/cipher/proof/proof.go
-@@ -77,7 +77,7 @@
- 		return Subject{}, fmt.Errorf("%w: exactly one of eid/lid is required", ErrInvalid)
+@@ -80,7 +80,7 @@
+ 		return Subject{}, fmt.Errorf("%w: iat missing", ErrInvalid)
  	}
  	issued := time.Unix(c.IssuedAt, 0)
 -	if issued.After(now.Add(v.Skew)) || issued.Before(now.Add(-v.Skew)) {

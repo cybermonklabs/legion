@@ -1220,13 +1220,14 @@ subjects, `system:serviceaccount:<namespace>:<name>`, for example
 `BROKER_HARNESS_ENROLLMENT_VERIFIERS=system:serviceaccount:legion-system:legion-daemon-legion system:serviceaccount:legion-system:legion-harness`.
 Each caller also needs its own `BROKER_SERVICE_LOGINS` entry, which authenticates its token. The
 route takes one `Proof` header that a pod signed with its enrollment's key for that exact URL, and
-no body. It answers which live pod enrollment signed it: the pod's uid, the ServiceAccount and
+no body, no query and no escaped character in the path. It answers which live pod enrollment signed it: the pod's uid, the ServiceAccount and
 issuer URL its token proved, the key thumbprint, and the epoch, the enrollment's creation time in
 Unix microseconds, which a later enrollment of the same pod exceeds and a renewal keeps. The proof
 is used once. A listed caller learns only that identity: the route grants no secret, token or
 write. The broker refuses to start, naming the setting and the entry, on an account of any other
 form, a namespace's `default` account, or an account given twice. Unset, the route refuses every
-caller `403 HARNESS_VERIFIER_NOT_LISTED`. The broker reads the setting at start, so a change takes
+caller that passes its `BROKER_SERVICE_LOGINS` check `403 HARNESS_VERIFIER_NOT_LISTED`; a caller
+with no login there is still refused `401` or `403 ACCOUNT_NOT_LISTED` first. The broker reads the setting at start, so a change takes
 effect when the broker restarts.
 
 `BROKER_PANE_REGISTRARS` (optional) lists the machine identities whose box's daemon may register

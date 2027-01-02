@@ -3,7 +3,7 @@
 # must fail: TestAHarnessEnrollmentNeedsExactlyOneProof
 --- a/packages/envoy/internal/cipher/api/handlers_harness_enrollments.go
 +++ b/packages/envoy/internal/cipher/api/handlers_harness_enrollments.go
-@@ -93,7 +93,7 @@
+@@ -99,7 +99,7 @@
  		writeError(w, http.StatusBadRequest, "REQUEST_INVALID", "this route reads no body, and the request carries one")
  		return
  	}

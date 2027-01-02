@@ -9,9 +9,9 @@ body: |-
   route reads no body. A caller must be in `BROKER_SERVICE_LOGINS` and in the new setting
   `BROKER_HARNESS_ENROLLMENT_VERIFIERS`, whitespace-separated
   `system:serviceaccount:<namespace>:<name>` subjects. When that setting is unset, the route refuses
-  every caller with 403 `HARNESS_VERIFIER_NOT_LISTED`. Other refusals: 400 `REQUEST_INVALID`
-  (path shape, a body, or not exactly one `Proof`), 400 `PROOF_INVALID`, 409 `PROOF_REPLAYED`,
+  every caller that passes the service login with 403 `HARNESS_VERIFIER_NOT_LISTED`. Other refusals: 400 `REQUEST_INVALID`
+  (path shape, a query or escaped character, a body, or not exactly one `Proof`), 400 `PROOF_INVALID`, 409 `PROOF_REPLAYED`,
   409 `PROOF_STALE`, 410 `ENROLLMENT_NOT_LIVE` and 410 `ENROLLMENT_NOT_A_POD`.
 time: 2027-01-02T05:26:17Z
 custom:
-  Issue: harness-enrollment-verifier
+  Issue: INFRA-9156

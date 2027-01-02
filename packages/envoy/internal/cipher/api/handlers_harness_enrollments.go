@@ -15,7 +15,7 @@ import (
 
 // HarnessVerifiers is BROKER_HARNESS_ENROLLMENT_VERIFIERS: the ServiceAccount subjects whose
 // service login may call POST /v1/harness-enrollments/{claim}/{nonce}. Nil, the setting unset,
-// lists nobody, so the route refuses every caller.
+// lists nobody, so the route refuses every service that BROKER_SERVICE_LOGINS admits.
 type HarnessVerifiers map[string]struct{}
 
 // ListsVerifier reports whether account may verify harness enrollments.
@@ -64,9 +64,10 @@ type harnessEnrollmentResponse struct {
 // that holds a pod's enrollment key prove it to a caller that holds no broker state of its own.
 //
 // The caller logs in as a service (serviceAuth: BROKER_SERVICE_LOGINS) and must be listed in
-// BROKER_HARNESS_ENROLLMENT_VERIFIERS, or it is 403 HARNESS_VERIFIER_NOT_LISTED. The path must
-// name a claim that matches ^[a-z][a-z0-9-]{0,127}$ and a nonce of 32 bytes in unpadded
-// base64url, the request must carry no body and exactly one Proof header, or it is 400
+// BROKER_HARNESS_ENROLLMENT_VERIFIERS, or it is 403 HARNESS_VERIFIER_NOT_LISTED. The request
+// target must be the path alone, spelled as the proof's htu spells it (no query, no escaped
+// character), and name a claim that matches ^[a-z][a-z0-9-]{0,127}$ and a nonce of 32 bytes in
+// unpadded base64url, the request must carry no body and exactly one Proof header, or it is 400
 // REQUEST_INVALID. The route reads nothing from a body.
 //
 // The proof is verified as every session proof is (Deps.Proof): its htm and htu must be this
@@ -77,6 +78,11 @@ type harnessEnrollmentResponse struct {
 // a launcher's proof rather than an enrollment's, is 400 PROOF_INVALID. An enrollment that is
 // unknown, revoked or past its lease is 410 ENROLLMENT_NOT_LIVE, and a live one that is not a
 // pod's verified enrollment 410 ENROLLMENT_NOT_A_POD.
+//
+// Every check before the proof verifier's takes no jti, so a caller refused there may send the
+// same proof again. The verifier takes the jti once the proof verifies, so a launcher's proof, an
+// enrollment that is not a pod's, and a failed read after it have spent the proof: the pod signs
+// a new one.
 func (s *server) verifyHarnessEnrollment(w http.ResponseWriter, r *http.Request, verifier machine.ServiceAccount) {
 	if !s.deps.HarnessVerifiers.ListsVerifier(verifier.Subject) {
 		writeError(w, http.StatusForbidden, "HARNESS_VERIFIER_NOT_LISTED",
@@ -84,9 +90,9 @@ func (s *server) verifyHarnessEnrollment(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	claim, nonce := r.PathValue("claim"), r.PathValue("nonce")
-	if !harnessClaimShape.MatchString(claim) || !harnessNonce(nonce) {
+	if r.RequestURI != r.URL.Path || !harnessClaimShape.MatchString(claim) || !harnessNonce(nonce) {
 		writeError(w, http.StatusBadRequest, "REQUEST_INVALID",
-			"the path must name a claim that matches ^[a-z][a-z0-9-]{0,127}$ and a nonce of 32 bytes in unpadded base64url")
+			"the request must be the route's path alone, with no query and no escaped character, naming a claim that matches ^[a-z][a-z0-9-]{0,127}$ and a nonce of 32 bytes in unpadded base64url")
 		return
 	}
 	if r.ContentLength != 0 {

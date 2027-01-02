@@ -88,7 +88,7 @@ type Deps struct {
 	// HarnessVerifiers is BROKER_HARNESS_ENROLLMENT_VERIFIERS, the ServiceAccount subjects whose
 	// service login POST /v1/harness-enrollments/{claim}/{nonce} admits: any other caller is 403
 	// HARNESS_VERIFIER_NOT_LISTED, whatever BROKER_SERVICE_LOGINS lists. Nil, the setting unset,
-	// lists nobody.
+	// lists nobody: the route refuses every caller that passes the service login.
 	HarnessVerifiers HarnessVerifiers
 	// Policy is the live agent-secret policy, which POST /v1/secrets/{name}/reread rereads one
 	// name of (policy.Current.RefreshOne).

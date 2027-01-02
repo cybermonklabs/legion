@@ -76,6 +76,9 @@ func (v *Verifier) Verify(ctx context.Context, compact, method, url string, now 
 	if (c.EnrollmentID == "") == (c.LauncherID == "") {
 		return Subject{}, fmt.Errorf("%w: exactly one of eid/lid is required", ErrInvalid)
 	}
+	if c.IssuedAt <= 0 {
+		return Subject{}, fmt.Errorf("%w: iat missing", ErrInvalid)
+	}
 	issued := time.Unix(c.IssuedAt, 0)
 	if issued.After(now.Add(v.Skew)) || issued.Before(now.Add(-v.Skew)) {
 		return Subject{}, fmt.Errorf("%w: iat outside %s", ErrStale, v.Skew)

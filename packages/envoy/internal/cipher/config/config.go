@@ -883,7 +883,7 @@ type Config struct {
 	// POST /v1/harness-enrollments/{claim}/{nonce}, which answers which live pod enrollment signed a
 	// relayed proof. Refused at start, naming the setting and the entry: an account of any other
 	// form, a namespace's default account, and an account given twice. Unset, the route refuses
-	// every caller 403 HARNESS_VERIFIER_NOT_LISTED.
+	// every caller that passes the service login 403 HARNESS_VERIFIER_NOT_LISTED.
 	HarnessVerifiers api.HarnessVerifiers
 	// BROKER_RESTRICTED_POD_SERVICES: pod accounts that each have one registrar, whitespace-separated
 	// <service>=<pod account>=<registrar account> entries. An entry binds the pod account to the

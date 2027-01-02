@@ -3,8 +3,8 @@
 # must fail: TestAHarnessEnrollmentRequestWithABodyIsRefused
 --- a/packages/envoy/internal/cipher/api/handlers_harness_enrollments.go
 +++ b/packages/envoy/internal/cipher/api/handlers_harness_enrollments.go
-@@ -89,7 +89,7 @@
- 			"the path must name a claim that matches ^[a-z][a-z0-9-]{0,127}$ and a nonce of 32 bytes in unpadded base64url")
+@@ -95,7 +95,7 @@
+ 			"the request must be the route's path alone, with no query and no escaped character, naming a claim that matches ^[a-z][a-z0-9-]{0,127}$ and a nonce of 32 bytes in unpadded base64url")
  		return
  	}
 -	if r.ContentLength != 0 {

@@ -128,6 +128,20 @@ func TestAStaleOrReplayedProofIsItsOwnKindOfInvalid(t *testing.T) {
 	}
 }
 
+func TestAProofWithoutAnIssueTimeIsInvalidNotStale(t *testing.T) {
+	v, _, _ := fixture(t)
+	key, err := NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A missing or null iat decodes as 0, the value this proof states.
+	compact := signRawClaims(t, key, claims{JTI: "jti-no-iat", Method: "POST", URL: "https://secrets.test/v1/requests", EnrollmentID: "enr-1"})
+	if _, err := v.Verify(context.Background(), compact, "POST", "https://secrets.test/v1/requests", time.Now()); !errors.Is(err, ErrInvalid) ||
+		errors.Is(err, ErrStale) || err.Error() != "proof invalid: iat missing" {
+		t.Fatalf("a proof with no iat = %v, want ErrInvalid that is not ErrStale", err)
+	}
+}
+
 func TestUnsignedTypHeaderFails(t *testing.T) {
 	key, err := NewKey()
 	if err != nil {

@@ -381,6 +381,19 @@ func TestAHarnessEnrollmentPathOfAnotherShapeIsRefused(t *testing.T) {
 			harnessRefused(t, "a valid proof of "+path, status, body, http.StatusBadRequest, "REQUEST_INVALID")
 		})
 	}
+	// The broker checks a proof's htu against the decoded path alone, so the route refuses any
+	// other spelling of the URL the proof names.
+	path := harnessPath(harnessClaim, nonce)
+	for _, c := range []struct{ name, target string }{
+		{"a query", path + "?claim=other"},
+		{"an empty query", path + "?"},
+		{"an escaped letter in the claim", harnessPath("issue-4821-impl%65menter", nonce)},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			status, body := ts.askHarness(t, harnessAccount, c.target, ts.harnessProof(t, pod, path, time.Now()))
+			harnessRefused(t, "a valid proof of "+path+" sent as "+c.target, status, body, http.StatusBadRequest, "REQUEST_INVALID")
+		})
+	}
 }
 
 func TestOnlyAPodsVerifiedEnrollmentIsAHarnessEnrollment(t *testing.T) {

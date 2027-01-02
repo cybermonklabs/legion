@@ -3,9 +3,9 @@
 # must fail: TestOnlyAListedServiceVerifiesAHarnessEnrollment
 --- a/packages/envoy/internal/cipher/api/handlers_harness_enrollments.go
 +++ b/packages/envoy/internal/cipher/api/handlers_harness_enrollments.go
-@@ -78,7 +78,7 @@
- // unknown, revoked or past its lease is 410 ENROLLMENT_NOT_LIVE, and a live one that is not a
- // pod's verified enrollment 410 ENROLLMENT_NOT_A_POD.
+@@ -84,7 +84,7 @@
+ // enrollment that is not a pod's, and a failed read after it have spent the proof: the pod signs
+ // a new one.
  func (s *server) verifyHarnessEnrollment(w http.ResponseWriter, r *http.Request, verifier machine.ServiceAccount) {
 -	if !s.deps.HarnessVerifiers.ListsVerifier(verifier.Subject) {
 +	if false && !s.deps.HarnessVerifiers.ListsVerifier(verifier.Subject) {
