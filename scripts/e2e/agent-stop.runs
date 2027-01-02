@@ -1,4 +1,19 @@
 agent-stop.sh --program omp --case control --spec-file agent-stop-texts/work.md
 agent-stop.sh --program omp --case backlog --spec-file agent-stop-texts/work.md
+agent-stop.sh --program omp --case one-task --spec-file agent-stop-texts/work.md
+agent-stop.sh --program omp --case one-task-control --spec-file agent-stop-texts/work.md
+alone agent-stop.sh --program omp --case daemon-down --spec-file agent-stop-texts/work.md
+alone agent-stop.sh --program omp --case back-while-down --spec-file agent-stop-texts/work.md
+agent-stop.sh --program omp --case pod-cut --spec-file agent-stop-texts/work.md
+alone agent-stop.sh --program omp --case envoy-cut --spec-file agent-stop-texts/work.md
+agent-stop.sh --program omp --case event-lost --spec-file agent-stop-texts/work.md
+agent-stop.sh --program omp --case late-stop --spec-file agent-stop-texts/work.md
 agent-stop.sh --program claude-code --case control --spec-file agent-stop-texts/work.md
 agent-stop.sh --program claude-code --case backlog --spec-file agent-stop-texts/work.md
+agent-stop.sh --program claude-code --case one-task --spec-file agent-stop-texts/work.md
+alone agent-stop.sh --program claude-code --case daemon-down --spec-file agent-stop-texts/work.md
+alone agent-stop.sh --program claude-code --case back-while-down --spec-file agent-stop-texts/work.md
+agent-stop.sh --program claude-code --case pod-cut --spec-file agent-stop-texts/work.md
+alone agent-stop.sh --program claude-code --case envoy-cut --spec-file agent-stop-texts/work.md
+agent-stop.sh --program claude-code --case event-lost --spec-file agent-stop-texts/work.md
+agent-stop.sh --program claude-code --case late-stop --spec-file agent-stop-texts/work.md

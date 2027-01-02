@@ -17,21 +17,62 @@
   `--turn` and `--job` name the two files.
   The person's own `dispatch` login moves the issue.
 
-- `agent-stop.sh --program NAME --case backlog|control --spec-file FILE --run-dir DIR`
+- `agent-stop.sh --program NAME --case CASE --spec-file FILE --run-dir DIR`
 
-  runs on staging, as `scripts/e2e/agent-stop.runs` lists the runs, with the settings of [`staging-run.ts`](staging-run.md), which makes and cleans up the issue, and of `agent-staging.ts`, which reads it.
+  runs on staging, as `scripts/e2e/agent-stop.runs` lists the runs, with the settings of [`staging-run.ts`](staging-run.md), which makes and cleans up the issue, and of [`agent-staging.ts`](agent-staging.md), which reads it and causes each fault.
   `FILE` is `agent-stop-texts/work.md`: its two implementers start the two writers themselves, in the roots of their working copies.
   The plan has a third task, for a reviewer, which never starts: Dispatch refuses a plan with an implementer's task that no task checks.
   `NAME` is what `agent-staging.ts read ISSUE agents` prints as the program: `omp` or `claude-code`.
   The script waits until two implementers run that program, and finds the two files by the processes that write them.
   The text starts the writers as `/bin/sh` and `/usr/bin/setsid`, because Oh My Pi runs a plain `sh -c` inside its own process, where no list of processes shows it.
   `agent-stop-texts/work.model.json` has the same work as a list of steps for each agent, for a run with a scripted model.
-  `STAGING_RUN_STOP_COMMAND` moves the issue to Backlog as the person.
-  On a copy of the system, which `STAGING_RUN_TARGET=scratch` names, the script does that itself and needs no such command.
-  In a pod, the end of an agent program ends everything in its namespaces, so the control of the tmux runtime cannot fail there.
-  So in the case `control` the script first starts a third writer in the pod's container `roles`, outside the agents' namespaces, with the issue and a role in its environment, where the stop cannot reach it.
-  The check must then fail on that writer with `job wrote N seconds after the stop`, and only then the case holds.
-  When the pod ended with the stop, so that the writer could not write on, the case is UNKNOWN.
+  `STAGING_RUN_STOP_COMMAND` moves the issue to Backlog as the person, and `STAGING_RUN_BACK_COMMAND` moves it to Todo.
+  Each is the absolute path of a program that takes `--issue KEY --expected-sequence N`.
+  On a copy of the system, which `STAGING_RUN_TARGET=scratch` names, the script does both itself and needs no such command.
   The evidence is in `DIR/stop`.
 
-  Not in this piece: the stop of one task, the move back, a late stop, and the four cases with a recording proxy.
+  In the case `backlog` the person moves the issue back after the ten quiet minutes.
+  Then each of the two tasks must get one new attempt with one start, and no second one in the two minutes after that.
+
+  In the case `one-task` a comment asks the architect to cancel the task of the background job.
+  The script counts from the last moment at which Dispatch still showed the task.
+  From then on the same limit holds for the file of the job and for the processes of its agent, which it knows by the agent's own state directory in their environment.
+  It reads that directory from the process that writes the file, because an agent of the plan can run under the name of a free place of the pod, such as `place-2`.
+  No implementer but the other agent may start for ten minutes.
+  After that the other agent must be the same process in the same conversation, and its file must still grow.
+  The script does not read whether that agent is still in the same turn.
+
+  The case `one-task-control` shows that this check can fail.
+  The script first starts a third writer in the pod's container `roles`, outside the agents' namespaces, with the issue, a role and the state directory of the job's agent in its environment, where the stop cannot reach it.
+  It must see the job's own writer too, so that the control never holds while the check is blind to the real agent.
+  The check must then fail on that writer with `job wrote N seconds after the stop`, and only then the case holds.
+  When the pod ended with the stop, so that the writer could not write on, the case is UNKNOWN.
+
+  In the next cases a fault stands while the person moves the issue.
+  The pass-through of `agent-staging.ts` must have the door `nats`, and it records two times: when the daemon first had the stop, in an event or in an answer of Dispatch, and when its first bytes reached the pod on a new connection.
+  From the later of the two on, each file may get one more line, and within 10 seconds no process of the issue is left.
+
+  | Case | What happens |
+  |---|---|
+  | `daemon-down` | The daemon is down when the person moves the issue. |
+  | `back-while-down` | The issue moves to Backlog and back to Todo while the daemon is down. The old agents must end before a new one starts, and then the work starts once, as in `backlog`. |
+  | `pod-cut` | The pod and the daemon cannot reach each other for 3 minutes. |
+  | `envoy-cut` | The daemon cannot reach NATS for a minute. |
+  | `event-lost` | The daemon gets no event of the issue for a minute, and the event of the stop never. Then a comment makes it read the issue. |
+
+  In `envoy-cut` and `event-lost` the daemon can reach the pod all the time, so only the first of the two times counts.
+  When the daemon finds the stop by a read of its own before the fault ends, the script counts from that read.
+  When the daemon does not hear of the stop within 10 minutes after the fault, the case fails.
+  When the fault met nothing, or a file stopped growing before the daemon had the stop, the case is UNKNOWN.
+
+  The case `control` shows that the check of a stop can fail: the event is lost as in `event-lost`, and nothing follows, so the agents stay.
+  The check of a plain stop must then fail on the file of the job, and only then the case holds.
+
+  In the case `late-stop` the event of the stop waits at the door while the person moves the issue back.
+  The daemon finds the stop by itself, ends the old agents and starts new ones.
+  Then the event goes on, and for two minutes both new agents must stay the same processes in the same conversations, and their files must grow.
+
+  `daemon-down`, `back-while-down` and `envoy-cut` act on the daemon of the whole project, so each must be the only run in the project.
+
+  Not in this piece: the run with 905 connected agents.
+  Nobody can plant from outside that the daemon does not compare the launches after a reconnection, so no control does it.

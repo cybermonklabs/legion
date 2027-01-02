@@ -11,7 +11,7 @@ Each call first asks the pass-through, and ends when it does not run or does not
 
 ## The faults
 
-`on ISSUE DOOR ACTION` starts a fault, and `off ISSUE` ends every fault of the issue, or with a `DOOR` those at that door alone.
+`on ISSUE DOOR ACTION` starts a fault, and `off ISSUE` ends every fault of the issue, or with the name of a door or an action those alone.
 An issue can have several faults, and the strongest one that a request meets acts on it.
 A fault that nobody ended goes away after three hours.
 
@@ -22,6 +22,7 @@ A fault that nobody ended goes away after three hours.
 |`model`|What the pods ask the model gateway|Requests from the issue's pod|
 |`daemon`|The connections of the pods to the daemon, as bytes|Connections from the issue's pod|
 |`store`|The connections of the pods to the database of the agents' sessions, as bytes|Connections from the issue's pod|
+|`nats`|The connection of the daemon to NATS, which brings it Envoy's events|Messages to the daemon that name the issue, and for `refuse` its connections|
 
 |Action|What happens|
 |---|---|
@@ -31,6 +32,7 @@ A fault that nobody ended goes away after three hours.
 |`status:CODE`|The client gets this status, and nobody else sees the request|
 |`hold`|The request waits until `off`, and goes on then if the client still waits|
 |`late`|The client gets the status 200 at once, and the request goes on only at `off`|
+|`lose`|The message never arrives, also when the stream sends it again and after `off`|
 |`refuse`|The connection closes without an answer|
 
 The door `envoy` alone takes `late`, which stands for a message that Envoy took and delivers late.
@@ -41,12 +43,25 @@ It is lost when the pass-through itself ends.
 The doors `daemon` and `store` take `count` and `refuse` alone.
 A `refuse` there also cuts the connections that are open.
 
+The door `nats` takes `count`, `hold`, `lose` and `refuse`, and no `--from`.
+What an issue's pod gets through it stays as it is.
+A message has the method `MSG`, its path is its subject, and its body is its payload without its headers.
+A `count` there counts only what the daemon gets: not a lost message, and a held one when it goes on.
+The stream sends a message again while nobody confirms it, and a `hold` lets only one copy through, at `off`.
+A `refuse` cuts the daemon's open connections, for every issue of the project, so its run must be the only one in the project.
+The door takes the other servers out of what NATS tells its clients, because the daemon would connect to them past the door.
+It does not read TLS.
+
 `--from pod` and `--from daemon` take only one of the two sides; `daemon` is every sender but the issue's pod.
 `--match REGEX` is compared with the method, a space and the decoded path with its query, and `--body REGEX` with the body.
+`--answer REGEX` goes with `count`, which then counts answers in place of requests.
+At the door `daemon` the answer is the first bytes that the daemon sends on a new connection of the pod, so `--answer ^` counts the connections that reached it.
+At the other doors it is the body of the answer, and an answer that names the issue also counts.
 `--times N` ends the effect after N requests.
 `--instead NOBODY-1` puts the fault on that issue, which does not exist, for a control that must meet nothing.
 
-`met ISSUE` prints for each fault, in the order of their start, `requests`, `same` and `most`.
+`met ISSUE` prints for each fault, in the order of their start, `requests`, `at`, `same` and `most`.
+`at` has the time of each of the `requests`, in Unix seconds.
 `same` is how often one idempotency key came, and `most` is how often `--body` was found in one request.
 A fault with 0 `requests` shows nothing about the agents, so the result of such a run is unknown and not passed.
 
@@ -182,6 +197,7 @@ Times are in Unix seconds.
 Its image has `bun` and `kubectl`, and its account may list pods there.
 `AGENT_STAGING_DOORS` has one `DOOR=PORT=http://HOST:PORT` for each service behind it, with spaces between them.
 The daemon has one entry for its API and one for its worker stream.
+For the door `nats`, `HOST:PORT` is the client port of NATS, and the `nats_urls` of the daemon name the pass-through alone.
 The settings of the daemon name the pass-through in place of these services.
 Dispatch must accept requests that the daemon signed for that address (`DISPATCH_PROOF_ORIGINS`).
 
@@ -189,7 +205,7 @@ While a fault stands at a door, the pass-through reads which pod has which addre
 When it cannot, it refuses what comes through that door, and the senders try again.
 Where only a `count` stands, or a fault that has used up its `--times`, it hands everything on and counts by its last reading.
 It reads that again each second, so for about a second it can take a new pod for the ended one that had the same address.
-It does not see Envoy's NATS connections, so messages between the pods and Envoy are not cut.
+It sees no NATS connection but those at the door `nats`, so messages between the pods and Envoy are not cut.
 It does not hand on an upgrade of an HTTP connection.
 
 The other calls need `AGENT_STAGING_NAMESPACE`, `AGENT_STAGING_DAEMON` (the name of the daemon's Deployment), `AGENT_STAGING_DISPATCH_HOST` (the host that the pass-through must stand before), `STAGING_RUN_DISPATCH_BIN`, `STAGING_RUN_DISPATCH_URL` (past the pass-through) and `STAGING_RUN_BROKER_URL`.
