@@ -2,6 +2,8 @@ package aws
 
 import (
 	"fmt"
+	"regexp"
+	"strconv"
 	"strings"
 
 	"github.com/pulumi/pulumi-aws/sdk/v7/go/aws/cloudwatch"
@@ -11,6 +13,7 @@ import (
 
 	"github.com/sjawhar/envoy/infra/core"
 	"github.com/sjawhar/envoy/infra/internal/providers"
+	"github.com/sjawhar/envoy/internal/bus"
 )
 
 const (
@@ -20,9 +23,12 @@ const (
 	roleServiceTokenDir  = "/var/run/secrets/envoy-nats"
 	roleServiceTaskRole  = "-task-role"
 	roleServiceExecution = "-execution-role"
+	roleServicePort      = "9040"
 )
 
-const roleServiceHealth = `u=http://127.0.0.1:9040; if [ -e /tmp/has-served ]; then curl -sf "$u/healthz"; else curl -sf "$u/readyz" && touch /tmp/has-served; fi || exit 1`
+const roleServiceHealth = `u=http://127.0.0.1:` + roleServicePort + `; if [ -e /tmp/has-served ]; then curl -sf "$u/healthz"; else curl -sf "$u/readyz" && touch /tmp/has-served; fi || exit 1`
+
+var ecsFamily = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
 
 // RoleServiceArgs names the hub that the role service signs in to, and the cluster and the network it runs in.
 type RoleServiceArgs struct {
@@ -34,6 +40,9 @@ type RoleServiceArgs struct {
 	SecurityGroupId pulumi.StringInput      `pulumi:"securityGroupId"`
 	Region          string                  `pulumi:"region,optional"`
 	AlarmTopicArn   pulumi.StringInput      `pulumi:"alarmTopicArn,optional"`
+
+	SenderMessagesPerMinute *int `pulumi:"senderMessagesPerMinute,optional"`
+	SenderMessageBurst      *int `pulumi:"senderMessageBurst,optional"`
 
 	PermissionsBoundaryArn pulumi.StringInput `pulumi:"permissionsBoundaryArn,optional"`
 	IamPath                string             `pulumi:"iamPath,optional"`
@@ -79,6 +88,12 @@ func (args *RoleServiceArgs) validate(name string) error {
 	}
 	if longest := args.NamePrefix + name + roleServiceExecution; len(longest) > iamRoleNameMax {
 		return core.InputErrorf("namePrefix", "the role name %q is longer than the %d characters that IAM takes: shorten namePrefix or the component's name", longest, iamRoleNameMax)
+	}
+	if family := args.NamePrefix + name; !ecsFamily.MatchString(family) {
+		return core.InputErrorf("namePrefix", "namePrefix and the component's name give %q, which ECS does not take as the name of a task: use letters, digits, - and _ alone", family)
+	}
+	if _, _, err := core.CheckSenderLimit("", args.SenderMessagesPerMinute, args.SenderMessageBurst); err != nil {
+		return err
 	}
 	return refuseServiceTag(args.BaseTags)
 }
@@ -134,8 +149,8 @@ func NewRoleService(ctx *pulumi.Context, name string, args *RoleServiceArgs, opt
 	taskArgs := fargateTask{
 		family: physical, cpu: "256", memory: "512", executionRoleArn: execution.Arn, taskRoleArn: taskRole.Arn, tags: tags,
 		containerDefinitions: pulumi.All(args.NatsUrls.ToStringArrayOutput(), logs.Name, resolveRegion(ctx, args.Region, pulumi.Parent(comp))).
-			ApplyT(func(v []any) string {
-				return roleServiceDefinitions(args.Image, args.NatsAudience, v[0].([]string), v[1].(string), v[2].(string))
+			ApplyT(func(v []any) (string, error) {
+				return roleServiceDefinitions(args, v[0].([]string), v[1].(string), v[2].(string))
 			}).(pulumi.StringOutput),
 	}.args()
 	taskArgs.Volumes = scratchVolumes(roleServiceToken)
@@ -176,17 +191,31 @@ func NewRoleService(ctx *pulumi.Context, name string, args *RoleServiceArgs, opt
 	return comp, nil
 }
 
-func roleServiceDefinitions(image, audience string, urls []string, logGroup, region string) string {
+func roleServiceDefinitions(args *RoleServiceArgs, urls []string, logGroup, region string) (string, error) {
+	if len(urls) == 0 {
+		return "", core.InputErrorf("natsUrls", "natsUrls needs at least one URL")
+	}
+	if err := core.CheckTokenURLs("natsUrls", urls); err != nil {
+		return "", err
+	}
+	env := []core.Object{
+		environment(core.EnvNATSURLs, strings.Join(urls, ",")),
+		environment("ENVOY_ALLOW_REMOTE_NATS", "1"),
+		environment(core.EnvNATSServiceTokenFile, roleServiceTokenDir+"/token"),
+		environment("ENVOY_ROLE_LISTEN_ADDR", ":"+roleServicePort),
+	}
+	if args.SenderMessagesPerMinute != nil {
+		env = append(env, environment(bus.SenderMessagesPerMinuteEnvVar, strconv.Itoa(*args.SenderMessagesPerMinute)))
+	}
+	if args.SenderMessageBurst != nil {
+		env = append(env, environment(bus.SenderMessageBurstEnvVar, strconv.Itoa(*args.SenderMessageBurst)))
+	}
 	service := core.Object{
 		{Key: "name", Value: roleServiceContainer},
-		{Key: "image", Value: image},
+		{Key: "image", Value: args.Image},
 		{Key: "essential", Value: true},
 		{Key: "entryPoint", Value: []string{"/usr/local/bin/envoy-role-service"}},
-		{Key: "environment", Value: []core.Object{
-			environment(core.EnvNATSURLs, strings.Join(urls, ",")),
-			environment("ENVOY_ALLOW_REMOTE_NATS", "1"),
-			environment(core.EnvNATSServiceTokenFile, roleServiceTokenDir+"/token"),
-		}},
+		{Key: "environment", Value: env},
 		{Key: "mountPoints", Value: []core.Object{mountAt(roleServiceToken, roleServiceTokenDir, true)}},
 		{Key: "healthCheck", Value: core.Object{
 			{Key: "command", Value: []string{"CMD-SHELL", roleServiceHealth}},
@@ -194,6 +223,6 @@ func roleServiceDefinitions(image, audience string, urls []string, logGroup, reg
 		}},
 		{Key: "logConfiguration", Value: awslogs(logGroup, region, roleServiceContainer)},
 	}
-	writer := awsRoleTokenWriter(image, region, logGroup, roleServiceToken, roleServiceTokenDir, audience, true)
-	return core.PyJSON([]core.Object{service, writer}, core.PyJSONOptions{EnsureASCII: true})
+	writer := awsRoleTokenWriter(args.Image, region, logGroup, roleServiceToken, roleServiceTokenDir, args.NatsAudience, true)
+	return core.PyJSON([]core.Object{service, writer}, core.PyJSONOptions{EnsureASCII: true}), nil
 }

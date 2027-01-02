@@ -102,8 +102,12 @@ For a database with ownerless projects, set `projectOwnerFallback` to the lowerc
 
 To keep roles and their messages in the role service, add `aws:RoleService` on a broker-backed hub, and follow [its move](../cmd/role-service/README.md#move-to-the-role-service-and-back).
 Register both of its entries, `role-service/-/*` and `role-storage/-/*`, with its task role's ARN before you deploy it.
+The broker needs a release that takes AWS roles there, with `BROKER_AWS_OIDC_ISSUER` set and `BROKER_NATS_AWS_AUDIENCE` equal to `natsAudience`: an older one does not start with such an entry.
+As for a listener with `natsAudience`, outbound web identity federation has to be on in the AWS account.
 The role is called `<namePrefix><component name>-task-role` under `iamPath`, so its ARN is known before the role exists.
-The service is not ready without its nine stores, and the hub's `topology` input does not make them in this release.
+Make the service's nine stores before the component, since the hub's `topology` input does not make them in this release.
+Without them no task gets healthy, and the update fails.
+If the listener limits its senders, give the component the same `senderMessagesPerMinute` and `senderMessageBurst`.
 
 On Google, give `gcp:ClusteredNatsHub` a `listener` and set `bucketProvisioning.seedSecretName` and `bucketProvisioning.seedSecretKey` to a Kubernetes Secret in the hub's namespace.
 Register that seed's public key with the same [bucket grant](docs/buckets.md#the-bucket-operators-grant).
