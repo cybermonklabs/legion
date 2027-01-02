@@ -1,3 +1,6 @@
+Fault: Clear the acceptance task's check dependencies.
+Expect: ^decide_test\.go:77: default tasks =
+
 diff --git a/packages/daemon/internal/core/taskgraph/decide.go b/packages/daemon/internal/core/taskgraph/decide.go
 --- a/packages/daemon/internal/core/taskgraph/decide.go
 +++ b/packages/daemon/internal/core/taskgraph/decide.go
