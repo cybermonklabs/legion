@@ -319,6 +319,18 @@ func TestAnUnknownKindStoresTheKnownEndsAndMovesNothing(t *testing.T) {
 	require.Positive(t, got.Left, "the time since the last confirmation goes on")
 }
 
+func TestAnUnknownKindOnTheFirstPageStoresTheKnownEnds(t *testing.T) {
+	t.Parallel()
+	s, service := storeAt(t, storetest.URL(t)), signinendstest.New("h1")
+	service.End("token", "token-1")
+	service.End(signinendstest.UnknownKind, "room-2")
+	require.Error(t, read(t, s, service))
+	require.Equal(t, signinlist.Standing{Ended: true}, standing(t, s, signinlist.Record{Kind: "token", ID: "token-1"}))
+	service.Learn("person")
+	following(t, s, service)
+	require.Equal(t, []string{"token token-1 signin_list", "person room-2 signin_list"}, cuts(t, s))
+}
+
 func losesACommitsAnswer(loses *atomic.Bool) func(context.Context, net.Conn, net.Conn) {
 	return func(_ context.Context, client, server net.Conn) {
 		go func() {

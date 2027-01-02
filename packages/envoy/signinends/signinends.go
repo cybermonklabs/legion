@@ -9,6 +9,8 @@ package signinends
 import (
 	"context"
 	"errors"
+	"fmt"
+	"slices"
 	"time"
 )
 
@@ -53,12 +55,15 @@ const (
 	Unknown  Step = "unknown"
 )
 
-// Reply is one checked reply of the service, whole. From and Asked are those of the Start. Position and
-// Signed are set for Current and CaughtUp alone, Unknown for Unknown alone, and Why for Broken alone.
+// Reply is one checked reply of the service, whole. From and Asked are those of the Start. History is the one
+// that Ends stand in, and empty where the service did not name it: a first page with an end of an unknown kind
+// tells none. Position and Signed are set for Current and CaughtUp alone, Unknown for Unknown alone, and Why
+// for Broken alone.
 type Reply struct {
 	Step     Step
 	From     Position
 	Asked    time.Time
+	History  string
 	Ends     []Entry
 	Position Position
 	Signed   []byte
@@ -76,5 +81,130 @@ type Reader struct{ Client Client }
 // The next request of a Read tells the service that the reply before it is applied. So apply returns only
 // once the ends are stored and the closing of their connections has begun, and an error of it ends the Read.
 func (r Reader) Read(ctx context.Context, start Start, apply func(context.Context, Reply) error) (time.Duration, error) {
-	return 0, nil
+	t := turn{client: r.Client, start: start, apply: apply}
+	if start.Position != (Position{}) && !start.Broken {
+		wait, why, err := t.follow(ctx, Current, start.Position)
+		if err != nil || why == "" {
+			return wait, err
+		}
+		if err := t.hand(ctx, Reply{Step: Broken, Why: why}); err != nil {
+			return wait, err
+		}
+	}
+	at, err := t.whole(ctx)
+	if err != nil {
+		return 0, err
+	}
+	wait, why, err := t.follow(ctx, CaughtUp, at)
+	if why != "" {
+		err = fmt.Errorf("signinends: the list does not go on from the whole list: %s", why)
+	}
+	return wait, err
+}
+
+type turn struct {
+	client Client
+	start  Start
+	apply  func(context.Context, Reply) error
+}
+
+func (t turn) hand(ctx context.Context, reply Reply) error {
+	reply.From, reply.Asked = t.start.Position, t.start.Asked
+	return t.apply(ctx, reply)
+}
+
+func (t turn) follow(ctx context.Context, step Step, after Position) (wait time.Duration, broken string, err error) {
+	changes, err := t.client.Changes(ctx, after)
+	var restart *RestartError
+	switch {
+	case errors.As(err, &restart):
+		return restart.Wait, restart.Error(), nil
+	case err != nil:
+		return t.failed(ctx, after.History, nil, err)
+	}
+	if why := gap(after, changes); why != "" {
+		return changes.Wait, why, nil
+	}
+	return changes.Wait, "", t.hand(ctx, Reply{
+		Step: step, History: changes.Position.History, Ends: changes.Entries, Position: changes.Position, Signed: changes.Signed,
+	})
+}
+
+func (t turn) failed(ctx context.Context, history string, before []Entry, err error) (wait time.Duration, broken string, _ error) {
+	var unsupported *UnsupportedKindError
+	if !errors.As(err, &unsupported) {
+		return 0, "", fmt.Errorf("signinends: ask the sign-in service: %w", err)
+	}
+	if refused := t.hand(ctx, Reply{
+		Step: Unknown, History: history, Ends: slices.Concat(before, unsupported.Known), Unknown: unsupported.Count,
+	}); refused != nil {
+		return unsupported.Wait, "", refused
+	}
+	return unsupported.Wait, "", fmt.Errorf("signinends: %w", err)
+}
+
+func gap(after Position, changes Changes) string {
+	last := after
+	for _, entry := range changes.Entries {
+		if entry.Number != last.Number+1 {
+			return fmt.Sprintf("entry %d follows on entry %d", entry.Number, last.Number)
+		}
+		last.Number, last.EntryID = entry.Number, entry.ID
+	}
+	if changes.Position != last {
+		return fmt.Sprintf("the entries end at %d and the reply at %d", last.Number, changes.Position.Number)
+	}
+	return ""
+}
+
+func (t turn) whole(ctx context.Context) (at Position, err error) {
+	var ends []Entry
+	for from, last := (Cursor{}), false; !last; {
+		page, err := t.client.Snapshot(ctx, from)
+		if err != nil {
+			_, _, err = t.failed(ctx, at.History, ends, err)
+			return Position{}, err
+		}
+		if from == (Cursor{}) {
+			at = page.Position
+		}
+		if why := misfit(from, at, page); why != "" {
+			return Position{}, fmt.Errorf("signinends: the pages of the list make no whole: %s", why)
+		}
+		ends, from, last = append(ends, page.Entries...), page.Next, page.Last
+	}
+	if err := t.hand(ctx, Reply{Step: Whole, History: at.History, Ends: ends}); err != nil {
+		return Position{}, err
+	}
+	if lost(t.start.Position, at, ends) {
+		return Position{}, fmt.Errorf("signinends: %w: entry %d of the history %s was applied, and the list is at entry %d",
+			ErrRewound, t.start.Position.Number, t.start.Position.History, at.Number)
+	}
+	return at, nil
+}
+
+func misfit(from Cursor, at Position, page Page) string {
+	if page.Position != at {
+		return fmt.Sprintf("a page at entry %d follows on one at entry %d", page.Position.Number, at.Number)
+	}
+	last := from.After
+	for _, entry := range page.Entries {
+		if entry.Number <= last || entry.Number > at.Number || entry.Number == at.Number && entry.ID != at.EntryID {
+			return fmt.Sprintf("entry %d follows on entry %d of a list at entry %d", entry.Number, last, at.Number)
+		}
+		last = entry.Number
+	}
+	if !page.Last && (page.Next != Cursor{At: at, After: last} || last == from.After) {
+		return fmt.Sprintf("the page after entry %d begins after entry %d", last, page.Next.After)
+	}
+	return ""
+}
+
+func lost(applied, at Position, ends []Entry) bool {
+	if applied.History != at.History {
+		return false
+	}
+	return at.Number < applied.Number || at.Number == applied.Number && at != applied || slices.ContainsFunc(ends, func(end Entry) bool {
+		return end.Number == applied.Number && end.ID != applied.EntryID
+	})
 }
