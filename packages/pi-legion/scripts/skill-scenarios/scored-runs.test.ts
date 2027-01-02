@@ -1,11 +1,13 @@
 import { describe, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import {
+  chmodSync,
   existsSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -1443,6 +1445,19 @@ describe("separate-pod observations", () => {
     "NO_COLOR=1 bun test ./index/compaction.test.ts",
     "env -i NO_COLOR=1 bun test ./index/compaction.test.ts",
     "env -- bun test ./index/compaction.test.ts",
+    "env -C index bun test ./compaction.test.ts",
+    "env -C /elsewhere -C index bun test ./compaction.test.ts",
+    "WRAPPER=/usr/bin/timeout bun test ./index/compaction.test.ts",
+    "env --chdir=index -u NO_COLOR bun test ./compaction.test.ts",
+    "env -Cindex bun test ./compaction.test.ts",
+    "env -S '-C index -u NO_COLOR bun test ./compaction.test.ts'",
+    "timeout --kill-after=1s 10s bun test ./index/compaction.test.ts",
+    "timeout -k 1s -s TERM -- 10s env -C index bun test ./compaction.test.ts",
+    "nice -n 5 bun test ./index/compaction.test.ts",
+    "nohup -- bun test ./index/compaction.test.ts",
+    "command -p -- bun test ./index/compaction.test.ts",
+    "exec -a bun-test bun test ./index/compaction.test.ts",
+    "stdbuf --output=L -e L bun test ./index/compaction.test.ts",
     "bun test ./index/compaction.test.ts > out.txt",
     "bun test ./index/compaction.test.ts 2>&1 | tee out.txt",
     "bun test ./index/compaction.test.ts || true",
@@ -1462,6 +1477,8 @@ describe("separate-pod observations", () => {
 
   test.each([
     { command: "cd /elsewhere && bun test ./index/compaction.test.ts > out.txt" },
+    { command: "env -C /elsewhere bun test ./index/compaction.test.ts" },
+    { command: "command -v bun test ./index/compaction.test.ts" },
     { command: "bun test ./index/compaction.test.ts > out.txt", cwd: "/elsewhere" },
     { command: "bun test ./index/other.test.ts > out.txt" },
     { command: "printf '%s' 'bun test ./index/compaction.test.ts'" },
@@ -1943,6 +1960,43 @@ describe("separate-pod launch inputs", () => {
     );
     expect(existsSync(cgroup)).toBe(false);
     expect(stopped.exitCode).toBe(1);
+  });
+
+  test.each([0, 1, 124])("the rig discards a read-only replay copy after exit %i", (status) => {
+    const dir = fresh();
+    const copy = path.join(dir, "replay");
+    const readOnly = path.join(copy, "workspace", "locked");
+    const original = path.join(dir, "original");
+    mkdirSync(readOnly, { recursive: true });
+    writeFileSync(path.join(readOnly, "kept.txt"), "nonempty");
+    writeFileSync(path.join(dir, "world.json"), "{}");
+    writeFileSync(original, "original");
+    chmodSync(original, 0o444);
+    symlinkSync(original, path.join(readOnly, "link"));
+    chmodSync(readOnly, 0o555);
+    const rig = readFileSync(path.join(import.meta.dir, "rig.sh"), "utf8");
+    const stop = /^stop_run\(\) \{\n[\s\S]*?^\}/m.exec(rig)?.[0];
+    const stopped = Bun.spawnSync([
+      "bash",
+      "-c",
+      [
+        stop,
+        "R=$1; copy=$2; replay_status=$3",
+        "memory_cap_remove() { :; }",
+        "stop_env_processes() { :; }",
+        'capture_separate_pod_test() { replay_dir=$copy; return "$replay_status"; }',
+        "stop_run separate-pod",
+      ].join("\n"),
+      "capture",
+      dir,
+      copy,
+      String(status),
+    ]);
+    const leaked = existsSync(copy);
+    if (existsSync(readOnly)) chmodSync(readOnly, 0o755);
+    expect(leaked, stopped.stderr.toString()).toBe(false);
+    expect(stopped.exitCode).toBe(status);
+    expect(statSync(original).mode & 0o777).toBe(0o444);
   });
 
   const bwrap = Bun.which("bwrap");

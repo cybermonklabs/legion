@@ -1559,7 +1559,10 @@ stop_run() {
   if [ "${1:-}" = separate-pod ] && [ "$cleanup_status" = 0 ] && [ -f "$R/world.json" ]; then
     capture_separate_pod_test || cleanup_status=$?
     memory_cap_remove || cleanup_status=1
-    [ -z "$replay_dir" ] || rm -rf -- "$replay_dir" || cleanup_status=1
+    if [ -n "$replay_dir" ]; then
+      chmod -R u+rwX -- "$replay_dir" || true
+      rm -rf -- "$replay_dir" || cleanup_status=1
+    fi
   fi
   return "$cleanup_status"
 }

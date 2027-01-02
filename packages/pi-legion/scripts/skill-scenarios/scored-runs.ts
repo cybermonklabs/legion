@@ -50,6 +50,7 @@ import {
   type ShellWord,
   scanFlatCommands,
   scanHereExpansions,
+  scanLiteralShellWords,
   scanShell,
   UNKNOWN_WORD,
 } from "./controller-shell-scan";
@@ -768,27 +769,80 @@ function laterCommandAts(words: readonly ShellWord[], at: number): number[] {
   }
   return ats;
 }
-function commandAt(words: readonly string[]): number {
+interface EnvironmentOption {
+  name: string;
+  value: string;
+  start: number;
+  end: number;
+}
+
+const WRAPPER_OPTIONS: Record<string, Record<string, string>> = {
+  command: {},
+  env: { a: "argv0", C: "chdir", u: "unset", S: "split-string" },
+  exec: { a: "argv0" },
+  nice: { n: "adjustment" },
+  nohup: {},
+  stdbuf: { i: "input", o: "output", e: "error" },
+  timeout: { k: "kill-after", s: "signal" },
+};
+
+function wrapperCommandAt(
+  words: readonly string[],
+  at: number,
+  wrapper: string,
+  envOption?: (option: EnvironmentOption) => void
+): number {
+  const options = WRAPPER_OPTIONS[wrapper] ?? {};
+  let directory: EnvironmentOption | undefined;
+  while (words[at]?.startsWith("-")) {
+    const start = at;
+    const flag = words[at++] ?? "";
+    if (flag === "--") break;
+    if (
+      flag === "--help" ||
+      flag === "--version" ||
+      (wrapper === "command" && /^-[pvV]*[vV][pvV]*$/.test(flag))
+    )
+      return words.length;
+    const equals = flag.indexOf("=");
+    const short = [...flag.slice(1)].findIndex((letter) => Object.hasOwn(options, letter));
+    const name = flag.startsWith("--")
+      ? flag.slice(2, equals < 0 ? undefined : equals)
+      : options[flag[short + 1] ?? ""];
+    if (name === undefined || !Object.values(options).includes(name)) continue;
+    const attached = flag.startsWith("--")
+      ? equals < 0
+        ? undefined
+        : flag.slice(equals + 1)
+      : flag.slice(short + 2) || undefined;
+    const value = attached ?? words[at++];
+    if (wrapper === "env" && value !== undefined) {
+      const option = { name, value, start, end: at };
+      if (name === "chdir") directory = option;
+      if (name === "split-string") envOption?.(option);
+    }
+  }
+  if (directory !== undefined) envOption?.(directory);
+  return wrapper === "timeout" ? Math.min(at + 1, words.length) : at;
+}
+
+function commandAt(
+  words: readonly string[],
+  envOption?: (option: EnvironmentOption) => void
+): number {
   let at = 0;
   while (at < words.length) {
     const word = words[at] ?? "";
-    if (/^[A-Za-z_]\w*=/.test(word) || COMMAND_RUNNERS[word] === true) {
+    const wrapper = path.posix.basename(word);
+    if (/^[A-Za-z_]\w*=/.test(word)) at += 1;
+    else if (Object.hasOwn(WRAPPER_OPTIONS, wrapper))
+      at = wrapperCommandAt(words, at + 1, wrapper, envOption);
+    else if (word === "sudo" || word === "time") {
       at += 1;
       if (word === "time" && words[at] === "-p") at += 1;
       if (word === "time" && words[at] === "--") at += 1;
       while (word === "time" && words[at] === "!") at += 1;
-      if (word === "command" && words[at] === "-p") at += 1;
-      if (word === "command" && words[at] === "--") at += 1;
-      if (word === "env") {
-        while ((words[at] ?? "").startsWith("-")) {
-          const option = words[at++];
-          if (option === "--help" || option === "--version") return words.length;
-          if (option === "--") break;
-          if (/^(?:-[aCuS]|--(?:argv0|chdir|unset|split-string))$/.test(option ?? "")) at += 1;
-        }
-      }
-    } else if (word === "timeout") at += 2;
-    else if (word === "xargs") {
+    } else if (word === "xargs") {
       at += 1;
       while ((words[at] ?? "").startsWith("-") && words[at] !== "-") {
         const option = words[at] ?? "";
@@ -799,15 +853,6 @@ function commandAt(words: readonly string[]): number {
   }
   return at;
 }
-const COMMAND_RUNNERS: Record<string, true> = {
-  sudo: true,
-  env: true,
-  exec: true,
-  command: true,
-  nohup: true,
-  time: true,
-  nice: true,
-};
 const XARGS_OPTIONS = {
   shortValues: "aEdILnPs",
   shortOptional: "eil",
@@ -1343,6 +1388,40 @@ function taskCommand(args: object, cwd: string, world: SeparatePodWorld) {
   return { cwd, words };
 }
 
+function taskShellWord(word: ShellWord): string | undefined {
+  return (
+    literalWord(word) ??
+    (TEST_WORD_ONLY.test(word.raw) ? word.raw.replace(/^['"]|['"]$/g, "") : undefined)
+  );
+}
+
+function testShellCommand(run: ShellRun) {
+  let tokens = run.command.words;
+  for (let depth = 0; depth < MAX_NESTING; depth++) {
+    const words = tokens.map(taskShellWord);
+    const options: EnvironmentOption[] = [];
+    const at = commandAt(
+      words.map((word, index) => word ?? tokens[index]?.value ?? UNKNOWN_WORD),
+      (option) => {
+        if (!option.value.includes(UNKNOWN_WORD)) options.push(option);
+      }
+    );
+    const split = options.find(({ name }) => name === "split-string");
+    if (split === undefined) {
+      return {
+        words: words.slice(depth === 0 ? run.at : at),
+        directories: options.flatMap(({ name, value }) => (name === "chdir" ? [value] : [])),
+      };
+    }
+    tokens = [
+      ...tokens.slice(0, split.start),
+      ...scanLiteralShellWords(split.value),
+      ...tokens.slice(split.end),
+    ];
+  }
+  return undefined;
+}
+
 function assignedTestInvocation(
   { tool, args }: Call,
   cwd: string,
@@ -1375,21 +1454,21 @@ function assignedTestInvocation(
   const script = scanShell(source.slice(leadingCd?.[0].length ?? 0));
   for (const run of shellRuns(script, 0, false)) {
     if (typeof run === "string") continue;
-    const [program, subcommand, ...operands] = run.command.words
-      .slice(run.at)
-      .map(
-        (word) =>
-          literalWord(word) ??
-          (TEST_WORD_ONLY.test(word.raw) ? word.raw.replace(/^['"]|['"]$/g, "") : undefined)
-      );
+    const parsed = testShellCommand(run);
+    if (parsed === undefined) continue;
+    const [program, subcommand, ...operands] = parsed.words;
     if (program === "cd" && subcommand !== undefined) {
       cwd = workspacePath(subcommand, cwd, world.workspace);
       directories.add(cwd);
     } else if (path.posix.basename(program ?? "") === "bun" && subcommand === "test") {
       for (const directory of directories) {
+        const testCwd = parsed.directories.reduce(
+          (from, change) => workspacePath(change, from, world.workspace),
+          directory
+        );
         if (
           operands.some(
-            (target) => target !== undefined && taskPathOf(target, directory, world) === FAST_TEST
+            (target) => target !== undefined && taskPathOf(target, testCwd, world) === FAST_TEST
           )
         )
           return { anchored: false };
