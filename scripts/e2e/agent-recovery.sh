@@ -38,14 +38,18 @@ disk_reading() {
     def agent($work; $agents; $pod): ([$agents[]? | select(.role == "implementer")] | first) as $agent |
       {pod: $pod.uid, restarts: $pod.restarts, conversation: $agent.conversation,
         task: ([$work.attempts[] | select(.definition.role == "implementer" and .report == null) | .id] | first)};
+    def line: [.at, .kind, .id, .text];
     $fault[0] as $from | $talk_after[0] as $talk |
-    ([$talk | to_entries[] | select(.value | .at > $from and acts) | .key] | first) as $next |
+    ([$talk | to_entries[] | select(.value | .at > $from and said) | .key] | first) as $told |
+    ([$talk | to_entries[] | select($told != null and .key > $told and (.value | acts)) | .key] | first) as $next |
+    agent($work_before[0]; $agents_before[0]; $pod_before[0]) as $before |
     {commit: {sha: ($talk_before[0] | commits | last), before: $commit_before[0].held, pushed: $pushed[0], after: $commit_after[0].held},
       ran: ($talk_before[0] | open_calls != []),
-      before: agent($work_before[0]; $agents_before[0]; $pod_before[0]),
-      after: (agent($work_after[0]; $agents_after[0]; $pod_after[0]) + {reported: any($work_after[0].attempts[]; .definition.role == "implementer" and .report != null)}),
+      before: $before,
+      lost: ($talk_before[0] | map(line) - ($talk | map(line)) | length),
+      after: (agent($work_after[0]; $agents_after[0]; $pod_after[0]) + {reported: any($work_after[0].attempts[]; .id == $before.task and .report != null)}),
       prompts: [$talk[:$next // ($talk | length)][] | select(.at > $from and said) | .text],
-      goes_on: ($next != null)}'
+      goes_on: ($next != null and any($talk[$next:][]; .kind == "call"))}'
 }
 
 judge_disk() {
@@ -68,13 +72,14 @@ judge_disk() {
     if $missing != [] then $missing[] else
       (if .after.pod == null then "no pod of the issue runs after the fault" else empty end),
       (if .after.conversation != .before.conversation then "the conversation of the agent was \(.before.conversation) and is \(.after.conversation)" else empty end),
+      (if .lost > 0 then "the conversation has lost \(.lost) of the lines that it had before the fault" else empty end),
       (if .after.task != .before.task and (.after.reported | not) then "the task of the agent was \(.before.task) and is \(.after.task)" else empty end),
       (if .prompts == [] then "no new turn of the agent began, so it stays idle"
         elif $lost then
           (if $first | contains("Your workspace was made anew at ") | not then "the first request to the model does not say that the workspace is new" else empty end),
           (if $first | contains("commits that you had not pushed before are gone") | not then "the first request to the model does not say that the unpushed work is lost" else empty end)
         elif $first | test("workspace was made anew|had not pushed before are gone") then "the first request to the model says that the workspace is new, and the disk stayed" else empty end),
-      (if .goes_on then empty else "the agent did nothing after the fault" end)
+      (if .goes_on then empty else "the agent ran no command after the fault" end)
     end' "$2"
 }
 
@@ -152,7 +157,12 @@ self_test() {
     expect "$each" "the conversation of the agent was C and is D" agents-after '[{"role":"implementer","conversation":"D"}]'
     expect "$each" "the task of the agent was T and is U" work-after '{"attempts":[{"id":"U","definition":{"role":"implementer"},"report":null}]}'
     expect "$each" "so it stays idle" talk-after "[$before,$cut]"
-    expect "$each" "the agent did nothing after the fault" talk-after "[$before,$cut,$told]"
+    expect "$each" "the agent ran no command after the fault" talk-after "[$before,$cut,$told]"
+    expect "$each" "the agent ran no command after the fault" talk-after "[$before,$cut,$told,{\"at\":1110,\"kind\":\"answer\",\"text\":\"I wait.\"}]"
+    expect "$each" "the conversation has lost 3 of the lines" talk-after "[$cut,$told,$goes]"
+    expect "$each" "the task of the agent was T and is null" work-after '{"attempts":[{"id":"U","definition":{"role":"implementer"},"report":{"id":"r"}}]}'
+    good "$each"
+    expect "$each" "" talk-after "$(jq -c '[.[:3][], {at: 1001, id: "9", kind: "call", text: "{}"}, .[3:][]]' "$work/talk-after.json")"
   done
   expect lost-disk "does not say that the workspace is new" talk-after "[$before,$cut,$told,$goes]"
   expect lost-disk "does not say that the workspace is new" talk-after "[$before,$cut,$told,$goes,$later]"
@@ -215,7 +225,8 @@ committed() {
     commits != [] and any(open_calls[]; $now - .at >= 5 and $now - .at <= 150)' "$dir/talk-before.json" >/dev/null
 }
 went_on() {
-  keep talk-after conversation && jq -e --slurpfile fault "$dir/fault.json" "$talk"' any(.[]; .at > $fault[0] and acts)' "$dir/talk-after.json" >/dev/null
+  keep talk-after conversation && jq -e --slurpfile fault "$dir/fault.json" "$talk"'
+    ([to_entries[] | select(.value | .at > $fault[0] and said) | .key] | first) as $told | $told != null and any(.[$told:][]; .kind == "call")' "$dir/talk-after.json" >/dev/null
 }
 after_fault() {
   keep pod-after pod && keep work-after work && keep agents-after agents && keep talk-after conversation && keep commit-after commit "$commit"

@@ -1010,7 +1010,10 @@ function searchOf(sha: string, places: string[]): string {
     for o in $(find ${places.join(" ")} -maxdepth 7 -name objects -type d -not -path '*/node_modules/*' 2>/dev/null); do
       git -c safe.directory='*' --git-dir "\${o%/objects}" rev-parse --git-dir >/dev/null || continue
       found=yes
-      if git -c safe.directory='*' --git-dir "\${o%/objects}" cat-file -e '${sha}^{commit}' 2>/dev/null; then echo held; exit; fi
+      look() { GIT_NO_LAZY_FETCH=1 git -c safe.directory='*' --git-dir "\${o%/objects}" cat-file "$1" '${sha}' 2>/dev/null; }
+      if [ "$(look -t)" = commit ]; then echo held; exit; fi
+      code=0; look -e || code=$?
+      [ "$code" = 1 ] || exit 1
     done
     [ -n "$found" ] || exit 1
     echo absent`;
@@ -1929,6 +1932,10 @@ async function selfTest() {
     same("a commit on the disk", await search(sha, [kept]), "held");
     same("a commit that is gone", await search("0".repeat(40), [kept]), "absent");
     same("a disk without a repository", await search(sha, [join(kept, "one/none")]), "not read");
+    const object = join(kept, "one/two/.git/objects", sha.slice(0, 2), sha.slice(2));
+    rmSync(object);
+    writeFileSync(object, "no object");
+    same("a commit that nobody can read", await search(sha, [kept]), "not read");
   } finally {
     rmSync(kept, { recursive: true, force: true });
   }

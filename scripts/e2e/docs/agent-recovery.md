@@ -23,7 +23,8 @@ Each one takes 45 seconds, because Oh My Pi moves a command to the background af
 |`lost-disk`|The pod is deleted without a grace period, and its disk goes with it|That the workspace is new, and that the commits that were not pushed are gone|
 |`kept-disk`|The launcher is killed, and starts again in the same pod|Nothing of a new workspace|
 
-In both, the agent must go on with the same task in the same conversation.
+In both, the agent must go on with the same task in the same conversation, and the conversation must still have each line that it had before the fault.
+The agent goes on when it runs a command: an answer in words is not enough.
 The first request is each message that came into the conversation after the fault and before the agent did something.
 
 The run exits 2 when the commit was not on the disk before the fault, when GitHub has it, or when nobody could read one of the two.
