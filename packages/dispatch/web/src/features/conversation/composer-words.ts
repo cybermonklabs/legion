@@ -1,4 +1,4 @@
-import { KEYED_SEND_LATE_TEXT, notSentText } from "../writes/write-words";
+import { KEYED_SEND_LATE_TEXT, notDiscardedText, notSentText } from "../writes/write-words";
 
 type WordsLike<T> = { readonly [K in keyof T]: T[K] extends string ? string : WordsLike<T[K]> };
 
@@ -53,6 +53,7 @@ export const KEPT_REPLY_WORDS = {
 
 export const KEPT_REPLY_NOTE = {
   interrupted: notSentText("your reply"),
+  notDiscarded: notDiscardedText("your reply"),
   unconfirmed:
     "Dispatch has not confirmed this reply: it may have been posted, and if it was, it is listed in this thread.",
 } as const;

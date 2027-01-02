@@ -8,6 +8,7 @@ import { type HeldNotifications, holdNotifications } from "../../__tests__/commi
 import { onFakeClock, realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { focusedName, heldNotDisabled } from "../../__tests__/held-press";
+import { installRefusingCloses } from "../../__tests__/refusing-closes-storage";
 import { capitalClasses } from "../../__tests__/sentence-case";
 import { userOnFakeClock } from "../../__tests__/user";
 import {
@@ -24,6 +25,8 @@ import { DispatchQueryClient } from "../../api/query-client";
 import type { Agent, AskFollower, AskRead, Subscriber } from "../../api/types";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { SEND_DEADLINE_MS, SendStoppedError } from "../writes/keyed-write";
+import { replayLedgerIdle } from "../writes/replay-ledger";
+import { EARLIER_TRY_KEPT_TEXT } from "../writes/write-words";
 import {
   AskReaches,
   AskRecipients,
@@ -191,6 +194,46 @@ test("AskRecipients shows a retryable error when unfollowing fails", async () =>
     await waitFor(() => expect(attempts).toBe(2));
     await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
   } finally {
+    page.unmount();
+  }
+});
+
+test("AskRecipients says an Unfollow's Retry that cannot retire the earlier try kept it and sends nothing, and the Retry sends once that try is retired", async () => {
+  let attempts = 0;
+  const page = await renderRecipients({
+    removeFollower: async () => {
+      attempts += 1;
+      if (attempts === 1) {
+        throw new ApiError(409, { code: "NOT_REMOVABLE", error: "a wider topic matches" });
+      }
+    },
+  });
+  const { user } = page;
+  let restore = () => {};
+  try {
+    const section = screen.getByRole("region", { name: "Recipients" });
+    await user.click(
+      within(section).getAllByRole("button", { name: "Unfollow" })[0] as HTMLElement
+    );
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Could not unfollow.");
+
+    restore = installRefusingCloses();
+    await user.click(within(alert).getByRole("button", { name: "Retry" }));
+    await act(() => replayLedgerIdle());
+    expect({ alert: screen.getByRole("alert").textContent, attempts }).toEqual({
+      alert: expect.stringContaining(EARLIER_TRY_KEPT_TEXT),
+      attempts: 1,
+    });
+
+    restore();
+    restore = () => {};
+    await user.click(within(screen.getByRole("alert")).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(attempts).toBe(2));
+    await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
+  } finally {
+    restore();
     page.unmount();
   }
 });

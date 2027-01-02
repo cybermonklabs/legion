@@ -88,6 +88,29 @@ export function notSentRowText(label: string): string {
   return `Not saved: ${label} — this page was closed before it went out.`;
 }
 
+const COPY_MAY_HAVE_SENT = "A copy of this page made before the Discard may already have sent it.";
+
+export function notDiscardedText(what: string): string {
+  return `Not discarded: this browser could not remove ${what}, so it is still here. ${COPY_MAY_HAVE_SENT}`;
+}
+
+export function notDiscardedSendNote({
+  made,
+  what,
+}: {
+  readonly made: string;
+  readonly what: string;
+}): string {
+  return `${notDiscardedText(what)} ${sameKeyRetryNote(made)}`;
+}
+
+export function notDiscardedRowText(label: string): string {
+  return `Not discarded: ${label} — this browser could not remove it, so it is still here. ${COPY_MAY_HAVE_SENT}`;
+}
+
+export const EARLIER_TRY_KEPT_TEXT =
+  "Not sent: this browser could not retire the earlier try, so the earlier try is kept here to retry or discard.";
+
 export const KEYED_SEND_LATE_TEXT = stillSendingText("message", STOPPED_SEND_WORDS.made);
 
 export const SAME_ADDRESS_SEND_WORDS = {

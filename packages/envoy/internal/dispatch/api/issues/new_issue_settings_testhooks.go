@@ -10,14 +10,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
-func (s *Server) aroundNewIssueSettings(read func(*http.Request) (core.NewIssueSettings, error)) func(*http.Request) (core.NewIssueSettings, error) {
-	set := s.Hooks.NewIssueOverride.Load()
-	if set == nil {
-		return read
-	}
-	return func(*http.Request) (core.NewIssueSettings, error) { return *set, nil }
-}
-
 type newIssueSettingsInput struct {
 	Label   string `json:"label" required:"true"`
 	Session string `json:"session" required:"true"`

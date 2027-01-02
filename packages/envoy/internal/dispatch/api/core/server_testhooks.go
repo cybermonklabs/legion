@@ -75,6 +75,8 @@ type serverTestHooks struct {
 	HeartbeatChecks           atomic.Int64 `json:"-" dispatch:"private"`
 }
 
+func (h *serverTestHooks) newIssueOverride() *NewIssueSettings { return h.NewIssueOverride.Load() }
+
 func (h *serverTestHooks) RunBeforeDeliveryCommit(ctx context.Context, tx pgx.Tx, write DeliveryWrite) error {
 	if h.BeforeDeliveryCommit == nil {
 		return nil

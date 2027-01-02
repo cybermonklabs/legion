@@ -61,6 +61,7 @@ import {
   DISPATCH_AS_OF_HEADER,
   DISPATCH_ASKS_HEADER,
   type DISPATCH_FILE_PICKER_UPLOAD_SOURCE,
+  DISPATCH_ISSUE_COMPOSER_MESSAGE_SOURCE,
   type DISPATCH_LIVE_VIEW_MESSAGE_SOURCE,
   DISPATCH_MESSAGE_SOURCE_HEADER,
   DISPATCH_TIMING_GET_ROUTES,
@@ -91,7 +92,7 @@ import {
 import { beginRead, endRead } from "../lib/read-observation";
 import type { DeleteRoute } from "./delete-routes";
 import { noteDispatchTime } from "./dispatch-clock";
-import { noteEndedRoute } from "./event-compatibility";
+import { noteEndedRoute, requireBuildReload } from "./event-compatibility";
 import { setDispatchOrigins } from "./origins";
 import {
   type Answer,
@@ -276,6 +277,8 @@ export function requestTimeoutMessage(deadlineMs: number): string {
   return `Dispatch did not answer within ${deadlineMs / 1000} seconds`;
 }
 
+export class ShownError extends Error {}
+
 export class RequestTimeoutError extends Error {
   readonly path: string;
 
@@ -311,6 +314,8 @@ export interface WriteRequest<T = unknown> {
   readonly path: string;
   readonly body?: unknown;
   readonly ifMatch?: string;
+  // Older builds can still load a saved request with this extra field.
+  readonly issueComposer?: true;
   readonly messageSource?: AgentMessageSource;
   readonly repeatActsAgain?: true;
   readonly [answeredWith]?: T;
@@ -321,6 +326,7 @@ export type SentRequest = Pick<WriteRequest, "method" | "path">;
 export interface WriteBounds extends RequestBounds {
   readonly key: string;
   readonly login?: string;
+  readonly once?: boolean;
   readonly sent?: (request: WriteRequest) => void;
   readonly progress?: (loaded: number, total: number) => void;
 }
@@ -527,6 +533,11 @@ export function isReadRefusal(error: unknown): boolean {
   );
 }
 
+/** Whether Dispatch refused the page's build before handling its request. */
+export function isBuildRetired(error: unknown): boolean {
+  return error instanceof ApiError && error.status === 410 && error.code === "BUILD_RETIRED";
+}
+
 export function canReadAgain(error: unknown): boolean {
   return !isReadRefusal(error) || isUnauthorized(error) || isNotOfferedYet(error);
 }
@@ -549,6 +560,7 @@ export function isRetryableQueryError(error: unknown): boolean {
     !isSourceNotFound(error) &&
     !isCredentialFeatureOff(error) &&
     !isArtifactDeleted(error) &&
+    !isBuildRetired(error) &&
     !isDocumentSchemaError(error) &&
     !isDocumentUnloadable(error) &&
     !isReferencesTimeout(error) &&
@@ -572,7 +584,9 @@ export function busyRetryAfterMs(error: unknown): number | undefined {
 }
 
 export function apiErrorMessage(error: unknown, fallback: string): string {
-  return error instanceof ApiError || error instanceof RequestTimeoutError
+  return error instanceof ApiError ||
+    error instanceof RequestTimeoutError ||
+    error instanceof ShownError
     ? error.message
     : fallback;
 }
@@ -1194,7 +1208,8 @@ export class DispatchApiClient {
     timing?: BrowserRequestTiming,
     uploaded?: (loaded: number, total: number) => void,
     bodyRead: "exchange" | "caller" = "exchange",
-    trees = true
+    trees = true,
+    once = false
   ): Promise<T> {
     const reads = (init.method ?? "GET").toUpperCase() === "GET";
     const context = reads ? readContext() : undefined;
@@ -1210,7 +1225,17 @@ export class DispatchApiClient {
     if (limit === null) {
       try {
         return await readAnswer(
-          await this.answered(path, init, context, undefined, timing, uploaded, undefined, trees)
+          await this.answered(
+            path,
+            init,
+            context,
+            undefined,
+            timing,
+            uploaded,
+            undefined,
+            trees,
+            once
+          )
         );
       } catch (error) {
         timing?.failed();
@@ -1250,7 +1275,8 @@ export class DispatchApiClient {
           timing,
           uploaded,
           bodyRead === "caller" ? quiet : undefined,
-          trees
+          trees,
+          once
         )
       );
     } catch (error) {
@@ -1319,7 +1345,8 @@ export class DispatchApiClient {
     timing?: BrowserRequestTiming,
     uploaded?: (loaded: number, total: number) => void,
     quiet?: () => void,
-    trees = true
+    trees = true,
+    once = false
   ): Promise<Response> {
     const sent = {
       credentials: "same-origin",
@@ -1374,11 +1401,18 @@ export class DispatchApiClient {
       );
       if (!response.ok) {
         const refusal = await errorFrom(response);
+        if (isBuildRetired(refusal)) requireBuildReload();
         if (refusal.status === 410 && apiErrorCodeIn(refusal, ENDED_ROUTE_CODES)) noteEndedRoute();
         throw refusal;
       }
       return response;
     };
+    if (once) {
+      return attempt().catch((error: unknown) => {
+        if (isNoRoute(error)) throw notOfferedYetError();
+        throw error;
+      });
+    }
     return retryNoRoute(attempt, isNoRoute, {
       exhausted: notOfferedYetError,
       signal: init.signal,
@@ -1427,10 +1461,13 @@ export class DispatchApiClient {
 
   send<T>(
     request: WriteRequest<T>,
-    { deadlineMs, key, login, progress, sent }: WriteBounds,
+    { deadlineMs, key, login, once, progress, sent }: WriteBounds,
     timingRoute?: WritePressRoute
   ): Promise<T> {
     const { body, method, path } = request;
+    const messageSource = request.issueComposer
+      ? DISPATCH_ISSUE_COMPOSER_MESSAGE_SOURCE
+      : request.messageSource;
     const keyed = goesUnderKey(request);
     const form = body instanceof FormData ? body : undefined;
     const json = body === undefined || form !== undefined ? undefined : JSON.stringify(body);
@@ -1444,9 +1481,7 @@ export class DispatchApiClient {
         ...(login === undefined ? {} : { [DISPATCH_LOGIN_HEADER]: login }),
         ...(json === undefined ? {} : { "Content-Type": "application/json" }),
         ...(request.ifMatch === undefined ? {} : { "If-Match": request.ifMatch }),
-        ...(request.messageSource === undefined
-          ? {}
-          : { [DISPATCH_MESSAGE_SOURCE_HEADER]: request.messageSource }),
+        ...(messageSource === undefined ? {} : { [DISPATCH_MESSAGE_SOURCE_HEADER]: messageSource }),
       },
       ...(keepalive ? { keepalive: true } : {}),
       method,
@@ -1477,7 +1512,7 @@ export class DispatchApiClient {
       return answer as T;
     };
     const timing = timingRoute === undefined ? undefined : timeNamedWrite(key, timingRoute);
-    return this.exchange(path, init, deadlineMs, read, timing, progress);
+    return this.exchange(path, init, deadlineMs, read, timing, progress, "exchange", true, once);
   }
 
   private async read<P extends PathsOf<"get">>(
@@ -2097,7 +2132,13 @@ export class DispatchApiClient {
     input: Body<"/api/v1/issues/{key}/messages", "post">,
     bounds: WriteBounds
   ) {
-    return this.post("/api/v1/issues/{key}/messages", { key }, input, bounds);
+    return this.send(
+      {
+        ...writeRequest("post", "/api/v1/issues/{key}/messages", { key }, input),
+        issueComposer: true,
+      },
+      bounds
+    );
   }
 
   createSearchIntakeMessage(
