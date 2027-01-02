@@ -11,6 +11,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/envoy/internal/dispatch/mergebot"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 )
 
@@ -96,11 +97,7 @@ func (s *Store) AppendBuildEvent(ctx context.Context, e mergebot.BuildEvent) err
 			}
 			if launch {
 				var ended bool
-				if err := tx.QueryRow(ctx, `select exists(select from merge_bot_staging_pushes p where p.repo=$1 and p.staging=$2 and p.n>$3)
-					or exists(select from merge_bot_staging_cancels c where c.repo=$1 and c.staging=$2 and c.n=$3)
-					or exists(select from merge_bot_stagings s join merge_bot_staging_pushes p on (p.repo,p.staging)=(s.repo,s.id)
-						where s.repo=$1 and s.id=$2 and (s.ended_at is not null or s.verdict is not null) and p.n=$3)`,
-					e.Repo, e.Staging, e.Push).Scan(&ended); err != nil {
+				if err := tx.QueryRow(ctx, `select `+pushRunEnded("$1", "$2", "$3"), e.Repo, e.Staging, e.Push).Scan(&ended); err != nil {
 					return err
 				}
 				if ended {
@@ -122,8 +119,7 @@ func (s *Store) AppendBuildEvent(ctx context.Context, e mergebot.BuildEvent) err
 }
 
 func lockStagingForBoundJob(ctx context.Context, tx pgx.Tx, repo string, id uuid.UUID) error {
-	_, err := tx.Exec(ctx, `select from merge_bot_stagings where repo=$1 and id=$2 for no key update`, repo, id)
-	return err
+	return store.ExecLockWait(ctx, tx, `select from merge_bot_stagings where repo=$1 and id=$2 for no key update`, repo, id)
 }
 
 // ObserveUnendedTest stores work as the lost work of push n of staging id with run, the newest push,

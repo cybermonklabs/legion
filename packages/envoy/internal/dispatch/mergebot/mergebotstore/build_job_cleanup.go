@@ -12,21 +12,25 @@ import (
 const buildCleanupOpenStagings = `(c.repo, c.staging) in (select g.repo, g.id from merge_bot_stagings g
  where g.repo=$1 and g.tester='build' and g.build_jobs_cleaned_at is null)`
 
-const buildJobToDelete = `((c.kind='job_created' or c.kind='job_lost' and c.payload ? 'UID' and c.payload ? 'Name')
+var buildJobToDelete = `((c.kind='job_created' or c.kind='job_lost' and c.payload ? 'UID' and c.payload ? 'Name')
      and not exists (select from merge_bot_build_journal d where d.repo=c.repo and d.job=c.job and d.id>c.id
      and d.kind in ('job_deleted','refusal') and d.payload->>'Name'=c.payload->>'Name')
   or c.kind='job_intent' and not exists (select from merge_bot_build_journal b where b.repo=c.repo and b.job=c.job and b.id>c.id
      and (b.kind in ('job_created','refusal','job_deleted') or b.kind='job_lost' and b.payload ? 'UID')))
- and (exists (select from merge_bot_staging_pushes p where (p.repo,p.staging)=(c.repo,c.staging) and p.n>c.push)
-  or exists (select from merge_bot_staging_cancels x where (x.repo,x.staging,x.n)=(c.repo,c.staging,c.push))
-  or exists (select from merge_bot_stagings g join merge_bot_staging_pushes p on (p.repo,p.staging)=(g.repo,g.id)
-     where (g.repo,g.id)=(c.repo,c.staging) and (g.ended_at is not null or g.verdict is not null) and p.n=c.push))
+ and ` + pushRunEnded("c.repo", "c.staging", "c.push") + `
  and coalesce((select r.payload->>'Result' from merge_bot_build_journal r where (r.repo,r.staging,r.push)=(c.repo,c.staging,c.push)
   and r.kind='result' order by r.id limit 1), 'none') not in ('passed','failed')`
 
-const buildJobsToDeleteWhere = `c where c.repo=$1 and ` + buildCleanupOpenStagings + `
+var buildJobsToDeleteWhere = `c where c.repo=$1 and ` + buildCleanupOpenStagings + `
  and ` + buildJobToDelete + `
  order by c.id`
+
+func pushRunEnded(repo, staging, push string) string {
+	return `(exists (select from merge_bot_staging_pushes p where p.repo=` + repo + ` and p.staging=` + staging + ` and p.n>` + push + `)
+ or exists (select from merge_bot_staging_cancels x where x.repo=` + repo + ` and x.staging=` + staging + ` and x.n=` + push + `)
+ or exists (select from merge_bot_stagings g join merge_bot_staging_pushes p on (p.repo,p.staging)=(g.repo,g.id)
+    where g.repo=` + repo + ` and g.id=` + staging + ` and (g.ended_at is not null or g.verdict is not null) and p.n=` + push + `))`
+}
 
 // BuildJobsToDelete lists, in the order of their writes, the events that name each Job that a build
 // run of repo left on the manager after the run ended with no pass or failure as its first result,
