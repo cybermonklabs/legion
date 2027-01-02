@@ -33,3 +33,10 @@ dispatch://INFRA-10507/comment/cacae1bf-73e2-4fdb-9836-5e4edb2dee9a
 - tester-4's report with its three launches, and the result of c-values-kept at 4c1ec4f8.
 - implementer-4's rerun of store_generated_sql_test and store_down_files_3, _5, _10.
 - PR text: the ended recovery is corrected (07:09Z). The two open cases of the App id are not named there yet.
+
+## State at 07:55Z
+
+- DONE: the rerun 20270102T070544Z-4c1ec4f8028b-0ea3, 4 of 4 passed (read from its pod.log). So all 67 targets have passed at 4c1ec4f8.
+- DONE: the PR text names the two open cases of the App id. Left: the start of "Not proven", with tester-4's result.
+- OPEN: c-values-kept. tester-4 (07:37Z) runs four more plays that its fresh reader asked for: real builds that post `action_required`; a confirmation that stays open while the receipt of the same attempt arrives; four processes of two builds; the older build alone without the triggers, as the control.
+- Smaller, for the review body: tester-4 finds that a process has one connection at the journal's lock, not two as the header of migration 20270101063133 says. The header is on the safe side, and no behaviour depends on it.
