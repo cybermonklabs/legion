@@ -1,0 +1,14 @@
+# nats-log-move-loses-its-stream-calls: where the operator makes the streams, the login that moves the log loses each call that makes, changes or removes one.
+# package: ./infra/logmove/
+# must fail: TestTheCommandMovesTheDeclaredStores
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -894,7 +894,7 @@
+ }
+ 
+ func operatesStreams(kind config.NATSServiceKind) bool {
+-	return kind == config.NATSTopology || kind == config.NATSLogMove
++	return kind == config.NATSTopology
+ }
+ 
+ func entryGrant(deps Deps, entry config.NATSService, issuer string) (natsgrant.Permissions, error) {

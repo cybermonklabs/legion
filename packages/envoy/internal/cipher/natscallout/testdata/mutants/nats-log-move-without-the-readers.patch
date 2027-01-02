@@ -1,0 +1,14 @@
+# nats-log-move-without-the-readers: the login that moves the log may make no reader that belongs to another program.
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheLoginThatMovesTheLogReachesTheMovedStoresAlone
+--- a/packages/envoy/internal/cipher/natscallout/decide.go
++++ b/packages/envoy/internal/cipher/natscallout/decide.go
+@@ -882,7 +882,7 @@
+ 			account = layout.Place(natslayout.Occupant{Kind: natsgrant.KindLogMove, User: user})
+ 		}
+ 		if layout.Step == natslayout.StepNative {
+-			owner = natsgrant.LogMoveOwner()
++			owner = natsgrant.ConsumerOwner{}
+ 		}
+ 	default:
+ 		account, placed = placeOf(layout, natslayout.Occupant{Kind: string(entry.Kind), User: user})
