@@ -1238,12 +1238,13 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
     admit: () => void
   ): Promise<HostWord> => {
     const { identity, owed, person, rendered, signal } = entry;
+    const answered = person ?? rendered.lateDelivery;
     const isRejected = rendered.rejectedDelivery !== undefined;
     if (owed !== undefined) {
-      if (owed.debt.delivery !== undefined || person === undefined)
+      if (owed.debt.delivery !== undefined || answered === undefined)
         return isRejected ? "never" : known(entry);
-      const { mode = person.mode } = owed.identity.person ?? {};
-      const delivery = { ...person, mode };
+      const { mode = answered.mode } = owed.identity.person ?? {};
+      const delivery = { ...answered, mode };
       const adopted = { ...owed, debt: { ...owed.debt, delivery }, ...factsOf(entry) };
       await append({ kind: "owed", payload: adopted });
       payAgain(adopted, delivery);
@@ -1264,11 +1265,15 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
               },
             }
           : {}),
-        ...(person === undefined
+        ...(answered === undefined
           ? {}
           : {
               recoverCommand: () =>
-                entry.running === undefined ? recover(entry, person) : atOnce(entry.running),
+                entry.running === undefined ? recover(entry, answered) : atOnce(entry.running),
+            }),
+        ...(person === undefined
+          ? {}
+          : {
               tellHidden: () => saveAndSend(entry, person, { error: SHOWN_BEFORE_UPDATE_REFUSAL }),
             }),
         facts: () => {

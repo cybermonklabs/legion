@@ -12,6 +12,7 @@ import type {
 import { DEFAULT_ISSUE_PAGE_LIMIT, issueStatusOptionsOf, overCapMessage } from "@legion/contracts";
 import { ISSUE_LABEL_MAX, MAX_ISSUE_LABELS } from "@legion/contracts/dispatch-api-constants";
 import type { VerifiedCloseRecord } from "@legion/contracts/dispatch-api-v2";
+import { DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools";
 import { goTrimSpace } from "@legion/contracts/go-blank";
 import { ownRepoLabel, repoLabelKey } from "@legion/contracts/own-repo-label";
 import { commandLine, fieldFlag } from "../dispatch-command";
@@ -112,6 +113,14 @@ function replacedLabelsRefusal(
   const own = ownRepoLabel(issue.labels ?? [], issue.external_links ?? []);
   const problems = labelProblems(labels, (key) => key === own);
   return problems.length === 0 ? undefined : new ToolInputError("dispatch_issue_update", problems);
+}
+
+function refuseLongClosingReason(reason: string): void {
+  const units = reason.replace(/\r\n?/g, "\n").length;
+  if (units <= DISPATCH_EVENT_BODY_MAX) return;
+  throw new ToolInputError("dispatch_issue_update", [
+    `${fieldFlag("dispatch_issue_update", "reason")} ${overCapMessage(units, DISPATCH_EVENT_BODY_MAX)}`,
+  ]);
 }
 
 function unreadIssueVerdict(
@@ -388,6 +397,8 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
   if (args["ended"] === true) {
     return await endedCloseCommand(context, issueKey, reason, expectedSequence);
   }
+  const closingReason = foldedInto === undefined ? reason : undefined;
+  if (closingReason !== undefined) refuseLongClosingReason(closingReason);
   let before: IssueWith & Partial<IssueWith<"children">>;
   try {
     before =
@@ -456,7 +467,6 @@ export async function issueUpdateCommand(context: CommandContext): Promise<Dispa
     ...(dueDate === undefined ? {} : { due_date: dueDate === "" ? null : dueDate }),
     ...(rank === undefined ? {} : { rank }),
   };
-  const closingReason = foldedInto === undefined ? reason : undefined;
   if (closingReason !== undefined) {
     const writesFields = Object.keys(fields).length > 0;
     await checkStatusChange(context, option, closeBasis, writesFields);

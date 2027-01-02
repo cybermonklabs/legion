@@ -57,6 +57,7 @@ export const HandledIdentitySchema = /* @__PURE__ */ lazySchema("HandledIdentity
       wordsDigest: z.string().min(1).optional(),
       silent: z.literal(true).optional(),
       person: savedPost(PersonIdentitySchema).optional(),
+      lateMessage: PersonIdentitySchema.optional(),
     })
     .passthrough()
 );
@@ -82,7 +83,7 @@ export interface Held {
 export const STILL_HELD = Infinity;
 
 export function namesOf(identity: HandledIdentity): readonly Name[] {
-  const { sessionId, source, person, sender, wordsDigest } = identity;
+  const { sessionId, source, person, lateMessage, sender, wordsDigest } = identity;
   const isSessionMail = identity.sessionMail === true || source === "agent" || source === "envoy";
   if (isSessionMail && (sender === undefined || wordsDigest === undefined)) return [];
   const spoken = isSessionMail ? [sender, wordsDigest] : [];
@@ -103,11 +104,13 @@ export function namesOf(identity: HandledIdentity): readonly Name[] {
     names.push(name("publication", identity.publicationDigest));
   for (const eventId of [identity.eventId, ...(identity.moreEventIds ?? [])])
     if (eventId !== undefined) names.push(name("event", origin, eventId));
-  const editedAt = person?.edited_at === undefined ? undefined : Date.parse(person.edited_at);
-  if (person !== undefined) {
-    const { id, target, attempt } = person;
+  const post = person ?? lateMessage;
+  const editedAt = post?.edited_at === undefined ? undefined : Date.parse(post.edited_at);
+  if (post !== undefined) {
+    const { id, target, attempt } = post;
     names.push({ ...name("attempt", origin, id, target, attempt), editedAt });
-  } else if (key !== undefined) names.push(name("message", origin, key));
+  }
+  if (person === undefined && key !== undefined) names.push(name("message", origin, key));
   if (key !== undefined && (person !== undefined || source === "dispatch"))
     names.push({ ...name("later-attempt", origin, "key", key), editedAt });
   else if (person !== undefined)

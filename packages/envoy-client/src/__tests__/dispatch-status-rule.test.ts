@@ -1,7 +1,12 @@
 import { afterAll, beforeEach, describe, expect, jest, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { NO_ROUTE_ROLLING_RELEASE_MESSAGE, type StatusChangeEntry } from "@legion/contracts";
+import {
+  NO_ROUTE_ROLLING_RELEASE_MESSAGE,
+  overCapMessage,
+  type StatusChangeEntry,
+} from "@legion/contracts";
+import { DISPATCH_EVENT_BODY_MAX } from "@legion/contracts/dispatch-tools";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { fixtureSecret } from "@legion/test-fixtures/fixture-secret";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
@@ -366,6 +371,8 @@ describe("dispatch issue-update closes with a reason", () => {
   const close = ["issue-update", "--issue", "ACME-4", "--status", "done", "--reason", "Shipped."];
   const link = "https://github.com/acme/worker/pull/42";
   const closeWithFields = [...close, "--title", "Renamed", "--external-link", link];
+  const closeWithFieldsFor = (reason: string) =>
+    closeWithFields.map((argument) => (argument === "Shipped." ? reason : argument));
   const fieldsWritten = `this call's other changes are already written (title "Renamed"; linked ${link} (1 link))`;
   const fieldsAnswer: Answer = {
     status: 200,
@@ -547,6 +554,28 @@ describe("dispatch issue-update closes with a reason", () => {
     );
     expect(stdout).toContain("Recipients: unknown; known recipients: session:ses-9 (routed).");
     expect(stdout).not.toContain("did not take effect");
+  });
+
+  test("a closing reason over the limit as a whole is refused before anything is read or written", async () => {
+    const paragraph = "x".repeat(DISPATCH_EVENT_BODY_MAX / 2);
+
+    const { code, stdout } = await run(closeWithFieldsFor(`${paragraph}\n\n${paragraph}`));
+
+    expect(requestOrder()).toEqual([]);
+    expect(code, stdout).toBe(2);
+    expect(stdout).toContain(
+      `- --reason ${overCapMessage(DISPATCH_EVENT_BODY_MAX + 2, DISPATCH_EVENT_BODY_MAX)}`
+    );
+  });
+
+  test("a closing reason that fits the limit once its line endings are normalized is sent", async () => {
+    const reason = `${"x".repeat(DISPATCH_EVENT_BODY_MAX - 2)}\r\ny`;
+    patchAnswer = fieldsAnswer;
+
+    const { code, stdout } = await run(closeWithFieldsFor(reason));
+
+    expect(code, stdout).toBe(0);
+    expect(sent("PUT", statePath).body).toMatchObject({ state: "done", reason });
   });
 
   test("a close whose other changes Dispatch refuses is not sent, and says that nothing is written", async () => {

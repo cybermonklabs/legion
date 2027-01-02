@@ -6,6 +6,7 @@ import {
 } from "@legion/contracts";
 import { agentInputSubject } from "@legion/contracts/envoy-native";
 import { turn, turnsUntil } from "@legion/test-fixtures/fake-clock";
+import { asLateMessage } from "@legion/test-fixtures/late-message";
 import { gapIdOf } from "../../test/native/hex-id";
 import {
   ack,
@@ -18,6 +19,7 @@ import {
   withOptions,
 } from "../../test/native/session-bench";
 import { bearerCredential } from "../bearer";
+import { renderInbound } from "../delivery";
 import { executeDispatchTool } from "../dispatch-execute";
 import { DispatchServiceError } from "../dispatch-http";
 import { systemClock } from "../native/clock";
@@ -26,6 +28,7 @@ import { readRoleCopy } from "../native/read-copy";
 import type { TopicChange } from "../native/session-news";
 import type { SessionMailNotice } from "../native/session-state";
 import { taskSubagentAddress } from "../task-subagent-address";
+import { frameIdentity } from "./frame-identity";
 import { MAY_BE_A_REPEAT } from "./identity";
 import { createNativeRegistry, type NativeRegistryOptions } from "./native-registry";
 import { COMMAND_LATE_REPLY, createStoreHold } from "./record-delivery";
@@ -95,6 +98,7 @@ import {
 } from "./session-mail-words";
 
 type MentionCopy = ReturnType<typeof message>;
+type MessageCopy = ReturnType<typeof personsMessage>;
 
 const NOON = "2026-12-27T12:00:00Z";
 const ONE = "2026-12-27T13:00:00Z";
@@ -121,6 +125,11 @@ const handedOn = async (
     given = changes;
   });
   return given;
+};
+
+const lateCopy = (item: MessageCopy): MessageCopy => {
+  const payload = asLateMessage(item.envelope.payload ?? "");
+  return { ...item, envelope: { ...item.envelope, event_id: "late", payload } };
 };
 
 const noWord = () => new Promise<never>(() => undefined);
@@ -2478,6 +2487,9 @@ describe("a person's message", () => {
     world.accept = async () => ({ kind: "ended", outcome });
     const ended = personsMessage("m-2", "look", {}, { post: OTHER_POST });
     expect(await process.handle(ended)).toBe("handled");
+    expect(
+      await process.handle(lateCopy({ ...ended, mail: { ...ended.mail, id: "m-3" } }))
+    ).toMatch(/^handled/);
     expect(world.read).toEqual(["!deploy"]);
     expect(world.commands).toEqual([]);
     expect(world.posts).toEqual([]);
@@ -2736,6 +2748,40 @@ describe("a person's message", () => {
     ]);
     expect(world.keys.size).toBe(1);
     expect((await world.view()).owed).toEqual([]);
+  });
+
+  test.each([
+    ["a command", "!deploy", "steer", { body: "ran !deploy", command_outcome: "ran" }],
+    ["a side question", "why?", "btw", { body: "answer to why?" }],
+  ] as const)(
+    "an answer to %s that the relay left goes out with the copy that an older server sent",
+    async (_, body, mode, result) => {
+      const world = new World();
+      const item = personsMessage("m-1", body, {}, { mode });
+      const process = await leftByRelay(world, item);
+      expect(await process.handle(lateCopy(item))).toBe("handled");
+      expect(world.posts).toEqual([{ id: POST, result }]);
+      expect(world.keys.size).toBe(1);
+      expect(world.read).toEqual([]);
+      expect((await world.view()).owed).toEqual([]);
+    }
+  );
+
+  test("the person is told that a command did not end when only the copy that an older server sent comes", async () => {
+    const world = new World();
+    const item = personsMessage("m-1", "!deploy");
+    const identity = frameIdentity(
+      SESSION,
+      renderInbound(JSON.stringify(item.envelope), SESSION, item.envelope.topic)
+    );
+    world.seed({
+      kind: "command-state",
+      payload: { identity, command: "!deploy", state: "started" },
+    });
+    expect(await (await world.start()).handle(lateCopy(item))).toBe("handled");
+    expect(world.commands).toEqual([]);
+    expect(world.read).toEqual([]);
+    expect(world.posts).toEqual([{ id: POST, result: { body: COMMAND_NOT_RUN, followUp: true } }]);
   });
 
   test("a side question's answer that the relay left stays one, whatever mode the copy that comes has", async () => {

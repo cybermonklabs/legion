@@ -707,11 +707,12 @@ export function createModUserTurnRouter<Effort>(
 
   const stopOutcome: NonNullable<UserTurnRouter["stopOutcome"]> = async (identity, view) => {
     const key = attemptKey(identity)
-    const { person, sessionId } = identity
-    if (key === undefined || !isTargetedPost(person) || !view.attempts.has(key)) {
+    const { person, lateMessage, sessionId } = identity
+    const post = person ?? lateMessage
+    if (key === undefined || !isTargetedPost(post) || !view.attempts.has(key)) {
       return undefined
     }
-    return await readStopOutcome(options.dispatch, sessionId, person)
+    return await readStopOutcome(options.dispatch, sessionId, post)
   }
 
   return {

@@ -651,7 +651,7 @@ export function createDeliveryCoordinator(
                 completion.resolve(
                   await persist({ kind: "answered-command", shown: false, answer: command.answer })
                 );
-              } else if (identity.person === undefined) {
+              } else if (identity.person === undefined && identity.lateMessage === undefined) {
                 admit();
                 completion.resolve(
                   await persist({

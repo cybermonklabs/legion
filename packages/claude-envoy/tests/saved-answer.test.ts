@@ -11,6 +11,7 @@ import {
   MOVED_COMMAND_REFUSAL,
   SHOWN_BEFORE_UPDATE_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn"
+import { asLateMessage, type LateMessage } from "@legion/test-fixtures/late-message"
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories"
 import { until } from "@legion/test-fixtures/wait"
 import { WITHDRAWABLE_MESSAGE_LIMIT } from "../hooks/mod-protocol"
@@ -708,6 +709,11 @@ test("an answer goes out although the store does not save it", async () => {
   await asked
 })
 
+function lateCopy(raw: string, message?: LateMessage): string {
+  const envelope = JSON.parse(raw)
+  return JSON.stringify({ ...envelope, payload: asLateMessage(envelope.payload, message) })
+}
+
 async function owing(f: Fixture, identity = f.identity) {
   await f.runtime.append([
     {
@@ -755,15 +761,7 @@ test.each([
       ...f.identity,
       person: { ...person, resource: "message" },
     } as unknown as HandledIdentity)
-    const envelope = JSON.parse(f.raw)
-    const { event, delivery } = JSON.parse(envelope.payload)
-    const { id, author, body, created_at } = event.payload
     const target = "role:quay"
-    const message = { id, issue_key: issueKey, author, body, created_at, target }
-    const payload = {
-      event: { ...event, type: "message.created", issue_key: issueKey, payload: message },
-      delivery: { attempt: delivery.attempt, mode: delivery.mode },
-    }
     const sent: unknown[] = []
     await sideQuestionsOn("Claude Code", f, f.runtime, {
       ask: async () => "another answer",
@@ -777,10 +775,7 @@ test.each([
           result,
         ])
       },
-    }).enqueue(
-      { subject, raw: JSON.stringify({ ...envelope, payload: JSON.stringify(payload) }) },
-      openDelivery,
-    )
+    }).enqueue({ subject, raw: lateCopy(f.raw, { issueKey, target }) }, openDelivery)
     expect(sent).toEqual([
       [
         messageId,
@@ -794,6 +789,40 @@ test.each([
     expect((await f.runtime.read()).owed).toEqual([])
   },
 )
+
+for (const host of HOSTS) {
+  const arrivesLate = async (f: Fixture) => {
+    const dispatch = answersAtDispatch()
+    const delivery = sideQuestionsOn(host, f, f.runtime, {
+      ask: async () => "another answer",
+      reply: dispatch.reply,
+    })
+    const taken = await delivery.enqueue({ subject, raw: lateCopy(f.raw) }, openDelivery)
+    return { taken, stored: dispatch.stored }
+  }
+
+  test.each([
+    ["saved", true, "the saved answer"],
+    ["did not save", false, expect.stringMatching(/^\/version: .*result/s)],
+  ])(
+    `on ${host}, a command whose result an older build %s is answered when only its message's frame comes again`,
+    async (_, isSaved, body) => {
+      const f = await fixture("/version")
+      const command = { identity: f.identity, command: "/version", state: "started" } as const
+      await f.runtime.append([f.runtime.record("command-state", command)])
+      if (isSaved) await owing(f)
+      expect(await arrivesLate(f)).toEqual({ taken: true, stored: [{ body }] })
+      expect((await f.runtime.read()).owed).toEqual([])
+    },
+  )
+
+  test(`on ${host}, a message that a Stop withdrew is no card when an older server's frame of it comes`, async () => {
+    const f = await fixture("stop this")
+    const withdrawn = { kind: "withdrawn", shown: false, reason: "a Stop took it back" } as const
+    await f.runtime.complete(f.identity, withdrawn)
+    expect(await arrivesLate(f)).toEqual({ taken: true, stored: [] })
+  })
+}
 
 test("a question whose words were changed gets an answer of its own, not the one saved for the old words", async () => {
   const f = await fixture("what blocks it?", "btw")

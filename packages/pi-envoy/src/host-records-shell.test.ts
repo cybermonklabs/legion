@@ -10,6 +10,7 @@ import {
   MOVED_COMMAND_REFUSAL,
 } from "@legion/pi-shared/dispatch-user-turn";
 import { RecordedDispatch } from "@legion/pi-shared/test/recorded-dispatch";
+import { asLateMessage } from "@legion/test-fixtures/late-message";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { until } from "@legion/test-fixtures/wait";
 import {
@@ -792,29 +793,37 @@ describe("a person's shell command runs at most once", () => {
       })()
   );
 
-  test(
-    "a slash command killed after its start was saved does not run again, and its result is told as not known",
-    inRow(async () => {
-      const raw = personMail({ body: "/compact" });
-      const journal = new ConfirmedJournal();
-      const killed = await bootRecordedHost("slash-started", journal);
-      journal.hold((row) => names(row, '"completion"'));
-      killed.relay(1, raw);
-      await until(
-        "the command to reach Oh My Pi",
-        rowProbe(() => killed.typed.length > 0)
-      );
-      const kept = journal.reopened();
-      const dispatch = new RecordedDispatch(killed.dispatch);
-      journal.leave();
+  test.each([
+    ["the same frame", false],
+    ["only the message's frame of an older server", true],
+  ])(
+    "a slash command killed after its start was saved does not run again, and its result is told as not known, when %s comes",
+    async (_, isLate) =>
+      await inRow(async () => {
+        const raw = personMail({ body: "/compact" });
+        const journal = new ConfirmedJournal();
+        const killed = await bootRecordedHost("slash-started", journal);
+        journal.hold((row) => names(row, '"completion"'));
+        killed.relay(1, raw);
+        await until(
+          "the command to reach Oh My Pi",
+          rowProbe(() => killed.typed.length > 0)
+        );
+        const kept = journal.reopened();
+        const dispatch = new RecordedDispatch(killed.dispatch);
+        journal.leave();
 
-      const restarted = await bootRecordedHost("slash-started-again", kept, { dispatch });
-      const inbox = restarted.relay(1, raw, { delivered: 2 });
-      await settlement(restarted, inbox);
-      expect(restarted.settled(inbox)).toEqual(["done"]);
-      expect(restarted.typed).toEqual([]);
-      expectToldNotKnown(dispatch);
-    })
+        const restarted = await bootRecordedHost("slash-started-again", kept, { dispatch });
+        const envelope = JSON.parse(raw);
+        const late = { ...envelope, payload: asLateMessage(envelope.payload) };
+        const again = isLate ? JSON.stringify(late) : raw;
+        const inbox = restarted.relay(1, again, { delivered: 2 });
+        dispatch.stores(raw);
+        await settlement(restarted, inbox);
+        expect(restarted.settled(inbox)).toEqual(["done"]);
+        expect(restarted.typed).toEqual([]);
+        expectToldNotKnown(dispatch);
+      })()
   );
 
   test.each([

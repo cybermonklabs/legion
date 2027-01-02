@@ -1,11 +1,10 @@
 import { randomUUID } from "node:crypto"
 import { setTimeout as delay } from "node:timers/promises"
-import { MessageEventPayloadSchema, MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts"
+import { MOVED_ACCEPTED_SEND_REPLY } from "@legion/contracts"
 import { type ConsumerGapNotice, gapNoticeText } from "@legion/envoy-client/consumer-delivery"
 import {
   type DeliveryReplyArgs,
   type DispatchDelivery,
-  parseDispatchFrame,
   type RenderInboundResult,
   renderInbound,
   renderWithWholeBody,
@@ -21,7 +20,6 @@ import {
   type AnswerNotice,
   answerEnd,
   dispatchAnswer,
-  isAnswerOwed,
   type OwedAnswer,
   owedAnswer,
   sendDispatchAnswer,
@@ -144,35 +142,6 @@ class UnpreparedDeliveryError extends Error {}
 export type RecordedOutcome = ConfirmedOutcome | ImportedOutcome
 
 type PostAnswer = (result: DeliveryReplyArgs, client: DispatchClientOptions) => Promise<void>
-
-function owedToMessage(view: RecordView, { envelope }: RenderInboundResult) {
-  const frame = envelope?.payload === undefined ? {} : parseDispatchFrame(envelope.payload)
-  const event = "event" in frame ? frame.event : undefined
-  const held = view.owed.find(({ identity }) => identity.eventId === envelope?.event_id)
-  const post = held?.identity.person
-  if (
-    event?.type !== "message.created" ||
-    held === undefined ||
-    !isAnswerOwed(held) ||
-    post === undefined
-  ) {
-    return undefined
-  }
-  const { resource, id, attempt, mode } = post
-  const { issue_key: issueKey } = event
-  const message = MessageEventPayloadSchema.safeParse(event.payload).data
-  const delivery: DispatchDelivery = {
-    resource,
-    id,
-    attempt,
-    mode,
-    replyFields: message?.target == null ? {} : { target: message.target },
-    issueKey,
-    body: message?.body ?? "",
-    ...(issueKey === null ? { direct: true as const } : {}),
-  }
-  return { identity: held.identity, delivery, owed: held }
-}
 
 export interface DeliveryRecords extends ConfirmedHostRecords {
   prepareCard(identity: HandledIdentity, content: string): Promise<HostRead<string>>
@@ -1098,6 +1067,7 @@ export function createClaudeRecordDelivery(
       let isNoted = false
       let isGivenBack = false
       const target = rendered.delivery
+      const named = target ?? rendered.lateDelivery
       const candidate = isUserTurnCandidate(rendered) ? rendered.delivery : undefined
       const isLateQuestion = late === true && target?.mode === "btw"
       const by = cameBy(rendered, frame, identity.sessionId)
@@ -1302,19 +1272,10 @@ export function createClaudeRecordDelivery(
           return { kind: "handled" }
         }
         const owed = owedAnswer(view, identity)
-        const answered = target ?? rendered.rejectedDelivery
+        const answered = named ?? rendered.rejectedDelivery
         if (answered !== undefined && owed !== undefined) {
           const work = () => settledWork(sendAgain(answered, owed))
           return { kind: "turn", turn: { kind: "stopped", work } }
-        }
-        const late = owedToMessage(view, rendered)
-        if (late !== undefined) {
-          const send = async (): Promise<ConfirmedOutcome> => {
-            const outcome = await sendAgain(late.delivery, late.owed)
-            await runtime.complete(late.identity, outcome)
-            return outcome
-          }
-          return { kind: "turn", turn: { kind: "stopped", work: () => settledWork(send()) } }
         }
         if (target === undefined || rendered.rejectedDelivery !== undefined) return { kind: "card" }
         if (isLateQuestion) {
@@ -1551,19 +1512,19 @@ export function createClaudeRecordDelivery(
       const recoverCommand = (command: CommandPayload): DeliveryWork<ConfirmedOutcome> =>
         settledWork(
           (async (): Promise<ConfirmedOutcome> => {
-            if (target === undefined) throw new Error("a recorded command names no Dispatch item")
+            if (named === undefined) throw new Error("a recorded command names no Dispatch item")
             const view = await runtime.read(identity)
             const owed = owedAnswer(view, identity)
-            if (owed !== undefined) return await sendAgain(target, owed)
+            if (owed !== undefined) return await sendAgain(named, owed)
             const stopped = await input.router()?.stopOutcome?.(identity, view)
             check()
             if (stopped !== undefined) return stopped
             lifetime.started()
             const name =
-              slashCommandFrom(command.command) ?? slashCommandFrom(target.body) ?? command.command
+              slashCommandFrom(command.command) ?? slashCommandFrom(named.body) ?? command.command
             const answer = { body: `${name}: ${COMMAND_RESULT_NOT_KNOWN}`, followUp: true }
-            return await runtime.answerOnce(identity, target, answer, (result, client) =>
-              input.reply(target, result, recipient, client),
+            return await runtime.answerOnce(identity, named, answer, (result, client) =>
+              input.reply(named, result, recipient, client),
             )
           })(),
         )
@@ -1720,7 +1681,7 @@ export function createClaudeRecordDelivery(
                     },
                   },
                 }),
-            ...(target === undefined ? {} : { recoverCommand }),
+            ...(named === undefined ? {} : { recoverCommand }),
             ...(candidate === undefined
               ? {}
               : { tellHidden: () => tell(candidate, { error: SHOWN_BEFORE_UPDATE_REFUSAL }) }),
