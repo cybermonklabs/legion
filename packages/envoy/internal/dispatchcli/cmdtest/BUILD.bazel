@@ -9,6 +9,7 @@ go_library(
     deps = [
         "//packages/envoy/clikit",
         "//packages/envoy/dispatchclient",
+        "//packages/envoy/dispatchwire/tools",
         "//packages/envoy/internal/dispatchcli",
         "@com_github_spf13_cobra//:cobra",
     ],

@@ -109,8 +109,8 @@ func validateSteps(name string, decl Declaration) []error {
 			fault("%s: the role %q is neither %s nor %s", where, step.Role, Main, Support)
 		}
 		errs = append(errs, validateRoute(where, step.Route)...)
-		if step.Final != nil {
-			errs = append(errs, validateRoute(where+" final route", *step.Final)...)
+		for j, final := range step.Final {
+			errs = append(errs, validateRoute(fmt.Sprintf("%s final route %d", where, j+1), final)...)
 		}
 		if step.BuiltFrom != "" && !seen[step.BuiltFrom] {
 			fault("%s: built from %q, which is no earlier step", where, step.BuiltFrom)
@@ -146,8 +146,10 @@ func validateRoute(where string, route Route) []error {
 		prefix = "/api/v2/"
 	case Internal:
 		prefix = "/api/internal/"
+	case Unlisted:
+		prefix = "/api/v1/"
 	default:
-		return append(errs, fmt.Errorf("%s: the route names the document %q, which is neither %s nor %s", where, route.Document, Public, Internal))
+		return append(errs, fmt.Errorf("%s: the route names the document %q, which is none of %s, %s and %s", where, route.Document, Public, Internal, Unlisted))
 	}
 	if !strings.HasPrefix(route.Path, prefix) {
 		errs = append(errs, fmt.Errorf("%s: the route %s is not listed by the document %s", where, route.Path, route.Document))
