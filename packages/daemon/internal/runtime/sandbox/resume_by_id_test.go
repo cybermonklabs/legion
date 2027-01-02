@@ -58,7 +58,7 @@ func TestAResumeByARecordedFileNamesTheClaimsSessionBesideIt(t *testing.T) {
 	}
 
 	transcript := claudeTranscript(claim.RoleTester)
-	start := launcherCommand(launchOf(t, g.r, resumeAt(claudeWorkerSpec(t), transcript, resumeSessionID)), g.r)
+	start := launcherCommand(launchOf(t, g.r, resumeAt(claudeWorkerSpec(t), transcript, claudeTranscriptID)), g.r)
 	if start.ResumeFile != transcript || start.ResumeSessionID != "" {
 		t.Errorf("the start of a Claude Code claim names the file %q and the session %q beside it; want %s and no session, since its command holds the id of the transcript",
 			start.ResumeFile, start.ResumeSessionID, transcript)
