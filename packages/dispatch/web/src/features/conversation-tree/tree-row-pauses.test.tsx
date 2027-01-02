@@ -2,6 +2,7 @@ import { afterEach, beforeAll, expect, test } from "bun:test";
 import { act, waitFor, within } from "@testing-library/react";
 import { http } from "msw";
 import { answerRequests } from "../../__tests__/network";
+import { issueCollaboratorsPage } from "../../__tests__/search-fixture";
 import type { WriteRequest } from "../../api/client";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendStoppedError } from "../writes/keyed-write";
@@ -376,7 +377,9 @@ test("a saved post sends nothing at its pause while its calendar is open", async
   await withHeldPauses((endPauses) =>
     withServer(async (server) => {
       answerRequests(
-        http.get("/api/v1/issues/:key/collaborators", () => Response.json([])),
+        http.get("/api/v2/issues/:key/collaborators", ({ params }) =>
+          Response.json(issueCollaboratorsPage(String(params.key)))
+        ),
         http.get("/api/v2/users", () =>
           Response.json({ items: [], limit: 200, offset: 0, total: 0 })
         )

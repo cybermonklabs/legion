@@ -196,7 +196,7 @@ function stubHeader(
 
 function answerHeaderReads(): void {
   answerRequests(
-    http.get("/api/v1/issues/:key/coverage", ({ params }) =>
+    http.get("/api/v2/issues/:key/coverage", ({ params }) =>
       Response.json({
         gaps: [],
         has_plan: false,

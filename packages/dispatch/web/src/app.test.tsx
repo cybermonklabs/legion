@@ -1098,12 +1098,7 @@ function loadOwnedCommentUnderAnotherKey() {
       await comment.promise;
       return { comment: OWNED_COMMENT, replies: [] };
     }),
-    spyOn(api, "getIssueCollaborators").mockResolvedValue({
-      agents: [],
-      issue_key: OWNER_ISSUE.key,
-      legion_registry: "ok",
-      people: [],
-    }),
+    spyOn(api, "getIssueCollaborators").mockResolvedValue({ legion_registry: "ok", rows: [] }),
     spyOn(api, "getIssueEvents").mockResolvedValue([]),
     spyOn(api, "getIssueSubscribers").mockResolvedValue({ rows: [] }),
     spyOn(api, "listHandoffs").mockResolvedValue([]),

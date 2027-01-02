@@ -526,7 +526,7 @@ export function setNewIssueSettings(
 }
 
 export function getIssueCoverage(issue: string, options: ApiOptions = {}) {
-  return get("/api/v1/issues/{key}/coverage", { params: { key: issue } }, options);
+  return get("/api/v2/issues/{key}/coverage", { params: { key: issue } }, options);
 }
 
 export async function listIssues(project: string, options: ApiOptions = {}) {

@@ -24,7 +24,7 @@ const coverageKey = ["issue", "CORE-1", "coverage"];
 const plainKey = [...coverageKey, "plain"];
 const route = { key: "CORE-1", kind: "issue" } as const;
 const conversation = { key: "CORE-1", kind: "conversation" } as const;
-const path = "/api/v1/issues/CORE-1/coverage";
+const path = "/api/v2/issues/CORE-1/coverage";
 
 function newVersion(): DispatchEvent {
   const now = new Date().toISOString();

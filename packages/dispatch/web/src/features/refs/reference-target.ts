@@ -438,7 +438,7 @@ export function useReferenceData(
   );
   const roleKnown =
     roleHeld ||
-    (roleRoute !== undefined && recordedRoles(collaborators?.data?.agents).has(roleRoute.role));
+    (roleRoute !== undefined && recordedRoles(collaborators?.data?.rows).has(roleRoute.role));
   const roleUnknown =
     roleUnheld &&
     !roleKnown &&

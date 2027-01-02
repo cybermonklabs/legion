@@ -359,7 +359,7 @@ export function useRefPicker({
     const stopped = live.current
       ? stoppedRoleOptions(
           live.agents,
-          collaborators.data?.agents ?? [],
+          collaborators.data?.rows ?? [],
           agentText,
           words.stoppedRole
         )
@@ -377,7 +377,7 @@ export function useRefPicker({
       if (row !== undefined) (row.kind === "agent" ? agents : roles).push(row);
     }
     const logins = new Set([
-      ...(collaborators.data?.people ?? []).map((person) => person.login),
+      ...(collaborators.data?.rows ?? []).flatMap(({ login }) => login ?? []),
       ...(users.data ?? []).map((user) => user.login),
     ]);
     const people = [...logins].map(
