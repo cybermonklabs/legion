@@ -28,7 +28,7 @@ They are not production source.
   PostgreSQL calls `fdatasync` for its log, and `fsync` for its data files.
 
 - `sign-in-waves-disk.go.txt` measures how long a commit takes and sets that time.
-  Its `TestWavesDisk` runs before the sides are made, and holds the calculation to disks whose writes differ.
+  Before the sides are made, `wavesDiskSettles` holds the calculation to disks whose writes differ, and to a second connection that commits too.
   It also has the processor time of the server, which stands in the same pod as the driver.
 
 - `sign-in-waves-judge.py` holds the evidence to the limits.

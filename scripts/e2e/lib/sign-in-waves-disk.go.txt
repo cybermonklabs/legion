@@ -16,7 +16,6 @@ import (
 const (
 	wavesShortestCommit = 600 * time.Microsecond
 	wavesCommitProbes   = 1000
-	wavesCommitGroup    = 20
 	wavesCommitSpare    = 60 * time.Microsecond
 	wavesCommitOff      = 30 * time.Microsecond
 	wavesCommitTries    = 6
@@ -70,21 +69,16 @@ func (d *wavesDisk) hold(least time.Duration) error {
 // long the rest of it takes beside that write.
 type wavesCommit struct{ all, write, beside time.Duration }
 
-// wavesCommitOf takes the middle ones, of each commit in took and of each group of wavesCommitGroup commits. So they
-// stay where they are when a few commits wait for another one's write, or the disk stands still for a moment. writes
-// has the average write of each group, and 0 where nobody counted one. The rest of a commit is taken within a group:
-// where the writes of a disk differ much, the middle commit and the average write do not belong together.
+// wavesCommitOf takes the middle ones of the commits in took. writes has the write of each, and 0 where it made none
+// of its own or more than one. The rest of a commit is taken from that same commit, since the writes of a disk can
+// differ much. Another connection commits every wavesProbeEvery, and the processes do too: a commit that first waits
+// for their write is longer by all of it. Few do, so the middle one of the rests leaves that out.
 func wavesCommitOf(took, writes []time.Duration) wavesCommit {
 	var written, beside []time.Duration
-	for i, group := range slices.Collect(slices.Chunk(took, wavesCommitGroup)) {
-		if writes[i] == 0 {
-			continue
+	for i, write := range writes {
+		if write > 0 {
+			written, beside = append(written, write), append(beside, took[i]-write)
 		}
-		var sum time.Duration
-		for _, one := range group {
-			sum += one
-		}
-		written, beside = append(written, writes[i]), append(beside, sum/time.Duration(len(group))-writes[i])
 	}
 	middle := func(all []time.Duration) time.Duration {
 		if len(all) == 0 {
@@ -94,6 +88,9 @@ func wavesCommitOf(took, writes []time.Duration) wavesCommit {
 	}
 	return wavesCommit{all: middle(took), write: middle(written), beside: middle(beside)}
 }
+
+// wavesUs keeps the parts of a microsecond: the judge adds two such times, and holds the sum to a limit.
+func wavesUs(length time.Duration) float64 { return float64(length.Nanoseconds()) / 1000 }
 
 func (s *wavesServer) oneCommit(t *testing.T) wavesCommit {
 	t.Helper()
@@ -107,20 +104,17 @@ func (s *wavesServer) oneCommit(t *testing.T) wavesCommit {
 		}
 		return count, ms
 	}
+	took, writes := make([]time.Duration, wavesCommitProbes), make([]time.Duration, wavesCommitProbes)
 	count, ms := counted()
-	took, writes := make([]time.Duration, wavesCommitProbes), make([]time.Duration, wavesCommitProbes/wavesCommitGroup)
 	for i := range took {
 		began := time.Now()
 		if _, err := s.control.Exec(t.Context(), `insert into waves_probe values (0)`); err != nil {
 			t.Fatal(err)
 		}
 		took[i] = time.Since(began)
-		if (i+1)%wavesCommitGroup != 0 {
-			continue
-		}
 		after, afterMs := counted()
-		if after > count {
-			writes[i/wavesCommitGroup] = time.Duration((afterMs - ms) / float64(after-count) * float64(time.Millisecond))
+		if after == count+1 {
+			writes[i] = time.Duration((afterMs - ms) * float64(time.Millisecond))
 		}
 		count, ms = after, afterMs
 	}
@@ -160,38 +154,41 @@ func (s *wavesServer) holdCommits(t *testing.T, when string) {
 		return s.oneCommit(t)
 	})
 	wavesEmit(t, map[string]any{
-		"kind": "commit", "when": when, "before_us": before.all.Microseconds(), "floor_us": least.Microseconds(), "settled": settled,
-		"one_commit_us": took.all.Microseconds(), "write_us": took.write.Microseconds(), "beside_us": took.beside.Microseconds(),
+		"kind": "commit", "when": when, "before_us": before.all.Microseconds(), "floor_us": wavesUs(least), "settled": settled,
+		"one_commit_us": took.all.Microseconds(), "write_us": took.write.Microseconds(), "beside_us": wavesUs(took.beside),
 	})
 }
 
-// TestWavesDisk settles on disks whose writes differ: a commit whose write the disk ends at once has to take the
-// target, and no more than it needs to.
-func TestWavesDisk(t *testing.T) {
+// wavesDiskSettles settles on disks whose writes differ, and beside another connection whose write some commits wait
+// for first: a commit whose write the disk ends at once has to take the target, and no more than it needs to.
+func wavesDiskSettles(t *testing.T) {
 	const us, beside = time.Microsecond, 65 * time.Microsecond
 	d := &wavesDisk{target: wavesShortestCommit}
 	for _, disk := range []struct {
-		slow, fast time.Duration
-		ofTwenty   int
-	}{{450 * us, 450 * us, 0}, {900 * us, 900 * us, 0}, {900 * us, 500 * us, 6}, {900 * us, 300 * us, 4}, {900 * us, 300 * us, 8}, {900 * us, 300 * us, 12}} {
+		slow, fast         time.Duration
+		ofTwenty, waitings int
+	}{
+		{450 * us, 450 * us, 0, 0}, {900 * us, 900 * us, 0, 0},
+		{900 * us, 500 * us, 6, 0}, {900 * us, 300 * us, 4, 0}, {900 * us, 300 * us, 8, 0}, {900 * us, 300 * us, 12, 0},
+		{450 * us, 450 * us, 0, 1}, {900 * us, 900 * us, 0, 2}, {1300 * us, 1300 * us, 0, 3}, {2000 * us, 2000 * us, 0, 4}, {900 * us, 300 * us, 8, 2},
+	} {
 		measure := func(least time.Duration) wavesCommit {
-			var took, writes []time.Duration
-			for range wavesCommitProbes / wavesCommitGroup {
-				var sum time.Duration
-				for i := range wavesCommitGroup {
-					write := max(disk.slow, least)
-					if i < disk.ofTwenty {
-						write = max(disk.fast, least)
-					}
-					took, sum = append(took, write+beside), sum+write
+			took, writes := make([]time.Duration, wavesCommitProbes), make([]time.Duration, wavesCommitProbes)
+			for i := range took {
+				writes[i] = max(disk.slow, least)
+				if i%20 < disk.ofTwenty {
+					writes[i] = max(disk.fast, least)
 				}
-				writes = append(writes, sum/wavesCommitGroup)
+				if took[i] = writes[i] + beside; i%20 >= 20-disk.waitings {
+					took[i] += max(disk.slow, least)
+				}
 			}
 			return wavesCommitOf(took, writes)
 		}
 		least, _, _ := d.settle(measure(0), measure)
 		if shortest := least + beside; shortest < d.target || shortest > d.target+wavesCommitSpare+wavesCommitOff {
-			t.Errorf("%d of 20 writes take %s and the others %s: a commit can take %s, want %s to %s", disk.ofTwenty, disk.fast, disk.slow, shortest, d.target, d.target+wavesCommitSpare+wavesCommitOff)
+			t.Errorf("%d of 20 writes take %s and the others %s, and %d commits wait for another write first: a commit can take %s, want %s to %s",
+				disk.ofTwenty, disk.fast, disk.slow, disk.waitings, shortest, d.target, d.target+wavesCommitSpare+wavesCommitOff)
 		}
 	}
 }

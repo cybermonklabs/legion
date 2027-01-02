@@ -77,6 +77,8 @@ type wavesSide struct {
 	loss              *wavesLoss
 }
 
+func wavesLegacy(side string) bool { return strings.HasPrefix(side, "legacy") }
+
 func wavesInt(t *testing.T, name string) int {
 	t.Helper()
 	n, err := strconv.Atoi(os.Getenv(name))
@@ -131,7 +133,7 @@ func newWavesSide(t *testing.T, name, binary string, count, endedRows int, size 
 		t.Fatal(err)
 	}
 	s := &wavesSide{
-		name: name, hub: strings.TrimPrefix(direct, "nats://"), path: "native", legacy: strings.HasPrefix(name, "legacy"),
+		name: name, hub: strings.TrimPrefix(direct, "nats://"), path: "native", legacy: wavesLegacy(name),
 		again: size.given && name == "main", sessions: make([]wavesSession, count),
 	}
 	s.mainURL = storetest.DatabaseURL(t)
@@ -396,6 +398,9 @@ func wavesPong(conn net.Conn, in *bufio.Reader) error {
 }
 
 func TestSignInWaves(t *testing.T) {
+	if !t.Run("the shortest time of a write settles on each disk", wavesDiskSettles) {
+		t.FailNow()
+	}
 	var limit syscall.Rlimit
 	if err := syscall.Getrlimit(syscall.RLIMIT_NOFILE, &limit); err != nil {
 		t.Fatal(err)
@@ -417,19 +422,24 @@ func TestSignInWaves(t *testing.T) {
 		}
 		hangs = append(hangs, time.Duration(n)*time.Millisecond)
 	}
-	server, size, plan, further := newWavesServer(t), newWavesSize(t), os.Getenv("LEGION_WAVES_PLAN"), strings.Fields(os.Getenv("LEGION_WAVES_MORE"))
-	size.requireRoom(t, server, 3+len(further))
-	sides := []*wavesSide{newWavesSide(t, "legacy", filepath.Join(binaries, "main"), count, endedRows, size), newWavesSide(t, "main", filepath.Join(binaries, "main"), count, endedRows, size)}
-	for _, more := range further {
+	server, size, plan := newWavesServer(t), newWavesSize(t), os.Getenv("LEGION_WAVES_PLAN")
+	names := []string{"legacy", "main"}
+	for more := range strings.FieldsSeq(os.Getenv("LEGION_WAVES_MORE")) {
 		name, _, _ := strings.Cut(more, "=")
-		sides = append(sides, newWavesSide(t, name, filepath.Join(binaries, name), count, endedRows, size))
+		names = append(names, name)
 	}
-	sides = append(sides, newWavesSide(t, "candidate", filepath.Join(binaries, "candidate"), count, endedRows, size))
-	names, again := []string{}, []string{}
-	for _, s := range sides {
-		names = append(names, s.name)
-		if s.again && plan == "stops" {
-			again = append(again, s.name)
+	names = append(names, "candidate")
+	size.requireRoom(t, server, names)
+	var sides []*wavesSide
+	again := []string{}
+	for _, name := range names {
+		binary := name
+		if name == "legacy" {
+			binary = "main"
+		}
+		s := newWavesSide(t, name, filepath.Join(binaries, binary), count, endedRows, size)
+		if sides = append(sides, s); s.again && plan == "stops" {
+			again = append(again, name)
 		}
 	}
 	wavesEmit(t, map[string]any{

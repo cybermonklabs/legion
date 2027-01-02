@@ -208,7 +208,7 @@ func (s *wavesServer) run(t *testing.T, plan string, sides []*wavesSide, rounds 
 	}
 	if s.disk != nil {
 		took := s.oneCommit(t)
-		wavesEmit(t, map[string]any{"kind": "commit", "when": "end", "one_commit_us": took.all.Microseconds(), "write_us": took.write.Microseconds(), "beside_us": took.beside.Microseconds()})
+		wavesEmit(t, map[string]any{"kind": "commit", "when": "end", "one_commit_us": took.all.Microseconds(), "write_us": took.write.Microseconds(), "beside_us": wavesUs(took.beside)})
 	}
 }
 
