@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  With `--as-of`, the bundled `dispatch` command reads the bytes of a file or a picture at `GET /api/v2/artifacts/{id}/versions/{number}?as_of=`. Before, it read them through `/api/v1`. `dispatch read` and `dispatch doc-read` print what they printed.
+time: 2027-01-02T04:00:00Z
+custom:
+  Issue: INFRA-10464

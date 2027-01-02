@@ -341,22 +341,24 @@ describe("a document command sends its call to /api/v2 and prints what it printe
 
     test.each([
       [0, ["Versions: 0"]],
-      [1, ["Newest versions:", first, `Versions: 1. ${ANOTHER} --version <n>.`]],
+      [1, ["Versions: 1", "Newest versions:", first, `${ANOTHER} --version <n>.`]],
       [
         5,
         [
+          "Versions: 5",
           "Newest versions:",
           ...[5, 4, 3, 2].map(later),
           first,
-          `Versions: 5. ${ANOTHER} --version <n>.`,
+          `${ANOTHER} --version <n>.`,
         ],
       ],
       [
         6,
         [
+          "Versions: 6",
           "Newest versions:",
           ...[6, 5, 4, 3, 2].map(later),
-          `Versions: 6. ${ANOTHER} --version <n>; GET /api/v2/artifacts/runbook-3/versions lists the rest.`,
+          `${ANOTHER} --version <n>; GET /api/v2/artifacts/runbook-3/versions?sort=-number&offset=5 lists the older ones.`,
         ],
       ],
     ])("of %i", async (count, lines) => {
@@ -380,6 +382,22 @@ describe("a document command sends its call to /api/v2 and prints what it printe
       expect(stdout).toContain("\nVersions: 6\nReferenced by:");
       expect(routes("GET /api/v2/artifacts/")).toEqual([]);
     });
+  });
+
+  test("doc-read of a stored file counts the versions as the read of that version does", async () => {
+    answers.push((request) => {
+      if (versionReadOf(request) === "runbook-3@2") {
+        return Response.json({ ...RUNBOOK, ...versionRead(VERSION, undefined, 3) });
+      }
+      return new URL(request.url).pathname === "/api/v2/artifacts/runbook-3/versions/2"
+        ? new Response("First", { headers: { "Content-Type": "text/plain" } })
+        : undefined;
+    });
+
+    const { code, stdout } = await run(["doc-read", ...RUNBOOK_FLAGS, "--version", "2"]);
+
+    expect(stdout).toBe("File runbook.md: text/plain, version 2 of 3, 5 bytes.\n\nFirst\n");
+    expect(code).toBe(0);
   });
 
   test("doc-edit reads the blocks that a delete takes away", async () => {
@@ -591,6 +609,19 @@ describe("a refusal that /api/v2 names with another code is printed with the cod
       "REQUEST_TOO_LARGE: request body too large",
     ],
   ];
+
+  test.each([
+    ["only a document holds texts of The Spec", "NOT_DOCUMENT"],
+    ["version must be an integer from 1 to 2147483647", "INVALID_INPUT"],
+  ])("the form of The Spec, refused because %s", async (error, printed) => {
+    answers.push((request) =>
+      new URL(request.url).pathname === "/api/v2/artifacts/runbook-3/spec-form"
+        ? problemAnswer(400, { code: "INVALID_INPUT", error })
+        : undefined
+    );
+
+    expect(await refusalOf(client().specForm("runbook-3"))).toBe(`${printed}: ${error}`);
+  });
 
   test.each(refusals)("%s", async (_name, call, [status, code, error], printed) => {
     answers.push((request) =>

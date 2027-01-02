@@ -8,15 +8,17 @@ import type {
   UploadPrecondition,
 } from "@legion/contracts";
 import { uploadStoredName } from "@legion/contracts";
-import type { ArtifactBlock, ArtifactReadV2, Version } from "@legion/contracts/dispatch-api-v2";
+import type { ArtifactBlock } from "@legion/contracts/dispatch-api-v2";
 import { goBlankPattern } from "@legion/contracts/go-blank";
 import type { BunFile } from "bun";
 import { commandName } from "../dispatch-command";
 import {
+  type ArtifactVersionRead,
   type AsOfRead,
   type DispatchClient,
   DispatchServiceError,
   type DocumentArtifact,
+  type DocumentText,
 } from "../dispatch-http";
 import { dispatchDocumentRef, documentLabel, issueTopic } from "../dispatch-owner";
 import { PICTURE_UPLOAD_MAX_BYTES, readPictureHead } from "../dispatch-pictures";
@@ -86,7 +88,7 @@ import {
   uploadIsDocument,
   uploadKindOf,
 } from "./upload-checks";
-import { latestVersionOf, newestVersion, readUploadedFile, versionsOf } from "./uploaded-file";
+import { latestVersionOf, newestVersion, readUploadedFile } from "./uploaded-file";
 
 const BLOCK_OPENING_CHARS = 60;
 
@@ -295,6 +297,10 @@ export async function docEditCommand(context: CommandContext): Promise<DispatchT
   );
 }
 
+function holdsText(read: ArtifactVersionRead): read is ArtifactVersionRead & DocumentText {
+  return read.markdown !== undefined;
+}
+
 export async function docReadCommand(
   context: ReadingContext<CommandContext>
 ): Promise<DispatchToolResult> {
@@ -356,14 +362,7 @@ export async function docReadCommand(
   }
   const { artifact } = resolved;
   const kind: Artifact["kind"] | undefined = artifact.kind;
-  const versions = versionsOf(artifact) ?? [];
-  const probed =
-    version !== undefined
-      ? versions.find((entry) => entry.number === version)
-      : kind === undefined
-        ? newestVersion(versions)
-        : undefined;
-  const readAsFile = (selected?: Version) =>
+  const readAsFile = (found?: ArtifactVersionRead) =>
     readUploadedFile(
       client,
       artifact,
@@ -378,30 +377,23 @@ export async function docReadCommand(
       shown,
       cut,
       retired,
-      selected
+      found
     );
-  const storedAsBytes = probed?.sha256 !== undefined;
-  if (kind === "file" || kind === "image" || storedAsBytes) return readAsFile();
-  const unprobed =
-    kind === undefined && probed === undefined ? (version ?? latestVersionOf(artifact)) : undefined;
+  if (kind === "file" || kind === "image") return readAsFile();
+  const number = version ?? (kind === undefined ? latestVersionOf(artifact) : undefined);
   const found =
-    unprobed === undefined ? undefined : await client.artifactVersion(artifact.id, unprobed, cut);
-  if (found !== undefined && found.markdown === undefined) {
-    return readAsFile(found.selected_version);
-  }
-  const documentPromise: Promise<ArtifactReadV2> =
-    version === undefined
+    number === undefined ? undefined : await client.artifactVersion(artifact.id, number, cut);
+  if (found !== undefined && !holdsText(found)) return readAsFile(found);
+  const documentPromise: Promise<DocumentText> =
+    version === undefined || found === undefined
       ? client.docRead(artifact.id, undefined, cut)
-      : found === undefined
-        ? client.artifactVersion(artifact.id, version, cut)
-        : Promise.resolve(found);
+      : Promise.resolve(found);
   const threadsPromise = openAnchoredThreads(client, resolved, cut);
   const threadsResultPromise = threadsPromise.then(
     (value) => ({ status: "fulfilled" as const, value }),
     (reason) => ({ status: "rejected" as const, reason })
   );
-  const { markdown, selected_version: selected, ...document } = await documentPromise;
-  if (markdown === undefined) return readAsFile(selected);
+  const document = await documentPromise;
   const threadsResult = await threadsResultPromise;
   if (threadsResult.status === "rejected") throw threadsResult.reason;
   const threads = threadsResult.value;
@@ -417,19 +409,20 @@ export async function docReadCommand(
           await recordedVersionReview(client, resolved, version, cut),
           resolved.retired === true
         );
-  const settled =
-    version === undefined ? settledAskLines(liveTextAsks({ ...document, markdown })) : [];
+  const settled = version === undefined ? settledAskLines(liveTextAsks(document)) : [];
   const trailer = [
     ...documentTrailer(document.token, document.delete_count),
     ...settled,
-    ...(selected?.sha256 === undefined ? [] : [`Content: sha256:${selected.sha256}`]),
+    ...(document.selected_version?.sha256 === undefined
+      ? []
+      : [`Content: sha256:${document.selected_version.sha256}`]),
     ...retired,
     ...(approval === undefined ? [] : [approval]),
   ];
   return {
     ...textWithStored(
       "",
-      markdown,
+      document.markdown,
       [
         "",
         ...(trailer.length === 0 ? [] : [trailer.join("\n")]),

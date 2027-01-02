@@ -233,6 +233,11 @@ function recordedTextRoute(route: string): string | undefined {
   return `/api/v1/artifacts/${id}/text${query.size === 0 ? "" : `?${query}`}`;
 }
 
+function recordedBytesRoute(route: string): string | undefined {
+  const bytes = /^\/api\/v2(\/artifacts\/[^/]+\/versions\/[^/?]+(?:\?.*)?)$/.exec(route)?.[1];
+  return bytes === undefined ? undefined : `/api/v1${bytes}`;
+}
+
 function underTheNewCode(exchange: Exchange): Exchange {
   const recorded = bytesOf(exchange).toString("utf8");
   const body = recorded.replace('"FILE_STORE_UNAVAILABLE"', '"FILE_STORE_UNCONFIGURED"');
@@ -253,7 +258,10 @@ function versionAnswer(route: string, recorded: (route: string) => Exchange): Ex
   if (version === undefined) throw regenerationError(`${route} names no captured version`);
   if (version.sha256 === undefined)
     return underTheNewCode(recorded(`/api/v1/artifacts/${id}/versions/${number}${at}`));
-  const body = JSON.stringify({ ...row, ...versionRead(version) });
+  const body = JSON.stringify({
+    ...row,
+    ...versionRead(version, undefined, versions.at(-1)?.number),
+  });
   return { ...artifact, body_base64: Buffer.from(body).toString("base64") };
 }
 
@@ -292,13 +300,14 @@ export function replay(
     const version =
       method === "GET" ? versionAnswer(route, (stored) => lookup("GET", stored)) : undefined;
     if (version !== undefined) return version;
-    const text = method === "GET" ? recordedTextRoute(route) : undefined;
-    const key = routeKey(method, text ?? route);
+    const moved =
+      method === "GET" ? (recordedTextRoute(route) ?? recordedBytesRoute(route)) : undefined;
+    const key = routeKey(method, moved ?? route);
     const exchange = recorded.get(key);
     if (exchange === undefined) {
       throw regenerationError(`No captured HTTP response for ${key}`);
     }
-    return text === undefined ? exchange : underTheNewCode(exchange);
+    return moved === undefined ? exchange : underTheNewCode(exchange);
   };
   const requests: string[] = [];
   const fetchImpl = (async (input: string | URL | Request, init?: RequestInit) => {
