@@ -241,18 +241,26 @@ func TestAMachineTradeOfAPersonNotRestrictedKeepsThePersonScope(t *testing.T) {
 		t.Run(kind, func(t *testing.T) {
 			access := newFakeAccess()
 			access.kinds[person] = kind
+			access.public = []string{project}
 			f := newExchangeFixture(t, func(cfg *oauth.Config) {
 				cfg.Exchange.Projects = access
 				cfg.AccessLifetime = time.Hour
 			})
 			key := newKey(t)
 			machine := f.devBoxToken(t, key, person)
-			for _, asked := range []string{"", project, "PRIV " + project} {
-				status, body := f.machineTrade(t, machine, asked, key)
+			for _, c := range []struct {
+				asked string
+				want  []string
+			}{
+				{"", nil},
+				{project, []string{project}},
+				{"PRIV " + project, []string{project}},
+			} {
+				status, body := f.machineTrade(t, machine, c.asked, key)
 				token := accessTokenOf(t, status, body)
-				f.introspectsProjects(t, token, oauthwire.ProjectScopePerson, nil)
+				f.introspectsProjects(t, token, oauthwire.ProjectScopePerson, c.want)
 				if got := expiresIn(t, body); got <= exchange.RestrictedLifetime {
-					t.Fatalf("a %s member's trade asking for %q expires_in %s, want the broker's own hour", kind, asked, got)
+					t.Fatalf("a %s member's trade asking for %q expires_in %s, want the broker's own hour", kind, c.asked, got)
 				}
 			}
 		})

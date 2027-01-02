@@ -473,6 +473,30 @@ func VisiblePublic(ctx context.Context, a Access, person string, projects []stri
 	return err
 }
 
+// PublicNow answers those of projects that are public and that the person sees, by what Dispatch says in
+// answer to this call and never by what it said before. The error joins the questions that Dispatch gave
+// no usable answer to, whose projects are left out too. All are asked at once, so that one question
+// without an answer takes no other project's time.
+func PublicNow(ctx context.Context, a Access, person string, projects []string) ([]string, error) {
+	ctx = Fresh(Expect(ctx, person, projects...))
+	answers, failures := make([]Answer, len(projects)), make([]error, len(projects))
+	var asking sync.WaitGroup
+	for i, project := range projects {
+		asking.Go(func() { answers[i], failures[i] = a.Access(ctx, project, person) })
+	}
+	asking.Wait()
+	public := []string{}
+	for i, project := range projects {
+		switch {
+		case errors.Is(failures[i], ErrProjectNotFound):
+			failures[i] = nil
+		case failures[i] == nil && answers[i].Visible && answers[i].Public():
+			public = append(public, project)
+		}
+	}
+	return public, errors.Join(failures...)
+}
+
 func VisibleAsOf(ctx context.Context, a Access, person string, projects []string) (time.Time, error) {
 	return visibleAsOf(ctx, a, person, projects, unseen)
 }

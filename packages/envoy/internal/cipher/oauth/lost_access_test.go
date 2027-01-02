@@ -105,22 +105,30 @@ func (f *signInFixture) projectSignInForm(t *testing.T, session string) url.Valu
 
 // lateTrade is a trade whose person loses the project while Dispatch's answer about it is on its way.
 // With limited they become a limited member then, and the broker remembers from before the trade that
-// they are a full one.
+// they are a full one. With turned the project turns private for everybody, and a trade for it goes on
+// without it.
 type lateTrade struct {
 	store   *oauthstore.Store
 	person  string
 	trade   func() (int, map[string]any)
 	refused string
 	limited bool
+	turned  bool
 }
 
-func limitedMembersMachineLoginTrade(t *testing.T, d *holdDispatch) lateTrade {
-	d.standIn.SetMemberKind(person, projectaccess.MemberRestricted)
+func machineLoginTrade(t *testing.T, d *holdDispatch) lateTrade {
 	d.standIn.SetRow(project, publicFor(person))
 	f, key := newExchangeFixture(t, d.configure), newKey(t)
 	d.keepsIn(f.fixture)
 	token := f.devBoxToken(t, key, person)
-	return lateTrade{store: f.store, person: person, trade: func() (int, map[string]any) { return f.machineTrade(t, token, project, key) }, refused: "invalid_request"}
+	return lateTrade{store: f.store, person: person, trade: func() (int, map[string]any) { return f.machineTrade(t, token, project, key) }, turned: true}
+}
+
+func limitedMembersMachineLoginTrade(t *testing.T, d *holdDispatch) lateTrade {
+	d.standIn.SetMemberKind(person, projectaccess.MemberRestricted)
+	late := machineLoginTrade(t, d)
+	late.turned, late.refused = false, "invalid_request"
+	return late
 }
 
 func podEntryTrade(t *testing.T, d *holdDispatch) lateTrade {
@@ -143,6 +151,7 @@ func limitedIn(prepare func(*testing.T, *holdDispatch) lateTrade) func(*testing.
 func TestAnAnswerFromBeforeTheLossGivesNothingBack(t *testing.T) {
 	t.Parallel()
 	for name, prepare := range map[string]func(*testing.T, *holdDispatch) lateTrade{
+		"a machine login of a full member":          machineLoginTrade,
 		"a machine login of a limited member":       limitedMembersMachineLoginTrade,
 		"a pod's entry":                             podEntryTrade,
 		"a pod's entry, once its person is limited": limitedIn(podEntryTrade),
@@ -178,6 +187,9 @@ func TestAnAnswerFromBeforeTheLossGivesNothingBack(t *testing.T) {
 			late := prepare(t, d)
 			d.pastCache()
 			loss, change := wire.AccessLoss{Person: late.person, Project: project}, func() { d.standIn.SetRow(project, privateFor()) }
+			if late.turned {
+				loss, change = wire.AccessLoss{Project: project}, func() { d.standIn.SetRow(project, privateFor(late.person)) }
+			}
 			if late.limited {
 				loss, change = wire.AccessLoss{Person: late.person, Limited: true}, func() { d.standIn.SetMemberKind(late.person, projectaccess.MemberRestricted) }
 				if kind, err := d.access.MemberKind(t.Context(), late.person); err != nil || kind != projectaccess.MemberFull {
@@ -199,6 +211,14 @@ func TestAnAnswerFromBeforeTheLossGivesNothingBack(t *testing.T) {
 				t.Fatalf("the trade answered %d %v and asked Dispatch nothing about %s", status, body, project)
 			}
 			expectTrade(t, "the trade that the loss overtook", status, body, http.StatusServiceUnavailable, "temporarily_unavailable", lostWhileDecided)
+			if late.turned {
+				status, body = late.trade()
+				expectTrade(t, "the next trade", status, body, http.StatusOK, "", "")
+				if named, told := body["projects"].([]any); !told || len(named) != 0 {
+					t.Errorf("the next trade's token names %v, want no project", body["projects"])
+				}
+				return
+			}
 			if !late.limited {
 				status, body = late.trade()
 				expectTrade(t, "the next trade", status, body, http.StatusBadRequest, late.refused, "")
