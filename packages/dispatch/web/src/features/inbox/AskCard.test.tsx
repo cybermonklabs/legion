@@ -76,7 +76,7 @@ import {
   thread,
 } from "./ask-card-fixture";
 import { type HeadActs, HeadActsContext } from "./head-acts";
-import { AskMoreMenu } from "./head-more";
+import { HeadWithMore } from "./head-more-fixture";
 import { selectWordsOf } from "./inbox-fixture";
 import { AskAnswerWritesContext, useOutstandingAnswerWrites } from "./outstanding-answers";
 import { reloadReplyDrafts, replyDraft, replyDraftsSignedIn, setReplyDraft } from "./reply-drafts";
@@ -2962,7 +2962,7 @@ test("Next change in the head's More closes the menu and hands the focus back to
   const user = userEvent.setup();
   let jumped = 0;
   const { view } = renderCard(
-    <AskMoreMenu
+    <HeadWithMore
       label="Approve spec.md"
       namesQuestion={false}
       onNextChange={() => {
@@ -2991,7 +2991,7 @@ test("the head's More is drawn while it holds the thread's own acts alone, so Pi
   const user = userEvent.setup();
   const { view } = renderCard(
     <HeadActsContext value={() => ({ pinned: false, toggle: () => {} })}>
-      <AskMoreMenu
+      <HeadWithMore
         acts="ask-1"
         label="Ship it?"
         namesQuestion={false}
@@ -3016,7 +3016,7 @@ test("Pin in the head's More pins nothing while the card still reads its questio
   const { view } = renderCard(
     <ReadHoldContext value={{ press, pressed: false }}>
       <HeadActsContext value={() => ({ pinned: false, toggle })}>
-        <AskMoreMenu
+        <HeadWithMore
           acts="ask-1"
           label="Ship it?"
           namesQuestion={false}
@@ -3044,7 +3044,7 @@ test("More shuts when its last entry goes while it is open, so the next Escape r
   const pin: HeadActs = () => ({ pinned: false, toggle: () => {} });
   const drawn = (acts: HeadActs) => (
     <HeadActsContext value={acts}>
-      <AskMoreMenu
+      <HeadWithMore
         acts="ask-1"
         label="Ship it?"
         namesQuestion={false}
@@ -3074,7 +3074,7 @@ test("More shuts when its last entry goes while it is open, so the next Escape r
 
 test("the head draws no More while it holds the thread's own acts alone and nothing gives an act", () => {
   const { view } = renderCard(
-    <AskMoreMenu
+    <HeadWithMore
       acts="ask-1"
       label="Ship it?"
       namesQuestion={false}
@@ -3097,7 +3097,7 @@ test("a copy in the head's More is said under the row pressed last, and only onc
     () => new Promise<void>((resolve) => answers.push(resolve))
   );
   const { view } = renderCard(
-    <AskMoreMenu
+    <HeadWithMore
       label="Ship it?"
       namesQuestion={false}
       openPage={undefined}
@@ -3138,7 +3138,7 @@ test("Open page in the head's More opens an agent in the workspace from inside t
   const open = jest.fn((_session: string, _source: HTMLElement) => true);
   const { view } = renderCard(
     <AgentWorkspaceNavigation value={{ activeSession: null, open, shown: true }}>
-      <AskMoreMenu
+      <HeadWithMore
         label="Ship it?"
         namesQuestion={false}
         openPage="/agents/planner/live"
@@ -3176,17 +3176,17 @@ test("Open page in the head's More opens an agent in the workspace from inside t
   }
 });
 
-for (const { outcome, tone, words, works } of [
-  { outcome: "finished", tone: successText, words: "Copied", works: true },
-  { outcome: "failed", tone: dangerText, words: "Copy failed - planner", works: false },
+for (const { outcome, over, tone, words, works } of [
+  { outcome: "finished", over: false, tone: successText, words: "Copied", works: true },
+  { outcome: "failed", over: true, tone: dangerText, words: "Copy failed - planner", works: false },
 ] as const) {
-  test(`a ${outcome} copy is said in the head's More while it is open, and in the head once it is shut`, async () => {
+  test(`a ${outcome} copy is said in the head's More while it is open, and ${over ? "over the card" : "under More"} once it is shut`, async () => {
     const user = userEvent.setup();
     const write = spyOn(navigator.clipboard, "writeText").mockImplementation(async () => {
       if (!works) throw new Error("Clipboard denied");
     });
     const { view } = renderCard(
-      <AskMoreMenu
+      <HeadWithMore
         label="Ship it?"
         namesQuestion={false}
         openPage={undefined}
@@ -3213,8 +3213,13 @@ for (const { outcome, tone, words, works } of [
       await user.keyboard("{Escape}");
       expect(page.queryByRole("menu")).toBeNull();
       expect(more).toHaveFocus();
-      expect(said(status)).toBe(words);
-      const note = status.querySelector("[data-copy-status]");
+      const place = over
+        ? view.container.querySelector<HTMLElement>('[data-place="note"]')
+        : status;
+      if (place === null) throw new Error("the head draws no note");
+      expect(said(place)).toBe(words);
+      if (over) expect(status).toBeEmptyDOMElement();
+      const note = place.querySelector("[data-copy-status]");
       expect(note).toHaveClass("text-xs", "font-medium", tone);
       expect(note).not.toHaveClass("max-w-64");
     } finally {

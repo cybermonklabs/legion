@@ -65,17 +65,22 @@ export function useWorkspaceDocumentLinks(workspace: AgentWorkspaceLinkState): v
   }, [workspace]);
 }
 
+export function useFollowWorkspaceLink(): (event: ReactMouseEvent<HTMLAnchorElement>) => void {
+  const workspace = useContext(AgentWorkspaceNavigation);
+  return (event) => followWorkspaceLink(workspace, event, event.currentTarget);
+}
+
 export function WorkspaceLink({
   onClick,
   ...props
 }: LinkProps & { readonly ref?: Ref<HTMLAnchorElement> }): ReactNode {
-  const workspace = useContext(AgentWorkspaceNavigation);
+  const follow = useFollowWorkspaceLink();
   return (
     <Link
       {...props}
       onClick={(event) => {
         onClick?.(event);
-        if (!props.reloadDocument) followWorkspaceLink(workspace, event, event.currentTarget);
+        if (!props.reloadDocument) follow(event);
       }}
     />
   );

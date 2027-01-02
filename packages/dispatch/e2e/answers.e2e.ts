@@ -468,9 +468,10 @@ test("Done lists a person's answers and replies, opens each ask, and changes an 
         `/issues/${issue.key}`
       );
       await selectRow(page, id);
-      await expect(
-        inboxPane(page).locator("[data-ask-card-head] [data-inbox-owner]")
-      ).toHaveAttribute("href", `/issues/${issue.key}/asks/${id}`);
+      await expect(inboxPane(page).locator("[data-inbox-owner]")).toHaveAttribute(
+        "href",
+        `/issues/${issue.key}/asks/${id}`
+      );
       await expect(row).toContainText(issue.title);
       await expect(row).toContainText(question);
     }

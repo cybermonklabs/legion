@@ -15,7 +15,8 @@ import type { AssignFacts } from "./AssignToMe";
 import { isDecisionAsk } from "./ask-decision";
 import type { AskOrdinal, OwnedAsk } from "./ask-name";
 import { CardHead } from "./card-head";
-import type { HeadActions, HeadIssue, HeadMark, HeadMore } from "./head-parts";
+import type { HeadMoreFacts } from "./head-more";
+import type { HeadIssue, HeadMark, HeadSnooze } from "./head-places";
 import { askWaitingOnPerson } from "./list-row";
 import { ReadingViewSlotsContext } from "./reading-view-slots";
 import { isSnoozed } from "./snooze";
@@ -89,8 +90,8 @@ export function askHeadActs({
   snoozeState: AskSnoozeState;
 }): {
   assign: AssignFacts | undefined;
-  more: Pick<HeadMore, "askId" | "label" | "namesQuestion" | "reviews" | "sessionAuthor">;
-  snooze: HeadActions["snooze"];
+  more: Pick<HeadMoreFacts, "askId" | "label" | "namesQuestion" | "reviews" | "sessionAuthor">;
+  snooze: HeadSnooze | undefined;
 } {
   return {
     assign:

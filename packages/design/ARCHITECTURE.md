@@ -45,10 +45,12 @@ This package has no `AGENTS.md`.
 - `@legion/design/compositions` builds `CardHeader`, `Row` and the empty state from the controls and forms.
   Callers map their records to the display values and supply links and action callbacks, so routing, data loading and writes stay in the application.
   The consumer page renders them all.
-  `CardHeader` draws the parts of the Dispatch Inbox card's head in the card's order, on one line from 768 px.
-  The theme names each width at which a part of that head gives way as a `--container-card-head-*` size.
-  `CardHeader` reads these sizes against its `cardhead` container and the Dispatch card's own head against its `askhead` container, so the two heads give way at the same widths.
-  The Dispatch app renders the few it needs: `CardHeaderIssueTitle`, `useFittedTitle` and `watchCompactKind`, the kind's width measure on a phone.
+  `CardHeader` draws the head of every card of the Dispatch Inbox, from data alone: a place without a value is not drawn.
+  The theme names each width at which a part of that head gives way as a `--container-card-head-*` size, read against its `cardhead` container.
+  A list or a menu of the head is a button with its handlers.
+  The application draws what the button opens, hung from the button's ref.
+  `place="pane"` keeps the first line of the head in view while the pane scrolls, and `place="reading"` is the head under a phone's reading strip.
+  The note of a refused write lies over the card, so that nothing in the card moves when it comes or goes.
 
 - `@legion/design/checks` exports functions that read source and built CSS so consumers can test their own code against the design rules.
   The checks flag text whose contrast against its background is too low, and classes or theme tokens missing from the build.
@@ -117,6 +119,11 @@ This package has no `AGENTS.md`.
   `useListboxRows` holds the mark and the keys alone, for a list whose rows are found elsewhere, as in Search; there a marked row that leaves is forgotten.
   The `keys` of both answers true when the caller has to stop there: the hook used the key, or the key belongs to an input method.
   `setActive(null)` marks no row, and `setActive(undefined)` marks the first.
+  `useListbox` also builds the ids of the parts from the `id` of the list: a row takes `rowId(row)`, and the `Listbox` takes `optionsId`.
+  The text box spreads `searchProps`, which holds its id, its words, its keys and the names of the list and of the marked row.
+  The hook scrolls the panel until the marked row shows: when the list opens, after a move and after typed words.
+  A caller with another way to bring a row into view gives it as `show`; `onMark` only tells the caller that a move or typed words marked a row.
+  A closed button that opens such a list asks `listboxOpeningWords(event)`: an arrow opens the list, a typed letter opens it with that letter in the text box, and `undefined` leaves the key alone.
 
 - A button in a row of 12 px words takes `size="compact"`, which makes its words 12 px and keeps the height and the press area of every button; `secondary-compact` and `secondary-small` have heights of their own for the pages that draw them today.
 

@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { type ListboxKeys, useListbox, useListboxRows } from "./index";
@@ -22,6 +22,7 @@ function Fruit({
   const [shown, setShown] = useState<readonly string[]>([]);
   const [left, setLeft] = useState<readonly string[]>([]);
   const list = useListbox({
+    id: "fruit",
     extraRow: (words) => (creates && words !== "" ? words : undefined),
     labelOf: (option) => option,
     normalize: (words) => words.toLowerCase(),
@@ -44,6 +45,10 @@ function Fruit({
       <button onClick={() => list.setActive(null)} type="button">
         Unmark
       </button>
+      <button onClick={() => list.search("", "Cherry")} type="button">
+        All, at Cherry
+      </button>
+      <output aria-label="Marked id">{list.activeId}</output>
       <output aria-label="Marked">{list.active}</output>
       <output aria-label="Rows">{list.rows.join()}</output>
       <output aria-label="Created">{list.extra}</output>
@@ -98,6 +103,22 @@ test("words show the row that they mark, and nothing where no row is left", () =
   expect(says("Shown")).toBe("Cherry,Apple");
   type("q");
   expect(says("Shown")).toBe("Cherry,Apple");
+});
+
+test("words set with a row to mark leave the mark on that row and show it", () => {
+  render(<Fruit />);
+  type("an");
+  fireEvent.click(screen.getByRole("button", { name: "All, at Cherry" }));
+  expect(says("Rows")).toBe("Apple,Banana,Cherry");
+  expect(says("Marked")).toBe("Cherry");
+  expect(says("Shown")).toBe("Banana,Cherry");
+});
+
+test("a row's id begins with the list's and holds the row in a form that an id can have", () => {
+  render(<Fruit options={["Blood orange", "Apple"]} />);
+  expect(says("Marked id")).toBe("fruit-option-Blood%20orange");
+  fireEvent.click(screen.getByRole("button", { name: "Unmark" }));
+  expect(says("Marked id")).toBe("");
 });
 
 test.each(["altKey", "ctrlKey", "metaKey"])(
@@ -201,6 +222,99 @@ test.each([
   expect(says("Marked")).toBe("Apple");
   expect(says("Picked")).toBe("");
   expect(says("Left")).toBe("");
+});
+
+function Plain(opens: { onMark?: (row: string) => void; startOn?: string }) {
+  const [picked, setPicked] = useState("");
+  const list = useListbox({
+    id: "plain",
+    labelOf: (option) => option,
+    normalize: (words) => words.toLowerCase(),
+    onPick: setPicked,
+    options: FRUIT,
+    ...opens,
+  });
+  return (
+    <div data-testid="panel" style={{ overflowY: "auto" }}>
+      <input aria-label="Words" {...list.searchProps} />
+      <div aria-label="Fruit" id={list.optionsId} role="listbox">
+        {list.visible.map((row) => (
+          <div aria-selected={false} id={list.rowId(row)} key={row} role="option" tabIndex={-1}>
+            {row}
+          </div>
+        ))}
+      </div>
+      <output aria-label="Picked">{picked}</output>
+    </div>
+  );
+}
+
+test("the search box takes its id, its words, its keys and the names of the list and the marked row from the hook", () => {
+  render(<Plain />);
+  const box = words();
+  expect(box.id).toBe("plain-search");
+  expect(box.getAttribute("aria-controls")).toBe(screen.getByRole("listbox").id);
+  const marked = () => box.getAttribute("aria-activedescendant");
+  expect(marked()).toBe(screen.getByRole("option", { name: "Apple" }).id);
+  expect(press("ArrowDown")).toBe(false);
+  expect(marked()).toBe(screen.getByRole("option", { name: "Banana" }).id);
+  type("ch");
+  expect((box as HTMLInputElement).value).toBe("ch");
+  expect(screen.getAllByRole("option").map((row) => row.textContent)).toEqual(["Cherry"]);
+  press("Enter");
+  expect(says("Picked")).toBe("Cherry");
+  type("q");
+  expect(marked()).toBeNull();
+});
+
+function rowsOf20(run: (panel: () => HTMLElement) => void) {
+  const rect = spyOn(Element.prototype, "getBoundingClientRect");
+  const height = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientHeight");
+  if (height === undefined) throw new Error("this DOM keeps clientHeight somewhere else");
+  const panel = () => screen.getByTestId("panel");
+  rect.mockImplementation(function (this: Element) {
+    const row = screen.queryAllByRole("option").indexOf(this as HTMLElement);
+    return row < 0
+      ? new DOMRect(0, 0, 100, 30)
+      : new DOMRect(0, row * 20 - panel().scrollTop, 100, 20);
+  });
+  Object.defineProperty(HTMLElement.prototype, "clientHeight", { ...height, get: () => 30 });
+  try {
+    run(panel);
+  } finally {
+    rect.mockRestore();
+    Object.defineProperty(HTMLElement.prototype, "clientHeight", height);
+  }
+}
+
+const WALK = ["ArrowDown", "ArrowDown", "ArrowDown", "ArrowUp"];
+
+test.each([
+  ["without a caller's onMark", false],
+  ["beside a caller's onMark", true],
+])("%s the panel scrolls until the marked row is in it", (_, told) => {
+  rowsOf20((panel) => {
+    const marks: string[] = [];
+    render(<Plain {...(told ? { onMark: (row: string) => marks.push(row) } : {})} />);
+    const shown = WALK.map((key) => {
+      press(key);
+      return panel().scrollTop;
+    });
+    expect(shown, "Banana, Cherry, Apple, Cherry").toEqual([10, 30, 0, 30]);
+    expect(marks).toEqual(told ? ["Banana", "Cherry", "Apple", "Cherry"] : []);
+  });
+});
+
+test("a list that opens with a row marked far down shows that row, and tells the caller of no move", () => {
+  rowsOf20((panel) => {
+    const marks: string[] = [];
+    render(<Plain onMark={(row) => marks.push(row)} startOn="Cherry" />);
+    expect(panel().scrollTop).toBe(30);
+    expect(marks).toEqual([]);
+    panel().scrollTop = 0;
+    fireEvent.keyDown(words(), { key: "Shift" });
+    expect(panel().scrollTop, "a reader's own scroll stays").toBe(0);
+  });
 });
 
 function Ready({

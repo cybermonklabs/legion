@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, expect, spyOn, test } from "bun:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, render, screen } from "@testing-library/react";
 import userEvent, { type UserEvent } from "@testing-library/user-event";
@@ -371,25 +371,41 @@ test.each(readerMoves)(
   async (_name, move) => {
     const user = userEvent.setup();
     const resizes = installResizeObserver();
-    const own = Element.prototype.scrollIntoView;
-    const shown: string[] = [];
-    Element.prototype.scrollIntoView = function (this: Element) {
-      shown.push(this.textContent ?? "");
-    };
+    const rect = spyOn(Element.prototype, "getBoundingClientRect");
+    rect.mockImplementation(function (this: Element) {
+      return new DOMRect(0, this.textContent === "updated" ? 200 : 0, 100, 20);
+    });
     try {
       render(<Grouping onClose={() => undefined} />);
       const list = screen.getByRole("listbox", { name: "Group by options" });
       const box = screen.getByRole("dialog", { name: "Filter" });
-      shown.length = 0;
-      resizes.resize(box);
-      const placed = [...shown];
+      const scrolledBy = (resize: () => void) => {
+        box.scrollTop = 0;
+        resize();
+        return box.scrollTop;
+      };
+      const placed = scrolledBy(() => resizes.resize(box));
       await move(user, list, box);
-      shown.length = 0;
-      resizes.resize(box);
-      expect({ placed, placedAgain: shown }).toEqual({ placed: ["updated"], placedAgain: [] });
+      const placedAgain = scrolledBy(() => resizes.resize(box));
+      expect({ placed, placedAgain }).toEqual({ placed: 220, placedAgain: 0 });
     } finally {
-      Element.prototype.scrollIntoView = own;
+      rect.mockRestore();
       resizes.restore();
     }
   }
 );
+
+test("a field that closes leaves the panel that held it with the style it had", () => {
+  const panel = (open: boolean) => (
+    <div aria-label="Filter" role="dialog" style={{ maxHeight: 120, overflowY: "auto" }}>
+      {open ? <Machines searchable /> : null}
+    </div>
+  );
+  const view = render(panel(false));
+  const box = screen.getByRole("dialog", { name: "Filter" });
+  const before = box.getAttribute("style");
+  view.rerender(panel(true));
+  expect(screen.getByRole("combobox", { name: "Search machines" })).toHaveFocus();
+  view.rerender(panel(false));
+  expect(box.getAttribute("style")).toBe(before);
+});

@@ -199,6 +199,23 @@ test("a priority pick Dispatch refuses says Dispatch's reason with Retry and add
   }
 });
 
+test("in the list of the head's priority the key 0 picks P0 at once, and its repeats pick nothing more", async () => {
+  const user = userEvent.setup();
+  const sent = Promise.withResolvers<never>();
+  const patchIssue = answerIssuePatches().mockImplementation(async () => sent.promise);
+  const { head, view } = openHead();
+  try {
+    await user.click(within(head).getByRole("button", { name: /^Priority of CORE-1/u }));
+    await screen.findByRole("listbox", { name: "Priority of CORE-1 options" });
+    await user.keyboard("{0>3/}");
+    expect(screen.queryByRole("listbox")).toBeNull();
+    expect(patchIssue).toHaveBeenCalledTimes(1);
+  } finally {
+    view.unmount();
+    patchIssue.mockRestore();
+  }
+});
+
 test("Discard on a refused priority pick takes the note away, keeps the priority the issue holds and sends nothing more", async () => {
   const user = userEvent.setup();
   const patchIssue = answerIssuePatches().mockRejectedValue(
@@ -466,6 +483,25 @@ for (const { name, until, words } of [
     }
   });
 }
+
+test("a list of snooze times that is open when the card is snoozed elsewhere stays shut once it is un-snoozed", async () => {
+  const user = userEvent.setup();
+  const client = signedInHolding([inboxQuery().queryKey, []]);
+  const card = (snoozed_until: string | null) => headCard({ ...openAsk(), snoozed_until });
+  const { rerender, view } = renderCard(card(null), client);
+  const snooze = () => view.getByRole("button", { name: /^Snooze /u });
+  try {
+    await user.click(snooze());
+    expect(await screen.findByRole("listbox", { name: /^Snooze .* options$/u })).toBeVisible();
+    rerender(card(SNOOZE_INDEFINITE));
+    expect(view.getByRole("button", { name: /^Un-snooze /u })).toBeVisible();
+    rerender(card(null));
+    expect(snooze()).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("listbox")).toBeNull();
+  } finally {
+    view.unmount();
+  }
+});
 
 test("a settled card's head, which offers no Snooze, holds no snooze room", () => {
   const client = signedInHolding([inboxQuery().queryKey, []]);

@@ -1,4 +1,4 @@
-import { afterEach, expect, spyOn, test } from "bun:test";
+import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
 // biome-ignore lint/style/noRestrictedImports: the turn of a wheel and the press that moves no focus below are events user-event has no form for.
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
@@ -285,6 +285,16 @@ test("the arrows visit case-distinct label rows and move on to the next option",
     view.unmount();
   }
 });
+
+const panelRules = document.createElement("style");
+panelRules.textContent = `
+  .overflow-y-auto { overflow-y: auto; }
+  .sticky { position: sticky; }
+  .-top-1 { top: -4px; }
+  .-bottom-1 { bottom: -4px; }
+`;
+beforeEach(() => document.head.append(panelRules));
+afterEach(() => panelRules.remove());
 
 function clearFoot(): HTMLElement | null {
   return screen.queryByRole("button", { name: /^Clear |^No .+ picked$/ })?.parentElement ?? null;
@@ -805,6 +815,27 @@ test("with onCreate, a search that matches no option offers a Create row that En
     await user.keyboard("{Enter}");
     expect(created).toEqual(["urgent"]);
     expect((search as HTMLInputElement).value).toBe("");
+  } finally {
+    view.unmount();
+  }
+});
+
+function CreatingHost() {
+  const [options, setOptions] = useState(["docs", "later"]);
+  return <Host onCreate={(value) => setOptions((was) => [...was, value])} options={options} />;
+}
+
+test("a created option is the one marked once the host lists it among the others", async () => {
+  const user = userEvent.setup();
+  const view = render(<CreatingHost />);
+  try {
+    await user.click(screen.getByRole("button", { name: "Labels" }));
+    await user.keyboard("urgent{Enter}");
+    expect(screen.getAllByRole("option")).toHaveLength(3);
+    expect(screen.getByRole("combobox", { name: "Search labels" })).toHaveAttribute(
+      "aria-activedescendant",
+      screen.getByRole("option", { name: "urgent" }).id
+    );
   } finally {
     view.unmount();
   }

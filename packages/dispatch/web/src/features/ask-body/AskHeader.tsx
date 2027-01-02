@@ -1,6 +1,6 @@
 import type { Ask, AskRead, AskResolution, AskUrgency, AskWithTrees } from "@legion/contracts";
 import { actorActText } from "@legion/contracts/actor-label";
-import { type ComponentProps, type ReactNode, type Ref, useContext, useState } from "react";
+import { type ReactNode, type Ref, useContext, useState } from "react";
 import { Timestamp } from "../../components/list/age";
 import {
   BLOCK_PILL_CLASS,
@@ -21,7 +21,7 @@ import {
   textMutedOnSurfaceMuted,
 } from "../../theme/shell-classes";
 import type { AgentNames } from "../conversation/CachedAuthor";
-import { RewriteBadge, RewriteBadgeSizes } from "../inbox/RewriteBadge";
+import { RewriteBadge, type RewriteBadgeProps, RewriteBadgeSizes } from "../inbox/RewriteBadge";
 import { ReadingViewSlotsContext } from "../inbox/reading-view-slots";
 import { AgentName, useAgentText } from "../refs/AgentName";
 import { askResolutionBadge, askResolutionReason } from "../refs/actor";
@@ -346,7 +346,7 @@ export function CardAskHeader({
   lead?: AskLead;
   marks?: TextMarks;
   owner: DocumentOwner | undefined;
-  rewrite?: ComponentProps<typeof RewriteBadge>;
+  rewrite?: RewriteBadgeProps;
   thread: AskRead | undefined;
 }): ReactNode {
   const tooltips = useTooltips();

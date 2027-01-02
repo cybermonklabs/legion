@@ -324,14 +324,12 @@ const answers: readonly (readonly [what: string, error: unknown, offered: boolea
 test.each(answers)("after %s the line says so, and offers Retry where it can help", (...row) => {
   const [, error, offered] = row;
   const view = render(
-    <QueryError error={error} message="References unavailable" onRetry={() => undefined}>
-      <button type="button">Discard</button>
-    </QueryError>
+    <QueryError error={error} message="References unavailable" onRetry={() => undefined} />
   );
   try {
     expect(screen.getByRole("alert")).toHaveTextContent("References unavailable");
     expect(screen.queryAllByRole("button").map((button) => button.textContent)).toEqual(
-      offered ? ["Retry", "Discard"] : ["Discard"]
+      offered ? ["Retry"] : []
     );
   } finally {
     view.unmount();

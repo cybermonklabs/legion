@@ -1,3 +1,4 @@
+import type { CardHeaderNote, CardHeaderPress } from "@legion/design/compositions";
 import { Button } from "@legion/design/ui";
 import { useQueryClient } from "@tanstack/react-query";
 import {
@@ -12,7 +13,6 @@ import {
   useRef,
   useState,
 } from "react";
-import { createPortal } from "react-dom";
 
 import { inboxKey } from "../../api/queries";
 import { readOut } from "../../api/query-client";
@@ -21,11 +21,9 @@ import type { MoreRowProps } from "../../components/BarAction";
 import { pressOfWrite, type WritePress } from "../../components/focus-place";
 import { armHeldClick, useHeldThroughAnswer } from "../../components/held-press";
 import { QueryError } from "../../components/QueryError";
-import { RefusalHost } from "../../components/refusal-host";
-import { pageHairBorder, pagePaperBg } from "../../theme/classes";
 import { type IssueAssigneeWrite, useIssueAssignee } from "../issue/useIssueAssignee";
-import { KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { useInboxWrites } from "./ask-writes";
+import { useRefusalNote } from "./refusal-note";
 
 type AssignShown = Readonly<Pick<IssueAssigneeWrite, "error" | "failed" | "pending">> & {
   readonly retryable: boolean;
@@ -44,6 +42,8 @@ const SAVING: AssignShown = {
   pending: true,
   retryable: false,
 };
+
+export const ASSIGN_MARK = { "data-inbox-assign": "" } as const;
 
 export interface AskAssignWrite extends AssignShown {
   readonly discard: (() => void) | undefined;
@@ -241,11 +241,28 @@ function AssignWrite({
 
 export type AssignFacts = { askId: string; issueKey: string; unassigned: boolean; viewer: string };
 
-function useDrawnAssign(askId: string, issueKey: string): { held: boolean; write: AskAssignWrite } {
-  const writes = useInboxWrites(AskAssignWritesContext);
-  const { draw } = writes;
-  useLayoutEffect(() => draw(askId, issueKey), [askId, draw, issueKey]);
-  const write = writes.of(askId);
+const NO_ASSIGN: AskAssignWrite = {
+  ...NOTHING_SAVED,
+  discard: undefined,
+  retry: undefined,
+  submit: () => {},
+};
+
+function useDrawnAssign(facts: Pick<AssignFacts, "askId" | "issueKey"> | undefined): {
+  held: boolean;
+  write: AskAssignWrite;
+} {
+  const writes = useContext(AskAssignWritesContext);
+  const { askId, issueKey } = facts ?? {};
+  if (askId !== undefined && writes === undefined) {
+    throw new Error("Assign to me is drawn outside an Inbox");
+  }
+  const draw = writes?.draw;
+  useLayoutEffect(
+    () => (askId === undefined || issueKey === undefined ? undefined : draw?.(askId, issueKey)),
+    [askId, draw, issueKey]
+  );
+  const write = askId === undefined ? NO_ASSIGN : (writes?.of(askId) ?? NO_ASSIGN);
   const held = useHeldThroughAnswer(write.pending);
   return { held, write };
 }
@@ -254,33 +271,6 @@ function assignWords(issueKey: string, pending: boolean): { label: string; name:
   return pending
     ? { label: "Assigning…", name: `Assigning ${issueKey} to you…` }
     : { label: "Assign to me", name: `Assign ${issueKey} to me` };
-}
-
-function AssignButton({
-  held,
-  issueKey,
-  viewer,
-  write,
-}: {
-  held: boolean;
-  issueKey: string;
-  viewer: string;
-  write: AskAssignWrite;
-}): ReactNode {
-  const { label, name } = assignWords(issueKey, write.pending);
-  return (
-    <Button
-      aria-label={name}
-      data-inbox-assign=""
-      onClick={(event) => {
-        armHeldClick(event);
-        write.submit(viewer);
-      }}
-      pending={held}
-    >
-      {label}
-    </Button>
-  );
 }
 
 export function AssignToMe({
@@ -292,11 +282,22 @@ export function AssignToMe({
   issueKey: string;
   viewer: string;
 }): ReactNode {
-  const { held, write } = useDrawnAssign(askId, issueKey);
+  const { held, write } = useDrawnAssign({ askId, issueKey });
+  const { label, name } = assignWords(issueKey, write.pending);
   return (
     <>
       <span className="inline-flex items-center xl:any-pointer-coarse:min-h-11">
-        <AssignButton held={held} issueKey={issueKey} viewer={viewer} write={write} />
+        <Button
+          aria-label={name}
+          {...ASSIGN_MARK}
+          onClick={(event) => {
+            armHeldClick(event);
+            write.submit(viewer);
+          }}
+          pending={held}
+        >
+          {label}
+        </Button>
       </span>
       {write.failed ? (
         <div className="basis-full">
@@ -339,36 +340,28 @@ export function useAssignRow(
   };
 }
 
-export function HeadAssign({ askId, issueKey, unassigned, viewer }: AssignFacts): ReactNode {
-  const { held, write } = useDrawnAssign(askId, issueKey);
-  const refusalHost = useContext(RefusalHost);
-  if (!unassigned && !write.pending && !write.failed) return null;
-  const message = write.error ?? `Could not assign ${issueKey} to you.`;
-  const note = !write.failed ? null : refusalHost !== null && write.discard !== undefined ? (
-    <KeptWriteNotice
-      alert
-      compact
-      message={message}
-      onDiscard={write.discard}
-      onRetry={write.retry}
-      retrying={held}
-    />
-  ) : (
-    <QueryError message={message} onRetry={write.retry} retrying={held} />
-  );
-  return (
-    <span className="relative inline-flex shrink-0 items-center">
-      <AssignButton held={held} issueKey={issueKey} viewer={viewer} write={write} />
-      {note === null ? null : refusalHost !== null ? (
-        createPortal(note, refusalHost)
-      ) : (
-        <span
-          // biome-ignore lint/plugin/literal-style: without a head refusal row to stand in, the note keeps the card's own layer (z-30); the issue's Details and Contents still open at z-40 and z-50, so --layer-popup (400) would draw this note over them
-          className={`absolute top-full right-0 z-30 min-w-64 rounded-md border p-2 ${pageHairBorder} ${pagePaperBg}`}
-        >
-          {note}
-        </span>
-      )}
-    </span>
-  );
+export function useHeadAssign(facts: AssignFacts | undefined): {
+  readonly note: CardHeaderNote | undefined;
+  readonly press: CardHeaderPress | undefined;
+} {
+  const { held, write } = useDrawnAssign(facts);
+  const note = useRefusalNote("assign", {
+    ...write,
+    pending: held,
+    words: write.error ?? `Could not assign ${facts?.issueKey} to you.`,
+  });
+  if (facts === undefined || (!facts.unassigned && !write.pending && !write.failed)) {
+    return { note: undefined, press: undefined };
+  }
+  return {
+    note,
+    press: {
+      ...assignWords(facts.issueKey, write.pending),
+      held,
+      onPress: (event) => {
+        armHeldClick(event);
+        write.submit(facts.viewer);
+      },
+    },
+  };
 }

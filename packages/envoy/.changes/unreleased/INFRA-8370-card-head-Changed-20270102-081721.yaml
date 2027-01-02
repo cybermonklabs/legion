@@ -1,0 +1,5 @@
+kind: Changed
+body: A screen reader now says so when a list in Dispatch finds nothing
+time: 2027-01-02T08:17:21Z
+custom:
+  Issue: INFRA-8370

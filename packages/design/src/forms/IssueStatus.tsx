@@ -1,6 +1,8 @@
 import type { ReactNode } from "react";
 import { issueRing } from "./issue-ring";
 
+type Marks = Readonly<Record<`data-${string}`, string>>;
+
 export interface StatusMark {
   readonly word: string;
   readonly tone: string;
@@ -9,13 +11,19 @@ export interface StatusMark {
 
 export function StatusIcon({
   className,
+  marks,
   shape,
   state,
   tone,
   word,
-}: StatusMark & { readonly className?: string | undefined; readonly state: string }) {
+}: StatusMark & {
+  readonly className?: string | undefined;
+  readonly marks?: Marks | undefined;
+  readonly state: string;
+}) {
   return (
     <svg
+      {...marks}
       aria-label={word}
       className={`inline-block size-4 shrink-0 align-middle ${tone} ${className ?? ""}`}
       data-status-glyph={state}
@@ -56,13 +64,15 @@ export interface IssueStatusProps {
   readonly state: string;
   readonly word?: string | undefined;
   readonly className?: string | undefined;
+  readonly marks?: Marks | undefined;
 }
 
-export function IssueStatus({ className, state, word }: IssueStatusProps) {
+export function IssueStatus({ className, marks, state, word }: IssueStatusProps) {
   const mark = Object.hasOwn(ISSUE_MARKS, state) ? ISSUE_MARKS[state] : undefined;
   return (
     <StatusIcon
       className={className}
+      marks={marks}
       shape={mark?.shape ?? issueRing(state)}
       state={state}
       tone={mark?.tone ?? "text-issue-ring-idle"}

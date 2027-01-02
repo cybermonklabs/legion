@@ -4785,7 +4785,7 @@ test("the header's Status holds a text box that narrows the statuses to the word
     expect(rows(list)).toEqual(["Retro"]);
     await user.keyboard("x");
     expect(within(list).queryAllByRole("option")).toEqual([]);
-    expect(within(list).getByText("No status matches that.")).toBeTruthy();
+    expect(screen.getByText("No status matches that.")).toBeTruthy();
   } finally {
     view.unmount();
     restore();

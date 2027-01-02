@@ -315,7 +315,7 @@ function readGap(head: Element, source: string): GapReading {
     before = node.nodeValue?.trim() ?? "";
   }
   let box: Element | null = controls;
-  while (box !== null && !getComputedStyle(box).containerName.split(" ").includes("askhead")) {
+  while (box !== null && !getComputedStyle(box).containerName.split(" ").includes("cardhead")) {
     box = box.parentElement;
   }
   const padded = box === null ? null : getComputedStyle(box);

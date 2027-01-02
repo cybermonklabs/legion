@@ -1,13 +1,17 @@
 import { type RefObject, useLayoutEffect } from "react";
 
-const HEAD_PARTS = ["[data-ask-head-issue]", "[data-ask-head-controls]", "[data-ask-more]"];
-const CARD = "[data-ask-card], [data-inbox-thread-card], [data-inbox-row]";
+export const CARD_HEAD = "data-card-head";
+const HEAD_PARTS = [
+  '[data-place="issue"]',
+  '[data-place="controls"]',
+  '[data-place="more"] button',
+];
 const CONTROLS = "a[href], button, input, select, textarea, [role='button']";
 
 function controlsUnder(card: Element, note: HTMLElement): Element[] {
   const box = note.getBoundingClientRect();
   return [...card.querySelectorAll(CONTROLS)].filter((control) => {
-    if (control.closest("[data-ask-card-head]") !== null) return false;
+    if (control.closest(`[${CARD_HEAD}]`) !== null) return false;
     const rect = control.getBoundingClientRect();
     return (
       rect.width > 0 &&
@@ -41,14 +45,14 @@ function clearControls(card: Element, note: HTMLElement, gap: number): void {
   note.style.width = best.width;
 }
 
-function placeNote(band: HTMLElement, note: HTMLElement): HTMLElement[] {
+function placeNote(band: HTMLElement, note: HTMLElement, over: string | undefined): HTMLElement[] {
   const frame = band.getBoundingClientRect();
   if (frame.width === 0) return [];
   const style = getComputedStyle(band);
   const start = Number.parseFloat(style.paddingLeft) || 0;
   const end = band.clientWidth - (Number.parseFloat(style.paddingRight) || 0);
   const gap = Number.parseFloat(style.columnGap) || 0;
-  const head = band.closest("[data-ask-card-head]") ?? band;
+  const head = band.closest(`[${CARD_HEAD}]`) ?? band;
   const parts = HEAD_PARTS.map((selector) => head.querySelector<HTMLElement>(selector));
   const [issue, controls, more] = parts.map((part) => part?.getBoundingClientRect());
   const line = issue ?? controls;
@@ -64,7 +68,7 @@ function placeNote(band: HTMLElement, note: HTMLElement): HTMLElement[] {
       : onLine(controls)
         ? issue.right - left
         : end;
-  const cardFrame = band.closest(CARD);
+  const cardFrame = over === undefined ? null : band.closest(over);
   const card = cardFrame?.getBoundingClientRect();
   const lowest = [issue, controls, more].reduce(
     (bottom, part) =>
@@ -85,10 +89,17 @@ function placeNote(band: HTMLElement, note: HTMLElement): HTMLElement[] {
   return parts.filter((part) => part !== null);
 }
 
-export function useHeadNote(band: RefObject<HTMLElement | null>, note: HTMLElement | null): void {
+export function useHeadNote(
+  band: RefObject<HTMLElement | null>,
+  note: RefObject<HTMLElement | null>,
+  over: string | undefined,
+  place: string
+): void {
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the head draws its band and its note anew for another place, and the refs do not say so
   useLayoutEffect(() => {
     const frame = band.current;
-    if (frame === null || note === null) return;
+    const words = note.current;
+    if (frame === null || words === null) return;
     const watched = new Set<Element>();
     const watch = (targets: Element[]): void => {
       for (const target of watched) {
@@ -103,16 +114,16 @@ export function useHeadNote(band: RefObject<HTMLElement | null>, note: HTMLEleme
       }
     };
     const place = (): void => {
-      watch(note.childElementCount === 0 ? [] : [frame, ...placeNote(frame, note)]);
+      watch(words.childElementCount === 0 ? [] : [frame, ...placeNote(frame, words, over)]);
     };
     const sizes = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(place);
     const contents =
       typeof MutationObserver === "undefined" ? undefined : new MutationObserver(place);
     place();
-    contents?.observe(note, { childList: true });
+    contents?.observe(words, { childList: true });
     return () => {
       sizes?.disconnect();
       contents?.disconnect();
     };
-  }, [band, note]);
+  }, [band, note, over, place]);
 }

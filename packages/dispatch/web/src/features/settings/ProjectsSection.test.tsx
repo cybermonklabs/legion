@@ -202,7 +202,7 @@ test("the New project form's Default assignee list holds a text box that narrows
     ).toHaveLength(1);
     const list = listOf(own[0] as HTMLElement);
     await user.type(own[0] as HTMLElement, "car");
-    expect(list).toHaveTextContent("Loading people…");
+    expect(screen.getByText("Loading people…")).toBeTruthy();
 
     await act(async () => {
       people.resolve([{ login: "alice" }, { login: "bob" }, { login: "carol" }]);

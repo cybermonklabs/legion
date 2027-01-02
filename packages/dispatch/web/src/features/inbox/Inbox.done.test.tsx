@@ -1012,7 +1012,7 @@ test("an answered item in Done draws the card's own head and no head above the c
       "href",
       "/issues/CORE-1"
     );
-    expect(head.querySelector("[data-inbox-owner]")).toHaveAttribute(
+    expect(card.querySelector("[data-inbox-owner]")).toHaveAttribute(
       "href",
       "/issues/CORE-1/asks/ask-1"
     );
@@ -2308,7 +2308,7 @@ test("the drawer's card of an answered ask is one card: its one head band holds 
       expect(opens.map((link) => link.getAttribute("href"))).toEqual([
         `/issues/CORE-1/asks/${askId}`,
       ]);
-      expect(head.contains(opens[0] as HTMLElement)).toBe(true);
+      expect(card.contains(opens[0] as HTMLElement)).toBe(true);
       expect(within(drawn).getAllByRole("button", { name: "Change answer" })).toHaveLength(1);
       expect(drawn.querySelector("[data-done-change]")).toBeNull();
     }

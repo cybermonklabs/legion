@@ -1,8 +1,8 @@
 import { expect, spyOn, test } from "bun:test";
 import { act, render } from "@testing-library/react";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useRef } from "react";
 
-import { useHeadNote } from "./head-note";
+import { useHeadNote } from "./card-head-note";
 
 function installBrowserResizeObserver(size: (target: Element) => string) {
   const original = globalThis.ResizeObserver;
@@ -58,13 +58,13 @@ function installBrowserResizeObserver(size: (target: Element) => string) {
 
 function Head({ children }: { children?: ReactNode }): ReactNode {
   const band = useRef<HTMLDivElement>(null);
-  const [note, setNote] = useState<HTMLSpanElement | null>(null);
-  useHeadNote(band, note);
+  const note = useRef<HTMLSpanElement>(null);
+  useHeadNote(band, note, undefined, "card");
   return (
-    <div data-ask-card-head="" ref={band}>
-      <span data-ask-head-issue="">CORE-1</span>
-      <span data-ask-head-controls="">P1</span>
-      <span data-ask-head-refusal="" ref={setNote}>
+    <div data-card-head="" ref={band}>
+      <span data-place="issue">CORE-1</span>
+      <span data-place="controls">P1</span>
+      <span data-place="note" ref={note}>
         {children}
       </span>
     </div>
@@ -73,9 +73,9 @@ function Head({ children }: { children?: ReactNode }): ReactNode {
 
 test("a refusal over the card head hears its head resize and goes quiet while nothing resizes", () => {
   const widths = new Map<string, number>([
-    ["[data-ask-card-head]", 600],
-    ["[data-ask-head-issue]", 200],
-    ["[data-ask-head-controls]", 100],
+    ["[data-card-head]", 600],
+    ['[data-place="issue"]', 200],
+    ['[data-place="controls"]', 100],
   ]);
   const widthOf = (element: Element): number => {
     for (const [selector, width] of widths) if (element.matches(selector)) return width;
@@ -84,7 +84,7 @@ test("a refusal over the card head hears its head resize and goes quiet while no
   const boxes = spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (
     this: Element
   ) {
-    if (this.matches("[data-ask-head-controls]")) return new DOMRect(500, 0, widthOf(this), 24);
+    if (this.matches('[data-place="controls"]')) return new DOMRect(500, 0, widthOf(this), 24);
     return new DOMRect(0, 0, widthOf(this), 24);
   });
   const sizes = installBrowserResizeObserver((target) => `${widthOf(target)}`);
@@ -94,12 +94,12 @@ test("a refusal over the card head hears its head resize and goes quiet while no
     </Head>
   );
   try {
-    const note = view.container.querySelector<HTMLElement>("[data-ask-head-refusal]");
+    const note = view.container.querySelector<HTMLElement>('[data-place="note"]');
     expect(note?.style.width).toBe("200px");
     expect(sizes.frame()).toBeGreaterThan(0);
     const heard = [sizes.frame(), sizes.frame(), sizes.frame()];
     expect(heard).toEqual([0, 0, 0]);
-    widths.set("[data-ask-head-issue]", 300);
+    widths.set('[data-place="issue"]', 300);
     expect(sizes.frame()).toBe(1);
     expect(note?.style.width).toBe("300px");
     expect(sizes.frame()).toBe(0);
@@ -111,7 +111,7 @@ test("a refusal over the card head hears its head resize and goes quiet while no
 });
 
 function boxOf(element: Element): DOMRect {
-  if (element instanceof HTMLElement && element.matches("[data-ask-head-refusal]")) {
+  if (element instanceof HTMLElement && element.matches('[data-place="note"]')) {
     const width = Number.parseFloat(element.style.width) || 0;
     return new DOMRect(
       Number.parseFloat(element.style.left) || 0,
@@ -128,18 +128,18 @@ function boxOf(element: Element): DOMRect {
 
 function CardUnderNote({ link, option }: { link: boolean; option: boolean }): ReactNode {
   const band = useRef<HTMLDivElement>(null);
-  const [note, setNote] = useState<HTMLSpanElement | null>(null);
-  useHeadNote(band, note);
+  const note = useRef<HTMLSpanElement>(null);
+  useHeadNote(band, note, "[data-example-card]", "card");
   return (
-    <article data-ask-card="" data-box="0,0,600,400">
-      <div data-ask-card-head="" data-box="0,0,600,24" ref={band}>
-        <span data-ask-head-issue="" data-box="0,0,200,24">
+    <article data-example-card="" data-box="0,0,600,400">
+      <div data-card-head="" data-box="0,0,600,24" ref={band}>
+        <span data-place="issue" data-box="0,0,200,24">
           CORE-1
         </span>
-        <span data-ask-head-controls="" data-box="500,0,100,24">
+        <span data-place="controls" data-box="500,0,100,24">
           P1
         </span>
-        <span data-ask-head-refusal="" ref={setNote}>
+        <span data-place="note" ref={note}>
           <span role="alert">Dispatch refused the change.</span>
         </span>
       </div>
@@ -206,7 +206,7 @@ for (const { link, name, option, width, words } of [
     Object.defineProperty(HTMLElement.prototype, "clientWidth", {
       configurable: true,
       get(this: HTMLElement): number {
-        return this.matches("[data-ask-head-refusal]")
+        return this.matches('[data-place="note"]')
           ? Number.parseFloat(this.style.width) || 0
           : Number.parseFloat(this.getAttribute("data-box")?.split(",")[2] ?? "") || 0;
       },
@@ -214,12 +214,12 @@ for (const { link, name, option, width, words } of [
     Object.defineProperty(HTMLElement.prototype, "scrollWidth", {
       configurable: true,
       get(this: HTMLElement): number {
-        return this.matches("[data-ask-head-refusal]") ? words : 0;
+        return this.matches('[data-place="note"]') ? words : 0;
       },
     });
     const view = render(<CardUnderNote link={link} option={option} />);
     try {
-      const note = view.container.querySelector<HTMLElement>("[data-ask-head-refusal]");
+      const note = view.container.querySelector<HTMLElement>('[data-place="note"]');
       expect({ top: note?.style.top, width: note?.style.width }).toEqual({
         top: "24px",
         width: `${width}px`,

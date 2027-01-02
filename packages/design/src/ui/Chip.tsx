@@ -157,7 +157,7 @@ export type ChipProps = Omit<
   | "type"
   | "value"
 > & {
-  readonly "aria-disabled"?: boolean;
+  readonly "aria-disabled"?: boolean | undefined;
   readonly label: string;
 } & (
     | {

@@ -209,6 +209,14 @@ export function useAgentText(...sources: readonly [unknown, ...unknown[]]): Agen
   }, [cached, name, registry]);
 }
 
+export function useAvatar(actor: Actor): PersonAvatarProps["value"] {
+  const name = useAgentText(actor).name(actor);
+  return {
+    kind: actor.kind === "session" ? "agent" : "person",
+    ...(name === undefined ? {} : { name }),
+  };
+}
+
 export function Avatar({
   actor,
   size = "medium",
@@ -217,17 +225,7 @@ export function Avatar({
   size?: PersonAvatarProps["size"];
 }): ReactNode {
   const tooltips = useTooltips();
-  const name = useAgentText(actor).name(actor);
-  return (
-    <PersonAvatar
-      size={size}
-      solid={!tooltips}
-      value={{
-        kind: actor.kind === "session" ? "agent" : "person",
-        ...(name === undefined ? {} : { name }),
-      }}
-    />
-  );
+  return <PersonAvatar size={size} solid={!tooltips} value={useAvatar(actor)} />;
 }
 
 export function useCachedAgentText(): AgentText["cached"] {

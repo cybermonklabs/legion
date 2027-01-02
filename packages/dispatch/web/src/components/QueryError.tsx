@@ -1,17 +1,14 @@
-import { Button } from "@legion/design/ui";
+import { RefusalNote } from "@legion/design/ui";
 import { type ReactNode, type Ref, useState } from "react";
 
 import { AGENT_LIST_REFILLING, canReadAgain, isAgentListRefilling } from "../api/client";
-import { pageFailedText } from "../theme/classes";
-import { dangerText, pageQuietText, textSecondaryOnSurface } from "../theme/shell-classes";
+import { pageQuietText, textSecondaryOnSurface } from "../theme/shell-classes";
 import { useReadPress } from "./held-press";
-import { PagePalette, usePageWords } from "./tooltips";
+import { usePageWords } from "./tooltips";
 
 export interface QueryErrorProps {
   alert?: boolean;
   callerMovesFocus?: boolean;
-  children?: ReactNode;
-  compact?: boolean;
   error?: unknown;
   failure?: number | undefined;
   message: string;
@@ -35,8 +32,6 @@ export function AgentListRefilling({ className }: { className?: string }): React
 export function QueryError({
   alert = true,
   callerMovesFocus = false,
-  children,
-  compact = false,
   error,
   failure,
   message,
@@ -56,45 +51,28 @@ export function QueryError({
   const readPress = useReadPress(retrying, () => onRetry?.());
   const words = usePageWords();
   const onPage = words !== null;
-  const role = refilling || !alert ? undefined : "alert";
   const quiet = onPage ? pageQuietText : textSecondaryOnSurface;
-  const ink = refilling ? quiet : (tone ?? (onPage ? pageFailedText : dangerText));
-  return (
-    <div
-      className={`flex flex-wrap items-center gap-3 text-sm ${compact ? "min-w-0" : ""} ${onPage ? "" : ink}`}
-      role={onPage ? undefined : role}
-    >
-      {refilling ? (
-        <AgentListRefilling className={onPage ? ink : undefined} />
-      ) : (
-        <p
-          className={`wrap-anywhere whitespace-pre-line ${compact ? "min-w-0" : ""} ${onPage ? ink : ""}`}
-          key={failure}
-          role={onPage ? role : undefined}
-        >
-          {message}
-        </p>
-      )}
-      {!offersRetry && children == null ? null : (
-        <span className="flex shrink-0 items-center gap-3 any-pointer-coarse:min-h-11">
-          {offersRetry ? (
-            <PagePalette>
-              <Button
-                {...words?.pageChrome}
-                aria-label={retryName}
-                onClick={callerMovesFocus ? () => void onRetry() : readPress.onClick}
-                pending={retrying}
-                ref={retryRef}
-                refused={refused}
-                variant="link"
-              >
-                {retryLabel}
-              </Button>
-            </PagePalette>
-          ) : null}
-          {children}
-        </span>
-      )}
-    </div>
+  const note = {
+    alert: alert && !refilling,
+    palette: onPage ? ("page" as const) : undefined,
+    retry: offersRetry
+      ? {
+          held: retrying,
+          label: retryLabel,
+          marks: words?.pageChrome,
+          name: retryName,
+          onPress: callerMovesFocus ? () => void onRetry() : readPress.onClick,
+          ref: retryRef,
+          refused,
+        }
+      : undefined,
+    tone: refilling ? quiet : tone,
+  };
+  return refilling ? (
+    <RefusalNote {...note}>
+      <AgentListRefilling className={onPage ? quiet : undefined} />
+    </RefusalNote>
+  ) : (
+    <RefusalNote {...note} times={failure} words={message} />
   );
 }
