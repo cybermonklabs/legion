@@ -68,8 +68,12 @@ A side question of an agent program, such as one for a title or for a summary of
 Each request adds one line to the log:
 
 - `at` is the time, and `from` is the address that asked.
+
 - `slot`, `role` and `issue` say which agent asked, and `conversation` stands for its conversation.
+
 - `messages` is the number of messages in the request, and `heard` has the words that came last.
+
 - `list` and `step` name the step that it gave, and `aside` is true for a side question.
+
 - `wrong` says why no step could be given, for example because the program offers no such tool.
   The agent gets the same words as its answer.

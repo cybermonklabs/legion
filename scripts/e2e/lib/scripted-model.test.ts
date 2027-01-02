@@ -81,9 +81,9 @@ test("an agent walks its list with what it was told and what its commands answer
       {
         bash: "recover",
         when: "is gone",
-        else: { bash: "report ${ISSUE} ${TASK} ${HEAD} ${HOME}" },
+        else: { bash: `report \${ISSUE} \${TASK} \${HEAD} \${HOME}` },
       },
-      { say: "done with ${TASK}" },
+      { say: `done with \${TASK}` },
       { bash: "the next task", timeout: 90, pty: true },
     ],
   });
@@ -91,7 +91,7 @@ test("an agent walks its list with what it was told and what its commands answer
   const first = await one.prompt("Begin the task T-1 now.");
   expect(first).toMatchObject({ name: "bash", input: { command: "git rev-parse HEAD" } });
   const second = await one.result(first.id, "on a branch\nabc123\n");
-  expect(second.input).toEqual({ command: "report SMOKE-7 T-1 abc123 ${HOME}" });
+  expect(second.input).toEqual({ command: `report SMOKE-7 T-1 abc123 \${HOME}` });
   expect((await one.result(second.id, "taken")).text).toBe("done with T-1\n[step 4]");
   expect((await one.prompt("Another one.")).input).toEqual({
     command: "the next task",
