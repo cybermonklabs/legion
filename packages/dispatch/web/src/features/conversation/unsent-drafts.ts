@@ -1,6 +1,7 @@
 import { type QueryClient, useQueryClient } from "@tanstack/react-query";
 import { useMemo } from "react";
 import { keptLinesSignedOut } from "../conversation-tree/kept-lines";
+import { goingDraftsSignedIn, goingDraftsSignedOut } from "../going/going-drafts";
 import {
   answerDraftsSignedIn,
   answerDraftsSignedOut,
@@ -192,12 +193,14 @@ export function draftStoresSignedIn(client: QueryClient, login: string | undefin
   unsentDraftsOf(client).signedIn(login);
   answerDraftsSignedIn(login);
   replyDraftsSignedIn(login);
+  goingDraftsSignedIn(login);
 }
 
 export function draftStoresSignedOut(client: QueryClient, login: string): void {
   unsentDraftsOf(client).signedOut(login);
   answerDraftsSignedOut(login);
   replyDraftsSignedOut(login);
+  goingDraftsSignedOut(login);
   keptLinesSignedOut(login);
 }
 

@@ -10,7 +10,7 @@ import {
 } from "bun:test";
 import { act, screen, within } from "@testing-library/react";
 
-import { realClock } from "../../../__tests__/fake-clock";
+import { realClock, tick } from "../../../__tests__/fake-clock";
 import { ApiError } from "../../../api/client";
 import { readAppStyles } from "../../../theme/read-app-styles";
 import { BLOCK_ID_ATTRIBUTE, DOCUMENT_REF_ATTRIBUTE } from "../../doc/block-id";
@@ -33,7 +33,7 @@ import {
   startKeys,
   startsSent,
 } from "../plan-card/plan-bar-fixture";
-import { changePlan, changeRun, planRow } from "../plan-card/plan-fixture";
+import { changePlan, changeRun, commentCall, planRow } from "../plan-card/plan-fixture";
 import { APPROVAL_KEPT } from "../plan-card/result-words";
 import type { ChangeRun, RunContext } from "../plan-card/run-api";
 import { keptRun } from "../plan-card/run-store";
@@ -1826,6 +1826,129 @@ test("a question pressed longer ago than a kept write resumes on its own comes b
     expect(panel().querySelector("textarea")?.value).toBe(ASKED);
   } finally {
     setSystemTime();
+    shell.restore();
+  }
+});
+
+test("a question that came back as a draft after a reload is there again after a second reload", async () => {
+  const { stored } = await heldAtTheSide();
+  setSystemTime(Date.now() + KEPT_SEND_RESUME_MS + 1_000);
+  let again: ReadonlyMap<string, string> = new Map();
+  const first = openShell({ tab: stored });
+  try {
+    await flush();
+    again = storedTab();
+  } finally {
+    first.restore();
+  }
+  const shell = openShell({ tab: again });
+  try {
+    await flush();
+    expect(startsSent(shell)).toEqual([]);
+    expect(panel().querySelector("textarea")?.value).toBe(ASKED);
+  } finally {
+    setSystemTime();
+    shell.restore();
+  }
+});
+
+async function typedAtTheSide(): Promise<{
+  readonly run: ChangeRun;
+  readonly stored: ReadonlyMap<string, string>;
+}> {
+  const first = openShell();
+  try {
+    await askAtTheSide();
+    await answered(first, "run-1", "Two are open.");
+    await first.user.click(panelBox());
+    await first.user.paste("who owns them");
+    await flush();
+    return { run: runOf(first, "run-1"), stored: storedTab() };
+  } finally {
+    first.restore();
+  }
+}
+
+test("words typed in the panel's box are there again after a reload, under the run they follow", async () => {
+  const { run, stored } = await typedAtTheSide();
+  const shell = openShell({ signedIn: false, tab: stored });
+  try {
+    shell.runs.set("run-1", run);
+    shell.signIn();
+    await flush();
+    expect(panelBox().value).toBe("who owns them");
+  } finally {
+    shell.restore();
+  }
+});
+
+test("words another person typed in the panel's box are not shown after a reload", async () => {
+  const { run, stored } = await typedAtTheSide();
+  const tab = new Map(
+    [...stored].map(([key, value]) => [
+      key,
+      key.startsWith("dispatch.draft:") ? value.replaceAll(ASKER, "bo@example.com") : value,
+    ])
+  );
+  const shell = openShell({ signedIn: false, tab });
+  try {
+    shell.runs.set("run-1", run);
+    shell.signIn();
+    await flush();
+    expect(panelBox().value).toBe("");
+  } finally {
+    shell.restore();
+  }
+});
+
+async function editedAtTheSide(): Promise<{
+  readonly run: ChangeRun;
+  readonly stored: ReadonlyMap<string, string>;
+}> {
+  const first = openShell();
+  try {
+    await askAtTheSide();
+    const run: ChangeRun = {
+      ...runOf(first, "run-1"),
+      plan: changePlan([commentCall]),
+      state: "waiting",
+    };
+    first.runs.set("run-1", run);
+    await give(first, "run-1", "plan", { plan: 1, state: "waiting" });
+    const body = within(panel()).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    await first.user.clear(body);
+    await first.user.type(body, "The ferry is an hour late.");
+    await tick(600, 100);
+    return { run, stored: storedTab() };
+  } finally {
+    first.restore();
+  }
+}
+
+test("a message body edited in the panel's plan is there again after a reload of the same plan", async () => {
+  const { run, stored } = await editedAtTheSide();
+  const shell = openShell({ signedIn: false, tab: stored });
+  try {
+    shell.runs.set("run-1", run);
+    shell.signIn();
+    await flush();
+    const body = within(panel()).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    expect(body.value).toBe("The ferry is an hour late.");
+  } finally {
+    shell.restore();
+  }
+});
+
+test("a message body edited in the panel's plan is not laid over a new version of the plan after a reload", async () => {
+  const { run, stored } = await editedAtTheSide();
+  const shell = openShell({ signedIn: false, tab: stored });
+  try {
+    shell.runs.set("run-1", { ...run, plan: changePlan([commentCall], { version: "v2" }) });
+    shell.signIn();
+    await flush();
+    const body = within(panel()).getByRole<HTMLTextAreaElement>("textbox", { name: "Comment" });
+    expect(body.value).toBe("The ferry is late.");
+  } finally {
     shell.restore();
   }
 });
