@@ -2291,8 +2291,7 @@ export async function openSessionMailHost(setup: SessionMailHostSetup): Promise<
   for (let current = before; ; current = await view()) {
     const payload = changedOnRelay(current, newId);
     if (payload === undefined) break;
-    const overtaken = overtakenIn(current);
-    const isStillSo = (now: RecordView): boolean => overtakenIn(now) === overtaken;
+    const isStillSo = (now: RecordView): boolean => overtakenIn(now) === overtakenIn(current);
     if (await appendWhile(isStillSo, { kind: "native-session", payload })) break;
   }
   const opened = await view();
