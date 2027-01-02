@@ -624,6 +624,11 @@ func TestAJointPassNeedsTheCaseOfEachSubjectBeforeItCovers(t *testing.T) {
 	r.on(key)
 	is := &prodCovIssue{key: key, base: r.repo.Head(t, "main"), architect: r.worker(claim.RoleArchitect).session,
 		a: &prodCovDelivery{name: "first", task: "work-a"}, b: &prodCovDelivery{name: "second", task: "work-b"}}
+	subjects := map[*prodCovDelivery]string{is.a: "example.com/delivery:TestProtected/a", is.b: "example.com/delivery:TestProtected/b"}
+	verification := r.document("verification.md", fmt.Sprintf(":::check{#cov-joint when=\"after_merge\"}\n"+
+		"At one built revision each delivered change passes its own case.\n\n"+
+		"Joint delivery case %[1]s#1 %[2]s\n\nJoint delivery case %[1]s#2 %[3]s\n:::\n", liveRepo, subjects[is.a], subjects[is.b]))
+	r.person(http.MethodPost, "/api/v1/artifacts/"+verification+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
 	link := "dispatch://" + key + "/artifact/plan-md#b-"
 	is.plan = s.selectPlan(fmt.Sprintf(`:::plan_task{#work-a role="implementer" workspace="worktree"}
 Implement the first change.
@@ -653,11 +658,9 @@ Merge the second change.
 	s.work(is, is.b)
 	s.review(is, is.a)
 	s.review(is, is.b)
-	subjects := map[*prodCovDelivery]string{is.a: "example.com/delivery:TestProtected/a", is.b: "example.com/delivery:TestProtected/b"}
-	verification := r.document("verification.md", fmt.Sprintf(":::check{#cov-joint when=\"after_merge\"}\n"+
-		"At one built revision each delivered change passes its own case.\n\n"+
-		"Joint delivery case %[1]s#%[2]d %[3]s\n\nJoint delivery case %[1]s#%[4]d %[5]s\n:::\n", liveRepo, is.a.pull, subjects[is.a], is.b.pull, subjects[is.b]))
-	r.person(http.MethodPost, "/api/v1/artifacts/"+verification+"/reviews", map[string]string{"state": "approved"}, http.StatusCreated, nil)
+	if is.a.pull != 1 || is.b.pull != 2 {
+		t.Fatalf("prodcov joint: the pulls are #%d and #%d, want #1 and #2, which the approved verification names", is.a.pull, is.b.pull)
+	}
 	s.merge(is, is.a)
 	s.merge(is, is.b)
 	joint := is.b.merge
