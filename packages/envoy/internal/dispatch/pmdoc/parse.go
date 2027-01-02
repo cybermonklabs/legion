@@ -297,22 +297,6 @@ func LineFeeds(text string) string {
 	return lineending.ToLF(text)
 }
 
-func loneCRsAsLineFeeds(source []byte) bool {
-	wrote := false
-	for from := 0; ; {
-		index := bytes.IndexByte(source[from:], '\r')
-		if index < 0 {
-			return wrote
-		}
-		at := from + index
-		if at+1 == len(source) || source[at+1] != '\n' {
-			source[at] = '\n'
-			wrote = true
-		}
-		from = at + 1
-	}
-}
-
 func LineFeedAttrs(attrs map[string]any) map[string]any {
 	if attrs == nil {
 		return nil

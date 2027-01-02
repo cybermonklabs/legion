@@ -6,6 +6,7 @@ go_library(
     name = "text",
     srcs = [
         "anchored_diff.go",
+        "backticks.go",
         "bytes.go",
         "code.go",
         "code_spans.go",
@@ -17,6 +18,7 @@ go_library(
         "drop_fences.go",
         "head_runes.go",
         "html_block.go",
+        "lone_cr.go",
         "nohooks.go",
         "origins.go",
         "party_escape.go",

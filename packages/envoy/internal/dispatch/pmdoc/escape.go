@@ -119,10 +119,6 @@ func escaped(char rune) string {
 	}
 }
 
-func loneCRAt(value string, index int) bool {
-	return value[index] == '\r' && (index+1 == len(value) || value[index+1] != '\n')
-}
-
 func textEscape(char rune, tildeBackslash bool) string {
 	if char == '~' && !tildeBackslash {
 		return numericEntity(char)
