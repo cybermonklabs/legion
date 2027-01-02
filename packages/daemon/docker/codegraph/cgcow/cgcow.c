@@ -91,6 +91,7 @@ typedef struct {
     bool readonly;
     char *mirror;
     int mirror_fd;
+    time_t pointer_progress_second;
 #ifdef CGCOW_TEST_HOOKS
     char *checkpoint_wal;
 #endif
@@ -483,6 +484,19 @@ static int extend_gap(CowFile *f, uint64_t size, uint64_t first_block) {
     return SQLITE_OK;
 }
 
+/* CodeGraph watches the pointer and the WAL mirror. A checkpoint can write
+ * many main-file pages while leaving both of their sizes untouched. */
+static void touch_pointer_progress(CowFile *f) {
+    time_t now = time(NULL);
+    if (now == f->pointer_progress_second) return;
+    f->pointer_progress_second = now;
+    char pointer[PATH_MAX];
+    if (has_pointer(f->path, pointer, sizeof(pointer))) {
+        const struct timespec times[2] = {{ .tv_nsec = UTIME_OMIT }, { .tv_nsec = UTIME_NOW }};
+        utimensat(AT_FDCWD, pointer, times, AT_SYMLINK_NOFOLLOW);
+    }
+}
+
 static int main_write(sqlite3_file *file, const void *buffer, int count, sqlite3_int64 offset) {
     CowFile *f = (CowFile *)file;
     if (f->readonly) return SQLITE_READONLY;
@@ -519,6 +533,7 @@ static int main_write(sqlite3_file *file, const void *buffer, int count, sqlite3
         count -= n;
     }
     if (pos > old_size) store_size(&f->header->logical_size, pos);
+    touch_pointer_progress(f);
 #ifdef CGCOW_TEST_HOOKS
     hook(checkpoint ? "checkpoint" : "rollback-main");
 #endif
