@@ -330,9 +330,12 @@ func (h *podHub) replay(t *testing.T, session *rigClient, dispatch *rigClient) {
 	require.NoError(t, err)
 	h.cluster.AwaitInterest(t, control)
 	for range h.aims {
-		answer, err := dispatch.RequestWithContext(rigContext(t), control, []byte(`{"v":1,"type":"replay"}`))
+		reply, answers := bus.SessionReplySubject(natsgo.NewInbox(), podSession), make(chan *natsgo.Msg, 1)
+		own, err := dispatch.ChanSubscribe(reply, answers)
 		require.NoError(t, err)
-		require.Equal(t, who, string(answer.Data))
+		require.NoError(t, dispatch.PublishRequest(control, reply, []byte(`{"v":1,"type":"replay"}`)))
+		require.Equal(t, who, string(testwait.Receive(t, "the login's answer to Dispatch's replay", answers).Data))
+		require.NoError(t, own.Unsubscribe())
 	}
 }
 
