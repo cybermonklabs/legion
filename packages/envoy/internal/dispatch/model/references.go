@@ -2,29 +2,32 @@ package model
 
 import (
 	"time"
+
+	"github.com/sjawhar/envoy/internal/contracts"
 )
 
-// NewReferenceChangesPayload states what a write moved on a typed event payload.
+// NewReferenceChangesPayload states what a write moved on a typed event payload. Of the targets of one kind that the same readers
+// may see (contracts.DispatchReference.Audience) it holds no more than contracts.CountedReferenceLimit and one: any reader's copy of
+// the event is cut there.
 func NewReferenceChangesPayload(changes ReferenceChanges) ReferenceChangesPayload {
-	return ReferenceChangesPayload{
-		ReferencesChanged:               changes.Targets,
-		ReferencesChangedTruncated:      changes.Truncated(),
-		ReferencesChangedTruncatedKinds: changes.TruncatedKinds,
+	if len(changes.Targets) <= contracts.CountedReferenceLimit {
+		return ReferenceChangesPayload{ReferencesChanged: changes.Targets}
 	}
+	stored := make([]ChangedReference, 0, len(changes.Targets))
+	held := map[string]int{}
+	for _, target := range changes.Targets {
+		audience := contracts.DispatchReference(target).Audience()
+		if held[audience] <= contracts.CountedReferenceLimit {
+			stored = append(stored, target)
+		}
+		held[audience]++
+	}
+	return ReferenceChangesPayload{ReferencesChanged: stored}
 }
 
-// ReferenceChanges is what one write moved in the reference graph, in the shape every event
-// that reports it carries: the counted targets it touched, and TruncatedKinds, the kinds (issue,
-// ask, artifact, block) of which it touched more than an event names, for which the reader
-// refreshes every read wholesale while it still refreshes the named targets of the other kinds.
+// ReferenceChanges is what one write moved in the reference graph: each counted target that it touched.
 type ReferenceChanges struct {
-	Targets        []ChangedReference
-	TruncatedKinds []string
-}
-
-// Truncated is whether the write touched more targets of some kind than the event names.
-func (c ReferenceChanges) Truncated() bool {
-	return len(c.TruncatedKinds) > 0
+	Targets []ChangedReference
 }
 
 // ReferencedByCountKey is the wire key carrying how many graph_edges rows point at an ask. Ask
@@ -33,8 +36,11 @@ func (c ReferenceChanges) Truncated() bool {
 const ReferencedByCountKey = "referenced_by_count"
 
 // ReferenceChangesPayload is the fields an event payload that reports reference changes carries,
-// embedded so every payload spells them once. ReferencesChangedTruncated stays beside the kinds for a
-// reader written before them, which falls back for every kind.
+// embedded so every payload spells them once. ReferencesChangedTruncatedKinds are the kinds (issue, ask,
+// artifact, block) of which a reader's copy names no target, because there are too many
+// (contracts.CountedReferenceLimit): the reader refreshes every read of such a kind, and the named targets
+// of the others. ReferencesChangedTruncated stays beside them for a reader written before the kinds, which
+// falls back for every kind. An event is stored with neither, unless an earlier server wrote it.
 type ReferenceChangesPayload struct {
 	ReferencesChanged               []ChangedReference `json:"references_changed,omitempty"`
 	ReferencesChangedTruncated      bool               `json:"references_changed_truncated,omitempty"`

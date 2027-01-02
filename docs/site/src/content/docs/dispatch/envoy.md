@@ -755,7 +755,8 @@ anchor names, else the project document that owns it, else its issue's primary s
 one id, the ask's own document, not every document holding a copy of the ask. Events written before
 the field existed, or during a rollout by a pod of an older build, omit `scope_artifact_id`, as does
 an ask belonging to no document; subscribers treat it as optional, and the delivery card holds it
-back as bookkeeping alongside `thread_logins` and `references_changed`.
+back as bookkeeping alongside `thread_logins`. No message to the hub carries `references_changed`
+or the two fields that say what was cut of it: Dispatch's answers and its live socket do.
 
 ### A message that can come twice
 

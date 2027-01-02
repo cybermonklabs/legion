@@ -168,6 +168,29 @@ func frameRead(listener *quoteListener) quoteRead {
 	}}
 }
 
+// TestADeliveryListsNoReferences: the message that brings a comment to an agent holds no list of the references that the comment
+// changed. The comment's event in the issue's list still holds it.
+func TestADeliveryListsNoReferences(t *testing.T) {
+	t.Parallel()
+	handler, database, listener := newQuoteHandler(t)
+	issue := apitest.CreateInteractionIssue(t, handler, "TEST", "Named by a comment", "before").Key
+	comment := apitest.DecodeMentionedComment(t, apitest.PostMentionedComment(t, handler, issue, map[string]any{
+		"body": "See " + issue + ".", "mentions": []map[string]any{{"target": "session:" + quoteSession}},
+	})).ID
+	testserver.AwaitIntentsSettled(t, database, comment)
+	for place, row := range map[string]struct {
+		by     quoteRead
+		listed bool
+	}{
+		"the delivery":     {frameRead(listener), false},
+		"the issue's list": {eventRead(handler, "/api/v1/issues/"+issue+"/events", "comment.created"), true},
+	} {
+		if payload := row.by.read(t, comment); strings.Contains(string(payload), `"references_changed`) != row.listed {
+			t.Errorf("%s lists the references of a comment: %t, want %t: %s", place, !row.listed, row.listed, payload)
+		}
+	}
+}
+
 // R8 through each of its six routes: a reply to a block of a comment on an issue, of a comment on
 // a project document, of an ask's part and of a message, each holding the word twice, quotes its
 // second match, and every answer that carries the reply's block - the write's 201, the read of the

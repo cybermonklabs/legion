@@ -4336,7 +4336,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A field that holds that id and no more holds `dispatch` for such a reader, and so does a sentence that Dispatch writes about the holder of a claim (`core.ActorToldTo`).
   The events view of the live socket takes the same out of each frame, by one question for the events that it sends together, and judges a queued frame again when its reader's access changes.
 
-- The listener's frame also leaves out a `references_changed` entry that names a hidden project in any of its fields or no project at all, and the text of a reply whose source the listener does not know.
+- The listener's frame also leaves out the text of a reply whose source the listener does not know.
+  From a message of an earlier server, which can hold a `references_changed`, it leaves out each entry that names a hidden project in any of its fields or no project at all.
   Inside the network, a reply with a quote of an unknown source waits while the session's project check is missing or too old; an edge listener cuts such a quote and passes the reply at once.
   A frame that the listener cannot cut without the list of private projects waits while it cannot read that list.
   A `result.recorded` and a `result.retracted` are of the check's project and of the project of the issue that recorded the result, and a session gets one only if it may see both.
@@ -4379,6 +4380,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   `exclude_types` judges that row by this type alone, since a filter on the type behind it would tell the reader what happened.
   An entry of `references_changed` can tell no project: an agent's file, or a question on a project's document in an event that an older server wrote.
   Dispatch looks its item up and keeps it for a reader who sees it, where the listener, which cannot, leaves it out.
+  A message to the hub carries no such list (`outbox.unpublishedFields`, and `mentionFrameEvent` for a delivery).
+  The hub refuses a message past its limit, and a stand-in without the text then goes out, so a list in it would tell each reader by the message's size how many references the reader doesn't see.
+  The listener and the fan-out still cut the list, because a message that an earlier server published holds one.
+  The list is counted against its limit for each reader, after everything that the reader may not see is out of it (`contracts.WithoutReferenceProjects`).
+  An event is therefore stored with enough entries for each reader to be counted (`model.NewReferenceChangesPayload`), and no write cuts a kind.
   The `attempt` of a `step.recorded` is stored as the run's place among all runs of its step.
   While a project is private, each read counts it again among the runs that its reader sees (`workflowstore.AttemptSeen`), because a count stored for one audience is wrong for another and once a project turns private.
   A reader of every project gets the stored number.

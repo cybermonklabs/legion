@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -36,12 +37,39 @@ func TestAgentTopicEnvelopeOmitsStoredThreadAudience(t *testing.T) {
 	}
 }
 
+// TestAMessageKeepsTheStoredOrderOfItsFields: an event is published with the same bytes whether or not its stored text holds a field
+// that no message carries.
+func TestAMessageKeepsTheStoredOrderOfItsFields(t *testing.T) {
+	t.Parallel()
+	const shown = `"name":"plan.md","diff":{"b":1,"a":2},"version":3,"artifact_id":"a"`
+	key := "COVE-1"
+	publish := func(stored string) string {
+		t.Helper()
+		frame, err := envelope(model.Event{ID: 7, Type: "artifact.version", IssueKey: &key, Project: "COVE", Payload: json.RawMessage(stored)}, "", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return frame.Payload
+	}
+	want := publish(`{` + shown + `}`)
+	if !strings.Contains(want, `"payload":{`+shown+`}`) {
+		t.Fatalf("the message of an event with no such field is %s, want the stored text %s", want, shown)
+	}
+	for _, field := range unpublishedFields {
+		for place, stored := range map[string]string{"first": `{"` + field + `":[{"id":"b"}],` + shown + `}`, "last": `{` + shown + `,"` + field + `":[{"id":"b"}]}`} {
+			if got := publish(stored); got != want {
+				t.Errorf("with %s %s the message is\n%s, want\n%s", field, place, got, want)
+			}
+		}
+	}
+}
+
 // TestAPublishedEventHoldsNothingThatDispatchStoresForItself: whatever shape a writer gives the payload, its message leaves out
-// the counts past the cap and keeps the marks of the cut. It names no strategic priority of an issue and still says that they
+// the list of changed references with each word on its cut. It names no strategic priority of an issue and still says that they
 // changed. The writer's own value stays whole.
 func TestAPublishedEventHoldsNothingThatDispatchStoresForItself(t *testing.T) {
 	t.Parallel()
-	const stored = `{"id":"a","references_changed_truncated":true,"references_changed_truncated_kinds":["issue"],` +
+	const stored = `{"id":"a","references_changed":[{"kind":"ask","id":"b","project":"COVE"}],"references_changed_truncated":true,"references_changed_truncated_kinds":["issue"],` +
 		`"references_changed_truncated_projects":{"issue":{"COVE":101}},` +
 		`"changed":["advances"],"advances":[{"id":"goal"}],"advances_revision":7}`
 	var mapped map[string]any
@@ -64,7 +92,7 @@ func TestAPublishedEventHoldsNothingThatDispatchStoresForItself(t *testing.T) {
 		if err := json.Unmarshal([]byte(frame.Payload), &carried); err != nil {
 			t.Fatal(err)
 		}
-		if got, want := slices.Sorted(maps.Keys(carried.Payload)), []string{"changed", "id", "references_changed_truncated", "references_changed_truncated_kinds"}; !slices.Equal(got, want) {
+		if got, want := slices.Sorted(maps.Keys(carried.Payload)), []string{"changed", "id"}; !slices.Equal(got, want) {
 			t.Errorf("%s is published with the members %q, want %q", shape, got, want)
 		}
 		if after, err := json.Marshal(payload); err != nil || !bytes.Equal(after, before) {

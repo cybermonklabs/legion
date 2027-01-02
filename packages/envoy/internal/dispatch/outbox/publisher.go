@@ -2643,20 +2643,9 @@ func undeliveredEventType(event model.Event) string {
 
 // unpublishedFields are the members of a stored event that no copy holds. A strategic priority belongs to no project, so a copy, which
 // names its receivers by the event's project, could show one to a limited member. Who wants an issue's priorities reads the issue.
-var unpublishedFields = slices.Concat(contracts.StoredOnlyFields(), contracts.StrategicPriorityFields(), []string{"thread_logins"})
-
-func withoutUnpublished(fields map[string]json.RawMessage) (kept map[string]json.RawMessage, changed bool) {
-	for _, name := range unpublishedFields {
-		if _, held := fields[name]; !held {
-			continue
-		}
-		if !changed {
-			kept, changed = maps.Clone(fields), true
-		}
-		delete(kept, name)
-	}
-	return kept, changed
-}
+var unpublishedFields = slices.Concat(
+	contracts.StoredOnlyFields(), contracts.ReferenceListFields(), contracts.StrategicPriorityFields(), []string{"thread_logins"},
+)
 
 func topicPayload(payload any) (any, error) {
 	raw, encoded := payload.(json.RawMessage)
@@ -2674,14 +2663,8 @@ func topicPayload(payload any) (any, error) {
 	if len(raw) == 0 || raw[0] != '{' {
 		return payload, nil
 	}
-	var fields map[string]json.RawMessage
-	if err := json.Unmarshal(raw, &fields); err != nil {
-		return nil, err
-	}
-	if kept, changed := withoutUnpublished(fields); changed {
-		return kept, nil
-	}
-	return payload, nil
+	kept, err := contracts.WithoutMembers(raw, unpublishedFields...)
+	return json.RawMessage(kept), err
 }
 
 func envelope(event model.Event, slug string, record *recordIssue) (contracts.Envelope, error) {

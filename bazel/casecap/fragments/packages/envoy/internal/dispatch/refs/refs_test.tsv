@@ -115,7 +115,7 @@
 ["TestCausedTakesTheStoreLockOrder"]	900
 ["TestClearExcerptsWaitsForARecordInFlight"]	900
 ["TestCountedChangesNameTheIssueOfAChangedContentTarget"]	900
-["TestCountedChangesNamesCitedDocumentsWithinTheCap"]	900
+["TestCountedChangesNamesEachCitedDocument"]	900
 ["TestDecisionsDocumentsAndDecisionsDocumentOfAnswerTheSameDocuments"]	900
 ["TestDerivedStampSourceSeqIsTheStampingEventsID"]	900
 ["TestDocumentsOwedWindowsAnswersWhatTheShapeBeforeTheMarkerAnswered"]	900
@@ -154,7 +154,7 @@
 ["TestMarkStaleExcerptsLeavesADocumentOwedWholeAsItIs"]	900
 ["TestMentionsStoreTheWholeIdOfAProjectDocumentsShortReference"]	900
 ["TestMentionsStoreTheWholeIdOfAShortReferenceAndTheKeysThatExist"]	900
-["TestMergeChangesNamesEachTargetOnceWithinTheCap"]	900
+["TestMergeChangesNamesEachTargetOnce"]	900
 ["TestNoWriteTouchesAMentionRowWhoseExcerptItLeaves"]	900
 ["TestOneParagraphEditReEmbedsOnlyItsWindows"]	900
 ["TestOutgoingAnswersANodeReservedForItsAuthorToThatAuthorAlone"]	900

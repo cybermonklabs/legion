@@ -20746,7 +20746,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestCausedTakesTheStoreLockOrder"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestClearExcerptsWaitsForARecordInFlight"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestCountedChangesNameTheIssueOfAChangedContentTarget"]	900	-
-//packages/envoy/internal/dispatch/refs:refs_test	go	["TestCountedChangesNamesCitedDocumentsWithinTheCap"]	900	-
+//packages/envoy/internal/dispatch/refs:refs_test	go	["TestCountedChangesNamesEachCitedDocument"]	900	["//packages/envoy/internal/dispatch/refs:refs_test","go",["TestCountedChangesNamesCitedDocumentsWithinTheCap"]]
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestDecisionsDocumentsAndDecisionsDocumentOfAnswerTheSameDocuments"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestDerivedStampSourceSeqIsTheStampingEventsID"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestDocumentsOwedWindowsAnswersWhatTheShapeBeforeTheMarkerAnswered"]	900	-
@@ -20785,7 +20785,7 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestMarkStaleExcerptsLeavesADocumentOwedWholeAsItIs"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestMentionsStoreTheWholeIdOfAProjectDocumentsShortReference"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestMentionsStoreTheWholeIdOfAShortReferenceAndTheKeysThatExist"]	900	-
-//packages/envoy/internal/dispatch/refs:refs_test	go	["TestMergeChangesNamesEachTargetOnceWithinTheCap"]	900	-
+//packages/envoy/internal/dispatch/refs:refs_test	go	["TestMergeChangesNamesEachTargetOnce"]	900	["//packages/envoy/internal/dispatch/refs:refs_test","go",["TestMergeChangesNamesEachTargetOnceWithinTheCap"]]
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestNoWriteTouchesAMentionRowWhoseExcerptItLeaves"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestOneParagraphEditReEmbedsOnlyItsWindows"]	900	-
 //packages/envoy/internal/dispatch/refs:refs_test	go	["TestOutgoingAnswersANodeReservedForItsAuthorToThatAuthorAlone"]	900	-

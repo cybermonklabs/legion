@@ -6,10 +6,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"net/http"
+	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -161,5 +164,84 @@ func TestAnEventWithoutServerFieldsKeepsItsPayloadBytes(t *testing.T) {
 	bad.Payload = json.RawMessage(`{"references_changed":[7]}`)
 	if _, err := core.EncodeLiveEvent(bad); err == nil {
 		t.Fatal("a malformed reference entry was sent as a live event")
+	}
+}
+
+func TestAnEventsReferencesAreCountedByWhatItsReaderSees(t *testing.T) {
+	t.Parallel()
+	rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{})
+	issue := rig.Issue(t, apitest.BrokerTestProject, "Public issue", nil)
+	private := rig.Issue(t, apitest.PrivateTestProject, "Private issue", nil)
+	if _, err := rig.Database.Pool.Exec(t.Context(), `insert into issues (key, project_key, number, title, created_by, rank)
+		select $1 || '-' || n, $1, n, 'Issue ' || n, '{"kind":"user","id":"alice"}', 'U' || n from generate_series(1001, 1101) n`, apitest.BrokerTestProject); err != nil {
+		t.Fatal(err)
+	}
+	rig.MakePrivate(t)
+	type references struct {
+		Changed   json.RawMessage `json:"references_changed"`
+		Truncated bool            `json:"references_changed_truncated"`
+		Kinds     []string        `json:"references_changed_truncated_kinds"`
+	}
+	read := func(t *testing.T, comment, token string) (references, string) {
+		t.Helper()
+		path := "/api/v2/issues/" + issue + "/events"
+		response := rig.AsPerson(t, http.MethodGet, path, nil)
+		if token != "" {
+			response = rig.Send(t, token, http.MethodGet, path, nil)
+		}
+		apitest.RequireTaken(t, "read the issue's events", response, http.StatusOK)
+		for _, event := range apitest.DecodeBody[struct {
+			Items []apitest.FeedEvent `json:"items"`
+		}](t, response).Items {
+			var named struct{ ID string }
+			var held references
+			if err := json.Unmarshal(event.Payload, &named); err != nil {
+				t.Fatal(err)
+			}
+			if named.ID != comment {
+				continue
+			}
+			if err := json.Unmarshal(event.Payload, &held); err != nil {
+				t.Fatal(err)
+			}
+			return held, string(event.Payload)
+		}
+		t.Fatalf("the events of %s hold no comment %s: %s", issue, comment, response.Body)
+		return references{}, ""
+	}
+	for _, row := range []struct {
+		name                 string
+		visible              int
+		cut, cutForTheMember bool
+	}{
+		{"as many as the limit", contracts.CountedReferenceLimit, false, true},
+		{"one more than the limit", contracts.CountedReferenceLimit + 1, true, true},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			var visible strings.Builder
+			for number := range row.visible {
+				visible.WriteString(" " + apitest.BrokerTestProject + "-" + strconv.Itoa(1001+number))
+			}
+			told := map[string]references{}
+			for _, other := range []string{private, apitest.PrivateTestProject + "-999999"} {
+				written := rig.AsPerson(t, http.MethodPost, "/api/v2/issues/"+issue+"/comments", map[string]any{"body": "See " + other + visible.String()})
+				apitest.RequireTaken(t, "comment on "+issue, written, http.StatusCreated)
+				comment := apitest.DecodeBody[struct{ ID string }](t, written).ID
+				scoped, payload := read(t, comment, apitest.ScopedToken)
+				if scoped.Truncated != row.cut || (len(scoped.Changed) == 0) != row.cut || row.cut && !slices.Equal(scoped.Kinds, []string{"issue"}) {
+					t.Errorf("beside %s, the event is cut for a reader of the public project: %t, want %t: %.400s", other, scoped.Truncated, row.cut, payload)
+				}
+				told[other] = scoped
+				if other != private {
+					continue
+				}
+				if whole, payload := read(t, comment, ""); whole.Truncated != row.cutForTheMember {
+					t.Errorf("the event is cut for a reader of both projects: %t, want %t: %.400s", whole.Truncated, row.cutForTheMember, payload)
+				}
+			}
+			if beside, without := told[private], told[apitest.PrivateTestProject+"-999999"]; !reflect.DeepEqual(beside, without) {
+				t.Errorf("the event that touched the private issue names %.400s, want what the other one names: %.400s", beside.Changed, without.Changed)
+			}
+		})
 	}
 }
