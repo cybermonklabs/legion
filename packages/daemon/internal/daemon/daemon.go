@@ -335,6 +335,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 				return fmt.Errorf("role_service: %w", err)
 			}
 		}
+		if plan.sessionService, err = notify.NewSessionService(cfg.Project, workflow.conn.Load, time.Now); err != nil {
+			abandonStart()
+			return fmt.Errorf("read Envoy's sessions: %w", err)
+		}
 		hold.nameBoot(ctx, workflow.bootRecord)
 		var cancelAfterMint context.CancelFunc
 		boot, cancelAfterMint = bootBudget(ctx)

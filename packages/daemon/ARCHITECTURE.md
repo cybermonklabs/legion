@@ -1066,6 +1066,12 @@ Where the disk lacks entries of that list and the transcript there holds no word
   Only where the daemon's login may not publish to the lane does the message go by the listener's publish route, since then the stream holds nothing of it.
   Any other failure leaves the row queued, because a message that had no answer can be in the stream.
 
+- The daemon reads a session and stops one at Envoy's read service, over its own NATS connection (`notify.SessionService`).
+  It turns to the listener only for a session that the service does not serve: no service answers, the service does not hold the session, or the daemon's login may not ask it.
+  It asks the service first each time, because a service can begin to answer while the daemon runs.
+  A service that is silent or cannot read its store decides nothing, and the daemon never takes that for a session that is gone.
+  A clean stop has `cleanSessionStopBudget` in all, because the daemon's own stop waits for it, and a session that it leaves standing ends by itself once its heartbeats stop.
+
 - An update round opens over an issue pod only while a role waits for a new pod, when the issue's repository was corrected, or when the controller asks with `replace_pod`.
   Any other difference between a pod and what the daemon would make now opens none: a round interrupts running work and can take commits that no role had pushed, and a pod keeps working with what it was made with.
   A role that its pod cannot run has no other way to a new pod, and a pod of the repository that the issue left can never run its next step.

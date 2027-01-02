@@ -244,7 +244,7 @@ func TestALaneRowSentAgainAfterItsFinishWasLostIsStoredOnce(t *testing.T) {
 }
 
 // A login that may not publish to a lane leaves the lane to the listener's route, under the row's key and with one
-// alert. The daemon asks the server again with its next login, and after LaneRefusalLasts where the login stands.
+// alert. The daemon asks the server again with its next login, and after GrantRefusalLasts where the login stands.
 func TestALaneOutsideTheLoginsGrantGoesByTheRouteUntilTheServerTakesIt(t *testing.T) {
 	t.Parallel()
 	r := newLaneRig(t, "notifications.>")
@@ -269,7 +269,7 @@ func TestALaneOutsideTheLoginsGrantGoesByTheRouteUntilTheServerTakesIt(t *testin
 	routed(1)
 	routed(2)
 	asked(1)
-	r.clock = r.clock.Add(notify.LaneRefusalLasts)
+	r.clock = r.clock.Add(notify.GrantRefusalLasts)
 	routed(3)
 	asked(2)
 	if keys, want := r.alertKeys(t), []string{"lane-not-stored/" + testStateLane + "/outside_grant"}; !slices.Equal(keys, want) {
