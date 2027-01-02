@@ -1702,9 +1702,10 @@ describe("dispatch result --project, as a CI job writes it", () => {
         stderr: `${text.stderr}${json.stderr}`,
       };
     };
+    type Shows = "text" | "json" | "excerpted" | "none";
     const places: readonly (readonly [
       place: string,
-      shows: "text" | "json" | "excerpted" | "none",
+      shows: Shows | ((value: string) => Shows),
       run: (value: string) => Promise<{ code: number; stdout: string; stderr: string }>,
     ])[] = [
       [
@@ -1714,7 +1715,7 @@ describe("dispatch result --project, as a CI job writes it", () => {
       ],
       [
         "the check id, in a dry run",
-        "json",
+        (value) => (/\p{Cc}/u.test(value.trimEnd()) ? "text" : "json"),
         (value) => runJob([...withValue("--check", value), "--dry-run"], jobEnvironment()),
       ],
       [
@@ -1846,9 +1847,10 @@ describe("dispatch result --project, as a CI job writes it", () => {
         const unescaped = [...out.matchAll(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu)]
           .map(([character]) => character)
           .filter((character) => character !== "\n");
+        const form = typeof shows === "function" ? shows(value) : shows;
         const shown =
-          shows === "none" ||
-          out.includes({ text, json, excerpted: JSON.stringify(excerpted).slice(1, -1) }[shows]);
+          form === "none" ||
+          out.includes({ text, json, excerpted: JSON.stringify(excerpted).slice(1, -1) }[form]);
         if (commands.length > 0 || unescaped.length > 0 || !shown) {
           const characters = unescaped.map((character) => character.codePointAt(0)?.toString(16));
           failed.push(
