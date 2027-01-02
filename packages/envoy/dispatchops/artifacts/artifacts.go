@@ -1,4 +1,4 @@
-// Package artifacts declares the list of Dispatch's artifacts: the documents, files and images of an
+// Package artifacts declares the operations on Dispatch's artifacts: the documents, files and images of an
 // issue, of a project or of an agent's conversation.
 package artifacts
 

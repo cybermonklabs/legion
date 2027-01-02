@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -89,6 +90,19 @@ func TestPlanDocumentWritesRequireTheCurrentPlanHolder(t *testing.T) {
 	})
 	t.Run("contributor cannot edit the selected source", func(t *testing.T) {
 		edit(t, worker, selected.ID, "A contributor edits the selected source.", http.StatusForbidden)
+	})
+	t.Run("contributor cannot upload over the plan at the one address", func(t *testing.T) {
+		const text = "An upload over the official plan."
+		refused := source.Serve(source.Request(t, *core.NewApiRouteForTest(core.ApiRouteFieldsForTest{RouteRow: core.RouteRowForTest{Method: http.MethodPost, Pattern: "/api/v2/artifacts"}}),
+			testserver.TourRequest{As: worker, Query: url.Values{"issue": {source.Issue.Key}}, Body: map[string]any{
+				"name": "plan.md", "content": text, "precondition": apitest.UploadBase(t, source.Handler, official.ID),
+			}}, ""))
+		if refusal := apitest.GateRefusalOf(refused); refused.Code != http.StatusForbidden || refusal.Code != apicode.RunReportForbidden.Name() {
+			t.Errorf("the contributor's upload answered %d %s, want 403 %s", refused.Code, refused.Body.String(), apicode.RunReportForbidden.Name())
+		}
+		if stored := apitest.StoredDocumentText(t, source.Database, official.ID); strings.Contains(stored, text) {
+			t.Errorf("a refused upload wrote the plan: %q", stored)
+		}
 	})
 	t.Run("unrelated same-issue notes retain their own authority", func(t *testing.T) {
 		edit(t, worker, notes.ID, "A contributor edits separate notes.", http.StatusOK)

@@ -155,6 +155,8 @@ func Alias(r huma.Registry, t, proxy reflect.Type, name string) {
 //   - A type that states its schema in place (JSONSchemaBytes and InlineJSONSchema, which the route
 //     table's emitter reads) has that schema as a field, and as what a field lists or maps to.
 //   - The tag description is a field's text where it has no doc, the one tag that Huma reads.
+//   - An answer requires no member of a struct that it embeds by a pointer, since encoding/json leaves
+//     each of them out where the pointer is nil.
 func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
 	requests := typeSet(sets.Requests)
 	components := r.Map()
@@ -171,6 +173,7 @@ func FinishSchemas(r huma.Registry, version int, sets SchemaSets) {
 		}
 		followFields(schema, built, version)
 		schema.AdditionalProperties = nil
+		schema.Required = withoutNilStructs(schema.Required, built)
 		switch {
 		case requests[of]:
 			schema.Required = taggedRequired(built)
@@ -357,6 +360,22 @@ func listNull(schema *huma.Schema) {
 	if schema.Nullable && len(schema.Enum) > 0 && !slices.Contains(schema.Enum, nil) {
 		schema.Enum = append(slices.Clip(schema.Enum), nil)
 	}
+}
+
+func withoutNilStructs(required []string, t reflect.Type) []string {
+	for _, field := range reflect.VisibleFields(t) {
+		embedded := false
+		for depth := 1; depth < len(field.Index); depth++ {
+			embedded = embedded || t.FieldByIndex(field.Index[:depth]).Type.Kind() == reflect.Pointer
+		}
+		if !embedded {
+			continue
+		}
+		name, _, _ := strings.Cut(field.Tag.Get("json"), ",")
+		name = cmp.Or(name, field.Name)
+		required = slices.DeleteFunc(required, func(member string) bool { return member == name })
+	}
+	return required
 }
 
 func pointsToNumber(t reflect.Type) bool {
