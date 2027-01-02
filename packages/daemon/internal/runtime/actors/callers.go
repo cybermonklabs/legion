@@ -16,7 +16,7 @@ var _ runtime.CallerSource = (*Runtime)(nil)
 func (r *Runtime) Callers(ctx context.Context) ([]runtime.Caller, error) {
 	owners, err := r.owners.List(ctx)
 	if err != nil {
-		return nil, fmt.Errorf("list the actor owner records of project %s: %w", r.project, err)
+		return nil, fmt.Errorf("list the actor owner records of project %d: %w", r.project, err)
 	}
 	callers := make([]runtime.Caller, 0, len(owners))
 	for _, owner := range owners {
