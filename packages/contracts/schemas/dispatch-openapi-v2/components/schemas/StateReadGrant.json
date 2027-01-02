@@ -1,0 +1,17 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "requestId": {
+      "type": "string"
+    },
+    "uploadBy": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "requestId",
+    "uploadBy"
+  ],
+  "type": "object"
+}

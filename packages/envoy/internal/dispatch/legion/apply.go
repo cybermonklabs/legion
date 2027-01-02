@@ -231,8 +231,12 @@ func refusedForGood(err error) *pgconn.PgError {
 // answerRead first records what the rule owes (owe) through db: the batch's transaction
 // (applyBatch), or one of its own (readRefused). The caller sets the message's answer from it after
 // (messageAttempt.answered).
-func (in *Intake) answerRead(ctx context.Context, db Execer, attempt *messageAttempt, current cursor, reason string) (readAnswer, error) {
-	answer := current.readFor(reason, in.clock.Now(), attempt.seq, attempt.readMade, nil)
+func (in *Intake) answerRead(ctx context.Context, db pgx.Tx, attempt *messageAttempt, current cursor, reason string) (readAnswer, error) {
+	now, err := in.readDecisionTime(ctx, db, current, reason)
+	if err != nil {
+		return readAnswer{}, err
+	}
+	answer := current.readFor(reason, now, attempt.seq, attempt.readMade, nil)
 	if answer.read {
 		if reason == ReadReasonStore {
 			answer.store = attempt.message.StateID
@@ -363,7 +367,7 @@ func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outc
 		return outcomeDone, nil, fmt.Errorf("open the transaction of the Legion state events of %s: %w", project, err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	stateURL, current, found, err := lockPosition(ctx, tx, project)
+	stateURL, current, found, err := lockCursor(ctx, tx, project, in.discoveryBus != nil)
 	if err != nil {
 		return outcomeDone, nil, err
 	}
@@ -375,12 +379,20 @@ func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outc
 		result, err := endHold(ctx, tx, project, current, attempt.seq, message.StateID)
 		return result, nil, err
 	}
+	epoch := in.streamEpoch.Load()
+	if current.hasStreamMessage(epoch, attempt.seq) && !current.heldBy(attempt.seq) {
+		return outcomeReplayCovered, nil, nil
+	}
 	held, err := heldParts(ctx, tx, project)
 	if err != nil {
 		return outcomeDone, nil, err
 	}
 	result, reason := judge(current, held, stateURL, message, attempt.readMade, attempt.readGood)
 	attempt.cursor, attempt.reason = current, reason
+	if in.discoveryBus != nil && current.discoveredAt == nil && !attempt.readMade && message.boots() && reason == "" && result == outcomeDone {
+		reason = ReadReasonBoot
+		attempt.reason = reason
+	}
 	if finishes, _ := current.finishesUnapplied(message, stateURL, attempt.seq); finishes {
 		in.callRead(project, current)
 		return result, nil, nil
@@ -445,37 +457,35 @@ func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outc
 		}
 		return finish(outcomeDone)
 	}
-	projects, err := batchProjects(ctx, tx, project, events)
-	if err != nil {
+	if err := recordStateTransaction(ctx, tx, project, message.At, events, int64(bytes)); err != nil {
 		return outcomeDone, nil, err
-	}
-	if _, err := recordEvents(ctx, tx, project, message.At, lastValues(events)); err != nil {
-		return outcomeDone, nil, err
-	}
-	if _, err := tx.Exec(ctx, insertRead, project, message.At, true, nil, bytes, readKindEvents, nil, projects, StateChannel); err != nil {
-		return outcomeDone, nil, fmt.Errorf("store and announce the Legion state events of %s: %w", project, err)
 	}
 	var run *string
 	if message.Run != "" {
 		run = &message.Run
 	}
-	var schemaVersion *int64
-	for _, event := range events {
-		if event.Kind == eventBoot {
-			schemaVersion = &event.SchemaVersion
-		}
-	}
+	schemaVersion := bootSchemaVersion(events)
 	// The cursor keeps its store: judge takes only a message of the cursor's own store, and no
 	// message at all while the cursor holds none. A message cannot give the cursor a store, since
 	// it cannot show it is of the daemon the setting names: after a setting names another daemon,
 	// the one it named before may still publish under the same project, and its stateId would then
 	// pass for the named daemon's store. Only a good whole read of the daemon the setting names
 	// sets the store (cursor.afterRead).
+	position, floor := current.replayPosition, current.replayFloor
+	if epoch > 0 && attempt.seq > 0 {
+		next := current
+		next.lastSeq, next.run = &message.Seq, run
+		position = next.streamPosition(epoch, uint64(attempt.seq))
+		if floor.of(epoch, current) {
+			floor = next.streamPosition(epoch, floor.Sequence)
+		}
+	}
 	if _, err := tx.Exec(ctx, `
 		update legion_event_cursors
-		set last_seq = $2, run = $3, schema_version = coalesce($4, schema_version)
+		set last_seq = $2, run = $3, schema_version = coalesce($4, schema_version),
+			replay_position = $5, replay_floor = $6
 		where project = $1
-	`, project, message.Seq, run, schemaVersion); err != nil {
+	`, project, message.Seq, run, schemaVersion, position, floor); err != nil {
 		return outcomeDone, nil, fmt.Errorf("move where the Legion events of %s stand: %w", project, err)
 	}
 	if len(held) > 0 {
@@ -484,4 +494,27 @@ func (in *Intake) applyBatch(ctx context.Context, attempt *messageAttempt) (outc
 		}
 	}
 	return finish(outcomeDone)
+}
+
+func bootSchemaVersion(events []stateEvent) (version *int64) {
+	for _, event := range events {
+		if event.Kind == eventBoot {
+			version = &event.SchemaVersion
+		}
+	}
+	return version
+}
+
+func recordStateTransaction(ctx context.Context, tx pgx.Tx, project string, at time.Time, events []stateEvent, bytes int64) error {
+	projects, err := batchProjects(ctx, tx, project, events)
+	if err != nil {
+		return err
+	}
+	if _, err := recordEvents(ctx, tx, project, at, lastValues(events)); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(ctx, insertRead, project, at, true, nil, readBytes(bytes), readKindEvents, nil, projects, StateChannel); err != nil {
+		return fmt.Errorf("store and announce the Legion state events of %s: %w", project, err)
+	}
+	return nil
 }

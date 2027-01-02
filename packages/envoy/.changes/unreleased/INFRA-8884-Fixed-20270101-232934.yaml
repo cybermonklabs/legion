@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  Dispatch discovers Legion projects from authenticated daemon check-ins. The project board shows
+  the last accepted check-in, and issue reads use observations from the daemon's uploaded snapshot.
+  Earlier daemons can still use the saved address and its bound read credential.
+time: 2027-01-01T23:29:34Z
+custom:
+  Issue: INFRA-8884

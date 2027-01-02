@@ -1,0 +1,24 @@
+{
+  "properties": {
+    "build": {
+      "type": "string"
+    },
+    "podUid": {
+      "type": "string"
+    },
+    "stateContract": {
+      "type": "integer"
+    },
+    "stateId": {
+      "type": "string"
+    },
+    "stateRun": {
+      "type": "string"
+    },
+    "stateSeq": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "type": "object"
+}

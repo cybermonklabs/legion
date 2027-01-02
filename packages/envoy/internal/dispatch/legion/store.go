@@ -30,9 +30,7 @@ type Settings struct {
 // query that returns a setting selects exactly this.
 const settingsColumns = `project, state_url, created_by, updated_at`
 
-// ErrNoSettings is "this project names no Legion daemon": the intake reads nothing for it and
-// drops its state events, the board has nothing to show, and an issue's own Legion read answers
-// `configured` false rather than refusing (api/core/legion_issue.go).
+// ErrNoSettings reports no typed setting for the settings route or no configured daemon for the board.
 var ErrNoSettings = errors.New("this project has no Legion daemon configured")
 
 // StateChannel is the Postgres notification channel each record of a daemon's state announces
@@ -193,11 +191,28 @@ func ListSettings(ctx context.Context, pool *store.Pool) ([]Settings, error) {
 	return listed, nil
 }
 
+const configuredProjects = `
+	select project from legion_settings
+	union
+	select project from legion_event_cursors where discovered_at is not null
+`
+
+// ProjectConfigured reports whether the project has a discovered daemon or a typed setting.
+// Pass an existing transaction when reading the daemon's state in the same snapshot.
+func ProjectConfigured(ctx context.Context, db store.Queryer, project string) (bool, error) {
+	var configured bool
+	err := db.QueryRow(ctx, `select exists (
+		select 1 from (`+configuredProjects+`) configured where project = $1
+	)`, project).Scan(&configured)
+	return configured, err
+}
+
 // GetSettings is one project's setting, or ErrNoSettings when it has none.
-// A caller reading the setting alongside the intake's state passes its existing transaction
-// so both answers use the same snapshot (api/core/legion_issue.go's ReadLegionIssue).
 func GetSettings(ctx context.Context, db store.Queryer, project string) (Settings, error) {
-	settings, err := scanSettings(db.QueryRow(ctx, `select `+settingsColumns+` from legion_settings where project = $1`, project))
+	settings, err := scanSettings(db.QueryRow(ctx, `select `+settingsColumns+` from legion_settings
+		where project = $1 and not exists (
+			select 1 from legion_event_cursors where project = $1 and discovered_at is not null
+		)`, project))
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return Settings{}, ErrNoSettings
@@ -506,14 +521,14 @@ type AdmissionBlock struct {
 	ObservedAt *time.Time `json:"observed_at"`
 }
 
-// ListAdmissionBlocks reads the same projects as ListSettings and only their admission rows.
+// ListAdmissionBlocks reads each configured project's admission block, in project order.
 func ListAdmissionBlocks(ctx context.Context, db Queryer) ([]AdmissionBlock, error) {
 	rows, err := db.Query(ctx, `
-		select s.project, c.value, c.observed_at
-		from legion_settings s
-		left join legion_current c on c.project = s.project
+		select configured.project, c.value, c.observed_at
+		from (`+configuredProjects+`) configured
+		left join legion_current c on c.project = configured.project
 			and c.issue_key = $1 and c.field = $2 and c.value <> 'null'::jsonb
-		order by s.project
+		order by configured.project
 	`, AdmissionKey, FieldAdmission)
 	if err != nil {
 		return nil, fmt.Errorf("read Legion admission blocks: %w", err)

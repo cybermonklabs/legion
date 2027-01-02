@@ -2755,6 +2755,13 @@ export class DispatchApiClient {
     return this.read("/api/v1/projects/{key}/legion/daemon", { key: project });
   }
 
+  getLegionDaemonLease(project: string, signal: AbortSignal) {
+    return this.read("/api/v2/projects/{key}/legion/daemon-lease", { key: project }, undefined, {
+      cache: "no-store",
+      signal,
+    });
+  }
+
   putLegionDaemon(project: string, stateUrl: string, bounds: WriteBounds) {
     return this.put(
       "/api/v1/projects/{key}/legion/daemon",

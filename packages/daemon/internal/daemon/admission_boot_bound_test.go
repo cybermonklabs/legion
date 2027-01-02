@@ -144,7 +144,7 @@ func TestBootRefusesAProjectTheBrokerPersonCannotRead(t *testing.T) {
 			key := project + "-1"
 			w.Header().Set("Content-Type", "application/json")
 			switch {
-			case r.Method == http.MethodGet && r.URL.Path == "/api/v2/projects/"+project+"/legion/daemon":
+			case r.Method == http.MethodGet && r.URL.Path == "/api/v2/projects/"+project+"/controller":
 				caller, minted := sharedScratchBroker().presented(r)
 				if !minted || caller.Person != scratchBrokerOperator {
 					t.Error("project read did not carry the daemon's broker credential")
@@ -185,33 +185,46 @@ func TestBootRefusesAProjectTheBrokerPersonCannotRead(t *testing.T) {
 
 //nolint:paralleltest // It writes the package variable readinessRetry (fastReadiness).
 func TestBootChecksDispatchProjectResponseBeforeListingIssues(t *testing.T) {
-	fastReadiness(t, bootprobe.Retry{Initial: time.Millisecond, Max: time.Millisecond, Attempts: 3})
+	const attempts = 3
+	fastReadiness(t, bootprobe.Retry{Initial: time.Millisecond, Max: time.Millisecond, Attempts: attempts})
+	const noController = `{"session":null,"status_session":null,"written_at":null,"revision":null}`
 	for _, tc := range []struct {
-		name         string
-		body         string
-		status       int
-		contentType  string
-		matchProject bool
-		unavailable  int64
-		wantError    string
-		omitInError  string
+		name        string
+		body        string
+		status      int
+		contentType string
+		unavailable int64
+		wantError   string
 	}{
 		{name: "HTML", body: "<html>Proxy page</html>", contentType: "text/html", wantError: "decode Dispatch GET"},
-		{name: "another project", body: `{"project":"OTHER"}`, wantError: "setting names", omitInError: "OTHER"},
-		{name: "matching project", matchProject: true},
-		{name: "two outages then no setting", body: "null", unavailable: 2},
+		{name: "unrelated project response", body: `{"project":"OTHER"}`, wantError: "project controller record"},
+		{name: "redirect to a valid record", status: http.StatusFound, wantError: "302"},
+		{name: "no daemon setting or registered controller", body: noController},
+		{name: "two outages then no controller", body: noController, unavailable: 2},
 		{
 			name: "outage then project not found", unavailable: 1, status: http.StatusNotFound,
 			body: `{"code":"PROJECT_NOT_FOUND","error":"project not found"}`, wantError: "BROKER_EXCHANGE_ACCOUNTS",
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var projectReads, issueReads atomic.Int64
+			var projectReads, issueReads, retiredReads, redirectReads atomic.Int64
 			wantReads := tc.unavailable + 1
+			if tc.status == http.StatusFound {
+				wantReads = attempts
+			}
 			cfg := workflowConfigOn(t, workflowNATS(t), func(t *testing.T, project string) string {
 				server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					switch {
 					case r.Method == http.MethodGet && r.URL.Path == "/api/v2/projects/"+project+"/legion/daemon":
+						retiredReads.Add(1)
+						w.Header().Set("Content-Type", "application/json")
+						w.WriteHeader(http.StatusNotFound)
+						_, _ = w.Write([]byte(`{"code":"NO_ROUTE","error":"no route for the retired daemon setting"}`))
+					case r.Method == http.MethodGet && r.URL.Path == "/redirected-controller":
+						redirectReads.Add(1)
+						w.Header().Set("Content-Type", "application/json")
+						_, _ = w.Write([]byte(noController))
+					case r.Method == http.MethodGet && r.URL.Path == "/api/v2/projects/"+project+"/controller":
 						w.Header().Set("Content-Type", "application/json")
 						if projectReads.Add(1) <= tc.unavailable {
 							w.WriteHeader(http.StatusServiceUnavailable)
@@ -221,14 +234,13 @@ func TestBootChecksDispatchProjectResponseBeforeListingIssues(t *testing.T) {
 						if tc.contentType != "" {
 							w.Header().Set("Content-Type", tc.contentType)
 						}
-						body := tc.body
-						if tc.matchProject {
-							body = fmt.Sprintf(`{"project":%q,"state_url":"https://daemon.example.test"}`, project)
+						if tc.status == http.StatusFound {
+							w.Header().Set("Location", "/redirected-controller")
 						}
 						if tc.status != 0 {
 							w.WriteHeader(tc.status)
 						}
-						_, _ = w.Write([]byte(body))
+						_, _ = w.Write([]byte(tc.body))
 					case r.Method == http.MethodGet && r.URL.Path == "/api/v2/issues" && r.URL.Query().Get("project") == project:
 						issueReads.Add(1)
 						if got := projectReads.Load(); got != wantReads {
@@ -250,9 +262,6 @@ func TestBootChecksDispatchProjectResponseBeforeListingIssues(t *testing.T) {
 				if err == nil || !strings.Contains(err.Error(), tc.wantError) {
 					t.Fatalf("boot returned %v, want a project read failure containing %q", err, tc.wantError)
 				}
-				if tc.omitInError != "" && strings.Contains(err.Error(), tc.omitInError) {
-					t.Errorf("boot error contains the returned project key: %v", err)
-				}
 				if tc.status == http.StatusNotFound &&
 					(!strings.Contains(err.Error(), cfg.Project) || !strings.Contains(err.Error(), scratchBrokerOperator)) {
 					t.Fatalf("boot returned %v, want a refusal naming %s and %s", err, cfg.Project, scratchBrokerOperator)
@@ -267,6 +276,12 @@ func TestBootChecksDispatchProjectResponseBeforeListingIssues(t *testing.T) {
 				if issueReads.Load() == 0 {
 					t.Fatal("Dispatch saw no issue listing after a successful project read")
 				}
+			}
+			if got := retiredReads.Load(); got != 0 {
+				t.Errorf("Dispatch saw %d reads of the retired daemon setting, want none", got)
+			}
+			if got := redirectReads.Load(); got != 0 {
+				t.Errorf("Dispatch saw %d reads of the redirect target, want none", got)
 			}
 			if got := projectReads.Load(); got != wantReads {
 				t.Fatalf("Dispatch saw %d reads of the project, want %d", got, wantReads)

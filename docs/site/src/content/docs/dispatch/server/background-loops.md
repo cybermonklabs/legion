@@ -112,11 +112,17 @@ While a process of an earlier release runs, or a rollback to its release can com
 
 ## The Legion state intake
 
-A Legion daemon commits each event before it publishes it, so a whole read holds every event published before the read began, restores of its database aside.
-A message that is still past the next sequence after the good read it called for is therefore no event of that daemon's present history, and the intake drops it.
+A daemon's authenticated HTTPS check-in registers its project and renews a 90-second lease.
+The intake examines live check-ins when it starts and when a check-in wakes it.
+The intake requests a whole read in a check-in response when it needs state for a project.
+The daemon uploads its snapshot over HTTPS after its publisher confirms the corresponding event position.
+The intake replays retained events it can order through that position before installing the snapshot.
+It checks the intake generation and daemon fence when it installs the snapshot.
 
 The daemon that a project's setting names can be redeployed into the store of the daemon that the setting named before, and its messages then carry the old store's id.
 The intake cannot tell them from messages of the old daemon, so a message that it drops for that id can still start a whole read that is owed, due and held by no message.
+Dispatch keeps the saved address for fallback while earlier daemons are supported.
+A granted upload or an unknown grant outcome prevents address fallback for that read.
 
 A message on its project's runner whose changes PostgreSQL refuses with an error of SQLSTATE class 22 or 23 is not retried in place, because the refused data stays the same; the intake owes a project that it follows a whole read instead.
 One past `stateMaxWaiting` that is refused so is retried until its handling ends.
@@ -126,7 +132,8 @@ A daemon of a build from before `view=observed` ignores it and answers its whole
 
 One project keeps at most `stateMaxWaiting` messages on its runner, so that one daemon that does not answer cannot fill the durable's window and stop the messages of every other project.
 A message past that limit can leave a read owed even while a read is in flight, because its events can be newer than the snapshot of that read.
-A message can hold a project's owed read, so that its redelivery makes the read: no recurring timer reads a daemon, and a project that goes quiet would otherwise stay stale.
+A message can hold a project's owed read, so redelivery can make the read.
+An authenticated check-in can also wake discovery when no newer state message arrives.
 The durable sets no `MaxDeliver`, because the server could otherwise drop the message that holds a project's owed read, and the cursor would name a holder that never comes back.
 Keep `stateAckWait` above `ReadRetryAfter`, the longest hand-back delay, so that a hand-back that does not reach the server still brings the message back within one ack wait, and normally not before the delay ends.
 While that message holds the read, the durable's ack floor stays below it, and a take-over that creates the durable again replays every later message.

@@ -1,0 +1,8 @@
+kind: Added
+body: |-
+  The Legion daemon checks in with Dispatch over authenticated HTTPS at startup and about every
+  30 seconds. If Dispatch requests state, the daemon waits for publication of the captured state
+  before it uploads its observations. Dispatch can discover the daemon without saving its address.
+time: 2027-01-01T23:29:34Z
+custom:
+  Issue: INFRA-8884

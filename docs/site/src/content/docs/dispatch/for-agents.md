@@ -177,7 +177,11 @@ A refused read remains in the list as a row with its error.
 
 `dispatch config get <setting> --project <KEY>` reads one project setting.
 `gated-steps` is read-only: the daemon publishes its configured steps at every boot.
-`dispatch config set legion-daemon https://daemon.internal.example --project CORE` sets a daemon address, and `dispatch config unset legion-daemon --project CORE` removes it.
+Dispatch discovers a Legion daemon through its authenticated HTTPS check-in.
+The project board shows its last check-in and marks it offline after 90 seconds without a check-in.
+During rollout, use `dispatch config set legion-daemon https://daemon.internal.example --project CORE` to provide an earlier daemon's address.
+Use `dispatch config unset legion-daemon --project CORE` to remove the saved address.
+The setting reads as `null` after successful discovery, even while Dispatch retains the address for rollback.
 For architecture and spec sources, use `architecture-sources/<owner>/<repo>` or `spec-sources/<owner>/<repo>` as the setting and the branch as the value.
 `dispatch spec-source --action list --project <KEY>` lists the spec sources.
 An architecture source save can keep a completed import when the default branch is still at the imported commit and the CI checks map and dependency types are current.

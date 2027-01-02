@@ -102,7 +102,7 @@ func (state *startupState) startDelivery() {
 			started = append(started, stopStep{name, stop})
 		}
 		if runner.allows(jobLegionIntake) {
-			readers := legion.StateReaders{TokenDir: boot.LegionStateTokenDir, URLs: boot.LegionStateTokenURLs}
+			readers := legion.StateReaders{TokenDir: boot.LegionStateTokenDir, URLs: boot.LegionStateTokenURLs, Discover: true}
 			stop, err := legion.StartIntake(ctx, connectIntake, database.Pool, leases.legionIntake, legionSettingsWake, readers, boot.takeOptions()...)
 			if err != nil {
 				slog.Error("dispatch: connect the Legion state intake to NATS", "error", err)

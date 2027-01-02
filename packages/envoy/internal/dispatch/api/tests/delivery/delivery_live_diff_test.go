@@ -183,7 +183,7 @@ func TestTheLiveFixturesAreWhatTheDiffWrites(t *testing.T) {
 		"heartbeat.json":       core.LiveHeartbeatForTest,
 		"error.json": dispatchwire.LiveError{
 			Type: "error", Sub: "legion-1", Code: "LEGION_NOT_CONFIGURED",
-			Message: core.LegionNotConfigured(core.ApiV2),
+			Message: core.LegionNotConfigured,
 		},
 		"events_start.json": access.LiveEventsStartForTest("events-1", 41, true),
 		"event.json":        event,

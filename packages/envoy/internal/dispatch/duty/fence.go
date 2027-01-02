@@ -63,6 +63,12 @@ func WithFence(ctx context.Context, fence Fence) (context.Context, context.Cance
 	return context.WithValue(ctx, fenceKey{}, heldFence{fence, end}), func() { end(nil) }
 }
 
+// FenceIdentity gives a cross-process operation the lease generation that may finish it.
+func FenceIdentity(ctx context.Context) (name string, generation int64, ok bool) {
+	held, ok := ctx.Value(fenceKey{}).(heldFence)
+	return held.name, held.generation, ok
+}
+
 // Writer is the slice of a connection pool a fenced write needs: *pgxpool.Pool and *store.Pool
 // both satisfy it.
 type Writer interface {

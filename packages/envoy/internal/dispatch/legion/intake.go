@@ -1,13 +1,17 @@
 package legion
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	natsgo "github.com/nats-io/nats.go"
@@ -177,8 +181,11 @@ const (
 const settingsKey = ""
 
 type Intake struct {
-	pool    *store.Pool
-	durable *delivery.HeldDurable
+	pool         *store.Pool
+	durable      *delivery.HeldDurable
+	discoveryBus *bus.Client
+	readSlots    chan struct{}
+	streamEpoch  atomic.Int64
 	// settingsWake is signalled on each write of a Legion setting (SettingsChannel); nil reads the
 	// settings only at each take-over.
 	settingsWake <-chan struct{}
@@ -222,6 +229,8 @@ type Intake struct {
 	waiting waitingCounts
 	// reading is the whole read in flight on each project's runner (readWhole, readInFlight).
 	reading map[string]readInFlight
+
+	discovery *discoverySubscription
 }
 
 // reportKey is one line of reportEvery for one project.
@@ -250,7 +259,8 @@ func NewIntake(natsClient *bus.Client, pool *store.Pool, leases delivery.Durable
 func newIntake(pool *store.Pool, settingsWake <-chan struct{}, readers StateReaders) *Intake {
 	return &Intake{pool: pool, settingsWake: settingsWake, stateReaders: readers, clock: clock.Real(),
 		handBackAfter: delivery.HeldMessage.HandBackAfter, firstRetry: applyFirstRetry, lastRetry: applyLastRetry,
-		reported: map[reportKey]time.Time{}, waiting: newWaitingCounts(), reading: map[string]readInFlight{}}
+		reported: map[reportKey]time.Time{}, waiting: newWaitingCounts(), reading: map[string]readInFlight{},
+		readSlots: make(chan struct{}, 8)}
 }
 
 // timeSource is the part of clock.Clock the intake reads (Intake.clock): Now, and AfterFunc for the
@@ -295,6 +305,9 @@ func StartIntake(ctx context.Context, connect func(name string) (*bus.Client, er
 		return nil, fmt.Errorf("connect the Legion state intake: %w", err)
 	}
 	intake := NewIntake(client, pool, leases, settingsWake, readers, options...)
+	if readers.Discover {
+		intake.discoveryBus = client
+	}
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -320,6 +333,9 @@ func (in *Intake) Run(ctx context.Context) {
 					return
 				case <-in.settingsWake:
 					in.SettingsChanged(ctx)
+					if in.discoveryBus != nil {
+						in.queueCheckedInProjects(ctx)
+					}
 					in.intakeHooks.afterWakeHandled()
 				}
 			}
@@ -361,10 +377,18 @@ func (in *Intake) SettingsChanged(ctx context.Context) {
 // message it delivers before the take-over's callback (takenOver) included. A connection the bus
 // client replaces binds the same subscription again with no new subscribe, so no subscribing runs
 // for it and the counts and calls go on.
-func (in *Intake) subscribing() {
+func (in *Intake) subscribing(stream bus.NotificationStreamState) error {
+	if in.discoveryBus != nil && (!stream.FromLeader || stream.Epoch <= 0) {
+		return errors.New("the leader did not identify the Legion notifications stream before binding")
+	}
 	in.mu.Lock()
 	defer in.mu.Unlock()
 	in.waiting = newWaitingCounts()
+	if in.discoveryBus != nil {
+		in.streamEpoch.Store(stream.Epoch)
+		in.discovery = &discoverySubscription{retries: map[string]*discoveryRetry{}}
+	}
+	return nil
 }
 
 // takenOver is the durable's take-over callback (delivery.NewHeldDurable): once a take-over has
@@ -372,64 +396,100 @@ func (in *Intake) subscribing() {
 // runner. The callback runs on the durable's run loop, which waits for it, so it only queues the
 // settings read and does not make it.
 func (in *Intake) takenOver() {
-	in.intakeHooks.runAfterTakeOver(func() { in.durable.Queue(settingsKey, in.SettingsChanged) })
+	in.intakeHooks.runAfterTakeOver(func() {
+		in.durable.Queue(settingsKey, func(ctx context.Context) {
+			in.SettingsChanged(ctx)
+			if in.discoveryBus != nil {
+				in.queueCheckedInProjects(ctx)
+			}
+		})
+	})
 }
 
 // startingPoint reads project's daemon whole where its observations have no starting point
 // (ReadReasonStart), or where a read is owed and due and no message holds it, for the reasons it
 // is owed for, and reads nothing otherwise (cursor.readFor, called with no message): where a
-// message holds the owed read, the starting read included, the message's redelivery makes it. A
+// message still holds the owed read, the starting read included, the message's redelivery makes it. A
 // settings change and a take-over queue it (SettingsChanged), and so does a message of a store the
 // project's cursor drops (callRead). It runs on the project's runner; a database step that fails is
 // tried again in place until it succeeds or the handling ends.
 //
 // wake is whether a write's wake or a take-over calls it (SettingsChanged). Such a call that finds
-// the starting read not due, since the project's newest whole read began less than ReadRetryAfter
-// ago, and no message holding it, queues the starting point once more for when the minute ends
-// (startLater), so the read is made then and not at the project's next message alone: the read
-// rule answers such a call the time left until the read is due (readAnswer.later). Where a
-// message holds the starting read, it queues nothing: that message's redelivery makes the read
-// once it is due (R3: "its redelivery makes the read"), and a deferred call would only join it. A
-// wake or a take-over makes the starting read only where no message holds it (cursor.readFor). The
-// deferred call and a message's call (callRead) pass false: each wake and each take-over defers
-// one call at the most, and no timer recurs.
+// the starting read due later defers one call on the legacy path. With discovery enabled, an owed
+// startup read without a deliverable holder keeps retrying at the project's read interval.
 func (in *Intake) startingPoint(ctx context.Context, project string, wake bool) {
+	in.readStartingPoint(ctx, project, wake, wake && in.discoveryBus != nil)
+}
+
+func (in *Intake) readStartingPoint(ctx context.Context, project string, wake, retry bool) {
 	var pending *wholeRead
 	in.untilDone(ctx, nil, project, func(ctx context.Context) (outcome, error) {
 		setting, current, found, err := in.position(ctx, project)
-		if err != nil || !found {
+		if err != nil {
 			return outcomeDone, err
 		}
+		if !found {
+			return outcomeDone, nil
+		}
+		if retry && setting.StateURL == "" && current.readOwed() && current.readHolder != nil {
+			released, err := in.releaseSettledDiscoveryHolder(ctx, project, *current.readHolder)
+			if err != nil {
+				return outcomeDone, err
+			}
+			if released {
+				return outcomeAgain, nil
+			}
+			in.startLater(ctx, project, ReadRetryAfter)
+			return outcomeDone, nil
+		}
 		reason := ""
-		if !current.follows(setting.StateURL) {
+		if !current.follows(setting.StateURL) || slices.Contains(current.readReasons, ReadReasonStart) {
 			reason = ReadReasonStart
 		}
-		answer := current.readFor(reason, in.clock.Now(), 0, false, nil)
+		if reason == "" && in.discoveryBus != nil {
+			reason, err = in.checkInReadReason(ctx, project, current)
+			if err != nil {
+				return outcomeDone, err
+			}
+		}
+		now, err := in.readDecisionTime(ctx, in.pool, current, reason)
+		if err != nil {
+			return outcomeDone, err
+		}
+		answer := current.readFor(reason, now, 0, false, nil)
 		if !answer.read {
-			if wake && answer.later > 0 {
-				in.startLater(project, answer.later)
+			if retry && answer.later == 0 && (reason != "" || current.readOwed()) && current.readHolder == nil {
+				answer.later = current.readDueIn(now)
+			}
+			if (wake || retry) && answer.later > 0 {
+				in.startLater(ctx, project, answer.later)
 			}
 			return outcomeDone, nil
 		}
 		recorded, err := in.readWhole(ctx, answer.of(setting), &pending)
+		var early *readNotDue
+		if errors.As(err, &early) {
+			in.startLater(ctx, project, early.after)
+			return outcomeDone, nil
+		}
 		if err != nil {
 			return outcomeDone, err
 		}
 		if recorded == nil {
 			return outcomeAgain, nil
 		}
+		if retry && recorded.failure != nil {
+			in.startLater(ctx, project, dueAfter(recorded.started, in.clock.Now()))
+		}
 		return outcomeDone, nil
 	})
 }
 
-// startLater queues project's starting point on the project's runner once more, d from now on
-// the intake's clock (Intake.clock's AfterFunc): the call of a wake or a take-over that found the
-// starting read not due and held by no message (startingPoint). The deferred call defers no further
-// call, and makes no read where a message holds the starting read by the time it runs
-// (cursor.readFor). A process that no longer delivers from the durable when d ends queues nothing
-// (delivery.HeldDurable.Queue), and the process that took the durable over has queued the starting
-// point of its own take-over.
-func (in *Intake) startLater(project string, d time.Duration) {
+func (in *Intake) startLater(ctx context.Context, project string, d time.Duration) {
+	if in.discoveryBus != nil {
+		in.retryDiscoveryLater(ctx, project, d)
+		return
+	}
 	in.clock.AfterFunc(d, func() {
 		in.durable.Queue(project, func(ctx context.Context) { in.startingPoint(ctx, project, false) })
 	})
@@ -493,6 +553,8 @@ const (
 	// outcomeAgain is an attempt to make again at once: a whole read the project's setting moved
 	// under, or a message whose whole read was just made (applyMessage).
 	outcomeAgain
+	outcomeReplayCovered
+	outcomeUnattributed
 )
 
 // deliver applies one state message on its project's runner and acknowledges it (applyMessage),
@@ -515,24 +577,48 @@ const (
 // (finished).
 func (in *Intake) deliver(m delivery.HeldMessage) {
 	defer in.finished(m.Msg)
-	message, err := decodeStateMessage(m.Envelope, m.Msg.Data)
-	if err != nil {
-		in.logger().Error("legion intake: decode a state message; acknowledging it", "subject", m.Msg.Subject, "error", err)
-		m.Ack()
-		return
-	}
+	message, decodeErr := decodeStateMessage(m.Envelope, m.Msg.Data)
 	ctx := m.Context()
 	seq, delivered := deliveryOf(m.Msg)
 	attempt := messageAttempt{message: message, bytes: len(m.Msg.Data), msg: m.Msg, seq: seq, delivered: delivered}
-	step := func(ctx context.Context) (outcome, error) { return in.applyMessage(ctx, &attempt) }
+	apply := in.applyMessage
 	if strings.HasPrefix(m.Key, crowdedKeyPrefix) {
-		step = func(ctx context.Context) (outcome, error) { return in.judgeCrowded(ctx, &attempt) }
+		apply = in.judgeCrowded
+	}
+	step := func(ctx context.Context) (outcome, error) {
+		if in.discoveryBus != nil {
+			attributed, err := in.ensureStreamEpoch(ctx, m)
+			if err != nil || !attributed {
+				return outcomeUnattributed, err
+			}
+		}
+		if decodeErr != nil {
+			return outcomeDone, nil
+		}
+		result, err := apply(ctx, &attempt)
+		if err != nil || result != outcomeReplayCovered {
+			return result, err
+		}
+		same, err := in.confirmStoredDelivery(ctx, m.Msg)
+		if same {
+			return outcomeDone, ctx.Err()
+		}
+		return outcomeUnattributed, err
 	}
 	result, finished := in.untilDone(ctx, m.Msg, message.Project, step)
 	if !finished {
 		in.logger().Warn("legion intake: the intake stopped before a state message was applied; handing it back",
 			"project", message.Project, "seq", message.Seq)
 		m.HandBack()
+		return
+	}
+	if result == outcomeUnattributed || (in.discoveryBus != nil && ctx.Err() != nil) {
+		m.HandBack()
+		return
+	}
+	if decodeErr != nil {
+		in.logger().Error("legion intake: decode a state message; acknowledging it", "subject", m.Msg.Subject, "error", decodeErr)
+		m.Ack()
 		return
 	}
 	sequences := []any{"run", message.Run, "firstSeq", message.FirstSeq, "seq", message.Seq}
@@ -584,6 +670,26 @@ func (in *Intake) deliver(m delivery.HeldMessage) {
 	case outcomeBeyond:
 		in.reportEvery(beyondLine, message.Project, append(sequences, "stateSeq", logValue(attempt.cursor.lastSeq))...)
 	}
+}
+
+func (in *Intake) confirmStoredDelivery(ctx context.Context, message *natsgo.Msg) (bool, error) {
+	metadata, err := message.Metadata()
+	if err != nil {
+		return false, err
+	}
+	read, cancel := context.WithTimeout(ctx, 5*time.Second)
+	stored, storedErr := in.discoveryBus.StoredMessageAt(read, message.Subject, metadata.Sequence.Stream)
+	cancel()
+	if _, err := in.stateStream(ctx); err != nil {
+		return false, err
+	}
+	if errors.Is(storedErr, natsgo.ErrMsgNotFound) {
+		return false, nil
+	}
+	if storedErr != nil {
+		return false, storedErr
+	}
+	return stored.Subject == message.Subject && stored.Time.Equal(metadata.Timestamp) && bytes.Equal(stored.Data, message.Data), nil
 }
 
 // untilDone runs step until it answers with no error, at once again for outcomeAgain, and after a

@@ -53,7 +53,7 @@ Use a different private directory for each issue; `create` refuses to reuse an e
 
 The capture index lists saved files and errors by name.
 The run's branches and pull requests are discovered whole or not at all: a read that fails leaves the manifest as it was, records the error under `inventory.json`, and writes no `prs.json`, so a judge never takes part of the run's pull requests for the whole.
-`issue.json`, `events.json`, `steps.json`, `role-holders.json`, `issues.json`, `daemon.json`, `results.json`, `results.txt`, `handoffs.json`, and `handoff-bodies/` retain the actual Dispatch responses.
+`issue.json`, `events.json`, `steps.json`, `role-holders.json`, `issues.json`, `results.json`, `results.txt`, `handoffs.json`, and `handoff-bodies/` retain the actual Dispatch responses.
 `events.json`, `handoffs.json`, each `sessions/ID-comments.json`, and the `checks` of `results.json` hold the rows of every page that Dispatch answered, without the page's own fields.
 `issues.json` is the first page, of at most 250, of the project's open issues; its `total` says how many there are.
 `steps.json` keeps each role's actual start and end times; for a child run, pod identity must also come from the staging receipt reader.

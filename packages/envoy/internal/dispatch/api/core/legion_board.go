@@ -40,9 +40,7 @@ var legionBoardColumnLabels = map[string]string{
 	legion.ColumnHeld:             "Held",
 }
 
-func LegionNotConfigured(version ApiVersion) string {
-	return "this project has no Legion daemon; set one through PUT " + VersionPrefix(version) + "/projects/{key}/legion/daemon"
-}
+const LegionNotConfigured = "Dispatch has no Legion state source for this project"
 
 type LegionBoardResponse struct {
 	Project    string                     `json:"project"`
@@ -158,14 +156,14 @@ type legionBoardIssue struct {
 func (s *Server) ReadLegionBoard(ctx context.Context, content *store.Pool, project string, visible []string, now time.Time) (*legionBoardPopulation, error) {
 	pool := s.Deps.Store.Pool
 	started := time.Now()
-	private, err := readLegionBoardSetting(ctx, pool, project)
+	private, err := readLegionBoardVisibility(ctx, pool)
 	if err != nil {
 		return nil, err
 	}
 	population := &legionBoardPopulation{
 		project: project, private: private, issues: map[string]*legionBoardIssue{}, parents: map[string]string{},
 	}
-	setting := time.Since(started)
+	visibility := time.Since(started)
 	acquiring := func() time.Duration {
 		if content == pool {
 			return pool.Stat().AcquireDuration()
@@ -210,7 +208,7 @@ func (s *Server) ReadLegionBoard(ctx context.Context, content *store.Pool, proje
 		return nil, err
 	}
 	population.cards = population.placeCards()
-	population.times.cards = setting + max(recorded, listed) + time.Since(placing)
+	population.times.cards = visibility + max(recorded, listed) + time.Since(placing)
 	population.times.wait = acquiring() - acquired
 	reading := time.Now()
 	population.readTelemetry(ctx, s.Telemetry, visible, now)
@@ -218,15 +216,9 @@ func (s *Server) ReadLegionBoard(ctx context.Context, content *store.Pool, proje
 	return population, nil
 }
 
-func readLegionBoardSetting(ctx context.Context, pool *store.Pool, project string) (private []string, err error) {
-	err = pool.QueryRow(ctx, `
-		select array(select key from projects where visibility = 'private')
-		from legion_settings
-		where project = $1
-	`, project).Scan(&private)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, legion.ErrNoSettings
-	}
+func readLegionBoardVisibility(ctx context.Context, pool *store.Pool) ([]string, error) {
+	var private []string
+	err := pool.QueryRow(ctx, `select array(select key from projects where visibility = 'private')`).Scan(&private)
 	return private, err
 }
 
@@ -315,6 +307,16 @@ func (p *legionBoardPopulation) readRecorded(ctx context.Context, content *store
 	defer tx.Rollback(ctx)
 	if ctx, p.Reader, err = SnapshotViewerOf(ctx, tx); err != nil {
 		return err
+	}
+	if !p.Reader.Reads(p.project) {
+		return ErrProjectNotFound()
+	}
+	configured, err := legion.ProjectConfigured(ctx, tx, p.project)
+	if err != nil {
+		return err
+	}
+	if !configured {
+		return legion.ErrNoSettings
 	}
 	if p.misses, err = MissesProject(ctx, tx, p.Reader); err != nil {
 		return err

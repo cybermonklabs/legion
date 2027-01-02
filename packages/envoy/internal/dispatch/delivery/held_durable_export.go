@@ -9,6 +9,7 @@ import (
 	"github.com/sjawhar/envoy/eventline"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/duty"
 )
 
 type HeldDurable struct {
@@ -16,10 +17,11 @@ type HeldDurable struct {
 }
 
 type HeldMessage struct {
-	Msg      *natsgo.Msg
-	Envelope *contracts.Envelope
-	Key      string
-	delivery *intakeDelivery
+	Msg        *natsgo.Msg
+	Envelope   *contracts.Envelope
+	Key        string
+	ReceivedAt time.Time
+	delivery   *intakeDelivery
 }
 
 // NewHeldDurable makes a durable whose handling is fenced by its hold's generation: each
@@ -28,12 +30,13 @@ type HeldMessage struct {
 // handling makes through duty.BeginFenced commits only while no later take-over of the durable has
 // advanced it.
 func NewHeldDurable(natsClient *bus.Client, leases DurableLeases, config func() natsgo.ConsumerConfig,
-	key func(*natsgo.Msg) (string, *contracts.Envelope, bool), handle func(HeldMessage), subscribing, bound func(),
+	key func(*natsgo.Msg) (string, *contracts.Envelope, bool), handle func(HeldMessage),
+	subscribing func(bus.NotificationStreamState) error, bound func(),
 	options ...IntakeOption,
 ) *HeldDurable {
 	consumer := func(*intakeTuning) natsgo.ConsumerConfig { return config() }
 	held := &HeldDurable{heldDurable: newHeldDurable(tunedBy(options), natsClient, leases, consumer, key, func(delivery *intakeDelivery, message intakeMessage) {
-		handle(HeldMessage{Msg: message.msg, Envelope: message.envelope, Key: message.key, delivery: delivery})
+		handle(HeldMessage{Msg: message.msg, Envelope: message.envelope, Key: message.key, ReceivedAt: message.receivedAt, delivery: delivery})
 	})}
 	held.fencedHold, held.subscribing, held.bound = true, subscribing, bound
 	return held
@@ -56,6 +59,28 @@ func (h *HeldDurable) Queue(key string, work func(context.Context)) bool {
 		return false
 	}
 	return delivery.keys.run(key, intakeMessage{work: work})
+}
+
+// RequestRebind cancels the subscription whose handling fence ctx carries and asks Run to
+// join its handlers and bind again. It returns false when that subscription cannot be stopped.
+func (h *HeldDurable) RequestRebind(ctx context.Context) bool {
+	name, generation, fenced := duty.FenceIdentity(ctx)
+	if !fenced {
+		return false
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delivery := h.delivering
+	if delivery == nil || !delivery.holdCovers() || ctx.Err() != nil {
+		return false
+	}
+	currentName, currentGeneration, _ := duty.FenceIdentity(delivery.handling)
+	if name != currentName || generation != currentGeneration || !delivery.stopping.CompareAndSwap(false, true) {
+		return false
+	}
+	delivery.abandon()
+	close(delivery.rebind)
+	return true
 }
 
 func (m HeldMessage) Context() context.Context {

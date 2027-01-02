@@ -111,11 +111,15 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 	}
 	ctx = withBootTimeout(ctx, o.bootTimeout)
 	runID := uuid.NewString()
+	environ := o.environment()
+	stateReadOrigin, err := dispatchStateReadOrigin(environ)
+	if err != nil {
+		return err
+	}
 	plan, err := prepare(cfg, log, o)
 	if err != nil {
 		return err
 	}
-	environ := o.environment()
 	var quota *gitHubQuotaListener
 	if address, _ := envValue(environ, gitHubQuotaListenAddrVariable); address != "" {
 		if cfg.DispatchURL == "" || o.workflowTokens != nil {
@@ -328,6 +332,10 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger, o overrides) 
 		return err
 	}
 	if workflow != nil {
+		workflow.dispatchCheckIn = dispatchCheckInConfig{
+			origin: stateReadOrigin, epoch: epoch.Epoch,
+			build: cmp.Or(o.release, cfg.Revision, "(devel)"), podUID: dispatchCheckInPodUID(ctx, environ),
+		}
 		planRole = planRole.withRepositoryRoles(cfg.Project, cfg.Deployment(), workflow.repositoryRoleDefinitions())
 		if cfg.RoleService {
 			if plan.roleService, err = notify.NewRoleService(cfg.Project, workflow.conn.Load); err != nil {

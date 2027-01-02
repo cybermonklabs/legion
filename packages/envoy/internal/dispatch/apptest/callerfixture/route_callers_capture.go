@@ -26,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -401,8 +402,7 @@ func (w *CallerWorld) SendForBody(t *testing.T, mount CallerMount, request *http
 	t.Helper()
 	sent, key := request.Method+" "+request.URL.RequestURI(), request.Header.Get(contracts.IdempotencyKeyHeader)
 	if !mount.Socket {
-		response := httptest.NewRecorder()
-		w.Handler.ServeHTTP(response, request)
+		response := testserver.RecordRouteResponse(w.Handler, request)
 		header := response.Result().Header
 		body := WalkedAnswer{Status: response.Code, ContentType: header.Get("Content-Type"), Text: response.Body.String()}
 		return CallerReplyOf(t, sent, response.Code, header, response.Body, key), body

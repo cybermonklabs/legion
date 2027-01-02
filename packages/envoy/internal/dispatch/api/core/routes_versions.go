@@ -74,6 +74,7 @@ type RouteRow struct {
 	DataChecks []routing.DataCheck
 
 	BodyLimit              routing.BodyLimit
+	UnbufferedBody         bool
 	RefusesClosedOwner     bool
 	NoRequestKey           bool
 	SessionOwnsKey         bool

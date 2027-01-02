@@ -14,6 +14,7 @@ func RouteProbePath(pattern string) string {
 		{"/issues/{key}", "/issues/TEST-1"},
 		{"/me/issues/{key}", "/me/issues/TEST-1"},
 		{"{id}", "00000000-0000-0000-0000-000000000001"},
+		{"{request}", "00000000-0000-0000-0000-000000000001"},
 		{"{session_id}", "s1"},
 		{"{block_id}", "b1"},
 		{"{login}", "alice"},

@@ -239,6 +239,7 @@ func (s *Server) gateIssueCloser(route ApiRoute, next http.HandlerFunc) http.Han
 
 func (s *Server) gateProjectDaemon(route ApiRoute, next http.HandlerFunc) http.HandlerFunc {
 	rule, keyPath := route.Caller, CallerKindFactsOf(route.Caller.Kind).Path
+	_, outage := route.Body.Type.(LegionOutageInput)
 	return func(w http.ResponseWriter, r *http.Request) {
 		writer, _, err := s.ResolveRequestWriter(r, nil)
 		if err != nil {
@@ -247,7 +248,7 @@ func (s *Server) gateProjectDaemon(route ApiRoute, next http.HandlerFunc) http.H
 		}
 		key := r.PathValue(keyPath)
 		provenDaemon := writer.ProvesProjectDaemon(key)
-		if s.Deps.IssueCreateScope && !provenDaemon {
+		if outage && s.Deps.IssueCreateScope && !provenDaemon {
 			decoded, ok := DecodedV2(r)
 			if !ok || !decoded.BodyRead {
 				s.WriteHandlerError(w, r, fmt.Errorf("project-daemon caller gate reached without a decoded body"))

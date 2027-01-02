@@ -1695,6 +1695,14 @@ Exposure checks: kept-pod launches' notCarried arms from the launch log; the dat
   the secrets broker before the pane opens, so list the box's machine identity in the broker's
   `BROKER_PANE_REGISTRARS` first: a pane whose registration the broker refuses does not start. A
   Claude Code pane presents the file's bearer.
+
+  The daemon uses its broker credential to check in with Dispatch over HTTPS at boot and about every 30 seconds.
+  When Dispatch requests a whole-state upload in its reply, the daemon sends the snapshot to the same HTTPS origin.
+  If `dispatch_url` uses HTTP for workflow calls, set `LEGION_DISPATCH_STATE_READ_ORIGIN` in the
+  daemon's environment to the HTTPS origin of the same Dispatch service. Use the origin alone,
+  for example `https://dispatch.example`, with no path, query, fragment or credentials. If you
+  omit the variable, discovery uses `dispatch_url` when it uses HTTPS.
+
   Under `runtime: kubernetes` with `runtime.kubernetes.agent_secrets.exchange_audience` set, you
   may leave out `envoy_token_file` the same way: the daemon presents the listener a broker token of
   its own, each role trades its pod's identity for one of its own session, and no launch carries an

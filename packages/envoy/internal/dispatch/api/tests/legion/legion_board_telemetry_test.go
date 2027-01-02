@@ -471,7 +471,7 @@ func newDeafSocketRig(t *testing.T, options testserver.TestServerOptions) (*test
 // and the read that this change owes loses its connection at the statement that reads which projects are
 // private. Dispatch then cannot tell whether it may ask the event store about INFRA, so it sends the store
 // nothing and alice no frame. The hub reads the board again five seconds later, and alice's next frame
-// withholds the numbers. Control: have readLegionBoardSetting drop the error of its read and the store is
+// withholds the numbers. Control: have readLegionBoardVisibility drop the error of its read and the store is
 // asked about INFRA.
 func TestALiveBoardIsNotSentWhereTheVisibilityCannotBeRead(t *testing.T) {
 	t.Parallel()

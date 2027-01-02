@@ -63,9 +63,9 @@ function usesClaimedStart({ claimedAt = [] }: ReadContext): boolean {
   return false;
 }
 
-export function claimAhead(context: ReadContext): Promise<void> | undefined {
+export function claimAhead(context: ReadContext, signal?: AbortSignal): Promise<void> | undefined {
   if (installed === undefined || context.purpose !== "background") return undefined;
-  return Promise.resolve(waitForStart(context)).then(() => {
+  return Promise.resolve(waitForStart(context, signal)).then(() => {
     context.claimedAt = [...(context.claimedAt ?? []), Date.now()];
   });
 }

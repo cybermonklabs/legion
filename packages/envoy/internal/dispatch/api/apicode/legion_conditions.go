@@ -11,6 +11,7 @@ var (
 	NewestLaunchTaken       = Condition{"the session's newest launch was taken from it"}
 	TaskNeedsFleetUnshared  = Condition{"task needs another issue's work before its deployment confirms compatible serving processes"}
 	WorkflowWaitAbsent      = shared("this issue does not hold the wait", WorkflowWaitMissing)
+	StateReadUnavailable    = shared("the Legion state read is expired or the upload slot is unavailable", StateStale)
 	WorkflowWaitCallerWrong = Condition{"caller is not the issue's current proven architect"}
 	WorkflowWaitChanged     = Condition{"request does not match the recorded wait or its answer"}
 	WorkflowWaitNotOnPerson = Condition{"declared ask is not with a person and holds no matching person answer"}
