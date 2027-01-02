@@ -135,8 +135,8 @@ func TestACIFailureRetriesASavedReportedProducer(t *testing.T) {
 
 func TestACIFailureRetriesANativeRoleRefusal(t *testing.T) {
 	for _, tc := range []struct {
-		name                                string
-		successor, fallback, lost, accepted bool
+		name                                        string
+		successor, fallback, lost, accepted, unread bool
 	}{
 		{name: "the same worker reclaims the named role"},
 		{name: "the next worker claims the named role", successor: true},
@@ -144,6 +144,7 @@ func TestACIFailureRetriesANativeRoleRefusal(t *testing.T) {
 		{name: "the same worker reclaims a role vacated before its first send", lost: true},
 		{name: "the worker reclaims the role after an accepted reply was lost", lost: true, accepted: true},
 		{name: "the next worker claims the role after the worker read a send whose accepted reply was lost", successor: true, lost: true, accepted: true},
+		{name: "the next worker claims the role after the worker left unread a send whose accepted reply was lost", successor: true, lost: true, accepted: true, unread: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ctx := t.Context()
@@ -241,8 +242,10 @@ func TestACIFailureRetriesANativeRoleRefusal(t *testing.T) {
 				}
 				return page
 			}
-			// The worker reads the accepted send, and then the next worker takes the role and the task.
-			readByFirst := tc.successor && tc.accepted
+			// The first worker's launch ends after a send whose reply was lost, and the next worker takes
+			// the role and the task. The first worker read that send, or left it unread in the role's mailbox.
+			moved := tc.successor && tc.accepted
+			readByFirst := moved && !tc.unread
 			var firstKey, firstMessage, firstCopy string
 			var firstPayload any
 			first.notices = ciRolePublisher{pub, func(ctx context.Context, topic, message string, payload any, key string) (notify.Published, error) {
@@ -298,7 +301,7 @@ func TestACIFailureRetriesANativeRoleRefusal(t *testing.T) {
 					live.wantStored(t, "after the worker's receipt", summary, 0, 0)
 				}
 				release()
-				if !readByFirst {
+				if !moved {
 					now = now.Add(time.Hour)
 					after := reopen()
 					var replayed bool
@@ -331,7 +334,7 @@ func TestACIFailureRetriesANativeRoleRefusal(t *testing.T) {
 				if err := st.EndUnstartedTaskLaunch(ctx, launch); err != nil {
 					t.Fatal(err)
 				}
-				if readByFirst {
+				if moved {
 					// The worker's process ended, so the notice whose reply was lost leaves its launch.
 					tag, err := st.Pool().Exec(ctx, `update task_agent_launches set execution_ended_at = now() where binding_id = $1::uuid`, launch.BindingID)
 					if err != nil || tag.RowsAffected() != 1 {
@@ -372,14 +375,10 @@ func TestACIFailureRetriesANativeRoleRefusal(t *testing.T) {
 					t.Errorf("the retry must count the refusal, use the key for its session, and reach %s", recipient)
 				}
 			}
-			if readByFirst {
-				// Sent again under the first key, the notice gets the answer the role service recorded
-				// for the first worker, and no copy: the next worker would never hear of it.
-				proof, err := pub.Publish(ctx, notify.RoleTopicPrefix+string(role), firstMessage, firstPayload, firstKey)
-				if err != nil || proof.Holder != session {
-					t.Fatalf("the first key sent again after %s took the role = %+v (%v), want the answer recorded for %s", recipient, proof, err, session)
-				}
-				live.wantStored(t, "after the first key was sent again", summary, 0, 0)
+			if moved {
+				// The notice goes out again under the first key. Where the first worker read it, the role
+				// service stores one new copy for the next worker; where it left it unread, the copy in the
+				// role's mailbox is the next worker's, and the role service stores no other.
 				now = now.Add(time.Hour)
 				after := reopen()
 				var retryKey, holder string
@@ -389,20 +388,21 @@ func TestACIFailureRetriesANativeRoleRefusal(t *testing.T) {
 					return got, err
 				}}
 				row = claimedRow(t, after, id)
-				wantKey := taskCheckFailureSendKey(row, recipient, row.Refusals)
 				answer = after.execute(ctx, row)
 				after.settle(ctx, row, answer)
 				page := readRoleMail(recipient, recipientEpoch)
-				t.Logf("the first key %q reached %s, which read copy %s; after %s took the role, the retry went out as %q: holder=%q, answer=%v, copies for %s=%d",
-					firstKey, session, firstCopy, recipient, retryKey, holder, answer, recipient, len(page.Copies))
+				t.Logf("the first key %q reached %s (read=%t, copy %q); after %s took the role, the retry went out as %q: holder=%q, answer=%v, copies for %s=%d",
+					firstKey, session, readByFirst, firstCopy, recipient, retryKey, holder, answer, recipient, len(page.Copies))
 				if firstKey != taskCheckFailureSendKey(row, session, 0) {
 					t.Errorf("the first key %q is not the key of the session %s", firstKey, session)
 				}
-				if retryKey != wantKey || retryKey == firstKey || holder != recipient {
-					t.Errorf("the retry went out as %q to %q, want the key %q of the session %s", retryKey, holder, wantKey, recipient)
+				if retryKey != firstKey {
+					t.Errorf("the retry went out as %q, want the first key %q", retryKey, firstKey)
 				}
-				if len(page.Copies) != 1 || !strings.Contains(page.Copies[0].Body, summary) || page.Copies[0].Copy == firstCopy {
-					t.Errorf("%s reads %+v, want one new copy of the notice", recipient, page.Copies)
+				if len(page.Copies) != 1 || !strings.Contains(page.Copies[0].Body, summary) {
+					t.Errorf("%s reads %+v, want exactly one copy of the notice", recipient, page.Copies)
+				} else if readByFirst && (page.Copies[0].Copy == firstCopy || holder != recipient) {
+					t.Errorf("%s reads copy %s from the retry to %q, want a new copy for %s: %s read copy %s", recipient, page.Copies[0].Copy, holder, recipient, session, firstCopy)
 				}
 			}
 			if _, pending := outboxRowOf(t, st.Pool(), id); pending {

@@ -287,19 +287,38 @@ func KeepTaskCheckFailureRecipient(ctx context.Context, tx pgx.Tx, row OutboxRow
 	return nil
 }
 
-// ClearFirstTaskNoticePublish lets an unattempted recipient be chosen after a definite refusal, or
-// after the recipient it went to ended. It keeps the cleared send's key as the check's earlier key.
+// ClearFirstTaskNoticePublish lets an unattempted recipient be chosen after a definite refusal.
 func ClearFirstTaskNoticePublish(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
 	tag, err := tx.Exec(ctx, `update outbox set first_publish = null,
-		payload = jsonb_set(payload, '{role}', coalesce(first_publish->'queued_role', payload->'role')),
-		task_check_failure = case when task_check_failure is null or first_publish->>'dedupe_key' is null then task_check_failure
-			else task_check_failure || jsonb_build_object('earlier_key', first_publish->>'dedupe_key') end
+		payload = jsonb_set(payload, '{role}', coalesce(first_publish->'queued_role', payload->'role'))
 		where id = $1 and `+heldUnder("$2"), row.ID, row.LeaseToken)
 	if err != nil {
 		return err
 	}
 	if tag.RowsAffected() != 1 {
 		return fmt.Errorf("clear the first CI notice publish for outbox row %d: %w", row.ID, ErrOutboxLeaseLost)
+	}
+	return nil
+}
+
+// keepEarlierKey is the task_check_failure of a CI notice whose recipient ended after a send that
+// may have reached the role: it names that send's key as the check's earlier key.
+const keepEarlierKey = `task_check_failure = case when task_check_failure is null or first_publish->>'dedupe_key' is null
+	then task_check_failure else task_check_failure || jsonb_build_object('earlier_key', first_publish->>'dedupe_key') end`
+
+// ReleaseFirstTaskNoticePublish lets a recipient be chosen again after the reported producer that the
+// first send went to ended. That send may have reached the role, so its key stays as the check's
+// earlier key, and the next send goes out under it.
+func ReleaseFirstTaskNoticePublish(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
+	tag, err := tx.Exec(ctx, `update outbox set first_publish = null,
+		payload = jsonb_set(payload, '{role}', coalesce(first_publish->'queued_role', payload->'role')),
+		`+keepEarlierKey+`
+		where id = $1 and `+heldUnder("$2"), row.ID, row.LeaseToken)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() != 1 {
+		return fmt.Errorf("release the first CI notice publish for outbox row %d: %w", row.ID, ErrOutboxLeaseLost)
 	}
 	return nil
 }
@@ -377,7 +396,18 @@ func WaitForTaskNoticeBrief(ctx context.Context, tx pgx.Tx, row OutboxRow) error
 }
 
 func ClearTaskNoticeTarget(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
-	tag, err := tx.Exec(ctx, `update outbox set first_publish = first_publish - 'task_notice_target' - 'notice_recorded'
+	return clearTaskNoticeTarget(ctx, tx, row, "")
+}
+
+// ReleaseTaskNoticeTarget clears the recipient of a CI notice whose launch ended. The send to it may
+// have reached the role, so its key stays as the check's earlier key, and the next send goes out
+// under it.
+func ReleaseTaskNoticeTarget(ctx context.Context, tx pgx.Tx, row OutboxRow) error {
+	return clearTaskNoticeTarget(ctx, tx, row, ", "+keepEarlierKey)
+}
+
+func clearTaskNoticeTarget(ctx context.Context, tx pgx.Tx, row OutboxRow, also string) error {
+	tag, err := tx.Exec(ctx, `update outbox set first_publish = first_publish - 'task_notice_target' - 'notice_recorded'`+also+`
 		where id = $1 and `+heldUnder("$2"), row.ID, row.LeaseToken)
 	if err != nil {
 		return err

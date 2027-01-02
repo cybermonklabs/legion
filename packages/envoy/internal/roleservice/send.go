@@ -55,7 +55,7 @@ func (e *Engine) send(ctx context.Context, by rolelease.Caller, ask SendRequest)
 	}
 	defer end()
 	public := e.public(ctx)
-	m, err := newMessage(by, role, public, ask, e.now())
+	m, err := newMessage(by, role, public, ask, e.now(), 0)
 	if err != nil {
 		return SendAnswer{}, err
 	}
@@ -66,78 +66,148 @@ func (e *Engine) send(ctx context.Context, by rolelease.Caller, ask SendRequest)
 			}}, nil
 		}
 	}
-	in := rolelease.SendInput{By: by, Copy: m.record, Mode: ask.Mode, Delivery: m.asks, KnowsStored: ask.KnowsStored, Public: public}
-	if in.Mailbox, err = e.mail.Identity(ctx); err != nil {
+	c := &sendCall{Engine: e, group: group, role: role, first: m, anew: map[uint64]message{}, newCopy: func(after uint64) (message, error) {
+		return newMessage(by, role, public, ask, e.now(), after)
+	}}
+	c.in = rolelease.SendInput{By: by, Mode: ask.Mode, KnowsStored: ask.KnowsStored, Public: public}
+	if c.in.Mailbox, err = e.mail.Identity(ctx); err != nil {
 		return SendAnswer{}, err
 	}
 	for range writeTries {
-		recorded, revision, err := e.outcome(ctx, m.id)
-		if err != nil {
-			return SendAnswer{}, err
+		if answer, done, err := c.try(ctx); err != nil || done {
+			return answer, err
 		}
-		f, err := e.read(ctx, group, role, false)
-		if err != nil {
-			return SendAnswer{}, err
-		}
-		in.Facts, in.Recorded = f.Facts, recorded
-		decision, err := e.store(ctx, &in, role, m)
-		if err != nil {
-			return SendAnswer{}, err
-		}
-		answer := SendAnswer{SendAnswer: decision.Answer}
-		if answer.Result == rolelease.SendDelivered || answer.Result == rolelease.SendStored {
-			answer.EventID = m.eventID
-		}
-		if decision.Record == nil {
-			if ended(recorded, in.Mailbox) && answer.Result != rolelease.SendRefused && answer.Result != rolelease.SendUnavailable {
-				e.finish(ctx, role, m)
-			}
-			return answer, nil
-		}
-		landed, err := e.writeOutcome(ctx, m.id, *decision.Record, revision)
-		if err != nil {
-			return SendAnswer{}, err
-		}
-		if !landed {
-			continue
-		}
-		if answer.EventID != "" {
-			e.tellOf(ctx, group, role, m)
-		}
-		return answer, nil
 	}
 	return SendAnswer{}, errContended
 }
 
-func (e *Engine) store(ctx context.Context, in *rolelease.SendInput, role rolelease.Role, m message) (rolelease.SendDecision, error) {
-	decision, err := e.decide(ctx, in, role, m)
-	if err != nil || !decision.Store {
-		return decision, err
+// sendCall is one call of Send: the input of its decisions, the first copy of its message, and each new copy
+// that it decided for (rolelease.Send). Found and TooLarge of the input speak of the copy named at.
+type sendCall struct {
+	*Engine
+	group   Group
+	role    rolelease.Role
+	in      rolelease.SendInput
+	first   message
+	anew    map[uint64]message
+	newCopy func(after uint64) (message, error)
+	at      string
+}
+
+// try decides the send once and writes what the decision needs. It is not done, and has no error, where a
+// write found that another call wrote first, so the next try reads again.
+//
+// A new copy is named in the outcome of the first copy before it is stored, and its outcome is written
+// after that. A try that stops between the two leaves a new copy that is named and has no outcome, which
+// the next repeat decides as the first copy of a message that has none.
+func (c *sendCall) try(ctx context.Context) (SendAnswer, bool, error) {
+	firstOutcome, firstRevision, err := c.outcome(ctx, c.first.id)
+	if err != nil {
+		return SendAnswer{}, false, err
+	}
+	f, err := c.read(ctx, c.group, c.role, false)
+	if err != nil {
+		return SendAnswer{}, false, err
+	}
+	c.in.Facts = f.Facts
+	m, recorded, revision := c.first, firstOutcome, firstRevision
+	if o := firstOutcome; o != nil && o.Mailbox == c.in.Mailbox && o.Renewed != 0 {
+		if m, recorded, revision, err = c.copyAfter(ctx, o.Renewed); err != nil {
+			return SendAnswer{}, false, err
+		}
+	}
+	decision, err := c.decide(ctx, m, recorded)
+	if err != nil {
+		return SendAnswer{}, false, err
+	}
+	replaced := m
+	if after := decision.Renew; after != 0 {
+		if m, recorded, revision, err = c.copyAfter(ctx, after); err != nil {
+			return SendAnswer{}, false, err
+		}
+		if decision, err = c.decide(ctx, m, recorded); err != nil || decision.Renew != 0 {
+			return SendAnswer{}, false, err
+		}
+		if decision.Record != nil {
+			named := *firstOutcome
+			named.Renewed = after
+			if landed, err := c.writeOutcome(ctx, c.first.id, named, firstRevision); err != nil || !landed {
+				return SendAnswer{}, false, err
+			}
+		}
+	}
+	if decision, err = c.store(ctx, m, decision); err != nil {
+		return SendAnswer{}, false, err
+	}
+	answer := SendAnswer{SendAnswer: decision.Answer}
+	if answer.Result == rolelease.SendDelivered || answer.Result == rolelease.SendStored {
+		answer.EventID = m.eventID
+	}
+	settled := answer.Result != rolelease.SendRefused && answer.Result != rolelease.SendUnavailable
+	if decision.Record == nil {
+		if ended(recorded, c.in.Mailbox) && settled {
+			c.finish(ctx, c.role, m)
+		}
+	} else if landed, err := c.writeOutcome(ctx, m.id, *decision.Record, revision); err != nil || !landed {
+		return SendAnswer{}, false, err
+	}
+	if replaced.id != m.id && settled {
+		c.finish(ctx, c.role, replaced)
+	}
+	if decision.Record != nil && answer.EventID != "" {
+		c.tellOf(ctx, c.group, c.role, m)
+	}
+	return answer, true, nil
+}
+
+// copyAfter is the new copy after the receipt under this epoch, with its outcome.
+func (c *sendCall) copyAfter(ctx context.Context, epoch uint64) (message, *rolelease.Outcome, uint64, error) {
+	m, made := c.anew[epoch]
+	if !made {
+		var err error
+		if m, err = c.newCopy(epoch); err != nil {
+			return message{}, nil, 0, err
+		}
+		c.anew[epoch] = m
+	}
+	recorded, revision, err := c.outcome(ctx, m.id)
+	return m, recorded, revision, err
+}
+
+func (c *sendCall) store(ctx context.Context, m message, decision rolelease.SendDecision) (rolelease.SendDecision, error) {
+	if !decision.Store {
+		return decision, nil
 	}
 	meta, err := copyMeta(m.record)
 	if err != nil {
 		return rolelease.SendDecision{}, err
 	}
-	err = e.mail.Put(ctx, rolemailbox.Name(role.Mailbox()), rolemailbox.ID(m.id), meta, m.body)
+	err = c.mail.Put(ctx, rolemailbox.Name(c.role.Mailbox()), rolemailbox.ID(m.id), meta, m.body)
 	if errors.Is(err, rolemailbox.ErrTooLarge) {
-		in.TooLarge = true
-		return e.decide(ctx, in, role, m)
+		c.in.TooLarge = true
+		return c.decide(ctx, m, c.in.Recorded)
 	}
-	in.Found = err == nil
+	c.in.Found = err == nil
 	return decision, err
 }
 
-func (e *Engine) decide(ctx context.Context, in *rolelease.SendInput, role rolelease.Role, m message) (rolelease.SendDecision, error) {
-	decision := rolelease.Send(*in)
-	if decision.Answer.Result != rolelease.SendRefused || in.Found {
+// decide decides the send for copy m, whose outcome is recorded. Found and TooLarge speak of one copy, so
+// they start again for another one: a second Put of a copy keeps it as it is.
+func (c *sendCall) decide(ctx context.Context, m message, recorded *rolelease.Outcome) (rolelease.SendDecision, error) {
+	if m.id != c.at {
+		c.in.Found, c.in.TooLarge, c.at = false, false, m.id
+	}
+	c.in.Copy, c.in.Delivery, c.in.Recorded, c.in.Renewed = m.record, m.asks, recorded, m.id != c.first.id
+	decision := rolelease.Send(c.in)
+	if decision.Answer.Result != rolelease.SendRefused || c.in.Found {
 		return decision, nil
 	}
-	_, err := e.mail.Find(ctx, rolemailbox.Name(role.Mailbox()), rolemailbox.ID(m.id))
+	_, err := c.mail.Find(ctx, rolemailbox.Name(c.role.Mailbox()), rolemailbox.ID(m.id))
 	if errors.Is(err, rolemailbox.ErrGone) {
 		return decision, nil
 	}
-	in.Found = err == nil
-	return rolelease.Send(*in), err
+	c.in.Found = err == nil
+	return rolelease.Send(c.in), err
 }
 
 func ended(recorded *rolelease.Outcome, mailbox string) bool {

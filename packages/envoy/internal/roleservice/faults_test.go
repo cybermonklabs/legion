@@ -2,6 +2,7 @@ package roleservice_test
 
 import (
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -268,6 +269,36 @@ func (s *scene) goOn(row actRow, want, first any, again bool) {
 		s.copies = waiting[i:]
 		if got := s.receipt(last); got.Result != native.RoleEndResultDone {
 			s.fails("the last holder's receipt = %+v, want done", got)
+		}
+	}
+	// A message whose copy a former holder confirmed is decided anew for the last holder: it gets one new copy.
+	// One whose copy the last holder confirmed hears its first answer.
+	byLast := map[string]bool{}
+	for _, c := range waiting {
+		byLast[eventOf(s.T, c.Body)] = true
+	}
+	renewed := 0
+	for id, m := range maps.Clone(s.sent) {
+		delete(s.sent, id)
+		again := s.send(m.by, id, m.change)
+		anew := again.EventID != "" && again.EventID != m.answer.EventID && !byLast[m.answer.EventID]
+		switch {
+		case reflect.DeepEqual(again, m.answer), again.Result == rolelease.SendEnded, again.Result == rolelease.SendUnavailable:
+			s.sent[id] = m
+		case anew && again.Result == rolelease.SendDelivered && again.Holder != nil && again.Holder.Session == last.Session,
+			anew && again.Result == rolelease.SendStored:
+			renewed++
+		default:
+			s.fails("the sender of %s heard %+v first and then %+v", id, m.answer, again)
+		}
+	}
+	s.read(last)
+	if len(s.copies) != renewed {
+		s.fails("%d copies are given out after their receipt, want the %d new ones: %+v", len(s.copies), renewed, s.copies)
+	}
+	for copies := s.copies; len(s.copies) > 0; s.copies = s.copies[1:] {
+		if got := s.receipt(last); got.Result != native.RoleEndResultDone {
+			s.fails("the last holder's receipt of a new copy = %+v, want done (%d of %d)", got, len(copies)-len(s.copies)+1, len(copies))
 		}
 	}
 	for id, m := range s.sent {

@@ -232,30 +232,19 @@ func (r *outbox) sendAttemptTo(ctx context.Context, row record.OutboxRow, topic,
 }
 
 // sendKeyTo is the key a send of row to target goes out under. A CI notice takes its key at its
-// first send, from the session it goes to. Where the listener serves the role, a notice that moves
-// on to the next session keeps the key it went out under before: the listener hands the unread
-// role messages of a session that ended to the role's next holder under their keys, and it drops a
-// repeat under one key for one holder, so the next session is told once whether or not the copy
-// was handed over. Where the role service serves the role, the notice goes out under a key of the
-// next session: the role service answers a key it took before with what it recorded for it, which
-// would tell nobody new where the earlier session read the notice.
+// first send, from the session it goes to. When that session ends after a send that may have
+// reached the role (its answer was lost, or the reported producer ended), the notice that moves on
+// to the next session keeps that send's key, the check's earlier key: the role's store may hold the
+// copy for the role's next holder, and it answers a repeat under one key by what that holder has,
+// so the next session is told once. After a definite refusal nothing was stored, and the notice
+// goes out under a key of the next session.
 func (r *outbox) sendKeyTo(ctx context.Context, row record.OutboxRow, target record.TaskNoticeTarget) (string, error) {
 	check := row.TaskCheckFailure
 	if check == nil || row.FirstPublish != nil && (row.FirstPublish.TaskNoticeTarget.Session != "" || target.Session == "") {
 		return r.sendKey(ctx, row)
 	}
-	earlier := check.EarlierKey
-	if row.FirstPublish != nil {
-		earlier = row.FirstPublish.DedupeKey
-	}
-	if earlier != "" && target.Role != "" {
-		holder, err := r.notices.RoleHolder(ctx, target.Role)
-		if err != nil {
-			return "", err
-		}
-		if holder.Side != notify.RoleService {
-			return earlier, nil
-		}
+	if check.EarlierKey != "" {
+		return check.EarlierKey, nil
 	}
 	return taskCheckFailureSendKey(row, target.Session, row.Refusals), nil
 }
@@ -3367,7 +3356,7 @@ func (r *outbox) releaseReportedTaskNotice(ctx context.Context, row record.Outbo
 		if err != nil || !ended {
 			return err
 		}
-		if err := record.ClearFirstTaskNoticePublish(ctx, tx, row); err != nil {
+		if err := record.ReleaseFirstTaskNoticePublish(ctx, tx, row); err != nil {
 			return err
 		}
 		released = true
@@ -3463,7 +3452,7 @@ func releaseTaskNoticeTarget(ctx context.Context, tx pgx.Tx, row record.OutboxRo
 	if err != nil || !released {
 		return false, err
 	}
-	return true, record.ClearTaskNoticeTarget(ctx, tx, row)
+	return true, record.ReleaseTaskNoticeTarget(ctx, tx, row)
 }
 
 func (r *outbox) currentTaskCheckFailure(ctx context.Context, row record.OutboxRow, role string, check record.TaskCheckFailure) (dispatch.WorkflowSnapshot, dispatch.WorkflowPull, error) {

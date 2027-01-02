@@ -16,12 +16,21 @@ import (
 // first end written there stands, so a receipt, a refusal and the copy's age never both end one copy. A
 // repeat of a confirmed message hears its first answer, and a repeat of one that ended otherwise hears
 // that it ended.
+//
+// ConfirmedEpoch is the holder epoch of the reader whose receipt confirmed the copy. It is 0 for every other
+// end, and for a receipt that was written before receipts kept it: a repeat of such a message hears its first
+// answer, whoever holds the role. Once the holder that confirmed the copy no longer holds the role, a repeat
+// is decided anew (Send), for a new copy with an outcome of its own under RenewedCopyID. Renewed is set on the
+// outcome of the message's first copy alone. It is the ConfirmedEpoch of the copy that the latest new copy
+// took the place of, and so names that new copy. It is 0 until the first new copy.
 type Outcome struct {
-	Answer   SendAnswer
-	Mailbox  string
-	Ended    string
-	Sequence uint64
-	EndedAt  time.Time
+	Answer         SendAnswer
+	Mailbox        string
+	Ended          string
+	Sequence       uint64
+	EndedAt        time.Time
+	ConfirmedEpoch uint64
+	Renewed        uint64
 }
 
 func (o Outcome) repeat() SendAnswer {
@@ -29,6 +38,15 @@ func (o Outcome) repeat() SendAnswer {
 		return SendAnswer{Result: SendEnded, Reason: o.Ended}
 	}
 	return o.Answer
+}
+
+// renewsAfter is the epoch of the receipt that confirmed the copy, if the holder of that epoch no longer holds
+// the role: nobody holds it, or a holder with another epoch does. It is 0 for every other outcome.
+func (o Outcome) renewsAfter(held Held) uint64 {
+	if o.Ended != EndConfirmed || o.ConfirmedEpoch == 0 || held.Holds != No && held.Epoch == o.ConfirmedEpoch {
+		return 0
+	}
+	return o.ConfirmedEpoch
 }
 
 // EndOutcome is the outcome of a message whose copy with this sequence ended at this time. A copy without
@@ -76,15 +94,20 @@ type outcomeHolderWire struct {
 	Epoch   uint64             `json:"epoch"`
 }
 
+// outcomeWire leaves out confirmed_epoch and renewed_after where they are 0. So an outcome that was written
+// before them reads as it was written, and a release that does not know them cannot read an outcome that has
+// one (ErrUnreadable).
 type outcomeWire struct {
-	V        int                `json:"v"`
-	Result   string             `json:"result"`
-	Reason   *string            `json:"reason"`
-	Holder   *outcomeHolderWire `json:"holder"`
-	Mailbox  string             `json:"mailbox"`
-	Ended    *string            `json:"ended"`
-	Sequence *uint64            `json:"sequence"`
-	EndedAt  *int64             `json:"ended_at"`
+	V              int                `json:"v"`
+	Result         string             `json:"result"`
+	Reason         *string            `json:"reason"`
+	Holder         *outcomeHolderWire `json:"holder"`
+	Mailbox        string             `json:"mailbox"`
+	Ended          *string            `json:"ended"`
+	Sequence       *uint64            `json:"sequence"`
+	EndedAt        *int64             `json:"ended_at"`
+	ConfirmedEpoch uint64             `json:"confirmed_epoch,omitzero"`
+	Renewed        uint64             `json:"renewed_after,omitzero"`
 }
 
 var sendRefusals = []string{
@@ -105,6 +128,8 @@ func (o Outcome) check() error {
 		return fmt.Errorf("a message that was %s ended as %q", a.Result, o.Ended)
 	case (o.Ended == "") != (o.Sequence == 0), (o.Ended == "") != o.EndedAt.IsZero():
 		return fmt.Errorf("an end %q names copy %d at %v: an end names both, and no other outcome names either", o.Ended, o.Sequence, o.EndedAt)
+	case o.ConfirmedEpoch != 0 && o.Ended != EndConfirmed, o.Renewed != 0 && o.ConfirmedEpoch == 0, o.ConfirmedEpoch > maxEpoch, o.Renewed > maxEpoch:
+		return fmt.Errorf("an end %q names a receipt under epoch %d and a new copy after epoch %d", o.Ended, o.ConfirmedEpoch, o.Renewed)
 	}
 	if err := checkTimes(o.EndedAt); err != nil {
 		return err
@@ -123,7 +148,7 @@ func (o Outcome) check() error {
 func EncodeOutcome(o Outcome) ([]byte, error) {
 	wire := outcomeWire{
 		V: recordVersion, Result: o.Answer.Result, Reason: orNull(o.Answer.Reason), Mailbox: o.Mailbox, Ended: orNull(o.Ended),
-		Sequence: orNull(o.Sequence), EndedAt: millis(o.EndedAt),
+		Sequence: orNull(o.Sequence), EndedAt: millis(o.EndedAt), ConfirmedEpoch: o.ConfirmedEpoch, Renewed: o.Renewed,
 	}
 	if h := o.Answer.Holder; h != nil {
 		wire.Holder = new(outcomeHolderWire(*h))
@@ -136,7 +161,7 @@ func DecodeOutcome(raw []byte) (Outcome, error) {
 	return decodeRecord("an outcome", raw, func(wire outcomeWire) Outcome {
 		o := Outcome{
 			Answer: SendAnswer{Result: wire.Result, Reason: orZero(wire.Reason)}, Mailbox: wire.Mailbox, Ended: orZero(wire.Ended),
-			Sequence: orZero(wire.Sequence), EndedAt: instant(wire.EndedAt),
+			Sequence: orZero(wire.Sequence), EndedAt: instant(wire.EndedAt), ConfirmedEpoch: wire.ConfirmedEpoch, Renewed: wire.Renewed,
 		}
 		if wire.Holder != nil {
 			o.Answer.Holder = new(AnswerHolder(*wire.Holder))

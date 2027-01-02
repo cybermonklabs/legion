@@ -21,9 +21,16 @@ type ender struct {
 	*Engine
 	role     rolelease.Role
 	identity string
+	reader   uint64
 }
 
 func (e *Engine) ender(role rolelease.Role) rolemailbox.Ender { return &ender{Engine: e, role: role} }
+
+// confirmer is the ender of a receipt under this holder epoch, which MayAct checked against the lease. Decide
+// writes the epoch into the outcome of the copy that the receipt confirms.
+func (e *Engine) confirmer(role rolelease.Role, epoch uint64) rolemailbox.Ender {
+	return &ender{Engine: e, role: role, reader: epoch}
+}
 
 func (e *ender) mailbox(ctx context.Context) (string, error) {
 	if e.identity == "" {
@@ -40,7 +47,7 @@ func (e *ender) mailbox(ctx context.Context) (string, error) {
 // returns the end that stands. The outcome is written under the revision that was read, and only while the
 // copy is stored at its sequence. So of a receipt, a refusal and the pass that end one copy at once, the first
 // write decides and the others finish its end, and a call that holds a copy that is gone decides nothing
-// for the message that is stored under its id now.
+// for the message that is stored under its id now. A receipt's end names the epoch of its reader.
 func (e *ender) Decide(ctx context.Context, c rolemailbox.Copy, how rolemailbox.End) (rolemailbox.End, error) {
 	if _, err := copyRecord(c); err != nil {
 		return rolemailbox.End{}, err
@@ -68,7 +75,11 @@ func (e *ender) Decide(ctx context.Context, c rolemailbox.Copy, how rolemailbox.
 			return rolemailbox.End{}, fmt.Errorf("%w: copy %s at %d is stored again at %d", rolemailbox.ErrGone, c.ID, c.Sequence, stored.Sequence)
 		}
 		how.Sequence, how.At = c.Sequence, time.UnixMilli(e.now().UnixMilli()).UTC()
-		landed, err := e.writeOutcome(ctx, string(c.ID), rolelease.EndOutcome(before, identity, reasonOf(how), how.Sequence, how.At), revision)
+		ends := rolelease.EndOutcome(before, identity, reasonOf(how), how.Sequence, how.At)
+		if how.Confirmed {
+			ends.ConfirmedEpoch = e.reader
+		}
+		landed, err := e.writeOutcome(ctx, string(c.ID), ends, revision)
 		if err != nil {
 			return rolemailbox.End{}, err
 		}

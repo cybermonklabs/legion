@@ -1276,16 +1276,24 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		claim := keptCopyClaimOf(reader.claimed, stored.Sequence)
 		var unread, ledgerErr error
 		var ledgered dedupe.Attempt
+		var original keptOriginal
 		judged := judgeKeptRoleCopy(cfg, role, holder, entry, stored, claim, now, func(key bus.MsgKey, recipient string) bool {
 			ledgered, ledgerErr = cfg.ledger.Attempt(key.String(), recipient, keptIntent(stored, role, recipient)...)
-			if ledgerErr != nil || ledgered.Verdict != dedupe.Delivered {
+			if ledgerErr != nil || ledgered.Verdict == dedupe.InFlight || ledgered.Verdict == dedupe.Deferred {
 				return false
 			}
 			var took bool
-			took, unread = holderTook(ctx, cfg, role, recipient, stored, ledgered.Forwards)
+			if ledgered.Verdict == dedupe.Delivered {
+				if took, unread = holderTook(ctx, cfg, role, recipient, stored, ledgered.Forwards); took || unread != nil {
+					return took
+				}
+			}
+			took, unread = original.took(ctx, cfg, role, recipient, stored)
 			return took
 		})
 		if unread != nil {
+			clearLedgerAttempt(cfg, judged.item, ledgered)
+			original.clear(cfg)
 			result.end = roleKeepDrainFailed
 			return result, fmt.Errorf("read whether %s took role %s's kept message at %d: %w", holder, role, stored.Sequence, unread)
 		}
@@ -1293,6 +1301,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			withheld, err := keptRoleWithheld(ctx, cfg, role, holder)
 			if err != nil {
 				clearLedgerAttempt(cfg, judged.item, ledgered)
+				original.clear(cfg)
 				result.end = roleKeepDrainFailed
 				return result, fmt.Errorf("read the projects of role %s's holder %s before its kept message at %d: %w", role, holder, stored.Sequence, err)
 			}
@@ -1311,10 +1320,12 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		switch judged.step {
 		case keptCopyWait:
 			clearLedgerAttempt(cfg, judged.item, ledgered)
+			original.clear(cfg)
 			result.end, result.waiting, result.cursor = roleKeepCopyWaits, stored.Sequence, lane.cursor
 			return result, nil
 		case keptCopyEnd, keptCopyDeadLetter, keptCopyExpiryNotice:
 			clearLedgerAttempt(cfg, judged.item, ledgered)
+			original.clear(cfg)
 			if err := endCopy(stored, judged); err != nil {
 				result.end, err = roleKeepWriteFailed(err)
 				return result, err
@@ -1324,11 +1335,16 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		item := judged.item
 		if err := lane.write(ctx, bus.KeptRoleCursor{Kept: kept, Claiming: stored.Sequence}); err != nil {
 			clearLedgerAttempt(cfg, item, ledgered)
+			original.clear(cfg)
 			result.end, err = roleKeepWriteFailed(err)
 			return result, err
 		}
 		attempt, inFlight := keptRoleForwardAttempt(cfg, role, holder, item, ledgered, ledgerErr)
-		if inFlight {
+		if inFlight || original.busy {
+			// Another lane is forwarding this copy, or the message under its first key, to the holder now: this drain
+			// forwards nothing until that forward settles, and gives up any attempt it took.
+			clearLedgerAttempt(cfg, item, attempt)
+			original.clear(cfg)
 			var unconfirmed uint64
 			if claim.forwardUnconfirmed() {
 				unconfirmed = stored.Sequence
@@ -1337,6 +1353,8 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			result.end = roleKeepLaneBusy
 			if attempt.Verdict == dedupe.Deferred {
 				result.deferredFor = attempt.RetryIn
+			} else if original.attempt.Verdict == dedupe.Deferred {
+				result.deferredFor = original.attempt.RetryIn
 			}
 			return result, nil
 		}
@@ -1348,6 +1366,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		held, sequence, duplicate, forwarded := forwardKeptCopy(ctx, cfg, role, stored, handed, forward)
 		if errors.Is(forwarded, errLateFrameKeyConflict) || errors.Is(forwarded, errKeptKeyConflict) {
 			clearLedgerAttempt(cfg, item, attempt)
+			original.clear(cfg)
 			if err := endCopy(stored, keptKeyConflictVerdict(&cfg, role, stored, item, judged.at, claim.forwardUnconfirmed())); err != nil {
 				result.end, err = roleKeepWriteFailed(err)
 				return result, err
@@ -1356,6 +1375,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		}
 		if copyTooLarge(forwarded) {
 			clearLedgerAttempt(cfg, item, attempt)
+			original.clear(cfg)
 			var metadata *bus.KeptMetadataTooLargeError
 			if err := endCopy(stored, keptTooLargeVerdict(&cfg, role, stored, item, judged.at, duplicate || claim.forwardUnconfirmed(), errors.As(forwarded, &metadata), slog.String("error", forwarded.Error()))); err != nil {
 				result.end, err = roleKeepWriteFailed(err)
@@ -1365,6 +1385,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 		}
 		if forwarded != nil {
 			clearLedgerAttempt(cfg, item, attempt)
+			original.clear(cfg)
 			known := duplicate || claim.forwardUnconfirmed()
 			var unconfirmed uint64
 			if known || forwardUnsettled(forwarded) {
@@ -1383,6 +1404,7 @@ func walkKeptRole(ctx context.Context, cfg listenerDeliveryHandlerConfig, keptLa
 			slog.String("source_session", item.SourceSession),
 			slog.String("dedupe_key", held.DedupeKey),
 			slog.Int64("kept_at", keptAt))
+		original.record(cfg, holder, held, sequence)
 		landed, err := lane.confirm(ctx, bus.KeptRoleCursor{Kept: stored.Sequence})
 		if !landed {
 			result.unconfirmed = true

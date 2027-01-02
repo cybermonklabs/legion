@@ -1,0 +1,4 @@
+kind: Fixed
+body: |-
+  A repeat of a message to a role whose copy a holder confirmed, while that holder no longer holds the role, is decided again for the role as it is now. The current holder gets one new copy. A daemon's repeat while nobody holds the role, or while the holder is away, is refused with no record, so a later repeat stores the copy. Before, such a repeat heard its first answer and stored nothing, and the next holder never got the message. A repeat whose copy is still unread, or whose copy the current holder confirmed, hears its first answer as before. The outcome of a receipt keeps the epoch of its reader (`confirmed_epoch`), and the outcome of a message's first copy names its latest new copy (`renewed_after`). A release before this one cannot read such an outcome, and answers a repeat of that message as unavailable.
+time: 2027-01-02T09:24:33Z
