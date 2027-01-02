@@ -1,0 +1,9 @@
+H="packages/claude-envoy/src/claude-mail-harness.ts"; R="packages/claude-envoy/src/claude-host-records.ts"; D="packages/claude-envoy/src/claude-record-delivery.ts"; T="packages/claude-envoy/tests/claude-native-mail.test.ts"
+def ed(f,a,b):
+    s=open(f).read(); assert s.count(a)==1,(f,s.count(a),a); open(f,"w").write(s.replace(a,b))
+ed(H,"    const isHeld = held !== undefined\n","    const isHeld = held !== undefined\n    console.error(\"DBG held\", identity.eventId, isHeld)\n")
+ed(H,"      const end = endOf(await write())\n","      const end = endOf(await write())\n      console.error(\"DBG written\", identity.eventId, end === undefined ? \"no end\" : \"end\")\n")
+ed(H,"        if (word === \"withdrawn\") return undefined\n","        console.error(\"DBG word\", identity.eventId, word)\n        if (word === \"withdrawn\") return undefined\n")
+ed(H,"    await bound(note.effect, signal).catch((error: unknown) => {\n","    await bound(note.effect, signal).then(() => console.error(\"DBG note ended\")).catch((error: unknown) => {\n")
+ed(D,"        if (effect !== undefined) return effect\n        if (isHeld","        console.error(\"DBG row\", identity.eventId, isHeld, effect !== undefined)\n        if (effect !== undefined) return effect\n        if (isHeld")
+ed(T,"  expect(await word).toBe(\"handled\")\n  expect(await envoy.library.give(\"m-1\", raw, { mail })).toBe(\"handled-before\")\n  expect(await lines(note))","  await new Promise((resolve) => setTimeout(resolve, 3000))\n  console.error(\"DBG transcript\", (await readFile(machine.transcript(SESSION), \"utf8\")).split(\"\\n\").map((l) => l.slice(0, 900)).join(\"\\nDBG L \"))\n  expect(await word).toBe(\"handled\")\n  expect(await envoy.library.give(\"m-1\", raw, { mail })).toBe(\"handled-before\")\n  expect(await lines(note))")
