@@ -581,10 +581,10 @@ runs='paused tool-call no-daemon'
 
 # shellcheck disable=SC2016
 resumed='
-  def resumed:
+  def resumed: any((.calls // [])[]; .broken) as $shown |
     (.prompts | join("\n") | if . == "" then "no new turn of the agent began, so it stays idle"
       elif contains("A turn of yours was interrupted") | not then "the first request to the model does not say that a turn was interrupted"
-      elif contains("agent-restart-call") | not then "the first request to the model does not name the command that had no result" else empty end),
+      elif $shown or contains("agent-restart-call") | not then "the first request to the model does not name the command that had no result" else empty end),
     (if .goes_on then empty else "the agent did nothing after the end of its pod" end);'
 
 # shellcheck disable=SC2016
@@ -827,6 +827,8 @@ talk='
   def broken: .name as $name | .text // "" | cut_off or startswith("[cancelled]") or
     ({bash: "[Command cancelled]", eval: "KeyboardInterrupt: Execution interrupted"}[$name // ""] as $mark | $mark != null and startswith($mark));
   def said: .kind == "message" and (.name // "") == "" and (.text | cut_off | not);
+  # The texts of these messages. A message with several parts is one: Claude Code gives each part the ID of its message.
+  def texts: reduce .[] as $part ([]; if $part.id != null and .[-1].id == $part.id then .[-1].text += "\n\n" + $part.text else . + [$part] end) | map(.text);
   def commands: [.[] | select(.kind == "call" and (.name | IN("Bash", "bash")) and (.text | contains("agent-restart-call")))];
   def acts: .kind == "call" or .kind == "answer" and (.text // "" | test("^(No response requested[.]$|API Error)") | not);
   def cancels: said and (.text | contains("was cancelled, because one call in it did not end"));
@@ -889,7 +891,7 @@ hung_reading() {
       call: $call, down: $down, up: $up, met: $met, before: $before[0],
       goes_on: ($cancel != null and any($talk[0][$cancel + 1:][]; acts)),
       after: {task: task($work[0]; $role; $issue), conversation: agent($agents[0]; $role).conversation},
-      prompts: [$talk[0][($at // 0) + 1:][] | select(said) | .text],
+      prompts: ([$talk[0][($at // 0) + 1:][] | select(said)] | texts),
       architect: [$told[] | select(.to == "architect") | .text],
       others: [$told[] | select(.to | IN("architect", "implementer") | not) | "\(.to): \(.text)"]}'
 }
@@ -913,7 +915,7 @@ restart_reading() {
         {began: .at, ended: $result.at, broken: ($result // {} | broken),
           ticks: [$result.text // "" | split("\n")[] | select(test("^[0-9]+$")) | tonumber]}],
       goes_on: ($next != null),
-      prompts: [$talk[:$next // ($talk | length)][] | select(.at > $from and said) | .text]}'
+      prompts: ([$talk[:$next // ($talk | length)][] | select(.at > $from and said)] | texts)}'
 }
 
 frozen_reading() {
@@ -1017,7 +1019,10 @@ self_test_pod_restart() {
     says("so it stays idle"; "pod-ends"; .prompts = [] | .goes_on = false),
     says("the agent did nothing"; "pod-ends"; .goes_on = false),
     says("does not say that a turn was interrupted"; "pod-ends"; .prompts = ["Go on with your work: agent-restart-call"]),
-    says("does not name the command"; "pod-ends"; .prompts = ["A turn of yours was interrupted"])'
+    says("does not name the command"; "pod-ends"; .prompts = ["A turn of yours was interrupted"]),
+    says("does not name the command"; "pod-ends"; .prompts = ["A turn of yours was interrupted"] | .calls[0].ended = 1151),
+    says("does not say that a turn was interrupted"; "pod-ends"; .prompts = ["Go on"] | .calls[0] += {ended: 1151, broken: true}),
+    says(""; "pod-ends"; .prompts = ["A turn of yours was interrupted"] | .calls[0] += {ended: 1151, broken: true})'
 }
 
 # The conversation of a cancelled tool call, of a call of the model that took long, and of an agent whose pod ended.
@@ -1043,6 +1048,11 @@ self_test_readings() {
     {at: 1124, kind: "message", text: "[Request interrupted by user for tool use]"}, {at: 1125, kind: "message", text: $new}, {at: 1130, kind: "answer", text: "ok"}]' >"$work/conversation.json"
   hung_reading daemon-down implementer X-1 "$work" >"$work/run.json" && judge_hung daemon-down "$work/run.json"
   cp "$work/conversation.json" "$work/whole.json"
+  jq -c '.[:-1] + [{at: 1125, id: "n", kind: "message", text: "Run it again."}, .[-1]] | .[-3].id = "n"' "$work/whole.json" >"$work/conversation.json"
+  hung_reading daemon-down implementer X-1 "$work" >"$work/run.json" && judge_hung daemon-down "$work/run.json"
+  jq -c '.[-2].id = "o"' "$work/conversation.json" >"$work/two.json" && mv "$work/two.json" "$work/conversation.json"
+  hung_reading daemon-down implementer X-1 "$work" >"$work/run.json"
+  says "2 new turns began after the call, want one" "$(judge_hung daemon-down "$work/run.json")"
   jq -c '.[:-1] + [{at: 1130, kind: "answer", text: "No response requested."}]' "$work/whole.json" >"$work/conversation.json"
   hung_reading daemon-down implementer X-1 "$work" >"$work/run.json"
   says "the agent did nothing after the cancel" "$(judge_hung daemon-down "$work/run.json")"
@@ -1183,6 +1193,15 @@ self_test_readings() {
   jq -cn '[{at: 1000, kind: "call", id: "1", name: "Bash", text: ": agent-restart-call; for"},
     {at: 1310, kind: "result", id: "1", name: "Bash", text: "[Command cancelled]\nis what the command printed"}]' >"$work/conversation.json"
   hung_reading own-deadline implementer X-1 "$work" >"$work/run.json" && judge_hung own-deadline "$work/run.json"
+  printf '{"task":"T","conversation":"C","pod":"P"}' >"$work/before.json"
+  printf '{"uid":"Q"}' >"$work/pod.json"
+  jq -cn '[{at: 1000, kind: "call", id: "1", name: "bash", text: ": agent-restart-call; for"}, {at: 1021, kind: "result", id: "1", name: "bash", text: "[cancelled]\n1001"},
+    {at: 1030, kind: "message", name: "", text: "A turn of yours was interrupted"}, {at: 1031, kind: "call", id: "2", name: "bash", text: "for"}]' >"$work/conversation.json"
+  up_at=''
+  restart_reading "$work" >"$work/run.json" && judge_pod_restart pod-ends "$work/run.json"
+  jq -c '.[1].text = "1001"' "$work/conversation.json" >"$work/cut.json" && mv "$work/cut.json" "$work/conversation.json"
+  restart_reading "$work" >"$work/run.json"
+  says "does not name the command" "$(judge_pod_restart pod-ends "$work/run.json")"
 }
 
 self_test() {
@@ -1423,7 +1442,7 @@ hung() {
     "$talk"' {task: task($work[0]; $role; $issue), conversation: agent($agents[0]; $role).conversation}' >"$dir/before.json"
   if [ "$what" = daemon-down ]; then
     order_daemon stop
-    down_at=$(date +%s)
+    down_at=$(date +%s.%N)
   fi
   talks 720 'any(.[]; cancels) or call($run).answered != null' || true
   if [ -n "$faulty" ]; then
@@ -1431,7 +1450,7 @@ hung() {
     fault_off
   fi
   if [ "$what" = daemon-down ]; then
-    up_at=$(date +%s)
+    up_at=$(date +%s.%N)
     order_daemon start
   fi
   sleep 180
