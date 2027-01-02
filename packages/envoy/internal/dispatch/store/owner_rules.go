@@ -179,6 +179,18 @@ func requestRoleOf(tx pgx.Tx) *txRole {
 // transaction.
 func RunsAsRequest(tx pgx.Tx) bool { return requestRoleOf(tx) != nil }
 
+// SendsAsRequest is RunsAsRequest for a pool too: whether q sends a request's statements in a database role of requests. Such a pool sends
+// the server's own work as the tables' owner, which this does not tell apart.
+func SendsAsRequest(q Queryer) bool {
+	switch q := q.(type) {
+	case pgx.Tx:
+		return RunsAsRequest(q)
+	case *Pool:
+		return q.request != nil && q.request.form == asRequestRole
+	}
+	return false
+}
+
 // OwnerReadProvider preserves a Queryer decorator's accounting and bounds during an owner-authorized read.
 type OwnerReadProvider interface {
 	WithOwnerReads(context.Context, ownerrule.Rule, func(Queryer) error) error

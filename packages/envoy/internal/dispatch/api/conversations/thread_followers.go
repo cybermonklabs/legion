@@ -18,6 +18,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/recipients"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
 func ThreadRootless(commentID string) error {
@@ -145,6 +146,9 @@ var (
 	threadRecipientsQuery = recipients.Recipients("$1::uuid[]")
 	threadLeavesQuery     = recipients.Leaves("$1::uuid[]")
 	specCreditsQuery      = recipients.PrimaryDocumentAuthors("$1::text[]")
+
+	threadRecipientsQueryUnderPolicies = recipients.UnderPolicies(threadRecipientsQuery)
+	specCreditsQueryUnderPolicies      = recipients.UnderPolicies(specCreditsQuery)
 )
 
 func (s *Server) ReadCommentThreadFollowers(ctx context.Context, q core.Queryer, root string) ([]CommentThreadFollower, error) {
@@ -153,8 +157,12 @@ func (s *Server) ReadCommentThreadFollowers(ctx context.Context, q core.Queryer,
 	var issueKey, claimant string
 	var route *string
 	thread := []string{root}
+	recipientsQuery := threadRecipientsQuery
+	if store.SendsAsRequest(q) {
+		recipientsQuery = threadRecipientsQueryUnderPolicies
+	}
 	batch := &pgx.Batch{}
-	batch.Queue(threadRecipientsQuery, thread).Query(func(rows pgx.Rows) error {
+	batch.Queue(recipientsQuery, thread).Query(func(rows pgx.Rows) error {
 		var follower CommentThreadFollower
 		_, err := pgx.ForEachRow(rows, []any{nil, &follower.SessionID, &follower.How}, func() error {
 			followers = append(followers, follower)
@@ -201,7 +209,11 @@ func specCredits(ctx context.Context, q core.Queryer, issueKey string, followers
 	for _, follower := range followers {
 		listed[follower.SessionID] = true
 	}
-	rows, err := q.Query(ctx, specCreditsQuery, []string{issueKey})
+	creditsQuery := specCreditsQuery
+	if store.SendsAsRequest(q) {
+		creditsQuery = specCreditsQueryUnderPolicies
+	}
+	rows, err := q.Query(ctx, creditsQuery, []string{issueKey})
 	if err != nil {
 		return nil, fmt.Errorf("read the sessions the spec of %s credits: %w", issueKey, err)
 	}

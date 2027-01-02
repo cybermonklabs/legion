@@ -1,0 +1,10 @@
+kind: Changed
+body: |-
+  The list of the sessions that a comment's thread reaches keeps its indexes when Dispatch's server
+  reads with the caller's database role. There it read the authors of every version of every
+  document, because the row policies hide the versions' authors from the index that lists them. With
+  the caller's role it now looks up the versions of the thread's own documents alone. The list is
+  the same.
+time: 2027-01-02T13:45:00Z
+custom:
+    Issue: INFRA-7181
