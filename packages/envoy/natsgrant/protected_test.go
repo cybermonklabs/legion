@@ -39,6 +39,7 @@ func protectedTestNames() []protectedTestName {
 	names = append(names,
 		protectedTestName{name: "dispatch-ci", family: "dispatch-ci"},
 		protectedTestName{name: "dispatch-ci-notifications", family: "dispatch-reader"},
+		protectedTestName{name: "dispatch-kept-expired", family: "dispatch-reader"},
 		protectedTestName{name: "dispatch-ci", family: "provisioned", stream: "ENVOY_CI_COPIES"},
 		protectedTestName{name: "dispatch-ci-receipts", family: "provisioned", stream: "ENVOY_CI_RECEIPTS"},
 		protectedTestName{name: "merge-bot-runner-events", family: "dispatch-reader"},
