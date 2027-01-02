@@ -2179,6 +2179,12 @@ func (q *taskIssueQueue) recoverMissedTaskStop(ctx context.Context, snapshot dis
 		case taskLifecycleStops(missedEventSnapshot(snapshot, life.Issue), life.Change):
 			q.work.log.Info("issue worker: a stop the worker missed is taken at its own event", "issue", snapshot.Issue,
 				"event_id", intake.DispatchEventID(life.Hint.Event), "seq", life.Hint.Revision, "recorded", local.LastDispatchSeq, "shown", snapshot.Revision)
+			var agents []claim.Token
+			for _, machine := range q.work.outbox.claimsOfIssue(snapshot.Issue) {
+				agents = append(agents, machine.View().Claim.Token)
+			}
+			q.work.readTotals(ctx, agents, factTotalsObserver{issue: snapshot.Issue, started: func(record.LaunchKey) {},
+				observe: func(record.LaunchKey, *record.LaunchRead) func() { return func() {} }})
 			if _, err := q.applyLifecycleEventShown(ctx, missedEventSnapshot(snapshot, life.Issue), snapshot, life.Hint, life.Change, life.Issue); err != nil {
 				return err
 			}
