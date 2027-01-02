@@ -565,6 +565,133 @@ func TestSubagentsOfOhMyPiComeFromTheToolsResult(t *testing.T) {
 	}
 }
 
+func TestTheEndOfBackgroundWorkIsAnEventAndEndsItsSubagent(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	// Oh My Pi's own line names no writer.
+	told := func(id, words string) string { return text("user_message_chunk", id, words) }
+	l.say(programSession,
+		`{"sessionUpdate":"tool_call","toolCallId":"c1","name":"task","title":"Subagents","status":"pending","rawInput":{}}`,
+		`{"sessionUpdate":"tool_call_update","toolCallId":"c1","status":"completed","rawOutput":{"content":[{"type":"text","text":"Spawned"}],"details":{"progress":[{"id":"Echo","agent":"task","status":"running"},{"id":"Lint","agent":"task","status":"pending"},{"id":"Read","agent":"task","status":"running"}]}}}`,
+	)
+	v := watch(t, newSource(t, l, agentstream.NewMemory()))
+	page := newScreen(t).apply(v.replay().Frames)
+	states := func() string {
+		var shown []string
+		for _, kid := range page.state["subagents"]["subagents"].([]any) {
+			row := kid.(map[string]any)
+			shown = append(shown, fmt.Sprint(row["id"], " ", row["state"], " ", row["endedAt"] != nil))
+		}
+		return strings.Join(shown, ", ")
+	}
+	l.say(programSession,
+		`{"sessionUpdate":"tool_call","toolCallId":"c2","name":"bash","title":"Sleep","status":"pending","rawInput":{}}`,
+		`{"sessionUpdate":"tool_call_update","toolCallId":"c2","status":"completed","rawOutput":{"content":[{"type":"text","text":"[backgrounded as sleep-1]"}],"details":{"async":{"state":"running","jobId":"sleep-1","type":"bash"}}}}`,
+		told("n1", "Background job Echo finished after 33.5s: Echo\nBackground job sleep-1 failed (exit code 2) after 1m2s: sleep 62; false"),
+		person("d1", "Background job Read finished after 1.0s: Read"),
+		told("n2", "Background job Read finished after 1.0s: Read\nSo says the note."),
+		told("n3", "Background job Lint-2 was cancelled: Lint"),
+		// The rest of a note stays on its event; a person's message under the same ID is a message of its own.
+		told("n4", "Background job Nap finished after 2.0s: nap"),
+		told("n4", "More."),
+		person("n4", "Go on."),
+		told("n5", "Background job build-1 finished after 3d2h: make"),
+		said("m1", "Done."),
+	)
+	v.waitFor("the reply after the lines", page, func() bool { return strings.Contains(page.text(), "Done.") })
+	if got, want := states(), "Echo completed true, Lint incomplete true, Read running false"; got != want {
+		t.Errorf("subagents = %s, want %s", got, want)
+	}
+	for _, want := range []string{
+		`user (event)
+  text: Oh My Pi background result:
+  text: Background job Echo finished after 33.5s: Echo⏎Background job sleep-1 failed (exit code 2) after 1m2s: sleep 62; false
+  job task Echo completed 33500ms
+  job bash sleep-1 failed 62000ms`,
+		`user (message d1) (user ana@example.com)
+  text: Background job Read finished after 1.0s: Read`,
+		`user (system Unknown writer)
+  text: Background job Read finished after 1.0s: Read⏎So says the note.`,
+		`user (event)
+  text: Oh My Pi background result:
+  text: Background job Lint-2 was cancelled: Lint
+  job task Lint-2 cancelled 0ms`,
+		`user (event)
+  text: Oh My Pi background result:
+  text: Background job build-1 finished after 3d2h: make
+  job ? build-1 completed 266400000ms`,
+	} {
+		if !strings.Contains(page.text(), want) {
+			t.Errorf("the page does not show\n%s\nbut\n%s", want, page.text())
+		}
+	}
+	if strings.Contains(page.text(), "Unknown writer)\n  text: More.") || !strings.Contains(page.text(), "More.") {
+		t.Errorf("the rest of a job's note is not on its event:\n%s", page.text())
+	}
+	if want := "user (message n4) (user ana@example.com)\n  text: Go on."; !strings.Contains(page.text(), want) || strings.Count(page.text(), "Go on.") != 1 {
+		t.Errorf("the person's message is not a row of its own:\n%s", page.text())
+	}
+	for id := range page.rows {
+		if strings.HasPrefix(id, "e:") && !strings.HasPrefix(id, "e:omp:") {
+			t.Errorf("the event %s is not one that the page reads the jobs of", id)
+		}
+	}
+}
+
+func TestWhatABackgroundJobReturnedStandsInTheRowOfItsEnd(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	runs := func(call, job string) string {
+		return fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":%q,"status":"completed","rawOutput":{"content":[{"type":"text","text":"[backgrounded as %s]"}],"details":{"async":{"state":"running","jobId":%q,"type":"bash"}}}}`, call, job, job)
+	}
+	returned := func(call, status, output, details string) string {
+		return fmt.Sprintf(`{"sessionUpdate":"tool_call_update","toolCallId":%q,"status":%q,"rawOutput":{"content":[{"type":"text","text":%q}],"details":{%s}},"content":[{"type":"content","content":{"type":"text","text":"$ the command"}},{"type":"content","content":{"type":"text","text":%q}}]}`,
+			call, status, output, details, output)
+	}
+	l.say(programSession,
+		turnStarted("t1"), person("d1", "Start them."),
+		asked("sum"), runs("sum", "sum-1"), asked("lint"), runs("lint", "lint-1"), asked("serve"), runs("serve", "serve-1"),
+		said("m1", "They run."), turnEnded("t1", "end_turn"),
+		returned("sum", "completed", "1646\n\n[took 25.03s]", `"wallTimeMs":25033.6,"async":{"state":"completed","jobId":"sum-1","type":"bash"}`),
+		turnStarted("t2"),
+		text("user_message_chunk", "n1", "Background job sum-1 finished after 25.0s: Sum"),
+		said("m2", "It is 1646."),
+	)
+	partsGiveTheWhole(t, l, 300)
+	l.say(programSession,
+		returned("lint", "failed", "no such file", `"exitCode":2,"async":{"state":"failed","jobId":"lint-1","type":"bash"}`),
+		turnEnded("t2", "end_turn"), turnStarted("t3"),
+		text("user_message_chunk", "n2", "Background job lint-1 failed (exit code 2) after 3.0s: Lint\nBackground job serve-1 was cancelled: Serve"),
+		asked("look"),
+		returned("look", "completed", "Spawned Alpha and Beta.", `"async":{"state":"running","jobId":"Alpha","type":"task"}`),
+		said("m3", "Lint failed."), turnEnded("t3", "end_turn"),
+		returned("look", "completed", "Background task Beta failed.", `"wallTimeMs":40000,"async":{"state":"completed","jobId":"Alpha","type":"task"}`),
+		turnStarted("t4"),
+		text("user_message_chunk", "n3", "Background job Alpha finished after 30.0s: Alpha\nBackground job Beta failed after 40.0s: Beta"),
+		said("m4", "Alpha has it."), turnEnded("t4", "end_turn"),
+	)
+	page := newScreen(t).apply(watch(t, newSource(t, l, agentstream.NewMemory())).replay().Frames)
+	for _, want := range []string{
+		`user (event)
+  text: Oh My Pi background result:
+  text: Background job sum-1 finished after 25.0s: Sum⏎1646⏎⏎[took 25.03s]
+  job bash sum-1 completed 25034ms`,
+		`user (event)
+  text: Oh My Pi background result:
+  text: Background job lint-1 failed (exit code 2) after 3.0s: Lint⏎no such file⏎Background job serve-1 was cancelled: Serve
+  job bash lint-1 failed 3000ms
+  job bash serve-1 cancelled 0ms`,
+		`user (event)
+  text: Oh My Pi background result:
+  text: Background job Alpha finished after 30.0s: Alpha⏎Background job Beta failed after 40.0s: Beta
+  job task Alpha completed 30000ms`,
+	} {
+		if !strings.Contains(page.text(), want) {
+			t.Errorf("the page does not show\n%s\nbut\n%s", want, page.text())
+		}
+	}
+}
+
 func TestPictures(t *testing.T) {
 	t.Parallel()
 	picture := strings.Repeat("picture!", 70_000)

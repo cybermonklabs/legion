@@ -197,6 +197,12 @@ type toolOutput struct {
 	Details struct {
 		Progress []taskProgress `json:"progress"`
 		Jobs     []taskProgress `json:"jobs"`
+		Async    struct {
+			JobID string `json:"jobId"`
+			Type  string `json:"type"`
+			State string `json:"state"`
+		} `json:"async"`
+		WallTimeMs float64 `json:"wallTimeMs"`
 	} `json:"details"`
 }
 
