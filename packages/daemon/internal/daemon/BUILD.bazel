@@ -221,7 +221,7 @@ go_sliced_test(
         ),
     ],  # keep
     race = "on",  # keep
-    seed = "304",  # keep
+    seed = "49027",  # keep
     services = [
         "nats_jetstream_pool",
         "postgres",
