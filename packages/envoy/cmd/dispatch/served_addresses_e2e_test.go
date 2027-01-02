@@ -511,19 +511,12 @@ const dispatchCLIEnv = "DISPATCH_TEST_CLI"
 
 func e2eDispatchCLI(t *testing.T) (bun, cli string) {
 	t.Helper()
+	cli = testcheckout.BazelBuilt(t, dispatchCLIEnv, "dispatch.js")
 	bun, err := hosttool.Path("bun")
 	if err != nil {
 		t.Fatalf("bun runs the dispatch command: %v", err)
 	}
-	root := os.Getenv("TEST_SRCDIR")
-	if root == "" {
-		return bun, runtimeFixture(t, "packages/envoy-client/bin/dispatch.ts")
-	}
-	bundle := filepath.FromSlash(os.Getenv(dispatchCLIEnv))
-	if !filepath.IsLocal(bundle) {
-		t.Fatalf("%s=%q must name the dispatch command's bundle under TEST_SRCDIR (%q)", dispatchCLIEnv, bundle, root)
-	}
-	return bun, filepath.Join(root, bundle, "dispatch.js")
+	return bun, cli
 }
 
 func (s *e2eServer) servedProofs(t *testing.T) []e2eObservation {
@@ -1064,11 +1057,11 @@ func TestServedAddressesLive(t *testing.T) {
 	})
 
 	t.Run("c-l-cli dispatch read --ref with a link at the former, the served and another address", func(t *testing.T) {
+		bun, cli := e2eDispatchCLI(t)
 		const title = "Read by the dispatch command"
 		requireSession(t)
 		server.seed(t, title)
 		key := server.issues[title]
-		bun, cli := e2eDispatchCLI(t)
 		authority := filepath.Join(t.TempDir(), "front-door-ca.pem")
 		if err := os.WriteFile(authority, rig.caPEM, 0o600); err != nil {
 			t.Fatal(err)

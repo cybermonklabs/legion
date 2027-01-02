@@ -27,12 +27,16 @@ func envoyDir(root string) string {
 
 func recorderDir(root string) (string, error) {
 	var held []string
-	for _, folder := range []string{"internal/dispatch/api", "internal/dispatch/api/tests/*"} {
-		found, err := fs.Glob(os.DirFS(envoyDir(root)), folder+"/"+recorderFile)
-		if err != nil {
-			return "", fmt.Errorf("find the recorder at %s: %w", root, err)
+	for _, place := range []struct{ tree, fromEnvoy string }{{"packages/envoy/internal/dispatch", "internal/dispatch"}, {"dispatch/internal", "../../dispatch/internal"}} {
+		for _, folder := range []string{"/api/", "/api/tests/*/"} {
+			found, err := fs.Glob(os.DirFS(root), place.tree+folder+recorderFile)
+			if err != nil {
+				return "", fmt.Errorf("find the recorder at %s: %w", root, err)
+			}
+			for _, file := range found {
+				held = append(held, place.fromEnvoy+strings.TrimPrefix(file, place.tree))
+			}
 		}
-		held = append(held, found...)
 	}
 	if len(held) != 1 {
 		return "", fmt.Errorf("the checkout at %s holds %d files %s in the API's test packages, want one: %q", root, len(held), recorderFile, held)

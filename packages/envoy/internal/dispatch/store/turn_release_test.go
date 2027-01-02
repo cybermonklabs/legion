@@ -82,6 +82,11 @@ const lostCancelBound = 30 * time.Second
 // backend's wait by itself. The control is the backend itself: it still waits at a lock after the request ended.
 func TestAWriteWhoseCancelIsLostHoldsNoLockOnceItsConnectionCloses(t *testing.T) {
 	t.Parallel()
+	if wakes, err := epollWakesOnPeerCloseAlone(); err != nil {
+		t.Fatalf("probe whether an EPOLLRDHUP-only wait wakes when the peer closes: %v", err)
+	} else if !wakes {
+		t.Skip("this kernel does not wake an EPOLLRDHUP-only wait (gVisor); run with --class build-nosandbox-spot or --bazel")
+	}
 	database, issues := openTestStore(t), turnIssues(2)
 	free, stuck := issues[0], issues[1]
 	var refuse atomic.Bool

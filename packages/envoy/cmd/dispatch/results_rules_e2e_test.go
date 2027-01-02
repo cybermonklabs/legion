@@ -553,10 +553,10 @@ type rulesServer struct {
 
 func startRulesServer(t *testing.T) *rulesServer {
 	t.Helper()
+	bun, cli := e2eDispatchCLI(t)
 	if os.Getenv(storetest.DatabaseURLEnv) == "" {
 		t.Fatalf("%s names no Postgres server: these tests run envoy-dispatch on a database of their own there", storetest.DatabaseURLEnv)
 	}
-	bun, cli := e2eDispatchCLI(t)
 	github := newRulesGitHub(t)
 	githubURL := githubtest.Server(t, githubtest.Spec{Record: github.record, Handle: github.serve})
 	database := storetest.Open(t)
