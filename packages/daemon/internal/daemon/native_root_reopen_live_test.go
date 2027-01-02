@@ -72,14 +72,14 @@ func TestAReopenedRootStillRetriesWhenItsArchitectCannotReturn(t *testing.T) {
 // verify the close.
 func TestAReopenedRootArchitectThatDiesInReviewStartsAgain(t *testing.T) {
 	t.Parallel()
-	exerciseBoardReopen(t, true, false, "architect-died-in-needs_review")
+	exerciseBoardReopen(t, true, false, "architect-died-in-review")
 }
 
-// TestAReopenedRootArchitectThatDiesInProgressStartsAgain is the control of the test above: the
-// root stays in_progress, and the same death brings the same new start.
-func TestAReopenedRootArchitectThatDiesInProgressStartsAgain(t *testing.T) {
+// TestAReopenedRootArchitectThatDiesBeforeReviewStartsAgain is the control of the test above: no
+// session moves the root after the person's reopen, and the same death brings the same new start.
+func TestAReopenedRootArchitectThatDiesBeforeReviewStartsAgain(t *testing.T) {
 	t.Parallel()
-	exerciseBoardReopen(t, true, false, "architect-died-in-in_progress")
+	exerciseBoardReopen(t, true, false, "architect-died-before-review")
 }
 
 func exerciseBoardReopen(t *testing.T, endRetro, viaBacklog bool, exit string) {
@@ -280,19 +280,7 @@ Review the change.
 	r.person(http.MethodPatch, "/api/v1/issues/"+issue, map[string]string{"title": "Next change to the widget"}, http.StatusOK, &touched)
 	testwait.WithinPolling(t, 8*time.Second, testwait.Poll, "the issue worker to hold close while the architect works", func() bool {
 		assertNoClose()
-		for line := range strings.Lines(r.logs.String()) {
-			if !strings.Contains(line, "issue worker: reopened root waits for its architect before automatic close") {
-				continue
-			}
-			var event struct {
-				Issue    string `json:"issue"`
-				Revision int64  `json:"revision"`
-			}
-			if json.Unmarshal([]byte(line), &event) == nil && event.Issue == issue && event.Revision >= touched.LastSeq {
-				return true
-			}
-		}
-		return false
+		return reopenCloseHeldAt(r, touched.LastSeq)
 	})
 	assertNoClose()
 	if checkQuiet {
@@ -303,8 +291,8 @@ Review the change.
 		wantReopenedArchitectRetry(r, reopened, assertNoClose)
 		return
 	}
-	if status, died := strings.CutPrefix(exit, "architect-died-in-"); died {
-		wantReopenedArchitectRelaunch(r, client, reopened, status, touched.LastSeq, assertNoClose)
+	if exit == "architect-died-in-review" || exit == "architect-died-before-review" {
+		wantReopenedArchitectRelaunch(r, client, reopened, exit == "architect-died-in-review", touched.LastSeq, assertNoClose)
 		return
 	}
 	if exit != "" {
@@ -446,11 +434,27 @@ func wantReopenedArchitectRetry(r *tasksRig, architect *stepClaimant, assertNoCl
 	t.Log("the root architect died, its launch was retried and refused, its notice waited for it, and the controller was told once")
 }
 
-func wantReopenedArchitectRelaunch(r *tasksRig, client *dispatch.HTTPClient, architect *stepClaimant, status string, touched int64, assertNoClose func()) {
+func reopenCloseHeldAt(r *tasksRig, revision int64) bool {
+	for line := range strings.Lines(r.logs.String()) {
+		if !strings.Contains(line, "issue worker: reopened root waits for its architect before automatic close") {
+			continue
+		}
+		var event struct {
+			Issue    string `json:"issue"`
+			Revision int64  `json:"revision"`
+		}
+		if json.Unmarshal([]byte(line), &event) == nil && event.Issue == r.key && event.Revision >= revision {
+			return true
+		}
+	}
+	return false
+}
+
+func wantReopenedArchitectRelaunch(r *tasksRig, client *dispatch.HTTPClient, architect *stepClaimant, review bool, touched int64, assertNoClose func()) {
 	t := r.t
 	t.Helper()
 	issue := r.key
-	if status != "in_progress" {
+	if review {
 		before := scratchIssueOf(t, r.dispatch.base, issue)
 		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 		if err != nil {
@@ -459,20 +463,19 @@ func wantReopenedArchitectRelaunch(r *tasksRig, client *dispatch.HTTPClient, arc
 		token := sharedScratchBroker().mint(architect.session, r.cfg.Project, false, keyThumbprint(t, key))
 		writer := &http.Client{Transport: cipherclient.NewDPoPTransport(key, http.DefaultTransport)}
 		code, body := dispatchAnswerWithClient(t, writer, r.dispatch.base, http.MethodPatch, "/api/v1/issues/"+issue,
-			map[string]any{"status": status, "expected_sequence": before.LastSeq}, func(req *http.Request) {
+			map[string]any{"status": "needs_review", "expected_sequence": before.LastSeq}, func(req *http.Request) {
 				req.Header.Set("Authorization", "DPoP "+token)
 			})
 		var moved scratchIssue
-		if code != http.StatusOK || json.Unmarshal(body, &moved) != nil || moved.Status != status {
-			t.Fatalf("the reopened architect's session moved %s to %s = %d %s", issue, status, code, body)
+		if code != http.StatusOK || json.Unmarshal(body, &moved) != nil || moved.Status != "needs_review" {
+			t.Fatalf("the reopened architect's session moved %s to needs_review = %d %s", issue, code, body)
 		}
-		testwait.WithinPolling(t, 8*time.Second, testwait.Poll, "the daemon to read the architect's move to "+status, func() bool {
+		testwait.WithinPolling(t, 8*time.Second, testwait.Poll, "the issue worker to read the move to needs_review and hold close", func() bool {
 			assertNoClose()
-			local := recordOf(t, r.st.Pool(), r.records, issue)
-			return local.DispatchStatus == status && local.LastDispatchSeq >= moved.LastSeq
+			return reopenCloseHeldAt(r, moved.LastSeq)
 		})
 		touched = moved.LastSeq
-		t.Logf("the reopened architect's session %s moved %s to %s at revision %d", architect.session, issue, status, moved.LastSeq)
+		t.Logf("the reopened architect's session %s moved %s from %s to needs_review at revision %d", architect.session, issue, before.Status, moved.LastSeq)
 	}
 	process := r.d.claim(architect.token)
 	if process.Locator == nil {
@@ -483,8 +486,9 @@ func wantReopenedArchitectRelaunch(r *tasksRig, client *dispatch.HTTPClient, arc
 	if err != nil || !found {
 		t.Fatalf("read the reopened architect's claim: found=%t, %v", found, err)
 	}
-	t.Logf("the architect dies at Dispatch status %s, issue generation %d, claim generation %d, serving generation %d",
-		local.DispatchStatus, local.Generation, stored.Generation, stored.ServingGeneration)
+	shown := scratchIssueOf(t, r.dispatch.base, issue)
+	t.Logf("the architect dies at Dispatch status %s (revision %d), issue generation %d, claim generation %d, serving generation %d",
+		shown.Status, shown.LastSeq, local.Generation, stored.Generation, stored.ServingGeneration)
 	mark := r.logs.Len()
 	r.rt.Emit(runtime.Observation{Locator: *process.Locator, Kind: runtime.Gone, Detail: "the architect process ended"})
 	architect.closeConn()
@@ -502,14 +506,19 @@ func wantReopenedArchitectRelaunch(r *tasksRig, client *dispatch.HTTPClient, arc
 		return relaunchedAt() != 0
 	}) {
 		var waits []string
+		var held int
 		for line := range strings.Lines(r.logs.String()[mark:]) {
 			if strings.Contains(line, "readmission") || strings.Contains(line, "launch waits") {
 				waits = append(waits, strings.TrimSpace(line))
 			}
+			if strings.Contains(line, "issue worker: reopened root waits for its architect before automatic close") {
+				held++
+			}
 		}
-		held := r.d.claim(architect.token)
-		t.Fatalf("the daemon did not start the reopened architect again after its death at %s: state %s, last start failure %q; launch waits logged: %s",
-			status, held.State, held.LastStartFailure, strings.Join(waits, "\n"))
+		claimed := r.d.claim(architect.token)
+		t.Fatalf("the daemon did not start the reopened architect again after its death at %s: state %s, last start failure %q; "+
+			"the issue worker held the close %d times since the death; launch waits logged: %s",
+			shown.Status, claimed.State, claimed.LastStartFailure, held, strings.Join(waits, "\n"))
 	}
 	t.Logf("the daemon started the reopened architect again at generation %d", relaunchedAt())
 	var relaunched *stepClaimant
