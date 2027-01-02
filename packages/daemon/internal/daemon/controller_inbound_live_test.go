@@ -9,9 +9,12 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
+	"net/http/httputil"
 	"net/url"
 	"os"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -44,15 +47,18 @@ func TestControllerInboundLive(t *testing.T) {
 
 type controllerInboundRig struct {
 	*rig
-	person     controllerInboundClient
-	controller claim.Token
-	architect  claim.Token
-	rootIssue  string
+	person            controllerInboundClient
+	controller        claim.Token
+	architect         claim.Token
+	rootIssue         string
+	brokerListenerURL string
 }
 
 func startControllerInboundRig(t *testing.T, script, project string, shared *controllerInboundRig, controllerTopics ...string) *controllerInboundRig {
 	t.Helper()
 	opts := rigOptions{script: script, model: rigModelStandin, project: project}
+	var forward atomic.Pointer[httputil.ReverseProxy]
+	var listenerEdge *httptest.Server
 	if shared == nil {
 		issuer, identity := firstMessageIdentity(t)
 		opts.dispatch = true
@@ -65,9 +71,32 @@ func startControllerInboundRig(t *testing.T, script, project string, shared *con
 			"ENVOY_OIDC_ISSUER=" + issuer, "ENVOY_OIDC_AUDIENCE=" + firstMessageAudience,
 			"ENVOY_OIDC_ACCOUNTS=" + firstMessageDispatchPrincipal, "ENVOY_DISPATCH_PRINCIPAL=" + firstMessageDispatchPrincipal,
 		}
+		if script == controllerInboundScript {
+			listenerEdge = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+				if proxy := forward.Load(); proxy != nil {
+					proxy.ServeHTTP(w, req)
+					return
+				}
+				http.Error(w, "the listener has not started", http.StatusServiceUnavailable)
+			}))
+			t.Cleanup(listenerEdge.Close)
+			broker := sharedScratchBroker()
+			opts.listenerEnv = append(opts.listenerEnv,
+				"ENVOY_AGENT_SECRETS_URL="+broker.url,
+				"ENVOY_AGENT_SECRETS_ACCOUNT_TOKEN_FILE="+broker.accountFile,
+				"ENVOY_PUBLIC_URL="+listenerEdge.URL,
+			)
+		}
 		if window := os.Getenv("CONTROLLER_INBOUND_SESSION_LIVE_WINDOW"); window != "" {
 			opts.listenerEnv = append(opts.listenerEnv, "ENVOY_SESSION_LIVE_WINDOW="+window)
 			opts.dispatchEnv = append(opts.dispatchEnv, "ENVOY_SESSION_LIVE_WINDOW="+window)
+		}
+		// Task E (INFRA-9487 plan, production-intended settings): c-silence runs with the controller delivery gate on
+		// for Dispatch and the listener. CONTROLLER_INBOUND_DELIVERY_GATE=off is a diagnostic only.
+		if gate := os.Getenv("CONTROLLER_INBOUND_DELIVERY_GATE"); gate != "off" {
+			opts.dispatchEnv = append(opts.dispatchEnv, "DISPATCH_CONTROLLER_DELIVERY_GATE=on")
+			opts.listenerEnv = append(opts.listenerEnv, "DISPATCH_CONTROLLER_DELIVERY_GATE=on")
+			t.Log("production-intended settings: DISPATCH_CONTROLLER_DELIVERY_GATE=on for scratch Dispatch and the listener")
 		}
 	} else {
 		opts.shared = shared.rig
@@ -75,6 +104,14 @@ func startControllerInboundRig(t *testing.T, script, project string, shared *con
 	r := &controllerInboundRig{rig: startRig(t, opts)}
 	if r.listener == nil || r.scratch == nil || os.Getenv("LIVE_RIG_LISTENER") != "checkout" || os.Getenv("LEGION_E2E_RIG_DISPATCH_BINARY") == "" {
 		t.Fatal("the controller inbound proof needs both checkout services from scripts/e2e/lib/live-rig.sh")
+	}
+	if listenerEdge != nil {
+		upstream, err := url.Parse(r.listenerURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		forward.Store(httputil.NewSingleHostReverseProxy(upstream))
+		r.brokerListenerURL = listenerEdge.URL
 	}
 	if shared == nil {
 		r.person = controllerInboundSignIn(t, r.scratch.base)
