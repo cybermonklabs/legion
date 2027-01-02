@@ -1,0 +1,7 @@
+kind: Fixed
+body: |-
+  On a route of the API with several cases, a request that gets no database connection in time is told to try again (`429 OVERLOADED`), also where another case of the route refuses its caller. Before, the caller could be told that they may not make the request.
+  A person whose GitHub link cannot start because the server is overloaded gets a page that leads back to Settings. Before, the browser showed the JSON of the refusal.
+time: 2027-01-02T07:45:00Z
+custom:
+  Issue: INFRA-7287
