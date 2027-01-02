@@ -1152,6 +1152,22 @@ func TestALaunchWhoseSpecWaitsChargesNothingAndIsTriedAgain(t *testing.T) {
 	h.wantBudgets(Budgets{})
 }
 
+func TestALaunchSpecDeadlineDoesNotCountAsAnInfrastructureFailure(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t)
+	h.specs.err = fmt.Errorf("read the launch spec: %w: %w", ErrLaunchWaits, context.DeadlineExceeded)
+
+	if err := h.handle(RequestSpawn{Claim: testToken}); !errors.Is(err, ErrLaunchWaits) {
+		t.Fatalf("spawn whose spec waits = %v, want the spec's wait", err)
+	}
+	h.wantState(StateLaunching)
+	h.wantBudgets(Budgets{})
+	h.wantCalls("Spawn", 0)
+	if failure := h.claim().InfrastructureFailure; failure != nil {
+		t.Fatalf("a spec read recorded a runtime fault: %+v", failure)
+	}
+}
+
 func TestAResumeTheRuntimeRefusesIsALaunchFailure(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t)

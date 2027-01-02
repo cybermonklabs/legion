@@ -3163,7 +3163,10 @@ func (m *Machine) launchTries(ctx context.Context, l launchTry, granted *podGran
 			return m.persist(starting)
 		}
 		if errors.Is(err, ErrLaunchWaits) {
-			m.infrastructureFailure(starting, fault.LaunchWorker, CauseLaunchRefused, err)
+			var runtimeFault *fault.Error
+			if errors.As(err, &runtimeFault) && (runtimeFault.Boundary == fault.WorkerRuntimeBoundary || runtimeFault.Boundary == fault.KubernetesBoundary) {
+				m.infrastructureFailure(starting, fault.LaunchWorker, CauseLaunchRefused, runtimeFault)
+			}
 			if stopped := m.stopPrevious(starting); stopped != nil {
 				err = errors.Join(err, stopped)
 				if m.claim.hasStopFault() {
