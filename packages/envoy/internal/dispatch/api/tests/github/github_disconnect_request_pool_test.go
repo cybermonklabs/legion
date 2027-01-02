@@ -3,10 +3,13 @@
 package github_test
 
 import (
+	"fmt"
 	"net/http"
 	"sync/atomic"
 	"testing"
+	"time"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/github"
@@ -32,7 +35,7 @@ func TestADisconnectedGitHubAccountAnswersTheSameInEachStateOfRowSecurity(t *tes
 	roles.Store(&storetest.RequestRoles{})
 	tracer := &testserver.PoolTracer{}
 	_, database, deps, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{
-		Identity: people, Tracer: tracer, Register: testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, apptest.RegisterModules),
+		Clock: clocktest.New(time.Now()), Identity: people, Tracer: tracer, Register: testserver.BesideRequests(t, roles.Load, storetest.RequestAsReleased, apptest.RegisterModules),
 	})
 	people.header = apitest.HeaderIdentity(database)
 	handler := tracer.HandlersOf(t, served, roles.Load, route)
@@ -59,10 +62,17 @@ func TestADisconnectedGitHubAccountAnswersTheSameInEachStateOfRowSecurity(t *tes
 		return apitest.CountRows(t, database, `select (select count(*) from github_connections where subject = $1 and access_token is not null and refresh_token is not null)
 			+ (select count(*) from github_pending_links where subject = $1) + (select count(*) from github_reader_proofs where subject = $1)`, subject)
 	}
+	disconnects := 0
 	disconnect := func(person, generation string) {
 		t.Helper()
-		answer := apitest.DispatchRequest(t, handler, http.MethodDelete, path, nil, person)
+		disconnects++
+		key := fmt.Sprintf("disconnect-%d", disconnects)
+		answer := apitest.KeyedRequest(t, handler, http.MethodDelete, path, nil, person, key)
 		apitest.RequireTaken(t, person+" disconnects", answer, http.StatusOK)
+		if !apitest.CommittedAt(t, database, key) {
+			t.Errorf("%s's disconnect didn't mark its key as committed", person)
+		}
+		apitest.RequireAnswerAgain(t, person+"'s repeated disconnect", answer, apitest.KeyedRequest(t, handler, http.MethodDelete, path, nil, person, key))
 		got := apitest.DecodeBody[github.GitHubAccountStatusForTest](t, answer)
 		if got.State != github.GithubAccountUnlinkedForTest || got.ConnectionGeneration != generation || got.GitHubUserID != nil || got.GitHubLogin != nil {
 			t.Errorf("%s disconnects: %s, want %s at generation %s", person, answer.Body, github.GithubAccountUnlinkedForTest, generation)
@@ -80,6 +90,17 @@ func TestADisconnectedGitHubAccountAnswersTheSameInEachStateOfRowSecurity(t *tes
 			}
 		}
 	})
+	own, onRequests := testserver.BothForms(t, served, route)
+	calls := func(form http.Handler) int64 {
+		t.Helper()
+		link()
+		answer, calls := tracer.CallsOf(form, apitest.NewDispatchRequest(t, http.MethodDelete, path, nil, full))
+		apitest.RequireTaken(t, "disconnect", answer, http.StatusOK)
+		return calls
+	}
+	calls(own)
+	calls(onRequests)
+	testserver.RequireOneCallMoreAtMost(t, route, calls(own), calls(onRequests))
 	link()
 	storetest.HideFromRequests(t, database, "github_connections", `subject = 'full-subject'`)
 	disconnect(full, "0")

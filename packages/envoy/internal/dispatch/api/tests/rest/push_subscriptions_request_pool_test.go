@@ -5,12 +5,14 @@ package rest_test
 import (
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -60,11 +62,23 @@ func TestPushSubscriptionsAnswerTheSameInEachStateOfRowSecurity(t *testing.T) {
 		}
 		return ids
 	}
+	enrollments := 0
 	turnOn := func(when, person string, baseline ...string) {
 		t.Helper()
-		answer := apitest.PushTestRequest(t, handler, http.MethodPost, apitest.PushSubscriptionsPath, person, apitest.TestServerURL,
-			apitest.PushTestBody(apitest.PushTestEndpoint, "Phone"))
+		enrollments++
+		key := fmt.Sprintf("enrollment-%d", enrollments)
+		send := func() *httptest.ResponseRecorder {
+			request := apitest.NewDispatchRequest(t, http.MethodPost, apitest.PushSubscriptionsPath, apitest.PushTestBody(apitest.PushTestEndpoint, "Phone"), person)
+			request.Header.Set("Origin", apitest.TestServerURL)
+			request.Header.Set(contracts.IdempotencyKeyHeader, key)
+			return apitest.ServedBy(handler, request)
+		}
+		answer := send()
 		apitest.RequireTaken(t, when+", "+person+" turns push on", answer, http.StatusOK)
+		if !apitest.CommittedAt(t, rig.Database, key) {
+			t.Errorf("%s, %s's enrollment didn't mark its key as committed", when, person)
+		}
+		apitest.RequireAnswerAgain(t, when+", "+person+"'s repeated enrollment", answer, send())
 		if got := apitest.DecodeBody[struct{ ID string }](t, answer).ID; got != apitest.PushTestEndpointID {
 			t.Errorf("%s, %s turned push on and got the id %q, want %q", when, person, got, apitest.PushTestEndpointID)
 		}
@@ -75,10 +89,9 @@ func TestPushSubscriptionsAnswerTheSameInEachStateOfRowSecurity(t *testing.T) {
 			t.Errorf("%s, the first device of %s baselined the questions %v, want %v", when, person, got, baseline)
 		}
 	}
-	turnOff := func(person string, status int) {
+	turnOff := func(person string) *httptest.ResponseRecorder {
 		t.Helper()
-		apitest.RequireTaken(t, person+" turns push off", apitest.PushTestRequest(t, handler, http.MethodDelete,
-			apitest.PushSubscriptionsPath+"/"+apitest.PushTestEndpointID, person, apitest.TestServerURL, nil), status)
+		return apitest.PushTestRequest(t, handler, http.MethodDelete, apitest.PushSubscriptionsPath+"/"+apitest.PushTestEndpointID, person, apitest.TestServerURL, nil)
 	}
 	forget := func() { pushSQL(t, rig.Database, `truncate push_subscriptions, push_waits, push_deliveries`) }
 	limit := func() {
@@ -102,8 +115,8 @@ func TestPushSubscriptionsAnswerTheSameInEachStateOfRowSecurity(t *testing.T) {
 			t.Errorf("while %s, the device that changed hands keeps %d deliveries of its former person, want none", state.Name, owed)
 		}
 		state.RequireRole(t, turnsOff, func() {
-			turnOff(full, http.StatusNotFound)
-			turnOff(limited, http.StatusNoContent)
+			apitest.RequireRefused(t, turnOff(full), http.StatusNotFound, "PUSH_SUBSCRIPTION_NOT_FOUND")
+			apitest.RequireTaken(t, limited+" turns push off", turnOff(limited), http.StatusNoContent)
 		})
 		if devices := apitest.CountRows(t, rig.Database, `select count(*) from push_subscriptions`); devices != 0 {
 			t.Errorf("while %s, %d devices are left after push was turned off, want none", state.Name, devices)

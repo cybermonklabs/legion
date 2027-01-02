@@ -5,14 +5,17 @@ package testserver
 import (
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
@@ -32,6 +35,14 @@ type PoolStatement struct {
 
 type inHandlerKey struct{}
 
+type callsKey struct{}
+
+func countCall(ctx context.Context) {
+	if calls, counted := ctx.Value(callsKey{}).(*atomic.Int64); counted {
+		calls.Add(1)
+	}
+}
+
 func (tracer *PoolTracer) record(ctx context.Context, conn *pgx.Conn, sql string) {
 	statement := PoolStatement{
 		SQL:        strings.Join(strings.Fields(sql), " "),
@@ -44,6 +55,7 @@ func (tracer *PoolTracer) record(ctx context.Context, conn *pgx.Conn, sql string
 }
 
 func (tracer *PoolTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	countCall(ctx)
 	tracer.record(ctx, conn, data.SQL)
 	return ctx
 }
@@ -51,6 +63,7 @@ func (tracer *PoolTracer) TraceQueryStart(ctx context.Context, conn *pgx.Conn, d
 func (tracer *PoolTracer) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 func (tracer *PoolTracer) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	countCall(ctx)
 	return ctx
 }
 
@@ -70,13 +83,53 @@ func (tracer *PoolTracer) Take() []PoolStatement {
 }
 
 // RequireHandlersOnRequests takes the statements since the last Take, and fails t for each one that a handler sent on the
-// server's own pool, but for those of its request's key.
+// server's own pool.
 func (tracer *PoolTracer) RequireHandlersOnRequests(t *testing.T, when string) {
 	t.Helper()
 	for _, statement := range tracer.Take() {
-		if statement.InHandler && !statement.OnRequests && !strings.Contains(statement.SQL, "request_keys") {
+		if statement.InHandler && !statement.OnRequests {
 			t.Errorf("%s, a handler sent this on the server's own pool: %.200s", when, statement.SQL)
 		}
+	}
+}
+
+// BothForms answers the route name of served twice: with its statements on the server's own pool, and on the request pool. served
+// has to have two pools. On a server whose request pool is its own, no step as the tables' owner changes the role, and a count of
+// the calls misses them.
+func BothForms(t *testing.T, served *api.ServerForTest, name string) (own, onRequests http.Handler) {
+	t.Helper()
+	if served.Deps.Requests == nil || served.Deps.Requests.Pool == served.Deps.Store.Pool {
+		t.Fatal("the server has one pool for both: give it BesideRequests")
+	}
+	routes := api.ServerRoutesForTest(served)
+	at := slices.IndexFunc(routes, func(route core.ApiRoute) bool { return route.Method+" "+route.Pattern == name })
+	if at < 0 {
+		t.Fatalf("no route %s", name)
+	}
+	mount := func(moved bool) http.Handler {
+		route := routes[at]
+		route.OnRequestPool = moved
+		mux := http.NewServeMux()
+		mux.HandleFunc(name, api.ServerRouteHandlerForTest(served, route))
+		return mux
+	}
+	return mount(false), mount(true)
+}
+
+// CallsOf answers request by handler, and how many round trips to the database it took, on both pools.
+func (tracer *PoolTracer) CallsOf(handler http.Handler, request *http.Request) (*httptest.ResponseRecorder, int64) {
+	var calls atomic.Int64
+	answer := httptest.NewRecorder()
+	handler.ServeHTTP(answer, request.WithContext(context.WithValue(request.Context(), callsKey{}, &calls)))
+	return answer, calls.Load()
+}
+
+// RequireOneCallMoreAtMost fails t where route takes two calls or more above own, its count on the server's own pool.
+func RequireOneCallMoreAtMost(t *testing.T, route string, own, onRequests int64) {
+	t.Helper()
+	t.Logf("%s takes %d calls on the server's own pool and %d on the request pool", route, own, onRequests)
+	if own == 0 || onRequests > own+1 {
+		t.Errorf("%s takes %d calls on the request pool and %d on the server's own, want one more at most", route, onRequests, own)
 	}
 }
 

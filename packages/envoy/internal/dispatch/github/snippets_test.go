@@ -462,13 +462,11 @@ func TestARequestThatDisconnectsGitHubDeletesItsPersonsProofs(t *testing.T) {
 		_, err := connections.Unlink(store.WithOwnerRules(ctx, "DELETE /me/github-account", rules), requests, person, nil)
 		return err
 	}
-	for _, alone := range []ownerrule.Rule{OwnerEndsOwnConnection, OwnerEndsReaderProofs} {
-		if err := disconnect(alone); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
-			t.Errorf("a route that declares only the rule %q disconnects the account: %v", alone, err)
-		}
+	if err := disconnect(); !errors.Is(err, store.ErrOwnerRuleNotDeclared) {
+		t.Errorf("a route that declares no rule disconnects the account: %v", err)
 	}
-	want("after the refused disconnects", "connected", 1)
-	if err := disconnect(OwnerEndsOwnConnection, OwnerEndsReaderProofs); err != nil {
+	want("after the refused disconnect", "connected", 1)
+	if err := disconnect(OwnerEndsOwnConnection); err != nil {
 		t.Error(err)
 	}
 	want("after the disconnect", "unlinked", 0)

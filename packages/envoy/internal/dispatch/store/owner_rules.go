@@ -176,7 +176,8 @@ type OwnerReadProvider interface {
 	WithOwnerReads(context.Context, ownerrule.Rule, func(Queryer) error) error
 }
 
-// AsOwnerIn provides owner-authorized reads on a pool or in the supplied transaction's snapshot.
+// AsOwnerIn runs a declared operation as the tables' owner, on a pool or in the supplied transaction. Its statements may read and
+// write. In a transaction each of them shares one message with its change of role, and one that fails rolls the transaction back.
 func AsOwnerIn(ctx context.Context, q Queryer, rule ownerrule.Rule, fn func(Queryer) error) error {
 	if err := checkOwnerRule(ctx, rule); err != nil {
 		return err
@@ -269,8 +270,8 @@ func (o ownerStatements) QueryRow(ctx context.Context, sql string, args ...any) 
 
 type ownerSwitches struct{ to, back int }
 
-// QueueAsOwner confines a write phase's derived effects to a declared owner operation.
-// It returns no protected row to the request's caller.
+// QueueAsOwner queues a declared operation as the tables' owner on b: the statements of the write itself, or what it derives from
+// them. They share b's message with one change of role. It returns no protected row to the request's caller.
 func QueueAsOwner(b *WriteBatch, rule ownerrule.Rule, queue func(*WriteBatch)) {
 	b.ownerRules = append(b.ownerRules, rule)
 	queueAsOwner(b, queue)

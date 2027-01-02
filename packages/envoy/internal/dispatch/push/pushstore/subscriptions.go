@@ -27,8 +27,8 @@ func LockWaits(ctx context.Context, tx pgx.Tx) error {
 	return err
 }
 
-func lockPerson(ctx context.Context, tx pgx.Tx, login string) error {
-	return store.ExecLockWait(ctx, tx, `select 1 from people where email = $1 for no key update`, login)
+func queuePersonLock(b *store.WriteBatch, login string) {
+	b.QueueLockWait("", `select 1 from people where email = $1 for no key update`, login)
 }
 
 type ReadWaitingIDs func(context.Context, store.Queryer, string, time.Time) ([]string, error)
@@ -46,12 +46,12 @@ func Put(ctx context.Context, q store.Queryer, s Subscription, canonicalOrigin s
 			return err
 		}
 		var alreadyEnrolled, stored bool
-		if err := store.AsOwner(ctx, tx, store.OwnerManagesPushSubscriptions, func(tx pgx.Tx) (err error) {
-			if err := lockPerson(ctx, tx, s.Login); err != nil {
-				return err
-			}
-			alreadyEnrolled, stored, err = storeSubscription(ctx, tx, s)
-			return err
+		if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			store.QueueAsOwner(b, store.OwnerManagesPushSubscriptions, func(b *store.WriteBatch) {
+				queuePersonLock(b, s.Login)
+				queueSubscription(b, s, &alreadyEnrolled, &stored)
+			})
+			return nil
 		}); err != nil || !stored {
 			return err
 		}
@@ -60,20 +60,21 @@ func Put(ctx context.Context, q store.Queryer, s Subscription, canonicalOrigin s
 				return err
 			}
 		}
-		return store.AsOwner(ctx, tx, store.OwnerManagesPushSubscriptions, func(tx pgx.Tx) error {
-			return deleteReplaced(ctx, tx, s, canonicalOrigin, formerOrigins)
+		return store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
+			store.QueueAsOwner(b, store.OwnerManagesPushSubscriptions, func(b *store.WriteBatch) {
+				queueDeleteReplaced(b, s, canonicalOrigin, formerOrigins)
+			})
+			return nil
 		})
 	})
 	return subscriptionDBError(ctx, "store the push subscription", err)
 }
 
-func storeSubscription(ctx context.Context, tx pgx.Tx, s Subscription) (alreadyEnrolled, stored bool, err error) {
-	if err := tx.QueryRow(ctx, `
+func queueSubscription(b *store.WriteBatch, s Subscription, alreadyEnrolled, stored *bool) {
+	b.Queue("", `
 		select exists (select from push_subscriptions where login = $1)
-	`, s.Login).Scan(&alreadyEnrolled); err != nil {
-		return false, false, err
-	}
-	changed, err := tx.Exec(ctx, `
+	`, s.Login).QueryRow(func(row pgx.Row) error { return row.Scan(alreadyEnrolled) })
+	b.Queue("", `
 		insert into push_subscriptions (endpoint, login, p256dh, auth, origin, session_generation, device_label)
 		values ($1, $2, $3, $4, $5, $6, $7)
 		on conflict (endpoint) do update set
@@ -84,28 +85,25 @@ func storeSubscription(ctx context.Context, tx pgx.Tx, s Subscription) (alreadyE
 			last_failure_at = case when push_subscriptions.login = excluded.login then push_subscriptions.last_failure_at end
 		where push_subscriptions.login <> excluded.login
 			or push_subscriptions.session_generation <= excluded.session_generation
-	`, s.Endpoint, s.Login, s.P256dh, s.Auth, s.Origin, s.SessionGeneration, s.DeviceLabel)
-	return alreadyEnrolled, changed.RowsAffected() != 0, err
+	`, s.Endpoint, s.Login, s.P256dh, s.Auth, s.Origin, s.SessionGeneration, s.DeviceLabel).Exec(func(tag pgconn.CommandTag) error {
+		*stored = tag.RowsAffected() != 0
+		return nil
+	})
 }
 
-func deleteReplaced(ctx context.Context, tx pgx.Tx, s Subscription, canonicalOrigin string, formerOrigins []string) error {
-	if _, err := tx.Exec(ctx, `delete from push_deliveries where endpoint = $1 and login <> $2`, s.Endpoint, s.Login); err != nil {
-		return err
-	}
+func queueDeleteReplaced(b *store.WriteBatch, s Subscription, canonicalOrigin string, formerOrigins []string) {
+	b.Queue("", `delete from push_deliveries where endpoint = $1 and login <> $2`, s.Endpoint, s.Login)
 	if s.Origin == canonicalOrigin && len(formerOrigins) != 0 {
-		if _, err := tx.Exec(ctx, `
+		b.Queue("", `
 			delete from push_subscriptions where login = $1 and device_label = $2 and origin = any($3::text[])
-		`, s.Login, s.DeviceLabel, formerOrigins); err != nil {
-			return err
-		}
+		`, s.Login, s.DeviceLabel, formerOrigins)
 	}
-	_, err := tx.Exec(ctx, `
+	b.Queue("", `
 		delete from push_subscriptions where login = $1 and endpoint in (
 			select endpoint from push_subscriptions where login = $1 and endpoint <> $2
 			order by last_success_at desc nulls last, created_at desc, endpoint offset $3
 		)
 	`, s.Login, s.Endpoint, subscriptionLimit-1)
-	return err
 }
 
 func seedWaits(ctx context.Context, tx pgx.Tx, login string, waitingIDs ReadWaitingIDs) error {
@@ -139,8 +137,8 @@ func Delete(ctx context.Context, q store.Queryer, login, endpoint string) (bool,
 // Using the digest in the route keeps the endpoint credential out of URLs and their logs.
 func DeleteByID(ctx context.Context, tx pgx.Tx, login string, digest []byte) (bool, error) {
 	var removed bool
-	err := store.AsOwner(ctx, tx, store.OwnerManagesPushSubscriptions, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `
+	err := store.AsOwnerIn(ctx, tx, store.OwnerManagesPushSubscriptions, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
 			delete from push_subscriptions
 			where login = $1 and sha256(convert_to(endpoint, 'UTF8')) = $2
 			returning true
@@ -197,6 +195,9 @@ func subscriptionDBError(ctx context.Context, operation string, err error) error
 	if pg := store.ReadSQLState(err).PgError(); pg != nil {
 		*pg = pgconn.PgError{Code: pg.Code, Message: operation}
 		return pg
+	}
+	if refused, ok := errors.AsType[*store.BeforeCommitError](err); ok {
+		return fmt.Errorf("%s: %w", operation, refused)
 	}
 	return errors.New(operation)
 }

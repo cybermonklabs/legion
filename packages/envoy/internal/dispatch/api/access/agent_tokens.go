@@ -268,8 +268,8 @@ func (s *Server) createAgentTokenFrom(w http.ResponseWriter, r *http.Request, ac
 	}
 	defer tx.Rollback(r.Context())
 	var token model.AgentToken
-	err = store.AsOwner(r.Context(), tx, store.OwnerManagesPersonalTokens, func(tx pgx.Tx) (err error) {
-		token, err = scanAgentToken(tx.QueryRow(r.Context(), insert, arguments...))
+	err = store.AsOwnerIn(r.Context(), tx, store.OwnerManagesPersonalTokens, func(q store.Queryer) (err error) {
+		token, err = scanAgentToken(q.QueryRow(r.Context(), insert, arguments...))
 		return err
 	})
 	if input.ExpiresAt != nil && errors.Is(err, pgx.ErrNoRows) {
@@ -348,8 +348,8 @@ func (s *Server) updateAgentTokenScopesFrom(w http.ResponseWriter, r *http.Reque
 	defer tx.Rollback(r.Context())
 	listsProjects := credentialListsProjects(r)
 	var token model.AgentToken
-	err = store.AsOwner(r.Context(), tx, store.OwnerManagesPersonalTokens, func(tx pgx.Tx) (err error) {
-		token, err = scanAgentToken(tx.QueryRow(r.Context(), `
+	err = store.AsOwnerIn(r.Context(), tx, store.OwnerManagesPersonalTokens, func(q store.Queryer) (err error) {
+		token, err = scanAgentToken(q.QueryRow(r.Context(), `
 			update agent_tokens
 			set scopes = $3
 			where id = $1 and owner = $2 and `+agentTokenInReach("$4", "$5", "$6")+`
@@ -567,8 +567,8 @@ func (s *Server) revokeAgentTokenOf(ctx context.Context, rule ownerrule.Rule, id
 	}
 	defer tx.Rollback(ctx)
 	var revoked string
-	err = store.AsOwner(ctx, tx, rule, func(tx pgx.Tx) error {
-		return tx.QueryRow(ctx, `
+	err = store.AsOwnerIn(ctx, tx, rule, func(q store.Queryer) error {
+		return q.QueryRow(ctx, `
 			with writing as (
 				update agent_tokens
 				set revoked_at = coalesce(revoked_at, now()),

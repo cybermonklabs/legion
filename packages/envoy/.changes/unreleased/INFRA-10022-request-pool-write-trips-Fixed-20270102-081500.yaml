@@ -1,0 +1,6 @@
+kind: Fixed
+body: |-
+  Turning on push now says why it was refused at the last moment, where it answered `500 INTERNAL`. It answers `401 NO_IDENTITY` where the sign-in ended while the request waited for more than four seconds, `409 KEY_IN_FLIGHT` where another try with the same `Idempotency-Key` took the request over, and `503 SIGNIN_UNAVAILABLE` where the sign-in could not be checked again. The writes of a caller's own agent tokens, push devices and GitHub account send each step that runs as the tables' owner in one message with its statements. So a write on the server's request pool takes at most one database call more than on the server's own pool, and no longer four to seven.
+time: 2027-01-02T08:15:00Z
+custom:
+  Issue: INFRA-10022
