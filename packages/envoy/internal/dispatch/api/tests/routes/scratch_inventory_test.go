@@ -59,7 +59,9 @@ func TestAScratchModuleRouteNeedsNoCentralList(t *testing.T) {
 		{"TestEveryReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter", everyReadRowWritesOnlyItsProofAndCachesAndAnswersAsItsWriter},
 		{"TestEveryCreateStoresItsNode", everyCreateStoresItsNode},
 		{"TestEveryV2CreateStoresItsNode", everyV2CreateStoresItsNode},
-		{"TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen", everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen},
+		{"TestEveryAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen1", func(t *testing.T, inventory routeInventory) {
+			everyAnswersRouteAnswersAsOfTheCutWhatItAnsweredThen(t, inventory, 0, 1)
+		}},
 		{"TestACutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends", aCutTokenIsAnsweredAsOfItsCutWhateverAsOfItSends},
 	}
 	for _, each := range walks {

@@ -35,7 +35,10 @@ go_library(
         "wakes.go",
     ],
     importpath = "github.com/sjawhar/envoy/internal/dispatch/events",
-    visibility = ["//packages/envoy:__subpackages__"],
+    visibility = [
+        "//dispatch:__subpackages__",
+        "//packages/envoy:__subpackages__",
+    ],
     deps = [
         "//packages/envoy/clock",
         "//packages/envoy/dispatchwire/events",
@@ -66,6 +69,7 @@ go_test(
         "comment_delivery_test.go",
         "committed_test.go",
         "derived_test.go",
+        "direct_post_test.go",
         "event_read_ahead_test.go",
         "event_stream_relay_cadence_test.go",
         "event_stream_relay_lag_test.go",

@@ -15,6 +15,6 @@ import (
 //nolint:paralleltest // it runs every statement under the 200 ms role default storetest.RequireLockWaitsPastTheRolesDefault sets, a wall-clock bound parallel tests' load could push past.
 func TestTheRankAllocationsLockWaitsPastTheRolesDefault(t *testing.T) {
 	storetest.RequireLockWaitsPastTheRolesDefault(t, storetest.Open(t), []storetest.LockWait{
-		{Name: "the priority order (lockRankAllocation)", Hold: lockRankAllocation, Wait: lockRankAllocation},
+		{Name: "the priority order (LockRankOrder)", Hold: LockRankOrder, Wait: LockRankOrder},
 	})
 }

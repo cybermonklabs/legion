@@ -87,7 +87,10 @@ var unknownSource = fmt.Sprintf("(t.from_kind not in (%s) or t.from_kind = 'sess
 func quotedList(values []string) string { return "'" + strings.Join(values, "', '") + "'" }
 
 // RowSecurityClasses is the class of every table, partition and view of the database, and where
-// each table's rows take their project from. FillKeys and the triggers are made from it.
+// each table's rows take their project from. FillKeys and the triggers are made from it. A carried
+// pass of check_results takes the projects of every earlier pass at the commit that it was carried
+// from, whatever their words: the lists of results compare the words and leave out fewer
+// (SeenResults, api/core).
 // TestEveryTableIsClassedForRowSecurity compares it with the catalog of a migrated database, so a
 // migration that makes a relation adds its entry here.
 //
@@ -440,17 +443,17 @@ var RowSecurityClasses = RowSecurityList{
 	"search_upkeep_counts":                 {Class: RowSecurityServer, Holds: "totals over every project"},
 	"search_upkeep_enqueues":               {Class: RowSecurityServer, Holds: "an item whose text was queued for its vector"},
 	"search_upkeep_issues":                 {Class: RowSecurityServer, Holds: "an issue and whether its vector is of its text"},
-	"search_upkeep_mark_texts":             {Class: RowSecurityServer, Holds: "the former text of a document", Requests: true},
-	"search_upkeep_marks":                  {Class: RowSecurityServer, Holds: "a changed issue and its title", Requests: true},
-	"search_upkeep_state":                  {Class: RowSecurityServer, Holds: "the item that a fill reached", Requests: true},
-	"search_upkeep_window_ages":            {Class: RowSecurityServer, Holds: "a text that has a vector", Requests: true},
+	"search_upkeep_mark_texts":             {Class: RowSecurityServer, Holds: "the former text of a document"},
+	"search_upkeep_marks":                  {Class: RowSecurityServer, Holds: "a changed issue and its title"},
+	"search_upkeep_state":                  {Class: RowSecurityServer, Holds: "the item that a fill reached"},
+	"search_upkeep_window_ages":            {Class: RowSecurityServer, Holds: "a text that has a vector"},
 	"search_item_lengths":                  {Class: RowSecurityServer, Holds: "how many items of a kind there are in every project, and how many words they have", Requests: true},
 	"search_items":                         {Class: RowSecurityServer, Key: "subject_project", Source: true, Parents: searchItemParents(), Targets: secondProjectsOf(searchItemParents()), EachTarget: true, Holds: "the names and the text of every project's items", Requests: true, FillRowLimit: 5 * time.Second},
 	"search_items_bm25_terms":              {Class: RowSecurityServer, Holds: "the words of a search_items row", Requests: true},
 	"search_items_bm25_terms_fill":         {Class: RowSecurityServer, Holds: "the item that a fill reached"},
 	"search_items_queue":                   {Class: RowSecurityServer, Holds: "an item that the search index owes a read", Requests: true},
 	"search_items_unwritten":               {Class: RowSecurityServer, Holds: "an item whose text an index of search_items may still hold in its memory", Requests: true},
-	"search_term_queue":                    {Class: RowSecurityServer, Holds: "the words of an item's former text", Requests: true},
+	"search_term_queue":                    {Class: RowSecurityServer, Holds: "the words of an item's former text"},
 	"search_term_stats":                    {Class: RowSecurityServer, Holds: "a word of a project's items"},
 	"search_term_totals":                   {Class: RowSecurityServer, Holds: "how many items of a project its words are counted from"},
 	"search_word_counts":                   {Class: RowSecurityServer, Holds: "how many items of a project hold a word", Surface: "relationships", Activated: true},
@@ -547,17 +550,23 @@ var RowSecurityClasses = RowSecurityList{
 	"pull_request_serving_window_checks": {Class: RowSecurityLink, View: true},
 
 	// Whose rows these hold has to be decided before a project can be private.
+	"comment_acceptances":                    {Class: RowSecurityOpen},
+	"comment_block_texts_owed":               {Class: RowSecurityServer, Holds: "the ids of a copied comment's blocks and a sum of the text of each", Surface: "content", Activated: true},
+	"comment_parties_cursor":                 {Class: RowSecurityServer, Holds: "the conversation and the post that the pass over the direct posts has reached", Surface: "content", Activated: true},
+	"comment_send_request_keys":              {Class: RowSecurityOpen},
 	"delivery_rank_order_wakes":              {Class: RowSecurityOpen},
 	"issue_close_requests":                   {Class: RowSecurityOpen},
 	"issue_continuation_keys":                {Class: RowSecurityOpen},
 	"issue_continuations":                    {Class: RowSecurityOpen},
 	"issue_list_times":                       {Class: RowSecurityOpen},
+	"moved_posts_copy":                       {Class: RowSecurityServer, Holds: "the message that the copy of the messages has reached", Surface: "content", Activated: true},
 	"person_answers":                         {Class: RowSecurityOpen},
 	"person_node_hours":                      {Class: RowSecurityOpen},
 	"person_nodes":                           {Class: RowSecurityOpen},
 	"project_repository_ids":                 {Class: RowSecurityOpen},
 	"repository_default_branch_read_retries": {Class: RowSecurityOpen},
 	"repository_default_branches":            {Class: RowSecurityOpen},
+	"user_agent_comment_thread_dismissed":    {Class: RowSecurityOpen},
 	"workflow_launch_task_texts":             {Class: RowSecurityOpen},
 	"workflow_merge_inclusions":              {Class: RowSecurityOpen},
 	"workflow_people_waits":                  {Class: RowSecurityOpen},

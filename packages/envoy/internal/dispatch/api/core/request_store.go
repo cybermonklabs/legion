@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 
+	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
@@ -12,7 +13,7 @@ type requestPoolKey struct{}
 // StoreOf is the store for the statements that a request's handler makes for its caller: the request pool's on a route that
 // sets OnRequestPool, and the tables' owner's on every other. What the server does for no single caller asks Deps.Store.
 func (s *Server) StoreOf(ctx context.Context) *store.Store {
-	if onRequestPool, _ := ctx.Value(requestPoolKey{}).(bool); onRequestPool {
+	if _, onRequestPool := ctx.Value(requestPoolKey{}).(string); onRequestPool {
 		return s.Deps.Requests
 	}
 	return s.Deps.Store
@@ -33,9 +34,7 @@ func (s *Server) OnRequestPool(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		held, _ := ViewerFrom(r.Context())
-		viewer := StoreViewerOf(held)
-		viewer.HeldTo = tie.Key()
-		next(w, r.WithContext(context.WithValue(store.WithViewer(r.Context(), viewer), requestPoolKey{}, true)))
+		next(w, r.WithContext(withRequestPoolViewer(r.Context(), held, tie.Key())))
 	}
 }
 
@@ -43,9 +42,23 @@ func (s *Server) OnRequestPool(next http.HandlerFunc) http.HandlerFunc {
 // inside its own request.
 func (s *Server) OffRequestPool(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if onRequestPool, _ := r.Context().Value(requestPoolKey{}).(bool); onRequestPool {
-			r = r.WithContext(context.WithValue(r.Context(), requestPoolKey{}, false))
+		if _, onRequestPool := r.Context().Value(requestPoolKey{}).(string); onRequestPool {
+			r = r.WithContext(context.WithValue(r.Context(), requestPoolKey{}, nil))
 		}
 		next(w, r)
 	}
+}
+
+func withRequestPoolViewer(ctx context.Context, held model.Viewer, heldTo string) context.Context {
+	viewer := StoreViewerOf(held)
+	viewer.HeldTo = heldTo
+	return context.WithValue(store.WithViewer(ctx, viewer), requestPoolKey{}, heldTo)
+}
+
+func (s *Server) readCallerAgain(ctx context.Context) (context.Context, model.Viewer, error) {
+	again, viewer, err := SnapshotViewerOf(ctx, s.Database())
+	if heldTo, onRequestPool := ctx.Value(requestPoolKey{}).(string); err == nil && onRequestPool && again != ctx {
+		again = withRequestPoolViewer(again, viewer, heldTo)
+	}
+	return again, viewer, err
 }

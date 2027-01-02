@@ -9,7 +9,6 @@ LEGION_DISPATCH_GRAPH names has those inputs. ci-required.py graph SHA, with GIT
 the graph of SHA to that file unless it has them already, for selections whose comparison base has those inputs.
 ci-required.py graph-check SHA then fails when that graph does not hold DISPATCH_TEST_INPUTS, GRAPH_FILE_READERS or
 GRAPH_GAPS.
-ci-required.py biome-scope BASE_SHA TESTED_SHA OUTPUT_DIR writes a mode and five NUL-delimited path lists.
 """
 
 import ast
@@ -18,7 +17,6 @@ import hashlib
 import importlib.util
 import json
 import os
-import posixpath
 import re
 import stat
 import subprocess
@@ -109,7 +107,7 @@ DISPATCH_WEB = 'packages/dispatch'
 DISPATCH_TEST_INPUTS = {
     'bazel/sh': {'browser_cover_pod_test'},
     'packages/contracts': {
-        'e2e_cross_build_roster', 'expert_path_access_test', 'fake_broker_pane_sessions_test', 'harness_restart_test',
+        'e2e_cross_build_roster', 'expert_path_access_test', 'harness_restart_test',
         'heavy_bodies_digests_test', 'hookless_reset_test', 'local_instance_support_test', 'preview_copy_test',
         'preview_first_word_timing_test', 'preview_links_seed_test', 'referenced_by_reading_test',
         'stub_recordings_test',
@@ -121,7 +119,7 @@ DISPATCH_TEST_INPUTS = {
     'packages/design': {'route_budget_test'},
     'packages/envoy/scripts': {'pg_url_test', 'release_smoke_test'},
     'packages/test-fixtures': {
-        'fake_broker_pane_sessions_test', 'fake_github_pull_ids_test', 'harness_restart_test',
+        'fake_github_pull_ids_test', 'harness_restart_test',
         'hookless_reset_test', 'listening_addr_test', 'preview_links_seed_test', 'release_smoke_test',
         'run_server_test', 'stub_recordings_test',
     },
@@ -351,25 +349,19 @@ def label_places(label):
 NAMED_LABELS = {label for package, names in (*RELATED_TESTS.items(), *MUTANT_READERS.items())
                 for name in names for label in label_places(f'//{package}:{name}')}
 
-ALWAYS_REQUIRED = {'//packages/envoy:edited_migrations', '//packages/envoy:squawk_migrations'}
+ALWAYS_REQUIRED = {
+    '//packages/envoy:edited_migrations',
+    '//packages/envoy:squawk_migrations',
+    '//scripts:check_biome_tree_daemon',
+    '//scripts:check_biome_tree_dispatch_server',
+    '//scripts:check_biome_tree_dispatch_web',
+    '//scripts:check_biome_tree_envoy',
+    '//scripts:check_biome_tree_rest',
+}
 BUILD_SERVICE_REQUIRED = {'//docs/site:typecheck', '//docs/site:build'}
 GO_MOD_TIDY = '//bazel/go:check_go_mod_tidy'
 GO_WORK_SUM = '//bazel/go:check_go_work_sum'
 WORKSPACE_GUARDS = ('//bazel/go:check_go_modules_listed', '//bazel/go:check_go_pins', GO_WORK_SUM)
-
-BIOME_TREE_PARTS = (
-    ('dispatch_server', (DISPATCH, DISPATCH_MODULE)),
-    ('envoy', (ENVOY,)),
-    ('daemon', ('packages/daemon',)),
-    ('dispatch_web', ('packages/contracts', 'packages/dispatch')),
-    ('rest', ('',)),
-)
-BIOME_TREE_PREFIX = '//scripts:check_biome_tree_'
-BIOME_TREE_LABELS = {BIOME_TREE_PREFIX + part for part, _ in BIOME_TREE_PARTS}
-BIOME_CONFIG_NAMES = {'biome.json', 'biome.jsonc'}
-BIOME_TREE_SUFFIXES = ('.ts', '.tsx', '.js', '.jsx', '.cjs', '.mjs', '.cts', '.mts', '.json',
-                       '.jsonc', '.json5', '.css', '.html', '.svg', '.grit', '.webmanifest',
-                       '.graphql', '.gql', '.vue', '.svelte', '.astro')
 
 KNOWN_FAILURES = {
 }
@@ -586,13 +578,11 @@ def changed_inputs(base, head, *, exclude_docs=False):
             sys.exit(f'Design plugins must stay in //scripts, not //{package}')
     packages, modules, native = set(), set(), set()
     script_tests, dispatch_inputs = set(), set()
-    changed_paths = set()
     entries = False
     build_changed = False
     notes_changed = False
     path_patterns = set()
     for status, path in changed_file_statuses(base, head):
-        changed_paths.add(path)
         entry = CHANGELOG_ENTRY.fullmatch(path)
         modes = {tree[path] for tree in (old_paths, paths) if path in tree}
         parents = [parent.as_posix() if parent.parts else '' for parent in PurePosixPath(path).parents]
@@ -657,7 +647,7 @@ def changed_inputs(base, head, *, exclude_docs=False):
                 break
     modules -= {DISPATCH_MODULE} - after.keys()
     return (packages & before.keys(), packages & after.keys(), modules, native, paths, before, after,
-            entries, build_changed, notes_changed, changed_paths, path_patterns, dispatch_inputs, script_tests)
+            entries, build_changed, notes_changed, path_patterns, dispatch_inputs, script_tests)
 
 
 def documents_rule(commit):
@@ -703,64 +693,6 @@ def owners(base, head):
 
 def changes_envoy_module(changed):
     return any(within(name, ENVOY) and not within(name, ENVOY + '/infra') for name in changed)
-
-
-def biome_preset_changed(head, paths, changed_paths):
-    configs = {path for path in paths if PurePosixPath(path).name in BIOME_CONFIG_NAMES}
-    visited = set()
-    string = r'"(?:\\.|[^"\\])*"'
-    comments = re.compile(rf'({string})|//[^\r\n]*|/\*[\s\S]*?\*/')
-    trailing_commas = re.compile(rf'({string})|,\s*(?=[}}\]])')
-    while configs:
-        path = configs.pop()
-        if path in changed_paths:
-            return True
-        if path in visited or path not in paths:
-            continue
-        visited.add(path)
-        if paths[path] not in {'100644', '100755'}:
-            return True
-        text = git('show', f'{head}:{path}')
-        try:
-            config = json.loads(trailing_commas.sub(lambda match: match[1] or '',
-                                                    comments.sub(lambda match: match[1] or ' ', text)))
-        except json.JSONDecodeError:
-            return True
-        if not isinstance(config, dict):
-            return True
-        extends = config.get('extends', [])
-        if extends == '//':
-            continue
-        if not isinstance(extends, list) or not all(isinstance(item, str) for item in extends):
-            return True
-        configs.update(posixpath.normpath(posixpath.join(posixpath.dirname(path), item)) for item in extends)
-    return False
-
-
-def biome_scope(changed_paths, head, paths):
-    by_part = {}
-    for path in sorted(changed_paths):
-        name = PurePosixPath(path).name
-        if name in BIOME_CONFIG_NAMES or (name.startswith('tsconfig') and name.endswith('.json')):
-            return True, {}
-        if path.endswith(BIOME_TREE_SUFFIXES):
-            part = next(name for name, roots in BIOME_TREE_PARTS
-                        if any(not root or within(path, root) for root in roots))
-            files = by_part.setdefault(part, [])
-            if paths.get(path) in ('100644', '100755'):
-                files.append(path)
-    return bool(changed_paths) and biome_preset_changed(head, paths, changed_paths), by_part
-
-
-def write_biome_scope(base, head, directory):
-    checked_comparison(base, head)
-    _, paths = tree_files(head)
-    changed = {path for _, path in changed_file_statuses(base, head)}
-    full, by_part = biome_scope(changed, head, paths)
-    output = Path(directory)
-    (output / 'mode').write_text('full\n' if full else 'changed\n')
-    for part, _ in BIOME_TREE_PARTS:
-        (output / f'{part}.paths').write_bytes(b''.join(os.fsencode(path) + b'\0' for path in by_part.get(part, ())))
 
 
 def dead_code_targets(changed):
@@ -1096,8 +1028,6 @@ def query_labels(packages, mode, *, cwd=None, related=(), extra_tests=()):
             if rule['ruleClass'].endswith('_test') and (mode == 'test rules' or 'manual' not in rule_tags(rule)):
                 labels.add(label)
         elif entry['type'] == 'RULE' and rule['ruleClass'].endswith('_test'):
-            if label in BIOME_TREE_LABELS and not extra:
-                continue
             tags = rule_tags(rule)
             if (package in changed or named_by(related, label) or extra) and 'manual' not in tags:
                 blocked = tags & {'requires-userns', 'requires-docker'} if mode == 'medium' else set()
@@ -1820,7 +1750,7 @@ def mutants_changed(base, head, paths):
 def select(base, head, mode='required'):
     status_pipe = vet_status_pipe() if mode != 'medium' else None
     (before, packages, modules, native, paths, old_tree, new_tree, entries, build_changed,
-     notes_changed, changed_paths, path_patterns, dispatch_inputs, script_tests) = changed_inputs(
+     notes_changed, path_patterns, dispatch_inputs, script_tests) = changed_inputs(
          base, head, exclude_docs=mode == 'medium')
     related, previous, guarded, kept, whole, reached = set(), set(), set(), set(), set(), set()
     watched, added = set(), set()
@@ -1835,8 +1765,6 @@ def select(base, head, mode='required'):
         triggered = {GAZELLE_TEST: build_changed or gazelle_changed(base, head), NOTE_CHECK: notes_changed}
         extra_tests = {label_at(label, new_tree) for label, selected in triggered.items() if selected}
         protected = {label_at(label, old_tree) for label in triggered}
-        full_biome, biome_paths = biome_scope(changed_paths, head, paths)
-        extra_tests.update(BIOME_TREE_LABELS if full_biome else (BIOME_TREE_PREFIX + part for part in biome_paths))
         census = census_wanted(changed, census_inputs(base))
         removed = REMOVED_ROUTE_READERS if routes_removed(base, head) else {}
         mutants = MUTANT_READERS if mutants_changed(base, head, paths) else {}
@@ -1943,9 +1871,7 @@ def select(base, head, mode='required'):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) == 5 and sys.argv[1] == 'biome-scope':
-        write_biome_scope(*sys.argv[2:])
-    elif len(sys.argv) == 3 and sys.argv[1] == 'graph':
+    if len(sys.argv) == 3 and sys.argv[1] == 'graph':
         keep_dispatch_graph(sys.argv[2])
     elif len(sys.argv) == 3 and sys.argv[1] == 'graph-check':
         check_dispatch_graph(sys.argv[2])

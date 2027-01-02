@@ -121,7 +121,7 @@ got_asks=$(sql_dispatch -At -c "select count(*) from asks where id = any($asks_s
 
 want_messages=$(jq -er '.qmap_message | length' "$POLLS_SEED")
 messages_sql=$(uuid_array_sql '.qmap_message')
-got_messages=$(sql_dispatch -At -c "select count(*) from messages where id = any($messages_sql)")
+got_messages=$(sql_dispatch -At -c "select count(*) from comments where id = any($messages_sql)")
 ((got_messages >= want_messages)) ||
   die "messages count short: got $got_messages, want at least $want_messages"
 

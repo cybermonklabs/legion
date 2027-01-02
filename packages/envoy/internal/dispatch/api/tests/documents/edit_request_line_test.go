@@ -107,7 +107,7 @@ func deleteRow(index int) func(table string) []map[string]any {
 
 func newEditRequest(ctx context.Context, t *testing.T, artifactID string, body map[string]any) *http.Request {
 	t.Helper()
-	return apitest.NewDispatchRequest(t, http.MethodPost, "/api/v1/artifacts/"+artifactID+"/edits", body, "alice").WithContext(ctx)
+	return apitest.NewDispatchRequest(t, http.MethodPost, "/api/v2/artifacts/"+artifactID+"/edits", body, "alice").WithContext(ctx)
 }
 
 func createEditedIssue(t *testing.T, handler http.Handler, project string) (key, artifactID string) {
@@ -246,7 +246,7 @@ func TestAnEditsRequestLineShowsWhereItsTimeWent(t *testing.T) {
 			}
 			before := len(apitest.AccessLines(t, logged))
 			for _, line := range apitest.AccessLines(t, logged) {
-				if fields := accesslogtest.EditFields(line); accesslogtest.Field(line, "route") != "/api/v1/artifacts/{id}/edits" && len(fields) != 0 {
+				if fields := accesslogtest.EditFields(line); accesslogtest.Field(line, "route") != "/api/v2/artifacts/{id}/edits" && len(fields) != 0 {
 					t.Errorf("the line of a request that edits no document has the edit fields %v:\n%s", fields, line)
 				}
 			}

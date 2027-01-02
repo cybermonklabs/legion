@@ -21,6 +21,7 @@ import { MemoryRouter } from "react-router-dom";
 import { commentDeliveryFields } from "../../__tests__/comment-fixture";
 import { holdNotifications } from "../../__tests__/commits";
 import { precedes } from "../../__tests__/document-order";
+import { fileVersion } from "../../__tests__/document-rows";
 import { realClock, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressSendTwice, SECOND_PRESSES } from "../../__tests__/held-press";
@@ -42,13 +43,13 @@ import { ApiError, answerAskRequest, api } from "../../api/client";
 import { askThreadQuery, myRepliesOwnerQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
 import { refreshQueries } from "../../api/query-refresh";
+import { KeymapProvider } from "../../components/KeymapProvider";
 import { userPreferenceStorageKey } from "../../hooks/userPreference";
 import { successText } from "../../theme/classes";
 import { dangerText } from "../../theme/shell-classes";
 import { ASK_CARD_WORDS } from "../ask-body/ask-body-words";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { AgentWorkspaceNavigation } from "../refs/WorkspaceLink";
-import { KeymapProvider } from "../shell/KeymapProvider";
 import { OrderPicker } from "../threads/order-picker-fixture";
 import { quotableSelection } from "../threads/quote-reply";
 import { replyRow, seedUnread } from "../threads/replies-fixture";
@@ -878,11 +879,7 @@ test("the diff stops loading at an approved version kept from a file, and diffs 
       await user.click(card.getByRole("button", { name: "Show diff" }));
       expect(card.getByText("Loading versions to compare…")).toBeInTheDocument();
       await act(async () => {
-        fileRead.resolve({
-          blob: new Blob(['{"markdown":""}'], { type: "application/json" }),
-          mime: "application/json",
-          version: 11,
-        });
+        fileRead.resolve(fileVersion(11));
       });
       expect(await card.findByText("Could not load versions to compare.")).toBeInTheDocument();
       expect(card.queryByText("Loading versions to compare…")).not.toBeInTheDocument();

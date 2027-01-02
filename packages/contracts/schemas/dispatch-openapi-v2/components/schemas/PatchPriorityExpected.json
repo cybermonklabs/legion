@@ -14,13 +14,13 @@
               "minItems": 1,
               "type": "array"
             }
-          ]
+          ],
+          "description": "the value the edit began from, or a list of the values the write may go over"
         },
         {
           "type": "null"
         }
-      ],
-      "description": "the value the edit began from, or a list of the values the write may go over"
+      ]
     },
     "title": {
       "anyOf": [
@@ -36,13 +36,13 @@
               "minItems": 1,
               "type": "array"
             }
-          ]
+          ],
+          "description": "the value the edit began from, or a list of the values the write may go over"
         },
         {
           "type": "null"
         }
-      ],
-      "description": "the value the edit began from, or a list of the values the write may go over"
+      ]
     }
   },
   "type": "object"
