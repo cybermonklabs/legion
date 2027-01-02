@@ -51,6 +51,12 @@ async function tomorrow(page: Page): Promise<{ readonly iso: string; readonly ty
   });
 }
 
+const SETS_THE_DAY = {
+  desktop: "tomorrow typed as digits into the date box's fields",
+  touch:
+    "tomorrow picked in the day chooser that Space opens: a touch-only date box has no fields to type in",
+} as const;
+
 async function openSearchFilter(page: Page, testInfo: TestInfo) {
   if (!isPhoneProject(testInfo)) await page.setViewportSize({ height: 900, width: 1440 });
   await page.goto("/");
@@ -63,7 +69,7 @@ async function openSearchFilter(page: Page, testInfo: TestInfo) {
 }
 
 // SLOW(>=2s): two projects and four issues made searchable, and every row of the panel picked.
-test("the keyboard alone opens the search bar's Filter, picks in each row, clears and leaves with the focus on Filter, at 1440 and 390 @phone", async ({
+test("the keyboard alone opens the search bar's Filter, picks in each row (on a touch screen the day in the day chooser, driven from the keyboard, not by a finger), clears and leaves with the focus on Filter, at 1440 and 390 @phone", async ({
   page,
 }, testInfo) => {
   await seedHarbour();
@@ -132,8 +138,20 @@ test("the keyboard alone opens the search bar's Filter, picks in each row, clear
   const date = panel.getByLabel("Updated since", { exact: true });
   await expect(date).toBeFocused();
   const day = await tomorrow(page);
-  await page.keyboard.type(day.typed);
-  await expect(date, "the typed date in the date box").toHaveValue(day.iso);
+  const touch = testInfo.project.use.hasTouch === true;
+  const sets = SETS_THE_DAY[touch ? "touch" : "desktop"];
+  if (touch) {
+    await page.keyboard.press("Space");
+    await expect
+      .poll(() => date.evaluate((box) => box.matches(":open")), { message: sets })
+      .toBe(true);
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("Enter");
+  } else {
+    await page.keyboard.type(day.typed);
+  }
+  await expect(date, sets).toHaveValue(day.iso);
+  await expect(date, "the day set, the focus stays in the date box").toBeFocused();
   await page.keyboard.press("Enter");
   await expect(row("updated since"), "Enter in the date box").toBeFocused();
   await expect(row("updated since")).not.toContainText("Any");
@@ -146,6 +164,7 @@ test("the keyboard alone opens the search bar's Filter, picks in each row, clear
   await page.keyboard.press("Enter");
   await expect(trigger).toHaveAccessibleName("Filter");
   await expect(row("project"), "Clear filters").toBeFocused();
+  await expect(row("updated since"), "Clear filters reset the day").toContainText("Any");
   await expect.poll(hits(bar), { message: "the filters cleared" }).toEqual(ALL);
   await page.keyboard.press("Escape");
   await expect(panel).toHaveCount(0);
