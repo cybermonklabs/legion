@@ -23,5 +23,6 @@ go_test(
         ":rolenotice",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/listenerwire/native",
+        "//packages/envoy/rolelease",
     ],
 )
