@@ -24,7 +24,8 @@ import type {
   ReplyTarget,
 } from "../conversation/composer-model";
 import { composerSend, useHeldSends } from "../conversation/held-sends";
-import { type HostDraft, MentionComposer } from "../conversation/MentionComposer";
+import type { HostDraft } from "../conversation/hosted-draft";
+import { MentionComposer } from "../conversation/MentionComposer";
 import { PendingSendTurn } from "../conversation/PendingSendTurn";
 import { useSessionSends } from "../conversation/useSessionSends";
 import { inboxThreadSentBy } from "../inbox/inbox-row";
