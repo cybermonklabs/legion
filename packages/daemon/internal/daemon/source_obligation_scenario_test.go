@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -601,17 +602,36 @@ func (s *obligationScenario) authorizeTheNextArchitects() {
 		s.joinNextArchitect(issue, launched[issue])
 	}
 	for _, issue := range []string{s.root, s.backlog, s.icebox} {
-		ref := s.asks[issue]
-		testwait.Eventually(t, "the next architect of "+issue+" to be given the answer to "+ref, func() bool {
-			return slices.ContainsFunc(s.heardBy(issue), func(p shimwire.Prompt) bool { return strings.Contains(p.Message, ref) })
+		ref := "dispatch://" + issue + "/ask/" + s.asks[issue]
+		named := regexp.MustCompile(regexp.QuoteMeta(ref) + ` \(ask-answered by [^)]*step-records\)`)
+		if issue == s.root {
+			named = regexp.MustCompile(regexp.QuoteMeta(s.asks[issue]))
+		}
+		testwait.Eventually(t, "the next architect of "+issue+" to be given the answer "+ref, func() bool {
+			return slices.ContainsFunc(s.heardBy(issue), func(p shimwire.Prompt) bool { return named.MatchString(p.Message) })
 		})
+		if ask, found := s.askOf(issue, s.asks[issue]); !found || ask.State != "answered" || ask.Answer == nil || ask.Answer.Text == nil ||
+			*ask.Answer.Text != "Keep the first layout." {
+			t.Fatalf("the ask %s the next architect of %s was given is %+v, want the person's saved answer", ref, issue, ask)
+		}
 		next := r.claims[r.tokenOf(issue, claim.RoleArchitect)]
 		t.Logf("the next architect of %s in session %s heard %d prompts: %+v", issue, next.session, len(s.heardBy(issue)), s.heardBy(issue))
 	}
 	if next := r.claims[s.architect]; next.session == s.session {
 		t.Logf("the next architect of %s resumed the stopped session %s", s.root, s.session)
 	}
-	t.Logf("the architect's topic heard %+v", r.notices.acceptedOn(notifyRoleTopic(s.architect)))
+	keys := map[string]bool{}
+	for _, message := range r.notices.acceptedOn(notifyRoleTopic(s.architect)) {
+		var notice record.Notice
+		if message.Message == "worker-died on "+s.root && json.Unmarshal([]byte(message.Payload), &notice) == nil &&
+			strings.Contains(notice.Reason, "attempt "+s.successor) {
+			keys[message.DedupeKey] = true
+		}
+	}
+	if len(keys) != 1 {
+		t.Fatalf("the architect's topic keeps %d distinct notices of c's failed attempt %s for its next architect, want one: %+v",
+			len(keys), s.successor, r.notices.acceptedOn(notifyRoleTopic(s.architect)))
+	}
 }
 
 func (s *obligationScenario) architectLaunches() map[string]int {
