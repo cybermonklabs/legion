@@ -15,7 +15,7 @@ import (
 // GoingPlans is what a subject below api/going reads of the command bar's runs, which api/going
 // answers once the route table is registered: HideLostPlaces sets each place to nil whose person
 // can no longer read something it names, and RefusedGoingPlans says, by run, whether the run's plan
-// is hidden from caller.
+// is hidden from caller or its read failed, so that a list leaves that plan out.
 type GoingPlans interface {
 	HideLostPlaces(ctx context.Context, reader model.Actor, places ...**goingrun.Context) error
 	RefusedGoingPlans(ctx context.Context, caller model.Actor, runs []string) (map[string]bool, error)

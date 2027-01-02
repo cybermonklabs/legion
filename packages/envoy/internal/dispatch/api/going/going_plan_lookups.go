@@ -109,8 +109,12 @@ func (s *Server) RefusedGoingPlans(ctx context.Context, caller model.Actor, runs
 		if err == nil && plan != nil {
 			plan, err = s.ReleasedGoingPlan(ctx, caller, plan)
 		}
-		if err != nil {
+		switch {
+		case err != nil && ctx.Err() != nil:
 			return nil, err
+		case err != nil:
+			s.Log().Warn("dispatch: a waiting plan was left out because its read failed", "run", run, "error", err)
+			plan = nil
 		}
 		refused[run] = plan == nil
 	}
