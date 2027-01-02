@@ -16,7 +16,7 @@ var node = resource.Kind{Policy: routing.Policy{
 	Caller:     routing.Caller{Kind: routing.CallerSignedIn},
 	Sight:      routing.SightFiltered,
 	Scope:      routing.ScopeProjectInBody,
-	KeptAnswer: routing.KeptUnderParent,
+	KeptAnswer: routing.KeptJudged,
 }}
 
 var Write = routing.Declare(Operations, routing.Operation[WriteInput, Answer]{
