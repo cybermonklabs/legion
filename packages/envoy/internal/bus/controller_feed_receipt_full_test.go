@@ -76,3 +76,44 @@ func TestAReceiptTheFullStoreRefusesIsNamedErrControllerFeedReceiptsFull(t *test
 		}
 	})
 }
+
+// A receipt write with no receipt store answers an error that carries the server's
+// nats.ErrStreamNotFound, so the listener can tell a missing store from a write the store refused. A
+// write that the store refuses for another reason (here its message size limit) carries neither
+// that nor ErrControllerFeedReceiptsFull.
+func TestAReceiptWriteWithNoReceiptStoreSaysTheStreamIsNotFound(t *testing.T) {
+	t.Parallel()
+	receipt := bus.ControllerFeedReceipt{Recipient: "ses_receipt_holder", StreamID: "stream", Sequence: 1}
+	feed := bus.ControllerFeedID{Role: "legion-tt-controller", Project: "TT", EventID: 1, IssuedAt: 1, Digest: strings.Repeat("0", 64)}
+	connect := func(t *testing.T) *bus.Client {
+		t.Helper()
+		_, uri := testnats.Start(t)
+		client, err := bus.ConnectOwningStream([]string{uri}, bus.WithReplicas(1))
+		if err != nil {
+			t.Fatalf("connect: %v", err)
+		}
+		t.Cleanup(client.Close)
+		return client
+	}
+	t.Run("no receipt store", func(t *testing.T) {
+		t.Parallel()
+		client := connect(t)
+		err := client.StoreControllerFeedReceipt(testwait.Context(t), feed, receipt)
+		if !errors.Is(err, nats.ErrStreamNotFound) || errors.Is(err, bus.ErrControllerFeedReceiptsFull) {
+			t.Fatalf("a write with no receipt store answered %v, want the server's stream not found and not a full store", err)
+		}
+	})
+	t.Run("control: a store that refuses the write for another reason", func(t *testing.T) {
+		t.Parallel()
+		client := connect(t)
+		if _, err := client.JS().AddStream(&nats.StreamConfig{Name: topology.ControllerFeedReceiptsStream, Subjects: []string{topology.ControllerFeedReceiptSubjects},
+			MaxMsgsPerSubject: 1, Storage: nats.FileStorage, Replicas: 1, MaxMsgSize: 1}); err != nil {
+			t.Fatalf("provision the receipt store: %v", err)
+		}
+		err := client.StoreControllerFeedReceipt(testwait.Context(t), feed, receipt)
+		var refusal *nats.APIError
+		if !errors.As(err, &refusal) || errors.Is(err, nats.ErrStreamNotFound) || errors.Is(err, bus.ErrControllerFeedReceiptsFull) {
+			t.Fatalf("a write the store refused as too large answered %v, want the store's refusal, named neither a missing nor a full store", err)
+		}
+	})
+}

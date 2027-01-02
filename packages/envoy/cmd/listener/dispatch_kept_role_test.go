@@ -988,7 +988,8 @@ func provisionFullControllerFeedReceipts(t *testing.T, client *bus.Client) {
 }
 
 // requireFullReceiptsCounted requires that the listener logged each receipt the full store refused
-// once at ERROR and counted it.
+// once at ERROR and counted it. Where want is 0, a metrics page without the counter's series counts
+// as none: the counter is not shown until the listener first raises it.
 func requireFullReceiptsCounted(t *testing.T, harness listenerDeliveryHarness, want int) {
 	t.Helper()
 	logged := 0
@@ -1005,7 +1006,11 @@ func requireFullReceiptsCounted(t *testing.T, harness listenerDeliveryHarness, w
 		}
 		logged++
 	}
-	if counted := counterValue(t, metricsBody(t, harness), "test_controller_feed_receipts_full"); logged != want || counted != int64(want) {
+	counted := counterValue(t, metricsBody(t, harness), "test_controller_feed_receipts_full")
+	if want == 0 && counted == -1 {
+		counted = 0
+	}
+	if logged != want || counted != int64(want) {
 		t.Fatalf("the listener logged %d receipts the full store refused and counted %d, want %d of each", logged, counted, want)
 	}
 }
@@ -1131,26 +1136,86 @@ func TestAFullReceiptStoreSendsTheControllerFeedHolderAtMostOneMoreCopy(t *testi
 	t.Logf("the holder took feeds %s and %s twice each: from the outbox while the receipt store was full, then once from custody after their copies left the stream", taken.item.EventID, next.item.EventID)
 }
 
-// Control: a receipt write that fails for another reason than a full store still gives the frame
-// back, so the consumer sends the feed again. With no receipt store at all, the holder is sent the
-// taken feed a second time: the count of copies above sees a copy the listener sends again.
-func TestAControllerFeedReceiptWriteThatFailsForNowSendsTheFeedAgain(t *testing.T) {
-	t.Parallel()
-	const holder = "ses_receipts_absent_controller"
-	rig := newRelayRigPatient(t, func(relays *sessionRelays) { relays.nakDelay = 20 * time.Millisecond })
-	standIn := startSessionStandIn(t, rig.url, holder, answerControllerFeedsTaken)
-	rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
-	feed := listenerTestEnvelope(contracts.RoleTopicPrefix+custodyFeedRole, "receipts-absent-feed")
-	feed.EventID, feed.SourceEventID, feed.Source, feed.SourceSession = "dispatch-41", "41", "dispatch", ""
-	feed.Payload = `{"id":41,"type":"controller.feed","project":"TT","actor":{"kind":"system","id":"controller-feed"},"payload":{"project":"TT"}}`
+func receiptFeedFixture(t *testing.T, id int, name string) contracts.Envelope {
+	t.Helper()
+	feed := listenerTestEnvelope(contracts.RoleTopicPrefix+custodyFeedRole, name)
+	feed.EventID, feed.SourceEventID, feed.Source, feed.SourceSession = fmt.Sprintf("dispatch-%d", id), fmt.Sprint(id), "dispatch", ""
+	feed.Payload = fmt.Sprintf(`{"id":%d,"type":"controller.feed","project":"TT","actor":{"kind":"system","id":"controller-feed"},"payload":{"project":"TT"}}`, id)
 	if _, ok := bus.ControllerFeedOf(feed); !ok {
 		t.Fatalf("the fixture is no controller feed: %+v", feed)
 	}
+	return feed
+}
+
+// Control: a receipt write that fails for another reason than a full store still gives the frame
+// back, so the consumer sends the feed again. Here the receipt store exists and refuses every
+// receipt as larger than its message size limit, so the holder is sent the taken feed a second
+// time: the count of copies above sees a copy the listener sends again.
+func TestAControllerFeedReceiptWriteThatFailsForNowSendsTheFeedAgain(t *testing.T) {
+	t.Parallel()
+	const holder = "ses_receipts_refused_controller"
+	rig := newRelayRigPatient(t, func(relays *sessionRelays) { relays.nakDelay = 20 * time.Millisecond })
+	client := rig.harness.client
+	if _, err := client.JS().AddStream(&natsgo.StreamConfig{
+		Name: topology.ControllerFeedReceiptsStream, Subjects: []string{topology.ControllerFeedReceiptSubjects},
+		MaxMsgsPerSubject: 1, Storage: natsgo.FileStorage, Replicas: 1, MaxMsgSize: 1,
+	}); err != nil {
+		t.Fatalf("provision a receipt store that refuses every receipt as too large: %v", err)
+	}
+	probe := bus.ControllerFeedID{Role: custodyFeedRole, Project: "TT", EventID: 1, IssuedAt: 1, Digest: strings.Repeat("0", 64)}
+	err := client.StoreControllerFeedReceipt(testwait.Context(t), probe, bus.ControllerFeedReceipt{Recipient: "ses_receipt_probe", StreamID: "probe", Sequence: 1})
+	if err == nil || errors.Is(err, natsgo.ErrStreamNotFound) || errors.Is(err, bus.ErrControllerFeedReceiptsFull) {
+		t.Fatalf("a receipt written to the store answered %v, want a refusal that names neither a missing nor a full store", err)
+	}
+	standIn := startSessionStandIn(t, rig.url, holder, answerControllerFeedsTaken)
+	rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
+	feed := receiptFeedFixture(t, 41, "receipts-refused-feed")
 	seq := storeOwed(t, rig, holder, feed, nil)
 	for i, frame := range standIn.receive(t, 2) {
 		if frame.item.EventID != feed.EventID || frame.seq != seq {
 			t.Fatalf("delivery %d to the holder is %s at %d, want feed %s at %d sent again", i+1, frame.item.EventID, frame.seq, feed.EventID, seq)
 		}
+	}
+}
+
+// With no receipt store, as before ENVOY_CONTROLLER_FEED_RECEIPTS is provisioned, the listener
+// acknowledges a controller feed that the holder's session took at its first delivery, as a
+// listener without receipts does. The holder is sent the feed once, its next message follows, and
+// no line says that a receipt could not be stored.
+func TestWithNoReceiptStoreATakenControllerFeedIsAcknowledgedAtItsFirstDelivery(t *testing.T) {
+	t.Parallel()
+	ctx := testwait.Context(t)
+	const holder = "ses_receipts_missing_controller"
+	rig := newRelayRigPatient(t, func(relays *sessionRelays) { relays.nakDelay = 20 * time.Millisecond })
+	if _, err := rig.harness.client.JS().StreamInfo(topology.ControllerFeedReceiptsStream, natsgo.Context(ctx)); !errors.Is(err, natsgo.ErrStreamNotFound) {
+		t.Fatalf("the receipt store %s answered %v, want no such stream", topology.ControllerFeedReceiptsStream, err)
+	}
+	standIn := startSessionStandIn(t, rig.url, holder, answerControllerFeedsTaken)
+	rig.subscribe(t, consumerRegistration(holder, "epoch-1"))
+	feed := receiptFeedFixture(t, 42, "receipts-missing-feed")
+	seq := storeOwed(t, rig, holder, feed, nil)
+	taken := standIn.receive(t, 1)[0]
+	if asked := taken.msg.Header.Get(bus.ControllerFeedReceiptHeader); taken.item.EventID != feed.EventID || taken.seq != seq || asked == "" {
+		t.Fatalf("the holder was sent %s at %d with receipt header %q, want feed %s at %d with a receipt header", taken.item.EventID, taken.seq, asked, feed.EventID, seq)
+	}
+	standIn.none(t, time.Second)
+	next, nextSeq := rig.storeEvent(t, contracts.LegacyAgentSubject(holder))
+	if following := standIn.receive(t, 1)[0]; following.item.EventID != next.EventID || following.seq != nextSeq {
+		t.Fatalf("after the holder took feed %s at %d, the relay sent %s at %d, want the next message %s at %d", feed.EventID, seq, following.item.EventID, following.seq, next.EventID, nextSeq)
+	}
+	awaitAcked(t, rig.consumers, holder, nextSeq)
+	info, err := rig.consumers.Info(ctx, holder)
+	if err != nil || info.Delivered.Consumer != 2 || info.NumRedelivered != 0 {
+		t.Fatalf("the holder's consumer = %+v (%v), want two deliveries, the feed's and the next message's, and no delivery again", info, err)
+	}
+	var stored []string
+	for line := range strings.Lines(rig.harness.logs.String()) {
+		if strings.Contains(line, "could not store a controller feed receipt") {
+			stored = append(stored, line)
+		}
+	}
+	if len(stored) != 0 {
+		t.Fatalf("the listener logged %d lines about a receipt it could not store, want none:\n%s", len(stored), strings.Join(stored, ""))
 	}
 }
 
