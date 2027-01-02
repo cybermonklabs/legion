@@ -5,6 +5,7 @@ import { draftParties } from "../refs/draft-party-markdown";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { SendExpiredError, SendInterruptedError, SendStoppedError } from "../writes/keyed-write";
 import { keptRefusal, refusalFrom } from "../writes/write-storage";
+import { pickedDeliveryOf } from "./composer-request";
 import {
   readsAs,
   requestFor,
@@ -76,6 +77,12 @@ test("a Retry after Dispatch's refusal goes under a new key, unedited or not", (
   const edited = requestFor(refused, verdict, shown({ body: "Status please, now" }));
   expect(edited.sendKey).not.toBe("send-1");
   expect(edited.pickedDelivery).toBeUndefined();
+});
+
+test("a picked way of delivery holds only while the refused send is unedited", () => {
+  expect(pickedDeliveryOf(refused, () => shown())).toBe("aside");
+  expect(pickedDeliveryOf(refused, () => shown({ body: "Status please, now" }))).toBeUndefined();
+  expect(pickedDeliveryOf(undefined, () => shown())).toBeUndefined();
 });
 
 test("a comment's Retry after Dispatch's refusal is the request the composer shows now", () => {

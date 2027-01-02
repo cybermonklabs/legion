@@ -64,12 +64,15 @@ export function replyInMode(
     : { ...replyTo, thread: { ...replyTo.thread, delivery: mode } };
 }
 
-interface InheritedDeliveryInput {
+export interface PlainModes {
+  readonly plainMode: DeliveryCapability;
+  readonly threadMode: DeliveryCapability | undefined;
+}
+
+interface InheritedDeliveryInput extends PlainModes {
   readonly heldPicked: DeliveryCapability | undefined;
   readonly owner: ComposerOwner;
   readonly parties: Pick<DraftParties, "named">;
-  readonly plainMode: DeliveryCapability;
-  readonly threadMode: DeliveryCapability | undefined;
 }
 
 interface OutboundDeliveryInput extends InheritedDeliveryInput {
