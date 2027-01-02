@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/conversationkit"
+	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
@@ -473,24 +474,23 @@ func (s *Server) writeWithdrawals(ctx context.Context, actor model.Actor, sessio
 		return nil, 0, fmt.Errorf("read attempts to stop session: %w", err)
 	}
 	var changes []model.Event
-	var changeIDs, targets []string
-	var attempts []int32
+	var stopped []attempts.Key
 	for rows.Next() {
 		var comment model.Comment
-		var target string
-		var attempt int32
+		var attempt attempts.Key
 		var alreadyWithdrawn bool
-		if err := rows.Scan(&comment.ID, &comment.IssueKey, &comment.ArtifactID, &comment.DirectSessionID, &target, &attempt, &alreadyWithdrawn); err != nil {
+		if err := rows.Scan(&comment.ID, &comment.IssueKey, &comment.ArtifactID, &comment.DirectSessionID, &attempt.Target, &attempt.Number, &alreadyWithdrawn); err != nil {
 			rows.Close()
 			return nil, 0, fmt.Errorf("read attempt to stop session: %w", err)
 		}
 		withdrawn = append(withdrawn, comment.ID)
 		if !alreadyWithdrawn {
 			changes = append(changes, model.CommentWithdrawn.New(core.OwnerOf(comment.IssueKey, comment.ArtifactID).Event(actor), actor, model.CommentWithdrawnEventPayload{
-				CommentID: comment.ID, Attempt: int(attempt), SessionID: sessionID, Target: target, TurnID: turnID,
+				CommentID: comment.ID, Attempt: attempt.Number, SessionID: sessionID, Target: attempt.Target, TurnID: turnID,
 				DirectSessionID: core.Deref(comment.DirectSessionID),
 			}))
-			changeIDs, targets, attempts = append(changeIDs, comment.ID), append(targets, target), append(attempts, attempt)
+			attempt.PostID = comment.ID
+			stopped = append(stopped, attempt)
 		}
 	}
 	if err := rows.Err(); err != nil {
@@ -499,19 +499,8 @@ func (s *Server) writeWithdrawals(ctx context.Context, actor model.Actor, sessio
 	if len(changes) == 0 {
 		return withdrawn, 0, nil
 	}
-	if err := lockWithdrawnAttempts(ctx, tx, changeIDs, targets, attempts); err != nil {
-		return nil, 0, fmt.Errorf("lock withdrawn attempts: %w", err)
-	}
-	updated, err := tx.Exec(ctx, `
-		update comment_deliveries d set withdrawn_at = now()
-		from unnest($1::uuid[], $2::text[], $3::int[]) as wanted(id, target, attempt)
-		where d.comment_id = wanted.id and d.target = wanted.target and d.attempt = wanted.attempt and d.withdrawn_at is null
-	`, changeIDs, targets, attempts)
-	if err != nil {
+	if err := attempts.Withdraw(ctx, tx, stopped); err != nil {
 		return nil, 0, fmt.Errorf("record comment withdrawals: %w", err)
-	}
-	if updated.RowsAffected() != int64(len(changes)) {
-		return nil, 0, fmt.Errorf("recorded %d withdrawals of %d locked attempts", updated.RowsAffected(), len(changes))
 	}
 	if err := store.RunWrite(ctx, tx, func(batch *store.WriteBatch) error {
 		for i, event := range changes {
@@ -532,12 +521,4 @@ func (s *Server) writeWithdrawals(ctx context.Context, actor model.Actor, sessio
 
 func lockWithdrawnPosts(ctx context.Context, tx pgx.Tx, ids []string) error {
 	return store.ExecLockWait(ctx, tx, `select id from comments where id = any($1::uuid[]) order by id for no key update`, ids)
-}
-
-func lockWithdrawnAttempts(ctx context.Context, tx pgx.Tx, ids, targets []string, attempts []int32) error {
-	return store.ExecLockWait(ctx, tx, `
-		select 1 from comment_deliveries d
-		join unnest($1::uuid[], $2::text[], $3::int[]) as wanted(id, target, attempt)
-		  on d.comment_id = wanted.id and d.target = wanted.target and d.attempt = wanted.attempt
-		order by d.comment_id, d.target, d.attempt for update of d`, ids, targets, attempts)
 }

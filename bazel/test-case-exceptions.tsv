@@ -19672,7 +19672,6 @@ public_target	runner	case_id	cap_seconds	from
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestAPublishedEventIsWrittenOnce"]	300	-
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestAQuietAskResolutionReachesOnlyItsIssuesTopic"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestAQuietAskResolutionReachesOnlyItsIssuesTopic"]]
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestARecordFromAProcessThatLostTheHoldWritesNoBackOff"]	300	-
-//packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestARecordOfAKeptDeliverysEndIsPrunedOnceItIsPastItsRetention"]	300	-
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestARecordRowInFlightIsNotReadTwice"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestARecordRowInFlightIsNotReadTwice"]]
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestARecordRowOfAnotherTypeHasNoEnvelope"]	300	["//packages/envoy/internal/dispatch/outbox:outbox_test_shard_2","go",["TestARecordRowOfAnotherTypeHasNoEnvelope"]]
 //packages/envoy/internal/dispatch/outbox:outbox_test	go	["TestARecordShapedEventOfAnotherTypeIsNotARecord"]	300	-

@@ -22,6 +22,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
+	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
@@ -616,8 +617,8 @@ func TestTheRelayRecordsWhatTheRoleServiceAnswered(t *testing.T) {
 				t.Fatalf("begin the record of the copy's end: %v", err)
 			}
 			defer tx.Rollback(context.Background())
-			if err := store.RecordKeptDeliveryExpiry(t.Context(), tx, store.KeptDeliveryExpiry{
-				EnvelopeID: envelope, Role: servedRole, PostKind: post.Kind, PostID: post.ID,
+			if err := attempts.KeptCopyEnded(t.Context(), tx, attempts.KeptCopy{
+				EnvelopeID: envelope, Role: servedRole, PostID: post.ID,
 			}, false); err != nil {
 				t.Fatalf("record the end of the copy %s: %v", envelope, err)
 			}

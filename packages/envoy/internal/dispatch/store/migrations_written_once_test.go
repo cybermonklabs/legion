@@ -104,6 +104,8 @@ var writtenAgain = map[string]string{
 	"function session_clause_visible":                                "the first ones take a row that only a migration made for a record of a session, and read the listener's list of its projects, and no row keeps what they answered",
 	"function dispatch_session_content_visible":                      "the first one passes a limited member an agent that somebody else signed in with too, and no row keeps what it answered",
 	"function session_content_visible":                               "the first ones answer a full member by fewer records, and read the listener's list of a session's projects, and no row keeps what they answered",
+	"function name_recipient_of_older_reply":                         "the first one writes the row of the queue itself, and the later one names the columns send_*, which its own file adds",
+	"trigger comment_deliveries_watermark on comment_deliveries":     "the first one marks a list for a change that no list shows too, and only the columns that the later one's file adds change so",
 	"function workflow_sync_step":                                    "the first one stores a step's row without the projects of its writer, which the fill of the later release adds",
 	"trigger workflow_step_node_update on workflow_nodes":            "the first one passes over a change of the writer alone, and the fill of the later release writes each step's row again",
 	"view event_delivery":                                            "a view holds no row, and the later one only adds a column after those of the first one",

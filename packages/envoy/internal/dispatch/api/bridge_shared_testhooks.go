@@ -546,7 +546,7 @@ var ServerSettleOwedDeliveriesForTest = func(s *server, arg0 apicontext.Context)
 	return (&conversations.Server{Server: s.Server}).SettleOwedDeliveries(arg0)
 }
 
-var ServerSettleRelayIntentForTest = func(s *server, arg0 apicontext.Context, arg1 apimodel.DeliveryIntent, arg2 conversations.RelayedAttempt, arg3 conversations.RelaySettle, arg4 apimodel.Fence) (apimodel.IntentOutcome, error) {
+var ServerSettleRelayIntentForTest = func(s *server, arg0 apicontext.Context, arg1 apimodel.DeliveryIntent, arg2 *conversations.CommentRelay, arg3 conversations.RelaySettle, arg4 apimodel.Fence) (apimodel.IntentOutcome, error) {
 	return (&conversations.Server{Server: s.Server}).SettleRelayIntent(arg0, arg1, arg2, arg3, arg4)
 }
 

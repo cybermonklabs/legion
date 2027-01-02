@@ -842,8 +842,9 @@ func walkACopyBehindAMentionIntent(t *testing.T) {
 
 	deps := withHeldRoles(Deps{Store: database, Publisher: &recordingPublisher{}, Broker: events.NewBroker(),
 		Intents: func(ctx context.Context, intent model.DeliveryIntent, _ *model.SendTurn, _ model.Fence) (model.IntentOutcome, error) {
-			if _, err := database.Pool.Exec(ctx, `update delivery_intents set state = $2, settled_at = now() where id = $1`,
-				intent.ID, model.IntentFailed); err != nil {
+			if _, err := database.Pool.Exec(ctx, `
+				update delivery_intents set state = $4, settled_at = now() where post_id = $1 and target = $2 and attempt = $3
+			`, intent.PostID, intent.Target, intent.Attempt, model.IntentFailed); err != nil {
 				return model.IntentOutcome{}, err
 			}
 			return model.IntentOutcome{Settled: true, State: model.IntentFailed}, nil

@@ -15,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -92,7 +93,7 @@ func (s *Server) tryIntent(
 	ctx context.Context, intent model.DeliveryIntent, turn *model.SendTurn, fence model.Fence, endUnreadable bool,
 	sendMade *bool,
 ) (model.IntentOutcome, error) {
-	attempt := s.relayedAttemptOf(intent)
+	attempt := &CommentRelay{S: s.Server, Intent: intent}
 	settle := func(in RelaySettle) (model.IntentOutcome, error) {
 		return s.SettleRelayIntent(ctx, intent, attempt, in, fence)
 	}
@@ -108,18 +109,16 @@ func (s *Server) tryIntent(
 	if err != nil {
 		return model.IntentOutcome{}, err
 	}
-	if !state.done && state.firstOfPair == "" {
-		intent.FirstTriedAt, intent.HolderAtSend, intent.HolderEpochAtSend = state.firstTried, state.holderAtSend, state.holderEpochAtSend
+	if !state.done {
+		intent.FirstTriedAt, intent.HolderAtSend, intent.HolderEpochAtSend = state.tried.FirstTriedAt, state.tried.Holder, state.tried.HolderEpoch
 		// RelayIntent gives an unreadable intent its cause, which no row holds.
 		if !endUnreadable {
-			intent.LastError = state.lastError
+			intent.LastError = state.tried.LastError
 		}
 	}
 	switch {
-	case state.firstOfPair != "":
-		return s.relayFirstOfPair(ctx, intent, state.firstOfPair, turn, fence, sendMade)
-	case state.heldByOther:
-		return s.deferHeldIntent(ctx, intent, state.heldUntil, fence)
+	case state.sendingEnded:
+		return model.IntentOutcome{}, nil
 	case state.missing:
 		return settle(RelaySettle{intentState: model.IntentRefused})
 	case state.done && intent.FirstTriedAt == nil:
@@ -129,17 +128,16 @@ func (s *Server) tryIntent(
 	case state.refuseReason != "":
 		failure := state.refuseReason
 		return settle(RelaySettle{
-			claim: state.claim, intentState: model.IntentRefused, attemptState: model.DeliveryStateFailed,
-			failure: &failure, updateAttempt: true,
+			intentState: model.IntentRefused, attemptState: model.DeliveryStateFailed, failure: &failure, updateAttempt: true,
 		})
 	case endUnreadable:
-		return s.settlePastBoundIntent(ctx, intent, attempt, state, state.claim.claimedAt, fence)
+		return s.settlePastBoundIntent(ctx, intent, attempt, state, state.claimedAt, fence)
 	case intent.GivesUp():
 		now, err := s.relayNow(ctx)
 		if err != nil {
 			return model.IntentOutcome{}, err
 		}
-		if now.Before(state.deadline(intent, attempt.createdAt(), now)) {
+		if now.Before(state.deadline(intent, attempt.read.CreatedAt, now)) {
 			return model.IntentOutcome{}, nil
 		}
 		return s.settlePastBoundIntent(ctx, intent, attempt, state, now, fence)
@@ -182,7 +180,7 @@ func (s *Server) tryIntent(
 		}
 		return model.IntentOutcome{}, err
 	}
-	limit := state.deadline(intent, attempt.createdAt(), now)
+	limit := state.deadline(intent, attempt.read.CreatedAt, now)
 	if !now.Before(limit) {
 		return s.settlePastBoundIntent(ctx, intent, attempt, state, now, fence)
 	}
@@ -195,7 +193,7 @@ func (s *Server) tryIntent(
 		return model.IntentOutcome{}, err
 	}
 	// intent keeps what the tries before this one left, which rolesend.EarlierCause reads from it.
-	state.firstTried = &try.firstTried
+	state.tried.FirstTriedAt = &try.FirstTriedAt
 	now, err = s.relayNow(ctx)
 	if err != nil {
 		_, cleanupErr := s.endUnsentTry(ctx, intent, attempt, untried, *try, limit, sendBy, fence)
@@ -263,7 +261,6 @@ func (s *Server) tryIntent(
 	}
 	attemptState, failure := deliveryOutcome(intentFailure(intent, answer.outcome), answer.outcome.queued)
 	return settle(RelaySettle{
-		claim:         answer.claim,
 		intentState:   intentStateForOutcome(answer.outcome),
 		attemptState:  attemptState,
 		envelopeID:    answer.outcome.envelopeID,
@@ -275,54 +272,9 @@ func (s *Server) tryIntent(
 	})
 }
 
-func (s *Server) relayFirstOfPair(
-	ctx context.Context, intent model.DeliveryIntent, firstID string, turn *model.SendTurn, fence model.Fence,
-	sendMade *bool,
-) (model.IntentOutcome, error) {
-	first, waiting, err := loadPendingIntent(ctx, s.Deps.Store.Pool, firstID)
-	if errors.Is(err, pgx.ErrNoRows) {
-		return s.relayPendingIntent(ctx, intent, turn, fence, sendMade)
-	}
-	if err != nil {
-		return model.IntentOutcome{}, err
-	}
-	if waiting {
-		return s.deferHeldIntent(ctx, intent, *first.NextAttemptAt, fence)
-	}
-	release, taken := fence.Take(first)
-	if !taken {
-		return model.IntentOutcome{}, nil
-	}
-	outcome, err := s.relayPendingIntent(ctx, first, turn, fence, sendMade)
-	release()
-	if err != nil || !outcome.Settled {
-		return outcome, err
-	}
-	return s.relayPendingIntent(ctx, intent, turn, fence, sendMade)
-}
-
-func loadPendingIntent(ctx context.Context, q core.Queryer, id string) (model.DeliveryIntent, bool, error) {
-	var intent model.DeliveryIntent
-	var waiting bool
-	err := q.QueryRow(ctx, `
-		select d.id::text, d.post_kind, d.post_id::text, d.target, d.attempt, d.event_id,
-		       coalesce(d.event_owner, ''), coalesce(d.event_seq, 0), d.addressee, d.reason, d.delivery, d.connected_only,
-		       d.dedupe_id, d.state, d.attempt_count, d.next_attempt_at, d.claimed_at, d.first_tried_at, d.last_error,
-		       d.created_at, d.settled_at, bound.past, coalesce(d.next_attempt_at > now(), false) and not bound.past
-		from delivery_intents d, lateral (select `+model.IntentBoundSQL("d")+` <= now() as past) bound
-		where d.id = $1 and d.state = 'pending'`, id).Scan(
-		&intent.ID, &intent.PostKind, &intent.PostID, &intent.Target, &intent.Attempt, &intent.EventID,
-		&intent.EventOwner, &intent.EventSeq, &intent.Addressee, &intent.Reason, &intent.Delivery,
-		&intent.ConnectedOnly, &intent.DedupeID, &intent.State, &intent.AttemptCount,
-		&intent.NextAttemptAt, &intent.ClaimedAt, &intent.FirstTriedAt, &intent.LastError,
-		&intent.CreatedAt, &intent.SettledAt, &intent.PastBound, &waiting,
-	)
-	return intent, waiting, err
-}
-
 func (s *Server) endUnsentTry(
-	ctx context.Context, intent model.DeliveryIntent, attempt RelayedAttempt, untried relayAttemptState,
-	try stampedTry, limit, sendBy time.Time, fence model.Fence,
+	ctx context.Context, intent model.DeliveryIntent, attempt *CommentRelay, untried relayAttemptState,
+	try attempts.Try, limit, sendBy time.Time, fence model.Fence,
 ) (model.IntentOutcome, error) {
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), unsentTryCleanup)
 	defer cancel()
@@ -336,7 +288,7 @@ func (s *Server) endUnsentTry(
 	if err != nil {
 		return model.IntentOutcome{}, err
 	}
-	if !now.Before(untried.deadline(intent, attempt.createdAt(), now)) {
+	if !now.Before(untried.deadline(intent, attempt.read.CreatedAt, now)) {
 		return s.settlePastBoundIntent(ctx, intent, attempt, untried, now, fence)
 	}
 	processNow := time.Now()
@@ -345,29 +297,6 @@ func (s *Server) endUnsentTry(
 		return model.IntentOutcome{Retry: true, SendWindowPassed: true, Error: "the post's send window is being decided again after an unsent try"}, nil
 	}
 	return model.IntentOutcome{}, model.ErrFencePassed
-}
-
-type RelayedAttempt interface {
-	load(ctx context.Context) (found bool, err error)
-	inspectAndClaim(ctx context.Context) (relayAttemptState, error)
-	prepare(ctx context.Context, state relayAttemptState) (send resolvedDelivery, instead *RelaySettle, err error)
-	undoStopped(ctx context.Context, fence model.Fence) error
-	refuseStale(ctx context.Context, target ResolvedMention) (instead *RelaySettle, err error)
-	stampTry(ctx context.Context, outcome SendOutcome, fence model.Fence) (*stampedTry, error)
-	undoStamp(ctx context.Context, try stampedTry, fence model.Fence) error
-	// nameHolder has an attempt that names nobody name the holder that Dispatch read before its send.
-	nameHolder(ctx context.Context, tx pgx.Tx) error
-	endUnreadable(ctx context.Context, tx pgx.Tx, failure string) (state string, lastError *string, err error)
-	createdAt() time.Time
-	answer(ctx context.Context, outcome SendOutcome, state relayAttemptState) (relayAnswer, error)
-	post() listenerwire.DispatchPost
-	ownerEvents() []model.Event
-	settleRow(ctx context.Context, tx pgx.Tx, in RelaySettle) (settledAttempt, error)
-	readRow(ctx context.Context, tx pgx.Tx) (row settledAttempt, mine bool, err error)
-}
-
-func (s *Server) relayedAttemptOf(intent model.DeliveryIntent) RelayedAttempt {
-	return &CommentRelay{S: s.Server, Intent: intent}
 }
 
 func postWriterJoin(postID string) string {
@@ -396,33 +325,28 @@ func postLoginsSQL(author, project string) string {
 }
 
 type relayAttemptState struct {
-	missing           bool
-	done              bool
-	doneState         string
-	doneError         *string
-	heldByOther       bool
-	heldUntil         time.Time
-	firstOfPair       string
-	refuseReason      string
-	claim             AttemptClaim
-	firstTried        *time.Time
-	lastError         *string
-	holderAtSend      *string
-	holderEpochAtSend *int64
-	connectedOnly     bool
-	anyPrivate        bool
-	protected         access.ProtectedProjects
-	byLimited         bool
+	missing       bool
+	sendingEnded  bool
+	done          bool
+	doneState     string
+	doneError     *string
+	refuseReason  string
+	claimedAt     time.Time
+	tried         attempts.Tried
+	connectedOnly bool
+	anyPrivate    bool
+	protected     access.ProtectedProjects
+	byLimited     bool
 }
 
 // mayHaveArrived is whether a session may have intent's post by a try before this one.
 func (s relayAttemptState) mayHaveArrived(intent model.DeliveryIntent) bool {
-	intent.FirstTriedAt = s.firstTried
+	intent.FirstTriedAt = s.tried.FirstTriedAt
 	return rolesend.LastingCause(rolesend.EarlierCause(intent)) != ""
 }
 
 func (s relayAttemptState) deadline(intent model.DeliveryIntent, attemptCreatedAt, now time.Time) time.Time {
-	intent.FirstTriedAt = s.firstTried
+	intent.FirstTriedAt = s.tried.FirstTriedAt
 	bound := intent.RetryDeadline(attemptCreatedAt, now)
 	if day := intent.DayEnd(); s.connectedOnly && day.Before(bound) {
 		return day
@@ -432,15 +356,13 @@ func (s relayAttemptState) deadline(intent model.DeliveryIntent, attemptCreatedA
 
 type relayAnswer struct {
 	outcome       SendOutcome
-	claim         AttemptClaim
-	answered      listenerAnswered
+	answered      attempts.OutcomeSession
 	handOn        bool
 	cutoff        error
 	secondarySend bool
 }
 
 type RelaySettle struct {
-	claim         AttemptClaim
 	intentState   string
 	attemptState  string
 	envelopeID    *string
@@ -448,13 +370,8 @@ type RelaySettle struct {
 	failure       *string
 	updateAttempt bool
 	answeredOnly  bool
-	answered      *listenerAnswered
+	answered      *attempts.OutcomeSession
 	undelivered   *rolesend.Account
-}
-
-type listenerAnswered struct {
-	sessionID    *string
-	resolveError *string
 }
 
 type settledAttempt struct {
@@ -468,7 +385,7 @@ type settledAttempt struct {
 }
 
 func (s *Server) SettleRelayIntent(
-	ctx context.Context, intent model.DeliveryIntent, attempt RelayedAttempt, in RelaySettle, fence model.Fence,
+	ctx context.Context, intent model.DeliveryIntent, attempt *CommentRelay, in RelaySettle, fence model.Fence,
 ) (model.IntentOutcome, error) {
 	return docs.UnderTransactionSchema(ctx, func(ctx context.Context) (model.IntentOutcome, error) {
 		return s.settleRelayIntentAttempt(ctx, intent, attempt, in, fence)
@@ -476,19 +393,19 @@ func (s *Server) SettleRelayIntent(
 }
 
 func (s *Server) settleRelayIntentAttempt(
-	ctx context.Context, intent model.DeliveryIntent, attempt RelayedAttempt, in RelaySettle, fence model.Fence,
+	ctx context.Context, intent model.DeliveryIntent, attempt *CommentRelay, in RelaySettle, fence model.Fence,
 ) (model.IntentOutcome, error) {
 	tx, err := s.BeginInTurn(store.WithoutTurnRequest(ctx), func(ctx context.Context, tx pgx.Tx) error {
 		if !in.updateAttempt {
 			return nil
 		}
-		return s.Deps.Events.LockOwners(ctx, tx, attempt.ownerEvents()...)
+		return s.Deps.Events.LockOwners(ctx, tx, commentDeliveryReceipt(attempt.Comment, attempt.Actor, model.CommentDelivery{}))
 	})
 	if err != nil {
 		return model.IntentOutcome{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := lockIntentAttemptTx(ctx, tx, intent); err != nil {
+	if err := attempts.Lock(ctx, tx, attempts.KeyOf(intent)); err != nil {
 		return model.IntentOutcome{}, err
 	}
 
@@ -496,7 +413,7 @@ func (s *Server) settleRelayIntentAttempt(
 	var wrote bool
 	intentState, lastError := in.intentState, in.failure
 	if in.updateAttempt {
-		if in, err = keptDeliveryExpired(ctx, tx, attempt.post(), intent, in); err != nil {
+		if in, err = keptDeliveryExpired(ctx, tx, intent, in); err != nil {
 			return model.IntentOutcome{}, err
 		}
 		intentState, lastError = in.intentState, in.failure
@@ -547,7 +464,7 @@ func (s *Server) settleRelayIntentAttempt(
 	var comment model.CommitComment
 	if wrote && in.undelivered != nil {
 		if comment, err = s.QueueUndelivered(ctx, tx, rolesend.End{
-			Role: routeRole(intent.Target), Known: *in.undelivered, Post: attempt.post(), Attempts: []int{intent.Attempt},
+			Role: routeRole(intent.Target), Known: *in.undelivered, Post: postOf(intent), Attempts: []int{intent.Attempt},
 		}); err != nil {
 			return model.IntentOutcome{}, err
 		}
@@ -558,7 +475,9 @@ func (s *Server) settleRelayIntentAttempt(
 	if !wrote || in.answered == nil || lastError == nil {
 		lastError = lastingError(intent, lastError)
 	}
-	committed, err := commitSettledIntent(ctx, tx, intent, intentState, lastError, receiptID, !wrote, fence, comment)
+	committed, err := commitEndedSending(ctx, tx, intent, attempts.Ending{
+		Outcome: intentState, LastError: lastError, ReceiptID: receiptID, EndedBefore: !wrote,
+	}, fence, comment)
 	if err != nil {
 		return model.IntentOutcome{}, err
 	}
@@ -576,10 +495,7 @@ func (s *Server) endUnreadableIntent(
 		return model.IntentOutcome{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := lockIntentAttemptTx(ctx, tx, intent); err != nil {
-		return model.IntentOutcome{}, err
-	}
-	state, lastError, err := s.relayedAttemptOf(intent).endUnreadable(ctx, tx, failure)
+	state, lastError, err := attempts.FailUnreadable(ctx, tx, attempts.KeyOf(intent), failure)
 	switch {
 	case errors.Is(err, pgx.ErrNoRows):
 		state, lastError = model.DeliveryStateFailed, &failure
@@ -589,7 +505,9 @@ func (s *Server) endUnreadableIntent(
 		return model.IntentOutcome{}, nil
 	}
 	intentState := attemptStateToIntentState(state)
-	if _, err := commitSettledIntent(ctx, tx, intent, intentState, lastingError(intent, lastError), nil, true, fence, nil); err != nil {
+	if _, err := commitEndedSending(ctx, tx, intent, attempts.Ending{
+		Outcome: intentState, LastError: lastingError(intent, lastError), EndedBefore: true,
+	}, fence, nil); err != nil {
 		return model.IntentOutcome{}, err
 	}
 	return model.IntentOutcome{Settled: true, State: intentState}, nil
@@ -605,19 +523,10 @@ func lastingError(intent model.DeliveryIntent, lastError *string) *string {
 	return lastError
 }
 
-func commitSettledIntent(
-	ctx context.Context, tx pgx.Tx, intent model.DeliveryIntent, state string, lastError *string, receiptID *int64,
-	attemptEnded bool, fence model.Fence, comment model.CommitComment,
+func commitEndedSending(
+	ctx context.Context, tx pgx.Tx, intent model.DeliveryIntent, end attempts.Ending, fence model.Fence, comment model.CommitComment,
 ) (committed time.Time, err error) {
-	if err := store.RunWrite(ctx, tx, func(b *store.WriteBatch) error {
-		b.Queue("settle delivery intent", settleIntentSQL, intent.ID, state, lastError, receiptID)
-		b.Queue("notify delivery intent settled", `select pg_notify($1, $2)`,
-			model.DeliverySettledChannel, intent.ID)
-		if attemptEnded && state == model.IntentFailed {
-			b.Queue("mark the comment whose attempt failed before its intent ended", markCommentListSQL, intent.PostID)
-		}
-		return nil
-	}); err != nil {
+	if _, err := attempts.End(ctx, tx, attempts.KeyOf(intent), end); err != nil {
 		return time.Time{}, err
 	}
 	if comment != nil {
@@ -629,16 +538,20 @@ func commitSettledIntent(
 	return time.Time{}, tx.Commit(ctx)
 }
 
+func postOf(intent model.DeliveryIntent) listenerwire.DispatchPost {
+	return listenerwire.DispatchPost{Kind: listenerwire.DispatchPostComment, ID: intent.PostID}
+}
+
 func keptDeliveryExpired(
-	ctx context.Context, tx pgx.Tx, post listenerwire.DispatchPost, intent model.DeliveryIntent, in RelaySettle,
+	ctx context.Context, tx pgx.Tx, intent model.DeliveryIntent, in RelaySettle,
 ) (RelaySettle, error) {
 	role := routeRole(intent.Target)
 	sent := in.attemptState == model.DeliveryStateSent
 	if role == "" || in.envelopeID == nil || !sent && in.attemptState != model.DeliveryStateQueued {
 		return in, nil
 	}
-	forwardUnconfirmed, found, err := store.ReadKeptDeliveryExpiry(ctx, tx,
-		store.KeptDeliveryExpiry{EnvelopeID: *in.envelopeID, Role: role, PostKind: post.Kind, PostID: post.ID})
+	forwardUnconfirmed, found, err := attempts.KeptCopyEnd(ctx, tx,
+		attempts.KeptCopy{PostID: intent.PostID, Role: role, EnvelopeID: *in.envelopeID})
 	if err != nil || !found {
 		return in, err
 	}
@@ -647,49 +560,6 @@ func keptDeliveryExpired(
 	in.failure = new(cmp.Or(rolesend.LastingCause(kept), end.Failure()))
 	in.undelivered = new(end.Tell(kept))
 	return in, nil
-}
-
-const settleIntentSQL = `
-		update delivery_intents
-		set state = $2,
-		    last_error = $3,
-		    settled_at = now(),
-		    next_attempt_at = null,
-		    receipt_event_id = coalesce($4, receipt_event_id)
-		where id = $1 and state = 'pending'`
-
-type stampedTry struct {
-	firstTried time.Time
-	// changed is whether the stamp changed the intent's row.
-	changed bool
-}
-
-const stampTrySQL = `
-		update delivery_intents d
-		set first_tried_at = coalesce(d.first_tried_at, now()),
-		    comment_relay_first_tried_at = coalesce(d.comment_relay_first_tried_at, now()),
-		    last_error = $3, holder_at_send = $4, holder_epoch_at_send = $5
-		where d.id = $1 and d.state = 'pending' and d.first_tried_at is not distinct from $2::timestamptz
-		  and exists (
-		      select 1 from comment_deliveries held
-		      where held.comment_id = d.post_id and held.target = d.target and held.attempt = d.attempt
-		        and held.state = 'pending'
-		  )
-		returning d.first_tried_at`
-
-func same[T comparable](a, b *T) bool { return a == b || a != nil && b != nil && *a == *b }
-
-const markCommentListSQL = `
-		select comment_list_mark(issue_key, artifact_id, id) from comments where id = $1`
-
-func queueIntentReceipt(b *store.WriteBatch, attempt model.CommentDelivery) {
-	b.Queue("name the receipt on the attempt's pending intents", `
-		update delivery_intents i set receipt_event_id = `+store.LatestEventID+`
-		from comment_deliveries answered
-		where answered.comment_id = $1 and answered.target = $2 and answered.attempt = $3
-		  and `+model.IntentAttemptSQL("i", "answered")+`
-		  and i.state = 'pending' and i.receipt_event_id is null`,
-		attempt.CommentID, attempt.Target, attempt.Attempt)
 }
 
 func attemptStateToIntentState(state string) string {
@@ -717,7 +587,7 @@ func intentStateForOutcome(outcome SendOutcome) string {
 }
 
 func (s *Server) retries(
-	ctx context.Context, intent model.DeliveryIntent, attempt RelayedAttempt, state relayAttemptState, outcome SendOutcome,
+	ctx context.Context, intent model.DeliveryIntent, attempt *CommentRelay, state relayAttemptState, outcome SendOutcome,
 ) (bool, error) {
 	if !intentMayRetry(outcome) {
 		return false, nil
@@ -726,9 +596,9 @@ func (s *Server) retries(
 	if err != nil {
 		return false, err
 	}
-	intent.FirstTriedAt = state.firstTried
-	deadline := state.deadline(intent, attempt.createdAt(), now)
-	return s.intentShouldRetry(intent, attempt.createdAt(), deadline, outcome, now), nil
+	intent.FirstTriedAt = state.tried.FirstTriedAt
+	deadline := state.deadline(intent, attempt.read.CreatedAt, now)
+	return s.intentShouldRetry(intent, attempt.read.CreatedAt, deadline, outcome, now), nil
 }
 
 func (s *Server) intentShouldRetry(
@@ -761,35 +631,8 @@ func intentMayRetry(outcome SendOutcome) bool {
 	return outcome.failure != "" && (outcome.roleNotKept || retryableDeliveryFailure(outcome.failure))
 }
 
-func (s *Server) deferHeldIntent(
-	ctx context.Context, intent model.DeliveryIntent, until time.Time, fence model.Fence,
-) (model.IntentOutcome, error) {
-	tx, err := s.Begin(ctx)
-	if err != nil {
-		return model.IntentOutcome{}, err
-	}
-	defer func() { _ = tx.Rollback(ctx) }()
-	if err := lockIntentAttemptTx(ctx, tx, intent); err != nil {
-		return model.IntentOutcome{}, err
-	}
-	if _, err := tx.Exec(ctx, `
-		update delivery_intents
-		set next_attempt_at = $2
-		where id = $1 and state = 'pending' and (next_attempt_at is null or next_attempt_at <= now())
-	`, intent.ID, until); err != nil {
-		return model.IntentOutcome{}, err
-	}
-	if err := fence.Lock(ctx, tx); err != nil {
-		return model.IntentOutcome{}, err
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return model.IntentOutcome{}, err
-	}
-	return model.IntentOutcome{}, nil
-}
-
 func (s *Server) settlePastBoundIntent(
-	ctx context.Context, intent model.DeliveryIntent, attempt RelayedAttempt, state relayAttemptState, now time.Time,
+	ctx context.Context, intent model.DeliveryIntent, attempt *CommentRelay, state relayAttemptState, now time.Time,
 	fence model.Fence,
 ) (model.IntentOutcome, error) {
 	var failure string
@@ -798,12 +641,12 @@ func (s *Server) settlePastBoundIntent(
 		failure = *intent.LastError
 		known = rolesend.Tell("", failure)
 	} else {
-		created := attempt.createdAt()
+		created := attempt.read.CreatedAt
 		bound := model.IntentSendWindow
 		if state.deadline(intent, created, now).Before(intent.WindowBound(created)) {
 			bound = model.IntentMaxRetryAge
 		}
-		triedBefore := state.firstTried != nil
+		triedBefore := state.tried.FirstTriedAt != nil
 		hours := int(bound / time.Hour)
 		failure = fmt.Sprintf(intentPastBoundFormat, hours)
 		known = rolesend.Account{Arrival: rolesend.NotDelivered, Why: fmt.Sprintf(neverSentWhyFormat, hours), Own: true}
@@ -834,13 +677,13 @@ func (s *Server) settlePastBoundIntent(
 		}
 	}
 	return s.SettleRelayIntent(ctx, intent, attempt, RelaySettle{
-		claim: state.claim, intentState: model.IntentFailed, attemptState: model.DeliveryStateFailed,
+		intentState: model.IntentFailed, attemptState: model.DeliveryStateFailed,
 		failure: &failure, updateAttempt: true, undelivered: undeliveredToRole(intent, known),
 	}, fence)
 }
 
 func (s *Server) recordIntentRetry(
-	ctx context.Context, intent model.DeliveryIntent, attempt RelayedAttempt, outcome SendOutcome, fence model.Fence,
+	ctx context.Context, intent model.DeliveryIntent, attempt *CommentRelay, outcome SendOutcome, fence model.Fence,
 ) (model.IntentOutcome, error) {
 	delay := retry.Delay(intent.AttemptCount + 1)
 	tx, err := s.Begin(ctx)
@@ -848,21 +691,12 @@ func (s *Server) recordIntentRetry(
 		return model.IntentOutcome{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	if err := lockIntentAttemptTx(ctx, tx, intent); err != nil {
-		return model.IntentOutcome{}, err
-	}
 	if outcome.answerLost() {
-		if err := attempt.nameHolder(ctx, tx); err != nil {
+		if err := attempts.NameHolder(ctx, tx, attempts.KeyOf(intent), attempt.target.holder()); err != nil {
 			return model.IntentOutcome{}, err
 		}
 	}
-	if _, err := tx.Exec(ctx, `
-		update delivery_intents
-		set attempt_count = attempt_count + 1,
-		    last_error = $2,
-		    next_attempt_at = now() + make_interval(secs => $3)
-		where id = $1 and state = 'pending'
-	`, intent.ID, intentFailure(intent, outcome), delay.Seconds()); err != nil {
+	if err := attempts.NextTry(ctx, tx, attempts.KeyOf(intent), intentFailure(intent, outcome), delay); err != nil {
 		return model.IntentOutcome{}, err
 	}
 	if err := fence.Lock(ctx, tx); err != nil {
@@ -872,47 +706,6 @@ func (s *Server) recordIntentRetry(
 		return model.IntentOutcome{}, err
 	}
 	return model.IntentOutcome{Retry: true, Error: outcome.failure, AwaitsRoleService: outcome.answer != nil}, nil
-}
-
-func intentClaimMirrorSQL(table, setMore, where, columns, intentParam string) string {
-	return intentClaimSQL(table, setMore, where, columns, intentParam) + `
-		select att.*, upd.first_tried_at, upd.last_error, upd.holder_at_send, upd.holder_epoch_at_send from att left join upd on true`
-}
-
-func intentSendClaimSQL(table, setMore, where, columns, intentParam string) string {
-	return intentClaimSQL(table, setMore, where, columns, intentParam) + `
-		select att.*, tried.comment_relay_first_tried_at is null
-		from att, (select comment_relay_first_tried_at from delivery_intents where id = ` + intentParam + `) tried`
-}
-
-func intentClaimSQL(table, setMore, where, columns, intentParam string) string {
-	return `
-		with stamp as (select now() as at),
-		att as (
-			update ` + table + `
-			set claimed_at = (select at from stamp)` + setMore + `
-			where ` + where + `
-			returning ` + columns + `
-		),
-		upd as (
-			update delivery_intents
-			set claimed_at = (select claimed_at from att)
-			where id = ` + intentParam + ` and state = 'pending' and exists (select 1 from att)
-			returning first_tried_at, last_error, holder_at_send, holder_epoch_at_send
-		)`
-}
-
-func intentClaimHeldHere(intentParam string) string {
-	return `(claimed_at is not distinct from (select claimed_at from delivery_intents where id = ` +
-		intentParam + `) or ` + model.DeliveryClaimFreeSQL + `)`
-}
-
-func pendingIntentHoldsClaim(attemptTable, intentParam string) string {
-	return `exists (
-		select 1 from delivery_intents i
-		where i.id = ` + intentParam + ` and i.state = 'pending' and i.receipt_event_id is null
-		  and i.claimed_at = ` + attemptTable + `.claimed_at
-	)`
 }
 
 func (s *Server) relayNow(ctx context.Context) (time.Time, error) {

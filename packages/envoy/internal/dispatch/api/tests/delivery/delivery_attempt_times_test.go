@@ -289,7 +289,7 @@ func TestAFirstTryThatWaitsPastItsWindowMakesNoSend(t *testing.T) {
 				listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
 					"s-takes": {Title: "takes", Capabilities: []string{"steer"}},
 				}, nil)
-				fake, stamp, queued := apitest.NewFixedStartFake(), storetest.NewStatementGate(), conversations.NewAgentPublishRecorder()
+				fake, stamp, queued := apitest.NewFixedStartFake(), newBatchGate(), conversations.NewAgentPublishRecorder()
 				options := testserver.TestServerOptions{Clock: fake, Tracer: stamp}
 				options.AgentPublisher = queued
 				rig := testserver.NewIntentRig(t, "WAIT", listener, nil, options)
@@ -369,7 +369,7 @@ func TestAListenerIdentityThatOutlastsTheRelayLimitLeavesNoTry(t *testing.T) {
 			listener := apitest.NewReadAsBeforeListener(t, map[string]apitest.ReadAsBeforeSession{
 				"s-takes": {Title: "takes", Capabilities: []string{"steer"}},
 			}, nil)
-			fake, stamp := apitest.NewFixedStartFake(), storetest.NewStatementGate()
+			fake, stamp := apitest.NewFixedStartFake(), newBatchGate()
 			rig := testserver.NewIntentRig(t, "LTK", listener, nil, testserver.TestServerOptions{Clock: fake, Tracer: stamp})
 			if api.ServerDepsForTest(rig.Served).RoleSender != nil {
 				t.Fatal("the listener regression requires no role sender")
@@ -559,8 +559,23 @@ func TestARelayAsksBeforeEachSendWhetherTheAttemptIsStillItsOwn(t *testing.T) {
 	}
 }
 
+type batchGate struct{ *storetest.StatementGate }
+
+func newBatchGate() batchGate { return batchGate{storetest.NewStatementGate()} }
+
+func (g batchGate) TraceBatchStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceBatchStartData) context.Context {
+	for _, queued := range data.Batch.QueuedQueries {
+		ctx = g.TraceQueryStart(ctx, conn, pgx.TraceQueryStartData{SQL: queued.SQL, Args: queued.Arguments})
+	}
+	return ctx
+}
+
+func (batchGate) TraceBatchQuery(context.Context, *pgx.Conn, pgx.TraceBatchQueryData) {}
+
+func (batchGate) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
+
 func stampsAFirstTry(data pgx.TraceQueryStartData) bool {
-	return strings.Contains(data.SQL, "comment_relay_first_tried_at = coalesce(")
+	return strings.Contains(data.SQL, "set send_first_tried_at = coalesce(")
 }
 
 func readsTheSendClock(data pgx.TraceQueryStartData) bool { return data.SQL == "select now()" }

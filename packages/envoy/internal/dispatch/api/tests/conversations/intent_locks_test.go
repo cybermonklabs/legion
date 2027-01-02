@@ -96,13 +96,11 @@ func TestEachWriteOfAnIntentWaitsForItsAttemptAndLeavesWhatItsHolderEnded(t *tes
 				go func() { answered <- write.Run(ctx) }()
 				requireQueued(t, holder, write.Name, answered)
 				if _, err := holder.Exec(ctx, `
-					with ended as (
-						update comment_deliveries set state = 'failed', error = 'ended by its holder', claimed_at = null
-						where comment_id = $1 and target = $2 and attempt = $3
-					)
-					update delivery_intents set state = 'failed', last_error = 'ended by its holder', settled_at = now() where id = $4`,
-					intent.PostID, intent.Target, intent.Attempt, intent.ID); err != nil {
-					t.Fatalf("end the attempt and then its intent, whose row the waiting write must not hold: %v", err)
+					update comment_deliveries set state = 'failed', error = 'ended by its holder', claimed_at = null,
+					       send_ended_at = now(), send_outcome = 'failed', send_last_error = 'ended by its holder'
+					where comment_id = $1 and target = $2 and attempt = $3`,
+					intent.PostID, intent.Target, intent.Attempt); err != nil {
+					t.Fatalf("end the attempt and its sending: %v", err)
 				}
 				left := intentAndAttempt(t, holder, intent)
 				if err := holder.Commit(ctx); err != nil {

@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
+	"github.com/sjawhar/envoy/internal/dispatch/attempts"
 	"github.com/sjawhar/envoy/internal/dispatch/envoy"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
@@ -118,8 +119,8 @@ func (rig *postRig) endKept(t *testing.T, post listenerwire.DispatchPost, forwar
 		return
 	}
 	defer tx.Rollback(t.Context())
-	end := store.KeptDeliveryExpiry{EnvelopeID: keptEnvelope, Role: servedRole, PostKind: post.Kind, PostID: post.ID}
-	if err := store.RecordKeptDeliveryExpiry(t.Context(), tx, end, forwardUnconfirmed); err != nil {
+	end := attempts.KeptCopy{EnvelopeID: keptEnvelope, Role: servedRole, PostID: post.ID}
+	if err := attempts.KeptCopyEnded(t.Context(), tx, end, forwardUnconfirmed); err != nil {
 		t.Errorf("record the end of the copy: %v", err)
 		return
 	}

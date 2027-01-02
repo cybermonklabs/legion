@@ -835,7 +835,7 @@ func TestIntentSendTimeRejectsUnknownDestinationKinds(t *testing.T) {
 func TestIntentWithNoEventObservesNoSend(t *testing.T) {
 	t.Parallel()
 	rig := newTimedRig(clocktest.New(time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC)))
-	fence := intentFence(rig.deps, uuid.Nil, model.DeliveryIntent{ID: "adopted-no-event"})
+	fence := intentFence(rig.deps, uuid.Nil, model.DeliveryIntent{ID: "no-event"})
 	fence.Delivered(sendSession)
 	for _, kind := range sendKinds {
 		if count, _, _ := sendSeries(t, rig.registry, kind, "1"); count != 0 {
@@ -844,8 +844,7 @@ func TestIntentWithNoEventObservesNoSend(t *testing.T) {
 	}
 }
 
-// An intent can be written long after its event: an adoption writes one for an attempt an older
-// build left. Both reads of an intent, the event's batch and the intent pass, give the event's
+// An intent can be written long after its event, as a Retry's is. Both reads of an intent, the event's batch and the intent pass, give the event's
 // created_at beside the intent's own, and the send is timed from the event's.
 func TestAnIntentNewerThanItsEventIsTimedFromTheEvent(t *testing.T) {
 	t.Parallel()
@@ -866,10 +865,12 @@ func TestAnIntentNewerThanItsEventIsTimedFromTheEvent(t *testing.T) {
 	if _, err := database.Pool.Exec(ctx, `update event_delivery_state set published_at = now() where id = $1`, event.ID); err != nil {
 		t.Fatalf("publish the event: %v", err)
 	}
+	post := uuid.NewString()
+	seedUnqueuedAttempt(t, database, post, "session:s1", 1, model.DeliveryStatePending)
 	if _, err := database.Pool.Exec(ctx, `
 		insert into delivery_intents (post_kind, post_id, target, attempt, event_id, event_owner, event_seq, addressee, reason, delivery, connected_only, dedupe_id, state)
-		values ('message', gen_random_uuid(), 'session:s1', 1, $1, 'T-1', $2, 's1', 'direct', 'steer', false, 'newer-than-its-event', 'pending')
-	`, event.ID, event.Seq); err != nil {
+		values ('message', $3, 'session:s1', 1, $1, 'T-1', $2, 's1', 'direct', 'steer', false, 'newer-than-its-event', 'pending')
+	`, event.ID, event.Seq, post); err != nil {
 		t.Fatalf("write the intent: %v", err)
 	}
 	rig := newTimedRig(clocktest.New(created.Add(time.Hour)))
