@@ -524,7 +524,7 @@ func (t *taskwayRuns) TurnEnded(ctx context.Context, token claim.Token, podUID s
 	}
 	save := recorder.SaveTurnEnd
 	if saveCapacity != nil && ended.End.Reason == launcherwire.EndReasonFailed && ended.End.Error != nil &&
-		capacityStatus(ended.End.Error.Code) != 0 {
+		capacityStatus(ended.End.Error.Code) != 0 && ordered && run.Generation == ended.Generation {
 		save = saveCapacity
 	}
 	saved, err := save(ctx, token, ended, now())
