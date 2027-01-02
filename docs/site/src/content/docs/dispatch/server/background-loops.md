@@ -63,6 +63,13 @@ A document with no room left under the 1,048,576 items that ygo decodes in one u
 The passes try such a document again ten minutes after its last try, and each try logs one warning.
 They wait because a try opens the document, and Dispatch refuses an edit that must rebuild the history while the document is open.
 The comment-list warm-up starts after a random wait, to spread the work of processes that one deploy starts.
+The publisher of the projects' delivery orders runs in the process that has the outbox's publisher hold, and starts before that process's other first steps, because each of those can take seconds and an order must come within about ten seconds of its write.
+The rows in `delivery_rank_order_wakes` are the work that waits: each commit that adds one wakes it, and a new holder reads them at once.
+It also looks at them every five seconds, because a notice is lost where the connection that listens for it died without an error.
+It works on at most four projects at once.
+It ends the read of an order after five seconds, and a project whose turn failed comes again after one second.
+No process has the publisher hold while NATS cannot be reached, so the orders wait until then and the next holder publishes them.
+While a server of a version before this publisher runs beside it, that server can take a project's rows and publish nothing, where the order is the one of the last event.
 
 ## Embeddings and search
 

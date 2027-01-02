@@ -108,25 +108,33 @@ func blockNodeStands(alias string) string {
 			and block.state <> '` + graphstore.StateGone + `' limit 1), false)`
 }
 
-func writeBlockRefBatch(ctx context.Context, database *store.Store, batch []blockRefRow) (int64, error) {
-	tx, err := database.Pool.Begin(ctx)
-	if err != nil {
-		return 0, fmt.Errorf("begin the block reference batch: %w", err)
+func writeBlockRefBatch(ctx context.Context, database *store.Store, batch []blockRefRow) (written int64, err error) {
+	documents := func(batch []blockRefRow) []string {
+		documents := make([]string, len(batch))
+		for index, row := range batch {
+			documents[index] = row.artifactID
+		}
+		return documents
 	}
-	defer tx.Rollback(ctx)
-	documents := make([]string, 0, len(batch))
-	for _, row := range batch {
-		documents = append(documents, row.artifactID)
-	}
-	if err := lockBlockDocuments(ctx, tx, documents); err != nil {
-		return 0, err
-	}
+	err = writeUnderOwners(ctx, database, "block references", batch,
+		func(ctx context.Context, tx pgx.Tx, batch []blockRefRow) error {
+			return lockDocumentOwners(ctx, tx, `id = any($1::uuid[])`, documents(batch))
+		},
+		func(ctx context.Context, tx pgx.Tx, batch []blockRefRow) error {
+			if err := lockBlockIndexRows(ctx, tx, documents(batch)); err != nil {
+				return err
+			}
+			held, err := writeHeldBlockRefs(ctx, tx, batch)
+			written += held
+			return err
+		})
+	return written, err
+}
+
+func writeHeldBlockRefs(ctx context.Context, tx pgx.Tx, batch []blockRefRow) (int64, error) {
 	held, err := heldBlockRefRows(ctx, tx, batch)
-	if err != nil {
+	if err != nil || len(held) == 0 {
 		return 0, err
-	}
-	if len(held) == 0 {
-		return 0, nil
 	}
 	tuples := make([]graphstore.Tuple, 0, len(held))
 	artifacts := make([]string, 0, len(held))
@@ -161,9 +169,6 @@ func writeBlockRefBatch(ctx context.Context, database *store.Store, batch []bloc
 		  and r.kind = p.kind and r.to_kind = p.to_kind and r.to_id = p.to_id
 	`, artifacts, blockIDs, kinds, toKinds, toIDs, addresses, refs.BlockNodeKind); err != nil {
 		return 0, fmt.Errorf("name the nodes of a block reference batch on their rows: %w", err)
-	}
-	if err := tx.Commit(ctx); err != nil {
-		return 0, fmt.Errorf("commit a block reference batch: %w", err)
 	}
 	return int64(len(held)), nil
 }
