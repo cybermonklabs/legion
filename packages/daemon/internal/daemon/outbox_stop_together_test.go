@@ -13,6 +13,7 @@ import (
 	"github.com/sjawhar/envoy/lockwaittest"
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/phase"
+	"github.com/sjawhar/legion/daemon/internal/platform/pg"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/runtime/fake"
@@ -33,19 +34,30 @@ type stoppingRuntime struct {
 	refusal map[claim.Token]error
 }
 
-func (r *stoppingRuntime) Stop(ctx context.Context, loc runtime.Locator) error {
+func (r *stoppingRuntime) end(token claim.Token) error {
 	r.mu.Lock()
-	r.asked = append(r.asked, loc.Claim)
-	held, refusal := r.held[loc.Claim], r.refusal[loc.Claim]
-	delete(r.refusal, loc.Claim)
+	r.asked = append(r.asked, token)
+	held, refusal := r.held[token], r.refusal[token]
+	delete(r.refusal, token)
 	r.mu.Unlock()
 	if held != nil {
 		<-held
 	}
-	if refusal != nil {
-		return refusal
+	return refusal
+}
+
+func (r *stoppingRuntime) Stop(ctx context.Context, loc runtime.Locator) error {
+	if err := r.end(loc.Claim); err != nil {
+		return err
 	}
 	return r.Runtime.Stop(ctx, loc)
+}
+
+func (r *stoppingRuntime) Release(ctx context.Context, k runtime.Known) error {
+	if err := r.end(k.Claim); err != nil {
+		return err
+	}
+	return r.Runtime.Release(ctx, k)
 }
 
 func (r *stoppingRuntime) askedOf(token claim.Token) int {
@@ -190,6 +202,76 @@ func TestTheEndsOfAStopWaitForTheirLeasesAtTheSameTime(t *testing.T) {
 	}
 	rig.left(0)
 	rig.wantEnds(1, stopped...)
+}
+
+func TestAPersonsBacklogReachesEachAgentOfTheIssueBeforeOneHasEnded(t *testing.T) {
+	t.Parallel()
+	rig := newChildArchitectRig(t)
+	holding := &stoppingRuntime{Runtime: rig.rt, held: map[claim.Token]chan struct{}{}, refusal: map[claim.Token]error{}}
+	rig.sup.deps.Runtime = holding
+	rig.runner.permits = newLanePermits(4)
+	roles := []claim.Role{claim.RolePlanner, claim.RoleTester, claim.RoleReviewer}
+	var releases []func()
+	var tokens []claim.Token
+	for _, role := range roles {
+		token := launchedClaim(t, rig.sup, doorRoot, doorRoot, role)
+		tokens, releases = append(tokens, token), append(releases, holding.hold(token))
+	}
+	rig.apply("root-backlog", rootMoved(rig, doorRoot, "root", "U", "backlog"))
+	drained := make(chan struct{})
+	go func() {
+		defer close(drained)
+		rig.runner.drain(pg.Worker(rig.ctx, pg.ClassOutbox), doorRoot, record.LaneKinds(record.LaneLifecycle))
+	}()
+	t.Cleanup(func() {
+		for _, release := range releases {
+			release()
+		}
+		<-drained
+	})
+	testwait.Eventually(t, "each agent is being ended while none has ended", func() bool {
+		return !slices.ContainsFunc(tokens, func(token claim.Token) bool { return holding.askedOf(token) != 1 })
+	})
+	for _, release := range releases {
+		release()
+	}
+	testwait.Receive(t, "the lane to end", drained)
+	released := map[claim.Token]int{}
+	for _, call := range rig.rt.CallsOf("Release") {
+		released[call.Released.Claim]++
+	}
+	for _, token := range tokens {
+		if released[token] != 1 {
+			t.Errorf("the process of %s was released %d times, want once", token, released[token])
+		}
+	}
+}
+
+func TestAStopTakesNoMorePermitsThanTheLanesHaveAndGivesThemAllBack(t *testing.T) {
+	t.Parallel()
+	rig := newStopRig(t, stoppedIssuePool(t), microClock())
+	rig.runner.permits = newLanePermits(2)
+	var releases []func()
+	for _, role := range stoppedRoles {
+		releases = append(releases, rig.runtime.hold(mustClaimToken(t, stoppedIssue, role)))
+	}
+	runLanes(t, rig.runner, rig.clock, releases...)
+	commitRows(t, rig.pool, wakingRecords(rig.runner), "stop", rig.stop(stoppedRoles...)...)
+	testwait.Eventually(t, "two ends run and the third waits for a permit", func() bool {
+		asked := 0
+		for _, role := range stoppedRoles {
+			asked += rig.runtime.askedOf(mustClaimToken(t, stoppedIssue, role))
+		}
+		rig.runner.permits.mu.Lock()
+		defer rig.runner.permits.mu.Unlock()
+		return asked == 2 && len(rig.runner.permits.queue) == 1
+	})
+	for _, release := range releases {
+		release()
+	}
+	rig.left(0)
+	testwait.Eventually(t, "each permit is back", func() bool { return rig.runner.permits.running() == 0 })
+	rig.wantEnds(1, stoppedRoles...)
 }
 
 func TestAStopEndsAnotherTimeOnlyTheAgentWhoseEndFailed(t *testing.T) {

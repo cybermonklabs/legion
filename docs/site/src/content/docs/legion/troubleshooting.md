@@ -2404,7 +2404,8 @@ Read the issue's task records for work in progress.
 ## An issue's stop or start waits behind its own launch
 
 An issue's lifecycle rows, such as a launch, stop or workspace removal, run one at a time, oldest
-due first. A stop or later start waits while
+due first. The ends of the agents that one stop of the issue ends are the exception: they run side by
+side. A stop or later start waits while
 the row it names runs. Most often that row is a start whose pod is still launching
 ([A pod does not come up](/legion/legion/troubleshooting/#a-pod-does-not-come-up)). Other issues
 are not held, and the issue's messages and notices run meanwhile.
