@@ -32,4 +32,4 @@ func (*storedByWriterSeam) aroundStoredByWriter(_ string, read storedByWriterRea
 
 type seenRecordBound struct{}
 
-func (seenRecordBound) budget() time.Duration { return lastSeenRecordBudget }
+func (seenRecordBound) aroundBudget(budget time.Duration) time.Duration { return budget }

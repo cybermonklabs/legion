@@ -159,6 +159,7 @@ func TestEditTreeRefusesAPathThatAnIndexLeavesOut(t *testing.T) {
 		{file, "", false}, {file, "/a", false}, {file, "a/", false}, {file, "a//b", false}, {file, "./a", false}, {file, "a/../b", false},
 		{file, "a\x00b", false}, {file, ".git/config", false}, {file, "a/.GIT/config", false}, {file, ".git . /config", false},
 		{file, ".git::$INDEX", false}, {file, "git~1/config", false}, {file, "a/GIT~1", false}, {file, `a\.git`, false}, {link, ".gitmodules", false},
+		{link, "a/gitmod~1", false}, {link, `a\.GITMODULES .`, false}, {link, ".gitmodules::$DATA", false}, {link, `.gitmodules\a`, true}, {file, "gitmod~1", true},
 		{file, ".gitmodules", true}, {link, ".gitignore", true}, {file, ".github/git~2", true}, {file, "...", true}, {file, `a\b:c`, true},
 	} {
 		got, err := r.EditTree(ctx, "HEAD^{tree}", []gitx.Edit{{Path: tc.path, Mode: tc.mode, OID: x}})

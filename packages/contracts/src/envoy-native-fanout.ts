@@ -36,7 +36,6 @@ export const FANOUT_INCOMPLETE_REASONS = [
   "list_unresolved",
   "private_list_unreadable",
   "private_list_unsynced",
-  "private_list_stale",
 ] as const;
 export type FanoutIncompleteReason = (typeof FANOUT_INCOMPLETE_REASONS)[number];
 export const FANOUT_REFUSAL_CODES = ["bad_request", "answer_too_large"] as const;

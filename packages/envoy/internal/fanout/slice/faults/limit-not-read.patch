@@ -1,7 +1,7 @@
 diff --git a/packages/envoy/internal/fanout/slice/compare.go b/packages/envoy/internal/fanout/slice/compare.go
 --- a/packages/envoy/internal/fanout/slice/compare.go
 +++ b/packages/envoy/internal/fanout/slice/compare.go
-@@ -192,9 +192,6 @@
+@@ -195,9 +195,6 @@
  	for _, m := range s.copies {
  		add(m)
  	}

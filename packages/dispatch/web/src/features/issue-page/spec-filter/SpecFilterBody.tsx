@@ -41,7 +41,7 @@ import {
   pageMutedText,
   pageQuietText,
 } from "../../../theme/shell-classes";
-import { moveTheScroll } from "../../doc/readers-place";
+import { holdWhereItStands, moveTheScroll } from "../../doc/readers-place";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
 import { useAgentText } from "../../refs/AgentName";
 import { blockFragment } from "../../refs/block-reference";
@@ -106,7 +106,6 @@ import { type LineRead, useLineRefusals } from "../useLineRefusals";
 import { nodeEditable, type OnEditing, useNodeEditing } from "../useNodeEditing";
 import { moveToRow, useTreeKeymap } from "../useTreeKeymap";
 import { CAP } from "../verification-filter/VerificationFilterBody";
-import { holdWhereItStands } from "./hold-where-it-stands";
 import { statementWordsAt } from "./pressed-words";
 import {
   type SpecDecision,
@@ -392,7 +391,13 @@ export function SpecFilterBody({
   const keyInTree = useRef<globalThis.KeyboardEvent | undefined>(undefined);
   const holdFocusedItem = (item: HTMLElement) => {
     if (editingRow !== undefined && item.dataset.rowKey === editingRow) return;
-    return holdWhereItStands(item, landingHold);
+    landingHold.current?.abort();
+    landingHold.current = abortOnReaderAct();
+    return holdWhereItStands(
+      item.querySelector<HTMLElement>(CELL_WORDS) ?? item,
+      landingHold.current,
+      { stays: () => item.contains(document.activeElement) }
+    );
   };
   const pressedWords = useRef<HTMLElement | null>(null);
   const [wordsPressRow, setWordsPressRow] = useState<string | undefined>(undefined);
@@ -646,6 +651,8 @@ function lineRead<Read extends Parameters<typeof standsFailed>[0]>(
     read,
   };
 }
+
+const CELL_WORDS = "[data-spec-cell-words]";
 
 const BESIDE_THE_CELLS = "ml-auto w-[calc(100%-296px)] max-[901px]:w-full";
 

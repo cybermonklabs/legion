@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `GET /api/v2/issues` and `GET /api/v2/projects/{key}/issues` name their next page by the last issue that the page shows. `next` is the address of that page, to send as it stands, and null on the last page. So an issue that somebody files, closes or moves between two pages makes no other issue come twice or not at all. `sort=created` is a new order that no change moves. `limit=0` answers the count alone. A `page_token` of another list answers `400 PAGE_TOKEN_INVALID`, one sent with other filters `400 PAGE_TOKEN_FILTERS`, and one sent beside `offset` `400 PAGE_TOKEN_OFFSET`. `offset` still works.
+time: 2027-01-01T04:30:00Z
+custom:
+  Issue: INFRA-10468

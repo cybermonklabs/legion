@@ -16,10 +16,12 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/deliveryrank"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
@@ -80,6 +82,10 @@ func TestTheRankOrderReadCountsAnIssueThatItsReaderDoesNotSee(t *testing.T) {
 	handler := testserver.RoutesOnRequests(t, rig.Database, rig.Served, "GET /api/v2/projects/{key}/rank-order")
 	for _, reader := range rankReaders {
 		answer := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v2/projects/"+apitest.BrokerTestProject+"/rank-order", nil, reader.login)
+		if reader.login == rankLimited {
+			apitest.RequireRefused(t, answer, http.StatusForbidden, apicode.RestrictedMember.Name())
+			continue
+		}
 		apitest.RequireTaken(t, "read the order as "+reader.login, answer, http.StatusOK)
 		read := apitest.DecodeBody[issues.ProjectRankOrderAnswerForTest](t, answer)
 		if read.Revision != committed.Revision || !slices.Equal(read.Keys, committed.Keys) {
@@ -365,18 +371,18 @@ func TestARunOfAListReadsTheRankRevisionsOfItsReader(t *testing.T) {
 	} {
 		ctx := store.WithViewer(t.Context(), reader.viewer)
 		keys := slices.Sorted(maps.Keys(reader.want))
-		run := issues.NewIssueRunForTest(ctx, keys)
+		run := lists.NewIssueRunForTest(ctx, keys)
 		if err := reader.pool.InSnapshot(ctx, func(tx pgx.Tx) error {
 			batch := &pgx.Batch{}
-			issues.IssueRunQueueForTest(&run, batch)
+			lists.IssueRunQueueForTest(&run, batch)
 			return tx.SendBatch(ctx, batch).Close()
 		}); err != nil {
 			t.Fatalf("%s reads a run: %v", reader.name, err)
 		}
 		got := map[string]int64{}
 		for index, key := range keys {
-			var row issues.IssueSummaryRow
-			issues.IssueRunFillForTest(&run, index+1, apitest.BrokerTestProject, &row)
+			var row lists.IssueSummaryRow
+			lists.IssueRunFillForTest(&run, index+1, apitest.BrokerTestProject, &row)
 			got[key] = *row.Issue.RankRevision
 		}
 		if !maps.Equal(got, reader.want) {

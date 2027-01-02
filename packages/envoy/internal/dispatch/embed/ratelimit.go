@@ -87,7 +87,7 @@ type RateLimitedEmbedder struct {
 
 // NewRateLimitedEmbedder wraps inner for background callers, on c: the clock its limiter reads and
 // its pace waits on (RateLimitedEmbedder.clock). See RateLimitedEmbedder's own doc comment for who
-// should (embedqueue) and should not (search.go's live query path) hold one.
+// should (embedqueue) and should not (a search's own query, embedQuery) hold one.
 func NewRateLimitedEmbedder(inner Embedder, c clock.Clock) *RateLimitedEmbedder {
 	return &RateLimitedEmbedder{
 		inner:    inner,
