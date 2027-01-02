@@ -70,8 +70,10 @@ export function configOf(own: DaemonSettings, model: ModelSettings): Kube {
     acp_roles: phaseRoles,
     worker_backends: Object.fromEntries(phaseRoles.map((role) => [role, own.backend])),
   };
-  if (own.runtime === "tmux")
-    return [machineSettings, own.github.config, own.settings].reduce(laidOver, base);
+  if (own.runtime === "tmux") {
+    const key = { model_key_command: model.config.model_key_command };
+    return [machineSettings, key, own.github.config, own.settings].reduce(laidOver, base);
+  }
   const pods = {
     bind: addresses.daemonOwn,
     advertise_host: addresses.host,
