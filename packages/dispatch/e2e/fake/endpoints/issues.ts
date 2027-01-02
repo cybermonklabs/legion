@@ -28,14 +28,18 @@ import {
 } from "../endpoint";
 import {
   appendIssueEvent,
+  approvalGate,
   changeIssueState,
+  closeWithdrawal,
   heldIssue,
   type IssueState,
   issueCreatedAt,
+  SPEC_APPROVAL,
   scenarioIssue,
   signedIn,
   stateOf,
 } from "../issue-state";
+import { specDocuments } from "../spec-documents";
 import { type AskThread, type Issue, issuesOf, type World } from "../world";
 import { issueTabReads } from "./issue-tabs";
 import { issueThreadReads } from "./issue-threads";
@@ -60,11 +64,11 @@ function specOf(world: World, issue: Issue) {
     created_at: created,
     named: false,
     number: 1,
-    size: Buffer.byteLength(issue.spec.text),
+    size: Buffer.byteLength(specDocuments().text(world, issue.spec)),
     summary: null,
   };
   return {
-    approval: { carries_version: null, latest_version: version.number, state: "draft" },
+    approval: SPEC_APPROVAL,
     created_at: created,
     created_by: createdBy,
     id: issue.spec.id,
@@ -156,8 +160,11 @@ function patchAnswer(world: World, issue: Issue, state: IssueState) {
   } satisfies Result<"/api/v1/issues/{key}", "patch">;
 }
 
-function progressOf(issue: Issue) {
-  return { children: null, tasks: tasksOf(issue.spec?.text) };
+function progressOf(world: World, issue: Issue) {
+  return {
+    children: null,
+    tasks: tasksOf(issue.spec === undefined ? undefined : specDocuments().text(world, issue.spec)),
+  };
 }
 
 function oldestFirst(left: IssueAskRow, right: IssueAskRow): number {
@@ -189,7 +196,7 @@ export function pinnedIssues(world: World): IssueSummary[] {
         ...sharedFields(world, issue, stateOf(world, issue)),
         ...unrouted,
         open_asks: openAsksOf(world, key).length,
-        progress: progressOf(issue),
+        progress: progressOf(world, issue),
       };
     })
     .sort(
@@ -230,10 +237,7 @@ const issueRead: Endpoint = {
       .reduce((count, thread) => count + repliesOf(world, thread).length, 0);
     return answers({
       ...patchAnswer(world, issue, state),
-      approval_gate:
-        spec === undefined
-          ? [{ approval: null, artifact_id: null }]
-          : [{ approval: spec.approval, artifact_id: spec.id }],
+      approval_gate: approvalGate(issue),
       ...(documentsOnly ? { artifact_count: artifacts.length } : {}),
       artifacts,
       blocks: [],
@@ -246,7 +250,7 @@ const issueRead: Endpoint = {
       open_asks: openAsksOf(world, issue.key),
       plan_needed_by: [],
       plan_needs: [],
-      progress: progressOf(issue),
+      progress: progressOf(world, issue),
       referenced_by_count: null,
       ...unrouted,
       takeable_at: null,
@@ -366,12 +370,19 @@ function writeStatus(world: World, ask: Ask): Answer {
   const wasClosed = before.status === "done";
   if (wasClosed && next === "done") return refusal("ISSUE_CLOSED", "issue is closed", 409);
   const closing = next === "done";
-  const asks =
+  const changedAsks = new Set(
     closing === wasClosed
       ? []
-      : threadsOf(world, issue.key).filter((thread) => thread.answer === null);
+      : threadsOf(world, issue.key)
+          .filter((thread) => {
+            if (thread.answer !== null) return false;
+            const resolution = closeWithdrawal(world, thread);
+            return closing ? resolution === null : resolution?.kind === "withdrawn";
+          })
+          .map((thread) => thread.id)
+  );
   const at = new Date().toISOString();
-  const after = changeIssueState(world, issue.key, { status: next }, at, asks.length + 1);
+  const after = changeIssueState(world, issue.key, { status: next }, at, changedAsks.size + 1);
   const written = patchAnswer(world, issue, after);
   const actor = signedIn(world);
   const event = {
@@ -382,6 +393,7 @@ function writeStatus(world: World, ask: Ask): Answer {
     notify: true,
     project: issue.project,
   };
+  const asks = threadsOf(world, issue.key).filter(({ id }) => changedAsks.has(id));
   for (const [index, thread] of asks.entries()) {
     appendIssueEvent(world, {
       ...event,

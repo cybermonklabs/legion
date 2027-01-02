@@ -4,6 +4,7 @@ import type { Result } from "../../web/src/api/paths";
 import type { Endpoint } from "./endpoint";
 import { issueEndpoints } from "./endpoints/issues";
 import { changeIssueState, isIssueClosed, issueState } from "./issue-state";
+import { CONVERSATION_IDS, CONVERSATION_KEY, conversationScenario } from "./scenarios/conversation";
 import { shellScenario } from "./scenarios/shell";
 import { type Fake, startFake } from "./server";
 import { askThread, type Issue, person, project, type World, world } from "./world";
@@ -31,9 +32,15 @@ async function call(
   running: Fake,
   method: string,
   path: string,
-  given: { body?: unknown; key?: string; login?: string; rawBody?: string } = {}
+  given: {
+    body?: unknown;
+    headers?: Record<string, string>;
+    key?: string;
+    login?: string;
+    rawBody?: string;
+  } = {}
 ): Promise<{ status: number; body: unknown }> {
-  const headers: Record<string, string> = { origin: running.url };
+  const headers: Record<string, string> = { ...given.headers, origin: running.url };
   if (given.login !== undefined) headers.cookie = `dispatch_fake_login=${given.login}`;
   if (given.key !== undefined) headers["idempotency-key"] = given.key;
   const body = given.rawBody ?? (given.body === undefined ? undefined : JSON.stringify(given.body));
@@ -805,6 +812,52 @@ test("the asks read lists an issue's questions oldest first, each last reply as 
   expect(await report(running)).toEqual({ checked: 9, offContract: [], unanswered: [] });
 });
 
+test("CORE-40's issue read lists its open question until it is answered", async () => {
+  const scenario = conversationScenario();
+  const running = fake(scenario.endpoints, scenario.world);
+
+  expect((await readIssue(running, CONVERSATION_KEY, "bob")).open_asks).toMatchObject([
+    {
+      id: CONVERSATION_IDS.open,
+      issue_key: CONVERSATION_KEY,
+      question: "How long should the log keep a finished run?",
+      state: "open",
+    },
+  ]);
+  const answer = await call(running, "POST", `/api/v1/asks/${CONVERSATION_IDS.open}/answer`, {
+    body: { selected: ["A day"] },
+    login: "alice",
+  });
+  expect(answer.status).toBe(200);
+  expect((await readIssue(running, CONVERSATION_KEY, "bob")).open_asks).toEqual([]);
+  expect(await report(running)).toEqual({ checked: 3, offContract: [], unanswered: [] });
+});
+
+test("the Conversation issue read keeps its open question edit time and revision", async () => {
+  const scenario = conversationScenario();
+  const running = fake(scenario.endpoints, scenario.world);
+  const initial = await readIssue(running, CONVERSATION_KEY, "bob");
+  const question = "When should the log remove a finished run?";
+  const edit = await call(running, "PATCH", `/api/v2/asks/${CONVERSATION_IDS.open}`, {
+    body: { question },
+    login: "alice",
+  });
+  expect(edit.status).toBe(200);
+  const written = edit.body as Result<"/api/v2/asks/{id}", "patch">;
+  expect(written.revision).not.toBe(initial.open_asks?.[0]?.revision);
+  expect(written.edited_at).toEqual(expect.any(String));
+  expect((await readIssue(running, CONVERSATION_KEY, "bob")).open_asks).toMatchObject([
+    {
+      edited_at: written.edited_at,
+      id: CONVERSATION_IDS.open,
+      question,
+      revision: written.revision,
+      state: "open",
+    },
+  ]);
+  expect(await report(running)).toEqual({ checked: 3, offContract: [], unanswered: [] });
+});
+
 const LEASE_ASK = "019a2c01-0000-7000-8000-000000000101";
 const LEASE_DETAIL = `/api/v1/asks/${LEASE_ASK}`;
 const LEASE_REPLIES = "/api/v1/issues/CORE-12/comments";
@@ -1144,6 +1197,61 @@ test("Close issue and Reopen append their events, with each withdrawn or restore
   expect((await report(running)).offContract).toEqual([]);
 });
 
+test.each([false, true])(
+  "Conversation Close and Reopen publish the changed question with retracted sibling=%s",
+  async (withRetraction) => {
+    const scenario = conversationScenario();
+    const running = fake(scenario.endpoints, scenario.world);
+    if (withRetraction) {
+      const created = await call(running, "POST", `/api/v2/issues/${CONVERSATION_KEY}/asks`, {
+        body: { question: "Should we postpone the sync?", under: `dispatch://${CONVERSATION_KEY}` },
+      });
+      expect(created.status).toBe(201);
+      const { id } = created.body as { id: string };
+      const retracted = await call(running, "POST", `/api/v1/asks/${id}/resolve`, {
+        body: { kind: "retracted", reason: "The meeting is cancelled." },
+      });
+      expect(retracted.status).toBe(200);
+    }
+    const { last_seq: before } = await readIssue(running, CONVERSATION_KEY);
+    if (typeof before !== "number") throw new Error("Expected the issue sequence");
+    expect((await patchIssue(running, CONVERSATION_KEY, { status: "done" })).status).toBe(200);
+    expect((await patchIssue(running, CONVERSATION_KEY, { status: "backlog" })).status).toBe(200);
+    const result = await call(running, "GET", `/api/v1/issues/${CONVERSATION_KEY}/events`, {
+      login: "bob",
+    });
+    expect(result.status).toBe(200);
+    expect(result.body).toMatchObject([
+      {
+        payload: {
+          id: CONVERSATION_IDS.open,
+          resolution: { kind: "withdrawn" },
+          state: "resolved",
+        },
+        seq: before + 1,
+        type: "ask.resolved",
+      },
+      { seq: before + 2, type: "issue.closed" },
+      {
+        payload: { id: CONVERSATION_IDS.open, state: "open" },
+        seq: before + 3,
+        type: "ask.opened",
+      },
+      { seq: before + 4, type: "issue.updated" },
+    ]);
+    const events = result.body as { payload: Record<string, unknown>; type: string }[];
+    expect(events.find(({ type }) => type === "ask.opened")?.payload).not.toHaveProperty(
+      "resolution"
+    );
+    expect((await readIssue(running, CONVERSATION_KEY, "bob")).last_seq).toBe(before + 4);
+    expect(await report(running)).toEqual({
+      checked: withRetraction ? 7 : 5,
+      offContract: [],
+      unanswered: [],
+    });
+  }
+);
+
 test("keyed Close replays only for the same request and login, and another Close sees the closed issue", async () => {
   const { running } = shell();
   const close = (key = "close-once", login = "alice", status = "done") =>
@@ -1229,6 +1337,34 @@ const SHELL_SPECS = [
   ["CORE-9", "019a2c01-0000-7000-8000-00000000d009"],
 ] as const;
 
+const SHELL_BLOCKS: Record<string, readonly (readonly [string, number, number])[]> = {
+  "CORE-12": [
+    ["heading", 0, 16],
+    ["bullet_list", 18, 68],
+    ["paragraph", 24, 54],
+    ["paragraph", 61, 68],
+  ],
+  "CORE-9": [
+    ["heading", 0, 23],
+    ["bullet_list", 25, 60],
+    ["paragraph", 31, 60],
+  ],
+  "INFRA-7": [
+    ["heading", 0, 16],
+    ["bullet_list", 18, 57],
+    ["paragraph", 24, 57],
+  ],
+};
+
+interface ListedBlock {
+  readonly from: number;
+  readonly id: string;
+  readonly references: unknown;
+  readonly to: number;
+  readonly token: string;
+  readonly type: string;
+}
+
 test("the Dashboard and Spec tab reads answer each issue of the shell that has a spec, from the world, on the contract", async () => {
   const { running, world: given } = shell();
 
@@ -1241,7 +1377,16 @@ test("the Dashboard and Spec tab reads answer each issue of the shell that has a
     const blocks = await call(running, "GET", `/api/v2/artifacts/${spec}?include=blocks`);
     expect(blocks).toMatchObject({
       body: {
-        blocks: [],
+        blocks: SHELL_BLOCKS[key]?.map(([type, from, to]) => ({
+          from,
+          id: expect.stringMatching(
+            /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u
+          ),
+          references: { asks: 0, comments: 0 },
+          to,
+          token: expect.stringMatching(/^sha256:[0-9a-f]{64}$/u),
+          type,
+        })),
         id: spec,
         issue_key: key,
         latest_version: 1,
@@ -1437,42 +1582,80 @@ test("the Spec tab's reads refuse as Dispatch refuses a version and a view", asy
   expect(await report(running)).toEqual({ checked: 7, offContract: [], unanswered: [] });
 });
 
-test("the Spec tab's part_of read answers each spec's node beside the blocks of its blocks read, and refuses as Dispatch refuses", async () => {
-  const { running } = shell();
-  const read = (query: string) => call(running, "GET", `/api/v1/references?${query}`);
+test("the Spec tab's part_of read answers each spec's node with one edge for each block its blocks read lists, and refuses as Dispatch refuses", async () => {
+  const { running, world: given } = shell();
+  const read = (query: string, headers?: Record<string, string>) =>
+    call(running, "GET", `/api/v1/references?${query}`, { headers });
   const invalid = (code: string, error: string) => ({ body: { code, error }, status: 400 });
 
   for (const [key, spec] of SHELL_SPECS) {
+    const text = given.issues.find((issue) => issue.key === key)?.spec?.text ?? "";
     const blocks = (await call(running, "GET", `/api/v2/artifacts/${spec}?include=blocks`))
       .body as {
-      blocks: unknown[];
+      blocks: ListedBlock[];
       created_at: string;
       created_by: unknown;
+      latest_version: number;
       latest_version_at: string;
       project: string;
     };
-    expect(await read(`kind=part_of&to=${encodeURIComponent(`dispatch://${key}/spec`)}`)).toEqual({
-      body: {
-        edges: blocks.blocks,
+    const document = `dispatch://${key}/spec`;
+    const node = {
+      changed_at: blocks.latest_version_at,
+      changed_by: [blocks.created_by],
+      id: spec,
+      issue_key: key,
+      kind: "artifact",
+      made_at: blocks.created_at,
+      made_by: [blocks.created_by],
+      parent: { id: key, kind: "issue", question_document: null, ref: `dispatch://${key}` },
+      parent_version: null,
+      project: blocks.project,
+      question_document: spec,
+      ref: document,
+      state: "live",
+      visibility: "project",
+    };
+    const edges = [...blocks.blocks]
+      .sort((left, right) => (left.id < right.id ? -1 : 1))
+      .map((block) => ({
+        created_at: blocks.latest_version_at,
+        direction: "in",
+        excerpt: { block_id: block.id, text: text.slice(block.from, block.to) },
+        kind: "part_of",
         node: {
+          block_id: block.id,
           changed_at: blocks.latest_version_at,
           changed_by: [blocks.created_by],
-          id: spec,
+          changed_version: blocks.latest_version,
+          document,
+          id: `${key}/spec#${block.id}`,
           issue_key: key,
-          kind: "artifact",
-          made_at: blocks.created_at,
+          kind: "block",
+          made_at: blocks.latest_version_at,
           made_by: [blocks.created_by],
-          parent: { id: key, kind: "issue", question_document: null, ref: `dispatch://${key}` },
-          parent_version: null,
+          parent: { id: spec, kind: "artifact", question_document: spec, ref: document },
+          parent_version: blocks.latest_version,
           project: blocks.project,
-          question_document: spec,
-          ref: `dispatch://${key}/spec`,
+          ref: `${document}#b-${block.id}`,
           state: "live",
           visibility: "project",
         },
-      },
-      status: 200,
-    });
+        source_seq: null,
+      }));
+    const to = `to=${encodeURIComponent(document)}`;
+    expect(edges).toHaveLength(SHELL_BLOCKS[key]?.length ?? -1);
+    expect(await read(`kind=part_of&${to}`)).toEqual({ body: { edges, node }, status: 200 });
+    const treed = (await read(`kind=part_of&${to}`, { "dispatch-trees": "1" })).body as {
+      edges: { excerpt: { text_tree?: { type: string } } }[];
+    };
+    expect(treed.edges.map((edge) => edge.excerpt.text_tree?.type)).toEqual(edges.map(() => "doc"));
+    for (const query of [`${to}&view=node`, `${to}&kind=part_of&view=node`]) {
+      expect({ query, read: await read(query) }).toEqual({
+        query,
+        read: { body: { edges: [], node }, status: 200 },
+      });
+    }
   }
   const to = `to=${encodeURIComponent("dispatch://CORE-12/spec")}`;
   for (const query of [
@@ -1501,7 +1684,7 @@ test("the Spec tab's part_of read answers each spec's node beside the blocks of 
     );
   }
   for (const query of [
-    `${to}&kind=part_of&view=node`,
+    `${to}&kind=mentions&view=node`,
     `${to}&kind=part_of&since=%C2%859223372036854775807`,
     `${to}&kind=part_of&dependency_kind=runtime`,
     to,
@@ -1515,6 +1698,57 @@ test("the Spec tab's part_of read answers each spec's node beside the blocks of 
   const seen = await report(running);
   expect(seen.offContract).toEqual([]);
   expect(seen.unanswered).toHaveLength(8);
+});
+
+test("a spec's part_of read names the document and returns one incoming edge per block", async () => {
+  const key = "CORE-21";
+  const spec = "019a2c01-0000-7000-8000-00000000d021";
+  const document = `dispatch://${key}/spec`;
+  const running = fake(
+    shellScenario().endpoints,
+    world({
+      issues: [
+        {
+          key,
+          project: "CORE",
+          spec: { id: spec, text: "# Plan\n\nClosing paragraph.\n" },
+          title: "Plan",
+        },
+      ],
+      projects: [project({ key: "CORE" })],
+    })
+  );
+  const response = await call(
+    running,
+    "GET",
+    `/api/v1/references?to=${encodeURIComponent(document)}&kind=part_of`
+  );
+  expect(response).toMatchObject({
+    body: { node: { id: spec, issue_key: key, kind: "artifact", ref: document } },
+    status: 200,
+  });
+  const { edges } = response.body as Result<"/api/v1/references", "get">;
+  if (edges === null) throw new Error("Expected the Spec block edges");
+  expect(edges.map((edge) => edge.excerpt?.text).sort()).toEqual(["# Plan", "Closing paragraph."]);
+  for (const edge of edges) {
+    const block = edge.excerpt?.block_id;
+    expect(block).toEqual(expect.any(String));
+    expect(edge).toMatchObject({
+      direction: "in",
+      kind: "part_of",
+      node: {
+        block_id: block,
+        document,
+        id: `${key}/spec#${block}`,
+        kind: "block",
+        parent: { id: spec, kind: "artifact", ref: document },
+        parent_version: 1,
+        ref: `${document}#b-${block}`,
+      },
+    });
+  }
+  expect(new Set(edges.map((edge) => edge.node.id)).size).toBe(2);
+  expect(await report(running)).toEqual({ checked: 1, offContract: [], unanswered: [] });
 });
 
 test("a read-mark PUT is read back for its document and its person alone", async () => {

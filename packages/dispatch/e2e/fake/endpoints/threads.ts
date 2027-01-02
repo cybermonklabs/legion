@@ -15,7 +15,7 @@ import {
   UnmodelledQuery,
   UnmodelledRequest,
 } from "../endpoint";
-import { closeWithdrawal, scenarioIssue } from "../issue-state";
+import { approvalGate, changeIssueState, closeWithdrawal, scenarioIssue } from "../issue-state";
 import { type AskThread, canonicalLogin, replyStore, type ThreadReply, type World } from "../world";
 import { agentStates } from "./agents";
 
@@ -23,12 +23,12 @@ export function tree(text: string) {
   return { content: [{ content: [{ text, type: "text" }], type: "paragraph" }], type: "doc" };
 }
 
-function actor(who: Actor): Actor {
+export function actor(who: Actor): Actor {
   return who.kind === "user" ? { ...who, proven: true } : who;
 }
 
-function answeredAt(thread: AskThread): string {
-  return new Date(Date.parse(thread.at) + 500).toISOString();
+export function answeredAt(thread: AskThread): string {
+  return thread.answer?.at ?? new Date(Date.parse(thread.at) + 500).toISOString();
 }
 
 function isOwnWrite(author: Actor, login: string): boolean {
@@ -53,8 +53,6 @@ function previewLine(body: string): string {
 
 const readMarks = new WeakMap<World, Map<string, string>>();
 
-const postedReplies = new WeakSet<ThreadReply>();
-
 export function repliesOf(world: World, thread: AskThread): readonly ThreadReply[] {
   const added = replyStore(world).get(thread.id);
   if (added === undefined) return thread.replies;
@@ -67,7 +65,7 @@ function laterOf(left: string | null, right: string | undefined): string | null 
   return compareTimestamps(right, left) > 0 ? right : left;
 }
 
-function row(world: World, thread: AskThread, login: string) {
+function row(world: World, thread: AskThread, login: string, inInbox: boolean) {
   const marked = readMarks.get(world)?.get(thread.id);
   if (thread.answer === null) return undefined;
   const answer = {
@@ -111,6 +109,7 @@ function row(world: World, thread: AskThread, login: string) {
   ).length;
   const firstLine = previewLine(last.body);
   return {
+    ...(inInbox ? { approval_gate: approvalGate(thread.issue) } : {}),
     ask_type: "question",
     issue: { key: thread.issue.key, title: thread.issue.title },
     kind: "ask",
@@ -137,11 +136,11 @@ function row(world: World, thread: AskThread, login: string) {
   } satisfies MyReplyRow;
 }
 
-function replyRows(world: World, issue?: string) {
+function replyRows(world: World, issue: string | undefined, inInbox: boolean) {
   const login = canonicalLogin(world.signedInAs.login);
   return world.threads
     .filter((thread) => issue === undefined || thread.issue.key === issue)
-    .map((thread) => row(world, thread, login))
+    .map((thread) => row(world, thread, login, inInbox))
     .filter((row) => row !== undefined)
     .sort((left, right) => compareTimestamps(right.reply.created_at, left.reply.created_at));
 }
@@ -164,7 +163,7 @@ export const myReplies = getEndpoint(
     }
     const issue = singleQuery(ask, "issue");
     const rows = kinds.includes("reply")
-      ? replyRows(world, issue).filter((row) => state === "inbox" || row.unread)
+      ? replyRows(world, issue, state === "inbox").filter((row) => state === "inbox" || row.unread)
       : [];
     return {
       as_of: world.at,
@@ -183,7 +182,7 @@ export const myInbox: Endpoint = {
     if (shape !== "list" && shape !== "counts") {
       throw new UnmodelledQuery(`unknown Inbox shape: ${shape}`);
     }
-    const rows = replyRows(world);
+    const rows = replyRows(world, undefined, true);
     const threadsUnread = rows.filter((thread) => thread.unread).length;
     const byType: Record<string, number> = {};
     if (threadsUnread > 0) byType.question = threadsUnread;
@@ -219,29 +218,30 @@ function answerOf(thread: AskThread) {
     at: answeredAt(thread),
     selected: [...thread.answer.selected],
     selected_trees: thread.answer.selected.map(tree),
-    text: null,
+    text: thread.answer.text ?? null,
     user: thread.answer.by,
   };
 }
 
-function reply(thread: AskThread, given: ThreadReply): CommentWithTrees {
+export function commentFields(issueKey: string, given: ThreadReply) {
+  const deleted = given.deleted ?? null;
   return {
     anchor: null,
     answers: null,
     artifact_id: null,
-    ask_id: thread.id,
+    ask_id: null,
     author: actor(given.author),
     body: given.body,
-    ...(postedReplies.has(given) ? {} : { body_tree: tree(given.body) }),
+    ...(given.bodyTree === null ? {} : { body_tree: given.bodyTree ?? tree(given.body) }),
     broadcast_id: null,
     created_at: given.at,
-    deleted_at: null,
-    deleted_by: null,
+    deleted_at: deleted?.at ?? null,
+    deleted_by: deleted === null ? null : actor(deleted.by),
     deliveries: [],
     direct_session_id: null,
-    edited_at: null,
+    edited_at: given.editedAt ?? null,
     id: given.id,
-    issue_key: thread.issue.key,
+    issue_key: issueKey,
     mentions: [],
     reply_block: null,
     reply_to: null,
@@ -250,6 +250,42 @@ function reply(thread: AskThread, given: ThreadReply): CommentWithTrees {
     resolved_by: null,
     suggestion: null,
     turn: null,
+  } satisfies CommentWithTrees;
+}
+
+function reply(thread: AskThread, given: ThreadReply): CommentWithTrees {
+  return {
+    ...commentFields(thread.issue.key, given),
+    ask_id: thread.id,
+  };
+}
+
+export function questionFields(
+  question: Pick<AskThread, "at" | "author" | "id" | "options" | "question">,
+  issueKey: string,
+  treeOf: (text: string) => NonNullable<IssueAskRow["question_tree"]> = tree
+) {
+  return {
+    anchor: null,
+    artifact_id: null,
+    asked_of: null,
+    asked_of_at: null,
+    asked_of_by: null,
+    author: actor(question.author),
+    block_id: null,
+    created_at: question.at,
+    id: question.id,
+    issue_key: issueKey,
+    kind: "question" as const,
+    multiple: false,
+    options: question.options.map((label, index) => ({
+      id: `b${index + 2}`,
+      label,
+      label_tree: treeOf(label),
+    })),
+    question: question.question,
+    question_tree: treeOf(question.question),
+    urgency: "med" as const,
   };
 }
 
@@ -259,32 +295,13 @@ function detail(thread: AskThread, world: World): AskRead {
   return {
     answers: answer === null ? [] : [answer],
     ask: {
-      anchor: null,
+      ...questionFields(thread, thread.issue.key),
       answer: answer === null ? null : { ...answer, id: `b${thread.options.length + 2}` },
-      artifact_id: null,
-      asked_of: null,
-      asked_of_at: null,
-      asked_of_by: null,
-      author: actor(thread.author),
-      block_id: null,
-      created_at: thread.at,
-      edited_at: null,
-      id: thread.id,
-      issue_key: thread.issue.key,
-      kind: "question",
-      multiple: false,
+      edited_at: thread.editedAt ?? null,
       opened_event_id: 1,
-      options: thread.options.map((label, index) => ({
-        id: `b${index + 2}`,
-        label,
-        label_tree: tree(label),
-      })),
-      question: thread.question,
-      question_tree: tree(thread.question),
       referenced_by_count: 0,
-      revision: answer === null && withdrawn === null ? 1 : 2,
+      revision: thread.revision ?? (answer === null && withdrawn === null ? 1 : 2),
       state: withdrawn !== null ? "resolved" : answer === null ? "open" : "answered",
-      urgency: "med",
       ...(withdrawn === null
         ? { waiting_on_person: world.signedInAs.login }
         : { resolution: withdrawn }),
@@ -489,11 +506,17 @@ export const askReply: Endpoint = {
       at: new Date().toISOString(),
       author: { id: world.signedInAs.login, kind: "user" },
       body: text,
+      bodyTree: null,
       id: crypto.randomUUID(),
     };
-    postedReplies.add(given);
-    const replies = replyStore(world);
-    replies.set(thread.id, [...(replies.get(thread.id) ?? []), given]);
+    const graph = world.conversations.get(thread.issue.key);
+    if (graph === undefined) {
+      const replies = replyStore(world);
+      replies.set(thread.id, [...(replies.get(thread.id) ?? []), given]);
+    } else {
+      graph.reply(graph, thread.id, given);
+      changeIssueState(world, thread.issue.key, {});
+    }
     const answer: Result<"/api/v1/issues/{key}/comments", "post"> = reply(thread, given);
     return answers(answer, 201);
   },

@@ -3,7 +3,7 @@ export { DOMSerializer, type Node as ProseMirrorNode, Schema } from "@milkdown/k
 export { AllSelection, EditorState, Plugin, TextSelection } from "@milkdown/kit/prose/state";
 export { CellSelection } from "@milkdown/kit/prose/tables";
 export { EditorView, type NodeView } from "@milkdown/kit/prose/view";
-export { prosemirrorJSONToYXmlFragment } from "y-prosemirror";
+export { prosemirrorJSONToYXmlFragment, yXmlFragmentToProsemirrorJSON } from "y-prosemirror";
 export { Awareness } from "y-protocols/awareness";
 export * as Y from "yjs";
 export { failEveryTransaction } from "../tests/failing-store";

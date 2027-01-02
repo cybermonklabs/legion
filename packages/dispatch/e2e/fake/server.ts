@@ -1,4 +1,3 @@
-import { STATUS_CODES } from "node:http";
 import type { AgentStreamFrame } from "@legion/contracts/agent-stream";
 import {
   DISPATCH_LOGIN_CHANGED,
@@ -27,10 +26,12 @@ import {
   offContract,
   readDocument,
 } from "./contract";
+import { documentOf, joinDocument, leaveDocument, receiveFrame } from "./documents";
 import {
   type Ask,
   type Endpoint,
   isJsonObject,
+  problemAnswer,
   respond,
   segmentOf,
   segmentsOf,
@@ -49,7 +50,18 @@ import {
   storedAnswer,
 } from "./request-keys";
 import { missingHeader } from "./required-headers";
-import { canonicalLogin, person, shareReplyState, type World } from "./world";
+import {
+  canonicalLogin,
+  type IssueDocument,
+  person,
+  servedWorld,
+  shareReplyState,
+  type World,
+} from "./world";
+
+type SocketData = { readonly world: World; readonly spec: IssueDocument } | undefined;
+
+const DOCUMENT_SOCKET = "/ws/doc/";
 
 export interface FakeOptions {
   readonly agentFrames?: readonly AgentStreamFrame[];
@@ -99,16 +111,6 @@ const KEPT_ANSWER_MAX_BYTES = 1 << 20;
 
 const INTERNAL_API_ROOT = "/api/internal";
 const PROBLEM_ROOTS = ["/api/v2", INTERNAL_API_ROOT];
-const PROBLEM_TYPE_BASE = "https://cybermonklabs.github.io/legion/dispatch/reference/problems/";
-
-const GO_STATUS_TEXT: Readonly<Record<number, string>> = {
-  413: "Request Entity Too Large",
-  414: "Request URI Too Long",
-  416: "Requested Range Not Satisfiable",
-  418: "I'm a teapot",
-  509: "",
-};
-
 let internalOffContract: typeof offContract | undefined;
 
 function internalCheck(): typeof offContract {
@@ -144,21 +146,8 @@ function refusalFor(
     mountedRoute(method, contractPath)?.problem ??
     PROBLEM_ROOTS.some((root) => contractPath === root || contractPath.startsWith(`${root}/`));
   if (!problem) return { body: { code, error }, status };
-  return {
-    body: {
-      type: `${PROBLEM_TYPE_BASE}#${code.toLowerCase()}`,
-      title:
-        code === IDEMPOTENCY_ANSWER_NOT_KEPT
-          ? "Answer Not Kept"
-          : (GO_STATUS_TEXT[status] ?? STATUS_CODES[status] ?? ""),
-      status,
-      detail: error,
-      code,
-      error,
-    },
-    headers: { "content-type": "application/problem+json" },
-    status,
-  };
+  const title = code === IDEMPOTENCY_ANSWER_NOT_KEPT ? "Answer Not Kept" : undefined;
+  return problemAnswer(code, error, status, {}, title);
 }
 
 function parsesAsJson(body: Buffer): boolean {
@@ -389,7 +378,7 @@ export function startFake(options: FakeOptions): Fake {
   let checked = 0;
   const hidden = hiddenEndpoints(options.endpoints, options.scenario);
   for (const line of hidden) log(`fake: hidden endpoint ${line}`);
-  const root = { ...options.world };
+  const root = servedWorld(options.world);
   shareIssueState(options.world, root);
   const worlds = new Map<string, World>();
   const rules = new AnswerRules();
@@ -400,7 +389,13 @@ export function startFake(options: FakeOptions): Fake {
     if (login === undefined || login === root.signedInAs.login) return root;
     let held = worlds.get(login);
     if (held === undefined) {
-      held = { ...root, signedInAs: person(login) };
+      held = {
+        ...root,
+        signedInAs: person(login),
+        get threads() {
+          return root.threads;
+        },
+      };
       shareIssueState(root, held);
       shareReplyState(root, held);
       worlds.set(login, held);
@@ -639,7 +634,7 @@ export function startFake(options: FakeOptions): Fake {
     }
   }
 
-  const server: Server<undefined> = Bun.serve<undefined>({
+  const server: Server<SocketData> = Bun.serve<SocketData>({
     async fetch(request, serving) {
       const url = new URL(request.url);
       const host = `${hostname}:${serving.port}`;
@@ -661,7 +656,26 @@ export function startFake(options: FakeOptions): Fake {
         }
         const refused = handshakeRefusal(request, given);
         if (refused !== undefined) return refused;
-        return serving.upgrade(request) ? undefined : upgraderRefusal(500, "Internal Server Error");
+        return serving.upgrade(request, { data: undefined })
+          ? undefined
+          : upgraderRefusal(500, "Internal Server Error");
+      }
+      if (path.startsWith(DOCUMENT_SOCKET)) {
+        const refused = handshakeRefusal(request, given);
+        if (refused !== undefined) return refused;
+        const world = worldOf(request);
+        const spec = documentOf(world, path.slice(DOCUMENT_SOCKET.length));
+        if (spec === undefined) {
+          const name = `${requestName(request.method, url)}: document absent from the fixture`;
+          note(unanswered, "unanswered", name);
+          return responseOf(
+            request,
+            written(refusalFor(request.method, path, "FAKE_UNANSWERED", name, 501))
+          );
+        }
+        return serving.upgrade(request, { data: { spec, world } })
+          ? undefined
+          : upgraderRefusal(500, "Internal Server Error");
       }
       if (!originAdmitted(request, path, origin)) {
         return send(
@@ -776,7 +790,20 @@ export function startFake(options: FakeOptions): Fake {
     ...(options.idleTimeout === undefined ? {} : { idleTimeout: options.idleTimeout }),
     port: options.port ?? 0,
     websocket: {
-      message(socket: ServerWebSocket<undefined>, sent) {
+      close(socket: ServerWebSocket<SocketData>) {
+        if (socket.data !== undefined) leaveDocument(socket.data.world, socket.data.spec, socket);
+      },
+      message(socket: ServerWebSocket<SocketData>, sent) {
+        if (socket.data !== undefined) {
+          if (typeof sent === "string") return;
+          try {
+            receiveFrame(socket.data.world, socket.data.spec, socket, new Uint8Array(sent));
+          } catch (error) {
+            log(`fake: document frame refused: ${String(error)}`);
+            socket.close(1011, "the fake could not read this frame");
+          }
+          return;
+        }
         if (typeof sent !== "string") return;
         let frame: LiveClientFrame;
         try {
@@ -793,6 +820,9 @@ export function startFake(options: FakeOptions): Fake {
           const data = { frames };
           socket.send(JSON.stringify({ data, event: "replay", sub: frame.sub, type: "agent" }));
         }
+      },
+      open(socket: ServerWebSocket<SocketData>) {
+        if (socket.data !== undefined) joinDocument(socket.data.world, socket.data.spec, socket);
       },
     },
   });

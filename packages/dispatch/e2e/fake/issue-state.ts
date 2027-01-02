@@ -1,4 +1,4 @@
-import type { Actor, IssueAskRow } from "@legion/contracts";
+import type { Actor, ApprovalGateLine, IssueAskRow } from "@legion/contracts";
 import type { IssueStatus } from "@legion/contracts/dispatch-tools-constants";
 import type { Result } from "../../web/src/api/paths";
 import { compareTimestamps } from "../../web/src/lib/timestamps";
@@ -64,6 +64,14 @@ export function signedIn(world: World): Actor {
   return { id: world.signedInAs.login, kind: "user", proven: true };
 }
 
+export const SPEC_APPROVAL = { carries_version: null, latest_version: 1, state: "draft" } as const;
+
+export function approvalGate(issue: Issue): ApprovalGateLine[] {
+  return issue.spec === undefined
+    ? [{ approval: null, artifact_id: null }]
+    : [{ approval: SPEC_APPROVAL, artifact_id: issue.spec.id }];
+}
+
 function lifecycle(status: IssueStatus, closedAt: string, closedBy: Actor): IssueLifecycle {
   return status === "done"
     ? { closedAt, closedBy, status }
@@ -105,6 +113,10 @@ export function changeIssueState(
     updatedAt: compareTimestamps(at, before.updatedAt) > 0 ? at : before.updatedAt,
   };
   issueStore(world).states.set(key, after);
+  const graph = world.conversations.get(key);
+  if (graph !== undefined && before.closedAt !== after.closedAt) {
+    graph.close(graph, after.closedAt, after.closedBy);
+  }
   return after;
 }
 
@@ -113,6 +125,7 @@ export function isIssueClosed(world: World, key: string): boolean {
 }
 
 export function closeWithdrawal(world: World, thread: AskThread): AskResolution | null {
+  if (thread.resolution !== undefined) return thread.resolution;
   const state = thread.answer === null ? issueState(world, thread.issue.key) : undefined;
   if (state?.status !== "done") return null;
   return {
