@@ -21,9 +21,6 @@ Resume obtains saved transcript or journal state from SQL rather than retaining 
 `pluginData` names the plugin's data directory below Claude Code's configuration directory.
 `files` holds files that each start writes below the host's root, and `environment` what a start adds to the host's own environment.
 `reachDispatchBy` gives the host a [route of its own](host-records-dispatch-gate.md) to Dispatch from its next start on.
-`requireProofHook` refuses a schedule that holds or refuses a step of a plugin without the proof hook.
-For a local start it reads the packed plugin.
-For a pod it uses the agent's `/state`, which says whether the image's plugin has the hook; that is known only once the pod answers, and Oh My Pi's agent reports `proofControls` instead.
 
 A start waits until the listener lists another plugin process for the session than before it (`registeredProcess`, `newRegistration`), by the registration's `client_instance_id`.
 The listener goes on listing a killed process, so its answer alone does not say that the new one runs.

@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import { jetstream, jetstreamManager } from "@nats-io/jetstream";
 import { Kvm } from "@nats-io/kv";
-import { type NatsConnection, headers as natsHeaders } from "@nats-io/nats-core";
+import { type NatsConnection, headers as natsHeaders, nkeyAuthenticator } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
 import type { Host, Rig } from "./host-records-host";
 import { type Json, record, until } from "./host-records-runtime";
@@ -12,6 +12,21 @@ const HELD_TURN_MS = 1_000;
 const WALKED_LIFE_MS = 20_000;
 const STREAM = "ENVOY_NOTIFICATIONS";
 const MAIL_HOLD_MS = 600_000;
+const MAIL = "ENVOY_MAILBOXES";
+const RECORDS = "KV_envoy_session_records";
+
+/** What a case reads and changes of the servers' streams, each on the servers where it stands. */
+export interface StreamsOfTheRig {
+  readonly streams: Pick<Awaited<ReturnType<typeof jetstreamManager>>["streams"], "delete" | "getMessage" | "info" | "update">;
+}
+
+const connectAs = (servers: string, seedFile?: string): Promise<NatsConnection> =>
+  connect({
+    servers: servers.split(","),
+    name: "host-records-proof",
+    timeout: 10_000,
+    ...(seedFile === undefined ? {} : { authenticator: nkeyAuthenticator(new TextEncoder().encode(readFileSync(seedFile, "utf8").trim())) }),
+  });
 export type ReceiptObserver = {
   delivery(frame: Json): void;
   reply(answer: Json): void;
@@ -19,6 +34,7 @@ export type ReceiptObserver = {
 };
 interface RecordFile {
   readonly session: () => string;
+  /** Undefined where the records are in the session database. */
   readonly path: () => string | undefined;
 }
 
@@ -28,10 +44,14 @@ export class Relay {
   readonly turns: Json[] = [];
   readonly gaps: Json[] = [];
   readonly replySubjects = new Set<string>();
+  /** Each session's local file of records, whose size is noted when the session says `done`. A session can get its id after its start. */
   readonly recordFiles: RecordFile[] = [];
   failure?: Error;
   private directSeq = 900_000;
   private receiptObserver?: ReceiptObserver;
+  private streamsOfTheRig?: Promise<StreamsOfTheRig>;
+  private readonly further: NatsConnection[] = [];
+  private ofNativeTurns?: NatsConnection;
   private constructor(
     readonly rig: Rig,
     readonly connection: NatsConnection,
@@ -40,7 +60,7 @@ export class Relay {
   static async open(rig: Rig, evidence: string): Promise<Relay> {
     const relay = new Relay(
       rig,
-      await connect({ servers: rig.localNats, name: "host-records-proof", timeout: 10_000 }),
+      await connectAs(rig.localNats, rig.realServices ? JSON.parse(readFileSync(rig.realServices, "utf8")).seedFile : undefined),
       evidence
     );
     relay.connection.subscribe("notifications.envoy.deliver.*", {
@@ -87,7 +107,7 @@ export class Relay {
           record(evidence, { kind: "reply", ...row });
         },
       });
-    relay.connection.subscribe("agentstream.*.frames", {
+    const followsTurns = (of: NatsConnection, isOnNative: boolean): void => void of.subscribe("agentstream.*.frames", {
       callback(error, message) {
         if (error) {
           relay.failure = error;
@@ -97,6 +117,7 @@ export class Relay {
           at: Date.now(),
           session: message.subject.split(".")[1],
           frame: message.json<Json>(),
+          isOnNative,
         };
         if (relay.receiptObserver) {
           relay.receiptObserver.turn(row);
@@ -106,6 +127,15 @@ export class Relay {
         record(evidence, { kind: "host-frame", ...row });
       },
     });
+    followsTurns(relay.connection, false);
+    const services: Json = rig.realServices ? JSON.parse(readFileSync(rig.realServices, "utf8")) : {};
+    if (services.nativeServers && services.clientsSeedFile) {
+      // A session on native shows its turns on the native servers alone.
+      relay.ofNativeTurns = await connectAs(services.nativeServers, services.clientsSeedFile);
+      relay.further.push(relay.ofNativeTurns);
+      followsTurns(relay.ofNativeTurns, true);
+      await relay.ofNativeTurns.flush();
+    }
     await relay.connection.flush();
     return relay;
   }
@@ -114,6 +144,7 @@ export class Relay {
     const file = this.recordFiles.findLast((each) => each.session() === session)?.path();
     return file !== undefined && existsSync(file) ? statSync(file).size : undefined;
   }
+  /** Fails unless the record was in the session's file when its `done` came. */
   assertRecordedFirst(delivery: Json, recordId: string): void {
     const records = this.recordFiles.findLast((each) => each.session() === delivery.session);
     assert(records, `The driver does not know where session ${delivery.session} keeps its records`);
@@ -167,7 +198,7 @@ export class Relay {
     assert(response.ok, `${path}: HTTP ${response.status}: ${raw}`);
     return JSON.parse(raw);
   }
-  async get(base: string, path: string, person = false): Promise<Json> {
+  async get(base: string, path: string, person = false, tries = 12): Promise<Json> {
     const response = await fetch(`${base}${path}`, {
       headers: person ? { "X-Dispatch-User": "host-records-proof" } : {},
       signal: AbortSignal.timeout(30_000),
@@ -180,6 +211,11 @@ export class Relay {
       status: response.status,
       response: raw,
     });
+    // The listener asks for another try while the role service does not answer it.
+    if (response.status === 503 && raw.includes("Try again in") && tries > 1) {
+      await Bun.sleep(5_000);
+      return this.get(base, path, person, tries - 1);
+    }
     assert(response.ok, `GET ${path}: HTTP ${response.status}: ${raw}`);
     return JSON.parse(raw);
   }
@@ -191,13 +227,16 @@ export class Relay {
       message: marker,
     });
   }
+  /** Waits until the listener lists the session as one that takes a person's messages in `mode`. A session that it does not list at all is not waited for. */
   async offers(session: string, mode: string): Promise<void> {
     await until(`the session to offer ${mode}`, async () => {
       const response = await fetch(`${this.rig.listener}/v1/registry/${session}`, {
         signal: AbortSignal.timeout(10_000),
       });
       if (response.status === 404) return true;
-      assert(response.ok, `GET /v1/registry/${session}: HTTP ${response.status}`);
+      // The listener asks the caller to try again while the service of the roles does not answer.
+      if (response.status === 503) return undefined;
+      if (!response.ok) throw new Error(`GET /v1/registry/${session}: HTTP ${response.status}: ${await response.text()}`);
       const { capabilities } = (await response.json()) as Json;
       return capabilities?.includes(mode) ? true : undefined;
     });
@@ -206,7 +245,7 @@ export class Relay {
     await this.offers(session, mode);
     const sent = await this.post(
       this.rig.dispatch,
-      `/api/v2/agents/${session}/comments`,
+      `/api/v1/agents/${session}/messages`,
       { body, delivery: mode },
       true
     );
@@ -217,7 +256,7 @@ export class Relay {
   retryPerson(messageId: string, mode = "steer"): Promise<Json> {
     return this.post(
       this.rig.dispatch,
-      `/api/v1/comments/${messageId}/deliveries`,
+      `/api/v1/messages/${messageId}/deliveries`,
       { delivery: mode },
       true
     );
@@ -248,7 +287,7 @@ export class Relay {
     };
   }
   messageThread(messageId: string): Promise<Json> {
-    return this.get(this.rig.dispatch, `/api/v1/comments/${messageId}`, true);
+    return this.get(this.rig.dispatch, `/api/v1/messages/${messageId}`, true);
   }
   async repliesTo(messageId: string): Promise<string[]> {
     const { replies = [] } = await this.messageThread(messageId);
@@ -267,22 +306,22 @@ export class Relay {
   interrupt(session: string, turnId: string): Promise<Json> {
     return this.post(
       this.rig.dispatch,
-      `/api/v1/agents/${session}/interrupts`,
+      `/api/v2/agents/${session}/interrupts`,
       { turn_id: turnId },
       true
     );
   }
   async ensureIssue(projectKey: string, title: string): Promise<string> {
-    const created = await fetch(`${this.rig.dispatch}/api/v2/projects`, {
+    const created = await fetch(`${this.rig.dispatch}/api/v1/projects`, {
       method: "POST",
       headers: { "content-type": "application/json", "X-Dispatch-User": "host-records-proof" },
       body: JSON.stringify({ key: projectKey, name: `Host records ${projectKey}` }),
       signal: AbortSignal.timeout(30_000),
     });
-    assert(created.ok || created.status === 409, `POST /api/v2/projects: HTTP ${created.status}`);
+    assert(created.ok || created.status === 409, `POST /api/v1/projects: HTTP ${created.status}`);
     const issue = await this.post(
       this.rig.dispatch,
-      "/api/v2/issues",
+      "/api/v1/issues",
       { project: projectKey, title, force: true },
       true
     );
@@ -292,11 +331,10 @@ export class Relay {
     return this.post(this.rig.dispatch, `/api/v1/issues/${issueKey}/comments`, { body }, true);
   }
   watchTurns(session: string): () => void {
-    const ping = () =>
-      this.connection.publish(
-        `agentstream.${session}.control`,
-        JSON.stringify({ v: 1, type: "watch" })
-      );
+    const ping = () => {
+      for (const each of [this.connection, this.ofNativeTurns])
+        each?.publish(`agentstream.${session}.control`, JSON.stringify({ v: 1, type: "watch" }));
+    };
     ping();
     const timer = setInterval(ping, 5_000);
     return () => clearInterval(timer);
@@ -355,6 +393,7 @@ export class Relay {
       this.deliveries.slice(floor).find((row) => row.reply === reply)
     );
   }
+  /** Sends a delivery to its session once more, at its own place in the stream, as the listener does without an answer. */
   redeliver(delivery: Json): Promise<Json> {
     const header = (name: string): string => [delivery.headers[name]].flat()[0];
     return this.deliverDirectly(delivery.session, delivery.data, {
@@ -364,6 +403,7 @@ export class Relay {
       storedAt: header("Envoy-Stored-At"),
     });
   }
+  /** Publishes the message once more, at a new place in the stream, and waits until the session has settled the copy from that place. */
   async replay(delivery: Json, target = delivery.session): Promise<void> {
     const floor = this.deliveries.length;
     const ack = await jetstream(this.connection).publish(
@@ -378,6 +418,7 @@ export class Relay {
     });
     await this.done(await this.copyAt(target, ack.seq, floor));
   }
+  /** The copy that came to a session since `floor` from one place in the stream. */
   copyAt(session: string, sequence: number, floor: number): Promise<Json> {
     return until(`the copy at sequence ${sequence} to reach the session`, () => {
       if (this.failure) throw this.failure;
@@ -390,6 +431,7 @@ export class Relay {
         );
     });
   }
+  /** Waits until a session has settled a copy of the message that came since `floor`. */
   settled(session: string, words: string, floor = 0, ms = 120_000): Promise<Json> {
     return until(`a done answer for ${words}`, () => this.answered(session, words, floor), ms);
   }
@@ -427,18 +469,66 @@ export class Relay {
     await kv.purge(session);
     record(this.evidence, { kind: "interest-purged", at: Date.now(), session });
   }
+  /** The mail and the sessions' records stand on the native servers, where the rig has a set of them, and every other stream beside the log. */
+  manager(): Promise<StreamsOfTheRig> {
+    this.streamsOfTheRig ??= (async () => {
+      const { streams: today } = await jetstreamManager(this.connection);
+      const services: Json = this.rig.realServices ? JSON.parse(readFileSync(this.rig.realServices, "utf8")) : {};
+      if (!services.nativeServers) return { streams: today };
+      const as = async (seedFile: string): Promise<typeof today> => {
+        const connection = await connectAs(services.nativeServers, seedFile);
+        this.further.push(connection);
+        return (await jetstreamManager(connection)).streams;
+      };
+      const [mail, records] = [await as(services.mailSeedFile), await as(services.recordsSeedFile)];
+      const of = (stream: string): typeof today => (stream === MAIL ? mail : stream === RECORDS ? records : today);
+      return {
+        streams: {
+          delete: (stream) => of(stream).delete(stream),
+          getMessage: (stream, query) => of(stream).getMessage(stream, query),
+          info: (stream, options) => of(stream).info(stream, options),
+          update: (stream, config) => of(stream).update(stream, config),
+        },
+      };
+    })();
+    return this.streamsOfTheRig;
+  }
   async expireStreamThrough(streamName: string, throughSeq: number): Promise<void> {
     await this.shortenedLife(streamName, throughSeq, true);
   }
-  async expireUnread(streamName: string, throughSeq: number): Promise<void> {
-    await this.shortenedLife(streamName, throughSeq, false);
+  /** Gives other names to topics in what the listener stores of a session, as another program of the session could have left it. */
+  async renameTopics(session: string, names: ReadonlyMap<string, string>): Promise<string[]> {
+    const { streams } = await jetstreamManager(this.connection);
+    const store = jetstream(this.connection);
+    const wrote: string[] = [];
+    for (const bucket of ["envoy_interests", "envoy_known_sessions"]) {
+      const subject = `$KV.${bucket}.${session}`;
+      const stored = await streams
+        .getMessage(`KV_${bucket}`, { last_by_subj: subject })
+        .catch((error: unknown) => {
+          if (String(error).includes("no message found")) return null;
+          throw error;
+        });
+      const row = stored?.data.length ? stored.json<Json>() : undefined;
+      if (!Array.isArray(row?.topics) || !row.topics.some((topic: string) => names.has(topic)))
+        continue;
+      const topics = row.topics.map((topic: string) => names.get(topic) ?? topic);
+      await store.publish(subject, JSON.stringify({ ...row, topics }));
+      wrote.push(bucket);
+    }
+    return wrote;
+  }
+  /** `lifeMs` is the age at which an entry goes, so that younger ones can stay. */
+  async expireUnread(streamName: string, throughSeq: number, lifeMs = 1_000): Promise<void> {
+    await this.shortenedLife(streamName, throughSeq, false, lifeMs);
   }
   private async shortenedLife(
     streamName: string,
     throughSeq: number,
-    read: boolean
+    read: boolean,
+    lifeMs = 1_000
   ): Promise<void> {
-    const { streams } = await jetstreamManager(this.connection);
+    const { streams } = await this.manager();
     const { config: original } = await streams.info(streamName);
     const live = async (ms: number): Promise<void> => {
       const { config } = await streams.info(streamName);
@@ -483,7 +573,7 @@ export class Relay {
         read && reached.first_seq <= throughSeq
           ? await streams.getMessage(streamName, { seq: throughSeq })
           : undefined;
-      await live(Math.max(1_000, last == null ? 0 : Date.now() - last.time.getTime()));
+      await live(Math.max(lifeMs, last == null ? 0 : Date.now() - last.time.getTime()));
       await until(
         `JetStream ${streamName} first_seq > ${throughSeq}`,
         async () => {
@@ -501,17 +591,22 @@ export class Relay {
       });
     }
   }
-  delivery(session: string, marker: string, since = 0): Promise<Json> {
-    return until(`the actual relay frame for ${marker}`, () => {
-      if (this.failure) throw this.failure;
-      return this.deliveries
-        .slice(since)
-        .find((row) => row.session === session && row.data.includes(marker));
-    });
+  delivery(session: string, marker: string, since = 0, ms?: number): Promise<Json> {
+    return until(
+      `the actual relay frame for ${marker}`,
+      () => {
+        if (this.failure) throw this.failure;
+        return this.deliveries
+          .slice(since)
+          .find((row) => row.session === session && row.data.includes(marker));
+      },
+      ms
+    );
   }
   answers(delivery: Json): Json[] {
     return this.replies.filter((row) => row.subject === delivery.reply);
   }
+  /** A copy of the message since `floor` that its session answered with `done`, if there is one. */
   answered(session: string, words: string, floor = 0): Json | undefined {
     if (this.failure) throw this.failure;
     return this.deliveries
@@ -546,6 +641,7 @@ export class Relay {
   }
   async close(): Promise<void> {
     await this.connection.flush();
+    for (const connection of this.further) await connection.close();
     await this.connection.close();
   }
 }
