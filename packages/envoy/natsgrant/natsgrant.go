@@ -732,9 +732,15 @@ func Dispatch(machineID string, storeWords []string) Permissions {
 //
 // It makes a consumer on the session lists (native.SessionListPrefix) alone, reads its info and pulls
 // from it, to know which session follows what. That consumer has a new name each time, and NATS compares
-// a name as one token, so the info and the pull name none: the auth service refuses the create and the
-// pull on each protected consumer (ProtectedConsumers.Deny). A session's consumer is not among those,
-// and this grant acknowledges nothing for it, so a message that this listener pulled from it comes again.
+// a name as one token, so none of the three calls names one. The auth service refuses the create and the
+// pull on each protected consumer (ProtectedConsumers.Deny).
+//
+// A session's own consumer and a listener's ci-wait-... consumer are not protected, so the three calls
+// reach them too. With them this listener could turn such a consumer onto the session lists, and onto no
+// other subject, since the create's subject carries the filter and the server refuses any other. It could
+// also let the consumer run out. Then that session or that waiter would miss messages. The code makes
+// consumers only under new names, on the lists. This grant acknowledges nothing for a session's consumer,
+// so a message that this listener pulled from it comes again.
 //
 // Dispatch's own rights are not here: a fault in this listener can then not speak as Dispatch, and one
 // in Dispatch cannot take a role from an agent at work.

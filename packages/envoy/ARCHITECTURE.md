@@ -4761,7 +4761,11 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   Of Dispatch's lane it may publish only the copies that Dispatch's sends ask this listener to store, each for one session, and Dispatch's events stay Dispatch's alone.
   It reads the presence records, since Dispatch asks it before a send whether a recipient on the native path runs and which agents run, and it writes none.
   It may read the session lists with a consumer on `notifications.envoy.list.>` alone, which says who follows a topic.
-  That consumer has a new name each time and NATS compares a name as one token, so the right to pull names none, and the auth service denies the pull from each protected consumer.
+  That consumer has a new name each time and NATS compares a name as one token, so the rights to make it, to read its state and to pull from it name none, and the auth service denies the create and the pull for each protected consumer.
+  A session's own consumer and a listener's `ci-wait-…` consumer are not protected, so these rights reach them too.
+  With them this listener could turn such a consumer onto the session lists, and onto no other subject, since the create's subject carries the filter and the server refuses any other.
+  It could also let the consumer run out.
+  Then that session or that waiter would miss messages, so the code makes consumers only under new names, on the lists.
   A deny beats an allow in NATS, so the grant denies each other family of that lane by name, and takes the names from `contracts.SubjectProjectFamilies`.
   A family that the table lacks is refused too, but for its subjects with as many tokens as those copies have.
   A listener beside Dispatch that still has a `dispatch` entry runs with Dispatch's grant.

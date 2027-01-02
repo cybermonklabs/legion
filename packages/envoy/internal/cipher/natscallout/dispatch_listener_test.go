@@ -138,12 +138,20 @@ func TestDispatchsAppAndTheListenerBesideItEachHoldTheirOwnRightsAlone(t *testin
 			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.l1.notifications.envoy.list.>", "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.l1",
 			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.l1",
 		}, false, true},
+		{"the-reader-of-a-session-or-of-a-ci-wait-turned-onto-the-session-lists", []string{
+			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.s-ses_a.notifications.envoy.list.>", "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.s-ses_a",
+			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.s-ses_a",
+			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.ci-wait-a.notifications.envoy.list.>", "$JS.API.CONSUMER.INFO.ENVOY_NOTIFICATIONS.ci-wait-a",
+			"$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS.ci-wait-a",
+		}, false, true},
 
 		{"the-hold-barriers", []string{"notifications.envoy.hold.barrier", "notifications.envoy.mailbox.hold.barrier"}, false, false},
 		{"the-resume-lane", []string{"notifications.envoy.resume.ses_a"}, false, false},
 		{"a-sessions-presence", []string{"$KV.envoy_presence.ses_a.p1"}, false, false},
 		{"an-answer-to-a-hand-over", []string{natsgrant.RoleServiceInbox + ".reply"}, false, false},
-		{"a-sessions-reader", reader("ENVOY_NOTIFICATIONS", "s-ses_a", "CREATE", "DELETE"), false, false},
+		{"the-acknowledgement-and-the-end-of-a-sessions-reader-and-its-create-on-other-subjects", append(
+			reader("ENVOY_NOTIFICATIONS", "s-ses_a", "CREATE", "DELETE"), "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.s-ses_a.notifications.agent.ses_a",
+		), false, false},
 		{"a-reader-of-other-subjects-than-the-session-lists", []string{
 			"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.l1.notifications.agent.>", "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.l1.notifications.envoy.>",
 		}, false, false},
