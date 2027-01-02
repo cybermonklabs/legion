@@ -697,6 +697,19 @@ if [ -n "${FAKE_EXEC_DROPPED:-}" ] && [[ $* == *" exec "*"$FAKE_EXEC_DROPPED"* ]
   } >/dev/null 2>&1 &
   exit 0
 fi
+# FAKE_EXEC_FAIL=N|TEXT...: for each TEXT, the first N execs whose command holds it end as a psql
+# without a server.
+if [ -n "${FAKE_EXEC_FAIL:-}" ] && [[ $* == *" exec "* ]]; then
+  IFS='|' read -ra exec_fail <<<"$FAKE_EXEC_FAIL"
+  for ((at = 1; at < ${#exec_fail[@]}; at++)); do
+    [[ $* == *"${exec_fail[at]}"* ]] || continue
+    printf . >>"$FAKE_DIR/exec-fails-$at"
+    (($(wc -c <"$FAKE_DIR/exec-fails-$at") > exec_fail[0])) || {
+      echo 'psql: error: connection to server failed: Connection timed out' >&2
+      exit 2
+    }
+  done
+fi
 printf . >>"$FAKE_DIR/kubectl-count"
 printf '%s\n' "$*" >>"$FAKE_DIR/kubectl.log"
 # kubectl-calls.log: one line per call, tagged with the caller's session, so a check can pair two
@@ -984,7 +997,8 @@ job_line() { wc -l <"$FAKE_DIR/kubectl.log"; }
 # Job's args, one a line. scratch-sql-calls holds "LINE ARGS..." for each create, LINE its line in
 # kubectl.log, and scratch-sql-events "create|delete NAME LINE". A set of the tier FAKE_SCRATCH_TIER_FAIL
 # fails, and FAKE_SCRATCH_TIER_KEPT is the tier that every answer names. A verb FAKE_SCRATCH_SQL_FAIL names
-# fails: its container ends with exit 1 and its log gives the reason. Any other completes, create,
+# fails: its container ends with exit 1 and its log gives the reason. With FAKE_WORKERS_SET_LOST the set
+# that takes max_worker_processes away fails once it did so. Any other completes, create,
 # FAKE_SCRATCH_CLONES_LOST=N: Cloud SQL takes each of the first N clones and leaves its instance FAILED;
 # FAKE_SCRATCH_LOG_LOST: no log of a tool's Job can be read;
 # clone, set and start printing the tool's instance line, its address FAKE_SCRATCH_ADDRESS or
@@ -993,6 +1007,10 @@ scratch_args() { awk '$1 == "args:" { sub(/^ *args: */, ""); print; exit }' "$FA
 scratch_failed() {
   [ -z "${FAKE_SCRATCH_TIER_FAIL:-}" ] || [ "$(scratch_args "$1" | paste -sd' ' | cut -d' ' -f1,3,4)" != "set --tier $FAKE_SCRATCH_TIER_FAIL" ] || return 0
   [ ! -e "$FAKE_DIR/sq.$1.lost.yaml" ] || return 0
+  if [ -n "${FAKE_WORKERS_SET_LOST:-}" ] && [[ $(scratch_args "$1" | paste -sd' ') == *" --no-flag max_worker_processes" ]]; then
+    rm -f -- "$FAKE_DIR/workers"
+    return 0
+  fi
   [ -n "${FAKE_SCRATCH_SQL_FAIL:-}" ] && [ "$(scratch_args "$1" | head -n1)" = "$FAKE_SCRATCH_SQL_FAIL" ]
 }
 # cluster.sh catalog's Jobs (manifests/catalog.yaml), each kept by its name as
@@ -4420,7 +4438,7 @@ export LOADTEST_IMAGE=ghcr.io/example/loadtest@sha256:$(printf '%064d' 5) LOADTE
 export POD_UID=00000000-1111-2222-3333-444444444444 LEGION_ISSUE=TEST-1
 export PATH="$argument_checks:$bin:$PATH"
 unset FAKE_SAMPLE FAKE_CP_GROWING FAKE_LOADGEN_FAIL FAKE_QUIET FAKE_STORED_ORDER \
-  FAKE_FAST_SLEEP FAKE_TYPING_RC FAKE_DECISIONS_STEP \
+  FAKE_EXEC_FAIL FAKE_WORKERS_SET_LOST FAKE_FAST_SLEEP FAKE_TYPING_RC FAKE_DECISIONS_STEP \
   FAKE_PG_DF_SEQ FAKE_PG_DF_DELAY FAKE_RC_HOLD FAKE_SCRATCH_DELETES_HELD FAKE_RC_UNTIL_STOP FAKE_RC_UNTIL_KILL \
   FAKE_RUNNER_EXEC_FAIL FAKE_RUNNER_EXEC_FAIL_AT_STOP FAKE_RUNNER_EXEC_FAIL_AT_KILL FAKE_RUNNER_EXEC_FAIL_AT_START \
   FAKE_SLEEP_GATE FAKE_SLEEP_GATE_SECONDS FAKE_SLEEP_GATE_FROM FAKE_SLEEP_HOLD FAKE_SAMPLER_LOOKUP_GATE FAKE_DRIVING_SAMPLED \
@@ -12726,6 +12744,23 @@ FAKE_PRIVATE_PROJECT=THIRD run_cluster prepare "${up_args[@]}" --dispatch-commit
 pass "prepare freezes no copy that holds a private project: it names the project, writes no ready time, runs down and deletes the instance"
 }
 
+part_prepare_call_fails() {
+
+prepare_stop_setup "$tmp/root-prepare-graph-unread"
+FAKE_EXEC_FAIL='99|cat /work/copy/hnsw-m10.json' run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
+((RC == 0)) && jq -e '.largest_graph == null and (.largest_graph_note | test("reading /work/copy/hnsw-m10.json in the runner failed"))' "$fake/runner/work/copy/prepare.json" >/dev/null &&
+  ! grep -qx "delete $inst" <(scratch_verbs) ||
+  fail "prepare that could not read the largest graph, which it only records, exited $RC, kept no note of it or deleted the copy: $(scratch_verbs); $(tail -n 20 "$tmp/out")"
+pass "a reading that prepare only records fails, and prepare notes it in prepare.json and ships the copy"
+
+prepare_stop_setup "$tmp/root-prepare-psql-once"
+FAKE_EXEC_FAIL='1|VACUUM (FREEZE, ANALYZE)|loadgen neighbour-seed' FAKE_WORKERS_SET_LOST=1 run_cluster prepare "${up_args[@]}" --dispatch-commit "$commit_ok" "${prep_args[@]}"
+((RC == 0)) && grep -qF 'a call ended with 2 at try 1 of 11 (psql: error: connection to server failed' "$tmp/out" &&
+  grep -qF 'neighbour-seed -replace -dsn-file' "$fake/neighbour-runs" &&
+  jq -e '.frozen_at != null' "$fake/runner/work/copy/prepare.json" >/dev/null && ! grep -qx "delete $inst" <(scratch_verbs) ||
+  fail "prepare whose freeze and neighbour-seed lost their server once, and whose set lost its answer, exited $RC, did not run them again or deleted the copy: $(scratch_verbs); $(tail -n 20 "$tmp/out")"
+pass "a freeze and a neighbour-seed that fail once run again, the latter with -replace, a set that failed after it worked is taken from the server, and prepare ships the copy"
+}
 part_prepare_mark_stops() {
 
 prepare_stop_setup "$tmp/root-prepare-mark-refused"

@@ -33,6 +33,7 @@ CLUSTER_TEST_PARTS_SHAPES = [
     "prepare-graph-reads",
     "prepare-graph-reads-failed",
     "prepare-visibility-stops",
+    "prepare-call-fails",
     "prepare-mark-stops",
     "prepare-sql-stops",
     "prepare-scope-questions",
