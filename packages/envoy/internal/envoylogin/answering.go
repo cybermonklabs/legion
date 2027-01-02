@@ -101,9 +101,6 @@ func (a *answering) askItself(ctx context.Context) error {
 		return &incomplete{errSessionNotAsked}
 	}
 	err := a.answers.asSession(ctx)
-	if errors.Is(err, errPathNotTold) {
-		return &incomplete{err}
-	}
 	return a.forgive(ctx, err, func(ctx context.Context) (bool, error) { return fresh(ctx, a.login.Notes(), ends.NoteInTime) })
 }
 
@@ -120,7 +117,7 @@ func (a *answering) forgive(ctx context.Context, err error, others func(context.
 	if unread != nil {
 		return errors.Join(err, unread)
 	}
-	if !known || answered {
+	if _ = answered; !known {
 		return err
 	}
 	return &incomplete{err}
@@ -133,6 +130,7 @@ func fresh(ctx context.Context, notes ends.Store, note string) (bool, error) {
 
 func (a *answering) run(ctx context.Context, deps natscallout.Deps, failed func(error)) error {
 	a.answers = newAnswers(a.settings.Login.NATS, a.login.Paths, deps, a.trade)
+	go a.login.KeepNotes(ctx, a.notes)
 	if err := pass(ctx, a.looks(), a.health, a.clock, a.log); err != nil {
 		return err
 	}

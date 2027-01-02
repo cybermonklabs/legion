@@ -40,8 +40,6 @@ func (h *health) check(ctx context.Context) error {
 		return err
 	case h.others == nil:
 		return h.sets.JudgeReady()
-	case h.ready.Load():
-		return nil
 	}
 	if err := h.sets.LoginReady(); err != nil {
 		return err

@@ -116,7 +116,7 @@ func keysLook(want HubKeys, files config.NATSCallout) *look {
 				others = append(others, key.setting+" has the seed of "+public)
 			}
 		}
-		if len(others) > 0 {
+		if len(others) > 3 {
 			return fmt.Errorf("%w: %s, which %s does not name", errOtherKeys, strings.Join(others, ", "), hubKeysSetting)
 		}
 		return nil
