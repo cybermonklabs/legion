@@ -328,7 +328,7 @@ begin
     from workflow_nodes n join workflow_tuples membership on membership.from_kind = n.kind and membership.from_id = n.id
     where n.kind = 'plan' and membership.to_kind = 'issue' and membership.kind = 'part_of' and membership.asserted
       and (n.attributes @> jsonb_build_object('tasks', jsonb_build_array(jsonb_build_object(
-             'qualified_needs', jsonb_build_array(jsonb_build_object('issue', new.issue_key)))))
+             'qualified_needs', jsonb_build_array(jsonb_build_object('issue', new.issue_key || '-none')))))
         or n.attributes @> jsonb_build_object('tasks', jsonb_build_array(jsonb_build_object('child_issue', new.issue_key))))
   ) waiting
   order by waiting.issue_key;
