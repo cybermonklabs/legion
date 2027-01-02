@@ -500,9 +500,7 @@ func (w *workflowRuntime) receiveOutsideTask(ctx context.Context, client dispatc
 		}
 		if err := w.tellArchitectOnce(ctx, grant.Team, "outside-task-given-back", grant.Attempt, fmt.Sprintf(
 			"Your team took task %s of %s, but the Legion daemon cannot start it: %s. The daemon gave the task back, so it is open again. "+
-				"Take it again when that is put right.", grant.Task, grant.Issue, lack), func(ctx context.Context, tx pgx.Tx) error {
-			return store.RecordOutsideTaskReleaseIn(ctx, tx, grant, id)
-		}); err != nil {
+				"Take it again when that is put right.", grant.Task, grant.Issue, lack), func(context.Context, pgx.Tx) error { return nil }); err != nil {
 			return false, err
 		}
 	}
