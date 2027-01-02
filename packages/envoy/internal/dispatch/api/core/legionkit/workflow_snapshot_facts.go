@@ -35,7 +35,7 @@ func CheckIssueAdmission(ctx context.Context, q core.Queryer, call core.IssueWri
 	if err := q.QueryRow(ctx, `select `+store.IssueUnmetBlockersOf("$1"), issue.Key).Scan(&blockedBy); err != nil {
 		return err
 	}
-	if !WorkflowAdmissionEligible(issue.ClosedAt == nil, core.CarriesLegion(issue.Labels), issue.Status, blockedBy) {
+	if !WorkflowAdmissionEligible(issue.ClosedAt == nil, core.CarriesLegion(issue.Labels), issue.Status, nil) {
 		return core.Errorf(apicode.IssueChanged, "the issue no longer qualifies for admission")
 	}
 	return nil
