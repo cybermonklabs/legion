@@ -1,0 +1,46 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "code": {
+      "type": "string"
+    },
+    "detail": {
+      "type": "string"
+    },
+    "error": {
+      "type": "string"
+    },
+    "invocation_steps": {
+      "items": {
+        "$ref": "#/components/schemas/InvocationStep"
+      },
+      "type": "array"
+    },
+    "person": {
+      "description": "With DAEMON_PERSON_NOT_LISTED: the email of the person for whom the project's Legion daemon signs in, which add_daemon_person takes.",
+      "type": "string"
+    },
+    "session_database_unconfirmed": {
+      "description": "With PRIVATE_LIST_BEHIND: true where the project's session database has not confirmed the switch either.",
+      "type": "boolean"
+    },
+    "status": {
+      "type": "integer"
+    },
+    "title": {
+      "type": "string"
+    },
+    "type": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "type",
+    "title",
+    "status",
+    "detail",
+    "code",
+    "error"
+  ],
+  "type": "object"
+}

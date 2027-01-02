@@ -1,11 +1,15 @@
 {
   "properties": {
+    "add_daemon_person": {
+      "description": "With visibility private alone: the email of the person for whom the project's Legion daemon signs in, as 409 DAEMON_PERSON_NOT_LISTED names them. The same write then adds them to the list. It adds nobody else, and nobody who sees the private project already.",
+      "type": "string"
+    },
     "owner": {
       "description": "The email of the full member, signed in, to give the project to.",
       "type": "string"
     },
     "visibility": {
-      "description": "public: every full member sees the project. private: its owner and the people its list names alone see it; refused 409 PRIVATE_SWITCH_UNAVAILABLE unless DISPATCH_PRIVATE_SWITCH names the project.",
+      "description": "public: every full member sees the project. private: its owner and the people its list names alone see it.",
       "enum": [
         "public",
         "private"

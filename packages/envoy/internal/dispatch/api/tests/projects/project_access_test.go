@@ -488,8 +488,6 @@ func TestAnAccessListWriteSentAgainUndoesNoNewerOne(t *testing.T) {
 	listed("the remove sent again", true)
 }
 
-// projectLeftBy answers the access record of project key and how many events there are, so a test can hold a refused
-// write to both.
 func projectLeftBy(t *testing.T, f testserver.AccessFixture, key string) (record model.ProjectAccess, events int) {
 	t.Helper()
 	record, err := access.ReadProject(t.Context(), f.Database.Pool, key, access.VisibilityArgument(*model.ServerViewer))

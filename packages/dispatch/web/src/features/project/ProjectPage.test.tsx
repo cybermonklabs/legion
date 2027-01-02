@@ -301,7 +301,9 @@ test("the switch asks before it adds the person of the project's Legion daemon, 
     await user.click(visibility);
     const first = await daemonQuestion("dora@example.com");
     expect(first).toHaveTextContent("Add them to the list and make the project private?");
-    await waitFor(() => expect(within(first).getByRole("button", { name: "Cancel" })).toHaveFocus());
+    await waitFor(() =>
+      expect(within(first).getByRole("button", { name: "Cancel" })).toHaveFocus()
+    );
     expect(visibility).not.toBeChecked();
     await user.click(within(first).getByRole("button", { name: "Add and make private" }));
     const second = await daemonQuestion("erin@example.com");
@@ -580,20 +582,20 @@ test.each([
       expect(await screen.findByText("Visibility: Private")).toBeInTheDocument();
       expect(screen.queryByRole("alert")).not.toBeInTheDocument();
       await act(async () => eventRead.resolve());
-      expect(said(await screen.findByRole("alert"))).toEqual(says);
+      expect(said(await screen.findByRole("alert"))).toEqual([...says]);
       expect(visibility).toBeChecked();
       await user.click(visibility);
       const question = await screen.findByRole("dialog", { name: "Make CORE public?" });
       await user.click(within(question).getByRole("button", { name: "Cancel" }));
       expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
       expect(sent).toHaveLength(1);
-      expect(said(screen.getByRole("alert"))).toEqual(says);
+      expect(said(screen.getByRole("alert"))).toEqual([...says]);
       record = { ...record, visibility: "public" };
       await readAgain();
       await waitFor(() => expect(screen.queryByRole("alert")).not.toBeInTheDocument());
       expect(visibility).not.toBeChecked();
       await user.click(visibility);
-      expect(said(await screen.findByRole("alert"))).toEqual(says);
+      expect(said(await screen.findByRole("alert"))).toEqual([...says]);
       expect(visibility).toBeChecked();
       expect(sent).toEqual([{ visibility: "private" }, { visibility: "private" }]);
     } finally {
