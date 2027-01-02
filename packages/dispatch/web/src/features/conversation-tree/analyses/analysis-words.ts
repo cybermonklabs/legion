@@ -3,7 +3,7 @@ export const ANALYSIS_WORDS = {
   chainFailed: "Couldn't read the chain.",
   chainLoading: "Reading the chain…",
   earlyWarning: "Early warning",
-  kinds: { finding: "finding", lens: "lens", reading: "reading", risk: "risk" },
+  kinds: { finding: "finding", lens: "lens", reading: "reading", result: "result", risk: "risk" },
   kindsFailed: "Couldn't read the lens kinds.",
   kindsLoading: "Reading the lens kinds…",
   lens: "Lens",

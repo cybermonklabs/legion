@@ -168,6 +168,21 @@ test("a node the list already holds adds no copy, and what stands on it points a
   expect(placed(added(nodes))).toEqual([["lens", LENS(4), "lens_block", FINDING(1, "f1")]]);
 });
 
+test("a lens or a finding the list already holds keeps its place and takes the lens's read, so one row draws it whole", () => {
+  const found = findingRead(1, "f1", "Found whole.");
+  const lens = lensRead(1, POST_ADDRESS, { findings: [found], verdict: null });
+  const bare = treeNode({ id: LENS(1), kind: "lens", text: "" });
+  const block = treeNode({ id: FINDING(1, "f1"), kind: "lens_block", text: "Found." }, bare);
+  const nodes = [post({ lenses: [lens] }), bare, block];
+  const drawn = withAnalyses(nodes);
+  expect(placed(drawn)).toEqual(placed(nodes));
+  expect(analysisOf(drawn[1] ?? post())).toEqual({ kind: "lens", lens });
+  expect(drawn[1]).toMatchObject({ author: [{ kind: "session" }], made_at: lens.created_at });
+  expect(analysisOf(drawn[2] ?? post())).toEqual({ finding: found, kind: "finding" });
+  expect(drawn[2]?.text).toBe("Found whole.");
+  expect(withAnalyses([bare, block])).toEqual([bare, block]);
+});
+
 test("a lens read on the issue and on a node adds one node, the node's", () => {
   const nodes = [post({ lenses: [lensRead(1, POST_ADDRESS)] })];
   const made = withAnalyses(nodes, [lensRead(1, POST_ADDRESS), lensRead(2, ISSUE)]).slice(1);

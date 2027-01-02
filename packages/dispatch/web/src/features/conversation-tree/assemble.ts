@@ -104,6 +104,7 @@ export function rowKindOf(kind: string): RowKind {
     case "finding":
     case "risk":
     case "reading":
+    case "result":
       return kind;
     default:
       return "post";
@@ -140,7 +141,7 @@ function draftOf(node: ConversationNode, look: TreeLook): Draft {
     answer: false,
     children: [],
     id: `${look.prefix}${rowIdOf(node.kind, node.id)}`,
-    kind: look.kindOf(node),
+    kind: analysisOf(node)?.kind ?? look.kindOf(node),
     node,
     parent: null,
   };
@@ -191,7 +192,7 @@ function finish(draft: Draft, depth: number, look: TreeLook): TreeRow {
   };
 }
 
-function storedNodeAddress(node: ConversationNode): string {
+export function storedNodeAddress(node: ConversationNode): string {
   return node.kind === "block" ? `dispatch://${node.id}` : nodeAddress(node);
 }
 

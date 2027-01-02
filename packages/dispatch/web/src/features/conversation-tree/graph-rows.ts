@@ -2,7 +2,13 @@ import type { Ask } from "../../api/types";
 import { compareTimestamps, isTimestamp } from "../../lib/timestamps";
 import { GLYPH_TOKENS, NODE_TYPE_NAMES } from "../issue-page/page-words";
 import { escapeMarkdownText } from "../threads/selection-markdown";
-import type { AssembledTree, RowKind, RowSign, TreeLook } from "./assemble";
+import {
+  type AssembledTree,
+  type RowKind,
+  type RowSign,
+  rowKindOf,
+  type TreeLook,
+} from "./assemble";
 import type { ConversationNode, NodeResolution } from "./conversation-wire";
 import { CHILD_ISSUES, EARLIER_COMMENTS, type GraphPlace } from "./graph-pages";
 import type { DrawnItem } from "./tree-lines";
@@ -34,20 +40,17 @@ function typeOf(node: ConversationNode): string {
 }
 
 function kindOf(node: ConversationNode): RowKind {
-  switch (typeOf(node)) {
+  const type = typeOf(node);
+  switch (type) {
     case "ask":
       return node.kind === "ask" ? "question" : "node";
-    case "check":
-      return "check";
     case "comment":
     case "message":
       return "post";
-    case "constraint":
-      return "constraint";
-    case "requirement":
-      return "requirement";
-    default:
-      return "node";
+    default: {
+      const kind = rowKindOf(type);
+      return kind === "post" ? "node" : kind;
+    }
   }
 }
 

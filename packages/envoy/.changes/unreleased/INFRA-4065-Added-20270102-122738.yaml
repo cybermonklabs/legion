@@ -1,0 +1,12 @@
+kind: Added
+body: |-
+  The issue page's Graph tab draws every lens, with its findings and risks, and every reading under the
+  node it stands on, also a lens on a constraint or on a requirement with no producer. A lens or a
+  finding that Graph's own read lists bare keeps its place and draws whole. Each check in Graph shows
+  its standing, and each of its results stands under it, newest first, with its verdict, its commit, who
+  recorded it and when. Graph reads results only while it shows a check. A constraint row shows its
+  words and each of its fields (standard, measurement, reference, value, taken where) whole, in the
+  Conversation tab too. The Conversation tab shows no results.
+time: 2027-01-02T12:27:38Z
+custom:
+  Issue: INFRA-4065

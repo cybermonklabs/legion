@@ -15,6 +15,7 @@ import {
   RowLabelStateLine,
   StateWord,
 } from "../issue-page/RowLabel";
+import { checkStandingOf, standingState } from "./analyses/check-results";
 import {
   askedBy,
   closedOf,
@@ -154,6 +155,8 @@ function stateOf(
 ): RowLabelState | undefined {
   if (row.kind === "question" && !isRemoved(row.state))
     return questionState(row, askedBack, reader);
+  const standing = isRemoved(row.state) ? undefined : checkStandingOf(row.node);
+  if (standing !== undefined) return standingState(standing);
   const word = stateWord(row.kind, row.state);
   if (word === "") return undefined;
   const tone = row.state === "proposed" ? "waiting" : "quiet";

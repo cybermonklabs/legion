@@ -5,15 +5,20 @@ import { queryOptions, useQuery } from "@tanstack/react-query";
 import { type ReactNode, useState } from "react";
 import { api } from "../../../api/client";
 import { LoadingLine } from "../../../components/LoadingLine";
+import { Timestamp } from "../../../components/list/age";
 import { QueryError } from "../../../components/QueryError";
 import { PagePalette } from "../../../components/tooltips";
+import { shortCommit } from "../../../lib/commits";
+import { StateWord } from "../../issue-page/RowLabel";
 import { MarkdownBody } from "../../refs/MarkdownBody";
 import { WHOLE_TEXT } from "../../refs/task-comments";
 import { firstLineIn, type TreeRow } from "../assemble";
 import { type DecidedShape, useDecidedShape } from "../TreeDecided";
 import { Field } from "../TreeField";
+import { NodeActor } from "../tree-names";
 import { TREE_WORDS } from "../tree-words";
 import type { Analysis } from "./analysis-nodes";
+import { resultState } from "./check-results";
 
 const WORDS = TREE_WORDS.analyses;
 
@@ -109,7 +114,14 @@ export function AnalysisWords({
           <Text near={near} text={kind.words} tree={kind.words_tree} />
         </span>
       )}
-      {analysis.kind === "lens" && analysis.lens.verdict === null ? (
+      {analysis.kind === "result" ? (
+        <span className="flex flex-wrap items-baseline gap-x-2">
+          <StateWord state={resultState(analysis.result)} />
+          <code className="font-mono">{shortCommit(analysis.result.commit_sha)}</code>
+          <NodeActor actor={analysis.result.actor} />
+          <Timestamp at={analysis.result.created_at} />
+        </span>
+      ) : analysis.kind === "lens" && analysis.lens.verdict === null ? (
         <span className="block text-page-quiet" data-tree-no-verdict="">
           {WORDS.noVerdict}
         </span>

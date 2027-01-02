@@ -23,6 +23,8 @@ import { LIST_MORE_WORDS } from "../issue-page/details-leaves";
 import { NoTooltips } from "../issue-page/NoTooltips";
 import { buildIssuePath, type IssueRoute } from "../refs/page-routes";
 import { isTreeNodeRoute, parseDispatchReference } from "../refs/routes";
+import { withAnalyses } from "./analyses/analysis-nodes";
+import { checkIssues, useCheckBlocks, withResults } from "./analyses/check-results";
 import { type AssembledTree, askedBy, assembleTree, type TreeRow } from "./assemble";
 import { nodeAddress } from "./conversation-wire";
 import { EARLIER_COMMENTS } from "./graph-pages";
@@ -163,10 +165,15 @@ function GraphOutline({
   const asks = useQuery(issueAsksQuery(issueKey)).data;
   const read = useIssueGraph(issueKey, askInDocument(issueKey, asks, node), visible);
   const reader = useQuery(whoAmIQuery()).data?.login;
-  const nodes = useMemo(
-    () => graphNodes(issueKey, read.nodes, read.conversation, asks),
-    [asks, issueKey, read.conversation, read.nodes]
+  const drawn = useMemo(
+    () => withAnalyses(graphNodes(issueKey, read.nodes, read.conversation, asks), read.issueLenses),
+    [asks, issueKey, read.conversation, read.issueLenses, read.nodes]
   );
+  const blocks = useCheckBlocks(
+    useMemo(() => checkIssues(issueKey, drawn), [drawn, issueKey]),
+    visible
+  );
+  const nodes = useMemo(() => withResults(drawn, blocks), [blocks, drawn]);
   const titles = useTreeTitles(issueKey, nodes);
   const tree = useMemo(() => assembleTree(nodes, GRAPH_LOOK), [nodes]);
   const decided = useMemo(() => ({ hrefOf: (id: string) => `#${rowDomId(id)}`, tree }), [tree]);

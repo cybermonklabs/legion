@@ -1,4 +1,4 @@
-import type { DisplayTree } from "@legion/contracts";
+import type { CheckResult, DisplayTree } from "@legion/contracts";
 import type {
   LensFindingRead,
   LensRead,
@@ -10,13 +10,14 @@ import type { ConversationNode, TreeReading } from "../conversation-wire";
 import { readNode } from "../read-node";
 import { rowIdOf } from "../row-id";
 
-export type AnalysisKind = "lens" | "finding" | "risk" | "reading";
+export type AnalysisKind = "lens" | "finding" | "risk" | "reading" | "result";
 
 export type Analysis =
   | { readonly kind: "lens"; readonly lens: LensRead }
   | { readonly kind: "finding"; readonly finding: LensFindingRead }
   | { readonly kind: "risk"; readonly risk: RiskRead }
-  | { readonly kind: "reading"; readonly reading: TreeReading };
+  | { readonly kind: "reading"; readonly reading: TreeReading }
+  | { readonly kind: "result"; readonly result: CheckResult };
 
 interface AnalysisNode extends ConversationNode {
   readonly analysis: Analysis;
@@ -62,6 +63,8 @@ export function analysisAddress(analysis: Analysis): string {
       return analysis.risk.address;
     case "reading":
       return analysis.reading.address;
+    case "result":
+      return `${DISPATCH}result/${analysis.result.id}`;
   }
 }
 
@@ -72,7 +75,7 @@ function shown<Item extends { readonly address: string; readonly state: string }
   return items.filter((item) => typeof item.address === "string" && item.state !== "gone");
 }
 
-function parentOf(node: ConversationNode): NonNullable<Parent> {
+export function parentOf(node: ConversationNode): NonNullable<Parent> {
   return {
     first_line: node.text.split("\n")[0] ?? "",
     id: node.id,
@@ -81,7 +84,7 @@ function parentOf(node: ConversationNode): NonNullable<Parent> {
   };
 }
 
-function nodeOf(
+export function nodeOf(
   kind: AnalysisKind,
   address: string,
   parent: Parent,
@@ -181,12 +184,38 @@ function readingNodes(ask: ConversationNode): readonly AnalysisNode[] {
   );
 }
 
-type Held = Map<string, ConversationNode>;
+interface Held {
+  readonly nodes: Map<string, ConversationNode>;
+  readonly joined: Map<ConversationNode, ConversationNode>;
+}
+
+function joinedNode(kept: ConversationNode, made: AnalysisNode): AnalysisNode {
+  const { text_tree: _tree, ...place } = kept;
+  const words = made.text === "" ? kept : made;
+  return {
+    ...place,
+    analysis: made.analysis,
+    author: made.author.length > 0 ? made.author : kept.author,
+    made_at: made.made_at ?? kept.made_at,
+    state: made.state,
+    text: words.text,
+    ...(words.text_tree === undefined ? {} : { text_tree: words.text_tree }),
+    visibility: made.visibility,
+  };
+}
 
 function taken(held: Held, node: AnalysisNode): boolean {
-  if (held.has(node.id)) return false;
-  held.set(node.id, node);
-  return true;
+  const kept = held.nodes.get(node.id);
+  if (kept === undefined) {
+    held.nodes.set(node.id, node);
+    return true;
+  }
+  if (!isAnalysisNode(kept)) {
+    const joined = joinedNode(kept, node);
+    held.nodes.set(node.id, joined);
+    held.joined.set(kept, joined);
+  }
+  return false;
 }
 
 function lensNodes(
@@ -213,7 +242,7 @@ function lensNodes(
   const placed = new Set<string>();
   const add = (node: AnalysisNode): Parent => {
     if (taken(held, node)) made.push(node);
-    const kept = held.get(node.id);
+    const kept = held.nodes.get(node.id);
     return kept === undefined ? null : parentOf(kept);
   };
   const walk = (above: string | null, parent: Parent): void => {
@@ -270,16 +299,17 @@ export function withAnalyses(
   nodes: readonly ConversationNode[],
   issueLenses?: readonly LensRead[] | null
 ): readonly ConversationNode[] {
-  const held: Held = new Map();
-  for (const node of nodes) if (!held.has(node.id)) held.set(node.id, node);
+  const held: Held = { joined: new Map(), nodes: new Map() };
+  for (const node of nodes) if (!held.nodes.has(node.id)) held.nodes.set(node.id, node);
   const made: AnalysisNode[] = [];
   for (const node of nodes) {
     made.push(...lensNodes(node.lenses, node, held));
     made.push(...readingNodes(node).filter((reading) => taken(held, reading)));
   }
   const onIssue = lensNodes(issueLenses, null, held);
-  if (made.length === 0 && onIssue.length === 0) return nodes;
+  if (made.length === 0 && onIssue.length === 0 && held.joined.size === 0) return nodes;
+  const kept = nodes.map((node) => held.joined.get(node) ?? node);
   const top = onIssue.filter((node) => node.parent === null);
   const under = onIssue.filter((node) => node.parent !== null);
-  return [...byTime(nodes, top), ...made, ...under];
+  return [...byTime(kept, top), ...made, ...under];
 }

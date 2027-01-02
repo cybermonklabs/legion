@@ -1,3 +1,4 @@
+import type { LensRead } from "@legion/contracts/dispatch-api-v2";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
@@ -20,6 +21,7 @@ export interface IssueGraphRead {
   readonly error: Error | null;
   readonly loading: boolean;
   readonly nodes: readonly ConversationNode[];
+  readonly issueLenses?: readonly LensRead[] | undefined;
   readonly opening: string | null;
   readonly places: ReadonlyMap<string, GraphPlace>;
   readonly refreshError: Error | undefined;
@@ -108,6 +110,7 @@ export function useIssueGraph(
     error:
       (data === undefined ? unread : null) ??
       (conversation.first === undefined ? conversation.error : null),
+    issueLenses: conversation.issueLenses,
     loading: read.isPending || conversation.loading || wanted,
     nodes,
     open,

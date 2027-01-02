@@ -26,7 +26,7 @@ import { AnalysisLines, AnalysisWords } from "./analyses/AnalysisRow";
 import { lensTargetOf } from "./analyses/LensMenu";
 import { closedOf, isProposalKind, isRemoved, type TreeRow as Row, type RowKind } from "./assemble";
 import { ChosenLabels } from "./ChosenLabels";
-import { checkFields, fieldLabel } from "./check-fields";
+import { checkFields, constraintFields, fieldLabel } from "./check-fields";
 import type { NodePlace } from "./conversation-wire";
 import { ROW_ATTRIBUTE } from "./row-name";
 import { ANSWER_ACTIONS, TreeAnswer, TreeOptions } from "./TreeAnswer";
@@ -140,6 +140,7 @@ export const BULLET: Record<RowKind, string> = {
   post: "rounded-full",
   question: "rounded-full",
   reading: "rounded-full",
+  result: "rounded-full",
   requirement: "rounded-xs",
   risk: "rounded-xs",
 };
@@ -705,6 +706,13 @@ function TreeRowView({
             </div>
           )}
           {row.kind === "check" ? <CheckLines row={row} serves={serves} /> : null}
+          {row.kind === "constraint"
+            ? constraintFields(row.node.attributes, row.text).map((line) => (
+                <Field key={line.name} name={line.label}>
+                  <span className="whitespace-pre-wrap [overflow-wrap:anywhere]">{line.value}</span>
+                </Field>
+              ))
+            : null}
           {row.analysis === undefined ? null : <AnalysisLines analysis={row.analysis} />}
           <TreeDecided row={row} />
         </div>
