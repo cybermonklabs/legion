@@ -294,7 +294,7 @@ describe("every file a setting names is read bounded, without waiting on a pipe"
         releaseThePipe(place.path);
         releaser.kill();
       }
-    }, 10_000);
+    });
 
     test(`${row.name}: a file one byte over ${row.most} bytes is refused`, async () => {
       const dir = makeDirectory();
