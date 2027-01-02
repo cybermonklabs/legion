@@ -109,7 +109,9 @@ const (
 // tlsOnly reports each way in which one direction's bytes are not a TLS handshake and TLS records
 // only: a byte that is no part of a record, a first record that is not the handshake message that
 // opens this direction (ClientHello 1 to the server, ServerHello 2 to the client), no
-// application_data record at all, or a secret's bytes in the clear anywhere in the record.
+// application_data record at all, or a secret's bytes in the clear anywhere in the record or in
+// the payloads of plain WebSocket frames there, once unmasked (a launcher masks each frame it
+// sends, RFC 6455 section 5.3, with a key that is in the clear beside it).
 func tlsOnly(direction string, record []byte, opening byte, secrets map[string][]byte) error {
 	var problems []error
 	quote := func(at int) string {
@@ -146,9 +148,57 @@ func tlsOnly(direction string, record []byte, opening byte, secrets map[string][
 	for _, name := range slices.Sorted(maps.Keys(secrets)) {
 		if at := bytes.Index(record, secrets[name]); at >= 0 {
 			problems = append(problems, fmt.Errorf("%s: %s is in the clear at offset %d: %s", direction, name, at, quote(at)))
+		} else if payloads := webSocketPayloads(record); bytes.Contains(payloads, secrets[name]) {
+			problems = append(problems, fmt.Errorf("%s: %s is in the clear in the WebSocket frames, once unmasked", direction, name))
 		}
 	}
 	return errors.Join(problems...)
+}
+
+// webSocketPayloads is the payload of each whole plain WebSocket frame after an HTTP upgrade
+// request or response at the start of record, unmasked, in order; or nothing when record opens
+// with no HTTP message.
+func webSocketPayloads(record []byte) []byte {
+	if !bytes.HasPrefix(record, []byte("GET ")) && !bytes.HasPrefix(record, []byte("HTTP/")) {
+		return nil
+	}
+	end := bytes.Index(record, []byte("\r\n\r\n"))
+	if end < 0 {
+		return nil
+	}
+	var payloads []byte
+	for rest := record[end+4:]; len(rest) >= 2; {
+		masked, length, at := rest[1]&0x80 != 0, uint64(rest[1]&0x7f), 2
+		switch length {
+		case 126:
+			if len(rest) < at+2 {
+				return payloads
+			}
+			length, at = uint64(binary.BigEndian.Uint16(rest[at:])), at+2
+		case 127:
+			if len(rest) < at+8 {
+				return payloads
+			}
+			length, at = binary.BigEndian.Uint64(rest[at:]), at+8
+		}
+		key := []byte{0, 0, 0, 0} // an unmasked frame's payload is its bytes
+		if masked {
+			if len(rest) < at+4 {
+				return payloads
+			}
+			key, at = rest[at:at+4], at+4
+		}
+		if uint64(len(rest)-at) < length {
+			return payloads
+		}
+		payload := bytes.Clone(rest[at : at+int(length)])
+		for i := range payload {
+			payload[i] ^= key[i%4]
+		}
+		payloads = append(payloads, payload...)
+		rest = rest[at+int(length):]
+	}
+	return payloads
 }
 
 // workerFrames is one launcher hello and the daemon's adoption in answer, each with a credential:
