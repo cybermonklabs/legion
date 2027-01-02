@@ -205,18 +205,20 @@ type NotificationPull struct {
 }
 
 // CreateNotificationPull creates an ephemeral notification consumer for a bounded read.
+//
+// An error that wraps ErrUnsent ended the call before it sent the create, so no consumer was made.
 func (c *Client) CreateNotificationPull(ctx context.Context, config jetstream.ConsumerConfig) (*NotificationPull, error) {
 	changed := c.ConnectionChanged()
 	conn := c.ConnectedConn()
 	if conn == nil {
-		return nil, ErrRequestLostWithConnection
+		return nil, unsentBy(ErrRequestLostWithConnection)
 	}
 	if err := c.markerUnreadWithin(ctx, conn); err != nil {
-		return nil, err
+		return nil, unsentBy(err)
 	}
 	watch, answered := readWithin(ctx, func() connWatch { return c.watchConnectionOn(changed, conn) })
 	if !answered {
-		return nil, context.Cause(ctx)
+		return nil, unsentBy(context.Cause(ctx))
 	}
 	pull := &NotificationPull{
 		watch: watch,
@@ -225,7 +227,7 @@ func (c *Client) CreateNotificationPull(ctx context.Context, config jetstream.Co
 	}
 	data, err := json.Marshal(consumerConfigRequest{Stream: Stream, Config: &config, Action: "create"})
 	if err != nil {
-		return nil, err
+		return nil, unsentBy(err)
 	}
 	if err := pull.consumerAction(ctx, "CREATE", data); err != nil {
 		return nil, err

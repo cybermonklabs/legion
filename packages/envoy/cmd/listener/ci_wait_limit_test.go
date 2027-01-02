@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/nats-io/nats.go"
+	"github.com/nats-io/nats.go/jetstream"
 
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -124,12 +125,7 @@ func TestCIWaitKeepsTheSlotOfAConsumerItCouldNotDelete(t *testing.T) {
 	if first.Code != http.StatusOK || strings.TrimSpace(first.Body.String()) != settled {
 		t.Fatalf("ada's first wait answered HTTP %d %s, want HTTP 200 %s", first.Code, first.Body, settled)
 	}
-	var names []string
-	for name := range admin.JS().ConsumerNames(bus.Stream) {
-		if strings.HasPrefix(name, "ci-wait-") {
-			names = append(names, name)
-		}
-	}
+	names := ciWaitConsumerNames(t, admin)
 	if len(names) != 1 {
 		t.Fatalf("the stream holds the check wait consumers %q after ada's first wait, want its 1, whose delete NATS denied", names)
 	}
@@ -158,6 +154,9 @@ func TestCIWaitKeepsTheSlotOfAConsumerItCouldNotDelete(t *testing.T) {
 		if again.Code == http.StatusOK {
 			if strings.TrimSpace(again.Body.String()) != settled {
 				t.Fatalf("ada's wait after her first wait's consumer went answered HTTP 200 %s, want %s", again.Body, settled)
+			}
+			if waited := time.Since(gone); waited > checkWaitRetryAfter+5*time.Second {
+				t.Fatalf("ada's wait was admitted %s after her first wait's consumer went, want within one recheck (%s)", waited, checkWaitRetryAfter)
 			}
 			break
 		}
@@ -231,6 +230,46 @@ func TestCIWaitHoldsNoSlotForAWaitWhoseCreateNATSDenied(t *testing.T) {
 	testwait.Eventually(t, "NATS to deny the creates of the waits' consumers", func() bool {
 		return strings.Contains(strings.Join(violations(server.Log()), "\n"), "$JS.API.CONSUMER.CREATE."+bus.Stream+".ci-wait-")
 	})
+}
+
+// A create that was never sent, as on a client with no connection, makes no consumer, so the wait
+// gives its slot back at once: each wait answers check_wait_unavailable, never the caller's limit.
+func TestCIWaitHoldsNoSlotForAWaitWhoseCreateWasNeverSent(t *testing.T) {
+	t.Parallel()
+	client := setupPublishTestClient(t)
+	routes := ciWaitLimitRoutes(client, newCheckWaitLimits(1, 8))
+	client.Close()
+	for i := range 3 {
+		reply := askCIWaitLimit(routes, "ada@example.com", 42, "2s")
+		var answer listenerwire.APIError
+		if err := json.Unmarshal(reply.Body.Bytes(), &answer); err != nil || reply.Code != http.StatusServiceUnavailable || answer.Code != listenerwire.CodeCheckWaitUnavailable {
+			t.Fatalf("ada's wait %d on a listener whose bus client has no connection answered HTTP %d %s, want HTTP 503 with code %s", i+1, reply.Code, reply.Body, listenerwire.CodeCheckWaitUnavailable)
+		}
+	}
+}
+
+// A create's error frees its slot only where it shows that no consumer was made: NATS denied the
+// create or it was never sent, or the server answered it with a refusal. A 503 answer, such as no
+// meta leader (10008), may come after the meta leader made the consumer, and a create that brought
+// no answer may still make it.
+func TestCIWaitFreesTheSlotOnlyOfACreateThatMadeNothing(t *testing.T) {
+	t.Parallel()
+	for _, row := range []struct {
+		name string
+		err  error
+		want bool
+	}{
+		{"no meta leader", fmt.Errorf("create: %w", &jetstream.APIError{Code: http.StatusServiceUnavailable, ErrorCode: 10008, Description: "JetStream system temporarily unavailable"}), false},
+		{"the stream's consumer cap", fmt.Errorf("create: %w", &jetstream.APIError{Code: http.StatusBadRequest, ErrorCode: jetstream.JSErrCodeMaximumConsumersLimit, Description: "maximum consumers limit reached"}), true},
+		{"denied", fmt.Errorf("create: %w", bus.ErrPublishDenied), true},
+		{"never sent", fmt.Errorf("%w: %w", bus.ErrUnsent, bus.ErrRequestLostWithConnection), true},
+		{"lost with its connection", bus.ErrRequestLostWithConnection, false},
+		{"no answer before the deadline", context.DeadlineExceeded, false},
+	} {
+		if got := checkWaitCreateMadeNothing(row.err); got != row.want {
+			t.Errorf("a create that ended with %s (%v): made nothing = %t, want %t", row.name, row.err, got, row.want)
+		}
+	}
 }
 
 // An identity token's principal is the service the broker names for a token of that same identity,
@@ -541,11 +580,20 @@ func requireCIWaitRefusal(t *testing.T, what string, reply *httptest.ResponseRec
 
 func ciWaitConsumers(t *testing.T, client *bus.Client) int {
 	t.Helper()
-	count := 0
-	for name := range client.JS().ConsumerNames(bus.Stream, nats.Context(testwait.Context(t))) {
-		if strings.HasPrefix(name, "ci-wait-") {
-			count++
+	return len(ciWaitConsumerNames(t, client))
+}
+
+func ciWaitConsumerNames(t *testing.T, client *bus.Client) []string {
+	t.Helper()
+	consumers, err := bus.ListConsumers(testwait.Context(t), client.Connection(), bus.Stream)
+	if err != nil {
+		t.Fatalf("list the consumers of %s: %v", bus.Stream, err)
+	}
+	var names []string
+	for _, consumer := range consumers {
+		if strings.HasPrefix(consumer.Name, "ci-wait-") {
+			names = append(names, consumer.Name)
 		}
 	}
-	return count
+	return names
 }

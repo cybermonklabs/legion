@@ -10,9 +10,9 @@ body: |-
   the stream's 24,000 consumers. A wait gives its slot back when it ends, after it deletes its
   consumer, also when its client goes away. A wait whose consumer the listener could not delete
   keeps its slot until the listener, asking every 10 seconds, deletes the consumer or reads that
-  the server has removed it; a wait whose create got no answer keeps it so for at least a minute
-  after the create, since the create can still make the consumer. A wait that sends a request
-  body is refused `400`
+  the server has removed it; a wait whose create got no answer, or a server error answer, keeps
+  it so for at least a minute after the create, since the create can still make the consumer. A
+  wait that sends a request body is refused `400`
   before it takes a slot, since the server would not notice its client go away.
 time: 2027-01-02T02:15:11Z
 custom:
