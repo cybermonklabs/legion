@@ -17,8 +17,8 @@
 -- The mentions of a text keep the spelling of that text, so each statement here names the kinds of fact
 -- that it reads.
 --
--- It looks at every comment and every question, which can outlast the limit of a statement, and locks only
--- the facts that it corrects.
+-- It looks at every comment and every question, which can outlast the limit of a statement. It locks only the
+-- facts that it corrects, and corrects them last, so that no save waits for a lock while it reads.
 do $$
 declare
   copied boolean := true;
@@ -26,6 +26,8 @@ declare
   misspelled bigint;
   of_no_question bigint;
   first_ids text;
+  misspelled_from bigint[];
+  misspelled_to bigint[];
   too_long text;
 begin
   if to_regclass('public.moved_posts_copy') is not null then
@@ -53,18 +55,14 @@ begin
       using errcode = 'check_violation';
   end if;
 
-  update public.graph_tuples set from_id = from_id::uuid::text
-  where seq = any (array(
-    select fact.seq from public.graph_tuples fact
-    where fact.from_kind in ('ask', 'comment', 'message') and fact.kind in ('followed_by', 'part_of') and fact.to_kind <> 'value'
-      and fact.from_id <> case when pg_input_is_valid(fact.from_id, 'uuid') then fact.from_id::uuid::text else fact.from_id end
-  ));
-  update public.graph_tuples set to_id = to_id::uuid::text
-  where seq = any (array(
-    select fact.seq from public.graph_tuples fact
-    where fact.to_kind in ('ask', 'comment', 'message') and fact.kind = 'part_of'
-      and fact.to_id <> case when pg_input_is_valid(fact.to_id, 'uuid') then fact.to_id::uuid::text else fact.to_id end
-  ));
+  select array_agg(fact.seq) into misspelled_from
+  from public.graph_tuples fact
+  where fact.from_kind in ('ask', 'comment', 'message') and fact.kind in ('followed_by', 'part_of') and fact.to_kind <> 'value'
+    and fact.from_id <> case when pg_input_is_valid(fact.from_id, 'uuid') then fact.from_id::uuid::text else fact.from_id end;
+  select array_agg(fact.seq) into misspelled_to
+  from public.graph_tuples fact
+  where fact.to_kind in ('ask', 'comment', 'message') and fact.kind = 'part_of'
+    and fact.to_id <> case when pg_input_is_valid(fact.to_id, 'uuid') then fact.to_id::uuid::text else fact.to_id end;
 
   select count(*), array_to_string((array_agg(c.id order by c.id))[:20], ', ') into without_node, first_ids from public.comments c
   where not exists (select from public.graph_nodes node where node.kind = 'comment' and node.id = c.id::text);
@@ -89,5 +87,8 @@ begin
   if too_long is not null then
     raise exception 'items_follow_graph: %', too_long using errcode = 'check_violation';
   end if;
+
+  update public.graph_tuples set from_id = from_id::uuid::text where seq = any (misspelled_from);
+  update public.graph_tuples set to_id = to_id::uuid::text where seq = any (misspelled_to);
 end
 $$;
