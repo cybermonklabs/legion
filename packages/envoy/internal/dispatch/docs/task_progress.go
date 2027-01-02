@@ -20,12 +20,13 @@ import (
 
 // TaskProgressRule names the rule this build reads a document's task items by (pmdoc.CountTasks,
 // pmdoc.CountTasksMarkdown): a box opens a task only at the start of a list item's first paragraph
-// or text block, so a heading that opens with a box is text. It numbers that reading of a count,
+// or text block, so a heading that opens with a box is text, and a task whose box stands before
+// nothing, or before empty links alone, counts for nothing. It numbers that reading of a count,
 // and not the block schema, the renderer or the display tree's cache. Every count this build
 // writes stamps it, beside the version it counted, in issue_task_progress_rules (migration
 // 20261209152803), and a count stamped with another rule is counted again (TaskProgressDrift). A
 // change of what a count reads is a new label.
-const TaskProgressRule = "paragraph-task-markers-v1"
+const TaskProgressRule = "paragraph-task-markers-v3"
 
 // TaskProgressOwedChannel is the Postgres channel that the deferred triggers on artifact_versions
 // and issues (their function task_progress_owe, migrations 20261222175306 to 20261222175308)

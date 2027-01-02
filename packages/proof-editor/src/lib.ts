@@ -161,6 +161,7 @@ import {
   linkedImageSchemas,
   milkdownRemarkPlugins,
   proofMarkPlugins,
+  writtenListItemSchema,
 } from "./milkdown-plugins";
 import { nestingRoomPlugin } from "./nesting-room";
 import { outlinerActionsPlugin, outlinerGfm } from "./outliner-actions";
@@ -604,6 +605,7 @@ async function theConstruction(
     // each transfer came before any other reads it (./transfers.ts).
     .use(transfersPlugin)
     .use(blockIdPlugins)
+    .use(writtenListItemSchema)
     .use(liveTableCellSchemas)
     .use(noneInHeaderCells)
     .use(history)

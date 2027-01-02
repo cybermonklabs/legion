@@ -24,6 +24,7 @@ func TestCountTasks(t *testing.T) {
 		{"code is text", "```\n- [ ] not a task\n```\n\n- [x] real\n", TaskProgress{Done: 1, Total: 1}},
 		{"link is not a checkbox", "- [x](https://example.com) link\n", TaskProgress{}},
 		{"a tab in the box", "- [\t] open\n- [x]\tdone\n", TaskProgress{Done: 1, Total: 2}},
+		{"empty tasks count for nothing", "- [ ] []()\n- [x] [](/u)\n  - [x] under it\n", TaskProgress{Done: 1, Total: 1}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			doc, err := Parse(test.markdown)
@@ -68,7 +69,7 @@ func TestCountTasksSkipsAnEmptyTaskItem(t *testing.T) {
 		{Type: "list_item", Attrs: Attrs{Core: ListItemAttrs{Label: Some("•"), ListType: Some("bullet"), Checked: Some(false), Spread: Some(false)}}, Children: []*Node{{Type: "paragraph", Children: []*Node{{Type: "text", Text: "real"}}}}},
 	}}}}
 	if got := CountTasks(doc); got != (TaskProgress{Done: 0, Total: 1}) {
-		t.Fatalf("CountTasks = %+v, want 0/1: an empty checked item renders as a plain item", got)
+		t.Fatalf("CountTasks = %+v, want 0/1: an empty task counts for nothing", got)
 	}
 	markdown, err := Render(doc)
 	if err != nil {
@@ -91,7 +92,7 @@ func TestCountTasksSkipsAnEmptiedTaskHoldingBlocks(t *testing.T) {
 	)}}
 	want := TaskProgress{Done: 1, Total: 3}
 	if got := CountTasks(doc); got != want {
-		t.Fatalf("CountTasks = %+v, want %+v: the emptied checked item renders as a plain item", got, want)
+		t.Fatalf("CountTasks = %+v, want %+v: an emptied task counts for nothing", got, want)
 	}
 	markdown, err := Render(doc)
 	if err != nil {

@@ -340,11 +340,11 @@ func TestRejectSuggestionRefusesARemovalTheDocumentCannotHold(t *testing.T) {
 	}
 }
 
-func TestRejectSuggestionEmptyingATaskAboveABlockStoresThePlainItem(t *testing.T) {
+func TestRejectSuggestionEmptyingATaskAboveABlockKeepsItsCheckbox(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct{ name, spec, want string }{
-		{"before a nested list", "- [ ] QQ\n  - child\n", "- - child\n"},
-		{"before a second paragraph", "- [ ] QQ\n\n  more\n", "- more\n"},
+		{"before a nested list", "- [ ] QQ\n  - child\n", "- [ ] []()\n  - child\n"},
+		{"before a second paragraph", "- [ ] QQ\n\n  more\n", "- [ ] []()\n\n  more\n"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()

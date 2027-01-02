@@ -51,7 +51,11 @@ function withoutEmptyParagraphs({ attrs, content, ...rest }: Json): Json {
   const opensBelow = rest.type === "list_item" && blocks[0]?.type !== "paragraph";
   const held = opensBelow ? [{ type: "paragraph" }, ...blocks] : blocks;
   const spaced = attrs?.spread === true && blocks.length > 1;
-  return { ...rest, attrs: rest.type === "list_item" ? { ...attrs, spread: spaced } : attrs, content: held };
+  return {
+    ...rest,
+    attrs: rest.type === "list_item" ? { ...attrs, spread: spaced } : attrs,
+    content: held,
+  };
 }
 
 function readsBackWithoutEmptyParagraphs(title: string, rows: readonly Row[]): void {
@@ -131,7 +135,6 @@ staysApartOnceItsItemIsTight(
   [
     ["a", "b"],
     ["a", "2. b"],
-    ["a", "> 2. b"],
     ["> a", "b"],
     ["> a", "> b"],
     ["* a", "b"],
@@ -249,12 +252,40 @@ readsBackAsWritten("a list inside another block opens on the line below words", 
   ["- a\n\n  - [^n]: - > b\n\nc[^n]", "* a\n\n  *\n    [^n]: *\n          > b\n\nc[^n]\n"],
 ]);
 
+readsBackAsWritten("a list that opens a quote right below words stays a list", [
+  ["- a\n  >\n  > 2. b", "* a\n  >\n  > 2. b\n"],
+  ["- a\n  >\n  > -", "* a\n  >\n  > *\n"],
+  ["- a\n  >\n  > > 2. b", "* a\n  >\n  > > 2. b\n"],
+  ["- [ ] a\n  >\n  > 2. b", "* [ ] a\n  >\n  > 2. b\n"],
+  [
+    "- a\n  [^n]: b\n      >\n      > 2. c\n\nd[^n]",
+    "* a\n  [^n]: b\n      >\n      > 2. c\n\nd[^n]\n",
+  ],
+  [
+    `- a\n  :::callout${note}\n  b\n  >\n  > 2. c\n  :::`,
+    `* a\n  :::callout${note}\n  b\n  >\n  > 2. c\n  :::\n`,
+  ],
+  ["- a\n\n  > 2. b", "* a\n\n  > 2. b\n"],
+]);
+
+readsBackAsWritten("a list counts to the largest number that Markdown takes", [
+  ["999999999. a\n1. b", "999999999. a\n999999999. b\n"],
+  [
+    "999999998. a\n1. b\n1. [ ] c\n\n   d",
+    "999999998. a\n999999999. b\n999999999. [ ] c\n\n           d\n",
+  ],
+]);
+
 readsBackAsWritten("an item whose only block is a typed block stays spaced", [
   [`- :::callout${note}\n  a\n\n  :::`, `* :::callout${note}\n  a\n\n  :::\n`],
   [`- :::callout${note}\n  > a\n\n  :::`, `* :::callout${note}\n  > a\n\n  :::\n`],
   [`- :::callout${note}\n  - a\n\n  :::`, `* :::callout${note}\n  * a\n\n  :::\n`],
   [`- a\n- :::callout${note}\n  b\n\n  :::`, `* a\n* :::callout${note}\n  b\n\n  :::\n`],
   [`- :::callout${note}\n\n  :::`, `* :::callout${note}\n\n  :::\n`],
+  [
+    `- [^n]: :::callout${note}\n      a\n\n      :::\n\nb[^n]`,
+    `* [^n]: :::callout${note}\n      a\n\n      :::\n\nb[^n]\n`,
+  ],
   [
     `- [^n]: :::callout${note}\n      a\n\n      :::\n\nb[^n]`,
     `* [^n]: :::callout${note}\n      a\n\n      :::\n\nb[^n]\n`,
@@ -329,11 +360,11 @@ readsBackWithoutTheWord("an emptied task keeps its checkbox and what it holds", 
 ]);
 
 readsBackWithoutEmptyParagraphs("two lists around an empty paragraph stay two", [
-  ["- a\n\n[](/a)\n\n- b", "* a\n\n- b\n"],
-  ["1. a\n\n[](/a)\n\n3. b", "1. a\n\n3) b\n"],
-  ["- [ ] a\n\n[](/a)\n\n- [x] b", "* [ ] a\n\n- [x] b\n"],
-  ["- w\n\n  - a\n\n  [](/a)\n\n  - b", "* w\n\n  * a\n\n  - b\n"],
-  [`:::callout${note}\n- a\n\n[](/a)\n\n- b\n:::`, `:::callout${note}\n* a\n\n- b\n:::\n`],
+  ["- a\n\n[](/a)\n\n- b", "* a\n\n\n\n- b\n"],
+  ["1. a\n\n[](/a)\n\n3. b", "1. a\n\n\n\n3) b\n"],
+  ["- [ ] a\n\n[](/a)\n\n- [x] b", "* [ ] a\n\n\n\n- [x] b\n"],
+  ["- w\n\n  - a\n\n  [](/a)\n\n  - b", "* w\n\n  * a\n\n\n\n  - b\n"],
+  [`:::callout${note}\n- a\n\n[](/a)\n\n- b\n:::`, `:::callout${note}\n* a\n\n\n\n- b\n:::\n`],
 ]);
 
 readsBackWithoutEmptyParagraphs("what follows an item's empty paragraphs stays in the item", [
@@ -342,6 +373,37 @@ readsBackWithoutEmptyParagraphs("what follows an item's empty paragraphs stays i
   ["1. a\n2. [](/a)\n\n   b", "1. a\n2. b\n"],
   ["- [](/a)\n\n  [](/a)\n\n  # h", "* # h\n"],
   ["- [](/a)\n\n  [](/a)\n\n  - b\n\n  c", "* * b\n\n  c\n"],
+]);
+
+for (const [markdown, written] of [
+  ["> - a\n>\n>\n> [](/a)", "> * a\n>\n>\n"],
+  ["> - a\n>\n> [](/a)", "> * a\n>\n>\n"],
+  ["> - a\n>\n> [](/a)\n>\n> b", "> * a\n>\n>\n>\n> b\n"],
+  ["> 1. a\n>\n>    [](/a)", "> 1. a\n>\n>\n"],
+  ["> 1. [](/a)\n>\n>    [](/a)\n>\n> # h", "> 1.\n>\n>\n>\n> # h\n"],
+  ["> - - a\n>\n>   [](/a)\n>\n>   b", "> * * a\n>\n>\n>\n>   b\n"],
+  ["> [](/a)\n>\n> - a\n>\n> [](/a)\n>\n> - b", ">\n>\n> * a\n>\n>\n>\n> - b\n"],
+  ["a\n\n[](/a)\n\nb", "a\n\n\n\nb\n"],
+  ["- a\n- b\n\n  [](/a)\n- c", "* a\n* b\n\n\n* c\n"],
+  ["- [ ] [](/a)\n\n  [](/a)\n\n  b", "* [ ] []()\n\n\n\n  b\n"],
+  [
+    ":::ask{#a1}\n- Option A\n- After\n:::",
+    ':::ask{#a1 urgency="med" multiple="false"}\n\n\n* Option A\n* After\n:::\n',
+  ],
+  ["> - [](/a)\n>\n>   b\n>\n>   [](/a)", "> * b\n>\n>\n"],
+] as const) {
+  test(`an empty paragraph beside a block keeps its blank lines: ${JSON.stringify(markdown)}`, async () => {
+    await expectBothWrite(engine.parseMarkdown(markdown), written);
+  });
+}
+
+readsBackAsWritten("an empty item of an inner list has no blank line after it", [
+  ["- a\n  - b\n\n  -\n  - c", "* a\n  * b\n\n  *\n  * c\n"],
+  ["1. a\n   - b\n\n   -\n   - c", "1. a\n   * b\n\n   *\n   * c\n"],
+  ["> - a\n>   - b\n>\n>   -\n>   - c", "> * a\n>   * b\n>\n>   *\n>   * c\n"],
+  ["- a\n\n  > - b\n  >\n  > -\n  > - c", "* a\n\n  > * b\n  >\n  > *\n  > * c\n"],
+  ["- a\n  - b\n\n  - [ ] [](/a)\n  - c", "* a\n  * b\n\n  * [ ] []()\n\n  * c\n"],
+  ["- b\n\n-\n- c", "* b\n\n*\n\n* c\n"],
 ]);
 
 readsBackAsWritten("an empty typed block elsewhere keeps its blank line", [

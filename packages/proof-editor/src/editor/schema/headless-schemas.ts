@@ -946,7 +946,7 @@ const footnoteReferenceSpec: NodeSchema = {
   },
 };
 
-const taskListItemSpec: NodeSchema = {
+export const taskListItemSpec: NodeSchema = {
   ...listItemSpec,
   attrs: {
     ...listItemSpec.attrs,

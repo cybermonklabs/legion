@@ -454,6 +454,7 @@
 ["TestRenderKeepsTextAroundFootnoteReferences"]	300
 ["TestRenderKeepsTheBlocksAfterALineThatWouldOpenAFenceOrCloseATypedBlock"]	300
 ["TestRenderKeepsTheBlocksOfATightListItem"]	300
+["TestRenderKeepsTheCheckboxOfAnEmptyTaskOverItsBlocks"]	300
 ["TestRenderKeepsTildesAsTheyWereWritten"]	300
 ["TestRenderKeepsWhitespaceAtAMarksEdges"]	300
 ["TestRenderKeepsWhitespaceAtATextblocksEdges"]	300
@@ -485,8 +486,7 @@
 ["TestRenderWritesALeadingRuleAsAsterisksOnlyWhereDashesAreMisread"]	300
 ["TestRenderWritesASpanAsAPeersUpdateCarriesIt"]	300
 ["TestRenderWritesATitlesLoneCRAsItsReference"]	300
-["TestRenderWritesAnEmptiedTaskHoldingBlocksAsAPlainItem"]	300
-["TestRenderWritesAnEmptyTaskItemAsAnEmptyItem"]	300
+["TestRenderWritesAnEmptyTaskWithAnEmptyLink"]	300
 ["TestRenderWritesNoNul"]	300
 ["TestRenderWritesOneBlankLineBetweenTheItemsOfALooseList"]	300
 ["TestRenderWritesTableCellPipesAsTheBrowserEditorReadsThem"]	300

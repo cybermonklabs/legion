@@ -229,12 +229,12 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     `src/lib.css` imports `./outliner.css`.
     `src/dispatch-action-bar.ts`'s `getAnchorBox` measures each end of the selection through `coordsOutsideFolds` from `./outliner-folds` in place of `view.coordsAtPos`, so an end a fold hides is measured at its fold and the read lays out none of what the fold hides, and `src/tests/dispatch-action-bar-position.test.ts`'s view doubles declare the `domAtPos` that function reads.
 
-68. `src/lib.ts` and `src/lib-headless.ts` give their markdown writer the `listHandlers` of `./empty-list-paragraph` beside their other `handlers`.
-    Its `root` handler settles the tree before `hardBreakHandlers.root` writes it, each block after the blocks it holds.
-    It leaves out every empty paragraph that stands beside another block, because no Markdown gives one back there: remark writes it as nothing and forgets the sign of the list above it, so two lists around one would read back as one list.
-    It then changes each list item so that its text reads back as the same item.
-    An empty paragraph that opens an item stays at first where the block after it is no paragraph, and goes if that block's first line belongs on the item's marker line, as the Go renderer writes it.
-    In a spread item it goes before every block; where that block is a list, the first item of the list also gives up its empty paragraph, and so on down, so `- - > a` stays on one line.
+68. `src/lib.ts` installs `writtenListItemSchema` from `./milkdown-plugins`, which applies `./empty-list-paragraph`'s `writtenListItem` to the gfm preset's list item, right after the block-id plugins, and `src/lib-headless.ts` gets the same spec right after the block-id specs through `createProofSchema` (`./proof-schema.ts`).
+    `writtenListItemSchema` keeps block ids, writes a list item as the preset does, and then changes the written item, whose inner lists are final by then, so that its text reads back as the same item.
+    Of the empty paragraphs that open an item that is not a task it keeps one at most, and none before a paragraph: an item may begin with one blank line only, so after a bare marker that paragraph would read back outside the item.
+    Where an item opens with an empty paragraph, it takes that paragraph out if the next block's first line belongs on the item's marker line, as the Go renderer writes it.
+    In a spread item that is not a task it does so before every block; where that block is a list, the first item of the list also gives up its empty paragraph, and so on down, so `- - > a` stays on one line.
+    Every other empty paragraph stays and is written as the blank lines that the Go renderer leaves for it: nothing else in the text says that it was there, and in a quote those lines also decide whether the list above reads back spread.
     In an item that is not spread it does so for a heading of any level, and for a sublist only where that line can interrupt a paragraph: the sublist is a bullet list or an ordered list starting at 1, and the first line of its first item holds more than list markers.
     A task keeps its empty first paragraph, which is written as an empty link, `- [ ] []()`: a checkbox with nothing after it on its line reads back as words or is lost, and that link reads back as a checkbox and an empty paragraph.
     Otherwise remark would write the empty paragraph as nothing, which leaves the marker alone on its line, and put a blank line after it.
@@ -252,13 +252,19 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     in any other typed block inside a quote, to the list of that item, or to nothing where that item ends in a quote;
     everywhere else, to the item around the footnote definition or the typed block, so there it writes none.
     A paragraph that is an HTML comment needs no blank line on either side in an item that is not spread, because a comment ends with the line that closes it; behind a task's box it is part of the words, and needs one.
-    In a spread item whose only block is a typed block, or a footnote definition that holds only one, it ends that typed block with an empty `html` node where nothing in it writes a blank line, and the `join` rule `blankBeforeClosingFenceJoin` turns that node into one blank line before the closing fence, as the Go renderer writes it: without it the item holds no blank line and reads back as not spread.
-    The `list` handler of `listHandlers` takes the place of remark's and chooses the same bullets, but for two cases that remark does not see: bullets on one line that would read as a rule, such as `- - -` where a list before gave all three the sign `-`, and a list that would take the sign of the list right before it and read as more of that list.
+    In a spread item whose only block is a typed block, or a footnote definition that holds only one, it ends that typed block with an empty `html` node where nothing in it writes a blank line, and the `join` rule `blankLineJoin` turns that node into one blank line before the closing fence, as the Go renderer writes it: without it the item holds no blank line and reads back as not spread.
+    Both files also give their markdown writer that module's `listHandlers` beside their other `handlers`.
+    Its `list` handler takes the place of remark's and chooses the same bullets, but for two cases that remark does not see: bullets on one line that would read as a rule, such as `- - -` where a list before gave all three the sign `-`, and a list that would take the sign of the list before it, with nothing or only empty paragraphs between them, and read as more of that list.
+    Its `listItem` handler counts no item past 999999999, the largest list number that Markdown takes: an item after that one repeats it, and a larger number would read back as words.
     Both files also give their markdown writer that module's `join` rules, `listSpacingJoins`: `src/lib.ts` in `remarkStringifyOptionsCtx`, `src/lib-headless.ts` in `serializeProcessor`'s remark-stringify options.
     The first of them, `nonInterruptingBlockJoin`, writes one blank line after a paragraph that holds text, in a list item and in a typed block or a footnote definition of an item that is not spread, when the first line of the next block cannot interrupt that paragraph.
     Only a list, also one that starts a quote or a footnote definition, can fail to do so: an ordered list starting at a number other than 1, a list whose first item opens with such a list on its marker's line, or a list whose first item still opens with an empty paragraph.
     The block above must be that paragraph itself, not a list or a quote that ends in one, which the Go renderer's `blockEndsInParagraph` also takes.
     The blank line makes the sublist read back as a list and not as more of the paragraph.
+    Where the next block is a quote that starts with such a list, in an item that is not spread or in a typed block or a footnote definition of one, a blank line before the quote would make the item read back spread.
+    There the quote starts with a line that holds its `>` alone: it gets an empty `html` node before the list, which `blankLineJoin` writes as that line.
+    `emptyItemJoin` writes no blank line between an item that holds nothing and the next one, where their list stands inside another item and in no footnote definition: the server refuses that line, because goldmark, its Markdown parser, ends the outer item there.
+    It does so only in a quote or where another item of the list, not the last, keeps the spacing; where none does, the list would read back as not spread, and the Go renderer writes the line too.
 
 69. `src/lib.ts` installs `codeHighlightingPlugin` from `./code-highlighting-plugin`, passes the host's optional `highlightCode`, and re-exports only the `CodeHighlighter` and `CodeToken` types from `./code-highlighting`.
     It colours code with view decorations, without changing document nodes.
@@ -309,7 +315,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
 79. `src/lib.ts` installs `cellLineWidthsPlugin` from `./cell-line-widths-plugin`, with a comment naming `./cell-line-widths.ts`: a hidden box at the end of each table cell holds the cell's one-line width for the host's table rules, written into the box's own DOM, so no transaction redraws the view.
 
 80. A table cell whose column aligns nowhere holds `"none"`.
-    `src/lib.ts` installs `liveTableCellSchemas` from `./table-cell-alignment` right after the block-id plugins, with a comment saying why: they replace the block-id plugins' `table_cell` and `table_header` with schemas whose Markdown parser stores `"none"` for a `---` column, where the preset's stores `null`.
+    `src/lib.ts` installs `liveTableCellSchemas` from `./table-cell-alignment` right after `writtenListItemSchema`, with a comment saying why: they replace the block-id plugins' `table_cell` and `table_header` with schemas whose Markdown parser stores `"none"` for a `---` column, where the preset's stores `null`.
     Its `setDocumentJSON` passes the document it rebuilds through that module's `withNullAlignmentsAsNone`, so a cell another reader built with a `null` alignment holds the `"none"` a Markdown load stores, and the comment beside it says so.
     Right after `liveTableCellSchemas` it installs that module's `noneInHeaderCells`, with a comment saying why: a header cell over a body cell a change makes or replaces stores `"none"` too, so an editor of an earlier release, which reads a cell with no alignment as `"left"`, reads the column as this one does.
 
@@ -379,7 +385,7 @@ Biome formats, lints and organizes the copies as it does every file of `src/`.
     `src/block-schema.ts`'s `blockSchemaPlugins` gives way to `typedBlockSpecs`, which validates the schema and answers each type's name and `typedBlockSpec`; legion's own `./milkdown-plugins` wraps each of those specs in a `$nodeSchema` for the live editor.
     `src/dispatch-marks.ts`'s `dispatchAskAttr`, `dispatchAskSchema` and `dispatchMarkPlugins` give way to the plain spec `dispatchAskSpec`, whose `toDOM` spreads no attribute context, which nothing set; `./milkdown-plugins` wraps it in a `$markSchema`.
     `src/editor/schema/block-ids.ts` drops `blockIdSchemas`, its imports of the presets and of the fork's code-block and frontmatter schemas, and the `Ctx` and `$NodeSchema` types they needed; `./block-ids-plugin.ts` builds the live editor's block-id plugins (4).
-    `src/lib.ts` takes `frontmatterSchema`, `codeBlockSchemaExt`, `proofMarkPlugins`, `dispatchMarkPlugins`, `blockSchemaPlugins`, `configureDispatchLinks` and `milkdownRemarkPlugins` from `./milkdown-plugins` in place of the fork's schema modules, `./dispatch-links`, `./dispatch-marks`, `./block-schema` and `./remark-plugins`, and installs them without casts.
+    `src/lib.ts` takes `frontmatterSchema`, `codeBlockSchemaExt`, `proofMarkPlugins`, `dispatchMarkPlugins`, `blockSchemaPlugins`, `writtenListItemSchema`, `configureDispatchLinks` and `milkdownRemarkPlugins` from `./milkdown-plugins` in place of the fork's schema modules, `./dispatch-links`, `./dispatch-marks`, `./block-schema`, `./empty-list-paragraph` and `./remark-plugins`, and installs them without casts.
     `src/lib-headless.ts` builds its schema with `createProofSchema` without awaiting it, and keeps no document for a view context (`currentDoc`, `viewDoc`), which only the commonmark preset's paragraph writer read.
     `tests/headless-schemas.test.ts` and `tests/markdown-round-trip-corpus.test.ts`, legion's own, hold the headless and live paths to one another.
 
