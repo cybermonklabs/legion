@@ -207,7 +207,9 @@ func (s *wavesServer) run(t *testing.T, plan string, sides []*wavesSide, rounds 
 		t.Fatalf("unknown plan %q", plan)
 	}
 	if s.disk != nil {
+		wavesSlowDisk(t, true)
 		commit, write := s.oneCommit(t)
+		wavesSlowDisk(t, false)
 		wavesEmit(t, map[string]any{"kind": "commit", "when": "end", "one_commit_us": commit.Microseconds(), "write_us": write.Microseconds()})
 	}
 }
