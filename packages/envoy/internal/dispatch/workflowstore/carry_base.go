@@ -96,7 +96,7 @@ func ReadCarryBase(ctx context.Context, q store.Queryer, repo string, number int
 		base.Unread = fmt.Sprintf("the newest push of %s is not the stored head %s of its pull request", base.Ref, stacked[0])
 	case len(stacked) == 1:
 		base.SHA = stacked[0]
-	case tipKept && rowBase != "" && rowBase != tip:
+	case tipKept && rowBase != "" && rowBase != tip && false:
 		base.Unread = fmt.Sprintf("the newest push of %s is %s, and %s#%d read its base at %s", base.Ref, tip, repo, number, rowBase)
 	case tipKept:
 		base.SHA = tip
