@@ -293,8 +293,8 @@ func (s *Service) batchesOfOneRead(ctx context.Context, artifactID string, settl
 // ageVersions reads the texts of the versions that came since the last index, and keeps their ages. It parses
 // each whole version, and an agent makes one with each edit. So it comes before the read of the document, which
 // a new version overtakes, and before the owner's lock: a pass can come back to a document after minutes, with
-// a read under the lock. Each round has the versions that came during the one before, and the last is one that
-// had no fewer of them.
+// a read under the lock. Each round reads the versions that came during the one before. It stops at one version,
+// or where no fewer came than in the round before: an agent can write them faster than the pass reads them.
 func (s *Service) ageVersions(ctx context.Context, artifactID string) error {
 	for left := math.MaxInt; ; {
 		var newest int
