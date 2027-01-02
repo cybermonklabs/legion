@@ -11,42 +11,34 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-// The dependents tests: the writer decides an issue from its task workflow, and that read also
-// reads the facts of the issues it depends on (workflowstore.ResolveDependencies): the issues it is
-// blocked by, the issues its newest plan names as a child issue or in a qualified need, and the
-// owners of the pull requests its merged pull requests landed through; and theirs in turn. So a
-// mark of an issue marks, in the same transaction, every issue that depends on it.
-
-// launchOf is a task run's launch of $1, an input of its decision that marks it owed
-// (verification_owe_on_workflow_run_launches).
 const launchOf = `insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
 	values ($1, gen_random_uuid(), 1, 'build', 'implementer', 0, 1, 'session-1', gen_random_uuid())`
 
-// launch writes a launch of issue's task run.
+const (
+	mergeOf22 = "4444444444444444444444444444444444444444"
+	mergeOf21 = "5555555555555555555555555555555555555555"
+	mergeOf20 = "6666666666666666666666666666666666666666"
+)
+
 func (r *writerRig) launch(issue string) {
 	r.t.Helper()
 	r.exec(launchOf, issue)
 }
 
-// block records that issue is blocked by blocker.
 func (r *writerRig) block(issue, blocker string) {
 	r.t.Helper()
 	r.exec(`insert into issue_links (issue_key, kind, target_key) values ($1, 'blocked_by', $2)`, issue, blocker)
 }
 
-// plan writes the plan node id of issue at generation, holding tasks, and the tuple that makes it a
-// plan of issue, as workflowstore.PutPlan stores them.
-func (r *writerRig) plan(id, issue string, generation int, tasks string) {
+func (r *writerRig) plan(id, issue, generation, tasks string) {
 	r.t.Helper()
 	r.exec(`insert into workflow_nodes (kind, id, supertag, visibility, state, attributes, made_at, made_by, source_event)
-		values ('plan', $1, 'plan', 'public', 'active', jsonb_build_object('issue', $2::text, 'generation', $3::int, 'tasks', $4::jsonb),
+		values ('plan', $1, 'plan', 'public', 'active', jsonb_build_object('issue', $2::text, 'generation', $3::jsonb, 'tasks', $4::jsonb),
 			now(), '{"kind":"system","id":"test"}', 0)`, id, issue, generation, tasks)
 	r.exec(`insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
 		values ('plan', $1, 'part_of', 'issue', $2, now(), '{"kind":"system","id":"test"}', 0)`, id, issue)
 }
 
-// merged writes a merged head row of number at head whose merge commit is merge, for issue ("" for
-// none).
 func (r *writerRig) merged(number int, head, merge, issue string) {
 	r.t.Helper()
 	var key *string
@@ -57,9 +49,13 @@ func (r *writerRig) merged(number int, head, merge, issue string) {
 		values ($1, $2, $3, $4, 'main', 'merged', $5, $6)`, wRepo, number, head, "feature/merged", merge, key)
 }
 
-// logMarkWrites keeps, from now on, one row in deps_mark_writes for each write of a mark into
-// verification_owed: an insert of a new row, or an update where the queue keeps one row of each
-// issue and marks it again.
+func (r *writerRig) landThrough(source string) {
+	r.t.Helper()
+	r.merged(22, head1, mergeOf22, source)
+	r.merged(21, mergeOf22, mergeOf21, "")
+	r.merged(20, mergeOf21, mergeOf20, issue2)
+}
+
 func (r *writerRig) logMarkWrites() {
 	r.t.Helper()
 	r.exec(`create table deps_mark_writes (issue_key text not null)`)
@@ -72,7 +68,6 @@ func (r *writerRig) logMarkWrites() {
 		for each row execute function deps_log_mark_write()`)
 }
 
-// markWrites answers how many mark writes deps_mark_writes holds of each issue.
 func (r *writerRig) markWrites() map[string]int {
 	r.t.Helper()
 	rows, err := r.db.Pool.Query(r.t.Context(), `select issue_key, count(*)::int from deps_mark_writes group by issue_key`)
@@ -106,7 +101,6 @@ func TestAChangeToABlockersInputRedecidesTheIssueItBlocks(t *testing.T) {
 	}
 	r.block(issue1, issue2)
 	r.clearMarks()
-	// What the blocker's change does to the decision of the issue it blocks: its basis no longer stands.
 	r.reader.failCheck(issue1, 1, head1)
 	r.launch(issue2)
 	if n := r.marks(issue1); n != 1 {
@@ -118,22 +112,52 @@ func TestAChangeToABlockersInputRedecidesTheIssueItBlocks(t *testing.T) {
 	}
 }
 
-// TestAMarkOfAnIssueAlreadyOwedMarksItsDependents: ACME-1 is blocked by ACME-2, and ACME-2 alone is
-// owed. A launch of ACME-2's task run marks it again, which moves its row to the next generation
-// rather than adding one, and marks ACME-1 in the same transaction.
+// TestAMarkOfAnIssueAlreadyOwedMarksItsDependents: ACME-1 is blocked by ACME-2. ACME-2 is owed, and
+// so is ACME-1, with failed rounds and a due time an hour away. A launch of ACME-2's task run moves
+// each row to its next generation rather than adding one, and ACME-1's row comes due at once with
+// no failure, as any mark leaves it.
 func TestAMarkOfAnIssueAlreadyOwedMarksItsDependents(t *testing.T) {
 	r := newWriterRig(t)
 	r.block(issue1, issue2)
+	r.clearMarks()
 	r.owe(issue2)
-	r.exec(`delete from verification_owed where issue_key <> $1`, issue2)
-	const genOf = `select gen::int from verification_owed where issue_key = $1`
-	gen := r.count(genOf, issue2)
+	r.owe(issue1)
+	r.exec(`update verification_owed set failures = 3, due_at = now() + interval '1 hour' where issue_key = $1`, issue1)
+	owed, dependent := r.markOf(issue2), r.markOf(issue1)
 	r.launch(issue2)
-	if got := r.count(genOf, issue2); got != gen+1 {
-		t.Fatalf("a launch of the owed %s left its row at generation %d, want %d", issue2, got, gen+1)
+	if got := r.markOf(issue2); got.rows != 1 || got.id != owed.id || got.gen != owed.gen+1 {
+		t.Fatalf("a launch of the owed %s left its mark %+v, want its row %d at generation %d", issue2, got, owed.id, owed.gen+1)
 	}
-	if n := r.marks(issue1); n != 1 {
-		t.Fatalf("a launch of the owed %s left %d marks of %s, want one", issue2, n, issue1)
+	if got := r.markOf(issue1); got.rows != 1 || got.id != dependent.id || got.gen != dependent.gen+1 || got.failures != 0 || !got.due {
+		t.Fatalf("a launch of %s left the mark of %s %+v, want its row %d at generation %d, due, with no failure",
+			issue2, issue1, got, dependent.id, dependent.gen+1)
+	}
+}
+
+// TestAFailedMarkOfADependentRefusesTheInput: ACME-1 is blocked by ACME-2, and a write of ACME-1's
+// mark fails. A launch of ACME-2's task run fails with it, and leaves neither the launch nor any
+// mark: the input and every mark it owes are one transaction.
+func TestAFailedMarkOfADependentRefusesTheInput(t *testing.T) {
+	r := newWriterRig(t)
+	r.block(issue1, issue2)
+	r.clearMarks()
+	r.exec(`create function deps_refuse_mark() returns trigger language plpgsql as $$
+		begin
+			if new.issue_key = '` + issue1 + `' then
+				raise exception 'the test refuses the mark of %', new.issue_key;
+			end if;
+			return new;
+		end $$`)
+	r.exec(`create trigger deps_refuse_mark before insert or update on verification_owed
+		for each row execute function deps_refuse_mark()`)
+	if _, err := r.db.Pool.Exec(t.Context(), launchOf, issue2); err == nil {
+		t.Fatalf("a launch of %s, whose dependent %s's mark fails, succeeded", issue2, issue1)
+	}
+	if n := r.count(`select count(*) from workflow_run_launches where issue_key = $1`, issue2); n != 0 {
+		t.Fatalf("the refused launch of %s left %d launches, want none", issue2, n)
+	}
+	if n := r.count(`select count(*) from verification_owed`); n != 0 {
+		t.Fatalf("the refused launch of %s left %d marks, want none", issue2, n)
 	}
 }
 
@@ -153,8 +177,10 @@ func TestAChangeTwoLevelsDownMarksTheIssueAtTheTop(t *testing.T) {
 }
 
 // TestAChangeToAnIssueAPlanNamesMarksThePlansIssue: ACME-1's newest plan names ACME-2 as a task's
-// child issue, or in a task's qualified need; a launch of ACME-2's task run marks ACME-1. A plan that
-// ACME-1 replaced by a newer one names ACME-2 for nothing: the decision reads the newest plan alone.
+// child issue, or in a task's qualified need behind a reference of its own; a launch of ACME-2's
+// task run marks ACME-1. A plan that ACME-1 replaced names ACME-2 for nothing: the decision reads the
+// newest plan alone, by its generation as a number, then its time made, then its greatest id. A
+// generation that is no number sorts as 0 and refuses no write.
 func TestAChangeToAnIssueAPlanNamesMarksThePlansIssue(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -163,14 +189,28 @@ func TestAChangeToAnIssueAPlanNamesMarksThePlansIssue(t *testing.T) {
 		want  int
 	}{
 		{name: "a child issue", want: 1, plans: func(r *writerRig) {
-			r.plan("plan-child", issue1, 1, `[{"id": "deliver", "child_issue": "`+issue2+`"}]`)
+			r.plan("plan-child", issue1, "1", `[{"id": "deliver", "child_issue": "`+issue2+`"}]`)
 		}},
 		{name: "a qualified need", want: 1, plans: func(r *writerRig) {
-			r.plan("plan-need", issue1, 1, `[{"id": "build", "qualified_needs": [{"reference": "`+issue2+`", "issue": "`+issue2+`"}]}]`)
+			r.plan("plan-need", issue1, "1", `[{"id": "review", "qualified_needs": [{"reference": "dispatch://`+issue3+`/spec#b-build", "issue": "`+issue3+`"}]},
+				{"id": "build", "qualified_needs": [{"reference": "dispatch://`+issue2+`/spec#b-build", "issue": "`+issue2+`"}]}]`)
 		}},
 		{name: "a replaced plan", want: 0, plans: func(r *writerRig) {
-			r.plan("plan-old", issue1, 1, `[{"id": "deliver", "child_issue": "`+issue2+`"}]`)
-			r.plan("plan-new", issue1, 2, `[{"id": "deliver", "child_issue": "`+issue3+`"}]`)
+			r.plan("plan-new", issue1, "10", `[{"id": "deliver", "child_issue": "`+issue3+`"}]`)
+			r.plan("plan-old", issue1, "9", `[{"id": "deliver", "child_issue": "`+issue2+`"}]`)
+		}},
+		{name: "a generation that is no number", want: 1, plans: func(r *writerRig) {
+			r.plan("plan-odd", issue1, `"x"`, `[{"id": "deliver", "child_issue": "`+issue2+`"}]`)
+		}},
+		{name: "one generation, the newest made", want: 1, plans: func(r *writerRig) {
+			r.plan("plan-z", issue1, "1", `[]`)
+			r.plan("plan-a", issue1, "1", `[{"id": "deliver", "child_issue": "`+issue2+`"}]`)
+			r.exec(`update workflow_nodes set made_at = '2000-01-01' where id = 'plan-z'`)
+		}},
+		{name: "one generation and time made, the greatest id", want: 0, plans: func(r *writerRig) {
+			r.plan("plan-z", issue1, "1", `[]`)
+			r.plan("plan-a", issue1, "1", `[{"id": "deliver", "child_issue": "`+issue2+`"}]`)
+			r.exec(`update workflow_nodes set made_at = '2000-01-01' where id in ('plan-a', 'plan-z')`)
 		}},
 	}
 	for _, c := range cases {
@@ -179,6 +219,9 @@ func TestAChangeToAnIssueAPlanNamesMarksThePlansIssue(t *testing.T) {
 			c.plans(r)
 			r.clearMarks()
 			r.launch(issue2)
+			if n := r.marks(issue2); n != 1 {
+				t.Fatalf("a launch of %s left %d marks of it, want one", issue2, n)
+			}
 			if n := r.marks(issue1); n != c.want {
 				t.Fatalf("a launch of %s left %d marks of %s, want %d", issue2, n, issue1, c.want)
 			}
@@ -186,31 +229,123 @@ func TestAChangeToAnIssueAPlanNamesMarksThePlansIssue(t *testing.T) {
 	}
 }
 
-// landThrough writes ACME-1's merged pull request #22, which landed through #21, which no issue
-// owns, and then through ACME-2's #20: each merge commit is the next pull request's head, as
-// store.PullRequestMergeTargetJoin follows them.
-func (r *writerRig) landThrough() {
-	r.t.Helper()
-	const (
-		mergeOf22 = "4444444444444444444444444444444444444444"
-		mergeOf21 = "5555555555555555555555555555555555555555"
-		mergeOf20 = "6666666666666666666666666666666666666666"
-	)
-	r.merged(22, head1, mergeOf22, issue1)
-	r.merged(21, mergeOf22, mergeOf21, "")
-	r.merged(20, mergeOf21, mergeOf20, issue2)
-}
-
 // TestAChangeToTheOwnerOfAMergeTargetMarksThePullRequestsThatLandedThroughIt: ACME-1's merged pull
-// request #22 landed through #21 and then ACME-2's #20 (landThrough). A launch of ACME-2's task run
-// marks ACME-1, whose delivery reads #20 and ACME-2's finalized outcome.
+// request #22 landed through #21, which no issue owns, and then ACME-2's #20, and ACME-3's #23
+// landed through #22. A launch of ACME-2's task run marks ACME-1 and ACME-3, whose delivery reads
+// #20. PRIV-1's #24 merged at #20's head into another base, which no chain of #20 steps to, and
+// stays unmarked.
 func TestAChangeToTheOwnerOfAMergeTargetMarksThePullRequestsThatLandedThroughIt(t *testing.T) {
 	r := newWriterRig(t)
-	r.landThrough()
+	r.landThrough(issue1)
+	r.merged(23, head3, head1, issue3)
+	r.merged(24, head2, mergeOf21, hidden)
+	r.exec(`update pull_request_heads set base_ref = 'release' where repo = $1 and number = 24`, wRepo)
 	r.clearMarks()
+	r.logMarkWrites()
 	r.launch(issue2)
+	if got, want := r.markWrites(), map[string]int{issue2: 1, issue1: 1, issue3: 1}; !maps.Equal(got, want) {
+		t.Fatalf("a launch of %s, whose #20 #22 and #23 landed through, wrote the marks %v, want %v", issue2, got, want)
+	}
+}
+
+// TestEachIssueThatReadsAPullRequestAsItsOwnOwnsIt: ACME-1's #22, whose head row names no issue,
+// landed through #21 and ACME-2's #20. ACME-1 reads #22 as its own where #22 is bound to its task,
+// a launch of its task run is placed on it, a report of its task run names it as its result, or
+// ACME-1 links it; in each, a launch of ACME-2's task run marks ACME-1.
+func TestEachIssueThatReadsAPullRequestAsItsOwnOwnsIt(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		owns string
+	}{
+		{name: "bound to its task", owns: `insert into workflow_task_pull_requests (repo, number, issue_key, task_key) values (lower($1), 22, $2, 'build')`},
+		{name: "a launch placed on it", owns: `insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, placement)
+			values ($2, gen_random_uuid(), 1, 'build', 'implementer', 0, 1, 'session-1', gen_random_uuid(),
+				jsonb_build_object('repository', upper($1), 'pull_request', 22))`},
+		{name: "a report whose result it is", owns: `insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id)
+				values ($2, md5($1::text)::uuid, 1, 'build', 'implementer', 0, 1, 'session-1', gen_random_uuid());
+			insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, result_pull_request)
+				values ($2, md5($1::text)::uuid, 1, 'done', 'pass', '` + head1 + `', '{}', jsonb_build_object('repository', upper($1), 'number', 22))`},
+		{name: "a link to it", owns: `insert into issue_external_links (issue_key, url, kind) values ($2, 'https://github.com/' || upper($1) || '/pull/22', 'github_pr')`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := newWriterRig(t)
+			r.landThrough("")
+			for statement := range strings.SplitSeq(c.owns, ";") {
+				r.exec(statement, wRepo, issue1)
+			}
+			r.clearMarks()
+			r.launch(issue2)
+			if n := r.marks(issue1); n != 1 {
+				t.Fatalf("a launch of %s, whose #20 the pull request %s reads landed through, left %d marks of %s, want one",
+					issue2, issue1, n, issue1)
+			}
+		})
+	}
+}
+
+// TestAChangeToAPullRequestOthersLandedThroughMarksTheirOwners: ACME-1's merged pull request #22
+// landed through #21, which no issue owns, and then ACME-2's #20. A change to a head row that the
+// chain reads, before or after, marks ACME-1, whichever issue owns the row, or none: the row comes
+// or goes, its head, merge commit, merge time or GitHub ids move, a pull request comes at #20's
+// merge commit, or a row of #20 under another repository name stops naming an issue.
+func TestAChangeToAPullRequestOthersLandedThroughMarksTheirOwners(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name          string
+		given, change string
+	}{
+		{name: "the pull request no issue owns goes", change: `delete from pull_request_heads where repo = $1 and number = 21`},
+		{name: "its head moves", change: `update pull_request_heads set head_sha = '` + head3 + `' where repo = $1 and number = 21`},
+		{name: "its merge commit moves", change: `update pull_request_heads set merge_commit_sha = '` + head3 + `' where repo = $1 and number = 21`},
+		{name: "the source's merge commit moves", change: `update pull_request_heads set merge_commit_sha = '` + head3 + `' where repo = $1 and number = 22`},
+		{name: "the target goes", change: `delete from pull_request_heads where repo = $1 and number = 20`},
+		{name: "the target's merge time moves", change: `update pull_request_heads set merged_at = now() where repo = $1 and number = 20`},
+		{name: "the target's GitHub ids come", change: `update pull_request_heads set pull_repository_id = 5, pull_request_id = 50 where repo = $1 and number = 20`},
+		{name: "a pull request comes at the target's merge commit",
+			change: `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state) values ($1, 19, '` + mergeOf20 + `', 'feature/next', 'main', 'open')`},
+		{name: "a row of the target under another name stops naming an issue",
+			given: `insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, pull_repository_id, pull_request_id)
+				values ($1::text || '-renamed', 20, '` + head2 + `', 'feature/renamed', 'main', 'open', '` + hidden + `', 5, 50);
+				update pull_request_heads set pull_repository_id = 5, pull_request_id = 50 where repo = $1 and number = 20`,
+			change: `update pull_request_heads set issue_key = null where repo = $1::text || '-renamed'`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			r := newWriterRig(t)
+			r.landThrough(issue1)
+			for statement := range strings.SplitSeq(c.given, ";") {
+				if strings.TrimSpace(statement) != "" {
+					r.exec(statement, wRepo)
+				}
+			}
+			r.clearMarks()
+			r.exec(c.change, wRepo)
+			if n := r.marks(issue1); n != 1 {
+				t.Fatalf("after %q %s has %d marks, want one", c.name, issue1, n)
+			}
+		})
+	}
+}
+
+// TestTheWalkReadsAsFarAsTheStoresJoins: ACME-2's #1 is the last of a chain of merged pull
+// requests, each merged at the next one's head. ACME-1's #10 is nine merges from #1: the store's
+// join steps eight times, to #2, and then asks whether #2 merged into a pull request, #1. ACME-3's
+// #11, ten merges away, reads no row of #1. So #1 going marks ACME-1 and leaves ACME-3.
+func TestTheWalkReadsAsFarAsTheStoresJoins(t *testing.T) {
+	r := newWriterRig(t)
+	r.exec(`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, merge_commit_sha, issue_key)
+		select $1, g + 1, md5(g::text) || '00000000', 'feature/chain', 'main', 'merged', md5((g - 1)::text) || '00000000',
+			case g when 0 then $2::text when 9 then $3::text when 10 then $4::text end
+		from generate_series(0, 10) g`, wRepo, issue2, issue1, issue3)
+	r.clearMarks()
+	r.exec(`delete from pull_request_heads where repo = $1 and number = 1`, wRepo)
 	if n := r.marks(issue1); n != 1 {
-		t.Fatalf("a launch of %s, whose #20 #22 landed through, left %d marks of %s, want one", issue2, n, issue1)
+		t.Fatalf("#1 going left %d marks of %s, nine merges away, want one", n, issue1)
+	}
+	if n := r.marks(issue3); n != 0 {
+		t.Fatalf("#1 going left %d marks of %s, ten merges away, want none", n, issue3)
 	}
 }
 
@@ -266,23 +401,20 @@ func TestTheFanOutWritesNoSecondLevelOfMarks(t *testing.T) {
 	}
 }
 
-// TestTheDependentsLookupReadsByIndex: beside 400 links, 1000 plans and 1000 merged pull requests
-// that none of its issues reach, verification_dependents answers ACME-2's dependents (ACME-1 by a
-// link and a merge chain, ACME-3 by its plan) and reads at most 50 rows of each table, by its
-// indexes: the links into an issue by issue_links_target, the plans that name it by
-// workflow_nodes_plan_dependencies, its pull requests by pull_request_heads_issue_head, and those
-// that merged into them by pull_request_heads_merged_into. A lookup that reads every plan node,
-// tuple, link or head row reads more.
+// TestTheDependentsLookupReadsByIndex: beside 400 links, 1000 plans, 1000 merged pull requests that
+// none of its issues reach, and 1000 bindings, issue links, launches and reports of those pull
+// requests, verification_dependents answers ACME-2's dependents (ACME-1 by a link and a merge
+// chain, ACME-3 by its plan) and reads at most 50 rows of each table, by its indexes: the links into
+// an issue by issue_links_target, the plans that name it by workflow_nodes_plan_dependencies, its
+// pull requests by pull_request_heads_issue_head, those that merged into them by
+// pull_request_heads_merged_into, and the issues that read each of those as their own by the
+// bindings' key, issue_external_links_url_lower, workflow_run_launches_placement_pull_request and
+// workflow_run_reports_result_pull_request. A lookup that reads every row of a table reads more.
 func TestTheDependentsLookupReadsByIndex(t *testing.T) {
 	r := newWriterRig(t)
 	r.block(issue1, issue2)
-	r.plan("plan-three", issue3, 1, `[{"id": "deliver", "child_issue": "`+issue2+`"}]`)
-	r.landThrough()
-	// Rows none of ACME-2's dependents reach: ACME-101 to ACME-120 each blocked by each of ACME-121
-	// to ACME-140 (400 links), 1000 plans of the first twenty that name the last twenty, and 1000
-	// merged pull requests of the first twenty, merged at commits no pull request has for its head.
-	// Each row's input trigger marks its issue; the guard holds back the fan-out of those marks,
-	// which would each run the lookup under the plan it took while the tables were still small.
+	r.plan("plan-three", issue3, "1", `[{"id": "deliver", "child_issue": "`+issue2+`"}]`)
+	r.landThrough(issue1)
 	if err := pgx.BeginFunc(t.Context(), r.db.Pool, func(tx pgx.Tx) error {
 		for _, statement := range []string{
 			`set local dispatch.verification_owing_dependents = 'on'`,
@@ -304,6 +436,18 @@ func TestTheDependentsLookupReadsByIndex(t *testing.T) {
 				select '` + wRepo + `', 1000 + g, md5('head' || g) || '00000000', 'feature/bulk', 'main', 'merged',
 					md5('merge' || g) || '00000000', 'ACME-' || (101 + g % 20)
 				from generate_series(1, 1000) g`,
+			`insert into workflow_task_pull_requests (repo, number, issue_key, task_key)
+				select lower('` + wRepo + `'), 1000 + g, 'ACME-' || (121 + g % 20), 'build' from generate_series(1, 1000) g`,
+			`insert into issue_external_links (issue_key, url, kind)
+				select 'ACME-' || (121 + g % 20), 'https://github.com/` + wRepo + `/pull/' || (1000 + g), 'github_pr' from generate_series(1, 1000) g`,
+			`insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, placement)
+				select 'ACME-' || (121 + g % 20), gen_random_uuid(), 1, 'build', 'implementer', 0, 1, 'session-1', gen_random_uuid(),
+					jsonb_build_object('repository', '` + wRepo + `', 'pull_request', 1000 + g)
+				from generate_series(1, 1000) g`,
+			`insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, result_pull_request)
+				select issue_key, run_id, launch, 'done', 'pass', '` + head1 + `', '{}',
+					jsonb_build_object('repository', placement ->> 'repository', 'number', placement -> 'pull_request')
+				from workflow_run_launches where placement is not null`,
 		} {
 			if _, err := tx.Exec(t.Context(), statement); err != nil {
 				return fmt.Errorf("%s: %w", strings.Join(strings.Fields(statement), " "), err)
@@ -313,7 +457,8 @@ func TestTheDependentsLookupReadsByIndex(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	r.exec(`analyze issue_links, workflow_nodes, workflow_tuples, pull_request_heads`)
+	r.exec(`analyze issue_links, workflow_nodes, workflow_tuples, pull_request_heads, workflow_task_pull_requests,
+		issue_external_links, workflow_run_launches, workflow_run_reports`)
 
 	rows, err := r.db.Pool.Query(t.Context(), `select * from verification_dependents(array['`+issue2+`']) order by 1`)
 	if err != nil {
@@ -327,9 +472,6 @@ func TestTheDependentsLookupReadsByIndex(t *testing.T) {
 		t.Fatalf("%s's dependents are %q, want %q", issue2, dependents, want)
 	}
 
-	// Sequential scans are priced out, so a table this small is read by an index wherever the lookup
-	// can use one; where it cannot, it reads the whole table (a scan or a full index read), and the
-	// count of rows read says so.
 	var raw []byte
 	if err := pgx.BeginFunc(t.Context(), r.db.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(t.Context(), `set local enable_seqscan = off`); err != nil {
@@ -346,13 +488,18 @@ func TestTheDependentsLookupReadsByIndex(t *testing.T) {
 		t.Fatalf("read the plan %s: %v", raw, err)
 	}
 	read, indexes := map[string]float64{}, map[string]bool{}
-	walkPlan(explained[0].Plan, read, indexes)
-	for _, index := range []string{"issue_links_target", "workflow_nodes_plan_dependencies", "pull_request_heads_issue_head", "pull_request_heads_merged_into"} {
+	if err := walkPlan(explained[0].Plan, read, indexes); err != nil {
+		t.Fatalf("%v:\n%s", err, raw)
+	}
+	for _, index := range []string{"issue_links_target", "workflow_nodes_plan_dependencies", "pull_request_heads_issue_head",
+		"pull_request_heads_merged_into", "workflow_task_pull_requests_pkey", "issue_external_links_url_lower",
+		"workflow_run_launches_placement_pull_request", "workflow_run_reports_result_pull_request"} {
 		if !indexes[index] {
 			t.Errorf("the lookup reads no index %s; it reads %v:\n%s", index, slices.Sorted(maps.Keys(indexes)), raw)
 		}
 	}
-	for _, table := range []string{"issue_links", "workflow_nodes", "workflow_tuples", "pull_request_heads"} {
+	for _, table := range []string{"issue_links", "workflow_nodes", "workflow_tuples", "pull_request_heads", "workflow_task_pull_requests",
+		"issue_external_links", "workflow_run_launches", "workflow_run_reports"} {
 		n, ok := read[table]
 		if !ok {
 			t.Errorf("the plan shows no read of %s:\n%s", table, raw)
@@ -362,14 +509,17 @@ func TestTheDependentsLookupReadsByIndex(t *testing.T) {
 	}
 }
 
-// walkPlan adds to read, for each table that node and the nodes under it scan, the rows each scan
-// read over all its loops (those it answered and those its filter or recheck removed), and to
-// indexes each index they read.
-func walkPlan(node map[string]any, read map[string]float64, indexes map[string]bool) {
+func walkPlan(node map[string]any, read map[string]float64, indexes map[string]bool) error {
 	if table, ok := node["Relation Name"].(string); ok {
-		loops, _ := node["Actual Loops"].(float64)
-		var rows float64
-		for _, key := range []string{"Actual Rows", "Rows Removed by Filter", "Rows Removed by Index Recheck"} {
+		loops, ok := node["Actual Loops"].(float64)
+		if !ok {
+			return fmt.Errorf("the scan of %s shows no number of loops", table)
+		}
+		rows, ok := node["Actual Rows"].(float64)
+		if !ok {
+			return fmt.Errorf("the scan of %s shows no number of rows", table)
+		}
+		for _, key := range []string{"Rows Removed by Filter", "Rows Removed by Index Recheck"} {
 			n, _ := node[key].(float64)
 			rows += n
 		}
@@ -381,7 +531,10 @@ func walkPlan(node map[string]any, read map[string]float64, indexes map[string]b
 	children, _ := node["Plans"].([]any)
 	for _, child := range children {
 		if child, ok := child.(map[string]any); ok {
-			walkPlan(child, read, indexes)
+			if err := walkPlan(child, read, indexes); err != nil {
+				return err
+			}
 		}
 	}
+	return nil
 }
