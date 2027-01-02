@@ -59,8 +59,6 @@ import type {
   IssueCoverage,
   IssuePriority,
   IssueRouteStatus,
-  IssueSummary,
-  IssueSummaryPage,
   ItemBlocks,
   MarkdownRoundTripInput,
   MarkdownRoundTripResponse,
@@ -845,15 +843,17 @@ function resultDryRunNoRouteRefusal(baseUrl: string, route: string): DispatchSer
 }
 
 export interface ListIssuesOptions {
-  readonly order?: "rank";
+  readonly sort?: "rank";
   readonly project?: string;
   readonly status?: string;
   readonly parent?: string;
   readonly label?: string;
   readonly priority?: readonly (IssuePriority | "none")[];
-  readonly updated_since?: string;
+  readonly updated_from?: string;
   readonly route_status?: IssueRouteStatus;
 }
+
+type CountedIssuePage = IssueListPageV2 & { readonly total: number };
 
 export interface IssuePageRequest {
   readonly limit: number;
@@ -1559,16 +1559,12 @@ export async function tokenNotLive(response: Response): Promise<boolean> {
 
 function whyNotAPage(answer: unknown): string | undefined {
   let what: string;
-  if (Array.isArray(answer)) {
-    what =
-      `a bare array of ${answer.length} entries, the unpaged listing, which means that Dispatch ` +
-      "is older than sjawhar/legion#1612 or that change has regressed";
-  } else if (answer === null || typeof answer !== "object") {
+  if (answer === null || typeof answer !== "object") {
     what = answer === null ? "null" : `a ${typeof answer}`;
   } else {
-    const fields = answer as Partial<Record<keyof IssueSummaryPage, unknown>>;
+    const fields = answer as Partial<Record<keyof IssueListPageV2, unknown>>;
     const lacking = [
-      ...(Array.isArray(fields.issues) ? [] : ["an issues array"]),
+      ...(Array.isArray(fields.items) ? [] : ["an items array"]),
       ...(["total", "limit", "offset"] as const)
         .filter((name) => typeof fields[name] !== "number")
         .map((name) => `a numeric ${name}`),
@@ -1580,15 +1576,6 @@ function whyNotAPage(answer: unknown): string | undefined {
     `${what}. Retrying will not help: the same request gets the same answer until that ` +
     "Dispatch is upgraded or fixed."
   );
-}
-
-function whyNotAnArray(answer: unknown): string {
-  if (answer === null) return "null";
-  if (typeof answer !== "object") return `a ${typeof answer}`;
-  if ("issues" in answer && Array.isArray(answer.issues)) {
-    return "a page, so this Dispatch pages a request that carries no limit and no offset";
-  }
-  return "an object that is not the listing";
 }
 
 const GATEWAY_PAGE = "which looks like a proxy or gateway page rather than Dispatch's own answer";
@@ -1917,33 +1904,29 @@ export class DispatchClient {
     options: ListIssuesOptions,
     page: IssuePageRequest,
     read: AsOfRead = {}
-  ): Promise<IssueSummaryPage> {
-    const path = ["api", "v1", "issues"];
+  ): Promise<CountedIssuePage> {
+    const path = ["api", "v2", "issues"];
     const query = { ...options, limit: page.limit, offset: page.offset };
     const answer: unknown = await this.#read(path, query, read);
     const refusal = whyNotAPage(answer);
-    if (refusal === undefined) return answer as IssueSummaryPage;
+    if (refusal === undefined) return answer as CountedIssuePage;
     const url = requestForText(
       this.#baseUrl,
       this.#url(path, query, read.asOf),
       DISPATCH_URL_SETTING
     );
     throw new Error(
-      `GET ${url} asked for a page ({issues, total, limit, offset}) and got ${refusal}`
+      `GET ${url} asked for a page ({items, total, limit, offset}) and got ${refusal}`
     );
   }
 
-  async listAllIssues(options: ListIssuesOptions, read: AsOfRead = {}): Promise<IssueSummary[]> {
-    const path = ["api", "v1", "issues"];
-    const query = { ...options };
-    const answer: unknown = await this.#read(path, query, read);
-    if (Array.isArray(answer)) return answer as IssueSummary[];
-    const url = requestForText(
-      this.#baseUrl,
-      this.#url(path, query, read.asOf),
-      DISPATCH_URL_SETTING
+  async listAllIssues(options: ListIssuesOptions, read: AsOfRead = {}): Promise<IssueListItemV2[]> {
+    return this.#everyRow<IssueListItemV2>(
+      ["api", "v2", "issues"],
+      ({ key }) => key,
+      options,
+      read
     );
-    throw new Error(`GET ${url} asked for the unpaged listing and got ${whyNotAnArray(answer)}.`);
   }
 
   async listIssueArtifacts(
@@ -2058,11 +2041,11 @@ export class DispatchClient {
   }
 
   async projectIssues(project: string, status: string): Promise<readonly IssueListItemV2[]> {
-    return this.#everyRow<IssueListItemV2>(
-      ["api", "v2", "projects", project, "issues"],
-      ({ key }) => key,
-      { status }
-    );
+    const issues = await this.listAllIssues({ project, status });
+    if (issues.length === 0 && !(await this.listProjects()).some(({ key }) => key === project)) {
+      throw new DispatchServiceError("PROJECT_NOT_FOUND", 404, "project not found");
+    }
+    return issues;
   }
 
   async projectArtifact(
@@ -2134,14 +2117,14 @@ export class DispatchClient {
   async deliveryRankAcross(
     input: DeliveryRankOrderRequest
   ): Promise<DeliveryRankOrder | DeliveryRankOrderUnread> {
-    return this.#json("deliveryRankAcross", ["api", "v1", "delivery-rank"], input);
+    return this.#json("deliveryRankAcross", ["api", "v2", "delivery-rank"], input);
   }
 
   async deliveryRank(
     project: string,
     input: DeliveryRankRequest
   ): Promise<DeliveryRankDecision | DeliveryRankUnread> {
-    return this.#json("deliveryRank", ["api", "v1", "projects", project, "delivery-rank"], input);
+    return this.#json("deliveryRank", ["api", "v2", "projects", project, "delivery-rank"], input);
   }
 
   async getIssue<Part extends IssuePart>(
@@ -3135,7 +3118,7 @@ export class DispatchClient {
   }
 
   async issueCoverage(key: string): Promise<IssueCoverage> {
-    return this.#json("GET", ["api", "v1", "issues", await this.#resolveIssue(key), "coverage"]);
+    return this.#json("GET", ["api", "v2", "issues", await this.#resolveIssue(key), "coverage"]);
   }
 
   async issueCheckIn(issue: string): Promise<IssueCheckInRead> {
@@ -3900,9 +3883,14 @@ export class DispatchClient {
   async #everyRow<T>(
     path: readonly string[],
     keyOf: (row: T) => string,
-    query: Readonly<Record<string, string>> = {}
+    query: object = {},
+    read: AsOfRead = {}
   ): Promise<T[]> {
-    return everyRow(({ offset }) => this.#listPage<T>(path, query, offset), keyOf, listMoved(path));
+    return everyRow(
+      ({ offset }) => this.#listPage<T>(path, query, offset, read),
+      keyOf,
+      listMoved(path)
+    );
   }
 
   async #everySubscriber(path: readonly string[]): Promise<Subscriber[]> {
@@ -3925,8 +3913,8 @@ export class DispatchClient {
     throw new Error(listMoved(path));
   }
 
-  #listPage<T>(path: readonly string[], query: Readonly<Record<string, string>>, offset: number) {
-    return this.#json<ListPage<T>>("GET", path, undefined, { ...query, limit: LIST_PAGE, offset });
+  #listPage<T>(path: readonly string[], query: object, offset: number, read: AsOfRead = {}) {
+    return this.#read<ListPage<T>>(path, { ...query, limit: LIST_PAGE, offset }, read);
   }
 
   async specCheckResults(

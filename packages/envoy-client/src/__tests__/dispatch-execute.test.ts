@@ -40,6 +40,7 @@ import { temporaryDirectories } from "@legion/test-fixtures/temporary-directorie
 import { settled } from "@legion/test-fixtures/wait";
 import { asksForLegion, onlyAsked, partsAskedIn, withoutVersions } from "../../test/issue-answers";
 import { type KeyedLayerOptions, keyedLayer, keyInFlight } from "../../test/keyed-layer";
+import { pageOf as pageAt } from "../../test/page-answer";
 import { problemAnswer, routeAnswer } from "../../test/route-answers";
 import { UPLOAD_MATRIX_NAMES, UPLOAD_MATRIX_PATHS } from "../../test/upload-type-matrix";
 import { bearerCredential } from "../bearer";
@@ -4348,7 +4349,7 @@ describe("executeDispatchTool", () => {
         return agentStates({ session_id: "s1", title: "Live registry title" });
       }
       return response({
-        issues: [
+        items: [
           {
             key: "ACME-1",
             title: "First",
@@ -4397,7 +4398,7 @@ describe("executeDispatchTool", () => {
     });
 
     expect(requests.map((request) => request.pathname)).toEqual([
-      "/api/v1/issues",
+      "/api/v2/issues",
       "/api/v2/agents/states",
     ]);
     expect([...(requests[0]?.searchParams ?? [])]).toEqual([
@@ -4408,7 +4409,7 @@ describe("executeDispatchTool", () => {
       ["priority", "0"],
       ["priority", "1"],
       ["priority", "none"],
-      ["updated_since", "2026-09-01T00:00:00Z"],
+      ["updated_from", "2026-09-01T00:00:00Z"],
       ["route_status", "no_holder"],
       ["limit", "50"],
       ["offset", "0"],
@@ -4450,7 +4451,7 @@ describe("executeDispatchTool", () => {
   test("dispatch_issues quotes a label that holds a separator of the row or a line break", async () => {
     const fetchImpl = async (_url: RequestInfo | URL): Promise<Response> =>
       response({
-        issues: [
+        items: [
           {
             key: "ACME-2",
             title: "Second",
@@ -4498,7 +4499,7 @@ describe("executeDispatchTool", () => {
     ) => {
       const fetchImpl = async (_url: RequestInfo | URL): Promise<Response> =>
         response({
-          issues: issues.map((issue) => ({
+          items: issues.map((issue) => ({
             ...issue,
             status: "todo",
             priority: null,
@@ -4579,7 +4580,7 @@ describe("executeDispatchTool", () => {
         );
       }
       return response({
-        issues: [
+        items: [
           {
             key: "ACME-1",
             title: "Stalled",
@@ -4710,7 +4711,7 @@ describe("executeDispatchTool", () => {
         fetchImpl: (async (url: RequestInfo | URL): Promise<Response> => {
           const target = new URL(String(url));
           if (target.pathname !== "/api/v2/agents/states") {
-            return response({ issues: rows, total: rows.length, limit: rows.length, offset: 0 });
+            return response({ items: rows, total: rows.length, limit: rows.length, offset: 0 });
           }
           const ids = target.searchParams.getAll("id");
           asked.push(ids);
@@ -4795,7 +4796,7 @@ describe("executeDispatchTool", () => {
     });
     const fetchImpl = async (_url: RequestInfo | URL): Promise<Response> =>
       response({
-        issues: [row("ACME-1", "refilling"), row("ACME-2", "unreachable"), row("ACME-3", null)],
+        items: [row("ACME-1", "refilling"), row("ACME-2", "unreachable"), row("ACME-3", null)],
         total: 3,
         limit: 50,
         offset: 0,
@@ -5045,7 +5046,7 @@ describe("executeDispatchTool", () => {
             route: null,
           });
         }
-        if (pathname === "/api/v1/issues/DSP-7/coverage") {
+        if (pathname === "/api/v2/issues/DSP-7/coverage") {
           if (coverage === null) {
             return response({ error: "no such route", code: "NOT_FOUND" }, 404);
           }
@@ -5262,46 +5263,6 @@ describe("executeDispatchTool", () => {
     );
   });
 
-  test("dispatch_issues refuses Dispatch's unpaged array and names the change it lacks", async () => {
-    const requests: URL[] = [];
-    const issues = Array.from({ length: 5 }, (_, index) => ({
-      key: `ACME-${index}`,
-      title: `Issue ${index}`,
-      status: "todo",
-      priority: null,
-      rank: "a",
-      labels: [],
-      parent: null,
-      assignee: null,
-      updated_at: "2026-09-13T00:00:00Z",
-      last_seq: 1,
-      open_asks: 0,
-    }));
-    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
-      requests.push(new URL(String(url)));
-      return response(issues);
-    };
-
-    await expect(
-      executeDispatchTool({
-        tool: "dispatch_issues",
-        args: { project: "ACME", limit: 2 },
-        cwd: "/workspace",
-        host: "omp",
-        config,
-        env: {},
-        exec: repoExec("owner/repo"),
-        fetchImpl: fetchImpl as typeof fetch,
-      })
-    ).rejects.toThrow("sjawhar/legion#1612");
-    expect(requests).toHaveLength(1);
-    expect(Object.fromEntries(requests[0]?.searchParams ?? [])).toEqual({
-      project: "ACME",
-      limit: "2",
-      offset: "0",
-    });
-  });
-
   test("dispatch_issues returns the last 50 after offset 250 and renders the total", async () => {
     const issues = Array.from({ length: 300 }, (_, index) => ({
       key: `ACME-${index}`,
@@ -5323,7 +5284,7 @@ describe("executeDispatchTool", () => {
       const limit = Number(query.get("limit"));
       const offset = Number(query.get("offset"));
       return response({
-        issues: issues.slice(offset, offset + limit),
+        items: issues.slice(offset, offset + limit),
         total: issues.length,
         limit,
         offset,
@@ -5366,7 +5327,7 @@ describe("executeDispatchTool", () => {
     ]);
   });
 
-  test("dispatch_issues --all asks Dispatch for the unpaged listing and renders every row", async () => {
+  test("dispatch_issues --all reads every page of the listing and renders every row", async () => {
     const issues = Array.from({ length: 251 }, (_, index) => ({
       key: `ACME-${index}`,
       title: `Issue ${index}`,
@@ -5382,14 +5343,15 @@ describe("executeDispatchTool", () => {
     }));
     const served: Array<{ limit: string | null; offset: string | null; status: string | null }> =
       [];
-    const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
-      const query = new URL(String(url)).searchParams;
+    const fetchImpl = async (input: RequestInfo | URL): Promise<Response> => {
+      const url = new URL(String(input));
+      const query = url.searchParams;
       served.push({
         limit: query.get("limit"),
         offset: query.get("offset"),
         status: query.get("status"),
       });
-      return response(issues);
+      return response(pageAt(issues, url));
     };
 
     const result = await executeDispatchTool({
@@ -5403,7 +5365,10 @@ describe("executeDispatchTool", () => {
       fetchImpl: fetchImpl as typeof fetch,
     });
 
-    expect(served).toEqual([{ limit: null, offset: null, status: "needs_review" }]);
+    expect(served).toEqual([
+      { limit: "200", offset: "0", status: "needs_review" },
+      { limit: "200", offset: "199", status: "needs_review" },
+    ]);
     expect(result.details["issues"]).toHaveLength(251);
     expect(result.details).toMatchObject({ total: 251, offset: 0 });
     expect(result.text).toContain("251 issues in ACME");
@@ -5436,7 +5401,7 @@ describe("executeDispatchTool", () => {
 
   test("dispatch_issues names an empty page past the listing's end", async () => {
     const fetchImpl = async (_url: RequestInfo | URL): Promise<Response> =>
-      response({ issues: [], total: 1, limit: 50, offset: 1 });
+      response({ items: [], total: 1, limit: 50, offset: 1 });
 
     const result = await executeDispatchTool({
       tool: "dispatch_issues",
@@ -5470,7 +5435,7 @@ describe("executeDispatchTool", () => {
     });
     const fetchImpl = async (_url: RequestInfo | URL): Promise<Response> =>
       response({
-        issues: [row("ACME-1", "The root", null), row("ACME-2", "Its child", "ACME-1")],
+        items: [row("ACME-1", "The root", null), row("ACME-2", "Its child", "ACME-1")],
         total: 2,
         limit: 50,
         offset: 0,
@@ -5500,7 +5465,7 @@ describe("executeDispatchTool", () => {
         return agentStates({ session_id: "s1", title: "x · child of ACME-9" });
       }
       return response({
-        issues: [
+        items: [
           {
             key: "ACME-1",
             title: "The root",
@@ -5550,7 +5515,7 @@ describe("executeDispatchTool", () => {
     const fetchImpl = async (url: RequestInfo | URL): Promise<Response> => {
       if (new URL(String(url)).pathname === "/api/v2/agents/states") return agentStates();
       return response({
-        issues: [
+        items: [
           {
             key: "ACME-1",
             title: "The root",
@@ -14067,7 +14032,7 @@ describe("executeDispatchTool", () => {
       if (target.pathname === "/api/v2/issues/DSP-42/reference-summary") {
         return response(EMPTY_SUMMARY);
       }
-      if (target.pathname === "/api/v1/issues/DSP-42/coverage") {
+      if (target.pathname === "/api/v2/issues/DSP-42/coverage") {
         return response({
           issue: "DSP-42",
           spec_artifact_id: "artifact-42",
@@ -21869,7 +21834,7 @@ describe("executeDispatchTool", () => {
           start_hold_reason: "design_gate",
         });
       }
-      if (target.pathname === "/api/v1/issues/DSP-42/coverage") {
+      if (target.pathname === "/api/v2/issues/DSP-42/coverage") {
         return response({
           issue: "DSP-42",
           spec_artifact_id: "artifact-1",
@@ -22238,7 +22203,7 @@ describe("executeDispatchTool", () => {
             )
           );
         }
-        if (target.pathname === "/api/v1/issues/DSP-42/coverage") {
+        if (target.pathname === "/api/v2/issues/DSP-42/coverage") {
           return response({
             issue: "DSP-42",
             spec_artifact_id: "artifact-spec",

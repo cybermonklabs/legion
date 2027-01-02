@@ -10,13 +10,15 @@ import { readStandinBody } from "@legion/test-fixtures/standin-body";
 import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { settled } from "@legion/test-fixtures/wait";
 import { dispatchEntry } from "../../test/dispatch-entry";
+import { pageOf } from "../../test/page-answer";
 import { routeAnswer } from "../../test/route-answers";
 import { AT, UUID } from "./dispatch-command-surface-responses";
 
 const bun = hostTool("bun") ?? "bun";
 const ENTRY = dispatchEntry();
-const ROUTE = "/api/v1/delivery-rank";
-const LIST = "/api/v2/projects/CORE/issues";
+const ROUTE = "/api/v2/delivery-rank";
+const LIST = "/api/v2/issues";
+const PROJECTS = "/api/v2/projects";
 const SESSION = "next-issue-session";
 const TOKEN = fixtureSecret("dsp");
 const makeDirectory = temporaryDirectories("dispatch-next-issue");
@@ -35,6 +37,7 @@ let server: Bun.Server<undefined>;
 let requests: RecordedRequest[];
 let issues: ListedIssue[];
 let asks: OpenAsk[];
+let projects: { key: string }[];
 let failures: Map<string, { status: number; body: unknown }>;
 let answer: unknown;
 let status: number;
@@ -67,7 +70,7 @@ function openAsk(key: string): OpenAsk {
 }
 
 function ranked(keys: string[]): unknown {
-  return routeAnswer("POST /api/v1/delivery-rank", {
+  return routeAnswer("POST /api/v2/delivery-rank", {
     order: keys.map((issue) => ({
       issue,
       inherits: false,
@@ -86,6 +89,7 @@ beforeEach(() => {
   requests = [];
   issues = [listed("CORE-1")];
   asks = [];
+  projects = [{ key: "CORE" }];
   failures = new Map();
   answer = ranked(["CORE-1"]);
   status = 200;
@@ -108,12 +112,12 @@ beforeEach(() => {
       const failure = failures.get(target.pathname);
       if (failure !== undefined) return Response.json(failure.body, { status: failure.status });
       if (request.method === "GET" && target.pathname === LIST) {
-        const offset = Number(target.searchParams.get("offset"));
-        const limit = Number(target.searchParams.get("limit"));
-        const items = issues.slice(offset, offset + limit);
-        const page = { items, total: issues.length, limit, offset };
+        const page = pageOf(issues, target);
         afterListPage?.();
         return Response.json(page);
+      }
+      if (request.method === "GET" && target.pathname === PROJECTS) {
+        return Response.json(pageOf(projects, target));
       }
       if (request.method === "GET" && target.pathname === "/api/v1/asks/open") {
         return Response.json(routeAnswer("GET /api/v1/asks/open", { asks, count: asks.length }));
@@ -211,7 +215,7 @@ describe("dispatch next-issue through the real CLI", () => {
         .filter((request) => request.method === "GET")
         .map(({ path, query }) => ({ path, query }))
     ).toEqual([
-      { path: LIST, query: { status: "todo", limit: "200", offset: "0" } },
+      { path: LIST, query: { project: "CORE", status: "todo", limit: "200", offset: "0" } },
       { path: "/api/v1/asks/open", query: { project: "CORE" } },
     ]);
   });
@@ -256,8 +260,20 @@ describe("dispatch next-issue through the real CLI", () => {
     const result = await run(["--project", "CORE"]);
     expect(result.code).toBe(0);
     expect(result.stdout).toContain("No todo issue in CORE");
-    expect(requests.map((request) => request.path)).toEqual([LIST, "/api/v1/asks/open"]);
+    expect(requests.map((request) => request.path)).toEqual([LIST, PROJECTS, "/api/v1/asks/open"]);
   });
+
+  test.each([false, true])(
+    "a project that the caller does not see is refused, json=%j",
+    async (json) => {
+      issues = [];
+      projects = [{ key: "OPS" }];
+      const result = await run(["--project", "CORE", ...(json ? ["--json"] : [])]);
+      expect(result.code).toBe(1);
+      expect(result.stdout).toBe("PROJECT_NOT_FOUND: project not found\n");
+      expect(requests.map((request) => request.path)).toEqual([LIST, PROJECTS]);
+    }
+  );
 
   test("more than 2000 candidates reach the server in one request and preserve its refusal", async () => {
     issues = Array.from({ length: 2001 }, (_, index) => listed(`CORE-${index + 1}`));

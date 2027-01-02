@@ -114,16 +114,20 @@ function answerFor(
     }
     case "POST /api/v2/issues":
       return response({ ...issueBody("DSP-216"), created: true }, 201);
-    case "GET /api/v1/issues":
-      return query.has("limit")
-        ? response({ issues: [issueBody()], total: 1, limit: 250, offset: 250 })
-        : response([{ ...issueBody(`${query.get("project") ?? "DSP"}-1`), open_asks: 0 }]);
-    case "GET /api/v2/projects/CORE/issues":
-      return response({
-        items: [{ key: "CORE-1", eligible: true, blocked_by: [], open_asks: 0 }],
-        total: 1,
-      });
-    case "POST /api/v1/delivery-rank":
+    case "GET /api/v2/issues":
+      if (query.get("status") === "todo") {
+        return response({
+          items: [{ key: "CORE-1", eligible: true, blocked_by: [], open_asks: 0 }],
+          total: 1,
+        });
+      }
+      return query.get("offset") === "250"
+        ? response({ items: [issueBody()], total: 1, limit: 250, offset: 250 })
+        : response({
+            items: [{ ...issueBody(`${query.get("project") ?? "DSP"}-1`), open_asks: 0 }],
+            total: 1,
+          });
+    case "POST /api/v2/delivery-rank":
       return response({
         order: [
           {
