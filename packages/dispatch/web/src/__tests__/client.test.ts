@@ -2768,6 +2768,9 @@ test("API client reaches every remaining documented endpoint", async () => {
     if (request.path.startsWith("/api/v2/artifacts/artifact-1?")) {
       return Response.json({ selected_version: { number: 3 } });
     }
+    if (request.path.startsWith("/api/v2/agents?")) {
+      return Response.json({ items: [], limit: 200, offset: 0, total: 0 });
+    }
     return Response.json({});
   });
   const api = createApiClient(stub.fetch);
@@ -2882,7 +2885,7 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["POST", "/api/v2/agents/planner-session/comments"],
     ["GET", "/api/v2/agents/planner-session/comments"],
     ["GET", "/api/v1/issues/CORE-1/artifacts"],
-    ["GET", "/api/v1/agents"],
+    ["GET", "/api/v2/agents?limit=200&offset=0&sort=session_id"],
     ["GET", "/api/v2/agents/states?id=planner-session&id=reviewer-session&role=implementer"],
     ["GET", "/api/v2/agents/pods?id=planner-session&id=reviewer-session"],
     ["GET", "/api/v2/known-sessions?id=planner-session&id=reviewer-session"],
@@ -2990,7 +2993,9 @@ test("listAgentStates against a Dispatch with no states route answers the same r
         { status: 404 }
       );
     }
-    if (path === "/api/v1/agents") return Response.json(listed);
+    if (path.startsWith("/api/v2/agents?")) {
+      return Response.json({ items: listed, limit: 200, offset: 0, total: listed.length });
+    }
     return Response.json({ code: "UNEXPECTED", error: path }, { status: 500 });
   });
   const api = createApiClient(stub.fetch, undefined, async () => {});
@@ -3029,7 +3034,7 @@ test("listAgentStates against a Dispatch with no states route answers the same r
     states,
     states,
     states,
-    "/api/v1/agents",
+    "/api/v2/agents?limit=200&offset=0&sort=session_id",
   ]);
 
   expect(await api.listAgentStates(["other-session"], [])).toEqual([
@@ -3045,7 +3050,9 @@ test("listAgentStates against a Dispatch with no states route answers the same r
       title: "Other",
     },
   ]);
-  expect(stub.requests.slice(5).map(({ path }) => path)).toEqual(["/api/v1/agents"]);
+  expect(stub.requests.slice(5).map(({ path }) => path)).toEqual([
+    "/api/v2/agents?limit=200&offset=0&sort=session_id",
+  ]);
 });
 
 test("the read of several records against a Dispatch with no such route reads each record at its own route, and asks it no more", async () => {

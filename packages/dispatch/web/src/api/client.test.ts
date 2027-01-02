@@ -710,3 +710,45 @@ test("the read of an agent's stored posts tells the page Dispatch's time by its 
   expect(read - served).toBeGreaterThanOrEqual(0);
   expect(read - served).toBeLessThan(1_000);
 });
+
+test("the list of agents is read to the last page by session, and given with the newest heartbeat first", async () => {
+  const agents = Array.from({ length: 201 }, (_, index) => ({
+    last_seen: index === 7 ? 900 : Math.min(index, 150),
+    session_id: `s-${String(index).padStart(3, "0")}`,
+  }));
+  const page = (offset: number) => () =>
+    Response.json({ items: agents.slice(offset, offset + 200), limit: 200, offset, total: 201 });
+  const { fetch, requests } = scriptedFetch([page(0), page(199)]);
+
+  const listed = (await createApiClient(fetch).listAgents()).map(({ session_id }) => session_id);
+
+  expect(listed).toHaveLength(201);
+  expect(listed.slice(0, 3)).toEqual(["s-007", "s-150", "s-151"]);
+  expect(listed.slice(-2)).toEqual(["s-001", "s-000"]);
+  expect(requests.map(({ path }) => path)).toEqual([
+    "/api/v2/agents?limit=200&offset=0&sort=session_id",
+    "/api/v2/agents?limit=200&offset=199&sort=session_id",
+  ]);
+});
+
+test("the list of agents follows the address of the next page as it stands, where the answer names one", async () => {
+  const agents = Array.from({ length: 201 }, (_, index) => ({
+    last_seen: index,
+    session_id: `s-${String(index).padStart(3, "0")}`,
+  }));
+  const next = "/api/v2/agents?limit=200&page_token=c2Vzc2lvbg%3D%3D&sort=session_id";
+  const { fetch, requests } = scriptedFetch([
+    () => Response.json({ items: agents.slice(0, 200), limit: 200, next, offset: 0, total: 200 }),
+    () =>
+      Response.json({ items: agents.slice(200), limit: 200, next: null, offset: 0, total: 201 }),
+  ]);
+
+  const listed = (await createApiClient(fetch).listAgents()).map(({ session_id }) => session_id);
+
+  expect(listed).toHaveLength(201);
+  expect(listed.slice(0, 2)).toEqual(["s-200", "s-199"]);
+  expect(requests.map(({ path }) => path)).toEqual([
+    "/api/v2/agents?limit=200&offset=0&sort=session_id",
+    next,
+  ]);
+});

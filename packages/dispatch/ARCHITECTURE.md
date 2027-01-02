@@ -101,6 +101,7 @@ Each concern goes through one module (paths under `web/src/`):
 - Whole lists: `everyRow` in `@legion/contracts/whole-list` reads a list that `/api/v2` serves only in pages, such as the machine logins and the sign-ins, to its end, because rows past the first page would otherwise never be shown.
   Each page begins with the last row of the page before it, and a reading counts only if those two rows are the same, the total never changed and no row came twice; after three readings that do not count, the list fails to load rather than show too few rows.
   That check is no full guarantee: when a row joins among the rows already read as another of them leaves, the reading misses the first and still holds the second, until the next read.
+  The list of agents also follows `next`, the address of the next page, where the first page names one, until a page names none; a row that joins or leaves moves no other row there, so the total and the overlap are not compared, and a page that names a next one but brings no new row is an error.
   The followers of an issue or of a document are read in `session_id` order and then sorted newest heartbeat first, because in the server's default order each heartbeat moves a session, so a reading of several pages would seldom count.
 
 - Content writes: the store in `features/writes/`, which retries a write under one key and keeps it across a reload, so no write is lost or made twice.

@@ -113,7 +113,7 @@ async function expectPlannerFacts(page: Page): Promise<void> {
 
 const STATES_READ = `/api/v2/agents/states?id=${planner.session_id}&id=${watcher.session_id}`;
 
-async function agentsAnswer(path = "/api/v1/agents"): Promise<{
+async function agentsAnswer(path = "/api/v2/agents"): Promise<{
   code: unknown;
   retryAfter: string | null;
   status: number;
