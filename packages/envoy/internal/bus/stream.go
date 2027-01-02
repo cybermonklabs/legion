@@ -1122,6 +1122,15 @@ const streamGenerationKey = "dispatch.stream-generation"
 
 const streamMaxConsumers = 24000
 
+// StreamMaxConsumers is the consumer cap this package configures on the stream, the sizing basis
+// of every consumer on it: each session's, and each open check wait's. #2852 sized it at twice the
+// sessions' population, an assumption no code enforces, so sessions are taken to hold up to half.
+// The listener's check wait limits keep the waits of at most six listener processes on one hub to
+// an eighth of it, 3,000, a quarter of the sessions' room to grow: 500 per listener, 125 of them
+// per caller. A stream made with a larger cap keeps it (ownedStream), and other readers hold
+// consumers too, such as the ClickHouse durable and the catch-up search reader.
+const StreamMaxConsumers = streamMaxConsumers
+
 const streamMaxConsumersFloor = "v2.12.5"
 
 const (

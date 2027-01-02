@@ -1477,8 +1477,7 @@ export class AgentStreamPublisher {
     }
   }
 
-  setSubagents(subject: string, subagents: readonly AgentStreamSubagent[], kept = false): void {
-    this.noteSubagents(subagents);
+  subagentsEnded(subject: string, subagents: readonly AgentStreamSubagent[]): void {
     this.workEnded(
       subject,
       subagents.flatMap(({ endedAt, id, state }) => {
@@ -1488,6 +1487,11 @@ export class AgentStreamPublisher {
           : [{ at: endedAt, endedAt, id, status }];
       })
     );
+  }
+
+  setSubagents(subject: string, subagents: readonly AgentStreamSubagent[], kept = false): void {
+    this.noteSubagents(subagents);
+    this.subagentsEnded(subject, subagents);
     const listed = keptSubagents(subagents).map(workSubagent);
     const omitted = subagents.length - listed.length;
     const json = JSON.stringify([listed, omitted]);
@@ -1690,6 +1694,22 @@ export class AgentStreamPublisher {
         status === "in_progress" || !(restore || waited.has(id))
           ? []
           : [{ at, endedAt, id, startedAt, status }]
+      )
+    );
+  }
+
+  endWork(subject: string): void {
+    const at = this.#deps.now();
+    this.workEnded(
+      subject,
+      [...this.#waiting.values()].flatMap(({ work }) =>
+        waitedWork(this.#work, work).map((id) => ({
+          at,
+          endedAt: at,
+          id,
+          inferred: true as const,
+          status: "incomplete" as const,
+        }))
       )
     );
   }

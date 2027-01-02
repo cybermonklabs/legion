@@ -232,7 +232,7 @@ func TestAStoppedScanGivesBackTheWakeOfABatchThatReadPastAHeldOwner(t *testing.T
 	publisher := &replacedConnection{sending: make(chan struct{}, 1), replaced: make(chan struct{})}
 	replace := sync.OnceFunc(func() { close(publisher.replaced) })
 	defer replace()
-	tracer := &statementTracer{}
+	tracer := &storetest.StatementArgsRecorder{}
 	outbox := holding(t, Deps{Store: tracedStore(t, messageToSend(t), tracer), Publisher: publisher})
 	ctx := poolguard.WithTransactionTracking(testwait.Context(t))
 	ended := make(chan scanEnd, 1)
@@ -241,7 +241,7 @@ func TestAStoppedScanGivesBackTheWakeOfABatchThatReadPastAHeldOwner(t *testing.T
 
 	outbox.wake <- struct{}{}
 	testwait.Until(t, "the second batch to read beside the first", func() (int, bool) {
-		reads := len(tracer.matching(readBatchSQL))
+		reads := len(tracer.Matching(readBatchSQL))
 		return reads, reads == 2
 	})
 	replace()
