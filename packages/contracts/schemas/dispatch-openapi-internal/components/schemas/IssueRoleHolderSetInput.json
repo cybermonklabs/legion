@@ -15,8 +15,8 @@
         "$ref": "#/components/schemas/IssueRoleHolderSetEntry"
       },
       "type": [
-        "null",
-        "array"
+        "array",
+        "null"
       ]
     }
   },

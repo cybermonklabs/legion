@@ -32,6 +32,7 @@ var Take = routing.Declare(Operations, routing.Operation[TakeInput, TakeAnswer]{
 		Kind:            routing.KindSingleton,
 		Key:             "{task}",
 		NoRequestKey:    true,
+		SharedKeysOf:    "POST /api/v2/issues/{key}/tasks/{task}/take",
 		NoCommand:       "program-only:task-workflow",
 		Refusals: []apicode.Refusal{
 			{Condition: apicode.IssueMissing, Code: apicode.IssueNotFound},
