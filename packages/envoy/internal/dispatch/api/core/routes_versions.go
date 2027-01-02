@@ -79,6 +79,7 @@ type RouteRow struct {
 	NoRequestKey           bool
 	SessionOwnsKey         bool
 	RequiresRequestKey     bool
+	SharedKeysOf           string
 	NoWriteRecipients      bool
 	KeptAnswer             routing.KeptAnswer
 	NoSession              bool

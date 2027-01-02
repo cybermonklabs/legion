@@ -2168,7 +2168,13 @@ test("API client sends inline artifacts as JSON", async () => {
 });
 
 test("API client reads the text routes under Dispatch-Asks and no other route", async () => {
-  const stub = stubFetch(() => Response.json({ markdown: "", token: "t", version: 1 }));
+  const text = { markdown: "", token: "t", version: 1 };
+  const stub = stubFetch(({ path }) => {
+    const slug = new URLSearchParams(path.split("?")[1]).get("slug");
+    return Response.json(
+      slug === null ? text : { items: [{ id: `id-of-${slug}`, kind: "doc", slug }] }
+    );
+  });
   const api = createApiClient(stub.fetch);
 
   await api.getArtifactText("artifact-1");
@@ -2180,16 +2186,151 @@ test("API client reads the text routes under Dispatch-Asks and no other route", 
     "Dispatch-Web-Capabilities",
     "document-delete,send-at-commit,unsubscribe-request",
   ];
-  const readsAsks: [string, string][] = [
-    ["Dispatch-Asks", "1"],
-    ["Dispatch-Trees", "1"],
-    capabilities,
-  ];
+  const readsNoAsks: [string, string][] = [["Dispatch-Trees", "1"], capabilities];
+  const readsAsks: [string, string][] = [["Dispatch-Asks", "1"], ...readsNoAsks];
   expect(stub.requests.map(({ init, path }) => [path, headersBesideThePages(init)])).toEqual([
     ["/api/v1/artifacts/artifact-1/text", readsAsks],
-    ["/api/v1/issues/CORE-1/artifacts/spec/text", readsAsks],
-    ["/api/v1/projects/CORE/artifacts/guide-md/text", readsAsks],
-    ["/api/v2/artifacts/artifact-1", [["Dispatch-Trees", "1"], capabilities]],
+    ["/api/v2/issues/CORE-1/artifacts?include_deleted=true&slug=spec", readsNoAsks],
+    ["/api/v2/artifacts/id-of-spec?include=text", readsAsks],
+    ["/api/v2/projects/CORE/artifacts?issue=none&include_deleted=true&slug=guide-md", readsNoAsks],
+    ["/api/v2/artifacts/id-of-guide-md?include=text", readsAsks],
+    ["/api/v2/artifacts/artifact-1", readsNoAsks],
+  ]);
+});
+
+const namedRow = (slug: string, name: string, more: object = {}) => ({
+  delete_count: 2,
+  id: `id-of-${slug}`,
+  kind: "doc",
+  markdown: `# ${slug}`,
+  name,
+  slug,
+  token: `sha256:${slug}`,
+  unsettled: false,
+  version: 3,
+  ...more,
+});
+
+function answerNamed(rows: readonly ReturnType<typeof namedRow>[]) {
+  return stubFetch(({ path }) => {
+    const { pathname } = new URL(path, "http://dispatch.test");
+    return Response.json(
+      pathname.startsWith("/api/v2/artifacts/")
+        ? rows.find(({ id }) => pathname.endsWith(`/${id}`))
+        : { items: rows, limit: 50, offset: 0, total: rows.length }
+    );
+  });
+}
+
+test("a document named by its owner is the one at that slug, or else the only one of that file name", async () => {
+  const rows = [namedRow("old-notes", "notes-md"), namedRow("notes-md", "renamed.md")];
+  const api = createApiClient(answerNamed(rows).fetch);
+
+  expect(await api.ownerArtifactText({ issue: "CORE-1" }, "notes-md")).toMatchObject({
+    delete_count: 2,
+    markdown: "# notes-md",
+    token: "sha256:notes-md",
+    version: 3,
+  });
+
+  rows.pop();
+  expect(await api.ownerArtifactText({ issue: "CORE-1" }, "notes-md")).toMatchObject({
+    token: "sha256:old-notes",
+  });
+});
+
+test("a named document's text is read past another one the name can mean that is outside the schema", async () => {
+  const block = { id: "intro", references: { asks: 0, comments: 0 }, token: "sha256:intro" };
+  const named = namedRow("notes-md", "renamed.md", { blocks: [block] });
+  const rows = [namedRow("old-notes", "notes-md"), named];
+  const stub = stubFetch(({ path }) => {
+    if (path.startsWith(`/api/v2/artifacts/${named.id}?`)) return Response.json(named);
+    return path.includes("include=")
+      ? Response.json({ code: "DOC_SCHEMA", error: "outside the Proof schema" }, { status: 409 })
+      : Response.json({ items: rows, limit: 50, offset: 0, total: rows.length });
+  });
+  const api = createApiClient(stub.fetch);
+
+  const text = { markdown: "# notes-md", token: "sha256:notes-md" };
+  expect(await api.ownerArtifactText({ issue: "CORE-1" }, "notes-md")).toMatchObject(text);
+  expect(await api.getIssueArtifactTextWithBlocks("CORE-1", "notes-md")).toMatchObject({
+    ...text,
+    blocks: [block],
+  });
+});
+
+test("a picture at the slug has no text: it is refused as no document, and nothing more is read", async () => {
+  const stub = answerNamed([namedRow("shot-png", "shot.png", { kind: "image" })]);
+
+  await expect(
+    createApiClient(stub.fetch).ownerArtifactText({ issue: "CORE-1" }, "shot-png")
+  ).rejects.toMatchObject({ code: "NOT_DOCUMENT", status: 400 });
+  expect(stub.requests).toHaveLength(1);
+});
+
+test.each([
+  [
+    "no document",
+    [],
+    {
+      code: "ARTIFACT_NOT_FOUND",
+      message: "No document notes.md on CORE-1.",
+      status: 404,
+    },
+  ],
+  [
+    "two documents of one file name",
+    [namedRow("notes-md", "notes.md"), namedRow("notes-md-2", "notes.md")],
+    {
+      code: "ARTIFACT_REFERENCE_AMBIGUOUS",
+      message:
+        '"notes.md" names 2 documents on CORE-1; use a slug: notes-md (notes.md), notes-md-2 (notes.md)',
+      status: 400,
+    },
+  ],
+  [
+    "a deleted document",
+    [namedRow("notes.md", "Notes", { deleted_at: "2026-12-01T00:00:00Z", markdown: undefined })],
+    {
+      code: "ARTIFACT_DELETED",
+      message: "Notes was deleted.",
+      status: 410,
+    },
+  ],
+])("a name that gives %s is refused, and nothing more is read", async (_given, rows, refusal) => {
+  const stub = answerNamed(rows);
+  const api = createApiClient(stub.fetch);
+
+  await expect(api.ownerArtifactText({ issue: "CORE-1" }, "notes.md")).rejects.toMatchObject(
+    refusal
+  );
+  await expect(api.getIssueArtifact("CORE-1", "notes.md")).rejects.toMatchObject(refusal);
+  expect(stub.requests).toHaveLength(2);
+});
+
+test("a project's document is the row at its name among the documents that no issue holds", async () => {
+  const stub = stubFetch(({ path }) =>
+    Response.json({
+      items: path.includes("slug=design-notes") ? [namedRow("design-notes", "Design notes")] : [],
+      limit: 50,
+      offset: 0,
+      total: 1,
+    })
+  );
+  const api = createApiClient(stub.fetch);
+
+  expect(await api.getProjectArtifact("CORE", "design-notes")).toMatchObject({
+    name: "Design notes",
+    slug: "design-notes",
+  });
+  await expect(api.getProjectArtifact("CORE", "plan")).rejects.toMatchObject({
+    code: "ARTIFACT_NOT_FOUND",
+    message: "No document plan on CORE.",
+    status: 404,
+  });
+  expect(stub.requests.map(({ path }) => path)).toEqual([
+    "/api/v2/projects/CORE/artifacts?issue=none&include_deleted=true&slug=design-notes",
+    "/api/v2/projects/CORE/artifacts?issue=none&include_deleted=true&slug=plan",
   ]);
 });
 
@@ -2317,7 +2458,6 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
     { content: "# Design notes\n", name: "Design notes" },
     keyed("upload-1")
   );
-  await api.getProjectArtifact("CORE", "design-notes");
   await api.getProjectDocumentSummary("CORE", "design notes.md");
   await api.getIssueSummary("CORE-1");
   await api.listArtifactAsks("artifact-1", "open");
@@ -2332,7 +2472,6 @@ test("API client reaches project artifact and owner-scoped document endpoints", 
     ["GET", "/api/v2/projects/CORE/artifacts?issue=none&limit=200&offset=200"],
     ["GET", "/api/v2/projects/CORE/artifacts?issue=none&include_deleted=true&limit=200&offset=0"],
     ["POST", "/api/v1/projects/CORE/artifacts"],
-    ["GET", "/api/v1/projects/CORE/artifacts/design-notes"],
     ["GET", "/api/v1/projects/CORE/artifacts/design%20notes.md/summary"],
     ["GET", "/api/v1/issues/CORE-1/summary"],
     ["GET", "/api/v1/artifacts/artifact-1/asks?state=open"],
@@ -2784,14 +2923,15 @@ test("API client reaches every remaining documented endpoint", async () => {
   await api.listIssueAsks("CORE-1");
   await api.listIssueAskThreads("CORE-1");
   await api.getAsk("ask-1");
-  await api.listMyAnswersV2({ limit: 50, offset: 100 });
-  await api.listMyAnswersV2({ label: ["Frontend", "ops"], limit: 50, offset: 0 });
-  await api.listMyThreadsV2({
-    before: "2026-10-12T00:00:00Z,comment-9",
-    kind: ["reply", "agent"],
-    label: ["Frontend"],
-    limit: 200,
-    state: "dismissed",
+  await api.listMyAnswers({ limit: 50, offset: 100 });
+  await api.listMyAnswers({
+    project: ["CORE", "OPS"],
+    root: "CORE-1",
+    through_token: "reviewer",
+    since: "2026-01-01T00:00:00Z",
+    until: "2026-02-01T00:00:00Z",
+    limit: 10,
+    offset: 20,
   });
   await api.listMyReplies({ limit: 50 });
   await api.listMyReplies({ issue: "CORE-1", limit: 200 });
@@ -2864,11 +3004,10 @@ test("API client reaches every remaining documented endpoint", async () => {
     ["GET", "/api/v1/issues/CORE-1/asks?state=all"],
     ["GET", "/api/v1/issues/CORE-1/asks?state=all&thread=1"],
     ["GET", "/api/v1/asks/ask-1"],
-    ["GET", "/api/v2/me/answers?limit=50&offset=100"],
-    ["GET", "/api/v2/me/answers?label=Frontend&label=ops&limit=50&offset=0"],
+    ["GET", "/api/v1/me/answers?limit=50&offset=100"],
     [
       "GET",
-      "/api/v2/me/threads?before=2026-10-12T00%3A00%3A00Z%2Ccomment-9&kind=reply&kind=agent&label=Frontend&limit=200&state=dismissed",
+      "/api/v1/me/answers?project=CORE&project=OPS&root=CORE-1&through_token=reviewer&since=2026-01-01T00%3A00%3A00Z&until=2026-02-01T00%3A00%3A00Z&limit=10&offset=20",
     ],
     ["GET", "/api/v1/me/replies?limit=50"],
     ["GET", "/api/v1/me/replies?issue=CORE-1&limit=200"],

@@ -72,7 +72,6 @@ func startGenerationGitHub(t *testing.T) (url string, proofs *atomic.Int64) {
 }
 
 func TestDeploysByGeneration(t *testing.T) {
-	bun, cli := e2eDispatchCLI(t)
 	database := storetest.Open(t)
 	_, natsURL := testnats.Start(t)
 	_, pemText := githubtest.Key(t)
@@ -89,6 +88,7 @@ func TestDeploysByGeneration(t *testing.T) {
 		}
 	})
 
+	bun, cli := e2eDispatchCLI(t)
 	current := func(t *testing.T) listedDeploy {
 		t.Helper()
 		home := t.TempDir()

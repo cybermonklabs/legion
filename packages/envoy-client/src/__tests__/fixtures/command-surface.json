@@ -23,8 +23,8 @@
       },
       "requests": [
         {
-          "method": "POST",
-          "path": "/api/v1/comments/01234567-0000-4000-8000-000000000001/accept",
+          "method": "PUT",
+          "path": "/api/v2/comments/01234567-0000-4000-8000-000000000001/state",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -41,7 +41,8 @@
                 "machine": "test-machine",
                 "session_title": "Record the command surface"
               }
-            }
+            },
+            "state": "accepted"
           }
         }
       ],
@@ -552,7 +553,6 @@
                 "session_title": "Record the command surface"
               }
             },
-            "authored_question": "Release 4.2 is due Friday. The migration still needs review. When should it ship?",
             "comparison": "<id>",
             "options": [
               {
@@ -587,7 +587,6 @@
                 "session_title": "Record the command surface"
               }
             },
-            "authored_question": "Release 4.2 is due Friday. The migration still needs review. When should it ship?",
             "comparison": "<id>",
             "options": [
               {
@@ -879,6 +878,62 @@
       ]
     },
     {
+      "tool": "dispatch_check_in",
+      "call": "valid",
+      "args": {
+        "issue": "DSP-1"
+      },
+      "requests": [
+        {
+          "method": "GET",
+          "path": "/api/v2/issues/DSP-1/check-in/report-form",
+          "headers": {
+            "Accept": "application/json",
+            "Authorization": "Bearer secret",
+            "User-Agent": "dispatch-client/0.1.0"
+          },
+          "body": null
+        }
+      ],
+      "outcome": "result",
+      "text": [
+        "Check-in due for DSP-1 in the thread dispatch://DSP-1/comment/01234567-0000-4000-8000-000000000002. alice reads it on a phone. alice knows the goal and this thread, and has not seen your notes, your agents or your task names.",
+        "1. Fill in the form below after each colon. Then run: dispatch check-in --issue DSP-1 --form-file $TMPDIR/dispatch-check-in-XXXXXX/DSP-1.txt",
+        "2. Start the overall line with an answer to each question below that alice asked and nobody answered, one sentence each.",
+        "3. Overall: does the work meet the deadline? Say on time, late or stuck, by how much, and the main reason.",
+        "4. Finished: each thing that alice can now use or see that is new since your last check-in, one line each; a review that passed is not such a thing. Doing: each thing being made now, and your own next step, one line each.",
+        "5. Blocked: only work that stands still until a person or a system outside your team acts. Say who, what you asked them and when. If you do not know the cause, say so, and say what you do to find it.",
+        "6. From you: each decision or act you need from alice now, one line each, with your recommendation. If you need one later, write \"nothing now\", then what comes and when. Else \"nothing\". If alice can decide it today, ask today, also for a fallback.",
+        "7. Each task line: what works now, and what is left before the task is done. A state, not an order to somebody.",
+        "8. Write for a person who has never seen the code. Not the name of a part, a test or a fix, but what alice can now do with it, or what goes wrong without it. No task ids, agent names, commit ids, file names or issue keys.",
+        "9. Before you run it, find the note behind each time, name, cause and \"done\". No note: take it out, or say \"I expect\" or \"not known\". A safety margin is not the limit.",
+        "10. One or two short sentences a line; under 150 words above the task lines.",
+        "",
+        "Questions that alice asked in the thread and nobody answered:",
+        "- dispatch://DSP-1/comment/01234567-0000-4000-8000-000000000002: Does the first task ship today?",
+        "",
+        "The form, also saved at $TMPDIR/dispatch-check-in-XXXXXX/DSP-1.txt:",
+        "",
+        "# Check-in for DSP-1: A title",
+        "# Due at: 2026-01-02T03:04:05Z",
+        "# Write after each colon. Keep the two lines above as they are: dispatch check-in refuses a form without them. Dispatch ignores the other lines that start with #.",
+        "# alice asked in the thread, and nobody answered: dispatch://DSP-1/comment/01234567-0000-4000-8000-000000000002: Does the first task ship today?",
+        "Overall: ",
+        "# Finished, Doing and From you: one short line for each thing. Write the first after the colon, and each other one on a line of its own under it.",
+        "Finished: ",
+        "Doing: ",
+        "# One line for each thing that cannot go on: \"Blocked <task or thing>: <what it waits for, who must act>\". If nothing: \"Blocked: nothing\".",
+        "Blocked: ",
+        "# Each thing alice must decide or do now, with your recommendation; or \"nothing now\" and what comes; or \"nothing\".",
+        "From you: ",
+        "",
+        "# One line for each task under way. Dispatch shows the task's name above your line.",
+        "# t1: \"The first task\". Under way by its implement run 1, started 2026-01-02T03:04:05Z by session session-1.",
+        "Task t1: ",
+        ""
+      ]
+    },
+    {
       "tool": "dispatch_claim",
       "call": "valid",
       "args": {
@@ -1077,7 +1132,7 @@
       "requests": [
         {
           "method": "POST",
-          "path": "/api/v1/issues/DSP-1/comments",
+          "path": "/api/v2/issues/DSP-1/comments",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1141,7 +1196,7 @@
       "requests": [
         {
           "method": "DELETE",
-          "path": "/api/v1/comments/01234567-0000-4000-8000-000000000001",
+          "path": "/api/v2/comments/01234567-0000-4000-8000-000000000001",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1534,8 +1589,8 @@
       "text": [
         "dispatch edit-ask was not called: 1 problem",
         "- dispatch://DSP-1/artifact/spec/ask/01234567-0000-4000-8000-000000000001 names an ask through its document, which Dispatch does not address; name it dispatch://DSP-1/ask/01234567-0000-4000-8000-000000000001",
-        "- Allowed flags: --ask, --ask-file, --question, --question-file, --ref, --ref-file, --clear-ref, --image, --clear-images, --option, --options-json, --clear-options, --multiple, --no-multiple, --urgency, --urgency-file, --delete-count, --help, --dry-run",
-        "- Example: dispatch edit-ask --ask 01234567-0000-4000-8000-000000000001 --question 'The release 4.2 migration review is scheduled for Monday. When should it ship?' --ref dispatch://DSP-1/artifact/release-checklist --option 'Hold to Monday: Release three days late, after a migration review.' --option 'Ship Friday: Release on time, with an unreviewed migration.'"
+        "- Allowed flags: --ask, --ask-file, --question, --question-file, --option, --options-json, --clear-options, --multiple, --no-multiple, --urgency, --urgency-file, --delete-count, --help, --dry-run",
+        "- Example: dispatch edit-ask --ask 01234567-0000-4000-8000-000000000001 --question 'The release 4.2 migration review is scheduled for Monday. When should it ship?' --option 'Hold to Monday: Release three days late, after a migration review.' --option 'Ship Friday: Release on time, with an unreviewed migration.'"
       ]
     },
     {
@@ -1550,8 +1605,8 @@
       "text": [
         "dispatch edit-ask was not called: 1 problem",
         "- ask must be a bare ask id or a dispatch://.../ask/<id> reference",
-        "- Allowed flags: --ask, --ask-file, --question, --question-file, --ref, --ref-file, --clear-ref, --image, --clear-images, --option, --options-json, --clear-options, --multiple, --no-multiple, --urgency, --urgency-file, --delete-count, --help, --dry-run",
-        "- Example: dispatch edit-ask --ask 01234567-0000-4000-8000-000000000001 --question 'The release 4.2 migration review is scheduled for Monday. When should it ship?' --ref dispatch://DSP-1/artifact/release-checklist --option 'Hold to Monday: Release three days late, after a migration review.' --option 'Ship Friday: Release on time, with an unreviewed migration.'"
+        "- Allowed flags: --ask, --ask-file, --question, --question-file, --option, --options-json, --clear-options, --multiple, --no-multiple, --urgency, --urgency-file, --delete-count, --help, --dry-run",
+        "- Example: dispatch edit-ask --ask 01234567-0000-4000-8000-000000000001 --question 'The release 4.2 migration review is scheduled for Monday. When should it ship?' --option 'Hold to Monday: Release three days late, after a migration review.' --option 'Ship Friday: Release on time, with an unreviewed migration.'"
       ]
     },
     {
@@ -1569,8 +1624,7 @@
             "label": "Ship Friday"
           }
         ],
-        "question": "The release 4.2 migration review is scheduled for Monday. When should it ship?",
-        "ref": "dispatch://DSP-1/artifact/release-checklist"
+        "question": "The release 4.2 migration review is scheduled for Monday. When should it ship?"
       },
       "requests": [
         {
@@ -1603,7 +1657,6 @@
                 "session_title": "Record the command surface"
               }
             },
-            "authored_question": "The release 4.2 migration review is scheduled for Monday. When should it ship?",
             "options": [
               {
                 "description": "Release three days late, after a migration review.",
@@ -1614,8 +1667,7 @@
                 "label": "Ship Friday"
               }
             ],
-            "question": "The release 4.2 migration review is scheduled for Monday. When should it ship?\n\nRef: dispatch://DSP-1/artifact/release-checklist",
-            "ref": "dispatch://DSP-1/artifact/release-checklist"
+            "question": "The release 4.2 migration review is scheduled for Monday. When should it ship?"
           }
         }
       ],
@@ -1634,7 +1686,7 @@
       "requests": [
         {
           "method": "PATCH",
-          "path": "/api/v1/comments/01234567-0000-4000-8000-000000000001",
+          "path": "/api/v2/comments/01234567-0000-4000-8000-000000000001",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -1840,7 +1892,7 @@
       "requests": [
         {
           "method": "GET",
-          "path": "/api/v1/comments/01234567-0000-4000-8000-000000000001/followers",
+          "path": "/api/v2/comments/01234567-0000-4000-8000-000000000001/followers",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2978,8 +3030,8 @@
       },
       "requests": [
         {
-          "method": "POST",
-          "path": "/api/v1/comments/01234567-0000-4000-8000-000000000001/reject",
+          "method": "PUT",
+          "path": "/api/v2/comments/01234567-0000-4000-8000-000000000001/state",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -2996,7 +3048,8 @@
                 "machine": "test-machine",
                 "session_title": "Record the command surface"
               }
-            }
+            },
+            "state": "rejected"
           }
         }
       ],
@@ -3055,8 +3108,8 @@
       },
       "requests": [
         {
-          "method": "POST",
-          "path": "/api/v1/comments/01234567-0000-4000-8000-000000000001/reopen",
+          "method": "PUT",
+          "path": "/api/v2/comments/01234567-0000-4000-8000-000000000001/state",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3073,7 +3126,8 @@
                 "machine": "test-machine",
                 "session_title": "Record the command surface"
               }
-            }
+            },
+            "state": "open"
           }
         }
       ],
@@ -3511,8 +3565,8 @@
       },
       "requests": [
         {
-          "method": "POST",
-          "path": "/api/v1/comments/01234567-0000-4000-8000-000000000001/resolve",
+          "method": "PUT",
+          "path": "/api/v2/comments/01234567-0000-4000-8000-000000000001/state",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3529,7 +3583,8 @@
                 "machine": "test-machine",
                 "session_title": "Record the command surface"
               }
-            }
+            },
+            "state": "resolved"
           }
         }
       ],
@@ -3605,7 +3660,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v1/issues/DSP-1/results",
+          "path": "/api/v2/issues/DSP-1/checks?limit=200&offset=0",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3875,7 +3930,7 @@
         },
         {
           "method": "POST",
-          "path": "/api/v1/issues/DSP-1/comments",
+          "path": "/api/v2/issues/DSP-1/comments",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",
@@ -3961,7 +4016,7 @@
       "requests": [
         {
           "method": "DELETE",
-          "path": "/api/v1/comments/01234567-0000-4000-8000-000000000001/followers/session-1",
+          "path": "/api/v2/comments/01234567-0000-4000-8000-000000000001/followers/session-1",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",

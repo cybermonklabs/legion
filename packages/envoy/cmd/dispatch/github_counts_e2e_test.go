@@ -145,8 +145,9 @@ type e2eCommand struct {
 	stdout, said string
 }
 
-func (s *e2eServer) dispatchCommand(t *testing.T, bun, cli, token string, args ...string) e2eCommand {
+func (s *e2eServer) dispatchCommand(t *testing.T, token string, args ...string) e2eCommand {
 	t.Helper()
+	bun, cli := e2eDispatchCLI(t)
 	home := t.TempDir()
 	authority := filepath.Join(home, "front-door-ca.pem")
 	if err := os.WriteFile(authority, s.rig.caPEM, 0o600); err != nil {
@@ -223,7 +224,6 @@ func counted(samples []gitHubSample, name string, match map[string]string) float
 }
 
 func TestGitHubCountsServerCountsResultsAndProxyCallsApart(t *testing.T) {
-	bun, cli := e2eDispatchCLI(t)
 	rig := newE2ERig(t)
 	github := newCountsGitHub()
 	fake := githubtest.Serve(t, githubtest.Spec{Handle: github.serve})
@@ -286,7 +286,7 @@ func TestGitHubCountsServerCountsResultsAndProxyCallsApart(t *testing.T) {
 		if key == "" {
 			t.Fatal("no issue was made")
 		}
-		run := server.dispatchCommand(t, bun, cli, dispatchTestAgentToken, "results", "--issue", key, "--json")
+		run := server.dispatchCommand(t, dispatchTestAgentToken, "results", "--issue", key, "--json")
 		t.Logf("dispatch results --issue %s --json: exit %d", key, run.code)
 		if run.code != 0 {
 			t.Fatalf("dispatch results --issue %s --json exited %d:\n%s", key, run.code, run.said)
@@ -526,12 +526,11 @@ func TestGitHubCountsServerRefusesTheCoveredRepositoriesToAPerson(t *testing.T) 
 	})
 
 	t.Run("dispatch api --path /api/v2/covered-repositories with the personal token is 403 SERVICE_CALLER_REQUIRED", func(t *testing.T) {
-		bun, cli := e2eDispatchCLI(t)
 		if personal == "" {
 			t.Fatal("no personal token was minted")
 		}
 		since := len(server.process.Output.String())
-		run := server.dispatchCommand(t, bun, cli, personal, "api", "--path", "/api/v2/covered-repositories")
+		run := server.dispatchCommand(t, personal, "api", "--path", "/api/v2/covered-repositories")
 		t.Logf("dispatch api --path /api/v2/covered-repositories with the personal token: exit %d:\n%s", run.code, run.said)
 		line := server.waitForLine(t, since, accesslog.Message, "the command's GET /api/v2/covered-repositories", func(line map[string]string) bool {
 			return line["path"] == "/api/v2/covered-repositories"

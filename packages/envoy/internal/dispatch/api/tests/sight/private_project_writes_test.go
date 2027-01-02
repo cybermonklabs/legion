@@ -56,28 +56,6 @@ func TestAPrivateProjectsObjectAnswersAsAMissingObjectToAnotherProjectsToken(t *
 		apitest.RequireTaken(t, "the comment of the token that names the private project", comment(apitest.NamingToken, private)(), http.StatusCreated)
 	})
 
-	t.Run("a dry run of an ask on the private project's objects", func(t *testing.T) {
-		document := testserver.CreateProjectDocument(t, rig.Handler, apitest.PrivateTestProject, "Notes.md", "# Notes\n")
-		for _, target := range []struct {
-			name, prefix, private, missing string
-		}{
-			{"issue", "/api/v2/issues/", private, apitest.MissingIssue},
-			{"document", "/api/v2/artifacts/", document.ID, apitest.MissingDocument},
-		} {
-			t.Run(target.name, func(t *testing.T) {
-				dryRun := func(token, id string) func() *httptest.ResponseRecorder {
-					return func() *httptest.ResponseRecorder {
-						return rig.Send(t, token, http.MethodPost, target.prefix+id+"/asks?dry_run=true", map[string]string{"question": "What goes here?"})
-					}
-				}
-				rig.RefusedAsMissing(t, []string{private}, http.StatusForbidden, apicode.ProjectScope.Name(), target.private, target.missing,
-					dryRun(apitest.ScopedToken, target.private), dryRun(apitest.ScopedToken, target.missing))
-				apitest.RequireAskCompared(t, "a dry run as the token that names the private project",
-					dryRun(apitest.NamingToken, target.private)())
-			})
-		}
-	})
-
 	for _, path := range []string{"/api/v1/issues", "/api/v2/issues"} {
 		t.Run("createIssue: an issue filed into the private project at "+path, func(t *testing.T) {
 			create := func(token, project, title string) func() *httptest.ResponseRecorder {
@@ -932,6 +910,7 @@ func TestAParentSetWhileAClearOfItWaitsIsNotRemoved(t *testing.T) {
 	above := rig.Issue(t, apitest.PrivateTestProject, "Set above a public issue", nil)
 	key := rig.Issue(t, apitest.BrokerTestProject, "Moved below a private issue", nil)
 	rig.MakePrivate(t)
+	testserver.AwaitSettledDocuments(t, rig.Database)
 	holder, err := rig.Database.Pool.Begin(t.Context())
 	if err != nil {
 		t.Fatal(err)

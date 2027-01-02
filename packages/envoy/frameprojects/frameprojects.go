@@ -20,12 +20,8 @@ func KeptForRole(delivery map[string]json.RawMessage, none string) bool {
 	return internal.KeptForRole(delivery, none)
 }
 
-func FailedToNobody(delivery map[string]json.RawMessage) bool {
-	return internal.FailedToNobody(delivery)
-}
-
 func HideSessions(
-	kind string, payload map[string]json.RawMessage, sees, seesSession, ownsAgent func(string) bool, readsDelivery func(target, session, state string) bool,
+	kind string, payload map[string]json.RawMessage, sees, seesSession func(string) bool, readsDelivery func(target, session string) bool,
 ) (bool, error) {
-	return internal.HideSessions(kind, payload, sees, seesSession, ownsAgent, readsDelivery)
+	return internal.HideSessions(kind, payload, sees, seesSession, readsDelivery)
 }

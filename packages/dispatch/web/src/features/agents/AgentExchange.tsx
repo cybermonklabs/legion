@@ -87,12 +87,12 @@ function postLink(
  *  mention's `role:<name>` among them - in the mode picked. */
 function useAgentDeliveryRetry(
   agent: Agent,
-  post: Pick<AgentComment, "author" | "deliveries" | "id">,
+  post: Pick<AgentComment, "deliveries" | "id">,
   holdThroughRead: AgentExchangeProps["holdThroughRead"]
 ) {
   const text = useAgentText(agent.session_id);
   const label = text.sessionText(agent.session_id, agent.title);
-  const target = retryTargetOf(post, agent.session_id);
+  const target = retryTargetOf(post.deliveries, agent.session_id);
   return useKeyedWrite({
     label: (delivery: MessageDeliveryMode) =>
       `Delivery to ${label} again, as ${MODE_LABELS[delivery]}`,
@@ -163,8 +163,11 @@ function AgentExchangeReply({
       candidate.author.kind === "session" &&
       candidate.author.id === agent.session_id
   );
-  const attempts = attemptsToSession(reply, agent.session_id);
-  const capabilities = capabilitiesForTarget(retryTargetOf(reply, agent.session_id), liveAgents);
+  const attempts = attemptsToSession(reply.deliveries, agent.session_id);
+  const capabilities = capabilitiesForTarget(
+    retryTargetOf(reply.deliveries, agent.session_id),
+    liveAgents
+  );
   const replyTo = agentReplyTo(agent, read, reply, document);
   return (
     <ReplyTurn
@@ -238,10 +241,16 @@ export function AgentTargetedMessage({
       <TargetedMessage
         answeredBy={answer?.author}
         capabilities={{
-          judged: capabilitiesForTarget(retryTargetOf(read, agent.session_id), liveAgents),
+          judged: capabilitiesForTarget(
+            retryTargetOf(read.deliveries, agent.session_id),
+            liveAgents
+          ),
         }}
         deleted={postDeletion(read)}
-        deliveries={deliveryAttempts(attemptsToSession(read, agent.session_id), rowTarget(agent))}
+        deliveries={deliveryAttempts(
+          attemptsToSession(read.deliveries, agent.session_id),
+          rowTarget(agent)
+        )}
         onReply={replyTo === undefined ? undefined : () => onReply(replyTo)}
         onRetry={retry.mutate}
         replyDisabled={replyDisabled}
@@ -250,7 +259,7 @@ export function AgentTargetedMessage({
       >
         <p className={`flex flex-wrap items-baseline gap-x-2 text-sm ${textSecondaryOnCanvas}`}>
           <AgentName actor={read.author} className="font-semibold" inline />
-          <RoleTarget target={retryTargetOf(read, agent.session_id)} />
+          <RoleTarget target={retryTargetOf(read.deliveries, agent.session_id)} />
           <span>
             <Timestamp at={read.created_at} />
             <EditedMark at={read.edited_at} deleted={postDeletion(read)} />

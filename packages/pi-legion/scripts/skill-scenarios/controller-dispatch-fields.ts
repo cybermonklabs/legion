@@ -683,6 +683,16 @@ const SCOPED_BODY = [
     fields: exclusions(["check_in_id", "references to other records (the check-in that is due)"]),
   },
   {
+    match: routes([["POST", "/api/v2/issues/{key}/check-in/reports"]]),
+    fields: exclusions(
+      [
+        "check_in_id fields.tasks.[].task",
+        "references to other records (the check-in the report answers and a task of the issue's plan)",
+      ],
+      ["due_at", "timestamps and cursors"]
+    ),
+  },
+  {
     match: routes([["POST", "/api/v2/issues/{key}/node-operations"]]),
     fields: exclusions(
       [
@@ -707,28 +717,6 @@ const SCOPED_BODY = [
       ["PATCH", "/api/v2/asks/{id}"],
     ]),
     fields: exclusions(["words_revision", "write precondition, not the replacement"]),
-  },
-  {
-    match: routes([
-      ["POST", "/api/v1/artifacts/{id}/asks"],
-      ["POST", "/api/v1/issues/{key}/asks"],
-      ["PATCH", "/api/v1/asks/{id}"],
-      ["POST", "/api/v2/artifacts/{id}/asks"],
-      ["POST", "/api/v2/issues/{key}/asks"],
-      ["PATCH", "/api/v2/asks/{id}"],
-    ]),
-    fields: exclusions(["pictures.[].ref", "references to code, deployments or attachments"]),
-  },
-  {
-    match: routes([
-      ["POST", "/api/v2/artifacts/{id}/asks"],
-      ["POST", "/api/v2/issues/{key}/asks"],
-      ["PATCH", "/api/v2/asks/{id}"],
-    ]),
-    fields: exclusions([
-      "uploads.[].header uploads.[].mime uploads.[].name",
-      "the image uploads a dry run (dry_run=true) plans; a dry run records nothing",
-    ]),
   },
   {
     match: routes([["POST", "/api/v2/going-requests"]]),
@@ -852,14 +840,6 @@ const SCOPED_QUERY = [
       ["obsolete_receipt", "the obsolete report receipt's nonzero UUID"],
       ["result", "the launch retirement result (checkout_mismatch)"]
     ),
-  },
-  {
-    match: routes([
-      ["POST", "/api/v2/artifacts/{id}/asks"],
-      ["POST", "/api/v2/issues/{key}/asks"],
-      ["PATCH", "/api/v2/asks/{id}"],
-    ]),
-    fields: exclusions(["dry_run", "dry-run flag (true or false); a dry run records nothing"]),
   },
 ];
 export const UPLOAD_METADATA_FIELDS = ["name", "summary"] as const;

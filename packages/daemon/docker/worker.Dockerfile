@@ -188,6 +188,14 @@ FROM docker.io/library/debian:bookworm-slim@sha256:99c0b25c46d0214d5a2091092e790
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl openssl unzip \
     && rm -rf /var/lib/apt/lists/*
 
+FROM tools-base AS cgcow-build
+# hadolint ignore=DL3008
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev \
+    && rm -rf /var/lib/apt/lists/*
+COPY packages/daemon/docker/codegraph/cgcow/build.sh packages/daemon/docker/codegraph/cgcow/cgcow.c packages/daemon/docker/codegraph/cgcow/preload.cjs /src/
+COPY packages/daemon/docker/codegraph/cgcow/vendor/sqlite3.h packages/daemon/docker/codegraph/cgcow/vendor/sqlite3ext.h /src/vendor/
+RUN --network=none sh /src/build.sh /out
+
 FROM tools-base AS tools
 ARG MISE_VERSION
 ARG MISE_SHA256
@@ -1153,6 +1161,7 @@ RUN /usr/bin/git config --system core.packedGitWindowSize 32m \
 # directory is still /opt/codegraph. The same RUN relinks the bundle's node, so the lock adds no layer.
 RUN --mount=type=bind,source=packages/daemon/docker/codegraph/codegraph-launcher.sh,target=/tmp/codegraph-launcher.sh \
     --mount=type=bind,source=packages/daemon/docker/codegraph/codegraph-build-lock.py,target=/tmp/codegraph-build-lock.py \
+    --mount=type=bind,from=cgcow-build,source=/out,target=/tmp/cgcow \
     set -eu; \
     rm -f /opt/codegraph/node; \
     ln -s /opt/node/bin/node /opt/codegraph/node; \
@@ -1161,6 +1170,8 @@ RUN --mount=type=bind,source=packages/daemon/docker/codegraph/codegraph-launcher
     mv /opt/codegraph/bin/codegraph /opt/codegraph/libexec/codegraph; \
     install -m 0555 -o 0 -g 0 /tmp/codegraph-launcher.sh /opt/codegraph/bin/codegraph; \
     install -m 0444 -o 0 -g 0 /tmp/codegraph-build-lock.py /opt/codegraph/libexec/codegraph-build-lock.py; \
+    install -d -m 0755 -o 0 -g 0 /opt/codegraph/libexec/cgcow; \
+    install -m 0444 -o 0 -g 0 /tmp/cgcow/cgcow.so /tmp/cgcow/preload.cjs /opt/codegraph/libexec/cgcow/; \
     python3 -I -c 'import ctypes, sys; ctypes.CDLL(None).prctl; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' \
       /opt/codegraph/libexec/codegraph-build-lock.py; \
     flock --version > /dev/null; \

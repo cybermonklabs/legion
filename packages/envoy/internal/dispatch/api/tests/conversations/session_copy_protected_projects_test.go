@@ -138,10 +138,10 @@ func TestAReplysEventNamesAHiddenProjectWhereItRepeatsTheAnswer(t *testing.T) {
 }
 
 // TestACopyForASessionNamesTheHiddenProjectsOfItsItem: each copy of a post that the relay sends to a session, or queues for one that
-// no store holds, names in protected_projects the hidden projects that protect the post, and no other project. A direct post has
-// the project of its writer, or, where the writer gives none, of the agent that it goes to, and the projects of the posts that it
-// quotes. Production change that fails it: a relay that leaves the list out of one of its sends, or that adds the project of the
-// agent to the writer's.
+// no store holds, names in protected_projects the hidden projects that protect the post, and no other project. A direct post is of
+// no project, so its agents, its writer's credential and the posts that it quotes give them. Production change that fails it: a
+// relay that leaves the list out of one of its sends, or that reads a direct post's projects from the second projects of its event,
+// which name every project.
 func TestACopyForASessionNamesTheHiddenProjectsOfItsItem(t *testing.T) {
 	t.Parallel()
 	const (
@@ -179,7 +179,7 @@ func TestACopyForASessionNamesTheHiddenProjectsOfItsItem(t *testing.T) {
 			}
 			id := post(t, handler, session, map[string]any{})
 			if author != "" {
-				apitest.SeedExec(t, database, "the post's writer", `update comments set author = '`+author+`' where id = $1`, id)
+				storeKeys(t, database, `update comments set author = '`+author+`' where id = $1`, id)
 			}
 			return id
 		}
@@ -217,11 +217,7 @@ func TestACopyForASessionNamesTheHiddenProjectsOfItsItem(t *testing.T) {
 			write: direct("s2", workerForAlice, map[string]string{"worker": "OTHER", "s2": "OPEN"}),
 		},
 		{
-			name: "a direct post from an agent of a public project to an agent of a private one", states: hidden,
-			write: direct("s2", worker, map[string]string{"worker": "OPEN", "s2": "OTHER"}),
-		},
-		{
-			name: "a direct post between agents of two hidden projects", states: hidden, want: []string{"SOON"},
+			name: "a direct post between agents of two hidden projects", states: hidden, want: []string{"OTHER", "SOON"},
 			write: direct("s2", worker, map[string]string{"worker": "SOON", "s2": "OTHER"}),
 		},
 		{
@@ -252,15 +248,6 @@ func TestACopyForASessionNamesTheHiddenProjectsOfItsItem(t *testing.T) {
 			write: func(t *testing.T, handler http.Handler, database *store.Store, issue string) string {
 				quoted := direct("s2", worker, map[string]string{"worker": "OTHER"})(t, handler, database, issue)
 				return post(t, handler, "s2", map[string]any{"in_reply_to": quoted, "in_reply_to_block": "b1"})
-			},
-		},
-		{
-			name: "a direct post that quotes an agent's answer to one of a private project", states: hidden,
-			write: func(t *testing.T, handler http.Handler, database *store.Store, issue string) string {
-				asked := direct("s2", worker, map[string]string{"worker": "OTHER", "s2": "OPEN"})(t, handler, database, issue)
-				answer := post(t, handler, "s2", map[string]any{"in_reply_to": asked})
-				apitest.SeedExec(t, database, "the answer's writer", `update comments set author = '{"kind":"session","id":"s2"}' where id = $1`, answer)
-				return post(t, handler, "s2", map[string]any{"in_reply_to": answer, "in_reply_to_block": "b1"})
 			},
 		},
 		{

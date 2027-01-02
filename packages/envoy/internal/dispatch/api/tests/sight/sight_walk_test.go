@@ -46,7 +46,6 @@ var sightBlindExempt = map[string]string{
 	"GET /api/v1/me/github-account":                      "the caller's own GitHub account, no project's row",
 	"GET /api/v1/projects/{key}/asks/waiting-count":      "a number of the one project that the call names; TestTheCountReadsAgreeWithTheInbox holds it to the Inbox, which this walk reads",
 	"GET /api/v1/related-checks":                         "how often the search for near work ran for the one project that the call names, in numbers",
-	"GET /api/v1/request-keys/{key}/received":            "how many bytes of the caller's own upload have arrived, no project's row",
 }
 
 func seedEmptyProject(t *testing.T, rig *testserver.BrokerTokenRig) apitest.ProjectFixture {
@@ -365,7 +364,6 @@ func holdSightWalkIn(t *testing.T, world sightWorld) {
 	w.f, w.judge = f, newSightJudge(t, f, world)
 	w.judge.gets = newSightGets(w.openWords(), w.hiddenNames(), w.routes)
 	w.admit()
-	w.compareInside()
 	w.listSessions()
 	logRowSecurity(t, tour)
 	visits := apptest.VisitsOfEntries(t, false, func(route core.ApiRouteForTest) bool {
@@ -552,7 +550,6 @@ func holdSightWalkIn(t *testing.T, world sightWorld) {
 	w.judge.words(part, mine)
 	w.judge.passed(w.routes, mine)
 	w.judge.gets.report(t, world, mine, w.judge.strict)
-	w.judge.reportInside(t, mine)
 	w.judge.report(w.routes)
 	w.everyoneHeard()
 	f.HiddenNoLonger(t)

@@ -119,7 +119,7 @@ test("an older server's answer without labels draws its rows as before and offer
     { kind: "thread", thread: threads.rows?.[0] as MyReplyRow },
   ];
   expect(rows.map(rowLabels)).toEqual([undefined, undefined]);
-  expect(labelsKnown(rows)).toBe(false);
+  expect(labelsKnown(rows, false)).toBe(false);
 });
 
 test("a newer server's empty labels are a row without labels, and the Labels field stands", () => {
@@ -133,7 +133,7 @@ test("a newer server's empty labels are a row without labels, and the Labels fie
     ),
   ];
   expect(rows.map(rowLabels)).toEqual([[], []]);
-  expect(labelsKnown(rows)).toBe(true);
+  expect(labelsKnown(rows, false)).toBe(true);
 });
 
 test("an Assignee choice reads its own waiting_on, and the threads join that one request", async () => {

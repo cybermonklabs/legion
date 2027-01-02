@@ -6,7 +6,7 @@ import { answerRequests } from "../../__tests__/network";
 import { issueAsksQuery } from "../../api/queries";
 import { appKeymap } from "../../hooks/keymap";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
-import "../writes/kinds";
+import "../../writes.generated";
 import { answerRowId } from "./assemble";
 import { IDS, KEY, sampleAsks } from "./tree-fixtures";
 import { resetTreeLineStores } from "./tree-line-store";

@@ -64,6 +64,9 @@
         "string"
       ]
     },
+    "check_in_report": {
+      "$ref": "#/components/schemas/CommentCheckInReport"
+    },
     "created_at": {
       "format": "date-time",
       "type": "string"
@@ -129,7 +132,7 @@
       "type": "boolean"
     },
     "note": {
-      "description": "True where an agent or Dispatch itself wrote this root for the issue's people. The server sets it, and no request can.",
+      "description": "True where an agent wrote this root for the issue's people. The server sets it, and no request can.",
       "type": "boolean"
     },
     "question_document": {

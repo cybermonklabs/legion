@@ -13,14 +13,12 @@ load("//bazel/go:vet_tag_sets.bzl", "vet_tag_sets")  # keep
 load("//bazel/go:workspace_sources.bzl", "workspace_sources")  # keep
 load("//bazel/images:defs.bzl", "built_image_loader")  # keep
 load("//bazel/sh:defs.bzl", "harness_test")
-load("//bazel/tools:defs.bzl", "tool_harness_test", "with_tools_test")  # keep
+load("//bazel/tools:defs.bzl", "with_tools_test")  # keep
 load(":image_targets.bzl", "envoy_images")  # keep
 
-# gazelle:build_tags intake_image,intake_trial_image
+# gazelle:build_tags intake_image
 # gazelle:exclude intake_root_test.go
-# gazelle:exclude intake_image_config_test.go
 # gazelle:exclude intake_inventory_test.go
-# gazelle:exclude intake_trial_reader_test.go
 
 all_files()
 
@@ -35,6 +33,21 @@ harness_test(
     data = [
         "testdata/merge-verdict/github_probe_authorization_test.py",
         "testdata/merge-verdict/github_probe_live.py",
+    ],
+    tags = ["block-network"],
+)
+
+harness_test(
+    name = "github_probe_rules_test",
+    size = "small",
+    src = "//bazel/sh:python-unittest.sh",
+    args = [
+        "packages/envoy/testdata/merge-verdict",
+        "github_probe_rules_test",
+    ],
+    data = [
+        "testdata/merge-verdict/github-probe.py",
+        "testdata/merge-verdict/github_probe_rules_test.py",
     ],
     tags = ["block-network"],
 )
@@ -208,10 +221,7 @@ _INTAKE_INPUTS_ARM64 = {
     go_test(
         name = "intake_receiver_image_" + arch,
         size = "small",
-        srcs = [
-            "intake_image_config_test.go",
-            "intake_inventory_test.go",
-        ] + (["intake_root_test.go"] if runtime_test else []),
+        srcs = ["intake_inventory_test.go"] + (["intake_root_test.go"] if runtime_test else []),
         args = ["-intake-image-arch=" + arch],
         data = inputs.values(),
         env = {
@@ -240,73 +250,6 @@ _INTAKE_INPUTS_ARM64 = {
         ("arm64", _INTAKE_INPUTS_ARM64, False),
     ]
 ]
-
-# The transitioned archive has the same runfiles path as the amd64 archive.
-# keep
-genrule(
-    name = "intake_receiver_release_archive_arm64",
-    srcs = [":intake_image_archive_arm64"],
-    outs = ["intake_receiver_release_arm64.tar"],
-    cmd = "cp -L \"$<\" \"$@\"",
-)
-
-# keep
-tool_harness_test(
-    name = "intake_receiver_release_archive_test",
-    size = "small",
-    src = "//:.github/scripts/release-intake-image-test.py",
-    args = [
-        "$(rlocationpath :intake_receiver_test_tar)",
-        "$(rlocationpath :intake_receiver_release_archive_arm64)",
-    ],
-    cacheable = True,
-    data = [
-        "go.mod",
-        "go.sum",
-        "intake_image_config_test.go",
-        "intake_inventory_test.go",
-        ":intake_receiver_release_archive_arm64",
-        ":intake_receiver_test_tar",
-        "//:.github/workflows/release.yaml",
-        "//packages/envoy/internal/testimage:all_files",
-    ],
-    tags = [
-        "block-network",
-        "x86_64",
-    ],
-    target_compatible_with = [
-        "@platforms//cpu:x86_64",
-        "@platforms//os:linux",
-    ],
-    tools = [
-        "crane",
-        "git",
-        "go_sdk",
-        "pyyaml",
-        "tar",
-    ],
-)
-
-# keep
-go_test(
-    name = "intake_trial_reader_image",
-    size = "small",
-    srcs = [
-        "intake_image_config_test.go",
-        "intake_trial_reader_test.go",
-    ],
-    tagged = "intake_trial_image",
-    tags = [
-        "block-network",
-        "manual",
-    ],
-    target_compatible_with = ["@platforms//os:linux"],
-    tools = [
-        "crane",
-        "tar",
-    ],
-    deps = ["//packages/envoy/internal/testimage"],
-)
 
 # keep
 genrule(

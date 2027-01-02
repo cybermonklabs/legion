@@ -61,7 +61,7 @@ func TestASessionThatWritesOrFollowsHasAnIDOfAtMost1024Bytes(t *testing.T) {
 
 		if rows := apitest.CountRows(t, database, `
 			select (select count(*) from comments where author->>'id' = $1) + (select count(*) from ask_followers where session_id = $1)
-				+ (select count(*) from comment_thread_follows where session_id = $1)
+				+ (select count(*) from graph_tuples where kind = 'followed_by' and to_id = $1)
 		`, past); rows != 0 {
 			t.Errorf("the refused %s requests left %d rows, want none", version, rows)
 		}
@@ -144,20 +144,4 @@ func TestOnlyTheWriterOfAQuestionsNewWordsOrCloseHasASessionIDOfAtMost1024Bytes(
 		facts.SetAuthor(t, database.Pool, "ask", own, named)
 		refusedFor1025Bytes(t, write.name+" of the session's own question", send(own), "ACTOR_KIND")
 	}
-
-	// The dry run of an edit takes its writer as the edit does: the person through a
-	// session id of 1025 bytes checks new words for another session's question, and is refused the
-	// session's own.
-	dryRun := func(ask string) *httptest.ResponseRecorder {
-		return apitest.AgentRequest(t, handler, http.MethodPatch, "/api/v2/asks/"+ask+"?dry_run=true",
-			map[string]any{"question": "Ship it today?", "actor": named}, person)
-	}
-	another := testserver.OpenAskAs(t, handler, issue.Key, "session-asker", "Ship it?")
-	if checked := dryRun(another); checked.Code != http.StatusNoContent {
-		t.Errorf("the dry run of a reword of another session's question by a person through 1025 bytes: status=%d body=%.400s, want 204",
-			checked.Code, checked.Body.String())
-	}
-	own := testserver.OpenAskAs(t, handler, issue.Key, "session-asker", "Ship it?")
-	facts.SetAuthor(t, database.Pool, "ask", own, named)
-	refusedFor1025Bytes(t, "the dry run of a reword of the session's own question", dryRun(own), "ACTOR_KIND")
 }

@@ -497,7 +497,9 @@ case $program in
     image=$1; shift
     archives=()
     for archive in "$@"; do
-      tar -xOf "$archive" index.json > /dev/null
+      if [[ $FIXTURE_REQUIRE_RECEIVER_ARCHIVES == true && $image == *-intake-receiver ]]; then
+        tar -xOf "$archive" index.json > /dev/null
+      fi
       archives+=("${archive##*/}")
     done
     event index-archives "$image" "${archives[@]}"
@@ -548,7 +550,7 @@ case $program in
         printf receiver > "$4" ;;
       'run --rm '*)
         grep -Fxq -- "$3" "$RUNNER_TEMP/loaded-images"
-        event receiver-judge "$FIXTURE_JOB" help "$3" ;;
+        event judge receiver "$3" ;;
       'buildx imagetools inspect --raw') printf '{"annotations":{"org.opencontainers.image.revision":"%s"}}\n' "$GITHUB_SHA" ;;
       'buildx imagetools inspect --format')
         if [[ ${6:-} == *:nats-hub-sha-* && -n ${FIXTURE_NATS_READBACK_DIGEST:-} ]]; then
@@ -650,13 +652,10 @@ case $program in
       exit
     fi
     if [[ $* == *TestIntakeImageInventory* ]]; then
-      for path in go.mod go.sum intake_inventory_test.go intake_image_config_test.go internal/testimage; do [ -e "$2/$path" ]; done
-      archive=${*: -1}
-      [ -s "$archive" ]
-      [ "$(command -v crane)" = "${archive%/*}/crane" ]
-      variant=$(crane)
-      event receiver-judge "$FIXTURE_JOB" inventory "$(<.fixture-revision)" "$variant"
-      [[ ${FIXTURE_JUDGE_FAILURE:-} != intake && ${FIXTURE_JUDGE_FAILURE:-} != "intake:$RUNNER_ARCH" ]]
+      for path in go.mod go.sum intake_inventory_test.go internal/testimage; do [ -e "$2/$path" ]; done
+      [ -s "${*: -1}" ]
+      event judge intake "$(<.fixture-revision)"
+      [ "${FIXTURE_JUDGE_FAILURE:-}" != intake ]
       exit
     fi
     case " $* " in
@@ -757,17 +756,14 @@ class ReleaseFixtures:
             (self.seed / path).mkdir(parents=True, exist_ok=True)
             (self.seed / path / f"sjawhar-{package}.tgz").write_bytes(
                 packed("package/package.json", {"name": f"@sjawhar/{package}", "version": FAMILIES[family][1]}))
-        for arch in ("amd64", "arm64"):
-            for name in ("legion-envoy", "merge-bot-check"):
-                path = self.seed / f"repo/packages/envoy/{name}-{arch}.tar.gz"
-                path.write_text(path.name)
+        for name in ("legion-envoy-amd64", "merge-bot-check-amd64"):
+            (self.seed / f"repo/packages/envoy/{name}.tar.gz").write_text(name)
         repo = self.seed / "repo"
         for path in (
             ".bazelversion", ".github/ci-tools.yaml", "bazel/images/postgres/BUILD.bazel", "packages/pi-envoy/source",
             "bazel/images/legion-dist/BUILD.bazel",
             "packages/daemon/go.mod", "packages/daemon/docker/worker.Dockerfile", "packages/envoy/go.mod",
             "packages/envoy/go.sum", "packages/envoy/intake_inventory_test.go", "packages/envoy/internal/testimage/fixture.go",
-            "packages/envoy/intake_image_config_test.go",
             "packages/envoy/docker/Dockerfile", "packages/envoy/docker/merge-window.Dockerfile",
             "packages/envoy/docker/merge-proofs.Dockerfile",
             "packages/envoy/docker/intake-receiver.Dockerfile",
@@ -782,8 +778,7 @@ class ReleaseFixtures:
   root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)
   directory=${2%/*}
   [ -s "$root/.github/ci-tools.yaml" ]
-  case $1 in crane | crane-aarch64) ;; *) return 1 ;; esac
-  printf '#!/bin/sh\\necho %s\\n' "$1" > "$directory/crane"
+  printf '#!/bin/sh\\nexit 0\\n' > "$directory/crane"
   chmod +x "$directory/crane"
   tar -czf "$2" -C "$directory" crane
   rm -- "$directory/crane"
@@ -916,6 +911,8 @@ def expected_effects(sha):
 
 
 class WorkflowRun:
+    require_receiver_archives = False
+
     def __init__(self, name, world, workflow_name="release.yaml", *, sha="", skipped=(), deferred=(), superseded=(),
                  unplanned=(), answers=None, failures=(), event="push", ref="refs/heads/main", cancel_after=None,
                  plant=None, action="", schema="same", recorded=PROVIDER_IDENTITY, real_plan=False,
@@ -956,6 +953,7 @@ class WorkflowRun:
             "FIXTURE_PROVIDER_NAME": f"aws-v{PROVIDER_VERSION}", "REAL_PLAN": string(real_plan), "REAL_SCRIPTS": str(SCRIPTS),
             "FIXTURE_ROLLBACK_REFUSED": string(rollback_refused),
             "FIXTURE_JUDGE_FAILURE": judge_failure, "FIXTURE_PACK_DECISION": pack_decision,
+            "FIXTURE_REQUIRE_RECEIVER_ARCHIVES": string(self.require_receiver_archives),
             "GITHUB_SHA": self.sha, "GITHUB_EVENT_NAME": event, "GITHUB_REF": ref,
             "GITHUB_REPOSITORY": "example/project", "GITHUB_SERVER_URL": "https://github.example.invalid",
             "GITHUB_WORKFLOW_REF": workflow_ref or f"example/project/.github/workflows/{workflow_name}@{ref}",
@@ -1057,8 +1055,9 @@ class WorkflowRun:
                     matrix = (job.get("strategy") or {}).get("matrix")
                     if isinstance(matrix, dict) and "target" in matrix:
                         matrices = [{"target": target} for target in rendered(matrix["target"], ctx)]
-                    elif isinstance(matrix, dict) and "include" in matrix:
-                        matrices = [{name: rendered(value, ctx) for name, value in row.items()} for row in matrix["include"]]
+                    elif (self.require_receiver_archives and job_id == "intake_receiver_docker"
+                          and isinstance(matrix, dict) and "include" in matrix):
+                        matrices = matrix["include"]
                     else:
                         matrices = [None]
                     outcomes = []
@@ -1099,13 +1098,12 @@ class WorkflowRun:
 
     def run_steps(self, scoped, job_id, job, ctx, kind):
         safe = scoped.replace("/", "__")
-        runner = string(rendered(job.get("runs-on"), ctx))
-        ctx["runner"]["arch"] = {"ubuntu-24.04": "X64", "ubuntu-24.04-arm": "ARM64"}.get(runner, "")
         job_text = json.dumps(job)
         readers = {"FIXTURE_PLANS": ("release-plan", "release-rollback-target"), "FIXTURE_ANSWERS": ("--reserve",),
                    "FIXTURE_ACTION": ("aws-provider-decision",), "FIXTURE_SCHEMA": ("build.sh verify",),
                    "FIXTURE_RECORDED": ("build.sh record",), "FIXTURE_PACK_DECISION": ("release-pack-decision",),
-                   "FIXTURE_JUDGE_FAILURE": ("TestIntakeImageInventory", "check-loadtest-image")}
+                   "FIXTURE_JUDGE_FAILURE": ("TestIntakeImageInventory", "check-loadtest-image"),
+                   "FIXTURE_REQUIRE_RECEIVER_ARCHIVES": ("release-publish-index.sh",)}
         fixture_values = {key: value for key, value in self.base.items() if key.startswith("FIXTURE_")
                           and (key not in readers or any(reader in job_text for reader in readers[key]))}
         visible = {key: value for key, value in ctx.items() if key not in ("needs", "inputs")}
@@ -1281,9 +1279,6 @@ class WorkflowRun:
             if options.get("load"):
                 with (temp / "loaded-images").open("a") as stream:
                     stream.writelines(tag + "\n" for tag in tags)
-                arch = ctx["runner"]["arch"]
-                native = {"X64": "linux/amd64", "ARM64": "linux/arm64"}.get(arch, "")
-                self.record("image-load", scoped, arch, options.get("platforms") or native, *tags)
             if options.get("outputs"):
                 destination = dict(part.split("=", 1) for part in options["outputs"].split(","))["dest"]
                 if options.get("target") == "dist-input":
@@ -1291,16 +1286,13 @@ class WorkflowRun:
                     Path(destination).mkdir()
                 else:
                     Path(destination).write_bytes(oci_bytes(IMAGE_DIGEST))
-                    self.record("image-export", scoped, options.get("platforms", ""), destination)
         elif key == "contract_order":
             self.record("contract-stamp", job_id)
             return True, {"stamp": "v1:fixture"}
-        elif "run" in step and (
-            kind != "build" or job_id == "intake_receiver_docker" or re.search(
-                r"scripts/(release-(plan|build|smoke|resolve-version|check-daemon-rollback|rollback-target|\w+-\w+-(version|check-packed)|(pi-dispatch|cipher|dispatch-host)-manifest\.sh)|repo-paths|check-loadtest-image)"
-                r"|aws-provider/(build\.sh|pins\.json)|worker\.oci\.tar|bazel/images/|LOADTEST_DOCKERFILE|cmd/dispatch-grant|\bgh\b", step["run"]
-            )
-        ) and key != "go":
+        elif "run" in step and (kind != "build" or re.search(
+            r"scripts/(release-(plan|build|smoke|resolve-version|check-daemon-rollback|rollback-target|\w+-\w+-(version|check-packed)|(pi-dispatch|cipher|dispatch-host)-manifest\.sh)|repo-paths|check-loadtest-image)"
+            r"|aws-provider/(build\.sh|pins\.json)|worker\.oci\.tar|bazel/images/|LOADTEST_DOCKERFILE|TestIntakeImageInventory|cmd/dispatch-grant|\bgh\b", step["run"]
+        )) and key != "go":
             values = {name: string(value) for name, value in (ctx["env"] | {
                 name: rendered(value, ctx) for name, value in (step.get("env") or {}).items()
             }).items()}
@@ -1317,7 +1309,6 @@ class WorkflowRun:
             proc = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", step["run"]],
                                   cwd=repo / directory, capture_output=True, text=True,
                                   env=self.base | {"GITHUB_WORKSPACE": str(repo), "RUNNER_TEMP": str(temp), "GITHUB_OUTPUT": str(output),
-                                                   "RUNNER_ARCH": ctx["runner"]["arch"], "FIXTURE_JOB": scoped,
                                                    "GITHUB_STEP_SUMMARY": str(self.root / f"{scoped.replace('/', '__')}.summary")} | values)
             if proc.returncode:
                 self.record("failure", scoped, key, repr(proc.stderr))

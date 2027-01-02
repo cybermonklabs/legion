@@ -14,7 +14,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/access"
-	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -29,27 +28,8 @@ func ReportsWriteRecipients(route ApiRoute) bool {
 	return route.Method != http.MethodGet && !route.StoresNothing && !route.NoWriteRecipients && !strings.Contains(route.Pattern, "/_test")
 }
 
-type dryRunKey struct{}
-
-// WithDryRun marks ctx as the context of a dry run (KeyedRoute.DryRun), which makes no write that a
-// recipient reads: it stores nothing, or, for an ask create, only the record of its comparison.
-func WithDryRun(ctx context.Context) context.Context {
-	return context.WithValue(ctx, dryRunKey{}, true)
-}
-
-func isDryRun(ctx context.Context) bool {
-	dryRun, _ := ctx.Value(dryRunKey{}).(bool)
-	return dryRun
-}
-
 func (s *Server) NameWriteRecipients(next http.HandlerFunc, previous ...*model.WriteRecipients) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if isDryRun(r.Context()) {
-			// A dry run writes nothing, so it has no recipients to name, and its answer stays
-			// the one its route declares: a Prefer for recipients changes nothing.
-			next(w, r)
-			return
-		}
 		capture := &WriteEventCapture{Complete: w.Header().Get(contracts.IdempotencyReplayedHeader) != "?1"}
 		if len(previous) > 0 && previous[0] != nil {
 			capture.Ids, capture.Complete = previous[0].EventIDs, previous[0].Known
@@ -393,12 +373,6 @@ func (s *Server) recipientsShown(ctx context.Context, gathered []gatheredRecipie
 		untoldSubscriber = func(item gatheredRecipient) bool { return item.State == "subscribed" && !told[item.ID] }
 		err = errors.Join(err, unread)
 	}
-	ids := make([]string, len(agents))
-	for index, agent := range agents {
-		ids[index] = agent.ID
-	}
-	addressed, unaddressed := access.ReadAddressedAgents(asof.WithoutCut(ctx), s.Database(), ids, viewer)
-	err = errors.Join(err, unaddressed)
 	shown := make([]gatheredRecipient, 0, len(gathered))
 	for _, item := range gathered {
 		untold := func(session *string) bool {
@@ -409,7 +383,7 @@ func (s *Server) recipientsShown(ctx context.Context, gathered []gatheredRecipie
 			continue
 		}
 		unnamed := func(session *string) bool {
-			return session != nil && (hidden || untold(session) || hides(agent(*session)) || !addressed.Own(*session))
+			return session != nil && (hidden || untold(session) || hides(agent(*session)))
 		}
 		if unnamed(item.SessionID) {
 			item.SessionID = nil
@@ -419,7 +393,7 @@ func (s *Server) recipientsShown(ctx context.Context, gathered []gatheredRecipie
 		}
 		for index := range item.Attempts {
 			attempt := &item.Attempts[index]
-			if untold(attempt.SessionID) || attempt.OfMessage && !access.ReadsMessageDelivery(viewer, attempt.Target, Deref(attempt.SessionID), attempt.State, addressed) {
+			if untold(attempt.SessionID) {
 				attempt.State, attempt.Kept = model.DeliveryStateQueued, true
 			}
 			if unnamed(attempt.SessionID) {
@@ -462,13 +436,13 @@ func (s *Server) AddRecordedWriteRecipients(ctx context.Context, event model.Eve
 			}
 			filter, args = " and target = $2 and attempt = $3", []any{commentID, target, post.Attempt}
 		}
-		rows, err := s.Deps.Store.Pool.Query(ctx, `select target, session_id, state, attempt, delivery, queues_unknown_session from comment_deliveries where comment_id = $1`+filter+` order by target, attempt`, args...)
+		rows, err := s.Deps.Store.Pool.Query(ctx, `select target, session_id, state, attempt, delivery from comment_deliveries where comment_id = $1`+filter+` order by target, attempt`, args...)
 		if err != nil {
 			return err
 		}
 		for rows.Next() {
 			attempt := model.WriteRecipientAttempt{ItemID: commentID}
-			if err := rows.Scan(&attempt.Target, &attempt.SessionID, &attempt.State, &attempt.Attempt, &attempt.Delivery, &attempt.OfMessage); err != nil {
+			if err := rows.Scan(&attempt.Target, &attempt.SessionID, &attempt.State, &attempt.Attempt, &attempt.Delivery); err != nil {
 				rows.Close()
 				return err
 			}
@@ -489,7 +463,8 @@ func (s *Server) AddRecordedWriteRecipients(ctx context.Context, event model.Eve
 		return err
 	}
 	askID := post.AskID
-	if strings.HasPrefix(event.Type, "ask.") {
+	askEvent := strings.HasPrefix(event.Type, "ask.")
+	if askEvent {
 		askID = post.ID
 	}
 	if askID == "" {
@@ -513,7 +488,7 @@ func (s *Server) AddRecordedWriteRecipients(ctx context.Context, event model.Eve
 	}
 	var visible bool
 	if err := pool.QueryRow(ctx, inboxRecipientVisibleQuery,
-		"", askID, access.VisibilityArgument(viewer), *person).Scan(&visible); err != nil {
+		"", askID, access.VisibilityArgument(viewer), *person, askEvent).Scan(&visible); err != nil {
 		return err
 	}
 	if visible {

@@ -4,6 +4,7 @@ package main
 
 import (
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -27,11 +28,11 @@ type ownedPostgres struct {
 
 func initOwnedPostgres(t *testing.T, binaryEnv string) *ownedPostgres {
 	t.Helper()
-	binary, err := ownedPostgresBinary(binaryEnv)
-	if err != nil {
-		t.Fatal(err)
+	rel, root := os.Getenv(binaryEnv), os.Getenv("TEST_SRCDIR")
+	if root == "" || rel == "" || !filepath.IsLocal(rel) {
+		t.Fatalf("%s must name the pinned Postgres binary in TEST_SRCDIR", binaryEnv)
 	}
-	p := &ownedPostgres{binary: binary, data: filepath.Join(t.TempDir(), "data"), sockets: testtmp.Dir(t, ".s.PGSQL.5432")}
+	p := &ownedPostgres{binary: filepath.Join(root, rel), data: filepath.Join(t.TempDir(), "data"), sockets: testtmp.Dir(t, ".s.PGSQL.5432")}
 	initdb := exec.CommandContext(testwait.Context(t), filepath.Join(filepath.Dir(p.binary), "initdb"),
 		"-D", p.data, "-U", ownedSuperuser, "--auth=trust", "--encoding=UTF8", "--locale=C", "--no-sync")
 	initdb.Env = []string{"TZ=UTC"}

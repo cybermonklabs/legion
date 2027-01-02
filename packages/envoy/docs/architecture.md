@@ -382,7 +382,7 @@ The receiver's settings, health policy, metrics and shutdown order are in `cmd/i
   A private name is read in `internal/visible` (`visible.Copy.PrivateName`), since that reading compares the name with the text: the copy belongs to the project of the name, and where the text is not the event that the name tells, no session gets it.
   A person's direct Dispatch message of no project is the reader's own where its `target`, and its `thread_target` where it has one, name the reader or a session that it replaced, or, for a copy on the three-token agent subject of one of these, the session that the copy's trusted origin names (`visible.Copy.DirectTo`, `internal/visible/direct.go`).
   A hand-over leaves the payload as the replaced session's, so without the second case the successor would lose the message wherever the private-project rule or the edge rule applies.
-  A direct post, a comment with no issue and no document, is judged alike, by the session that its delivery names (`visible.Copy.DirectTo` too).
+  A post to one session that a later Dispatch build writes as a comment with no issue and no document is judged alike, by the session that its delivery names (`visible.Copy.DirectTo` too).
   It withholds a copy on another session's form, or under a form's prefix naming no session, before any frame or notice: it is acknowledged undelivered, logged at INFO and counted under `reason="another_session_form"`.
   It withholds each session's list (`native.SessionListPrefix`) and each record of a refused message (`native.DeadLetterPrefix`), the session's own too, in the same way under `reason="session_list"`: no filter written today takes one in, but a consumer can hold one that an older filter took in, and a restart has the server send an unconfirmed message again whatever the filter is by then.
   The relay names the subject the copy's projects are read from in `Envoy-Scope-Subject` where it is not `Envoy-Subject`: the per-session form a copy is stored on, or a trusted origin that is a per-session form, an agent subject, or a role subject or kept role lane that names a project; it names none for any other frame (`sessionRelays.sendFrame`).
@@ -4847,8 +4847,9 @@ that names `topic` or `role` under more than one key or under a key that differs
 only in case (`ambiguous_key`), so a later `"TOPIC"` or `"ROLE"` key withholds the frame there
 rather than leaving its role as it is, a frame with a top-level `__proto__` key, and a Dispatch
 frame whose payload is no event of a project the token lists, unless it is a person's message to
-the session in its own conversation or a direct post to the session, a comment with no issue and no
-document (`visible.Copy.DirectTo` tells both), on its own agent subject or its own Dispatch form. It then
+the session in its own conversation or a post to the session that a later Dispatch build writes as a
+comment with no issue and no document (`visible.Copy.DirectTo` tells both), on its own
+agent subject or its own Dispatch form. It then
 judges a role message by its role only when its topic is a role lane, an agent subject in the old
 form or in the new form under one of the token's projects (`edgeRules.role`), or the agent subject
 of no project of the session whose own per-session form the copy was first read on
@@ -5489,10 +5490,10 @@ recorded outcome, which a stopped process leaves, counts as one that may have ar
 That is asked of every attempt of the post for the role, also one that a Retry took the place of: each text that leaves it open holds `rolesend.PossiblyDeliveredWords` (`readUndeliveredPost`).
 No comment is written where the post, its
 mention or its document is gone, or where another attempt of it for the role is on its way or
-arrived. An attempt that nobody sends any more (`model.MentionAbandonedSQL`) is not on its way, which is
-judged by the limit that the relay itself sends it by. One
-function of the API writes the comment for the relay and for the outbox (`QueueUndelivered`), and the
-words are in `rolesend.UndeliveredSend`.
+arrived, nor about an event's copy while a later release still sends the role the comment or the
+message that the event tells of. An attempt that nobody sends any more (`model.MentionAbandonedSQL`)
+is not on its way, which is judged by the limit that the relay itself sends it by. One function of the API writes the comment for the relay and for the outbox
+(`QueueUndelivered`), and the words are in `rolesend.UndeliveredSend`.
 
 The comment is stored once for everybody who reads its issue or document, so it tells nothing of
 another project. A role whose name holds one is not named, nor is an event about an issue of one. The

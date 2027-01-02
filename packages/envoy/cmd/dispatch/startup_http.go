@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/clock"
+	dispatchroles "github.com/sjawhar/envoy/dispatchsettings/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/app"
@@ -27,7 +28,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/processes"
 	"github.com/sjawhar/envoy/internal/dispatch/readiness"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
-	dispatchroles "github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 	"github.com/sjawhar/envoy/internal/dispatch/startup"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
@@ -36,6 +36,10 @@ import (
 	"github.com/sjawhar/envoy/internal/logging"
 	"github.com/sjawhar/envoy/listenfd"
 )
+
+func timedRoutes() []accesslog.TimedRoute {
+	return routes.TimedRoutes(app.DeclaredRoutes(), app.DryRunRoutes())
+}
 
 func (state *startupState) startAccessLines() func() {
 	outcomes := accesslog.NewLineCounter(state.met, accesslog.LinesMetric, "Access lines")
@@ -270,7 +274,7 @@ func (state *startupState) serve() {
 	handler := dispatchHandler(routesHandler, met, database, release, clock.Deadline{}, health, outboxPublisher, fileStore, buildCommit, announcer,
 		issuerHealth, reads)
 	if !boot.MigrateStep {
-		state.server = state.httpServer(handler, accesslog.NewObserver(met, routes.TimedRoutes()))
+		state.server = state.httpServer(handler, accesslog.NewObserver(met, timedRoutes()))
 		var err error
 		if state.listener, err = state.listen(); err != nil {
 			slog.Error("dispatch: listen", "addr", boot.ListenAddr, "error", err)
@@ -320,7 +324,7 @@ func (state *startupState) serve() {
 	})
 	state.awaitPrivateProjects()
 	if boot.MigrateStep {
-		state.observer.Mount(routes.TimedRoutes())
+		state.observer.Mount(timedRoutes())
 		if !state.gate.openAfterRegistration(ctx, handler) {
 			cancel()
 			waitForJob(state.embeddingStopped)

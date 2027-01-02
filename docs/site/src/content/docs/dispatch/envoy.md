@@ -590,6 +590,11 @@ Only `check_in.changed` is not published there: it goes to the sessions it names
 A session that follows the issue by its key alone, `notifications.dispatch.issue.<KEY>.>`, gets the event too, because the listener delivers what either form of the topic names.
 A program that reads the stream itself finds the event only on the subject that names the project.
 
+While a project is private, the message on an issue's or a project's own subject says what Dispatch's event lists answer to a reader who sees the public projects and the event's own, and no private one beside it.
+An event that the lists withhold from that reader, such as a child of an issue in another private project, has no message there.
+A session that follows the subject gets this text too, also where its login sees more: read the rest in Dispatch, or from the event lists with a login that sees both projects.
+It gets no `result.recorded` or `result.retracted` message of a result that an issue of the private project recorded, because the shorter text does not name that issue.
+
 Unlinked project documents and project settings keep their own subjects.
 
 To print the next document event published within 30 seconds, run `go run ./cmd/natstail -subject 'notifications.dispatch.document.>' -count 1` from `packages/envoy`.
@@ -631,6 +636,7 @@ It also carries `emits_fields`, the fields the build adds to events that existed
 The milestone entries are `milestone.recorded:expected_change` and `milestone.recorded:status_change`.
 Dispatch stores both lists in the build's row of `server_build_announcements`.
 A row without the lists is a build that publishes none of these records and adds no field.
+The comment that is a check-in's report carries `check_in_report`, with its `check_in_id` and `due_at`, in its `comment.created`, `comment.edited`, `comment.resolved` and `comment.deleted` events, and `emits_fields` names each of them, as `comment.created:check_in_report`.
 While a release rolls, a process of the release before that holds the outbox reads a record row as a row with no owner and settles it unpublished, so the writes it settles reach no message; after a rollback it settles so every record row the newer build wrote and had not yet published.
 A build is announced only once every process with a current heartbeat serves it, so the writes of a roll forward come before the newer build's `announced_at`, and a rollback in the middle of a roll announces nothing; a process whose heartbeat has lapsed can still write after that time.
 A reader that needs every write therefore reads the tables `workflow_nodes` and `workflow_tuples`.
@@ -648,7 +654,7 @@ All of them are kept in the stream. Some are also delivered straight to an agent
   copy sent to a session because it follows the thread carries `follows_thread: true` beside the
   event, and the session's card says why it got the comment and how to leave.
   A session leaves a thread with `dispatch unfollow --comment <id>` (`DELETE
-  /api/v1/comments/{id}/followers/{session_id}`, where `{id}` is any comment of the thread): the
+  /api/v2/comments/{id}/followers/{session_id}`, where `{id}` is any comment of the thread): the
   thread's later replies, their edits and deletes, the edit and delete of its first comment, and,
   where the session wrote that first comment, the thread's resolution and reopening no longer
   reach it, whether it wrote in the thread, wrote the thread's document, or wrote the issue's spec
@@ -663,8 +669,8 @@ All of them are kept in the stream. Some are also delivered straight to an agent
   topic. An ask's thread is the ask's: its comments answer `409 ASK_THREAD`, and
   `dispatch unfollow --ask <id>` leaves it.
 - The session holding an issue's claim gets, on its own inbox topic, a person's answers,
-  hand-backs and resolutions of asks, and comments (new, edited, resolved or reopened) on that issue.
-  A direct post a person sends to one session reaches only that session.
+  hand-backs and resolutions of asks, comments (new, edited, resolved or reopened) and messages on
+  that issue. A message a person sends to one session reaches only that session.
   The write records at the event's commit every session that the event goes to, whatever the reason.
   With `DISPATCH_RECIPIENTS_AT_COMMIT=off` Dispatch instead reads the claim's holder and the route when it sends the copy.
   A recorded session still gets that copy when, before Dispatch sends it, the session unfollowed the ask, left the comment's thread, or lost the issue's claim or its route.
@@ -803,7 +809,7 @@ A `subscription.removed` event without `reported: true` is a request too, and no
 
 | Topic | What it is |
 | --- | --- |
-| `notifications.agent.<session_id>` | One session's inbox. Direct messages and Dispatch's direct posts, ask follow-ups, replies in threads it wrote in and has not left, comments on documents it wrote, a person's answers and comments on an issue it has claimed, comments on an issue with no route and no session claim whose spec it wrote, and claim changes arrive here. |
+| `notifications.agent.<session_id>` | One session's inbox. Direct messages, ask follow-ups, replies in threads it wrote in and has not left, comments on documents it wrote, a person's answers, comments and messages on an issue it has claimed, comments on an issue with no route and no session claim whose spec it wrote, and claim changes arrive here. |
 | `notifications.dispatch.agent.<PROJECT>.<session_id>` | Dispatch's messages to one session, where Dispatch's setting `DISPATCH_SESSION_COPY_FORM` is `on`. `<PROJECT>` is the event's project, or `_` for none. The session gets them as part of its inbox, with no subscription. With the setting unset, they arrive on the session's inbox topic above, but for what Dispatch sends to one session at `DISPATCH_SESSION_DELIVERY=envoy`, such as a direct message or a mention, which always arrives here. |
 | `notifications.role.<PROJECT>.<role>` | A role, held by one session at a time, under the role's own project, or `_` where its name holds no project. Dispatch writes a role's topic in this form, whichever project the message is about. The listener forwards each publish to the live holder's inbox and answers once the stream stores the forward. If there is no live holder and no successful handoff, the listener can keep an eligible message for one hour. The next live holder in that hour gets it. A message published directly on NATS without a source session can still be kept, but no sender gets a notice if it expires. |
 | `notifications.role.<role>` | The old form, which names no project. The listener reads it as the role under the project that a Legion role's name holds, and as the role under `_` for any other name. |
@@ -993,12 +999,12 @@ and answer `202`.
 For such a publish, an omitted `handoff` field does not request a handoff.
 If the kept copy expires, no sender receives a dead letter.
 The setting does not change Dispatch's `dispatch_post` delivery, which can be kept without a source session.
-That delivery is Dispatch's publish of a comment's mention of a role, which the listener hands to the role's daemon, delivers to a live holder or keeps for the role.
+That delivery is Dispatch's publish of a comment's mention or a targeted message for a role, which the listener hands to the role's daemon, delivers to a live holder or keeps for the role.
 Only Dispatch's verified principal (`ENVOY_DISPATCH_PRINCIPAL`) may send that field.
 Other callers receive `403`.
 With a role publish that asks for a keep time (`keep_for`, below), it is one of the two publishes the route takes under the source `dispatch`.
 If a Dispatch copy expires, the listener stores an expiry notice for Dispatch instead of a dead letter.
-Dispatch passes over the notice of a role whose name is longer than 2,600 bytes, and logs an error: it writes no comment about it, and a mention of that role stays `queued`.
+Dispatch passes over the notice of a role whose name is longer than 2,600 bytes, and logs an error: it writes no comment about it, and a mention or a message to that role stays `queued`.
 A failed keep is not a `404` in these cases. A keep that is too large is the `413`, also for a
 message that the stream already knows and whose copy was handed over or has ended: the answer says both. A keep of a
 message that the stream already knows, when the listener cannot read the copy or how far the role has read, or, for a reason other
@@ -1120,7 +1126,7 @@ holder is no longer live and nothing was kept. A publish the listener hands off 
 it raises none. That exception is only a bus signal: no program of Envoy or Legion acts on it. The
 Legion daemon learns the outcome of its own publish from the answer, and its row retries by itself.
 
-Before it sends a comment to a session or a role it targets, Dispatch reads the listener's lookup of
+Before it sends a comment's mention or a targeted message, Dispatch reads the listener's lookup of
 its target: `GET /v1/registry/<session_id>?include=unresponsive,stopped` for a session, and
 `GET /v1/roles/<role>` for a role. Each lookup says on its `404` whether a Legion daemon takes a
 send. The session lookup's `404` carries `handoff: true` when a send to that session would now be
@@ -1145,9 +1151,9 @@ session the listener returns by its own record of session titles. When the liste
 notice of a kept copy reaches Dispatch, Dispatch records each attempt the copy carried that no
 session answered as `failed`, with no envelope, so a person can retry it. When the attempt read `sent`,
 the notice says `forward_unconfirmed`, or an earlier try of the attempt got no answer, the attempt's
-error says that a session may already have the message.
-The card of every failed attempt that was tried says beside its Retry that a Retry is a new request, which the agent may see again with a higher attempt number.
-A notice that reaches Dispatch before it has recorded the attempt settles it all the same:
+error says that a session may already have the message, and the
+targeted message's card warns beside its Retry that sending it in a different mode delivers it
+again. A notice that reaches Dispatch before it has recorded the attempt settles it all the same:
 Dispatch records the end of the copy (`kept_delivery_expiries`), and records the attempt `failed`
 when its send reports. A target whose lookup carries neither field, and a send the listener then
 refuses or only stores for the stopped session, keeps the answer the listener gave. Each Legion
@@ -1395,21 +1401,12 @@ notification topic.
   After `/new` or `/resume` outside a pod, a Codex session can also show a message that the session before it had shown, where that session cannot be read for a minute.
   A Claude Code session that keeps no records shows again a message that it had shown and not yet recorded, and adds no line.
   An agent can act twice on a message that shows again, for example send a mail twice.
-- **A person's post once:** a Claude Code session records each attempt before it asks Dispatch to
+- **A person's message once:** a Claude Code session records each attempt before it asks Dispatch to
   accept it, and keeps that across a restart, so no restart spends an attempt twice.
-  It also records which Dispatch post each delivered row of the conversation is, which is what
-  shows a person's own post once in the live view.
+  It also records which Dispatch message each delivered row of the conversation is, which is what
+  shows a person's own message once in the live view.
   Both are in its record file, or in `${CLAUDE_PLUGIN_DATA}/turns/<session id>.json` for a session
   that keeps no records.
-- **A person's direct post:** a post to one session is a comment that session owns, and its frame
-  names it in `delivery.comment_id` and `delivery.attempt`. The session takes it as its own turn
-  at `PUT /api/v2/comments/{id}/deliveries/{attempt}/state` with `state: accepted`, under the same
-  checks as a direct message's accept, and answers it at `POST /comments/{id}/direct-replies` (both
-  API versions), with `?follow_up=true` for more text under its first reply and `command_outcome` for
-  a command post it took.
-  A Stop withdraws attempts only of the posts that the session names as stopped: of each, the newest attempt to that session that stood when Stop was pressed.
-  It appends one `comment.withdrawn` for each, and none for an attempt that was withdrawn before.
-  A take of an attempt a Stop withdrew, which no other check refuses, is refused `409 ACCEPT_WITHDRAWN`, at the message take routes too, and the session shows that post neither as its turn nor as a card.
 
 ## The session list
 

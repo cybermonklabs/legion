@@ -25,7 +25,10 @@ const pathHostBundle = "CIPHERD_SESSION_PATH_HOST"
 
 func pathHostProgram(t *testing.T) string {
 	t.Helper()
-	return testcheckout.BazelBuilt(t, pathHostBundle, "session-path-host.js")
+	if bundle := os.Getenv(pathHostBundle); bundle != "" {
+		return filepath.Join(os.Getenv("TEST_SRCDIR"), filepath.FromSlash(bundle), "session-path-host.js")
+	}
+	return filepath.Join(testcheckout.RepositoryRoot(t), "scripts", "e2e", "session-path-host.ts")
 }
 
 type pathHost struct {
@@ -156,7 +159,6 @@ func (h *pathHost) end(t *testing.T) {
 }
 
 func TestATypeScriptHostComesBackOnItsSessionsPathByItself(t *testing.T) {
-	pathHostProgram(t)
 	t.Parallel()
 	s := newPathStand(t)
 	s.start(t, []string{offersNative}, []string{offersNative})
@@ -201,7 +203,6 @@ func TestATypeScriptHostComesBackOnItsSessionsPathByItself(t *testing.T) {
 }
 
 func TestATypeScriptHostThatIsRestartedWithAnotherListIsInWithinTwentySeconds(t *testing.T) {
-	pathHostProgram(t)
 	t.Parallel()
 	s := newListsStand(t)
 	p := s.session(t, "ses_host_restarted")
@@ -224,7 +225,6 @@ func TestATypeScriptHostThatIsRestartedWithAnotherListIsInWithinTwentySeconds(t 
 }
 
 func TestATypeScriptHostWithAnotherListComesInByItselfOnceTheFirstOneIsFree(t *testing.T) {
-	pathHostProgram(t)
 	t.Parallel()
 	const refusalsWhileItWaits, tokensAtItsStart, tokensAtItsSecondRefusal = 4, 1, 1
 	s := newPathStandWithDeployedTimes(t)

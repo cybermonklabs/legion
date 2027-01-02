@@ -10,7 +10,6 @@ import (
 	"log/slog"
 	"os"
 	"os/signal"
-	"sync"
 	"syscall"
 	"text/tabwriter"
 	"time"
@@ -26,8 +25,6 @@ import (
 const name = "envoy-intake-receiver"
 
 const stopGrace = 10 * time.Second
-
-const publishDiagnosticDrain = 100 * time.Millisecond
 
 var eventMarkIntervalBuild string
 
@@ -132,9 +129,10 @@ func run(parent context.Context, lines *eventline.StopWindow, args, environ []st
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	boot := make(chan error, 1)
-	publishLogger, stopPublishLog := publishDiagnosticLogger(stdout, registry)
-	publishers := make(chan *receiver.Receiver, 1)
-	go func() { boot <- open(ctx, values, server, registry, logger, publishLogger, publishers) }()
+	publishCtx, stopPublishLog := context.WithCancel(context.Background())
+	defer stopPublishLog()
+	publishLogger := publishDiagnosticLogger(publishCtx, stdout, registry)
+	go func() { boot <- open(ctx, values, server, registry, logger, publishLogger) }()
 	failed := false
 	listenerFailed := func(err error) {
 		logger.Error("receiver listener failed", "error", err)
@@ -164,16 +162,6 @@ func run(parent context.Context, lines *eventline.StopWindow, args, environ []st
 		listenerFailed(err)
 	}
 	err = serviceboot.Run(ctx, buildDuration("drainLimitBuild", drainLimitBuild, receiver.DrainLimit), server.Stop)
-	drain, endDrain := context.WithTimeout(context.Background(), publishDiagnosticDrain)
-	if err == nil {
-		select {
-		case served := <-publishers:
-			served.WaitForPublishDiagnostics(drain)
-		default:
-		}
-	}
-	stopPublishLog(drain)
-	endDrain()
 	if err != nil {
 		logger.Error("receiver stop failed", "error", err)
 	}
@@ -185,54 +173,38 @@ func run(parent context.Context, lines *eventline.StopWindow, args, environ []st
 }
 
 type publishDiagnosticQueue struct {
-	mu      sync.Mutex
-	closed  bool
 	lines   chan []byte
 	dropped *metrics.Counter
 }
 
-func (q *publishDiagnosticQueue) Write(line []byte) (int, error) {
-	q.mu.Lock()
-	defer q.mu.Unlock()
-	if !q.closed {
-		select {
-		case q.lines <- bytes.Clone(line):
-			return len(line), nil
-		default:
-		}
+func (q publishDiagnosticQueue) Write(line []byte) (int, error) {
+	select {
+	case q.lines <- bytes.Clone(line):
+	default:
+		q.dropped.Inc()
 	}
-	q.dropped.Inc()
 	return len(line), nil
 }
 
-func publishDiagnosticLogger(stdout io.Writer, registry *metrics.Registry) (*slog.Logger, func(context.Context)) {
+func publishDiagnosticLogger(ctx context.Context, stdout io.Writer, registry *metrics.Registry) *slog.Logger {
 	dropped := registry.NewCounter("envoy_intake_publish_diagnostics_dropped_total",
-		"Pub/Sub publish diagnostic lines dropped when the stdout queue is full or closed.")
+		"Pub/Sub publish diagnostic lines dropped when the stdout queue is full.")
 	dropped.Declare()
-	q := &publishDiagnosticQueue{lines: make(chan []byte, 64), dropped: dropped}
-	done := make(chan struct{})
+	lines := make(chan []byte, 64)
 	go func() {
-		defer close(done)
-		for line := range q.lines {
-			_, _ = stdout.Write(line)
+		for {
+			select {
+			case line := <-lines:
+				_, _ = stdout.Write(line)
+			case <-ctx.Done():
+				return
+			}
 		}
 	}()
-	stop := func(ctx context.Context) {
-		q.mu.Lock()
-		if !q.closed {
-			q.closed = true
-			close(q.lines)
-		}
-		q.mu.Unlock()
-		select {
-		case <-done:
-		case <-ctx.Done():
-		}
-	}
-	return slog.New(slog.NewJSONHandler(q, nil)), stop
+	return slog.New(slog.NewJSONHandler(publishDiagnosticQueue{lines: lines, dropped: dropped}, nil))
 }
 
-func open(ctx context.Context, values receiver.Values, server *receiver.Server, registry *metrics.Registry, logger, publishLogger *slog.Logger, publishers chan<- *receiver.Receiver) error {
+func open(ctx context.Context, values receiver.Values, server *receiver.Server, registry *metrics.Registry, logger, publishLogger *slog.Logger) error {
 	ci, err := queue.Open(ctx, values.QueueCI)
 	if err != nil {
 		return fmt.Errorf("open CI intake queue: %w", err)
@@ -263,7 +235,6 @@ func open(ctx context.Context, values receiver.Values, server *receiver.Server, 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	publishers <- served
 	if !server.Ready(served.Handler(), served.RefusedByServer, closeQueues) {
 		return context.Canceled
 	}

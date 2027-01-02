@@ -69,7 +69,6 @@ type sightJudge struct {
 	let       map[sightDecided]map[string]bool
 	unmarked  string
 	gets      *sightGets
-	inside    map[string]*sightGets
 }
 
 func newSightJudge(t *testing.T, f *routedrives.SightFixture, world sightWorld) *sightJudge {

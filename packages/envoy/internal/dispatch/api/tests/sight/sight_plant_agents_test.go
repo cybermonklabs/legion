@@ -409,10 +409,8 @@ func (p sightPlanter) plantVisibleHistory() {
 		p.tour.AgentStream.SetHistory(session.id, "probe", agentstream.Frame(
 			`{"v":1,"kind":"history","session_id":"`+session.id+`","frames":[{"v":1,"kind":"message","text":"`+session.line+`"}]}`))
 	}
-	for _, session := range []string{sightListUUIDSession, apitest.SightHiddenSession} {
-		p.exec("a login that names the hidden project", `insert into agent_sessions (id, target_project_keys) values ($1, array[$2::text])
-			on conflict (id) do update set target_project_keys = agent_sessions.target_project_keys || excluded.target_project_keys`, session, apitest.SightHidden)
-	}
+	p.exec("the credential that listed the hidden project", `insert into agent_sessions (id, target_project_keys) values ($1, array[$2::text])
+		on conflict (id) do update set target_project_keys = agent_sessions.target_project_keys || excluded.target_project_keys`, sightListUUIDSession, apitest.SightHidden)
 }
 
 func (p sightPlanter) plantStreamHistory() {

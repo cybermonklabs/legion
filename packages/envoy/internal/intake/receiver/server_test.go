@@ -226,68 +226,6 @@ func TestAReceiverRefusalReachesAnUnfinishedTCPUpload(t *testing.T) {
 	require.Empty(t, served.store.Calls(), "a refused upload reached storage")
 }
 
-func TestSlackBodyAdmissionDeadlineOnUnfinishedHTTP1Uploads(t *testing.T) {
-	t.Parallel()
-	rig, held, release := holdSlackBodyMemory(t, 2*time.Second)
-	defer release()
-	address := serveOnReceiverServer(t, rig, clock.Real())
-	request := signedRequest(t, delivery.Slack, "/webhook/slack", paddedBody(6000))
-	var upload bytes.Buffer
-	require.NoError(t, request.Write(&upload))
-	prefix := upload.Bytes()[:upload.Len()-1000]
-
-	ctx := testwait.Context(t)
-	var connections []net.Conn
-	for range 24 {
-		conn, err := (&net.Dialer{}).DialContext(ctx, "tcp", address)
-		require.NoError(t, err)
-		t.Cleanup(func() { _ = conn.Close() })
-		if deadline, bounded := ctx.Deadline(); bounded {
-			require.NoError(t, conn.SetDeadline(deadline))
-		}
-		_, err = conn.Write(prefix)
-		require.NoError(t, err)
-		connections = append(connections, conn)
-	}
-	for i, conn := range connections {
-		response, err := http.ReadResponse(bufio.NewReader(conn), request)
-		require.NoError(t, err, "upload %d", i)
-		body, err := io.ReadAll(response.Body)
-		require.NoError(t, err)
-		require.NoError(t, response.Body.Close())
-		require.Equal(t, 1, response.ProtoMajor)
-		require.Equal(t, http.StatusServiceUnavailable, response.StatusCode)
-		require.Equal(t, "1", response.Header.Get("Retry-After"), "upload %d got %s", i, body)
-		require.Equal(t, "intake refused: no_room\n", string(body))
-	}
-	require.Len(t, held.Calls(), 1, "only the request holding body memory reached storage")
-}
-
-func TestOpeningIntakeQueuesTellsSlackWhenToRetry(t *testing.T) {
-	t.Parallel()
-	server, address := openReceiverServer(t, clock.Real())
-	t.Cleanup(func() {
-		ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
-		defer cancel()
-		require.NoError(t, server.Stop(ctx))
-	})
-	for _, row := range []struct {
-		path  string
-		retry string
-	}{
-		{"/webhook/github", ""},
-		{"/webhook/slack", "1"},
-	} {
-		request, err := http.NewRequestWithContext(testwait.Context(t), http.MethodPost, "http://"+address+row.path, nil)
-		require.NoError(t, err)
-		response, err := http.DefaultClient.Do(request)
-		require.NoError(t, err)
-		require.NoError(t, response.Body.Close())
-		require.Equal(t, http.StatusServiceUnavailable, response.StatusCode)
-		require.Equal(t, row.retry, response.Header.Get("Retry-After"), row.path)
-	}
-}
-
 func rawGitHubRequest(sender, hook string, body []byte) []byte {
 	head := "POST /webhook/github HTTP/1.1\r\nHost: a\r\nContent-Length: " + strconv.Itoa(len(body)) +
 		"\r\nX-Hub-Signature-256: " + intaketest.GitHubSignature(intaketest.GitHubSecret, body) +

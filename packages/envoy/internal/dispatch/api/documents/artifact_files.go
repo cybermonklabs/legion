@@ -45,26 +45,6 @@ func (s *Server) putUploadedFile(w http.ResponseWriter, r *http.Request, kind, s
 	return true
 }
 
-// fileUploadDestination is where an upload of a file lands, or the refusal the upload meets before and
-// after it writes the file's object, read as the upload reads it: an issue that is not open refuses
-// it before its destination. planned holds the uploads that the same dry run plans before this one.
-// The check before the object reads the stored artifacts alone: a name that an earlier planned
-// upload takes meets no refusal there that its first upload did not, and the destination reads
-// planned.
-func (s *Server) fileUploadDestination(ctx context.Context, q core.Queryer, target core.ArtifactTarget, input documentkit.ArtifactUploadInput, kind string, planned documentkit.PlannedArtifacts) (documentkit.UploadDestination, error) {
-	if kind != "doc" && s.Deps.Files != nil {
-		if err := s.RefuseUploadBeforeItsObject(ctx, q, target, input, kind); err != nil {
-			return documentkit.UploadDestination{}, err
-		}
-	}
-	if target.IssueKey != nil {
-		if err := core.OpenOwnerRefusal(ctx, q, core.IssueOwner(*target.IssueKey), core.RefusedWhenClosed); err != nil {
-			return documentkit.UploadDestination{}, err
-		}
-	}
-	return documentkit.Of(s.Server).UploadDestinationOf(ctx, q, target, input.Name, kind, planned)
-}
-
 func (s *Server) RefuseUploadBeforeItsObject(ctx context.Context, q core.Queryer, target core.ArtifactTarget, input documentkit.ArtifactUploadInput, kind string) error {
 	name := input.Name
 	if target.IssueKey == nil && target.Session == "" {

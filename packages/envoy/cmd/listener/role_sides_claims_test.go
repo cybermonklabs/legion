@@ -386,6 +386,8 @@ func TestAClaimThatTheServiceDoesNotSettleCountsAsLostUnlessItHasACondition(t *t
 	}
 }
 
+// clientTransport names another copy of the client's transport.ts than the repository's: a release's, or a bundle below
+// the runfiles.
 const clientTransport = "ENVOY_CLIENT_TRANSPORT"
 
 const clientClaims = `
@@ -413,11 +415,18 @@ const { claimed, holder } = await client.setRole({
 console.log(JSON.stringify({ requests, claimed, holder }));
 `
 
-func clientCommand(t *testing.T, transport string, env ...string) *exec.Cmd {
+func clientCommand(t *testing.T, env ...string) *exec.Cmd {
 	t.Helper()
 	bun, err := hosttool.Path("bun")
 	if err != nil {
 		t.Fatal(err)
+	}
+	transport := os.Getenv(clientTransport)
+	switch {
+	case transport == "":
+		transport = filepath.Join(testcheckout.RepositoryRoot(t), "packages", "envoy-client", "src", "transport.ts")
+	case !filepath.IsAbs(transport):
+		transport = filepath.Join(os.Getenv("TEST_SRCDIR"), filepath.FromSlash(transport), "transport.js")
 	}
 	command := exec.CommandContext(testwait.Context(t), bun, "-e", clientClaims)
 	command.Dir = t.TempDir()
@@ -426,10 +435,6 @@ func clientCommand(t *testing.T, transport string, env ...string) *exec.Cmd {
 }
 
 func TestTheClientRepeatsAClaimThatTheServiceLeftOpenWithAConditionAndTakesTheRoleFromNobody(t *testing.T) {
-	transport := os.Getenv(clientTransport)
-	if os.Getenv("TEST_SRCDIR") != "" || !filepath.IsAbs(transport) {
-		transport = testcheckout.BazelBuilt(t, clientTransport, "transport.js")
-	}
 	t.Parallel()
 	for _, overtaken := range []bool{false, true} {
 		t.Run(map[bool]string{false: "nobody claims before the repeat", true: "another session claims before the repeat"}[overtaken], func(t *testing.T) {
@@ -466,7 +471,7 @@ func TestTheClientRepeatsAClaimThatTheServiceLeftOpenWithAConditionAndTakesTheRo
 			t.Cleanup(server.Close)
 
 			said := make(chan string, 1)
-			command := clientCommand(t, transport, "LISTENER="+server.URL, "TOKEN="+privShared, "SESSION="+sidesHolder, "ROLE="+sidesRole)
+			command := clientCommand(t, "LISTENER="+server.URL, "TOKEN="+privShared, "SESSION="+sidesHolder, "ROLE="+sidesRole)
 			go func() {
 				output, err := command.CombinedOutput()
 				if err != nil {
@@ -474,14 +479,7 @@ func TestTheClientRepeatsAClaimThatTheServiceLeftOpenWithAConditionAndTakesTheRo
 				}
 				said <- string(output)
 			}()
-			claim := testwait.UntilBeforeAnswer(t, "the client's first claim on its way to the service", "the client run with "+clientTransport+"="+transport, said, func() (*natsgo.Msg, bool) {
-				select {
-				case claim := <-claims:
-					return claim, true
-				default:
-					return nil, false
-				}
-			})
+			claim := testwait.Receive(t, "the client's first claim on its way to the service", claims)
 			written, err := between.RequestMsgWithContext(testwait.Context(t), &natsgo.Msg{Subject: subject, Header: claim.Header, Data: claim.Data})
 			if err != nil {
 				t.Fatal(err)

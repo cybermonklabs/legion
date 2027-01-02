@@ -5,7 +5,10 @@ import type { ThreadChoice } from "./ThreadChoices";
 import type { ThreadRecord } from "./thread-records";
 
 function isNote(root: CommentWithTrees): boolean {
-  return root.note === true || (root.moved === true && replyTargets(root).length === 0);
+  return (
+    root.note === true ||
+    (root.moved === true && root.author.kind === "session" && replyTargets(root).length === 0)
+  );
 }
 
 export function recordChoice(record: ThreadRecord, project: string): ThreadChoice {

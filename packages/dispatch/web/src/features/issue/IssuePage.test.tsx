@@ -2,6 +2,7 @@ import { afterEach, beforeAll, beforeEach, expect, jest, spyOn, test } from "bun
 import type {
   Agent,
   ApprovalGateLine,
+  Artifact,
   ArtifactReview,
   Ask,
   IssueAskRow,
@@ -26,6 +27,7 @@ import type { ReactNode } from "react";
 import { Link, MemoryRouter, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { commentDeliveryFields, commentThreadPage } from "../../__tests__/comment-fixture";
 import { correction } from "../../__tests__/correction-feed";
+import { documentRow } from "../../__tests__/document-rows";
 import {
   type FakeDocumentRuntime,
   type FakeEditor,
@@ -1068,7 +1070,7 @@ test("IssuePage creates a label from the multi-select and saves the final draft 
   }
 });
 
-test("IssuePage shows the labels the server stored after a save", async () => {
+test("IssuePage shows the labels the server stored after a save, so s and ſ show as one", async () => {
   const user = userEvent.setup();
   const labeledIssue = { ...issue, labels: ["s"] };
   const restore = stubIssuePage(labeledIssue);
@@ -1082,59 +1084,26 @@ test("IssuePage shows the labels the server stored after a save", async () => {
     await user.click(trigger);
     const input = await screen.findByRole("combobox", { name: "Search or create label" });
     await user.click(input);
-    await user.paste("ops");
+    await user.paste("\u017f");
     await user.keyboard("{Enter}");
 
-    expect(screen.getByRole("option", { name: "ops" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("option", { name: "\u017f" })).toHaveAttribute("aria-selected", "true");
     await user.click(trigger);
 
     await waitFor(() =>
-      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { labels: ["s", "ops"] }, keyedAttempt)
+      expect(patchIssue).toHaveBeenCalledWith("CORE-1", { labels: ["s", "\u017f"] }, keyedAttempt)
     );
     expect(patchIssue).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(trigger).toHaveTextContent("Saving labels…"));
     await act(async () => {
-      save.resolve({ ...labeledIssue, labels: ["s", "Ops"] });
+      save.resolve({ ...labeledIssue, labels: ["s"] });
       await save.promise;
     });
     await waitFor(() => expect(trigger).not.toHaveTextContent("Saving labels…"));
 
     const row = screen.getByTestId("issue-labels");
     expect(within(row).getByText("s")).toBeDefined();
-    expect(within(row).getByText("Ops")).toBeDefined();
-    expect(within(row).queryByText("ops")).not.toBeInTheDocument();
-  } finally {
-    view.unmount();
-    getProjectLabels.mockRestore();
-    patchIssue.mockRestore();
-    restore();
-  }
-});
-
-test("IssuePage holds s and \u017f as one label, as the server does, and saves nothing", async () => {
-  const user = userEvent.setup();
-  const labeledIssue = { ...issue, labels: ["s"] };
-  const restore = stubIssuePage(labeledIssue);
-  const getProjectLabels = spyOn(api, "getProjectLabels").mockResolvedValue({ labels: ["s"] });
-  const patchIssue = answerIssuePatches().mockResolvedValue(labeledIssue);
-  const view = renderIssuePage();
-
-  try {
-    const trigger = await screen.findByRole("button", { name: "Edit labels" });
-    await user.click(trigger);
-    const input = await screen.findByRole("combobox", { name: "Search or create label" });
-    await user.click(input);
-    await user.paste("\u017f");
-    await user.keyboard("{Enter}");
-    await user.clear(input);
-
-    expect(screen.getByRole("option", { name: "s" })).toHaveAttribute("aria-selected", "true");
-    expect(screen.queryByRole("option", { name: "\u017f" })).not.toBeInTheDocument();
-    await user.click(trigger);
-
-    await waitFor(() => expect(trigger).toHaveAttribute("aria-expanded", "false"));
-    expect(patchIssue).not.toHaveBeenCalled();
-    expect(within(screen.getByTestId("issue-labels")).getByText("s")).toBeDefined();
+    expect(within(row).queryByText("\u017f")).not.toBeInTheDocument();
   } finally {
     view.unmount();
     getProjectLabels.mockRestore();
@@ -1980,14 +1949,7 @@ const writtenIssue = {
 
 function answerTree(nodes: Parameters<typeof conversationPage>[0]): void {
   answerRequests(
-    http.get("/api/v2/issues/:key/tree", () => Response.json(conversationPage(nodes))),
-    http.get("/api/v1/issues/:key/results", () =>
-      Response.json({
-        checks: [],
-        issue: "CORE-1",
-        verification_artifact_id: "",
-      } satisfies IssueCheckResults)
-    )
+    http.get("/api/v2/issues/:key/tree", () => Response.json(conversationPage(nodes)))
   );
 }
 
@@ -2127,30 +2089,6 @@ test("a press on each tab opens its address and keeps ?conversation=tree, and Ba
       await screen.findByRole("tab", { name, selected: true });
       expectOnePanel(place, name);
     }
-  } finally {
-    view.unmount();
-    restorePanels();
-    restore();
-  }
-});
-
-test("a statement's Verification address keeps ?statement= after another tab and Back, and the other tab's address does not carry it", async () => {
-  const user = userEvent.setup();
-  const restore = stubIssuePage(issue);
-  answerTree([]);
-  const restorePanels = stubEveryPanel();
-  const landing = `/issues/CORE-1/verification?conversation=tree&statement=${IDS.r1}`;
-  const view = renderIssuePage(landing, undefined, undefined, undefined, true);
-  const route = () => screen.getByTestId("current-route").textContent;
-  try {
-    await screen.findByRole("tab", { name: "Verification", selected: true });
-    expect(route()).toBe(landing);
-    await user.click(screen.getByRole("tab", { name: "Plan" }));
-    await waitFor(() => expect(route()).toBe("/issues/CORE-1/plan?conversation=tree"));
-    await user.click(screen.getByRole("button", { name: "Back" }));
-    await screen.findByRole("tab", { name: "Verification", selected: true });
-    await waitFor(() => expect(route()).toBe(landing));
-    expectOnePanel("verification", "Verification");
   } finally {
     view.unmount();
     restorePanels();
@@ -3936,6 +3874,43 @@ test("IssuePage opens a document at its current name when its slug kept an earli
     view.unmount();
     getArtifact.mockRestore();
     getArtifactText.mockRestore();
+    restore();
+  }
+});
+
+test("IssuePage opens a document that the issue's list leaves out, by its slug", async () => {
+  const retired: Artifact = {
+    created_at: "2026-09-09T01:00:00Z",
+    created_by: { id: "alice", kind: "user" },
+    id: "artifact-notes",
+    issue_key: "CORE-1",
+    project: "CORE",
+    kind: "doc",
+    name: "notes.md",
+    primary: false,
+    ref_key: "CORE-1/notes-md",
+    session_id: null,
+    slug: "notes-md",
+    versions: [],
+  };
+  const restore = stubIssuePage({ ...issue, artifact_count: 1 });
+  const byId = spyOn(api, "getArtifactWithVersions").mockResolvedValue(retired);
+  const asked: string[] = [];
+  answerRequests(
+    http.get("/api/v2/issues/CORE-1/artifacts", ({ request }) => {
+      asked.push(new URL(request.url).search);
+      return Response.json({ items: [documentRow(retired)], limit: 50, offset: 0, total: 1 });
+    })
+  );
+  const view = renderIssuePage("/issues/CORE-1/artifacts/notes-md");
+
+  try {
+    await screen.findByRole("heading", { name: "notes.md" });
+    expect(asked).toEqual(["?include_deleted=true&slug=notes-md"]);
+    expect(byId.mock.calls[0]).toEqual(["artifact-notes"]);
+  } finally {
+    view.unmount();
+    byId.mockRestore();
     restore();
   }
 });

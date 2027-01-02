@@ -3,7 +3,6 @@ import { waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
-import { TREE_WORDS } from "../tree-words";
 import { drawView, refuseReads, VIEW_ROWS, viewNodes, wordsOf as words } from "./view-fixtures";
 import { VIEW_WORDS } from "./view-words";
 
@@ -71,25 +70,6 @@ test("a requirement that names an answer as a further source stands under that d
     ).toEqual([VIEW_ROWS.r2, VIEW_ROWS.r3]);
   } finally {
     view.unmount();
-  }
-});
-
-test("a proposed requirement under a decision says it waits: for the reader who may settle it, and as Proposed for every other reader; an accepted one says neither", () => {
-  for (const [maySettle, said] of [
-    [true, TREE_WORDS.waits],
-    [false, "Proposed"],
-  ] as const) {
-    const view = drawView("decisions", { maySettle });
-    try {
-      const decision = view.part("data-view-decision", VIEW_ROWS.q1);
-      const mark = (id: string) =>
-        decision.querySelector(`[data-view-requirement="${id}"] [data-view-waits]`);
-      expect(mark(VIEW_ROWS.r1)?.textContent).toBe(said);
-      expect(mark(VIEW_ROWS.r1)?.querySelector(".text-page-waiting-text")).not.toBeNull();
-      expect(mark(VIEW_ROWS.r2)).toBeNull();
-    } finally {
-      view.unmount();
-    }
   }
 });
 

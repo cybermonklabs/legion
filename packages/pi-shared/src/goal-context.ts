@@ -29,6 +29,7 @@ export type GoalContextInput = {
    * and the open tasks would stand.
    */
   readonly tasksUnreadable?: string;
+  readonly byCommand?: boolean;
 };
 
 // The goal view of the root's tree writes exactly this refusal, a 502 with no code, where it cannot
@@ -407,10 +408,24 @@ const omittedNames: Readonly<Record<OmittedPart, string>> = {
   unlinked: "unlinked requirements",
 };
 
-function omission(part: OmittedPart, lines: readonly Line[], shown: number): string {
+const commandReads: Readonly<Record<OmittedPart, string>> = {
+  tasks: "read each issue's tasks with `dispatch steps --issue <issue>`",
+  headlines: "read them in the spec above with `dispatch doc-read --ref <spec>`",
+  unlinked:
+    "compare the spec's requirements with the `serves` of each task in the plans above, which `dispatch doc-read --ref <plan>` prints",
+};
+
+function omission(
+  part: OmittedPart,
+  lines: readonly Line[],
+  shown: number,
+  byCommand: boolean
+): string {
   if (shown === lines.length) return "";
+  const left = `${lines.length - shown} ${omittedNames[part]} left out`;
+  if (byCommand) return `${left}: ${commandReads[part]}`;
   const last = lines[shown - 1];
-  return `${lines.length - shown} ${omittedNames[part]} left out: run the legion tool's read_goal_context with part "${part}"${last === undefined ? "" : ` and after ${JSON.stringify(last.key)}`}`;
+  return `${left}: run the legion tool's read_goal_context with part "${part}"${last === undefined ? "" : ` and after ${JSON.stringify(last.key)}`}`;
 }
 
 function clippedText(title: string, text: string, cap: number, link: string): string {
@@ -428,14 +443,20 @@ function clippedText(title: string, text: string, cap: number, link: string): st
   return head + text.slice(0, end).trimEnd() + tail;
 }
 
-function fitLines(title: string, lines: readonly Line[], part: OmittedPart, room: number) {
+function fitLines(
+  title: string,
+  lines: readonly Line[],
+  part: OmittedPart,
+  room: number,
+  byCommand: boolean
+) {
   const heading = `## ${title}`;
   const widths = lines.map(({ text }) => characters(text) + 1);
   let width = characters(heading) + widths.reduce((sum, n) => sum + n, 0);
   let shown = lines.length;
   let note: string;
   do {
-    note = omission(part, lines, shown);
+    note = omission(part, lines, shown, byCommand);
     const empty = lines.length === 0 ? "\nNone." : "";
     const tail = note === "" ? "" : part === "unlinked" ? `\n… rest: ${note}` : `\n\n${note}`;
     if (shown === 0 || width + characters(empty) + characters(tail) <= room) break;
@@ -453,7 +474,7 @@ function fitLines(title: string, lines: readonly Line[], part: OmittedPart, room
   };
 }
 
-function render(root: string, read: GoalBoard) {
+function render(root: string, read: GoalBoard, byCommand: boolean) {
   const { lines, specSlug, specVersion, plans, unreadable } = read;
   const link = dispatchIssueRef(root);
   const specLink = `${dispatchDocumentRef(root, encodeURIComponent(specSlug))}@v${specVersion}`;
@@ -505,7 +526,13 @@ function render(root: string, read: GoalBoard) {
   const missing = `Could not be read: ${unreadable}`;
   const unlinked =
     unreadable === undefined
-      ? fitLines("Unlinked requirements", lines.unlinked, "unlinked", GOAL_CONTEXT_CAPS.unlinked)
+      ? fitLines(
+          "Unlinked requirements",
+          lines.unlinked,
+          "unlinked",
+          GOAL_CONTEXT_CAPS.unlinked,
+          byCommand
+        )
       : {
           shown: 0,
           note: "",
@@ -522,7 +549,8 @@ function render(root: string, read: GoalBoard) {
     "Requirement headlines",
     lines.headlines,
     "headlines",
-    Number.POSITIVE_INFINITY
+    Number.POSITIVE_INFINITY,
+    byCommand
   );
   const tasks =
     unreadable === undefined
@@ -530,7 +558,8 @@ function render(root: string, read: GoalBoard) {
           "Open plan tasks and their state",
           lines.tasks,
           "tasks",
-          room - characters(headlines.text)
+          room - characters(headlines.text),
+          byCommand
         )
       : {
           shown: 0,
@@ -552,7 +581,8 @@ function render(root: string, read: GoalBoard) {
       "Requirement headlines",
       lines.headlines,
       "headlines",
-      room - characters(tasks.text) - (tasks.note ? characters(tasks.note) + 2 : 0)
+      room - characters(tasks.text) - (tasks.note ? characters(tasks.note) + 2 : 0),
+      byCommand
     );
   }
   const parts = [head, summary, headlines.text, unlinked.text, tasks.text, outcome];
@@ -569,7 +599,7 @@ export async function readGoalContext(input: GoalContextInput): Promise<GoalCont
   const now = input.now();
   try {
     const read = await collect(input, now);
-    const text = render(input.root, read).text;
+    const text = render(input.root, read, input.byCommand === true).text;
     const at = new Date(now).toISOString();
     return read.unreadable === undefined
       ? { kind: "read", text, at }
@@ -594,7 +624,7 @@ export async function omittedRecords(
   const lines = read.lines[part];
   const at =
     after === undefined
-      ? render(input.root, read).shown[part]
+      ? render(input.root, read, input.byCommand === true).shown[part]
       : lines.findIndex(({ key }) => key === after) + 1;
   if (after !== undefined && at === 0)
     throw new Error(`The ${part} cut ${after} no longer exists in the current goal context`);

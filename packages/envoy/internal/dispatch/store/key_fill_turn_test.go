@@ -15,6 +15,7 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
+	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -86,7 +87,7 @@ func TestOneBatchAtATimeLeavesARestAndNoneRunsBesideAMigration(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer runner.Release()
-	if err := database.pollSessionKey(ctx, runner.Conn(), migrationLockKey, migrationLockName); err != nil {
+	if err := database.pollSessionKey(ctx, runner.Conn(), advisorystore.LockMigration(), migrationLockKey, migrationLockName); err != nil {
 		t.Fatal(err)
 	}
 	require("while a migration runs", "a worker", errMigrationRuns)
@@ -328,7 +329,7 @@ func TestASessionTupleStepGivesWayToAMigrationOnlyInItsTurn(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer runner.Release()
-	if err := database.pollSessionKey(ctx, runner.Conn(), migrationLockKey, migrationLockName); err != nil {
+	if err := database.pollSessionKey(ctx, runner.Conn(), advisorystore.LockMigration(), migrationLockKey, migrationLockName); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := database.stepSessionTuples(ctx, "turned", database.sessionTuplesTurn()); !errors.Is(err, errMigrationRuns) {

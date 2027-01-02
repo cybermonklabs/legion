@@ -639,6 +639,7 @@ type Machine struct {
 	carryPending          bool
 	turnOutcomeFailed     bool
 	turnOutcomeDecided    func()
+	capacityRefusals      []capacityReport
 	sendAsked             func()
 	askFirst              bool
 	restoredTurn          bool
@@ -817,6 +818,7 @@ func (m *Machine) build(c Claim, event string) {
 	m.processGone, m.goneDeath = false, runtime.Observation{}
 	m.relaunch, m.launchCheckWaiting, m.podRoundWaiting, m.awaitsPod, m.credentialWaits, m.credentialSince = nil, false, false, nil, 0, time.Time{}
 	m.wake, m.pluginRelaunch, m.taskStartLet, m.pacedRetro = nil, nil, nil, false
+	m.capacityRefusals = nil
 	if !IsStarting(m.claim.State) && m.claim.ProcessEndedAt().IsZero() {
 		m.claim.StartOwedSince, m.claim.StartOwedGeneration = time.Time{}, 0
 	}
@@ -2251,7 +2253,7 @@ func (m *Machine) unlock() {
 	if m.rereadOwed == "" {
 		m.publish()
 		if r := m.claimedPodRegistration(); r != nil && r.wakeTask &&
-			(m.claim.State == StateReady || m.claim.State == StateIdle || m.claim.State == StateWorking) && m.TaskWorkerKey(m.claim) != "" {
+			(m.claim.State == StateReady || m.claim.State == StateIdle) && m.TaskWorkerKey(m.claim) != "" {
 			r.wakeTask = false
 			tellKeyReady = m.deps.TaskWorkerKeyReady
 		}
@@ -3369,8 +3371,9 @@ func (m *Machine) wantPodRound() {
 	}
 }
 
-func (m *Machine) rowWritten(state ClaimState) {
+func (m *Machine) rowWritten(state ClaimState, outcomes []TurnOutcome) {
 	m.rowState = state
+	m.capacityStored(outcomes)
 	m.confirmPodRegistration()
 	if m.podRoundWakeOwed {
 		m.podRoundWakeOwed = false
@@ -4661,7 +4664,7 @@ func (m *Machine) putClaim(ctx context.Context) error {
 	}
 	if err == nil {
 		m.confirmWork(c.WorkAdvance)
-		m.rowWritten(c.State)
+		m.rowWritten(c.State, c.TurnOutcomes)
 	}
 	m.publishAnswered(err)
 	if err == nil {
@@ -4728,7 +4731,7 @@ func (m *Machine) putClaimAndDelivery(ctx context.Context, c Claim, d Delivery) 
 		return err
 	}
 	m.confirmWork(c.WorkAdvance)
-	m.rowWritten(c.State)
+	m.rowWritten(c.State, c.TurnOutcomes)
 	return nil
 }
 

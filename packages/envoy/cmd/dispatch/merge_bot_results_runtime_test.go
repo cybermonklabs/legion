@@ -120,7 +120,6 @@ func runtimeResultsStepsAfterFirstGroup(output, head string) int {
 // work, Dispatch lists check runs at GitHub or reads the record more often than counted, or a
 // changed record leaves the warmed answer unjudged.
 func TestMergeBotResultsReadsRuntime(t *testing.T) {
-	e2eDispatchCLI(t)
 	t.Parallel()
 	t.Run("records", runtimeResultsReads)
 	t.Run("warm-record", runtimeResultsWarmRecord)
@@ -800,7 +799,6 @@ func runtimeCheckResultsFallbacks(h *mergeBotRuntime, numbers ...int) {
 }
 
 func TestMergeBotResultsApplyEachCheckToItsBranchRuntime(t *testing.T) {
-	e2eDispatchCLI(t)
 	t.Parallel()
 	requireResultsRuntime(t, "results-branches", "")
 	const pulls = 12

@@ -16,8 +16,6 @@ var EventPageForTest = EventPage
 
 var GitHubCommitRefForTest = gitHubCommitRef
 
-type GoingRouteMutationForTest = GoingRouteMutation
-
 var InboxCountRowWaitsOnForTest = InboxCountRow.WaitsOn
 
 var LockDirectPostForTest = LockDirectPost
@@ -83,6 +81,10 @@ const TestHookTimeoutForTest = testHookTimeout
 type TestHookWaitForTest = TestHookWait
 
 const TestHooksChannelForTest = TestHooksChannel
+
+var UnreadDirectRepliesCTEForTest = UnreadDirectRepliesCTE("")
+
+var UnreadDirectRepliesCTEOfForTest = UnreadDirectRepliesCTE
 
 type WriteConflictHookForTest = WriteConflictHook
 

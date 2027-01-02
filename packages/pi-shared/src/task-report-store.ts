@@ -18,6 +18,7 @@ import { sessionDirectory } from "@legion/envoy-client/dispatch-session-director
 import { messageFor } from "@legion/envoy-client/errors";
 import type { KeyTakenResult, PublishResult } from "@legion/envoy-client/transport";
 import { z } from "zod";
+import { launcherRunsProcess } from "./launcher-process";
 
 const reportIdentity = /* @__PURE__ */ lazySchema("reportIdentity", () =>
   z.tuple([
@@ -402,10 +403,12 @@ function replacedByNewerReport(store: Database, { identity, submission }: SavedR
 export class TaskReportStore {
   readonly #session: string;
   readonly #file: string;
+  readonly #byCommand: boolean;
 
   constructor(env: NodeJS.ProcessEnv, session: string) {
     this.#session = session;
     this.#file = join(sessionDirectory(env, session), "legion-task-reports.sqlite");
+    this.#byCommand = launcherRunsProcess(env);
   }
 
   hasReplayablePending(): boolean {
@@ -642,7 +645,9 @@ export class TaskReportStore {
           if (!agentWaits && tellAgent !== undefined) {
             const message =
               `Dispatch refused your task report for ${issue}, run ${run}. Dispatch says: ${messageFor(refusal)}\n` +
-              "If the task is still yours, correct what Dispatch names and call handoff_complete again with the same task_report.";
+              (this.#byCommand
+                ? "If the task is still yours, correct what Dispatch names and send the report again with `dispatch report`, as the end of your task's text says."
+                : "If the task is still yours, correct what Dispatch names and call handoff_complete again with the same task_report.");
             retryDelay = 1_000;
             void this.#tellRefusal(
               report,

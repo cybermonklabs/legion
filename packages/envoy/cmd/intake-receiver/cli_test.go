@@ -15,7 +15,6 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
-	"testing/synctest"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/cmdtest"
@@ -253,17 +252,11 @@ func TestReceiverPublishDiagnosticDoesNotBlockAnotherDeadline(t *testing.T) {
 	stdout := &heldPublishDiagnostic{stream: "stdout", entered: entered, release: release}
 	stderr := &heldPublishDiagnostic{stream: "stderr", entered: entered, release: release}
 	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	stopped := make(chan struct{})
-	var code int
-	go func() {
-		code = run(ctx, stopWindowOf(ctx), nil, env, stdout, stderr)
-		close(stopped)
-	}()
+	stopped := make(chan int, 1)
+	go func() { stopped <- run(ctx, stopWindowOf(ctx), nil, env, stdout, stderr) }()
 	t.Cleanup(func() {
 		cancel()
-		testwait.Receive(t, "receiver to stop", stopped)
-		require.Zero(t, code)
+		require.Zero(t, testwait.Receive(t, "receiver to stop", stopped))
 	})
 	testwait.Until(t, "receiver to be ready", func() (int, bool) {
 		status, _ := cliHealth(t, "http://"+observations, "/readyz")
@@ -311,13 +304,6 @@ func TestReceiverPublishDiagnosticDoesNotBlockAnotherDeadline(t *testing.T) {
 		}
 		return 0, false
 	})
-	cancel()
-	select {
-	case <-stopped:
-		require.Zero(t, code)
-	case <-time.After(time.Second):
-		t.Fatal("receiver stop waited for the blocked stdout write")
-	}
 }
 
 func TestBuiltReceiverAnswersWhenStdoutHasNoReader(t *testing.T) {
@@ -364,15 +350,10 @@ func TestBuiltReceiverAnswersWhenStdoutHasNoReader(t *testing.T) {
 func TestPublishDiagnosticQueueBoundsPendingLines(t *testing.T) {
 	t.Parallel()
 	entered, release := make(chan string, 1), make(chan struct{})
+	defer close(release)
 	stdout := &heldPublishDiagnostic{stream: "stdout", entered: entered, release: release}
 	registry := metrics.New()
-	logger, stop := publishDiagnosticLogger(stdout, registry)
-	defer func() {
-		close(release)
-		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-		defer cancel()
-		stop(ctx)
-	}()
+	logger := publishDiagnosticLogger(t.Context(), stdout, registry)
 	const message = "intake Pub/Sub publish unconfirmed"
 	testwait.Returns(t, "first diagnostic to queue", func() {
 		logger.Warn(message)
@@ -385,70 +366,4 @@ func TestPublishDiagnosticQueueBoundsPendingLines(t *testing.T) {
 	})
 	const metric = "envoy_intake_publish_diagnostics_dropped_total"
 	require.Contains(t, string(registry.Text(metric)), "\n"+metric+" 3\n")
-}
-
-func TestPublishDiagnosticQueueDrainsPendingLines(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		stdout, sink := io.Pipe()
-		defer stdout.Close()
-		defer sink.Close()
-		registry := metrics.New()
-		logger, stop := publishDiagnosticLogger(sink, registry)
-		logger.Warn("first diagnostic")
-		logger.Warn("second diagnostic")
-		before := time.Now()
-		done := make(chan struct{})
-		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
-		defer cancel()
-		go func() {
-			stop(ctx)
-			close(done)
-		}()
-		synctest.Wait()
-		select {
-		case <-done:
-			t.Fatal("diagnostic drain returned with queued records")
-		default:
-		}
-		timeout := time.AfterFunc(2*time.Second, func() { _ = stdout.CloseWithError(errors.New("missing diagnostic after drain")) })
-		defer timeout.Stop()
-		decoder := json.NewDecoder(stdout)
-		for _, message := range []string{"first diagnostic", "second diagnostic"} {
-			var line map[string]any
-			require.NoError(t, decoder.Decode(&line))
-			require.Equal(t, message, line["msg"])
-		}
-		<-done
-		require.Equal(t, before, time.Now(), "drain waited past the last diagnostic")
-		logger.Warn("late diagnostic")
-		const metric = "envoy_intake_publish_diagnostics_dropped_total"
-		require.Contains(t, string(registry.Text(metric)), "\n"+metric+" 1\n")
-	})
-}
-
-func TestPublishDiagnosticQueueStopsWithABlockedSink(t *testing.T) {
-	t.Parallel()
-	synctest.Test(t, func(t *testing.T) {
-		entered, release := make(chan string, 1), make(chan struct{})
-		defer close(release)
-		sink := &heldPublishDiagnostic{stream: "stdout", entered: entered, release: release}
-		logger, stop := publishDiagnosticLogger(sink, metrics.New())
-		logger.Warn("intake Pub/Sub publish unconfirmed")
-		require.Equal(t, "stdout", <-entered)
-		ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
-		defer cancel()
-		done := make(chan struct{})
-		before := time.Now()
-		go func() {
-			stop(ctx)
-			close(done)
-		}()
-		select {
-		case <-done:
-			require.Equal(t, 100*time.Millisecond, time.Since(before))
-		case <-time.After(200 * time.Millisecond):
-			t.Fatal("diagnostic drain blocked past its deadline")
-		}
-	})
 }

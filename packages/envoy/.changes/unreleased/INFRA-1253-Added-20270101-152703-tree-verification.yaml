@@ -1,8 +1,0 @@
-kind: Added
-body: |-
-  Verification of an issue's conversation tree shows the state of each statement and check, what the newest result
-  observed, and the earlier results on one press; a filter shows the statements that are met, not met or unknown.
-  Spec counts the checks of each statement, and the count opens Verification at that statement.
-time: 2027-01-01T15:27:04Z
-custom:
-  Issue: INFRA-1253

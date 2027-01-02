@@ -928,6 +928,46 @@ func TestDispatchRefusesAnNKeySeedInAPlainInput(t *testing.T) {
 				Network: exampleExistingNetworkPath, Subnetwork: "projects/example-project/regions/us-central1/subnetworks/" + lower,
 			}
 		}},
+		{"a lowercase seed as the sign-in frontend's name", "signInFrontend.name", func(a *gcp.DispatchArgs) {
+			a.SignInFrontend = signInFrontendInput()
+			a.SignInFrontend.Name = lower
+		}},
+		{"a seed inside the sign-in frontend's issuer", "signInFrontend.issuer", func(a *gcp.DispatchArgs) {
+			a.SignInFrontend = signInFrontendInput()
+			a.SignInFrontend.Issuer = "https://" + lower + ".example.com/realms/dispatch-test"
+		}},
+		{"a seed as the sign-in frontend's client id", "signInFrontend.clientId", func(a *gcp.DispatchArgs) {
+			a.SignInFrontend = signInFrontendInput()
+			a.SignInFrontend.ClientId = seed
+		}},
+		{"a seed as the sign-in frontend's client secret name", "signInFrontend.clientSecretName", func(a *gcp.DispatchArgs) {
+			a.SignInFrontend = signInFrontendInput()
+			a.SignInFrontend.ClientSecretName = lower
+		}},
+		{"a seed as the sign-in frontend's client secret key", "signInFrontend.clientSecretKey", func(a *gcp.DispatchArgs) {
+			a.SignInFrontend = signInFrontendInput()
+			a.SignInFrontend.ClientSecretKey = seed
+		}},
+		{"a seed as the sign-in frontend's group", "signInFrontend.group", func(a *gcp.DispatchArgs) {
+			a.SignInFrontend = signInFrontendInput()
+			a.SignInFrontend.Group = seed
+		}},
+		{"a seed inside the sign-in frontend's origin", "signInFrontend.origin", func(a *gcp.DispatchArgs) {
+			a.SignInFrontend = signInFrontendInput()
+			a.SignInFrontend.Origin = "https://" + lower + ".example.com"
+		}},
+		{"a seed as the sign-in frontend's TLS Secret", "signInFrontend.tlsSecretName", func(a *gcp.DispatchArgs) {
+			a.SignInFrontend = signInFrontendInput()
+			a.SignInFrontend.TlsSecretName = lower
+		}},
+		{"a seed in the sign-in frontend's TLS image", "signInFrontend.tlsImage", func(a *gcp.DispatchArgs) {
+			a.SignInFrontend = signInFrontendInput()
+			a.SignInFrontend.TlsImage = "example.invalid/" + seed + digest
+		}},
+		{"a seed as a namespace the sign-in frontend admits", "signInFrontend.allowNamespaces[1]", func(a *gcp.DispatchArgs) {
+			a.SignInFrontend = signInFrontendInput()
+			a.SignInFrontend.AllowNamespaces = []string{"person-move", lower}
+		}},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			args := dispatchArgs()

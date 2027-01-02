@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
-	"strings"
 	"sync"
 
 	"github.com/sjawhar/envoy/internal/contracts"
@@ -23,59 +22,64 @@ func (s *Server) EventSeesUnknownReplySource(ctx context.Context, viewer model.V
 	})
 }
 
-func (s *Server) projectEventPage(ctx context.Context, events []model.Event, viewer, planViewer model.Viewer) error {
+func (s *Server) projectEventPage(ctx context.Context, events []model.Event, viewer, planViewer model.Viewer, seesEveryProject func() bool) error {
 	if access.SeesEveryRow(viewer) && access.SeesEveryRow(planViewer) {
 		return nil
 	}
-	rules, err := ReadReceiptRules(ctx, s.Database(), events, viewer)
-	if err != nil {
-		return err
-	}
-	var cuts []EventCut
-	var plans []recordedPlan
+	var page eventPage
 	for i := range events {
 		event, reader := &events[i], viewer
-		isPlan := event.Type == model.PlanRecordedEventType
-		if isPlan {
+		if event.Type == model.PlanRecordedEventType {
 			reader = planViewer
 		}
 		if access.SeesEveryRow(reader) {
 			continue
 		}
-		sees := func(project string) bool { return slices.Contains(reader.Sees, project) }
-		hideWorkflowEventActor(event, reader)
-		switch {
-		case !rules.ReadsReceipt(reader, *event):
-			withhold(event)
-		case isPlan:
-			plan, err := decodeRecordedPlan(event)
-			if err != nil {
-				return err
-			}
-			plans = append(plans, plan)
-		case contracts.IsDispatchChildEvent(event.Type):
-			withheld, err := withholdHiddenChild(event, sees)
-			if err != nil {
-				return err
-			}
-			if !withheld {
-				projectChildEventParent(event, reader)
-			}
-		default:
-			cut, cuttable, err := EventCutOf(event)
-			if err != nil {
-				return err
-			}
-			if cuttable {
-				cuts = append(cuts, cut)
-			}
+		if err := page.add(event, reader); err != nil {
+			return err
 		}
 	}
-	if err := s.cutEventPayloads(ctx, viewer, cuts); err != nil {
+	if err := s.cutEventPayloads(ctx, viewer, page.cuts, seesEveryProject); err != nil {
 		return err
 	}
-	_, err = s.projectRecordedPlans(ctx, plans, planViewer)
+	_, err := s.projectRecordedPlans(ctx, page.plans, planViewer)
 	return err
+}
+
+type eventPage struct {
+	cuts  []EventCut
+	plans []recordedPlan
+}
+
+func (p *eventPage) add(event *model.Event, reader model.Viewer) error {
+	hideWorkflowEventActor(event, reader)
+	switch {
+	case !ReadsReceipt(reader, *event):
+		withhold(event)
+	case event.Type == model.PlanRecordedEventType:
+		plan, err := decodeRecordedPlan(event)
+		if err != nil {
+			return err
+		}
+		p.plans = append(p.plans, plan)
+	case contracts.IsDispatchChildEvent(event.Type):
+		withheld, err := withholdHiddenChild(event, func(project string) bool { return slices.Contains(reader.Sees, project) })
+		if err != nil {
+			return err
+		}
+		if !withheld {
+			projectChildEventParent(event, reader)
+		}
+	default:
+		cut, cuttable, err := EventCutOf(event)
+		if err != nil {
+			return err
+		}
+		if cuttable {
+			p.cuts = append(p.cuts, cut)
+		}
+	}
+	return nil
 }
 
 func (s *Server) ProjectEventRelationships(ctx context.Context, event *model.Event, viewer model.Viewer, seesUnknownReplySource func() bool,
@@ -419,72 +423,21 @@ func withhold(event *model.Event) {
 	}
 }
 
-// AttemptRules is what decides how much a reader reads of the attempts to deliver posts: what the agents that they were for are to the
-// reader, and which of the attempts are at a message (access.SentAsMessageSQL). The zero value knows no agent, and takes each
-// attempt for one at a message.
-type AttemptRules struct {
-	Agents   access.AddressedAgents
-	messages map[access.PostRecipient]bool
-}
-
-// ReadAttemptRules reads the rules for viewer of the attempts to reach agents with posts.
-func ReadAttemptRules(ctx context.Context, q Queryer, agents, posts []string, viewer model.Viewer) (rules AttemptRules, err error) {
-	ctx = asof.WithoutCut(ctx)
-	if rules.Agents, err = access.ReadAddressedAgents(ctx, q, agents, viewer); err != nil || viewer.Open || viewer.All || len(agents) == 0 {
-		return rules, err
-	}
-	rules.messages, err = access.ReadSentAsMessage(ctx, q, posts)
-	return rules, err
-}
-
-// ReadReceiptRules is ReadAttemptRules for the attempts of which events tell what became.
-func ReadReceiptRules(ctx context.Context, q Queryer, events []model.Event, viewer model.Viewer) (AttemptRules, error) {
-	var agents, posts []string
-	for _, event := range events {
-		if !contracts.IsDispatchReceiptEvent(event.Type) {
-			continue
-		}
-		told, err := receiptOf(event)
-		if agent, direct := strings.CutPrefix(told.Target, "session:"); err == nil && direct {
-			agents, posts = append(agents, agent), append(posts, told.Comment)
-		}
-	}
-	return ReadAttemptRules(ctx, q, agents, posts, viewer)
-}
-
-func (rules AttemptRules) isMessage(eventType, post, target string) bool {
-	return rules.messages == nil || strings.HasPrefix(eventType, "message.") || rules.messages[access.PostRecipient{Post: post, Target: target}]
-}
-
-// ReadsReceipt says that viewer may read event where it tells what became of an attempt (access.ReadsDelivery, or for a message
-// access.ReadsMessageDelivery). It is true of every other event.
-func (rules AttemptRules) ReadsReceipt(viewer model.Viewer, event model.Event) bool {
+// ReadsReceipt says that viewer may read event where it tells what became of a delivery (access.ReadsDelivery), and is true of every
+// other event.
+func ReadsReceipt(viewer model.Viewer, event model.Event) bool {
 	if !contracts.IsDispatchReceiptEvent(event.Type) {
 		return true
 	}
-	told, err := receiptOf(event)
+	payload, err := json.Marshal(event.Payload)
 	if err != nil {
 		return false
 	}
-	if rules.isMessage(event.Type, told.Comment, told.Target) {
-		return access.ReadsMessageDelivery(viewer, told.Target, Deref(told.Session), told.State, rules.Agents)
+	var delivery struct {
+		Target  string  `json:"target"`
+		Session *string `json:"session_id"`
 	}
-	return access.ReadsDelivery(viewer, told.Target, Deref(told.Session))
-}
-
-type receipt struct {
-	Comment string  `json:"comment_id"`
-	Target  string  `json:"target"`
-	Session *string `json:"session_id"`
-	State   string  `json:"state"`
-}
-
-func receiptOf(event model.Event) (told receipt, err error) {
-	payload, err := json.Marshal(event.Payload)
-	if err != nil {
-		return told, err
-	}
-	return told, json.Unmarshal(payload, &told)
+	return json.Unmarshal(payload, &delivery) == nil && access.ReadsDelivery(viewer, delivery.Target, Deref(delivery.Session))
 }
 
 func projectChildEventParent(event *model.Event, viewer model.Viewer) bool {

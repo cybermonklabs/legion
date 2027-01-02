@@ -955,7 +955,10 @@ function TimelineChart({
     }
     setDetailed((held) => (held === key ? undefined : key));
   };
-  const leave = useCallback(() => setDetailed(undefined), []);
+  const leave = useCallback(() => {
+    keyed.current = false;
+    setDetailed(undefined);
+  }, []);
   const landed = useRef(kept?.land);
   useLayoutEffect(() => {
     if (land === undefined) landed.current = undefined;

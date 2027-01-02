@@ -94,7 +94,7 @@ A row that saves a message and expects that none is sent first waits until the d
 
 Set `DISPATCH_E2E_SERVER_BIN` to a prebuilt server, or `DISPATCH_E2E_BINARY_B` to the second server in two-process mode.
 The harness builds its fake broker (`e2e/run-fake-broker.sh`), and the bus of a two-process stack, with Go, or takes `cipher-fake` and `natsd` from the directory that `DISPATCH_E2E_BROKER_BIN_DIR` names.
-The previous-release floor is `legion-envoy-v102.0.0`.
+The previous-release floor is `legion-envoy-v102.3.0`.
 `build-dispatch-build.sh` holds that floor for a build from a tag; Bazel's release builds come from `--archive` and need only `FLOOR_COMMIT` of `packages/envoy/scripts/dispatch-build-pins.txt` to be older.
 The five earlier-page cross-build targets, `e2e_cross_build_previous_` with `count_zero`, `deleted_on_return`, `earlier_input`, `returning_tab` or `stale_reconnect`, run `EARLIER_PAGE_COMMIT` (`legion-envoy-v44.1.0`, a page from before the document-delete capability) as B, also where a run sets another previous release.
 That release cannot start on this tree's migrated schema, so these cases never start B a second time.
@@ -102,7 +102,8 @@ Its database lacks versions that this tree requires, so the last release that ho
 Each of them, and `e2e_cross_build_previous_safe_delete`, fails when a selected case is skipped (`DISPATCH_E2E_REQUIRE_ALL_CASES`).
 `returning_tab` and `deleted_on_return` each run one case as the last one on their stack: the case ends by resetting A and leaving B stopped (`restoreAfterTerminalCase`), the stack then refuses every process control, and `cross-build-driver.ts` fails the target unless exactly one case ran once (`DISPATCH_E2E_TERMINAL_CASE`).
 Only `cross-build-driver.ts` starts a stack that allows this reset; a stack from the ordinary launcher refuses it, also when `DISPATCH_E2E_TERMINAL_CASE=1` is set by hand.
-Playwright tells `cross-build-driver.ts` its exit code in its `exit` event, and the driver ends a process that has not closed 2 s later and keeps that code: `process.exit` of Node 24 can wait forever for V8's worker threads ([nodejs/node#64274](https://github.com/nodejs/node/issues/64274)).
+Once Playwright has asked `cross-build-driver.ts` for its stack, it sends the driver its exit code in its `exit` event.
+The driver ends a process that has not closed 2 s later and keeps that code.
 A stack that does not stop cleanly fails its run: each stop still runs, and each failure is reported.
 When the stop of a Postgres that `pg_ctl` started fails, its data directory stays on disk, because the reaper's `pg_ctl -D <pgdata> -m immediate -w stop` reads it to stop that server after the run ends; the rest of what the stop's clear removes still goes.
 The reaper's plan on disk never removes more than the stop's clear removes in the mode the run ends in, also when the run is killed before its clear or a write of the plan fails.
@@ -184,6 +185,11 @@ project uses Chromium with iPhone 13 viewport, touch, and user-agent emulation.
 ## The Playwright configuration
 
 Each paragraph below holds the record of one setting of `e2e/playwright.config.ts`, named by the setting.
+
+`./process-exit`:
+In Playwright's runner and in each worker, `process.exit` runs every `exit` listener and then replaces the process with `sh -c 'exit <code>'`.
+This skips Node's own shutdown, which can wait forever for V8's worker threads ([nodejs/node#64274](https://github.com/nodejs/node/issues/64274)).
+Node 26.15.1 has the fix: delete `process-exit.ts`, its test and its import once these runs use a release that has it.
 
 `stub-phone`:
 `stub-phone` selects `@phone` and `@phone-only`; `stub` excludes `@phone-only`. Both exclude `@engine-only`.

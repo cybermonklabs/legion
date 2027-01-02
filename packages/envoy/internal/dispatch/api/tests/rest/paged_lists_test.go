@@ -12,12 +12,10 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
-	"strings"
 	"testing"
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
-	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
@@ -25,7 +23,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/apptest"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
-	"github.com/sjawhar/envoy/internal/dispatch/platform/resource"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
@@ -163,7 +160,7 @@ func listsOf(t *testing.T, served []core.ApiRouteForTest) map[string]declaredLis
 	t.Helper()
 	lists := map[string]declaredList{}
 	add := func(name, address string, route core.ApiRouteForTest) {
-		if route.Query == nil || !route.Decoded() && !route.HumaReads {
+		if route.Query == nil || !route.Decoded() {
 			return
 		}
 		query, err := route.QuerySchema()
@@ -285,7 +282,7 @@ func TestANameMayOutliveItsListOnlyWhereTheRouteEnded(t *testing.T) {
 
 func defaultOrderIsFixed(t *testing.T, route core.ApiRouteForTest) bool {
 	t.Helper()
-	query, err := route.QuerySchema()
+	query, err := core.CompileV2Query(route.Query)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -302,56 +299,12 @@ func defaultOrderIsFixed(t *testing.T, route core.ApiRouteForTest) bool {
 	return named && order.Fixed
 }
 
-func pageKeyFaults(t *testing.T, list pagedList, route core.ApiRouteForTest) []string {
-	t.Helper()
-	query, err := route.QuerySchema()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, byPlace := query.Field("page_token"); !byPlace {
-		return nil
-	}
-	var faults []string
-	if route.HumaReads {
-		for _, refusal := range (resource.Paging{}).Refusals() {
-			if !slices.Contains(route.Refusals, refusal) {
-				faults = append(faults, fmt.Sprintf("the policy lacks %s for %q: take the Refusals of the list's Paging", refusal.Code.Name(), refusal.Condition))
-			}
-		}
-	}
-	if _, byOffset := query.Field("offset"); byOffset {
-		list.seed()
-		_, first, err := list.read(list.send, list.first("", 1))
-		if err != nil || first.Next == nil {
-			return append(faults, fmt.Sprintf("the first page names no next one: %v", err))
-		}
-		both := list.send(*first.Next + "&offset=0")
-		if code, _ := testserver.RefusalOf(t, both); both.Code != http.StatusBadRequest || code != apicode.PageTokenOffset.Name() {
-			faults = append(faults, fmt.Sprintf("offset beside page_token answers %d %s, want 400 %s", both.Code, both.Body, apicode.PageTokenOffset.Name()))
-		}
-	}
-	return faults
-}
-
-func sortsOf(t *testing.T, route core.ApiRouteForTest, order keyset.Order) []string {
-	t.Helper()
-	query, err := route.QuerySchema()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if _, sorts := query.Field("sort"); !sorts {
-		return []string{""}
-	}
-	return []string{order.Name, "-" + order.Name}
-}
-
 // TestEachDeclaredListIsReadWholeByItsNextPages holds each list of /api/v2, which is each GET whose
 // decoded query declares limit, and each case of an address with cases, named by the address and the
 // case, since each case has orders of its own. A list that declares its orders is read in each of them, forwards and
-// backwards, and one that takes no sort in its one order, one row to a page, by each page's next as it stands,
-// while its rows join, leave and change between two pages (pageFaults). It offers an order that no change moves, and is read in such
-// an order where the query names none. One that takes page_token refuses offset beside it, and its policy on Huma
-// has the refusals of its Paging.
+// backwards, one row to a page, by each page's next as it stands, while its rows join, leave and
+// change between two pages (pageFaults). It offers an order that no change moves, and is read in such
+// an order where the query names none.
 //
 // A list that is paged by offset alone stands in listsPagedByOffsetAlone, which only gets shorter: a
 // list that is not on it declares its orders and has a fixture here. A list on it that is deleted may
@@ -399,11 +352,8 @@ func TestEachDeclaredListIsReadWholeByItsNextPages(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			list := open(t)
-			for _, fault := range pageKeyFaults(t, list, route) {
-				t.Errorf("GET %s: %s", name, fault)
-			}
 			for _, order := range route.Orders {
-				for _, sort := range sortsOf(t, route, order) {
+				for _, sort := range []string{order.Name, "-" + order.Name} {
 					for _, fault := range pageFaults(list, sort, order.Fixed) {
 						t.Errorf("GET %s, sort=%s: %s", name, sort, fault)
 					}
@@ -435,7 +385,7 @@ const readBeforeTheChange = 3
 func pageFaults(list pagedList, sort string, fixed bool) []string {
 	var faults []string
 	fault := func(format string, args ...any) { faults = append(faults, fmt.Sprintf(format, args...)) }
-	descending := strings.HasPrefix(sort, "-")
+	descending := sort[0] == '-'
 
 	list.seed()
 	whole, total, err := list.page(list.send, sort, 100)
@@ -526,16 +476,8 @@ func (list pagedList) read(send func(string) *httptest.ResponseRecorder, target 
 	return ids, answer, nil
 }
 
-func (list pagedList) first(sort string, limit int) string {
-	query := url.Values{"limit": {strconv.Itoa(limit)}}
-	if sort != "" {
-		query.Set("sort", sort)
-	}
-	return apitest.WithQuery(list.target, query.Encode())
-}
-
 func (list pagedList) page(send func(string) *httptest.ResponseRecorder, sort string, limit int) ([]string, *int, error) {
-	ids, answer, err := list.read(send, list.first(sort, limit))
+	ids, answer, err := list.read(send, apitest.WithQuery(list.target, url.Values{"sort": {sort}, "limit": {strconv.Itoa(limit)}}.Encode()))
 	if err == nil && answer.Next != nil {
 		err = fmt.Errorf("the fixture's list is longer than %d rows", limit)
 	}
@@ -544,7 +486,7 @@ func (list pagedList) page(send func(string) *httptest.ResponseRecorder, sort st
 
 func (list pagedList) follow(sort string, disturb func()) ([]string, error) {
 	var read []string
-	target := list.first(sort, 1)
+	target := apitest.WithQuery(list.target, url.Values{"sort": {sort}, "limit": {"1"}}.Encode())
 	for pages := 1; pages <= 50; pages++ {
 		ids, answer, err := list.read(list.send, target)
 		if err != nil {

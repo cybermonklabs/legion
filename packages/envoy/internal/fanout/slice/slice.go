@@ -222,6 +222,7 @@ type Start struct {
 	limit       *look.Known
 	compared    []readMessage
 	logLast     uint64
+	steps       steps
 }
 
 // Counts are what a Runner has done since New. Refused are the copies that the mailboxes refused, each time

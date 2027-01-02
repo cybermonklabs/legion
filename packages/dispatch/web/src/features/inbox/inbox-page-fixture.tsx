@@ -29,7 +29,6 @@ import { useHistoryEntry, usePageAddress } from "../../lib/page-address";
 import { DocumentRuntime, type DocumentRuntimeValue } from "../doc/runtime";
 import { MarginProvider } from "../margin/margin-context";
 import { PageReadTogether } from "../refs/reference-reads-together";
-import { threadsV2Of } from "./done-fixture";
 import { Inbox } from "./Inbox";
 import { issueAsk, mockCommentThreadReads } from "./inbox-fixture";
 import { type InboxRoute, parseInboxSearch } from "./inbox-route";
@@ -363,19 +362,11 @@ export function holdThreadsRead(state: "inbox" | "dismissed" = "inbox"): {
   let held = Promise.withResolvers<MyRepliesResponse>();
   let handled = held.promise.catch(() => undefined);
   let requested = Promise.withResolvers<void>();
-  const others =
-    state === "dismissed" ? [spyOn(api, "listMyReplies").mockResolvedValue(threadsReadOf([]))] : [];
-  const read =
-    state === "dismissed"
-      ? spyOn(api, "listMyThreadsV2").mockImplementation(async () => {
-          requested.resolve();
-          return threadsV2Of(await held.promise);
-        })
-      : spyOn(api, "listMyReplies").mockImplementation((page) => {
-          if (page.state !== state) return Promise.resolve(threadsReadOf([]));
-          requested.resolve();
-          return held.promise;
-        });
+  const read = spyOn(api, "listMyReplies").mockImplementation((page) => {
+    if (page.state !== state) return Promise.resolve(threadsReadOf([]));
+    requested.resolve();
+    return held.promise;
+  });
   return {
     land: async (rows) => {
       await act(async () => {
@@ -383,10 +374,7 @@ export function holdThreadsRead(state: "inbox" | "dismissed" = "inbox"): {
         await held.promise;
       });
     },
-    restore: () => {
-      read.mockRestore();
-      for (const other of others) other.mockRestore();
-    },
+    restore: () => read.mockRestore(),
     refuse: async (error) => {
       await act(async () => {
         held.reject(error);

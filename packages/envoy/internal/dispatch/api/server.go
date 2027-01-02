@@ -16,6 +16,7 @@ import (
 	"golang.org/x/sync/semaphore"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/dispatchsettings/roles"
 	"github.com/sjawhar/envoy/githubrate"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/accesslog"
@@ -59,7 +60,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/memorybudget"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
-	"github.com/sjawhar/envoy/internal/dispatch/roles"
 	"github.com/sjawhar/envoy/internal/dispatch/rolesend"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/telemetry"
@@ -404,6 +404,7 @@ func (s *server) background() Background {
 		RunRankOrders:             (&apiissues.Server{Server: s.Server}).RunRankOrders,
 		RunCheckStates:            (&apidelivery.Server{Server: s.Server}).RunCheckStates,
 		PostSystemMessage:         (&conversations.Server{Server: s.Server}).PostSystemMessage,
+		OwnSubjectEvents:          s.OwnSubjectEvents,
 		Undelivered:               undeliveredWriter{server: s},
 		RelayIntent:               (&conversations.Server{Server: s.Server}).RelayIntent,
 		TimeAuth:                  requestkit.Of(s.Server).TimeAuth,
@@ -415,10 +416,11 @@ func (s *server) background() Background {
 		RunChangePlanner: func(ctx context.Context) {
 			s.Detached.Go(func() { apigoing.Of(s.Server).RunChangePlanner(ctx) })
 		},
-		Mux:     s.mux,
-		Server:  s.Server,
-		Chain:   s.operationChain,
-		Request: s.requestValue,
+		DeclaredRoutes: s.declared,
+		Mux:            s.mux,
+		Server:         s.Server,
+		Chain:          s.operationChain,
+		Request:        s.requestValue,
 		WarmCommentLists: func() {
 			s.Detached.Go(func() {
 				(&conversations.Server{Server: s.Server}).WarmCommentLists(s.Lifetime, conversations.CommentListWarm)
@@ -435,6 +437,8 @@ func (s *server) background() Background {
 // of the table. Chain is the layers that each row of the table has, around the handler that Huma's
 // policy layer gives, for the operation of facts at the version served, which the composition that
 // the server registered with holds. Request is what the handler of an operation reads of r.
+// DeclaredRoutes is the address of each route of the server, those operations among them, and of each
+// route that Dispatch mounts beside them.
 //
 // Shutdown calls ArmExit first, lets HTTP drain, then calls Stop, which refuses new work, then Wait,
 // which joins the work in flight, and closes the pools last.
@@ -484,6 +488,8 @@ type Background struct {
 	// posts the note about the events that an older build noted as undelivered to a role with it
 	// (internal/dispatch/outbox, postUndeliveredNotes).
 	PostSystemMessage func(ctx context.Context, actor model.Actor, message model.SystemMessage) (string, error)
+
+	OwnSubjectEvents func(ctx context.Context, events []model.Event) (map[int64]model.Event, error)
 	// Undelivered queues the comment about end, a send to a role that ended undelivered in tx, a
 	// transaction that the caller opened (queueUndelivered). It locks the issue or the document that
 	// the comment goes to, and the caller commits tx through the model.CommitComment it answers, so
@@ -524,6 +530,7 @@ type Background struct {
 	// WarmCommentLists starts the paced build of the comment lists a starting process keeps for
 	// readers (warmCommentLists). The process calls it once, as it starts serving.
 	WarmCommentLists func()
+	DeclaredRoutes   []MountedRoute
 	Mux              RouteMux
 	// Server is the server itself, for the operations whose handlers are still in a package under api.
 	Server  *core.Server
@@ -704,6 +711,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 	s.OpenAPIV2Handler, s.OpenAPIInternalHandler = s.getOpenAPIV2, s.getOpenAPIInternal
 	routes, brokerRoutes := s.routesWithBrokerReplays()
 	s.BrokerRoutes = brokerRoutes
+	s.declared = mountedRoutes(routes)
 	s.operations = operationsByName(routes)
 	s.ResultsRefusal = resultsOnlyRefusal(routes)
 	s.DeploysRefusal = deploysOnlyRefusal(routes)
@@ -746,7 +754,7 @@ func (s *server) mountRouteTable(mux RouteMux, routes, checked []core.ApiRoute) 
 		routes: s.servedOpenAPIRoutes(requestkit.ServedAt(core.ApiV2, table)), invocationsDeclared: s.Deps.InvocationsDeclared,
 	}
 	s.openAPIInternal = ServedOpenAPI{
-		root: core.InternalPrefix, render: renderInternalOpenAPIDocument,
+		root: core.InternalPrefix, render: renderInternalOpenAPIDocument, join: s.Deps.JoinOpenAPI,
 		routes: requestkit.ServedInternally(table), invocationsDeclared: s.Deps.InvocationsDeclared,
 	}
 	// The single reads GET /api/v2/reference-reads answers, each behind its own route's layers

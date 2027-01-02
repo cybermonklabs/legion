@@ -59,7 +59,7 @@ var runtimeControls = map[string]runtimeControl{
 	"missing-cause":             {"recovery", "cancel", "server", []runtimeMutation{{runtimeBot + "staging.go", "stagingLefts(s, numbers, LeftCancelledThrice, push.Run, strings.Join(works, \", \"), named)", "stagingLefts(s, numbers, LeftCancelledThrice, push.Run, \"\", named)"}}},
 	"reset-attempt":             {"recovery", "fail-fast", "server", []runtimeMutation{{runtimeBot + "staging.go", "if noResultRuns(s, push.N) >= CancelLimit {", "if noResultRuns(s, 0) >= CancelLimit {"}}},
 	"admit-scratch":             {"recovery", "scratch", "server", []runtimeMutation{{runtimeBot + "staging.go", "if run.Branch == push.Ref && (push.Run == 0", "if run.Branch != \"\" && (push.Run == 0"}}},
-	"drop-member":               {"recovery", "cancel", "server", []runtimeMutation{{runtimeBot + "staging.go", "req.Push = true\n\treq.Ref = push.Ref", "if push.N > 1 { req.Members = req.Members[:len(req.Members)-1] }\n\treq.Push = true\n\treq.Ref = push.Ref"}}},
+	"drop-member":               {"recovery", "cancel", "server", []runtimeMutation{{runtimeBot + "staging_push.go", "req.Push = true\n\treq.Ref = push.Ref", "if push.N > 1 { req.Members = req.Members[:len(req.Members)-1] }\n\treq.Push = true\n\treq.Ref = push.Ref"}}},
 	"late-recovery":             {"recovery", "cancel", "server", []runtimeMutation{{runtimeBot + "staging.go", "return b.intendStagingPush(ctx, s, push.N, push.Run, reason)", "if push.N == 1 {\n\t\tselect {\n\t\tcase <-time.After(2 * b.intervals().StagingRunGrace):\n\t\tcase <-ctx.Done():\n\t\t\treturn false, ctx.Err()\n\t\t}\n\t}\n\treturn b.intendStagingPush(ctx, s, push.N, push.Run, reason)"}}},
 	"cancel-is-pass":            {"recovery", "cancel", "server", []runtimeMutation{{runtimeBot + "staging.go", "return b.cancelStaging(ctx, s, push, recovery.Works, nil, PushOutsideCancel)", "return b.Stagings.EndStaging(ctx, s.Repo, s.ID, push.N, push.Run, StagingPassed, nil, nil, b.Modes[s.Repo])"}}},
 	"inactive-journalled-merge": runtimeInactiveFault("merge", true),
@@ -491,7 +491,6 @@ func (h *mergeBotRuntime) awaitLanded(staging mergebot.Staging) []runtimeLanded 
 
 func runtimeGroup(t *testing.T) {
 	t.Run("three-members", func(t *testing.T) {
-		e2eDispatchCLI(t)
 		if !runtimeSelect(t, "group", "three-members") {
 			t.Skipf("control %s plants no fault in this case", *mergeBotRuntimeControl)
 		}
@@ -718,7 +717,6 @@ func runtimeCaseControls(sub, scenario string) []string {
 }
 
 func runtimeTell(t *testing.T) {
-	e2eDispatchCLI(t)
 	h := startMergeBotRuntime(t, "stage", runtimeScenario{Name: "tell", Failure: "one"})
 	s := h.awaitStaging("leaving staging to end", func(s mergebot.Staging) bool { return !s.EndedAt.IsZero() })
 	commentLink := regexp.MustCompile(`dispatch://ACME-1/comment/[0-9a-f-]+`)

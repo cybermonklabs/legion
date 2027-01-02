@@ -59,7 +59,8 @@ type recipientFixture struct {
 	observeInterests                                                  func(context.Context)
 	holdInterests                                                     func(*http.Request)
 	recipientRoles
-	relay model.RelayFunc
+	relay            model.RelayFunc
+	ownSubjectEvents func(context.Context, []model.Event) (map[int64]model.Event, error)
 }
 
 type recipientTransport struct {
@@ -180,7 +181,7 @@ func newRecipientFixture(t *testing.T) *recipientFixture {
 	background := api.Register(mux, t.Context(), deps)
 	testcleanup.Add(t, background.Wait)
 	f.handler = mux
-	f.relay = background.RelayIntent
+	f.relay, f.ownSubjectEvents = background.RelayIntent, background.OwnSubjectEvents
 	f.write(t, "/api/v2/projects", map[string]any{"key": "RECIP", "name": "Recipients", "default_assignee": "alice"}, false)
 	issue := f.write(t, "/api/v1/issues", map[string]any{"project": "RECIP", "title": "Delivery audience", "spec": "# Example\n\nbefore\n"}, false)
 	f.issue, _ = issue["key"].(string)
@@ -537,7 +538,10 @@ func (f *recipientFixture) comparePublication(t *testing.T, answer model.WriteRe
 	publisher := &recipientPublisher{subjects: map[string][]string{}, actors: map[string]string{}, changed: make(chan struct{})}
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
-	box := outbox.New(outbox.Deps{Store: &store.Store{Pool: pool}, Broker: f.broker, Publisher: publisher, Listen: f.db.Pool.Listener, Intents: f.relay})
+	box := outbox.New(outbox.Deps{
+		Store: &store.Store{Pool: pool}, Broker: f.broker, Publisher: publisher, Listen: f.db.Pool.Listener, Intents: f.relay,
+		OwnSubjectEvents: f.ownSubjectEvents,
+	})
 	go func() { defer close(done); box.Run(ctx) }()
 	defer func() { cancel(); <-done }()
 	testwait.Until(t, "write events published", func() (int, bool) {
@@ -1125,6 +1129,61 @@ func TestWriteRecipientsKeepInboxPeopleAfterANewerReply(t *testing.T) {
 	}
 	if slices.ContainsFunc(answer.Items, func(item model.WriteRecipient) bool { return item.Kind == "person" && item.ID == "bob" }) {
 		t.Fatalf("thread_logins' writer was mistaken for a notified person: %#v", answer)
+	}
+}
+
+func TestWriteRecipientsNameAPersonWhoDismissedAReplyThreadAndLeaveOutOneWhoMutedIt(t *testing.T) {
+	t.Parallel()
+	f := newRecipientFixture(t)
+	if answer := f.request(t, http.MethodPatch, "/api/v1/issues/"+f.issue,
+		map[string]any{"assignee": "bob"}, false, "", false); answer.Code != http.StatusOK {
+		t.Fatalf("assign issue: %d %s", answer.Code, answer.Body.String())
+	}
+	messages := "/api/v1/issues/" + f.issue + "/messages"
+	issueMessage := f.write(t, messages, map[string]any{"body": "What time is the deploy?"}, false)["id"].(string)
+	comments := "/api/v1/issues/" + f.issue + "/comments"
+	for _, thread := range []struct {
+		name, root, path, parent string
+	}{
+		{"comment", f.comment, comments, "reply_to"},
+		{"ask", f.ask, comments, "ask_id"},
+		{"issue message", issueMessage, messages, "in_reply_to"},
+	} {
+		t.Run(thread.name, func(t *testing.T) {
+			row := "reply:" + thread.root
+			write := func(body string, wantInbox bool) {
+				t.Helper()
+				input := map[string]any{"body": body, thread.parent: thread.root}
+				answer := audienceOf(t, f.request(t, http.MethodPost, thread.path, input, false, uuid.NewString(), false, "bob"))
+				hasAlice := slices.ContainsFunc(answer.Items, func(item model.WriteRecipient) bool {
+					return item.Kind == "person" && item.ID == "alice" && item.State == "inbox"
+				})
+				if hasAlice != wantInbox {
+					t.Fatalf("%s gave audience %+v, want Alice in the Inbox audience: %t", body, answer.Items, wantInbox)
+				}
+			}
+			takeOut := func(member string) {
+				t.Helper()
+				page := recipientInbox(t, f, "alice")
+				index := slices.IndexFunc(page.Rows, func(candidate displaymodel.MyReplyRow) bool {
+					return candidate.ThreadID == thread.root
+				})
+				if index < 0 {
+					t.Fatalf("%s: the Inbox does not show %s", member, row)
+				}
+				response := f.request(t, http.MethodPatch, "/api/v2/me/marks/thread/"+thread.root, map[string]any{
+					member: true, "version": page.Rows[index].Version,
+				}, false, uuid.NewString(), false)
+				if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), `"`+member+`":true`) {
+					t.Fatalf("%s of %s: %d %s, want the thread taken out", member, row, response.Code, response.Body.String())
+				}
+			}
+			write("First reply.", true)
+			takeOut("dismissed")
+			write("Reply after Dismiss.", true)
+			takeOut("muted")
+			write("Reply after Mute.", false)
+		})
 	}
 }
 

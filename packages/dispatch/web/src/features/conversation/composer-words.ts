@@ -28,7 +28,6 @@ export const COMPOSER_WORDS = {
         between: " to send it as ",
         or: " or ",
       },
-      thread: " An agent that wrote in this thread still gets the text, as an ordinary card.",
     },
   },
   late: KEYED_SEND_LATE_TEXT,

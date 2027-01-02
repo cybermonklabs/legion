@@ -2,6 +2,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { readFileSync, writeFileSync } from "node:fs";
 import * as path from "node:path";
 import { dispatchToolSpecs } from "@legion/contracts";
+import { temporaryDirectories } from "@legion/test-fixtures/temporary-directories";
 import { partsAskedIn } from "../../test/issue-answers";
 import { keyedLayer } from "../../test/keyed-layer";
 import { routeAnswer } from "../../test/route-answers";
@@ -18,6 +19,7 @@ import {
   askBody,
   askReadBody,
   checkResultRecordedBody,
+  checksPageBody,
   commentBody,
   commentFollowersBody,
   coverageBody,
@@ -58,6 +60,7 @@ afterAll(() => {
 });
 
 const config = { url: "http://dispatch.test", credential: bearerCredential("secret") };
+const formDirectory = temporaryDirectories("command-surface");
 
 const exec: ExecFn = async (file, args) => {
   if (file === "jj" && args.join(" ") === "git remote list") {
@@ -265,6 +268,58 @@ function answerFor(
       );
     }
   }
+  if (segments[1] === "v2" && segments[2] === "issues" && rest === "check-in/report-form") {
+    return response({
+      check_in_id: OTHER_UUID,
+      title: "A title",
+      person: "alice",
+      session_id: SESSION,
+      state: "active",
+      issue_open: true,
+      due_at: AT,
+      report_id: null,
+      tasks: [
+        {
+          task: "t1",
+          name: "The first task",
+          state_from: {
+            role: "implement",
+            attempt: 1,
+            started_at: AT,
+            ended_at: null,
+            result: null,
+            session_id: SESSION,
+            agent: "legion-implementer",
+          },
+        },
+      ],
+      thread_url: `dispatch://${segments[3]}/comment/${OTHER_UUID}`,
+      questions: [
+        {
+          id: OTHER_UUID,
+          url: `dispatch://${segments[3]}/comment/${OTHER_UUID}`,
+          text: "Does the first task ship today?",
+        },
+      ],
+    });
+  }
+  if (
+    segments[1] === "v2" &&
+    segments[2] === "issues" &&
+    rest === "check-in/reports" &&
+    method === "POST"
+  ) {
+    const sent = JSON.parse(String(body)) as { check_in_id: string; fields: unknown };
+    return response(
+      {
+        ...commentBody(),
+        reply_to: OTHER_UUID,
+        check_in_report: { check_in_id: sent.check_in_id, due_at: AT, fields: sent.fields },
+        advice: { check_in_report: [] },
+      },
+      201
+    );
+  }
   if (
     segments[1] === "v2" &&
     segments[2] === "issues" &&
@@ -322,7 +377,9 @@ function answerFor(
     if (rest === "asks" && query.has("dry_run")) return response({ id: UUID, outcome: "passed" });
     if (rest === "asks" && method === "POST") return response(askBody(), 201);
     if (rest === "asks") return response([]);
-    if (rest === "comments" && method === "POST") return response(commentBody(), 201);
+    if (segments[1] === "v2" && rest === "comments" && method === "POST") {
+      return response(commentBody(), 201);
+    }
     if (rest === "comments") return response([]);
     if (segments[1] === "v2" && rest === "messages" && method === "POST") {
       return response(messageBody(), 201);
@@ -343,7 +400,7 @@ function answerFor(
       return response({ links: none, linked_from: none });
     }
     if (rest === "results" && method === "POST") return response(checkResultRecordedBody(), 201);
-    if (rest === "results") return response(issueResultsBody());
+    if (rest === "checks") return response(checksPageBody(issueResultsBody()));
     if (rest === "coverage") return response(coverageBody());
     if (rest === "handoffs" && method === "POST") return response(handoffBody(), 201);
     if (rest === "handoffs" && query.has("phase")) {
@@ -446,12 +503,17 @@ function answerFor(
     }
   }
   if (segments[2] === "comments" && segments.length >= 4) {
-    if (rest === "" || rest === "resolve" || rest === "reopen" || rest === "reject") {
-      return response(commentBody());
+    if (rest === "") return response(commentBody());
+    if (rest === "state" && method === "PUT") {
+      const { state } = JSON.parse(String(body)) as { state: string };
+      return response({ ...commentBody(), ...(state === "accepted" ? { lost: false } : {}) });
     }
-    if (rest === "accept") return response({ ...commentBody(), lost: false });
     if (rest === "followers" && method === "GET") return response(commentFollowersBody());
-    if (rest.startsWith("followers")) return new Response(null, { status: 204 });
+    if (rest.startsWith("followers")) {
+      return method === "PUT"
+        ? response({ session_id: SESSION, how: "explicit" })
+        : new Response(null, { status: 204 });
+    }
   }
   if (segments[2] === "messages" && segments.length >= 4) {
     if (rest === "reply" && method === "POST") {
@@ -592,6 +654,7 @@ const writeCommands = [
   "dispatch_follow",
   "dispatch_unfollow",
   "dispatch_comment",
+  "dispatch_check_in",
   "dispatch_suggest",
   "dispatch_resolve_comment",
   "dispatch_reopen_comment",
@@ -665,6 +728,13 @@ const writeVariants = [
   { tool: "dispatch_follow", args: { comment: UUID } },
   { tool: "dispatch_unfollow", args: { ask: UUID } },
   { tool: "dispatch_message", args: { in_reply_to: UUID, body: "A direct reply." } },
+  {
+    tool: "dispatch_check_in",
+    args: {
+      issue: ISSUE,
+      form: `# Check-in for ${ISSUE}\n# Due at: ${AT}\nOverall: On time.\nFinished: nothing\nDoing: The tests.\nBlocked: nothing\nFrom you: nothing\nTask t1: Its tests pass.\n`,
+    },
+  },
   { tool: "dispatch_comment", args: { issue: ISSUE, reply_to: UUID, body: "A thread reply." } },
   { tool: "dispatch_comment", args: { issue: ISSUE, reply_to_ask: UUID, body: "An ask reply." } },
   {
@@ -758,7 +828,7 @@ test("every write reports recipients", async () => {
         host: "omp",
         sessionId: SESSION,
         config,
-        env: {},
+        env: { TMPDIR: formDirectory() },
         exec,
         fetchImpl: fetchImpl as typeof fetch,
         writeRetry: writeRetry(),
@@ -791,6 +861,7 @@ test("every write reports recipients", async () => {
 
 async function runCommand(tool: string, call: string, args: Record<string, unknown>) {
   const requests: RecordedRequest[] = [];
+  const temporary = formDirectory();
   const fetchImpl = keyedLayer(
     async (url: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
       const target = new URL(String(url));
@@ -806,7 +877,7 @@ async function runCommand(tool: string, call: string, args: Record<string, unkno
     sessionId: SESSION,
     sessionTitle: "Record the command surface",
     config,
-    env: {},
+    env: { TMPDIR: temporary },
     exec,
     fetchImpl: fetchImpl as typeof fetch,
     writeRetry: writeRetry(),
@@ -820,7 +891,10 @@ async function runCommand(tool: string, call: string, args: Record<string, unkno
     args: normalize(args),
     requests,
     outcome: run.outcome,
-    text: run.text.split("\n"),
+    text: run.text
+      .replaceAll(temporary, "$TMPDIR")
+      .replace(/dispatch-check-in-\w{6}/g, "dispatch-check-in-XXXXXX")
+      .split("\n"),
   };
   return recorded;
 }

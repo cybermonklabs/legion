@@ -1,10 +1,9 @@
 import { expect, test } from "bun:test";
 import type { DispatchEvent } from "@legion/contracts";
-import { QueryClient, type QueryKey } from "@tanstack/react-query";
+import { QueryClient } from "@tanstack/react-query";
 import { issueSummary } from "../__tests__/issue-picks";
 import { eventRefreshTargets } from "./event-refresh";
 import { documentIssueQuery } from "./issue-query";
-import { dismissedThreadsQuery, myAnswersQuery } from "./queries";
 import { refreshQueries } from "./query-refresh";
 
 const labelQuery = documentIssueQuery({
@@ -100,35 +99,3 @@ for (const [changed, otherStale] of [
     }
   });
 }
-
-test("a change to labels refreshes both of Done's reads, under a label and not, whatever rows they hold, and a change to the title refreshes neither", () => {
-  const done: QueryKey[] = [
-    myAnswersQuery().queryKey,
-    myAnswersQuery(["ops"]).queryKey,
-    dismissedThreadsQuery().queryKey,
-    dismissedThreadsQuery(["ops"]).queryKey,
-  ];
-  for (const [changed, stale] of [
-    ["title", false],
-    ["labels", true],
-  ] as const) {
-    const client = new QueryClient();
-    for (const key of done) client.setQueryData(key, { pageParams: [], pages: [] });
-    const event = {
-      ...eventsOnly,
-      issue_key: "CORE-1",
-      project: "CORE",
-      payload: { key: "CORE-1", changed: [changed], ancestors: [] },
-      type: "issue.updated",
-    } as unknown as DispatchEvent;
-    try {
-      refreshQueries(client, eventRefreshTargets(event));
-      expect(
-        done.map((key) => client.getQueryState(key)?.isInvalidated),
-        `a change to ${changed}`
-      ).toEqual(done.map(() => stale));
-    } finally {
-      client.clear();
-    }
-  }
-});

@@ -19,8 +19,6 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 	"github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 	"github.com/stretchr/testify/require"
-
-	"github.com/sjawhar/envoy/infra/internal/intakelogs"
 )
 
 const intakeTestPager = "arn:aws:sns:us-west-2:000000000000:page"
@@ -131,12 +129,9 @@ func registerIntakeAlarms(t *testing.T) map[string]resource.PropertyMap {
 		require.NotEmpty(t, namespace)
 		return intakeAlarmMetric{namespace, name, ""}
 	}
-	warning, failed := intakelogs.Reader(t)
-	warningRecord := map[string]string{"$.msg": warning["msg"]}
-	failedRecord := map[string]string{"$.msg": failed["msg"]}
-	warningMetric := logMetric("/ecs/fixture-listener", warningRecord, failedRecord)
-	failedMetric := logMetric("/ecs/fixture-listener", failedRecord, warningRecord)
-	require.NotEqual(t, warningMetric, failedMetric, "failed queue writes must not count as hour warnings")
+	warningMetric := logMetric("/ecs/fixture-listener",
+		map[string]string{"$.msg": "intake delivery failing for an hour"},
+		map[string]string{"$.msg": "intake delivery recovered"})
 	require.Len(t, m.crashTargets, 1)
 	var crashGroup string
 	for _, logs := range m.logGroups {
@@ -158,7 +153,6 @@ func registerIntakeAlarms(t *testing.T) map[string]resource.PropertyMap {
 
 		warningMetric: {"hour-long failures", intakeTestWarning},
 		crashMetric:   {"listener crashes", intakeTestPager},
-		failedMetric:  {"failed queue writes", intakeTestPager},
 	}
 	alarms := map[string]resource.PropertyMap{}
 	names := map[string]bool{}
@@ -184,14 +178,6 @@ func registerIntakeAlarms(t *testing.T) map[string]resource.PropertyMap {
 		require.Contains(t, alarms, want.name, "missing CloudWatch alarm for %+v", signal)
 	}
 	return alarms
-}
-
-func TestWebhookIntakePagesOnTheFirstRefusedFailedQueueWrite(t *testing.T) {
-	alarm := registerIntakeAlarms(t)["failed queue writes"]
-	require.Equal(t, "Sum", alarm["statistic"].StringValue())
-	require.Equal(t, float64(60), alarm["period"].NumberValue())
-	require.False(t, intakeAlarmFires(t, alarm, []float64{0}), "a quiet minute must not page")
-	require.True(t, intakeAlarmFires(t, alarm, []float64{1}), "a single refused failed-queue write must page")
 }
 
 var intakeLogTerm = regexp.MustCompile(`^\s*(\$\.[\w.]+)\s*=\s*(\*|"[^"]*")\s*$`)

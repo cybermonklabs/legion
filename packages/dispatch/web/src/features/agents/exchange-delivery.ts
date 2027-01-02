@@ -1,4 +1,4 @@
-import type { MyReplyRow } from "@legion/contracts";
+import type { CommentDelivery, MyReplyRow } from "@legion/contracts";
 import type { AgentComment, AgentCommentRow } from "../../api/read-shapes";
 import { type ComposerOwner, threadWith } from "../conversation/composer-model";
 import { attemptsToSession } from "../conversation/delivery";
@@ -14,10 +14,10 @@ export function answeredId(post: Pick<AgentComment, "answers" | "reply_to">): st
 }
 
 export function retryTargetOf(
-  post: Pick<AgentComment, "author" | "deliveries">,
+  deliveries: readonly CommentDelivery[] | null | undefined,
   sessionId: string
 ): string {
-  return attemptsToSession(post, sessionId).at(-1)?.target ?? `session:${sessionId}`;
+  return attemptsToSession(deliveries, sessionId).at(-1)?.target ?? `session:${sessionId}`;
 }
 
 export interface PostDocument {

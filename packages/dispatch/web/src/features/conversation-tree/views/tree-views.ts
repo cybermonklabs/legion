@@ -1,14 +1,3 @@
-import type { CheckBlock, CheckResult } from "@legion/contracts";
-import {
-  type CheckState,
-  checkStanding,
-  namedCommit,
-  newestFirst,
-  type StatementState,
-  standsAsEvidence,
-  stateAtCommit,
-  statementState,
-} from "../../../lib/check-state";
 import { parseDispatchReference } from "../../refs/routes";
 import { readTextReferences } from "../../refs/text-references";
 import { type AssembledTree, answerRowId, firstLineIn, type TreeRow } from "../assemble";
@@ -153,35 +142,9 @@ export function rowWordsOf(tree: AssembledTree, max: number): ReadonlyMap<string
 export interface VerificationEntry {
   readonly requirement: string;
   readonly checks: readonly string[];
-  readonly state: StatementState;
 }
 
-export interface CheckReading {
-  readonly state: CheckState;
-  readonly results: readonly CheckResult[];
-  readonly shown?: CheckResult;
-  readonly count: number;
-  readonly block?: CheckBlock;
-}
-
-export interface ElsewhereEntry {
-  readonly address: string;
-  readonly checks: readonly string[];
-}
-
-export interface VerificationReading {
-  readonly commit: string | undefined;
-  readonly statements: readonly VerificationEntry[];
-  readonly elsewhere: readonly ElsewhereEntry[];
-  readonly loose: readonly string[];
-  readonly checks: ReadonlyMap<string, CheckReading>;
-}
-
-const SERVING = new WeakMap<AssembledTree, ReadonlyMap<string, readonly string[]>>();
-
-export function servingChecks(tree: AssembledTree): ReadonlyMap<string, readonly string[]> {
-  const known = SERVING.get(tree);
-  if (known !== undefined) return known;
+export function verificationEntries(tree: AssembledTree): readonly VerificationEntry[] {
   const checksOf = new Map<string, string[]>();
   const add = (requirement: string, check: string): void => {
     const checks = checksOf.get(requirement) ?? [];
@@ -197,88 +160,10 @@ export function servingChecks(tree: AssembledTree): ReadonlyMap<string, readonly
       add(check.parent, check.id);
     }
   }
-  SERVING.set(tree, checksOf);
-  return checksOf;
-}
-
-const NO_RESULT: CheckReading = { count: 0, results: [], state: "no-result" };
-
-function readingOf(block: CheckBlock | undefined, commit: string | undefined): CheckReading {
-  if (block === undefined) return NO_RESULT;
-  const results = newestFirst(block.results ?? []);
-  const standing = checkStanding(block);
-  const shown = standing.stands ?? results.find(standsAsEvidence) ?? results[0];
-  return {
-    block,
-    count: Math.max(block.result_count ?? 0, results.length),
-    results,
-    ...(shown === undefined ? {} : { shown }),
-    state: stateAtCommit(standing, commit),
-  };
-}
-
-function readVerification(tree: AssembledTree, blocks: readonly CheckBlock[]): VerificationReading {
-  const byRef = new Map(blocks.map((block) => [block.ref, block]));
-  const commit = namedCommit(blocks);
-  const checks = new Map<string, CheckReading>();
-  for (const row of rowsOf(tree, "check")) {
-    const block = row.address === undefined ? undefined : byRef.get(row.address);
-    checks.set(row.id, readingOf(block, commit));
-  }
-  const serving = servingChecks(tree);
-  const served = new Set<string>();
-  const statements = rowsOf(tree, "requirement").map((row) => {
-    const ids = serving.get(row.id) ?? [];
-    for (const id of ids) served.add(id);
-    const states = ids.map((id) => ({ atCommit: (checks.get(id) ?? NO_RESULT).state }));
-    return { checks: ids, requirement: row.id, state: statementState(states) };
-  });
-  const elsewhere = new Map<string, string[]>();
-  const loose: string[] = [];
-  for (const id of checks.keys()) {
-    const outside = (tree.rows.get(id)?.node.serves ?? []).filter(
-      (address) => !tree.byAddress.has(address)
-    );
-    for (const address of new Set(outside))
-      elsewhere.set(address, [...(elsewhere.get(address) ?? []), id]);
-    if (!served.has(id) && outside.length === 0) loose.push(id);
-  }
-  return {
-    checks,
-    commit,
-    elsewhere: [...elsewhere].map(([address, ids]) => ({ address, checks: ids })),
-    loose,
-    statements,
-  };
-}
-
-export function verificationEntries(
-  tree: AssembledTree,
-  blocks: readonly CheckBlock[]
-): VerificationReading {
-  return readVerification(tree, blocks);
-}
-
-const STATEMENTS = new WeakMap<
-  readonly CheckBlock[],
-  WeakMap<AssembledTree, ReadonlyMap<string, VerificationEntry>>
->();
-
-export function statementReadingOf(
-  tree: AssembledTree,
-  blocks: readonly CheckBlock[],
-  id: string
-): VerificationEntry | undefined {
-  const byTree = STATEMENTS.get(blocks) ?? new WeakMap();
-  STATEMENTS.set(blocks, byTree);
-  let known = byTree.get(tree);
-  if (known === undefined) {
-    known = new Map(
-      readVerification(tree, blocks).statements.map((entry) => [entry.requirement, entry])
-    );
-    byTree.set(tree, known);
-  }
-  return known.get(id);
+  return rowsOf(tree, "requirement").map((row) => ({
+    checks: checksOf.get(row.id) ?? [],
+    requirement: row.id,
+  }));
 }
 
 export interface PlanStep {

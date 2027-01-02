@@ -330,12 +330,10 @@ E2E_PROGRAM_READERS = {'scripts/e2e/lib': {'typecheck'}}
 # The same package holds the scan that reads all shell scripts of scripts/e2e together.
 E2E_SCRIPT = re.compile(r'scripts/e2e/.+\.sh')
 E2E_SCRIPT_READERS = {'scripts/e2e/lib': {'bun_test_start_settings_checkout'}}
-RELEASE_INTAKE_IMAGE_READERS = {ENVOY: {'intake_receiver_release_archive_test'}}
 PATH_READERS = {API_DOCUMENT: API_DOCUMENT_READERS, MIGRATION: MIGRATION_READERS, E2E_PROGRAM: E2E_PROGRAM_READERS,
                 E2E_SCRIPT: E2E_SCRIPT_READERS, COMMAND: COMMAND_TESTS}
 PATH_READERS[re.compile(ENVOY + r'/.+\.go')] = MODULE_READERS
 PATH_READERS[re.compile(MIGRATION.pattern + r'\.sql')] = CHANNEL_READERS
-PATH_READERS[re.compile(r'\.github/(workflows/release\.yaml|scripts/release-intake-image-test\.py)')] = RELEASE_INTAKE_IMAGE_READERS
 # What the server's operations are declared in, and the versions of the modules that render them.
 PATH_READERS[re.compile(ENVOY + r'/(internal/dispatch/)?go\.mod|' + API + r'/.+(?<!_test)\.go')] = {
     ENVOY + '/cmd/dispatch': API_DOCUMENT_READERS[ENVOY + '/cmd/dispatch']}
@@ -343,8 +341,6 @@ REMOVED_ROUTE_READERS = {ENVOY + '/cmd/dispatch': {'dispatch_checkout_builds_tes
 MUTANTS = tuple(f':(glob){tree}/**/testdata/mutants/*.patch' for tree in (ENVOY, DISPATCH_MODULE))
 # A pattern, so that the BUILD file alone holds the number of parts.
 MUTANT_READERS = {ENVOY + '/scripts': {'airlock_mutants_apply*_test'}}
-FAULTS = tuple(f':(glob){tree}/**/faults/*.patch' for tree in (ENVOY, DISPATCH_MODULE))
-PATCH_HEADER = r'^(diff --git|---|\+\+\+) '
 RELATED_TESTS = {
     'scripts': {'broker_role_inputs_test', 'bun_test_semantic_line_breaks_guides', 'check_biome_design',
                 'check_biome_design_test', 'dispatch_broker_role_test', 'proof_selection_test',
@@ -364,7 +360,6 @@ RELATED_TESTS = {
     **STATEMENT_TESTS,
     **MODULE_READERS,
     **API_DOCUMENT_READERS,
-    **RELEASE_INTAKE_IMAGE_READERS,
     'scripts/e2e/lib': E2E_PROGRAM_READERS['scripts/e2e/lib'] | E2E_SCRIPT_READERS['scripts/e2e/lib'],
     **{plugin: SCHEMAS_AT_IMPORT | API_DOCUMENT_READERS.get(plugin, set()) for plugin in PLUGINS},
     ENVOY + '/cmd/dispatch': set().union(*(readers[ENVOY + '/cmd/dispatch'] for readers in (
@@ -1964,59 +1959,22 @@ def gazelle_changed(base, head):
 
 def mutants_changed(base, head, paths):
     """Whether a changed path is a mutant patch of airlock-mutants.sh, a file that one names, or the last of a directory
-    that the header of one names. Where no patch changed, the base has the patches of the head. A patch whose files
-    cannot be read counts as one that names a changed file."""
+    that the header of one names. Where no patch changed, the base has the patches of the head."""
     diff = ('diff', '--name-only', '--no-renames', '--ignore-submodules=none', '-z', base, head, '--')
     if git(*diff, *MUTANTS):
         return True
     changed = set(git(*diff, ENVOY, DISPATCH_MODULE).split('\0')[:-1])
     if not changed:
         return False
-    files = {file for _, file in patched_files(head, MUTANTS)}
-    if None in files:
-        return True
-    lines = grep_patches(head, '^# package: ', MUTANTS, '-h')
+    grep = subprocess.run(['git', 'grep', '-ahE', r'^(---|\+\+\+|# package:) ', head, '--', *MUTANTS],
+                          stdout=subprocess.PIPE)
+    if grep.returncode not in (0, 1):
+        sys.exit(f'git grep of the mutant patches failed (exit {grep.returncode})')
+    lines = grep.stdout.decode('utf-8', 'surrogateescape')
+    files = re.findall(r'(?m)^(?:---|\+\+\+) [^/\n]*/([^\t\n]+)', lines)
     directories = [os.path.normpath(f'{ENVOY}/{name}') for name in re.findall(r'(?m)^# package: (\.\S+)/', lines)]
     removed = {parent.as_posix() for path in changed for parent in PurePosixPath(path).parents} - paths.keys()
     return not (changed.isdisjoint(files) and removed.isdisjoint(directories))
-
-
-def patched_files(head, patches):
-    """Each patch with each file that its header lines name, or with None where it has no such line or the line cannot be
-    read. Where a patch changes only the mode or the name of a file, its `diff --git` line alone names the file."""
-    unnamed = grep_patches(head, PATCH_HEADER, patches, '-zL').split('\0')[:-1]
-    named = [(patch.removeprefix(head + ':'), None) for patch in unnamed]
-    for row in grep_patches(head, PATCH_HEADER, patches, '-z').split('\n')[:-1]:
-        patch, line = row.removeprefix(head + ':').split('\0', 1)
-        if line.startswith('diff --git '):
-            files = re.fullmatch(r'diff --git [^/\s"]*/([^\s"]+) [^/\s"]*/([^\s"]+)', line)
-            named += [(patch, file) for file in (files.groups() if files else (None,))]
-        else:
-            named.append((patch, line.partition('/')[2].partition('\t')[0]))
-    return named
-
-
-def grep_patches(head, pattern, patches, options):
-    """What git grep prints for the pattern in the patches."""
-    grep = subprocess.run(['git', 'grep', options, '-aE', pattern, head, '--', *patches], stdout=subprocess.PIPE)
-    if grep.returncode not in (0, 1):
-        sys.exit(f'git grep of the patches {" ".join(patches)} failed (exit {grep.returncode})')
-    return grep.stdout.decode('utf-8', 'surrogateescape')
-
-
-def fault_controls(base, head, changed_paths):
-    """The control of each patch under a package's faults directory that names a changed file. The package's
-    control_run_inventory_test holds each patch to a control, and the control has the name of its patch."""
-    controls = {}
-    named = patched_files(head, FAULTS) if changed_paths else []
-    if unread := sorted({patch for patch, file in named if file is None}):
-        sys.exit(f'Cannot read which files these patches change: {", ".join(unread)}')
-    for patch, file in named:
-        if file in changed_paths:
-            path = PurePosixPath(patch)
-            controls.setdefault(path.parents[1].as_posix(), set()).add('control_' + path.stem.replace('-', '_'))
-    return {f'//{package}:{name}' for package, names in controls.items()
-            if 'control_run_inventory_test(' in git('show', f'{head}:{package}/BUILD.bazel') for name in names}
 
 
 def select(base, head, mode='required'):
@@ -2053,7 +2011,6 @@ def select(base, head, mode='required'):
             sys.exit(f'No BUILD file for test package {CENSUS!r}')
         related = (related_targets(changed, new_tree, script_tests, census) | path_targets(path_patterns, new_tree) |
                    labels_in(removed, new_tree) | labels_in(mutants, new_tree))
-        related |= fault_controls(base, head, changed_paths)
         if reads_dispatch_graph(changed, old_tree, dispatch_inputs):
             graph, reads = dispatch_graph(base, update=True)
             if broken := broken_dispatch_rows(graph, reads):

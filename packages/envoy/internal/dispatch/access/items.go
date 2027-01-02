@@ -162,26 +162,6 @@ func ConversationClause(alias, viewerParam string) string {
 		else `+ItemClause(alias, viewerParam)+` end)`)
 }
 
-// ConversationClauseAmongAsked is ConversationClause for a statement that holds AskedSessions, and answers the same. The sessions
-// among the parties of a direct conversation (ConversationPartiesSQL) are the one that it is addressed to, the one that wrote its
-// first post, and the one that is its author, where another wrote for it. The row of the first post names them all, and an open
-// viewer is held to nothing else, so the clause judges them there: to build the parties of each of thousands of conversations
-// takes longer than to read them.
-func ConversationClauseAmongAsked(alias, viewerParam string) string {
-	writer := writingSession(alias + ".author")
-	return clause("ConversationClauseAmongAsked", `(case when `+ViewerFlag(viewerParam, "open")+` and `+alias+`.direct_session_id is not null and `+alias+`.reply_to is null
-		then `+alias+`.direct_session_id = (`+viewerParam+`::jsonb->>'session') or (`+SessionClauseAmongAsked(alias+`.direct_session_id`, viewerParam)+`
-			and (`+writer+` is null or `+SessionClauseAmongAsked(writer, viewerParam)+`)
-			and (`+alias+`.author->>'kind' is distinct from 'session' or coalesce(`+alias+`.author->>'id', '') = '' or `+SessionClauseAmongAsked(alias+`.author->>'id'`, viewerParam)+`))
-		else `+ConversationClause(alias, viewerParam)+` end)`)
-}
-
-// FirstPostsSQL selects the first posts whose ids the query ids selects, with the columns that ConversationClauseAmongAsked and
-// FirstPostSessions read.
-func FirstPostsSQL(ids string) string {
-	return `select id, issue_key, artifact_id, direct_session_id, reply_to, author from comments where id = any(array(` + ids + `))`
-}
-
 // DirectEventClause passes an event of a direct conversation as the post that it is of (CommentPartiesSQL). Four events of a message
 // and four of a comment say what the post is. Every other one says what became of it, and has to pass by ConversationPartiesSQL too:
 // an agent may read what it wrote to an agent that it may not see, and a post by an agent that the viewer may not see can stand in a

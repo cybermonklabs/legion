@@ -901,6 +901,8 @@ func liveCodex(t *testing.T, install, gateway, token, model string) *liveRun {
 		`model_provider = "gateway"`,
 		`model_reasoning_effort = "low"`,
 		`check_for_update_on_startup = false`,
+		`[features]`,
+		`shell_snapshot = false`,
 		`[model_providers.gateway]`,
 		`name = "gateway"`,
 		`base_url = "` + gateway + `/v1"`,

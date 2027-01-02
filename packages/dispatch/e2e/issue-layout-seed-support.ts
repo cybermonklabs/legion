@@ -1,5 +1,5 @@
 import type { Actor } from "@legion/contracts";
-import { checkStanding } from "../web/src/lib/check-state";
+import { checkStanding } from "../web/src/features/issue-page/statement-rules";
 import { setInterests, setLiveSessions } from "./agents";
 import {
   answerAsk,

@@ -233,7 +233,10 @@ func TestAPointerNoIndexCanMakeValidIsRefusedForGoodWhileItsTargetIsOwed(t *test
 	readings := apitest.CheckServing("c1", requirement) + "\n" + unansweredReading
 	draft := held("draft.md", "A draft.\n")
 	proved := held("verification.md", apitest.CiCheckBlock("k9", apitest.CiCheckOrdinary))
-	testserver.RecordStored(t, rig.Handler, rig.Issue, "k9", apitest.HeadCommit)
+	apitest.SeedExec(t, rig.Database, "a result recorded by hand against k9's words with a ci_check", `
+		insert into check_results (issue_key, check_issue_key, check_artifact_id, check_block_id, check_version, check_sha256, role, commit_sha, verdict, actor)
+		values ($1, $1, $2::uuid, 'k9', 1, $3, 'tester', $4, 'pass', '{"kind":"user","id":"alice"}')`,
+		rig.Issue, proved, apitest.CheckTextSum(t, apitest.CiCheckBlock("k9", apitest.CiCheckKept), "k9"), apitest.HeadCommit)
 	cases := []struct {
 		name, code string
 		write      func() *httptest.ResponseRecorder
@@ -247,10 +250,10 @@ func TestAPointerNoIndexCanMakeValidIsRefusedForGoodWhileItsTargetIsOwed(t *test
 		{"an owed pointer beside a reading without an answer, in an edit", "INVALID_ASK_BLOCK",
 			func() *httptest.ResponseRecorder { return rig.InsertIn(draft, "end", readings) },
 			[]string{`"g1"`, "has no answer yet"}},
-		{"an owed pointer beside a check with a result that becomes CI's, in a new version", "INVALID_CI_CHECK",
+		{"an owed pointer beside a check that takes ci_check under words a hand result holds, in a new version", "INVALID_CI_CHECK",
 			replace("verification.md", apitest.CiCheckBlock("k9", apitest.CiCheckKept)+"\n"+apitest.CheckServing("c1", requirement)),
-			[]string{"check k9", "already holds a recorded result"}},
-		{"an owed pointer beside a check with a result that becomes CI's, in an edit", "INVALID_CI_CHECK",
+			[]string{"check k9", "recorded by hand against these same words"}},
+		{"an owed pointer beside a check that takes ci_check under words a hand result holds, in an edit", "INVALID_CI_CHECK",
 			func() *httptest.ResponseRecorder {
 				return apitest.DispatchRequest(t, rig.Handler, http.MethodPost, "/api/v2/artifacts/"+proved+"/edits", map[string]any{"ops": []map[string]any{
 					{"op": "insert", "after": "end", "markdown": apitest.CheckServing("c1", requirement)},
@@ -260,7 +263,7 @@ func TestAPointerNoIndexCanMakeValidIsRefusedForGoodWhileItsTargetIsOwed(t *test
 					"precondition": apitest.UploadBase(t, rig.Handler, proved),
 				}, "alice")
 			},
-			[]string{"check k9", "already holds a recorded result"}},
+			[]string{"check k9", "recorded by hand against these same words"}},
 		{"an upload of a project document", "INVALID_MARKDOWN",
 			func() *httptest.ResponseRecorder {
 				return upload("projects/OWED", apitest.CheckServing("c1", requirement))

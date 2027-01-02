@@ -96,28 +96,20 @@ export interface InboxFilterInputs {
   readonly done: boolean;
   readonly filters: InboxFilters;
   readonly labels: boolean;
-  readonly narrowing?: InboxFilters;
   readonly rowsRead: RowsRead;
   readonly selection: readonly string[];
   readonly viewer: string;
   readonly waitingOn: string;
 }
 
-export function labelsKnown(rows: readonly InboxListRow[]): boolean {
-  return rows.length === 0 || rows.some((row) => rowLabels(row) !== undefined);
+export function labelsKnown(rows: readonly InboxListRow[], done: boolean): boolean {
+  return !done && (rows.length === 0 || rows.some((row) => rowLabels(row) !== undefined));
 }
 
 export function appliedFilters(filters: InboxFilters, labels: boolean): InboxFilters {
   if (labels || filters.label === undefined) return filters;
   const { label: _notRead, ...applied } = filters;
   return applied;
-}
-
-export function withoutSentLabels(filters: InboxFilters, sent: readonly string[]): InboxFilters {
-  if (sent.length === 0 || filters.label === undefined) return filters;
-  const { label, ...rest } = filters;
-  const left = label.filter((picked) => !sent.includes(picked));
-  return left.length === 0 ? rest : { ...rest, label: left };
 }
 
 export function inboxFilterCount({
@@ -148,7 +140,6 @@ export function inboxFilterFields({
   done,
   filters,
   labels,
-  narrowing = filters,
   rowsRead,
   selection,
   viewer,
@@ -156,7 +147,7 @@ export function inboxFilterFields({
 }: InboxFilterInputs): MenuField[] {
   const matchesOtherFields = (row: InboxListRow, field: Narrowing): boolean =>
     INBOX_FILTER_FIELDS.every(
-      (other) => other === field || inFieldFilter(row, other, narrowing[other], viewer)
+      (other) => other === field || inFieldFilter(row, other, filters[other], viewer)
     ) &&
     (field === "assignee" || inAssigneeFilter(row, selection, viewer)) &&
     (field === "answered-by" || inAnsweredByFilter(row, answeredByChosen));
@@ -193,9 +184,7 @@ export function inboxFilterFields({
     );
     const count = (value: string) => counts.get(fieldKey(field, value)) ?? 0;
     const countsOption = (value: string): boolean =>
-      counted &&
-      !(done && field === "label") &&
-      (field !== "type" || value !== "check-in" || chosen.includes(value));
+      counted && (field !== "type" || value !== "check-in" || chosen.includes(value));
     const label = DIMENSION_LABELS[field];
     const noun = field === "label" ? "label" : label.toLowerCase();
     const read = INBOX_FILTER_VOCABULARY[field] === undefined ? rowsRead : EVERY_ROW_READ;

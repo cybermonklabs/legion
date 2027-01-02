@@ -12,7 +12,6 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks/rows"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
-	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
@@ -43,12 +42,6 @@ func (d *Document) targets() []any {
 // openRequestOf is the test of an open approval request that names one of the documents of $1.
 var openRequestOf = `a.kind = 'approval' and ` + rows.RowOpenOf(`a`) + ` and jsonb_path_query_array(a.approval, '$.documents[*].artifact_id') ?| $1::text[]`
 
-// DocumentsOfOpenRequests is the query for the ids, as text, of the documents that the open approval
-// requests of issue $1 name in the store. A request belongs to the issue of the documents it names.
-var DocumentsOfOpenRequests = `
-		select named->>'artifact_id' from asks request, jsonb_array_elements(request.approval->'documents') named
-		where request.issue_key = $1 and request.kind = 'approval' and ` + rows.RowOpenOf(`request`)
-
 const newestRequest = `
 		order by a.created_at desc, a.id desc limit 1`
 
@@ -65,30 +58,17 @@ func knownStatement(ctx context.Context, opened bool, columns, joins, where stri
 	if opened {
 		event = events.AskOpenedEventIDSQL(ctx)
 	}
-	return `select ` + placedColumns + `, ` + refs.AskScopeColumn("a", "sp") + `::text, ` + refs.AskBlockHeldSQL("a") + `, ` + event + `,
-		a.attached_ref, a.attached_ref_at, a.attached_pictures, a.attached_pictures_at, a.attached_question_sha256` + columns + `
+	return `select ` + placedColumns + `, ` + refs.AskScopeColumn("a", "sp") + `::text, ` + refs.AskBlockHeldSQL("a") + `, ` + event + columns + `
 		` + placedFrom + `
 		` + refs.AskScopeJoin("a", "sp") + joins + `
 		where ` + where
 }
 
-// scanKnown reads what knownStatement selects. The record of an ask's attachments holds only for the
-// question that it was written for: a build without the record that edits the ask, during a rolling
-// release or after a rollback, writes the question and leaves the record as it was, and the trigger
-// asks_attached_question sets the record to null. Where attached_question_sha256 is null or names
-// another question, as in a row written with that trigger off, the ask reads as one with no record,
-// and its next edit infers what it attached from the question.
 func scanKnown(row pgx.Row, extra ...any) (known, error) {
 	var ask known
 	var scope *string
-	var ref, questionSHA256 *string
-	var footerAt, picturesAt *int
-	var pictures []string
 	var err error
-	ask.ask, err = scanPlaced(row, append([]any{&scope, &ask.blockHeld, &ask.opened, &ref, &footerAt, &pictures, &picturesAt, &questionSHA256}, extra...)...)
-	if ref != nil && questionSHA256 != nil && *questionSHA256 == QuestionSHA256(ask.ask.Question) {
-		ask.ask.Attachments = &model.AskAttachments{Ref: *ref, FooterAt: footerAt, Pictures: pictures, PicturesAt: picturesAt}
-	}
+	ask.ask, err = scanPlaced(row, append([]any{&scope, &ask.blockHeld, &ask.opened}, extra...)...)
 	if scope != nil {
 		ask.scope = *scope
 	}
@@ -121,21 +101,6 @@ func Locked(ctx context.Context, u *Unsent, lock store.OwnerLock, id string) (St
 	keep()
 	u.writes.SeedNow(read.now)
 	read.ask = u.latest(read.ask)
-	return read.stored(), nil
-}
-
-// StoredUnchecked reads what Locked reads of an ask, its row's state among it, for a dry run of an
-// ask write, which checks whether the write would be refused and writes nothing. Its caller has found
-// that the request may see the ask. It asks for no lock of the owner and knows of no write that a
-// transaction queued. It fails with pgx.ErrNoRows where no ask has the id.
-func StoredUnchecked(ctx context.Context, q store.Queryer, id string) (Stored, error) {
-	var read storedRead
-	if err := read.scan(q.QueryRow(ctx, storedStatement(ctx), canonicalID(id))); err != nil {
-		return Stored{}, err
-	}
-	if read.ask.opened == nil {
-		return Stored{}, missingOpening(read.ask.ask.ID)
-	}
 	return read.stored(), nil
 }
 

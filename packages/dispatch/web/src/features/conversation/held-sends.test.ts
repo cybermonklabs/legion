@@ -1,9 +1,6 @@
 import { beforeAll, expect, jest, spyOn, test } from "bun:test";
 import type { Comment, CommentWithTrees } from "@legion/contracts";
-import {
-  IDEMPOTENCY_KEY_HEADER,
-  IDEMPOTENCY_KEY_TTL_MS,
-} from "@legion/contracts/dispatch-api-constants";
+import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import type { AgentCommentRow } from "@legion/contracts/dispatch-api-v2";
 import {
   type MutationKey,
@@ -13,7 +10,6 @@ import {
   QueryObserver,
 } from "@tanstack/react-query";
 import { act, render, renderHook, waitFor } from "@testing-library/react";
-import { http } from "msw";
 import { createElement, type ReactNode } from "react";
 import { disarm } from "../../__tests__/armed-press";
 import { onFakeClock, settle } from "../../__tests__/fake-clock";
@@ -25,7 +21,6 @@ import {
   UnloadTarget,
 } from "../../__tests__/kept-sends-harness";
 import { lostThenRefused } from "../../__tests__/late-endings";
-import { answerRequests } from "../../__tests__/network";
 import { ApiError, api, commentBodyRequest, NetworkError } from "../../api/client";
 import { agentCommentsQuery } from "../../api/queries";
 import { armHeldControl, pressOfWrite } from "../../components/focus-place";
@@ -44,7 +39,6 @@ import {
 } from "../writes/keyed-write";
 import { KEPT_SEND_RESUME_MS, type KeptState } from "../writes/write-storage";
 import { editBlocks } from "./block-spans";
-import { composeRequest, sentRequestOf } from "./composer-request";
 import {
   composerSend,
   type HeldSend,
@@ -522,69 +516,6 @@ test("a reply to a thread is kept and resumed whole", async () => {
     tab.close();
   }
 });
-
-test.each(["legacy", "fresh"] as const)(
-  "a held %s ask preserves its authored question payload and key after reload",
-  async (version) => {
-    const tab = keptTab();
-    const sendKey = keyMinted(Date.now());
-    const name = ["conversation-composer", "CORE-1"];
-    const question = "Which should ship?\n\nRef: dispatch://CORE-2";
-    const draft = { body: question, replacement: "" };
-    const composed = composeRequest(
-      {
-        ...request,
-        askOptions: [],
-        edit: undefined,
-        kind: "ask",
-        multiple: false,
-        saveEdit: undefined,
-        statement: undefined,
-        urgency: "med",
-      },
-      draft,
-      undefined,
-      [],
-      undefined
-    );
-    const legacy = { ...request, draft, kind: "ask" as const, sendKey };
-    const original = version === "legacy" ? legacy : { ...composed, sendKey };
-    const first = Promise.withResolvers<Response>();
-    const sent: { body: string; key: string | null }[] = [];
-    answerRequests(
-      http.post("/api/v1/issues/CORE-1/asks", async ({ request }) => {
-        sent.push({ body: await request.text(), key: request.headers.get(IDEMPOTENCY_KEY_HEADER) });
-        return sent.length === 1 ? first.promise : Response.json({}, { status: 201 });
-      })
-    );
-
-    try {
-      expect(heldOf(tab).held.send(name, original)).toBe(true);
-      await waitFor(() => expect(sent).toHaveLength(1));
-      pressedLongAgo(tab, sendKey);
-
-      const { held, writes } = heldOf(tab);
-      writes.resume("alice");
-      const restored = held.get(name);
-      expect(restored).toMatchObject({ restored: true, status: "refused" });
-      expect(held.send(name, sentRequestOf(false, restored, composed))).toBe(true);
-      await waitFor(() => expect(held.get(name)).toBeUndefined());
-
-      const oldBody = { multiple: false, options: [], question, urgency: "med" };
-      const body = version === "legacy" ? oldBody : { ...oldBody, authored_question: question };
-      const wanted = { body, key: sendKey };
-      expect(sent.map(({ body, key }) => ({ body: JSON.parse(body), key }))).toEqual([
-        wanted,
-        wanted,
-      ]);
-      expect(sent[1]?.body).toBe(sent[0]?.body);
-      if (version === "legacy") expect(sent[0]?.body).toBe(JSON.stringify(oldBody));
-    } finally {
-      first.resolve(Response.json({}, { status: 201 }));
-      tab.close();
-    }
-  }
-);
 
 test("a comment edit keeps its request through two reloads and through a reload that interrupts its Retry", async () => {
   const tab = keptTab();

@@ -113,40 +113,25 @@ func (s *Server) LoadOwnerComments(ctx context.Context, q core.Queryer, who, sco
 }
 
 func readOwnerComments(ctx context.Context, q core.Queryer, owner core.Owner, artifactFilter string) ([]model.Comment, error) {
-	listed, args, err := commentListOf(owner, artifactFilter)
-	if err != nil {
-		return nil, err
-	}
-	return queryListedComments(ctx, q, listed, args)
+	return queryOwnerComments(ctx, q, owner, artifactFilter, "")
 }
 
 func readOwnerCommentsAmong(ctx context.Context, q core.Queryer, owner core.Owner, artifactFilter string, ids []string) ([]model.Comment, error) {
-	listed, args, err := commentListOf(owner, artifactFilter)
+	return queryOwnerComments(ctx, q, owner, artifactFilter, ` and id = any($3::uuid[])`, ids)
+}
+
+func queryOwnerComments(ctx context.Context, q core.Queryer, owner core.Owner, artifactFilter, among string, extra ...any) ([]model.Comment, error) {
+	column, value, err := commentOwnerColumn(owner)
 	if err != nil {
 		return nil, err
 	}
-	return queryListedComments(ctx, q, fmt.Sprintf("%s and id = any($%d::uuid[])", listed, len(args)+1), append(args, ids))
-}
-
-const commentListOrderSQL = "order by created_at, id"
-
-func commentListOf(owner core.Owner, artifactFilter string) (listed string, args []any, err error) {
-	column, value, err := commentOwnerColumn(owner)
-	if err != nil {
-		return "", nil, err
-	}
-	if artifactFilter == "" {
-		return column + " = $1", []any{value}, nil
-	}
-	return column + " = $1 and anchor->>'artifact_id' = $2", []any{value, artifactFilter}, nil
-}
-
-func queryListedComments(ctx context.Context, q core.Queryer, listed string, args []any) ([]model.Comment, error) {
+	args := append([]any{value, artifactFilter}, extra...)
 	rows, err := q.Query(ctx, `
 		select `+inboxsql.CommentColumns+`
 		from comments
-		where `+listed+`
-		`+commentListOrderSQL, args...)
+		where `+column+` = $1 and ($2 = '' or anchor->>'artifact_id' = $2)`+among+`
+		order by created_at, id
+	`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -275,11 +260,12 @@ func (s *Server) loadOwnedComment(
 func ScanComment(row pgx.Row, extra ...any) (model.Comment, error) {
 	var comment model.Comment
 	var author, anchor, resolvedBy, suggestion, deletedBy []byte
-	var resolvedAt, editedAt, deletedAt *time.Time
+	var resolvedAt, editedAt, deletedAt, checkInDueAt *time.Time
+	var checkInID *string
 	destinations := []any{
 		&comment.ID, &comment.IssueKey, &comment.ArtifactID, &author, &comment.Body, &anchor, &comment.ReplyTo, &comment.AskID, &comment.Turn, &comment.Resolved,
 		&resolvedBy, &resolvedAt, &editedAt, &suggestion, &comment.CreatedAt, &comment.RepliesToBlock, &comment.Answers, &deletedAt, &deletedBy,
-		&comment.DirectSessionID, &comment.BroadcastID, &comment.Moved, &comment.Note,
+		&comment.DirectSessionID, &comment.BroadcastID, &comment.Moved, &comment.Note, &checkInID, &checkInDueAt,
 	}
 	destinations = append(destinations, extra...)
 	if err := row.Scan(destinations...); err != nil {
@@ -314,6 +300,9 @@ func ScanComment(row pgx.Row, extra ...any) (model.Comment, error) {
 			return model.Comment{}, fmt.Errorf("decode comment suggestion: %w", err)
 		}
 		comment.Suggestion = &value
+	}
+	if checkInID != nil && checkInDueAt != nil {
+		comment.CheckInReport = &model.CheckInReportMark{CheckInID: *checkInID, DueAt: checkInDueAt.UTC()}
 	}
 	comment.Mentions = []model.Mention{}
 	comment.Deliveries = []model.CommentDelivery{}

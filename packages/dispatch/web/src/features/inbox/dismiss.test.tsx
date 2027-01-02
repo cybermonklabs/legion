@@ -1,5 +1,12 @@
 import { afterEach, beforeAll, expect, jest, spyOn, test } from "bun:test";
-import type { DispatchEvent, InboxRow, MyAnswersResponse, MyReplyRow } from "@legion/contracts";
+import type {
+  DispatchEvent,
+  InboxRow,
+  MyAnswersResponse,
+  MyRepliesResponse,
+  MyReplyRow,
+} from "@legion/contracts";
+import { IDEMPOTENCY_KEY_TTL_MS } from "@legion/contracts/dispatch-api-constants";
 import {
   QueryClient,
   QueryClientProvider,
@@ -10,7 +17,7 @@ import { act, cleanup, render, renderHook, screen, waitFor, within } from "@test
 import userEvent, { type UserEvent } from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { MemoryRouter } from "react-router-dom";
-import { realClock, settle, tick } from "../../__tests__/fake-clock";
+import { onFakeClock, realClock, settle, tick } from "../../__tests__/fake-clock";
 import { afterFrameAndTasks } from "../../__tests__/frames";
 import { pressHeld } from "../../__tests__/held-press";
 import { holdListReads } from "../../__tests__/inbox-send-fixture";
@@ -21,9 +28,16 @@ import {
   answerAskSnoozes,
   answerInboxDismisses,
   answerInboxDismissesByType,
+  answerRoute,
 } from "../../__tests__/send-answers";
 import { userOnFakeClock } from "../../__tests__/user";
-import { ApiError, api, NetworkError } from "../../api/client";
+import {
+  ApiError,
+  api,
+  NetworkError,
+  notOfferedYetError,
+  type WriteBounds,
+} from "../../api/client";
 import {
   dismissedThreadsQuery,
   inboxThreadsQuery,
@@ -35,10 +49,13 @@ import { DispatchQueryClient, hearLiveEvent } from "../../api/query-client";
 import { emulateChromiumFocusFixup } from "../issue-page/chromium-focus-fixup";
 import { warmMarkdownRenderer } from "../refs/markdown-engine";
 import { plannerAgentRow, replyRow } from "../threads/replies-fixture";
-import { stoppedWriteNote } from "../writes/keyed-write";
+import { FIRST_BACKOFF_MS, SendExpiredError, stoppedWriteNote } from "../writes/keyed-write";
+import { PendingWritesIndicator } from "../writes/PendingWritesIndicator";
+import { SECOND_PRESS_MS } from "../writes/second-press";
+import { writesOf } from "../writes/useWrites";
 import { DismissControl, RowDismissContext } from "./DismissControl";
-import { AS_OF, renderInbox, seedInbox, threadsRead } from "./dismiss-fixture";
-import { answerEntry, answersPage, dismissedAskThread, threadsV2Of } from "./done-fixture";
+import { AS_OF, renderInbox, seedInbox, threadMark, threadsRead } from "./dismiss-fixture";
+import { answerEntry, answersPage, dismissedAskThread } from "./done-fixture";
 import { issueAsk } from "./inbox-fixture";
 import { inPhoneLayoutByDefault, selectionActions } from "./inbox-page-fixture";
 import { type InboxListRow, rowId } from "./list-row";
@@ -537,16 +554,201 @@ test("a row a refused dismiss put back is the reader's hand's again, held under 
   expect(rowIds()).toEqual(["reply:c1", "reply:c9"]);
 });
 
+test.each([
+  ["answered ask", replyRow("ask-1", { ask_type: "question", kind: "ask", muted: false })],
+  ["comment", replyRow("c1", { muted: false })],
+  ["issue message", replyRow("m1", { kind: "message", muted: false })],
+] as const)(
+  "a remotely muted %s leaves the Inbox even while its old row holds focus",
+  async (_kind, thread) => {
+    const id = thread.thread_id;
+    const row = rowId({ kind: "thread", thread });
+    const control = replyRow("c9", { muted: false });
+    const initial = [thread, control];
+    const client = seeded(initial, [], answersPage([answerEntry()]));
+    const mark = spyOn(api, "getThreadMark").mockResolvedValue(threadMark(id, false));
+    restores.push(
+      mark,
+      spyOn(api, "getAsk").mockReturnValue(new Promise(() => {})),
+      spyOn(api, "getComment").mockReturnValue(new Promise(() => {}))
+    );
+    renderInbox(client);
+    const both = [row, "reply:c9"].sort();
+    await waitFor(() => expect(rowIds().sort()).toEqual(both));
+    const held = document.querySelector<HTMLElement>(`[data-inbox-row="${row}"]`);
+    expect(held).not.toBeNull();
+    act(() => held?.focus());
+    expect(document.activeElement).toBe(held);
+    expect(mark).not.toHaveBeenCalled();
+
+    const inbox = threadsRead([control]);
+    act(() => {
+      client.setQueryData(inboxThreadsQuery().queryKey, inbox);
+    });
+    expect(client.getQueryData<MyRepliesResponse>(inboxThreadsQuery().queryKey)).toEqual(inbox);
+    await waitFor(() => expect(mark).toHaveBeenCalledTimes(1));
+    expect(mark.mock.calls[0]?.[0]).toBe(id);
+    await waitFor(() => expect(rowIds().sort()).toEqual(both));
+
+    mark.mockResolvedValue(threadMark(id, true));
+    await act(async () => {
+      await client.invalidateQueries({ queryKey: [...myRepliesKey, "thread-muted"] });
+    });
+    await waitFor(() => expect(rowIds()).toEqual(["reply:c9"]));
+  }
+);
+
+test("a thread from a server that sends no muted leaves the Inbox with no read of its mark", async () => {
+  const thread = replyRow("c1");
+  const control = replyRow("c9");
+  const client = seeded([thread, control]);
+  const mark = spyOn(api, "getThreadMark").mockResolvedValue(threadMark("c1", true));
+  restores.push(mark);
+  renderInbox(client);
+  await waitFor(() => expect(rowIds().sort()).toEqual(["reply:c1", "reply:c9"]));
+  act(() => document.querySelector<HTMLElement>('[data-inbox-row="reply:c1"]')?.focus());
+  act(() => {
+    client.setQueryData(inboxThreadsQuery().queryKey, threadsRead([control]));
+  });
+  await afterFrameAndTasks();
+  expect(mark).not.toHaveBeenCalled();
+  expect(screen.queryByRole("button", { name: /^Mute/u })).toBeNull();
+});
+
+test("a Mute an older replica refuses says so like any other refusal and releases the queue for another row's Dismiss", async () => {
+  const user = userEvent.setup();
+  const mute = answerRoute<() => Promise<unknown>>(
+    "PATCH",
+    "/api/v2/me/marks/thread/*"
+  ).mockRejectedValue(
+    new ApiError(400, { code: "INVALID_STATE", error: "read_through or dismissed is required." })
+  );
+  const dismiss = answerInboxDismisses().mockResolvedValue({ dismissed: 1 });
+  const rows = [
+    replyRow("c1", { muted: false, subject: "First" }),
+    replyRow("c9", { muted: false, subject: "Second" }),
+  ];
+  renderInbox(seeded(rows));
+  await screen.findByRole("button", { name: "Dismiss: First" });
+  act(() => document.querySelector<HTMLElement>('[data-inbox-row="reply:c1"]')?.focus());
+  await user.keyboard("m");
+  await waitFor(() => expect(mute).toHaveBeenCalledTimes(1));
+  expect(
+    await screen.findByText("Could not mute 1 thread: read_through or dismissed is required.")
+  ).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Dismiss: Second" }));
+  await waitFor(() => expect(dismiss).toHaveBeenCalledTimes(1));
+  expect(dismiss.mock.calls[0]?.[0]).toMatchObject({ threads: ["reply:c9"] });
+  expect(mute).toHaveBeenCalledTimes(1);
+});
+
+test.each(["replayed", "expired"] as const)("keeps an unconfirmed Mute (%s)", async (retry) => {
+  await onFakeClock(async () => {
+    const user = userOnFakeClock();
+    const first = replyRow("c1", { muted: false, subject: "First" });
+    const second = replyRow("c9", { muted: false, subject: "Second" });
+    const muted = { ...first, dismissed_at: AS_OF, muted: true, unread: false, unread_count: 0 };
+    const storedAnswer = threadMark("c1", true);
+    const stored = new Map<string, unknown>();
+    let inbox = [first, second];
+    let done: MyReplyRow[] = [];
+    const lost = Promise.withResolvers<unknown>();
+    const away = Promise.withResolvers<unknown>();
+    const path = "/api/v2/me/marks/thread/c1";
+    const mute = answerRoute<(body: unknown, bounds: WriteBounds) => Promise<unknown>>(
+      "PATCH",
+      path
+    )
+      .mockImplementationOnce((_body, { key }) => {
+        stored.set(key, storedAnswer);
+        inbox = [second];
+        done = [muted];
+        return lost.promise;
+      })
+      .mockReturnValueOnce(away.promise)
+      .mockImplementation(async (_body, { key }) => {
+        const answer = stored.get(key);
+        if (answer === undefined) throw new Error("this key does not carry the persisted mute");
+        return answer;
+      });
+    const dismiss = answerInboxDismisses().mockImplementation(async () => {
+      inbox = [];
+      done = [muted, { ...second, dismissed_at: AS_OF }];
+      return { dismissed: 1 };
+    });
+    const client = seeded(inbox);
+    restores.push(spyOn(api, "getInbox").mockResolvedValue([]));
+    restores.push(
+      spyOn(api, "listMyReplies").mockImplementation(async ({ state }) =>
+        threadsRead(state === "dismissed" ? done : inbox)
+      )
+    );
+    const view = renderInbox(client, "/", <PendingWritesIndicator />);
+    try {
+      act(() => document.querySelector<HTMLElement>('[data-inbox-row="reply:c1"]')?.focus());
+      await user.keyboard("m");
+      await tick(0);
+      expect(mute).toHaveBeenCalledTimes(1);
+      expect(mute.mock.calls[0]?.[0]).toEqual({ muted: true, version: first.version });
+      const key = mute.mock.calls[0]?.[1].key;
+      expect(key).toEqual(expect.any(String));
+
+      await act(async () => lost.reject(new NetworkError(path, new TypeError("Failed to fetch"))));
+      await tick(FIRST_BACKOFF_MS);
+      expect(mute).toHaveBeenCalledTimes(2);
+      await user.click(screen.getByRole("button", { name: "Dismiss: Second" }));
+      await tick(0);
+      expect(dismiss).not.toHaveBeenCalled();
+      await act(async () => away.reject(notOfferedYetError()));
+      await tick(0);
+      expect(dismiss).toHaveBeenCalledTimes(1);
+      expect(dismiss.mock.calls[0]?.[0]).toMatchObject({ threads: ["reply:c9"] });
+      const pending = within(screen.getByRole("region", { name: "Pending changes" }));
+      expect(pending.getByText(/^Not confirmed: Threads muted/)).toBeInTheDocument();
+      expect(screen.queryByText(/Could not mute/)).toBeNull();
+      if (retry === "expired") {
+        jest.setSystemTime(Date.now() + IDEMPOTENCY_KEY_TTL_MS);
+      }
+      await tick(SECOND_PRESS_MS);
+      await user.click(pending.getByRole("button", { name: /^Retry$/ }));
+      await tick(0);
+      if (retry === "expired") {
+        const writes = writesOf(client);
+        const expired = writes.rows().find((write) => write.key === key);
+        if (expired === undefined)
+          throw new Error("the expired Mute is missing from Pending changes");
+        expect(expired.status === "refused" && expired.refusal).toBeInstanceOf(SendExpiredError);
+        expect(pending.getByText(/expired/i)).toBeVisible();
+        expect(pending.queryByRole("button", { name: /^Retry$/ })).toBeNull();
+        act(() => writes.retry(expired.id));
+        await tick(0);
+        expect(writes.rows().find((write) => write.id === expired.id)).toBe(expired);
+        expect(mute.mock.calls.map(([, bounds]) => bounds.key)).toEqual([key, key]);
+      } else {
+        expect(mute.mock.calls.map(([, bounds]) => bounds.key)).toEqual([key, key, key]);
+        expect(mute.mock.calls[2]?.[0]).toEqual(mute.mock.calls[0]?.[0]);
+        expect(screen.queryByRole("region", { name: "Pending changes" })).toBeNull();
+      }
+      await user.click(screen.getByRole("button", { name: "Inbox options" }));
+      const options = within(screen.getByRole("dialog", { name: "Inbox options" }));
+      await user.click(options.getByRole("button", { name: "Done" }));
+      await tick(0);
+      const original = document.querySelector<HTMLElement>('[data-inbox-row="reply:c1"]');
+      if (original === null) throw new Error("Done did not draw the original mute");
+      expect(within(original).getByText("Muted", { exact: true })).toBeInTheDocument();
+    } finally {
+      view.unmount();
+      client.clear();
+    }
+  });
+});
+
 test("a read of either view or the count asked while a dismiss is out waits for its answer, and never puts the thread back", async () => {
   const server = { dismissed: [] as MyReplyRow[], inbox: [replyRow("c1"), replyRow("c9")] };
-  const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async () =>
-    threadsRead(server.inbox)
+  const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async (page) =>
+    threadsRead(page.state === "dismissed" ? server.dismissed : server.inbox)
   );
-  const listMyThreadsV2 = spyOn(api, "listMyThreadsV2").mockImplementation(async () =>
-    threadsV2Of(threadsRead(server.dismissed))
-  );
-  restores.push(listMyReplies, listMyThreadsV2);
-  const readCount = () => listMyReplies.mock.calls.length + listMyThreadsV2.mock.calls.length;
+  restores.push(listMyReplies);
   const dismissed = answerInboxDismisses();
   const answer = Promise.withResolvers<{ dismissed: number }>();
   dismissed.mockReturnValue(answer.promise);
@@ -579,12 +781,12 @@ test("a read of either view or the count asked while a dismiss is out waits for 
   await waitFor(() => expect(dismissed).toHaveBeenCalledTimes(1));
   expect(result.current).toMatchObject({ count: 1, inboxThreads: ["c9"] });
 
-  const reads = readCount();
+  const reads = listMyReplies.mock.calls.length;
   await act(async () => {
     void client.invalidateQueries({ queryKey: myRepliesKey });
     await settle();
   });
-  expect(readCount()).toBe(reads);
+  expect(listMyReplies).toHaveBeenCalledTimes(reads);
   expect(result.current).toMatchObject({ count: 1, dismissedThreads: [], inboxThreads: ["c9"] });
 
   server.inbox = [replyRow("c9"), replyRow("c5")];
@@ -593,7 +795,7 @@ test("a read of either view or the count asked while a dismiss is out waits for 
     answer.resolve({ dismissed: 1 });
     await settle();
   });
-  await waitFor(() => expect(readCount()).toBeGreaterThan(reads));
+  await waitFor(() => expect(listMyReplies.mock.calls.length).toBeGreaterThan(reads));
   await waitFor(() =>
     expect(result.current).toMatchObject({
       count: 2,
@@ -671,14 +873,10 @@ function threadStateEvent(payload: { login: string; thread_id?: string }): Dispa
 
 test("a thread somebody else starts while a dismiss is out shows once the dismiss's thread-state event has come", async () => {
   const server = { dismissed: [] as MyReplyRow[], inbox: [replyRow("c1"), replyRow("c9")] };
-  const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async () =>
-    threadsRead(server.inbox)
+  const listMyReplies = spyOn(api, "listMyReplies").mockImplementation(async (page) =>
+    threadsRead(page.state === "dismissed" ? server.dismissed : server.inbox)
   );
-  const listMyThreadsV2 = spyOn(api, "listMyThreadsV2").mockImplementation(async () =>
-    threadsV2Of(threadsRead(server.dismissed))
-  );
-  restores.push(listMyReplies, listMyThreadsV2);
-  const readCount = () => listMyReplies.mock.calls.length + listMyThreadsV2.mock.calls.length;
+  restores.push(listMyReplies);
   const dismissed = answerInboxDismisses();
   const answer = Promise.withResolvers<{ dismissed: number }>();
   dismissed.mockReturnValue(answer.promise);
@@ -717,14 +915,14 @@ test("a thread somebody else starts while a dismiss is out shows once the dismis
     { ...started, reply: { ...started.reply, author: { id: "bob", kind: "user" } } },
   ];
   server.dismissed = [replyRow("c1")];
-  const reads = readCount();
+  const reads = listMyReplies.mock.calls.length;
   await act(async () => {
     hearLiveEvent(client, threadStateEvent({ login: "alice", thread_id: "c9" }), "alice");
     hearLiveEvent(client, threadStateEvent({ login: "bob" }), "alice");
     void client.invalidateQueries({ queryKey: myRepliesKey });
     await settle();
   });
-  expect(readCount()).toBe(reads);
+  expect(listMyReplies).toHaveBeenCalledTimes(reads);
   expect(result.current).toMatchObject({ count: 1, dismissedThreads: [], inboxThreads: ["c9"] });
 
   await act(async () => {
@@ -738,7 +936,7 @@ test("a thread somebody else starts while a dismiss is out shows once the dismis
       inboxThreads: ["c9", "c5"],
     })
   );
-  expect(readCount()).toBeGreaterThan(reads);
+  expect(listMyReplies.mock.calls.length).toBeGreaterThan(reads);
   expect(client.isMutating()).toBe(1);
 
   await act(async () => {
@@ -1391,8 +1589,8 @@ test.each(lateEndings)(
     try {
       await waitFor(() => expect(rowIds()).toEqual(["reply:c1", "reply:c9"]));
       await user.click(document.querySelector('[data-inbox-dismiss="reply:c1"]') as HTMLElement);
-      spyOn(api, "listMyThreadsV2").mockResolvedValue(
-        threadsV2Of(threadsRead([replyRow("c9", { dismissed_at: "2026-10-12T00:00:00Z" })]))
+      spyOn(api, "listMyReplies").mockResolvedValue(
+        threadsRead([replyRow("c9", { dismissed_at: "2026-10-12T00:00:00Z" })])
       );
       await end(client, dismissed);
       expect(rowIds(), "the list was not read again").toEqual(["reply:c9"]);

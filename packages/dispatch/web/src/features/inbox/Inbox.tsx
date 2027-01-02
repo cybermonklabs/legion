@@ -1,6 +1,6 @@
 import type { InboxRow } from "@legion/contracts";
 import { Button, IconButton } from "@legion/design/ui";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   type ReactNode,
   type RefObject,
@@ -13,7 +13,13 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 import { useCredentialRequests } from "../../api/credential-pending";
-import { askThreadQuery, inboxKey, inboxThreadsKey, whoAmIQuery } from "../../api/queries";
+import {
+  askThreadQuery,
+  inboxKey,
+  inboxThreadsKey,
+  threadMutedQuery,
+  whoAmIQuery,
+} from "../../api/queries";
 import { useWithdrawnItems } from "../../api/withdrawn-items";
 import { BarAction, type BarActionProps } from "../../components/BarAction";
 import { type ControlSize, controlPadding } from "../../components/control-names";
@@ -110,7 +116,6 @@ import {
   inboxFilterCount,
   inboxFilterFields,
   labelsKnown,
-  withoutSentLabels,
 } from "./inbox-filter-fields";
 import { BULK_PICKER_MARKS, BULK_PICKER_SELECTOR, inboxKeys, ownPage } from "./inbox-keys";
 import {
@@ -158,6 +163,7 @@ import { askReplyWritten, threadReplyWritten, threadSendRefused } from "./Thread
 import { usePeopleRead } from "./use-people-read";
 import { AskSnoozeContext } from "./useAskSnooze";
 import { useInboxAsks } from "./useInboxAsks";
+import { offersMute } from "./useInboxDismiss";
 import { useInboxSelection } from "./useInboxSelection";
 import { useInboxThreadRows } from "./useInboxThreadRows";
 import { useLeavingNames } from "./useLeavingNames";
@@ -757,20 +763,12 @@ function InboxBody({
     [done, filter.section, fromAgent]
   );
   // The thread side of this list: the Inbox, or Done's dismissed threads and answered asks.
-  const threads = useInboxThreadRows({
-    asksOnly,
-    checkIns: checkInsChosen,
-    keptAt,
-    labels: chosenFilters.label,
-    listRef,
-    show,
-  });
+  const threads = useInboxThreadRows({ asksOnly, checkIns: checkInsChosen, keptAt, listRef, show });
   const donePress = useReadPress(threads.showingMore, () => threads.showMore?.());
   /** Every row this list could hold before its five fields narrow it: what the bar counts. */
   const candidates = [...askRows, ...threads.rows];
-  const labels = labelsKnown(candidates);
+  const labels = labelsKnown(candidates, done);
   const filters = appliedFilters(chosenFilters, labels);
-  const narrowing = done ? withoutSentLabels(filters, threads.labelsSent) : filters;
   // A list that can hold a thread waits for its read before selecting a row or saying it is empty.
   const threadRowsPending =
     threads.rowsRead.reading && (done || canListThreadRows(filters, selection, viewer ?? ""));
@@ -788,7 +786,7 @@ function InboxBody({
       inAssigneeFilter(row, selection, viewer ?? "") &&
       matchesInboxSearch(row, words) &&
       INBOX_FILTER_FIELDS.every((field) =>
-        inFieldFilter(row, field, narrowing[field], viewer ?? "")
+        inFieldFilter(row, field, filters[field], viewer ?? "")
       ) &&
       inAnsweredByFilter(row, answeredByChosen)
   );
@@ -929,7 +927,7 @@ function InboxBody({
     writtenHere.current.has(id) ||
     bulkSnoozing.has(id) ||
     dismissedHere(id) ||
-    dismissWrite.pending.has(id);
+    dismissWrite.pending.get(id)?.takesRow === true;
   /** Whether a write of the reader's own is taking the row with this id out of the list, or took
    *  it: a Dismiss or a Move to Inbox, a Snooze (`snoozeTakes`), an Assign to me, a hand-on, a
    *  question back or a Priority pick (`priorityTakes`) while it is out or once it landed.
@@ -942,7 +940,7 @@ function InboxBody({
    *  mark ends only after those hand-offs have read each commit (`recordTakes`, in `afterSettle`),
    *  so the commit that lets a landed write's row go still reads that landing. */
   const takenByReader = (id: string): boolean =>
-    dismissWrite.pending.has(id) ||
+    dismissWrite.pending.get(id)?.takesRow === true ||
     dismissedHere(id) ||
     snoozeTakes(id) ||
     assignsOut.has(id) ||
@@ -1088,9 +1086,26 @@ function InboxBody({
       }),
     [writes]
   );
+  const absentThreads =
+    done || !threads.ready || threads.refused
+      ? []
+      : presented.current.flatMap(({ row }) => {
+          if (row.kind !== "thread" || !offersMute(row.thread)) return [];
+          const id = rowId(row);
+          return inInbox(id) || dismissedHere(id) ? [] : [{ id, threadId: row.thread.thread_id }];
+        });
+  const muteStatuses = useQueries({
+    queries: absentThreads.map(({ threadId }) => threadMutedQuery(threadId)),
+  });
+  const mutedAway = new Set(
+    absentThreads.flatMap(({ id }, at) => {
+      const status = muteStatuses[at];
+      return status?.isSuccess === true && !status.isFetching && status.data ? [id] : [];
+    })
+  );
   const rowDismiss = useMemo<RowDismiss>(
     () => ({
-      dismiss: (row) => handle.current?.dismissThread(row),
+      dismiss: (row, mute = false) => handle.current?.dismissThread(row, undefined, mute),
       pending: dismissWrite.pending,
       show,
     }),
@@ -1222,7 +1237,7 @@ function InboxBody({
       bands,
       heldUnder,
       layoutKey: done ? "done" : groupBy,
-      leavingNow,
+      leavingNow: (id: string) => leavingNow(id) || mutedAway.has(id),
       listKey: buildInboxPath({
         agent: filter.agent,
         answeredBy: filter.answeredBy,
@@ -1244,6 +1259,7 @@ function InboxBody({
       inboxKeys(list, {
         barOpen,
         byId,
+        canDismiss: (row) => dismissWrite.canSubmitRows([row]),
         dismissedWindow,
         done,
         onCompose,
@@ -1396,7 +1412,6 @@ function InboxBody({
       done,
       filters,
       labels,
-      narrowing,
       rowsRead: threads.rowsRead,
       selection,
       viewer,
@@ -1586,12 +1601,14 @@ function InboxBody({
           id: "dismiss",
           draw: (close?: () => void) => (
             <button
+              aria-disabled={selectedThreads.some(({ id }) => dismissWrite.pending.has(id))}
               aria-label={`${dismissLabel} selected threads`}
               className={BAR_CONTROL_CLASS}
               data-inbox-bulk-dismiss=""
               // The reader is handed on to the item after the threads at once, and the bar's own
               // landing gives that item's row the focus once they have gone (`returnFocus`).
               onClick={() => {
+                if (!dismissWrite.canSubmitRows(selectedThreads)) return;
                 close?.();
                 barAction.current = "dismiss";
                 handle.current?.dismissFromBar(

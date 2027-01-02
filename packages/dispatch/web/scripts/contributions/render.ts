@@ -37,8 +37,9 @@ const UNLISTED_DIRECTORIES: Readonly<Record<string, true>> = {
   __tests__: true,
   dist: true,
   node_modules: true,
-  "test-results": true,
 };
+
+const BROWSER_TEST_RESULTS = "e2e/test-results";
 
 const TEST_FILE = /\.(test|spec|e2e)\.[cm]?[jt]sx?$/;
 
@@ -105,7 +106,7 @@ function toPackagePath(packageDir: string, path: string): string {
   return relative(packageDir, path).split(sep).join("/");
 }
 
-function listFiles(packageDir: string, root: string, keep: (name: string) => boolean): string[] {
+function listFiles(packageDir: string, root: string): string[] {
   const files: string[] = [];
   const walk = (directory: string): void => {
     let entries: Dirent[];
@@ -118,8 +119,13 @@ function listFiles(packageDir: string, root: string, keep: (name: string) => boo
     for (const entry of entries) {
       const path = join(directory, entry.name);
       if (entry.isDirectory()) {
-        if (UNLISTED_DIRECTORIES[entry.name] !== true) walk(path);
-      } else if (entry.isFile() && !TEST_FILE.test(entry.name) && keep(entry.name)) {
+        if (
+          UNLISTED_DIRECTORIES[entry.name] !== true &&
+          toPackagePath(packageDir, path) !== BROWSER_TEST_RESULTS
+        ) {
+          walk(path);
+        }
+      } else if (entry.isFile() && !TEST_FILE.test(entry.name)) {
         files.push(toPackagePath(packageDir, path));
       }
     }
@@ -225,7 +231,7 @@ export async function collectContributions(
   const ts = await loadTypeScript();
   const errors: string[] = [];
   const found: { kind: ContributionKind; contributions: Contribution[] }[] = [];
-  const filesUnder = once((root) => listFiles(packageDir, root, () => true));
+  const filesUnder = once((root) => listFiles(packageDir, root));
   const textOf = once((file) => readFileSync(resolve(packageDir, file), "utf8"));
   for (const kind of kinds) {
     const contributions: Contribution[] = [];
@@ -305,8 +311,8 @@ function isRendered(path: string): boolean {
 
 /** The modules of the directory that this script wrote, as paths from it. */
 function renderedModules(directory: string): string[] {
-  return listFiles(directory, ".", (name) => name.endsWith(GENERATED_SUFFIX)).filter((file) =>
-    isRendered(resolve(directory, file))
+  return listFiles(directory, ".").filter(
+    (file) => file.endsWith(GENERATED_SUFFIX) && isRendered(resolve(directory, file))
   );
 }
 

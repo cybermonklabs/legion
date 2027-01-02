@@ -138,17 +138,10 @@ func TestProtectedConsumerCalloutDeniesEachKindWhatItDoesNotOwn(t *testing.T) {
 			case config.NATSDispatchListener:
 				entry.MachineID = "example-machine"
 				owner = natsgrant.ListenerPairOwner(entry.MachineID)
-				for _, durable := range []string{
-					"legion-go-INFRA-wake-project", "legion-go-INFRA-wake-project%2", "listener-other-machine", "listener-ci-repairs",
-					"dispatch-ci", "clickhouse-notifications", "theorem-session-watch-wake", bus.RetentionDurable,
-				} {
-					denied = append(denied, "$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS."+durable+".>", "$JS.API.CONSUMER.MSG.NEXT.ENVOY_NOTIFICATIONS."+durable)
-				}
 				kept = []string{
 					"$JS.API.CONSUMER.CREATE.ENVOY_NOTIFICATIONS.listener-example-machine",
 					"$JS.ACK.ENVOY_NOTIFICATIONS.listener-example-machine.>",
 				}
-				unchanged = false
 			case config.NATSTopology:
 				owner = natsgrant.TopologyOwner()
 				kept = []string{

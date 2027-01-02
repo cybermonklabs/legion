@@ -14,9 +14,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/google/uuid"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/resttest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
@@ -30,12 +27,10 @@ import (
 
 func baseStoreThenReleaseOne(t *testing.T, base func(*store.Store)) *store.Store {
 	t.Helper()
-	database := apitest.OpenMovedPostsBase(t)
+	database := storetest.Open(t)
+	carry := storetest.BeforeTheBridge(t, database)
 	base(database)
-	if err := database.Migrate(context.Background()); err != nil {
-		t.Fatalf("migrate the base's writes through release one's migrations: %v", err)
-	}
-	storetest.CopyMovedPosts(t, database)
+	carry()
 	return database
 }
 
@@ -246,7 +241,7 @@ func TestTheMarkKindMessageReadsAsComment(t *testing.T) {
 // GET /api/v1/issues/{key}/comments?order=activity&person=none answers the agents' threads: each
 // thread in which no person wrote and that is on no text, a message that an agent wrote to another
 // among them. person=in answers the threads a person wrote in, and each thread whose root was a
-// message that an agent or Dispatch itself wrote to nobody, also once an edit mentions an agent in it. Neither answers
+// message that an agent wrote to nobody, also once an edit mentions an agent in it. Neither answers
 // a thread whose root the issue project's daemon wrote on no text, also once a person replied in it,
 // so each other thread is on one of the two pages. Production change that fails it: the route
 // refusing person=none (parseThreadPage taking "in" alone), which answers 400 INVALID_QUERY, or
@@ -294,15 +289,13 @@ func TestTheCommentThreadsListTakesPersonNone(t *testing.T) {
 		addressed  = "5d0f7a10-3b2c-4e51-9a64-0c1d2e3f4a05"
 		editedNote = "5d0f7a10-3b2c-4e51-9a64-0c1d2e3f4a06"
 		daemonNote = "5d0f7a10-3b2c-4e51-9a64-0c1d2e3f4a07"
-		systemNote = "5d0f7a10-3b2c-4e51-9a64-0c1d2e3f4a08"
 	)
-	resttest.ExecAll(t, database, "write the base's message to an agent, a note that an edit mentions an agent in, the daemon's and Dispatch's",
+	resttest.ExecAll(t, database, "write the base's message to an agent, a note that an edit mentions an agent in, and the daemon's",
 		[]any{`insert into messages (id, issue_key, author, body, target) values
 		       ($1, $4, '{"kind":"session","id":"s-alpha"}', 'To an agent.', 'role:reviewer'),
 		       ($2, $4, '{"kind":"session","id":"s-alpha"}', 'To nobody.', null),
-		       ($3, $4, jsonb_build_object('kind', 'session', 'id', $5::text), 'Planning started.', null),
-		       ($6, $4, '{"kind":"system","id":"dispatch-outbox"}', 'Dispatch did not deliver 1 event.', null)`,
-			addressed, editedNote, daemonNote, key, core.LegionDaemonSessionOfForTest(key), systemNote},
+		       ($3, $4, jsonb_build_object('kind', 'session', 'id', $5::text), 'Planning started.', null)`,
+			addressed, editedNote, daemonNote, key, core.LegionDaemonSessionOfForTest(key)},
 		[]any{`insert into message_deliveries (message_id, attempt, delivery, session_id, state)
 		       values ($1, 1, 'btw', '', 'sent')`, addressed},
 		[]any{`insert into comment_mentions (comment_id, target, delivery, added_at)
@@ -332,27 +325,26 @@ func TestTheCommentThreadsListTakesPersonNone(t *testing.T) {
 		want   []string
 	}{
 		{"none", []string{agents, addressed}},
-		{"in", []string{people, movedIssueRoot, editedNote, systemNote}},
+		{"in", []string{people, movedIssueRoot, editedNote}},
 	} {
 		slices.Sort(page.want)
 		if got := listed(page.person); !slices.Equal(got, page.want) {
-			t.Errorf("person=%s lists %v, want %v (the agents' thread %s, the base's note %s, its edited note %s and its message to an agent %s, Dispatch's note %s, the person's %s, the daemon's %s, its message %s, and %s, which a person answered)",
-				page.person, got, page.want, agents, movedIssueRoot, editedNote, addressed, systemNote, people, daemon, daemonNote, answeredDaemon)
+			t.Errorf("person=%s lists %v, want %v (the agents' thread %s, the base's note %s, its edited note %s and its message to an agent %s, the person's %s, the daemon's %s, its message %s, and %s, which a person answered)",
+				page.person, got, page.want, agents, movedIssueRoot, editedNote, addressed, people, daemon, daemonNote, answeredDaemon)
 		}
 	}
 }
 
 // An agent's message to nobody, by the message route of either version, and the reason it gives for
 // an issue's state are comments that it wrote for the issue's people: each reads note true, and
-// person=in lists its thread. So is the note that Dispatch leaves about events that reached no agent.
-// Its comment to nobody, also where the request says note, and its
+// person=in lists its thread. Its comment to nobody, also where the request says note, and its
 // message to another agent, with its reply there, read no note, and person=none lists them. A
-// person's message reads no note. Production change that fails it: postIssueMessage,
-// PrepareStateReason or QueueIssueNote storing no note, WriteComment storing one for a post of another kind, or
+// person's message reads no note. Production change that fails it: postIssueMessage or
+// PrepareStateReason storing no note, WriteComment storing one for a post of another kind, or
 // commentThreadsWith reading comments.moved alone.
 func TestAnAgentsPostForTheIssuesPeopleStandsWithTheirThreads(t *testing.T) {
 	t.Parallel()
-	handler, _, deps := testserver.NewTestServer(t, testserver.TestServerOptions{})
+	handler, _ := testserver.NewTestHandlerWithStore(t)
 	issue := apitest.CreateInteractionIssue(t, handler, "PROJ", "An agent's posts", "A spec")
 	post := func(target string, input map[string]any) string {
 		t.Helper()
@@ -368,16 +360,9 @@ func TestAnAgentsPostForTheIssuesPeopleStandsWithTheirThreads(t *testing.T) {
 	addressed := post(v2+"/messages", map[string]any{"body": "To another agent.", "target": "role:reviewer", "delivery": "aside"})
 	post(v2+"/messages", map[string]any{"body": "And one thing more.", "in_reply_to": addressed})
 	testserver.CreatedID(t, apitest.DispatchRequest(t, handler, http.MethodPost, v1+"/messages", map[string]any{"body": "A person's message."}, "alice"))
-	if _, err := api.ServerBackgroundForTest(testserver.DirectServer(deps)).PostSystemMessage(t.Context(), model.Actor{Kind: "system", ID: "dispatch-outbox"},
-		model.SystemMessage{ID: uuid.NewString(), IssueKey: issue.Key, Body: "Dispatch did not deliver 1 event."}); err != nil {
-		t.Fatalf("post the note of an undelivered event: %v", err)
-	}
 
 	for person, want := range map[string]map[string]bool{
-		"in": {
-			"The plan is written.": true, "The tests pass.": true, "The review asked for a test.": true, "Dispatch did not deliver 1 event.": true,
-			"A person's message.": false,
-		},
+		"in":   {"The plan is written.": true, "The tests pass.": true, "The review asked for a test.": true, "A person's message.": false},
 		"none": {"A comment to nobody.": false, "To another agent.": false},
 	} {
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, v1+"/comments?order=activity&person="+person, nil, "alice")
@@ -410,7 +395,7 @@ func TestAnAgentsPostForTheIssuesPeopleStandsWithTheirThreads(t *testing.T) {
 // A moved post's reference, dispatch://<key>/message/<id>, and its web address,
 // <origin>/issues/<key>/messages/<id>, each written before release 1, open the comment with its
 // id: the reference reads answer that comment's node and its words, and the post read at a cut
-// before release 1's migrations answers it as the message stood then. Production change that
+// before release 1's copy answers it as the message stood then. Production change that
 // fails it: the reference reads resolving kind message to the message tables, which release 1 does
 // not read, or the post read at a cut reading the moved post's comment from its comment.* events
 // alone, of which it has none.
@@ -474,7 +459,7 @@ func TestAMovedPostsReferenceAndWebAddressOpenItsComment(t *testing.T) {
 	for _, read := range []string{"/api/v1/comments/" + movedIssueRoot, "/api/v1/issues/" + key + "/messages/" + movedIssueRoot} {
 		response := apitest.DispatchRequest(t, handler, http.MethodGet, testserver.WithAsOfValue(t, read, cutBefore), nil, "alice")
 		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), words) || !strings.Contains(response.Body.String(), movedIssueRoot) {
-			t.Errorf("%s at a cut before the migration: status=%d body=%s, want the post as it stood", read, response.Code, response.Body.String())
+			t.Errorf("%s at a cut before the copy: status=%d body=%s, want the post as it stood", read, response.Code, response.Body.String())
 		}
 	}
 }

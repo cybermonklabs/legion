@@ -16,6 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
@@ -121,16 +122,17 @@ func TestNoReadOfASearchShowsARowReservedForAnotherAuthor(t *testing.T) {
 	}
 	byWords, byMeaning := url.Values{"q": {"marlinspike"}, "keywords_only": {"true"}}, url.Values{"q": {searchAtCutQuery}, "project": {project}}
 	for _, read := range []struct {
-		name          string
-		query         url.Values
-		oneList, arms bool
-		unread        []string
+		name    string
+		query   url.Values
+		oneList bool
+		arms    core.MeaningVectorArms
+		unread  []string
 	}{
-		{"by words, a list for each kind", byWords, false, true, nil},
-		{"by words, one list", byWords, true, true, nil},
-		{"by meaning, through the graphs", byMeaning, false, true, nil},
-		{"by meaning, through the graphs of every project", url.Values{"q": {searchAtCutQuery}}, true, true, nil},
-		{"by meaning, before the graphs", byMeaning, false, false, []string{"document", "comment"}},
+		{"by words, a list for each kind", byWords, false, core.MeaningVectorArmsAll, nil},
+		{"by words, one list", byWords, true, core.MeaningVectorArmsAll, nil},
+		{"by meaning, through the graphs", byMeaning, false, core.MeaningVectorArmsAll, nil},
+		{"by meaning, through the graphs of every project", url.Values{"q": {searchAtCutQuery}}, true, core.MeaningVectorArmsAll, nil},
+		{"by meaning, before the graphs", byMeaning, false, core.MeaningVectorArmsOff, []string{"document", "comment"}},
 	} {
 		t.Run(read.name, func(t *testing.T) {
 			w.served.Deps.SearchOneKeywordList, w.served.Deps.MeaningVectorArms = read.oneList, read.arms
@@ -149,7 +151,7 @@ func TestNoReadOfASearchShowsARowReservedForAnotherAuthor(t *testing.T) {
 			}
 		})
 	}
-	w.served.Deps.SearchOneKeywordList, w.served.Deps.MeaningVectorArms = false, true
+	w.served.Deps.SearchOneKeywordList, w.served.Deps.MeaningVectorArms = false, core.MeaningVectorArmsAll
 
 	t.Run("by its key", func(t *testing.T) {
 		key, absent := issuesAlone(reserved[0].id), issuesAlone(project+"-999")
@@ -174,7 +176,7 @@ func TestNoReadOfASearchShowsARowReservedForAnotherAuthor(t *testing.T) {
 		}
 	})
 	t.Run("the check for related items", func(t *testing.T) {
-		for _, arms := range []bool{true, false} {
+		for _, arms := range []core.MeaningVectorArms{core.MeaningVectorArmsOn, core.MeaningVectorArmsOff} {
 			w.served.Deps.MeaningVectorArms = arms
 			for _, check := range []struct {
 				project string
@@ -199,7 +201,7 @@ func TestNoReadOfASearchShowsARowReservedForAnotherAuthor(t *testing.T) {
 					})
 				}
 				if !holds(shared) || holds(reserved) {
-					t.Errorf("the check of %s for %v, through the graphs %t, offers %+v, want a row that everybody may read and none that alice reserved", check.project, check.body, arms, offered)
+					t.Errorf("the check of %s for %v, with the vector arms %d, offers %+v, want a row that everybody may read and none that alice reserved", check.project, check.body, arms, offered)
 				}
 			}
 		}

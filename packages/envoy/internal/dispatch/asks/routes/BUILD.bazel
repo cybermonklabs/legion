@@ -60,7 +60,6 @@ go_test(
     size = "small",
     srcs = [
         "followers_test.go",
-        "open_test.go",
         "precondition_test.go",
     ],
     embed = [":routes"],

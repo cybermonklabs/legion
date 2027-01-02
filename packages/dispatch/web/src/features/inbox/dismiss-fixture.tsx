@@ -6,6 +6,7 @@ import type {
   MyRepliesResponse,
   MyReplyRow,
 } from "@legion/contracts";
+import type { MarkV2 } from "@legion/contracts/dispatch-api-v2";
 import { type QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { type RenderResult, render } from "@testing-library/react";
 import type { ReactNode } from "react";
@@ -19,13 +20,17 @@ import {
   whoAmIQuery,
 } from "../../api/queries";
 import { KeymapProvider } from "../../components/KeymapProvider";
-import { answersPage, answersV2Of, threadsV2Of } from "./done-fixture";
+import { answersPage } from "./done-fixture";
 import { Inbox } from "./Inbox";
 
 export const AS_OF = "2026-10-12T02:00:00Z";
 
 export function threadsRead(rows: readonly MyReplyRow[]): MyRepliesResponse {
   return { as_of: AS_OF, limit: 0, offset: 0, rows: [...rows], total: rows.length };
+}
+
+export function threadMark(id: string, muted: boolean): MarkV2 {
+  return { id, kind: "thread", muted };
 }
 
 export function seedInbox(
@@ -37,8 +42,7 @@ export function seedInbox(
 ): QueryClient {
   restores.push(spyOn(api, "getCredentialPending").mockResolvedValue({ pending: [] }));
   restores.push(spyOn(api, "listMyReplies").mockResolvedValue(threadsRead(rows)));
-  restores.push(spyOn(api, "listMyThreadsV2").mockResolvedValue(threadsV2Of(threadsRead(rows))));
-  restores.push(spyOn(api, "listMyAnswersV2").mockResolvedValue(answersV2Of(answers)));
+  restores.push(spyOn(api, "listMyAnswers").mockResolvedValue(answers));
   restores.push(
     spyOn(api, "listMyAgreements").mockResolvedValue({ limit: 200, offset: 0, rows: [], total: 0 })
   );

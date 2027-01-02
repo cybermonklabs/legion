@@ -291,6 +291,8 @@ func sideBySideDeclared(mount callerfixture.CallerMount, target callerfixture.Ca
 		declared.NoItem["unlinked"] = "true"
 	case "GET /api/v2/issues/{key}/tree":
 		declared.NoItem["kind"] = "issue"
+	case "GET /api/v2/merge-bot/shadow":
+		declared.NoMatchReason = "the report of a day that is not over names the second at which it was read, so its ETag is another one a second later"
 	case apitest.TaskLaunchReadRow:
 		declared.NoItemReason = "getTaskLaunch checks one exact launch and returns TaskLaunchEligibility; authorizeTaskLaunch uses task to select its slot and returns errReportMissing when it does not match, never an empty list"
 	}
@@ -451,7 +453,7 @@ func (rec *sideBySideRecording) generate(t *testing.T, w *callerfixture.CallerWo
 		presented := as.Present(t, selected, sending, named.Target)
 		rec.sends(as.Id)
 		reply := selected.Send(t, bound, presented)
-		spent = spent || mount.Writes() && !callerReplyLeavesItsTarget(reply)
+		spent = spent || mount.Writes() && !rec.leftItsTarget(reply)
 	}
 	rec.kind = sidebyside.KindSession
 	rec.Setup(valid.kind.Id)

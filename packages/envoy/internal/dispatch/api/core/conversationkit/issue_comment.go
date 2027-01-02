@@ -37,22 +37,16 @@ func (prepared *PreparedIssueComment) mention() threads.Write {
 func (s *Server) QueueIssueComment(
 	ctx context.Context, tx pgx.Tx, queue core.WriteQueue, owner core.Owner, author model.Actor, body string,
 ) (*model.Event, string, error) {
-	prepared, err := s.PrepareIssueComment(queue.ReadContext(ctx), tx, owner, author, body)
-	if err != nil {
-		return nil, "", err
-	}
-	return s.QueuePreparedIssueComment(ctx, tx, queue, prepared)
+	return s.QueueIssueCommentAs(ctx, tx, queue, CommentRowID(), owner, author, body)
 }
 
-// QueueIssueNote queues the comment, stored under id, that author leaves for the people of an issue.
-func (s *Server) QueueIssueNote(
+func (s *Server) QueueIssueCommentAs(
 	ctx context.Context, tx pgx.Tx, queue core.WriteQueue, id string, owner core.Owner, author model.Actor, body string,
 ) (*model.Event, string, error) {
 	prepared, err := s.prepareIssueCommentAs(queue.ReadContext(ctx), tx, id, owner, author, body)
 	if err != nil {
 		return nil, "", err
 	}
-	prepared.comment.Note = true
 	return s.QueuePreparedIssueComment(ctx, tx, queue, prepared)
 }
 

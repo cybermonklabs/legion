@@ -59,6 +59,11 @@ exports_files(
     visibility = ["//visibility:public"],
 )
 
+exports_files(
+    ["test-slices-check.sh"],
+    visibility = ["//packages/daemon/internal/daemon:__pkg__"],
+)
+
 exports_files(["legion_release_modules.BUILD"])
 
 _GO_NAME_LISTS_PARTS = [

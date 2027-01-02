@@ -105,6 +105,47 @@ A failed pass guarantees no correction.
 - The reader's NATS login, with the info, pull and acknowledgement of its two durables and every reply inbox (`natsgrant.ClickHouse`): a user and password for `eventstoreaccess.ReaderConfig`, or a static nkey user, its seed in a file, for `eventstoreaccess.ReaderNkeyConfig`.
 - The users of `legion_reader` and `legion_dispatch_reader`.
 
+## The worker's check of the store's copies
+
+A Dispatch process whose roles include `worker` checks each copy of the store (`StoreCheck`, `storecheck.go`; its runner is `cmd/dispatch/event_store_check.go`) and publishes counts alone on its `/metrics`. It reads each URL of `DISPATCH_CLICKHOUSE_REPLICA_URLS`, copy 0 first, or `DISPATCH_CLICKHOUSE_URL` alone as copy 0 where that setting is unset, as the schema login, through a client that takes no proxy from the environment and follows no redirect (`eventstoreaccess.NewPinnedClient`). It sends the fixed statements of `CheckStatements` and no other; none takes a value from a row or from a caller. Where it reads more than one copy, it reads each copy's `serverUUID()` at `boot` and `done`, so that two URLs of one server do not pass as two copies. It writes no log line with data: its one line says that the check did not start, with the error of the files built into the binary. The client reads no answer larger than 16 MiB (`eventstoreaccess.PinnedAnswerLimit`); a larger answer is `unknown`. Nothing waits for it: it takes no migration key, and neither the migrations nor a pass of the projects reads what it does.
+
+Its phases:
+
+- `boot`: each copy once at the process's start, beside the migrations. A version this release holds that a copy does not record yet counts as `pending`, which is no drift, and a copy's definitions are `partial` rather than `fail` while it has pending versions.
+- `done`: each copy, after the migrations have all applied and the first pass of the projects' visibility after them has succeeded. One read of Dispatch's visibility of each project goes to every copy. While an item of any copy is `fail`, the phase reads every copy again, with a new read of Dispatch's visibility, every 15 seconds for at most 3 minutes, since copy 1 gets the last rows by replication a moment later. It publishes its last reading.
+- `rewrite`: while migration `20261227035900`'s change of `events.github_deliveries` is open on a copy, the rewrite and the open changes, at most once a minute, for at most an hour. Each copy ends on its own: a reading that finds the change done, absent or failed, or that has a read of the copy refused or not answered (the rewrite, the open changes or the DDL queue), ends that copy, and the phase does not read it again; a refused or unanswered reading keeps the copy's last counts as `stale`. The phase ends when no copy is still open. A change still open at the hour's end, on a copy that the phase still reads, is `unknown`; a copy that ended before keeps its outcome, so a refused copy stays `stale`.
+
+Each phase reads each copy for at most 60 seconds and all copies for at most 3 minutes. The items, and the kinds of difference each one counts:
+
+| Item | Kinds | What it reads |
+| --- | --- | --- |
+| `versions` | `pending` (boot), `absent` (done), `unknown`, `mismatched`, `duplicate` | `events.legion_schema_versions`, judged by the migrator's own judge (`pgmigrate.CheckRecorded`) |
+| `definitions` | `absent`, `different`, `extra` | each object of `events` in `system.tables` but the inner tables of materialized views, its `create_table_query` without its `DEFINER` clause hashed (`DefinitionHash`) and compared with `storecheck_definitions.tsv` |
+| `rights` | `missing`, `extra`, `role`, `definer` | the schema login's own `SHOW GRANTS` against `eventstoreaccess.SchemaGrants` (each privilege a `REVOKE` line takes back counts `missing`), a grant of a role (`role`, no drift, and the item then `partial`), a line that is neither a grant nor a revoke (the item then `partial`, not `pass`), and each object whose `DEFINER` is not `currentUser()` |
+| `keeper` | `no_session` | `system.zookeeper_connection` |
+| `replicas` | `readonly`, `session_expired`, `lost_parts`, `inactive` | `system.replicas` of `events`; measures `queue_age_seconds` and `delay_seconds`. A read that lists no replicated table is `unknown`, not a pass |
+| `changes` | `open`, `failed`, `unfinished_ddl` | `system.mutations` of `events`, and `system.distributed_ddl_queue` of the cluster `events` |
+| `rewrite` | `absent`, `open`, `failed`, `old_parts` | migration `20261227035900`'s row of `system.mutations` and the active parts of `github_deliveries` it has still to rewrite; measure `parts_to_do`. A change the store no longer lists is `absent` and `unknown`. `failed` counts `is_killed`, which ClickHouse 26.8 fills in ClickHouse Cloud alone and reads 0 elsewhere; a killed change leaves `system.mutations` there, so after a kill the rewrite reads `absent`. ClickHouse retries a part that failed, so a fail reason leaves the change `open` (`changes` counts it) |
+| `visibility` | `missing`, `extra`, `stale`, `different` | each project's visibility and repositories as the copy holds them, against Dispatch's read (`stale`: the copy's newest event id is below Dispatch's) |
+| `versions_between`, `definitions_between`, `visibility_between` | `different`, `same_server` | each copy after the first against copy 0. `same_server` is 1, and the item `fail`, where the copy answers the `serverUUID()` of an earlier copy. Where a copy's `serverUUID()` is not read, no between item of it is `pass` |
+
+A read that ClickHouse refuses (for a right the login lacks, code 497, or any other) or that does not end in time is `unknown`, and is not sent again in that phase; a copy that does not answer is `unavailable`. Where the server sets `access_control_improvements.select_from_system_db_requires_grant` (ClickHouse 26.8 sets it where the server config leaves it out, so the test harness mirrors production), the schema login reads `system.tables` alone among the system tables the check reads, so `keeper`, `replicas`, `changes` and `rewrite` are `unknown` with code 497 until the login is granted `SELECT` on `system.replicas`, `system.mutations`, `system.parts`, `system.zookeeper_connection` and `system.distributed_ddl_queue`.
+
+Its metrics, each labelled `phase` (`boot`, `done`, `rewrite`) and `copy` (the copy's ordinal), and the first five `item`:
+
+- `envoy_dispatch_event_store_check_outcome`: 1 for the item's outcome, 0 for each other, over `state`: `missing` (not run in this process), `partial` (some reads unknown, or the rewrite still open), `unavailable`, `unknown`, `stale`, `fail` (a difference counted) and `pass` (every read read, no difference). Every item starts `missing`.
+- `envoy_dispatch_event_store_check_differences`: the count of each `kind` above.
+- `envoy_dispatch_event_store_check_coverage`: the share of the item's reads, 0 to 1, that were read.
+- `envoy_dispatch_event_store_check_measure`: each `measure` above.
+- `envoy_dispatch_event_store_check_error_code`: the ClickHouse exception code of the item's first refused read, 0 for none.
+- `envoy_dispatch_event_store_check_duration_seconds`: how long the phase's last run read the copy.
+- `envoy_dispatch_event_store_check_completed_timestamp_seconds`: when the phase's last run ended on the copy, in Unix seconds, 0 before its first.
+- `envoy_dispatch_event_store_check_control`, labelled `phase` alone: 1 where the `done` phase's visibility control held: Dispatch's read and each copy read hold projects, and at least one project matched on each. A `visibility` pass with the control at 0 compared nothing.
+
+A reader sees the check work where `done`'s `outcome{state="pass"}` is 1, with `coverage` 1, for `versions`, `definitions`, `rights`, `visibility` and the between items of each copy, and `control` is 1. While the schema login holds no grant on those system tables, `keeper`, `replicas`, `changes` and `rewrite` are `unknown` with `error_code` 497, as above; that is no drift. Drift shows as `state="fail"` with the `differences` of the kind that differs.
+
+Five migrations set the readers' grants or role settings: `20261230150000`, `20261230200058`, `20270101010323`, `20270101115533` and `20270102000552`. The check reads no reader's grants or settings, so only their version row shows them, in `versions`, and that row is replicated: it is the same on each copy, whatever each copy applied.
+
 ## Tables
 
 ### events.legion_schema_versions
@@ -4423,7 +4464,11 @@ Each issue's segments of one kind and name, from its stored timeline (`events.is
 
 ### events.issue_stage_figures
 
-Each issue's visits of each stage, from its stored row (`events.issue_timeline_rows`' `visits`, as `events.stage_visits` gave them), one row for each project, issue and stage: the board's visits, send-backs and repeats of each issue. Filter by `project` and `issue_key`; an issue no refresh has stored yet has no row.
+Each issue's visits of each stage, from its stored row (`events.issue_timeline_rows`' `visits`, as `events.stage_visits` gave them), one row for each project, issue, issue type and stage: the board's visits, send-backs and repeats of each issue. Filter by `project` and `issue_key`; an issue no refresh has stored yet has no row.
+
+Each row takes one union, of the visits of its own project, issue, issue type and stage. So two stages of an issue that run at once each count the time they share, and an issue's `minutes` can add up to more than its elapsed time: for shares that add to 1, read `events.stage_stats`, whose hours are of `events.issue_intervals`' segments.
+
+A visit's number is a `UInt16` (`visits`' `visit`), so an issue's visits of one stage are numbered rightly up to 65,535. A row of more visits is out of range: the numbers start again at 0, `repeat_visits` misses each later visit numbered 0 or 1, and `repeat_minutes` takes each later visit numbered 1 for a first visit.
 
 | Column | Type | Meaning |
 | --- | --- | --- |
@@ -4433,10 +4478,10 @@ Each issue's visits of each stage, from its stored row (`events.issue_timeline_r
 | `stage` | `String` | The stage, as `events.stage_visits`. |
 | `visits` | `UInt64` | The issue's visits of the stage. |
 | `open_visits` | `UInt64` | Those no record has ended. |
-| `minutes` | `Float64` | The minutes of the ended ones; an open visit, or one whose start is missing, adds none. |
+| `minutes` | `Float64` | The length of the union of the row's ended visits, from their exact starts and ends: an instant that several of them share counts once. A visit adds none where it is open, its start or end is missing, or its end is not after its start. |
 | `send_backs` | `UInt64` | The visits a return sent back (`return_row` not empty). |
 | `repeat_visits` | `UInt64` | The stage's second visit and later (`visit` above 1). |
-| `repeat_minutes` | `Float64` | The minutes of the ended repeat visits. |
+| `repeat_minutes` | `Float64` | What the ended repeat visits add to the first visit: `minutes` less the union of the row's ended visits numbered 1 that have a start and a later end, so a repeat inside the first visit adds none. All of `minutes` where the row holds no such visit: the first visit is open, its start is missing, it does not end after its start, or it is of another issue type, so that no visit of the row is numbered 1. |
 | `open_since` | `Nullable(DateTime64(3, 'UTC'))` | The start of the earliest open visit; NULL where none is open or its start is missing. |
 | `computed_at` | `DateTime64(3, 'UTC')` | When the refresh computed the issue's visits. |
 

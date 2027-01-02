@@ -97,7 +97,6 @@ export const COMPOSER_ANSWER_WORDS = freeze({
         ...COMPOSER_WORDS.delivery.unsupported.instead,
         before: ", so sending it records a failed attempt; prefix with ",
       },
-      thread: COMPOSER_WORDS.delivery.unsupported.thread,
     },
   },
   elsewhere: {

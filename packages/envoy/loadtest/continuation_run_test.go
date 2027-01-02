@@ -285,58 +285,15 @@ func TestTheContinuationBedRecordsWhatTheJobCannotRead(t *testing.T) {
 const continuationPGBinEnv = "LOADTEST_PG_POSTGRES"
 
 func continuationPGBin() (string, error) {
-	value, ok := os.LookupEnv(continuationPGBinEnv)
+	rel, ok := os.LookupEnv(continuationPGBinEnv)
 	if !ok {
 		return "/usr/lib/postgresql/18/bin", nil
 	}
-	path := filepath.FromSlash(value)
 	root := cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
-	if root == "" && filepath.IsAbs(path) {
-		return filepath.Dir(path), nil
+	if root == "" || !filepath.IsLocal(filepath.FromSlash(rel)) {
+		return "", fmt.Errorf("%s=%q names no file of the test's runfiles", continuationPGBinEnv, rel)
 	}
-	if root == "" || !filepath.IsLocal(path) {
-		return "", fmt.Errorf("%s=%q names no file of the test's runfiles", continuationPGBinEnv, value)
-	}
-	return filepath.Dir(filepath.Join(root, path)), nil
-}
-
-func TestContinuationPGBinTakesARunfilesPathUnderBazelAndAnAbsolutePathOutsideIt(t *testing.T) {
-	// Not parallel: t.Setenv of LOADTEST_PG_POSTGRES, RUNFILES_DIR and TEST_SRCDIR.
-	runfiles := t.TempDir()
-	for _, row := range []struct {
-		name, runfiles, srcdir, value string
-		unset                         bool
-		want, refusal                 string
-	}{
-		{name: "unset", unset: true, want: "/usr/lib/postgresql/18/bin"},
-		{name: "a runfiles path under TEST_SRCDIR", srcdir: runfiles, value: "postgres/bin/postgres", want: filepath.Join(runfiles, "postgres", "bin")},
-		{name: "a runfiles path under RUNFILES_DIR", runfiles: runfiles, srcdir: "/elsewhere", value: "postgres/bin/postgres", want: filepath.Join(runfiles, "postgres", "bin")},
-		{name: "an absolute path outside Bazel", value: "/opt/postgres/bin/postgres", want: "/opt/postgres/bin"},
-		{name: "an absolute path under Bazel", srcdir: runfiles, value: "/opt/postgres/bin/postgres", refusal: "names no file of the test's runfiles"},
-		{name: "a path that leaves the runfiles", srcdir: runfiles, value: "../postgres/bin/postgres", refusal: "names no file of the test's runfiles"},
-		{name: "a relative path outside Bazel", value: "postgres/bin/postgres", refusal: "names no file of the test's runfiles"},
-	} {
-		t.Run(row.name, func(t *testing.T) {
-			t.Setenv("RUNFILES_DIR", row.runfiles)
-			t.Setenv("TEST_SRCDIR", row.srcdir)
-			t.Setenv(continuationPGBinEnv, row.value)
-			if row.unset {
-				if err := os.Unsetenv(continuationPGBinEnv); err != nil {
-					t.Fatal(err)
-				}
-			}
-			got, err := continuationPGBin()
-			if row.refusal != "" {
-				if err == nil || !strings.Contains(err.Error(), row.refusal) {
-					t.Fatalf("continuationPGBin() = %q, %v; want a refusal naming %q", got, err, row.refusal)
-				}
-				return
-			}
-			if err != nil || got != row.want {
-				t.Fatalf("continuationPGBin() = %q, %v; want %q", got, err, row.want)
-			}
-		})
-	}
+	return filepath.Dir(filepath.Join(root, filepath.FromSlash(rel))), nil
 }
 
 func continuationPGEnv(bin string) []string {

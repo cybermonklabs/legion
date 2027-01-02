@@ -41,7 +41,7 @@ func TestBlockOwnerIndexesKeepExactEndpointLookupsKeyed(t *testing.T) {
 				lateral (select case when kind = 'block' then n::text
 					else '00000000-0000-0000-0000-' || lpad(n::text, 12, '0') end as owner) names;
 		insert into workflow_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event)
-			select 'task', from_kind || '/' || from_id, 'mentions', from_kind, from_id,
+			select 'step', from_kind || '/' || from_id, 'mentions', from_kind, from_id,
 				now(), '{"kind":"user","id":"carol"}', 0 from refs`)
 	planner := newPropagationPlanner(t, database)
 	requireSearch := func(tb testing.TB, plan json.RawMessage, table, index, column string, rows float64) {

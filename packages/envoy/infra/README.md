@@ -235,8 +235,8 @@ Cloud Monitoring evaluates a five-minute sum and uses its PromQL incident closur
 For a managed receiver on Google Cloud Run or Amazon Fargate, give the component an explicit provider, references to the two signing secrets, and a digest-pinned `envoy-intake-receiver` image from a release that stores events in Pub/Sub or SQS.
 When upgrading, pin `image` on Amazon or `receiverImage` on Google to the matching release's receiver digest.
 Use different identities for the listener and the resend command.
-Use the page destinations for sustained refusals, sustained work-queue backlog, listener crashes and refused listener writes to the failed queue.
-Send one-hour failure warnings and notices about deliveries already in the failed queue to destinations that do not page.
+Use the page destinations for sustained refusals, sustained work-queue backlog and listener crashes.
+Send one-hour failure warnings and failed-queue notices to destinations that do not page.
 
 Cloud Run and Fargate receivers load signing secrets at startup.
 Update the stored secret and roll out receivers with the new value in the same change window as the sender.

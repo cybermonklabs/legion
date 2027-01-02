@@ -10,7 +10,7 @@ import type {
   IssueCoverage,
   IssueDetails,
 } from "@legion/contracts";
-import { checkStanding } from "../../lib/check-state";
+import { checkStanding } from "../issue-page/statement-rules";
 import {
   childrenTile,
   metTile,

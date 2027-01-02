@@ -20,6 +20,7 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humago"
 
+	"github.com/sjawhar/envoy/internal/dispatch/platform/keyset"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/refusalform"
 )
 
@@ -32,7 +33,8 @@ import (
 //
 // PathValue is the request's own PathValue. ReadInput is the input reader a module declares for a
 // request the decoder does not read. ErrorWriter answers an error as the server's error writer
-// does, for WriteError. Problem is the server's refusal for an error that a typed handler returned,
+// does, for WriteError. Page is the page that the decoder opened for a list that declares its orders
+// (Policy.Orders), and OpenPage opens it where Huma read the query, for Chain.Page. Problem is the server's refusal for an error that a typed handler returned,
 // for ProblemFor; its error line names operation as its site. Refused is told the refusal that a
 // typed handler or its body's own check returned ready-made, which Huma writes itself, so that the
 // server keeps the same record of it as of one that its own writers write. DropAnswer lets go of the
@@ -47,6 +49,8 @@ type Request struct {
 	Body        any
 	Members     map[string]json.RawMessage
 	Raw         []byte
+	Page        *keyset.Page
+	OpenPage    func(own func(url.Values) bool, order keyset.Order, limit int) (*keyset.Page, error)
 	File        *UploadFile
 	MediaType   string
 	PathValue   func(name string) string
@@ -155,7 +159,9 @@ func NewCallers(optional func() (any, bool, error), from func(supplied any) (any
 // now, before the server answers it from what it stored under the key. The first runs before the check of the
 // command bar's run that the write names, and not at all where it names none. The second runs before the key is
 // looked up. The third gets the body of the stored success, before it is answered again, and answers what this
-// caller gets: that body, or a cut of it. An error of any refuses the request, and a nil hook checks nothing.
+// caller gets: that body, or a cut of it. An error of any refuses the request, and a nil hook checks nothing,
+// but for a Recovery under ReplaysEach: there a stored success with no recovery point is answered again only by
+// AuthorizeStoredSuccess, and is refused where that is nil.
 //
 // KeepsDecision says whether the module keeps, under the key of owner, a decision about the write that the server
 // did not store. A write whose run is over, or is another person's, is answered from that decision.
@@ -217,6 +223,14 @@ func (binding Binding) AtServedAddress() Binding {
 	return binding
 }
 
+// HumaReadsV2 is binding at a served address, whose /api/v2 requests Huma reads from now on, with the
+// codes of a new address, while the decoder goes on reading those of /api/v1. So an operation of both
+// versions need not wait for the end of /api/v1.
+func (binding Binding) HumaReadsV2() Binding {
+	binding.facts.ServedBefore, binding.facts.HumaReadsV2 = true, true
+	return binding
+}
+
 // Bind binds a typed operation to its handler, which reads only its input and returns its output or an
 // error. The handler does not see who read the input (OperationFacts.Reader).
 func Bind[I, O any](op Operation[I, O], h func(context.Context, *I) (*O, error), hooks Hooks) Binding {
@@ -247,7 +261,12 @@ func Bind[I, O any](op Operation[I, O], h func(context.Context, *I) (*O, error),
 	}
 	return Binding{facts: facts, shape: shape, output: reflect.TypeFor[O](), hooks: hooks, typed: true, handled: h != nil, register: func(api huma.API, facts OperationFacts) {
 		register(api, facts, shape, func(ctx context.Context, input *I) (*O, error) {
-			return handle(ctx, input, shape.complete)
+			return handle(ctx, input, func(value reflect.Value, request *Request) error {
+				if err := shape.complete(value, request); err != nil {
+					return err
+				}
+				return shape.openPage(facts.Policy, value, request)
+			})
 		}, func(ctx context.Context) (*O, error) {
 			return handle(ctx, new(I), shape.fill)
 		})
@@ -308,8 +327,9 @@ type Layer struct {
 
 // Compose registers each binding on api behind the policy layer, at each version of the API that
 // serves its operation. Before it serves anything, it refuses a binding whose form does not match its
-// operation, one that lacks a lookup its policy reads, so no nil lookup is reached at request time, and
-// one whose input its reader at a version cannot read.
+// operation, one that lacks a lookup its policy reads, so no nil lookup is reached at request time, one
+// whose input its reader at a version cannot read, and one whose Recovery cannot answer a repeat of its
+// operation.
 //
 // Huma answers a typed operation as one that accepts application/json, since the server answers JSON
 // whatever the client accepts; the handler reads the headers that the client sent. Two operations of
@@ -383,13 +403,13 @@ func (binding Binding) serve(api huma.API, layer Layer, facts OperationFacts) {
 	if facts.Reader == ReadByHuma {
 		registered.Huma.MaxBodyBytes = -1
 		registered.Huma.RejectUnknownQueryParameters = true
-		registered.Huma.Middlewares = append(huma.Middlewares{func(ctx huma.Context, next func(huma.Context)) {
+		registered.Huma.Middlewares = huma.Middlewares{func(ctx huma.Context, next func(huma.Context)) {
 			if err := binding.shape.passedOver(ctx, !facts.Policy.NoSession); err != nil {
 				_ = huma.WriteErr(api, ctx, http.StatusBadRequest, err.Error(), err)
 				return
 			}
 			next(ctx)
-		}}, registered.Huma.Middlewares...)
+		}}
 	}
 	binding.register(layeredAPI{API: api, textChecked: facts.Body.TextChecked, chain: func(operation *huma.Operation, answer func(huma.Context)) http.Handler {
 		return layer.Chain(facts)(binding.innermost(layer, facts.Reader, operation, answer))
@@ -508,8 +528,8 @@ type Raw struct {
 	Status             int
 	ContentType        string `header:"Content-Type" hidden:"true"`
 	ETag               string `header:"ETag"`
-	CacheControl       string `header:"Cache-Control"`
-	ContentDisposition string `header:"Content-Disposition"`
+	CacheControl       string `header:"Cache-Control" hidden:"true"`
+	ContentDisposition string `header:"Content-Disposition" hidden:"true"`
 	Body               []byte
 }
 
@@ -520,8 +540,8 @@ type RawOrJSON[T any] struct {
 	Status             int
 	ContentType        string `header:"Content-Type" hidden:"true"`
 	ETag               string `header:"ETag"`
-	CacheControl       string `header:"Cache-Control"`
-	ContentDisposition string `header:"Content-Disposition"`
+	CacheControl       string `header:"Cache-Control" hidden:"true"`
+	ContentDisposition string `header:"Content-Disposition" hidden:"true"`
 	Body               any
 }
 

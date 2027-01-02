@@ -59,7 +59,7 @@ At production scale, a scan of every project's vectors alone exceeds `api.Search
 A moved post, a comment that was a message before release 1 carried every message into the comment with its id (`comments.moved`), is a comment here as any other is: its words find it, and its own windows rank it.
 Until its windows are written ([Backfills](/legion/dispatch/server/backfills/)), it ranks on its words alone and names no block.
 A direct post, a comment with no issue and no document, is in no search source and gets no window and no vector, so no search finds it.
-So those two arms read `meaning_vectors` alone, and run only with [`DISPATCH_MEANING_VECTOR_ARMS`](#meaning-search-by-project) on, or for the one search of the present whose request sends the header `Dispatch-Meaning-Vector-Arms: on`.
+So those two arms read `meaning_vectors` alone, and run only for a search of the present whose request sends the header `Dispatch-Meaning-Vector-Arms: all` ([the setting and the header](#meaning-search-by-project)).
 
 Where `DISPATCH_FILE_SEARCH` lets an uploaded text file of an issue or a project into the search table, a search of the present finds the file by the words of the first 64 KiB of its latest version, and, as it finds a document, by its name when the name holds every word of the query.
 `file_text` keeps the first 1 MiB of a file, and the search table takes the first 65,536 bytes of that, cut back to the last whole character and not to a word (`store.SearchedFileText`).
@@ -201,7 +201,8 @@ Where it runs out of the search's time, the answer keeps its page, `total` is `r
 A search with a condition first looks up the rows that meet it, its quotes and excluded words included (`SearchParameters.conditionRows`), however many rows hold its words.
 Two statements do so.
 The first finds the rows that meet the condition and asks nothing about the reader, an issue's status or the time of its last change.
-PostgreSQL gives no worker process to a statement that names a function not marked as safe for them, as three functions of the access rules are not, or that looks up a row of another table for each row.
+PostgreSQL gives no worker process to a statement that names a function not marked as safe for them, as `search_vector` is not, which the count of status comments calls.
+It gives none either to a scan that looks up a row of another table for each row.
 The first asks for up to four worker processes (`searchConditionScan`).
 PostgreSQL chooses how many from its own statistics of how often a word stands in the whole table, so rows that the reader may not read count in that choice, which changes no statement, no row and not how far a scan goes.
 The second tests every filter, keeps the rows that the reader may read and counts them, so the read gives the total and the search sends no count.
@@ -212,6 +213,20 @@ For documents that number is 250, because the exact score of a long text costs a
 A kind with more matches is scanned, and the scan compares the address of each row with those that were found, in place of testing its words again.
 Where more than 20,000 rows meet the condition (`searchConditionMetShare`), the lookup stops, each kind is scanned with the condition as its test, and the second statement counts up to 1,001.
 The rows of every project count towards those 20,000, but the search sends the same statements on both sides of that number, so they tell a reader nothing of other rows.
+
+The lookup above is that of `DISPATCH_SEARCH_CONDITION_STOP=off`.
+Without that setting, or with `on`, it reads one kind after the other, issues first and documents last, because a document's text costs the most to test (`SearchParameters.conditionRowsByKind`).
+One statement for each kind finds its rows that meet the condition and tests every filter on them, so it counts only rows that the reader may read, and a hidden row never moves the place where it stops.
+Its scan asks for the same worker processes as the first statement above, and the filters stand outside that scan.
+Its scan asks the indexes for the rows of the kind that hold the words of a phrase, and tests the phrase on those, so each kind opens the long texts of its own rows alone.
+The count of status comments is a statement of its own, so that the scans keep their worker processes.
+It runs only for a reader from whom a project is hidden.
+Issues, asks and comments are each read up to 1,001 rows, and documents only until all kinds hold 1,001, which is all that the total needs.
+A kind before the documents does not stop at the sum, because its list would then have to be scanned for a phrase that few of its rows hold, which takes longer than the rest of its rows.
+A kind that it read to its end gives its rows to the list as before.
+Each other kind is scanned with the condition as its test: its phrase stands in many rows, so that scan finds its best 100 soon.
+The rows, their order and the total are those of `off`.
+At most it costs the whole lookup and one such scan for each kind that it did not finish.
 A row that was saved a moment ago is noted in the table `search_items_unwritten` until the worker has written the keyword indexes out ([the rules](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#rolling-releases)).
 Until then a search looks it up by its key and scores it itself, from its stored words where its text has more than 4,096 bytes, and from its text where it is shorter.
 The place among the hundred best of a kind is that of the kind's own index, so the same formula takes the weights of the words and the mean length from that index there (`searchKeywordListOwnProbes`).
@@ -597,9 +612,14 @@ For these three names nothing is to be done: no statement reads the indexes then
 `DISPATCH_MEANING_VECTOR_ARMS` turns on reads alone: the copies in `meaning_vectors`, their repairs, the graph builds and the prewarm run either way, so that the graphs are ready before a search needs them.
 Turn it on only once the `meaning_vectors` fill is done and the graphs are built and recorded warm ([the store's rules for them](https://github.com/cybermonklabs/legion/blob/main/packages/envoy/internal/dispatch/store/README.md#meaning-vectors)).
 Until the fill is done, a search of the present reads `embeddings` whatever the setting says, because `meaning_vectors` lacks every vector written before it existed.
-With the setting on, a search of the present finds comments and documents by meaning too.
-The header `Dispatch-Meaning-Vector-Arms: on` does for its own search of the present what the setting does for every search.
-Neither changes a search at a past time: it compares every embedded text, because a walk of a graph can miss a text, and it finds comments and documents by their words alone.
+With the setting on, a search of the present finds issues and asks by meaning through `meaning_vectors`.
+It finds comments and documents as with the setting off: by their words, and ranks them by the meaning of their own windows too.
+So a search of comments or documents alone runs no arm over `meaning_vectors`, and takes a meaning slot only if one is free.
+The header `Dispatch-Meaning-Vector-Arms` asks for arms for its own search of the present.
+`on` does for that search what the setting does for every search.
+`all` finds comments and documents through `meaning_vectors` too, and a search of them alone then waits for a slot as any other search does.
+Any other value asks for nothing, and no value turns off the arms that the setting runs.
+Neither the setting nor the header changes a search at a past time: it compares every embedded text, because a walk of a graph can miss a text, and it finds comments and documents by their words alone.
 The related-item check does not read the header.
 Each arm then reads only the vectors of the projects that the reader may read, so a row that the reader may not read changes no result by meaning.
 The vectors of a private project stand in the default partition, beside those of other projects: no arm walks a graph there, and each read of it names the projects' keys.
@@ -626,7 +646,8 @@ Otherwise it looks up the items of the project's issues in that status, one issu
 A list that passes its bound, runs out of its time or finds one of its indexes still being built marks nothing, because the walk and the full read follow it.
 
 `degraded: meaning_partial` says that a search left out part of its meaning half, so an item that shares no word with the query can be missing.
-A search leaves out a large project's comments or documents rather than read all their vectors, because at ten times production's size such a read sorts tens of millions of copies.
+A search that finds comments and documents through `meaning_vectors` leaves out those of a large project rather than read all their vectors, because at ten times production's size such a read sorts tens of millions of copies.
+Where a cause below names comments or documents, it applies to such a search alone.
 The cause says which part, and where several apply, the first in this order is named:
 
 - `graph_missing`: a large project's comment or document graph is not built, or its rows stand in the default partition, as a private project's do; or a project's vectors are on their way into or out of its partition, after a change of its visibility, or moved while the search ran and it had lost the connection that holds them in place.
@@ -640,9 +661,9 @@ The cause says which part, and where several apply, the first in this order is n
 
 - `filter_budget`: in a search filtered by status, author or date, a large project's comments or documents ran past their time, or their walk may have missed some that pass the filter.
 
-A comment or document that the keyword half finds takes its meaning from its own windows where its meaning arm cannot find it yet, such as one whose text changed after it was embedded, so that it does not rank on its words alone until its new vector is written.
+A comment or document that the keyword half finds takes its meaning from its own windows where its meaning arm does not run or does not list it, such as one whose text changed after it was embedded, so that it does not rank on its words alone until its new vector is written.
 Those windows can hold the vector of its older text, so until the new vector is stored such a hit can still rank by that text.
-Once the fill is done, a search of the present with the setting on, or with the header, finds no item by a vector whose new text is queued.
+Once the fill is done, a search of the present with the setting on, or with the header, finds no issue or ask by a vector whose new text is queued; with `all`, it finds no comment or document by one either.
 Any other search does not make that test, so it can find an issue or an ask by its older text until the new vector is stored.
 The edit of a comment, ask or document does not queue its new text itself: a background pass does, and until it reaches the item, a search by meaning can still find the item by its older text.
 That pass runs every 30 seconds, and every 2 seconds while it has more items than one run takes.
@@ -689,7 +710,7 @@ Whoever raises that limit to near 15 s must give this connection `store.AllowIdl
 
 A search finds an issue with a terse title by what its spec says, and BM25 can rank the longer issue text below the spec document.
 With `DISPATCH_RERANKER=azure`, a full search of the present whose offset is below 50 sends its first 50 hits to a reranker when its request sends the header `Dispatch-Reranker: on`, and every such search does with `DISPATCH_RERANK_EVERY_SEARCH=on` too.
-The header is for tests, and the server does not check who sends it: another value than `on` asks for nothing, as with `Dispatch-Meaning-Vector-Arms`, and without `DISPATCH_RERANKER` the header changes nothing.
+The header is for tests, and the server does not check who sends it: another value than `on` asks for nothing, and without `DISPATCH_RERANKER` the header changes nothing.
 The issues that the query names by key stay first, in their order, and the reranker orders the rest.
 An issue still stands above its own documents.
 Each hit keeps its fused `rank`, so on a reranked page the ranks need not fall from one hit to the next.

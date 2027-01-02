@@ -14,7 +14,6 @@ import (
 type NewAsk struct {
 	Owner                   Owner
 	Kind, Question, Urgency string
-	Attachments             *model.AskAttachments
 	Options                 []model.AskOption
 	Multiple                bool
 	AskedOf                 *string
@@ -82,7 +81,6 @@ func (a *Asks) open(ctx context.Context, ask NewAsk, who model.Actor, read ReadB
 			}
 		}
 		opening.Author, opening.Kind, opening.Question = who, ask.Kind, ask.Question
-		opening.Attachments = ask.Attachments
 		opening.Options, opening.Multiple, opening.Urgency, opening.AskedOf = ask.Options, ask.Multiple, ask.Urgency, ask.AskedOf
 		if err := opening.RefuseUnread(ctx, tx); err != nil {
 			return err

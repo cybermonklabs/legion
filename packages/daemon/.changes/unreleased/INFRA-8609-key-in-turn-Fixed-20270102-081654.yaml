@@ -1,7 +1,0 @@
-kind: Fixed
-body: >-
-  An agent in a pod gets its task in the turn in which the secrets broker confirms its key.
-  The daemon looked at the task again after a late key only when the agent was in no turn, so each `dispatch task start` was refused with "login refused" until the turn ended.
-time: 2027-01-02T08:16:54Z
-custom:
-  Issue: INFRA-8609

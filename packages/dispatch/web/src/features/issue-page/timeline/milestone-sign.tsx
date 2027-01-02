@@ -2,11 +2,16 @@ import type { MilestoneRead } from "@legion/contracts/dispatch-api-v2";
 import { issueRing } from "@legion/design/forms";
 
 import { issuesShow, type MilestoneStanding, type ShownState } from "./milestone-standing";
-import { RINGS } from "./TimelineRows";
-import { instant, taskState } from "./timeline-arithmetic";
+import { instant, type TaskState, taskState } from "./timeline-arithmetic";
 import { TIMELINE_WORDS } from "./timeline-words";
 
 type Actor = MilestoneRead["updated_by"];
+
+export const RINGS: Readonly<Record<TaskState, readonly [string, string]>> = {
+  done: ["done", "text-issue-ring-done"],
+  not_started: ["backlog", "text-issue-ring-idle"],
+  under_way: ["testing", "text-issue-ring-active"],
+};
 
 export interface SignFound {
   readonly from: "issues" | "nothing" | "tasks";

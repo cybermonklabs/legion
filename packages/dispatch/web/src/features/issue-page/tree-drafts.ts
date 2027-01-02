@@ -8,7 +8,6 @@ import type {
 } from "@legion/contracts";
 import { referenceSpans } from "@legion/contracts/reference-spans";
 import { primarySpec, roleDocument } from "../../api/issue-cache";
-import { checkStanding } from "../../lib/check-state";
 import { compareTimestamps } from "../../lib/timestamps";
 import { decisionContent, decisionDocumentId } from "../decision-card/change-anchor";
 import { blockPointers } from "../doc/block-pointers";
@@ -46,7 +45,7 @@ import {
   type NodeState,
   type NodeType,
 } from "./page-words";
-import { blockNodeId, coverageStatements } from "./statement-rules";
+import { blockNodeId, checkStanding, coverageStatements } from "./statement-rules";
 import { ACTOR, documentReading, type TreeContext } from "./target-naming";
 
 export interface Draft {

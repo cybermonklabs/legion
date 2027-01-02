@@ -162,9 +162,6 @@ type LauncherHello struct {
 	// longer takes. launcherconn.Session.TakesAgentRun reads it, so that a start gate can ask it before a start
 	// through ACP (LauncherStart.Agent).
 	SendsReports bool `json:"sendsReports,omitempty"`
-	// RecordedStarts says the launcher checks LauncherStart.Recorded. The daemon sends Recorded to no
-	// launcher without it, since an older launcher would ignore the field and start unchecked.
-	RecordedStarts bool `json:"recordedStarts,omitempty"`
 	// DispatchTaskStart says that the image of this launcher has the command `dispatch task start`, by which an
 	// agent of a start through ACP gets its task: the daemon tells it no other way. The images of v54.2.0 to
 	// v57.0.0 do not have it, although their launchers say SendsReports. launcherconn.Session.TakesAgentRun reads it.
@@ -372,12 +369,13 @@ const (
 )
 
 type LauncherVolumeSize struct {
-	Path          string `json:"path"`
-	Bytes         int64  `json:"bytes"`
-	BytesOverHour int64  `json:"bytesOverHour"`
-	BytesOverDay  int64  `json:"bytesOverDay"`
-	Refused       string `json:"refused,omitempty"`
-	Refusals      int    `json:"refusals,omitempty"`
+	Path                 string `json:"path"`
+	Bytes                int64  `json:"bytes"`
+	BytesOverHour        int64  `json:"bytesOverHour"`
+	BytesOverDay         int64  `json:"bytesOverDay"`
+	Refused              string `json:"refused,omitempty"`
+	Refusals             int    `json:"refusals,omitempty"`
+	HardLinkLimitReached bool   `json:"hardLinkLimitReached,omitempty"`
 }
 
 type LauncherVolumeMissing struct {
@@ -414,6 +412,10 @@ const (
 // largest of the others as it goes, fifty in all, still in the order it measured them, and counts
 // the rest, and the report carries those fifty and that count (`walkResult.keep`,
 // `packages/daemon/internal/launcher/volumewalk.go`).
+//
+// Sizes count allocated bytes. Within a size, the walk counts each hard-linked inode
+// with at least 1 MiB allocated once, up to 4096 inodes. If the walk encounters more eligible
+// inodes, it counts their links separately and marks that size with HardLinkLimitReached.
 //
 // Only a walk that its one-minute budget or the container's stop ended before it reached every path
 // is told as cut, and each target a walk measured none of, and `/legion` or a child of it where the
@@ -513,17 +515,6 @@ type LauncherStart struct {
 	AgentExecutable  string                    `json:"agentExecutable,omitempty"`
 	GitHubCredential *LauncherGitHubCredential `json:"gitHubCredential,omitempty"`
 	Agent            *LauncherAgentOrder       `json:"agent,omitempty"`
-	Recorded         *LauncherRecorded         `json:"recorded,omitempty"`
-}
-
-// LauncherRecorded is the daemon's expectation for a recorded Oh My Pi start: the session ID the
-// Sessions recorder bound to the Pod with PodUID, for Role and Generation. The launcher compares it
-// with the ID that the installed agent-start handed it and refuses the start on any difference.
-type LauncherRecorded struct {
-	SessionID  string `json:"sessionId"`
-	PodUID     string `json:"podUid"`
-	Role       string `json:"role"`
-	Generation uint64 `json:"generation"`
 }
 
 type LauncherGitHubCredential struct {
@@ -1400,33 +1391,7 @@ func (f LauncherStart) Validate() error {
 			return fmt.Errorf("%w: launcher_start argv holds %s %d times, want it exactly once for resumeSession", ErrMalformedFrame, resume, held)
 		}
 	}
-	if err := f.validateRecorded(); err != nil {
-		return err
-	}
 	return f.validateAgent()
-}
-
-// validateRecorded refuses a recorded expectation the launcher could not compare: one with no ID,
-// Pod UID or role, an ID holding a path separator, white space or NUL, another generation, no
-// Oh My Pi executable, or a resume field that names the session by other means.
-func (f LauncherStart) validateRecorded() error {
-	r := f.Recorded
-	if r == nil {
-		return nil
-	}
-	switch {
-	case r.SessionID == "" || strings.ContainsAny(r.SessionID, "/\x00 \t\r\n"):
-		return fmt.Errorf("%w: launcher_start recorded sessionId %q is not a single path element", ErrMalformedFrame, r.SessionID)
-	case r.PodUID == "" || r.Role == "":
-		return fmt.Errorf("%w: launcher_start recorded names no podUid or role", ErrMalformedFrame)
-	case r.Generation != f.Generation:
-		return fmt.Errorf("%w: launcher_start recorded generation %d differs from the start's %d", ErrMalformedFrame, r.Generation, f.Generation)
-	case f.AgentExecutable == "":
-		return fmt.Errorf("%w: launcher_start recorded names no agentExecutable", ErrMalformedFrame)
-	case f.ResumeFile != "" || f.ResumeSession != "" || f.ResumeSessionID != "":
-		return fmt.Errorf("%w: launcher_start recorded also names a resume field", ErrMalformedFrame)
-	}
-	return nil
 }
 
 // Validate refuses an adoption the launcher cannot act on before it writes anything: one with no

@@ -104,13 +104,13 @@ func deleteBaseMessage(t *testing.T, q movedExecer, id string) {
 		update messages set body = '', deleted_at = now(), deleted_by = '{"kind":"user","id":"alice"}' where id = $1`, id)
 }
 
-func reconcileMovedPosts(t *testing.T, service *Service) MovedPostsTick {
+func reconcileMovedPosts(t *testing.T, service *Service) int {
 	t.Helper()
-	tick, err := service.ReconcileMovedPosts(context.Background())
+	owed, err := service.ReconcileMovedPosts(context.Background())
 	if err != nil {
 		t.Fatalf("moved posts' tick: %v", err)
 	}
-	return tick
+	return owed
 }
 
 func secondSectionText(t *testing.T, q store.Queryer, post string, revision int) *string {
@@ -218,7 +218,6 @@ func TestTheDrainLetsGoOfAnIssueWhileAnotherOfItsBatchIsHeld(t *testing.T) {
 	t.Parallel()
 	for _, count := range []int{1, 4} {
 		t.Run(fmt.Sprintf("%d holders", count), func(t *testing.T) {
-			t.Parallel()
 			ctx := testwait.Context(t)
 			database := openMovedPostsBase(t)
 			var posts []string
@@ -287,12 +286,11 @@ func TestTheDrainLetsGoOfAnIssueWhileAnotherOfItsBatchIsHeld(t *testing.T) {
 // TestTheMovedPostsTickRunsWhileAnotherBuildServesTheBlockIndexLease records every period of the
 // block-index lease for the next hour as served, as a process of the release before that comes
 // first in each period leaves them, and starts this build's block-index loop over a copied post:
-// within one interval the loop queues the texts of the post's windows, while its block-index pass
-// skips every period and runs none.
+// within one interval the loop marks the post owed its windows, while its block-index pass skips
+// every period and runs none.
 //
 // Production change that fails it: the moved posts' tick run under the block-index lease, where no
-// copied post is marked for as long as the release before serves each period first, or a tick that
-// leaves the windows of the posts it marks to the block-index pass.
+// copied post is marked for as long as the release before serves each period first.
 func TestTheMovedPostsTickRunsWhileAnotherBuildServesTheBlockIndexLease(t *testing.T) {
 	t.Parallel()
 	database := openMovedPostsBase(t)
@@ -317,16 +315,16 @@ func TestTheMovedPostsTickRunsWhileAnotherBuildServesTheBlockIndexLease(t *testi
 		testwait.Receive(t, "the block-index loop to return once stopped", stopped)
 	})
 	started := time.Now()
-	testwait.Until(t, "the loop to queue the texts of the copied post's windows", func() (int, bool) {
-		var queued int
+	testwait.Until(t, "the loop to mark the copied post owed its windows", func() (bool, bool) {
+		var owed bool
 		if err := database.Pool.QueryRow(context.Background(),
-			`select count(*) from embedding_queue where kind = 'comment_block' and split_part(id, '#', 1) = 'comment/' || $1`, post).Scan(&queued); err != nil {
-			t.Fatalf("count the queued texts of the copied post: %v", err)
+			`select windows_owed_at is not null from comment_block_state where comment_id = $1`, post).Scan(&owed); err != nil {
+			t.Fatalf("read whether the copied post owes its windows: %v", err)
 		}
-		if queued == 0 && time.Since(started) > BlockIndexReconcileInterval {
-			t.Fatalf("%s after the loop started, with every block-index period served by another build, no text of the copied post is queued", BlockIndexReconcileInterval)
+		if !owed && time.Since(started) > BlockIndexReconcileInterval {
+			t.Fatalf("%s after the loop started, with every block-index period served by another build, the copied post is not marked", BlockIndexReconcileInterval)
 		}
-		return queued, queued > 0
+		return owed, owed
 	})
 	var skipped, ran int
 	for _, record := range recordsAt(records, slog.LevelInfo, "lease", BlockIndexLease) {

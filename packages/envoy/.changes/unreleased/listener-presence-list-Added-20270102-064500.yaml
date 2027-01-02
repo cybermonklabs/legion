@@ -3,7 +3,8 @@ body: |-
   A listener's NATS user may also read the sessions' presence records many at a time, by
   `$JS.API.DIRECT.GET.KV_envoy_presence`, as Dispatch's user already may. It could read each of these
   records before, one by one. No listener uses the call yet.
-  Two listeners do not get it: an edge listener and a host's listener.
+  Three listeners do not get it: an edge listener, a host's listener, and the listener beside Dispatch
+  (a `dispatch-listener` entry of `BROKER_NATS_SERVICES`).
   A clustered hub without accounts gives a static listener user the call by a reload. A clustered hub
   with a layout step (`accountLayout`) restarts its servers for it, one after another. A VM hub is
   replaced. A listener that signs in through the auth callout gets the call when it connects again

@@ -254,7 +254,7 @@ class MainGroupsTest(unittest.TestCase):
             self.assertEqual(sorted(['daemon', *names]), json.loads(printed.getvalue()))
             self.assertEqual(sorted(others), (parts / 'daemon.txt').read_text().split())
             for index, name in enumerate(names):
-                self.assertEqual(sorted(shards)[index::8], (parts / f'{name}.txt').read_text().split())
+                self.assertEqual(shards[index * 14:(index + 1) * 14], (parts / f'{name}.txt').read_text().split())
 
     def test_build_parts_keeps_the_runner_bound_shards_in_one_part(self):
         test = '//packages/daemon/internal/daemon:daemon_test'

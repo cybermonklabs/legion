@@ -267,6 +267,13 @@ export async function clear(
 The interface stands in `src/native/mail-open.ts`, `src/native/mail-options.ts` and `src/native/host.ts`.
 What the host has to save is in [`ARCHITECTURE.md`](ARCHITECTURE.md#what-a-host-relies-on).
 
+### Messages that a session sends
+
+`sends.send` stores a message to an agent, a team's topic or a role, on a stack that lets its sessions do so (`sends.isAllowed`).
+Its answer is `stored`, `refused` with a reason, or `kept`.
+A kept message needs nothing more from the agent: the library sends it again until it is stored, and `later` resolves with the last word.
+Before the program ends, call `sends.close` with the time that it can wait, and show the messages that it returns, since nobody knows whether those are stored.
+
 ### A session that moves between the two mail paths
 
 The session's token says on which path its mail is, and `openSessionMail` opens a connection on the new one alone.
