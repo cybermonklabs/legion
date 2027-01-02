@@ -27,23 +27,16 @@ type Store struct {
 
 var _ githubapi.Facts = Store{}
 
-// pullRequestHead reads a pull request's head row where the write that last carried its facts
-// also made its last read time (facts_at = checked_at). A row whose read time is null holds facts no
-// complete write stamped, among them an envelope that did not state the pull request's state, two
-// copies of one second that disagree on its head, its state or its issue, and a push that says the
-// pull request may have closed (delivery.UpsertPullRequestHead lists them all). A row whose read time
-// is later than its facts was last stamped by a read that brought no facts: the repository
-// unreadable, the pull request gone (delivery.MarkPullRequestHeadChecked) or its name taken by
-// another repository (delivery.StalePullRequestHeads), or a write of a release before facts_at.
-// Neither is an answer: the proxy asks GitHub until a head write stamps the row again. Two copies of
-// one second that name one issue and differ in the title alone keep the title written last until the
-// next event, as the row does for every other reader.
 const pullRequestHead = `select head_sha, state, title from pull_request_heads
-	where lower(repo) = lower($1) and number = $2 and facts_at = checked_at
+	where lower(repo) = lower($1) and number = $2
+		and (facts_at = checked_at or state in ('merged', 'closed') and facts_at is null and checked_at is not null)
 	order by repo limit 1`
 
 // PullRequest is the stored head row of repository#number: its head commit, its state (a merged
-// row is GitHub's closed and merged) and its title.
+// row is GitHub's closed and merged) and its title. A row answers where the write that last carried
+// its facts also made its last read time (facts_at = checked_at), and the proxy asks GitHub for any
+// other. A merged or closed row that a release before facts_at stamped answers too: an event that
+// opens the pull request again stamps both times, and only pages show this answer.
 func (s Store) PullRequest(ctx context.Context, repository string, number int) (githubapi.PullRequest, bool, error) {
 	if number <= 0 || number > math.MaxInt32 {
 		return githubapi.PullRequest{}, false, nil

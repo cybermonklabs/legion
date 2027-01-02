@@ -40,6 +40,7 @@ type Reads struct {
 	clock    clock.Clock
 	attempts *completedAttempts
 	ownCI    *ownCIKept
+	records  mergebot.OwnCIRecords
 	staging  bool
 	log      *slog.Logger
 }
@@ -614,7 +615,7 @@ func (r Reads) eventRuns(ctx context.Context, repo, sha, event string, keep func
 	if err != nil || slug == "" {
 		return nil, fmt.Errorf("cannot identify the App whose %s runs are the bot's: %w", event, err)
 	}
-	runs, err := delivery.ListRunsAt(ctx, r.clock, r.client, owner, name, event, sha)
+	runs, err := delivery.ListRunsAt(ctx, r.clock, r.client, owner, name, event, sha, nil)
 	if err != nil {
 		return nil, err
 	}

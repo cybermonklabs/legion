@@ -221,11 +221,13 @@ func ListWorkflowRuns(ctx context.Context, waits pageClock, client *githubapp.Cl
 // refuses a window whose pages end before the runs GitHub named for it, so a reader that judges a
 // day by its runs reads every one of them or none. A range that ends before the request is made
 // is a closed listing: a run created later is outside it, so no page moves under the walk. Its
-// pages wait between their tries on the real clock (pageRetry): the merge bot's shadow read, its
-// one caller, passes none.
+// pages are the largest that GitHub gives, since every run is read. A full one is over the 1 MiB
+// that the client keeps for a conditional read, so a repeated walk costs its pages again. They
+// wait between their tries on the real clock (pageRetry): the merge bot's shadow read, the one
+// caller, passes none.
 func ListWorkflowEventRuns(ctx context.Context, client *githubapp.Client, owner, repo, workflowPath, event string, since, until time.Time) ([]FetchedRun, error) {
 	scope := fmt.Sprintf("%s %s runs for %s/%s", workflowPath, event, owner, repo)
-	windows := workflowRunsWindows(ctx, client, pageRetry(clock.Real()), owner, repo, workflowPath, event, githubResultCap, githubapp.WorkflowRunsPageSize)
+	windows := workflowRunsWindows(ctx, client, pageRetry(clock.Real()), owner, repo, workflowPath, event, githubResultCap, githubapp.MaxWorkflowRunsPage)
 	named := 0
 	newFetcher := func(since, until time.Time) func() ([]FetchedRun, int, error) {
 		fetch, first := windows(since, until), true

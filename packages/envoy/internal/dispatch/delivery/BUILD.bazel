@@ -220,6 +220,7 @@ go_test(
         "callers_loss_recovery_test.go",
         "change_outbox_test.go",
         "changes_test.go",
+        "calls_at_ten_times_test.go",
         "check_constraints_test.go",
         "ci_ack_outcome_test.go",
         "ci_dedicated_rig_hooks_test.go",

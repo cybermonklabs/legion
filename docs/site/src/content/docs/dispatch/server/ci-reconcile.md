@@ -129,7 +129,13 @@ The reconcile pass runs only in legacy serving ([CI lane controls](/legion/dispa
 - The end of a whole read must not clear a request that was made while it ran, also one for the same commit: GitHub can list a check run after the read asked for the runs.
   So the end compares `pull_request_heads.ci_read_whole_asks` with the count that it took before the read.
 
-- GitHub counts no `304` against the primary rate limit, so a repeated read sends the `ETag` of the last answer that the client kept, unless it is `githubapp.Unconditional`.
+- GitHub counts no `304` against the primary rate limit, so a repeated read sends an `ETag` of the last answer that the client kept, unless it is `githubapp.Unconditional`.
+  GitHub's `ETag` is the SHA-256 of `<Accept>:<Authorization>:<body>`, with the body before compression, so GitHub never takes the one of an earlier token.
+  The client computes it from the kept body and the headers of the request that it sends.
+  GitHub does not document this formula, so the client checks it on each answer that it keeps, the only time at which it has both GitHub's `ETag` and the token that the `ETag` was made for.
+  Where the answer does not follow it, the repeated read sends the `ETag` that GitHub sent, as if the client knew no formula.
+  The log line `github conditional reads` counts the computed `ETag`s that GitHub took (`computed_etags_taken`) and those that it answered with a whole body (`computed_etags_not_taken`), because the answer had changed or the formula had.
+  After a change of the formula the first count stands still.
   The client keeps no answer over `responseLimit`, so an unchanged page over that size costs a full request each time.
   The `Link` header of a kept page can be stale, so after a full page that GitHub answered `304`, some listings also ask for the next page.
   A head's own listings need no such request, because growth changes the page's `total_count` or its newest-first body.

@@ -23,9 +23,10 @@ const windowRepairReads = 40
 const windowGapAgeMargin = time.Hour
 
 const (
-	windowLeftBound  = "repairs_past_bound"
-	windowLeftFailed = "repair_read_failed"
-	windowLeftEvents = "events_behind"
+	windowLeftBound    = "repairs_past_bound"
+	windowLeftFailed   = "repair_read_failed"
+	windowLeftEvents   = "events_behind"
+	windowLeftComplete = "complete_read_waits"
 )
 
 const (
@@ -126,9 +127,11 @@ const windowGapKeep = 7 * 24 * time.Hour
 
 // Sweep is one pass over the repositories. With no event feed it reads each repository whole.
 // With one it repairs each repository, and reads whole only one that
-// owes its cold start or its slow reconcile (windowColdStartOwed), or whose base has moved. The
-// answer says whether every repository was taken up for a whole read; the error names each one
-// whose read failed.
+// owes its cold start or its slow reconcile (windowColdStartOwed), or whose base GitHub has at
+// another commit than the window recorded. A push to the base that the window applied owes none. A
+// whole read that fails has the next one wait, one pass at first and then twice as many each time,
+// at most windowColdReadPeriods; the passes between repair the repository. The answer says whether
+// every repository was taken up for a whole read; the error names each one whose read failed.
 //
 // It first applies each force push owed, when it starts, to one of its repositories
 // (markOwedBaseMoves), which needs no GitHub read, so a read that fails or a deadline that leaves a
@@ -194,17 +197,23 @@ func (r *WindowReconcile) sweep(ctx context.Context, complete bool) (bool, error
 			insert into merge_window_reconcile_attempts (repo, attempted_at, first_at)
 			values ($1, clock_timestamp(), case when $2 then clock_timestamp() end)
 			on conflict (repo) do update set attempted_at = excluded.attempted_at,
+				complete_read_wait = greatest(merge_window_reconcile_attempts.complete_read_wait - 1, 0),
 				first_at = case when $2 then excluded.first_at else merge_window_reconcile_attempts.first_at end`, full, i == 0); err != nil {
 			errs = append(errs, fmt.Errorf("merge window %s: record attempt: %w", full, err))
 		}
-		whole := complete
-		if !whole {
-			if whole, err = r.windowColdStartOwed(ctx, full); err != nil {
+		due := windowCompleteDue{owed: true}
+		if !complete {
+			if due, err = r.windowColdStartOwed(ctx, full); err != nil {
 				errs = append(errs, fmt.Errorf("merge window %s: read whether a cold start is owed: %w", full, err))
 				continue
 			}
+			if due.waits && due.unrecorded {
+				r.logger.Info("dispatch: merge window repository read", "repo", full, "complete", false,
+					"stage", windowLeftComplete, "error", nil, "wall", time.Duration(0))
+				continue
+			}
 		}
-		readWhole, err := r.readRepository(ctx, full, whole, through, &cost)
+		readWhole, err := r.readRepository(ctx, full, due, through, &cost)
 		if readWhole {
 			colds++
 		}
@@ -234,18 +243,47 @@ func (r *WindowReconcile) sweep(ctx context.Context, complete bool) (bool, error
 
 const windowCompleteReadByAge = mergewindow.GitHubReadBound - WindowReconcileInterval - windowPassTimeout
 
-func (r *WindowReconcile) windowColdStartOwed(ctx context.Context, full string) (bool, error) {
-	var cold bool
+type windowCompleteDue struct {
+	owed       bool
+	waits      bool
+	lossy      bool
+	unrecorded bool
+}
+
+func (r *WindowReconcile) windowColdStartOwed(ctx context.Context, full string) (windowCompleteDue, error) {
+	var due windowCompleteDue
 	err := r.pool.QueryRow(ctx, `
-		select coalesce((select w.complete_read_at is null
-				or exists (select from merge_window_event_gaps g where (g.repo is null or g.repo = w.repo) and g.recorded_at >= w.complete_read_at)
-				or coalesce(w.base_moved_at >= w.complete_read_at, false)
+		select w.repo is null or lost.events
 				or w.repair_passes + 1 >= $2
-				or coalesce(w.complete_read_at <= clock_timestamp() - $3::interval, false)
-				or w.read_at <= clock_timestamp() - $4::interval
-			from merge_window_repositories w where w.repo = $1), true)`,
-		full, windowColdReadPeriods, windowColdReadAge, windowCompleteReadByAge).Scan(&cold)
-	return cold, err
+				or w.complete_read_at <= clock_timestamp() - $3::interval
+				or w.read_at <= clock_timestamp() - $4::interval,
+			coalesce(a.complete_read_wait > 0, false), lost.events, w.repo is null
+		from (values ($1::text)) configured(repo)
+		left join merge_window_repositories w on w.repo = configured.repo
+		left join merge_window_reconcile_attempts a on a.repo = configured.repo
+		cross join lateral (select w.complete_read_at is null or exists (select from merge_window_event_gaps g
+			where (g.repo is null or g.repo = w.repo) and g.recorded_at >= w.complete_read_at) as events) lost`,
+		full, windowColdReadPeriods, windowColdReadAge, windowCompleteReadByAge).Scan(&due.owed, &due.waits, &due.lossy, &due.unrecorded)
+	return due, err
+}
+
+func (r *WindowReconcile) paceCompleteReads(ctx context.Context, full string, readErr error) error {
+	if readErr == nil {
+		_, err := duty.ExecFenced(ctx, r.pool, `update merge_window_reconcile_attempts
+			set complete_read_failures = 0, complete_read_wait = 0
+			where repo = $1 and complete_read_failures > 0`, full)
+		return err
+	}
+	if errors.Is(ctx.Err(), context.Canceled) {
+		return readErr
+	}
+	ctx, cancel := r.clock.WithTimeout(context.WithoutCancel(ctx), time.Second)
+	defer cancel()
+	_, err := duty.ExecFenced(ctx, r.pool, `update merge_window_reconcile_attempts
+		set complete_read_failures = complete_read_failures + 1,
+			complete_read_wait = least(1 << least(complete_read_failures, 10), $2)
+		where repo = $1`, full, windowColdReadPeriods)
+	return errors.Join(readErr, err)
 }
 
 func (r *WindowReconcile) startWindowEvents(ctx context.Context) (*windowEventsThrough, WindowStream, error) {

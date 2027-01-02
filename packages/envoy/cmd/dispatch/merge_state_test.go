@@ -48,6 +48,7 @@ type mergeStateGitHub struct {
 
 	mu            sync.Mutex
 	requests      int
+	lists         map[string]int
 	queries       []mergeQueryRequest
 	refuseQueries int
 	refuseLookups int
@@ -86,6 +87,10 @@ func (g *mergeStateGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprintf(w, `{"token":"ghs_merge_state_%s","expires_at":%q,"permissions":{"metadata":"read","pull_requests":"read"}}`, id, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
 		return
 	}
+	if r.URL.Path == "/app/installations" || r.URL.Path == "/installation/repositories" {
+		g.serveList(w, r)
+		return
+	}
 	if r.URL.Path != "/graphql" {
 		githubtest.Unexpected(g.t, w, r)
 		return
@@ -120,6 +125,41 @@ func (g *mergeStateGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		data[alias] = pulls
 	}
 	if err := json.NewEncoder(w).Encode(map[string]any{"data": data, "errors": errs}); err != nil {
+		g.t.Error(err)
+	}
+}
+
+func (g *mergeStateGitHub) serveList(w http.ResponseWriter, r *http.Request) {
+	list, answer := r.URL.Path, any(nil)
+	if list == "/app/installations" {
+		accounts := map[int64]string{}
+		for repo, id := range g.installations {
+			accounts[id], _, _ = strings.Cut(repo, "/")
+		}
+		rows := []map[string]any{}
+		for _, id := range slices.Sorted(maps.Keys(accounts)) {
+			rows = append(rows, map[string]any{
+				"id": id, "account": map[string]string{"login": accounts[id]},
+				"permissions": map[string]string{"metadata": "read", "pull_requests": "read"},
+			})
+		}
+		answer = rows
+	} else {
+		installation := strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ghs_merge_state_")
+		list += " of " + installation
+		rows := []map[string]string{}
+		for _, repo := range slices.Sorted(maps.Keys(g.installations)) {
+			if strconv.FormatInt(g.installations[repo], 10) == installation {
+				rows = append(rows, map[string]string{"full_name": repo})
+			}
+		}
+		answer = map[string]any{"repositories": rows}
+	}
+	if g.lists == nil {
+		g.lists = map[string]int{}
+	}
+	g.lists[list]++
+	if err := json.NewEncoder(w).Encode(answer); err != nil {
 		g.t.Error(err)
 	}
 }
@@ -412,8 +452,11 @@ func (b *memoryRecords) Delete(key string, _ uint64) error {
 	return nil
 }
 
-func (b *memoryRecords) Scan(_ context.Context, _ string, visit func(string, []byte) error) error {
+func (b *memoryRecords) Scan(_ context.Context, filter string, visit func(string, []byte) error) error {
 	for key, value := range b.values {
+		if !strings.HasPrefix(key, strings.TrimSuffix(filter, ">")) {
+			continue
+		}
 		if err := visit(key, value); err != nil {
 			return err
 		}
@@ -455,6 +498,7 @@ func inMergeStateClock(t *testing.T, fake *mergeStateGitHub, test func(*mergeSta
 		rig.reader = &mergestate.Reader{
 			Bucket: func() (mergestate.Bucket, error) { return rig.records, nil },
 			GitHub: github, Installation: github.Installation, Log: slog.New(slog.DiscardHandler),
+			NewResolver: (&appRepositoryCatalog{client: client}).resolver,
 		}
 		test(rig)
 	})
@@ -472,6 +516,100 @@ func (r *mergeStateClockRig) owe(pulls ...mergestate.PullRequest) {
 		}
 		r.records.values[mergestate.Key(p)] = value
 	}
+}
+
+func (r *mergeStateClockRig) resolves(topic mergestate.PullRequest, repos ...string) {
+	r.t.Helper()
+	var found []string
+	for key, value := range r.records.values {
+		var record mergestate.Record
+		if err := json.Unmarshal(value, &record); err != nil {
+			r.t.Fatalf("decode %s: %v", key, err)
+		}
+		if !record.TopicOnly && record.Number == topic.Number {
+			found = append(found, record.Owner+"/"+record.Repo)
+		}
+	}
+	slices.Sort(found)
+	if !slices.Equal(found, repos) {
+		r.t.Errorf("at %s the topic %s/%s#%s stands for %q, want %q", r.at(), topic.Owner, topic.Repo, topic.Number, found, repos)
+	}
+}
+
+func (r *mergeStateClockRig) listed(want map[string]int) {
+	r.t.Helper()
+	if !maps.Equal(r.fake.lists, want) {
+		r.t.Errorf("at %s GitHub was asked for the lists %v, want %v", r.at(), r.fake.lists, want)
+	}
+}
+
+func TestTheRepositoryListIsReadOnceInTenMinutes(t *testing.T) {
+	t.Parallel()
+	const every, installed, kept = 30 * time.Second, 5 * time.Minute, 10 * time.Minute
+	fake := &mergeStateGitHub{installations: map[string]int64{"acme/site_io": 7}}
+	inMergeStateClock(t, fake, func(r *mergeStateClockRig) {
+		for r.at() < time.Hour {
+			if r.at() == installed {
+				fake.installations["acme/site.io"] = 7
+			}
+			topic := mergestate.PullRequest{Owner: "acme", Repo: "site_io", Number: strconv.Itoa(int(r.at()/every) + 1), TopicOnly: true}
+			r.owe(topic)
+			r.reader.ResolveTopics(r.t.Context())
+			if r.at() < kept {
+				r.resolves(topic, "acme/site_io")
+			} else {
+				r.resolves(topic, "acme/site.io", "acme/site_io")
+			}
+			synctest.Sleep(every)
+		}
+		r.listed(map[string]int{"/app/installations": 6, "/installation/repositories of 7": 6})
+	})
+}
+
+// A topic that resolves to nothing from lists that its round did not read itself drops both lists
+// and resolves once more in the same round, at most once in ten minutes for the whole catalog.
+func TestAnUnknownTopicReadsTheListAgainOnce(t *testing.T) {
+	t.Parallel()
+	const unknown, most = 10, 12
+	fake := &mergeStateGitHub{installations: map[string]int64{"acme/site": 7}}
+	inMergeStateClock(t, fake, func(r *mergeStateClockRig) {
+		topic := func(owner, repo string, number int) mergestate.PullRequest {
+			return mergestate.PullRequest{Owner: owner, Repo: repo, Number: strconv.Itoa(number), TopicOnly: true}
+		}
+		listed := func(times int) map[string]int {
+			return map[string]int{"/app/installations": times, "/installation/repositories of 7": times}
+		}
+		known, justInstalled := topic("acme", "site", 1), topic("acme", "new", 2)
+		for ; r.at() < time.Hour; synctest.Sleep(mergestate.PassInterval) {
+			minute, whole := int(r.at()/time.Minute), r.at()%time.Minute == 0
+			switch {
+			case whole && minute == 0:
+				r.owe(known)
+			case whole && minute == 1:
+				fake.installations["acme/new"] = 7
+				r.owe(justInstalled)
+			case whole && minute <= 1+unknown:
+				r.owe(topic([]string{"acme", "elsewhere"}[minute%2], "unknown", 1+minute))
+			}
+			r.reader.ResolveTopics(r.t.Context())
+			switch {
+			case whole && minute == 0:
+				r.resolves(known, "acme/site")
+				r.listed(listed(1))
+			case whole && minute == 1:
+				r.resolves(justInstalled, "acme/new")
+				r.listed(listed(2))
+			case whole && minute == unknown:
+				r.listed(listed(2))
+			}
+		}
+		for list, times := range fake.lists {
+			if times > most {
+				r.t.Errorf("%d unknown topics asked for %s %d times in an hour, want at most %d", unknown, list, times, most)
+			}
+		}
+		r.t.Logf("lists asked for in an hour: %v", fake.lists)
+	})
 }
 
 func TestMergeStateQueryKeepsThePaceOfItsToken(t *testing.T) {
@@ -531,13 +669,13 @@ func TestMergeStateForgetsAnInstallationThatIsGone(t *testing.T) {
 	})
 }
 
-func TestMergeStateCatalogReadsTheAppFreshAndKeepsItsCache(t *testing.T) {
+func TestMergeStateCatalogTakesTheListsThatTheClientKeeps(t *testing.T) {
 	t.Parallel()
 	const installation = `{"id":%d,"account":{"login":%q},"permissions":{"metadata":"read","pull_requests":"read"}}`
 	var mu sync.Mutex
 	installed := []string{fmt.Sprintf(installation, 7, "acme")}
 	repositories := []string{"acme/site_io"}
-	reads := 0
+	installationReads, repositoryReads := 0, 0
 	base := githubtest.Server(t, githubtest.Spec{
 		Handle: func(w http.ResponseWriter, r *http.Request) {
 			switch r.Method + " " + r.URL.Path {
@@ -547,6 +685,7 @@ func TestMergeStateCatalogReadsTheAppFreshAndKeepsItsCache(t *testing.T) {
 					return
 				}
 				mu.Lock()
+				installationReads++
 				fmt.Fprint(w, "["+strings.Join(installed, ",")+"]")
 				mu.Unlock()
 			case "POST /app/installations/7/access_tokens":
@@ -554,7 +693,7 @@ func TestMergeStateCatalogReadsTheAppFreshAndKeepsItsCache(t *testing.T) {
 				fmt.Fprintf(w, `{"token":"ghs_catalog","expires_at":%q,"permissions":{"metadata":"read","pull_requests":"read"}}`, time.Now().Add(time.Hour).UTC().Format(time.RFC3339))
 			case "GET /installation/repositories":
 				mu.Lock()
-				reads++
+				repositoryReads++
 				names := slices.Clone(repositories)
 				mu.Unlock()
 				rows := make([]map[string]string, len(names))
@@ -574,48 +713,35 @@ func TestMergeStateCatalogReadsTheAppFreshAndKeepsItsCache(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	catalog := appRepositoryCatalog{client}
-	ctx := t.Context()
-	ids := func(list []githubapp.Installation) []int64 {
-		out := make([]int64, len(list))
-		for i, entry := range list {
-			out[i] = entry.ID
+	catalog := &appRepositoryCatalog{client: client}
+	reads := func(what string, wantInstallations []mergestate.Installation, wantRepositories []string, wantReads int) {
+		t.Helper()
+		installations, err := catalog.ReadInstallations(t.Context())
+		if err != nil || !slices.Equal(installations, wantInstallations) {
+			t.Errorf("%s: the catalog answered installations %+v, %v; want %+v", what, installations, err, wantInstallations)
 		}
-		return out
+		names, err := catalog.ReadInstallationRepositoriesByID(t.Context(), 7)
+		if err != nil || !slices.Equal(names, wantRepositories) {
+			t.Errorf("%s: the catalog answered repositories %v, %v; want %v", what, names, err, wantRepositories)
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if installationReads != wantReads || repositoryReads != wantReads {
+			t.Errorf("%s: GitHub was asked for the installations %d times and for the repositories %d times, want %d each", what, installationReads, repositoryReads, wantReads)
+		}
 	}
+	before, repositoriesBefore := []mergestate.Installation{{ID: 7, AccountLogin: "acme"}}, []string{"acme/site_io"}
+	after, repositoriesAfter := []mergestate.Installation{{ID: 7, AccountLogin: "acme"}, {ID: 9, AccountLogin: "acme-two"}}, []string{"acme/site_io", "acme/site.io"}
 
-	listed, err := client.ListInstallations(ctx)
-	if err != nil || !slices.Equal(ids(listed), []int64{7}) {
-		t.Fatalf("warm the client's installation cache: %+v, %v", listed, err)
-	}
+	reads("the first read", before, repositoriesBefore, 1)
 	mu.Lock()
 	installed = append(installed, fmt.Sprintf(installation, 9, "acme-two"))
+	repositories = repositoriesAfter
 	mu.Unlock()
-	installations, err := catalog.ReadInstallations(ctx)
-	want := []mergestate.Installation{{ID: 7, AccountLogin: "acme"}, {ID: 9, AccountLogin: "acme-two"}}
-	if err != nil || !slices.Equal(installations, want) {
-		t.Fatalf("the catalog answered installations %+v, %v; want %+v read fresh, not the cached list", installations, err, want)
-	}
-	if listed, err = client.ListInstallations(ctx); err != nil || !slices.Equal(ids(listed), []int64{7}) {
-		t.Fatalf("after the catalog's read the client's installation cache holds %+v (%v); want the cached list kept", listed, err)
-	}
-	cached, err := client.ListInstallationRepositoriesByID(ctx, 7)
-	if err != nil || !slices.Equal(cached, []string{"acme/site_io"}) {
-		t.Fatalf("warm the client's repository cache: %v, %v", cached, err)
-	}
-	mu.Lock()
-	repositories = []string{"acme/site_io", "acme/site.io"}
-	mu.Unlock()
-	fresh, err := catalog.ReadInstallationRepositoriesByID(ctx, 7)
-	if err != nil || !slices.Equal(fresh, []string{"acme/site_io", "acme/site.io"}) {
-		t.Fatalf("the catalog answered %v, %v; want the installation's repositories read fresh, not the cached subset", fresh, err)
-	}
-	cached, err = client.ListInstallationRepositoriesByID(ctx, 7)
-	mu.Lock()
-	defer mu.Unlock()
-	if err != nil || !slices.Equal(cached, []string{"acme/site_io"}) || reads != 2 {
-		t.Fatalf("after the catalog's read the client's cache holds %v (%v) after %d reads of GitHub; want the cached subset kept and 2 reads", cached, err, reads)
-	}
+	reads("inside the ten minutes", before, repositoriesBefore, 1)
+	client.ForgetInstallationLists()
+	reads("after the lists were dropped", after, repositoriesAfter, 2)
+	reads("after the fresh read", after, repositoriesAfter, 2)
 }
 
 func TestMergeStateHoldHasOneHolder(t *testing.T) {

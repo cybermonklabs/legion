@@ -383,6 +383,8 @@ var RowSecurityClasses = RowSecurityList{
 	"merge_bot_judgements":                 {Class: RowSecurityServer, Holds: "a repository"},
 	"merge_bot_marks":                      {Class: RowSecurityServer, Holds: "a repository"},
 	"merge_bot_outcome_claims":             {Class: RowSecurityServer, Holds: "a repository"},
+	"merge_bot_own_ci_attempts":            {Class: RowSecurityServer, Holds: "a repository, a pull request and the result of its CI run"},
+	"merge_bot_own_ci_lists":               {Class: RowSecurityServer, Holds: "GitHub's list of a pull request's CI runs, with its repository"},
 	"merge_bot_runner_events":              {Class: RowSecurityServer, Holds: "a CI run"},
 	"merge_bot_runner_events_parked":       {Class: RowSecurityServer, Holds: "a runner's event, with its text"},
 	"merge_bot_staging_claims":             {Class: RowSecurityServer, Holds: "a repository"},

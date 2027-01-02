@@ -3,7 +3,9 @@ package githubapp
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"io"
 	"log/slog"
 	"math/bits"
@@ -26,10 +28,14 @@ const conditionalReadsLogEvery = time.Minute
 type ConditionalReads struct {
 	kept *bytelru.Cache[string, []byte]
 
-	mu                            sync.Mutex
-	notModified                   int64
-	logged                        time.Time
-	loggedNotModified, loggedKept int64
+	mu     sync.Mutex
+	counts conditionalCounts
+	logged time.Time
+	last   conditionalCounts
+}
+
+type conditionalCounts struct {
+	notModified, computedTaken, computedNotTaken, kept int64
 }
 
 func NewConditionalReads() *ConditionalReads {
@@ -68,6 +74,13 @@ func (c *Client) conditionalRoundTrip(call *restCall, base http.RoundTripper, re
 	key := conditionalKey(call.scope, request.Header.Get("Accept"), request.URL.String())
 	sent := request
 	held, conditional := reads.held(key)
+	if !conditional && call.kept != nil {
+		held, conditional = reads.bring(key, call.kept.Held(request.Context()))
+	}
+	computed := conditional && held.hashed
+	if computed {
+		held.etag = gitHubETag(request.Header, held.body)
+	}
 	if conditional {
 		sent = request.Clone(request.Context())
 		sent.Header.Set("If-None-Match", held.etag)
@@ -75,6 +88,9 @@ func (c *Client) conditionalRoundTrip(call *restCall, base http.RoundTripper, re
 	response, err := base.RoundTrip(sent)
 	if err != nil {
 		return response, err
+	}
+	if computed {
+		reads.countComputed(response.StatusCode)
 	}
 	switch {
 	case response.StatusCode == http.StatusNotModified && conditional && call.readErr == nil:
@@ -85,11 +101,18 @@ func (c *Client) conditionalRoundTrip(call *restCall, base http.RoundTripper, re
 	case response.StatusCode != http.StatusOK:
 		return response, nil
 	}
-	return reads.keep(key, response), nil
+	return reads.keep(key, request, response), nil
 }
 
 func conditionalKey(scope, accept, url string) string {
 	return scope + "\x00" + accept + "\x00" + url
+}
+
+func gitHubETag(sent http.Header, body []byte) string {
+	digest := sha256.New()
+	_, _ = io.WriteString(digest, sent.Get("Accept")+":"+sent.Get("Authorization")+":")
+	_, _ = digest.Write(body)
+	return `"` + hex.EncodeToString(digest.Sum(nil)) + `"`
 }
 
 func conditionalEntrySize(key string, value []byte) int64 {
@@ -112,6 +135,14 @@ func (r *ConditionalReads) held(key string) (keptAnswer, bool) {
 		r.note(false)
 	}
 	return answer, decoded
+}
+
+func (r *ConditionalReads) bring(key string, body []byte) (keptAnswer, bool) {
+	if len(body) == 0 {
+		return keptAnswer{}, false
+	}
+	r.store(key, keptAnswer{header: http.Header{}, body: body, uncompressed: true, hashed: true})
+	return r.held(key)
 }
 
 func (r *ConditionalReads) replay(key string, request *http.Request, notModified *http.Response, held keptAnswer) *http.Response {
@@ -170,7 +201,7 @@ func etagMatchesHeld(held, incoming string) bool {
 	return incoming == held
 }
 
-func (r *ConditionalReads) keep(key string, response *http.Response) *http.Response {
+func (r *ConditionalReads) keep(key string, request *http.Request, response *http.Response) *http.Response {
 	etag := response.Header.Get("ETag")
 	if etag == "" || response.ContentLength > responseLimit {
 		r.drop(key)
@@ -190,7 +221,10 @@ func (r *ConditionalReads) keep(key string, response *http.Response) *http.Respo
 		return response
 	}
 	_ = response.Body.Close()
-	kept := r.store(key, keptAnswer{etag: etag, header: response.Header, body: body, uncompressed: response.Uncompressed})
+	kept := r.store(key, keptAnswer{
+		etag: etag, header: response.Header, body: body, uncompressed: response.Uncompressed,
+		hashed: strings.TrimPrefix(etag, "W/") == gitHubETag(request.Header, body),
+	})
 	r.note(false)
 	response.Body = io.NopCloser(bytes.NewReader(kept))
 	response.ContentLength = int64(len(kept))
@@ -212,21 +246,33 @@ func (r *ConditionalReads) drop(key string) {
 	r.note(false)
 }
 
+func (r *ConditionalReads) countComputed(status int) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	switch status {
+	case http.StatusNotModified:
+		r.counts.computedTaken++
+	case http.StatusOK:
+		r.counts.computedNotTaken++
+	}
+}
+
 func (r *ConditionalReads) note(notModified bool) {
 	r.mu.Lock()
 	if notModified {
-		r.notModified++
+		r.counts.notModified++
 	}
-	count, kept := r.notModified, r.kept.Held()
+	counts := r.counts
+	counts.kept = r.kept.Held()
 	now := time.Now()
-	if count == r.loggedNotModified && kept == r.loggedKept ||
-		!r.logged.IsZero() && now.Sub(r.logged) < conditionalReadsLogEvery {
+	if counts == r.last || !r.logged.IsZero() && now.Sub(r.logged) < conditionalReadsLogEvery {
 		r.mu.Unlock()
 		return
 	}
-	r.logged, r.loggedNotModified, r.loggedKept = now, count, kept
+	r.logged, r.last = now, counts
 	r.mu.Unlock()
-	slog.Info("github conditional reads", "not_modified", count, "kept_bytes", kept)
+	slog.Info("github conditional reads", "not_modified", counts.notModified, "computed_etags_taken", counts.computedTaken,
+		"computed_etags_not_taken", counts.computedNotTaken, "kept_bytes", counts.kept)
 }
 
 type failedRead struct {
@@ -243,7 +289,13 @@ type keptAnswer struct {
 	encoded      []byte
 	body         []byte
 	uncompressed bool
+	hashed       bool
 }
+
+const (
+	answerUncompressed byte = 1 << iota
+	answerHashed
+)
 
 func encodeAnswer(answer keptAnswer) []byte {
 	size := 1 + stringSize(answer.etag) + uvarintSize(len(answer.header)) + len(answer.body)
@@ -253,11 +305,14 @@ func encodeAnswer(answer keptAnswer) []byte {
 			size += stringSize(value)
 		}
 	}
-	var uncompressed byte
+	var flags byte
 	if answer.uncompressed {
-		uncompressed = 1
+		flags |= answerUncompressed
 	}
-	value := append(slices.Grow([]byte(nil), size), uncompressed)
+	if answer.hashed {
+		flags |= answerHashed
+	}
+	value := append(slices.Grow([]byte(nil), size), flags)
 	value = appendString(value, answer.etag)
 	value = binary.AppendUvarint(value, uint64(len(answer.header)))
 	for name, values := range answer.header {
@@ -271,10 +326,10 @@ func encodeAnswer(answer keptAnswer) []byte {
 }
 
 func decodeAnswer(value []byte) (keptAnswer, bool) {
-	if len(value) == 0 || value[0] > 1 {
+	if len(value) == 0 || value[0] > answerUncompressed|answerHashed {
 		return keptAnswer{}, false
 	}
-	uncompressed := value[0] == 1
+	uncompressed, hashed := value[0]&answerUncompressed != 0, value[0]&answerHashed != 0
 	etag, rest, ok := cutString(value[1:])
 	if !ok {
 		return keptAnswer{}, false
@@ -301,7 +356,7 @@ func decodeAnswer(value []byte) (keptAnswer, bool) {
 		}
 		header[name] = values
 	}
-	return keptAnswer{etag: etag, header: header, encoded: value, body: rest, uncompressed: uncompressed}, true
+	return keptAnswer{etag: etag, header: header, encoded: value, body: rest, uncompressed: uncompressed, hashed: hashed}, true
 }
 
 func appendString(b []byte, s string) []byte {

@@ -60,8 +60,8 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 	}
 	state, stated := envelopeHeadState(payload)
 	attributed := headAttributionResult{source: string(sourceNone)}
-	head, base := payload["head_sha"], payload["base_ref"]
-	at := commitHead{sha: head, base: base, merged: payload["merged"] == "true", baseEvent: true}
+	head, base, baseSHA := payload["head_sha"], payload["base_ref"], payload["base_sha"]
+	at := commitHead{sha: head, base: base, baseSHA: baseSHA, merged: payload["merged"] == "true", baseEvent: true}
 	switch {
 	case deleted:
 		if attributed, err = w.attributor.headAttribution(ctx, w.log, w.pool, facts, ""); err != nil {
@@ -87,8 +87,9 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 		commits := headCommitRead{
 			at: at,
 			stored: func() (*commitKeys, error) {
-				return storedCommitKeys(ctx, w.pool, repoFull, number, head, base, facts.ids.pullID)
+				return storedCommitKeys(ctx, w.pool, repoFull, number, head, base, baseSHA, facts.ids.pullID)
 			},
+			trunk: func() (bool, error) { return baseIsDefaultBranch(ctx, w.pool, repoFull, base) },
 			bound: w.boundCommitRead,
 		}
 		if stated {
@@ -141,7 +142,7 @@ func (w pullRequestWriter) recordPullRequestHead(ctx context.Context, payload ma
 		FromEvent: true, Before: before, Reopened: reopened, attributionCheck: check, keptForID: attributed.keptForID, creditableByID: attributed.creditableByID,
 		eventOnly:      headEvent.eventOnly,
 		windowClaimKey: claim, windowClaimRead: claimRead, windowClaimInRepo: headInOwnRepository(repoFull, headRepo),
-		commitKeys: readCommitKeys(at, attributed.messages),
+		commitKeys: readCommitKeys(at, attributed),
 		readInputs: readInputsOf(attributed, checkedAt, at.baseRead), keep: attributed.kept,
 	})
 }

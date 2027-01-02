@@ -77,13 +77,17 @@ The listener's half is `internal/mergestate`, and `tests/models/stall-notice-env
 
 - A subscription topic does not name a repository exactly: `site.io` and `site_io` are both `site_io` in a NATS subject.
   The process that has the hold resolves topics after writes and at each topic's deadline, beside its queries so a slow repository listing holds back no pull request.
-  For each topic that owes a discovery, the reader lists the App's installations and each matching installation's repositories from GitHub (`githubapp.Client.ReadInstallations`, `githubapp.Client.ReadInstallationRepositoriesByID`), once for all the discoveries of one round, past the client's ten-minute caches and leaving them as they were.
-  It records every installed repository whose owner and name, spelled as a subject spells them, match the topic's without regard to letter case, and owes each of them a read unless its record already holds a confirmed conflict.
+  For each topic that owes a discovery, the reader takes the App's installations and each matching installation's repositories (`githubapp.Client.ListInstallations`, `githubapp.Client.ListInstallationRepositoriesByID`), once for all the discoveries of one round, from the lists that its GitHub client keeps for ten minutes.
+  A kept list lacks a repository that was installed after it was read.
+  So when no repository matches a topic in a round that did not read each of its lists from GitHub itself, the reader drops the lists (`githubapp.Client.ForgetInstallationLists`) and resolves the topic once more in the same round.
+  It drops them at most once in ten minutes for all topics together, so in any hour GitHub is asked at most 12 times for each page of a list that it answers, however many topics there are.
+  A topic that a kept list does match is resolved from it, so a second repository with the same spelling that was installed since is found only when the topic is resolved again, as when a new session subscribes to it.
+  The reader records every installed repository whose owner and name, spelled as a subject spells them, match the topic's without regard to letter case, and owes each of them a read unless its record already holds a confirmed conflict.
   A failed list records nothing and is tried again 30 seconds later (`mergestate.LadderWait`).
   A topic no repository matches records nothing and is tried again 10 minutes later (`mergestate.UnresolvedWait`), or in the next round after a new session subscribes to it.
   A scan that makes a topic record gives it a new `incarnation`, and discovery marks the topic resolved, or makes it wait, only while its record still holds the owed sequence and the incarnation that discovery listed.
   A topic record that a scan removed and made again starts its sequence at 1 again, so without the incarnation a discovery that read its catalog before the removal could mark the new record resolved, and a repository installed behind the topic since would get no read.
-  The cost: when the topic record is made again, or a release before this one drops the incarnation by writing the record, while a discovery runs, the next round lists the App's repositories once more and owes each clean record of the topic one more read.
+  The cost: when the topic record is made again, or a release before this one drops the incarnation by writing the record, while a discovery runs, the next round resolves the topic once more and owes each clean record of the topic one more read.
 
 - A session subscribes to the logical topic `notifications.github.<owner>.<repo>.pr.<n>.merge_state`, which `pr.<n>.>` covers, but the listener publishes nothing on it.
   It stores one `merge_state` envelope for each subscribed session, once for each head and session: in the session's inbox (`notifications.agent.<session>`), or, with `ENVOY_GITHUB_MERGE_STATE_FORM=on`, on `notifications.github._._.merge_state.<session>.<owner>.<repo>.<n>`.

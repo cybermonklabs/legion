@@ -36,6 +36,7 @@ type restOptions struct {
 	limit                  int64
 	pastHold, raw, oneTrip bool
 	wantStatus             int
+	kept                   *KeptPage
 }
 
 type restCallKey struct{}

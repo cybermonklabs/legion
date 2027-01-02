@@ -270,6 +270,8 @@ merge_bot_marks duty | the merge bot's place in each of its kinds of work on a r
 merge_bot_merges event | each merge that the merge bot made or tried
 merge_bot_outcome_claims duty | when the merge bot last worked out outcomes, in the older form | until its values are compared with merge_bot_marks, then INFRA-10022 deletes it | into merge_bot_marks
 merge_bot_outcomes judgement | how each pull request left GitHub's own merge queue: merged, out for its own failure, or out for another reason
+merge_bot_own_ci_attempts judgement | what the merge bot read from a finished attempt of a pull request's own CI run, and by which version of its rule | nearest ci_workflow_runs: it holds what GitHub says of a run, and this what the bot decided from the run's jobs and records
+merge_bot_own_ci_lists observation | the last list of the CI runs at a pull request's head, as GitHub sent it byte for byte, to ask GitHub whether it changed | nearest ci_workflow_runs: it holds some fields of each run, and one changed byte of the answer gives another ETag
 merge_bot_pull_request_claims observation | the issue that a pull request's body names, as the merge bot reads it | until one table holds the facts of a pull request, then INFRA-10506 deletes it
 merge_bot_queue_reads observation | each recent reading of GitHub's own merge queue, with its pull requests and groups
 merge_bot_run_causes judgement | why a CI run of a merge group failed, and which tests it names
@@ -310,7 +312,7 @@ merge_window_post_attempts event | each try to post the merge window's own check
 merge_window_queues observation | the pull requests in GitHub's own merge queue, in the older form | until its values are compared with merge_bot_queue_reads, then INFRA-10022 deletes it | into merge_bot_queue_reads
 merge_window_readiness_check_runs observation | the newest report of each check run on a commit, kept for a while so that an older answer of GitHub does not replace it | until ci_check_runs holds its rows, then INFRA-10510 deletes it | into ci_check_runs
 merge_window_readiness_policy_fences observation | each set of branch rules of a repository as GitHub last reported it, and when Dispatch stored that
-merge_window_reconcile_attempts duty | when the merge window last turned to each repository, so that each gets its turn
+merge_window_reconcile_attempts duty | when the merge window last turned to each repository, so that each gets its turn, and how long its next complete read waits after those that failed
 merge_window_repairs duty | the pull requests whose merge facts have to be read again, and why
 merge_window_repositories observation | what GitHub last said of a repository that the merge window reads: its default branch, the newest commit there, and its rules for a merge: required checks, reviews and the queue
 merge_window_stack_lending link | the issue of a pull request in a stack whose rank the pull request below it uses

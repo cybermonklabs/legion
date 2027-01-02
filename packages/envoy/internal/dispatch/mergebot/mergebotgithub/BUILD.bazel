@@ -11,6 +11,7 @@ go_library(
         "main_failure_owner.go",
         "open_pull_requests.go",
         "own_ci.go",
+        "own_ci_records.go",
         "reads.go",
         "removal_event.go",
         "staging_reads.go",

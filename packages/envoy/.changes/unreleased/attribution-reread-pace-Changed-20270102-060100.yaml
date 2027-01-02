@@ -1,0 +1,7 @@
+kind: Changed
+body: |-
+  After a release with a new attribution rule, each pass of the delivery reconcile reads 25 stored pull
+  requests again, and no longer 50. It takes twice as long until all of them follow the new rule.
+time: 2027-01-02T06:01:00Z
+custom:
+  Issue: attribution-reread-pace

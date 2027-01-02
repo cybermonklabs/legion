@@ -16,14 +16,15 @@ import (
 // and fetch only those it has not read with FetchMergeGroupAttempt.
 func ListMergeGroupRuns(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, headSHA string) ([]FetchedRun, error) {
 	return readActionsItems(decodeWorkflowRunsPage, func(decode githubapp.ActionsPageDecode) error {
-		return client.ListWorkflowRunsAtHead(ctx, owner, repo, "ci.yaml", "merge_group", headSHA, pageRetry(waits), decode)
+		return client.ListWorkflowRunsAtHead(ctx, owner, repo, "ci.yaml", "merge_group", headSHA, nil, pageRetry(waits), decode)
 	})
 }
 
-// ListRunsAt lists ci.yaml's runs of event at the exact commit.
-func ListRunsAt(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, event, headSHA string) ([]FetchedRun, error) {
+// ListRunsAt lists ci.yaml's runs of event at the exact commit. kept is the caller's copy of the
+// first page, nil for none.
+func ListRunsAt(ctx context.Context, waits pageClock, client *githubapp.Client, owner, repo, event, headSHA string, kept *githubapp.KeptPage) ([]FetchedRun, error) {
 	return readActionsItems(decodeWorkflowRunsPage, func(decode githubapp.ActionsPageDecode) error {
-		return client.ListWorkflowRunsAtHead(ctx, owner, repo, "ci.yaml", event, headSHA, pageRetry(waits), decode)
+		return client.ListWorkflowRunsAtHead(ctx, owner, repo, "ci.yaml", event, headSHA, kept, pageRetry(waits), decode)
 	})
 }
 

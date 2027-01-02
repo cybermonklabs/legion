@@ -109,7 +109,13 @@ func (w *ownCIWorld) serve(t *testing.T) func(http.ResponseWriter, *http.Request
 					listed = append(listed, run)
 				}
 			}
-			write("runs", map[string]any{"total_count": len(listed), "workflow_runs": listed})
+			page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+			perPage, _ := strconv.Atoi(r.URL.Query().Get("per_page"))
+			from, through := min((page-1)*perPage, len(listed)), min(page*perPage, len(listed))
+			if through < len(listed) {
+				githubtest.LinkNextPage(rw, r, page+1)
+			}
+			write("runs", map[string]any{"total_count": len(listed), "workflow_runs": listed[from:through]})
 		case strings.HasPrefix(path, prefix+"/actions/runs/") && strings.Contains(path, "/attempts/") && strings.HasSuffix(path, "/jobs"):
 			key := strings.TrimSuffix(strings.TrimPrefix(path, prefix+"/actions/runs/"), "/jobs")
 			jobs, ok := w.jobs[strings.Replace(key, "/attempts/", "/", 1)]

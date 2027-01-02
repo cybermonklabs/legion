@@ -1,0 +1,9 @@
+kind: Changed
+body: |-
+  The dashboard's GitHub proxy answers a merged or closed pull request from its stored row, also where a
+  release before `pull_request_heads.facts_at` wrote the row. Before, a page with a link to such a pull
+  request read it from GitHub every 30 seconds. An event that opens the pull request again changes the
+  next answer.
+time: 2027-01-02T06:00:00Z
+custom:
+  Issue: proxy-stored-pulls

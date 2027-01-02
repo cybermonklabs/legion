@@ -3,6 +3,7 @@ package architecture
 import (
 	"cmp"
 	"context"
+	"crypto/sha1"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
@@ -389,6 +392,9 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 			githubreads.NoteFailure(ctx, importErr)
 			return i.failed(ctx, parent, source, importErr, flight, mapWrite, claim)
 		}
+		if err := i.keepSnapshotNotes(ctx, source, listing); err != nil {
+			return model.ArchitectureSource{}, err
+		}
 		files, importErr = i.github.DirFilesFrom(ctx, token, owner, name, listing, source.kept.Blobs)
 		if importErr != nil {
 			switch {
@@ -412,6 +418,27 @@ func (i *Importer) syncOnce(ctx, parent context.Context, project, repo string, f
 		return i.failed(ctx, parent, source, importErr, flight, mapWrite, claim)
 	}
 	return updated, importErr
+}
+
+func (i *Importer) keepSnapshotNotes(ctx context.Context, source loadedSource, listing githubapp.Dir) error {
+	var stored map[string]string
+	err := i.store.Pool.QueryRow(ctx, `
+		select files from architecture_snapshots
+		where id = (select snapshot_id from components where project_key = $1 and source_id = $2 limit 1)`,
+		source.Project, source.ID).Scan(&stored)
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return fmt.Errorf("read the stored architecture snapshot: %w", err)
+	}
+	for _, file := range listing.Files {
+		if note, ok := stored[file.Name]; ok && gitBlobID(note) == file.SHA {
+			source.kept.Blobs[file.SHA] = []byte(note)
+		}
+	}
+	return nil
+}
+
+func gitBlobID(content string) string {
+	return fmt.Sprintf("%x", sha1.Sum(fmt.Appendf(nil, "blob %d\x00%s", len(content), content)))
 }
 
 // readParts holds what reads that GitHub stopped answering had read of a source: listings of its

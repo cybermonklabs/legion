@@ -288,6 +288,8 @@ const tablesIfPresent = [
   "merge_bot_marks",
   "merge_bot_outcome_claims",
   "merge_bot_outcomes",
+  "merge_bot_own_ci_attempts",
+  "merge_bot_own_ci_lists",
   "merge_bot_queue_reads",
   "merge_bot_run_causes",
   "merge_bot_staging_prefixes",

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -23,6 +24,8 @@ import (
 const (
 	mergeStateCaller = "merge_state"
 	mergeStateHold   = "merge-state-reader"
+
+	repositoryListsDropWait = 10 * time.Minute
 )
 
 type mergeStateReads struct {
@@ -59,10 +62,8 @@ func mergeStateLoop(natsClient *bus.Client, database *store.Store, app *auth.App
 		GitHub:       appMergeStates{github},
 		Installation: appMergeStates{github}.Installation,
 		Log:          logger,
-		NewResolver: func() mergestate.RepositoryResolver {
-			return mergestate.NewRepositoryResolver(appRepositoryCatalog{github})
-		},
-		Wake: writes.Changed,
+		NewResolver:  (&appRepositoryCatalog{client: github}).resolver,
+		Wake:         writes.Changed,
 	}
 	return &mergeStateReads{reader: reader, takeHold: mergeStateHolder(database.Pool, logger), watch: func(ctx context.Context) {
 		mergestate.WatchWrites(ctx, natsClient, logger, writes.Wrote)
@@ -127,10 +128,38 @@ func mergeStateError(err error) error {
 	return err
 }
 
-type appRepositoryCatalog struct{ client *githubapp.Client }
+type appRepositoryCatalog struct {
+	client      *githubapp.Client
+	hasKeptList bool
+	dropped     time.Time
+}
 
-func (c appRepositoryCatalog) ReadInstallations(ctx context.Context) ([]mergestate.Installation, error) {
-	installations, err := c.client.ReadInstallations(ctx)
+func (c *appRepositoryCatalog) resolver() mergestate.RepositoryResolver {
+	c.hasKeptList = false
+	resolve := mergestate.NewRepositoryResolver(c)
+	return func(ctx context.Context, p mergestate.PullRequest) ([]mergestate.PullRequest, error) {
+		matches, err := resolve(ctx, p)
+		if !errors.Is(err, mergestate.ErrNoInstalledRepository) || !c.hasKeptList || time.Since(c.dropped) < repositoryListsDropWait {
+			return matches, err
+		}
+		c.client.ForgetInstallationLists()
+		c.hasKeptList, c.dropped = false, time.Now()
+		resolve = mergestate.NewRepositoryResolver(c)
+		return resolve(ctx, p)
+	}
+}
+
+func readList[T any](ctx context.Context, c *appRepositoryCatalog, list func(context.Context) (T, error)) (T, error) {
+	var asked atomic.Bool
+	answer, err := list(githubapp.WithRequestObserver(ctx, func(githubapp.RequestAnswer) { asked.Store(true) }))
+	if err == nil && !asked.Load() {
+		c.hasKeptList = true
+	}
+	return answer, err
+}
+
+func (c *appRepositoryCatalog) ReadInstallations(ctx context.Context) ([]mergestate.Installation, error) {
+	installations, err := readList(ctx, c, c.client.ListInstallations)
 	if err != nil {
 		return nil, err
 	}
@@ -141,6 +170,8 @@ func (c appRepositoryCatalog) ReadInstallations(ctx context.Context) ([]mergesta
 	return read, nil
 }
 
-func (c appRepositoryCatalog) ReadInstallationRepositoriesByID(ctx context.Context, id int64) ([]string, error) {
-	return c.client.ReadInstallationRepositoriesByID(ctx, id)
+func (c *appRepositoryCatalog) ReadInstallationRepositoriesByID(ctx context.Context, id int64) ([]string, error) {
+	return readList(ctx, c, func(ctx context.Context) ([]string, error) {
+		return c.client.ListInstallationRepositoriesByID(ctx, id)
+	})
 }
