@@ -511,20 +511,20 @@ var documentedCalls = map[string]documentedCall{
 			return errorOf(c.RetireReportLaunch(ctx, callIssue, callUUID, 1))
 		},
 		refusals: []string{"RUN_REPORT_NOT_FOUND"},
-		routes:   []string{"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}"},
+		routes:   []string{"POST /api/internal/issues/{key}/runs/{run}/launches/{number}/end"},
 	},
 	"SealReportLaunch": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.SealReportLaunch(ctx, callIssue, callUUID, 1))
 		},
-		routes: []string{"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}"},
+		routes: []string{"POST /api/internal/issues/{key}/runs/{run}/launches/{number}/end"},
 	},
 	"CancelReportLaunch": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return c.CancelReportLaunch(ctx, callIssue, callUUID, 1)
 		},
 		dropsAnswer: true,
-		routes:      []string{"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}"},
+		routes:      []string{"POST /api/internal/issues/{key}/runs/{run}/launches/{number}/end"},
 	},
 	"RunReport": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -562,14 +562,14 @@ var documentedCalls = map[string]documentedCall{
 			return c.ApplyRunReport(ctx, callIssue, callUUID, callUUID)
 		},
 		dropsAnswer: true,
-		routes:      []string{"PUT /api/v2/issues/{key}/runs/{run}/report-applications/{receipt}"},
+		routes:      []string{"POST /api/internal/issues/{key}/runs/{run}/reports/{receipt}/settle"},
 	},
 	"ReturnRunReport": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return c.ReturnRunReport(ctx, callIssue, callUUID, callUUID, "reason")
 		},
 		dropsAnswer: true,
-		routes:      []string{"PUT /api/v2/issues/{key}/runs/{run}/report-returns/{receipt}"},
+		routes:      []string{"POST /api/internal/issues/{key}/runs/{run}/reports/{receipt}/settle"},
 	},
 	"EndTaskCheckoutMismatch": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
@@ -577,7 +577,7 @@ var documentedCalls = map[string]documentedCall{
 		},
 		answer:   map[string]any{"result": "checkout_mismatch"},
 		refusals: []string{"RUN_REPORT_NOT_FOUND", "RUN_REPORT_CONFLICT"},
-		routes:   []string{"DELETE /api/v2/issues/{key}/runs/{run}/launches/{number}"},
+		routes:   []string{"POST /api/internal/issues/{key}/runs/{run}/launches/{number}/end"},
 	},
 	"DeclareTaskWait": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
@@ -602,14 +602,25 @@ var documentedCalls = map[string]documentedCall{
 			return errorOf(c.EndTaskWait(ctx, callIssue, "wait", sampled[report.TaskWaitEnd](d, "TaskWaitEnd")))
 		},
 		answer: map[string]any{"task_wait.id": "wait"},
-		routes: []string{"PUT /api/v2/issues/{key}/workflow/waits/{id}/acknowledgement"},
+		routes: []string{"POST /api/internal/issues/{key}/waits/{id}/end"},
 	},
 	"PutTaskPlan": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
-			return errorOf(c.PutTaskPlan(ctx, callIssue, "plan", sampled[dispatch.TaskPlanWrite](d, "PlanRecordInput")))
+			sent := sampled[report.PlanSelection](d, "PlanSelection")
+			workspace, merges := "pod", true
+			return errorOf(c.PutTaskPlan(ctx, callIssue, "plan", dispatch.TaskPlanWrite{
+				Generation: uint64(*sent.Generation), Source: *sent.Source, Group: sent.PlanGroup,
+				PreviousVersion: sent.PreviousVersion, PassesOverVersion: sent.PassesOverVersion,
+				PlanAttempt: sent.PlanAttempt, ArchitectSession: sent.ArchitectSession,
+				PlanDocument: &dispatch.PlanDocument{ArtifactID: *sent.ArtifactID, Version: *sent.Version},
+				Tasks: []dispatch.WorkflowTask{{ID: "build", BlockID: "block", Role: "implementer", Type: "implementation", Agent: "agent",
+					Model: "model", Needs: []string{"design"}, Attests: []string{"design"}, Workspace: &workspace, Merges: &merges,
+					Repository: "owner/repository", PullRequest: 1, ChildIssue: "LEGION-2", FixesDefect: callUUID}},
+				Cancellations: sent.Cancellations, Transfers: sent.Transfers, Archives: sent.Archives,
+			}))
 		},
 		answer: map[string]any{"id": "plan"},
-		routes: []string{"PUT /api/v2/issues/{key}/plans/{id}"},
+		routes: []string{"PUT /api/internal/issues/{key}/plan"},
 	},
 	"CheckPreparedPull": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
@@ -671,7 +682,7 @@ var documentedCalls = map[string]documentedCall{
 			return errors.Join(c.PutTaskLaunchExecution(ctx, callIssue, callUUID, 1, running), c.PutTaskLaunchExecution(ctx, callIssue, callUUID, 1, ended))
 		},
 		dropsAnswer: true,
-		routes:      []string{"PUT /api/v2/issues/{key}/runs/{run}/launches/{number}/execution"},
+		routes:      []string{"PUT /api/internal/issues/{key}/runs/{run}/launches/{number}/execution"},
 	},
 	"ConfirmTaskLaunch": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
@@ -685,40 +696,43 @@ var documentedCalls = map[string]documentedCall{
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.TaskLaunchEligible(ctx, callLaunch, "session", callProof))
 		},
-		routes: []string{"GET /api/v2/issues/{key}/runs/{run}/launches/{number}"},
+		routes: []string{"GET /api/internal/issues/{key}/runs/{run}/launches/{number}"},
 	},
 	"TaskLaunchText": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, _ *apiDocument) error {
 			return errorOf(c.TaskLaunchText(ctx, callLaunch, "session", callProof))
 		},
 		answer:   map[string]any{"task_text.text": "Build the change."},
-		routes:   []string{"GET /api/v2/issues/{key}/runs/{run}/launches/{number}"},
+		routes:   []string{"GET /api/internal/issues/{key}/runs/{run}/launches/{number}"},
 		refusals: []string{"RUN_REPORT_CONFLICT", "RUN_REPORT_FORBIDDEN", "RUN_REPORT_NOT_FOUND"},
 	},
 	"CloseTaskRelease": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
-			return errorOf(c.CloseTaskRelease(ctx, callIssue, "build", sampled[dispatch.TaskReleaseClose](d, "TaskCloseInput")))
+			sent := sampled[report.TaskReleaseInput](d, "TaskReleaseInput")
+			return errorOf(c.CloseTaskRelease(ctx, callIssue, "build", dispatch.TaskReleaseClose{
+				TeamRun: sent.TeamRun, Attempt: sent.Attempt, ReleaseID: sent.ReleaseID,
+			}))
 		},
 		answer: map[string]any{"task": "build"},
-		routes: []string{"POST /api/v2/issues/{key}/tasks/{task}/release/close"},
+		routes: []string{"POST /api/internal/issues/{key}/tasks/{task}/release"},
 	},
 	"OpenTaskRelease": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
-			return errorOf(c.OpenTaskRelease(ctx, callIssue, "build", sampled[dispatch.TaskReleaseOpen](d, "TaskOpenInput")))
+			sent := sampled[report.TaskReleaseInput](d, "TaskReleaseInput")
+			return errorOf(c.OpenTaskRelease(ctx, callIssue, "build", dispatch.TaskReleaseOpen{
+				TeamRun: sent.TeamRun, ReleaseID: sent.ReleaseID, Ended: sent.Ended,
+			}))
 		},
 		answer:   map[string]any{"task": "build"},
-		routes:   []string{"POST /api/v2/issues/{key}/tasks/{task}/release/open"},
+		routes:   []string{"POST /api/internal/issues/{key}/tasks/{task}/release"},
 		refusals: []string{dispatch.IssueClosedCode},
 	},
 	"HandBackTaskRelease": {
 		send: func(ctx context.Context, c *dispatch.HTTPClient, d *apiDocument) error {
-			open, act := sampled[dispatch.TaskReleaseOpen](d, "TaskOpenInput"), sampled[report.TaskHandback](d, "TaskHandback")
-			return errorOf(c.HandBackTaskRelease(ctx, callIssue, "build", dispatch.TaskReleaseHandback{
-				TeamRun: callUUID, Attempt: act.Attempt, Launch: uint64(act.Launch), BindingID: act.BindingID, ReleaseID: open.ReleaseID,
-			}))
+			return errorOf(c.HandBackTaskRelease(ctx, callIssue, "build", sampled[dispatch.TaskReleaseHandback](d, "TaskHandBackInput")))
 		},
 		answer:   map[string]any{"task": "build"},
-		routes:   []string{"POST /api/v2/issues/{key}/tasks/{task}/release/open"},
+		routes:   []string{"POST /api/internal/issues/{key}/tasks/{task}/hand-back"},
 		refusals: []string{"TASK_HANDBACK_MISMATCH", "RUN_REPORT_CONFLICT"},
 	},
 	"ImportTaskWorkflow": {
