@@ -34,6 +34,7 @@ const FIELDS = {
   sha256: (v) => typeof v === "string" && /^[0-9a-f]{64}$/.test(v),
   generation: (v) => typeof v === "string" && /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(v),
   bucket: (v) => typeof v === "string" && /^[a-z0-9][a-z0-9._-]{1,221}$/.test(v),
+  listed: (v) => v === false, // a build taken back at a start whose Job list failed
 };
 
 export function createLogger(write = (line) => process.stdout.write(line)) {

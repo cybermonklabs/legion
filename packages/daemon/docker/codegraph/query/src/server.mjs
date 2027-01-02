@@ -559,11 +559,15 @@ export function createService(settings, deps = {}) {
       instance: settings.instance,
       serviceAccount: settings.buildServiceAccount || "default",
     });
+    // The full build's time runs from the Job's create request (handleUpload); the checkout before it is not part of
+    // it, or a slow checkout would widen the default branch's ancestor bound (twice the longest build).
+    build.jobAt = now();
     let created = await kube.createJob(manifest);
     if (created.state === "exists") {
       // A Job of an earlier attempt or process: its build token is not this one, so it is replaced.
       await kube.deleteJob(name);
       for (let i = 0; i < 120 && (await kube.getJob(name)); i++) await sleep(1000);
+      build.jobAt = now();
       created = await kube.createJob(manifest);
       if (created.state !== "created")
         throw new Error("an earlier Job of this commit is still there");
@@ -664,6 +668,7 @@ export function createService(settings, deps = {}) {
         tokenHash: b.tokenHash,
         staging: path.basename(b.prep.staging),
         startedAt: b.startedAt,
+        jobAt: b.jobAt,
         since: b.prep.since,
         explicit: b.prep.explicit,
         default: b.default,
@@ -1320,7 +1325,7 @@ export function createService(settings, deps = {}) {
       });
     }
     build.state = "installing";
-    const buildMs = now() - build.startedAt; // the full build: from the Job's creation to its verified upload
+    const buildMs = now() - (build.jobAt ?? build.startedAt); // the full build: from the Job's creation to its verified upload
     let ready;
     try {
       ready = store.install({
@@ -1618,6 +1623,7 @@ export function createService(settings, deps = {}) {
       tokenHash: record.tokenHash,
       state: "job",
       startedAt: record.startedAt,
+      jobAt: Number.isFinite(record.jobAt) ? record.jobAt : record.startedAt,
       default: record.default === true,
       uid: record.uid,
       recorded: true,
