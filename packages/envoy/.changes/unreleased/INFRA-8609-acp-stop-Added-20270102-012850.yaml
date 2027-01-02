@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  In the live view of an agent that Legion's launcher runs over the Agent Client Protocol, a person can stop the running turn, and Dispatch's log names the person who did.
+time: 2027-01-02T01:28:50Z
+custom:
+  Issue: INFRA-8609
