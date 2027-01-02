@@ -91,6 +91,7 @@ type callResult struct {
 	connFailure       string
 	cut               bool
 	bytes             int64
+	decoded           int64
 	whole             *wholeRead
 }
 
@@ -269,6 +270,7 @@ type sendOptions struct {
 	trees       bool
 	asks        bool
 	form        *encodedForm
+	unread      bool
 }
 
 func (a *api) callMix(ctx context.Context, method, path string, w who, body any, opts sendOptions) callResult {
@@ -372,8 +374,11 @@ func (a *api) send(ctx context.Context, method, path string, w who, contentType 
 		case form != nil:
 			res.body, res.bytes, err = form.read(resp)
 			res.cut = err != nil
+		case opts.unread && resp.StatusCode/100 == 2:
+			res.decoded, res.bytes, err = countAnswer(resp)
 		default:
 			res.body, res.bytes, err = readAnswer(resp)
+			res.decoded = int64(len(res.body))
 		}
 		_ = resp.Body.Close()
 	}

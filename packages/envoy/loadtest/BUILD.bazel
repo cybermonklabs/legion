@@ -1334,6 +1334,7 @@ go_test(
         "scrape_window_test.go",
         "search_times_test.go",
         "seed_asks_test.go",
+        "sender_memory_test.go",
         "sessions_listed_test.go",
         "shape_fixture_test.go",
         "shapes_report_fixture_test.go",

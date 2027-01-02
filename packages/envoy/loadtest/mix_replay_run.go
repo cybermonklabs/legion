@@ -441,6 +441,7 @@ func mixWindowAgent(markerNonce string) string {
 
 func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, load *requestLoad) {
 	opts := sendOptions{anonymous: req.anonymous, trees: req.trees, asks: req.asks, credential: mr.setup.credentials.of(req), userAgent: mixReplayAgent}
+	opts.unread = req.entry.Method == http.MethodGet && req.entry.Family != familySearch
 	if req.conditional {
 		opts.ifNoneMatch = mr.tags.ifNoneMatch(req.reader, req.path, req.browser)
 	}
@@ -574,7 +575,7 @@ func (mr *mixRun) send(ctx context.Context, a *api, req mixRequest, in bool, loa
 		latency:      time.Duration(res.end - res.arrival()),
 		connWait:     res.connWait,
 		answerBytes:  res.bytes,
-		decodedBytes: int64(len(res.body)),
+		decodedBytes: res.decoded,
 	}
 	load.recs.add(rec)
 	mr.failed.add(req.entry, address, res.process, res.arrival(), rec)
