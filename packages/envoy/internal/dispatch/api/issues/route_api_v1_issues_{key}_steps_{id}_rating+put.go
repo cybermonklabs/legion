@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 
+	"github.com/sjawhar/envoy/dispatchops/earlierwork"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -24,6 +25,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	WriteClass:  routing.ScopeProject,
 	ID:          &routing.IDRoute{Reason: "a step record id: the uuid the Legion daemon derives for the run of a retro"},
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: model.StepRecord{}, Request: stepRatingInput{},
+		Status: http.StatusOK, Response: model.StepRecord{}, Request: earlierwork.StepRatingInput{},
 	},
 })

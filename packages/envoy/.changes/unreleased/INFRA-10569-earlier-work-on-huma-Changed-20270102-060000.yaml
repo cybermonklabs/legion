@@ -1,0 +1,13 @@
+kind: Changed
+body: |-
+  Eight calls that a Legion daemon makes for the work of an issue that began before the new workflow
+  refuse a body they cannot read in another way. They are the writes of `steps/{id}`, its `commit-set`,
+  `experiment` and `rating`, and `plans/{id}`, `workflow/import` and `workflow/import/continuation`, and
+  `POST workflow/prepared-pull-check`, each under `/api/v2/issues/{key}`. Such a body is now 400
+  `INVALID_INPUT`, where it was 400 `INVALID_JSON`. A member that the body gives twice is refused the same
+  way, and a member whose name has other letter case than the API document gives is ignored. No answer to
+  a request that the daemon or the `dispatch` command sends changes. The addresses under `/api/v1` answer
+  as before, except that `PUT /api/v1/issues/{key}/steps/{id}/commit-set` ignores an unknown query key.
+time: 2027-01-02T06:00:00Z
+custom:
+  Issue: INFRA-10569

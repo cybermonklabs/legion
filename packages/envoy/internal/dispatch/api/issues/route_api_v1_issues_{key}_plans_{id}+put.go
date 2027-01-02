@@ -3,8 +3,9 @@ package issues
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/dispatchops/earlierwork"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core/legionkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/ownerrule"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
@@ -38,24 +39,24 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"plan_attempt or the current one, while another project's team holds the plan task under the plan grant it recorded. " +
 		"It may name the plan group, task placement and attestations, and archives for removed work. " +
 		"In a task-form plan, a task's needs name other tasks of the plan, selected tasks in other issues, or whole issues. " +
-		legionkit.QualifiedNeedText +
+		earlierwork.QualifiedNeedText +
 		"A first task-form plan in the owner-alone plan group must be a default plan that the issue's proven daemon writes: " +
 		"once the route's other checks admit a write, any other is 403 ROLE_HOLDER_FORBIDDEN. " +
 		"A plan that lists steps cannot replace the selected task plan. A 409 STATE_STALE from the graph check means the selected plan or " +
 		"its task graph changed while the write was being selected: read the plan again. A write of a task-form plan can also be 409 " +
 		"STATE_STALE when evidence that it checks again changed while the write was being selected: the issue repository that a task's " +
 		"pull request inherits, the head or branch of a task's pull request, or the issue that gets a removed task's notice. " +
-		DependencyConflictText +
+		earlierwork.DependencyConflictText +
 		"For a plan that lists steps, the actor must be session legion-daemon:<PROJECT> of the issue's project, or a broker-proven session legion-daemon:<P> " +
 		"of another project with legion-status. A credential with no proven session and no person may name the issue project's daemon. " +
 		"A person or a broker session without legion-status cannot write: 403 ACTOR_SESSION_MISMATCH where a broker session without the scope person names a writer other than itself, " +
 		"or an agent token without the scope person names a Legion daemon's session or another person's, and 403 STEP_WRITER otherwise. " +
-		planEventText + " Returns the stored plan with 200. " +
+		earlierwork.PlanEventText + " Returns the stored plan with 200. " +
 		"Plan validation refuses invalid fields, unknown needs or attesters, duplicate attesters and attester places below 1 with 400 PLAN_INPUT. " +
-		planInputText +
+		earlierwork.PlanInputText(apicode.InvalidJSON.V1Name()) +
 		"This route takes no text edit: once the caller check admits a request that gives previous_version a value, it returns 400 PLAN_INPUT. " +
 		"A null previous_version counts as absent. " +
-		planSourceDefaultText +
+		earlierwork.PlanSourceDefaultText +
 		"When Dispatch stores the plan, a plan id already used on another issue returns 409 PLAN_OTHER_ISSUE. An unknown issue returns 404 ISSUE_NOT_FOUND, once its rule admits the writer.",
 	Handler: func(s *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
 		(&Server{Server: s}).putIssuePlan(arg0, arg1)
@@ -65,6 +66,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	WriteClass:  routing.ScopeProject,
 	ID:          &routing.IDRoute{Reason: "a plan id: the uuid the Legion daemon derives for the plan of one run of an issue"},
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: model.PlanRecord{}, Request: core.PlanRecordInput{},
+		Status: http.StatusOK, Response: model.PlanRecord{}, Request: earlierwork.PlanRecordInput{},
 	},
 })

@@ -7,19 +7,17 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/sjawhar/envoy/dispatchops/earlierwork"
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
-
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/apiform"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
-type PlanRecordInput struct {
-	Actor *model.Actor `json:"actor"`
-	report.PlanWrite
-}
+// PlanRecordInput is the body of a plan write, with what the gate and the handlers read of it.
+type PlanRecordInput earlierwork.PlanRecordInput
 
 func planTaskDefinition(task report.PlanTaskInput) workflowstore.PlanTask {
 	return workflowstore.PlanTask{
@@ -49,7 +47,7 @@ func (s *Server) gateIssuePlan(route ApiRoute, next http.HandlerFunc) http.Handl
 		}
 		var input PlanRecordInput
 		if route.Decoded() {
-			input = V2Body[PlanRecordInput](r)
+			input = PlanRecordInput(V2Body[earlierwork.PlanRecordInput](r))
 		} else {
 			if refusal := JsonContentTypeRefusal(r); refusal != nil {
 				s.WriteHandlerError(w, r, refusal)

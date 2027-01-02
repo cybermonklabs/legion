@@ -3,6 +3,7 @@ package issues
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/dispatchops/earlierwork"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -16,7 +17,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Read:  s.DeclaredRead("GET /api/v1/issues/{key}/steps"),
 		Description: "The runs of the steps of the issue's workflow, as the Legion daemon wrote them, task by task - " +
 			"the tasks of the issue's newest plan first, in the plan's order, then each other task with a run, in the " +
-			"order of its first run - and each task's runs in the order they ran: each " + stepRecordText +
+			"order of its first run - and each task's runs in the order they ran: each " + earlierwork.StepRecordText +
 			". " + hiddenRunText + "Each run's plan_document is the plan's {artifact_id, version} in force when it started, or null if no " +
 			"plan was in force or it has no document; without a start it is the newest plan of that generation. " +
 			"GET /api/v2/issues/{key}/step-tasks reads each task's document, needs and planned steps. A closed issue's " +

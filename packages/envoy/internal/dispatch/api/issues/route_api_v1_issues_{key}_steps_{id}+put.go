@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/sjawhar/envoy/commitid"
+	"github.com/sjawhar/envoy/dispatchops/earlierwork"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -25,6 +26,6 @@ var _ = core.DeclareRoute(core.RouteDecl{
 	WriteClass:  routing.ScopeProject,
 	ID:          &routing.IDRoute{Reason: "a step record id: the uuid the Legion daemon derives for one run of one step"},
 	Shape: core.RouteShape{
-		Status: http.StatusOK, Response: model.StepRecord{}, Request: stepWriteInput{},
+		Status: http.StatusOK, Response: model.StepRecord{}, Request: earlierwork.StepWriteInput{},
 	},
 })

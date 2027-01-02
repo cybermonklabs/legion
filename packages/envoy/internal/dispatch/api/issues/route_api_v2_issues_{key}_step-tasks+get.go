@@ -3,6 +3,7 @@ package issues
 import (
 	"net/http"
 
+	"github.com/sjawhar/envoy/dispatchops/earlierwork"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -25,7 +26,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"there has no end, and that run's result once it has one. A planned task's document is the newest plan's " +
 			"{artifact_id, version}, or null for a plan with no document. Then each other task with a run, in the order " +
 			"of its first run, with null document and needs and no planned. Each task's runs come in the order they ran, each " +
-			stepRecordText + "; plan_document is the plan's {artifact_id, version} in force when that run started, " +
+			earlierwork.StepRecordText + "; plan_document is the plan's {artifact_id, version} in force when that run started, " +
 			"or null if no plan was in force or it has no document; without a start it is the newest plan of that generation. " +
 			hiddenRunText + "A closed issue's read too; an issue with no plan and no run reads []. limit 1 to 200 " +
 			"(default 50) and offset; {items, total, limit, offset}. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
