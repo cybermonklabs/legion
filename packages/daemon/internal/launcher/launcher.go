@@ -887,6 +887,10 @@ type child struct {
 	output       []io.Writer
 	proxy        *sessionproxy.Proxy
 	sessions     string // the launcher's own URL of the session database through proxy
+	// sessionLogin is the session store's login that an agent program's start carries, and sessionFile the file
+	// that the program reads it from (OMP_SESSION_SQL_DSN_FILE): role-init writes it there for the program.
+	sessionLogin shimwire.Secret
+	sessionFile  string
 	keeper       *claudeKeeper
 	newWorkspace time.Time
 	missedSince  time.Time
@@ -1335,6 +1339,7 @@ func (m *manager) start(ctx context.Context, command shimwire.LauncherStart, mar
 		login = NewAgentLogin(m, command)
 		active := &child{generation: command.Generation, agent: agent, dir: dir, proxy: proxy, sessions: clientURL, keeper: keeper, taskScope: command.TaskScope,
 			login: login, newWorkspace: made,
+			sessionLogin: command.SessionDSN, sessionFile: shimwire.EnvValue(command.Env, ompsessions.DSNFileVariable),
 			unproven: make(chan struct{}), done: make(chan struct{}),
 			agentSpawned: make(chan struct{}), runEnded: make(chan struct{})}
 		m.mu.Lock()

@@ -230,6 +230,7 @@
 ["TestAnAgeThatCannotBeReadIsLoggedWithTheRoleChosenNameQuoted"]	300
 ["TestAnAgeWhoseCutoffWouldOverflowNeverSweepsAnEntryWrittenMomentsAgo"]	300
 ["TestAnAgentKeepsWritingPastItsCredentialsExpiry"]	300
+["TestAnAgentProgramsRoleInitGetsTheSessionLoginOfItsStart"]	300
 ["TestAnAnswerWithNoSettingsStopsTheSweepInFlightAndDiscardsTheHeldReport"]	300
 ["TestAnEntryExactlyTheMinimumAgeOldIsDeletedAndOneASecondInsideItIsKept"]	300
 ["TestAnEntryIsAsFreshAsTheNewestFileAnywhereInIt"]	300
