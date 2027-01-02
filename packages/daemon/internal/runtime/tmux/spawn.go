@@ -523,6 +523,13 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 		}
 		identity = &made
 	}
+	signsIn := r.paneBroker != nil && r.dispatchURL != "" && spec.AgentProgram != ""
+	var registrar string
+	if signsIn {
+		if registrar, err = r.paneRegistrar(ctx, spec.Claim); err != nil {
+			return runtime.Locator{}, runtime.NoProcessStarted(fmt.Errorf("spawn %s: %w", spec.Claim, err))
+		}
+	}
 	credential, mintErr := r.mintGitHubCredential(ctx, spec)
 	r.launchMu.Lock()
 	defer r.launchMu.Unlock()
@@ -533,7 +540,7 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 		return runtime.Locator{}, runtime.NoProcessStarted(mintErr)
 	}
 	var broker []string
-	if backend == runtime.BackendCodex {
+	if backend == runtime.BackendCodex && spec.AgentProgram == "" {
 		broker, err = r.codexPaneBrokerPairs(spec.Claim, spec.Generation)
 		if err != nil {
 			return runtime.Locator{}, fmt.Errorf("spawn %s: %w", spec.Claim, err)
@@ -566,6 +573,14 @@ func (r *Runtime) launchPane(ctx context.Context, spec runtime.SpawnSpec, start 
 		if identity.fresh {
 			host.Session = identity.registration.Session
 		}
+	}
+	if signsIn {
+		r.endPaneSession(spec.Claim, "")
+		keyDir, err := r.writeLaunchKey(spec.Claim, spec.Generation)
+		if err != nil {
+			return runtime.Locator{}, runtime.NoProcessStarted(fmt.Errorf("spawn %s: %w", spec.Claim, err))
+		}
+		broker = r.paneBroker.pairs(registrar, keyDir)
 	}
 	path := r.paneLaunchPath()
 	var inner string

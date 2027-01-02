@@ -209,10 +209,10 @@ func NewMachineClient(getenv func(string) string, session string) (*Client, erro
 func MachineKey(getenv func(string) string) (*ecdsa.PrivateKey, error) {
 	kind := strings.TrimSpace(getenv(IdentityVar))
 	dir := strings.TrimSpace(getenv(KeyDirVar))
-	if kind == IdentityTokenFile && dir == "" {
+	if (kind == IdentityTokenFile || kind == IdentityPane) && dir == "" {
 		return nil, fmt.Errorf("%s is required by %s=%s", KeyDirVar, IdentityVar, kind)
 	}
-	if kind != IdentityTokenFile && ((kind != IdentityKubernetes && kind != IdentityOIDC) || dir == "") {
+	if kind != IdentityTokenFile && kind != IdentityPane && ((kind != IdentityKubernetes && kind != IdentityOIDC) || dir == "") {
 		return ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	}
 	data, err := os.ReadFile(filepath.Join(dir, RoleKeyFile))

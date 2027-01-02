@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  The Go broker client (`cipherclient`) takes `AGENT_SECRETS_MACHINE_IDENTITY=pane`, as the TypeScript client does: it sends the registrar that `AGENT_SECRETS_PANE_REGISTRAR` names as its subject token of type `urn:envoy:params:oauth:token-type:pane-session` and proves the key `key.pem` in `AGENT_SECRETS_KEY_DIR`, and refuses the kind without that directory. `cipherclient.NewMachineClient` is exported for the Legion launcher of a tmux pane.
+time: 2027-01-02T08:10:33Z
+custom:
+  Issue: INFRA-8609

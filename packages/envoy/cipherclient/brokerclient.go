@@ -78,6 +78,11 @@ func MachineKey(getenv func(string) string) (*ecdsa.PrivateKey, error) {
 	return internal.MachineKey(getenv)
 }
 
+// NewMachineClient trades the identity that the environment names for a login of one session.
+func NewMachineClient(getenv func(string) string, session string) (*Client, error) {
+	return internal.NewMachineClient(getenv, session)
+}
+
 func TradeSession(getenv func(string) string, own string) string {
 	return internal.TradeSession(getenv, own)
 }

@@ -88,9 +88,10 @@ type Config struct {
 	// left. The first process of a container is that parent already, so it always does this.
 	ReapOrphans bool
 
-	// PaneDispatch gives Dispatch with the login of the tmux pane that the launcher runs in. The agent's own
-	// commands have the same one, and it lasts longer than a run. It is nil in a pod.
-	PaneDispatch func() (*dispatch.HTTPClient, error)
+	// PaneDispatch gives Dispatch with a login of the tmux pane that the launcher runs in, for the agent's session
+	// that saved what the launcher sends. The agent's own commands have the same one, and it lasts longer than a run.
+	// It is nil in a pod.
+	PaneDispatch func(session string) (*dispatch.HTTPClient, error)
 
 	// DispatchContract is the version of the daemon's contract that each request to Dispatch names.
 	DispatchContract int

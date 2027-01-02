@@ -326,6 +326,22 @@ func TestANewPaneKeyIsAP256KeyInPKCS8AndItsThumbprint(t *testing.T) {
 	}
 }
 
+func TestAPaneKeysThumbprintIsReadBackFromItsFile(t *testing.T) {
+	t.Parallel()
+	raw, thumb, err := NewPaneKey()
+	if err != nil {
+		t.Fatalf("NewPaneKey: %v", err)
+	}
+	if got, err := PaneKeyThumbprint(raw); err != nil || got != thumb {
+		t.Errorf("PaneKeyThumbprint of the key NewPaneKey made = %q, %v; want %q, the thumbprint NewPaneKey answered", got, err, thumb)
+	}
+	for name, bad := range map[string][]byte{"no PEM": []byte("no key here\n"), "another block": pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: []byte{1}})} {
+		if got, err := PaneKeyThumbprint(bad); err == nil {
+			t.Errorf("PaneKeyThumbprint of %s = %q, want a refusal", name, got)
+		}
+	}
+}
+
 func parsePaneKey(t *testing.T, raw []byte) *ecdsa.PrivateKey {
 	t.Helper()
 	block, rest := pem.Decode(raw)

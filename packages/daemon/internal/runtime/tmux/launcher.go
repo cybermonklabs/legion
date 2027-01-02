@@ -37,11 +37,12 @@ func NewOmpLauncher(prefix []string, invocation string) Launcher {
 // NewOmpAgentLauncher is NewOmpLauncher for panes whose launcher also runs Oh My Pi itself, over ACP. file is the
 // absolute path of the program that invocation starts, by which that launcher knows its process.
 //
-// Over ACP, Oh My Pi chooses the ID of a new conversation itself, so the daemon has none that it could register at
-// the secrets broker before the start. The agent and its launcher present the token of dispatch_token_file. The order
-// names no installer of skills: Legion's plugin gives a role its skills, and the directory that the installer would
-// write is that of the person's own Oh My Pi, which all roles share. XDG_STATE_HOME names the directory of the
-// launcher's own state only to the launcher: Oh My Pi and what it starts keep the one of the pane.
+// Over ACP, Oh My Pi chooses the ID of a new conversation itself, so the daemon registers it at the secrets broker only
+// once the agent names it (PrepareSessionAdoption). Where the daemon has no pane broker, the agent and its launcher
+// present the token of dispatch_token_file. The order names no installer of skills: Legion's plugin gives a role its
+// skills, and the directory that the installer would write is that of the person's own Oh My Pi, which all roles share.
+// XDG_STATE_HOME names the directory of the launcher's own state only to the launcher: Oh My Pi and what it starts keep
+// the one of the pane.
 func NewOmpAgentLauncher(prefix []string, invocation, file string) Launcher {
 	return ompLauncher{prefix: prefix, invocation: invocation, file: file}
 }
