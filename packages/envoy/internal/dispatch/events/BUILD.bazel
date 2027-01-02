@@ -77,6 +77,7 @@ go_test(
         "horizon_test.go",
         "horizon_wait_test.go",
         "horizon_watch_test.go",
+        "identity_test.go",
         "issue_newest_event_test.go",
         "live_delivery_known_test.go",
         "live_delivery_reuse_test.go",
