@@ -855,6 +855,17 @@ bun_test(
 )
 
 bun_test(
+    name = "bun_test_staging_run_dispatch",
+    size = "small",
+    srcs = ["e2e/staging-run-dispatch.test.ts"],
+    bun_args = ["scripts/e2e/staging-run-dispatch.test.ts"],
+    data = ["e2e/staging-run.ts"],
+    directory = "",
+    install = False,
+    script = None,
+)
+
+bun_test(
     name = "bun_test_single_node_toolchain_homes",
     size = "small",
     srcs = ["e2e/single-node-toolchain-homes.test.ts"],

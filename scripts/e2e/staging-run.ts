@@ -133,7 +133,8 @@ async function command(
   argv: string[],
   childEnv = toolEnv,
   input?: string,
-  label = `${argv[0]} ${argv[1]}`
+  label = `${argv[0]} ${argv[1]}`,
+  machineDispatch = false
 ): Promise<string> {
   const proc = Bun.spawn(argv, {
     env: childEnv,
@@ -148,22 +149,40 @@ async function command(
     new Response(proc.stderr).text(),
   ]);
   if (status !== 0) {
-    if (label.startsWith("dispatch artifact ")) {
-      const spelling = /^- Dispatch stores this text under another spelling: ([^\r\n]*)/m;
-      const difference = spelling.exec(stdout)?.[1] ?? spelling.exec(stderr)?.[1];
-      if (difference !== undefined) {
-        const added =
-          /^Dispatch adds the attribute ([a-z][a-z0-9_-]{0,31})(?:="[^"]*")? to line ([1-9]\d*)\./.exec(
-            difference
-          );
-        const detail = added
-          ? `Dispatch would add the attribute ${added[1]} on line ${added[2]}`
-          : "Dispatch would rewrite the submitted Markdown";
-        throw new Error(`${label} exited ${status}: ${detail}; nothing was uploaded`);
+    if (machineDispatch) {
+      let problem: { detail?: string; problems?: string[]; status?: number } | null = null;
+      try {
+        problem = parsed(stderr);
+      } catch {
+        problem = null;
+      }
+      if (label.startsWith("dispatch artifact upload ")) {
+        const spelling = /^Dispatch stores this text under another spelling: ([^\r\n]*)/;
+        const problems = Array.isArray(problem?.problems) ? problem.problems : [];
+        const difference = [problem?.detail, ...problems]
+          .map((text) => (typeof text === "string" ? spelling.exec(text)?.[1] : undefined))
+          .find((text) => text !== undefined);
+        if (difference !== undefined) {
+          const added =
+            /^Dispatch adds the attribute ([a-z][a-z0-9_-]{0,31})(?:="[^"]*")? to line ([1-9]\d*)\./.exec(
+              difference
+            );
+          const detail = added
+            ? `Dispatch would add the attribute ${added[1]} on line ${added[2]}`
+            : "Dispatch would rewrite the submitted Markdown";
+          throw new Error(`${label} exited ${status}: ${detail}; nothing was uploaded`);
+        }
+      }
+      const http = problem?.status;
+      if (typeof http === "number" && Number.isInteger(http) && http >= 400 && http <= 599) {
+        throw new HTTPError(http, "dispatch", label.slice("dispatch ".length));
+      }
+    } else {
+      const http = /(?:HTTP |\()([45]\d\d)\b/.exec(stderr);
+      if (http?.[1]) {
+        throw new HTTPError(Number(http[1]), argv[0] ?? "command", argv[2] ?? "read");
       }
     }
-    const http = /(?:HTTP |\()([45]\d\d)\b/.exec(stderr);
-    if (http?.[1]) throw new HTTPError(Number(http[1]), argv[0] ?? "command", argv[2] ?? "read");
     throw new Error(`${label} exited ${status}`);
   }
   return stdout;
@@ -202,14 +221,15 @@ function cli(target: Target, dir: string, args: string[], input?: string) {
       AGENT_SECRETS_URL: origin(env.STAGING_RUN_BROKER_URL, false, "STAGING_RUN_BROKER_URL"),
     });
   }
-  const binary = env.STAGING_RUN_DISPATCH_BIN;
-  const argv = binary
-    ? [binary]
-    : [process.execPath, join(import.meta.dir, "../../packages/envoy-client/bin/dispatch.ts")];
-  const subcommand = args[0];
+  const binary = env.STAGING_RUN_DISPATCH_BIN || "dispatch";
+  const group = args[0];
+  const path =
+    group === "artifact" || group === "issue" || group === "result"
+      ? args.slice(0, 2).join(" ")
+      : group;
   const nameAt = args.indexOf("--name");
-  const name = subcommand === "artifact" && nameAt >= 0 ? ` ${args[nameAt + 1]}` : "";
-  return command([...argv, ...args], childEnv, input, `dispatch ${subcommand}${name}`);
+  const label = path === "artifact upload" && nameAt >= 0 ? `${path} ${args[nameAt + 1]}` : path;
+  return command([binary, ...args], childEnv, input, `dispatch ${label}`, args.includes("--json"));
 }
 
 async function localRequest<T>(
@@ -235,7 +255,7 @@ async function dispatch<T = Wire>(target: Target, dir: string, path: string) {
     return localRequest<T>(target.dispatch, path, "GET", undefined, {
       "X-Dispatch-User": "staging-run-probe",
     });
-  return parsed<T>(await cli(target, dir, ["api", "--path", path]));
+  return parsed<T>(await cli(target, dir, ["api", "--path", path, "--json"]));
 }
 
 async function github<T = Wire>(target: Target, path: string, method = "GET", body?: unknown) {
@@ -508,22 +528,24 @@ async function capture(
     issue: run.issue,
     checks: await readRows(api, `${path}/checks`),
   }));
-  await get("results.txt", () => cli(target, dir, ["results", "--issue", run.issue]));
+  await get("results.txt", () => cli(target, dir, ["result", "list", "--issue", run.issue]));
   await get("issues.json", () =>
     api(`/api/v2/issues?project=${target.project}&open=true&limit=250`)
   );
   await get("daemon.json", () => api(`/api/v2/projects/${target.project}/legion/daemon`));
   const doc = steps?.tasks?.find((task) => task.document?.artifact_id)?.document;
-  const draftArgs = ["doc-read", "--issue", run.issue, "--artifact", "plan-md"];
-  await get("plan.md", () =>
-    cli(target, dir, [...draftArgs, ...(doc ? ["--version", String(doc.version)] : [])])
-  );
+  const draft = `${run.issue}/artifact/plan-md`;
+  const selected =
+    doc && Number.isSafeInteger(doc.version) && doc.version > 0
+      ? `${draft}@v${doc.version}`
+      : draft;
+  await get("plan.md", () => cli(target, dir, ["read", selected, "--output", "-"]));
   if (doc && idPattern.test(doc.artifact_id) && Number.isSafeInteger(doc.version)) {
     await get("plan-version.json", () =>
       api(`/api/v2/artifacts/${doc.artifact_id}/versions/${doc.version}?include=blocks`)
     );
   } else errors["plan-version.json"] = "no selected immutable plan was recorded";
-  await get("plan-blocks.txt", () => cli(target, dir, [...draftArgs, "--blocks"]));
+  await get("plan-blocks.txt", () => cli(target, dir, ["read", draft, "--blocks"]));
   await mkdir(join(out, "handoff-bodies"), { mode: 0o700 });
   for (const { id } of handoffs ?? []) {
     if (typeof id === "string" && idPattern.test(id))
@@ -712,6 +734,7 @@ async function main() {
       dir,
       [
         "issue",
+        "create",
         "--title",
         title,
         "--project",
@@ -720,12 +743,21 @@ async function main() {
         target.repo,
         "--spec-file",
         "-",
+        "--json",
         ...(v.parent ? ["--parent", v.parent] : []),
       ],
       spec
     );
-    const key = /^Created ([A-Z][A-Z0-9]{0,9}-[1-9]\d*): /.exec(created)?.[1] ?? "";
-    requireInput(key.startsWith(`${target.project}-`), "create returned no issue key");
+    let key: unknown;
+    try {
+      key = parsed<{ key?: unknown } | null>(created)?.key;
+    } catch {
+      throw new InputError("create returned no issue key");
+    }
+    requireInput(
+      typeof key === "string" && issuePattern.test(key) && key.startsWith(`${target.project}-`),
+      "create returned no issue key"
+    );
     const run: Manifest = {
       target,
       issue: key,
@@ -740,7 +772,17 @@ async function main() {
       await cli(
         target,
         dir,
-        ["artifact", "--issue", run.issue, "--name", name, "--content-file", "-"],
+        [
+          "artifact",
+          "upload",
+          "--issue",
+          run.issue,
+          "--name",
+          name,
+          "--content-file",
+          "-",
+          "--json",
+        ],
         markdown.replaceAll("{{ISSUE}}", run.issue)
       );
     console.log(JSON.stringify({ issue: run.issue, case: v.case }));
@@ -767,14 +809,15 @@ async function main() {
     requireInput(Number.isSafeInteger(issue.last_seq), "issue has no native last event sequence");
     const setStatus = async (status: string, args: string[] = []) => {
       await cli(target, dir, [
-        "issue-update",
-        "--issue",
+        "issue",
+        "update",
         run.issue,
         "--expected-sequence",
         String(issue.last_seq),
         "--status",
         status,
         ...args,
+        "--json",
       ]);
       return api(path);
     };
