@@ -130,7 +130,7 @@ func recreateListenerDurable(t *testing.T, client *bus.Client, consumer string) 
 		t.Fatalf("consumer info: %v", err)
 	}
 	config := info.Config
-	if err := client.JS().DeleteConsumer(bus.Stream, consumer, natsgo.Context(ctx)); err != nil {
+	if err := deleteStoredConsumer(t, client.Conn, consumer); err != nil {
 		t.Fatalf("delete the durable: %v", err)
 	}
 	config.DeliverSubject = natsgo.NewInbox()

@@ -12,8 +12,6 @@ func (*importerHooks) runAfterFlightTaken() {}
 
 func (*importerHooks) runAfterSyncRefusal() {}
 
-func (*importerHooks) runAfterFailureSuperseded() {}
-
-func (*importerHooks) runAfterPushSync() {}
+func (*importerHooks) runAfterRead(*readClaim, error) {}
 
 func (*importerHooks) runAfterSourcesLocked(pgx.Tx) {}

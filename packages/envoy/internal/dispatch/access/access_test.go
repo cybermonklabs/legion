@@ -276,8 +276,10 @@ func TestEverySQLFragmentStartsWithTheMarker(t *testing.T) {
 		"HiddenSessionClause":          HiddenSessionClause("s.id", "$1"),
 		"HiddenSessionOfRequestClause": HiddenSessionOfRequestClause("s.id", "$1"),
 		"SessionLoginClause":           SessionLoginClause("s.id", "$1"),
+		"PersonReachesSessionSQL":      PersonReachesSessionSQL("ci.owner_login", "ci.session_id", "i.project_key"),
 		"UnfoundSessionClause":         UnfoundSessionClause("s.id", "$1"),
 		"PartyClause":                  PartyClause("n.parties", "$1"),
+		"DirectProjectClause":          DirectProjectClause("messages", "m.id::text", "$1"),
 		"DeliveryClause":               DeliveryClause("d.target", "d.session_id", "$1"),
 		"HiddenProjectsCTE":            HiddenProjectsCTE,
 		"ProtectedProjectsSQL":         ProtectedProjectsSQL("e.subject_project", "e.owner", "e.target_project_keys", "e.copied_project_keys"),
@@ -408,6 +410,7 @@ func TestTheClausesOverTheSeededCallers(t *testing.T) {
 		insert into session_projects_filled default values;
 		insert into session_projects (session_id, project_key) values ('ses_priv', 'PRIV'), ('ses_pub', 'PUB'), ('ses_both', 'PUB'), ('ses_both', 'PRIV'),
 			('ses_priv_other', 'PRIV'), ('ses_priv_other', 'OTHER'), ('ses_pub_carol', 'PUB');
+		insert into agent_sessions (id, person) values ('ses_priv', 'bob@other.example');
 		insert into session_owners (session_id, login) values ('ses_pub', 'alice@example.com'), ('ses_priv', 'bob@other.example'),
 			('ses_pub_carol', 'carol@example.com');
 		insert into graph_tuples (from_kind, from_id, kind, to_kind, to_id, at, who, source_event) values
@@ -463,7 +466,7 @@ func TestTheClausesOverTheSeededCallers(t *testing.T) {
 		{"RoleClause mixed-architect", RoleClause("$2", "$1"), "mixed-architect", everyone, openAnd(byBob, byBobPriv)},
 		{"PartyClause bob and ses_pub", PartyClause("$2", "$1"), []string{"person:" + bob, "session:ses_pub"}, passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},
 		{"PartyClause bob and ses_priv", PartyClause("$2", "$1"), []string{"person:" + bob, "session:ses_priv"}, passes(byBob, byCarol, byCarolPriv), openAnd(byBob)},
-		{"PartyClause carol and ses_priv", PartyClause("$2", "$1"), []string{"person:" + carol, "session:ses_priv"}, passes(byCarol, byCarolPriv), openAnd()},
+		{"PartyClause carol and ses_priv", PartyClause("$2", "$1"), []string{"person:" + carol, "session:ses_priv"}, passes(byBob, byCarol, byCarolPriv), openAnd(byBob)},
 		{"SessionClause ses_pub_carol", SessionClause("$2", "$1"), "ses_pub_carol", passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},
 		{"PartyClause carol and ses_pub_carol", PartyClause("$2", "$1"), []string{"person:" + carol, "session:ses_pub_carol"}, passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},
 		{"PartyClause alice and ses_pub_carol", PartyClause("$2", "$1"), []string{"person:" + alice, "session:ses_pub_carol"}, passes(byAlice, byCarol, byCarolPriv, byCarolUnlisted, byShared), openAnd()},

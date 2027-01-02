@@ -11,6 +11,7 @@ import {
   useRef,
   useState,
 } from "react";
+import { errorWorthRetry } from "../../api/client";
 import { userStateQuery } from "../../api/queries";
 import { useOpenedGroups } from "../../components/CappedGroup";
 import {
@@ -19,14 +20,13 @@ import {
   type RowNoun,
   useDataTable,
 } from "../../components/DataTable";
-import type { FilterChip } from "../../components/filter-chips";
+import type { RemoveField } from "../../components/field-menu";
 import {
   ARM_ON_PRESS,
   armHandOff,
   focusedOutOfSight,
   useFocusPlace,
 } from "../../components/focus-place";
-import { useReadPress } from "../../components/held-press";
 import { LoadingSkeleton } from "../../components/LoadingSkeleton";
 import { IssueRow } from "../../components/list/IssueRow";
 import { HAND_OFF_CONTAINER, HAND_OFF_CONTAINER_ATTRIBUTE } from "../../components/list/ListFrame";
@@ -34,10 +34,11 @@ import { OpenedLabelsContext } from "../../components/list/labels";
 import { PRIORITY_TRIGGER_SELECTOR } from "../../components/list/priority";
 import { issueIsUnread } from "../../components/list/UnreadDot";
 import type { PagerOptions } from "../../components/Pager";
+import { QueryError } from "../../components/QueryError";
 import { useLastMarkedPlace } from "../../components/SelectionBar";
 import { TABLE_FRAME_MARK } from "../../components/table-keys";
 import { useTableLayout } from "../../components/table-layout";
-import { stopUnlessPressed, useHandOn } from "../../hooks/useFocusHandOff";
+import { stopUnlessPressed, useFocusHandOff, useHandOn } from "../../hooks/useFocusHandOff";
 import {
   addressPath,
   copyAddress,
@@ -126,8 +127,6 @@ const fuzzy: FilterFn<Item> = (row, _id, query: string) => matchesSearch(row.ori
  *  one checkbox every row has. */
 const ROW_CHECKBOX = '[role="checkbox"]';
 
-const ERROR_LINE = `flex flex-wrap items-center gap-x-2 ${dangerText} xl:any-pointer-coarse:min-h-11`;
-
 /** The List's own words, which the table core reads and never invents: the attributes its rows
  *  and groups carry, the link opening a row follows, and the keys that walk it, under the ids
  *  and labels the palette and the shortcut help have always shown. */
@@ -193,30 +192,13 @@ function FocusBeforeRemoval({
   return null;
 }
 
-function FailedRead({
-  children,
-  onRemoval,
-}: {
-  children: ReactNode;
-  onRemoval: (focused: HTMLElement) => void;
-}): ReactNode {
-  return (
-    <>
-      <FocusBeforeRemoval onRemoval={onRemoval} />
-      <p className={ERROR_LINE} role="alert">
-        {children}
-      </p>
-    </>
-  );
-}
-
 /**
  * A table of issues: a project's, or the work advancing one priority. Its groups, in this order,
  * each on a line of its own: Notices (a read that failed, the closed issues loading), Statuses
  * (`IssueTableStatus`: the counts and the status bar, one height whatever they count, which
  * `IssueTableStatusWaiting` keeps while the rest of the issues loads), Toolbar
- * (`IssueTableToolbar`: search, filters, the chips of every narrowing that is on - the chip of a
- * table showing only some rows among them - columns and view), Feedback (the line that says how a
+ * (`IssueTableToolbar`: search, the Filter panel, whose rows hold the flags and the narrowing of a
+ * table showing only some rows, columns and view), Feedback (the line that says how a
  * table action went, and an interrupted action's Finish and Dismiss), Table (the rows, in their
  * own box that scrolls sideways with its key columns pinned at the left, the data-table exception
  * of the Layout rule in `packages/dispatch/ARCHITECTURE.md`, then the pager) and, while rows are
@@ -393,12 +375,8 @@ export function IssuesTable({
   // issues where the whole read of a listing read in pages failed, whose missing rows are open
   // issues as well.
   const closedMissing = wantsDone && listingError?.data === undefined;
-  const listingPress = useReadPress(false, () => listingError?.refetch());
-  const firstPress = useReadPress(false, () =>
-    Promise.all([issues.refetch(), userState.refetch()])
-  );
-  // The issues an address names with `only=`, which the table shows alone until its chip is
-  // removed. The narrowing is the reader's, so it outranks nothing: every other filter still
+  // The issues an address names with `only=`, which the table shows alone until its Filter row
+  // is removed. The narrowing is the reader's, so it outranks nothing: every other filter still
   // applies to what is left.
   const picked = view.selection;
   const items = useMemo(
@@ -411,31 +389,24 @@ export function IssuesTable({
       ),
     [allItems, flags.needsYou, flags.unread, picked, userState.data]
   );
-  // What the table is narrowed to, and the way back to every row: removing the chip clears
-  // `only=` and leaves every other control where the reader set it. It is a chip of the control
-  // row, beside the flags' and the columns', drawn by the same `filterChips` and named as they
-  // are, `Remove Showing: <title> filter`, and its removal leaves a history entry, so Back gives
-  // the narrowing back (`useAddressNavigate`'s `replace: false`). The toolbar is drawn in every
-  // state, so the chip counts what it shows only once the rows the table waits on are in: not
-  // beside the loading skeleton, not after a failed read, and not while the closed issues it
-  // asked for, or the whole read of a listing read in pages, are still out, where it would
-  // count rows the table has not read. Until then it names its narrowing alone.
   const counted =
     loaded && listingError === undefined && (!wantsDone || doneLoaded) && issues.allIn;
-  const pickedChip: FilterChip | undefined =
+  const pickedField: RemoveField | undefined =
     picked === null
       ? undefined
       : {
-          key: "only",
-          label: `Showing: ${picked.label}`,
-          text: counted
-            ? `Showing: ${picked.label} · ${items.length} of ${picked.keys.size} ${picked.keys.size === 1 ? "issue" : "issues"}`
-            : undefined,
-          remove: () =>
+          id: "only",
+          kind: "remove",
+          label: "Showing",
+          name: `Remove Showing: ${picked.label} filter`,
+          onRemove: () =>
             navigate(
               addressPath(address.pathname, clearPicked(copyAddress(address.search)), address.hash),
               { replace: false }
             ),
+          value: counted
+            ? `${picked.label} · ${items.length} of ${picked.keys.size} ${picked.keys.size === 1 ? "issue" : "issues"}`
+            : picked.label,
         };
 
   const columns = useIssueTableColumns(
@@ -443,11 +414,7 @@ export function IssuesTable({
     responsive.compact,
     recordMark,
     columnsLayout,
-    {
-      cells: drawn.cells,
-      priorityTitles,
-      wrapTitles: ownLayout?.wrapTitles,
-    }
+    { cells: drawn.cells, priorityTitles, wrapTitles: ownLayout?.wrapTitles }
   );
 
   const model = useDataTable<Item>({
@@ -474,7 +441,6 @@ export function IssuesTable({
   // The issues this page of the table lists, in its order: its rows, not its group headings.
   const leaves = () => model.displayRows.flatMap(({ row }) => (row.getIsGrouped() ? [] : [row.id]));
   const planFacts = usePlanFacts(project ?? "", done, inDone ? leaves() : [], onNotReadable);
-  const factsPress = useReadPress(false, () => planFacts.refetch());
   // The List's own stop: its named table, which is drawn with no row as well.
   const tableStop = () => model.layout.scrollRef.current?.querySelector("table") ?? null;
   // The bar's own element while it is drawn (`SelectionBar`'s `barRef`): the one bar that covers
@@ -548,9 +514,10 @@ export function IssuesTable({
   // React bubbles a column filter's portalled list's events to it too.
   const sectionRef = useRef<HTMLElement>(null);
   const noticesRef = useRef<HTMLDivElement>(null);
-  const handFocusOn = useHandOn<HTMLElement>((left) =>
-    left.isConnected ? undefined : stopUnlessPressed(left, sectionRef.current)
-  );
+  const toTable = (left: HTMLElement) =>
+    left.isConnected ? undefined : stopUnlessPressed(left, sectionRef.current);
+  const handFocusOn = useHandOn<HTMLElement>(toTable);
+  const retryGoes = useFocusHandOff(toTable);
   const noteFocus = useFocusPlace(
     (element) => {
       const section = sectionRef.current;
@@ -735,26 +702,24 @@ export function IssuesTable({
         {loaded ? (
           <>
             {listingError ? (
-              <FailedRead onRemoval={handFocusOn}>
-                Could not load {closedMissing ? "closed " : ""}issues.{" "}
-                <Button
-                  aria-label={
-                    closedMissing ? "Retry loading closed issues" : "Retry loading issues"
-                  }
-                  onClick={listingPress.onClick}
-                  variant="link"
-                >
-                  Retry
-                </Button>
-              </FailedRead>
+              <QueryError
+                error={listingError.error}
+                message={`Could not load ${closedMissing ? "closed " : ""}issues.`}
+                onRetry={() => listingError.refetch()}
+                retryName={closedMissing ? "Retry loading closed issues" : "Retry loading issues"}
+                retryRef={retryGoes}
+                retrying={listingError.retrying}
+              />
             ) : null}
             {planFacts.failed ? (
-              <FailedRead onRemoval={handFocusOn}>
-                Could not load plans and ratings.{" "}
-                <Button onClick={factsPress.onClick} variant="link">
-                  Retry loading plans and ratings
-                </Button>
-              </FailedRead>
+              <QueryError
+                error={planFacts.error}
+                message="Could not load plans and ratings."
+                onRetry={() => planFacts.refetch()}
+                retryName="Retry loading plans and ratings"
+                retryRef={retryGoes}
+                retrying={planFacts.retrying}
+              />
             ) : null}
             {wantsDone && everyIssue.isPending ? (
               <p aria-live="polite" className={textMutedOnCanvas}>
@@ -778,7 +743,7 @@ export function IssuesTable({
 
         <IssueTableToolbar
           address={{ sorting: defaultSorting, stateKey, view: issuesView }}
-          selection={pickedChip}
+          selection={pickedField}
           table={table}
           unclaimedUnchecked={
             wantsFree && registry.isError
@@ -818,12 +783,14 @@ export function IssuesTable({
 
       {loading ? <LoadingSkeleton label="Loading issues" /> : null}
       {failed ? (
-        <FailedRead onRemoval={handFocusOn}>
-          {ISSUES_NOT_LOADED}{" "}
-          <Button onClick={firstPress.onClick} variant="link">
-            Retry loading issues
-          </Button>
-        </FailedRead>
+        <QueryError
+          error={errorWorthRetry([issues.error, userState.error].filter((error) => error !== null))}
+          message={ISSUES_NOT_LOADED}
+          onRetry={() => Promise.all([issues.refetch(), userState.refetch()])}
+          retryName="Retry loading issues"
+          retryRef={retryGoes}
+          retrying={issues.retrying || userState.isFetching}
+        />
       ) : null}
       {loaded ? (
         <AllInContext.Provider value={issues.allIn}>

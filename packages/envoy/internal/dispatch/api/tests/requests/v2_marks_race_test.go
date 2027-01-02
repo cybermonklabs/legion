@@ -1,0 +1,246 @@
+//go:build testhooks
+
+package requests_test
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5"
+
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/api/inbox"
+	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
+	"github.com/sjawhar/envoy/internal/testcleanup"
+	"github.com/sjawhar/envoy/internal/testwait"
+)
+
+func TestV2BulkMarksOfTwoPeopleAtOnceBothLand(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun, InboxStatementBound: apitest.PastTheRun})
+	left := apitest.CreateInteractionIssue(t, handler, "LEFT", "Marks on the left", "A spec").Key
+	right := apitest.CreateInteractionIssue(t, handler, "RIGHT", "Marks on the right", "A spec").Key
+	leftAsk := apitest.CreateAnswerListAsk(t, handler, left, "Which way, on the left?").ID
+	rightAsk := apitest.CreateAnswerListAsk(t, handler, right, "Which way, on the right?").ID
+	shared := apitest.CreateThreadComment(t, handler, left, map[string]any{"body": "Ready to ship?"}, "alice").ID
+	apitest.CreateThreadComment(t, handler, left, map[string]any{"body": "Nearly.", "reply_to": shared}, "bob")
+	aliceOnTheRight := apitest.CreateThreadComment(t, handler, right, map[string]any{"body": "Is the runbook current?"}, "alice").ID
+	bobOnTheLeft := apitest.CreateThreadComment(t, handler, left, map[string]any{"body": "Who reviews this?"}, "bob").ID
+
+	issue := func(key string) map[string]any { return map[string]any{"kind": "issue", "id": key, "pinned": true} }
+	snooze := func(ask string) map[string]any {
+		return map[string]any{"kind": "ask", "id": ask, "snoozed_until": time.Now().Add(time.Hour).UTC().Format(time.RFC3339)}
+	}
+	read := func(thread string) map[string]any {
+		return map[string]any{"kind": "thread", "id": thread, "read_through": time.Now().UTC().Format(time.RFC3339Nano)}
+	}
+	dismiss := func(t *testing.T, login, thread string) map[string]any {
+		t.Helper()
+		var version int64
+		if err := database.Pool.QueryRow(context.Background(), `
+			select version from user_threads where login = $1 and thread_id = $2
+		`, login, thread).Scan(&version); err != nil {
+			t.Fatalf("read %s's version of thread %s: %v", login, thread, err)
+		}
+		return map[string]any{"kind": "thread", "id": thread, "dismissed": true, "version": version}
+	}
+	projects := []store.Owner{store.ProjectOwner("LEFT"), store.ProjectOwner("RIGHT")}
+	for _, row := range []struct {
+		name       string
+		held       []store.Owner
+		alice, bob func(t *testing.T) []map[string]any
+		updated    int
+	}{
+		{
+			name: "issue marks in two projects in opposite orders",
+			held: projects,
+			alice: func(*testing.T) []map[string]any {
+				return []map[string]any{issue(left), issue(right)}
+			},
+			bob: func(*testing.T) []map[string]any {
+				return []map[string]any{issue(right), issue(left)}
+			},
+			updated: 2,
+		},
+		{
+			name: "read marks of one thread both people are in",
+			held: []store.Owner{store.IssueOwner(left)},
+			alice: func(*testing.T) []map[string]any {
+				return []map[string]any{read(shared)}
+			},
+			bob: func(*testing.T) []map[string]any {
+				return []map[string]any{read(shared)}
+			},
+			updated: 1,
+		},
+		{
+			name: "an issue mark and an ask snooze in the other's project",
+			held: projects,
+			alice: func(*testing.T) []map[string]any {
+				return []map[string]any{issue(left), snooze(rightAsk)}
+			},
+			bob: func(*testing.T) []map[string]any {
+				return []map[string]any{issue(right), snooze(leftAsk)}
+			},
+			updated: 2,
+		},
+		{
+			name: "an issue mark and a thread dismissal in the other's project",
+			held: projects,
+			alice: func(t *testing.T) []map[string]any {
+				return []map[string]any{issue(left), dismiss(t, "alice", aliceOnTheRight)}
+			},
+			bob: func(t *testing.T) []map[string]any {
+				return []map[string]any{issue(right), dismiss(t, "bob", bobOnTheLeft)}
+			},
+			updated: 2,
+		},
+	} {
+		t.Run(row.name, func(t *testing.T) {
+			hold := apitest.BeginGateHold(t, database, "the owners both writes take")
+			if err := store.LockOwners(context.Background(), hold.Tx, row.held...); err != nil {
+				t.Fatalf("hold %v: %v", row.held, err)
+			}
+			logins := []string{"alice", "bob"}
+			answers := make([]<-chan *httptest.ResponseRecorder, 0, len(logins))
+			for index, items := range []func(t *testing.T) []map[string]any{row.alice, row.bob} {
+				answered := serveMarksWrite(t, handler, logins[index], items(t))
+				apitest.AwaitMarkTurnPlaces(t, database, hold.Tx, 1, index, answered)
+				answers = append(answers, answered)
+			}
+			hold.Release()
+			for index, answered := range answers {
+				response := apitest.AwaitResponse(t, answered)
+				if response.Code != http.StatusOK {
+					t.Errorf("%s's write, sent beside the other's, answered %d %s, want 200", logins[index], response.Code, response.Body.String())
+					continue
+				}
+				if updated := apitest.DecodeBody[inbox.MarkUpdatesV2ForTest](t, response).Updated; updated != row.updated {
+					t.Errorf("%s's write changed %d marks, want %d", logins[index], updated, row.updated)
+				}
+			}
+		})
+	}
+}
+
+func TestAV2ReadMarkOfAThreadWhoseRowLandsAfterItsWriteTookItsThreadsWritesNothing(t *testing.T) {
+	t.Parallel()
+	trace := &apitest.StatementTrace{}
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun, InboxStatementBound: apitest.PastTheRun, Tracer: trace})
+	left := apitest.CreateInteractionIssue(t, handler, "LEFT", "Marks on the left", "A spec").Key
+	right := apitest.CreateInteractionIssue(t, handler, "RIGHT", "A thread on the right", "A spec").Key
+	thread := apitest.CreateThreadComment(t, handler, right, map[string]any{"body": "Who reviews this?"}, "bob").ID
+	ctx := context.Background()
+
+	project := trace.HoldStart(t, inbox.MarkProjectsForTest)
+	answered := serveMarksWrite(t, handler, "alice", []map[string]any{
+		{"kind": "issue", "id": left, "pinned": true},
+		{"kind": "thread", "id": thread, "read_through": time.Now().UTC().Format(time.RFC3339Nano)},
+	})
+	testwait.Receive(t, "the mark to finish taking its threads before reading projects", project.Reached())
+	apitest.CreateThreadComment(t, handler, right, map[string]any{"body": "I will.", "reply_to": thread}, "alice")
+	owner := apitest.BeginGateHold(t, database, "the thread's owner")
+	if err := store.LockOwner(ctx, owner.Tx, store.IssueOwner(right)); err != nil {
+		t.Fatalf("hold %s's owner lock: %v", right, err)
+	}
+	project.Release()
+	response := awaitMarksWrite(t, database, owner.Tx, "alice", answered)
+	if response == nil {
+		err := store.LockOwner(ctx, owner.Tx, store.ProjectOwner("LEFT"))
+		owner.Release()
+		response = apitest.AwaitResponse(t, answered)
+		t.Fatalf("alice's write waited for the owner of a thread it never took, holding LEFT: the owner's writer then "+
+			"asking for LEFT answered %v, and the write %d %s", err, response.Code, response.Body.String())
+	}
+	if response.Code != http.StatusOK {
+		t.Fatalf("alice's write answered %d %s, want 200", response.Code, response.Body.String())
+	}
+	if updated := apitest.DecodeBody[inbox.MarkUpdatesV2ForTest](t, response).Updated; updated != 1 {
+		t.Fatalf("alice's write changed %d marks, want 1: the issue mark, and no read mark on a thread it never took", updated)
+	}
+}
+
+func TestAV2MessageDismissalOfAThreadBackInTheInboxAfterItsWriteTookItsRootsWritesNothing(t *testing.T) {
+	t.Parallel()
+	live := true
+	sent := []map[string]any{}
+	listener := apitest.SessionListener(t, &live, &sent)
+	testcleanup.Add(t, listener.Close)
+	trace := &apitest.StatementTrace{}
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Settle: apitest.PastTheRun, InboxStatementBound: apitest.PastTheRun, EnvoyURL: listener.URL, Tracer: trace})
+	left := apitest.CreateInteractionIssue(t, handler, "LEFT", "Marks on the left", "A spec").Key
+	thread := apitest.CreateThreadComment(t, handler, left, map[string]any{"body": "Ready to ship?"}, "alice").ID
+	root, reply := apitest.AgentThread(t, handler, "btw", "Deploy is tonight.", "Noted.")
+	if dismissed := testserver.DismissRows(t, handler, database, "alice", inbox.InboxDismissAgentPrefixForTest+root.ID); dismissed != 1 {
+		t.Fatalf("alice's dismissal of her Agent thread changed %d threads, want 1", dismissed)
+	}
+	ctx := context.Background()
+	var version int64
+	if err := database.Pool.QueryRow(ctx, `
+		select version from user_threads where login = 'alice' and thread_id = $1
+	`, thread).Scan(&version); err != nil {
+		t.Fatalf("read alice's version of thread %s: %v", thread, err)
+	}
+
+	selected := trace.HoldStart(t, inbox.InboxReadLockThreadsForTest+" nowait")
+	answered := serveMarksWrite(t, handler, "alice", []map[string]any{
+		{"kind": "thread", "id": thread, "dismissed": true, "version": version},
+		{"kind": "message", "id": root.ID, "dismissed": true, "newest_reply": reply.ID, "unread_replies": []string{}},
+	})
+	testwait.Receive(t, "the mark to finish taking its roots before dismissing threads", selected.Reached())
+	if replied := apitest.ReplyTo(t, handler, root.ID, "One more thing."); replied.Code != http.StatusCreated {
+		t.Fatalf("s1's reply under %s answered %d %s, want 201", root.ID, replied.Code, replied.Body.String())
+	}
+	held := apitest.BeginGateHold(t, database, "the Agent thread's root")
+	if _, err := held.Tx.Exec(ctx, `select 1 from messages where id = $1 for key share`, root.ID); err != nil {
+		t.Fatalf("hold the root %s: %v", root.ID, err)
+	}
+	selected.Release()
+	response := awaitMarksWrite(t, database, held.Tx, "alice", answered)
+	if response == nil {
+		_, err := held.Tx.Exec(ctx, `
+			select 1 from user_threads where login = 'alice' and thread_id = $1 for no key update
+		`, thread)
+		held.Release()
+		response = apitest.AwaitResponse(t, answered)
+		t.Fatalf("alice's write waited for the root of an Agent thread it never took, holding her row of %s: the root's holder "+
+			"then asking for that row answered %v, and the write %d %s", thread, err, response.Code, response.Body.String())
+	}
+	if response.Code != http.StatusOK {
+		t.Fatalf("alice's write answered %d %s, want 200", response.Code, response.Body.String())
+	}
+	if updated := apitest.DecodeBody[inbox.MarkUpdatesV2ForTest](t, response).Updated; updated != 1 {
+		t.Fatalf("alice's write changed %d marks, want 1: the thread's dismissal, and no dismissal of an Agent thread it never took", updated)
+	}
+}
+
+func serveMarksWrite(t *testing.T, handler http.Handler, login string, items []map[string]any) <-chan *httptest.ResponseRecorder {
+	t.Helper()
+	return apitest.ServeRequest(t, handler, http.MethodPatch, "/api/v2/me/marks", map[string]any{"items": items}, login)
+}
+
+func awaitMarksWrite(t *testing.T, database *store.Store, holder pgx.Tx, login string, answered <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+	t.Helper()
+	type seen struct {
+		Answer           *httptest.ResponseRecorder
+		AtLock, InMemory int
+	}
+	return testwait.Until(t, login+"'s write of marks to wait for its turn or answer", func() (seen, bool) {
+		select {
+		case early := <-answered:
+			return seen{Answer: early}, true
+		default:
+		}
+		waiting, err := storetest.LockWaiters(testwait.ReadingContext(t), holder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got := seen{AtLock: waiting, InMemory: database.Pool.WritersInMemoryForTest()}
+		return got, got.AtLock == 1 || got.InMemory == 1
+	}).Answer
+}

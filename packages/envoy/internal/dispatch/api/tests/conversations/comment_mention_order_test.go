@@ -92,7 +92,7 @@ func (v *sessionView) Order(ids []int64, mentioned map[string]int64, commentEven
 		if !slices.Contains(ids, id) {
 			continue
 		}
-		if id == commentEvent && (copied.channel == mentionChannel || copied.channel == contracts.LegacyAgentSubject("s1")) {
+		if id == commentEvent {
 			own = append(own, copied.channel)
 		}
 		if !seen[id] {

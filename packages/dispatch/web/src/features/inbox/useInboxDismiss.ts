@@ -1,7 +1,6 @@
 import type {
   InboxDismissRequest,
   InboxDismissResponse,
-  InboxDismissSeen,
   MyRepliesResponse,
   MyReplyRow,
 } from "@legion/contracts";
@@ -22,6 +21,7 @@ import {
   userAgentStateQuery,
 } from "../../api/queries";
 import { inboxThreadsWritten } from "../../api/write-events";
+import type { InboxDismissRow } from "../../components/list-pane/list-types";
 import { compareTimestamps } from "../../lib/timestamps";
 import type { InboxShow } from "../refs/routes";
 import type { KeptNote } from "../writes/KeptWriteNotice";
@@ -31,10 +31,7 @@ import type { InboxFilters } from "./grouping";
 import { type InboxListRow, rowId } from "./list-row";
 import { type InboxWriteScope, inboxWriteScope, inWriteScope } from "./write-scope";
 
-export interface InboxDismissRow {
-  readonly id: string;
-  readonly seen: InboxDismissSeen;
-}
+export type { InboxDismissRow };
 
 export function dismissThreadRow(thread: MyReplyRow): InboxDismissRow {
   const row = inboxThreadRow(thread);

@@ -192,10 +192,6 @@ func AdvanceTaskApprovalBasis(ctx context.Context, tx pgx.Tx, artifact string, c
 	return sightkit.AdvanceTaskApprovalBasis(ctx, tx, artifact, change)
 }
 
-func AgentConversationRootClause(seesEveryRow bool, alias string, sessionExpr string, viewerParam string) string {
-	return sightkit.AgentConversationRootClause(seesEveryRow, alias, sessionExpr, viewerParam)
-}
-
 func AgentsHiddenFrom(viewer model.Viewer, seen map[string]bool) func(contracts.DispatchWorkflowActor) bool {
 	return sightkit.AgentsHiddenFrom(viewer, seen)
 }

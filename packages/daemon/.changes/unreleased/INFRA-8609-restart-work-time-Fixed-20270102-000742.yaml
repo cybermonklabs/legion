@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  When the daemon restarts before the running turn of an agent has asked the model, the time of that work is no longer lost.
+  Before, the issue could look quiet for longer than it was, so its architect could hear too early that the issue tree has stopped.
+  When a launcher sends the end of a turn twice, the daemon no longer counts the turn as new work the second time. The first repair needs a launcher of this release.
+time: 2027-01-02T00:07:42Z
+custom:
+    Issue: INFRA-8609

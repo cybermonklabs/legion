@@ -20,7 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 )
 
-const LensCatalogueRead = "GET /api/v2/lens-kinds lists the catalogue's kinds"
+const LensCatalogueRead = "GET /api/v2/schema lists the catalogue's kinds in lens_kinds"
 
 type ReasoningCaller struct {
 	Proving, Recorded, Reader model.Actor `json:"-" dispatch:"private"`

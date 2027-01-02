@@ -16,7 +16,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/metrics"
-	"github.com/sjawhar/envoy/internal/roles"
+	"github.com/sjawhar/envoy/roleresolution"
 )
 
 const (
@@ -386,7 +386,7 @@ func (r *owedReader) owesCopy(ctx context.Context, deps Deps, event *batchEvent,
 	}
 	// A copy that waits after a holder could not be read may be owed or not, so that read fails the count.
 	var unread error
-	deps.roleHolder = func(ctx context.Context, role string) (roles.Resolution, error) {
+	deps.roleHolder = func(ctx context.Context, role string) (roleresolution.Resolution, error) {
 		resolution, err := r.holders.holder(ctx, role)
 		if err != nil && !errors.Is(err, errSendRefused) {
 			unread = fmt.Errorf("resolve the holder of role:%s: %w", role, err)

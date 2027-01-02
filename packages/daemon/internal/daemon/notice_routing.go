@@ -176,7 +176,7 @@ const noticeBehindRecheck = time.Second
 
 var errNoticeUnroutable = errors.New("the notice has no architect to go to")
 
-var errNoticeRowGone = errors.New("the notice row was deleted under its lease")
+var errNoticeRowGone = errors.New("the attempt no longer holds the notice row's lease: the row is gone or another attempt took it")
 
 var errGoalCheckEnded = errors.New("the goal-check notice's opening no longer stands")
 
@@ -217,9 +217,14 @@ type noticeRoute struct {
 
 type treeSnapshot struct {
 	noticeRoute
-	earlier   []record.OutboxRow
-	phaseRead *closeWaitRead
-	goalPlan  record.PlanVersion
+	earlier []record.OutboxRow
+	// failsForItself holds the earlier notice rows marked as failing for what they hold
+	// (noticeFailsForItself) while they would send the same thing again, which the notices behind
+	// them do not wait for.
+	failsForItself map[int64]bool
+	phaseRead      *closeWaitRead
+	goalPlan       record.PlanVersion
+	goalPlanWords  string
 }
 
 func closeWaitHolds(kind record.NoticeKind, issue record.Issue) (holds, judged bool) {
@@ -254,6 +259,7 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 	var issue record.Issue
 	var tree treeSnapshot
 	var recomposed *recomposedCatchUp
+	var goalImported bool
 	if err := store.TransactWith(ctx, r.pool, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly}, func(ctx context.Context, tx pgx.Tx) error {
 		if err := r.stillOwed(ctx, tx, row, payload); err != nil {
 			return err
@@ -280,12 +286,21 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 				return err
 			}
 			tree.goalPlan = plans[row.Issue]
+			imported, err := r.records.ImportedTaskWorkflows(ctx, tx, []string{row.Issue})
+			if err != nil {
+				return err
+			}
+			goalImported = imported[row.Issue]
 		}
 		if holds, judged := closeWaitHolds(payload.Kind, issue); judged {
 			tree.phaseRead = &closeWaitRead{holds: holds, phase: issue.Phase, status: issue.Status, at: r.now().UTC()}
 		}
 		if payload.Kind != record.ProductionVerificationEndedNotice {
-			if tree.earlier, err = r.records.EarlierNotices(ctx, tx, tree.root.Key, row.ID); err != nil {
+			// A notice row carries a mark of noticeFailsForItself only after an attempt, and only while
+			// the mark names what the row sends at its next attempt (record's MarkNoticeFailsForItself).
+			// A marked row that has saved, dropped or composed another publication since has something
+			// else to send, which may go, so the notices behind it wait for it.
+			if tree.earlier, tree.failsForItself, err = r.records.EarlierNotices(ctx, tx, tree.root.Key, row.ID); err != nil {
 				return err
 			}
 		}
@@ -309,6 +324,26 @@ func (r *outbox) readNoticeTree(ctx context.Context, row record.OutboxRow, paylo
 		return nil
 	}); err != nil {
 		return record.Issue{}, treeSnapshot{}, nil, fmt.Errorf("read the tree of notice row %d: %w", row.ID, err)
+	}
+	if payload.GoalCheck != nil && row.FirstPublish == nil {
+		reader, _ := r.dispatch.(dispatch.WorkflowSnapshotReader)
+		switch read := dispatch.ReadGoalPlan(ctx, reader, row.Issue, r.dispatchProject, goalImported); read.Source {
+		case dispatch.GoalPlanSelected:
+			tree.goalPlan = record.PlanVersion{}
+			if plan := read.Snapshot.Plan; plan.ArtifactID != nil {
+				tree.goalPlan.ArtifactID, tree.goalPlan.Version = *plan.ArtifactID, *plan.Version
+			}
+		case dispatch.GoalPlanNone:
+			tree.goalPlan = record.PlanVersion{}
+			tree.goalPlanWords = fmt.Sprintf("none (Dispatch selects no plan for %s, and no task runs)", row.Issue)
+		case dispatch.GoalPlanUnread:
+			r.log.Warn("outbox goal-check notice could not read the plan Dispatch selects",
+				"row", row.ID, "issue", row.Issue, "imported", goalImported, "reason", read.Reason, "error", read.Cause)
+			if goalImported {
+				tree.goalPlan = record.PlanVersion{}
+				tree.goalPlanWords = fmt.Sprintf("unknown (the daemon could not read the plan Dispatch selects for %s)", row.Issue)
+			}
+		}
 	}
 	return issue, tree, recomposed, nil
 }
@@ -370,21 +405,31 @@ func (r *outbox) readNoticeRoute(ctx context.Context, tx pgx.Tx, key string, rou
 	return route.issues[key], route, nil
 }
 
+// earlierNoticeFor finds the earliest notice row before tree's own that its architect is told first:
+// the row whose recipient (noticeRecipient) is architect. A task end whose close is freed is not
+// waited for: the first attempt that did not deliver it, or its bound, freed it (keepTaskEnd), so it
+// holds no close and is retried on its own, maybe for good, like a message the listener refuses as
+// too large; the notices behind it go on. A notice marked as failing for what it holds
+// (noticeFailsForItself) is not waited for either while it would send the same thing again: it is
+// retried on its own, and the notices behind it go on.
 func earlierNoticeFor(tree treeSnapshot, architect claim.Token, runs func(claim.Token) bool) (earlier int64, due time.Time, held bool) {
 	for _, other := range tree.earlier {
+		if tree.failsForItself[other.ID] {
+			continue
+		}
 		payload, err := record.DecodeOutboxPayload(other)
 		if err != nil {
 			continue
 		}
 		notice, ok := payload.(record.Notice)
-		if !ok || notice.Kind == record.ProductionVerificationEndedNotice {
+		if !ok || notice.Kind == record.ProductionVerificationEndedNotice || isTaskEnd(notice) && notice.TaskFinished.CloseFreed {
 			continue
 		}
 		issue, ok := tree.issues[other.Issue]
 		if !ok {
 			continue
 		}
-		if owner, err := noticeArchitect(tree.project, tree.issues, issue, notice, runs); err == nil && owner == architect {
+		if owner, err := noticeRecipient(tree.project, tree.issues, other, issue, notice, runs); err == nil && owner == architect {
 			if record.CatchUpIsHeld(other.NextAt) {
 				return other.ID, time.Time{}, true
 			}
@@ -426,6 +471,22 @@ func noticeArchitect(project string, tree map[string]record.Issue, issue record.
 		}
 	}
 	return record.OwningArchitect(project, tree, issue, record.NoticeStartsAtParent(notice.Kind, notice.Role), runs)
+}
+
+// noticeRecipient is the architect that notice row row goes to at its next attempt. A task end
+// whose saved publication names the architect an earlier attempt sent it to goes again to that
+// architect until an answer drops the publication (taskEndSentTo); every other notice goes to the
+// architect of its notice now (noticeArchitect). The send goes by the same rule (deliverNotice),
+// and the order of the notices behind the row (earlierNoticeFor) and the release of a waiting row
+// once its architect is ready (releaseNotices) read it, so a row is ordered and released for the
+// architect it is sent to.
+func noticeRecipient(project string, tree map[string]record.Issue, row record.OutboxRow, issue record.Issue, notice record.Notice,
+	runs func(claim.Token) bool,
+) (claim.Token, error) {
+	if sentTo, ok := taskEndSentTo(row, notice); ok {
+		return sentTo, nil
+	}
+	return noticeArchitect(project, tree, issue, notice, runs)
 }
 
 func activeNoticeArchitect(tree map[string]record.Issue, runs func(claim.Token) bool) func(claim.Token) bool {

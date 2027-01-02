@@ -1,6 +1,5 @@
+import type { Artifact, Ask } from "@legion/contracts";
 import { type ComponentProps, type RefObject, useCallback, useRef, useState } from "react";
-
-import type { Artifact, Ask } from "../../api/types";
 import type { DefinitionPlace } from "../inbox/ask-rewrite";
 import { type DefinePopover, type SelectedWords, selectedWordsIn } from "../inbox/DefinePopover";
 import type { KeyBinding } from "../shell/keymap";

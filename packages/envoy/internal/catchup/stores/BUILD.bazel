@@ -5,6 +5,7 @@ load("//bazel/go:defs.bzl", "go_library", "go_tagged_test", "go_test")
 go_library(
     name = "stores",
     srcs = [
+        "absences.go",
         "auxiliary.go",
         "conns.go",
         "control_values.go",
@@ -48,6 +49,8 @@ go_test(
     name = "stores_test",
     size = "small",
     srcs = [
+        "absences_live_test.go",
+        "absences_test.go",
         "auxiliary_live_test.go",
         "auxiliary_test.go",
         "conns_test.go",
@@ -87,6 +90,7 @@ go_test(
         "//packages/envoy/internal/catchup/listentry",
         "//packages/envoy/internal/contracts",
         "//packages/envoy/internal/copyrules",
+        "//packages/envoy/internal/goroutinetest",
         "//packages/envoy/internal/kvpublish",
         "//packages/envoy/internal/testnats",
         "//packages/envoy/internal/testwait",

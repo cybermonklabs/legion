@@ -22,8 +22,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 			"too. 404 ISSUE_NOT_FOUND for an issue that does not exist.",
 		Handler:  (&Server{Server: s}).getIssueRoleHolderSessionSet,
 		Resource: "role-holder-session-set", Kind: routing.KindSingleton,
-		Shape:       core.RouteShape{Status: http.StatusOK, Response: legionkit.IssueRoleHolderSet{}},
-		Refusals:    []apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal},
-		RefusalForm: routing.RefusalProblem,
+		Shape:    core.RouteShape{Status: http.StatusOK, Response: legionkit.IssueRoleHolderSet{}},
+		Refusals: []apicode.Refusal{core.UndeclaredKeyRefusal, documentkit.IssueMissingRefusal},
 	}
 })

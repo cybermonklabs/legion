@@ -1228,6 +1228,9 @@ func TestSpawnSpecPluginsSkipsAClaudeClaimAndNoOther(t *testing.T) {
 		appOwners: noAppOwners, backendFor: cfg.BackendFor,
 		planRole: planRoleOn("S1-2", record.PlanRole{Role: "prober", Type: "testing", Prompt: "# Prober"})}
 	exempt := noPluginInstall(cfg)
+	if c := (supervise.Claim{Role: "builder", SessionRun: supervise.SessionRun{ServesAs: claim.RoleImplementer}}); !exempt(c) {
+		t.Error("noPluginInstall of a plan's role that runs as the Claude Code implementer = false, want true")
+	}
 	worker := func(role claim.Role) supervise.Claim {
 		token, err := claim.NewToken("s1", "S1-2", role)
 		if err != nil {

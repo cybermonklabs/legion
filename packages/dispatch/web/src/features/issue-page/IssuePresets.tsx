@@ -3,6 +3,7 @@ import { type KeyboardEvent, type ReactNode, useEffect, useId, useRef, useState 
 import { useLocation, useNavigate } from "react-router-dom";
 import { CountSignal, type CountSignalLine } from "../../components/CountSignal";
 import { DisplayMenu } from "../../components/DisplayMenu";
+import { keepFocusOnPress } from "../../components/held-press";
 import { pageHairBorder, pageInkBorder, pagePaperBg } from "../../theme/classes";
 import {
   borderTransparent,
@@ -10,7 +11,6 @@ import {
   pageInkText,
   pageMutedText,
 } from "../../theme/shell-classes";
-import { keepFocusOnPress } from "../conversation/MentionComposer";
 import { buildIssuePath } from "../refs/page-routes";
 import { useMediaQuery } from "../shell/useDialog";
 import { DetailsControl } from "./DetailsControl";

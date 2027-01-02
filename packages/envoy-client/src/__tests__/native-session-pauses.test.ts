@@ -320,6 +320,7 @@ test("rule 11: a late bad_request to a list whose sign-in still waits its turn e
   saveAll(rig);
   const old = changes(rig, "c1").last("list");
   const newer = rig.advance(10_000).last("list");
+  expect(newer.call).toBeGreaterThan(old.call);
   answerTo(rig, newer, refusal("unavailable", { retry_after_ms: 60_000 }));
   beat(rig, { ...known(), replaces_wanted: true });
   answerTo(rig, old, refusal("bad_request"));
@@ -491,7 +492,7 @@ test("rule 13: a late success of a receipt says nothing of the present mailbox b
     rig.answer("mail", page([], 0n, { mailbox_id: "m2" }));
     const reads = rig.calls("mail").length;
     answerTo(rig, old, { result: { mailbox_id: name, log_id: "l1", places: new Map() } });
-    expect(rig.advance(1_000).calls("mail")).toHaveLength(reads + more);
+    expect(rig.advance(rig.now + 1_000).calls("mail")).toHaveLength(reads + more);
   }
 });
 

@@ -24,8 +24,6 @@ const (
 
 var testRemoteImage = "docker://registry.example.invalid/ci-images/ci-runner-tests@sha256:" + strings.Repeat("a", 64)
 
-// testBuildCA is a self-signed certificate authority as PEM text, as the build service's
-// frontend's certificate authority is.
 func testBuildCA(t *testing.T) string {
 	t.Helper()
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
@@ -42,8 +40,6 @@ func testBuildCA(t *testing.T) string {
 	return string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))
 }
 
-// withRemoteExecution gives s the build service's remote execution settings, with at most
-// running part Jobs at once.
 func withRemoteExecution(t *testing.T, s BuildSettings, running int) BuildSettings {
 	t.Helper()
 	s.RemoteExecutor, s.RemoteInstanceName, s.RemoteAudience = testRemoteExecutor, testRemoteInstance, testRemoteAudience

@@ -1,0 +1,47 @@
+{
+  "architect": [
+    {
+      "bash": "dispatch artifact --issue ${ISSUE} --name plan.md --content ':::plan_task{#turn role=\"implementer\" agent=\"turn\" merges=\"false\"}\nRun the command that the issue gives for the implementer turn, as the issue says.\n:::\n\n:::plan_task{#job role=\"implementer\" agent=\"job\" merges=\"false\"}\nRun the commands that the issue gives for the implementer job, as the issue says.\n:::\n\n:::plan_task{#check role=\"reviewer\" agent=\"check\" needs=\"dispatch://${ISSUE}/artifact/plan-md#b-turn dispatch://${ISSUE}/artifact/plan-md#b-job\" attests=\"dispatch://${ISSUE}/artifact/plan-md#b-turn dispatch://${ISSUE}/artifact/plan-md#b-job\" merges=\"false\"}\nThis task never starts, because the other two never report.\n:::'",
+      "timeout": 120
+    },
+    {
+      "tool": "legion",
+      "input": {
+        "op": "register_plan",
+        "issue": "${ISSUE}",
+        "artifactId": "plan.md",
+        "version": 1
+      }
+    },
+    { "say": "The plan is registered." }
+  ],
+  "turn": [
+    { "bash": "dispatch task start", "timeout": 120 },
+    {
+      "bash": "/bin/sh -c 'while :; do date +%s.%N >>\"$1\"; sleep 1; done' agent-stop-turn \"$PWD/agent-stop-turn.log\"",
+      "timeout": 600
+    },
+    {
+      "when": "[Bb]ackgrounded|[Rr]unning",
+      "tool": "wait",
+      "times": 1000,
+      "else": {
+        "bash": "/bin/sh -c 'while :; do date +%s.%N >>\"$1\"; sleep 1; done' agent-stop-turn \"$PWD/agent-stop-turn.log\"",
+        "timeout": 600
+      }
+    }
+  ],
+  "job": [
+    { "bash": "dispatch task start", "timeout": 120 },
+    {
+      "bash": "/usr/bin/setsid /bin/sh -c 'while :; do date +%s.%N >>\"$1\"; sleep 1; done' agent-stop-job \"$PWD/agent-stop-job.log\" </dev/null >/dev/null 2>&1 &",
+      "timeout": 60
+    },
+    {
+      "when": "[Bb]ackgrounded|[Rr]unning",
+      "tool": "wait",
+      "times": 1000,
+      "else": { "bash": "sleep 590", "timeout": 600 }
+    }
+  ]
+}

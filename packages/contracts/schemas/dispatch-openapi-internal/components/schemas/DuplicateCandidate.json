@@ -1,0 +1,43 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "href": {
+      "type": "string"
+    },
+    "key": {
+      "type": "string"
+    },
+    "shared_terms": {
+      "type": "integer"
+    },
+    "snippet": {
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "triage",
+        "icebox",
+        "backlog",
+        "todo",
+        "in_progress",
+        "testing",
+        "needs_review",
+        "retro",
+        "done"
+      ],
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "key",
+    "title",
+    "status",
+    "snippet",
+    "shared_terms",
+    "href"
+  ],
+  "type": "object"
+}

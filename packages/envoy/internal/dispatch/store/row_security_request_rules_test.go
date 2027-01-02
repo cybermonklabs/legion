@@ -25,7 +25,7 @@ func matchRequestRules(t *testing.T, rendered map[string]bool) {
 		rendered[path] = true
 		matchContentMigration(t, path, migration.Up)
 	}
-	matchContentMigration(t, "migrations/20270101180434_search_records_policies.up.sql", RowSecuritySearchPoliciesSQL())
+	matchContentMigration(t, "migrations/20270101235057_search_records_policies.up.sql", RowSecuritySearchPoliciesSQL())
 	for file, render := range map[string]func() (string, error){
 		"20261229080307_check_result_supersession_keys.up":   RowSecuritySupersessionsSQL,
 		"20261229080307_check_result_supersession_keys.down": RowSecuritySupersessionsDownSQL,
@@ -68,6 +68,9 @@ func matchOtherPolicies(t *testing.T) {
 		"migrations/20261231204200_request_tables_closed.up.sql":        {"podview_metric_cache", "push_deliveries", "push_subscriptions", "session_moves"},
 		"migrations/20270101080000_session_tables_closed.up.sql":        {"route_roster_session_projects", "session_projects", "session_reached_projects"},
 		"migrations/20270101222820_search_tables_closed.up.sql":         {"search_term_stats", "search_term_totals", "search_upkeep_counts", "search_upkeep_issues"},
+		"migrations/20270101230000_request_keys_closed.up.sql":          {"request_keys"},
+		"migrations/20270101230001_request_key_steps_closed.up.sql":     {"request_key_steps"},
+		"migrations/20270102040756_search_write_tables_closed.up.sql":   {"search_term_queue", "search_upkeep_mark_texts", "search_upkeep_marks", "search_upkeep_state", "search_upkeep_window_ages"},
 	} {
 		var policies strings.Builder
 		for _, table := range tables {

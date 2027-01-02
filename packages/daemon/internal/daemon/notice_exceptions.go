@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/listenerwire"
+	"github.com/sjawhar/envoy/sessiontiming"
 	"github.com/sjawhar/envoy/subjectforms"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
@@ -18,15 +21,108 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/pods"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/store"
+	"github.com/sjawhar/legion/daemon/internal/store/storetext"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/wait"
 	"github.com/sjawhar/legion/daemon/internal/workflow"
 )
 
+// listenerSessionTTL is how long a session's last registration keeps it live to the listener.
+const listenerSessionTTL = sessiontiming.LiveWindow
+
+// A task-finished notice holds its architect's session end, its issue's suspension and its linger
+// close while its row is in the outbox and does not carry the mark that frees them
+// (taskFinishedHoldsClose in record/store.go). The hold is finite and the notice is not. An attempt
+// that gives the end up frees the close at once (keepTaskEnd). An attempt that fails and is retried
+// has no end of its own: a listener that calls the architect's holder unresponsive keeps that
+// holder's claim, so supervision goes on recording the architect as running, a listener that cannot
+// be reached answers nothing at all, and teardown would wait for either to come back or for a
+// person. taskFinishedUndeliveredAge bounds that hold, whatever the failure, at three session live
+// windows of asking: one window is the time a session has to register again before the listener
+// stops reading it as live. The asking is counted from the row's first attempt
+// (outbox.first_attempt_at, which the claim that starts it writes), never from when the row was
+// queued: a pause of the project, a daemon that was down, a backlog of due rows and a stalled
+// runner all leave a queued row unasked, and none of that time is time delivery failed. One row
+// reads otherwise: a row queued and attempted before that column existed carries no first attempt,
+// and the claim leaves it that way rather than stamping a time later than the attempt it really
+// made, so its bound counts from its created_at, the earliest that attempt could have been. The
+// bound frees the hold, not the notice: the row stays queued and is offered again on its backoff.
+const taskFinishedUndeliveredAge = 3 * listenerSessionTTL
+
+const taskFinishedUndeliveredLine = "outbox task-finished notice is undelivered a bound after its first attempt: it stays queued " +
+	"for delivery, its task's end is posted on its issue, and the close it held goes on"
+
+func taskFinishedNoticeOf(row record.OutboxRow) (record.Notice, bool) {
+	if row.Kind != record.OutboxKindNotice {
+		return record.Notice{}, false
+	}
+	payload, err := record.DecodeOutboxPayload(row)
+	if err != nil {
+		return record.Notice{}, false
+	}
+	notice, ok := payload.(record.Notice)
+	if !ok || !isTaskEnd(notice) {
+		return record.Notice{}, false
+	}
+	return notice, true
+}
+
+// freeUndeliveredTaskFinishedClose frees the close a task-finished notice holds once delivery has
+// failed for taskFinishedUndeliveredAge or more after the row's first attempt, whatever the failure:
+// a holder the listener calls unresponsive, a listener that cannot be reached, a publish whose answer
+// could not be read. The notice is not ended: its row stays queued, the caller retries it on its
+// backoff as before, and a holder that answers later takes it. An attempt whose row records no
+// earlier one never frees it, also where the claim of an attempt that never settled, a daemon
+// stopped while it ran, wrote the first attempt long before. A row that predates the first-attempt
+// column carries none, and falls back to its created_at, which is the earliest its first attempt
+// could have been. A null is never read as the zero time, which would free every such hold at once,
+// so a row with neither time keeps its hold. The commit that frees the close queues, on the notice's
+// own issue, the comment that names the task's end and the delivery that failed, and the line it
+// logs is an error. It frees a close once (freeTaskFinishedClose): a notice whose close is freed
+// holds nothing more, and its later failures are retried with no second comment.
+func (r *outbox) freeUndeliveredTaskFinishedClose(ctx context.Context, row record.OutboxRow, cause error) {
+	notice, ok := taskFinishedNoticeOf(row)
+	if !ok || notice.TaskFinished.CloseFreed || row.Attempts < 1 {
+		return
+	}
+	since := row.CreatedAt
+	if row.FirstAttemptAt != nil {
+		since = *row.FirstAttemptAt
+	}
+	if since.IsZero() {
+		return
+	}
+	since = since.UTC()
+	age := r.now().UTC().Sub(since)
+	if age < taskFinishedUndeliveredAge {
+		return
+	}
+	kept := storetext.FarSideError(cause.Error())
+	told := []any{"row", row.ID, "kind", notice.Kind, "issue", row.Issue, "task", notice.TaskFinished.Task,
+		"ended", notice.TaskFinished.Ended, "attempts", row.Attempts + 1, "queued_at", row.CreatedAt,
+		"first_attempt_at", since, "age", age.Round(time.Second).String(),
+		"bound", taskFinishedUndeliveredAge.String(), "error", kept}
+	r.freeTaskFinishedClose(ctx, row, notice, taskFinishedUndeliveredPost(row.Issue, notice, age, since, kept), taskFinishedUndeliveredLine, told)
+}
+
+func taskFinishedUndeliveredPost(issue string, notice record.Notice, age time.Duration, since time.Time, cause string) string {
+	return fmt.Sprintf("%s\n\nLegion has not given this to the architect of %s. It first offered the notice at %s and has "+
+		"offered it for %s since, which is more than its bound of %s, and no delivery has succeeded. "+
+		"The notice stays queued, and Legion offers it again on its retry schedule. The end of the architect's session, the "+
+		"suspension of the issue and its linger close, which this notice held, no longer wait for it and go on. The last "+
+		"delivery error was: %s", strings.TrimSpace(notice.Reason), issue, since.Format(time.RFC3339), age.Round(time.Second),
+		taskFinishedUndeliveredAge, cause)
+}
+
 func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, payload record.Notice,
 	tree treeSnapshot, architect claim.Token, taken notify.Published, published error,
 ) error {
 	if outcome, over := unreadEnd(taken, published); over {
+		if published == nil {
+			taskEndOutcomeOf(ctx).settle()
+		} else {
+			taskEndOutcomeOf(ctx).spendKey()
+		}
 		return r.noticeUnread(ctx, row, payload, tree, architect, outcome)
 	}
 	_, key := payload.Published(row.ID)
@@ -34,6 +130,7 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 	var denied notify.ErrPublishDenied
 	switch {
 	case published == nil:
+		taskEndOutcomeOf(ctx).settle()
 		r.noticePublished(row, payload, tree.phaseRead, architect)
 		if !payload.PacedAt.IsZero() {
 			r.wakeRan(row, payload)
@@ -84,8 +181,10 @@ func (r *outbox) noticeAnswered(ctx context.Context, row record.OutboxRow, paylo
 		if err := r.parkDecision(ctx, row.Issue, tree.root.Key, payload, key, row.ID); err != nil {
 			return err
 		}
-		r.log.Info("outbox notice finished undelivered: its architect will not hold its role again",
-			"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "because", ended)
+		if taskEndSleeps(ctx, payload, taskEndSleep{cause: "its architect will not hold its role again: " + ended, architect: architect, level: slog.LevelInfo}) {
+			r.log.Info("outbox notice finished undelivered: its architect will not hold its role again",
+				"row", row.ID, "kind", payload.Kind, "issue", row.Issue, "architect", architect, "because", ended)
+		}
 		return nil
 	}
 	if err := r.wakeRootForNotice(ctx, tree, architect); err != nil {
@@ -281,7 +380,7 @@ func (r *outbox) releaseNotices(ctx context.Context, attempted int64, architects
 			if err != nil {
 				return err
 			}
-			if owner, err := noticeArchitect(route.project, route.issues, issue, notice, r.ownerRuns(route.coming)); err == nil && slices.Contains(architects, owner) {
+			if owner, err := noticeRecipient(route.project, route.issues, row, issue, notice, r.ownerRuns(route.coming)); err == nil && slices.Contains(architects, owner) {
 				released = append(released, row)
 			}
 		}

@@ -121,7 +121,7 @@ func (s *Server) RosterVisibilityAfterWait(ctx context.Context, ids []string, be
 	return result, err
 }
 
-// decideRoster says which of ids the caller of ctx sees, by their projects and by the bindings of before. Without
+// decideRoster says which of ids the caller of ctx is told of (ListenerVisibleSessions), by their projects and by the bindings of before. Without
 // bindings, podCanAdd holds those of ids that a pod could show to be the caller's own.
 func (s *Server) decideRoster(ctx context.Context, ids []string, before RosterVisibility) (result RosterVisibility, podCanAdd []string, err error) {
 	viewer, err := s.RequestViewer(ctx)
@@ -129,7 +129,7 @@ func (s *Server) decideRoster(ctx context.Context, ids []string, before RosterVi
 		return RosterVisibility{}, nil, err
 	}
 	result = before
-	if result.Seen, err = s.ProjectVisibleSessions(ctx, s.Database(), ids, viewer); err != nil {
+	if result.Seen, err = s.ListenerVisibleSessions(ctx, s.Database(), ids, viewer); err != nil {
 		return RosterVisibility{}, nil, err
 	}
 	if s.Deps.PodView == nil || viewer.Person == "" || viewer.Session != "" ||
@@ -158,6 +158,26 @@ func (s *Server) addOwnPodSessions(ctx context.Context, ids []string, visibility
 func (s *Server) SeesAgent(ctx context.Context, w http.ResponseWriter, session string) (context.Context, bool, error) {
 	ctx, visibility, err := s.AgentRosterVisibility(ctx, w, []string{session}, nil)
 	return ctx, visibility.Seen[session], err
+}
+
+var addressedSessionStatement = `select ` + access.AddressedSessionClause("$1::text", "$2")
+
+// MayWriteToAgent is whether the caller of ctx may write to session: a full member to an agent that they see, and a limited
+// member to an agent whose answers they then read (access.AddressedSessionClause). It answers the context to go on with too,
+// as SeesAgent does.
+func (s *Server) MayWriteToAgent(ctx context.Context, w http.ResponseWriter, session string) (context.Context, bool, error) {
+	viewer, err := s.RequestViewer(ctx)
+	if err != nil {
+		return ctx, false, err
+	}
+	if viewer.Open {
+		return s.SeesAgent(ctx, w, session)
+	}
+	var may bool
+	if err := s.Database().QueryRow(ctx, addressedSessionStatement, session, access.VisibilityArgument(viewer)).Scan(&may); err != nil {
+		return ctx, false, fmt.Errorf("read whether a limited member may write to session %q: %w", session, err)
+	}
+	return ctx, may, nil
 }
 
 // SeesAgentsAfterWait is which of sessions the caller of ctx sees by the same rule, with the caller's projects read again

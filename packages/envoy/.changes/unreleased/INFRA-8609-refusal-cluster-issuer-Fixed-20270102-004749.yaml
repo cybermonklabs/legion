@@ -1,0 +1,14 @@
+kind: Fixed
+body: |-
+    A refusal of the secrets broker whose description names a Google Kubernetes Engine cluster's
+    issuer, `https://container.googleapis.com/v1/projects/<project>/locations/<location>/clusters/<cluster>`,
+    now prints that description where the address has more than 100 characters, as in "the subject
+    token was not minted for legion-broker-exchange, which is the audience this broker accepts from
+    https://container.googleapis.com/v1/projects/…/clusters/…". The project, location and cluster
+    must have the forms Google Cloud allows. Every other address still counts toward the 100
+    characters a value of a refusal may have. More than 8 digits, a run of a token's shape, a user
+    name, a password, a query or a fragment, and `Bearer` or `Basic` beside the refusal still print
+    the code alone.
+time: 2027-01-02T00:47:49Z
+custom:
+    Issue: INFRA-8609

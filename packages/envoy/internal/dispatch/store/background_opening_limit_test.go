@@ -87,3 +87,27 @@ func TestEachTryOfAnOpeningHasTheWholeTimeOfTheLimit(t *testing.T) {
 	s.requireCounts(t, 0, 0, 0)
 	s.process.requireNobodyLeft()
 }
+
+func TestAnOpeningThatPanicsPastItsLimitGivesItsLocksBack(t *testing.T) {
+	t.Parallel()
+	s := newStepStore(t, "step-panic")
+	step := s.step("panics", 100*time.Millisecond, noWork)
+	locks := step.Opening
+	step.Opening = func(ctx context.Context, tx pgx.Tx, most int) error {
+		if err := locks(ctx, tx, most); err != nil {
+			return err
+		}
+		<-ctx.Done()
+		panic("the opening's own")
+	}
+	func() {
+		defer func() {
+			if got := recover(); got != "the opening's own" {
+				t.Errorf("the step panicked with %v, want the panic of its opening", got)
+			}
+		}()
+		err := s.process.pool.InBackground(turnBackground(t), step)
+		t.Errorf("the step ended with %v, want the panic of its opening", err)
+	}()
+	s.process.requireNobodyLeft()
+}

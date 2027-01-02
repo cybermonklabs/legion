@@ -181,3 +181,31 @@ func TestAnEmptyRemoveAllReplayDoesNotInventAnOperationFence(t *testing.T) {
 		})
 	}
 }
+
+func TestAHeldRegistrationPutsNoTopicBackThatARemovalOfEverythingTook(t *testing.T) {
+	t.Parallel()
+	const topic = "notifications.team.removed-before-the-record"
+	s := newCauseSession(t, "removed_before_record")
+	r := newReconcileRig(t, nil, nil)
+	r.registerOK(t, s, topic)
+	r.adminDelete(t, s.id)
+	if empty, revision := storedReconcileKnown(t, r.c.url, s.id); revision == 0 || len(empty.Topics) != 0 {
+		t.Fatalf("setup: the record at revision %d names %v, want no topic", revision, empty.Topics)
+	}
+	s.body = s.body.with("title", "the held registration's different title")
+	reached, release := r.holdRecordWrite(t, s.id, nil)
+	releaseRecord := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(releaseRecord)
+	answer := r.register(t, s, topic)
+	testwait.Receive(t, "the registration before its record write", reached)
+	requireStatus(t, r.c.a.send(http.MethodPost, "/v1/interests/unsubscribe", fmt.Sprintf(`{"session_id":%q}`, s.id), nil), http.StatusOK, "the removal of everything")
+	if row, _, err := r.c.a.harness.registry.RefreshAtLeader(testwait.Context(t), s.id); err != nil || len(row.Topics) != 0 {
+		t.Fatalf("control: the row after the removal names %v (%v), want no topic", row.Topics, err)
+	}
+	r.reads.arm(s.id, func(context.Context) {}, errors.New("the held registration cannot read its row"), nil)
+	releaseRecord()
+	testwait.Receive(t, "the held registration's answer", answer)
+	if record, _ := storedReconcileKnown(t, r.c.url, s.id); slices.Contains(record.Topics, topic) {
+		t.Errorf("the record names %v after the removal, want no %s, which the row lost", record.Topics, topic)
+	}
+}

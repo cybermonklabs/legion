@@ -21,6 +21,9 @@ var (
 	ErrTaskScopeInput         = errors.New("scope evidence requires a stopped generation or a launch that never started")
 	ErrTaskScopeConflict      = errors.New("the launch already holds different scope evidence")
 	ErrTaskIssueClosed        = errors.New("the issue is closed, so its closed task stays closed")
+	// ErrTaskHandbackMismatch refuses a hand back whose attempt, launch or binding differs from
+	// what Dispatch holds; the team closes the task instead.
+	ErrTaskHandbackMismatch = errors.New("the task's held attempt, launches or binding differ from the hand back")
 )
 
 // PlanningTaskKey identifies the issue's plan independently of its selected version.

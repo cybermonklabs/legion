@@ -1,4 +1,9 @@
-import type { UserStateStaleError } from "@legion/contracts";
+import type {
+  ArtifactWithTrees,
+  IssueAskRow,
+  IssueSummary,
+  UserStateStaleError,
+} from "@legion/contracts";
 import { ISSUE_STATUSES, isIssueStatus } from "@legion/contracts/dispatch-tools-constants";
 import { fromMarkdown } from "mdast-util-from-markdown";
 import { frontmatterFromMarkdown } from "mdast-util-frontmatter";
@@ -7,7 +12,6 @@ import { frontmatter } from "micromark-extension-frontmatter";
 import { gfmTaskListItem } from "micromark-extension-gfm-task-list-item";
 
 import type { Result } from "../../../web/src/api/paths";
-import type { ArtifactWithTrees, IssueAskRow, IssueSummary } from "../../../web/src/api/types";
 import { compareTimestamps } from "../../../web/src/lib/timestamps";
 import {
   type Answer,
@@ -18,6 +22,7 @@ import {
   MAX_INTEGER_COLUMN,
   named,
   refusal,
+  singleQuery,
   UnmodelledQuery,
   UnmodelledRequest,
 } from "../endpoint";
@@ -76,6 +81,13 @@ function specOf(world: World, issue: Issue) {
   } satisfies ArtifactWithTrees;
 }
 
+function listedSpec(spec: ReturnType<typeof specOf>, latest: boolean) {
+  if (spec === undefined) return [];
+  if (latest) return [spec];
+  const { version_count: _count, ...withAllVersions } = spec;
+  return [withAllVersions];
+}
+
 function tasksOf(text: string | undefined): { done: number; total: number } | null {
   if (text === undefined || !/\[[ xX\t]\]/u.test(text)) return null;
   type Node = { type: string; checked?: boolean | null; children?: readonly Node[] };
@@ -100,7 +112,7 @@ const unrouted = { route_holder: null, route_status: null, route_status_reason: 
 
 type SharedFields = Omit<IssueSummary, "open_asks" | "progress" | keyof typeof unrouted>;
 
-function sharedFields(world: World, issue: Issue, state: IssueState): SharedFields {
+function sharedFields(world: World, issue: Issue, state: IssueState) {
   return {
     advances: [],
     advances_revision: 0,
@@ -129,7 +141,7 @@ function sharedFields(world: World, issue: Issue, state: IssueState): SharedFiel
     status: state.status,
     title: issue.title,
     updated_at: state.updatedAt,
-  };
+  } satisfies SharedFields;
 }
 
 function patchAnswer(world: World, issue: Issue, state: IssueState) {
@@ -196,24 +208,23 @@ const issueReadOptions = [
 
 const issueRead: Endpoint = {
   answer: (world, ask) => {
-    let missing = false;
     for (const [name, expected] of issueReadOptions) {
       const values = ask.query.getAll(name);
-      if (values.length === 0) {
-        missing = true;
-      } else if (values.length !== 1 || values[0] !== expected) {
+      if (values.length > 1 || (values.length === 1 && values[0] !== expected)) {
         return refusal("INVALID_QUERY", `${name} must be given once, as ${expected}`, 400);
       }
     }
-    if (missing) {
+    const documentsOnly = ask.query.has("artifacts");
+    const latest = ask.query.has("versions");
+    if (!ask.query.has("referenced_by_count") || documentsOnly !== latest) {
       throw new UnmodelledQuery(
-        "expected artifacts=documents, versions=latest and referenced_by_count=none"
+        "expected referenced_by_count=none alone or with artifacts=documents and versions=latest"
       );
     }
     const issue = heldIssue(world, named(issueRead, ask).key);
     const state = stateOf(world, issue);
     const spec = specOf(world, issue);
-    const artifacts = spec === undefined ? [] : [spec];
+    const artifacts = listedSpec(spec, latest);
     const comments = world.threads
       .filter((thread) => thread.issue.key === issue.key)
       .reduce((count, thread) => count + repliesOf(world, thread).length, 0);
@@ -223,7 +234,7 @@ const issueRead: Endpoint = {
         spec === undefined
           ? [{ approval: null, artifact_id: null }]
           : [{ approval: spec.approval, artifact_id: spec.id }],
-      artifact_count: artifacts.length,
+      ...(documentsOnly ? { artifact_count: artifacts.length } : {}),
       artifacts,
       blocks: [],
       children: [],
@@ -246,6 +257,18 @@ const issueRead: Endpoint = {
   queries: issueReadOptions.map(([name]) => name),
 };
 
+const issueCheckIn: Endpoint = getEndpoint(
+  "/api/v2/issues/{key}",
+  (world, ask) => {
+    if (singleQuery(ask, "include") !== "check_in" || singleQuery(ask, "exclude") !== "artifacts") {
+      throw new UnmodelledQuery("expected include=check_in and exclude=artifacts");
+    }
+    const issue = heldIssue(world, named(issueCheckIn, ask).key);
+    return { ...patchAnswer(world, issue, stateOf(world, issue)), check_in: null };
+  },
+  ["include", "exclude"]
+);
+
 const issueArtifacts: Endpoint = {
   answer: (world, ask) => {
     const includeDeleted = ask.query.getAll("include_deleted");
@@ -260,12 +283,11 @@ const issueArtifacts: Endpoint = {
     if (versions.length > 1 || (versions.length === 1 && versions[0] !== "latest")) {
       return refusal("INVALID_QUERY", "versions must be given once, as latest", 400);
     }
-    const spec = specOf(world, heldIssue(world, named(issueArtifacts, ask).key));
-    if (spec === undefined) return answers([]);
-    const { version_count: _count, ...allVersions } = spec;
-    const artifacts: Result<"/api/v1/issues/{key}/artifacts", "get"> = [
-      versions.length === 0 ? allVersions : spec,
-    ];
+    const issue = heldIssue(world, named(issueArtifacts, ask).key);
+    const artifacts: Result<"/api/v1/issues/{key}/artifacts", "get"> = listedSpec(
+      specOf(world, issue),
+      versions.length === 1
+    );
     return answers(artifacts);
   },
   method: "GET",
@@ -545,6 +567,7 @@ const issueSubscribers: Endpoint = getEndpoint(
 
 export const issueEndpoints: readonly Endpoint[] = [
   issueRead,
+  issueCheckIn,
   issueArtifacts,
   issueReferenceCounts,
   issueStatusWrite,

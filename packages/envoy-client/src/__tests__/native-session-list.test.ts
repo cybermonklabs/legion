@@ -163,6 +163,7 @@ test("FO9: the first definite list answer retires every try and later wishes sti
   const first = rig.last("list");
   rig.advance(10_000);
   const second = rig.last("list");
+  expect(second.call).toBeGreaterThan(first.call);
   rig
     .event({
       kind: "answer",

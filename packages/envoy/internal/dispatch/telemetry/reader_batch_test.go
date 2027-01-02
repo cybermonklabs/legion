@@ -17,6 +17,7 @@ func TestTheReaderStoresABacklogInFullBatches(t *testing.T) {
 	const (
 		backlog     = 2250
 		mostInserts = 10
+		mostAlone   = 2
 		batchCount  = 500
 		large       = 24
 		largeBytes  = 1<<20 - 1
@@ -32,11 +33,6 @@ func TestTheReaderStoresABacklogInFullBatches(t *testing.T) {
 	} {
 		if err := admin.Exec(t.Context(), statement); err != nil {
 			t.Fatalf("%s: %v", statement, err)
-		}
-	}
-	dropSlow := func() {
-		if err := admin.Exec(t.Context(), "DROP VIEW IF EXISTS control.slow_inserts_mv SYNC"); err != nil {
-			t.Fatalf("end the slow inserts: %v", err)
 		}
 	}
 	publish := func(name string, n, bytes int) {
@@ -79,7 +75,13 @@ func TestTheReaderStoresABacklogInFullBatches(t *testing.T) {
 		t.Errorf("the largest insert of the backlog holds %d messages, want %d", most, batchCount)
 	}
 
-	dropSlow()
+	if alone := count(t, store, "SELECT count() FROM (SELECT count() AS stored FROM events.bus WHERE JSONExtractString(body, 'batch') = 'backlog' GROUP BY written_at HAVING stored = 1)"); alone > mostAlone {
+		t.Errorf("%d of the backlog's %d inserts hold one message, want at most %d", alone, inserts, mostAlone)
+	}
+
+	if err := admin.Exec(t.Context(), "DROP VIEW control.slow_inserts_mv SYNC"); err != nil {
+		t.Fatalf("end the slow inserts: %v", err)
+	}
 	publish("large", large, largeBytes)
 	store.Settle(t)
 	if got := store.Query(t, telemetrytest.Admin, "SELECT count(), uniqExact(JSONExtractUInt(body, 'n')) FROM events.bus WHERE JSONExtractString(body, 'batch') = 'large'"); got != fmt.Sprintf("%d\t%d", large, large) {
