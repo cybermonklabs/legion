@@ -103,6 +103,7 @@ _SEARCH_QUOTE_CASES = [
     "TestQuotedSearchesTakeTheirShareOfEachScope",
     "TestAProfileWhoseQuotesDoNotAddUpIsRefused",
     "TestAPhraseIsSentAgainOnlyOnceItsPoolIsSpent",
+    "TestAnEmptyClassTakesPhrasesOfAsManyRowsBeforeThoseOfItsLength",
     "TestTheReceiptSetsSearchesWithQuotesApart",
     "TestAProfileWithoutQuotesSendsNoneAndTheRecordSaysSo",
     "TestThePhrasesOfACopy",

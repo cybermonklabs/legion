@@ -191,7 +191,8 @@ func TestAPhraseIsSentAgainOnlyOnceItsPoolIsSpent(t *testing.T) {
 		least, most, all = min(least, n), max(most, n), all+n
 	}
 	var again, nearest int64
-	for _, row := range ledger.record(pools).Quotes.Phrases {
+	record := ledger.record(pools)
+	for _, row := range record.Quotes.Phrases {
 		again += row.Again
 		if row.Words == 4 {
 			nearest = row.Nearest
@@ -204,6 +205,34 @@ func TestAPhraseIsSentAgainOnlyOnceItsPoolIsSpent(t *testing.T) {
 	}
 	if len(sent) != 60 || again != int64(all-60) || nearest == 0 {
 		t.Errorf("%d phrases were sent %d times (each %d to %d times), %d of them again, want each of 60 before one is sent again", len(sent), all, least, most, again)
+	}
+	largest, smaller := record.Quotes.Sizes[4], record.Quotes.Sizes[3]
+	if largest.From != 2000 || largest.ProductionShare != .5 || largest.Held != 20 || largest.Sent <= 20 || largest.Again != largest.Sent-20 || largest.SentShare <= .5 {
+		t.Errorf("the largest size is %+v, want its 20 phrases, in 2,000 of the 10,000 rows or more, over half of those sent", largest)
+	}
+	if smaller.Held != 0 || smaller.Sent != 0 || smaller.OtherSize != nearest || smaller.OtherLength != nearest {
+		t.Errorf("the size that the copy lacks is %+v, want each of its %d phrases from another size and length", smaller, nearest)
+	}
+	var page strings.Builder
+	renderSearchMarkdown(&page, record)
+	if want := "**Largest size: TOO FEW COSTLY PHRASES"; !strings.Contains(page.String(), want) {
+		t.Errorf("the report of a run that sent the costliest phrases again lacks %q", want)
+	}
+}
+
+func TestAnEmptyClassTakesPhrasesOfAsManyRowsBeforeThoseOfItsLength(t *testing.T) {
+	word, smaller, longer := searchPhraseCell{Words: 1, All: 5, Phrase: 5}, searchPhraseCell{Words: 2, All: 4, Phrase: 2}, searchPhraseCell{Words: 6, All: 5, Phrase: 1}
+	var pools searchPools
+	for _, cell := range []searchPhraseCell{word, smaller, longer} {
+		pools.Phrases = append(pools.Phrases, searchPhrasePool{searchPhraseCell: cell, Phrases: []searchPhrase{{Text: "a phrase"}}})
+	}
+	wanted := searchPhraseCell{Words: 2, All: 5, Phrase: 2}
+	if got, _ := newSearchPhraseUse(&pools).take(wanted); got.held != longer {
+		t.Errorf("a phrase of %+v comes from %+v, want %+v, which costs as much", wanted, got.held, longer)
+	}
+	pools.Phrases = pools.Phrases[:2]
+	if got, _ := newSearchPhraseUse(&pools).take(wanted); got.held != smaller {
+		t.Errorf("a phrase of %+v comes from %+v, want %+v, since a single word is no phrase", wanted, got.held, smaller)
 	}
 }
 

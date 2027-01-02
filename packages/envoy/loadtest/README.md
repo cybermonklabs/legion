@@ -696,8 +696,11 @@ Hand-run `cluster.sh recall` commands keep their existing forms.
      Where no row of `quotes.parts` gives a `phrase_class`, phrases are drawn without it, and the report says that their rarity is not production's.
      No phrase that a run can send is looked up through the index before the run, since that would bring into memory the texts that its search is to read from disk.
      Some 50 control phrases, which no run sends, are counted exactly to check the sample's classes.
-     A run sends each phrase once before it sends any again, and a class that the copy lacks takes its phrases from the nearest class.
-     The report counts both, and gives the phrases' hits beside production's, and the times and the errors at 15 s with and without quotes.
+     A run sends each phrase once before it sends any again.
+     A class that the copy lacks takes phrases with as many rows that hold all the words, whatever their length, and only then phrases of its length with other rows: those rows decide what a search costs.
+     The report counts both, sets the phrases sent beside production's by those rows, and says in capitals when the copy holds too few of the largest size.
+     `search-prepare` prints that line before any load.
+     The report also gives the phrases' hits beside production's, and the times and the errors at 15 s with and without quotes.
      The weighing ends early after 20 minutes, and the report says so: the classes are then coarser.
      Otherwise the copy and the profile alone decide the phrases, so the runs of one copy send the same.
      The record holds the SHA-256 of the list, and *SHAPES.md* names the runs of one copy whose lists differ.
