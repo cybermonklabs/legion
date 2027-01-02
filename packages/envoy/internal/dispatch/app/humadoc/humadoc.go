@@ -400,7 +400,7 @@ func jsonMap(value any) (map[string]any, error) {
 func nullFirst(stated any) {
 	switch stated := stated.(type) {
 	case map[string]any:
-		if types, several := stated["type"].([]any); several && len(types) == 2 && types[1] == "null" {
+		if types, several := stated["type"].([]any); several && len(types) == 2 && types[1] == "null" && types[0] != "array" && types[0] != "object" {
 			slices.Reverse(types)
 		}
 		for _, member := range stated {

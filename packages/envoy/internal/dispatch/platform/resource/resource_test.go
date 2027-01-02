@@ -3,6 +3,7 @@ package resource_test
 import (
 	"context"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -86,7 +87,11 @@ func TestAKindIsServedUnderItsPolicies(t *testing.T) {
 			return func(h http.Handler) http.Handler { return h }
 		},
 		Request: func(r *http.Request) *routing.Request {
-			return &routing.Request{PathValue: r.PathValue, Headers: r.Header}
+			raw, err := io.ReadAll(r.Body)
+			if err != nil {
+				t.Error(err)
+			}
+			return &routing.Request{PathValue: r.PathValue, Headers: r.Header, Raw: raw, Version: 2}
 		},
 	}
 	deleted := ""

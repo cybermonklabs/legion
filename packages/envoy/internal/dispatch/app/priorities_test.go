@@ -32,9 +32,9 @@ func TestEachOperationOfThePrioritiesIsCalledWithItsOwnTypes(t *testing.T) {
 		t.Fatalf("the create answered %d %+v, %v, want 201 and the priority ship-it of bob", created.Status, created.Output, err)
 	}
 
-	title := "Ship it now"
+	title, began := "Ship it now", priorities.ExpectedText(`["Ship it"]`)
 	rename := priorities.ChangeInput{ID: "ship-it", Body: priorities.PatchPriorityInput{
-		Title: &title, Expected: &priorities.PatchPriorityExpected{Title: priorities.ExpectedText(`["Ship it"]`)},
+		Title: &title, Expected: &priorities.PatchPriorityExpected{Title: &began},
 	}}
 	changed, err := apptest.Call(t.Context(), priorities.Change, client, address, rename)
 	if err != nil || changed.Status != http.StatusOK || changed.Output.Body.Title != title || changed.Output.Body.Owner != "bob" {

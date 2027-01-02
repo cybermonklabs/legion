@@ -1,7 +1,6 @@
 package issues
 
 import (
-	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -197,21 +196,20 @@ func (s *Server) listPriorities(w http.ResponseWriter, r *http.Request) {
 	routing.WriteJSON(w, http.StatusOK, body)
 }
 
-func expectedValues(name string, raw json.RawMessage) ([]string, string) {
+func expectedValues(name string, sent *priorities.ExpectedText) ([]string, string) {
 	const refuses = "expected.%s is the %s an edit started from, a string, or a list of the strings it may go over"
-	trimmed := bytes.TrimSpace(raw)
-	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+	if sent == nil {
 		return nil, ""
 	}
-	switch trimmed[0] {
+	switch text := *sent; text[0] {
 	case '"':
 		var one string
-		if err := json.Unmarshal(trimmed, &one); err == nil {
+		if err := json.Unmarshal(text, &one); err == nil {
 			return []string{one}, ""
 		}
 	case '[':
 		var elements []*string
-		if err := json.Unmarshal(trimmed, &elements); err != nil {
+		if err := json.Unmarshal(text, &elements); err != nil {
 			break
 		}
 		if len(elements) == 0 {
@@ -340,13 +338,13 @@ func patchExpected(input priorities.PatchPriorityInput) (map[string][]string, st
 	var refusals []string
 	for _, attribute := range []struct {
 		name    string
-		raw     json.RawMessage
+		sent    *priorities.ExpectedText
 		written bool
 	}{
-		{prioritystore.AttributeTitle, json.RawMessage(input.Expected.Title), input.Title != nil},
-		{prioritystore.AttributeDescription, json.RawMessage(input.Expected.Description), input.Description != nil},
+		{prioritystore.AttributeTitle, input.Expected.Title, input.Title != nil},
+		{prioritystore.AttributeDescription, input.Expected.Description, input.Description != nil},
 	} {
-		values, why := expectedValues(attribute.name, attribute.raw)
+		values, why := expectedValues(attribute.name, attribute.sent)
 		switch {
 		case why != "":
 			refusals = append(refusals, why)

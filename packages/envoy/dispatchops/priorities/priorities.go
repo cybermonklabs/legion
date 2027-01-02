@@ -142,8 +142,8 @@ type PatchPriorityInput struct {
 }
 
 type PatchPriorityExpected struct {
-	Title       ExpectedText `json:"title"`
-	Description ExpectedText `json:"description"`
+	Title       *ExpectedText `json:"title"`
+	Description *ExpectedText `json:"description"`
 }
 
 // ExpectedText is the text that an edit started from, or a list of the texts that the write may go over,
@@ -157,11 +157,10 @@ func (text *ExpectedText) UnmarshalJSON(sent []byte) error {
 }
 
 func (ExpectedText) JSONSchemaBytes() ([]byte, error) {
-	return []byte(`{"anyOf": [
-		{"anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}, "minItems": 1}],
-			"description": "the value the edit began from, or a list of the values the write may go over"},
-		{"type": "null"}
-	]}`), nil
+	return []byte(`{
+		"anyOf": [{"type": "string"}, {"type": "array", "items": {"type": "string"}, "minItems": 1}],
+		"description": "the value the edit began from, or a list of the values the write may go over"
+	}`), nil
 }
 
 func (ExpectedText) InlineJSONSchema() {}
