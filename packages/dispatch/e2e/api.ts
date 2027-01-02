@@ -959,23 +959,50 @@ export function getCommentHistory(id: string, options: ApiOptions = {}) {
   return get("/api/v1/comments/{id}/history", { params: { id } }, options);
 }
 
-export async function listComments(
+type CommentRow = Result<"/api/v2/comments", "get">["items"][number];
+
+function withWords<Row extends Pick<CommentRow, "body" | "id">>(row: Row): Row & { body: string } {
+  if (row.body === undefined) throw new Error(`comment ${row.id} came without its text`);
+  return { ...row, body: row.body };
+}
+
+const MOST_COMMENTS = 5000;
+
+async function everyComment(query: Query<"/api/v2/comments", "get">, options: ApiOptions) {
+  let page = await get("/api/v2/comments", { query: { ...query, limit: MOST_COMMENTS } }, options);
+  const rows = [...page.items];
+  while (page.next !== null) {
+    page = await request<typeof page>(page.next, "GET", undefined, options);
+    rows.push(...page.items);
+  }
+  return rows.map(withWords);
+}
+
+export type ListedComment = Awaited<ReturnType<typeof listComments>>[number];
+
+export function listComments(
   issue: string,
   artifact: string | undefined = undefined,
   options: ApiOptions = {}
 ) {
-  const answered = await get(
-    "/api/v1/issues/{key}/comments",
-    { params: { key: issue }, query: { artifact } },
-    options
-  );
-  if (!Array.isArray(answered)) {
-    throw new Error(
-      "GET /api/v1/issues/{key}/comments answered a page where the whole list was asked for"
-    );
-  }
-  return answered;
+  return everyComment({ include: ["deliveries"], issue }, options).then((rows) => {
+    const inText = new Set(rows.filter((row) => row.anchor?.artifact_id === artifact).map(({ id }) => id));
+    return artifact === undefined
+      ? rows
+      : rows.filter((row) => inText.has(row.id) || (row.reply_to !== null && inText.has(row.reply_to)));
+  });
 }
+
+export function attemptsOf(comment: Pick<CommentRow, "deliveries" | "id"> | undefined) {
+  if (comment === undefined) return [];
+  if (comment.deliveries === undefined) {
+    throw new Error(`comment ${comment.id} came without its deliveries`);
+  }
+  return comment.deliveries.flatMap(({ attempts, target }) =>
+    attempts.map((attempt) => ({ ...attempt, target }))
+  );
+}
+
 
 export function getComment(id: string, options: ApiOptions = {}) {
   return get("/api/v1/comments/{id}", { params: { id } }, options);

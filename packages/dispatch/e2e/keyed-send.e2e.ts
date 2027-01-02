@@ -12,6 +12,7 @@ import {
   setSessionSendDelay,
 } from "./agents";
 import {
+  attemptsOf,
   dashboardOrigin,
   listBroadcasts,
   listComments,
@@ -54,10 +55,11 @@ async function broadcast(page: Page, body: string): Promise<void> {
 async function plannerAttempts(
   issueKey: string
 ): Promise<{ attempt: number; comment: string; state: string }[]> {
-  return (await listComments(issueKey))
-    .flatMap(({ deliveries }) => deliveries ?? [])
-    .filter((delivery) => delivery.session_id === plannerSession.session_id)
-    .map(({ attempt, comment_id, state }) => ({ attempt, comment: comment_id, state }));
+  return (await listComments(issueKey)).flatMap((comment) =>
+    attemptsOf(comment)
+      .filter(({ agent }) => agent === plannerSession.session_id)
+      .map(({ attempt, state }) => ({ attempt, comment: comment.id, state }))
+  );
 }
 
 test("a send whose answer is lost is tried again under its key, and delivered once", async ({
@@ -517,9 +519,9 @@ test("a comment whose @-mention's send is slow is answered before the send, with
       .poll(
         async () => {
           const listed = (await listComments(issueKey)).find((row) => row.id === comment.id);
-          return (listed?.deliveries ?? [])
-            .filter((delivery) => delivery.session_id === plannerSession.session_id)
-            .map((delivery) => ({ attempt: delivery.attempt, state: delivery.state }));
+          return attemptsOf(listed)
+            .filter(({ agent }) => agent === plannerSession.session_id)
+            .map(({ attempt, state }) => ({ attempt, state }));
         },
         { timeout: 20_000 }
       )
