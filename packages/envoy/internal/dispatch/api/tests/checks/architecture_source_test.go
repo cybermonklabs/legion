@@ -1383,10 +1383,24 @@ func requireArchNotesAt(t *testing.T, handler http.Handler, commit string) {
 	}
 }
 
-// A save in Settings is imported 5 minutes after the first save no read has served yet, as the
-// release before imports a saved source at its next pass, at most 5 minutes after its last one: a
-// new source, and a source GitHub last answered more than 5 minutes before, are read 5 minutes after
-// their save and not sooner, and a second save a minute after the first shares the first's read.
+func settingsSaveWindow(t *testing.T, database *store.Store) time.Time {
+	t.Helper()
+	return testwait.Until(t, "a Settings window with more than ten seconds left", func() (time.Time, bool) {
+		now := testserver.DatabaseNow(t, database.Pool)
+		boundary := now.Truncate(5 * time.Minute).Add(5 * time.Minute)
+		return boundary, boundary.Sub(now) > 10*time.Second
+	})
+}
+
+func requireSettingsGridHold(t *testing.T, database *store.Store, boundary time.Time) {
+	t.Helper()
+	if held := apitest.CountRows(t, database, `select count(*) from architecture_sources
+		where project_key = 'CORE' and repo = 'legion/arch' and read_owed_at is not null
+		and read_retry_at = $1`, boundary); held != 1 {
+		t.Fatalf("%d sources are owed a read at %v; want CORE's legion/arch", held, boundary)
+	}
+}
+
 func TestASettingsSaveIsImportedWithinFiveMinutes(t *testing.T) {
 	t.Parallel()
 	rig := newMovingArchitectureServer(t)
@@ -1397,21 +1411,15 @@ func TestASettingsSaveIsImportedWithinFiveMinutes(t *testing.T) {
 		testserver.AwaitBackgroundWrites(t, rig.served)
 		return rig.moving.headLookups()
 	}
-	requireHeld := func(what, from, to string) {
-		t.Helper()
-		if held := apitest.CountRows(t, rig.database, `select count(*) from architecture_sources
-			where read_owed_at is not null and read_retry_at between now() + $1::interval and now() + $2::interval`, from, to); held != 1 {
-			t.Fatalf("after %s, %d sources are owed a read held until between %s and %s from now; want legion/arch", what, held, from, to)
-		}
-	}
+	boundary := settingsSaveWindow(t, rig.database)
 
 	if got := saved("the save of a new source"); got != 0 {
-		t.Fatalf("the save of a new source made %d head lookups before 5 minutes passed; want none", got)
+		t.Fatalf("the save of a new source made %d head lookups before its boundary; want none", got)
 	}
-	requireHeld("the save of a new source", "4 minutes 50 seconds", "5 minutes")
+	requireSettingsGridHold(t, rig.database, boundary)
 	reachTheSaveHold(t, rig)
 	if got := rig.moving.headLookups(); got != 1 {
-		t.Fatalf("the save of a new source made %d head lookups once 5 minutes passed; want 1, its import", got)
+		t.Fatalf("the save of a new source made %d head lookups at its boundary; want 1, its import", got)
 	}
 	requireArchSourceSettledAt(t, rig.handler, rig.database, apitest.ShaOne)
 
@@ -1419,28 +1427,28 @@ func TestASettingsSaveIsImportedWithinFiveMinutes(t *testing.T) {
 	if _, err := rig.database.Pool.Exec(t.Context(), `update architecture_sources set answered_at = answered_at - interval '6 minutes'`); err != nil {
 		t.Fatalf("move the source's last answer 6 minutes back: %v", err)
 	}
+	boundary = settingsSaveWindow(t, rig.database)
 	if got := saved("the save of a source answered 6 minutes ago"); got != 1 {
-		t.Fatalf("the save of a source answered 6 minutes ago made %d head lookups in all before 5 minutes passed; want 1, the import", got)
+		t.Fatalf("the save of a source answered 6 minutes ago made %d head lookups in all before its boundary; want 1, the import", got)
 	}
-	requireHeld("the save of a source answered 6 minutes ago", "4 minutes 50 seconds", "5 minutes")
+	requireSettingsGridHold(t, rig.database, boundary)
 	reachTheSaveHold(t, rig)
 	if got := rig.moving.headLookups(); got != 2 {
-		t.Fatalf("the save of a source answered 6 minutes ago made %d head lookups in all once 5 minutes passed; want 2", got)
+		t.Fatalf("the save of a source answered 6 minutes ago made %d head lookups in all at its boundary; want 2", got)
 	}
 	requireArchSourceSettledAt(t, rig.handler, rig.database, apitest.ShaTwo)
 
 	rig.moving.moveHead(apitest.ShaOne)
+	boundary = settingsSaveWindow(t, rig.database)
 	saved("a save")
-	if _, err := rig.database.Pool.Exec(t.Context(), `update architecture_sources set read_retry_at = read_retry_at - interval '1 minute'`); err != nil {
-		t.Fatalf("move the time the save holds the read until a minute back, as a minute passing does: %v", err)
+	requireSettingsGridHold(t, rig.database, boundary)
+	if got := saved("a second save in the same window"); got != 2 {
+		t.Fatalf("two saves in the same window made %d head lookups in all before their boundary; want 2, no new read", got)
 	}
-	if got := saved("a second save a minute later"); got != 2 {
-		t.Fatalf("two saves a minute apart made %d head lookups in all before 5 minutes after the first; want 2, no new read", got)
-	}
-	requireHeld("a second save a minute later", "3 minutes 50 seconds", "4 minutes")
+	requireSettingsGridHold(t, rig.database, boundary)
 	reachTheSaveHold(t, rig)
 	if got := rig.moving.headLookups(); got != 3 {
-		t.Fatalf("two saves a minute apart made %d head lookups in all once 5 minutes after the first passed; want 3, one read for both", got)
+		t.Fatalf("two saves in the same window made %d head lookups in all at their boundary; want 3, one read for both", got)
 	}
 	requireArchSourceSettledAt(t, rig.handler, rig.database, apitest.ShaOne)
 	if got, want := syncedCommits(t, rig.database), []string{apitest.ShaOne, apitest.ShaTwo, apitest.ShaOne}; !reflect.DeepEqual(got, want) {
@@ -1557,9 +1565,8 @@ func TestASameHeadSettingsSaveRepairsAnUntypedDependency(t *testing.T) {
 	requireArchSourceSettledAt(t, rig.handler, rig.database, apitest.ShaOne)
 }
 
-// A save in Settings while a read GitHub did not answer waits out its backoff makes the source due
-// 5 minutes after the save, and the wake then reads the head after the save.
-func TestASettingsSaveShortensABackoffToFiveMinutes(t *testing.T) {
+// A save in Settings shortens a failed read's backoff to the next five-minute boundary.
+func TestASettingsSaveShortensABackoffToTheNextUTCBoundary(t *testing.T) {
 	t.Parallel()
 	rig := newMovingArchitectureServer(t)
 	rig.heldOne.letGo()
@@ -1573,18 +1580,19 @@ func TestASettingsSaveShortensABackoffToFiveMinutes(t *testing.T) {
 		t.Fatalf("leave the source owed a read that waits an hour after a failed read: %v", err)
 	}
 	rig.moving.moveHead(apitest.ShaTwo)
+	boundary := settingsSaveWindow(t, rig.database)
 	saveArchSource(t, rig.handler, "the save during the backoff")
 	testserver.AwaitBackgroundWrites(t, rig.served)
 	if got := rig.moving.headLookups(); got != 1 {
-		t.Errorf("the save during the backoff made %d head lookups in all before 5 minutes passed; want 1, the first import", got)
+		t.Errorf("the save during the backoff made %d head lookups in all before its boundary; want 1, the first import", got)
 	}
-	if held := apitest.CountRows(t, rig.database, `select count(*) from architecture_sources
-		where read_failures = 3 and read_retry_at between now() + interval '4 minutes 50 seconds' and now() + interval '5 minutes'`); held != 1 {
-		t.Fatalf("%d sources keep their failed reads and are due 5 minutes after the save; want legion/arch", held)
+	requireSettingsGridHold(t, rig.database, boundary)
+	if failed := apitest.CountRows(t, rig.database, `select count(*) from architecture_sources where read_failures = 3`); failed != 1 {
+		t.Fatalf("%d sources keep their failed reads after the save; want legion/arch", failed)
 	}
 	reachTheSaveHold(t, rig)
 	if got := rig.moving.headLookups(); got != 2 {
-		t.Errorf("the save during the backoff made %d head lookups in all once 5 minutes passed; want 2", got)
+		t.Errorf("the save during the backoff made %d head lookups in all at its boundary; want 2", got)
 	}
 	requireArchSourceSettledAt(t, rig.handler, rig.database, apitest.ShaTwo)
 }
@@ -1676,9 +1684,8 @@ func awaitTheRefreshBesideTheHeldRead(t *testing.T, database *store.Store, held 
 
 // A save in Settings during a read of the source leaves the read's claim in place, so no read starts
 // beside it, and adds one to the source's count of saves, so the read, which read the settings the
-// save replaced, stores nothing. The read the save owes is the one import after it, 5 minutes after
-// the save: it reads the moved head, and only that head's import is recorded. Both saves go through
-// the Settings PUT.
+// save replaced, stores nothing. The read the save owes runs at the next five-minute boundary.
+// It reads the moved head and only that head's import is recorded. Both saves use the Settings PUT.
 func TestASettingsSaveDuringAReadKeepsItsClaimAndTheReadStoresNothing(t *testing.T) {
 	t.Parallel()
 	rig := newMovingArchitectureServer(t)
@@ -1702,7 +1709,9 @@ func TestASettingsSaveDuringAReadKeepsItsClaimAndTheReadStoresNothing(t *testing
 		t.Fatal("the source holds no claim while the scheduled read is held; want that read's claim")
 	}
 	moving.moveHead(apitest.ShaTwo)
+	boundary := settingsSaveWindow(t, database)
 	saveArchSource(t, handler, "the second save, during the held read")
+	requireSettingsGridHold(t, database, boundary)
 	if claim, after := claimOf(); claim == nil || *claim != *held || after != saves+1 {
 		t.Fatalf("after the second save the source holds claim %v with %d saves; want the held read's claim %s kept and %d saves",
 			claim, after, *held, saves+1)
@@ -1714,11 +1723,11 @@ func TestASettingsSaveDuringAReadKeepsItsClaimAndTheReadStoresNothing(t *testing
 	heldOne.letGo()
 	testserver.AwaitBackgroundWrites(t, served)
 	if more := moving.headLookups() - lookups; more != 0 {
-		t.Fatalf("after the held read ended, before 5 minutes after the save, the importer looked the head up %d more times; want none", more)
+		t.Fatalf("after the held read ended, before the save's boundary, the importer looked the head up %d more times; want none", more)
 	}
 	reachTheSaveHold(t, rig)
 	if more := moving.headLookups() - lookups; more != 1 {
-		t.Fatalf("5 minutes after the save the importer had looked the head up %d more times; want 1, the read the second save owes", more)
+		t.Fatalf("at the save's boundary the importer had looked the head up %d more times; want 1, the read the second save owes", more)
 	}
 	requireArchSourceSettledAt(t, handler, database, apitest.ShaTwo)
 	if got, want := syncedCommits(t, database), []string{apitest.ShaTwo}; !reflect.DeepEqual(got, want) {

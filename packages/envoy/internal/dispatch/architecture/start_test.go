@@ -7,18 +7,22 @@ import (
 	"net/http"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/dispatch/architecture/notes"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/githubreads"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/logtest"
+	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 // startReads makes the mark a process makes as it starts (markStale) and waits for the reads it
@@ -69,6 +73,56 @@ func TestTheStartMarkReadsEverySourceNoAnswerReachedAndGoesOnPastAFailure(t *tes
 		t.Fatalf("sources after the start mark's reads = %#v\nwant %#v", got, want)
 	}
 	requireNothingOwed(t, database, "the start mark's reads")
+}
+
+func TestRunWakesOwedReadsAtTheNextUTCBoundary(t *testing.T) {
+	t.Parallel()
+	branch := newMovingBranch(t, commitOne, map[string]map[string]string{commitOne: validFiles(), commitTwo: infraFiles()})
+	importer, _, database, heads := countedProcesses(t, branch)
+	startReads(t, importer)
+	if got := heads.heads.Load(); got != 1 {
+		t.Fatalf("the first import made %d head reads; want 1", got)
+	}
+
+	boundary := time.Date(2026, time.December, 30, 12, 5, 0, 0, time.UTC)
+	ticks := clocktest.New(boundary.Add(-15 * time.Second))
+	importer.Clock = ticks
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		Run(ctx, importer)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+	})
+	armed := ticks.AwaitArmed(t, "Run's startup timers", 2)
+	if !slices.ContainsFunc(armed, boundary.Equal) {
+		t.Fatalf("Run armed timers at %v; want an owed-read wake at UTC boundary %s", armed, boundary.Format(time.RFC3339))
+	}
+	waitForPushWorkers(t, importer)
+
+	branch.moveHead(commitTwo)
+	if _, err := database.Pool.Exec(t.Context(), `
+		update architecture_sources set read_owed_at = now(), read_retry_at = now(), read_marks = read_marks + 1
+		where project_key = 'CORE' and repo = $1
+	`, archRepo); err != nil {
+		t.Fatalf("make the source due when the fake worker clock reaches the boundary: %v", err)
+	}
+	ticks.Set(boundary)
+	testwait.Until(t, "the boundary wake to read the source", func() (int64, bool) {
+		got := heads.heads.Load()
+		return got, got >= 2
+	})
+	waitForPushWorkers(t, importer)
+	if got := heads.heads.Load(); got != 2 {
+		t.Errorf("after the boundary wake there were %d head reads, want 2, the import and one wake", got)
+	}
+	if got := lastCommitOf(t, database, archRepo); got != commitTwo {
+		t.Errorf("the boundary wake stored %q, want %q", got, commitTwo)
+	}
+	requireNothingOwed(t, database, "the boundary wake")
 }
 
 var writeStatement = regexp.MustCompile(`(?is)^\s*(insert|update|delete)\b`)
