@@ -56,7 +56,7 @@ import { refuseLabelSave } from "./refused-label-write";
 import { restoreRetiredBuilds, retireTheServedBuild } from "./seed";
 import { navigateInApp } from "./sends";
 import { expect, type Page, type Request, test, type WebSocketRoute } from "./test";
-import { loadsDocument } from "./traffic";
+import { type ApiRequests, expectQueriesSettled, loadsDocument, watchApiRequests } from "./traffic";
 import { asUser } from "./users";
 
 const agent: FakeSession = {
@@ -199,9 +199,14 @@ function trackIssueReads(page: Page, key: string): string[] {
   return reads;
 }
 
-async function untilIssueReadsSettle(reads: readonly string[], traffic: ApiTraffic): Promise<void> {
-  for (const read of FIRST_ISSUE_READS) await expect.poll(() => reads).toContain(read);
-  await waitForReads(traffic);
+async function untilIssueReadsSettle(
+  page: Page,
+  reads: readonly string[],
+  traffic: ApiRequests
+): Promise<void> {
+  await expectQueriesSettled(page, traffic, async () => {
+    for (const read of FIRST_ISSUE_READS) await expect.poll(() => reads).toContain(read);
+  });
 }
 
 function trackDocumentLoads(page: Page): string[] {
@@ -297,15 +302,14 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
 
   const alice = await asUser(browser, "alice");
   try {
-    await alice.clock.install();
     const control = await alice.newPage();
-    const controlTraffic = trackApiRequests(control);
+    const controlTraffic = watchApiRequests(control);
     const controlReads = trackIssueReads(control, baselineIssue.key);
-    const controlSocket = control.waitForEvent("websocket", isLiveSocket);
+    const controlSockets = watchLiveSockets(control);
     await control.goto(`/issues/${baselineIssue.key}/activity`);
     await expect(control.getByText("Comment request control", { exact: true })).toBeVisible();
-    await controlSocket;
-    await untilIssueReadsSettle(controlReads, controlTraffic);
+    await expect.poll(() => controlSockets.received).toContain("events_start");
+    await untilIssueReadsSettle(control, controlReads, controlTraffic);
 
     const controlWindow = controlReads.length;
     const controlComment = await createComment(
@@ -313,16 +317,17 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
       { body: "Control comment request count" },
       bob
     );
-    await expect(
-      control.locator(`a[href="/issues/${baselineIssue.key}/comments/${controlComment.id}"]`)
-    ).toBeVisible();
-    await untilReadsSettle([control], controlTraffic);
+    await expectQueriesSettled(control, controlTraffic, () =>
+      expect(
+        control.locator(`a[href="/issues/${baselineIssue.key}/comments/${controlComment.id}"]`)
+      ).toBeVisible()
+    );
     const expectedReads = controlReads.slice(controlWindow).sort();
     await control.close();
 
     const issue = await createIssue({ project: "CORE", title: "Rotation target" });
     const page = await alice.newPage();
-    const traffic = trackApiRequests(page);
+    const traffic = watchApiRequests(page);
     const reads = trackIssueReads(page, issue.key);
     const sockets = watchLiveSockets(page);
     let holdReconnect = false;
@@ -337,16 +342,14 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
       }
       connect(route);
     });
-    const first = page.waitForEvent("websocket", isLiveSocket);
     await page.goto(`/issues/${issue.key}/activity`);
     await expect(page.getByText("Rotation target", { exact: true })).toBeVisible();
     await expect(page.getByRole("tab", { name: "Activity" })).toHaveAttribute(
       "aria-selected",
       "true"
     );
-    await first;
-    await expect.poll(() => sockets.received.includes("events_start")).toBe(true);
-    await untilIssueReadsSettle(reads, traffic);
+    await expect.poll(() => sockets.received).toContain("events_start");
+    await untilIssueReadsSettle(page, reads, traffic);
 
     expect(sockets.received).not.toContain("event");
     holdReconnect = true;
@@ -359,11 +362,10 @@ test("a rotation loses no event and makes no extra read of the issue @phone @fir
     const rotationWindow = reads.length;
     reconnectReleased.resolve();
     await expect.poll(() => sockets.received).toContain("event");
-    await expect(
-      page.locator(`a[href="/issues/${issue.key}/comments/${comment.id}"]`)
-    ).toBeVisible();
+    await expectQueriesSettled(page, traffic, () =>
+      expect(page.locator(`a[href="/issues/${issue.key}/comments/${comment.id}"]`)).toBeVisible()
+    );
     await expect(page.getByTestId("connection-pill")).toHaveCount(0);
-    await untilReadsSettle([page], traffic);
     expect(reads.slice(rotationWindow).sort()).toEqual(expectedReads);
   } finally {
     await alice.close();

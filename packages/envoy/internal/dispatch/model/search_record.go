@@ -14,6 +14,10 @@ const SearchRecordStoreTimeout = 30 * time.Second
 // SearchShapeIssueKey is the shape of a search of issues that answered an issue's key directly.
 const SearchShapeIssueKey = "issue-key"
 
+// SearchShapeReferences is the shape of a search whose only word is an issue's key, and which listed
+// the issue and what references it.
+const SearchShapeReferences = "references"
+
 // SearchKeywordListMatches is how many items of one author may match in a kind for the keyword list to read them
 // from the author's items.
 const SearchKeywordListMatches = 120
