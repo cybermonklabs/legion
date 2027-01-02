@@ -15,6 +15,17 @@ func init() {
 	registerEntryTestRows(entryTestRows{
 		entry:  infrastructureFailureContract,
 		states: func(*testing.T) []State { return []State{stateWithInfrastructureFailure()} },
+		carry: func(state State) State {
+			failure := stateWithInfrastructureFailure().Issues["LEGION-209"].Architect.InfrastructureFailure
+			for key, issue := range state.Issues {
+				changed, _ := withEachClaimView(issue, func(view ClaimView) ClaimView {
+					view.InfrastructureFailure = failure
+					return view
+				})
+				state.Issues[key] = changed
+			}
+			return state
+		},
 	})
 }
 

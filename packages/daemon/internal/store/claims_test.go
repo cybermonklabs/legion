@@ -72,6 +72,7 @@ func sameClaim(t *testing.T, got, want supervise.Claim) {
 	gotHandshake, wantHandshake := got.Handshake, want.Handshake
 	got.Handshake.QueuedAt, got.Handshake.ConfirmedAt = time.Time{}, time.Time{}
 	want.Handshake.QueuedAt, want.Handshake.ConfirmedAt = time.Time{}, time.Time{}
+	want.UnresolvedExecutionScopes = want.UnresolvedExecutionScopes || want.Locator != nil
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("claim read back differs:\n got %+v\nwant %+v", got, want)
 	}
@@ -722,7 +723,32 @@ func TestPutClaimOverwritesTheClaimItNames(t *testing.T) {
 		t.Fatalf("put claim again: %v", err)
 	}
 
+	second.UnresolvedExecutionScopes, second.ExecutionStopOwed = true, true
 	sameClaim(t, onlyClaim(t, store), second)
+}
+
+func TestALegacyPendingStopKeepsItsRecordedGeneration(t *testing.T) {
+	t.Parallel()
+	st, ctx := migratedStore(t), t.Context()
+	worker := tmuxClaim("legion-LEGION-209-implementer")
+	historical, generation := worker.Locator, worker.Generation
+	worker.Generation++
+	worker.Locator, worker.State = nil, supervise.StateQueued
+	if _, err := st.PutClaim(ctx, worker); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, `update claims set infrastructure_failure =
+		jsonb_build_object('pendingStop', jsonb_build_object('generation', $2::bigint, 'locator', $3::jsonb))
+		where token = $1`, worker.Token, generation, historical); err != nil {
+		t.Fatal(err)
+	}
+	scopes, err := st.UnresolvedClaimScopes(ctx, worker.Token)
+	if err != nil || len(scopes) != 1 {
+		t.Fatalf("legacy pending stop for %s = %+v, %v, want one", worker.Token, scopes, err)
+	}
+	if scope := scopes[0]; scope.Generation != generation || !sameScopeLocator(scope.Locator, historical) || scope.StopRequestedAt.IsZero() {
+		t.Fatalf("legacy pending stop = %+v, want recorded generation %d instead of current generation %d", scope, generation, worker.Generation)
+	}
 }
 
 func TestAClaimsWakePlaceSurvivesItsWritesAndAnOldReleasesWriteDropsIt(t *testing.T) {
@@ -1384,6 +1410,7 @@ func TestTheRepositoryAClaimsProcessWorksRoundTrips(t *testing.T) {
 	if _, err := store.PutClaim(ctx, want); err != nil {
 		t.Fatalf("put claim with no process: %v", err)
 	}
+	want.UnresolvedExecutionScopes, want.ExecutionStopOwed = true, true
 	sameClaim(t, onlyClaim(t, store), want)
 }
 

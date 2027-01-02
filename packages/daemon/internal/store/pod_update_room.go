@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/treelock"
 )
 
 type PodUpdateRoom struct {
@@ -18,6 +19,9 @@ type PodUpdateRoom struct {
 
 func (s *Store) PodUpdateRoomRequests(ctx context.Context, project string) (map[string]bool, error) {
 	return ReadOnly(ctx, s.pool, "read the pod update requests of "+project, func(ctx context.Context, tx pgx.Tx) (map[string]bool, error) {
+		if err := treelock.ProjectRead(ctx); err != nil {
+			return nil, err
+		}
 		rows, err := tx.Query(ctx, `select pod_uid from pod_update_room where project = $1 and requested`, project)
 		if err != nil {
 			return nil, err

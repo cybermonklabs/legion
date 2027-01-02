@@ -83,7 +83,9 @@ const claimColumnsTail = `, c.session,
 	c.answered_model, c.start_obligation, d.shim_record, d.plugin_contract_floor, d.owner_step, coalesce(d.prompt_reason, ''), c.over,
 	d.answered_failures, d.task_launch, coalesce(c.native_task_start_binding::text, '')`
 
-const claimColumns = claimColumnsHead + claimOperatorTree + claimColumnsTail + `, c.boot_relaunch_owed, c.exhausted_at, c.architect_exit_streak, c.architect_exit_step, c.end_cause, c.infrastructure_failure,
+const claimColumns = claimColumnsHead + claimOperatorTree + claimColumnsTail + `, c.boot_relaunch_owed, c.exhausted_at, c.architect_exit_streak, c.architect_exit_step, c.end_cause, c.infrastructure_failure` + claimScopeColumns
+
+const claimScopeColumns = `,
 	exists (select 1 from execution_scopes e where e.claim_token = c.token and e.ended_at is null)
 	or c.locator is not null and not exists (
 		select 1 from execution_scopes e where e.claim_token = c.token and e.generation = c.generation)
@@ -894,7 +896,7 @@ func (s *Store) LiveClaimsTx(ctx context.Context, tx pgx.Tx, project string) ([]
 	}
 	claims, err := read(claimSelect)
 	var pgErr *pgconn.PgError
-	if !errors.As(err, &pgErr) || pgErr.Code != "42703" {
+	if !errors.As(err, &pgErr) || pgErr.Code != "42703" && pgErr.Code != "42P01" {
 		return claims, err
 	}
 	rows, checkErr := tx.Query(ctx, `select attname::text from pg_attribute where attrelid = 'claims'::regclass and not attisdropped`)
@@ -905,7 +907,11 @@ func (s *Store) LiveClaimsTx(ctx context.Context, tx pgx.Tx, project string) ([]
 	if checkErr != nil {
 		return nil, errors.Join(err, fmt.Errorf("check the live claims schema: %w", checkErr))
 	}
-	older, missing := claimColumnsStored(stored)
+	var scopeTable bool
+	if checkErr := tx.QueryRow(ctx, `select to_regclass('execution_scopes') is not null`).Scan(&scopeTable); checkErr != nil {
+		return nil, errors.Join(err, fmt.Errorf("check the execution scope schema: %w", checkErr))
+	}
+	older, missing := claimColumnsStored(stored, scopeTable)
 	if !missing {
 		return nil, err
 	}
@@ -914,8 +920,8 @@ func (s *Store) LiveClaimsTx(ctx context.Context, tx pgx.Tx, project string) ([]
 
 // claimColumnsStored selects a claim from a claims table that lacks some of the newest columns, as
 // the table of an earlier release does until this release's migrations run. missing is false where
-// the table has them all.
-func claimColumnsStored(stored []string) (columns string, missing bool) {
+// the schema has every column and the execution scope table.
+func claimColumnsStored(stored []string, scopeTable bool) (columns string, missing bool) {
 	operatorTree := claimOperatorTree
 	if !slices.Contains(stored, "operator_tree") {
 		operatorTree, missing = claimOperatorTreeBeforeColumn, true
@@ -932,7 +938,13 @@ func claimColumnsStored(stored []string) (columns string, missing bool) {
 		}
 		columns, missing = columns+", "+column.absent, true
 	}
-	return columns, missing
+	if scopeTable && slices.Contains(stored, "infrastructure_failure") {
+		return columns + claimScopeColumns, missing
+	}
+	if slices.Contains(stored, "infrastructure_failure") {
+		return columns + `, c.locator is not null or (c.infrastructure_failure ? 'pendingStop') is true, false`, true
+	}
+	return columns + ", c.locator is not null, false", true
 }
 
 func (s *Store) EveryClaimOfProject(ctx context.Context, project string) ([]supervise.Claim, error) {

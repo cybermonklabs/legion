@@ -241,6 +241,7 @@ func readUnresolvedScopes(ctx context.Context, tx pgx.Tx, predicate string, args
 			(c.infrastructure_failure #> '{pendingStop,locator}', true)
 		) legacy(locator, stopping)
 		cross join lateral (select coalesce(
+			case when legacy.stopping then nullif(c.infrastructure_failure #>> '{pendingStop,generation}', '')::bigint end,
 			nullif(legacy.locator #>> '{sandbox,generation}', '')::bigint,
 			nullif(legacy.locator #>> '{tmux,generation}', '')::bigint, c.generation) as generation
 		) identity

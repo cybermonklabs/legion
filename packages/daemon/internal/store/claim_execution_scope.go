@@ -10,6 +10,7 @@ import (
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/runtime"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
+	"github.com/sjawhar/legion/daemon/internal/workerevent"
 )
 
 func recordClaimScopes(ctx context.Context, tx pgx.Tx, c supervise.Claim, stored storedClaim, over bool) error {
@@ -18,8 +19,10 @@ func recordClaimScopes(ctx context.Context, tx pgx.Tx, c supervise.Claim, stored
 			Claim: c.Token, Generation: executionGeneration(stored.locator, stored.generation),
 			Project: stored.project, Issue: stored.issue, Tree: stored.tree, Locator: stored.locator,
 		}
-		if err := RequestExecutionScopeStop(ctx, tx, old); err != nil {
-			return err
+		if old.Generation != 0 {
+			if err := RequestExecutionScopeStop(ctx, tx, old); err != nil {
+				return err
+			}
 		}
 	}
 	if stored.locator == nil && stored.state == supervise.StateLaunching &&
@@ -31,7 +34,7 @@ func recordClaimScopes(ctx context.Context, tx pgx.Tx, c supervise.Claim, stored
 		}
 	}
 	if over || c.Generation == 0 || c.Locator == nil &&
-		(c.State != supervise.StateLaunching || c.NativeTaskStartBinding == "" && !c.ProcessStartUnissued()) {
+		(c.State != supervise.StateLaunching || !c.ProcessStartUnissued()) {
 		return nil
 	}
 	return OpenExecutionScope(ctx, tx, runtime.ExecutionScope{
@@ -57,12 +60,24 @@ func recordScopedTaskEnds(ctx context.Context, tx pgx.Tx, scope runtime.Executio
 		if scope.StartBinding == "" {
 			return nil
 		}
-		_, err := tx.Exec(ctx, `update task_agent_launches set ended_at = coalesce(ended_at, $4),
-			execution_ended_at = coalesce(execution_ended_at, $4), scope_end = coalesce(scope_end, $5::jsonb)
-			where claim_token = $1 and process_generation = $2 and binding_id::text = $3
-			and process_locator is null and session = ''`, scope.Claim, scope.Generation, scope.StartBinding, proof.At,
-			report.TaskScopeEnd{Kind: report.TaskScopeNotStarted, At: proof.At})
-		return err
+		end := report.TaskScopeEnd{Kind: report.TaskScopeNotStarted, At: proof.At}
+		payload := workerevent.TaskLaunchExecution{Execution: report.LaunchExecution{ScopeEnd: &end}}
+		var owner string
+		err := tx.QueryRow(ctx, `update task_agent_launches l set ended_at = coalesce(l.ended_at, $4),
+			execution_ended_at = coalesce(l.execution_ended_at, $4), scope_end = $5::jsonb
+			from task_issue_custody t where t.team_run = l.team_run and t.issue = $6
+			  and l.claim_token = $1 and l.process_generation = $2 and l.binding_id::text = $3
+			  and l.process_locator is null and l.session = '' and l.scope_end is null
+			returning t.issue, l.issue, l.attempt::text, l.launch, l.team_run::text, l.binding_id::text`,
+			scope.Claim, scope.Generation, scope.StartBinding, proof.At, end, scope.Issue).
+			Scan(&owner, &payload.SourceIssue, &payload.Attempt, &payload.Launch, &payload.Execution.TeamRun, &payload.Execution.BindingID)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return queueTaskLaunchExecution(ctx, tx, owner, payload)
 	}
 	rows, err := tx.Query(ctx, taskLaunchRows+`where l.claim_token = $1 and l.process_generation = $2
 		and l.process_locator->>'incarnation' = $3 order by l.issue, l.task_key, l.attempt, l.launch for update`,

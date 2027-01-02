@@ -1624,10 +1624,29 @@ func (s *Store) RecordTaskScopeEnd(ctx context.Context, saved SavedTaskLaunch, o
 		if loc.Tmux != nil {
 			kind = runtime.ScopeLocalEnded
 		}
-		return ResolveExecutionScope(ctx, tx, runtime.ExecutionScopeEnd{
+		if err := ResolveExecutionScope(ctx, tx, runtime.ExecutionScopeEnd{
 			Claim: scope.Claim, Generation: scope.Generation, StartBinding: scope.StartBinding, Locator: loc,
 			Kind: kind, At: observed.At,
-		})
+		}); err != nil {
+			return err
+		}
+		ended := scope.EndedAt
+		if ended.IsZero() {
+			ended = observed.At
+		}
+		var session string
+		err = tx.QueryRow(ctx, `update task_agent_launches set ended_at = coalesce(ended_at, $10)
+			where issue = $1 and task_key = $2 and attempt = $3::uuid and launch = $4 and binding_id = $5::uuid
+			  and team_run = $6::uuid and claim_token = $7 and process_generation = $8 and process_locator = $9::jsonb
+			returning session`, current.Issue, current.Task, current.Attempt, current.Launch, current.BindingID,
+			current.TeamRun, current.Claim, current.ProcessGeneration, current.ProcessLocator, ended).Scan(&session)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrTaskCustodyChanged
+		}
+		if err != nil {
+			return err
+		}
+		return recordOutsideTaskScopeEnd(ctx, tx, current, session, ended)
 	})
 }
 

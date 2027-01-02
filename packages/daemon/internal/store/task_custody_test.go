@@ -696,8 +696,10 @@ func TestObservedUnregisteredOutsideProcessEndPublishesItsExactBinding(t *testin
 	if err := st.RecordTaskSession(ctx, beforeRegistration, "session-registered-before-end"); err != nil {
 		t.Fatal(err)
 	}
+	replayed := exited
+	replayed.At = at(7)
 	for range 2 {
-		if err := st.RecordTaskScopeEnd(ctx, beforeRegistration, exited); err != nil {
+		if err := st.RecordTaskScopeEnd(ctx, beforeRegistration, replayed); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -734,6 +736,65 @@ func TestObservedUnregisteredOutsideProcessEndPublishesItsExactBinding(t *testin
 	}
 	if err := rows.Err(); err != nil || counts[original.Launch] != 1 || counts[next.Launch] != 1 {
 		t.Fatalf("expected one durable end per exact binding after replay, got %v, %v", counts, err)
+	}
+}
+
+func TestASealedUnlocatedLaunchPublishesItsExactBinding(t *testing.T) {
+	t.Parallel()
+	st, ctx := migratedStore(t), t.Context()
+	seedTaskCustodyIssue(t, st)
+	worker := tmuxClaim("legion-LEGION-209-implementer")
+	worker.State, worker.Locator, worker.Session = supervise.StateLaunching, nil, ""
+	if _, err := st.PutClaim(ctx, worker); err != nil {
+		t.Fatal(err)
+	}
+	team, err := st.ReserveTaskTake(ctx, worker.Issue, "@plan", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	launch := claim.TaskLaunch{Issue: worker.Issue, Task: "work", Attempt: uuid.NewString(), Launch: 1}
+	saved, err := st.ReserveTaskLaunch(ctx, launch, team.TeamRun, worker.Token)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := st.Pool().Exec(ctx, `update task_agent_launches set process_generation = $2 where binding_id = $1`,
+		saved.BindingID, worker.Generation); err != nil {
+		t.Fatal(err)
+	}
+	scope := runtime.ExecutionScope{Claim: worker.Token, Generation: worker.Generation,
+		Project: worker.Project, Issue: worker.Issue, Tree: worker.Tree, StartBinding: saved.BindingID}
+	if err := st.OpenExecutionScope(ctx, scope); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RequestExecutionScopeStop(ctx, scope); err != nil {
+		t.Fatal(err)
+	}
+	proof := runtime.ExecutionScopeEnd{Claim: scope.Claim, Generation: scope.Generation,
+		StartBinding: scope.StartBinding, Kind: runtime.ScopeSealedNoStart, At: at(6)}
+	for range 2 {
+		if err := st.ResolveExecutionScope(ctx, proof); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rows, err := st.Pool().Query(ctx, `select payload from outbox where issue = $1 and kind = $2`,
+		worker.Issue, workerevent.TaskLaunchExecutionKind)
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, err := pgx.CollectRows(rows, func(row pgx.CollectableRow) (workerevent.TaskLaunchExecution, error) {
+		var event workerevent.TaskLaunchExecution
+		err := row.Scan(&event)
+		return event, err
+	})
+	if err != nil || len(events) != 1 {
+		t.Fatalf("Dispatch execution ends for the sealed launch = %+v, %v, want one", events, err)
+	}
+	event := events[0]
+	end := event.Execution.ScopeEnd
+	if event.SourceIssue != launch.Issue || event.Attempt != launch.Attempt || event.Launch != launch.Launch ||
+		event.Execution.TeamRun != team.TeamRun || event.Execution.BindingID != saved.BindingID ||
+		end == nil || end.Kind != "not_started" || !end.Valid() || !end.At.Equal(proof.At) {
+		t.Fatalf("Dispatch execution end does not match the sealed launch: %+v, end %+v", event, end)
 	}
 }
 
@@ -1062,6 +1123,18 @@ func TestAPreparedTaskBindsAndClosesItsExactPodScope(t *testing.T) {
 	}
 	c.State, c.Locator, c.NativeTaskStartBinding = supervise.StateLaunching, nil, saved.BindingID
 	c.Session, c.SessionFile = "", ""
+	if _, err := st.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	if prior, found, err := st.ReadExecutionScope(ctx, c.Token, c.Generation); err != nil || found {
+		t.Fatalf("the unprepared native generation has a scope: %+v, found %t, %v", prior, found, err)
+	}
+	c.State, c.NativeTaskStartBinding = supervise.StateQueued, ""
+	if _, err := st.PutClaim(ctx, c); err != nil {
+		t.Fatal(err)
+	}
+	c.Generation++
+	c.State, c.NativeTaskStartBinding = supervise.StateLaunching, saved.BindingID
 	if _, err := st.PutClaim(ctx, c); err != nil {
 		t.Fatal(err)
 	}
