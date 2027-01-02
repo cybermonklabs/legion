@@ -28,6 +28,7 @@ func TestDispatchJournalDrainsBacklogWithoutLosingSources(t *testing.T) {
 	exec(`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, checked_at, issue_key)
 		values ('Acme/Widgets', 7, 'head-7', 'branch-7', 'main', 'open', now(), 'ACME-2'),
 		('Acme/Widgets', 8, 'head-8', 'branch-8', 'main', 'open', now(), 'ACME-2')`)
+	storetest.StoreHeadRepository(t, pool, "Acme/Widgets", 7, "Acme/Widgets")
 	storetest.StoreNamedIssue(t, pool, "Acme/Widgets", 7, "ACME-1")
 	exec(`insert into merge_window_dispatch_changes (issue, repo, number, kind, source_id, changed_at)
 		select 'ACME-1', null, null, 'result', 'result-' || least(g, 1200), now() from generate_series(1, 1201) g

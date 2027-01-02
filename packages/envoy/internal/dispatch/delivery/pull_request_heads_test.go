@@ -1051,7 +1051,7 @@ func TestTheNamedIssuesProjectClosesThePullRequestsRow(t *testing.T) {
 	for _, statement := range []string{
 		`insert into projects (key, name, default_assignee, owner, visibility) values ('SEEN', 'Seen', 'carol', 'carol', 'private'), ('HIDDEN', 'Hidden', 'carol', 'carol', 'private')`,
 		`insert into issues (key, project_key, number, title, rank, created_by) values ('SEEN-1', 'SEEN', 1, 'Seen', '00000001', '{"kind":"user","id":"carol"}'), ('HIDDEN-1', 'HIDDEN', 1, 'Hidden', '00000002', '{"kind":"user","id":"carol"}')`,
-		`insert into repo_projects (repo, project) values ('acme/widgets', 'SEEN')`,
+		`insert into repo_projects (repo, project, created_by) values ('acme/widgets', 'SEEN', '{"kind":"user","id":"carol"}')`,
 		closing,
 	} {
 		if _, err := pool.Exec(ctx, statement, pgx.QueryExecModeSimpleProtocol); err != nil {

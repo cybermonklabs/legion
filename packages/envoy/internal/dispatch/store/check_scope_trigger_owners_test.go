@@ -85,6 +85,7 @@ func TestAWriteOwesTheChecksOfAnIssueItsWriterDoesNotSee(t *testing.T) {
 		},
 		{
 			function:  "check_scope_owe_applicability",
+			seed:      `delete from pull_request_window_facts`,
 			statement: `update pull_request_heads set verified_head_repository = 'stranger/one', verified_repository_head_sha = head_sha where repo = 'example/one' and number = 7`,
 			want:      "HIDDEN-1",
 		},

@@ -143,20 +143,8 @@ func TestTheSettlerRefreshesScopeWhenTheRepositoryOfABranchChanges(t *testing.T)
 	requireSettlerCheckSet(t, rig, apitest.FormerC, "part")
 	requireSettlerCheckSet(t, rig, apitest.FormerB, "part")
 
-	rig.Exec(t, `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', $2, '{}', now())`, apitest.CiJobRepository, apitest.FormerA)
 	storetest.StoreHeadRepository(t, rig.Database.Pool, apitest.CiJobRepository, 2, "fork/widgets")
 	consumeScopeMarksAsTheOlderPublisher(t, rig)
-	apidelivery.CheckStatesSettlerPassForTest(rig.Settler, t.Context())
-	requireSettlerCheckSet(t, rig, apitest.FormerC, "whole")
-	requireSettlerCheckSet(t, rig, apitest.FormerB, "whole")
-
-	rig.Exec(t, `delete from merge_window_repositories where repo = $1`, apitest.CiJobRepository)
-	apidelivery.CheckStatesSettlerPassForTest(rig.Settler, t.Context())
-	requireSettlerCheckSet(t, rig, apitest.FormerC, "part")
-	requireSettlerCheckSet(t, rig, apitest.FormerB, "part")
-	rig.Exec(t, `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', $2, '{}', now())`, apitest.CiJobRepository, apitest.FormerA)
 	apidelivery.CheckStatesSettlerPassForTest(rig.Settler, t.Context())
 	requireSettlerCheckSet(t, rig, apitest.FormerC, "whole")
 	requireSettlerCheckSet(t, rig, apitest.FormerB, "whole")
@@ -489,13 +477,9 @@ func TestTheSettlerRepairsLinkedPullMembershipAfterAnOlderPublish(t *testing.T) 
 	oldPublish("the head row of pull 2 is deleted", own, moved)
 
 	storetest.StoreHeadRepository(t, rig.Database.Pool, linked, 1, "fork/widgets")
-	testserver.SettleOwed(t, rig)
-	requirePulls("the repository of a branch counts only with its window repository", own, moved)
-	rig.Exec(t, `insert into merge_window_repositories (repo, default_branch, base_sha, required_checks, read_at)
-		values ($1, 'main', $2, '{}', now())`, linked, apitest.FormerB)
 	fork := own
 	fork.Branch = ""
-	oldPublish("the window repository makes pull 1 a fork", fork, moved)
+	oldPublish("pull 1 comes from a fork", fork, moved)
 }
 
 // TestTheSettlerRepairsTheVerificationVersionAfterAnOlderPublish changes which Verification
