@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  Behind the launcher (`ENVOY_LAUNCHER_SOCKET` set), this plugin's server no longer ends Claude Code.
+  It did so when Envoy or its inbound messages were off for the session, or when it could not register
+  at the Legion daemon, report ready or claim its role. Now it logs the reason, and the launcher
+  decides when the agent ends. The server still stops a pane that the launcher does not run, such as
+  one in tmux, so that the daemon launches it again.
+time: 2027-01-02T07:41:20Z
+custom:
+    Issue: INFRA-8609

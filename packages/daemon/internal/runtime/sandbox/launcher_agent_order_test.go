@@ -31,6 +31,11 @@ func agentOrderSpec(t *testing.T) runtime.SpawnSpec {
 	return spec
 }
 
+func claudeEnvoyPluginIn(order *shimwire.LauncherAgentOrder) bool {
+	return slices.Contains(order.PluginDirs, claudePluginDir) ||
+		slices.ContainsFunc(order.ToolServers, func(s shimwire.LauncherToolServer) bool { return s.Name == claudelaunch.MCPServer })
+}
+
 // The launcher installs the skills of the role type, and it has none for a role that a plan defines.
 func TestTheOrderOfAPlansRoleNamesTheRoleThatItServesAs(t *testing.T) {
 	t.Parallel()
@@ -122,6 +127,7 @@ func TestEnvoysProgramRunsBesideAnOhMyPiAgentThatHasItsOwnLoginInAPodThatCanRunI
 	for _, tc := range []struct {
 		name   string
 		able   bool
+		older  bool
 		spec   func(*testing.T) runtime.SpawnSpec
 		change func(*Options)
 		runs   bool
@@ -134,7 +140,11 @@ func TestEnvoysProgramRunsBesideAnOhMyPiAgentThatHasItsOwnLoginInAPodThatCanRunI
 		{name: "no login of its own", able: true, change: func(o *Options) { o.AgentSecrets = nil }},
 		{name: "servers that do not ask the broker", able: true, change: func(o *Options) { o.Pod.Env = nil }},
 		{name: "servers of the native path, which the program does not know", able: true, change: func(o *Options) { o.NativeNATSURLs = []string{"wss://native.internal.example"} }},
-		{name: "Claude Code", able: true, spec: agentOrderSpec},
+		{name: "an image that has the program but no command envoy", able: true, older: true, runs: true},
+		{name: "Claude Code", able: true, runs: true, spec: agentOrderSpec},
+		{name: "Claude Code in an image that has the program but no command envoy", able: true, older: true, spec: agentOrderSpec},
+		{name: "Claude Code in a launcher that cannot run it", spec: agentOrderSpec},
+		{name: "Claude Code with servers of the native path", able: true, spec: agentOrderSpec, change: func(o *Options) { o.NativeNATSURLs = []string{"wss://native.internal.example"} }},
 		{name: "the controller, who must see every event", able: true, runs: true, spec: func(t *testing.T) runtime.SpawnSpec {
 			spec := controllerSpec(t)
 			spec.Backend, spec.AgentProgram = runtime.BackendOmp, shimwire.AgentProgramOhMyPi
@@ -158,7 +168,7 @@ func TestEnvoysProgramRunsBesideAnOhMyPiAgentThatHasItsOwnLoginInAPodThatCanRunI
 			}
 			slot, _ := spec.Claim.Slot()
 			l := launchOf(t, r, spec)
-			l.envoyProgram = tc.able
+			l.envoyProgram, l.envoyCommand = tc.able, tc.able && !tc.older
 			start := launcherCommand(l, r)
 			var beside [][]string
 			inbound, socket := "", ""
@@ -177,30 +187,49 @@ func TestEnvoysProgramRunsBesideAnOhMyPiAgentThatHasItsOwnLoginInAPodThatCanRunI
 			if got := env["ENVOY_AGENT_SOCKET"]; got != socket {
 				t.Errorf("the agent finds the program at %q, want %q", got, socket)
 			}
+			if start.Agent.Program == shimwire.AgentProgramClaudeCode && claudeEnvoyPluginIn(start.Agent) == tc.runs {
+				t.Errorf("Claude Code gets Envoy's old plugin: %t, and the program beside it: %t; each message would come twice or never",
+					claudeEnvoyPluginIn(start.Agent), tc.runs)
+			}
 		})
 	}
 }
 
 func TestTheHelloOfThePodsLauncherDecidesWhoReceivesTheMessagesOfAStart(t *testing.T) {
 	t.Parallel()
-	for name, able := range map[string]bool{"a launcher that runs Envoy's program": true, "a launcher of an older image": false} {
+	for name, tc := range map[string]struct {
+		spec             func(*testing.T) runtime.SpawnSpec
+		program, command bool
+		runs             bool
+	}{
+		"Oh My Pi, a launcher that runs Envoy's program":                  {spec: ohMyPiAgentSpec, program: true, command: true, runs: true},
+		"Oh My Pi, a launcher that does not say it has the command envoy": {spec: ohMyPiAgentSpec, program: true, runs: true},
+		"Oh My Pi, a launcher of an older image":                          {spec: ohMyPiAgentSpec},
+		"Claude Code, a launcher that runs Envoy's program":               {spec: agentOrderSpec, program: true, command: true, runs: true},
+		"Claude Code, a launcher that does not say it has the command":    {spec: agentOrderSpec, program: true},
+		"Claude Code, a launcher of an older image":                       {spec: agentOrderSpec},
+	} {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
+			spec := tc.spec(t)
 			g := newRig(t, nil, func(g *rig, opts *Options) {
-				g.agentPrograms, g.envoyProgram = []string{shimwire.AgentProgramOhMyPi}, able
+				g.agentPrograms, g.envoyProgram, g.envoyCommand = []string{spec.AgentProgram}, tc.program, tc.command
 				ownEnvoyLogin(opts)
 			})
 			g.r.launchers.AgentRuns = orderedTaskAgentRuns{}
-			g.spawn(ohMyPiAgentSpec(t))
+			g.spawn(spec)
 			starts := startsSent(g, childToken, 0)
 			if len(starts) != 1 || starts[0].Agent == nil {
 				t.Fatalf("the spawn sent the starts %#v, want one with an agent order", starts)
 			}
-			if got := len(starts[0].Agent.Beside); (got == 1) != able || got > 1 {
+			if got := len(starts[0].Agent.Beside); (got == 1) != tc.runs || got > 1 {
 				t.Errorf("%d programs run beside the agent: %q", got, starts[0].Agent.Beside)
 			}
-			if silent := startEnv(starts[0])["ENVOY_INBOUND"] == "off"; silent != able {
-				t.Errorf("the plugin receives nothing: %t, want %t: each message would come twice or never", silent, able)
+			if silent := startEnv(starts[0])["ENVOY_INBOUND"] == "off"; silent != tc.runs {
+				t.Errorf("the plugin receives nothing: %t, want %t: each message would come twice or never", silent, tc.runs)
+			}
+			if spec.AgentProgram == shimwire.AgentProgramClaudeCode && claudeEnvoyPluginIn(starts[0].Agent) == tc.runs {
+				t.Errorf("Claude Code gets Envoy's plugin: %t, want %t: each message would come twice or never", tc.runs, !tc.runs)
 			}
 		})
 	}
