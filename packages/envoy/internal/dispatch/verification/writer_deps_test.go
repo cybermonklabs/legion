@@ -1,12 +1,14 @@
 package verification
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 )
@@ -332,20 +334,26 @@ func TestAChangeToAPullRequestOthersLandedThroughMarksTheirOwners(t *testing.T) 
 // TestTheWalkReadsAsFarAsTheStoresJoins: ACME-2's #1 is the last of a chain of merged pull
 // requests, each merged at the next one's head. ACME-1's #10 is nine merges from #1: the store's
 // join steps eight times, to #2, and then asks whether #2 merged into a pull request, #1. ACME-3's
-// #11, ten merges away, reads no row of #1. So #1 going marks ACME-1 and leaves ACME-3.
+// #11, ten merges away, reads no row of #1. So the owners whose chains read #1 are ACME-1 alone,
+// and #1 going marks ACME-1.
 func TestTheWalkReadsAsFarAsTheStoresJoins(t *testing.T) {
 	r := newWriterRig(t)
 	r.exec(`insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, merge_commit_sha, issue_key)
 		select $1, g + 1, md5(g::text) || '00000000', 'feature/chain', 'main', 'merged', md5((g - 1)::text) || '00000000',
 			case g when 0 then $2::text when 9 then $3::text when 10 then $4::text end
 		from generate_series(0, 10) g`, wRepo, issue2, issue1, issue3)
+	var owners []string
+	if err := r.db.Pool.QueryRow(t.Context(), `select array(select verification_landed_owners(h.repo, h.number, h.head_sha, h.base_ref,
+		h.pull_repository_id, h.pull_request_id) order by 1) from pull_request_heads h where h.repo = $1 and h.number = 1`, wRepo).Scan(&owners); err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{issue1}; !slices.Equal(owners, want) {
+		t.Fatalf("the owners whose chains read #1 are %q, want %q", owners, want)
+	}
 	r.clearMarks()
 	r.exec(`delete from pull_request_heads where repo = $1 and number = 1`, wRepo)
 	if n := r.marks(issue1); n != 1 {
 		t.Fatalf("#1 going left %d marks of %s, nine merges away, want one", n, issue1)
-	}
-	if n := r.marks(issue3); n != 0 {
-		t.Fatalf("#1 going left %d marks of %s, ten merges away, want none", n, issue3)
 	}
 }
 
@@ -372,32 +380,85 @@ func TestACycleOfDependenciesMarksEachIssueOnceAndEnds(t *testing.T) {
 }
 
 // TestTheFanOutWritesNoSecondLevelOfMarks: ACME-1 is blocked by ACME-2, which is blocked by ACME-3.
-// In one transaction a launch of ACME-2 marks it and ACME-1, and a launch of ACME-3 then marks it,
-// ACME-2 and ACME-1 again: each mark the fan-out writes fans out no further, and the guard that
-// holds it back is off again once the fan-out ends, so the second input fans out in full.
+// One transaction launches ACME-2's task run and then ACME-3's. At its commit each of ACME-1,
+// ACME-2 and ACME-3 gets one mark write: the marks the fan-out writes fan out no further, and the
+// transaction's marks and their dependents are written once.
 func TestTheFanOutWritesNoSecondLevelOfMarks(t *testing.T) {
 	r := newWriterRig(t)
 	r.block(issue1, issue2)
 	r.block(issue2, issue3)
 	r.clearMarks()
 	r.logMarkWrites()
-	var guard *string
 	if err := pgx.BeginFunc(t.Context(), r.db.Pool, func(tx pgx.Tx) error {
 		if _, err := tx.Exec(t.Context(), launchOf, issue2); err != nil {
 			return err
 		}
-		if _, err := tx.Exec(t.Context(), launchOf, issue3); err != nil {
-			return err
-		}
-		return tx.QueryRow(t.Context(), `select current_setting('dispatch.verification_owing_dependents', true)`).Scan(&guard)
+		_, err := tx.Exec(t.Context(), launchOf, issue3)
+		return err
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if got, want := r.markWrites(), map[string]int{issue1: 2, issue2: 2, issue3: 1}; !maps.Equal(got, want) {
+	if got, want := r.markWrites(), map[string]int{issue1: 1, issue2: 1, issue3: 1}; !maps.Equal(got, want) {
 		t.Fatalf("launches of %s then %s wrote the marks %v, want %v", issue2, issue3, got, want)
 	}
-	if guard != nil && *guard == "on" {
-		t.Fatalf("after the fan-out the transaction's guard reads %q, want it off", *guard)
+}
+
+// TestTwoInputsThatMarkTheSameIssuesInOppositeOrdersBothCommit: ACME-1 is blocked by ACME-2, and
+// ACME-2 by ACME-3. One transaction launches ACME-1's task run, which marks ACME-1. Before it goes
+// on, a launch of ACME-2's task run, which marks ACME-2 and then its dependent ACME-1, runs on its
+// own. Then the first transaction launches ACME-3's task run, which marks ACME-3 and then ACME-2,
+// and commits. Where each mark took its row lock as it was made, the two would wait for each other
+// in a cycle. Each takes its marks' row locks at commit in one order, so both commit.
+func TestTwoInputsThatMarkTheSameIssuesInOppositeOrdersBothCommit(t *testing.T) {
+	r := newWriterRig(t)
+	r.block(issue1, issue2)
+	r.block(issue2, issue3)
+	r.clearMarks()
+	tx, err := r.db.Pool.Begin(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = tx.Rollback(context.WithoutCancel(t.Context())) }()
+	if _, err := tx.Exec(t.Context(), launchOf, issue1); err != nil {
+		t.Fatal(err)
+	}
+	other := make(chan error, 1)
+	go func() {
+		_, err := r.db.Pool.Exec(t.Context(), launchOf, issue2)
+		other <- err
+	}()
+	var otherErr error
+	settled := false
+	for deadline := time.Now().Add(10 * time.Second); !settled && time.Now().Before(deadline); {
+		select {
+		case otherErr = <-other:
+			settled = true
+		case <-time.After(20 * time.Millisecond):
+			if r.count(`select count(*) from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock'`) > 0 {
+				deadline = time.Now()
+			}
+		}
+	}
+	if _, err := tx.Exec(t.Context(), launchOf, issue3); err != nil {
+		t.Fatalf("the launch of %s after the launch of %s: %v", issue3, issue2, err)
+	}
+	if err := tx.Commit(t.Context()); err != nil {
+		t.Fatalf("the commit of the launches of %s and %s: %v", issue1, issue3, err)
+	}
+	if !settled {
+		select {
+		case otherErr = <-other:
+		case <-time.After(10 * time.Second):
+			t.Fatalf("the launch of %s did not end", issue2)
+		}
+	}
+	if otherErr != nil {
+		t.Fatalf("the launch of %s: %v", issue2, otherErr)
+	}
+	for _, issue := range []string{issue1, issue2, issue3} {
+		if n := r.marks(issue); n != 1 {
+			t.Fatalf("the two inputs left %d marks of %s, want one", n, issue)
+		}
 	}
 }
 
@@ -410,6 +471,8 @@ func TestTheFanOutWritesNoSecondLevelOfMarks(t *testing.T) {
 // pull_request_heads_merged_into, and the issues that read each of those as their own by the
 // bindings' key, issue_external_links_url_lower, workflow_run_launches_placement_pull_request and
 // workflow_run_reports_result_pull_request. A lookup that reads every row of a table reads more.
+// The bulk load drops the marks it queued before it commits, so no fan-out runs on tables with no
+// statistics yet.
 func TestTheDependentsLookupReadsByIndex(t *testing.T) {
 	r := newWriterRig(t)
 	r.block(issue1, issue2)
@@ -417,7 +480,6 @@ func TestTheDependentsLookupReadsByIndex(t *testing.T) {
 	r.landThrough(issue1)
 	if err := pgx.BeginFunc(t.Context(), r.db.Pool, func(tx pgx.Tx) error {
 		for _, statement := range []string{
-			`set local dispatch.verification_owing_dependents = 'on'`,
 			`insert into issues (key, project_key, number, title, status, created_by, rank)
 				select 'ACME-' || g, 'ACME', g, 'bulk', 'todo', '{"kind":"system","id":"test"}', 'ACME-' || g from generate_series(101, 140) g`,
 			`insert into issue_links (issue_key, kind, target_key)
@@ -441,13 +503,14 @@ func TestTheDependentsLookupReadsByIndex(t *testing.T) {
 			`insert into issue_external_links (issue_key, url, kind)
 				select 'ACME-' || (121 + g % 20), 'https://github.com/` + wRepo + `/pull/' || (1000 + g), 'github_pr' from generate_series(1, 1000) g`,
 			`insert into workflow_run_launches (issue_key, run_id, launch, task, kind, place, start_no, session, binding_id, placement)
-				select 'ACME-' || (121 + g % 20), gen_random_uuid(), 1, 'build', 'implementer', 0, 1, 'session-1', gen_random_uuid(),
+				select 'ACME-' || (121 + g % 20), gen_random_uuid(), 1, 'build', 'implementer', 0, g, 'session-1', gen_random_uuid(),
 					jsonb_build_object('repository', '` + wRepo + `', 'pull_request', 1000 + g)
 				from generate_series(1, 1000) g`,
 			`insert into workflow_run_reports (issue_key, run_id, launch, summary, verdict, commit_id, failed_tasks, result_pull_request)
 				select issue_key, run_id, launch, 'done', 'pass', '` + head1 + `', '{}',
 					jsonb_build_object('repository', placement ->> 'repository', 'number', placement -> 'pull_request')
 				from workflow_run_launches where placement is not null`,
+			`delete from verification_owed_pending`,
 		} {
 			if _, err := tx.Exec(t.Context(), statement); err != nil {
 				return fmt.Errorf("%s: %w", strings.Join(strings.Fields(statement), " "), err)
