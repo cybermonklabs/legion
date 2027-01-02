@@ -605,7 +605,8 @@ func TestTheStoreCheckDefinitionsAreCurrent(t *testing.T) {
 // schema login, which holds no grant on a system table. ClickHouse 26.8 requires one to read
 // system.zookeeper_connection, system.replicas, system.mutations, system.distributed_ddl_queue and
 // system.parts (access_control_improvements.select_from_system_db_requires_grant is true where the
-// server config leaves it out, as production's does). So, as in production: the versions,
+// server config leaves it out, as the harness's does; production's config turns it on). So, as in
+// production: the versions,
 // definitions (against the expected definitions file), rights and visibility pass; keeper, replicas,
 // changes and rewrite are unknown with code 497 and read nothing; and the refused rewrite does not
 // read as open, so the rewrite phase does not read it again.
