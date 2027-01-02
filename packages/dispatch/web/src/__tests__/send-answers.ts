@@ -6,7 +6,6 @@ import type {
   Comment,
   CommentWithTrees,
   CreateCommentInput,
-  DirectPostInput,
   InboxDismissRequest,
   InboxDismissResponse,
   InboxReadRequest,
@@ -22,6 +21,7 @@ import type {
 import type {
   CommentBodyInput,
   CommentBodyV2,
+  DirectPostInput,
   MarkV2,
   PatchPriorityInput,
   Priority,
