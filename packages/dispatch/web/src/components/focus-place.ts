@@ -927,6 +927,10 @@ interface Keepers {
 
 let armed: ArmedPress | null = null;
 
+function setArmed(press: ArmedPress | null): void {
+  armed = press;
+}
+
 function pressedControl(target: Element): Element {
   return target.matches(ROW_CONTROL) ? target : (target.closest(ROW_CONTROL) ?? target);
 }
@@ -948,7 +952,7 @@ export function armHandOff(
     return;
   }
   before?.end();
-  armed = armPress(control, { root, rows });
+  setArmed(armPress(control, { root, rows }));
 }
 
 export function armHeldControl(control: Element, fromDialog?: HTMLElement): void {
@@ -958,11 +962,12 @@ export function armHeldControl(control: Element, fromDialog?: HTMLElement): void
     const from = armed;
     if (from === null || !(from.regionAtArm === fromDialog || pressMadeIn(fromDialog))) return;
     from.end();
-    armed = armPress(control, { keepers: from.keepers });
+    const press = armPress(control, { keepers: from.keepers });
+    setArmed(press);
     const handle = handleOfPress.get(from);
     if (handle !== undefined) {
-      handle[pressOfHandle] = new WeakRef(armed);
-      handleOfPress.set(armed, handle);
+      handle[pressOfHandle] = new WeakRef(press);
+      handleOfPress.set(press, handle);
     }
   }
   if (armed?.control === control) armed.watchControl();
@@ -980,9 +985,10 @@ export function armAcceptedHandOff(
     leftPress(left)
   ) {
     left.end();
-    armed = armPress(left.control, {});
+    const press = armPress(left.control, {});
+    setArmed(press);
     for (const [surrounding, rowsOf] of left.roots) {
-      if (surrounding.contains(left.control)) armed.addRoot(surrounding, rowsOf);
+      if (surrounding.contains(left.control)) press.addRoot(surrounding, rowsOf);
     }
   }
   armHandOff(control, root, rows);
@@ -1487,7 +1493,7 @@ function armPress(
     document.removeEventListener("keyup", onKeyUp, true);
     document.removeEventListener("focusin", onFocus, true);
     held.stop();
-    if (armed === press) armed = null;
+    if (armed === press) setArmed(null);
   };
   let followed: Element | null = null;
   const press: ArmedPress = {
