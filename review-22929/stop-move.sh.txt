@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# usage: stop-move.sh <body-file> [--go]; without --go it writes nothing
+set -euo pipefail
+body=$1 go=${2:-}
+W=/legion/workspaces/cybermonklabs/legion/infra-10514
+A=repos/theorem-labs/agent-infra
+cd "$TMPDIR"
+merged() { gh pr view "$1" -R cybermonklabs/legion --json state,mergeCommit -q 'if .state=="MERGED" then .mergeCommit.oid else "" end'; }
+r=$(merged 22250) d=$(merged 22929)
+fleet=$(curl -fsS -m 10 https://dispatch.theorem.dev/healthz | jq -r .fleet_commit)
+pr=$(gh api "$A/pulls?state=open&base=main&head=theorem-labs:renovate/dispatch-envoy" -q '.[0]|select(.)|[.number,.head.sha]|@tsv')
+echo "all servers run ${fleet:0:12}; #22250 merged as ${r:0:12}; #22929 merged as ${d:0:12}; open move: ${pr:-none}"
+timeout 40 git -C "$W" fetch -q --no-tags origin main || echo "warning: fetch of main failed"
+holds() { [[ -n $1 && -n $2 ]] && git -C "$W" merge-base --is-ancestor "$1" "$2"; }
+holds "$r" "$fleet" || { echo "NO STOP: R does not run on every server yet, or #22250 is not merged"; exit 3; }
+[[ -n $d ]] || { echo "NO STOP NEEDED: #22929 is not on main, so hold its READY instead"; exit 4; }
+target_of() {
+  version=$(gh api -H 'Accept: application/vnd.github.raw+json' "$A/contents/dispatch/Pulumi.prod.yaml?ref=$1" |
+    grep -B1 -E '^  agent-infra-dispatch:envoyImage:' | sed -n 's/.*currentValue=//p')
+  local tag="refs/tags/legion-envoy-v$version"
+  timeout 40 git -C "$W" fetch -q --no-tags origin "$tag:$tag" || echo "warning: fetch of $tag failed"
+  target=$(git -C "$W" rev-parse -q --verify "$tag^{commit}") || { echo "CHECK BY HAND: $version has no tag here"; exit 6; }
+}
+target_of main
+echo "main of agent-infra gives production $version (${target:0:12})"
+! holds "$d" "$target" || { echo "TOO LATE: that release holds #22929 and has merged; only its migration can still stop it"; exit 7; }
+[[ -n $pr ]] || { echo "NOT POSSIBLE YET: no move is open; act when the branch gets its next push"; exit 5; }
+read -r n head <<< "$pr"
+target_of "$head"
+echo "#$n at ${head:0:12} moves production to $version (${target:0:12})"
+holds "$d" "$target" || { echo "NO STOP NEEDED: $version does not hold #22929; look again at the next move"; exit 4; }
+[[ $go == --go ]] || { echo "READY: would request changes on #$n"; exit 0; }
+gh api -X POST "$A/pulls/$n/reviews" -f event=REQUEST_CHANGES -f commit_id="$head" -F body=@"$body" -q '"review \(.id) \(.state) \(.html_url)"'
+gh pr view "$n" -R theorem-labs/agent-infra --json state,reviewDecision -q '"now: \(.state) \(.reviewDecision)"'
