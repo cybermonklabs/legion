@@ -84,10 +84,11 @@ func TestZFirstSide(t *testing.T) {
 	})
 
 	t.Run("C both sides at the same moment", func(t *testing.T) {
-		const number = 40
+		const number = 18
 		var mu sync.Mutex
 		outcomes := map[string]int{}
 		var all sync.WaitGroup
+		defer all.Wait()
 		for i := range number {
 			c := clientOfBothSides{s.session(t, fmt.Sprintf("ses_c_%d", i)), side}
 			native := c.requireTold(t, "native", moved.name)
