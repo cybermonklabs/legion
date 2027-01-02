@@ -445,7 +445,7 @@ func (m *mover) carried(h, old Holder, to rolelease.Side) Holder {
 	}
 	from := h.Lease.Holder
 	holder := rolelease.Holder{
-		Session: from.Session, Process: from.Process, Principal: from.Principal, ClaimedAt: from.ClaimedAt, HandedBackAt: from.HandedBackAt,
+		Session: from.Session, Process: from.Process, Principal: from.Principal, Sees: from.Sees, ClaimedAt: from.ClaimedAt, HandedBackAt: from.HandedBackAt,
 	}
 	if h.isHandedBack() && holder.HandedBackAt.IsZero() {
 		holder.HandedBackAt = m.now()

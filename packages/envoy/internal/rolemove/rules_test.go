@@ -480,6 +480,11 @@ func TestAHolderGoesOverWithWhatTheOtherSideNeeds(t *testing.T) {
 			func(h rolemove.Holder) bool {
 				return h.Lease.Holder.Principal == "digest" && h.Lease.Holder.Process == "p"
 			}},
+		{"what the holder sees", rolelease.SideListener, rolemove.Holder{Lease: rolelease.Lease{Holder: &rolelease.Holder{Session: sessionA, Process: "p", ClaimedAt: claimed, Sees: rolelease.Visibility{Known: true, Projects: []string{"ACME"}, Limited: true}}}},
+			func(h rolemove.Holder) bool {
+				sees := h.Lease.Holder.Sees
+				return sees.Known && sees.Limited && slices.Equal(sees.Projects, []string{"ACME"})
+			}},
 		{"handed back without a time", rolelease.SideListener, rolemove.Holder{HandedBack: true, Lease: rolelease.Lease{Holder: &rolelease.Holder{Session: sessionA, ClaimedAt: claimed}}},
 			func(h rolemove.Holder) bool { return h.Lease.Holder.HandedBackAt.After(start) }},
 		{"no process", rolelease.SideService, rolemove.Holder{Lease: rolelease.Lease{Holder: &rolelease.Holder{Session: sessionA, ClaimedAt: claimed}}},
