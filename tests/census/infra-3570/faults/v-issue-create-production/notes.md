@@ -21,9 +21,12 @@
   - Run on 2 January 2027 (08:41Z to 08:55Z) at 70f7234a1d5d with the worker image published for that
     exact commit: `--- PASS: TestIssueCreateProductionKind/control (132.84s)`. The control arm read
     "CHECK v-issue-create-production control: FAIL at architect-create-refused" and closed the probe issue
-    with `--status done` and a reason that names the probe. The candidate arm of the same run failed at
-    architect-whoami (the architect's whoami answered the session of the pod's second role); that is the
-    treatment row, reported to the lead as a product finding.
+    with `--status done` and a reason that names the probe. The candidate arm failed at architect-whoami
+    because the test's model stand-in gave the architect's script to the pod's other role (place-1),
+    whose prompt also names the architect's topic; see the candidate check's notes.
+  - Second run (09:36Z to 09:51Z), same commit and image, with that stand-in repaired in
+    issue_create_kind_support_test.go: `--- PASS: TestIssueCreateProductionKind (239.45s)`, control and
+    candidate both pass ("CHECK v-issue-create-production candidate: PASS").
 - Fault 2 (the close loses its reason):
   - Mutant 2.patch changes packages/envoy-client/src/dispatch-commands/issues.ts so that
     `dispatch issue-update --status done --reason` skips the comment that carries the reason and
