@@ -1212,6 +1212,13 @@ func saveTaskClaimProcess(ctx context.Context, tx pgx.Tx, c supervise.Claim) (bo
 		err := tx.QueryRow(ctx, `select token from claims where token = $1 and generation = $2 and locator is null for update`,
 			c.Token, c.Generation).Scan(&held)
 		if errors.Is(err, pgx.ErrNoRows) {
+			stored, err := lockedClaim(ctx, tx, c)
+			if err != nil {
+				return false, err
+			}
+			if c.Generation < stored.generation {
+				return false, staleWriter(c, stored)
+			}
 			return false, ErrTaskCustodyChanged
 		}
 		if err != nil {
