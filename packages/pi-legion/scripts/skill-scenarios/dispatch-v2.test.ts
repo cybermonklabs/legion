@@ -999,13 +999,11 @@ test("each include value the document declares names a member of the route's ans
 test("an issue's decisions hold the entries and the open questions only where include asks for them", async () => {
   await using server = await standIn([
     capturedAnswer("/api/v1/issues/DEMO-1/decisions", {
-      decisions: [],
-      document: null,
       entries: [],
       open_questions: [],
     }),
   ]);
-  const page = { items: [], total: 0, limit: 50, offset: 0, document: null };
+  const page = { items: [], total: 0, limit: 50, offset: 0 };
   const read = async (query: string) =>
     (await server.get(`/api/v2/issues/DEMO-1/decisions${query}`)).body;
   expect(await read("")).toEqual(page);
@@ -1345,8 +1343,6 @@ test("the /api/v1 reads a case stages for a /api/v2 read are enough to answer it
     capturedAnswer("/api/v1/issues/DEMO-1", counted),
     capturedAnswer("/api/v1/issues/DEMO-1/asks?thread=1", [{ ...ask, last_reply: null, thread }]),
     capturedAnswer("/api/v1/issues/DEMO-1/decisions", {
-      decisions: [],
-      document: null,
       entries: [],
       open_questions: [{ ...ask, last_reply: null }],
     }),
