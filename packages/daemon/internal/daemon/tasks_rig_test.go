@@ -111,12 +111,6 @@ type tasksPlan struct {
 
 const prepareTaskText = "Prepare the branch from its inputs and open its pull request without changing the tree. Test the resulting tree."
 
-var examplePlan = tasksPlan{order: []string{"a", "b", "c", "d", "e"},
-	needs: map[string][]string{"a": nil, "b": nil, "c": {"b"}, "d": {"a", "c"}, "e": {"d"}},
-	steps: map[string]string{"a": "implementer reviewer", "b": "implementer reviewer", "c": "implementer:cd reviewer:r",
-		"d": "implementer:cd reviewer:r", "e": "implementer tester"},
-	text: map[string]string{"e": prepareTaskText}}
-
 func (r *tasksRig) boot() {
 	r.t.Helper()
 	if r.logs == nil {
@@ -170,11 +164,6 @@ func (r *tasksRig) giveTasksPlan(p tasksPlan) {
 	if status, body := r.registerPlan(artifact, 1); status != http.StatusOK {
 		r.t.Fatalf("register_plan of %s's plan of the steps %v = %d %s, want 200", r.key, p.steps, status, body)
 	}
-}
-
-func (r *tasksRig) giveExamplePlan() {
-	r.t.Helper()
-	r.giveTasksPlan(examplePlan)
 }
 
 func (r *tasksRig) issueRepo() ghrepo.Repository { return ghrepo.MustParse(liveRepo) }
@@ -535,11 +524,6 @@ func (r *tasksRig) ancestor(commit, of string) bool {
 	}
 	r.t.Fatalf("git merge-base --is-ancestor %s %s: %v: %s", commit, of, err, out)
 	return false
-}
-
-func (r *tasksRig) fileAt(rev, path string) string {
-	r.t.Helper()
-	return r.git.Raw(r.repo.Dir(), "git", "show", rev+":"+path)
 }
 
 type taskStep struct {

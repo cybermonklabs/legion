@@ -64,13 +64,3 @@ export function grownFold<S>(
   };
   return Object.assign(fold, { advance });
 }
-
-export function grownWalk<T>(pick: (entry: unknown) => T | undefined): GrownFold<readonly T[]> {
-  return grownFold<T[]>(
-    () => [],
-    (found, entry) => {
-      const kept = pick(entry);
-      if (kept !== undefined) found.push(kept);
-    }
-  );
-}

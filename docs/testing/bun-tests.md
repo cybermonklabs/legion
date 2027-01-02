@@ -218,12 +218,6 @@ The one Bun package that does not is the fixture package itself, which holds no 
   And it reads each POST body with `readStandinBody` (`standin-body`), which refuses a non-empty body that is no JSON object with a 400 naming the request, prints the same line, and leaves the request unrecorded, where a parse that throws out of `Bun.serve`'s `fetch` fails whichever test is running.
   A request with a JSON object body, an empty body or no body is recorded and answered as the case's own answer decides.
 
-- A pane that `runLegionPane` builds loads `packages/pi-shared/test/standin-send-order-extension.ts` before every other extension, and that extension numbers each request in the order in which its thread of Oh My Pi sent it.
-  The stand-in records a request when it has read the body, and two requests that Oh My Pi has in flight at once reach it in either order, so the stand-in's order is not the order in which Oh My Pi sent them.
-  A check that reads the order of a pane's requests takes them from `inSendOrder` (`packages/pi-shared/test/standin-send-order.ts`).
-  `inSendOrder` refuses a request that it selects and that came with no number.
-  It also refuses a launch whose requests came from two threads: a subagent of Oh My Pi can run in a thread of its own, and no number orders its requests among its parent's.
-
 - Prove the repair of a race by forcing each order, not by running the row many times.
   Delay one side, then the other, and run the old and the new text in both orders: the old text fails in one of them, and the new text passes in both.
   Print the order that came, since a delay does not always change it: one in a handler of `agent_start` holds no model request back, and one in `before_provider_request` does.

@@ -1,6 +1,15 @@
 import { expect, test } from "bun:test";
-import { grownWalk } from "./grown-fold";
+import { grownFold } from "./grown-fold";
 import { LOOP_SLICE_MS } from "./loop-slice";
+
+const grownWalk = (pick: (entry: unknown) => string | undefined) =>
+  grownFold<string[]>(
+    () => [],
+    (found, entry) => {
+      const kept = pick(entry);
+      if (kept !== undefined) found.push(kept);
+    }
+  );
 
 const entriesOf = (count: number, prefix: string) =>
   Array.from({ length: count }, (_, index) => ({ id: `${prefix}${index}` }));

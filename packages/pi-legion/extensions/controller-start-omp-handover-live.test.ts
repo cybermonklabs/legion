@@ -18,7 +18,7 @@ import {
   answerUntilWordsReachTheModel,
   COLD_PANE_GUARD_MS,
   createControllerFixture,
-  START_MESSAGE,
+  START_COMMAND,
 } from "../test/controller-start-omp-support";
 
 const { skip } = ompNatsGuard();
@@ -100,7 +100,7 @@ test.skipIf(skip || !dispatchStackEnabled)(
     if (typeof fresh !== "string" || fresh === controller) {
       throw new Error(`the restart started no new session: ${String(fresh)}`);
     }
-    session.deliver(START_MESSAGE);
+    session.deliver(START_COMMAND);
     const handed = await session.until("the listener's hand-over of the person's message", () =>
       listener.handovers.find((each) => each.from === controller)
     );

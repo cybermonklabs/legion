@@ -4,7 +4,7 @@ Packs one of this checkout's Oh My Pi plugins, `@sjawhar/pi-envoy` (`packages/pi
 what `npm pack` ships (`package.json` `files`:
 `dist/` with the bundles and the prepack's `dist/skills`, the Legion plugin's `agents/`, and the packed manifest).
 Every script that installs a branch-built plugin packs through it:
-[`lib/install-plugin-profile.sh`](./install-plugin-profile.md#libinstall-plugin-profilesh), which `claude-backend-tmux.sh`, the operator walkthrough's `record-casts.sh` and the skill-scenario rig (`packages/pi-legion/scripts/skill-scenarios/rig.sh`) call.
+[`lib/install-plugin-profile.sh`](./install-plugin-profile.md#libinstall-plugin-profilesh), which `lib/tmux-proof.sh`, `single-node-acceptance.sh`, the operator walkthrough's `record-casts.sh` and the skill-scenario rig (`packages/pi-legion/scripts/skill-scenarios/rig.sh`) call.
 The worker image packs on its own, as the release does:
 `packages/daemon/docker/worker.Dockerfile`'s plugin `RUN`s each rewrite `omp.extensions` with `jq` and run `bun pm pack`, and the prepack (`scripts/pi-plugin-prepack.sh`) refuses to pack any other `omp.extensions`, which holds all of them to the same manifest.
 

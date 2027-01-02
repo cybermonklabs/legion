@@ -10,11 +10,12 @@ import {
   conversation,
   createControllerFixture,
   newHold,
+  START_COMMAND,
   START_MESSAGE,
 } from "../test/controller-start-omp-support";
 
 const { skip } = ompNatsGuard();
-const { cleanup, startDaemonController } = createControllerFixture();
+const { cleanup, startRpcController } = createControllerFixture();
 afterEach(async () => {
   useRowGuard(COLD_PANE_GUARD_MS);
   const failures: unknown[] = [];
@@ -86,7 +87,6 @@ test.skipIf(skip).each([
   async (_kind, settlesOnAbort) => {
     useRowGuard(HELD_CALL_GUARD_MS);
     let claimed: string | undefined;
-    const ready = newHold();
     const releaseTool = newHold();
     let toolCallId: string | undefined;
     const aborts: unknown[] = [];
@@ -124,9 +124,8 @@ test.skipIf(skip).each([
     cleanup.push(() => dispatch.stop(true));
     const extension = path.join(testDirectory("extensions"), "held-tool.ts");
     await writeFile(extension, heldToolExtension);
-    const session = await startDaemonController(
+    const session = await startRpcController(
       {
-        ready,
         onRoleClaim: (id) => {
           claimed = id;
         },
@@ -142,16 +141,13 @@ test.skipIf(skip).each([
         }),
       }
     );
-    await session.until("controller ready", () => (ready.reached() ? true : undefined));
     const before = (await session.state()).sessionId;
     expect(typeof before).toBe("string");
-    expect(before).toBe(claimed);
 
     restartRowGuard(RECOVERY_GUARD_MS);
-    ready.release();
-    await session.state();
-    session.deliver(START_MESSAGE);
+    session.deliver(START_COMMAND);
     const first = await session.nextTurn("controller start prompt");
+    expect(await session.until("the controller role's claim", () => claimed)).toBe(String(before));
     first.replyBlocks([{ type: "tool_use", name: STUCK_TOOL, input: {} }]);
 
     await session.until("the foreground tool to reach its gate", () =>
@@ -206,9 +202,8 @@ test.skipIf(skip)(
       },
     });
     cleanup.push(() => dispatch.stop(true));
-    const ready = newHold();
-    const session = await startDaemonController(
-      { ready, config: ["compaction:", "  keepRecentTokens: 1"] },
+    const session = await startRpcController(
+      { config: ["compaction:", "  keepRecentTokens: 1"] },
       {
         environment: async () => ({
           DISPATCH_URL: dispatch.url.href,
@@ -217,11 +212,9 @@ test.skipIf(skip)(
         }),
       }
     );
-    await session.until("controller ready", () => (ready.reached() ? true : undefined));
-    ready.release();
     await session.state();
-    const verifyPrompt = async (message: string, what: string) => {
-      session.deliver(message);
+    const verifyPrompt = async (message: string, what: string, sent = message) => {
+      session.deliver(sent);
       const next = await session.nextTurn(what);
       expect(conversation(next.request)).toContain(message);
       expect(conversation(next.request)).not.toContain(record.title);
@@ -232,7 +225,7 @@ test.skipIf(skip)(
       );
       return next.request;
     };
-    await verifyPrompt(START_MESSAGE, "controller start prompt");
+    await verifyPrompt(START_MESSAGE, "controller start prompt", START_COMMAND);
     await verifyPrompt("Read the project board.", "a controller work turn");
 
     const beforeBash = (await session.state()).sessionId;
@@ -288,7 +281,11 @@ test.skipIf(skip)(
     if (typeof before !== "string") throw new Error("the controller has no session id");
     await session.restart(["--resume", before]);
     expect((await session.state()).sessionId).toBe(before);
-    await verifyPrompt(START_MESSAGE, "first prompt after restarting the controller process");
+    await verifyPrompt(
+      START_MESSAGE,
+      "first prompt after restarting the controller process",
+      START_COMMAND
+    );
     expect(writes).toEqual([]);
   },
   COLD_PANE_GUARD_MS

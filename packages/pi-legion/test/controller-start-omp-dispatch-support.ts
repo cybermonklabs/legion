@@ -26,13 +26,12 @@ import { headers as natsHeaders } from "@nats-io/nats-core";
 import { connect } from "@nats-io/transport-node";
 import {
   type ControllerFixture,
-  type DaemonController,
   type FixtureArgs,
-  newHold,
   PROJECT,
-  START_MESSAGE,
+  type RpcController,
+  START_COMMAND,
   type StandinHooks,
-  startDaemonController,
+  startRpcController,
 } from "./controller-start-omp-support";
 import { prebuiltProgram } from "./prebuilt";
 
@@ -366,7 +365,7 @@ async function dispatchListener(
 }
 
 interface DispatchController {
-  readonly session: DaemonController;
+  readonly session: RpcController;
   readonly live: DispatchCliLive;
   readonly listener: DispatchListener;
   readonly controller: string;
@@ -416,12 +415,10 @@ async function startDispatchController(
     directories,
   });
   const listener = await dispatchListener(fixture, setup().nats);
-  const ready = newHold();
   let sid: string | undefined;
-  const session = await startDaemonController(
+  const session = await startRpcController(
     fixture,
     {
-      ready,
       onRoleClaim: (claimed) => {
         sid = claimed;
       },
@@ -438,7 +435,6 @@ async function startDispatchController(
           name: "Legion controller messaging",
         });
         return {
-          LEGION_ROLE_PROFILE: "rebuilt",
           DISPATCH_URL:
             options.dispatchURL === undefined
               ? running().url
@@ -448,11 +444,9 @@ async function startDispatchController(
       },
     }
   );
-  await session.until("the controller's ready", () => (ready.reached() ? true : undefined));
-  const controller = await session.until("the controller role's claim", () => sid);
-  ready.release();
   await session.state();
-  session.deliver(START_MESSAGE);
+  session.deliver(START_COMMAND);
+  const controller = await session.until("the controller role's claim", () => sid);
   const start = await session.nextTurn("the start turn's model request");
   start.reply("Start procedure done.");
   await session.until("the start turn to settle", async () =>

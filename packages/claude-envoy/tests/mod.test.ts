@@ -1973,7 +1973,6 @@ test("a person's Send the session takes as a card is drawn as their tagged row, 
   publisher.noteViewer()
   const stream = createClaudeAgentStream({
     appendedRow: (row) => claude.appendedRow(row),
-    isPane: false,
     now: Date.now,
     record: (subject, message, streaming, dispatchId) =>
       publisher.record(subject, message, streaming, dispatchId),

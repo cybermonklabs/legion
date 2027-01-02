@@ -5,9 +5,7 @@ import { isStepRole } from "@legion/contracts";
 import { SESSION_ID_PATH_SEGMENT } from "@legion/envoy-client/dispatch-session-directory";
 import { killGroup } from "@legion/envoy-client/process-group";
 
-const UUID = "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}";
 export const JJ_CONFIG_PATH_TIMEOUT_MS = 10_000;
-const TOP_LEVEL_TRANSCRIPT = new RegExp(`^\\d{4}-\\d{2}-\\d{2}T[\\d-]+Z_(${UUID})\\.jsonl$`);
 const ATTRIBUTION_OVERLAY = /^omp-attribution-.*\.toml$/;
 const ISSUE_KEY = /^[A-Z][A-Z0-9]{1,9}-[0-9]+$/;
 const PANE_EMAIL = /^[^\s\p{Cc}"'\\@]+@[^\s\p{Cc}"'\\]+$/u;
@@ -22,10 +20,6 @@ const JJ_REVERT_PARTS = [
 const HOLDS_ROLE_LINE = `trailers.any(|t| t.key() == "Legion-Role")`;
 
 type Trailer = readonly [key: string, value: string];
-
-export function sessionIdFromTranscript(sessionFile: string): string | undefined {
-  return TOP_LEVEL_TRANSCRIPT.exec(path.basename(sessionFile))?.[1];
-}
 
 export function resolvedWorkspace(workspace: string | undefined): string | undefined {
   if (!workspace) return undefined;

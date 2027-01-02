@@ -12,7 +12,6 @@ import { settled } from "@legion/test-fixtures/wait"
 import type { Server, Subprocess } from "bun"
 import { OPEN_ASKS_TIMEOUT_MS } from "../hooks/open-asks-bounds"
 import { version as packageVersion } from "../package.json" with { type: "json" }
-import { markUpdateAnswered } from "../src/update-answered-marker"
 import { hostKillsWaitingHook } from "./device-login-hooks"
 import type { Census } from "./hook-timed-waits"
 import { collected } from "./row-deadline"
@@ -284,13 +283,6 @@ test("stop_hook_active, ENVOY_STALE_ASK_HOURS=0 and update-answered each skip co
     { ...baseEnv, ENVOY_STALE_ASK_HOURS: "0" },
   )
   expect(disabledRun).toEqual({ exitCode: 0, stdout: "", stderr: "" })
-  expect(existsSync(tokenRanFile)).toBe(false)
-  expect(dispatch.requests).toEqual([])
-
-  const stateDir = sessionDirectory(baseEnv, sessionId)
-  markUpdateAnswered(stateDir)
-  const markedRun = await runStopHook({ session_id: sessionId, stop_hook_active: false }, baseEnv)
-  expect(markedRun).toEqual({ exitCode: 0, stdout: "", stderr: "" })
   expect(existsSync(tokenRanFile)).toBe(false)
   expect(dispatch.requests).toEqual([])
 

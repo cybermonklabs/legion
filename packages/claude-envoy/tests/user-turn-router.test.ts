@@ -38,7 +38,6 @@ import {
   RECOVERY_MARKER_PREFIX,
   WITHDRAWABLE_MESSAGE_LIMIT,
 } from "../hooks/mod-protocol"
-import type { ChannelNotifier } from "../src/envoy-channel-server"
 import { ModRequestUnansweredError, startModLink } from "../src/mod-link"
 import { type ModSession, modSession } from "../src/mod-session"
 import {
@@ -189,7 +188,6 @@ async function harness(input: {
   readonly sessionId?: () => string
   readonly pane?: TmuxPaneInput
   readonly accept?: (id: string, attempt: number) => unknown
-  readonly inbox?: UserTurnRouterOptions["inbox"]
   readonly commandWaitingMs?: number
   readonly commandOutputMs?: number
   readonly commandEchoMs?: number
@@ -280,7 +278,6 @@ async function harness(input: {
       warnings.push(text)
     },
     ...(input.commandWaitingMs === undefined ? {} : { commandWaitingMs: input.commandWaitingMs }),
-    ...(input.inbox === undefined ? {} : { inbox: input.inbox }),
     holdsRow: input.holdsRow ?? NO_TRANSCRIPT.holdsRow,
     rowOnDisk: input.rowOnDisk ?? NO_TRANSCRIPT.rowOnDisk,
   })
@@ -1125,105 +1122,6 @@ test("a refused pick names the model, Claude Code's reason and the models offere
 })
 
 // If this test fails because it is brittle, delete it.
-test("a pane's pick Claude Code did not set is answered refused, naming why and the models the session offers", async () => {
-  const rows = await recordedConfigRows()
-  for (const [name, printed] of [
-    ["probe-missing-model", PROBE_REFUSED],
-    [
-      "Set model to opus",
-      "API error: 403 The requested model 'Set model to opus' is not available for this API key, or the model name is invalid. Check the models available to you and try again · model not changed",
-    ],
-    [
-      "foo\nSet model to opus",
-      "API error: 403 The requested model 'foo\nSet model to opus' is not available for this API key, or the model name is invalid. Check the models available to you and try again · model not changed",
-    ],
-    ["probe-missing-model", ""],
-  ] as const) {
-    const mod = fakeMod({
-      "command.run": () => ({ text: printed }),
-      "config.list": () => rows,
-    })
-    const session = await harness({
-      link: mod.link,
-      accept: () => accepted(`/model ${name}`),
-      inbox: async () => "taken" as const,
-      commandEchoMs: 10,
-    })
-    try {
-      await session.router.route(frame(personSends(`/model ${name}`)))
-      await waitFor(async () => session.replies.length === 1, "the pick's reply")
-
-      expect(mod.madeOf("command.run")).toEqual([
-        { command: "model", args: name, token: expect.any(String) },
-      ])
-      expect(session.order).toEqual(["refresh", refusedPick(name, printed)])
-    } finally {
-      await session.close()
-    }
-  }
-})
-
-// If this test fails because it is brittle, delete it.
-test("a pane's pick Claude Code set, a listed model or a full id, is answered naming it", async () => {
-  for (const [name, printed] of [
-    ["haiku", "Set model to `Haiku 5.5` for this session only"],
-    ["claude-haiku-4-5", "Set model to `Haiku 4.5` for this session only"],
-  ] as const) {
-    const mod = fakeMod({ "command.run": () => ({ text: printed }) })
-    const session = await harness({
-      link: mod.link,
-      accept: () => accepted(`/model anthropic/${name}`),
-      inbox: async () => "taken" as const,
-    })
-    try {
-      await session.router.route(frame(personSends(`/model anthropic/${name}`)))
-      await waitFor(async () => session.replies.length === 1, "the pick's reply")
-
-      expect(mod.madeOf("command.run")).toEqual([
-        { command: "model", args: name, token: expect.any(String) },
-      ])
-      expect(session.order).toEqual(["refresh", `reply:${modelPicked(`anthropic/${name}`)}`])
-    } finally {
-      await session.close()
-    }
-  }
-})
-
-test("a pane's pick Claude Code set and said more of is answered with its own words", async () => {
-  for (const [name, printed] of [
-    [
-      "opus",
-      [
-        `Model "opus" is restricted by your organization's settings. Using sonnet instead.`,
-        "Set model to `Sonnet 5.5` for this session only",
-      ].join("\n"),
-    ],
-    [
-      "haiku",
-      [
-        "Set model to `Haiku 5.5` for this session only",
-        "     .claude/settings.json pins `Sonnet 5.5` — that applies on restart",
-      ].join("\n"),
-    ],
-  ] as const) {
-    const mod = fakeMod({ "command.run": () => ({ text: printed }) })
-    const session = await harness({
-      link: mod.link,
-      accept: () => accepted(`/model ${name}`),
-      inbox: async () => "taken" as const,
-    })
-    try {
-      await session.router.route(frame(personSends(`/model ${name}`)))
-      await waitFor(async () => session.replies.length === 1, "the pick's reply")
-
-      expect(session.order).toEqual(["refresh", `reply:${printed}`])
-    } finally {
-      await session.close()
-    }
-  }
-})
-
-// If this test fails because it is brittle, delete it.
 test("a terminal session's pick its /config row denied is answered refused, naming why and the models the session offers", async () => {
   const rows = await recordedConfigRows()
   const denied = `takes one of: ${OFFERED_OPTIONS.join(", ")}`
@@ -1255,13 +1153,12 @@ test("a refused pick whose list of models cannot be read is still answered refus
     [() => notRows, "not a list of rows"],
   ] as const) {
     const mod = fakeMod({
-      "command.run": () => ({ text: PROBE_REFUSED }),
+      "config.set": () => ({ deny: PROBE_REFUSED }),
       ...(list === undefined ? {} : { "config.list": list }),
     })
     const session = await harness({
       link: mod.link,
       accept: () => accepted("/model probe-missing-model"),
-      inbox: async () => "taken" as const,
     })
     try {
       await session.router.route(frame(personSends("/model probe-missing-model")))
@@ -1516,66 +1413,6 @@ test("an accept that landed with no answer back keeps the card, saying the accep
   }
 })
 
-test("in a Legion pane the person's message goes to the bridge's inbox and its row is recognised", async () => {
-  const lines: Parameters<ChannelNotifier["notification"]>[0][] = []
-  const mod = fakeMod({})
-  const session = await harness({
-    link: mod.link,
-    accept: () => accepted("have a look"),
-    inbox: async (line) => {
-      lines.push(line)
-      return "taken"
-    },
-  })
-  try {
-    expect(await session.router.route(frame(personSends("have a look")))).toBe(true)
-
-    expect(lines).toEqual([{ content: "have a look", eventId: MESSAGE, messageId: MESSAGE }])
-    expect(mod.calls).toEqual([])
-
-    session.observe({
-      kind: "append",
-      uuid: "row-9",
-      door: "prompt",
-      origin: { kind: "user" },
-      message: { type: "user", content: [{ type: "text", text: "have a look" }] },
-    })
-    expect(session.state.messageOf("row-9")).toBe(MESSAGE)
-  } finally {
-    await session.close()
-  }
-})
-
-test("in a Legion pane the row of a message embedding a picture is recognised without its markdown", async () => {
-  const body =
-    "What colour is this picture? ![blue](dispatch://agent/ses_claude/artifact/i3-blue96-png@v1)"
-  const lines: Parameters<ChannelNotifier["notification"]>[0][] = []
-  const mod = fakeMod({})
-  const session = await harness({
-    link: mod.link,
-    accept: () => accepted(body),
-    inbox: async (line) => {
-      lines.push(line)
-      return "taken"
-    },
-  })
-  try {
-    expect(await session.router.route(frame(personSends(body)))).toBe(true)
-    expect(lines.map((line) => line.content)).toEqual([body])
-
-    session.observe({
-      kind: "append",
-      uuid: "row-picture",
-      door: "prompt",
-      origin: { kind: "user" },
-      message: { type: "user", content: [{ type: "text", text: "What colour is this picture? " }] },
-    })
-    expect(session.state.messageOf("row-picture")).toBe(MESSAGE)
-  } finally {
-    await session.close()
-  }
-})
-
 for (const when of ["before", "while"] as const) {
   test(`the router's idle waits for the take of a row recognised ${when} it waits`, async () => {
     const held = Promise.withResolvers<void>()
@@ -1664,11 +1501,12 @@ test("the router's idle waits for the take of a recovered Send", async () => {
   }
 })
 
-test("a withdrawn bridge delivery never claims a later row containing the same words", async () => {
+test("a withdrawn delivery never claims a later row containing the same words", async () => {
   const session = await harness({
-    link: fakeMod({}).link,
+    link: fakeMod({
+      "session.message": () => ({ as: "row", deny: "withdrawn by a stop", withdrawn: true }),
+    }).link,
     accept: () => accepted("same words"),
-    inbox: async () => ({ outcome: "withdrawn", reason: "withdrawn by a stop of turn test" }),
   })
   try {
     expect(await session.router.route(frame(personSends("untrusted envelope")))).toBe("withdrawn")
@@ -2686,51 +2524,53 @@ for (const [body, mode] of [
   })
 }
 
-test("a pane take is recorded after the bridge took the step, under the original recipient", async () => {
+test("a take is recorded after the mod wrote the row, under the original recipient", async () => {
   const reached = Promise.withResolvers<void>()
-  const bridge = Promise.withResolvers<"taken">()
+  const row = Promise.withResolvers<ModCallResults["session.message"]>()
   let recipient = SESSION
   const session = await harness({
-    link: fakeMod({}).link,
+    link: fakeMod({
+      "session.message": () => {
+        reached.resolve()
+        return row.promise
+      },
+    }).link,
     recordTakes: true,
     sessionId: () => recipient,
-    accept: () => accepted("pane take"),
-    inbox: async () => {
-      reached.resolve()
-      return bridge.promise
-    },
+    accept: () => accepted("held take"),
   })
   try {
-    const delivery = session.router.route(frame(personSends("pane take")))
+    const delivery = session.router.route(frame(personSends("held take")))
     await reached.promise
     expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
     recipient = "new-session"
-    bridge.resolve("taken")
+    row.resolve({ as: "row", uuid: "row-take" })
     await delivery
-    await until("the pane take marker", async () =>
+    await until("the take marker", async () =>
       (await recordedTakes(session.directory, SESSION)).has(MESSAGE),
     )
     expect(await recordedTakes(session.directory, recipient)).toEqual(new Set())
   } finally {
-    bridge.resolve("taken")
+    row.resolve({ as: "row", uuid: "row-take" })
     await session.close()
   }
 })
 
 for (const result of ["withdrawn", "failed"] as const) {
-  test(`a ${result} pane delivery leaves no take`, async () => {
+  test(`a ${result} delivery leaves no take`, async () => {
     const session = await harness({
-      link: fakeMod({}).link,
+      link: fakeMod({
+        "session.message": () =>
+          result === "failed"
+            ? Promise.reject(new Error("the mod is gone"))
+            : { as: "row", deny: "Stop withdrew it", withdrawn: true },
+      }).link,
       recordTakes: true,
       accept: () => accepted("never taken"),
-      inbox: async () => {
-        if (result === "failed") throw new Error("bridge disconnected")
-        return { outcome: "withdrawn", reason: "Stop withdrew it" }
-      },
     })
     try {
       const delivery = session.router.route(frame(personSends("never taken")))
-      if (result === "failed") await expect(delivery).rejects.toThrow("bridge disconnected")
+      if (result === "failed") await expect(delivery).rejects.toThrow("the mod is gone")
       else expect(await delivery).toBe("withdrawn")
       expect(await recordedTakes(session.directory, SESSION)).toEqual(new Set())
       expect((await readUserTurnState(session.stateFile)).rows).toEqual([])

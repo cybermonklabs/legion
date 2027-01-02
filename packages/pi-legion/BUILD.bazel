@@ -723,8 +723,6 @@ filegroup(
         "scripts/skill-scenarios/rig.sh",
         "scripts/skill-scenarios/rig-world.json",
         "scripts/skill-scenarios/rig-world.ts",
-        "src/context-reread.ts",
-        "src/goal-context-hook.ts",
         "src/tools.ts",
         "test/prebuilt.ts",
     ],
@@ -732,9 +730,9 @@ filegroup(
 )
 
 filegroup(
-    name = "reads_claude_envoy",
+    name = "agents",
     srcs = glob(["agents/**"]),
-    visibility = ["//packages/claude-envoy:__pkg__"],
+    visibility = ["//scripts:__pkg__"],
 )
 
 exports_files(
@@ -745,20 +743,6 @@ exports_files(
 exports_files(
     ["extensions/legion.ts"],
     visibility = ["//scripts:__pkg__"],
-)
-
-filegroup(
-    name = "owner_client",
-    srcs = [
-        "package.json",
-        "src/context-reread.ts",
-        "src/goal-context-hook.ts",
-        "src/tools.ts",
-    ],
-    visibility = [
-        "//scripts:__pkg__",
-        "//scripts/e2e/lib:__pkg__",
-    ],
 )
 
 filegroup(

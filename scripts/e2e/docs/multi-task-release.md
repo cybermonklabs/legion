@@ -15,15 +15,23 @@ LEGION_E2E_MODEL_BASE_URL=<gateway base URL> LEGION_E2E_MODEL=anthropic/<id the 
 ```
 
 **CI does not run this script.**
-It runs where [`claude-backend-tmux.sh`](./claude-backend-tmux.md#claude-backend-tmuxsh) runs, on the scratch deployment both share ([`lib/tmux-deployment.sh`](./lib/tmux-deployment.md#libtmux-deploymentsh)):
+It runs on the scratch deployment of [`lib/tmux-deployment.sh`](./lib/tmux-deployment.md#libtmux-deploymentsh):
 scratch Postgres and NATS, the listener and Dispatch, Legion's role Apps on the key route or the proxy route, the proof human, and the watcher that holds every pane's endpoints to the rig before it registers.
-That document says what each of those inputs means, and this run reads them the same way, but that every agent of this run is an Oh My Pi pane, so the model route has no Claude Code half:
+Run inside a Legion role's process, as in an issue pod, it first drops that role's own environment (`drop_role_environment`).
+Every agent of this run is an Oh My Pi pane.
+These inputs choose the model route, the route to GitHub and the proof human:
 
 - `LEGION_E2E_MODEL_ROUTE=gateway`: the Hawk model gateway, with `LEGION_E2E_MODEL_GATEWAY_URL` and `hawk-token` on `PATH` ([`lib/install-model-gateway.sh`](./lib/install-model-gateway.md#libinstall-model-gatewaysh)).
 
 - `LEGION_E2E_MODEL_ROUTE=key-file`: `LEGION_E2E_ANTHROPIC_KEY_FILE`, a 0600 file holding the key of the endpoint `LEGION_E2E_MODEL_BASE_URL` names, Anthropic's own when unset ([`lib/install-key-file-model-route.sh`](./lib/install-key-file-model-route.md#libinstall-key-file-model-routesh)).
   The file is read at each call, so a key the caller rewrites in place, such as a token it refreshes, reaches a pane at its next call after a refusal.
   `LEGION_E2E_MODEL` (optional) names the one model every role runs, as `anthropic/<id>`, for an endpoint whose Claude ids are not Anthropic's.
+
+- `LEGION_E2E_REVIEW_APP_KEY_COMMAND`: shell text that prints the review App's PEM private key on stdout, which takes the key route where it is set.
+  Unset, the run takes the proxy route, where both roles act as the implement App and every GitHub call made with a role's credential goes through the secrets broker's airlock proxy.
+  [`lib/github-apps.sh`](./lib/github-apps.md#libgithub-appssh) describes both routes and the other App inputs.
+
+- `LEGION_E2E_PROOF_HUMAN_SECRET` (optional): the broker proxy profile of the proof human's App, where the caller's `gh` is not the proof human, as in an issue pod ([`require_proof_human`](./lib/workflow.md#libworkflowsh)).
 
 `MULTI_TASK_EVIDENCE_DIR` names the evidence directory; by default it is a fresh one under `TMPDIR`.
 The run's work directory is under `TMPDIR` too, and the daemon's tmux server listens on a socket there, whose path holds at most 107 bytes:
