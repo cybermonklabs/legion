@@ -167,3 +167,20 @@ func TestScenarioProblems(t *testing.T) {
 		}
 	})
 }
+
+func TestOldFormsUseManifestProgram(t *testing.T) {
+	dir := t.TempDir()
+	manifest := Manifest{Program: "dispatch", Branch: "br", Leaves: []string{"a b"}}
+	scenarios := LeafScenarios{Dirs: []string{dir}, OldForms: []string{"a b"}}
+	dispatchScript := strings.Replace(testBlocks, "envoy a b --message", "dispatch a b --message", 1)
+	writeFiles(t, dir, map[string]string{"one.txtar": dispatchScript})
+	if problems := scenarioProblems(manifest, scenarios); len(problems) != 0 {
+		t.Fatalf("Dispatch migration names its new form: %q", problems)
+	}
+	writeFiles(t, dir, map[string]string{"one.txtar": testBlocks})
+	if problems := scenarioProblems(manifest, scenarios); !slices.ContainsFunc(problems, func(p string) bool {
+		return strings.Contains(p, `names no "dispatch a b"`)
+	}) {
+		t.Fatalf("the Envoy form should be refused in a Dispatch manifest: %q", problems)
+	}
+}
