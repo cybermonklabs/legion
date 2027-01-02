@@ -168,8 +168,8 @@ func TestIssueReadCountKeepsItsCustomPlan(t *testing.T) {
 	t.Logf("issue row before count: %d generic plans, %d custom plans", rowGeneric, rowCustom)
 
 	if _, err := database.Pool.Exec(ctx, `insert into graph_tuples (from_kind,from_id,kind,to_kind,to_id,at,who,source_event,asserted)
-		select 'block','SORT-2/doc-'||(n/2)::text||'#b1',
-		       'mentions','issue',$1,now(),'{"kind":"user","id":"alice"}',0,true
+		select 'constraint','SORT-2/doc-'||(n/2)::text||'#b1',
+		       'part_of','issue',$1,now(),'{"kind":"user","id":"alice"}',0,true
 		from generate_series(1,50000) n`, fixture.Key); err != nil {
 		t.Fatal(err)
 	}
