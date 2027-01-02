@@ -1,0 +1,32 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "last_moved_at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "last_moved_by": {
+      "type": "string"
+    },
+    "last_moved_reason": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "next_actor": {
+      "$ref": "#/components/schemas/StuckActor"
+    },
+    "waits_on": {
+      "$ref": "#/components/schemas/StuckWait"
+    }
+  },
+  "required": [
+    "last_moved_at",
+    "last_moved_by",
+    "last_moved_reason",
+    "waits_on",
+    "next_actor"
+  ],
+  "type": "object"
+}

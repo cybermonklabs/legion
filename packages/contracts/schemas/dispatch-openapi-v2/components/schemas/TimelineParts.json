@@ -1,0 +1,43 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "interrupted": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "outside_classifier": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "residual_gap": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "stalled": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "unknown": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "waiting": {
+      "format": "int64",
+      "type": "integer"
+    },
+    "work": {
+      "format": "int64",
+      "type": "integer"
+    }
+  },
+  "required": [
+    "work",
+    "waiting",
+    "stalled",
+    "interrupted",
+    "outside_classifier",
+    "residual_gap",
+    "unknown"
+  ],
+  "type": "object"
+}

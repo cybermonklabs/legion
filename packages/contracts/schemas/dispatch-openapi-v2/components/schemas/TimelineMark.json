@@ -1,0 +1,36 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "at": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "bucket": {
+      "type": "integer"
+    },
+    "href": {
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "id": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string"
+    },
+    "label": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "id",
+    "at",
+    "bucket",
+    "kind",
+    "label",
+    "href"
+  ],
+  "type": "object"
+}

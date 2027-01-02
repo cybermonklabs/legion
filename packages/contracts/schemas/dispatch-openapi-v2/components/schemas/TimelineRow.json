@@ -1,0 +1,172 @@
+{
+  "additionalProperties": false,
+  "properties": {
+    "active_ms": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "active_ms_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "activity": {
+      "items": {
+        "$ref": "#/components/schemas/TimelineBucket"
+      },
+      "type": "array"
+    },
+    "activity_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "agents": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "agents_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "compactions": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "compactions_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "coverage": {
+      "items": {
+        "$ref": "#/components/schemas/Coverage"
+      },
+      "type": "array"
+    },
+    "finished": {
+      "type": "boolean"
+    },
+    "finished_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "last_event_at": {
+      "format": "date-time",
+      "type": [
+        "null",
+        "string"
+      ]
+    },
+    "marks": {
+      "items": {
+        "$ref": "#/components/schemas/TimelineMark"
+      },
+      "type": "array"
+    },
+    "sessions": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "sessions_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "subagents": {
+      "type": [
+        "null",
+        "integer"
+      ]
+    },
+    "subagents_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "time_by_part": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/TimelineParts"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "time_by_part_unknown": {
+      "anyOf": [
+        {
+          "$ref": "#/components/schemas/Unknown"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "finished",
+    "finished_at",
+    "last_event_at",
+    "agents",
+    "agents_unknown",
+    "subagents",
+    "subagents_unknown",
+    "sessions",
+    "sessions_unknown",
+    "compactions",
+    "compactions_unknown",
+    "active_ms",
+    "active_ms_unknown",
+    "time_by_part",
+    "time_by_part_unknown",
+    "activity",
+    "activity_unknown",
+    "marks",
+    "coverage"
+  ],
+  "type": "object"
+}
