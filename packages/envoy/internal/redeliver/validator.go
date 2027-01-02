@@ -207,20 +207,32 @@ var errValidatorTooLarge = errors.New("the value is larger than the bucket keeps
 // pages noted those it named, but a page a Load noted again since the write took them
 // (dropWritten): the key names them, and the next Save, this process's too, places them from the
 // key, in the order the key's writes gave them, so a process that takes the lease back places no
-// page it wrote after a page another process read later and wrote
+// page it wrote after a page another process read later and wrote, where its Save reads the key
 // (TestAHolderThatTakesTheLeaseBackPlacesThePagesInTheOrderTheyWereRead,
 // TestAPageLoadedAgainWhileItsWriteRunsStaysNoted). So a write where no page was noted since the
-// last write that succeeded writes nothing. A Save reads that key, as each write of it does, from
-// the leader of the bucket's stream (getFromLeader), not with a direct get, which a copy of the
-// stream a write behind may answer (bus.KeyValue.Get), so that it finds each write of the key that
-// succeeded (TestTheReadsOfThePagesUsedGoToTheStreamsLeader); it puts the key's pages first in the
-// index, then those its process noted and has not written, and, once the index is written, deletes
-// the key by compare-and-set over the revision it read; a read of the key that fails is logged, and
-// that Save places those its process noted and has not written alone and leaves the key to the next
-// Save; a Save that fails keeps its process's pages noted. A process writes the key only while none
-// of its Saves runs (usedMu), so the key names no page a Save placed once that Save deleted it. So
-// a page read since the last Save keeps its place across a restart, as main's LRU, which outlived
-// the listener, kept it, but for the named limits.
+// last write that succeeded writes nothing. The process keeps, until its next Save, the pages each
+// such write took, those encodeUsed left out of the key included, with the revision of the key the
+// write answered (publish), and that Save places first those a write took whose revision is later
+// than the index's, as the Save reads the index: no Save wrote the index since that write, so none
+// placed them (unplaced). So where that Save's read of the key fails, it still places the pages its
+// process wrote, as main's LRU placed each read
+// (TestASaveThatCannotReadThePagesUsedPlacesThePagesItsProcessWrote); where the key left some of
+// them out for want of room, it places those too
+// (TestASaveKeepsThePagesAWriteOfThePagesUsedLeftOut); a page the key names takes the place the key
+// gives it; and a page another process's Save placed since is not placed again, ahead of a page
+// that process read later (TestASaveThatCannotReadThePagesUsedLeavesThePagesAnotherSavePlaced). A
+// Save reads that key, as each write of it does, from the leader of the bucket's stream
+// (getFromLeader), not with a direct get, which a copy of the stream a write behind may answer
+// (bus.KeyValue.Get), so that it finds each write of the key that succeeded
+// (TestTheReadsOfThePagesUsedGoToTheStreamsLeader); it puts the key's pages first in the index,
+// then those its process noted and has not written, and, once the index is written, deletes the key
+// by compare-and-set over the revision it read; a read of the key that fails is logged, and that
+// Save places those its process noted and has not written, and those unplaced answers, alone and
+// leaves the key to the next Save; a Save that fails keeps its process's pages noted, and those its
+// writes took. A process writes the key only while none of its Saves runs (usedMu), so the key
+// names no page a Save placed once that Save deleted it. So a page read since the last Save keeps
+// its place across a restart, as main's LRU, which outlived the listener, kept it, but for the
+// named limits.
 //
 // Bounds: at most validatorPages pages and validatorBytes charged, in at most validatorIndexParts+
 // validatorPages+validatorBytes/validatorPartBytes+1 live keys (69,640) between Saves, each value
@@ -244,9 +256,17 @@ var errValidatorTooLarge = errors.New("the value is larger than the bucket keeps
 // as many writes of validator.used, one of them at the pass's end or the stop, 1 more of each at a
 // stop after a pass whose last write failed, and at most as many deletes of it, and one more for a
 // key an earlier process left. Each read of validator.used is one NATS request, a STREAM.MSG.GET
-// the stream's leader answers, as many as a direct get, and no GitHub request. It keeps in memory
-// the IDs of the pages loaded since its last Save and not written, at most validatorPages, with the
-// generation of each one's last note (notedGen).
+// the stream's leader answers, as many as a direct get, and no GitHub request. A Save makes that
+// read within the githubapp.DurableReadTimeout, 2 seconds, its caller gives it (githubapp's
+// saveDurable), before its reads and writes of the index, as it made the direct get that read
+// replaces; the time the read adds to a Save over a direct get, which a copy nearer than the leader
+// may answer, is unknown: it was not measured. The leader answers each write the Save makes before
+// and after that read too, so a leader that does not answer fails the Save with or without it; a
+// Save its end cuts off is a failed Save (Limit C). A process keeps in memory the IDs of the pages
+// loaded since its last Save and not written, at most validatorPages, with the generation of each
+// one's last note (notedGen), and of the pages its writes took since that Save, at most
+// validatorPages, 16 bytes each, with the revision of each one's last write (published); a Save
+// places those with no request more (unplaced).
 //
 // Refresh: a Load that finds a page's answer stored validatorRefreshAge ago or more saves it again,
 // over the revision it read, the same answer under fresh keys, before the client sends the page's
@@ -273,10 +293,10 @@ var errValidatorTooLarge = errors.New("the value is larger than the bucket keeps
 // (TestASaveCannotNameAPageWithdrawnBeforeItsIndexWrite); it is logged, and the index names the
 // page, whose keys are gone, until a Save of the page replaces the entry, the byte bound or the
 // count evicts it or 72 hours pass, holding one place and its charge, at most what main charged one
-// answer. Named limit, the stale entry's bound in bytes: at the count it displaces one page; at
-// the byte bound it displaces, at a Save, pages that, but the first of them, charge less in all
-// than it does, so that in a 64 KiB bound a stale entry of 32 KiB ahead of four pages of 8 KiB
-// displaces three of them at a Save of 24 KiB, where none is displaced without it
+// answer. Named limit, the stale entry's bound in bytes: at the count it displaces one page; at the
+// byte bound it displaces, at a Save, pages that, but the first of them, charge less in all than it
+// does, so that in a 64 KiB bound a stale entry of 32 KiB ahead of four pages of 8 KiB displaces
+// three of them at a Save of 24 KiB, where none is displaced without it
 // (TestAStaleIndexEntryDisplacesPagesWithinItsCharge); at most 1 charged full GET per page it
 // displaces, each page at most once, since a page read again is placed ahead of the entry, on the
 // listing's App JWT (TestAPageAStaleEntryDisplacesIsReadInFullOnce). Main shares no such event:
@@ -286,16 +306,17 @@ var errValidatorTooLarge = errors.New("the value is larger than the bucket keeps
 // the hook's lease passes on (a kill; a write that fails; or a stall of the process past its lease,
 // LeaseFor, in which another process takes the lease and saves first), and not loaded since, and,
 // of more than validatorUsedPages, 32,767, pages loaded since the last Save, each but the newest
-// validatorUsedPages, keep the places the last Save gave them: at most 1 charged full GET per such
-// page at its next read, only where the byte bound or the count evicts it before that read, on the
-// listing's App JWT (TestAPageReadBeforeARestartKeepsItsPlaceAtTheByteBound,
+// validatorUsedPages where another process's Save writes the index, or their process stops, before
+// their process's next Save (unplaced), keep the places the last Save gave them: at most 1 charged
+// full GET per such page at its next read, only where the byte bound or the count evicts it before
+// that read, on the listing's App JWT (TestAPageReadBeforeARestartKeepsItsPlaceAtTheByteBound,
 // TestAPageWhoseRecencyAStopLosesIsReadInFullOnce). Main shares neither case while its Dispatch,
-// which ran the sweep, runs on: main's Dispatch kept its memory, and each place in it, across a stop
-// of the listener, and main's LRU noted each read as it was made, any number of them. A stop of
-// main's Dispatch lost every answer main kept, so each page's next read after it was a full GET on
-// main; the bucket keeps the answers and their places across a stop of Dispatch. So main shares a
-// stop of the listener only where its Dispatch stopped too, and there main lost more: the answer of
-// every page, not these places alone.
+// which ran the sweep, runs on: main's Dispatch kept its memory, and each place in it, across a
+// stop of the listener, and main's LRU noted each read as it was made, any number of them. A stop
+// of main's Dispatch lost every answer main kept, so each page's next read after it was a full GET
+// on main; the bucket keeps the answers and their places across a stop of Dispatch. So main shares
+// a stop of the listener only where its Dispatch stopped too, and there main lost more: the answer
+// of every page, not these places alone.
 //
 // Named limit, recency, failed writes: where this process's writes of validator.used fail (a read
 // or compare-and-set of the key fails, another writer's write overtakes it, or the write's end
@@ -304,40 +325,49 @@ var errValidatorTooLarge = errors.New("the value is larger than the bucket keeps
 // on; a write whose reply came late may still be stored), or a Save's read of that key fails, the
 // pages this process loaded since its last Save and has not written, and the pages that key names,
 // keep the places the last Save gave them until a write of the key lands or a Save places them:
-// this process's next Save places those it has not written, and the next Save whose read of the key
-// lands places the key's. A stop of this process before then, or another process's Save in that
-// time, leaves them in those places. Each failure is logged at WARN, and a failed timed write runs
-// again validatorUsedEvery less githubapp.DurableReadTimeout later while pages stay noted. At most
-// 1 charged full GET per such page at its next read, only where the byte bound or the count evicts
-// it before that read, on the listing's App JWT. Main shares no such event: main's LRU noted each
-// read in the memory of its Dispatch, with no write that could fail; a stop of main's Dispatch lost
-// every answer main kept, not these places alone. Per hour, while the writes keep failing: at most
-// 1 charged full GET per page the byte bound or the count evicts in that hour. The bounds evict at
-// most 461,558 pages of a hook's index in an hour in which the lease passes to no other listener
-// process and no process whose lease lapsed before the hour sends a listing request, and over H
-// such hours at most 65,536 plus 396,022 for each hour; each time the lease passes to another
-// listener process adds at most 22, and 44 where it passes because the holder's lease lapsed; and
-// each process whose lease lapsed before the hour, and that sends in it the request it checked
-// before the lapse, adds at most 22. No code bounds how often the lease passes in an hour: a
-// listener releases it at each stop (Sweeper.Run), and the operator's command at the end of each
-// run (RunUntilComplete), and no code bounds how often listeners stop or the command runs. The
-// lease passes by lapsing at most once per LeaseFor, 13 times an hour, where the processes' clocks
-// agree, since each take or renewal of it sets its end LeaseFor ahead (acquireLease). So an hour in
-// which the lease passes K times, L of them by lapsing, and in which S processes whose lease lapsed
-// before the hour send the request they checked before the lapse, evicts at most 461,558 + 22*K +
-// 22*L + 22*S pages. K has no bound in the code, nor has S, so no finite hourly maximum holds
-// unconditionally: the figure is per handover, at most 22 pages for each time the lease passes and
-// 22 more for each lapse, in whichever hour the old holder sends its request. The derivation: only
-// the holder of the hook's lease sweeps (Sweeper.Holder, LeaseFor); its sweep sends a listing
-// request at most once per ListingPace, 200 ms, within a pass (sweepRun.read), and waits at least
-// twice leaseRetry, 10 s, after each pass (Sweeper.Run), and the listener sets no MaxListingPages,
-// so no count of pages ends a pass: at most 18,001 listing requests an hour from one process. Its
-// sweep reads the lease right before each request (limitHeld), so each time the lease passes, the
-// new holder's first request may follow the last request of the one before by less than
-// ListingPace, 1 request more; where it passed because the old holder's lease lapsed, as only a
-// holder that stalled past LeaseFor less leaseRenewAfter between that read and its request lets it,
-// the old holder may still send that request, 1 more, when it resumes, which no code bounds: in the
-// hour of the lapse or a later one, where it is S. A request follows at most 10 redirects,
+// this process's next Save places those it has not written, and those it wrote that no Save placed
+// since (unplaced), and the next Save whose read of the key lands places the key's. A stop of this
+// process before then, or another process's Save in that time, leaves them in those places. Each
+// failure is logged at WARN, and a failed timed write runs again validatorUsedEvery less
+// githubapp.DurableReadTimeout later while pages stay noted. At most 1 charged full GET per such
+// page at its next read, only where the byte bound or the count evicts it before that read, on the
+// listing's App JWT. Main shares no such event: main's LRU noted each read in the memory of its
+// Dispatch, with no write that could fail; a stop of main's Dispatch lost every answer main kept,
+// not these places alone. Per hour, while the writes keep failing: at most 1 charged full GET per
+// page the byte bound or the count evicts in that hour. The bounds evict at most 461,558 pages of a
+// hook's index in an hour in which the lease passes to no other listener process and no process
+// whose lease lapsed before the hour sends a listing request or makes a Save, and over H such hours
+// at most 65,536 plus 396,022 for each hour; each time the lease passes to another listener process
+// adds at most 22, and 44 where it passes because the holder's lease lapsed; and each process whose
+// lease lapsed before the hour, and that in it sends the request it checked before the lapse or
+// makes the Saves of a request it sent before the hour, adds at most 22. No code bounds how often
+// the lease passes in an hour: a listener releases it at each stop (Sweeper.Run), and the
+// operator's command at the end of each run (RunUntilComplete), and no code bounds how often
+// listeners stop or the command runs. The lease passes by lapsing at most once per LeaseFor, 13
+// times an hour, where the processes' clocks agree, since each take or renewal of it sets its end
+// LeaseFor ahead (acquireLease). So an hour in which the lease passes K times, L of them by
+// lapsing, and in which S processes whose lease lapsed before the hour send the request they
+// checked before the lapse or make the Saves of a request they sent before the hour, evicts at most
+// 461,558 + 22*K + 22*L + 22*S pages. K has no bound in the code, nor has S, so no finite hourly
+// maximum holds unconditionally: the figure is per handover, at most 22 pages for each time the
+// lease passes and 22 more for each lapse, in whichever hour the old holder sends its request or
+// makes its Saves. The derivation: only the holder of the hook's lease sweeps (Sweeper.Holder,
+// LeaseFor); its sweep sends a listing request at most once per ListingPace, 200 ms, within a pass
+// (sweepRun.read), and waits at least twice leaseRetry, 10 s, after each pass (Sweeper.Run), and
+// the listener sets no MaxListingPages, so no count of pages ends a pass: at most 18,001 listing
+// requests an hour from one process. Its sweep reads the lease right before each request
+// (limitHeld), so each time the lease passes, the new holder's first request may follow the last
+// request of the one before by less than ListingPace, 1 request more; where it passed because the
+// old holder's lease lapsed, as only a holder that stalled past LeaseFor less leaseRenewAfter
+// between that read and its request lets it, the old holder may still send that request, 1 more,
+// when it resumes, which no code bounds: in the hour of the lapse or a later one, where it is S. A
+// holder that stalls past its lease after a request's call ends and before that request's Saves
+// (readListPage, between the call and saveDurableStep) makes them when it resumes, each within a
+// DurableReadTimeout of its own, with no end of the call's and no read of the lease
+// (saveDurableStep, saveDurable), and reads the lease only before its next request (limitHeld): the
+// Saves of 1 request more, in the hour of the lapse or a later one, where it is S. After a lapse
+// the old holder sends that 1 request or makes those Saves, not both, since it reads the lease
+// after a request's Saves and before the next request. A request follows at most 10 redirects,
 // net/http's default, since the client sets no CheckRedirect: at most 11 trips, each a page of its
 // own. A request loads each trip's page at most once, that Load saves it again at most once (a
 // refresh), and the request saves each page's answer at most once (durableStep): at most 22 Saves a
@@ -394,6 +424,12 @@ type listingValidator struct {
 	flush    *time.Timer
 	flushBy  time.Time
 	usedGen  uint64
+
+	// published names the pages this process's writes of validator.used that succeeded took since
+	// its last Save, those encodeUsed left out of the key included, the oldest write first, each
+	// with the revision of the key its last such write answered (publish), at most maxPages, the
+	// newest; a Save places first those no Save placed since (unplaced).
+	published []publishedPage
 }
 
 // validatorEntry is a page the index names: its ID (readID), its charge, the revision of its first
@@ -405,6 +441,13 @@ type validatorEntry struct {
 	revision  uint64
 	savedAt   uint32
 	evictable bool
+}
+
+// publishedPage is a page a write of validator.used that succeeded took (publish), and the
+// revision of the key that write answered.
+type publishedPage struct {
+	page     uint64
+	revision uint64
 }
 
 func readID(read string) uint64 {
@@ -526,12 +569,14 @@ func (v *listingValidator) flushDelay() time.Duration {
 	return max(v.usedEvery-githubapp.DurableReadTimeout, 0)
 }
 
-func (v *listingValidator) takeUsed() []uint64 {
+// takeUsed takes, for a Save, the pages noted (used) and those the writes that succeeded took
+// since the last Save (published), and clears both.
+func (v *listingValidator) takeUsed() ([]uint64, []publishedPage) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	used := v.used
-	v.used, v.notedGen = nil, nil
-	return used
+	used, published := v.used, v.published
+	v.used, v.notedGen, v.published = nil, nil, nil
+	return used, published
 }
 
 // restoreUsed notes pages again, the oldest first, before the pages noted since they were taken,
@@ -556,6 +601,14 @@ func (v *listingValidator) restoreUsed(pages []uint64) {
 		v.dropOldest(over)
 	}
 	v.armFlush()
+}
+
+// restorePublished keeps published again, the pages a Save took (takeUsed) and placed none of: the
+// Save held usedMu since it took them, so no write took a page since.
+func (v *listingValidator) restorePublished(published []publishedPage) {
+	v.mu.Lock()
+	defer v.mu.Unlock()
+	v.published = published
 }
 
 // flushUsed is the write armFlush sets: it writes the pages noted (writeNoted) within a deadline of
@@ -602,9 +655,11 @@ func FlushListingValidator(ctx context.Context, store githubapp.DurableRead) {
 // (flush). It writes nothing where it noted no such page. Once the write succeeds it drops them
 // from the pages noted, but a page a Load noted again since it took them (dropWritten): the key
 // names them, and the next Save, this process's too, places them from it, in the order the key's
-// writes gave them. A write that fails, or that another writer's overtakes, keeps them noted, is
-// logged and, where again is set, set to run again while pages stay noted (armFlush), before usedMu
-// is released.
+// writes gave them; it keeps them, those encodeUsed left out of the key included, with the revision
+// the write answered (publish), for this process's next Save, which places first those no Save
+// placed since (unplaced). A write that fails, or that another writer's overtakes, keeps them
+// noted, is logged and, where again is set, set to run again while pages stay noted (armFlush),
+// before usedMu is released.
 func (v *listingValidator) writeNoted(ctx context.Context, again bool) {
 	v.usedMu.Lock()
 	defer v.usedMu.Unlock()
@@ -618,10 +673,11 @@ func (v *listingValidator) writeNoted(ctx context.Context, again bool) {
 	if len(noted) == 0 {
 		return
 	}
-	err := v.writeUsed(ctx, noted)
+	revision, err := v.writeUsed(ctx, noted)
 	if err == nil {
 		v.mu.Lock()
 		v.dropWritten(gen)
+		v.publish(noted, revision)
 		v.mu.Unlock()
 		return
 	}
@@ -644,37 +700,69 @@ func (v *listingValidator) dropWritten(gen uint64) {
 	maps.DeleteFunc(v.notedGen, func(_, noted uint64) bool { return noted <= gen })
 }
 
+// publish keeps pages, which a write of validator.used that succeeded at revision took, the oldest
+// first, after those earlier writes took, each in place of an earlier entry of its page, at most
+// maxPages, the newest (published). The caller holds v.mu.
+func (v *listingValidator) publish(pages []uint64, revision uint64) {
+	taken := make(map[uint64]bool, len(pages))
+	for _, page := range pages {
+		taken[page] = true
+	}
+	v.published = slices.DeleteFunc(v.published, func(kept publishedPage) bool { return taken[kept.page] })
+	for _, page := range pages {
+		v.published = append(v.published, publishedPage{page: page, revision: revision})
+	}
+	if over := len(v.published) - max(v.maxPages, 1); over > 0 {
+		v.published = slices.Delete(v.published, 0, over)
+	}
+}
+
+// unplaced answers the pages of published, the oldest write first, whose write answered a revision
+// later than index, the revision of the index a Save read: a revision grows with each write to the
+// bucket, so no Save, of any process, wrote the index after that write, and none placed them. The
+// Save places them first (placeIndex), so that where its read of validator.used fails, or the key
+// left them out (encodeUsed), they still take the places their reads gave them, and a page another
+// process's Save placed since is not placed again, ahead of a page that process read later.
+func unplaced(published []publishedPage, index uint64) []uint64 {
+	var pages []uint64
+	for _, kept := range published {
+		if kept.revision > index {
+			pages = append(pages, kept.page)
+		}
+	}
+	return pages
+}
+
 // writeUsed writes noted to validator.used after the pages the key names that noted does not, by
 // compare-and-set over the revision it read from the stream's leader (getFromLeader), so that it
 // neither drops nor fails on a write another process made just before, which a copy of the stream a
-// write behind may not yet hold.
-func (v *listingValidator) writeUsed(ctx context.Context, noted []uint64) error {
+// write behind may not yet hold. It answers the revision its write answered.
+func (v *listingValidator) writeUsed(ctx context.Context, noted []uint64) (uint64, error) {
 	kv, err := v.bucket(ctx)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	value, revision, err := v.getFromLeader(ctx, kv, v.usedKey())
 	if err != nil {
-		return err
+		return 0, err
 	}
 	ours := make(map[uint64]bool, len(noted))
 	for _, page := range noted {
 		ours[page] = true
 	}
 	pages := slices.DeleteFunc(decodeUsed(value), func(page uint64) bool { return ours[page] })
-	_, err = v.swap(ctx, kv, v.usedKey(), encodeUsed(append(pages, noted...), v.usedPages), revision)
-	return err
+	return v.swap(ctx, kv, v.usedKey(), encodeUsed(append(pages, noted...), v.usedPages), revision)
 }
 
 // readUsed answers the pages validator.used names, read from the stream's leader (getFromLeader),
 // and, where it holds a value, its revision, over which a Save deletes it once the index names
 // those pages; none and 0 where it holds no value or the read fails, which leaves the key to the
 // next Save. A read that fails is logged: the Save places the pages its process noted and has not
-// written alone.
+// written, and those it wrote that no Save placed since (unplaced), alone.
 func (v *listingValidator) readUsed(ctx context.Context, kv bus.KeyValue) ([]uint64, uint64) {
 	value, revision, err := v.getFromLeader(ctx, kv, v.usedKey())
 	if err != nil {
-		v.logger().Warn("listing validator: the pages loaded since the last save could not be read from the bucket; this save places the pages this process read and has not written alone and leaves the key to the next save",
+		v.logger().Warn("listing validator: the pages loaded since the last save could not be read from the bucket; this save places only pages this process read since the last save and leaves the key to the next save",
 			"key", v.usedKey(), "error", err)
 		return nil, 0
 	}
@@ -1099,16 +1187,17 @@ func (v *listingValidator) place(entries []validatorEntry, saved validatorEntry,
 	return kept, evicted
 }
 
-// placeIndex writes the index with saved placed in it (place), by compare-and-set over the
-// revision it read, while the page's first key, under keys, is at saved's revision: it reads that
-// key after each read of the index and before each write, and, where the key holds another
-// revision, another Save's or a withdraw's, it writes nothing and answers an error that wraps
-// githubapp.ErrDurableSaveStale. Where another writer's index write wins first, it reads the index
-// and the page's first key again, at most validatorIndexTries writes in all. It answers the pages
-// the index it wrote evicts. racing, where set, runs once, after the first reads of the index and
-// of the page's first key and before the index's write, as another writer that writes between them
-// does (a test's).
-func (v *listingValidator) placeIndex(ctx context.Context, kv bus.KeyValue, keys partKeys, saved validatorEntry, used []uint64, now time.Time, racing func()) ([]validatorEntry, error) {
+// placeIndex writes the index with saved placed in it (place), after the pages used since the last
+// Save: those of published no Save placed since their write, as each read of the index shows
+// (unplaced), then used; by compare-and-set over the revision it read, while the page's first key,
+// under keys, is at saved's revision: it reads that key after each read of the index and before
+// each write, and, where the key holds another revision, another Save's or a withdraw's, it writes
+// nothing and answers an error that wraps githubapp.ErrDurableSaveStale. Where another writer's
+// index write wins first, it reads the index and the page's first key again, at most
+// validatorIndexTries writes in all. It answers the pages the index it wrote evicts. racing, where
+// set, runs once, after the first reads of the index and of the page's first key and before the
+// index's write, as another writer that writes between them does (a test's).
+func (v *listingValidator) placeIndex(ctx context.Context, kv bus.KeyValue, keys partKeys, saved validatorEntry, published []publishedPage, used []uint64, now time.Time, racing func()) ([]validatorEntry, error) {
 	cutoff := minuteOf(now.Add(-retention))
 	for try := 1; ; try++ {
 		index, entries, err := v.readIndex(ctx, kv)
@@ -1123,7 +1212,7 @@ func (v *listingValidator) placeIndex(ctx context.Context, kv bus.KeyValue, keys
 			return nil, fmt.Errorf("%w: the listing's validator %s is at revision %d, not %d, which its Save wrote and the index would name",
 				githubapp.ErrDurableSaveStale, keys(0, 0), head.revision, saved.revision)
 		}
-		kept, evicted := v.place(entries, saved, used, cutoff)
+		kept, evicted := v.place(entries, saved, append(unplaced(published, index.revision), used...), cutoff)
 		gen, err := newGeneration()
 		if err != nil {
 			return nil, err
@@ -1249,18 +1338,21 @@ func (v *listingValidator) save(ctx context.Context, read string, value []byte, 
 		charge = int64(len(read) + len(value) + validatorEntryBytes)
 	}
 	saved := validatorEntry{page: page, charge: uint32(charge), revision: revision, savedAt: minuteOf(now), evictable: evictable(value)}
-	// The pages used since the last Save go first in the index: those validator.used names, which
-	// another process, stopped since perhaps, or this one wrote (flushUsed), read from the stream's
-	// leader (readUsed), then those this process noted and has not written. No write of validator.used
-	// by this process runs until this Save has deleted the key.
+	// The pages used since the last Save go first in the index: those this process wrote to
+	// validator.used since its last Save that no Save placed since (unplaced), then those the key
+	// names, which another process, stopped since perhaps, or this one wrote (flushUsed), read from
+	// the stream's leader (readUsed), then those this process noted and has not written; a page named
+	// twice takes the later place. No write of validator.used by this process runs until this Save has
+	// deleted the key, so none takes a page between this Save's take and its end.
 	v.usedMu.Lock()
 	defer v.usedMu.Unlock()
-	own := v.takeUsed()
+	own, published := v.takeUsed()
 	noted, usedRevision := v.readUsed(ctx, kv)
 	used := append(noted, own...)
-	evicted, err := v.placeIndex(ctx, kv, keys, saved, used, now, racing)
+	evicted, err := v.placeIndex(ctx, kv, keys, saved, published, used, now, racing)
 	if err != nil {
 		v.restoreUsed(own)
+		v.restorePublished(published)
 		if v.withdraw(ctx, kv, keys, revision, gen, len(parts)) {
 			_ = v.dropFromIndex(ctx, kv, page, revision)
 		}
