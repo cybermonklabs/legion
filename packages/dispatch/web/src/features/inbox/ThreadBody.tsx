@@ -19,6 +19,7 @@ import {
 import {
   type ComponentProps,
   createContext,
+  Fragment,
   lazy,
   memo,
   type ReactNode,
@@ -644,6 +645,8 @@ function ThreadTurns({
       </Suspense>
     );
   const awaitsReplyBox = columnThread && opening?.failed === false && root.deleted === null;
+  const compact =
+    thread.kind === "comment" && (thread.check_in !== undefined || checkInFoot !== undefined);
   const staleNote =
     stale === undefined ? null : (
       <div ref={readNoteLeft}>
@@ -691,7 +694,7 @@ function ThreadTurns({
         {earlier.length === 0 || !composerFirst ? null : folded}
         {box === null && !awaitsReplyBox ? null : (
           <HeldFoot held>
-            <HeldFootBox>{box ?? <ReplyBoxRoom />}</HeldFootBox>
+            <HeldFootBox compact={compact}>{box ?? <ReplyBoxRoom />}</HeldFootBox>
           </HeldFoot>
         )}
       </div>
@@ -709,6 +712,7 @@ function ThreadTurns({
       (rootInside && rootAuthor !== undefined && rootAt !== undefined
         ? { ...root, author: rootAuthor, created_at: rootAt }
         : undefined);
+    const FootRow = compact ? HeldFootRow : Fragment;
     return (
       <div
         className={framed ? "space-y-4" : "mt-2 space-y-2"}
@@ -720,7 +724,7 @@ function ThreadTurns({
         {openingNote}
         {newest === undefined && box === null && !awaitsReplyBox ? null : (
           <HeldFoot held>
-            <HeldFootRow>
+            <FootRow>
               {newest === undefined ? (
                 awaitsReplyBox && thread.reply.id !== threadId ? (
                   <FootLineRoom />
@@ -755,8 +759,10 @@ function ThreadTurns({
                   </FramedThread>
                 </FootConversation>
               )}
-              <HeldFootBox>{box ?? (awaitsReplyBox ? <ReplyBoxRoom /> : null)}</HeldFootBox>
-            </HeldFootRow>
+              <HeldFootBox compact={compact}>
+                {box ?? (awaitsReplyBox ? <ReplyBoxRoom /> : null)}
+              </HeldFootBox>
+            </FootRow>
           </HeldFoot>
         )}
       </div>
@@ -926,12 +932,14 @@ function QuotableReplyThread({
 }
 
 function CommentThreadBody({
+  checkInFoot,
   document,
   openAtFirstUnread,
   owner,
   thread,
   turnActions,
 }: {
+  checkInFoot: ComponentProps<typeof CheckInFoot> | undefined;
   document: UseQueryResult<Artifact>;
   openAtFirstUnread: boolean;
   owner: ThreadOwner | undefined;
@@ -960,14 +968,13 @@ function CommentThreadBody({
   useInboxOpenResult(timing.open, read, thread.thread_id);
   const posts = read?.replies ?? NO_COMMENTS;
   const root = read?.comment;
+  const hereCheckIn = checkInFoot?.checkIn;
+  const isCheckIn = thread.check_in !== undefined || hereCheckIn !== undefined;
   // A check-in's report stands whole at the head of its pane; its turn here keeps only its overall
   // line, so the thread does not draw it a second time in full.
   const report = useMemo(
-    () =>
-      root === undefined || thread.check_in === undefined
-        ? undefined
-        : checkInReport([root, ...(read?.replies ?? [])]),
-    [read?.replies, root, thread.check_in]
+    () => (root === undefined || !isCheckIn ? undefined : checkInReport([root, ...posts])),
+    [isCheckIn, posts, root]
   );
   const replies = useMemo(
     () =>
@@ -980,18 +987,13 @@ function CommentThreadBody({
     [posts, report, thread.thread_id]
   );
   const known = root ?? (gone ? undefined : rootOfRow(thread));
-  const checkIn = useQuery({
-    ...issueCheckInQuery(issueKey ?? ""),
-    enabled: issueKey !== undefined && thread.check_in !== undefined,
-  }).data?.check_in;
-  const hereCheckIn = checkIn?.thread_id === thread.thread_id ? checkIn : undefined;
   // With no report form and no milestones, the pane's head holds only the schedule and the thread
   // reads as any thread (`CheckInChart` draws the same rule).
   const milestones = useQuery({
     ...issueMilestonesQuery(issueKey ?? ""),
-    enabled: issueKey !== undefined && thread.check_in !== undefined,
+    enabled: issueKey !== undefined && isCheckIn,
   }).data;
-  const plain = thread.check_in !== undefined && plainCheckIn(report, milestones);
+  const plain = isCheckIn && plainCheckIn(report, milestones);
   const reminders = useQuery({
     ...threadRemindersQuery(issueKey ?? "", thread.thread_id),
     enabled: issueKey !== undefined && hereCheckIn !== undefined,
@@ -1005,11 +1007,7 @@ function CommentThreadBody({
   );
   return (
     <QuotableReplyThread
-      checkInFoot={
-        issueKey === undefined || hereCheckIn === undefined
-          ? undefined
-          : { checkIn: hereCheckIn, issueKey }
-      }
+      checkInFoot={checkInFoot}
       checkInLines={checkInLines}
       headReply={report?.commentId}
       opening={opening}
@@ -1444,8 +1442,17 @@ export function ThreadBody({
   const frameHead = useContext(ThreadFrameHead);
   const pane = usePaneScroll();
   const CheckInChart = useContext(CheckInChartSlot);
+  const issueKey = row.kind === "comment" ? row.issue?.key : undefined;
+  const checkIn = useQuery({
+    ...issueCheckInQuery(issueKey ?? ""),
+    enabled: issueKey !== undefined && thread.check_in !== undefined,
+  }).data?.check_in;
+  const checkInFoot =
+    issueKey !== undefined && checkIn?.thread_id === thread.thread_id
+      ? { checkIn, issueKey }
+      : undefined;
   const checkInIssue =
-    row.kind === "comment" && thread.check_in !== undefined ? row.issue?.key : undefined;
+    thread.check_in !== undefined || checkInFoot !== undefined ? issueKey : undefined;
   const lead = (
     <>
       {/* A check-in's approval stands with its other chips on the report's byline. */}
@@ -1483,9 +1490,9 @@ export function ThreadBody({
     if (row.kind === "ask") {
       return <AskThreadBody frame={askFrame} head={askHead} thread={row} />;
     }
-    const issueKey = row.issue?.key;
     return (
       <CommentThreadBody
+        checkInFoot={checkInFoot}
         document={artifact}
         // A check-in thread opens at its chart, which says what changed since the reader's last
         // look; the newest report follows it.
