@@ -1,0 +1,24 @@
+Fault: the import binds the report that legion-v35.2.2 kept for an unmerged implementer run, and the launch it rebuilds, to another session (the agent claim in place of the reporting session)
+Expect: the import did not link the unmerged report to legion-v35.2.2.s attempt \S+ and its one launch of the implementer.s claim and session
+diff --git a/packages/daemon/internal/daemon/task_workflow_import.go b/packages/daemon/internal/daemon/task_workflow_import.go
+index 693be74aca2b..4fba6e0789c6 100644
+--- a/packages/daemon/internal/daemon/task_workflow_import.go
++++ b/packages/daemon/internal/daemon/task_workflow_import.go
+@@ -1332,7 +1332,7 @@ func (s legacyTaskWorkflow) keepEndedWorkHandoff(issue string, run store.LegacyT
+ 		attempt.Launches = append(attempt.Launches, dispatch.TaskImportLaunch{
+ 			BindingID: importUUID(attempt.ID, fmt.Sprintf("launch/%d", number)),
+ 			WorkflowLaunch: dispatch.WorkflowLaunch{
+-				Number: number, Session: session, Agent: run.Claim, Retired: true, Placement: s.placement(issue, task, run),
++				Number: number, Session: run.Claim, Agent: run.Claim, Retired: true, Placement: s.placement(issue, task, run),
+ 			},
+ 		})
+ 	}
+@@ -1341,7 +1341,7 @@ func (s legacyTaskWorkflow) keepEndedWorkHandoff(issue string, run store.LegacyT
+ 	}
+ 	attempt.Report = &report.Receipt{
+ 		ID: importUUID(attempt.ID, "settled report"), Issue: issue, Run: attempt.ID, Launch: number,
+-		Session: session, HandoffID: handoff.String(), HandoffVersion: version, Status: report.Applied, Facts: facts,
++		Session: run.Claim, HandoffID: handoff.String(), HandoffVersion: version, Status: report.Applied, Facts: facts,
+ 	}
+ 	attempt.Decision = string(report.TaskWaiting)
+ }

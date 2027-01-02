@@ -244,15 +244,8 @@ func boundPullCancelRun(t *testing.T, input *twoTreeInputs) {
 	number := r.number + 1
 	pullURL := fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, number)
 	opened := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
-	if _, err := provider.Exec(t.Context(), `
-		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
-			title, url, event_at, checked_at, attribution_rule, merge_commit_sha, merged_at, head_before_sha,
-			attribution_complete, read_via, facts_at)
-		values ($1, $2, $3, $4, 'main', 'open', $5, 'title_body', $6, $7, $8, $8, 18, '', null, null, true, null, $8)`,
-		liveRepo, number, work, claim.IssueBranch(key), key, key+" "+boundPullCancelTitle, pullURL, opened); err != nil {
-		t.Fatal(err)
-	}
 	pullID := boundPullCancelPullBase + int64(number)
+	opening := &cancelImportPull{number: number, issue: key, title: boundPullCancelTitle, id: pullID, main: main, work: work, opened: opened}
 	github := boundPullCancelGitHub(t, remote, []rigGitHubPull{
 		{number: r.number, branch: claim.IssueBranch(r.key), head: main, base: "main", openedAt: opened, updatedAt: opened, repository: liveRepo},
 		{number: number, branch: claim.IssueBranch(key), head: work, base: "main", openedAt: opened, updatedAt: opened, repository: liveRepo},
@@ -277,7 +270,10 @@ func boundPullCancelRun(t *testing.T, input *twoTreeInputs) {
 	}
 	relay := httptest.NewServer(httputil.NewSingleHostReverseProxy(origin))
 	t.Cleanup(relay.Close)
+	listener := cancelImportListener(t, r, out)
 	r.dispatch.acceptProofsAt(relay.URL)
+	opening.post(listener, "opened")
+	opening.awaitBound(t, r)
 	h.cfg.DispatchURL = relay.URL
 	r.d = h.boot(input.Client, input.Client, nil)
 	if !testwait.Holds(2*time.Minute, 100*time.Millisecond, func() bool {

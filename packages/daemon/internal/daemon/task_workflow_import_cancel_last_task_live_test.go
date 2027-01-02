@@ -57,6 +57,7 @@ const (
 	cancelImportRepositoryID = int64(81)
 	cancelImportEarlierEnv   = "LEGION_E2E_CANCEL_LAST_TASK_EARLIER"
 	cancelImportReportEnv    = "LEGION_E2E_CANCEL_LAST_TASK_REPORT_BEFORE_UPGRADE"
+	cancelImportSwapEnv      = "LEGION_E2E_CANCEL_LAST_TASK_SWAPPED"
 )
 
 type cancelImportRemote struct {
@@ -78,7 +79,11 @@ type cancelImportView struct {
 func runTaskImportCancelLastTask(t *testing.T, input *twoTreeInputs) {
 	t.Helper()
 	earlier := os.Getenv(cancelImportEarlierEnv) == "1"
-	reportedBefore := earlier || os.Getenv(cancelImportReportEnv) == "1"
+	swapped := os.Getenv(cancelImportSwapEnv)
+	if swapped != "" && swapped != "session" && swapped != "claim" {
+		t.Fatalf("%s=%q names no field of the retained run; want session or claim", cancelImportSwapEnv, swapped)
+	}
+	reportedBefore := earlier || swapped != "" || os.Getenv(cancelImportReportEnv) == "1"
 	writerInput := *input
 	writerInput.Old = &writerInput.Server
 	t.Setenv(lateCompletionDispatchBinary, testbuild.EnvoyBinary(t, "./cmd/dispatch"))
@@ -88,7 +93,7 @@ func runTaskImportCancelLastTask(t *testing.T, input *twoTreeInputs) {
 	if err := os.MkdirAll(out, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	architect, implementer, tester := r.token(claim.RoleArchitect), r.token(claim.RoleImplementer), r.token(claim.RoleTester)
+	architect, implementer := r.token(claim.RoleArchitect), r.token(claim.RoleImplementer)
 	r.heldTurn(claim.RoleImplementer, phase.Implementing, r.implementerCall)
 	first := r.twoTree.pane(implementer)
 	main := r.head
@@ -183,11 +188,24 @@ func runTaskImportCancelLastTask(t *testing.T, input *twoTreeInputs) {
 		}
 		return answer
 	}
+	var answered loggedRecord
 	if reportedBefore {
+		mark := time.Now()
 		restarted.release()
 		if result := restarted.awaitResult(t, 2*time.Minute); result.isError {
 			t.Fatalf("the restarted implementer could not report its work to the released daemon: %s", result.text)
 		}
+		var answers []loggedRecord
+		r.await("the released daemon's answer to the implementer's completion", 30*time.Second, func() bool {
+			answers = r.answersSince(mark, implementer)
+			return len(answers) > 0
+		})
+		handoff, _ := answers[0].Attrs["handoffId"].(string)
+		if len(answers) != 1 || handoff == "" || answers[0].Attrs["status"] != float64(http.StatusOK) {
+			t.Fatalf("the released daemon answered the implementer's completion %d times, want once with 200 and the handoff record it wrote: %v",
+				len(answers), recordAttrs(answers))
+		}
+		answered = answers[0]
 	}
 	if earlier {
 		version := edit("the removal of the last authored task", []map[string]string{{"op": "delete", "block": cancelImportTask}})
@@ -207,7 +225,11 @@ func runTaskImportCancelLastTask(t *testing.T, input *twoTreeInputs) {
 	h := r.twoTree
 	t.Cleanup(h.stop)
 	h.stop()
-	pull := &cancelImportPull{r: r, id: int64(810000 + r.number), main: main, work: work,
+	boundary := cancelImportV35Boundary(t, r, implementer, reportedBefore)
+	if swapped != "" {
+		boundary.swap(t, r, swapped, first.Session, architect)
+	}
+	pull := &cancelImportPull{number: r.number, issue: r.key, title: r.title, id: int64(810000 + r.number), main: main, work: work,
 		opened: time.Now().UTC().Truncate(time.Second).Add(-time.Minute)}
 	github := cancelImportGitHub(t, r, remote, pull)
 	if !r.dispatch.stop() {
@@ -229,28 +251,25 @@ func runTaskImportCancelLastTask(t *testing.T, input *twoTreeInputs) {
 	}
 	relay := httptest.NewServer(httputil.NewSingleHostReverseProxy(origin))
 	t.Cleanup(relay.Close)
-	r.dispatch.natsURL = r.cfg.NatsURLs[0]
-	if _, err := testnatsstream.Provision([]string{r.dispatch.natsURL}, testnatsstream.Settings{Environment: environLookup(r.dispatch.env)}); err != nil {
-		t.Fatalf("provision the candidate Dispatch event stream: %v", err)
-	}
+	listener := cancelImportListener(t, r, out)
 	r.dispatch.acceptProofsAt(relay.URL)
-	listener := startStatesListener(t, r.dispatch.natsURL, out)
 	pull.post(listener, "opened")
-	r.await("Dispatch to bind the opened pull request through the signed listener route", 2*time.Minute, func() bool {
-		var view cancelImportView
-		r.dispatch.user(http.MethodGet, "/api/v2/issues/"+r.key+"/workflow", nil, http.StatusOK, &view)
-		return slices.ContainsFunc(view.PullRequests, func(bound dispatch.WorkflowPull) bool {
-			return bound.Repository == liveRepo && bound.Number == r.number && bound.State == "open" && bound.Head == work
-		})
-	})
+	pull.awaitBound(t, r)
 	h.cfg.DispatchURL = relay.URL
 	r.d = h.boot(input.Client, input.Client, nil)
+	refusedInput := false
 	r.await("the candidate to import the running plan", 2*time.Minute, func() bool {
 		stage, err := store.ReadTaskWorkflowImport(t.Context(), r.st.Pool(), r.key)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return stage.Imported
+		if swapped != "" && !stage.Imported {
+			refusedInput = slices.ContainsFunc(loggedLines(t, h.logs.String(), "could not reconcile a task issue"), func(line map[string]any) bool {
+				text, _ := line["error"].(string)
+				return line["issue"] == r.key && strings.Contains(text, store.ErrRetainedTaskInput.Error())
+			})
+		}
+		return stage.Imported || refusedInput
 	})
 	read := func() (cancelImportView, cancelImportSlot) {
 		t.Helper()
@@ -261,6 +280,32 @@ func runTaskImportCancelLastTask(t *testing.T, input *twoTreeInputs) {
 			t.Fatalf("the workflow of %s holds no selected plan or no slot %s: plan %+v, slots %+v", r.key, cancelImportTask, view.Plan, view.Tasks)
 		}
 		return view, view.Tasks[at]
+	}
+	if swapped != "" {
+		substitute := first.Session
+		if swapped == "claim" {
+			substitute = string(architect)
+		}
+		verdict := "refused the substituted input"
+		if !refusedInput {
+			var shown []byte
+			if testwait.Holds(10*time.Second, 250*time.Millisecond, func() bool {
+				view, _ := read()
+				held, found := taskAttemptOf(view.WorkflowSnapshot, boundary.id)
+				shown, _ = json.Marshal(map[string]any{"found": found, "attempt": held})
+				return !found || held.Report != nil || slices.ContainsFunc(held.Launches, func(launch dispatch.WorkflowLaunch) bool {
+					return launch.Session == substitute || launch.Agent == substitute
+				})
+			}) {
+				t.Fatalf("the import kept a report or a launch for the retained run %s whose %s the fixture replaced, or lost the run: %s",
+					boundary.id, swapped, shown)
+			}
+			verdict = "kept the retained attempt and dropped the substituted report"
+		}
+		r.note("the swapped %s arm: the candidate %s", swapped, verdict)
+		writeTaskImportEvidence(t, out, "task-import-swapped.json", map[string]any{"writer": input.Server.Commit,
+			"candidate": input.Client.Commit, "field": swapped, "attempt": boundary.id, "verdict": verdict, "complete": true})
+		return
 	}
 
 	r.note("%s", r.legionClaims("stop", "--claim", string(architect)))
@@ -320,22 +365,85 @@ func runTaskImportCancelLastTask(t *testing.T, input *twoTreeInputs) {
 		t.Fatalf("Dispatch did not keep the report of the imported attempt within 2m: %s", shown)
 	}
 	reported, _ := taskAttemptOf(before.WorkflowSnapshot, slot.Attempt)
-	if before.Plan.Version == nil || *before.Plan.Version != 1 || before.Plan.ArtifactID == nil || *before.Plan.ArtifactID != doc ||
-		len(before.Plan.Tasks) != 1 || before.Plan.Tasks[0].ID != cancelImportTask || reported.Report.Commit != work ||
-		reported.Delivered || len(reported.Launches) != 1 || reported.Launches[0].Session != original.Session ||
-		reported.Launches[0].Number != uint64(original.Claim.Generation) {
-		t.Fatalf("the import did not keep version 1 running with the unmerged report of its one launch: plan %+v, attempt %+v", before.Plan, reported)
+	if before.Plan.Version == nil || *before.Plan.Version != 1 || before.Plan.ArtifactID == nil || *before.Plan.ArtifactID != doc {
+		t.Fatalf("the import did not keep version 1 of plan %s selected: %+v", doc, before.Plan)
 	}
+	number := "not compared, because legion-v35.2.2 kept no given launch binding for the run"
+	if boundary.given != nil {
+		number = fmt.Sprintf("compared with the given binding's launch %d", *boundary.given)
+	}
+	handoff := "not compared, because the implementer reported after the upgrade"
+	if reportedBefore {
+		handoff = fmt.Sprintf("v35 answered handoff %v version %v", answered.Attrs["handoffId"], answered.Attrs["handoffVersion"])
+	}
+	if receipt := reported.Report; len(reported.Launches) != 1 || reported.ID != boundary.id || receipt.Run != reported.ID ||
+		receipt.Launch != reported.Launches[0].Number || receipt.Session != original.Session ||
+		reported.Launches[0].Session != original.Session || reported.Launches[0].Agent != string(implementer) ||
+		receipt.Commit != work || reported.Delivered || boundary.given != nil && reported.Launches[0].Number != *boundary.given ||
+		reportedBefore && (receipt.HandoffID != answered.Attrs["handoffId"] || float64(receipt.HandoffVersion) != answered.Attrs["handoffVersion"]) {
+		t.Fatalf("the import did not link the unmerged report to legion-v35.2.2's attempt %s and its one launch of the implementer's "+
+			"claim and session at commit %s (the receipt must name that attempt and that launch; handoff %s; launch number %s): attempt %+v, report %+v",
+			boundary.id, work, handoff, number, reported, reported.Report)
+	}
+	converted := map[string]bool{}
+	requireQueued := func(label string, view cancelImportView, retired bool) {
+		t.Helper()
+		shown, _ := json.Marshal(map[string]any{"plan": view.Plan, "slots": view.Tasks, "attempts": view.Attempts})
+		for _, queued := range boundary.queued {
+			held, found := taskAttemptOf(view.WorkflowSnapshot, queued.id)
+			at := slices.IndexFunc(view.Tasks, func(s cancelImportSlot) bool { return found && s.ID == held.Task })
+			if !found || held.Task == cancelImportTask || held.Definition.Role != queued.role || len(held.Launches) != 0 ||
+				held.Delivered || held.PassStands || held.Decision == "pass" || at >= 0 && view.Tasks[at].CompletedWithoutCommit {
+				t.Fatalf("%s: the %s run %s that legion-v35.2.2 queued is not kept as a converted %s task with its own ID and no launch, pass or delivery: %s",
+					label, queued.kind, queued.id, queued.role, shown)
+			}
+			selected := false
+			for _, task := range view.Plan.Tasks {
+				selected = selected || task.ID == held.Task
+			}
+			if !retired && (!selected || at < 0 || view.Tasks[at].Cancelled) {
+				t.Fatalf("%s: the converted %s task %s of run %s is not pending in the selection: %s", label, queued.role, held.Task, queued.id, shown)
+			}
+			if retired && (selected || at >= 0 && (view.Tasks[at].Ready || view.Tasks[at].LaunchReady ||
+				!view.Tasks[at].Cancelled && view.Tasks[at].ClosedAt == nil)) {
+				t.Fatalf("%s: cancelling the last authored task did not retire the converted %s task %s of run %s: %s",
+					label, queued.role, held.Task, queued.id, shown)
+			}
+			converted[held.Task] = true
+		}
+		authored := 0
+		for _, task := range view.Plan.Tasks {
+			if task.ID == cancelImportTask {
+				authored++
+			} else if !converted[task.ID] {
+				authored += 2
+			}
+		}
+		if !retired && authored != 1 {
+			t.Fatalf("%s: the selection must hold exactly one authored task, %s, beside the tasks converted from the work legion-v35.2.2 queued: %s",
+				label, cancelImportTask, shown)
+		}
+	}
+	requireQueued("the import", before, false)
 	requireCheckOwed("the approved check before any write")
 	before, slot = read()
 	starts := func() map[claim.Token]uint64 {
 		launched := map[claim.Token]uint64{}
 		for _, c := range r.d.claims() {
-			if c.Issue == r.key && c.Session != "" {
+			if c.Issue == r.key && (c.Session != "" || c.Generation > 0) {
 				launched[c.Token] = c.Generation
 			}
 		}
 		return launched
+	}
+	others := func(launched map[claim.Token]uint64) map[claim.Token]uint64 {
+		found := map[claim.Token]uint64{}
+		for token, generation := range launched {
+			if token != architect && token != implementer {
+				found[token] = generation
+			}
+		}
+		return found
 	}
 	startsBefore := starts()
 	approvedCheck := func() json.RawMessage {
@@ -356,14 +464,16 @@ func runTaskImportCancelLastTask(t *testing.T, input *twoTreeInputs) {
 		return nil
 	}
 	checkBefore := approvedCheck()
-	if startsBefore[implementer] != original.Claim.Generation || startsBefore[tester] != 0 {
-		t.Fatalf("before any write the implementer must hold its imported launch %d and no tester may run: %v", original.Claim.Generation, startsBefore)
+	if startsBefore[implementer] != original.Claim.Generation || len(others(startsBefore)) != 0 ||
+		testwait.Holds(15*time.Second, 250*time.Millisecond, func() bool { return len(others(starts())) != 0 }) {
+		t.Fatalf("after the upgrade and before any write only the plan holder and the implementer's imported launch %d may have "+
+			"started; a converted merger or retro task, or another task, started: %v, then %v", original.Claim.Generation, startsBefore, starts())
 	}
 	requireStartsAndChecks := func(label string, after cancelImportView) {
 		t.Helper()
 		if now := starts(); !reflect.DeepEqual(now, startsBefore) || !reflect.DeepEqual(cancelImportCheckResults(after), cancelImportCheckResults(before)) {
-			t.Fatalf("%s changed the starts or the check results: starts %v, then %v; checks %+v, then %+v",
-				label, startsBefore, now, before.Checks, after.Checks)
+			t.Fatalf("%s changed the started tasks (no converted merger or retro task, and no other task, may start) or the check results: "+
+				"starts %v, then %v; checks %+v, then %+v", label, startsBefore, now, before.Checks, after.Checks)
 		}
 		if check := approvedCheck(); !bytes.Equal(check, checkBefore) {
 			t.Fatalf("%s changed the approved check %s: before %s, after %s", label, cancelImportCheck, checkBefore, check)
@@ -416,9 +526,19 @@ func runTaskImportCancelLastTask(t *testing.T, input *twoTreeInputs) {
 	marked := edit("the task-form marking", []map[string]string{{"op": "insert", "after": "end",
 		"markdown": ":::plan_task{#" + cancelImportTask + " role=\"implementer\" merges=\"true\"}\nImplement the change " + r.key + " asks for.\n:::\n"}})
 	var markedAnswer api.PlanRegisterResponse
-	if result := register(marked, nil, nil); result.isError || json.Unmarshal([]byte(result.text), &markedAnswer) != nil ||
-		markedAnswer.Plan.Version != marked || len(markedAnswer.Plan.Tasks) != 1 || markedAnswer.Plan.Tasks[0].ID != cancelImportTask {
-		t.Fatalf("the task-form marking at version %d answered (error %t) %s", marked, result.isError, result.text)
+	markedResult := register(marked, nil, nil)
+	markedTasks := 0
+	if json.Unmarshal([]byte(markedResult.text), &markedAnswer) == nil {
+		for _, task := range markedAnswer.Plan.Tasks {
+			if task.ID == cancelImportTask {
+				markedTasks++
+			} else if !converted[task.ID] {
+				markedTasks += 2
+			}
+		}
+	}
+	if markedResult.isError || markedAnswer.Plan.Version != marked || markedTasks != 1 {
+		t.Fatalf("the task-form marking at version %d answered (error %t) %s", marked, markedResult.isError, markedResult.text)
 	}
 	markedView, markedSlot := read()
 	markedAttempt, found := taskAttemptOf(markedView.WorkflowSnapshot, markedSlot.Attempt)
@@ -428,6 +548,7 @@ func runTaskImportCancelLastTask(t *testing.T, input *twoTreeInputs) {
 		t.Fatalf("the task-form marking at version %d did not keep slot %s with its original attempt %s, launch and report: plan %+v, slot %+v, attempt %+v",
 			marked, slot.Key, slot.Attempt, markedView.Plan, markedSlot, markedAttempt)
 	}
+	requireQueued("the task-form marking", markedView, false)
 	requireStartsAndChecks("the task-form marking", markedView)
 	before = markedView
 	version := edit("the removal of the last authored task", []map[string]string{{"op": "delete", "block": cancelImportTask}})
@@ -485,6 +606,7 @@ func runTaskImportCancelLastTask(t *testing.T, input *twoTreeInputs) {
 			t.Fatalf("%s: the cancelled task lost the launch or report from before the upgrade (found %t, %d attempts, %d before):\nbefore %s\nafter %s",
 				label, found, len(cancelled.Attempts), len(before.Attempts), was, now)
 		}
+		requireQueued(label, cancelled, true)
 		requireStartsAndChecks(label, cancelled)
 		requireRemoteTag(label)
 		return cancelled
@@ -515,10 +637,10 @@ func runTaskImportCancelLastTask(t *testing.T, input *twoTreeInputs) {
 		}
 		requireUnchanged(fmt.Sprintf("the old version %d", old), cancelled)
 	}
-	if unwanted := testwait.Holds(2*time.Second, 25*time.Millisecond, func() bool {
+	if unwanted := testwait.Holds(10*time.Second, 100*time.Millisecond, func() bool {
 		return !reflect.DeepEqual(starts(), startsBefore)
 	}); unwanted {
-		t.Fatalf("the empty selection started another task: %v, before %v", starts(), startsBefore)
+		t.Fatalf("the empty selection started a task (a converted merger or retro task, or another): %v, before %v", starts(), startsBefore)
 	}
 	closedAt := time.Now().UTC().Truncate(time.Second)
 	pull.closedAt.Store(&closedAt)
@@ -545,7 +667,7 @@ func runTaskImportCancelLastTask(t *testing.T, input *twoTreeInputs) {
 	retainedLaunches = closedAttempt.Launches
 	closedStarts := starts()
 	for token, generation := range closedStarts {
-		if startsBefore[token] != generation {
+		if startsBefore[token] != generation || len(others(closedStarts)) != 0 {
 			t.Fatalf("closing the pull request started %s at generation %d: starts %v, before %v", token, generation, closedStarts, startsBefore)
 		}
 	}
@@ -573,7 +695,8 @@ func runTaskImportCancelLastTask(t *testing.T, input *twoTreeInputs) {
 		"session": original.Session, "launch": original.Claim.Generation, "receipt": reported.Report.ID, "commit": work,
 		"main": main, "tag": cancelImportTag, "tagReads": remote.tagReads.Load(), "comparisons": remote.comparisons.Load(),
 		"starts": startsBefore, "answer": json.RawMessage(accepted.text), "plan": final.Plan, "close": refusal,
-		"registered": answer.Plan.Version}
+		"registered": answer.Plan.Version, "v35Run": boundary.id, "v35Handoff": answered.Attrs["handoffId"],
+		"converted": len(converted)}
 	writeTaskImportEvidence(t, out, "task-import-cancelled.json", evidence)
 	evidence["complete"] = true
 	writeTaskImportEvidence(t, out, "task-import-complete.json", evidence)
@@ -585,6 +708,191 @@ func cancelImportCheckResults(view cancelImportView) []dispatch.WorkflowCheckSet
 		sets[i].Serial, sets[i].Current = 0, false
 	}
 	return sets
+}
+
+type cancelImportQueued struct {
+	kind string
+	role string
+	id   string
+}
+
+type cancelImportBoundary struct {
+	run    store.LegacyTaskRun
+	id     string
+	given  *uint64
+	queued []cancelImportQueued
+}
+
+type cancelImportStepFields struct {
+	ID      string          `json:"id"`
+	Result  json.RawMessage `json:"result"`
+	Session json.RawMessage `json:"session"`
+	Report  json.RawMessage `json:"report"`
+}
+
+func (f cancelImportStepFields) String() string {
+	return fmt.Sprintf("result %s, session %s, report %s", cancelImportYes(cancelImportPresent(f.Result)),
+		cancelImportYes(cancelImportPresent(f.Session)), cancelImportYes(cancelImportPresent(f.Report)))
+}
+
+func cancelImportPresent(raw json.RawMessage) bool {
+	text := strings.TrimSpace(string(raw))
+	return text != "" && text != "null" && text != `""`
+}
+
+func cancelImportYes(present bool) string {
+	if present {
+		return "yes"
+	}
+	return "no"
+}
+
+func cancelImportJSONRows(t *testing.T, r *lateCompletionLive, sql string, args ...any) []json.RawMessage {
+	t.Helper()
+	rows, err := r.st.Pool().Query(t.Context(), sql, args...)
+	if err != nil {
+		t.Fatalf("read what legion-v35.2.2 kept for %s: %v", r.key, err)
+	}
+	defer rows.Close()
+	var found []json.RawMessage
+	for rows.Next() {
+		var raw []byte
+		if err := rows.Scan(&raw); err != nil {
+			t.Fatal(err)
+		}
+		found = append(found, raw)
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return found
+}
+
+func cancelImportV35Boundary(t *testing.T, r *lateCompletionLive, token claim.Token, reported bool) cancelImportBoundary {
+	t.Helper()
+	ctx, pool := t.Context(), r.st.Pool()
+	var b cancelImportBoundary
+	reporting, merges, retros, open := -1, 0, 0, 0
+	var runs []store.LegacyTaskRun
+	for _, raw := range cancelImportJSONRows(t, r, `select to_jsonb(r) from step_starts r where r.issue = $1
+		order by r.generation, r.task, r.kind, r.place, r.starts`, r.key) {
+		var run store.LegacyTaskRun
+		if err := json.Unmarshal(raw, &run); err != nil {
+			t.Fatalf("decode a run legion-v35.2.2 kept for %s: %v", r.key, err)
+		}
+		runs = append(runs, run)
+	}
+	for i, run := range runs {
+		switch {
+		case run.Kind == "step" && run.Role == string(claim.RoleImplementer) && run.Claim == string(token):
+			reporting = i
+		case (run.Kind == "merge" || run.Kind == "retro") && run.Counted():
+			role := "retro"
+			if run.Kind == "merge" {
+				role, merges = "merger", merges+1
+			} else {
+				retros++
+			}
+			if run.State == "open" {
+				open++
+			}
+			b.queued = append(b.queued, cancelImportQueued{kind: run.Kind, role: role, id: run.ID(r.key)})
+		}
+	}
+	if reporting < 0 {
+		t.Fatalf("legion-v35.2.2 kept no run of the implementer's claim %s on %s", token, r.key)
+	}
+	b.run = runs[reporting]
+	b.id = b.run.ID(r.key)
+	pending := "none"
+	if writes := cancelImportJSONRows(t, r, `select payload from outbox where kind = 'step_record' and issue = $1 and payload->>'id' = $2
+		order by id`, r.key, b.id); len(writes) > 0 {
+		var last cancelImportStepFields
+		if err := json.Unmarshal(writes[len(writes)-1], &last); err != nil {
+			t.Fatalf("decode the queued Step of run %s: %v", b.id, err)
+		}
+		pending = fmt.Sprintf("%d rows, the last with %s", len(writes), last)
+	}
+	published := "none"
+	request, err := http.NewRequest(http.MethodGet, r.dispatch.base+"/api/v2/issues/"+r.key+"/steps?limit=500&offset=0", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("X-Dispatch-User", handoffRecordsUser)
+	status, body := r.dispatch.do(request)
+	var page struct {
+		Items []cancelImportStepFields `json:"items"`
+	}
+	if status != http.StatusOK || json.Unmarshal(body, &page) != nil {
+		published = fmt.Sprintf("unreadable (HTTP %d)", status)
+	} else if at := slices.IndexFunc(page.Items, func(step cancelImportStepFields) bool { return step.ID == b.id }); at >= 0 {
+		published = page.Items[at].String()
+	}
+	var held map[string]any
+	if claims := cancelImportJSONRows(t, r, `select to_jsonb(c) from claims c where c.token = $1`, string(token)); len(claims) != 1 ||
+		json.Unmarshal(claims[0], &held) != nil {
+		t.Fatalf("read the implementer's claim %s that legion-v35.2.2 kept: %d rows", token, len(claims))
+	}
+	number := func(value any) string {
+		if n, ok := value.(float64); ok {
+			return fmt.Sprintf("%.0f", n)
+		}
+		return "absent"
+	}
+	phase, phases := "none of the implementer's claim", 0
+	for _, raw := range cancelImportJSONRows(t, r, `select to_jsonb(p) from phases p where p.issue = $1`, r.key) {
+		var row map[string]any
+		if json.Unmarshal(raw, &row) != nil || row["role"] != string(claim.RoleImplementer) || row["claim"] != string(token) {
+			continue
+		}
+		phases++
+		phase = fmt.Sprintf("%d rows of the claim, the last matched by the run's handoff %t, its entry equals the claim's served entry %t, "+
+			"its session equals the claim's session %t", phases, b.run.Record.Report != "" && row["handoff_record"] == b.run.Record.Report,
+			row["entry"] != nil && row["entry"] == held["served_entry"], row["handoff_session"] != nil && row["handoff_session"] == held["session"])
+	}
+	launches := "no workflow_report_launches table in this schema"
+	var exists bool
+	if err := pool.QueryRow(ctx, `select to_regclass('workflow_report_launches') is not null`).Scan(&exists); err != nil {
+		t.Fatal(err)
+	}
+	if exists {
+		var all, given int
+		var launch *int64
+		if err := pool.QueryRow(ctx, `select count(*), count(*) filter (where given), max(launch) filter (where given)
+			from workflow_report_launches where run::text = $1`, b.id).Scan(&all, &given, &launch); err != nil {
+			t.Fatal(err)
+		}
+		launches = fmt.Sprintf("%d rows, %d given", all, given)
+		if given == 1 && launch != nil {
+			n := uint64(*launch)
+			b.given = &n
+		}
+	}
+	r.note("v35 boundary: run record result %s, session %s, report %s; run entry equals the claim's served entry %t; pending Step %s; "+
+		"published Step %s; phase %s; claim generation %s, serving generation %s, served entry %s; workflow_report_launches of the run: %s; "+
+		"queued merge runs %d and retro runs %d (%d open)",
+		cancelImportYes(b.run.Record.Result != ""), cancelImportYes(b.run.Record.Session != ""), cancelImportYes(b.run.Record.Report != ""),
+		float64(b.run.Entry) == held["served_entry"], pending, published, phase,
+		number(held["generation"]), number(held["serving_generation"]), number(held["served_entry"]), launches, merges, retros, open)
+	if reported && (merges != 1 || retros != 1) || !reported && len(b.queued) != 0 {
+		t.Fatalf("legion-v35.2.2 queued %d merge and %d retro runs of %s; the story wants 1 and 1 after a report before the upgrade, and none without it",
+			merges, retros, r.key)
+	}
+	return b
+}
+
+func (b cancelImportBoundary) swap(t *testing.T, r *lateCompletionLive, field, session string, writer claim.Token) {
+	t.Helper()
+	where := ` where issue = $1 and generation = $2 and task = $3 and kind = $4 and place = $5 and starts = $6`
+	sql, value := `update step_starts set record = jsonb_set(record, '{session}', to_jsonb($7::text))`+where, session
+	if field == "claim" {
+		sql, value = `update step_starts set claim = $7`+where, string(writer)
+	}
+	tag, err := r.st.Pool().Exec(t.Context(), sql, r.key, b.run.Generation, b.run.Task, b.run.Kind, b.run.Place, b.run.Starts, value)
+	if err != nil || tag.RowsAffected() != 1 {
+		t.Fatalf("replace the %s of legion-v35.2.2's run %s: %v (%d rows)", field, b.id, err, tag.RowsAffected())
+	}
+	r.note("v35 boundary: the fixture replaced the %s of run %s in the retained record and held the rest", field, b.id)
 }
 
 func cancelImportSlots(view cancelImportView) []cancelImportSlot {
@@ -721,7 +1029,9 @@ func cancelImportPersonPost(t *testing.T, r *lateCompletionLive, path string, bo
 }
 
 type cancelImportPull struct {
-	r        *lateCompletionLive
+	number   int
+	issue    string
+	title    string
 	id       int64
 	main     string
 	work     string
@@ -736,29 +1046,49 @@ func cancelImportRepository() map[string]any {
 }
 
 func (p *cancelImportPull) object() map[string]any {
-	pull := rigGitHubPull{number: p.r.number, branch: claim.IssueBranch(p.r.key), head: p.work, base: "main",
+	pull := rigGitHubPull{number: p.number, branch: claim.IssueBranch(p.issue), head: p.work, base: "main",
 		openedAt: p.opened, updatedAt: p.opened, repository: liveRepo}
 	if closed := p.closedAt.Load(); closed != nil {
 		pull.closed, pull.updatedAt = true, *closed
 	}
-	answer := pull.answer(p.r.key+" "+p.r.title, nil)
+	answer := pull.answer(p.issue+" "+p.title, nil)
 	answer["id"] = p.id
 	answer["base"] = map[string]any{"ref": "main", "sha": p.main, "repo": cancelImportRepository()}
-	answer["head"] = map[string]any{"ref": claim.IssueBranch(p.r.key), "sha": p.work, "repo": cancelImportRepository()}
+	answer["head"] = map[string]any{"ref": claim.IssueBranch(p.issue), "sha": p.work, "repo": cancelImportRepository()}
 	return answer
 }
 
 func (p *cancelImportPull) post(listener *statesListener, action string) {
 	listener.post("pull_request", map[string]any{
-		"action": action, "number": p.r.number, "pull_request": p.object(), "repository": cancelImportRepository(),
+		"action": action, "number": p.number, "pull_request": p.object(), "repository": cancelImportRepository(),
 		"installation": map[string]int{"id": 1}, "sender": map[string]string{"login": stepRecordsPerson, "type": "User"},
+	})
+}
+
+func cancelImportListener(t *testing.T, r *lateCompletionLive, evidence string) *statesListener {
+	t.Helper()
+	r.dispatch.natsURL = r.cfg.NatsURLs[0]
+	if _, err := testnatsstream.Provision([]string{r.dispatch.natsURL}, testnatsstream.Settings{Environment: environLookup(r.dispatch.env)}); err != nil {
+		t.Fatalf("provision the candidate Dispatch event stream: %v", err)
+	}
+	return startStatesListener(t, r.dispatch.natsURL, evidence)
+}
+
+func (p *cancelImportPull) awaitBound(t *testing.T, r *lateCompletionLive) {
+	t.Helper()
+	r.await("Dispatch to bind the opened pull request through the signed listener route", 2*time.Minute, func() bool {
+		var view cancelImportView
+		r.dispatch.user(http.MethodGet, "/api/v2/issues/"+p.issue+"/workflow", nil, http.StatusOK, &view)
+		return slices.ContainsFunc(view.PullRequests, func(bound dispatch.WorkflowPull) bool {
+			return bound.Repository == liveRepo && bound.Number == p.number && bound.State == "open" && bound.Head == p.work
+		})
 	})
 }
 
 func cancelImportGitHub(t *testing.T, r *lateCompletionLive, remote *cancelImportRemote, pull *cancelImportPull) string {
 	t.Helper()
 	repoPath := "/repos/" + liveRepo
-	pullPath := fmt.Sprintf("%s/pulls/%d", repoPath, r.number)
+	pullPath := fmt.Sprintf("%s/pulls/%d", repoPath, pull.number)
 	routes := http.NewServeMux()
 	github := newRigGitHubCore(t, pull.work)
 	github.registerRoutes(routes, repoPath)

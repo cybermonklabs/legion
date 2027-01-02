@@ -215,24 +215,9 @@ func runCancelRace(t *testing.T, input *twoTreeInputs) {
 	h := r.twoTree
 	t.Cleanup(h.stop)
 	h.stop()
-	provider, err := pgx.Connect(ctx, r.dispatch.database)
-	if err != nil {
-		t.Fatal(err)
-	}
-	opened := time.Now().UTC().Truncate(time.Second).Add(-time.Minute)
-	if _, err := provider.Exec(ctx, `
-		insert into pull_request_heads (repo, number, head_sha, head_ref, base_ref, state, issue_key, attribution_source,
-			title, url, event_at, checked_at, attribution_rule, merge_commit_sha, merged_at, head_before_sha,
-			attribution_complete, read_via, facts_at)
-		values ($1, $2, $3, $4, 'main', 'open', $5, 'title_body', $6, $7, $8, $8, 18, '', null, null, true, null, $8)`,
-		liveRepo, r.number, work, claim.IssueBranch(r.key), r.key, r.key+" "+r.title,
-		fmt.Sprintf("https://github.com/%s/pull/%d", liveRepo, r.number), opened); err != nil {
-		t.Fatal(err)
-	}
-	if err := provider.Close(ctx); err != nil {
-		t.Fatal(err)
-	}
-	github := cancelImportGitHub(t, r, remote, &cancelImportPull{r: r, id: int64(810000 + r.number), main: main, work: work, opened: opened})
+	pull := &cancelImportPull{number: r.number, issue: r.key, title: r.title, id: int64(810000 + r.number), main: main, work: work,
+		opened: time.Now().UTC().Truncate(time.Second).Add(-time.Minute)}
+	github := cancelImportGitHub(t, r, remote, pull)
 	if !r.dispatch.stop() {
 		t.Fatal("the earlier Dispatch writer did not stop before changing to the candidate binary")
 	}
@@ -253,7 +238,10 @@ func runCancelRace(t *testing.T, input *twoTreeInputs) {
 	race := &cancelRaceRelay{path: "/api/v2/issues/" + r.key + "/plans/"}
 	relay := httptest.NewServer(race.wrap(httputil.NewSingleHostReverseProxy(origin)))
 	t.Cleanup(relay.Close)
+	listener := cancelImportListener(t, r, out)
 	r.dispatch.acceptProofsAt(relay.URL)
+	pull.post(listener, "opened")
+	pull.awaitBound(t, r)
 	h.cfg.DispatchURL = relay.URL
 	r.d = h.boot(input.Client, input.Client, nil)
 	r.await("the candidate to import the running plan", 2*time.Minute, func() bool {
