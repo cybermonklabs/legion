@@ -20,7 +20,7 @@ const DEPLOYS = listTable<Deploy>({
   columns: [
     {
       by: (deploy) => deploy.service,
-      cell: (deploy) => (
+      cell: ({ row: { original: deploy } }) => (
         <NameCell
           facts={[deploy.region, <time key="made">today</time>]}
           name={deploy.service}
@@ -35,7 +35,7 @@ const DEPLOYS = listTable<Deploy>({
       text: (deploy) => deploy.service,
     },
     {
-      cell: (deploy) => <FactCell>{deploy.region}</FactCell>,
+      cell: ({ row }) => <FactCell>{row.original.region}</FactCell>,
       group: (deploy) => deploy.region,
       header: "Region",
       id: "region",
@@ -79,7 +79,11 @@ function Scope(): ReactNode {
 function Deploys(props: Partial<Parameters<typeof ListTable<Deploy>>[0]>): ReactNode {
   return (
     <ListTable
-      acts={(deploy) => (deploy.id === "d1" ? null : <button type="button">Stop</button>)}
+      acts={(deploy) =>
+        deploy.id === "d1"
+          ? []
+          : [{ label: "Stop", name: `Stop ${deploy.service}`, onPress: () => undefined }]
+      }
       empty="No deploys match."
       kind={DEPLOYS}
       label="Deploys"
@@ -240,7 +244,9 @@ test("of two lists on a page, f and the row keys go to the one that takes the pa
     columns: [
       {
         by: (host) => host.service,
-        cell: (host) => <NameCell facts={[]} name={host.service} to={`/hosts/${host.id}`} />,
+        cell: ({ row: { original: host } }) => (
+          <NameCell facts={[]} name={host.service} to={`/hosts/${host.id}`} />
+        ),
         header: "Host",
         id: "host",
         min: 120,
@@ -307,14 +313,14 @@ test("a column that leaves width to the one that fills gives up its own first", 
     columns: [
       {
         by: (deploy) => deploy.service,
-        cell: (deploy) => <NameCell facts={[]} name={deploy.service} />,
+        cell: ({ row }) => <NameCell facts={[]} name={row.original.service} />,
         header: "Service",
         id: "service",
         min: 120,
         size: 240,
       },
       {
-        cell: (deploy) => <FactCell>{deploy.region}</FactCell>,
+        cell: ({ row }) => <FactCell>{row.original.region}</FactCell>,
         header: "Region",
         id: "region",
         leaves: 180,
@@ -344,6 +350,63 @@ test("on a phone the other facts stand under the name and the acts beside it", a
   expect(within(row).getByRole("link", { name: "service-01" })).toHaveTextContent(
     "service-01eu · today"
   );
+});
+
+test("on a phone the other facts of a name that is no link stand under the name and the acts", async () => {
+  const user = userEvent.setup();
+  const pressed: [string, string | null][] = [];
+  const plain = listTable<Deploy>({
+    acts: 120,
+    address: { sorting: [{ desc: false, id: "service" }] },
+    columns: [
+      {
+        by: (deploy) => deploy.service,
+        cell: ({ row }) => (
+          <NameCell facts={[row.original.region, "today"]} name={row.original.service} />
+        ),
+        header: "Service",
+        id: "service",
+        min: 120,
+        pinned: true,
+        size: 240,
+      },
+      {
+        cell: ({ row }) => <FactCell>{row.original.region}</FactCell>,
+        header: "Region",
+        id: "region",
+        min: 120,
+        size: 120,
+      },
+    ],
+    fills: "service",
+    getRowId: (deploy) => deploy.id,
+    id: "deploys",
+    many: "deploys",
+    matches: () => true,
+    one: "deploy",
+  });
+  draw(
+    <Deploys
+      acts={({ id, service }) => [
+        {
+          attributes: { "data-stop": id },
+          label: "Stop",
+          name: `Stop ${service}`,
+          onPress: (opener) => pressed.push([id, opener.getAttribute("data-stop")]),
+          pending: id === "d1",
+        },
+      ]}
+      kind={plain}
+    />,
+    { width: 340 }
+  );
+  const row = await screen.findByRole("row", { name: "service-01" });
+  expect(row).toHaveTextContent("service-01Stopeu · today");
+  await user.click(within(row).getByRole("button", { name: "Stop service-01" }));
+  const held = screen.getByRole("button", { name: "Stop service-02" });
+  expect(held).toHaveAttribute("aria-busy", "true");
+  await user.click(held);
+  expect(pressed).toEqual([["d0", "d0"]]);
 });
 
 test("View groups the rows, and a group names how many of its rows stand on this page", async () => {

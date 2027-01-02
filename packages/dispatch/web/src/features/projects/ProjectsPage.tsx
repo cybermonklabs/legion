@@ -28,7 +28,7 @@ const PROJECTS = listTable<ProjectRow>({
   columns: [
     {
       by: (project) => project.key,
-      cell: (project) => <FactCell>{project.key}</FactCell>,
+      cell: ({ row: { original: project } }) => <FactCell>{project.key}</FactCell>,
       header: "Key",
       id: "key",
       min: 84,
@@ -38,7 +38,7 @@ const PROJECTS = listTable<ProjectRow>({
     },
     {
       by: (project) => project.name.toLowerCase(),
-      cell: (project) => (
+      cell: ({ row: { original: project } }) => (
         <NameCell
           facts={[
             project.assignee === NONE ? "no default assignee" : project.assignee,
@@ -57,7 +57,7 @@ const PROJECTS = listTable<ProjectRow>({
     },
     {
       by: (project) => project.assignee,
-      cell: (project) => <FactCell>{project.assignee}</FactCell>,
+      cell: ({ row: { original: project } }) => <FactCell>{project.assignee}</FactCell>,
       group: (project) => project.assignee,
       header: "Default assignee",
       id: "assignee",
@@ -67,7 +67,7 @@ const PROJECTS = listTable<ProjectRow>({
     },
     {
       by: (project) => project.repository,
-      cell: (project) => <FactCell>{project.repository}</FactCell>,
+      cell: ({ row: { original: project } }) => <FactCell>{project.repository}</FactCell>,
       header: "Repository",
       id: "repository",
       min: 140,
@@ -116,23 +116,22 @@ export function ProjectsPage(): ReactNode {
           empty={rows?.length === 0 ? "No projects yet." : "No projects match."}
           kind={PROJECTS}
           label="Projects"
-          notice={
-            defaults.isError || retrying ? (
-              <QueryError
-                error={defaults.error}
-                failure={defaults.errorUpdateCount}
-                message="Could not load the default assignees."
-                onRetry={retry}
-                retryName="Retry loading the default assignees"
-                retryRef={retryRef}
-                retrying={retrying}
-              />
-            ) : null
-          }
           read={projects}
           rowLabel={(project) => `${project.key} ${project.name}`}
           rows={rows}
-        />
+        >
+          {defaults.isError || retrying ? (
+            <QueryError
+              error={defaults.error}
+              failure={defaults.errorUpdateCount}
+              message="Could not load the default assignees."
+              onRetry={retry}
+              retryName="Retry loading the default assignees"
+              retryRef={retryRef}
+              retrying={retrying}
+            />
+          ) : null}
+        </ListTable>
       </div>
       {adding ? (
         <NewProjectDialog

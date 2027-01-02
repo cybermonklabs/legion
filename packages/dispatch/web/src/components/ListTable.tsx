@@ -1,3 +1,4 @@
+import { Button, type ButtonProps } from "@legion/design/ui";
 import type { ColumnDef, VisibilityState } from "@tanstack/react-table";
 import {
   Children,
@@ -29,7 +30,7 @@ import {
 import { ListGroupRow } from "./list/ListFrame";
 import type { PagerOptions } from "./Pager";
 import { PAGE_SIZES } from "./page-sizes";
-import { QueryError } from "./QueryError";
+import { QueryError, type QueryErrorProps } from "./QueryError";
 import type { SegmentedControlProps } from "./SegmentedControl";
 import { TableToolbar } from "./TableToolbar";
 import {
@@ -235,8 +236,33 @@ export function ListTableGroup<Row>({
   );
 }
 
+export interface RowAct {
+  readonly attributes?: Readonly<Record<string, string>>;
+  readonly label: string;
+  readonly name: string;
+  readonly onPress: (opener: HTMLElement) => void;
+  readonly pending?: boolean;
+  readonly refused?: ButtonProps["refused"];
+}
+
+function RowActs({ acts }: { readonly acts: readonly RowAct[] }): ReactNode {
+  return acts.map(({ attributes, label, name, onPress, pending, refused }) => (
+    <Button
+      {...attributes}
+      aria-label={name}
+      key={name}
+      onClick={(event) => onPress(event.currentTarget)}
+      pending={pending}
+      refused={refused}
+      variant="row"
+    >
+      {label}
+    </Button>
+  ));
+}
+
 interface RowPlace {
-  readonly acts: ReactNode;
+  readonly acts: readonly RowAct[];
   readonly compact: boolean;
   readonly link: Readonly<Record<string, string>>;
 }
@@ -261,21 +287,19 @@ export function NameCell({
   readonly to?: string;
 }): ReactNode {
   const { acts, compact, link } = useRowPlace();
-  const lines = (
-    <>
-      <span className={`block break-words ${muted ? textMutedOnCanvas : textPrimaryOnCanvas}`}>
-        {name}
-      </span>
-      {compact ? (
-        <span className={`mt-1 block break-words text-xs ${textSecondaryOnCanvas}`}>
-          {Children.toArray(facts).flatMap((fact, at) => (at === 0 ? [fact] : [" · ", fact]))}
-        </span>
-      ) : null}
-    </>
+  const words = (
+    <span className={`block break-words ${muted ? textMutedOnCanvas : textPrimaryOnCanvas}`}>
+      {name}
+    </span>
   );
-  const words =
+  const under = compact ? (
+    <span className={`mt-1 block break-words text-xs ${textSecondaryOnCanvas}`}>
+      {Children.toArray(facts).flatMap((fact, at) => (at === 0 ? [fact] : [" · ", fact]))}
+    </span>
+  ) : null;
+  const first =
     to === undefined ? (
-      <div className="min-w-0 flex-1">{lines}</div>
+      <div className="min-w-0 flex-1">{words}</div>
     ) : (
       <Link
         aria-label={name}
@@ -283,14 +307,22 @@ export function NameCell({
         to={to}
         {...link}
       >
-        {lines}
+        {words}
+        {under}
       </Link>
     );
   return (
-    <div className="flex min-w-0 items-start gap-2">
-      {words}
-      {compact && acts != null ? <div className="-my-2 -mr-2 flex shrink-0">{acts}</div> : null}
-    </div>
+    <>
+      <div className="flex min-w-0 items-start gap-2">
+        {first}
+        {compact && acts.length > 0 ? (
+          <div className="-my-2 -mr-2 flex shrink-0">
+            <RowActs acts={acts} />
+          </div>
+        ) : null}
+      </div>
+      {to === undefined ? under : null}
+    </>
   );
 }
 
@@ -308,21 +340,21 @@ export interface ListTableRead {
 export function ListTable<Row>({
   actions,
   acts,
+  children,
   empty,
   kind,
   label,
-  notice,
   read,
   rowLabel,
   rows,
   segments,
 }: {
   readonly actions?: readonly BarActionProps[];
-  readonly acts?: (row: Row) => ReactNode;
+  readonly acts?: (row: Row) => readonly RowAct[];
+  readonly children?: ReactNode;
   readonly empty: string;
   readonly kind: ListTableKind<Row>;
   readonly label: string;
-  readonly notice?: ReactNode;
   readonly read: ListTableRead;
   readonly rowLabel: (row: Row) => string;
   readonly rows: readonly Row[] | undefined;
@@ -352,18 +384,18 @@ export function ListTable<Row>({
   const retryRef = useFocusHandOff(() => layout.scrollRef.current);
   const unread = rows === undefined;
   const failure = `Could not ${unread ? "load" : "refresh"} ${noun.many}.`;
-  const failed =
-    read.isError || retrying ? (
-      <QueryError
-        error={read.error}
-        failure={read.errorUpdateCount}
-        message={failure}
-        onRetry={retry}
-        retryName={`Retry loading ${noun.many}`}
-        retryRef={retryRef}
-        retrying={retrying}
-      />
-    ) : null;
+  const failed: QueryErrorProps | undefined =
+    read.isError || retrying
+      ? {
+          error: read.error,
+          failure: read.errorUpdateCount,
+          message: failure,
+          onRetry: retry,
+          retryName: `Retry loading ${noun.many}`,
+          retryRef,
+          retrying,
+        }
+      : undefined;
   const drawnActs = compact ? undefined : acts;
   const trailing = drawnActs === undefined ? 0 : kind.acts;
   const link = { [names.linkAttribute]: "" };
@@ -378,11 +410,12 @@ export function ListTable<Row>({
           segments={segments}
           table={model.table}
         />
-        {unread ? null : failed}
-        {notice}
+        {unread || failed === undefined ? null : <QueryError {...failed} />}
+        {children}
       </div>
       <DataTable
-        empty={unread ? (failed ?? `Loading ${noun.many}…`) : empty}
+        empty={unread ? `Loading ${noun.many}…` : empty}
+        failed={unread ? failed : undefined}
         filterCounts={filterCounts}
         fitRows={!unread}
         label={`${label} table`}
@@ -394,7 +427,7 @@ export function ListTable<Row>({
         scrollTestId={`${kind.id}-table-scroll`}
         size="compact"
         trailingWidth={trailing}
-        unread={unread && failed !== null ? failure : undefined}
+        unread={unread && failed !== undefined ? failure : undefined}
         waits={unread ? `once the ${noun.many} are in` : undefined}
       >
         {({ group, index, measure, row }) => {
@@ -409,7 +442,7 @@ export function ListTable<Row>({
                 width={layout.boxWidth}
               />
             );
-          const rowActs = acts?.(row.original);
+          const rowActs = acts?.(row.original) ?? [];
           return (
             <RowPlaceContext.Provider value={{ acts: rowActs, compact, link }}>
               <DataTableRow
@@ -422,8 +455,10 @@ export function ListTable<Row>({
                   [names.rowAttribute]: row.id,
                 }}
               >
-                {drawnActs === undefined ? undefined : rowActs == null ? null : (
-                  <div className="flex justify-end not-any-pointer-coarse:-my-1">{rowActs}</div>
+                {drawnActs === undefined ? undefined : (
+                  <div className="flex justify-end not-any-pointer-coarse:-my-1">
+                    <RowActs acts={rowActs} />
+                  </div>
                 )}
               </DataTableRow>
             </RowPlaceContext.Provider>

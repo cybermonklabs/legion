@@ -213,17 +213,23 @@ const countCell = (value: number): ReactNode => (
 const PRIORITY_CELLS: Readonly<
   Record<PriorityColumnId, Pick<DrawnColumn<PriorityItem>, "by" | "cell">>
 > = {
-  order: { by: (item) => item.place, cell: (item) => <OrderCell item={item} /> },
-  title: { by: (item) => item.priority.title, cell: (item) => <TitleCell item={item} /> },
+  order: { by: (item) => item.place, cell: ({ row }) => <OrderCell item={row.original} /> },
+  title: {
+    by: (item) => item.priority.title,
+    cell: ({ row }) => <TitleCell item={row.original} />,
+  },
   owner: {
     by: (item) => item.priority.owner,
-    cell: (item) => <OwnerCell owner={item.priority.owner} />,
+    cell: ({ row }) => <OwnerCell owner={row.original.priority.owner} />,
   },
-  "in-flight": { by: (item) => item.inFlight, cell: (item) => countCell(item.inFlight) },
-  waiting: { by: (item) => item.waiting, cell: (item) => countCell(item.waiting) },
-  backlog: { by: (item) => item.backlog, cell: (item) => countCell(item.backlog) },
-  closed: { by: (item) => item.closed, cell: (item) => countCell(item.closed) },
-  newest: { by: (item) => item.newest ?? "", cell: (item) => <NewestEvent at={item.newest} /> },
+  "in-flight": { by: (item) => item.inFlight, cell: ({ row }) => countCell(row.original.inFlight) },
+  waiting: { by: (item) => item.waiting, cell: ({ row }) => countCell(row.original.waiting) },
+  backlog: { by: (item) => item.backlog, cell: ({ row }) => countCell(row.original.backlog) },
+  closed: { by: (item) => item.closed, cell: ({ row }) => countCell(row.original.closed) },
+  newest: {
+    by: (item) => item.newest ?? "",
+    cell: ({ row }) => <NewestEvent at={row.original.newest} />,
+  },
 };
 
 export const PRIORITIES = listTable<PriorityItem>({
