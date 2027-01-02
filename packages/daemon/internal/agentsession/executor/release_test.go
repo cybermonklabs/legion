@@ -437,6 +437,53 @@ func TestAnIdleReleaseWaitsForACloseBeingTried(t *testing.T) {
 	}
 }
 
+// A panic in a retry after it took the kept closes, here while the log lists the open rights,
+// puts every close it had not settled back and ends their counts. Neither the closes nor the
+// generation they hold is lost to the panic, and the generation stays releasable once its
+// rights close.
+func TestAPanicInARetryKeepsItsClosesAndEndsTheirCounts(t *testing.T) {
+	t.Parallel()
+	r := newRig(t)
+	log := &panicsListingRights{Log: r.log}
+	r.reopenWith(log)
+	gen := &generation{number: 1}
+	const kept = 2
+	for i := range kept {
+		r.e.closes.keep(ticketClose{session: r.sid, gen: gen, attempt: uuid.New(), launcher: uuid.New(),
+			what: fmt.Sprintf("call panicked-%d", i)})
+	}
+	log.armed.Store(true)
+	func() {
+		defer func() {
+			if recover() == nil {
+				t.Fatal("the log's panic did not reach the retry; this case shows nothing")
+			}
+		}()
+		r.e.retryCloses(testwait.Context(t), r.sid)
+	}()
+	if n := keptCloses(r); n != kept {
+		t.Fatalf("%d closes are kept after the retry panicked; want all %d put back", n, kept)
+	}
+	r.e.closes.mu.Lock()
+	trying := r.e.closes.trying[gen]
+	r.e.closes.mu.Unlock()
+	if trying != 0 {
+		t.Fatalf("%d closes still count as being tried after the retry panicked; want none", trying)
+	}
+}
+
+type panicsListingRights struct {
+	Log
+	armed atomic.Bool
+}
+
+func (l *panicsListingRights) OpenLaunchTickets(ctx context.Context, sid uuid.UUID, executorID string, incarnation uuid.UUID) ([]sessionlog.OpenTicket, error) {
+	if l.armed.CompareAndSwap(true, false) {
+		panic("test: the log panics while it lists the open rights")
+	}
+	return l.Log.OpenLaunchTickets(ctx, sid, executorID, incarnation)
+}
+
 type lossRefusingLog struct {
 	*pgLog
 	refuse atomic.Bool

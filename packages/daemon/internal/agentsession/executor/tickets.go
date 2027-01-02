@@ -193,6 +193,13 @@ func (e *Executor) settleCloses(ctx context.Context, session uuid.UUID, try bool
 	if len(owed) == 0 {
 		return
 	}
+	settled := 0
+	defer func() {
+		for _, c := range owed[settled:] {
+			e.closes.keep(c)
+			e.closes.done(c)
+		}
+	}()
 	held, known := e.openRights(ctx, session)
 	for _, c := range owed {
 		switch {
@@ -209,6 +216,7 @@ func (e *Executor) settleCloses(ctx context.Context, session uuid.UUID, try bool
 			}
 		}
 		e.closes.done(c)
+		settled++
 	}
 }
 
