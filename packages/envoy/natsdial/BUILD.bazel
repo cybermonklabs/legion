@@ -6,7 +6,10 @@ go_library(
     name = "natsdial",
     srcs = ["natsdial.go"],
     importpath = "github.com/sjawhar/envoy/natsdial",
-    visibility = ["//packages/envoy/nativeclient:__pkg__"],  # keep
+    visibility = [
+        "//packages/envoy/cmd/envoy-probe/probe:__pkg__",
+        "//packages/envoy/nativeclient:__pkg__",
+    ],  # keep
     deps = [
         "//packages/envoy/natsconn",
         "//packages/envoy/natsurl",
