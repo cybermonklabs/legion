@@ -76,16 +76,22 @@ func (s *Server) getArtifactV2(w http.ResponseWriter, r *http.Request) {
 
 var errUnseenArtifact = errors.New("the caller does not see the artifact")
 
-func (s *Server) writeArtifactReadError(w http.ResponseWriter, r *http.Request, err error) {
-	if errors.Is(err, errUnseenArtifact) {
-		err = core.ArtifactNotFound()
-		if core.ViewerHidesRows(r.Context()) {
-			code, message := apiaccess.SightNotFound(routing.ProjectPathArtifact, nil)
-			err = core.Errorf(code, "%s", message)
-			w.Header()["Vary"] = slices.DeleteFunc(w.Header()["Vary"], func(name string) bool { return name == contracts.DispatchAsksHeader })
-		}
+func artifactReadError(ctx context.Context, err error) error {
+	if !errors.Is(err, errUnseenArtifact) {
+		return err
 	}
-	s.WriteArtifactRowsError(w, r, err)
+	if !core.ViewerHidesRows(ctx) {
+		return core.ArtifactNotFound()
+	}
+	code, message := apiaccess.SightNotFound(routing.ProjectPathArtifact, nil)
+	return core.Errorf(code, "%s", message)
+}
+
+func (s *Server) writeArtifactReadError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, errUnseenArtifact) && core.ViewerHidesRows(r.Context()) {
+		w.Header()["Vary"] = slices.DeleteFunc(w.Header()["Vary"], func(name string) bool { return name == contracts.DispatchAsksHeader })
+	}
+	s.WriteArtifactRowsError(w, r, artifactReadError(r.Context(), err))
 }
 
 func (s *Server) liveArtifact(r *http.Request, query artifactReadV2Query) (ArtifactReadV2, error) {
@@ -142,7 +148,7 @@ type artifactRows struct {
 func (s *Server) readArtifactRows(r *http.Request, beside func(ctx context.Context, q core.Queryer, artifact model.Artifact) error) (ctx context.Context, rows artifactRows, err error) {
 	rows.heads = make(map[string]documentkit.ArtifactHead, 1)
 	var approve func()
-	if err := s.readSeenArtifact(r, &ctx, func(b *pgx.Batch, id string) {
+	if err := s.readSeenArtifact(r.Context(), r.PathValue("id"), &ctx, func(b *pgx.Batch, id string) {
 		queueArtifactRow(b, artifactRowStatement, id, &rows.artifact, &rows.deletes)
 		documentkit.QueueHeads(b, []string{id}, rows.heads)
 	}, func(q core.Queryer, last *pgx.Batch) error {
@@ -155,9 +161,8 @@ func (s *Server) readArtifactRows(r *http.Request, beside func(ctx context.Conte
 	return ctx, rows, nil
 }
 
-func (s *Server) readSeenArtifact(r *http.Request, seen *context.Context, queue func(b *pgx.Batch, id string), read func(q core.Queryer, last *pgx.Batch) error) error {
-	ctx := r.Context()
-	id, err := core.SeenArtifactID(ctx, r.PathValue("id"))
+func (s *Server) readSeenArtifact(ctx context.Context, named string, seen *context.Context, queue func(b *pgx.Batch, id string), read func(q core.Queryer, last *pgx.Batch) error) error {
+	id, err := core.SeenArtifactID(ctx, named)
 	if err != nil {
 		return err
 	}

@@ -575,53 +575,6 @@ func (s *Server) unsubscribeArtifactSessionV2(w http.ResponseWriter, r *http.Req
 	conversationkit.Of(s.Server).UnsubscribeSession(w, r, actor, core.DocumentOwner(artifact.ID), documentSubject(artifact.Project, artifact.Slug))
 }
 
-type artifactVersionsV2Query struct {
-	core.AsOfQuery `dispatch:"private"`
-	core.PageQuery `dispatch:"private"`
-	Sort           routing.QuerySort `query:"sort" enum:"number" default:"number"`
-}
-
-func (s *Server) listArtifactVersionsV2(w http.ResponseWriter, r *http.Request) {
-	query := core.V2Query[artifactVersionsV2Query](r)
-	var ctx context.Context
-	var artifact model.Artifact
-	var total int
-	versions := []model.Version{}
-	if err := s.readSeenArtifact(r, &ctx, func(b *pgx.Batch, id string) {
-		queueArtifactRow(b, artifactVersionsStatement, id, &artifact, &total)
-	}, func(_ core.Queryer, last *pgx.Batch) error {
-		queueArtifactVersionPage(ctx, last, artifact, query, &versions)
-		return nil
-	}); err != nil {
-		s.writeArtifactReadError(w, r, err)
-		return
-	}
-	routing.WriteJSON(w, http.StatusOK, core.NewPage(versions, total, query.PageQuery))
-}
-
-func queueArtifactVersionPage(ctx context.Context, b *pgx.Batch, artifact model.Artifact, query artifactVersionsV2Query, versions *[]model.Version) {
-	b.Queue(`
-		select `+core.VersionColumns+`
-		from artifact_versions v where v.artifact_id = $1
-		order by v.number `+core.SqlDirection(query.Sort)+` limit $2 offset $3`,
-		artifact.ID, query.Limit, query.Offset).Query(func(rows pgx.Rows) error {
-		authors := core.VersionAuthors{}
-		for rows.Next() {
-			version, err := core.ScanVersion(rows, authors)
-			if err != nil {
-				return err
-			}
-			version.Authors = core.VisibleVersionAuthors(ctx, artifact.Project, version.Authors)
-			*versions = append(*versions, version)
-		}
-		if err := rows.Err(); err != nil {
-			return fmt.Errorf("read the artifact's versions: %w", err)
-		}
-		model.StateFileTokens(artifact.Kind, *versions)
-		return nil
-	})
-}
-
 func (s *Server) createNamedVersionV2(w http.ResponseWriter, r *http.Request) {
 	if !documentkit.Of(s.Server).RequireArtifactV2(w, r, r.PathValue("id")) {
 		return
