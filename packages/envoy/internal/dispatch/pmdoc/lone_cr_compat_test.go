@@ -11,8 +11,6 @@ import (
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
 
 func TestLoneCRCompatibility(t *testing.T) {
@@ -62,7 +60,7 @@ func TestLoneCRCompatibility(t *testing.T) {
 		case strings.Contains(input.markdown, "\r\n"):
 			withCRLF++
 		}
-		if why := loneCRReadersDisagree(input.markdown, readings); why != "" {
+		if why := loneCRReadersDisagree(readings); why != "" {
 			failures.add("readers that share a parse read a text otherwise", input.id+": "+why)
 		}
 		if out != nil {
@@ -207,17 +205,9 @@ func loneCRDigest(markdown string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func loneCRReadersDisagree(markdown string, readings map[string]loneCRReading) string {
-	parse := readings["Parse"]
-	if strings.HasPrefix(markdown, text.ByteOrderMark) {
-		parse = loneCRReader{name: "Parse, the mark kept", read: func(markdown string) loneCRReading {
-			SetBlockIDGenerator(counterBlockIDs())
-			tree, err := parseStampedAt(markdown, fromStart, keepLeadingMark, NewWriteBudget(), MintBlockID)
-			return loneCRReading{tree: tree, err: err}
-		}}.of(markdown)
-	}
+func loneCRReadersDisagree(readings map[string]loneCRReading) string {
 	switch {
-	case !loneCRSameTree(parse, readings["ParseWithSourceStarts"]):
+	case !loneCRSameTree(readings["Parse"], readings["ParseWithSourceStarts"]):
 		return "Parse and ParseWithSourceStarts read it otherwise"
 	case !loneCRSameTree(readings["ParseRendering"], readings["ParseRenderingWithBlockIDs"]):
 		return "ParseRendering and ParseRenderingWithBlockIDs read it otherwise"
