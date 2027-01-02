@@ -1770,9 +1770,13 @@ func TestAManyRowWriteBumpsItsDocumentOnce(t *testing.T) {
 
 func TestTheRevisionOfADeletedKeyKeepsRising(t *testing.T) {
 	t.Parallel()
+	phase := time.Now()
+	t.Cleanup(func() { t.Logf("store case phase cleanup: %s", time.Since(phase)) })
 	ctx := context.Background()
 	db := store.OpenLatestMigratedTestStore(t)
 	pool := db.Pool
+	t.Logf("store case phase fixture: %s", time.Since(phase))
+	phase = time.Now()
 
 	seedProject(t, ctx, pool, "DEL")
 	seedIssue(t, ctx, pool, "DEL-1", "DEL", 1)
@@ -1780,6 +1784,8 @@ func TestTheRevisionOfADeletedKeyKeepsRising(t *testing.T) {
 	seedVersion(t, ctx, pool, docID, 1, "v1")
 	rDocBefore := docRev(t, ctx, pool, docID)
 	rOwnerBefore := ownerIssueRev(t, ctx, pool, "DEL-1")
+	t.Logf("store case phase seed: %s", time.Since(phase))
+	phase = time.Now()
 
 	execSQL(t, ctx, pool, "delete version", `delete from artifact_versions where artifact_id = $1::uuid`, docID)
 	execSQL(t, ctx, pool, "delete artifact", `delete from artifacts where id = $1::uuid`, docID)
@@ -1793,6 +1799,8 @@ func TestTheRevisionOfADeletedKeyKeepsRising(t *testing.T) {
 	if rOwnerDeleted <= rOwnerBefore {
 		t.Errorf("deleted primary spec owner revision = %d, want > %d", rOwnerDeleted, rOwnerBefore)
 	}
+	t.Logf("store case phase delete: %s", time.Since(phase))
+	phase = time.Now()
 
 	seedIssue(t, ctx, pool, "DEL-1", "DEL", 1)
 	execSQL(t, ctx, pool, "recreate artifact with same id", `
@@ -1809,4 +1817,6 @@ func TestTheRevisionOfADeletedKeyKeepsRising(t *testing.T) {
 	if rOwnerReused <= rOwnerDeleted {
 		t.Errorf("reused issue owner revision = %d, want > %d", rOwnerReused, rOwnerDeleted)
 	}
+	t.Logf("store case phase final: %s", time.Since(phase))
+	phase = time.Now()
 }

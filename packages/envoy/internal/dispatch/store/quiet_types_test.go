@@ -4,6 +4,7 @@ import (
 	"context"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/jackc/pgx/v5"
 
@@ -64,21 +65,31 @@ func readStored(t *testing.T, database *Store, what, sql string, arguments ...an
 // types that their own texts write. The announcing function stays closed to everybody but its owner.
 func TestTheMigrationsAfterTheReleaseBeforeAnnounceNoChangedType(t *testing.T) {
 	t.Parallel()
+	phase := time.Now()
+	t.Cleanup(func() { t.Logf("store case phase cleanup: %s", time.Since(phase)) })
 	ctx := testwait.Context(t)
 	const types = `select jsonb_agg(jsonb_build_array(kind, id, supertag, visibility, state, attributes) order by kind, id)::text
 		from graph_nodes where kind in ('supertag', 'attribute')`
 	before := migrationBefore(t, quietTypeMigrations[0])
 	database, announcing := openMigratedTestStore(t, before), openMigratedTestStore(t, before)
+	t.Logf("store case phase fixtures: %s", time.Since(phase))
+	phase = time.Now()
 	function := readStored(t, database, "the announcing function", announcingFunction)
 	heard, heardFromTheTexts := typeAnnouncements(t, database), typeAnnouncements(t, announcing)
+	t.Logf("store case phase listen: %s", time.Since(phase))
+	phase = time.Now()
 
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
+	t.Logf("store case phase migrate: %s", time.Since(phase))
+	phase = time.Now()
 	if announced := heard(); announced != 0 {
 		t.Errorf("the migrations announced %d changes of the block types, want none. At an announcement each server that still runs reads the types again, and it closes its open documents where a number that it serves has changed, so whoever types is cut off. "+
 			"Let the new migration leave alone each number that a running release serves, and name it in quietTypeMigrations if it writes a block type at all", announced)
 	}
+	t.Logf("store case phase quiet notification: %s", time.Since(phase))
+	phase = time.Now()
 	for _, migration := range shippedMigrations(t) {
 		if slices.Contains(quietTypeMigrations, migration.Version) {
 			execFixture(t, ctx, announcing, "run the text of "+migration.Name, migration.SQL, pgx.QueryExecModeSimpleProtocol)
@@ -87,6 +98,8 @@ func TestTheMigrationsAfterTheReleaseBeforeAnnounceNoChangedType(t *testing.T) {
 			}
 		}
 	}
+	t.Logf("store case phase direct SQL replay: %s", time.Since(phase))
+	phase = time.Now()
 	if got, want := readStored(t, database, "the migrated types", types), readStored(t, announcing, "the texts' types", types); got != want {
 		t.Errorf("the migrated store holds the types\n%s\nwant those that the texts write\n%s", got, want)
 	}
@@ -100,6 +113,8 @@ func TestTheMigrationsAfterTheReleaseBeforeAnnounceNoChangedType(t *testing.T) {
 	if announced := heard(); announced != 1 {
 		t.Errorf("a change of a type after the migrations was announced %d times, want once", announced)
 	}
+	t.Logf("store case phase final: %s", time.Since(phase))
+	phase = time.Now()
 }
 
 // A migrate that ends in the middle of a quiet migration leaves the announcing function as it was,
