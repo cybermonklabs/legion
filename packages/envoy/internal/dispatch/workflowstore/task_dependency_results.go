@@ -322,10 +322,12 @@ func (r *dependencyResultsReader) legacyReportBasis(ctx context.Context, workflo
 			select distinct on (accepted.payload->>'receipt') accepted.payload->>'receipt',
 			       basis.blockers @> to_jsonb($3::text[]) and basis.blockers <@ to_jsonb($3::text[]),
 			       exists (
-					select 1 from events changed
-					where (changed.issue_key = $1 and changed.seq > accepted.seq and changed.payload->'changed' ? 'blocked_by')
-					   or (changed.id > accepted.id and basis.blockers ? changed.issue_key
-					       and changed.type = 'issue.updated' and changed.payload->'changed' ? 'closed_at')
+					select from events moved
+					where moved.issue_key = $1 and moved.seq > accepted.seq and moved.payload->'changed' ? 'blocked_by'
+			       ) or exists (
+					select from events reopened
+					where reopened.issue_key = any(array(select jsonb_array_elements_text(basis.blockers)))
+					  and reopened.id > accepted.id and reopened.type = 'issue.updated' and reopened.payload->'changed' ? 'closed_at'
 			       )
 			from events accepted
 			join lateral (
