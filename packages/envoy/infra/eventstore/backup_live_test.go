@@ -73,7 +73,7 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 			"        <log_storage_path>{data}/coordination/log</log_storage_path>\n" +
 			"        <snapshot_storage_path>{data}/coordination/snapshots</snapshot_storage_path>\n" +
 			"        " + backupTestKeeperSettings + "\n" +
-			"    </keeper_server>",
+			"    </keeper_server>\n    <query_log><database>system</database><table>query_log</table><flush_interval_milliseconds>1000</flush_interval_milliseconds></query_log>",
 	})
 	source.exec(t, "default", "", createDatabase)
 	members := []string{claimHost(t), claimHost(t), claimHost(t)}
@@ -91,6 +91,7 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 			name: name, replica: name, offset: i,
 			config: eventstore.EnsembleConfigXML(members), backup: eventstore.BackupEndpointXML(endpoint, signing),
 			passwords: passwords, backupUsers: eventstore.BackupUsersXML(backupPassword, endpoint),
+			override: "<query_log><database>system</database><table>query_log</table><flush_interval_milliseconds>1000</flush_interval_milliseconds></query_log>",
 		})
 		r.exec(t, "default", "", createDatabase)
 		return r
@@ -110,6 +111,8 @@ func TestABackupRestoresIntoANewStoreOfTwoReplicas(t *testing.T) {
 	}) {
 		t.FailNow()
 	}
+	diagMigrations(t, source)
+	diagMigrations(t, writer)
 	source.exec(t, "default", "", "SYSTEM RELOAD USERS")
 	insertRows(t, source, passwords.BusWriter)
 	snapshots := source.snapshots(t)
@@ -450,4 +453,45 @@ func (s *server) snapshotRows(t *testing.T, ids map[string]string) map[string]in
 		counts[table] = n
 	}
 	return counts
+}
+
+func diagMigrations(t *testing.T, s *server) {
+	t.Helper()
+	s.exec(t, "default", "", "SYSTEM FLUSH LOGS")
+	for _, q := range []string{
+		"SELECT query_kind, count(), round(sum(query_duration_ms)/1000, 2), round(max(query_duration_ms)/1000, 2), round(sum(ProfileEvents['ZooKeeperWaitMicroseconds'])/1e6, 2), sum(ProfileEvents['ZooKeeperTransactions']), round(sum(ProfileEvents['FileSyncElapsedMicroseconds'])/1e6, 2), sum(ProfileEvents['FileSync']), round(sum(ProfileEvents['DDLWorkerWaitMicroseconds'] + ProfileEvents['DistributedDDLWaitMicroseconds'])/1e6, 2) FROM system.query_log WHERE type = 'QueryFinish' AND user = 'USER' GROUP BY query_kind ORDER BY 3 DESC FORMAT TSV",
+		"SELECT count(), round(sum(query_duration_ms)/1000, 2), dateDiff('millisecond', min(query_start_time_microseconds), max(event_time_microseconds))/1000 FROM system.query_log WHERE type = 'QueryFinish' AND user = 'USER' FORMAT TSV",
+		"SELECT count(), round(sum(gap)/1000, 2), round(max(gap)/1000, 3) FROM (SELECT dateDiff('millisecond', lagInFrame(event_time_microseconds) OVER (ORDER BY query_start_time_microseconds), query_start_time_microseconds) AS gap FROM system.query_log WHERE type = 'QueryFinish' AND user = 'USER') WHERE gap > 0 AND gap < 600000 FORMAT TSV",
+		"SELECT query_duration_ms, round(ProfileEvents['ZooKeeperWaitMicroseconds']/1e6, 3), ProfileEvents['ZooKeeperTransactions'], replaceRegexpAll(left(query, 110), '[[:space:]]+', ' ') FROM system.query_log WHERE type = 'QueryFinish' AND user = 'USER' ORDER BY query_duration_ms DESC LIMIT 30 FORMAT TSV",
+		"SELECT user, query_kind, count(), round(sum(query_duration_ms)/1000, 2) FROM system.query_log WHERE type = 'QueryFinish' GROUP BY user, query_kind ORDER BY 4 DESC LIMIT 20 FORMAT TSV",
+		"SELECT name, value FROM system.settings WHERE name IN ('distributed_ddl_task_timeout', 'database_replicated_enforce_synchronous_settings', 'distributed_ddl_output_mode', 'insert_quorum', 'async_insert', 'wait_for_async_insert', 'mutations_sync', 'alter_sync') FORMAT TSV",
+	} {
+		t.Logf("diag %s:\n%s", s.name, s.query(t, "default", "", strings.ReplaceAll(q, "USER", eventstore.SchemaUser)))
+	}
+}
+
+func TestDiagMigrateAtomic(t *testing.T) {
+	binary := os.Getenv("EVENTSTORE_CLICKHOUSE")
+	if runfile := os.Getenv("EVENTSTORE_CLICKHOUSE_RUNFILE"); runfile != "" {
+		root := cmp.Or(os.Getenv("RUNFILES_DIR"), os.Getenv("TEST_SRCDIR"))
+		binary = filepath.Join(root, filepath.FromSlash(runfile))
+	}
+	require.NotEmpty(t, binary)
+	bucket := newBucket(t)
+	endpoint := bucket.URL + "/" + backupBucket + "/" + backupPrefix
+	signing := "<access_key_id>test</access_key_id>\n            <secret_access_key>test</secret_access_key>"
+	passwords := eventstore.Passwords{Schema: "schema0", BusWriter: "connect0", Reader: "read0", DispatchReader: "dispatch0"}
+	s := startServer(t, binary, serverFiles{
+		name: "atomic", replica: "atomic-0", config: eventstore.ConfigXML(),
+		backup: eventstore.BackupEndpointXML(endpoint, signing), passwords: passwords,
+		backupUsers: eventstore.BackupUsersXML("backup0", endpoint),
+		override: "<keeper_server>\n" +
+			"        <log_storage_path>{data}/coordination/log</log_storage_path>\n" +
+			"        <snapshot_storage_path>{data}/coordination/snapshots</snapshot_storage_path>\n" +
+			"        " + backupTestKeeperSettings + "\n" +
+			"    </keeper_server>\n    " + "<query_log><database>system</database><table>query_log</table><flush_interval_milliseconds>1000</flush_interval_milliseconds></query_log>",
+	})
+	s.exec(t, "default", "", "CREATE DATABASE IF NOT EXISTS events ENGINE = Atomic")
+	migrateBackupStore(t, s, passwords.Schema)
+	diagMigrations(t, s)
 }
