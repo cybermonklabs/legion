@@ -2421,7 +2421,7 @@ The six share one module, which pins their dependency versions, and one image; t
   A release of `pg_textsearch` that drops the setting and keeps its prefix reserved makes PostgreSQL refuse every search of the present, so an update of the extension checks that the setting is still there.
   The same check covers `pg_textsearch.default_limit`, which the one keyword list sets before some of its reads (`keywordListFirstBatch`): without that setting, each search that sends it fails.
 
-- The tables of personal tokens (`agent_tokens`, `agent_read_tokens`) hold every person's tokens, so the routes that list, make, change and revoke tokens touch only the rows of the acting person, each under an owner rule of its declaration.
+- The table of personal tokens (`agent_tokens`) holds every person's tokens, so the routes that list, make, change and revoke tokens touch only the rows of the acting person, each under an owner rule of its declaration.
   One route is the exception: `DELETE /api/v2/tokens/{id}` ends a token of the acting person, and for an administrator the token that it names, whoever's it is, under the rule `store.OwnerRevokesAnyPersonalToken`.
   It answers every id that the caller may not end as it answers an id that is no token.
   It judges the caller before it reads what an `Idempotency-Key` holds, so what another credential of the same person sent under that key changes nothing for a refused caller.

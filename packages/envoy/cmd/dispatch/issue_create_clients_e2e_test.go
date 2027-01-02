@@ -330,17 +330,13 @@ func (f *issueCreateClientsFront) ServeHTTP(w http.ResponseWriter, r *http.Reque
 		f.dbMu.Lock()
 		defer f.dbMu.Unlock()
 		rows, err := f.wire.conn.Query(r.Context(), `
-			select 'agent_tokens', id::text, name, scopes from agent_tokens
-			union all
-			select 'agent_read_tokens', id::text, name, scopes from agent_read_tokens
-			order by 1, 2`)
+			select id::text, name, scopes from agent_tokens order by 1`)
 		if err != nil {
-			http.Error(w, "read token collections failed", 500)
+			http.Error(w, "read stored tokens failed", 500)
 			return
 		}
 		defer rows.Close()
 		type token struct {
-			Table  string   `json:"table"`
 			ID     string   `json:"id"`
 			Name   string   `json:"name"`
 			Scopes []string `json:"scopes"`
@@ -348,7 +344,7 @@ func (f *issueCreateClientsFront) ServeHTTP(w http.ResponseWriter, r *http.Reque
 		result := []token{}
 		for rows.Next() {
 			var row token
-			if rows.Scan(&row.Table, &row.ID, &row.Name, &row.Scopes) != nil {
+			if rows.Scan(&row.ID, &row.Name, &row.Scopes) != nil {
 				http.Error(w, "decode stored scopes failed", 500)
 				return
 			}

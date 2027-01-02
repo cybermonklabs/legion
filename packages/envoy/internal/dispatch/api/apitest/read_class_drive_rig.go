@@ -176,7 +176,7 @@ func (p *PoolStatements) Finish(t *testing.T, what string, from int) {
 
 var (
 	driveUpdateColumn = regexp.MustCompile(`(?i)\bset\s+update\s*=`)
-	LastUsedUpdate    = regexp.MustCompile(`(?is)^\s*update\s+agent_(read_)?tokens\s+set\s+last_used_at\s*=`)
+	LastUsedUpdate    = regexp.MustCompile(`(?is)^\s*update\s+agent_tokens\s+set\s+last_used_at\s*=`)
 	refreshUpdate     = regexp.MustCompile(`(?is)^\s*update\s+github_connections\s+set\s+(` +
 		`refresh_claimant\s*=\s*\$\d+::uuid\s*,\s*refresh_claim_until\s*=` +
 		`|(access_token\s*=\s*\$\d+\s*,\s*refresh_token\s*=\s*\$\d+` +
@@ -213,7 +213,7 @@ func readMayWrite(row, verb, table, statement string) bool {
 	switch table {
 	case "dpop_proofs", "session_owners", "agent_sessions", "text_trees", "route_roster", "event_horizon", "search_records":
 		return verb == "insert"
-	case "agent_tokens", "agent_read_tokens":
+	case "agent_tokens":
 		return verb == "update" && LastUsedUpdate.MatchString(statement)
 	case "github_connections":
 		return verb == "update" && refreshUpdate.MatchString(statement)

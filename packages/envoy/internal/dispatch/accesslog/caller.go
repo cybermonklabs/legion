@@ -44,7 +44,7 @@ func Note(ctx context.Context, kind, id string) {
 
 // NoteToken is Note for a token credential whose own id keys the request's database-time charge
 // (Shares) while the access line keeps kind and id: a personal token (KindToken, owner,
-// agent_tokens.id or agent_read_tokens.id) or a Kubernetes service-account token (KindService,
+// agent_tokens.id) or a Kubernetes service-account token (KindService,
 // subject, verified jti else bound pod uid). An empty tokenID leaves the charge to the line's
 // address. A later session note (Note with KindSession) promotes this credential to the line's
 // credential field and charges the session, as after Note, and so does NoteActingSession, which

@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  A read-only personal token is kept in `agent_tokens`, beside the tokens that write, and the tokens of `agent_read_tokens` move there. A person sees no change: each token keeps its id, its scopes, its expiry, its last use and who revoked it. Until a later release drops `agent_read_tokens`, a trigger moves each token that an older build still makes there. Do not roll back to a release that reads a token's table and not its scopes: that release would let a read-only token write.
+time: 2027-01-02T03:15:00Z
+custom:
+  Issue: INFRA-10507

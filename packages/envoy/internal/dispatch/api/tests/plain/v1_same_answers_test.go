@@ -219,7 +219,7 @@ func seedV1AnswerState(t *testing.T, dsn, statePath string) {
 	apitest.FillTextVersionsPast(t, world.Raw, cut)
 	state.Cut = cut.Time()
 	for _, staged := range []struct{ table, column string }{
-		{"agent_tokens", "last_used_at"}, {"agent_read_tokens", "last_used_at"},
+		{"agent_tokens", "last_used_at"},
 		{"merge_window_repositories", "read_at"}, {"merge_window_queues", "read_at"},
 	} {
 		if _, err := world.Raw.Pool.Exec(t.Context(), "update "+staged.table+" set "+staged.column+" = $1", state.Cut.Add(30*24*time.Hour)); err != nil {

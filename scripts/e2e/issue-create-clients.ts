@@ -52,7 +52,6 @@ const issueSchema = z.object({
 });
 const tokenSchema = z.object({ id: z.string(), name: z.string(), scopes: z.array(z.string()) });
 const mintedSchema = tokenSchema.extend({ token: z.string() });
-const storedSchema = tokenSchema.extend({ table: z.enum(["agent_tokens", "agent_read_tokens"]) });
 const refusalSchema = z.object({
   code: z.string().optional(),
   error: z.string().optional(),
@@ -209,15 +208,8 @@ async function authenticated(
 }
 async function stored() {
   const answer = await request("/__clients/tokens", "GET", {});
-  need(answer.status === 200, "read-both-stored-token-collections");
-  const rows = z.array(storedSchema).parse(answer.data);
-  const agentTokens = rows.filter((row) => row.table === "agent_tokens");
-  const agentReadTokens = rows.filter((row) => row.table === "agent_read_tokens");
-  return {
-    agent_tokens: agentTokens,
-    agent_read_tokens: agentReadTokens,
-    counts: { agent_tokens: agentTokens.length, agent_read_tokens: agentReadTokens.length },
-  };
+  need(answer.status === 200, "read-stored-tokens");
+  return z.array(tokenSchema).parse(answer.data);
 }
 async function tokenList() {
   const answer = await person("GET", "/api/v2/me/agent-tokens?limit=200");
@@ -231,10 +223,8 @@ async function storedToken(
   assertion: string,
   answer?: Answer
 ): Promise<boolean> {
-  const [collections, list] = await Promise.all([stored(), tokenList()]);
-  const rows = [...collections.agent_tokens, ...collections.agent_read_tokens].filter(
-    (row) => row.id === id
-  );
+  const [tokens, list] = await Promise.all([stored(), tokenList()]);
+  const rows = tokens.filter((row) => row.id === id);
   const listed = list.filter((row) => row.id === id);
   const body = answer === undefined ? undefined : tokenSchema.safeParse(answer.data);
   const ok =

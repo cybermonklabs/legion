@@ -78,7 +78,7 @@ The person restores `issue-create` through the token-edit API, verifies stored s
 The person reopens the dialog to observe the saved scopes, unticks `Act as you`, presses Save and reopens the dialog again.
 The driver captures both real PATCH responses, verifies stored scopes after each Save (`["person", "issue-create"]` then `["issue-create"]`) and creates through both issue APIs afterward.
 
-7. Through the token API, requesting `["read", "issue-create"]` must return 400 `TOKEN_SCOPES_INPUT` and leave both `agent_tokens` and `agent_read_tokens` collections and counts unchanged.
+7. Through the token API, requesting `["read", "issue-create"]` must return 400 `TOKEN_SCOPES_INPUT` and leave the rows of `agent_tokens` and their count unchanged.
 
 8. With an `issue-create`-only token, attempting priority 0 on both issue APIs must return 403 `OAUTH_SCOPE_REQUIRED` naming `p0` and create no issue.
 Attempting personal-token minting on the token API with that token must return 403 and mint no token.

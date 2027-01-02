@@ -42,10 +42,7 @@ func everyRowThatCreatesOrApprovesACredentialRefusesABoxSignInsApproveToken(t *t
 	tokens := func(t *testing.T) string {
 		t.Helper()
 		var snapshot string
-		err := rig.Database.Pool.QueryRow(t.Context(), `select jsonb_build_array(
-			(select jsonb_agg(to_jsonb(t) order by id) from agent_tokens t),
-			(select jsonb_agg(to_jsonb(t) order by id) from agent_read_tokens t)
-		)::text`).Scan(&snapshot)
+		err := rig.Database.Pool.QueryRow(t.Context(), `select jsonb_agg(to_jsonb(t) order by id)::text from agent_tokens t`).Scan(&snapshot)
 		if err != nil {
 			t.Fatal(err)
 		}

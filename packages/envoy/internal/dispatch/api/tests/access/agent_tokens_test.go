@@ -21,9 +21,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
+	"github.com/sjawhar/envoy/internal/dispatch/auth"
 	"github.com/sjawhar/envoy/internal/dispatch/identity"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 )
 
 func TestAgentTokensArePrivateRevocableAndAttributeSessionWrites(t *testing.T) {
@@ -230,43 +232,88 @@ func TestAKeyedTokenMintKeepsNoPlaintextAndMintsOnce(t *testing.T) {
 	}
 }
 
-func tokenKeptIn(t *testing.T, database *store.Store, token string) string {
+func mintAsTheReleaseBefore(t *testing.T, database *store.Store, owner, name string, scopes []string) apitest.AgentTokenResponse {
 	t.Helper()
-	hash := sha256.Sum256([]byte(token))
-	var writing, reading int
-	if err := database.Pool.QueryRow(context.Background(), `
-		select (select count(*) from agent_tokens where token_hash = $1),
-		       (select count(*) from agent_read_tokens where token_hash = $1)
-	`, hash[:]).Scan(&writing, &reading); err != nil {
-		t.Fatalf("look the token up: %v", err)
+	plaintext := auth.RandomToken(access.PersonalAgentTokenPrefix, 32)
+	hash := sha256.Sum256([]byte(plaintext))
+	minted := apitest.AgentTokenResponse{Name: name, Token: plaintext}
+	if err := database.Pool.QueryRow(context.Background(), `insert into agent_read_tokens (owner, name, token_hash, prefix, scopes)
+		values ($1, $2, $3, $4, $5)
+		returning id::text, prefix, scopes, created_at, expires_at
+	`, owner, name, hash[:], plaintext[len(access.PersonalAgentTokenPrefix):][:access.AgentTokenPrefixLengthForTest], scopes,
+	).Scan(&minted.ID, &minted.Prefix, &minted.Scopes, &minted.CreatedAt, &minted.ExpiresAt); err != nil {
+		t.Fatalf("make a read-only token as the release before does: %v", err)
 	}
-	switch {
-	case writing > 0 && reading > 0:
-		t.Fatalf("both agent_tokens and agent_read_tokens keep the token")
-	case writing > 0:
-		return "agent_tokens"
-	case reading > 0:
-		return "agent_read_tokens"
-	}
-	return ""
+	return minted
 }
 
-func keepInAgentTokens(t *testing.T, database *store.Store, id string) {
+func mintReader(t *testing.T, handler http.Handler, database *store.Store, older bool, name string, scopes []string) apitest.AgentTokenResponse {
 	t.Helper()
-	if _, err := database.Pool.Exec(context.Background(), `alter table agent_tokens drop constraint if exists agent_tokens_scopes_check`); err != nil {
-		t.Fatalf("let agent_tokens hold a read-only token: %v", err)
+	if older {
+		return mintAsTheReleaseBefore(t, database, "alice", name, scopes)
 	}
-	moved, err := database.Pool.Exec(context.Background(), `
-		with gone as (
-			delete from agent_read_tokens where id = $1
-			returning id, owner, name, token_hash, prefix, scopes, created_at, last_used_at, revoked_at, revoked_by, expires_at
+	return apitest.MintPersonalToken(t, handler, "alice", name, scopes)
+}
+
+const readTokensMoveVersion = 20270102060100
+
+func TestTheReadOnlyTokensMoveToAgentTokens(t *testing.T) {
+	t.Parallel()
+	database := storetest.OpenThroughMigration(t, storetest.MigrationBefore(t, readTokensMoveVersion))
+	apitest.SeedExec(t, database, "make the tokens that stand before the migration", `
+		with writing as (
+			insert into agent_tokens (owner, name, token_hash, prefix, scopes, projects)
+			values ('alice', 'writer', '\x01', 'writerwr', '{person,approve}', '{ONE}')
 		)
-		insert into agent_tokens (id, owner, name, token_hash, prefix, scopes, created_at, last_used_at, revoked_at, revoked_by, expires_at)
-		select id, owner, name, token_hash, prefix, scopes, created_at, last_used_at, revoked_at, revoked_by, expires_at from gone
-	`, id)
-	if err != nil || moved.RowsAffected() != 1 {
-		t.Fatalf("keep the read-only token in agent_tokens: %d rows, %v", moved.RowsAffected(), err)
+		insert into agent_read_tokens (owner, name, token_hash, prefix, scopes, created_at, last_used_at, revoked_at, revoked_by, expires_at) values
+			('alice', 'unused', '\x02', 'unusedun', '{read}', '2026-11-01', null, null, null, '2027-01-20'),
+			('bob', 'revoked', '\x03', 'revokedr', '{read,person}', '2026-11-02', '2026-12-01', '2026-12-02', 'carol', '2027-02-01')`)
+	tokens := func(where string) (rows string) {
+		t.Helper()
+		if err := database.Pool.QueryRow(t.Context(), `select coalesce(jsonb_agg(to_jsonb(t) - 'projects' order by name)::text, 'none') from `+where).Scan(&rows); err != nil {
+			t.Fatalf("read %s: %v", where, err)
+		}
+		return rows
 	}
+	readOnly, writing := tokens("agent_read_tokens t"), tokens("agent_tokens t")
+	if err := storetest.MigrateThrough(t.Context(), database, readTokensMoveVersion); err != nil {
+		t.Fatalf("run the migration: %v", err)
+	}
+	if moved := tokens("agent_tokens t where 'read' = any(scopes)"); moved != readOnly {
+		t.Errorf("the read-only tokens are\n%s\nafter the move, want them as they stood\n%s", moved, readOnly)
+	}
+	if kept := tokens("agent_tokens t where 'read' <> all(scopes)"); kept != writing {
+		t.Errorf("the writing token is\n%s\nafter the move, want it as it stood\n%s", kept, writing)
+	}
+	if left := tokens("agent_read_tokens t"); left != "none" {
+		t.Errorf("agent_read_tokens still holds %s", left)
+	}
+}
+
+func TestTheDatabaseTakesTheScopesThatAMintTakes(t *testing.T) {
+	t.Parallel()
+	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{IssueCreateScope: true})
+	words := append(slices.Clone(model.Scopes), model.ScopeRead)
+	rows := make([]storetest.CheckRow, 0, 1<<len(words)+1)
+	for set := range 1 << len(words) {
+		scopes := []string{}
+		for i, word := range words {
+			if set&(1<<i) != 0 {
+				scopes = append(scopes, word)
+			}
+		}
+		name := "holds " + strings.Join(scopes, " ")
+		minted := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v2/me/agent-tokens", map[string]any{"name": name, "scopes": scopes}, "alice")
+		if minted.Code != http.StatusCreated && minted.Code != http.StatusBadRequest {
+			t.Fatalf("mint a token that %s: status=%d body=%s", name, minted.Code, minted.Body.String())
+		}
+		rows = append(rows, storetest.CheckRow{
+			Name: name, Values: map[string]any{"scopes": scopes, "projects": []string{}}, Go: minted.Code == http.StatusCreated,
+		})
+	}
+	storetest.HoldCheckRows(t, database, "agent_tokens_scopes_check", append(rows, storetest.CheckRow{
+		Name: "a read-only token that lists a project", Values: map[string]any{"scopes": []string{model.ScopeRead}, "projects": []string{"ONE"}},
+	}))
 }
 
 type tokenWhoami struct {
@@ -306,10 +353,7 @@ func TestAPersonalTokenMayHoldReadBesidePersonOrAlone(t *testing.T) {
 	issue := apitest.DecodeBody[struct {
 		Key string `json:"key"`
 	}](t, created).Key
-	writer := apitest.MintPersonalToken(t, handler, "alice", "writer", []string{model.ScopePerson})
-	if table := tokenKeptIn(t, database, writer.Token); table != "agent_tokens" {
-		t.Fatalf("the token that writes is kept in %q, want agent_tokens", table)
-	}
+	apitest.MintPersonalToken(t, handler, "alice", "writer", []string{model.ScopePerson})
 
 	for _, scopes := range [][]string{
 		{model.ScopeRead, model.ScopeApprove},
@@ -328,26 +372,20 @@ func TestAPersonalTokenMayHoldReadBesidePersonOrAlone(t *testing.T) {
 		scopes []string
 		whoami []string
 		inbox  int
-		moved  bool
+		older  bool
 	}{
 		{name: "reader", scopes: []string{model.ScopeRead}, whoami: []string{model.ScopeRead}, inbox: http.StatusForbidden},
 		{name: "person-reader", scopes: []string{model.ScopeRead, model.ScopePerson}, whoami: []string{model.ScopePerson, model.ScopeRead}, inbox: http.StatusOK},
-		{name: "moved-reader", scopes: []string{model.ScopeRead}, whoami: []string{model.ScopeRead}, inbox: http.StatusForbidden, moved: true},
-		{name: "moved-person-reader", scopes: []string{model.ScopeRead, model.ScopePerson}, whoami: []string{model.ScopePerson, model.ScopeRead}, inbox: http.StatusOK, moved: true},
+		{name: "older-reader", scopes: []string{model.ScopeRead}, whoami: []string{model.ScopeRead}, inbox: http.StatusForbidden, older: true},
+		{name: "older-person-reader", scopes: []string{model.ScopeRead, model.ScopePerson}, whoami: []string{model.ScopePerson, model.ScopeRead}, inbox: http.StatusOK, older: true},
 	} {
-		minted := apitest.MintPersonalToken(t, handler, "alice", reader.name, reader.scopes)
+		minted := mintReader(t, handler, database, reader.older, reader.name, reader.scopes)
 		if !strings.HasPrefix(minted.Token, "dsp_") || len(minted.Token) != len("dsp_")+43 ||
 			minted.Prefix != minted.Token[len("dsp_"):len("dsp_")+access.AgentTokenPrefixLengthForTest] {
 			t.Fatalf("%s: minted %q with prefix %q, want dsp_ plus 43 base64url characters, as every personal token", reader.name, minted.Token, minted.Prefix)
 		}
 		if !slices.Equal(minted.Scopes, reader.scopes) {
 			t.Fatalf("%s: the mint answered scopes %v, want %v", reader.name, minted.Scopes, reader.scopes)
-		}
-		if table := tokenKeptIn(t, database, minted.Token); table != "agent_read_tokens" {
-			t.Fatalf("%s: the token is kept in %q, want agent_read_tokens", reader.name, table)
-		}
-		if reader.moved {
-			keepInAgentTokens(t, database, minted.ID)
 		}
 
 		whoami := apitest.AgentRequest(t, handler, http.MethodGet, "/api/v2/me", nil, minted.Token)
@@ -375,22 +413,25 @@ func TestAPersonalTokenMayHoldReadBesidePersonOrAlone(t *testing.T) {
 		}
 	}
 
-	var comments, refused int
+	var comments, refused, left int
 	if err := database.Pool.QueryRow(context.Background(), `
 		select (select count(*) from comments where body = $1),
-		       (select count(*) from agent_tokens where name = 'refused') + (select count(*) from agent_read_tokens where name = 'refused')
-	`, comment).Scan(&comments, &refused); err != nil {
+		       (select count(*) from agent_tokens where name = 'refused'), (select count(*) from agent_read_tokens)
+	`, comment).Scan(&comments, &refused, &left); err != nil {
 		t.Fatalf("count the comments and the refused tokens: %v", err)
+	}
+	if left != 0 {
+		t.Errorf("agent_read_tokens keeps %d of the tokens that the release before makes, want none", left)
 	}
 	if comments != 0 || refused != 0 {
 		t.Fatalf("the store holds %d comments a read-only token sent and %d tokens a refused mint made, want none", comments, refused)
 	}
 	want := [][]string{
-		{"moved-person-reader", model.ScopeRead, model.ScopePerson}, {"moved-reader", model.ScopeRead},
+		{"older-person-reader", model.ScopeRead, model.ScopePerson}, {"older-reader", model.ScopeRead},
 		{"person-reader", model.ScopeRead, model.ScopePerson}, {"reader", model.ScopeRead}, {"writer", model.ScopePerson},
 	}
 	if listed := listedScopes(t, handler, "alice"); !slices.EqualFunc(listed, want, slices.Equal) {
-		t.Fatalf("alice's tokens are listed %v, want %v: both tables, newest first, each with its scopes", listed, want)
+		t.Fatalf("alice's tokens are listed %v, want %v: newest first, each once with its scopes", listed, want)
 	}
 }
 
@@ -399,8 +440,7 @@ func TestAnExistingTokenCannotBeChangedToRead(t *testing.T) {
 	handler, database := testserver.NewTestHandlerWithStore(t)
 	writer := apitest.MintPersonalToken(t, handler, "alice", "writer", []string{model.ScopePerson})
 	reader := apitest.MintPersonalToken(t, handler, "alice", "reader", []string{model.ScopeRead, model.ScopePerson})
-	moved := apitest.MintPersonalToken(t, handler, "alice", "moved", []string{model.ScopeRead, model.ScopePerson})
-	keepInAgentTokens(t, database, moved.ID)
+	older := mintAsTheReleaseBefore(t, database, "alice", "older", []string{model.ScopeRead, model.ScopePerson})
 	patch := func(login, id string, scopes []string) *httptest.ResponseRecorder {
 		t.Helper()
 		return apitest.DispatchRequest(t, handler, http.MethodPatch, "/api/v2/me/agent-tokens/"+id, map[string]any{"scopes": scopes}, login)
@@ -419,26 +459,23 @@ func TestAnExistingTokenCannotBeChangedToRead(t *testing.T) {
 		{model.ScopeRead}, {model.ScopeRead, model.ScopePerson}, {model.ScopePerson}, {model.ScopePerson, model.ScopeApprove}, {},
 	} {
 		requireRefused(fmt.Sprintf("the read-only token changed to %v", scopes), patch("alice", reader.ID, scopes))
-		requireRefused(fmt.Sprintf("the read-only token in agent_tokens changed to %v", scopes), patch("alice", moved.ID, scopes))
+		requireRefused(fmt.Sprintf("the read-only token of the release before changed to %v", scopes), patch("alice", older.ID, scopes))
 	}
-	for _, token := range []apitest.AgentTokenResponse{reader, moved} {
+	for _, token := range []apitest.AgentTokenResponse{reader, older} {
 		if response := patch("bob", token.ID, []string{model.ScopePerson}); response.Code != http.StatusNotFound || apitest.DecodeBody[apitest.RefusalAnswer](t, response).Code != apicode.AgentTokenNotFound.Name() {
 			t.Fatalf("bob changes alice's read-only token: status=%d body=%s, want 404 %s", response.Code, response.Body.String(), apicode.AgentTokenNotFound.Name())
 		}
 	}
-	want := [][]string{{"moved", model.ScopeRead, model.ScopePerson}, {"reader", model.ScopeRead, model.ScopePerson}, {"writer", model.ScopePerson}}
+	want := [][]string{{"older", model.ScopeRead, model.ScopePerson}, {"reader", model.ScopeRead, model.ScopePerson}, {"writer", model.ScopePerson}}
 	if listed := listedScopes(t, handler, "alice"); !slices.EqualFunc(listed, want, slices.Equal) {
 		t.Fatalf("after the refused changes alice's tokens are %v, want %v as they were minted", listed, want)
-	}
-	if table := tokenKeptIn(t, database, writer.Token); table != "agent_tokens" {
-		t.Fatalf("the token that writes is kept in %q after the refused changes, want agent_tokens", table)
 	}
 
 	changed := patch("alice", writer.ID, []string{model.ScopePerson, model.ScopeApprove})
 	if changed.Code != http.StatusOK {
 		t.Fatalf("the token that writes changed to person and approve: status=%d body=%s, want 200", changed.Code, changed.Body.String())
 	}
-	want = [][]string{{"moved", model.ScopeRead, model.ScopePerson}, {"reader", model.ScopeRead, model.ScopePerson}, {"writer", model.ScopePerson, model.ScopeApprove}}
+	want = [][]string{{"older", model.ScopeRead, model.ScopePerson}, {"reader", model.ScopeRead, model.ScopePerson}, {"writer", model.ScopePerson, model.ScopeApprove}}
 	if listed := listedScopes(t, handler, "alice"); !slices.EqualFunc(listed, want, slices.Equal) {
 		t.Fatalf("after the change alice's tokens are %v, want %v", listed, want)
 	}
@@ -464,21 +501,18 @@ func TestRevokingAReadOnlyPersonalTokenEndsIt(t *testing.T) {
 
 	for _, kept := range []struct {
 		scopes []string
-		moved  bool
+		older  bool
 	}{
 		{scopes: []string{model.ScopeRead}},
 		{scopes: []string{model.ScopeRead, model.ScopePerson}},
-		{scopes: []string{model.ScopeRead}, moved: true},
-		{scopes: []string{model.ScopeRead, model.ScopePerson}, moved: true},
+		{scopes: []string{model.ScopeRead}, older: true},
+		{scopes: []string{model.ScopeRead, model.ScopePerson}, older: true},
 	} {
 		name := strings.Join(kept.scopes, "-")
-		if kept.moved {
-			name += "-moved"
+		if kept.older {
+			name += "-older"
 		}
-		minted := apitest.MintPersonalToken(t, handler, "alice", name, kept.scopes)
-		if kept.moved {
-			keepInAgentTokens(t, database, minted.ID)
-		}
+		minted := mintReader(t, handler, database, kept.older, name, kept.scopes)
 		reads := func(what string, want int) {
 			t.Helper()
 			for _, path := range []string{"/api/v2/me", "/api/v1/issues/" + issue} {
@@ -512,26 +546,14 @@ func TestRevokingAReadOnlyPersonalTokenEndsIt(t *testing.T) {
 
 func TestAReadOnlyPersonalTokenRecordsItsLastUse(t *testing.T) {
 	t.Parallel()
-	for _, table := range []string{"agent_read_tokens", "agent_tokens"} {
-		t.Run(table, func(t *testing.T) {
-			t.Parallel()
-			readOnlyTokenRecordsItsLastUse(t, table)
-		})
-	}
-}
-
-func readOnlyTokenRecordsItsLastUse(t *testing.T, table string) {
 	entries := clocktest.New(time.Now())
 	handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{IdentityCache: identity.NewCache(entries)})
 	writer := apitest.MintPersonalToken(t, handler, "alice", "writer", []string{model.ScopePerson})
 	reader := apitest.MintPersonalToken(t, handler, "alice", "reader", []string{model.ScopeRead, model.ScopePerson})
-	if table == "agent_tokens" {
-		keepInAgentTokens(t, database, reader.ID)
-	}
 	lastUsed := func() (reading, writing *time.Time) {
 		t.Helper()
 		if err := database.Pool.QueryRow(context.Background(), `
-			select (select last_used_at from `+table+` where id = $1),
+			select (select last_used_at from agent_tokens where id = $1),
 			       (select last_used_at from agent_tokens where id = $2)
 		`, reader.ID, writer.ID).Scan(&reading, &writing); err != nil {
 			t.Fatalf("read the tokens' last use: %v", err)
@@ -562,7 +584,7 @@ func readOnlyTokenRecordsItsLastUse(t *testing.T, table string) {
 
 	var aged time.Time
 	if err := database.Pool.QueryRow(context.Background(), `
-		update `+table+` set last_used_at = now() - interval '2 minutes' where id = $1 returning last_used_at
+		update agent_tokens set last_used_at = now() - interval '2 minutes' where id = $1 returning last_used_at
 	`, reader.ID).Scan(&aged); err != nil {
 		t.Fatalf("age the token's last use: %v", err)
 	}

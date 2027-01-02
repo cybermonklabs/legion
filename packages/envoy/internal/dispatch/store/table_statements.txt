@@ -32,7 +32,7 @@
 access_group_members link | which people are in which group
 access_groups actor | the named groups of people to whom a project can be opened
 access_losses delivery | each loss of access that the secrets broker has still to be told: a person lost a project, a person became a restricted member, or a project turned private
-agent_read_tokens actor | the personal tokens that can only read | until agent_tokens holds its rows, then INFRA-10507 deletes it | into agent_tokens
+agent_read_tokens actor | where an older build makes a token that can only read, before its trigger moves the token | until the rollback floor makes none there, then INFRA-10507 deletes it | into agent_tokens
 agent_sessions actor | the agent sessions: the project of each, the projects that its tokens listed, and its person while nobody else has used it
 agent_tokens actor | the personal tokens with which a person's programs act
 agreements judgement | that a person, or an agent for them, agrees with one answer or with one decision as its text was then | replaces decision_keeps

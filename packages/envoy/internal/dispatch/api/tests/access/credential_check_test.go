@@ -128,8 +128,8 @@ func TestASocketCheckPastItsBoundClosesTheSocketForAReopen(t *testing.T) {
 		t.Fatalf("begin the lock: %v", err)
 	}
 	defer func() { _ = lock.Rollback(context.Background()) }()
-	if _, err := lock.Exec(context.Background(), `lock table agent_tokens, agent_read_tokens in access exclusive mode`); err != nil {
-		t.Fatalf("lock the token tables: %v", err)
+	if _, err := lock.Exec(context.Background(), `lock table agent_tokens in access exclusive mode`); err != nil {
+		t.Fatalf("lock the token table: %v", err)
 	}
 	next := opened.Add(check)
 	for next.Before(opened.Add(identity.IdentityCacheTTL)) {

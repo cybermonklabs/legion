@@ -20,12 +20,11 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
-// agentTokenUse is what follows the table in the statement of a token's last use, one text for the
-// two tables of tokens. It writes a use at most once a minute, and never to a token past its
-// expiry (lookUpPersonalToken). Its minute, and the select's that says the use is due, are
+// AgentTokenUse records a token's last use. It writes a use at most once a minute, and never to a
+// token past its expiry (lookUpPersonalToken). Its minute, and the select's that says the use is due, are
 // identity.TokenUseInterval, the minute in which each process sends a token's use at most once
 // (identity.Cache.TakeTokenUse): change the three together.
-const AgentTokenUse = `set last_used_at = now()
+const AgentTokenUse = `update agent_tokens set last_used_at = now()
 		where token_hash = $1
 		  and revoked_at is null
 		  and expires_at > now()
@@ -49,10 +48,6 @@ func PersonalTokenStands(ctx context.Context, q wirekit.Queryer, plaintext strin
 	err := q.QueryRow(ctx, `
 		select coalesce(revoked_at <> now(), false), expires_at <= clock_timestamp(), expires_at
 		from agent_tokens
-		where token_hash = $1
-		union all
-		select coalesce(revoked_at <> now(), false), expires_at <= clock_timestamp(), expires_at
-		from agent_read_tokens
 		where token_hash = $1
 	`, hash[:]).Scan(&revoked, &expired, &expiresAt)
 	if errors.Is(err, pgx.ErrNoRows) {

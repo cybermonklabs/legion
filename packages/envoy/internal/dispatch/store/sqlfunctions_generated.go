@@ -3,6 +3,7 @@
 package store
 
 var writingSQLFunctions = map[string]struct{}{
+	"agent_read_tokens_move":                               {},
 	"agent_sessions_row_security_propagate":                {},
 	"agreements_state_old_decision":                        {},
 	"append_controller_feed":                               {},
