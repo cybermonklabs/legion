@@ -254,6 +254,31 @@ func TestAFeedCopyWaitsInDispatchWhileNoSessionHoldsTheRole(t *testing.T) {
 	}
 }
 
+func TestAFeedThatWaitedWithNoMarkReachesTheControllerThatTakesTheRoleAfterTheMigration(t *testing.T) {
+	t.Parallel()
+	ctx := t.Context()
+	rig := newRoleRig(t)
+	seedProject(t, rig.database)
+	event := appendFeedCopy(t, rig, model.Actor{Kind: "user", ID: "alice"})
+	storetest.ForgetRecipients(t, rig.database, event.ID)
+	if _, err := rig.database.Pool.Exec(ctx, `delete from schema_migrations where version = 20270102054500`); err != nil {
+		t.Fatalf("take back that the migration of the waiting feeds ran: %v", err)
+	}
+	if err := rig.database.Migrate(ctx); err != nil {
+		t.Fatalf("migrate: %v", err)
+	}
+	want := []storetest.RecipientRow{{Kind: model.RecipientKindRole, Addressee: feedRole, Reason: model.RecipientReasonController, Place: 1}}
+	if got := storetest.ReadRecipientRows(t, rig.database, []int64{event.ID})[event.ID]; !slices.Equal(got, want) {
+		t.Fatalf("the migration gave the waiting feed the rows %+v, want %+v", got, want)
+	}
+
+	recv := rig.receiver(t, feedHolder)
+	rig.claim(t, feedRole, feedHolder, roleresolution.SessionEntry{Delivery: roleresolutiontest.DeliveryConsumer})
+	holding(t, rig.deps()).scan(ctx, unfenced{})
+	requireFeedFrame(t, requireOneFeedForward(t, rig, recv, event), event,
+		contracts.RoleForwardDedupePrefix+fmt.Sprintf("dispatch-%d", event.ID))
+}
+
 func TestAFeedWaitsInDispatchWhenTheRecordedHolderIsGone(t *testing.T) {
 	t.Parallel()
 	rig := newRoleRig(t)
