@@ -199,14 +199,3 @@
 		select (a.id) as id,
 			(a.edited_at) as edited_at
 		from asks a) x where x.id = k.id), k.created_at) >= q.updated_since end)
-  union all
-  select 'message' as kind, 'keyword', m.issue_key, null::uuid, null::uuid, m.id::text, null::text,
-         null::text, null::text[],
-         i.title, i.status, null::text, null::text, null::text, i.updated_at,
-         false, m.r
-    from text_posts m join text_issues i on i.key = m.issue_key, q
-   where m.kind = 'message' and ($2 = '' or i.project_key = $2) and /* access test */ (nullif(/* project access: ProjectClause */ coalesce((coalesce(((select q.viewer from q)::jsonb->>'all')::boolean, false) or ((select q.viewer from q)::jsonb->'sees') ? (i.project_key)), false), false) is not null)
-     and (q.status_filter = '' or i.status = q.status_filter)
-     and (q.author_filter = '' or m.author->>'id' = q.author_filter)
-     and (case when q.updated_since is null or m.created_at >= q.updated_since then true
-               else coalesce((select x.edited_at from messages x where x.id = m.id), m.created_at) >= q.updated_since end)
