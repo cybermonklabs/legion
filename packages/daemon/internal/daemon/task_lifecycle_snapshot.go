@@ -231,6 +231,13 @@ func (q *taskIssueQueue) recoverSnapshotLifecycle(ctx context.Context, snapshot 
 		if taken[id] {
 			continue
 		}
+		read, err := q.stopTakenFromRead(ctx, intake.IssueHint{Issue: snapshot.Issue, Revision: event.Seq})
+		if err != nil {
+			return err
+		}
+		if read {
+			continue
+		}
 		if event.Cause != "" && event.By != snapshot.Issue {
 			stop := intake.StopReached{Issue: snapshot.Issue, By: event.By, BySeq: event.BySeq, Seq: event.Seq, Cause: record.StopCause(event.Cause)}
 			if stop.By == "" {
@@ -363,7 +370,7 @@ func (q *taskIssueQueue) applySnapshotLifecycleEvent(ctx context.Context, snapsh
 			ctx = intake.WithSnapshotPersonTodo(ctx, fact.Key, fact.Seq)
 		}
 	}
-	options := taskLifecycleApply{fromSnapshot: true}
+	options := taskLifecycleApply{fromSnapshot: true, fromRead: stop}
 	if event.ClearsSeq > 0 {
 		by := event.By
 		if by == "" {

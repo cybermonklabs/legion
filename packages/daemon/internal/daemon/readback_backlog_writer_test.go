@@ -417,11 +417,12 @@ func (r *readbackRig) eventPagesBelow(cursor int64, since time.Time) []string {
 	return replays
 }
 
-func (r *readbackRig) startTheOriginal() {
+func (r *readbackRig) startTheOriginal(recorded int64) {
 	t := r.t
 	t.Helper()
 	ctx := context.Background()
 	issue := r.rootAt(r.key, phase.Implementing)
+	issue.LastDispatchSeq = recorded
 	r.seedRoot(issue)
 	r.board.sequence(r.key, issue.Rank, issue.LastDispatchSeq)
 	r.board.feed(r.key, issue.LastDispatchSeq)
@@ -584,6 +585,15 @@ func (r *readbackRig) commitTheBacklogMove(seq int64) busEvent {
 	return moved
 }
 
+func (r *readbackRig) commitAnEditTheRecordMisses(seq int64) busEvent {
+	r.t.Helper()
+	edited := r.issueUpdated(r.key, "in_progress", seq).with(map[string]any{"changed": []string{"title"}})
+	r.board.sequence(r.key, "A1", seq)
+	r.board.feed(r.key, seq)
+	r.store(edited)
+	return edited
+}
+
 func (r *readbackRig) awaitTheStop() {
 	r.t.Helper()
 	testwait.Eventually(r.t, "the daemon to commit the stop of "+r.key, func() bool {
@@ -666,7 +676,7 @@ func TestReadbackABacklogNoticeEndsTheOriginalAgentAndItsWriterWithinTheCommitBo
 
 func testReadbackBacklogNotice(t *testing.T, fault readbackFault) {
 	r := newReadbackRig(t, fault)
-	r.startTheOriginal()
+	r.startTheOriginal(1)
 	r.awaitTheOriginalAtWork("before the daemon starts")
 	r.boot()
 	agent, writer := r.awaitTheOriginalAtWork("before the move")
@@ -710,7 +720,7 @@ func TestReadbackAWithheldBacklogMoveRecoversTheCurrentFactsAndEndsTheOriginalAg
 
 func testReadbackWithheldBacklog(t *testing.T, fault readbackFault) {
 	r := newReadbackRig(t, fault)
-	r.startTheOriginal()
+	r.startTheOriginal(1)
 	r.awaitTheOriginalAtWork("before the daemon starts")
 	r.boot()
 	agent, writer := r.awaitTheOriginalAtWork("before the move")
@@ -764,4 +774,78 @@ func testReadbackWithheldBacklog(t *testing.T, fault readbackFault) {
 		restored.Format(time.RFC3339Nano), restored.Sub(committed).Round(time.Millisecond), committed.Format(time.RFC3339Nano),
 		fresh.Format(time.RFC3339Nano), shown[0].path, shown[0].query, check.Format(time.RFC3339Nano), ended.Format(time.RFC3339Nano),
 		withheld.ID, r.processed(withheld.ID), len(r.board.idReadsOf(withheld.ID)), r.readsSince(restored))
+}
+
+// TestReadbackAWithheldBacklogMoveSeveralRevisionsPastTheRecordRecoversTheCurrentFacts holds the
+// daemon's record of the issue at revision 2, cuts its broker connection, commits two edits and then
+// a person's Backlog move at revision 5, withholds every notice of them and lets the connection
+// back. The daemon recovers from the current Dispatch facts: it reads no event log, looks up no
+// missed event by its ID and records no receipt keyed by the withheld move, commits one stop, and its
+// launcher ends the original agent and its writer; the writer starts no write after the first
+// successful check that shows the stop. A later delivery of the withheld notice stops nothing again.
+func TestReadbackAWithheldBacklogMoveSeveralRevisionsPastTheRecordRecoversTheCurrentFacts(t *testing.T) {
+	t.Parallel()
+	r := newReadbackRig(t, readbackFault{})
+	r.startTheOriginal(2)
+	r.awaitTheOriginalAtWork("before the daemon starts")
+	r.boot()
+	agent, writer := r.awaitTheOriginalAtWork("before the move")
+	r.recordIdentities(agent, writer)
+
+	cursor := r.recorded(r.key).LastDispatchSeq
+	if cursor != 2 {
+		t.Fatalf("the daemon records %s at revision %d before the move, want 2", r.key, cursor)
+	}
+	r.holdReadsThatShowTheStop()
+	r.proxy.Cut()
+	missed := []busEvent{r.commitAnEditTheRecordMisses(3), r.commitAnEditTheRecordMisses(4)}
+	withheld := r.commitTheBacklogMove(5)
+	missed = append(missed, withheld)
+	committed := withheld.At
+	r.awaitTheOriginalAtWork("while the connection is down")
+	r.proxy.Restore()
+	restored := time.Now()
+	testwait.Eventually(t, "a Dispatch read of the daemon's to reach the current facts that show the stop", func() bool {
+		return r.readsWaiting() > 0
+	})
+	fresh := r.awaitAFreshWrite()
+	r.letTheStopBeRead()
+	r.awaitTheStop()
+	r.awaitTheOriginalEnds(agent, writer)
+	ended := time.Now()
+
+	shown := r.readsOfTheStop()
+	if len(shown) == 0 {
+		t.Fatalf("no Dispatch read showed the stop of %s, so no check revealed it", r.key)
+	}
+	check := shown[0].at
+	r.requireOneStop(withheld.Seq)
+	for _, late := range r.writesAfter(check) {
+		t.Errorf("the original writer started a write at %s, %s after the first successful check that showed the stop (%s?%s)",
+			late.Format(time.RFC3339Nano), late.Sub(check).Round(time.Millisecond), shown[0].path, shown[0].query)
+	}
+	for _, event := range missed {
+		if reads := r.board.idReadsOf(event.ID); len(reads) != 0 {
+			t.Errorf("the recovery looked the missed event dispatch-%d at revision %d up by its ID %d times, want none", event.ID, event.Seq, len(reads))
+		}
+	}
+	if r.processed(withheld.ID) {
+		t.Errorf("the recovery recorded a receipt keyed by the withheld event dispatch-%d, want none", withheld.ID)
+	}
+	for _, path := range r.readsSince(restored) {
+		if strings.Contains(path, "/"+r.key+"/events?") {
+			t.Errorf("the recovery read %s, the event log of %s: it replays events instead of reading the current facts", path, r.key)
+		}
+		if strings.Contains(path, "blocker") || strings.Contains(path, "blocked") {
+			t.Errorf("the recovery read %s, a poll for blockers", path)
+		}
+	}
+	t.Logf("recovery trigger: the reconnect at %s, %s after the withheld move at revision %d committed at %s, with the record at revision %d; the writer's last write start before the check was at %s; first successful check that showed the stop: %s?%s at %s; the original processes were gone by %s; receipt keyed by dispatch-%d recorded %t; ID reads of it %d; reads after the reconnect %v",
+		restored.Format(time.RFC3339Nano), restored.Sub(committed).Round(time.Millisecond), withheld.Seq, committed.Format(time.RFC3339Nano), cursor,
+		fresh.Format(time.RFC3339Nano), shown[0].path, shown[0].query, check.Format(time.RFC3339Nano), ended.Format(time.RFC3339Nano),
+		withheld.ID, r.processed(withheld.ID), len(r.board.idReadsOf(withheld.ID)), r.readsSince(restored))
+
+	r.handled(r.publish(withheld))
+	r.requireOneStop(withheld.Seq)
+	t.Logf("the withheld notice dispatch-%d, delivered after the recovery, was acknowledged and stopped nothing again", withheld.ID)
 }

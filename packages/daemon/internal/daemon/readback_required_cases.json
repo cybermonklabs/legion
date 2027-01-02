@@ -5,6 +5,9 @@
   "//packages/daemon/internal/daemon:daemon_readback_backlog_notice_test": [
     "TestReadbackABacklogNoticeEndsTheOriginalAgentAndItsWriterWithinTheCommitBound"
   ],
+  "//packages/daemon/internal/daemon:daemon_readback_backlog_withheld_gap_test": [
+    "TestReadbackAWithheldBacklogMoveSeveralRevisionsPastTheRecordRecoversTheCurrentFacts"
+  ],
   "//packages/daemon/internal/daemon:daemon_readback_backlog_withheld_test": [
     "TestReadbackAWithheldBacklogMoveRecoversTheCurrentFactsAndEndsTheOriginalAgentAndItsWriter"
   ],
