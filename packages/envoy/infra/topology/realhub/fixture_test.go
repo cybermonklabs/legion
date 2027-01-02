@@ -111,14 +111,19 @@ func newHub(t *testing.T, bin binaries, cutConsumerCreate bool) *hub {
 
 func newHubWithRoutes(t *testing.T, bin binaries, cutConsumerCreate bool, stats *testnats.RouteStatsHold) *hub {
 	t.Helper()
-	h := newHubWithoutLog(t, bin, natsgrant.Topology(), cutConsumerCreate, stats)
+	h := newHubCluster(t, bin, natsgrant.Topology(), cutConsumerCreate, stats)
 	h.open(t, user("admin")).api(t, "$JS.API.STREAM.CREATE.ENVOY_NOTIFICATIONS", nats.StreamConfig{
 		Name: "ENVOY_NOTIFICATIONS", Subjects: bus.StreamCarriedSubjects(), Storage: nats.FileStorage, Replicas: 3, MaxBytes: 1 << 20,
 	}, nil)
 	return h
 }
 
-func newHubWithoutLog(t *testing.T, bin binaries, topologyGrant natsgrant.Permissions, cutConsumerCreate bool, stats *testnats.RouteStatsHold) *hub {
+func newHubWithoutLog(t *testing.T, bin binaries, topologyGrant natsgrant.Permissions, cutConsumerCreate bool) *hub {
+	t.Helper()
+	return newHubCluster(t, bin, topologyGrant, cutConsumerCreate, nil)
+}
+
+func newHubCluster(t *testing.T, bin binaries, topologyGrant natsgrant.Permissions, cutConsumerCreate bool, stats *testnats.RouteStatsHold) *hub {
 	t.Helper()
 	h := &hub{bin: bin, dir: t.TempDir(), seeds: map[string]string{}, tokens: map[string]string{}, ctx: testwait.Context(t)}
 	h.http = &http.Client{Transport: &http.Transport{}}

@@ -677,7 +677,7 @@ func stepAdmissionRecovers(t *testing.T, h *hub) {
 }
 
 func controlNoTopology(t *testing.T, bin binaries) {
-	h := newHubWithoutLog(t, bin, natsgrant.Topology(), false, nil)
+	h := newHubWithoutLog(t, bin, natsgrant.Topology(), false)
 	h.startCallout(t, true)
 	admin := h.open(t, user("admin"))
 	testwait.Until(t, "no streams before apply", func() ([]string, bool) {
