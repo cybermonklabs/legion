@@ -387,7 +387,7 @@ type parentRowMove struct {
 }
 
 func (r *Reconcile) moveParentRowInTx(ctx context.Context, tx pgx.Tx, row parentRowCandidate) (parentRowMove, error) {
-	if err := LockPullRequestHeadWrites(ctx, tx, []report.ResultPullRequest{
+	if err := lockWrittenPullHeads(ctx, tx, []report.ResultPullRequest{
 		{Repository: row.repo, Number: row.number},
 		{Repository: row.urlRepo, Number: row.number},
 	}); err != nil {

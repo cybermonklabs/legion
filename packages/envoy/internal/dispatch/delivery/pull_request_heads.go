@@ -1305,9 +1305,20 @@ func markPullRequestWriter(ctx context.Context, tx pgx.Tx, repos []string, numbe
 }
 
 func lockObservedPullHead(ctx context.Context, tx pgx.Tx, head PullRequestHead) error {
-	return LockPullRequestHeadWrites(ctx, tx, []report.ResultPullRequest{{
+	return lockWrittenPullHeads(ctx, tx, []report.ResultPullRequest{{
 		Repository: head.Repo, Number: head.Number, RepositoryID: head.PullRepositoryID, PullID: head.PullRequestID,
 	}})
+}
+
+func lockWrittenPullHeads(ctx context.Context, tx pgx.Tx, pulls []report.ResultPullRequest) error {
+	if err := LockPullRequestHeadWrites(ctx, tx, pulls); err != nil {
+		return err
+	}
+	repos, numbers := make([]string, len(pulls)), make([]int, len(pulls))
+	for i, pull := range pulls {
+		repos[i], numbers[i] = pull.Repository, pull.Number
+	}
+	return markPullRequestWriter(ctx, tx, repos, numbers)
 }
 
 // LockPullRequestHeadWrites takes repository and named pull locks before the immutable identities
@@ -1346,9 +1357,6 @@ func lockNamedPullHeads(ctx context.Context, tx pgx.Tx, repositories []string, n
 			join pull_request_heads h on lower(h.repo) = lower(named.repo) and h.number = named.number
 			where h.pull_repository_id > 0 and h.pull_request_id > 0) stored`,
 		[]any{repositories, numbers}, &storedRepositoryIDs, &storedPullIDs); err != nil {
-		return err
-	}
-	if err := markPullRequestWriter(ctx, tx, repositories, numbers); err != nil {
 		return err
 	}
 	repositoryIDs, pullIDs = append(repositoryIDs, storedRepositoryIDs...), append(pullIDs, storedPullIDs...)

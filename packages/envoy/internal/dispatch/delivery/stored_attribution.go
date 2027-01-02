@@ -710,5 +710,8 @@ func lockUnfoundItemSources(ctx context.Context, tx pgx.Tx, repos []string, numb
 }
 
 func lockStoredPullRequestHeads(ctx context.Context, tx pgx.Tx, repos []string, numbers []int) error {
-	return lockNamedPullHeads(ctx, tx, repos, numbers, nil, nil)
+	if err := lockNamedPullHeads(ctx, tx, repos, numbers, nil, nil); err != nil {
+		return err
+	}
+	return markPullRequestWriter(ctx, tx, repos, numbers)
 }

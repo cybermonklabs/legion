@@ -335,7 +335,7 @@ func (r *Reconcile) storeObservedItemClaims(ctx context.Context, pull PullReques
 		if err := tx.QueryRow(ctx, storedSpelling, pull.Repo, pull.Number).Scan(&spelling); err != nil && !errors.Is(err, pgx.ErrNoRows) {
 			return fmt.Errorf("read the spelling %s#%d is stored under: %w", pull.Repo, pull.Number, err)
 		}
-		if err := LockPullRequestHeadWrites(ctx, tx, []report.ResultPullRequest{
+		if err := lockWrittenPullHeads(ctx, tx, []report.ResultPullRequest{
 			{Repository: pull.Repo, Number: pull.Number, RepositoryID: payload.Base.Repo.ID, PullID: payload.ID},
 			{Repository: spelling, Number: pull.Number},
 		}); err != nil {
