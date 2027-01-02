@@ -12,6 +12,8 @@ import {
 import { blockIdOf } from "./editor/schema/block-ids";
 import { canReadTheCaret, readThePage } from "./progressive-build";
 
+export const BLOCK_HIGHLIGHT_ATTR = "data-proof-block-highlight";
+
 type HighlightTarget = "mark" | "block";
 
 const ACTIVE_CLASS: Readonly<Record<HighlightTarget, string>> = {
@@ -140,7 +142,10 @@ function highlightDecorations(doc: ProseMirrorNode, value: EditorHighlights): De
   doc.descendants((node, pos) => {
     const block = blockDrawing(node, value);
     if (block.classes.length > 0) {
-      const attrs: { class: string; title?: string } = { class: block.classes.join(" ") };
+      const attrs: Record<string, string> = {
+        class: block.classes.join(" "),
+        [BLOCK_HIGHLIGHT_ATTR]: "",
+      };
       if (block.titles.length > 0) attrs.title = block.titles.join("\n");
       decorations.push(Decoration.node(pos, pos + node.nodeSize, attrs));
     }

@@ -253,6 +253,13 @@ for (const path of paths) {
         await expect(drawing, `${path}: what the redraw draws before selectionchange`).toHaveCount(
           path === "pulse end" ? 0 : 1
         );
+        if (path === "spec marks") {
+          const otherInk = await drawing.evaluate((row) => getComputedStyle(row).backgroundColor);
+          const ordinaryInk = await caret.evaluate((row) => getComputedStyle(row).backgroundColor);
+          expect(otherInk, "the changed paragraph paints a different background").not.toBe(
+            ordinaryInk
+          );
+        }
         if (path === "reference title") {
           await expect(drawing, "the reference title's accessible name").toHaveAttribute(
             "aria-label",

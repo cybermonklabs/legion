@@ -36,5 +36,10 @@
 
 .milkdown .editor blockquote:not(:where(.not-prose, .not-prose *)) {
   /* biome-ignore lint/plugin: the step back is the bar and the padding of the quote in `lib.css`, and the room is measured from the text. */
-  margin-left: clamp(-20px, calc((100% - 20px - var(--proof-nesting-room, 20ch)) * 1000), 0px);
+  --proof-quote-step-back: clamp(
+    -20px,
+    calc((100% - 20px - var(--proof-nesting-room, 20ch)) * 1000),
+    0px
+  );
+  margin-left: var(--proof-quote-step-back);
 }

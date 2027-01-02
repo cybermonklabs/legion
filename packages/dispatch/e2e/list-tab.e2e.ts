@@ -5,7 +5,14 @@ import { writeFile } from "node:fs/promises";
 
 import { createIssue, createPriority, createProject, getArtifact, getArtifactText } from "./api";
 import { hostedCard } from "./ask-blocks-rows";
-import { documentEditor, openSpec, placeCaret, placeCaretAtEnd, selectEditorQuote } from "./editor";
+import {
+  documentEditor,
+  openSpec,
+  placeCaret,
+  placeCaretAtEnd,
+  placeCaretIn,
+  selectEditorQuote,
+} from "./editor";
 import { gotoIssue } from "./issue-page";
 import { blockNode, expectOpeningLanded, focusRow } from "./issue-page-g";
 import { withIssuePage } from "./issue-page-option";
@@ -828,6 +835,7 @@ test("priority description keeps its top-level list item", async ({ page }) => {
   await page.goto(`/priorities/${priority.id}`);
   const editor = page.getByRole("textbox", { exact: true, name: "Description" });
   await expect(editor).toContainText("Second item");
+  await expect(editor.locator("[data-outline-row]")).toHaveCount(0);
   await placeCaretAtEnd(editor);
   await page.keyboard.press("Tab");
   expect.soft(await listItems(editor)).toEqual([
@@ -844,6 +852,48 @@ test("priority description keeps its top-level list item", async ({ page }) => {
   await editor.getByText("First item", { exact: true }).click();
   await page.keyboard.press("Tab");
   expect(await listItems(editor)).toEqual(flatBullets.slice(0, 2));
+});
+
+// SLOW(>=2s): Opens a real priority description and uses its existing fold shortcut.
+test("priority descriptions keep their list folds without outline row behavior @phone", async ({
+  page,
+}) => {
+  const priority = await createPriority({
+    description: [
+      ":::requirement{#lighting}",
+      "Check the stage lights.",
+      "",
+      "The light stays visible.",
+      ":::",
+      "",
+      "- Parent tool",
+      "  - Nested tool",
+    ].join("\n"),
+    owner: "alice",
+    title: "Stage notes",
+  });
+  await page.goto(`/priorities/${priority.id}`);
+  const editor = page.getByRole("textbox", { exact: true, name: "Description" });
+  const typed = editor.getByText("The light stays visible.", { exact: true });
+  const nested = editor.locator("li > ul");
+  const outlineAttributes = editor.locator(
+    "[data-outline-row], [data-outline-caret], [data-outline-folded], [data-outline-pointed]"
+  );
+  const mod = await page.evaluate(() => (navigator.userAgent.includes("Mac") ? "Meta" : "Control"));
+  await expect(typed).toBeVisible();
+  await placeCaretIn(editor, "after", "Check the stage lights.");
+  await page.keyboard.press(`${mod}+Alt+f`);
+  await expect(typed).not.toHaveAttribute("hidden");
+  await expect(typed).toBeVisible();
+  await expect(outlineAttributes).toHaveCount(0);
+
+  await placeCaretIn(editor, "after", "Parent tool");
+  await page.keyboard.press(`${mod}+Alt+f`);
+  await expect(nested).toHaveAttribute("hidden", "until-found");
+  await expect(outlineAttributes).toHaveCount(0);
+  await page.keyboard.press(`${mod}+Alt+f`);
+  await expect(nested).not.toHaveAttribute("hidden");
+  await expect(editor.getByText("Nested tool", { exact: true })).toBeVisible();
 });
 
 test("a priority description saves and reopens a renumbered sublist", async ({ page }) => {

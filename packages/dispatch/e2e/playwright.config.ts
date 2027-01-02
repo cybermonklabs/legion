@@ -67,10 +67,13 @@ const webkitPhoneRows = [
   /at 3[69]0 px the head of an (?:answered|open) question's thread stands still/,
   /at 390 px the request, conversation and Approve of an approval of two documents stay/,
   /at 390 px an approval's text stays where it is first drawn when Next change comes/,
+  /outline rows .* @phone$/,
 ];
 const signInSpecs = /\/signin\.multiprocess\.e2e\.ts$/;
 const twoBuildsSpecs = /\/two-builds\.multiprocess\.e2e\.ts$/;
 const namesBuildB = binaryB !== undefined || Boolean(process.env.DISPATCH_E2E_WEB_DIST_B);
+const outlineTimingSpecs = /\/outliner-timing\.multiprocess\.e2e\.ts$/;
+const compareOutlineTiming = process.env.DISPATCH_E2E_OUTLINE_TIMING === "1";
 const twoProcessWitnessSpecs = /\/concurrent-witness\.multiprocess\.e2e\.ts$/;
 const namesTwoProcessWitness = process.env.DISPATCH_E2E_TWO_PROCESS_WITNESS === "1";
 // The c-doc-links driver runs only as one side of a comparison of two builds, which names its mode
@@ -134,11 +137,29 @@ const multiprocessProjects = [
             signInSpecs,
             verifiedGithubSpecs,
             ...(namesBuildB ? [] : [twoBuildsSpecs]),
+            ...(compareOutlineTiming ? [] : [outlineTimingSpecs]),
             ...(namesTwoProcessWitness ? [] : [twoProcessWitnessSpecs]),
           ],
     use: { ...devices["Desktop Chrome"] },
     retries: 0,
   },
+  ...(compareOutlineTiming
+    ? [
+        {
+          name: "iphone",
+          testMatch: outlineTimingSpecs,
+          grepInvert: /outline Enter in 4,392 blocks/,
+          use: { ...devices["iPhone 13"], browserName: "chromium" as const },
+          retries: 0,
+        },
+        {
+          name: "webkit-iphone",
+          testMatch: outlineTimingSpecs,
+          use: { ...devices["iPhone 13"] },
+          retries: 0,
+        },
+      ]
+    : []),
 ];
 
 const readersPlaceRows =
@@ -198,6 +219,7 @@ const parallelProjects = [
     testMatch: [
       /\/(?:agent-view|agent-view-settings|phone|phone-conversation|live-socket|inbox-phone|inbox|inbox-ask-card|inbox-reading-pane|ask-card-rewrite-instructions)\.e2e\.ts$/,
       /\/agent-attach-file\.e2e\.ts$/,
+      /\/outliner\.e2e\.ts$/,
     ],
     grep: webkitPhoneRows,
     use: { ...devices["iPhone 13"] },

@@ -1,3 +1,327 @@
+.proof-editor {
+  --outline-fold-column: 14px;
+  --outline-bullet-column: 20px;
+  --outline-dot: 7px;
+  --outline-paragraph-dot: radial-gradient(
+    circle,
+    var(--color-page-bullet) calc(var(--outline-dot) / 2),
+    transparent 0
+  );
+  --outline-step: 22px;
+  --outline-halo: 16px;
+  --outline-chevron: 8px;
+  --outline-chevron-stroke: 1px;
+  --outline-control-height: 24px;
+  --outline-fold-height: 22px;
+}
+
+@media (width < 600px) {
+  .proof-editor {
+    --outline-step: 14px;
+  }
+}
+
+@media (width < 400px) {
+  .proof-editor {
+    --outline-step: 8px;
+  }
+}
+
+.proof-editor[data-outline-rows] .ProseMirror {
+  padding-inline-start: calc(var(--outline-fold-column) + var(--outline-bullet-column));
+}
+
+.proof-editor
+  [data-outline-depth]:not(
+    :where(.proof-outline-unindented-paragraph:not([data-proof-block-highlight]))
+  ) {
+  --outline-indent: calc(var(--outline-step) * var(--outline-depth));
+  --outline-depth: 0;
+  --outline-body-offset: 0px;
+  margin-left: calc(var(--outline-indent) + var(--outline-body-offset));
+}
+
+.proof-editor [data-outline-depth="1"] {
+  --outline-depth: 1;
+}
+.proof-editor [data-outline-depth="2"] {
+  --outline-depth: 2;
+}
+.proof-editor [data-outline-depth="3"] {
+  --outline-depth: 3;
+}
+.proof-editor [data-outline-depth="4"] {
+  --outline-depth: 4;
+}
+.proof-editor [data-outline-depth="5"] {
+  --outline-depth: 5;
+}
+.proof-editor [data-outline-depth="6"] {
+  --outline-depth: 6;
+}
+
+.proof-editor :is(ul, ol)[data-outline-depth]:not([data-outline-child]) {
+  padding-inline-start: 0;
+}
+
+.proof-editor [data-outline-child][data-outline-row] {
+  --outline-body-offset: var(--outline-step);
+}
+
+.proof-editor .milkdown blockquote[data-outline-row] {
+  margin-left: calc(
+    var(--outline-indent) +
+    var(--outline-body-offset) +
+    var(--proof-quote-step-back, 0px)
+  );
+}
+
+.proof-editor .milkdown [data-markdown-table-frame][data-outline-row] {
+  margin-left: max(
+    calc(var(--outline-indent) + var(--outline-body-offset)),
+    var(--proof-table-menu-inset, 0px)
+  );
+}
+
+.proof-editor
+  [data-outline-row]:not(
+    :where(.proof-outline-unindented-paragraph:not([data-proof-block-highlight]))
+  ) {
+  --outline-bullet-ink: var(--color-page-bullet);
+  --outline-row-center: 0.5lh;
+  --outline-marker-left: calc((var(--outline-bullet-column) + var(--outline-halo)) / -2);
+  --outline-marker-top: calc(var(--outline-row-center) - var(--outline-halo) / 2);
+  --outline-dot-paint: radial-gradient(
+    circle,
+    var(--outline-bullet-ink) calc(var(--outline-dot) / 2),
+    transparent 0
+  );
+  position: relative;
+}
+
+.proof-editor h1[data-outline-row],
+.proof-editor :is(h2, h3, h4, h5, h6)[data-outline-row] {
+  font-size: inherit;
+  font-weight: var(--heading-weight);
+  line-height: var(--line-height);
+}
+
+.proof-editor hr[data-outline-row] {
+  --outline-row-center: 0px;
+  overflow: visible;
+}
+
+.proof-editor [data-outline-row="requirement"] {
+  --outline-bullet-ink: var(--color-page-statement);
+}
+.proof-editor [data-outline-row="ask"] {
+  --outline-bullet-ink: var(--color-page-question);
+}
+.proof-editor [data-outline-row="check"] {
+  --outline-bullet-ink: var(--color-page-check);
+}
+.proof-editor [data-outline-row="plan_task"] {
+  --outline-bullet-ink: var(--color-page-step);
+}
+
+.proof-editor
+  [data-outline-row]:is(
+    [data-outline-row="requirement"],
+    [data-outline-row="check"],
+    [data-outline-row="plan_task"],
+    [data-outline-row="decision"]
+  ) {
+  --outline-dot-paint: linear-gradient(var(--outline-bullet-ink), var(--outline-bullet-ink));
+}
+
+.proof-editor
+  [data-outline-row]:not(
+    :where(.proof-outline-unindented-paragraph:not([data-proof-block-highlight]))
+  )::before {
+  content: "";
+  position: absolute;
+  left: var(--outline-marker-left);
+  top: var(--outline-marker-top);
+  width: var(--outline-halo);
+  height: var(--outline-halo);
+  border-radius: 50%;
+  background-image: var(--outline-dot-paint);
+  background-position: center;
+  background-repeat: no-repeat;
+  background-size: var(--outline-dot) var(--outline-dot);
+  pointer-events: none;
+}
+
+.proof-editor
+  .ProseMirror
+  > p[data-outline-row="paragraph"]:not(
+    :where(.proof-outline-unindented-paragraph, [data-proof-block-highlight])
+  ) {
+  border-image:
+    radial-gradient(
+      circle at calc(var(--outline-bullet-column) / 2) var(--outline-row-center),
+      var(--outline-bullet-ink) calc(var(--outline-dot) / 2),
+      transparent 0
+    )
+    0 fill / 0 / 0 0 0 var(--outline-bullet-column);
+}
+
+.proof-editor
+  .ProseMirror
+  > p[data-outline-row="paragraph"]:not(
+    :where(.proof-outline-unindented-paragraph, [data-proof-block-highlight])
+  )::before {
+  content: none;
+}
+
+.proof-editor .proof-outline-unindented-paragraph:not([data-proof-block-highlight]) {
+  margin-left: calc(-1 * var(--outline-bullet-column));
+  padding-left: var(--outline-bullet-column);
+  background-image: var(--outline-paragraph-dot);
+  background-position: calc((var(--outline-bullet-column) - var(--outline-dot)) / 2)
+    calc((1lh - var(--outline-dot)) / 2);
+  background-size: var(--outline-dot) var(--outline-dot);
+  background-repeat: no-repeat;
+}
+
+.proof-editor[data-outline-rows] .editor.ProseMirror > p.is-editor-empty:first-child::before {
+  content: none;
+}
+
+.proof-editor[data-outline-rows] .editor.ProseMirror > p.is-editor-empty:first-child::after {
+  content: attr(data-placeholder);
+  position: absolute;
+  inset-block-start: 0;
+  inset-inline-start: var(--outline-placeholder-inset, 0px);
+  color: var(--color-ink-muted);
+  pointer-events: none;
+  font-style: italic;
+}
+
+.proof-editor
+  .proof-outline-unindented-paragraph.is-editor-empty:not([data-proof-block-highlight]) {
+  position: relative;
+  --outline-placeholder-inset: var(--outline-bullet-column);
+}
+
+.proof-mermaid-block[data-outline-row] {
+  overflow: visible;
+}
+.proof-mermaid-block[data-outline-row] > .proof-mermaid-preview {
+  border-start-start-radius: inherit;
+  border-start-end-radius: inherit;
+}
+.proof-mermaid-block[data-outline-row] > .proof-mermaid-source {
+  border-end-start-radius: inherit;
+  border-end-end-radius: inherit;
+  overflow: hidden;
+}
+
+.proof-editor :is([data-outline-row="check"], [data-outline-row="decision"])::before {
+  transform: rotate(45deg);
+}
+
+.proof-editor [data-outline-folded]::before {
+  background-color: var(--color-page-guide);
+}
+
+.proof-editor li[data-outline-row] {
+  list-style: none;
+}
+
+.proof-editor ol > li[data-outline-row]::before {
+  content: counter(list-item) ".";
+  background-image: none;
+  color: var(--outline-bullet-ink);
+  display: grid;
+  grid-template-columns: minmax(max-content, 1fr);
+  justify-content: end;
+  text-align: center;
+  font-size: var(--text-xs);
+  line-height: var(--outline-halo);
+  white-space: nowrap;
+}
+
+.proof-editor ul > li.proof-task-item[data-outline-row]::before {
+  content: "";
+  background-image: none;
+}
+
+.proof-editor ul > li.proof-task-item[data-outline-row] > .proof-task-checkbox {
+  position: absolute;
+  /* biome-ignore lint/plugin: the task checkbox takes clicks over the outline button at the same marker. */
+  z-index: calc(var(--layer-popup) + 1);
+  left: calc(var(--outline-marker-left) + 1px);
+  top: calc(var(--outline-marker-top) + 1px);
+  width: calc(var(--outline-halo) - 2px);
+  height: calc(var(--outline-halo) - 2px);
+  min-width: 0;
+  min-height: 0;
+  margin: 0;
+  line-height: inherit;
+  transform: none;
+}
+
+.proof-editor ul > li.proof-task-item[data-outline-row] > p,
+.proof-editor ol > li.proof-task-item[data-outline-row] > p[data-outline-row] {
+  display: block;
+}
+
+.proof-editor [data-outline-foldable]::after,
+.proof-outline-controls:not([data-outline-rows]) button[aria-expanded]::after {
+  --outline-fold-downstroke: linear-gradient(
+    45deg,
+    transparent calc(50% - var(--outline-chevron-stroke)),
+    var(--color-page-quiet) 0 calc(50% + var(--outline-chevron-stroke)),
+    transparent 0
+  );
+  --outline-fold-upstroke: linear-gradient(
+    -45deg,
+    transparent calc(50% - var(--outline-chevron-stroke)),
+    var(--color-page-quiet) 0 calc(50% + var(--outline-chevron-stroke)),
+    transparent 0
+  );
+  --outline-chevron-arm: calc(var(--outline-chevron) / 2);
+  content: "";
+  position: absolute;
+  width: var(--outline-fold-column);
+  height: var(--outline-fold-height);
+  background:
+    var(--outline-fold-downstroke) calc(50% - var(--outline-chevron-arm) / 2) center /
+    var(--outline-chevron-arm) var(--outline-chevron-arm) no-repeat,
+    var(--outline-fold-upstroke) calc(50% + var(--outline-chevron-arm) / 2) center /
+    var(--outline-chevron-arm) var(--outline-chevron-arm) no-repeat;
+}
+
+.proof-editor [data-outline-foldable]::after {
+  left: calc(-1 * (var(--outline-bullet-column) + var(--outline-fold-column)));
+  top: calc(var(--outline-row-center) - var(--outline-fold-height) / 2);
+  cursor: pointer;
+  opacity: 0;
+}
+
+.proof-outline-controls:not([data-outline-rows]) button[aria-expanded]::after {
+  inset: 0;
+  margin: auto;
+  pointer-events: none;
+}
+
+.proof-outline-controls:not([data-outline-rows]) button[aria-expanded] > svg {
+  visibility: hidden;
+}
+
+.proof-editor [data-outline-folded]::after,
+.proof-outline-controls:not([data-outline-rows]) button[aria-expanded="false"]::after {
+  background-position:
+    center calc(50% - var(--outline-chevron-arm) / 2),
+    center calc(50% + var(--outline-chevron-arm) / 2);
+}
+
+.proof-editor [data-outline-foldable]:is([data-outline-pointed], [data-outline-folded])::after,
+.proof-editor .ProseMirror:focus [data-outline-foldable][data-outline-caret]::after {
+  opacity: 1;
+}
+
 .proof-outline-controls {
   --proof-outline-size: 24px;
   --proof-outline-height: 24px;
@@ -7,6 +331,11 @@
   width: var(--proof-outline-size);
   transform: translate(-100%, -50%);
   user-select: none;
+}
+
+.proof-outline-controls[data-outline-rows] {
+  width: var(--outline-bullet-column);
+  transform: translate(-50%, -50%);
 }
 
 .proof-outline-controls[hidden] {
@@ -21,12 +350,28 @@
   line-height: var(--proof-outline-height);
 }
 
-/* A floating selection bar must not intercept a block's native drop target. */
+.proof-outline-controls[data-outline-rows] button {
+  display: block;
+  width: var(--outline-bullet-column);
+  min-width: var(--outline-bullet-column);
+  height: var(--outline-control-height);
+  min-height: var(--outline-control-height);
+  padding: 0;
+  background: transparent;
+}
+
+.proof-outline-controls[data-outline-rows] button::before {
+  content: none;
+}
+
+.proof-outline-controls button[draggable="true"] {
+  cursor: grab;
+}
+
 .proof-editor .ProseMirror[data-outline-dragging="true"] ~ .dispatch-action-bar {
   visibility: hidden;
 }
 
-/* Keep browser Find's hidden-until-found contract. Never replace this with display:none. */
 .proof-editor [data-outline-hidden][hidden="until-found"] {
   margin-block: 0;
   padding-block: 0;
@@ -42,10 +387,16 @@
   pointer-events: none;
 }
 
-/* The single control fits the existing 24px margin without changing the text column.
-   Coarse pointers increase only its height; its center stays on the first rendered line. */
 @media (any-pointer: coarse) {
+  .proof-editor {
+    --outline-control-height: 44px;
+  }
+
   .proof-outline-controls {
     --proof-outline-height: 44px;
+  }
+
+  .proof-editor [data-outline-foldable]::after {
+    opacity: 1;
   }
 }
