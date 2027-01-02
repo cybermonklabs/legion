@@ -1,0 +1,25 @@
+{
+  "blocked": "SDB-5",
+  "blockedTitle": "The issue that waits on it",
+  "blockerTitles": [
+    "The first issue it waits on",
+    "The second issue it waits on"
+  ],
+  "blockers": [
+    "SDB-3",
+    "SDB-4"
+  ],
+  "children": [
+    "SDB-6",
+    "SDB-7"
+  ],
+  "issue": "SDB-1",
+  "other": "SDB-8",
+  "parent": "SDB-2",
+  "parentTitle": "The parent whose title runs on well past the drawer's room The parent whose title runs on well past the drawer's room The parent whose title runs on well past the drawer's room The parent whose titlex",
+  "project": "SDB",
+  "pullRequest": "https://github.com/acme/drawer/pull/41",
+  "referencing": "SDB-9",
+  "spec": "a0127e1e-082c-4b20-9dec-4974807c5153",
+  "title": "The issue the drawer reads"
+}

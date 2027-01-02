@@ -20,7 +20,7 @@ test("a compact secondary button keeps the narrow-screen target and the shared f
   render(<Button variant="secondary-compact">Stop</Button>);
   const button = screen.getByRole("button", { name: "Stop" });
   expect(button.className).toBe(
-    `${CONTROL_TARGET} inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent aria-disabled:not-data-palette:opacity-60 aria-disabled:data-palette:text-text-disabled`
+    `${CONTROL_TARGET} any-pointer-coarse:before:box-content any-pointer-coarse:before:border any-pointer-coarse:before:border-transparent inline-flex min-h-11 shrink-0 items-center justify-center rounded-lg border px-3 py-1 text-xs font-medium whitespace-nowrap sm:min-h-7 sm:px-2 border-border-strong text-text-muted not-aria-disabled:hover:border-accent aria-disabled:not-data-palette:opacity-60 aria-disabled:data-palette:text-text-disabled`
   );
   expect(button.hasAttribute("data-design-focus")).toBe(true);
 });

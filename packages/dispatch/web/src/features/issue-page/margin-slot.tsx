@@ -1,16 +1,6 @@
-import {
-  createContext,
-  type ReactNode,
-  useCallback,
-  useContext,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from "react";
+import { createContext, type ReactNode, useCallback, useContext, useEffect, useState } from "react";
 
 import { PHONE_THREAD_ATTRIBUTE } from "../../lib/timing-contract";
-import { useFollowing } from "./slots/following";
 
 export type MarginFill = (content: ReactNode, recoveredReply: boolean) => ReactNode;
 
@@ -20,11 +10,20 @@ const MarginFillRegistry = createContext<(fill: MarginFill | undefined) => void>
 
 const MarginDrawsSlotContext = createContext(false);
 
-export type MarginDrawerCause = "reader" | "automatic";
+export type MarginDrawerCause = "reader" | "automatic" | "refusal";
+
+export const DOCKED_DRAWER_QUERY = "(min-width: 1280px)";
+
+export const DOCK_TOP_PROPERTY = "--issue-dock-top";
+
+export const DOCKED_DRAWER_HEIGHT = `max(0px, calc(100dvh - max(var(--issue-identity-height, 0px), var(${DOCK_TOP_PROPERTY}, 0px))))`;
 
 export interface MarginDrawer {
   readonly closedByReader: () => boolean;
+  readonly docks?: boolean;
+  readonly dockWidth?: number;
   readonly open: boolean;
+  readonly openedByCall?: boolean;
   readonly page?: MarginDrawerPage;
   readonly setOpen: (open: boolean, cause: MarginDrawerCause) => void;
   readonly setPage: (page: MarginDrawerPage | undefined) => void;
@@ -32,6 +31,7 @@ export interface MarginDrawer {
 
 export interface MarginDrawerPage {
   readonly chrome: Readonly<Record<string, string>>;
+  readonly dock?: HTMLElement | null;
   readonly leaveFocusOnNextOpen: () => void;
   readonly routeItem: (location: {
     readonly hash: string;
@@ -42,41 +42,20 @@ export interface MarginDrawerPage {
   readonly words: { readonly close: string; readonly details: string };
 }
 
-export function useMarginDrawerState(owner: string | undefined): MarginDrawer {
-  const following = useFollowing();
-  const [openedFor, setOpenedFor] = useState<string | undefined>(undefined);
-  if (openedFor !== undefined && openedFor !== owner) setOpenedFor(undefined);
-  const [page, setPage] = useState<MarginDrawerPage | undefined>(undefined);
-  const readerClose = useRef<{
-    closed: boolean;
-    following: string;
-    owner: string | undefined;
-  } | null>(null);
-  if (readerClose.current === null) readerClose.current = { closed: false, following, owner };
-  const visit = readerClose.current;
-  if (visit.following !== following) {
-    visit.following = following;
-    visit.closed = false;
-  }
-  visit.owner = owner;
-  return useMemo(
-    () => ({
-      closedByReader: () => visit.following === following && visit.closed,
-      open: openedFor !== undefined && openedFor === owner,
-      page,
-      setOpen: (open: boolean, cause: MarginDrawerCause) => {
-        if (visit.following !== following || visit.owner !== owner) return;
-        if (cause === "automatic" && open && visit.closed) return;
-        if (cause === "reader") visit.closed = !open;
-        setOpenedFor(open ? owner : undefined);
-      },
-      setPage,
-    }),
-    [following, openedFor, owner, page, visit]
-  );
+const MarginDrawerContext = createContext<MarginDrawer | undefined>(undefined);
+
+const openingControls = new WeakMap<MarginDrawerPage, HTMLElement>();
+
+export function noteOpeningControl(page: MarginDrawerPage, control: HTMLElement): void {
+  openingControls.set(page, control);
 }
 
-const MarginDrawerContext = createContext<MarginDrawer | undefined>(undefined);
+export function takeOpeningControl(page: MarginDrawerPage | undefined): HTMLElement | null {
+  if (page === undefined) return null;
+  const control = openingControls.get(page) ?? null;
+  openingControls.delete(page);
+  return control;
+}
 
 export const DETAILS_ATTRIBUTE = "data-details";
 

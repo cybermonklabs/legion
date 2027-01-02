@@ -21,13 +21,22 @@ export function assigneeControlName(issueKey: string): string {
   return `Assignee of ${issueKey}`;
 }
 
+export interface AssigneeControlFailure {
+  readonly message: string;
+  readonly retry: (() => void) | undefined;
+  readonly retrying: boolean;
+  readonly stopped: Error | undefined;
+}
+
 export function AssigneeControl({
   assignee: host,
+  children: sayFailure,
   disabled = false,
   issueKey,
   variant = "badge",
 }: {
   assignee: string | null;
+  children?: (failure: AssigneeControlFailure) => ReactNode;
   disabled?: boolean;
   issueKey: string;
   variant?: "badge" | "header";
@@ -47,18 +56,22 @@ export function AssigneeControl({
         : pageLabelChip;
   const label = assignee ?? page?.CONTROL_LABELS.unassigned ?? "Unassigned";
   const mark = assignee === null ? page?.pageChrome : page?.authorText;
+  const message = write.error ?? `Could not update the assignee of ${issueKey}.`;
   return (
     <>
       <span
         className={
           variant === "header"
-            ? badgeSelectHeaderWrapper
+            ? `${badgeSelectHeaderWrapper} gap-2`
             : page === null
               ? badgeSelectWrapper
               : badgeSelectPageWrapper
         }
         {...badgeReachHandlers(() => setWanted(true))}
       >
+        {variant === "header" && assignee !== null ? (
+          <PersonAvatar solid value={{ kind: "person", name: assignee }} />
+        ) : null}
         <PeoplePicker
           disabled={disabled}
           label={assigneeControlName(issueKey)}
@@ -81,9 +94,6 @@ export function AssigneeControl({
               }`}
               {...mark}
             >
-              {assignee === null ? null : (
-                <PersonAvatar solid value={{ kind: "person", name: assignee }} />
-              )}
               <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
             </span>
           ) : (
@@ -93,13 +103,11 @@ export function AssigneeControl({
           )}
         </PeoplePicker>
       </span>
-      {write.failed ? (
-        <QueryError
-          message={write.error ?? `Could not update the assignee of ${issueKey}.`}
-          onRetry={write.retry}
-          retrying={write.pending}
-        />
-      ) : null}
+      {!write.failed ? null : sayFailure === undefined ? (
+        <QueryError message={message} onRetry={write.retry} retrying={write.pending} />
+      ) : (
+        sayFailure({ message, retry: write.retry, retrying: write.pending, stopped: write.stopped })
+      )}
     </>
   );
 }

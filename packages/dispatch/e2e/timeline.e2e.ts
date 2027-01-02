@@ -36,7 +36,13 @@ import { DESKTOP, expectOpeningLanded, focusThePage, PHONE } from "./issue-page-
 import { onScreen } from "./issue-page-i";
 import { planView } from "./issue-page-k";
 import { composerField } from "./issue-page-l";
-import { daemonOf, focusedNodeFacts, historyPanel, putPlan } from "./issue-page-m";
+import {
+  daemonOf,
+  focusedNodeFacts,
+  historyPanel,
+  putPlan,
+  showWholeHistory,
+} from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { pressChord } from "./keyboard";
 import { planFixture } from "./plan-fixture";
@@ -839,10 +845,23 @@ test("an addressed task is landed, the keys move through the rows and the links 
     });
     await expect(pullLink).toBeFocused();
     if (!phone) {
+      await page.setViewportSize({ height: DESKTOP.height, width: 1024 });
+      await expect(
+        marginShell(page),
+        "Details that opened on arrival stayed open at 1024 px"
+      ).toBeHidden();
+      await openDetails(page);
+      await expect(
+        marginShell(page),
+        "Details still docks beside the body at 1024 px"
+      ).not.toHaveAttribute("data-docked");
+      await pullLink.focus();
+      await expect(pullLink).toBeFocused();
       await page.keyboard.press("Escape");
       await expect(marginShell(page), "Details is not drawn once").toHaveCount(1);
       await expect(marginShell(page), "Escape does not close Details first").toBeHidden();
       await expect(pullLink).toBeFocused();
+      await page.setViewportSize(DESKTOP);
     }
     await page.keyboard.press("Escape");
     await expect(row(page, "t1")).toBeFocused();
@@ -952,11 +971,17 @@ test("Back from the Inbox keeps the second address's two-line reply draft with t
     await lands("t1", "#b-t1");
     await page.goto(`${presetPath(key, "plan")}#b-t3`);
     await lands("t3", "#b-t3");
+    if (!phone) {
+      await expect(marginShell(page), "Details is not open on arrival at 1440 px").toBeVisible();
+      await page.keyboard.press("Shift+M");
+      await expect(marginShell(page), "Shift+M does not close Details").toBeHidden();
+    }
     await page.keyboard.press("Shift+M");
     await expect(
       phone ? phoneDetails(page) : marginShell(page),
       "Shift+M does not open Details"
     ).toBeVisible();
+    await showWholeHistory(page);
     await historyPanel(page).locator(`[data-history-reply="${comment.id}"]`).click();
     await composerField(page).fill(draft);
     const inboxLoaded = page.waitForResponse((response) =>

@@ -26,7 +26,7 @@ import { expectStillOnBody, nextFrames, scrollOffsets } from "./frames";
 import { seedDecisionsFilter, seedReviewList } from "./issue-layout-seed";
 import { asPlanner } from "./issue-layout-seed-support";
 import { OPEN_QUESTION_BLOCK_ID } from "./issue-layout-seed-text";
-import { gotoIssue, openDetails, phase } from "./issue-page";
+import { closeDetails, gotoIssue, openDetails, phase } from "./issue-page";
 import {
   DESKTOP,
   drawnRows,
@@ -675,6 +675,7 @@ test("under Decisions a row draws the outline's layout, short names and the six-
           await cutOf(seeded.waiting),
           `${where} cuts the long question that waits on the reader`
         ).toMatchObject({ more: null, wordsHidden: 0 });
+        await closeDetails(page);
         const width = (await decisionsBody(page).boundingBox())?.width ?? 0;
         expect(
           Math.abs(width - 960),

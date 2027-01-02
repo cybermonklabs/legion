@@ -12,6 +12,7 @@ import {
   reviewArtifact,
   setGatedSteps,
 } from "./api";
+import { openDetailsDrawer } from "./issue-page-option";
 import { expect, type Locator, type Page, test } from "./test";
 import { assertPageFits, assertWhole } from "./unclipped";
 import { asUser } from "./users";
@@ -464,17 +465,29 @@ test("the issue page follows a change of its project's gate", async ({ browser }
   }
 });
 
-for (const { header, key, query, requests, widths } of [
-  { header: "today's header", key: "GATETOUCH", query: "", requests: 1, widths: [1280] },
+for (const { beside, header, inDetails, key, properties, query, requests, widths } of [
   {
-    header: "the new page's header",
+    beside: " and takes none from the status, the priority or the assignee",
+    header: "today's header",
+    inDetails: false,
+    key: "GATETOUCH",
+    properties: 3,
+    query: "",
+    requests: 1,
+    widths: [1280],
+  },
+  {
+    beside: "",
+    header: "the new page's Details",
+    inDetails: true,
     key: "GATETAP",
+    properties: 0,
     query: "?issue_page=new",
     requests: 2,
     widths: [820, 1024, 1280],
   },
 ]) {
-  test(`with a touch screen at ${widths.join(", ")} px each control of an approval in ${header} has 44 px of its own to press and takes none from the status, the priority or the assignee, also on several lines`, async ({
+  test(`with a touch screen at ${widths.join(", ")} px each control of an approval in ${header} has 44 px of its own to press${beside}, also on several lines`, async ({
     browser,
   }) => {
     await createProject({ key, name: "Both steps by touch" });
@@ -494,7 +507,12 @@ for (const { header, key, query, requests, widths } of [
     try {
       const page = await alice.newPage();
       await page.goto(`${presetPath(issue.key, "spec")}${query}`);
-      const actions = stateActions(page);
+      const actions = inDetails
+        ? page
+            .locator("aside[data-details] section#issue-property-group-review")
+            .getByTestId("issue-review")
+        : stateActions(page);
+      if (inDetails) await openDetailsDrawer(page);
       await expect(actions.getByRole("button", { name: "Awaiting approval" })).toHaveCount(2);
       await expect(actions.getByRole("button", { name: /^Request changes\b/ })).toHaveCount(
         requests
@@ -543,15 +561,24 @@ for (const { header, key, query, requests, widths } of [
       };
       for (const width of widths) {
         await page.setViewportSize({ height: 900, width });
+        if (inDetails) await openDetailsDrawer(page);
         for (const held of ["420px", ""]) {
           const drawn = await actions.evaluate(read, held);
           const where = `at ${width} px${held === "" ? "" : `, the row held at ${held}`}`;
           expect(drawn.coarse, "UNKNOWN: (any-pointer: coarse) does not match").toBe(true);
-          expect(drawn.properties, `UNKNOWN: no status, priority or assignee ${where}`).toBe(3);
+          expect(
+            drawn.properties,
+            properties === 0
+              ? `the approvals' row holds a status, a priority or an assignee ${where}`
+              : `UNKNOWN: no status, priority or assignee ${where}`
+          ).toBe(properties);
           if (held !== "") {
             expect(drawn.chipLines, `UNKNOWN: the approvals stand on one line ${where}`).toBe(2);
           }
-          expect(drawn.heights, where).toEqual(Array.from({ length: 2 + 2 * requests }, () => 28));
+          const face = inDetails && width < 1280 ? 44 : 28;
+          expect(drawn.heights, where).toEqual(
+            Array.from({ length: 2 + 2 * requests }, () => face)
+          );
           expect.soft(drawn.wrong, where).toEqual([]);
         }
       }

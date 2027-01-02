@@ -1,7 +1,8 @@
-import type { Artifact, IssueDetails, UserIssueState } from "@legion/contracts";
+import type { IssueDetails, UserIssueState } from "@legion/contracts";
 import { Button, PaletteScope } from "@legion/design/ui";
-import { type ReactNode, useRef, useState } from "react";
+import { type ReactNode, useLayoutEffect, useRef, useState } from "react";
 import { QueryError } from "../../components/QueryError";
+import { isEditableTarget } from "../../hooks/keymap";
 import { useCopyFeedback } from "../../hooks/useCopyFeedback";
 import { useMediaQuery } from "../../hooks/useDialog";
 import { pageFailedText, pagePaperBg } from "../../theme/classes";
@@ -10,22 +11,22 @@ import {
   calloutWarningBorder,
   calloutWarningText,
   pageInkText,
+  pageLineBorder,
   pageMutedText,
 } from "../../theme/shell-classes";
 import { IssueStatusNotes } from "../issue/parent-status/IssueStatusNotes";
 import type { IssuePriorityWrite } from "../issue/useIssuePriority";
 import { buildDispatchReference } from "../refs/routes";
 import { doubtedNote, writeFailure } from "../writes/keyed-write";
-import { chipOfLostAction } from "./approval-chip-box";
 import { standingDetailsControl } from "./DetailsControl";
-import { type FocusFallback, useFocusKeeper } from "./focus-keeper";
+import { useSaidFailure } from "./details-error";
+import { type FocusFallback, type FocusLoss, useFocusKeeper } from "./focus-keeper";
 import { CLOSE_CONTROL, HeaderActs, PIN_CONTROL } from "./HeaderActs";
 import { HeaderStateLine } from "./HeaderStateLine";
 import { useHeaderAncestors } from "./header-ancestors";
 import { ISSUE_ACTIONS_BUTTON, type IssueAction } from "./IssueActionsMenu";
 import type { IssueField } from "./IssueFieldForms";
 import { IssueIdentityRow } from "./IssueIdentityRow";
-import { IssuePropertiesRow } from "./IssuePropertiesRow";
 import { EDIT_TITLE_BUTTON, IssueTitleRow } from "./IssueTitleRow";
 import { HEADER_SCROLLS_QUERY, useIdentityBlock, useTitleGone } from "./identity-block";
 import { pageChrome } from "./page-structure";
@@ -37,8 +38,13 @@ import { useIssueSubscribers } from "./useIssueSubscribers";
 
 const REOPEN_CONTROL = '[data-issue-action="reopen"]';
 
-const HEADER_FOCUS_FALLBACKS: readonly FocusFallback[] = [
-  chipOfLostAction,
+const FOLLOWING_PANEL = '[data-testid="issue-following"]';
+
+function goneFromFollowing({ lost, place }: FocusLoss): boolean {
+  return !lost.isConnected && place?.closest(FOLLOWING_PANEL) != null;
+}
+
+const HEAD_FALLBACKS: readonly FocusFallback[] = [
   standingDetailsControl,
   ({ lost, root }) =>
     lost.matches(CLOSE_CONTROL) ? root.querySelector<HTMLElement>(REOPEN_CONTROL) : null,
@@ -49,21 +55,21 @@ const HEADER_FOCUS_FALLBACKS: readonly FocusFallback[] = [
   ({ root }) => root.querySelector<HTMLElement>(EDIT_TITLE_BUTTON),
 ];
 
+const HEADER_FOCUS_FALLBACKS: readonly FocusFallback[] = HEAD_FALLBACKS.map(
+  (fallback) => (loss) => (goneFromFollowing(loss) ? null : fallback(loss))
+);
+
 export function IssueHeader({
-  documentArtifact,
   isClosed,
   issue,
   onOpenField,
-  onOpenLabels,
   priorityWrite,
   state,
   writes,
 }: {
-  documentArtifact: Artifact | undefined;
   isClosed: boolean;
   issue: IssueDetails;
   onOpenField: (field: IssueField) => void;
-  onOpenLabels: () => void;
   priorityWrite: IssuePriorityWrite;
   state: UserIssueState;
   writes: IssueHeaderWrites;
@@ -79,7 +85,31 @@ export function IssueHeader({
   const menuButton = useRef<HTMLElement | null>(null);
   const [followingAsked, setFollowingAsked] = useState(false);
   const [followingOpen, setFollowingOpen] = useState(false);
+  const [followingMarked, setFollowingMarked] = useState(false);
   const subscribers = useIssueSubscribers(issue.key, followingAsked);
+  const unsubscribeRefusal = useSaidFailure(subscribers.unsubscribe);
+  const followingFailure =
+    subscribers.error || unsubscribeRefusal !== null
+      ? `${subscribers.error ? subscribers.errorUpdateCount : 0}:${unsubscribeRefusal?.count ?? 0}`
+      : null;
+  const followingFailureSeen = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    const before = followingFailureSeen.current;
+    followingFailureSeen.current = followingFailure;
+    if (
+      !followingAsked ||
+      followingFailure === null ||
+      followingFailure === before ||
+      followingOpen
+    )
+      return;
+    if (isEditableTarget(document.activeElement)) {
+      setFollowingMarked(true);
+      return;
+    }
+    setFollowingOpen(true);
+    requestAnimationFrame(() => followingBox.current?.scrollIntoView({ block: "nearest" }));
+  }, [followingAsked, followingFailure, followingOpen]);
   const ancestors = useHeaderAncestors(issue.key, issue.parent);
   const copy = useCopyFeedback();
   useFocusKeeper(header, HEADER_FOCUS_FALLBACKS);
@@ -104,10 +134,12 @@ export function IssueHeader({
     },
     {
       id: "agents",
+      marked: followingMarked,
       run: () => {
         menuButton.current =
           header.current?.querySelector<HTMLElement>(ISSUE_ACTIONS_BUTTON) ?? null;
         setFollowingAsked(true);
+        setFollowingMarked(false);
         setFollowingOpen((open) => !open);
         requestAnimationFrame(() => followingBox.current?.scrollIntoView({ block: "nearest" }));
       },
@@ -135,12 +167,11 @@ export function IssueHeader({
     "Could not save pin status."
   );
 
-  const stateLine = (part: "all" | "pull" | "state") => (
+  const stateLine = () => (
     <HeaderStateLine
       isClosed={isClosed}
       issue={issue}
       onPickStatus={writes.requestStatus}
-      part={part}
       priorityWrite={priorityWrite}
       status={status}
     />
@@ -192,10 +223,11 @@ export function IssueHeader({
         </IssueIdentityRow>
       </div>
       <div className="flex min-w-0 flex-col px-3 min-[761px]:px-6" data-issue-head-body="">
-        {followingOpen ? (
+        {followingAsked ? (
           <div
             className="flex min-w-0 flex-col gap-2 pb-2"
             data-testid="issue-following"
+            hidden={!followingOpen}
             ref={followingBox}
           >
             <SubscribersList
@@ -231,7 +263,7 @@ export function IssueHeader({
             className="flex min-h-12 min-w-0 flex-wrap items-center gap-x-3 gap-y-2 pt-1 pb-2 text-sm"
             data-testid="issue-head-state"
           >
-            {stateLine("state")}
+            {stateLine()}
           </div>
         ) : null}
         <div className="min-w-0" ref={titleBox}>
@@ -243,15 +275,12 @@ export function IssueHeader({
           </p>
         )}
       </div>
-      <IssuePropertiesRow
-        documentArtifact={documentArtifact}
-        isClosed={isClosed}
-        issue={issue}
-        onOpenLabels={onOpenLabels}
-        writes={writes}
+      <div
+        className={`flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 border-b px-3 py-1 text-sm any-pointer-coarse:gap-y-2 min-[761px]:gap-x-3 min-[761px]:px-6 md:any-pointer-coarse:gap-y-4 md:any-pointer-coarse:pt-2 md:any-pointer-coarse:pb-4 ${pageLineBorder} ${pageMutedText}`}
+        data-testid="issue-state-actions"
       >
-        {stateLine(narrow ? "pull" : "all")}
-      </IssuePropertiesRow>
+        {narrow ? null : stateLine()}
+      </div>
       <div className="flex min-w-0 flex-col gap-1 px-3 pb-2 empty:hidden min-[761px]:px-6">
         {writes.statusSaving ? (
           <span className={`block text-xs ${pageMutedText}`} role="status" {...pageChrome}>

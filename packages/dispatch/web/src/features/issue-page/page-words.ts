@@ -10,7 +10,7 @@ import { POST_MARK_WORDS } from "../refs/post-marks";
 import { notSentText } from "../writes/write-words";
 import { BLOCK_ATTRIBUTE_TEXT, CHECK_WHEN_TEXT } from "./attribute-words";
 import { NO_GITHUB_READER_REASON, NO_PULL_REQUEST_ON_BRANCHES_REASON } from "./check-facts";
-import { freeze, HELP_LINES, KEY_REPORTS, MARGIN_SECTION_NAMES } from "./page-structure";
+import { freeze, HELP_LINES, KEY_REPORTS, PROPERTY_GROUP_NAMES } from "./page-structure";
 import { joinWords, PART_ANSWER_SOURCES, PART_UNASKED_SOURCES } from "./page-words-parts";
 import { NO_VALUE_WORD, PROPERTY_LABELS } from "./property-labels";
 import { TIMELINE_WORDS } from "./timeline/timeline-words";
@@ -296,6 +296,9 @@ export const PROGRESS_NOUNS = joinWords("PROGRESS_NOUNS", {
 export const STATE_LINES = joinWords("STATE_LINES", {
   advances_at_cap: `An issue advances at most ${MAX_ISSUE_ADVANCES} priorities.`,
   closed: "This issue is closed.",
+  route_claim_copy: "The agent that holds the claim gets its own copy.",
+  route_goes_to_spec:
+    "With no route and no claim, a comment goes to the agents that wrote the spec.",
   other_change_saving: "Another change to this issue is being saved.",
   no_pull_request_on_branches: NO_PULL_REQUEST_ON_BRANCHES_REASON,
   no_github_reader: NO_GITHUB_READER_REASON,
@@ -311,6 +314,8 @@ export const STATE_LINES = joinWords("STATE_LINES", {
   spec_unreadable: "Could not load the spec.",
   plan_unreadable: "Could not load the plan.",
   verification_unreadable: "Could not load the verification document.",
+  architecture_sources_unreadable: "Could not load the project's architecture sources.",
+  components_no_source: "The project has no architecture source.",
   steps_unreadable: "Could not load Legion's runs.",
 } as const);
 
@@ -331,6 +336,7 @@ export const ANSWER_LINES = joinWords("ANSWER_LINES", {
   pin_event_loading: "Loading this event…",
   pin_event_withheld: "You can no longer see this event.",
   references_loading: "Loading references…",
+  loading_review: "Loading review…",
   references_unreadable: "Could not load the references.",
   change_not_sent: "Could not send the change.",
   change_interrupted: notSentText(DECISION_ACT_WORDS.stopped.change),
@@ -415,9 +421,11 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   control_name_to: "to",
   count_of: "of",
   count_done: "done",
+  count_them: "Count them",
   close: "Close",
   close_document: "Back to the conversation",
   close_issue: "Close issue",
+  components_add_source: "Add one in Settings",
   components_inherited_from: "inherited from",
   components_none: "None",
   components_not_attached: "Not attached",
@@ -504,6 +512,8 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   resolve: "Resolve",
   retry: "Retry",
   repository_inherited: "inherited or the project's default",
+  repository_from: "from",
+  repository_from_project: "from the project",
   save: "Save",
   save_blocked_by: "Save what it waits on",
   save_parent: "Save parent",
@@ -528,7 +538,7 @@ export const CONTROL_LABELS = joinWords("CONTROL_LABELS", {
   unfold: "Unfold",
   unpin_issue: "Unpin issue",
   unpin: "Unpin",
-  whole_tree: "All issues under it",
+  whole_tree: "All under it",
   write: "Write to the conversation",
   write_placeholder: "Write at the top of the conversation…",
   reply_placeholder: "Your reply, under the row it answers…",
@@ -735,7 +745,7 @@ const UNASKED_SOURCES: readonly unknown[] = freeze([
   APPROVAL_STATE_WORDS,
   CONTROL_LABELS,
   PROPERTY_LABELS,
-  MARGIN_SECTION_NAMES,
+  PROPERTY_GROUP_NAMES,
   BLOCK_ATTRIBUTE_LABELS,
   NODE_FACT_LABELS,
   AUTHOR_KIND_WORDS,

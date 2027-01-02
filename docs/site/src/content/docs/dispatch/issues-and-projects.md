@@ -390,34 +390,46 @@ and **Copy reference**. The whole title follows. The next line holds the status 
 priority, the pull request with its number and state, and `Waiting on you · N`, which opens the
 Dashboard's list of what waits for you. On a phone the status, the priority and that count stand
 above the title. When you scroll past the title, the first line shows the key and the title in
-place of the path. Except on a phone, the **Details** panel opens below the first line, so its
-controls stay in reach.
+place of the path. From 1280 px, **Details** stands beside the body. Below 1280 px it lies over
+the page and is shut at first, and from 768 px it opens below the first line, so its controls stay
+in reach. On a phone it is a sheet. Drag its edge to change its width; a double press on the edge
+puts back 384 px.
 
-**Details** opens the issue's other properties, each a name and a value with the control that
-changes it. It stays open or closed as you left it, on every issue, in this browser:
+**Agents following**, under **⋯**, lists the agent sessions subscribed to the issue. **Unsubscribe**
+asks one agent's program to end its subscription, after you confirm, and the program tells the
+agent. The agent moves to the front of the list and reads **Unsubscribe requested** until its
+program reports that it ended the subscription, or until Envoy no longer knows the agent. You cannot
+take a request back, and it also ends a subscription that the agent makes later, before its program
+acts. No released agent program can confirm a request yet, so it stays even after the agent has
+stopped listening. If messages from the issue still reach the agent, tell it to unsubscribe. If the
+agent never comes back, you need do nothing. If Dispatch refuses a request, or cannot read the list,
+after you shut the list, the list opens again to say so; while you are typing in a box, **⋯** shows
+**1 failed** instead, and the line waits in the list. A project document lists its subscribers the
+same way.
 
-- **Advances**: the priorities the issue serves. A limited member sees none.
-- **Opened by**: who opened the issue.
-- **Message route**: where new asks, comments and messages on the issue go, with a line under it
-  that says what the route is for.
-- **Subscribers** lists the agent sessions subscribed to the issue. **Unsubscribe** asks one agent's
-  program to end its subscription, after you confirm, and the program tells the agent. The agent
-  moves to the front of the list and reads **Unsubscribe requested** until its program reports that
-  it ended the subscription, or until Envoy no longer knows the agent. You cannot take a request
-  back, and it also ends a subscription that the agent makes later, before its program acts. No
-  released agent program can confirm a request yet, so it stays even after the agent has stopped
-  listening. If messages from the issue still reach the agent, tell it to unsubscribe. If the agent
-  never comes back, you need do nothing. A project document lists its subscribers the same way.
-- **Parent** shows the parent issue or **None**. You can edit it to move the issue under another.
-- **Repository**: the repository the issue's work lands in.
-- **Due date**: the day the issue is due, or none. Pick a day in the box, or clear it, and the
-  change saves when you leave the box or press Enter; Escape puts back the day the issue holds.
-  A closed issue's due date can't be changed until the issue is reopened.
-- **Components** shows which parts of the project's architecture the issue belongs to. When the
-  project has an architecture source you can change them, picking from the components of every
-  source of the project.
-- **Pull requests** lists the GitHub pull requests linked to the issue, each with its state and
-  checks, and **Links** the other links. Each list shows ten and then **+N**.
+**Details** holds the issue's other properties in six groups, each a name and a value with the
+control that changes it. Each group folds, and Dispatch keeps your folds for every issue. Details
+stays open or closed as you left it, on every issue, in this browser:
+
+- **People**: the assignee, **Claimed by** with **Release**, **Messages go to**, with a line under it
+  that says what the route is for, and the collaborators.
+- **Labels**: the issue's labels, each a chip, with the control that adds and removes them.
+- **Where it sits**: the priorities the issue advances (a limited member sees none), its parent
+  (or **None**, with the control that moves the issue under another), its children and
+  **All under it** with their progress, its due date, its spec's **Checklist**, and the issues it
+  is **Blocked by** and **Blocks**, each with its status. Pick a due date in the box, or clear it, and the change saves when you leave the box or
+  press Enter; Escape puts back the day the issue holds. A closed issue's due date can't be changed
+  until the issue is reopened.
+- **Review**: the approval of the issue's spec, or the steps of the project's approval gate, each
+  with its state and a link to the version that waits. **Approve** and **Request changes** stand on
+  the spec, and on another document while a request for it waits on you.
+- **Code**: the repository the issue's work lands in, its components, its **Pull requests**, each
+  with its state and checks, its other links, and its files and documents. Each list shows ten and
+  then **+N**.
+- **About**: who opened the issue, and when it last changed.
+
+Under the groups come the facts of the row you focused, its pins, and the three newest events of
+the issue's history. **Show the history** shows the rest.
 
 ### Links to GitHub
 

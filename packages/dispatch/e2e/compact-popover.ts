@@ -3,7 +3,7 @@ import { expect, type Locator, type Page } from "@playwright/test";
 import { createIssue, createProject, patchIssue } from "./api";
 import { expectDesignAudits } from "./design-audits";
 import { filterPicker } from "./filters";
-import { withIssuePage } from "./issue-page-option";
+import { openDetailsDrawer, withIssuePage } from "./issue-page-option";
 
 const LONG_LABEL = "release-blocker-for-the-quarterly-review";
 
@@ -225,9 +225,7 @@ async function openPageLabelPicker(page: Page, issue: string): Promise<string> {
   await page.goto(`/issues/${issue}/conversation`);
   await expect(page.locator("[data-issue-page]")).toHaveCount(1);
   await expect(page.getByTestId("issue-column")).toBeVisible();
-  await page.keyboard.press("Shift+M");
-  const details = page.getByTestId("desktop-margin-shell");
-  await expect(details, "Shift+M did not open Details").toBeVisible();
+  const details = await openDetailsDrawer(page);
   const trigger = details.getByRole("button", { name: "Edit labels" });
   await trigger.click();
   await expect(page.getByRole("option", { exact: true, name: LONG_LABEL })).toBeVisible();
