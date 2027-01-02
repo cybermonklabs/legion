@@ -199,6 +199,9 @@ type rig struct {
 	options      Options
 	tokens       *fakeTokens
 	leakCheckTag string
+	// answer, when set, answers a role launcher's start, stop or workspace read in place of the
+	// rig's own answer where it returns true, with the frames it returns.
+	answer func(token claim.Token, command shimwire.Frame) ([]shimwire.Frame, bool)
 }
 
 type fakeTokens struct {
@@ -547,17 +550,33 @@ func (g *rig) role(actor substrate.Actor, token, issue string, slot claim.Agent)
 			g.mu.Lock()
 			g.commands[claimToken] = append(g.commands[claimToken], frame)
 			workspace := g.workspace[actor.UID]
+			answer := g.answer
 			g.mu.Unlock()
 			switch frame := frame.(type) {
 			case shimwire.LauncherStart, shimwire.LauncherStop:
-				for _, answer := range answerGeneration(frame, &running) {
-					_ = writer.WriteFrame(answer)
+				answers, answered := []shimwire.Frame(nil), false
+				if answer != nil {
+					answers, answered = answer(claimToken, frame)
+				}
+				if !answered {
+					answers = answerGeneration(frame, &running)
+				}
+				for _, reply := range answers {
+					_ = writer.WriteFrame(reply)
 				}
 			case shimwire.LauncherLeakCheck:
 				_ = writer.WriteFrame(shimwire.LauncherLeakCheckResult{ID: frame.ID, Index: frame.Index, OK: true, Installed: frame.Index == frame.Count-1})
 			case shimwire.LauncherRefreshGitHub:
 				_ = writer.WriteFrame(shimwire.LauncherRefreshGitHubResult{ID: frame.ID, OK: true})
 			case shimwire.WorkspaceWork:
+				if answer != nil {
+					if answers, answered := answer(claimToken, frame); answered {
+						for _, reply := range answers {
+							_ = writer.WriteFrame(reply)
+						}
+						continue
+					}
+				}
 				workspace.ID, workspace.OK, workspace.AllHeads = frame.ID, true, true
 				if workspace.Head == "" {
 					workspace.Head = testHead

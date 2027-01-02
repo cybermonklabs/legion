@@ -1,0 +1,10 @@
+kind: Fixed
+body: >-
+  A commit that origin already holds, pushed but on no merged head yet, no longer holds the cleanup
+  of an Agent Substrate actor: the actor's workspace read leaves it out and names it origin-held, as
+  a pod's read does, with the same reader of origin's refs and the implement App's read lease. A
+  read of an actor this daemon has not adopted since its start cannot name the actor's repository,
+  so its work stands as read.
+time: 2027-01-02T04:01:34Z
+custom:
+    Issue: INFRA-9380

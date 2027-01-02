@@ -1,0 +1,10 @@
+kind: Added
+body: >-
+  An actor role enrolled with the secrets broker is told to trade its actor token at Cipher for its
+  Dispatch token, as a pod's role trades its pod token: its start sets
+  `AGENT_SECRETS_MACHINE_IDENTITY=oidc` and `AGENT_SECRETS_MACHINE_TOKEN_FILE` to the actor token's
+  file, and `DISPATCH_TOKEN_BROKER=1` when the daemon runs with `dispatchTokenBroker`. The trade
+  succeeds only once Cipher accepts the actor token.
+time: 2027-01-02T04:30:13Z
+custom:
+    Issue: INFRA-9380

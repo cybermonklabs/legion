@@ -52,7 +52,15 @@
     "TestAMovingRuntimeReportsEachSandboxProcessDisplacedAndStopsNothingOfIt",
     "TestAMovingRuntimeMovesTheIssuesOldSandboxBeforeItsActorAndHoldsTheStartOnAFailure",
     "TestAMovingRuntimeMovesTheControllersOldSandboxBeforeItsActorAndHoldsTheStartOnAFailure",
-    "TestANewControllerActorResumesFromTheSessionStoreWithNoCopy"
+    "TestANewControllerActorResumesFromTheSessionStoreWithNoCopy",
+    "TestAStartWhoseIssueCheckRefusesSendsNoStartFrame",
+    "TestAStartTheIssuesStopRevokedSendsNoStartFrame",
+    "TestAnOrderedStartTellsItsStopOrderAKnownOutcome",
+    "TestAnUnansweredStartHandsItsStopOrderAStopToSendAgain",
+    "TestACodexResumeIntoANewActorIsRefusedAsOnANewVolume",
+    "TestUnansweredReportsReadTheRoleLaunchersToldCount",
+    "TestACommitOriginHoldsHoldsNoCleanupOfItsActor",
+    "TestAProjectReleaseSuspendsEachActorAndKeepsItsVolume"
   ],
   "//packages/daemon/internal/runtime/actors:actors_runtime_suite_test": [
     "TestRuntimeSuiteOmp",

@@ -1,0 +1,9 @@
+kind: Fixed
+body: >-
+  An ended task launch in an Agent Substrate actor stays open in Dispatch while its role launcher
+  holds reports that Dispatch has not answered, as one in a pod does: the actor runtime reads the
+  count its launcher told. While the launcher is not connected in an actor that stands, the count
+  is unknown; once the actor's owner record is closed or intended deleted, it is known as none.
+time: 2027-01-02T03:54:57Z
+custom:
+    Issue: INFRA-9380
