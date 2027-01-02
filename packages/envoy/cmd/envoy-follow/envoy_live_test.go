@@ -42,6 +42,7 @@ import (
 const (
 	readAccount   = "system:serviceaccount:example-ns:example-read-service"
 	fanoutAccount = "system:serviceaccount:example-ns:example-fanout"
+	agentAccount  = "system:serviceaccount:example-agents:agent-session"
 
 	privateProject = "OPS"
 )
@@ -125,9 +126,14 @@ func (e *envoy) letsIn(t *testing.T, keys testnats.CalloutKeys) {
 		}
 		return file
 	}
+	label, err := natscallout.NewLabel(make([]byte, 32))
+	if err != nil {
+		t.Fatal(err)
+	}
 	auth, err := natscallout.StartDeciding(t.Context(), natscallout.Settings{
 		URLs: e.urls, SeedFile: seed("service", keys.ServiceSeed), IssuerSeedFile: seed("issuer", keys.IssuerSeed), XKeySeedFile: seed("xkey", keys.XKeySeed),
 		Services: services, Protected: protected,
+		Programs: &natscallout.Programs{AgentAccounts: []identity.Account{{Kind: "kubernetes", Address: agentAccount}}},
 	}, natscallout.Deps{
 		ServiceToken: func(_ context.Context, token string) (identity.Caller, error) {
 			account, issued, expires, err := accountOf(token)
@@ -136,8 +142,10 @@ func (e *envoy) letsIn(t *testing.T, keys testnats.CalloutKeys) {
 			}
 			return identity.Caller{Account: identity.Account{Kind: "kubernetes", Address: account}, IssuedAt: issued, Expiry: expires}, err
 		},
-		Log: slog.New(slog.NewTextHandler(log, nil)), Metrics: natscallout.NewMetrics(metrics.New()),
-	}, decidesPrograms)
+		Ended: func(context.Context, string, string, time.Time) (bool, error) { return false, nil },
+		Label: func() (func(kind, id string) string, natscallout.ReadResult) { return label, natscallout.ReadOK },
+		Log:   slog.New(slog.NewTextHandler(log, nil)), Metrics: natscallout.NewMetrics(metrics.New()),
+	}, onNewServers)
 	if err != nil {
 		t.Fatal(err)
 	}

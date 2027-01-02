@@ -1,0 +1,14 @@
+# nats-program-any-project-admitted: an account of any Google Cloud project signs in as a program.
+# package: ./internal/cipher/natscallout/
+# must fail: TestWhoeverIsNoProgramOfOursGetsNoProgramsName/a_project_of_another_company
+--- a/packages/envoy/internal/cipher/natscallout/programs.go
++++ b/packages/envoy/internal/cipher/natscallout/programs.go
+@@ -130,7 +130,7 @@
+ 		return "", refused("is an account that several programs can run as")
+ 	case err != nil:
+ 		return "", refused("names no program").because(err)
+-	case !boot.IsPodKind(account.Kind) && !p.takesProjectOf(account.Address):
++	case false && !boot.IsPodKind(account.Kind) && !p.takesProjectOf(account.Address):
+ 		return "", refused("is of no Google Cloud project that this hub lets programs in from")
+ 	}
+ 	return name, nil

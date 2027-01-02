@@ -1,0 +1,14 @@
+# nats-programs-from-no-project-id: the service starts though a setting names a Google Cloud project by something that is no project id.
+# package: ./internal/cipher/natscallout/
+# must fail: TestTheServiceStartsWithProgramsOnlyWhereNoAgentCanBeOne/the_name_of_a_project_for_its_id
+--- a/packages/envoy/internal/cipher/natscallout/programs.go
++++ b/packages/envoy/internal/cipher/natscallout/programs.go
+@@ -43,7 +43,7 @@
+ 		}
+ 	}
+ 	for _, project := range p.GoogleProjects {
+-		if !google.IsProjectID(project) {
++		if false && !google.IsProjectID(project) {
+ 			return fmt.Errorf("natscallout: programs may sign in from the Google Cloud project %q, which is no project id", project)
+ 		}
+ 	}

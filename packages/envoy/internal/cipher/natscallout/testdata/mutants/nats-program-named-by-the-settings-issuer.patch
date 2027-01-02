@@ -1,0 +1,14 @@
+# nats-program-named-by-the-settings-issuer: a program is named after the name that the settings give its cluster, so it asks for its mail under another name than its sign-in's.
+# package: ./internal/cipher/natscallout/
+# must fail: TestAProgramSignsInUnderTheNameThatItsOwnTokenGives
+--- a/packages/envoy/internal/cipher/natscallout/programs.go
++++ b/packages/envoy/internal/cipher/natscallout/programs.go
+@@ -122,7 +122,7 @@
+ 	refused := func(reason string) *Refusal {
+ 		return refuse(labelProgram, "program not admitted: "+account.Address+" "+reason)
+ 	}
+-	name, err := program.Name(issuer, account.Address)
++	name, err := program.Name(issuer+"/of-the-settings", account.Address)
+ 	switch {
+ 	case slices.Contains(p.AgentAccounts, account):
+ 		return "", refused("is the account of agents' pods")

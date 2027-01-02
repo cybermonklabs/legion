@@ -1,0 +1,14 @@
+# nats-program-without-an-account-of-its-own: a program is let in at a server whose layout has no account for programs.
+# package: ./internal/cipher/natscallout/
+# must fail: TestAProgramIsRefusedWhereTheLayoutHasNoAccountForIt
+--- a/packages/envoy/internal/cipher/natscallout/programs.go
++++ b/packages/envoy/internal/cipher/natscallout/programs.go
+@@ -102,7 +102,7 @@
+ 	if err != nil {
+ 		return Decision{}, err
+ 	}
+-	if !placed {
++	if !placed && false {
+ 		return Decision{}, noAccount(natslayout.Occupant{Kind: natslayout.KindProgram, User: req.User})
+ 	}
+ 	decision.Expires, decision.Labels = caller.Expiry, labels
