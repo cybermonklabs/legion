@@ -6,7 +6,7 @@
     "${REPO}/packages/claude-envoy/hooks/session-hook.ts",
     "open-asks"
   ],
-  "stdin": "{\"session_id\":\"s-1\",\"source\":\"fork\",\"hook_event_name\":\"SessionStart\",\"cwd\":\"${ROOT}/work\"}",
+  "stdin": "{\"session_id\":\"s-1\",\"source\":\"fork\",\"hook_event_name\":\"SessionStart\",\"cwd\":\"${ROOT}/work\",\"transcript_path\":\"${ROOT}/cfg/projects/p/s-1.jsonl\"}",
   "env": {
     "CLAUDE_PLUGIN_DATA": "${ROOT}/pd"
   },
@@ -18,12 +18,28 @@
       "mtime": "${TIME:-2h}"
     }
   ],
-  "note": "claude-session.ts servedBefore: a handoff written before the parent started served nothing; a fork then names no source",
+  "note": "claude-session.ts servedBefore and claude-transcript-sources.ts:191: a handoff written before the parent started served nothing, so a fork with no copied rows reads its launch (the go test parent names no fork) and keeps no source; forked-from still names s-0 (session-identity.ts writes it from the file whatever its age)",
   "recorded": {
     "stdout": "",
     "stderr": "",
     "exit": 0,
     "files": {
+      "cfg": {
+        "mode": "0700",
+        "dir": true
+      },
+      "cfg/projects": {
+        "mode": "0700",
+        "dir": true
+      },
+      "cfg/projects/p": {
+        "mode": "0700",
+        "dir": true
+      },
+      "cfg/projects/p/s-1.envoy-sources.ndjson": {
+        "text": "{\"session\":\"s-1\",\"complete\":false,\"sources\":[]}\n",
+        "mode": "0600"
+      },
       "pd/sessions/${PPID}/forked-from": {
         "text": "s-1\ns-0\n",
         "mode": "0600"
