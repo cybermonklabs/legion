@@ -1,5 +1,5 @@
 import { Button, Chip } from "@legion/design/ui";
-import type { EditorTableFrame } from "@legion/proof-editor";
+import type { TableFrameHost } from "@legion/proof-editor/table-frame-dom";
 import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ColumnFilter } from "../../components/ColumnFilter";
@@ -13,6 +13,7 @@ import {
   type MarkdownTableModel,
   useMarkdownTableModel,
 } from "../../components/markdown-table-model";
+import { applyColumnWidths } from "../../components/markdown-table-resize";
 import {
   EMPTY_VIEW,
   type MarkdownTableView,
@@ -21,13 +22,14 @@ import {
   tableViewActive,
 } from "../../components/markdown-table-state";
 import { PageControls } from "../../components/Pager";
-import { registerBodyReferences } from "../refs/copy-references";
-import { collectPictureAnchors } from "../refs/DispatchPicture";
-import { citedReferences, loadedEngine, type MarkdownEngine } from "../refs/markdown-engine";
-import { collectReferenceAnchors, linkifyDispatchRefs, WordedLinksMarked } from "../refs/RefLink";
-import { MarkdownPortals } from "../refs/useRenderedMarkdown";
-import { readMarkdownTable } from "./markdown-table-cells";
-import { copyVisibleTables, tableProjection } from "./markdown-table-copy";
+import { registerBodyReferences } from "./copy-references";
+import { collectPictureAnchors } from "./DispatchPicture";
+import { citedReferences } from "./markdown-engine";
+import { collectReferenceAnchors, linkifyDispatchRefs, WordedLinksMarked } from "./RefLink";
+import { MarkdownPortals } from "./markdown-portals";
+import { readMarkdownTable, tableColumnKeys } from "./markdown-table-cells";
+import { registerTableCopies, type TableClipboardEngine, tableProjection } from "./markdown-table-copy";
+import { needsTableControls } from "./markdown-table-press";
 
 const ROWS = { many: "rows", one: "row" };
 const NOUN: RowNoun = { ...ROWS, group: { many: "groups", one: "group" }, line: ROWS };
@@ -37,16 +39,16 @@ const ALL_ROWS = Number.MAX_SAFE_INTEGER;
 const PAGE_SIZES = [25, 50, 100, ALL_ROWS] as const;
 
 interface FrameEntry {
-  readonly frame: EditorTableFrame;
+  readonly frame: TableFrameHost;
   readonly stateKey: string;
 }
 
-type RecordCopyOrder = (frame: EditorTableFrame, order: readonly number[] | undefined) => void;
+type RecordCopyOrder = (frame: TableFrameHost, order: readonly number[] | undefined) => void;
 
 interface FrameProps extends FrameEntry {
-  readonly engine: MarkdownEngine;
+  readonly engine: TableClipboardEngine;
   readonly stable: boolean;
-  readonly takeSearchFocus: (frame: EditorTableFrame) => boolean;
+  readonly takeSearchFocus: (frame: TableFrameHost) => boolean;
   readonly view: MarkdownTableView;
   readonly views: MarkdownTableViews;
   readonly recordCopyOrder: RecordCopyOrder;
@@ -78,6 +80,7 @@ function MarkdownTableFrame({
   engine,
   frame,
   model,
+  stable,
   recordCopyOrder,
   stateKey,
   takeSearchFocus,
@@ -88,6 +91,7 @@ function MarkdownTableFrame({
   readonly model?: MarkdownTableModel;
 }): ReactNode {
   const node = frame.node;
+  const { starts, widths } = view;
   const search = useRef<HTMLInputElement>(null);
   const chipsLine = useRef<HTMLFieldSetElement>(null);
   const [filter, setFilter] = useState<string | null>(null);
@@ -130,6 +134,11 @@ function MarkdownTableFrame({
       rows: Array.from(body.childNodes),
     };
   }, [engine, frame, node, projectedOrder]);
+
+  useLayoutEffect(() => {
+    const keys = widths.size === 0 ? [] : tableColumnKeys(node, stable);
+    applyColumnWidths(frame, keys, { starts, widths });
+  }, [frame, frame.revision, node, stable, starts, widths]);
 
   useLayoutEffect(() => {
     const rows = projection === null ? null : frame.table.ownerDocument.createDocumentFragment();
@@ -213,7 +222,14 @@ function MarkdownTableFrame({
                 <Button
                   onClick={() => {
                     setFilter(null);
-                    change((before) => ({ ...EMPTY_VIEW, allRows: before.allRows, open: true }));
+                    change((before) => ({
+                      ...EMPTY_VIEW,
+                      allRows: before.allRows,
+                      columnsOpen: before.columnsOpen,
+                      open: true,
+                      starts: before.starts,
+                      widths: before.widths,
+                    }));
                   }}
                   size="compact"
                 >
@@ -226,7 +242,13 @@ function MarkdownTableFrame({
                   onClick={() => {
                     frame.resting.hidden = false;
                     frame.search.focus({ preventScroll: true });
-                    change((before) => ({ ...EMPTY_VIEW, allRows: before.allRows }));
+                    change((before) => ({
+                      ...EMPTY_VIEW,
+                      allRows: before.allRows,
+                      columnsOpen: before.columnsOpen,
+                      starts: before.starts,
+                      widths: before.widths,
+                    }));
                   }}
                   size="compact"
                 >
@@ -322,18 +344,19 @@ function MarkdownTableFrame({
 }
 
 export function MarkdownTableFrames({
+  engine,
   frames,
   stable,
   takeSearchFocus,
   views,
 }: {
+  readonly engine: TableClipboardEngine;
   readonly frames: readonly FrameEntry[];
   readonly stable: boolean;
-  readonly takeSearchFocus: (frame: EditorTableFrame) => boolean;
+  readonly takeSearchFocus: (frame: TableFrameHost) => boolean;
   readonly views: MarkdownTableViews;
 }): ReactNode {
-  const engine = loadedEngine();
-  const copyOrders = useMemo(() => new WeakMap<EditorTableFrame, readonly number[]>(), []);
+  const copyOrders = useMemo(() => new WeakMap<TableFrameHost, readonly number[]>(), []);
   const recordCopyOrder = useMemo<RecordCopyOrder>(
     () => (frame, order) => {
       if (order === undefined) copyOrders.delete(frame);
@@ -342,27 +365,12 @@ export function MarkdownTableFrames({
     [copyOrders]
   );
   useLayoutEffect(() => {
-    const document = frames[0]?.frame.frame.ownerDocument;
-    if (document === undefined || engine === undefined) return;
-    const copy = (event: ClipboardEvent) =>
-      copyVisibleTables(
-        event,
-        frames.map(({ frame }) => frame),
-        engine,
-        copyOrders
-      );
-    document.addEventListener("copy", copy, true);
-    document.addEventListener("cut", copy, true);
-    return () => {
-      document.removeEventListener("copy", copy, true);
-      document.removeEventListener("cut", copy, true);
-    };
+    return registerTableCopies(frames.map(({ frame }) => frame), engine, copyOrders);
   }, [copyOrders, engine, frames]);
-  if (engine === undefined) return null;
   return frames.map(({ frame, stateKey }) => {
     const view = views.read(stateKey);
     const modeled = view.open || tableViewActive(view);
-    if (!modeled && view.page === null && frame.node.childCount <= frame.pageSize + 1) return null;
+    if (!needsTableControls(frame, view)) return null;
     const Frame = modeled ? ModeledTableFrame : MarkdownTableFrame;
     return (
       <Frame

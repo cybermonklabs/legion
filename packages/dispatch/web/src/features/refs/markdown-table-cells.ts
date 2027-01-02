@@ -4,8 +4,8 @@ import type {
   MarkdownTableReading,
   MarkdownTableRow,
 } from "../../components/markdown-table-model";
-import { buildDispatchReference, nodeRouteFromHref } from "../refs/routes";
-import { readTextReferences } from "../refs/text-references";
+import { buildDispatchReference, nodeRouteFromHref } from "./routes";
+import { readTextReferences } from "./text-references";
 
 const SCHEME = "dispatch://";
 
@@ -68,6 +68,14 @@ export function cellText(cell: ProseMirrorNode): string {
 export function tableColumnKey(cell: ProseMirrorNode, index: number, stable: boolean): string {
   const id: unknown = cell.attrs.blockId;
   return stable && typeof id === "string" && id !== "" ? `id:${id}` : `column:${index}`;
+}
+
+export function tableColumnKeys(table: ProseMirrorNode, stable: boolean): readonly string[] {
+  const keys: string[] = [];
+  table.firstChild?.forEach((cell, _offset, index) => {
+    keys.push(tableColumnKey(cell, index, stable));
+  });
+  return keys;
 }
 
 export function readMarkdownTable(table: ProseMirrorNode, stable: boolean): MarkdownTableReading {

@@ -37,6 +37,11 @@ Its requests go to the Dispatch server, which serves its build (`packages/envoy/
   A cut or a writer's copy goes to the editor unless such a table is in the selection.
   A copy of a whole table gives its matching rows in the order shown.
 
+- Block Markdown in posts uses the same table frame and page controls as documents.
+  The renderer pairs each frame with its source table node and restores the view by post and table ordinal after a repaint.
+  The first 50 rows are drawn without a row model, which is loaded on a sort or a press on Search and filter.
+  The inline preview paths draw no controls.
+
 - The edits a browser saved of a document and cannot send are kept until the person discards them: no page deletes such a row.
   A row is kept when its document is gone (the by-id text read answers `404 ARTIFACT_TEXT_NOT_FOUND`, or `404 ARTIFACT_NOT_FOUND` from a server of a build before that code) or deleted (`410 ARTIFACT_DELETED`), when it was stamped below the document's count of deletes, and when it parks on a writable restore.
   `features/kept-edits/` shows them, by artifact id, at `/unsent-edits`, which the Inbox's line, a document's connection dot and a document address's not-found branch open.

@@ -22,7 +22,7 @@ import { compiledBlockSchema } from "../doc/schema";
 import { renderAskBlockShell, renderTypedBlock } from "../doc/typed-block-drawing";
 import { isTimestampProse, readAgentTimestamps, type TimestampMatch } from "./agent-timestamps";
 import type { TextExtent } from "./code-ranges";
-import { loadMarkdownEngineCode } from "./markdown-engine-code";
+import { loadedTablePart, loadMarkdownEngineCode, loadTablePart } from "./markdown-engine-code";
 import type { ParsedBody, ParseRequest } from "./markdown-parse.worker";
 import { markdownWorkerThreshold } from "./markdown-worker-threshold";
 import { isPartyRoute } from "./party-references";
@@ -43,6 +43,8 @@ import { readTextReferences, type TextReference, type TextReferenceForm } from "
 import { instantOf, isCanonicalDateMention, isTimeAddress, timeInReaderZone } from "./time-link";
 import { rememberUpTo, type WorkerJob, WorkerQueue } from "./worker-queue";
 
+export { markdownClassName } from "./markdown-class-name";
+export { loadedTablePart, loadTablePart } from "./markdown-engine-code";
 export type { RawHtml, SoftBreaks };
 
 export interface MarkdownEngine {
@@ -83,8 +85,13 @@ function loadEngine(): Promise<MarkdownEngine> {
   return created;
 }
 
+async function loadRenderer(): Promise<MarkdownEngine> {
+  const [engine] = await Promise.all([loadEngine(), loadTablePart()]);
+  return engine;
+}
+
 export async function warmMarkdownRenderer(): Promise<void> {
-  await loadEngine();
+  await loadRenderer();
 }
 
 const PARSE_TIME_LIMIT_MS = 10_000;
@@ -263,7 +270,7 @@ export function loadedEngine(): MarkdownEngine | undefined {
 }
 
 function withEngine(use: (engine: MarkdownEngine | undefined) => void): () => void {
-  if (readyEngine !== undefined) {
+  if (readyEngine !== undefined && loadedTablePart() !== undefined) {
     use(readyEngine);
     return () => undefined;
   }
@@ -271,7 +278,7 @@ function withEngine(use: (engine: MarkdownEngine | undefined) => void): () => vo
   void (async () => {
     let engine: MarkdownEngine | undefined;
     try {
-      engine = await loadEngine();
+      engine = await loadRenderer();
     } catch (error) {
       console.error("Rendering literal Markdown, the Markdown engine is unavailable", error);
     }
@@ -301,7 +308,7 @@ export function renderWithEngine(
   render: (rendering: MarkdownRendering) => void,
   options: RenderWithEngineOptions = {}
 ): () => void {
-  if (readyEngine !== undefined) {
+  if (readyEngine !== undefined && loadedTablePart() !== undefined) {
     return renderLoaded(readyEngine, markdown, tree, softBreaks, rawHtml, render, options);
   }
   let cancelAnswer: (() => void) | undefined;
@@ -320,8 +327,6 @@ export function renderWithEngine(
     cancelAnswer?.();
   };
 }
-
-export const markdownClassName = "dispatch-markdown prose prose-sm break-words";
 
 export interface ReferenceName {
   readonly name: string | undefined;
