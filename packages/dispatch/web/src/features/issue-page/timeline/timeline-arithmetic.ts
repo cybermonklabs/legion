@@ -979,7 +979,7 @@ export function agentsAtOnce(
   ).size;
   const moments = agentMoments(tasks, now, outside);
   const most = moments.reduce((highest, moment) => Math.max(highest, moment.total), open);
-  const hours = agentHours(tasks, now, outside);
+  const hours = agentHours(tasks, now);
   if (to <= from) return { hours, most, open, slices: [] };
   const count = Math.min(MOST_SLICES, Math.ceil((to - from) / SLICE));
   const width = (to - from) / count;
@@ -1010,25 +1010,14 @@ export function agentsAtOnce(
   return { hours, most, open, slices };
 }
 
-function agentHours(
-  tasks: readonly TimelineTask[],
-  now: number,
-  outside: readonly AgentPresence[]
-): number {
-  const worked: readonly AgentPresence[] = [
-    ...tasks.flatMap((task) =>
-      task.runs.flatMap((run) => {
-        const span = runSpan(run, now);
-        const session = agentOf(run);
-        return span === undefined || session === undefined ? [] : [{ session, span }];
-      })
-    ),
-    ...outside,
-  ];
+function agentHours(tasks: readonly TimelineTask[], now: number): number {
   const bySession = new Map<string, Span[]>();
-  for (const { session, span } of worked) {
-    const held = bySession.get(session);
-    if (held === undefined) bySession.set(session, [span]);
+  for (const run of tasks.flatMap((task) => task.runs)) {
+    const span = runSpan(run, now);
+    const agent = agentOf(run);
+    if (span === undefined || agent === undefined) continue;
+    const held = bySession.get(agent);
+    if (held === undefined) bySession.set(agent, [span]);
     else held.push(span);
   }
   return [...bySession.values()].reduce((total, spans) => total + unionLength(spans), 0);

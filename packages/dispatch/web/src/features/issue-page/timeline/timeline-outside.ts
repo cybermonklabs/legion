@@ -18,6 +18,12 @@ export const OUTSIDE_WORDS = {
   span: (writes: number, from: string, to: string) =>
     `${writes} ${writes === 1 ? "write" : "writes"}, ${from === to ? from : `${from} to ${to}`}`,
   spans_all: "Writes:",
+  strip: (most: number, open: number | undefined, hours: string | undefined, atLeast: boolean) => {
+    const bound = atLeast ? "at least " : "";
+    const now = open === undefined ? "" : `, ${bound}${open} now`;
+    const ran = hours === undefined ? "" : `, ${bound}${hours} of Legion's running time in all`;
+    return `Agents: ${atLeast ? "at least" : "up to"} ${most} at once${now}${ran}. The grey part is the writes of agents outside Legion.`;
+  },
   unread: "The writes of agents outside Legion could not be read.",
 } as const;
 

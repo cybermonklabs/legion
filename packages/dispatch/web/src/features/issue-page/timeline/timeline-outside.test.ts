@@ -111,7 +111,7 @@ test("the agents at once count the issue's outside agents, its children's and th
   expect(outsidePresence(timelineRead([], { outside_writes: null }))).toEqual([]);
 });
 
-test("an outside agent counts at once beside Legion's agents under its own name, and never as running now", () => {
+test("an outside agent counts at once beside Legion's agents under its own name, never as running now, and never in the running time", () => {
   const tasks = [timelineTask("t1", { runs: [timelineRun("implement", -3, null)] })];
   const outside = [
     { session: "own", span: { from: TIMELINE_NOW - 2 * HOUR, to: TIMELINE_NOW - HOUR } },
@@ -120,7 +120,9 @@ test("an outside agent counts at once beside Legion's agents under its own name,
   const alone = agentsAtOnce(tasks, TIMELINE_NOW - 4 * HOUR, TIMELINE_NOW, TIMELINE_NOW);
   const both = agentsAtOnce(tasks, TIMELINE_NOW - 4 * HOUR, TIMELINE_NOW, TIMELINE_NOW, outside);
   expect([alone.most, alone.open, alone.hours / HOUR]).toEqual([1, 1, 3]);
-  expect([both.most, both.open, both.hours / HOUR]).toEqual([2, 1, 4.25]);
+  expect([both.most, both.open, both.hours / HOUR]).toEqual([2, 1, 3]);
+  const writesOnly = agentsAtOnce([], TIMELINE_NOW - 4 * HOUR, TIMELINE_NOW, TIMELINE_NOW, outside);
+  expect([writesOnly.most, writesOnly.open, writesOnly.hours]).toEqual([1, 0, 0]);
   const slice = both.slices.find((one) => one.from >= TIMELINE_NOW - 2 * HOUR);
   expect(slice === undefined ? undefined : [...slice.roles]).toEqual([
     ["implement", 1],

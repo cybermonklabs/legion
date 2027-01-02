@@ -134,6 +134,12 @@ test("an issue whose only work is by agents outside Legion draws its timeline: a
     expect(view.container.querySelector("[data-timeline-agents]")?.textContent).toBe(
       `${OUTSIDE_WORDS.agents}${TIMELINE_WORDS.agents_most(2)}`
     );
+    expect(
+      view.container
+        .querySelector('[role="img"][aria-label^="Agents:"]')
+        ?.getAttribute("aria-label"),
+      "with no run the strip's name gives no hours"
+    ).toBe("Agents: up to 2 at once. The grey part is the writes of agents outside Legion.");
     expect(view.container.querySelector("[data-timeline-key]")?.textContent).toContain(
       OUTSIDE_WORDS.key
     );
@@ -157,7 +163,10 @@ test("a Legion run and an agent outside Legion at the same time count two, and o
     );
     const strip = view.container.querySelector('[role="img"][aria-label^="Agents:"]');
     expect(strip?.getAttribute("aria-label")).toBe(
-      TIMELINE_WORDS.agents_strip(2, 1, "4h", false, OUTSIDE_WORDS.agents)
+      "Agents: up to 2 at once, 1 now, 3h of Legion's running time in all. The grey part is the writes of agents outside Legion."
+    );
+    expect(OUTSIDE_WORDS.strip(3, undefined, "2h", true)).toBe(
+      "Agents: at least 3 at once, at least 2h of Legion's running time in all. The grey part is the writes of agents outside Legion."
     );
   } finally {
     view.unmount();

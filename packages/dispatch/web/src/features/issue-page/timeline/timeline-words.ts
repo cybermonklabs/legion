@@ -22,16 +22,10 @@ export const TIMELINE_WORDS = {
     atLeast
       ? `at least ${open} now, at least ${most} at once`
       : `${open} now, up to ${most} at once`,
-  agents_strip: (
-    most: number,
-    open: number | undefined,
-    hours: string,
-    atLeast = false,
-    name = "Legion's agents"
-  ) =>
+  agents_strip: (most: number, open: number | undefined, hours: string, atLeast = false) =>
     atLeast
-      ? `${name}: at least ${most} at once, ${open === undefined ? "" : `at least ${open} now, `}at least ${hours} of running time in all.`
-      : `${name}: up to ${most} at once, ${open === undefined ? "" : `${open} now, `}${hours} of running time in all.`,
+      ? `Legion's agents: at least ${most} at once, ${open === undefined ? "" : `at least ${open} now, `}at least ${hours} of running time in all.`
+      : `Legion's agents: up to ${most} at once, ${open === undefined ? "" : `${open} now, `}${hours} of running time in all.`,
   agents_strip_not_known: "Legion's agents: not known.",
   agent_count: (amount: number, atLeast = false) =>
     `${atLeast ? "at least " : ""}${amount} agent${amount === 1 ? "" : "s"}`,

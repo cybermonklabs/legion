@@ -1096,13 +1096,19 @@ export function agentsStrip(
         aria-label={
           known === "none"
             ? TIMELINE_WORDS.agents_strip_not_known
-            : TIMELINE_WORDS.agents_strip(
-                agents.most,
-                unknownNow ? undefined : agents.open,
-                hoursWords(agents.hours, atLeast),
-                atLeast,
-                name
-              )
+            : outside
+              ? OUTSIDE_WORDS.strip(
+                  agents.most,
+                  unknownNow ? undefined : agents.open,
+                  agents.hours > 0 ? hoursWords(agents.hours, atLeast) : undefined,
+                  atLeast
+                )
+              : TIMELINE_WORDS.agents_strip(
+                  agents.most,
+                  unknownNow ? undefined : agents.open,
+                  hoursWords(agents.hours, atLeast),
+                  atLeast
+                )
         }
         className="absolute inset-0 block [--strip:46px] max-[761px]:[--strip:34px]"
         role="img"
