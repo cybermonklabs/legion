@@ -25,7 +25,7 @@ var _ = core.DeclareRow(func(s *core.Server) core.RouteRow {
 		Resource: "pull-request-attestations", Kind: routing.KindItem, Key: "{generation}/{task}/{attester}/{place}/{owner}/{repo}/{number}",
 		Body:  routing.RequestBody{Kind: routing.BodyJSON, Type: attestationInput{}},
 		Shape: core.RouteShape{Status: http.StatusOK, Response: model.AttestationRecord{}},
-		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue, OwnProjectOnly: true,
+		Scope: routing.ScopeProject, ProjectOf: routing.ProjectPathIssue,
 		GoingExempt: goingWriteLegionRecord,
 		Refusals:    attestationWriteRefusals(),
 	}

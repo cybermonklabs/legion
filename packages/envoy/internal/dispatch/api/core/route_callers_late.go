@@ -49,7 +49,7 @@ func (s *Server) gateDaemonWriter(route ApiRoute, next http.HandlerFunc) http.Ha
 				s.RefuseCaller(w, r, rule)
 				return
 			}
-			if target, _ := r.Context().Value(writeTargetProjectKey{}).(string); target != project {
+			if target, _ := r.Context().Value(writeTargetProjectKey{}).(string); target != project && r.PathValue("number") == "" {
 				s.WriteHandlerError(w, r, OutsideProjectScopeError(writer.CallerProject))
 				return
 			}
