@@ -998,6 +998,48 @@ test("the focus stays in the page when a failed refresh over standing rows is ma
   }
 });
 
+test("the focus stays in the page when both lines with a Retry leave at once", async () => {
+  const server = answerDoneReads({ issues: doneIssues(30) });
+  const client = openProject("/projects/CORE/issues?view=done&sort=title&size=25");
+  expect(await within(await rowShown("CORE-1")).findByText("30m")).toBeVisible();
+  server.failing = true;
+  act(() => void client.invalidateQueries({ queryKey: doneIssuesKey("CORE") }));
+  const first = await screen.findByRole("button", { name: "Retry loading issues" });
+  const second = await screen.findByRole("button", { name: "Retry loading plans and ratings" });
+  act(() => first.focus());
+
+  const held = Promise.withResolvers<void>();
+  server.failing = false;
+  server.hold = { wholes: held.promise };
+  act(() => refreshQueries(client, lostConnectionReads));
+  await waitFor(() => expect(first).not.toBeInTheDocument());
+  expect(second).not.toBeInTheDocument();
+  expect(screen.getByRole("region", { name: "Done issues" })).toHaveFocus();
+  held.resolve();
+  await rowShown("CORE-1");
+});
+
+test("the focus stays on a Retry over standing rows that fails again", async () => {
+  const server = answerDoneReads({ issues: doneIssues(30) });
+  const client = openProject("/projects/CORE/issues?view=done&sort=title&size=25");
+  expect(await within(await rowShown("CORE-1")).findByText("30m")).toBeVisible();
+  server.failing = true;
+  act(() => void client.invalidateQueries({ queryKey: doneIssuesKey("CORE") }));
+  const user = userEvent.setup();
+
+  for (const [name, asked] of [
+    ["Retry loading issues", () => server.wholes.length],
+    ["Retry loading plans and ratings", () => pagesWithFacts(server).length],
+  ] as const) {
+    const retry = await screen.findByRole("button", { name });
+    const before = asked();
+    await user.click(retry);
+    await waitFor(() => expect(asked()).toBeGreaterThan(before));
+    await waitFor(() => expect(client.isFetching()).toBe(0));
+    expect(retry).toHaveFocus();
+  }
+});
+
 test("a failed read of the facts leaves the rows, and a retry that succeeds clears it", async () => {
   const server = answerDoneReads({ issues: doneIssues(30) });
   openProject("/projects/CORE/issues?view=done&sort=title&size=25");

@@ -186,7 +186,8 @@ function FocusBeforeRemoval({
 }): ReactNode {
   useLayoutEffect(
     () => () => {
-      if (document.activeElement instanceof HTMLElement) onRemoval(document.activeElement);
+      const focused = document.activeElement;
+      if (focused instanceof HTMLElement && focused !== document.body) onRemoval(focused);
     },
     [onRemoval]
   );
