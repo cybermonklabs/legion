@@ -41,7 +41,7 @@ const endPoll = 20 * time.Millisecond
 func EndSession(ctx context.Context, session int) error {
 	own, err := unix.Getsid(0)
 	switch {
-	case session <= 1:
+	case session == 0 || session == 1:
 		return fmt.Errorf("the session to end is %d, which is no helper's", session)
 	case err != nil:
 		return fmt.Errorf("read this helper's own session: %w", err)
