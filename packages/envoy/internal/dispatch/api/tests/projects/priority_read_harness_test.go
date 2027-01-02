@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -56,16 +55,9 @@ var prioritiesReadForms = []prioritiesReadForm{
 	{name: "summary", called: "the summary", summary: true},
 }
 
-func (f prioritiesReadForm) Target(projects []string) string {
-	values := url.Values{}
-	for _, project := range projects {
-		values.Add("project", project)
-	}
+func (f prioritiesReadForm) Target() string {
 	if f.summary {
-		values.Set("summary", "true")
-	}
-	if encoded := values.Encode(); encoded != "" {
-		return "/api/v1/priorities?" + encoded
+		return "/api/v1/priorities?summary=true"
 	}
 	return "/api/v1/priorities"
 }

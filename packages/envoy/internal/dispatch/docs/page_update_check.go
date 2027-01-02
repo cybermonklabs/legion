@@ -1,6 +1,7 @@
 package docs
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -44,13 +45,70 @@ func isGuardedLanding(origin any) bool {
 	return landing
 }
 
+var errOutsidePageRoots = errors.New("a page writes the text and the marks of a document only")
+
+func landedRootsCheck(doc *crdt.Doc, next func(any, *crdt.ApplyView) error) func(any, *crdt.ApplyView) error {
+	roots := []crdt.SharedType{doc.GetXmlFragment(fragmentName), doc.GetMap(marksMapName)}
+	return func(origin any, view *crdt.ApplyView) error {
+		if !isGuardedLanding(origin) || view.Drained() {
+			return next(origin, view)
+		}
+		outside := make(map[crdt.ID]struct{})
+		view.EachInserted(func(item crdt.InsertedItem) bool {
+			outside[item.ID] = struct{}{}
+			return true
+		})
+		known := make(map[crdt.SharedType]crdt.SharedType)
+		for _, changed := range view.ChangedTypes() {
+			if !slices.Contains(roots, rootAbove(known, changed)) {
+				continue
+			}
+			for item := range view.InsertedUnder(changed) {
+				delete(outside, item.ID)
+			}
+		}
+		if len(outside) == 0 {
+			return next(origin, view)
+		}
+		var refusal pageUpdateRefusal
+		ids := slices.SortedFunc(maps.Keys(outside), func(a, b crdt.ID) int {
+			return cmp.Or(cmp.Compare(a.Client, b.Client), cmp.Compare(a.Clock, b.Clock))
+		})
+		for _, id := range ids {
+			refusal.failures = append(refusal.failures, pageItemRefusal{id: id, inserted: "content", rule: errOutsidePageRoots})
+		}
+		return &crdt.RefusedItemsError{Items: ids, Cause: &refusal}
+	}
+}
+
+func rootAbove(known map[crdt.SharedType]crdt.SharedType, node crdt.SharedType) crdt.SharedType {
+	root := node
+	var passed []crdt.SharedType
+	for root != nil {
+		if above, walked := known[root]; walked {
+			root = above
+			break
+		}
+		passed = append(passed, root)
+		parent := root.Parent()
+		if parent == nil {
+			break
+		}
+		root = parent
+	}
+	for _, below := range passed {
+		known[below] = root
+	}
+	return root
+}
+
 func (s *Service) installPageUpdateCheck(room string, doc *crdt.Doc) *heldSizes {
 	fragment := doc.GetXmlFragment(fragmentName)
 	holds := heldSizesOf(doc, fragment)
 	doc.SetJudgedOrigins(s.judgedOrigin)
 	doc.SetGuardedParking(true)
 	doc.SetAllowedRoots(s.allowedRoots)
-	doc.SetApplyCheck(insertedMembershipCheck(fragment, holds, &s.serviceSeams))
+	doc.SetApplyCheck(landedRootsCheck(doc, insertedMembershipCheck(fragment, holds, &s.serviceSeams)))
 	doc.OnGuardedRefused(func(items []crdt.ID, cause error) { s.refuseGuardedLater(room, items, cause) })
 	return holds
 }
@@ -143,12 +201,12 @@ func (s *Service) onRoomReady(room string, doc *crdt.Doc) {
 	if !ok {
 		return
 	}
-	guarded := value.(*roomLoad).takeGuarded()
+	guarded, attempt := value.(*roomLoad).takeGuarded()
 	if len(guarded) == 0 {
 		return
 	}
 	if err := doc.ApplyGuardedUpdateV1(guarded); err != nil {
-		s.failRoom(room, fmt.Errorf("restore the document's guarded part: %w", err))
+		s.failRoomOf(attempt, room, fmt.Errorf("restore the document's guarded part: %w", err))
 	}
 }
 
@@ -613,6 +671,6 @@ func restoreGuardedScratch(doc *crdt.Doc, guarded []byte) error {
 		listResident(&scratchSizes, doc, holds)
 	}
 	doc.SetJudgedOrigins(isGuardedLanding)
-	doc.SetApplyCheck(insertedMembershipCheck(fragment, holds, nil))
+	doc.SetApplyCheck(landedRootsCheck(doc, insertedMembershipCheck(fragment, holds, nil)))
 	return doc.ApplyGuardedUpdateV1(guarded)
 }

@@ -384,6 +384,8 @@ func TestStoredStatusRepairCommentsConcealPrivateIssue(t *testing.T) {
 	parent := rig.Issue(t, apitest.BrokerTestProject, "Visible repaired issue", nil)
 	child := rig.Issue(t, apitest.PrivateTestProject, "Private issue named in repair", nil)
 	testserver.SeedMember(t, rig.Database, rig.Deps, apitest.UnlistedPerson, "full", "")
+	const session = "the-unlisted-persons-session"
+	apitest.SeedExec(t, rig.Database, "the owner of a session", `insert into session_owners (session_id, login) values ($1, $2)`, session, apitest.UnlistedPerson)
 	rig.MakePrivate(t)
 	for _, body := range []string{
 		fmt.Sprintf("Dispatch's parent status rule (R24): %s, in work, is under this issue, so Dispatch moved it from `todo` to `in_progress`.", child),
@@ -407,12 +409,11 @@ func TestStoredStatusRepairCommentsConcealPrivateIssue(t *testing.T) {
 			"/api/v1/issues/"+parent+"/comments", map[string]any{"body": "Which one?", "reply_to": id}, apitest.UnlistedPerson), http.StatusCreated)
 		apitest.SessionComment(t, rig.Handler, "/api/v1/issues/"+parent+"/comments", map[string]any{"body": "The one above.", "reply_to": id})
 		if err := pgx.BeginFunc(t.Context(), rig.Database.Pool, func(tx pgx.Tx) error {
-			const session = "the-unlisted-persons-session"
 			at, by := time.Now().UTC(), model.Actor{Kind: "session", ID: session}
 			return graphstore.Write(t.Context(), tx, nil, []graphstore.Tuple{
-				{FromKind: graphstore.KindSession, FromID: session, Kind: graphstore.TupleAliasOf, ToKind: graphstore.KindPerson,
+				{FromKind: graphstore.KindSession, FromID: session, Kind: graphstore.LinkAliasOf, ToKind: graphstore.KindPerson,
 					ToID: apitest.UnlistedPerson, At: at, Who: by, SourceEvent: graphstore.NoEvent, Asserted: true},
-				{FromKind: graphstore.KindComment, FromID: id, Kind: graphstore.TupleDeliveredTo, ToKind: graphstore.KindSession,
+				{FromKind: graphstore.KindComment, FromID: id, Kind: graphstore.LinkDeliveredTo, ToKind: graphstore.KindSession,
 					ToID: session, At: at, Who: by, SourceEvent: graphstore.NoEvent, Asserted: true},
 			})
 		}); err != nil {

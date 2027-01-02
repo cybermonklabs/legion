@@ -99,7 +99,7 @@ func (m *Machine) relaunchAfterFailure(ctx context.Context, o runtime.Outcome, e
 	if failed, err := m.chargeRelaunch(ctx, o); failed {
 		return err
 	}
-	if charging && Charges(o) && m.awaitingRecord.empty() {
+	if charging && Charges(o) && m.awaitingRecord.emptyButFailures() {
 		return errors.Join(m.persist(ctx), m.launchAfter(ctx, true, false, false, place, ending))
 	}
 	return m.launchAfter(ctx, true, false, false, place, ending)
@@ -143,19 +143,8 @@ func (m *Machine) chargeLaunch(o runtime.Outcome) bool {
 	}
 	m.claim.Budgets.LaunchFailures++
 	m.recordLaunchFailure()
-	m.tellRepeatedFailure()
+	m.startFailed(o)
 	return m.launchBudgetSpent()
-}
-
-func (m *Machine) tellRepeatedFailure() {
-	limit := m.deps.Limits.LaunchFailures
-	if m.exhausts() || limit <= 0 || m.claim.Budgets.LaunchFailures%limit != 0 || m.deps.ArchitectLaunchesFailing == nil {
-		return
-	}
-	failing := m.current()
-	m.log.Warn("supervise: the architect's launches keep failing; its issue's failure is handed to ArchitectLaunchesFailing, and the daemon keeps launching it",
-		"launchFailures", m.claim.Budgets.LaunchFailures, "limit", limit, "cause", m.claim.lastLaunchFailureCause())
-	m.awaitRecord(afterRecord{failing: &failing})
 }
 
 const launchFailureWindow = time.Hour

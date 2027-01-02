@@ -294,3 +294,24 @@ func TestALostWritingNotesItsGapBeforeWaiting(t *testing.T) {
 		t.Fatalf("persisted gap did not permit sending: %+v", ready)
 	}
 }
+
+func TestARenewalDropsTheTopicsOfAHandover(t *testing.T) {
+	last := ListEntry{LogID: "l", Number: 30, FirstNumber: 10, WriteID: "renewal", FirstWrite: "handover", OfWrite: "list", OfList: 4, Count: 3, Kind: "handover"}
+	facts := NewListWriteFacts{LogID: "l", LogLast: 60, Finished: last, Kind: "handover", WriteID: "next", Renewal: true}
+	kept := BeginListWrite(facts).Entry
+	facts.TopicsGone = true
+	dropped := BeginListWrite(facts).Entry
+	want := kept
+	want.TopicsMissing = true
+	if kept.TopicsMissing || !reflect.DeepEqual(dropped, want) {
+		t.Fatalf("with topics %+v, without %+v", kept, dropped)
+	}
+	if dropped.FirstNumber != 10 || dropped.FirstWrite != "handover" || dropped.OfList != 4 || dropped.OfWrite != "list" || listCounts(&dropped) {
+		t.Fatalf("a handover without topics lost its names, or counts as a list: %+v", dropped)
+	}
+	dropped.Number = 54
+	later := BeginListWrite(NewListWriteFacts{LogID: "l", LogLast: 60, Finished: dropped, Kind: "handover", WriteID: "later", Renewal: true}).Entry
+	if !later.TopicsMissing || later.FirstNumber != 10 || later.OfList != 4 || later.OfWrite != "list" {
+		t.Fatalf("a later renewal brought the topics back: %+v", later)
+	}
+}

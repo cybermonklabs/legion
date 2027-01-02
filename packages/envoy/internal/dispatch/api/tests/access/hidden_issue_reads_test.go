@@ -91,6 +91,8 @@ func TestTheV1IssueListLeavesOutTheIssuesOfAHiddenProject(t *testing.T) {
 		"order=rank",
 		"project=" + apitest.SightHidden,
 		"order=rank&project=" + apitest.SightHidden,
+		"project=" + apitest.SightSeen + "&project=" + apitest.SightHidden,
+		"order=rank&project=" + apitest.SightSeen + "&project=" + apitest.SightHidden,
 		"pinned=true",
 		"advances=" + hiddenReadsPriority,
 		"advances=" + hiddenReadsPriority + "&own=true",
@@ -99,6 +101,7 @@ func TestTheV1IssueListLeavesOutTheIssuesOfAHiddenProject(t *testing.T) {
 		past,
 		past + "&order=rank",
 		past + "&project=" + apitest.SightHidden,
+		past + "&project=" + apitest.SightSeen + "&project=" + apitest.SightHidden,
 		past + "&parent=" + reads.Seen.Issue,
 	} {
 		target := "/api/v1/issues?" + query
@@ -236,16 +239,12 @@ func TestARefusalOfAParentOrAPriorityNamesNoHiddenIssue(t *testing.T) {
 		written := maps.Clone(fields)
 		written["actor"] = map[string]string{"kind": "session", "id": "ses-clears"}
 		patched := apitest.AgentRequest(t, reads.Rig.Handler, http.MethodPatch, "/api/v1/issues/"+issue, written, token)
-		checked := apitest.AgentRequest(t, reads.Rig.Handler, http.MethodPost, "/api/v2/me/capability-checks",
-			map[string]any{"command": "dispatch_issue_update", "targets": map[string]string{"issue": issue}, "policy": written}, token)
-		if patched.Code != http.StatusForbidden || checked.Code != http.StatusOK {
-			t.Errorf("a clear of %s by %v answers %d and its check %d, want 403 and 200", issue, fields, patched.Code, checked.Code)
+		if patched.Code != http.StatusForbidden {
+			t.Errorf("a clear of %s by %v answers %d, want 403", issue, fields, patched.Code)
 		}
-		for _, body := range []string{patched.Body.String(), checked.Body.String()} {
-			if !strings.Contains(body, "would take priority 0 from "+from+",") {
-				t.Errorf("a clear of %s by %v is refused by %s, want it to name %s", issue, fields, body, from)
-			}
-			said += body
+		said = patched.Body.String()
+		if !strings.Contains(said, "would take priority 0 from "+from+",") {
+			t.Errorf("a clear of %s by %v is refused by %s, want it to name %s", issue, fields, said, from)
 		}
 		return said
 	}
@@ -299,6 +298,7 @@ func TestAnIssuesChildrenAndTheirBlockersLeaveOutAHiddenIssue(t *testing.T) {
 		"/api/v1/issues/" + reads.Seen.Issue,
 		"/api/v1/issues/" + reads.Seen.Issue + "?" + past,
 		"/api/v2/issues/" + reads.Seen.Issue + "?include=children",
+		"/api/v2/issues/" + reads.Seen.Issue + "?include=children&" + past,
 	} {
 		type issue struct {
 			Children []model.IssueChild `json:"children"`
@@ -320,6 +320,18 @@ func TestAnIssuesChildrenAndTheirBlockersLeaveOutAHiddenIssue(t *testing.T) {
 		if waiting == nil || len(waiting.Blockers) != 1 || waiting.Blockers[0].Key != reads.belowHidden {
 			t.Errorf("GET %s answers an outsider the child %+v, want it with the blocker %s alone", target, waiting, reads.belowHidden)
 		}
+	}
+
+	apitest.RequireTaken(t, "the hidden child leaves its parent", reads.Rig.AsPerson(t, http.MethodPatch, "/api/v2/issues/"+reads.HiddenChild,
+		map[string]any{"parent": nil}), http.StatusOK)
+	for _, target := range []string{
+		"/api/v1/issues/" + reads.Seen.Issue + "?" + past,
+		"/api/v2/issues/" + reads.Seen.Issue + "?include=children&" + past,
+	} {
+		if every := reads.read(t, target, apitest.SightControl); !strings.Contains(every, `"`+reads.HiddenChild+`"`) {
+			t.Fatalf("GET %s answers a member of HIDDEN %s, want the child %s, which has left since", target, every, reads.HiddenChild)
+		}
+		reads.requireNothingHidden(t, target, reads.read(t, target, apitest.SightOutsider))
 	}
 }
 
@@ -362,6 +374,7 @@ func TestAProjectsDaemonReadsItsHiddenProjectForAPersonWhoDoesNotSeeIt(t *testin
 		{"/api/v1/issues/" + reads.waitingChild, reads.Hidden.Issue},
 		{"/api/v1/issues/" + reads.waitingChild + "?" + past, reads.Hidden.Issue},
 		{waiting, reads.Hidden.Issue},
+		{waiting + "?" + past, reads.Hidden.Issue},
 		{"/api/v2/issues/" + reads.Seen.Issue + "?include=children", reads.HiddenChild},
 		{"/api/v2/issues/" + reads.Seen.Issue + "?include=children", reads.Hidden.Issue},
 		{"/api/v1/issues/" + reads.Seen.Issue + "/map", reads.HiddenChild},

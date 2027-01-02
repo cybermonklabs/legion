@@ -3,6 +3,7 @@
 package routes_test
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/jackc/pgx/v5"
@@ -28,6 +30,37 @@ const (
 	snapshotSearchWord   = "Snapshotwort"
 	snapshotSearchSecret = "Quillfeather"
 )
+
+type stagesReaders struct {
+	*apitest.BetweenTheStagesReads
+	mu   sync.Mutex
+	kept []model.Viewer
+}
+
+func (s *stagesReaders) arm() {
+	s.mu.Lock()
+	s.kept = nil
+	s.mu.Unlock()
+	s.Armed.Store(true)
+}
+
+func (s *stagesReaders) TraceQueryStart(ctx context.Context, conn *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	s.mu.Lock()
+	if kept := access.KeptReaders(ctx); len(kept) > len(s.kept) {
+		s.kept = kept
+	}
+	s.mu.Unlock()
+	return s.BetweenTheStagesReads.TraceQueryStart(ctx, conn, data)
+}
+
+func (s *stagesReaders) see(project string) (sees []bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, reader := range s.kept {
+		sees = append(sees, slices.Contains(reader.Sees, project))
+	}
+	return sees
+}
 
 func newSnapshotSearchRig(t *testing.T, hook *apitest.AfterTheViewerRead, meaning bool) (rig *testserver.PrivateProjectRig, seen, taken string) {
 	t.Helper()
@@ -303,7 +336,7 @@ func TestARelatedChecksMeaningStageHoldsWhatItOffersToItsOwnGrants(t *testing.T)
 	t.Parallel()
 	t.Run("the check's own project", func(t *testing.T) {
 		t.Parallel()
-		hook := &apitest.BetweenTheStagesReads{Acted: make(chan struct{})}
+		hook := &stagesReaders{BetweenTheStagesReads: &apitest.BetweenTheStagesReads{Acted: make(chan struct{})}}
 		rig := testserver.NewPrivateProjectRig(t, testserver.TestServerOptions{Tracer: hook, Embedder: &apitest.FakeEmbedder{}, Clock: clocktest.Held()})
 		apitest.SeedSnapshotReader(t, rig.Database)
 		taken := rig.Issue(t, apitest.PrivateTestProject, snapshotSearchWord+" orrery "+snapshotSearchSecret, nil)
@@ -313,9 +346,12 @@ func TestARelatedChecksMeaningStageHoldsWhatItOffersToItsOwnGrants(t *testing.T)
 		path := "/api/v2/projects/" + apitest.PrivateTestProject + "/related-searches"
 		body := map[string]any{"title": snapshotSearchWord + " orrery", "text": snapshotSearchWord + " orrery drift"}
 
-		hook.Armed.Store(true)
+		hook.arm()
 		response := rig.Serve(apitest.WithPerson(apitest.BrokerRequest(t, http.MethodPost, path, body, "", ""), apitest.SnapshotReader))
 		hook.RequireActed(t, path+" as "+apitest.SnapshotReader, &takeErr)
+		if sees := hook.see(apitest.PrivateTestProject); !slices.Equal(sees, []bool{true, false}) {
+			t.Errorf("%s as %s kept readers of whom %v see %s, want the keyword stage's and then the meaning stage's", path, apitest.SnapshotReader, sees, apitest.PrivateTestProject)
+		}
 		if response.Code != http.StatusOK {
 			t.Fatalf("%s as %s: %d %s, want 200", path, apitest.SnapshotReader, response.Code, response.Body.String())
 		}

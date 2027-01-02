@@ -101,6 +101,7 @@ export async function readUploadedFile(
   }
   return {
     text: `File ${artifact.name}: ${file.mime}, version ${number}${of}, ${size}.${hashLine}\n\n${text}`,
+    stored: text,
     details,
   };
 }

@@ -33,7 +33,7 @@ func newLaneRig(t *testing.T) *laneRig {
 func (r *laneRig) lane(stdin string, args ...string) (int, string, string) {
 	r.t.Helper()
 	var out, errOut bytes.Buffer
-	code := runCILane(r.t.Context(), args, envGetter(r.env), strings.NewReader(stdin), &out, &errOut, r.ciLaneHooks)
+	code := runCILane(r.t.Context(), args, envGetter(r.env), strings.NewReader(stdin), &out, &errOut, r.ciLaneHooks, r.natsLog)
 	return code, out.String(), errOut.String()
 }
 
@@ -198,9 +198,9 @@ func TestCILaneSuspensionThenActivationEachApply(t *testing.T) {
 	rig := newLaneRig(t)
 	var out, errOut bytes.Buffer
 	if code := runSubcommand(t.Context(), []string{"ci-lane", "status"}, envGetter(rig.env), &out, &errOut); code != 0 ||
-		strings.TrimSpace(out.String()) != "ci-lane: not active" {
-		t.Errorf("envoy-dispatch ci-lane status before any control exited %d and printed %q (%s), want 0 and %q",
-			code, out.String(), errOut.String(), "ci-lane: not active")
+		strings.TrimSpace(out.String()) != "ci-lane: serving legacy CI evidence\nci-lane: not active" {
+		t.Errorf("envoy-dispatch ci-lane status before any control exited %d and printed %q (%s), want 0, the legacy evidence and no activation",
+			code, out.String(), errOut.String())
 	}
 
 	evidence := rig.evidenceFile(laneEvidence())

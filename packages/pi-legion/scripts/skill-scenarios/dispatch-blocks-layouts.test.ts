@@ -38,6 +38,7 @@ const DOCS_LAYOUT = {
     "func servedAskTree(tree *pmdoc.Node, kept bool) (*pmdoc.Node, bool) { return tree, false }",
     "func keptAskState(ask model.Ask, copied string) func(*pmdoc.Node) bool { return nil }",
     "func requirePreconditionCoverage(tree *batchTree, ops []model.EditOp, precondition model.EditPrecondition, before string) error { return nil }",
+    "func markQuoteInTxn(txn *crdt.Transaction, fragment *crdt.YXmlFragment, doc *pmdoc.Node, quote string, occurrence *int, spec MarkSpec) (pmdoc.Range, error) { return pmdoc.Range{}, nil }",
   ],
   "internal/dispatch/pmdoc/attrs.go": ["package pmdoc", "type Attrs map[string]any"],
 };
@@ -95,6 +96,7 @@ function apiLayout(
             "func documentTextRefusal[T string | []byte](content T, file bool) error { return nil }",
             "func (s *Server) PrepareArtifactUpload(w http.ResponseWriter, r *http.Request, prepared *ArtifactUploadPreparation, media ArtifactUploadMedia) {}",
             "func (s *Server) readPreparedArtifactUpload(w http.ResponseWriter, r *http.Request, prepared *ArtifactUploadPreparation) (artifactUploadInput, bool) { return artifactUploadInput{}, false }",
+            "func (s *Server) UploadArtifactFor(w http.ResponseWriter, r *http.Request, target ArtifactTarget, recovery RecoveryHandle[UploadRecovery]) {}",
             "type CreateIssueInput struct{}",
             "type UpdateIssueInput struct{}",
             "type ActorInput struct{}",
@@ -129,6 +131,9 @@ test("the parser plan places overlays in both packages of the split API", () => 
   expect(path.basename(root)).toBe("dispatch-blocks-api-split.go");
   expect(readFileSync(root, "utf8")).toMatch(/^package api$/m);
   expect(readFileSync(core, "utf8")).toMatch(/^package core$/m);
+  expect(
+    path.basename(replace[path.join(module, ROOT_API, "skill_scenarios_upload_recovery.go")])
+  ).toBe("dispatch-blocks-api-with-upload-recovery.go");
   expect(replace[path.join(module, ROOT_API, "skill_scenarios_subject_inputs.go")]).toBeUndefined();
 });
 
@@ -189,6 +194,7 @@ const KITS_LAYOUT = {
     "package documents",
     "type ApprovalRequestInput struct{}",
     "func (s *Server) readPreparedArtifactUpload(w http.ResponseWriter, r *http.Request, prepared *documentkit.ArtifactUploadPreparation) (documentkit.ArtifactUploadInput, bool) { return documentkit.ArtifactUploadInput{}, false }",
+    "func (s *Server) UploadArtifactFor(w http.ResponseWriter, r *http.Request, target core.ArtifactTarget, recovery core.RecoveryHandle[core.UploadRecovery]) {}",
   ],
   "internal/dispatch/asks/routes/list.go": [
     "package routes",
@@ -211,6 +217,9 @@ test("the parser plan opens api/documents once api/core gave the documents their
   expect(readFileSync(documents, "utf8")).toMatch(/^package documents$/m);
   const documentkit = placed(`${CORE_API}/documentkit/skill_scenarios_blocks.go`);
   expect(readFileSync(documentkit, "utf8")).toMatch(/^package documentkit$/m);
+  expect(path.basename(placed(`${ROOT_API}/skill_scenarios_upload_recovery.go`))).toBe(
+    "dispatch-blocks-api-kits-with-upload-recovery.go"
+  );
   expect(placed(`${CORE_API}/skill_scenarios_blocks.go`)).toBeUndefined();
   expect(placed(`${ROOT_API}/skill_scenarios_subject_inputs.go`)).toBeUndefined();
   expect(parserDeclarations(module)).toMatchObject({
@@ -244,6 +253,9 @@ test("the parser plan keeps the old request and input overlays with an unrelated
   expect(path.basename(replace[path.join(module, ROOT_API, "skill_scenarios_inputs.go")])).toBe(
     "dispatch-blocks-api-with-input-types.go"
   );
+  expect(replace).not.toHaveProperty([
+    path.join(module, ROOT_API, "skill_scenarios_upload_recovery.go"),
+  ]);
   expect(
     Object.keys(replace).some((file) => path.dirname(file) === path.join(module, CORE_API))
   ).toBe(false);

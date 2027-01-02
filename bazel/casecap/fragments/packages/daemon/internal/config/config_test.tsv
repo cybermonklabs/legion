@@ -15,8 +15,6 @@
 ["TestAPodRequestMustBeAQuantityNoGreaterThanItsLimit"]	300
 ["TestAPodSettingOnlyItsCPUKeepsTheDefaultMemory"]	300
 ["TestAPodsEphemeralStorageBoundSettlesFieldByField"]	300
-["TestAPrepushEntryThatIsNoURLIsRefusedByItsKey"]	300
-["TestAPrepushEntryWithACredentialIsRefusedByItsKey"]	300
 ["TestAPrivateKeyCommandsStderrQuotesNoWordOfItOrAPrivateKey"]	300
 ["TestAPrivateKeySecretRefusalNamesNoKey"]	300
 ["TestAProviderKeyMayNameAFileUnderTmux"]	300
@@ -35,7 +33,6 @@
 ["TestAgentSecretsBlockRefusals"]	300
 ["TestAgentSecretsBlockSettlesWithDefaults"]	300
 ["TestAgentSecretsURLRefusalNamesNoCredential"]	300
-["TestAnAddedPrepushRepositoryIsKept"]	300
 ["TestAnIssuePodThatSetsOnlyItsMemoryTakesTheDefaultCPU"]	300
 ["TestAnOldControllerSessionIsReplacedAtADaemonDrivenRelaunch"]	300
 ["TestAnUnknownConsumerNamingModeIsRefused"]	300
@@ -178,7 +175,6 @@
 ["TestPodUpdateGraceMinutesRefuses"]	300
 ["TestPodUpdateGraceMinutesTakesAPositiveDecimalAndDefaultsToHalfAnHour"]	300
 ["TestPodUpdateRoundsKeys"]	300
-["TestPrepushRepositoriesDefaultToNone"]	300
 ["TestProductionCheckHoursIsReadForNothingWithOneWarning"]	300
 ["TestProjectExperimentsAskOhMyPiOnlyOfTheRolesTheyReach"]	300
 ["TestProjectExperimentsCarryTheFileOrderAndTheVariants"]	300

@@ -17,6 +17,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/asof"
 	"github.com/sjawhar/envoy/internal/dispatch/inbox/inboxsql"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 )
 
 var (
@@ -26,7 +27,7 @@ var (
 	unseenThreadsStatement   = unseenAsksStatement + `
 		union all
 		select t.thread_id::text from user_threads t
-		where t.thread_id = any($1::uuid[]) and not ` + inboxsql.ThreadVisible("t.project_key", "$2") + `
+		where t.thread_id = any($1::uuid[]) and t.project_key is not null and not ` + inboxsql.ThreadVisible("t.project_key", "$2") + `
 		union all
 		select m.id::text from messages m
 		where m.id = any($1::uuid[]) and m.issue_key is null and (` + core.MarkedMessageSeen("m", "$2") + `) is not true`
@@ -61,7 +62,7 @@ func markedTargetUnseen(ctx context.Context, q core.Queryer, path core.PathValue
 	case "ask", "thread":
 		return askUnseen(ctx, q, path, viewer)
 	case "document":
-		found, sees, err := core.ReadSightRow(ctx, q, core.ProjectPathArtifact, path, viewer)
+		found, sees, err := core.ReadSightRow(ctx, q, routing.ProjectPathArtifact, path, viewer)
 		return found && !sees, err
 	case "issue":
 		return issueMissingOrUnseen(ctx, q, path, viewer)
@@ -84,11 +85,11 @@ func PathIssueKey(path core.PathValues) string {
 
 func (s *Server) SeenTargetOf(route core.ApiRoute, handler http.HandlerFunc) (HidingResolver, http.HandlerFunc) {
 	switch {
-	case HoldsSegments(route.Pattern, "/me/threads/{id}"):
+	case HoldsSegments(route.RowAddress().Pattern, "/me/threads/{id}"):
 		return threadUnseen, MarkedByID(handler, noContentAnswer)
 	case route.IDs != nil && route.IDs.Kind == "ask":
 		return askUnseen, MarkedByID(handler, missingAskAnswer(*route.IDs))
-	case HoldsSegments(route.Pattern, "/marks/{kind}/{id}"):
+	case HoldsSegments(route.RowAddress().Pattern, "/marks/{kind}/{id}"):
 		byID, byKey := MarkedByID(handler, missingMarkAnswer), markedByKey(handler)
 		return markedTargetUnseen, func(w http.ResponseWriter, r *http.Request) {
 			if r.PathValue("kind") == "issue" {
@@ -109,11 +110,11 @@ func (s *Server) MissingTargetAnswer(route core.ApiRoute) http.HandlerFunc {
 	switch {
 	case !s.HeldByTheHiddenTargetCheck(route):
 		return nil
-	case HoldsSegments(route.Pattern, "/me/threads/{id}"):
+	case HoldsSegments(route.RowAddress().Pattern, "/me/threads/{id}"):
 		return noContentAnswer
 	case route.IDs != nil && route.IDs.Kind == "ask":
 		return missingAskAnswer(*route.IDs)
-	case HoldsSegments(route.Pattern, "/marks/{kind}/{id}"):
+	case HoldsSegments(route.RowAddress().Pattern, "/marks/{kind}/{id}"):
 		return missingMarkAnswer
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
@@ -140,7 +141,7 @@ func MarkedByID(handler, missing http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
-func missingAskAnswer(ids core.IdRoute) http.HandlerFunc {
+func missingAskAnswer(ids routing.IDRoute) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, ids.NotFound, askroutes.NoAsk(r.PathValue("id")).Message)
 	}

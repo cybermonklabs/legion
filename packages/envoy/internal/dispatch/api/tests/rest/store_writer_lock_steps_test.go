@@ -12,9 +12,8 @@ import (
 )
 
 // TestEveryApiStoreWriterTakesTheStoreLockOrder is this package's half of the check
-// c-lock-order. graphstoretest.StoreWriteCallSites is the register of the call sites of the node
-// and tuple store's writers, beside the test that drives each site's lock steps. Twenty-three of
-// them live here, and this test drives them all:
+// c-lock-order. It drives the lock steps of the API's twenty-three call sites of the node and
+// tuple store's writers:
 //
 //   - the comment path (createCommentFor, through queueCommentRow, which queues the node through
 //     graphstore.QueueNodes before the row, and queueCommentCreated, which queues the tuples
@@ -38,7 +37,7 @@ import (
 //     already, which appends no event and states nothing of its follow, and once handing the
 //     request back, which follows after its event and states the node under it in the follow's
 //     own statement;
-//   - a run of the command bar, its record (recordGoingRequest) and one frame of it
+//   - a run of the command bar, its record (RecordGoingRequest) and one frame of it
 //     (appendGoingEvent), which takes no owner lock, and a frame of a run a pod of the release
 //     before recorded with no node, which writes that node from the run's row first
 //     (lockGoingRun, through graphstore.WriteRun), each in a transaction of its own that writes
@@ -61,7 +60,7 @@ import (
 //     they create - the document's, and the issue's and its spec's - before the row that names
 //     it, and so before the version whose insert writes the fence row, which names that row.
 //
-// The order is written on api/inbox_read.go's markInboxReadThreads: the owner's lock comes first; a
+// The order is written on api/inbox/inbox_read.go's markInboxReadThreads: the owner's lock comes first; a
 // node's graph_nodes row is written before any projection row whose foreign key names it; the
 // event is appended before the tuples whose cause it is; a write of several nodes takes them in
 // ascending (kind, id); and a writer under the revision fence takes the document's
@@ -106,22 +105,5 @@ func TestEveryApiStoreWriterTakesTheStoreLockOrder(t *testing.T) {
 			apitest.RequireTheWrittenOrderAdmits(t, writer)
 			testserver.RequireEachStepIsWaitedAtInTurn(t, ctx, rig, writer)
 		})
-	}
-}
-
-// The lock-step rig settles its seed deliveries before measuring a writer. No relay may run beside
-// it afterwards: the test drives the relay's settle itself while holding each of its locks.
-func TestTheStoreWriterRigLeavesNoOutboxRunning(t *testing.T) {
-	t.Parallel()
-	rig := testserver.NewStoreWriterRig(t)
-	name := rig.Database.Pool.Config().ConnConfig.Database
-	servers := testserver.QuietServersOn(name)
-	if len(servers) == 0 {
-		t.Fatal("the rig's server was not registered")
-	}
-	for _, server := range servers {
-		if server.Relaying.Load() {
-			t.Fatal("an outbox runs beside the rig after it settled its seed deliveries")
-		}
 	}
 }

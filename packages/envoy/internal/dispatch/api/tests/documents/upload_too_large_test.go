@@ -42,23 +42,24 @@ func TestUploadTooLargeSaysWhatToDo(t *testing.T) {
 			memory := filestest.NewMemory()
 			handler, database, _ := testserver.NewTestServer(t, testserver.TestServerOptions{Files: memory, LargeFileStorage: setting.value})
 			issue := apitest.CreateArtifactIssue(t, handler)
-			for _, version := range []struct{ prefix, code string }{
-				{"/api/v1", "CAP_EXCEEDED"},
-				{"/api/v2", "REQUEST_TOO_LARGE"},
+			for _, route := range []struct{ target, code string }{
+				{"/api/v1/issues/" + issue.Key + "/artifacts", "CAP_EXCEEDED"},
+				{"/api/v2/issues/" + issue.Key + "/artifacts", "REQUEST_TOO_LARGE"},
+				{"/api/v2/projects/TEST/artifacts", "REQUEST_TOO_LARGE"},
+				{"/api/v2/agents/" + apitest.AgentSession + "/artifacts", "REQUEST_TOO_LARGE"},
 			} {
-				target := version.prefix + "/issues/" + issue.Key + "/artifacts"
 				for _, upload := range setting.uploads {
 					before := issueArtifactCount(t, database, issue.Key)
-					response := oversizeUpload(t, handler, target, upload.size, upload.keyed)
+					response := oversizeUpload(t, handler, route.target, upload.size, upload.keyed)
 					body := apitest.DecodeBody[struct{ Code, Error string }](t, response)
-					if response.Code != http.StatusRequestEntityTooLarge || body.Code != version.code || body.Error != setting.want {
-						t.Errorf("%s, %s: status=%d code=%q error=%q, want 413 %s %q", version.prefix, upload.name, response.Code, body.Code, body.Error, version.code, setting.want)
+					if response.Code != http.StatusRequestEntityTooLarge || body.Code != route.code || body.Error != setting.want {
+						t.Errorf("%s, %s: status=%d code=%q error=%q, want 413 %s %q", route.target, upload.name, response.Code, body.Code, body.Error, route.code, setting.want)
 					}
 					if after := issueArtifactCount(t, database, issue.Key); after != before {
-						t.Errorf("%s, %s: the issue holds %d artifacts after the refusal, want %d", version.prefix, upload.name, after, before)
+						t.Errorf("%s, %s: the issue holds %d artifacts after the refusal, want %d", route.target, upload.name, after, before)
 					}
 					if objects := memory.Len(); objects != 0 {
-						t.Errorf("%s, %s: the file store holds %d objects after the refusal, want 0", version.prefix, upload.name, objects)
+						t.Errorf("%s, %s: the file store holds %d objects after the refusal, want 0", route.target, upload.name, objects)
 					}
 				}
 			}

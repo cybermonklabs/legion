@@ -11,6 +11,4 @@ const KeyedClaimTriesForTest = KeyedClaimTries
 
 var RegisterAuthSecondsForTest = RegisterAuthSeconds
 
-const SightUnsetForTest = SightUnset
-
 const StoredFilePickerUploadForTest = storedFilePickerUpload

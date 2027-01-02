@@ -1684,3 +1684,94 @@ func TestBacklogStopAHoldWithNoSequenceIsProvenAtTheMoveIntoThePark(t *testing.T
 		})
 	}
 }
+
+func TestAListedTodoIsRecordedWithoutStartingAndDoesNotSpendThePersonsMove(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name     string
+		listings int
+		retitled bool
+	}{
+		{name: "control: no listing, the todo then a retitle", retitled: true},
+		{name: "a listing at the todo's own sequence", listings: 1},
+		{name: "a listing at a later retitle's sequence", listings: 1, retitled: true},
+		{name: "a second listing before the events", listings: 2, retitled: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			rig := newBacklogStopRig(t, false)
+			root := backlogStopRoot
+			rig.receive(t, rig.client.move(t, root, "status", backlogStopPerson, backlogStopTo("backlog")))
+			stopped := readIssue(t, rig.w.pool, root)
+			if stopped == nil || stopped.StoppedBy != root || stopped.Phase != phase.Done {
+				t.Fatalf("after the person's backlog, %s stands at %+v; want it stopped by itself with its run ended", root, stopped)
+			}
+
+			todo := rig.client.move(t, root, "status", backlogStopPerson, backlogStopTo("todo"))
+			var retitle intake.DispatchIssue
+			latest := todo.Seq
+			if tc.retitled {
+				retitle = rig.client.move(t, root, "title", backlogStopPerson, func(summary *dispatch.IssueSummary) {
+					summary.Title = "Retitled"
+				})
+				latest = retitle.Seq
+			}
+			ready := make(chan struct{})
+			rig.w.taskIssues.ready = ready
+			beforeStarts := listedTodoStarts(t, rig.w.pool, root)
+			for pass := range tc.listings {
+				rig.listStoppedTodo(t, root, latest, pass)
+				listed := readIssue(t, rig.w.pool, root)
+				if listed.LastDispatchSeq != stopped.LastDispatchSeq || listed.DispatchStatus != stopped.DispatchStatus ||
+					listed.Status != stopped.Status || listed.Phase != stopped.Phase || listed.Generation != stopped.Generation ||
+					listed.StoppedBy != root || listedTodoStarts(t, rig.w.pool, root) != beforeStarts {
+					t.Fatalf("listing %d left %+v; want the stopped record and cursor as they stood, %+v, with no new starts", pass+1, listed, stopped)
+				}
+			}
+			if err := rig.w.taskIssues.reconcile(t.Context(), nativeLifecycleHint(root, todo.Seq)); err != nil {
+				t.Fatalf("apply the person's todo at revision %d: %v", todo.Seq, err)
+			}
+			resumed := readIssue(t, rig.w.pool, root)
+			if resumed.StoppedBy != "" || resumed.Generation != stopped.Generation+1 || resumed.DispatchStatus != "todo" ||
+				resumed.ReadmittedSeq != todo.Seq {
+				t.Fatalf("the person's todo at %d left %+v; want the next generation with no stop and its todo recorded at that event", todo.Seq, resumed)
+			}
+			close(ready)
+			rig.settle(t)
+			if tc.retitled {
+				rig.receive(t, retitle)
+			}
+			if got := readIssue(t, rig.w.pool, root); got.StoppedBy != "" || got.Generation != stopped.Generation+1 {
+				t.Fatalf("after the remaining notifications, %s stands at generation %d stopped by %q; want generation %d with no stop",
+					root, got.Generation, got.StoppedBy, stopped.Generation+1)
+			}
+		})
+	}
+}
+
+func listedTodoStarts(t *testing.T, pool *store.Pool, key string) int {
+	t.Helper()
+	var starts int
+	if err := pool.QueryRow(t.Context(), `select count(*) from outbox where issue = $1 and kind = 'supervise' and payload->>'op' = 'start'`, key).Scan(&starts); err != nil {
+		t.Fatalf("count the starts of %s: %v", key, err)
+	}
+	return starts
+}
+
+func (r *backlogStopRig) listStoppedTodo(t *testing.T, key string, revision int64, pass int) {
+	t.Helper()
+	listed, err := r.client.ListIssues(t.Context(), r.w.dispatchProject, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := slices.IndexFunc(listed, func(summary dispatch.IssueSummary) bool { return summary.Key == key })
+	if at < 0 || listed[at].Status != "todo" || listed[at].LastSeq != revision {
+		t.Fatalf("listing %d did not read %s at todo and revision %d: %+v", pass+1, key, revision, listed)
+	}
+	if err := r.w.reconcileTaskAdmission(t.Context(), listed, false); err != nil {
+		t.Fatalf("reconcile listing %d: %v", pass+1, err)
+	}
+	if _, err := r.w.applyOwedAdmissionPass(t.Context(), fmt.Sprintf("held-todo-listing-%d", pass), intake.OwedPass{Since: time.Now()}); err != nil {
+		t.Fatalf("apply admission after listing %d: %v", pass+1, err)
+	}
+}

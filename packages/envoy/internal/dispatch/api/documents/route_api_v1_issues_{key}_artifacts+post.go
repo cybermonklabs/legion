@@ -8,14 +8,15 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/documentkit"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
+	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
 )
 
 var RoutePostV1IssuesKeyArtifacts = core.DeclareRoute(core.RouteDecl{
 	Method:  http.MethodPost,
 	Pattern: "/api/v1/issues/{key}/artifacts",
-	Caller:  core.CallerRule{Kind: core.CallerSignedInForAPI},
-	Sight:   core.SightPathForAPI,
+	Caller:  routing.Caller{Kind: routing.CallerSignedIn},
+	Sight:   routing.SightPath,
 	Description: fmt.Sprintf("Upload an issue document or file (JSON or multipart). A text/markdown upload is a document; any other is an image only when its bytes are a PNG, JPEG, GIF or WebP, stored under the type its bytes are whatever was declared, and otherwise a file under its declared type. The issue's plan and Verification document are always documents: a file or an image under the name or the slug of one of them (plan.md, verification.md; plan-md, verification-md) is 400 ARTIFACT_ROLE_NAME, and a Markdown upload under such a name where an earlier upload stored a file or an image makes it that document as its next version, its earlier versions still served as the files they are. A name no artifact has yet is 400 INVALID_ARTIFACT when it is over %[1]d bytes, or when the reference key <owner>/<slug> it gives the new artifact is over %[2]d bytes; an upload under an existing artifact's name is never refused for its length. A new version that is not a person's own and leaves out or retypes the block of an answered ask is 409 ANSWERED_ASK_KEPT, as POST /api/v1/artifacts/{id}/edits answers it, and writes no version. An upload under the name or slug of a retired document, which takes no new text, is 409 DOCUMENT_RETIRED and writes nothing. A new document whose name gives the slug of a decisions document is 409 DECISIONS_ARE_NODES, and so is an upload of that name once the issue's decisions document is retired, rather than DOCUMENT_RETIRED: a decision is a `decision` block in the spec. An upload of that name while the issue's decisions document an earlier release stored still stands is that document's next version."+
 		"\n\n"+
 		"Upload a multipart file or JSON {name, content, summary?, actor?} to create a version.\n\n"+
@@ -25,6 +26,7 @@ var RoutePostV1IssuesKeyArtifacts = core.DeclareRoute(core.RouteDecl{
 		"image/png has mime image/jpeg. An SVG is a file under its declared type.\n\n"+
 		"An upload matches an existing issue artifact by name or slug. Uploading as plan-md when the artifact "+
 		"is plan.md creates its next version, not a second artifact.\n\n"+
+		artifactUploadVersionDescription+
 		"An issue has at most one document in each role. The reserved slugs for verification.md and plan.md "+
 		"set the verification and plan roles. Later uploads keep the role on the same artifact. The issue read "+
 		"gives verification_artifact_id and plan_artifact_id for the documents that exist.\n\n"+
@@ -67,21 +69,26 @@ var RoutePostV1IssuesKeyArtifacts = core.DeclareRoute(core.RouteDecl{
 		"gives 400 KEY_INVALID first.",
 		core.MaxNewArtifactNameBytes, documentkit.MaxNewArtifactKeyBytes, ArtifactUploadLimitsDescription,
 	) + "\n\n" + core.PlanDocumentWriteText("Writing new Markdown by upload to") +
-		" A replay of a successful upload under its Idempotency-Key answers the saved version without these checks.",
-	Handler: func(apiMoveServer *core.Server, arg0 http.ResponseWriter, arg1 *http.Request) {
-		(&Server{Server: apiMoveServer}).uploadArtifact(arg0, arg1)
+		" A replay of a successful upload under its Idempotency-Key answers the saved version without these checks." + "\n\n" + core.PointerIndexOwedDescription,
+	Recovery: func(s *core.Server) core.RecoveryRoute {
+		return core.RecoverableWrite[core.UploadRecovery]{Write: (&Server{Server: s}).uploadArtifact, Replay: Of(s).ReplayUpload(Of(s).ReplayedUploadV1), KeepsAnswer: true}.On(s)
 	},
-	Replay:             UploadReplayV1,
 	BodyLimit:          core.UploadBodyLimit,
 	RefusesClosedOwner: true,
 	Successor:          core.SuccessorIs(http.MethodPost, "/issues/{key}/artifacts"),
-	WriteClass:         core.ScopeProjectForAPI,
+	WriteClass:         routing.ScopeProject,
 	WritesContent:      true,
 	Shape: core.RouteShape{
 		Status: http.StatusCreated, Response: ArtifactUploadResponse{},
 		Request: documentkit.JsonArtifactUpload{}, Multipart: true, Advice: displaymodel.WriteAdvice{},
 	},
 })
+
+const artifactUploadVersionDescription = "An upload that replaces a document names the version it replaces: " +
+	"precondition {document} holds the token GET /api/v1/artifacts/{id}/text answers, and multipart takes the same " +
+	"JSON in the precondition field. A replacement that names none is 400 PRECONDITION_REQUIRED and writes nothing, " +
+	"and a token the document no longer carries is 409 PRECONDITION_FAILED. A document outside the Proof schema " +
+	"has no token, so the upload that repairs it names none.\n\n"
 
 var ArtifactUploadLimitsDescription = core.RouteDescriptionNumbers.Sprintf(
 	"An upload gives 413 CAP_EXCEEDED above %d MiB for Markdown or %d MiB for a file. It also refuses more "+

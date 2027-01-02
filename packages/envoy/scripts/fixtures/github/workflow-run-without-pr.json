@@ -3,6 +3,7 @@
   "workflow_run": {
     "id": 3002,
     "name": "CI",
+    "display_title": "Merge pull request #3002 from example-org/ci",
     "path": ".github/workflows/ci.yml",
     "head_branch": "main",
     "head_sha": "4444444444444444444444444444444444444444",

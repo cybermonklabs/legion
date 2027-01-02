@@ -139,9 +139,12 @@ test("a pinned link keeps the text of the version it pins, says how the block st
   await expect(card).toContainText(`Changed in version ${pinned + 1}`);
   await expect(card).toContainText("P ships on Friday.");
   await page.keyboard.press("Escape");
-  await expect(old).toHaveAttribute("href", `/issues/${issue.key}/artifacts/${slug}?v=${pinned}`);
+  await expect(old).toHaveAttribute(
+    "href",
+    `/issues/${issue.key}/artifacts/${slug}?v=${pinned}#b-${paragraph}`
+  );
   await old.click();
-  await expect(page).toHaveURL(`/issues/${issue.key}/artifacts/${slug}?v=${pinned}`);
+  await expect(page).toHaveURL(`/issues/${issue.key}/artifacts/${slug}?v=${pinned}#b-${paragraph}`);
 
   await editArtifact(specId, {
     ops: [{ block: paragraph, op: "delete" }],

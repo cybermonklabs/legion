@@ -287,8 +287,9 @@ func TestAnOpenDefinitionStreamRecoversARunThatStopsLater(t *testing.T) {
 			t.Fatalf("stop the run once the stream has sent its draft: %v", err)
 		}
 	}}
-	request := httptest.NewRequestWithContext(testwait.Context(t), http.MethodGet, "/api/v2/definitions/"+id+"/stream", nil)
+	request := httptest.NewRequestWithContext(testwait.Context(t), http.MethodGet, "/api/v2/definitions/"+id, nil)
 	request.Header.Set("X-Dispatch-User", "alice")
+	apitest.Accepting(apitest.EventStream, request)
 	rig.Handler.ServeHTTP(stream, request)
 
 	if body := stream.Body.String(); !strings.Contains(body, draft) || !strings.Contains(body, "event: end") {
@@ -322,8 +323,9 @@ func TestADefinitionStreamEndsAtItsClaimsFailureWhileTheRunIsLiveAgain(t *testin
 
 	failing.Armed.Store(true)
 	stream, ended := httptest.NewRecorder(), make(chan struct{})
-	request := httptest.NewRequestWithContext(testwait.Context(t), http.MethodGet, "/api/v2/definitions/"+id+"/stream", nil)
+	request := httptest.NewRequestWithContext(testwait.Context(t), http.MethodGet, "/api/v2/definitions/"+id, nil)
 	request.Header.Set("X-Dispatch-User", "alice")
+	apitest.Accepting(apitest.EventStream, request)
 	go func() {
 		defer close(ended)
 		rig.Handler.ServeHTTP(stream, request)

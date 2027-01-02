@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/ciphertoken/ciphertokentest"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/refusal"
 	"github.com/sjawhar/envoy/internal/session"
 	"github.com/sjawhar/envoy/internal/store"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -677,7 +678,7 @@ func (c *accessCase) storeNewerEntry(t *testing.T, projects ...string) {
 		t.Fatalf("read the session's entry: found %t, %v", found, err)
 	}
 	entry.AdmissionToken, entry.Projects, entry.NarrowedUntil = "newer-admission", projects, 0
-	if _, _, err := sessions.PutWithin(ctx, accessSession, entry, nil); err != nil {
+	if _, err := sessions.PutWithin(ctx, accessSession, entry, nil); err != nil {
 		t.Fatalf("store the newer registration's entry: %v", err)
 	}
 }
@@ -967,6 +968,7 @@ func TestASupersededRegistrationRenewsNothingInAListOutage(t *testing.T) {
 func TestARegistrationThatCannotReadTheListOfPrivateProjectsAsksAgain(t *testing.T) {
 	t.Parallel()
 	c := newPrivateAccessCase(t, 20*time.Millisecond)
+	counted := countsRefusals(c.rig.deps)
 	c.registerForProof(t, "INFRA", "PRIV")
 	requireStatus(t, c.claimWith(t, c.rig.caller, c.token("INFRA", "PRIV"), accessSession), http.StatusOK, "the session's claim")
 	list := &c.private.private.view
@@ -980,6 +982,7 @@ func TestARegistrationThatCannotReadTheListOfPrivateProjectsAsksAgain(t *testing
 	}
 
 	requirePrivateListOutage(t, register(), "the registration that could not read the list at first")
+	counted(t, refusal.PrivateProjectsUnknown, 1)
 	requireStatus(t, register(), http.StatusForbidden, "the registration made again")
 	c.requireHolder(t, accessRole, "")
 }

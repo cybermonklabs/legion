@@ -50,7 +50,7 @@ async function mint(name: string, scopes: readonly string[]): Promise<MintedToke
 }
 
 async function revoke(token: MintedToken): Promise<void> {
-  const response = await fetch(new URL(`/api/v2/me/agent-tokens/${token.id}`, baseUrl), {
+  const response = await fetch(new URL(`/api/v2/tokens/${token.id}`, baseUrl), {
     headers: await userHeaders("alice"),
     method: "DELETE",
   });

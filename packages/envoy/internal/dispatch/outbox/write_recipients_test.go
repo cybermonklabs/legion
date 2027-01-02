@@ -29,7 +29,7 @@ func TestWriteRecipientSelectionKeepsAgentAnswerPartiesWithoutNotify(t *testing.
 		Type: "ask.answered", Actor: model.Actor{Kind: "session", ID: "writer"},
 		Payload: answeredPayload(model.Ask{}, "session:recipient", "role:reviewer"),
 	}}}
-	item.item.Topic = "notifications.dispatch.issue.T-1"
+	item.item.Topic = "notifications.dispatch.issue.TT.T-1"
 	selected, err := eventDestinations(item, &lookups{})
 	if err != nil {
 		t.Fatal(err)
@@ -180,7 +180,7 @@ func privateChildFactWaitsForArchitect(t *testing.T, next string, vacant bool) {
 		fact.ID).Scan(&owed, &reached, &published); err != nil {
 		t.Fatal(err)
 	}
-	ownerTopics := []string{"notifications.dispatch.issue.TT-1.child.status", "notifications.dispatch.issue.TT.TT-1.child.status"}
+	ownerTopics := []string{contracts.DispatchIssueSubject("TT", "TT-1", "child.status")}
 	topics := func() []string {
 		var got []string
 		for sequence := uint64(1); ; {
@@ -779,7 +779,7 @@ func TestAutomaticFactsWaitForANonControllerArchitect(t *testing.T) {
 }
 
 func TestWriteRecipientSelectionListsADispatchFormDestinationAsRouted(t *testing.T) {
-	topic := "notifications.dispatch.issue.T-1.comment.created"
+	topic := "notifications.dispatch.issue.TT.T-1.comment.created"
 	var answer model.WriteEventDestinations
 	for _, subject := range []string{
 		topic, contracts.LegacyAgentSubject("s1"), dispatchForm(t, contracts.NoProject, "s2"), dispatchForm(t, "TT", "s3"),

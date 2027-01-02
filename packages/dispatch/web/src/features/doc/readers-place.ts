@@ -161,6 +161,35 @@ export function moveTheBox(scroller: HTMLElement | null, moved: number, across =
   thePageLeftIt(scroller);
 }
 
+interface Placed {
+  readonly count: number;
+  readonly element: WeakRef<HTMLElement>;
+  readonly scroller: HTMLElement | null;
+}
+
+let placedLast: Placed | undefined;
+
+function moveToShow(element: HTMLElement, scroller: HTMLElement | null, moved: number): void {
+  if (moved === 0) return;
+  moveTheBox(scroller, moved);
+  placedLast = { count: pageScrollsRecorded, element: new WeakRef(element), scroller };
+}
+
+export function moveTheScrollToShow(element: HTMLElement, moved: number): void {
+  moveToShow(element, whatScrolls(element), moved);
+}
+
+export function thePageShowedPartOf(
+  row: HTMLElement,
+  scroller: HTMLElement | null,
+  mark: number
+): boolean {
+  if (placedLast === undefined || placedLast.count <= mark || placedLast.scroller !== scroller) {
+    return false;
+  }
+  return row.contains(placedLast.element.deref() ?? null);
+}
+
 export function moveTheScroll(within: HTMLElement, moved: number): void {
   moveTheBox(whatScrolls(within), moved);
 }
@@ -267,7 +296,7 @@ export function placeInView(
   }
   const block = options?.block ?? "start";
   for (const scroller of boxesThatScroll(element)) {
-    moveTheBox(scroller, howFarIntoView(element, scroller, block));
+    moveToShow(element, scroller, howFarIntoView(element, scroller, block));
   }
 }
 

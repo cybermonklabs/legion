@@ -49,6 +49,7 @@ chmod +x "$origin/.github/scripts/ci-oom-kills.sh"
 # A job with package tests checks the inventory only when the planner says this job checks it.
 printf 'import sys\nsys.exit(0 if sys.argv[1:] == ["inventory"] else 1)\n' > "$origin/.github/scripts/ci-package-parts.py"
 cp "$script_dir/ci-merge.py" "$origin/.github/scripts/"
+cp "$script_dir/inventory-priority.sh" "$origin/.github/scripts/"
 printf '1.0.0\n' > "$origin/.bazelversion"
 printf 'package()\n' > "$origin/bazel/BUILD.bazel"
 old_base=$(commit 'before the inventory helper')
@@ -93,6 +94,7 @@ job_steps=('Find the comparison base' 'Verify CI helper paths' 'Check test inven
 python3 -B - "$workflow" "$script_dir/../../REPO.bazel" "$work" "${job_steps[@]}" <<'PY'
 import ast
 from pathlib import Path
+import re
 import sys
 
 import yaml
@@ -132,8 +134,10 @@ for index, name in enumerate(sys.argv[4:]):
 # each of its lines is one of the foreground step's, in that order, and each line of the foreground
 # step's pull request checkout, checker swap and inventory is one of its lines.
 foreground = [line.strip() for line in named_step("Check test inventory against the comparison base")["run"].splitlines()]
-beside = [line.strip() for line in named_step("Check test inventory beside Build and test")["run"].splitlines()]
-commands = [line for line in beside[beside.index("fi") + 1:] if line and not line.startswith("#")]
+beside_step = named_step("Check test inventory beside Build and test")
+beside = [line.strip() for line in beside_step["run"].splitlines()]
+early_exit = beside.index('if [[ ${LEGION_INVENTORY_BESIDE_BUILD:-} != "$TESTED_SHA" ]]; then')
+commands = [line for line in beside[beside.index("fi", early_exit) + 1:] if line and not line.startswith("#")]
 remaining = iter(foreground)
 extra = [line for line in commands if line not in remaining]
 if extra:
@@ -146,6 +150,16 @@ if missing:
     sys.exit(f"The background inventory lacks the foreground step's pull request line {missing[0]!r}")
 if commands[-6] != "(" or commands[-6:] != foreground[-6:]:
     sys.exit("The background inventory must end as the foreground step does, in the subshell that runs the inventory")
+# Build and test gets the processors first: before its inventory starts, the background step runs
+# inventory-priority.sh, which may lower the step's priority for a window of at most half of the
+# inventory's time limit; it changes none now. The foreground step runs alone and keeps its priority.
+lowers = [m for line in beside[:early_exit]
+          if (m := re.fullmatch(r'bash "\$GITHUB_WORKSPACE/\.github/scripts/inventory-priority\.sh" \$\$ (\d+) \|\| echo \'.*\'', line))]
+# 150 s: in the probes of pull request 19757 a longer window made the inventory the job's last step.
+if len(lowers) != 1 or lowers[0][1] != "150" or 2 * int(lowers[0][1]) > int(beside_step["env"]["LEGION_INVENTORY_TIME_LIMIT"]):
+    sys.exit("Before its inventory, the background step must run the target's inventory-priority.sh for 150 s, at most half of its time limit")
+if any("inventory-priority" in line or "renice" in line for line in foreground):
+    sys.exit("Only the background inventory lowers its priority")
 # The inventory overlaps Build and test only between the background step and the wait right after it.
 names = [step.get("name") or step.get("wait") for step in steps]
 build = names.index("Build and test")
@@ -175,6 +189,30 @@ checkout() {
   git -C "$directory" fetch -q --no-tags --depth=1 --filter=blob:none origin "$want"
   git -C "$directory" checkout -q --detach FETCH_HEAD
 }
+
+# Stand-ins for sudo, renice and ionice, so that no case changes a real priority. By default the runner
+# has no sudo; in the sudo directory each stand-in reports its call and whether it names the step's shell,
+# ionice -p reads normal disk priority, and ps reads nice 0 for the step shell, whatever the test runs at.
+mkdir -p "$work/priority/no-sudo" "$work/priority/sudo"
+printf '#!/usr/bin/env bash\nexit 1\n' > "$work/priority/no-sudo/sudo"
+for tool in sudo renice ionice; do
+  cat > "$work/priority/sudo/$tool" <<'STUB'
+#!/usr/bin/env bash
+caller=
+read -r -a parent < "/proc/$PPID/stat"
+if [[ ${!#} == "${parent[3]}" ]]; then caller=' (the step shell)'; fi
+printf 'priority: %s %s%s\n' "${0##*/}" "$*" "$caller" >&2
+if [[ ${0##*/} == ionice && $# == 2 && $1 == -p ]]; then echo 'none: prio 0'; fi
+STUB
+done
+for dir in no-sudo sudo; do
+  cat > "$work/priority/$dir/ps" <<'STUB'
+#!/usr/bin/env bash
+if [[ $# == 4 && "$1 $2 $3" == '-o ni= -p' ]]; then echo 0; exit; fi
+PATH=${PATH#*:} exec ps "$@"
+STUB
+done
+chmod +x "$work"/priority/*/*
 
 # The root as actions/checkout leaves it: the event's base, one commit deep, with every blob.
 # root_filter=--filter=blob:none makes a partial root.
@@ -235,9 +273,10 @@ run_job() {
   for i in "${!job_steps[@]}"; do
     name=${job_steps[i]}
     (
-      export GITHUB_EVENT_NAME=pull_request GITHUB_REF="refs/pull/$number/merge" GITHUB_SHA="$tested"
+      export GITHUB_EVENT_NAME=pull_request GITHUB_REF="refs/pull/$number/merge" GITHUB_SHA="$tested" GITHUB_ACTION="__run_$i"
       export GITHUB_BASE_REF=main GITHUB_WORKSPACE="$root" GITHUB_ENV="$work/$case/env"
       export RUNNER_TEMP="$work/$case/temp" BAZEL=/bin/false LEGION_TARGET_BAZEL=/bin/false
+      export PATH="$work/priority/no-sudo:$PATH"
       export PR_HEAD="$proposed" PR_NUMBER="$number" PR_BASE_REF=main PR_BASE="$event_base" PUSH_HEAD=
       while IFS= read -r line; do export "${line?}"; done < "$work/$case/env"
       if (( ${#given[@]} > 0 )); then export "${given[@]}"; fi
@@ -379,6 +418,46 @@ check "the background step runs it last" "$(is "$(<"$work/beside/last-step")" 'C
 check "the background step removes its checkout" \
   "$(is "$(git -C "$work/beside/root/.worktrees/source" worktree list --porcelain | grep -c '^worktree ')" 1)"
 tested_tree_kept beside
+check "without sudo the background step keeps the priority of its step" \
+  "$(contains "$(<"$work/beside/output")" 'The test inventory keeps the priority of its step.')"
+check "without sudo it changes no priority" "$(is "$(grep -c '^priority: ' "$work/beside/output" || true)" 0)"
+
+echo "case: beside Build and test on a runner with sudo"
+run_job beside-sudo 7 "$new_base" "$merge" LEGION_PACKAGE_TESTS=required LEGION_BUILD_SERVICE=true \
+  ACTIONS_ID_TOKEN_REQUEST_URL=https://token.invalid "PATH=$work/priority/sudo:$PATH"
+check "the job passes" "$(is "$(<"$work/beside-sudo/status")" 0)"
+check "the inventory runs once" "$(is "$(inventories beside-sudo)" 1)"
+check "with sudo it changes no priority either" "$(is "$(grep -c '^priority: ' "$work/beside-sudo/output" || true)" 0)"
+check "and says so" "$(contains "$(<"$work/beside-sudo/output")" 'The test inventory keeps the priority of its step.')"
+tested_tree_kept beside-sudo
+
+echo "case: inventory-priority.sh changes no priority, also after its window"
+# Stand-ins that record each call; sudo runs its command, as on a runner with sudo.
+export PRIORITY_DIR=$work/priority
+mkdir -p "$PRIORITY_DIR/record"
+for tool in renice ionice; do
+  cat > "$PRIORITY_DIR/record/$tool" << 'EOF'
+#!/usr/bin/env bash
+printf '%s %s\n' "${0##*/}" "$*" >> "$PRIORITY_DIR/calls"
+EOF
+done
+cat > "$PRIORITY_DIR/record/sudo" << 'EOF'
+#!/usr/bin/env bash
+printf 'sudo %s\n' "$*" >> "$PRIORITY_DIR/calls"
+[[ $1 == -n ]] && shift
+exec "$@"
+EOF
+chmod +x "$PRIORITY_DIR/record/"*
+: > "$PRIORITY_DIR/calls"
+GITHUB_ACTION=beside sleep 30 & step=$!
+GITHUB_ACTION=beside PATH="$PRIORITY_DIR/record:$PATH" bash "$script_dir/inventory-priority.sh" "$step" 1 > "$PRIORITY_DIR/out"
+# A helper that gave priority back would do so after its 1 s window.
+sleep 3
+kill "$step" 2> /dev/null || true
+wait "$step" 2> /dev/null || true
+check "it calls no sudo, renice or ionice" "$(is "$(wc -l < "$PRIORITY_DIR/calls")" 0)"
+check "it leaves no process behind" "$(is "$(pgrep -fc -- "$script_dir/inventory-priority.sh" || true)" 0)"
+check "and says so" "$(contains "$(< "$PRIORITY_DIR/out")" 'The test inventory keeps the priority of its step.')"
 
 for given in LEGION_BUILD_SERVICE=true LEGION_BUILD_SERVICE=false; do
   echo "case: a pull request with package tests, an OIDC token for false only, and $given"

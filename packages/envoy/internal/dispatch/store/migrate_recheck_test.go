@@ -124,3 +124,72 @@ func TestARunJudgesTheVersionsAnotherBootRecordsBetweenTwoOfItsMigrations(t *tes
 		}
 	}
 }
+
+// TestARunJudgesEveryRowAgainWhenAnotherSessionChangesTheVersionTableBetweenTwoOfItsMigrations is
+// the guarantee of pgmigrate.RecheckRecordedSince through a walk of the store's runner: right after
+// the step's build of 0002 (afterNonTransactionalStatement) another session renames version 1 in
+// place, which leaves as many rows up to the same version, or records version 4 under another
+// file. The walk refuses before 0003, transactional or not, applies.
+func TestARunJudgesEveryRowAgainWhenAnotherSessionChangesTheVersionTableBetweenTwoOfItsMigrations(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	for _, third := range []struct {
+		mode, text, applied string
+	}{
+		{"transactional", "create table rw_third (id integer)", "select to_regclass('rw_third') is not null"},
+		{"non-transactional", "-- pgmigrate:non-transactional\ncreate index concurrently if not exists rw_first_third on rw_first (id);",
+			"select to_regclass('rw_first_third') is not null"},
+	} {
+		for _, change := range []struct {
+			name, statement, refusal string
+			versions                 []int
+		}{
+			{name: "control: no other session", versions: []int{1, 2, 3, 4}},
+			{name: "another session renames version 1 in place", statement: "update schema_migrations set name = '0001_other.up.sql' where version = 1",
+				refusal: "version 1 is recorded as 0001_other.up.sql", versions: []int{1, 2}},
+			{name: "another session records version 4 under another file", statement: "insert into schema_migrations (version, name, checksum) values (4, '0004_other.up.sql', repeat('0', 64))",
+				refusal: "version 4 is recorded as 0004_other.up.sql", versions: []int{1, 2, 4}},
+		} {
+			t.Run(third.mode+" 0003, "+change.name, func(t *testing.T) {
+				t.Parallel()
+				store := openEmptyTestStore(t)
+				set := fstest.MapFS{
+					"migrations/0001_first.up.sql":  {Data: []byte("create table rw_first (id integer)")},
+					"migrations/0002_second.up.sql": {Data: []byte("-- pgmigrate:non-transactional\ncreate index concurrently if not exists rw_first_second on rw_first (id);")},
+					"migrations/0003_third.up.sql":  {Data: []byte(third.text)},
+					"migrations/0004_fourth.up.sql": {Data: []byte("create table rw_fourth (id integer)")},
+				}
+				builds := 0
+				store.afterNonTransactionalStatement = func(context.Context, *pgx.Conn) error {
+					builds++
+					if builds > 1 || change.statement == "" {
+						return nil
+					}
+					_, err := store.Pool.Exec(ctx, change.statement)
+					return err
+				}
+				err := store.migrate(ctx, set)
+				if builds == 0 {
+					t.Fatalf("migrate = %v, and no concurrent build's statement ran: the other session changed nothing, so the walk proves nothing", err)
+				}
+				if change.refusal == "" {
+					if err != nil {
+						t.Fatalf("migrate: %v", err)
+					}
+				} else if !pgmigrate.IsRefusal(err) || !strings.Contains(err.Error(), change.refusal) {
+					t.Errorf("migrate = %v; want a refusal that says %q", err, change.refusal)
+				}
+				if got := recordedVersions(t, store); !slices.Equal(got, change.versions) {
+					t.Errorf("schema_migrations records %v; want %v", got, change.versions)
+				}
+				var thirdApplied bool
+				if err := store.Pool.QueryRow(ctx, third.applied).Scan(&thirdApplied); err != nil {
+					t.Fatalf("look for what 0003 makes: %v", err)
+				}
+				if want := change.refusal == ""; thirdApplied != want {
+					t.Errorf("0003 applied %v; want %v", thirdApplied, want)
+				}
+			})
+		}
+	}
+}

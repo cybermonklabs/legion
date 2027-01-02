@@ -14,13 +14,22 @@ func (state *startupState) connectRooms(keys auth.SigningKeys) roombus.Transport
 	if state.boot.NATSDisabled {
 		return roombus.None()
 	}
-	rooms, err := envoybus.ConnectRooms("dispatch-rooms", state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential, keys.Derive(roombus.KeysInfo), state.natsTries.After(state.natsClient))
+	rooms, err := envoybus.ConnectRooms("dispatch-rooms", state.envoyConfig.Envoy.NatsURLs, state.env.lookup, state.boot.NATSCredential, keys.Derive(roombus.KeysInfo), state.natsLogger(), state.natsTries.After(state.natsClient))
 	if err != nil {
 		slog.Error("dispatch: connect the room bus", "error", err)
 		state.exitBoot()
 	}
 	state.rooms = rooms
 	return roombus.Over(rooms)
+}
+
+func (state *startupState) roomSeal(keys auth.SigningKeys) envoybus.RoomSeal {
+	seal, err := envoybus.NewRoomSeal(keys.Derive(roombus.KeysInfo))
+	if err != nil {
+		slog.Error("dispatch: make the seal of the document rooms", "error", err)
+		state.exitBoot()
+	}
+	return seal
 }
 
 func (state *startupState) closeRooms() {

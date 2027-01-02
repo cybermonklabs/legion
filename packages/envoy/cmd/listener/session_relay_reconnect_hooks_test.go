@@ -40,7 +40,7 @@ func TestAMessageAnEndedListenerPulledDuringTheRestartComesAsAFirstDelivery(t *t
 		})
 		return false
 	})
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	frames := standIn.receive(t, 2)
 	requireFrames(t, frames, held, late)
 	for _, frame := range frames {
@@ -60,7 +60,7 @@ func TestARelayRestartsAgainWhenTheServerPutNoUnconfirmedMessageBack(t *testing.
 	pullAsAnEndedListener(t, rig, sessionID, heldSeq)
 	var asked atomic.Int32
 	rig.deps.consumers.consumers.SetRequeueFault(func() bool { return asked.Add(1) == 1 })
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	requireFrames(t, standIn.receive(t, 1), held)
 	if times := asked.Load(); times != 2 {
 		t.Fatalf("the relay asked the server %d times to put the message back, want 2: the first put nothing back, so only a second brings the message before the ack wait of %s has passed", times, bus.SessionConsumerAckWait)
@@ -83,7 +83,7 @@ func TestARelayRestartsAgainWhenTheServerPutOnlySomeUnconfirmedMessagesBack(t *t
 	newer, _ := rig.storeEvent(t, topic)
 	var asked atomic.Int32
 	rig.deps.consumers.consumers.SetRequeueFault(func() bool { return asked.Add(1) == 1 })
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	requireFrames(t, standIn.receive(t, 3), missing, returned, newer)
 	if times := asked.Load(); times != 2 {
 		t.Fatalf("the relay asked the server %d times to put the messages back, want 2: the first left one of them out", times)
@@ -121,7 +121,7 @@ func TestARelayRestartsAgainWhereAnUnconfirmedMessageIsConfirmedMeanwhile(t *tes
 	rig.deps.consumers.consumers.SetPullObserver(request)
 	var asked atomic.Int32
 	rig.deps.consumers.consumers.SetRequeueFault(func() bool { asked.Add(1); return false })
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 
 	testwait.Receive(t, "the relay's first pull request after its restart", request.asking)
 	if err := confirmed.Ack(); err != nil {
@@ -149,7 +149,7 @@ func TestARelayRestartsAgainWhereAnEndingListenerPulledTheMessagePutBack(t *test
 	rig.deps.consumers.consumers.SetPullObserver(request)
 	var asked atomic.Int32
 	rig.deps.consumers.consumers.SetRequeueFault(func() bool { asked.Add(1); return false })
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 
 	testwait.Receive(t, "the relay's first pull request after its restart", request.asking)
 	pullAsAnEndedListener(t, rig, sessionID, heldSeq)
@@ -181,7 +181,7 @@ func TestARelayRestartsOnceWhereAnUnconfirmedMessageArrivesSlowly(t *testing.T) 
 	pullAsAnEndedListener(t, rig, sessionID, ack.Sequence)
 	var asked atomic.Int32
 	rig.deps.consumers.consumers.SetRequeueFault(func() bool { asked.Add(1); return false })
-	rig.relays.setOwned(true)
+	rig.relays.setOwned(endlessTerm())
 	requireFrames(t, standIn.receive(t, 2), first, large)
 	if times := asked.Load(); times != 1 {
 		t.Fatalf("the relay asked the server %d times to put the messages back, want once: the second was on its way", times)

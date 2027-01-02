@@ -12,9 +12,16 @@ import (
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
-	"github.com/sjawhar/envoy/internal/dispatch/outbox/threadreach"
+	"github.com/sjawhar/envoy/internal/dispatch/recipients"
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/subjectnames"
+	"github.com/sjawhar/envoy/listenerwire/native"
+)
+
+var (
+	commentRecipientsQuery      = recipients.Recipients("$1::uuid[]")
+	primaryDocumentAuthorsQuery = recipients.PrimaryDocumentAuthors("$1::text[]")
 )
 
 type threadRecipient struct {
@@ -240,7 +247,7 @@ func addIssueArchitect(item *batchEvent, look lookup, d *destinations) error {
 			d.awaitingArchitect = architectControllerPending
 		}
 	default:
-		if dest := d.addDirectSession(route.session, "publish issue architect notice to", route.session, true); dest != nil {
+		if dest := d.addDirectSession(route.session, "publish issue architect notice to", route.session, model.RecipientReasonArchitect, true); dest != nil {
 			dest.architectNotice = true
 			dest.architectReoffer = reoffer
 		}
@@ -252,18 +259,18 @@ func loadCommentRecipients(ctx context.Context, db store.Queryer, commentIDs []s
 	if len(commentIDs) == 0 {
 		return map[string][]threadRecipient{}, nil
 	}
-	return loadThreadRecipients(ctx, db, "load comment recipients", threadreach.RecipientsQuery, commentIDs, threadreach.MaxDepth)
+	return loadThreadRecipients(ctx, db, "load comment recipients", commentRecipientsQuery, commentIDs)
 }
 
 func loadPrimaryDocumentAuthors(ctx context.Context, db store.Queryer, issueKeys []string) (map[string][]string, error) {
 	if len(issueKeys) == 0 {
 		return map[string][]string{}, nil
 	}
-	return loadKeyedSessions(ctx, db, "load primary document authors", threadreach.PrimaryDocumentAuthorsQuery, issueKeys)
+	return loadKeyedSessions(ctx, db, "load primary document authors", primaryDocumentAuthorsQuery, issueKeys)
 }
 
-func loadKeyedSessions(ctx context.Context, db store.Queryer, what, query string, args ...any) (map[string][]string, error) {
-	rows, err := db.Query(ctx, query, args...)
+func loadKeyedSessions(ctx context.Context, db store.Queryer, what, query string, keys []string) (map[string][]string, error) {
+	rows, err := db.Query(ctx, query, keys)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", what, err)
 	}
@@ -278,56 +285,209 @@ func loadKeyedSessions(ctx context.Context, db store.Queryer, what, query string
 	return sessions, nil
 }
 
-func loadThreadRecipients(ctx context.Context, db store.Queryer, what, query string, args ...any) (map[string][]threadRecipient, error) {
-	rows, err := db.Query(ctx, query, args...)
+func loadThreadRecipients(ctx context.Context, db store.Queryer, what, query string, keys []string) (map[string][]threadRecipient, error) {
+	rows, err := db.Query(ctx, query, keys)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", what, err)
 	}
-	recipients := map[string][]threadRecipient{}
+	threads := map[string][]threadRecipient{}
 	var key, sessionID string
 	var how pgtype.DriverBytes
 	if _, err := pgx.ForEachRow(rows, []any{&key, &sessionID, &how}, func() error {
-		recipients[key] = append(recipients[key], threadRecipient{sessionID: sessionID, fromThread: string(how) != threadreach.HowDocument})
+		threads[key] = append(threads[key], threadRecipient{sessionID: sessionID, fromThread: string(how) != recipients.HowDocument})
 		return nil
 	}); err != nil {
 		return nil, fmt.Errorf("%s: %w", what, err)
 	}
-	return recipients, nil
+	return threads, nil
 }
 
 func takesPrimaryAuthors(event model.Event, routing routing) bool {
-	kind := event.Type
-	if kind == model.NodeChangedEventType {
-		return event.Notify && event.IssueKey != nil
-	}
-	if !event.Notify || (kind != "comment.created" && kind != "comment.edited" && kind != "comment.deleted" && !asksAgents(event)) {
-		return false
-	}
-	return event.IssueKey != nil && threadreach.ReachesSpecCredits(routing.route, routing.claimant)
+	tells, unrouted := recipients.TellsSpecCredits(ruledEvent(event))
+	return tells && (!unrouted || recipients.ReachesSpecCredits(routing.route, routing.claimant))
 }
 
 func takesClaimantRoute(event model.Event, claimant string) bool {
-	if event.IssueKey == nil || event.Actor.Kind != "user" || claimant == "" {
-		return false
-	}
-	if event.Type == model.NodeChangedEventType {
-		return event.Notify
-	}
-	switch event.Type {
-	case "ask.answered", "ask.handed_back", "ask.resolved",
-		"comment.created", "comment.edited", "comment.deleted", "comment.resolved", "comment.reopened",
-		"message.created", "message.answered", "message.edited", "message.deleted":
-		return true
-	}
-	return asksAgents(event)
+	return claimant != "" && recipients.TellsClaimant(ruledEvent(event))
 }
 
-func asksAgents(event model.Event) bool {
-	if event.Type != model.AskOpened.Type() || event.Actor.Kind != "user" {
-		return false
+func ruledEvent(event model.Event) recipients.Event {
+	var payload recipients.Payload
+	if opened, err := model.AskOpened.Payload(event); err == nil {
+		payload.Under, payload.AskedOf = opened.Under, textOf(opened.AskedOf)
 	}
-	opened, err := model.AskOpened.Payload(event)
-	return err == nil && opened.Under != "" && textOf(opened.AskedOf) == ""
+	return recipients.Event{
+		Type: event.Type, Notify: event.Notify, ActorKind: event.Actor.Kind, ActorID: event.Actor.ID,
+		IssueKey: event.IssueKey, ArtifactID: event.ArtifactID, Payload: payload,
+	}
+}
+
+func (d Deps) recipientsOf(event *batchEvent) []eventRecipient {
+	rows := d.lookupPathRecipients(event)
+	for _, tried := range d.roleTries(event) {
+		index := slices.IndexFunc(rows, func(row eventRecipient) bool {
+			return row.Kind == tried.Kind && row.Addressee == tried.Addressee
+		})
+		if index < 0 {
+			rows = append(rows, tried)
+			continue
+		}
+		rows[index].try = tried.try
+	}
+	return rows
+}
+
+// lookupPathRecipients is the rows of event_recipients that the record of an event with no mark
+// adds for its list's destinations with a reason: one for each role, whether the event reached it or
+// not, and one for each session that the event reached: one an earlier
+// batch reached (pendingEvent.destinations, its published_destinations) or this batch did
+// (outcome.reached, which settleEvent set). The write of a marked event recorded its other rows at
+// its commit, so its record adds the architect's alone, which no arm of the write names.
+// A session's row records a copy that reached it, so its full read lists the event from the
+// row's write. Evidence from a fast batch alone needs the batch's live take; a persisted or
+// single-acknowledged subject of the same addressee does not.
+// A send that failed, was held back or waits on a mention writes no row of its session until
+// a later batch reaches it, and a destination NATS refused for good never does.
+//
+// A session past native.NativeSessionIDMaxBytes, Envoy's bound on a session id, gets no row, so
+// every session row stays inside event_recipients_session's entry limit and none fails the batch's
+// one record statement (recipients.Statement says why). The batch that reached it names it in the
+// log.
+func (d Deps) lookupPathRecipients(event *batchEvent) []eventRecipient {
+	alone := event.outcome.reached
+	if len(event.outcome.batched) != 0 {
+		alone = slices.DeleteFunc(slices.Clone(alone), func(subject string) bool {
+			return slices.Contains(event.outcome.batched, subject)
+		})
+	}
+	var rows []eventRecipient
+	for index, dest := range event.destinationsOf {
+		if dest.intent != nil || dest.reason == "" || event.marked && dest.reason != model.RecipientReasonArchitect {
+			continue
+		}
+		recorded := reachedAddressee(event.destinations, dest)
+		if dest.role == "" && !recorded && !reachedAddressee(event.outcome.reached, dest) {
+			continue
+		}
+		row := eventRecipient{Kind: model.RecipientKindRole, Addressee: dest.role, Reason: dest.reason, Follows: dest.followsThread,
+			Place: index + 1, Batched: !recorded && reachedAddressee(event.outcome.batched, dest) && !reachedAddressee(alone, dest)}
+		if dest.role == "" {
+			session, ok := subjectnames.AgentSession(dest.subject)
+			if !ok {
+				continue
+			}
+			row.Kind, row.Addressee = model.RecipientKindSession, session
+		}
+		if row.Kind == model.RecipientKindSession && len(row.Addressee) > native.NativeSessionIDMaxBytes {
+			if !recorded {
+				d.log().Warn("dispatch outbox: a session id is past Envoy's bound, so the event has no row for the session it reached",
+					"event_id", event.event.ID, "reason", row.Reason, "bytes", len(row.Addressee))
+			}
+			continue
+		}
+		rows = append(rows, row)
+	}
+	return rows
+}
+
+// reachedAddressee reports whether subjects hold a form of dest's own subject (subjectnames.OldForm)
+// or, where dest is a session, another subject of that session (subjectnames.SessionOfSubject): the
+// build that recorded a copy can have sent it on another form than this one selects.
+func reachedAddressee(subjects []string, dest destination) bool {
+	if slices.Contains(subjects, dest.subject) {
+		return true
+	}
+	own := subjectnames.OldForm(dest.subject)
+	if slices.ContainsFunc(subjects, func(subject string) bool { return subjectnames.OldForm(subject) == own }) {
+		return true
+	}
+	session, ok := subjectnames.AgentSession(dest.subject)
+	return ok && slices.ContainsFunc(subjects, func(subject string) bool {
+		named, ok := subjectnames.SessionOfSubject(subject)
+		return ok && named == session
+	})
+}
+
+func insertRecipientRows(rowsOfEvents string) string {
+	return `insert into event_recipients (event_id, addressee_kind, addressee, reason, place, person_words, at_commit, event_at, follows_thread)
+		select e.id, r.kind, r.addressee, r.reason, r.place, ` + model.PersonWordsSQL("e") + `, false, e.created_at, r.follows_thread
+		from ` + rowsOfEvents + `
+		order by e.id, r.kind, r.addressee
+		on conflict (event_id, addressee_kind, md5(addressee)) do nothing`
+}
+
+type unrecordedCopy struct {
+	kind, subject, reason, copied string
+}
+
+func unrecordedCopies(event *batchEvent) []unrecordedCopy {
+	if !model.PersonWordsEvent(event.event.Actor.Kind, event.event.Type) {
+		return nil
+	}
+	var copies []unrecordedCopy
+	for _, dest := range event.destinationsOf {
+		if len(dest.subject) <= model.MaxRecordedSubjectBytes || !slices.Contains(event.outcome.reached, dest.subject) {
+			continue
+		}
+		left := unrecordedCopy{kind: model.RecipientKindSession, subject: dest.subject, reason: dest.reason, copied: "sent"}
+		if dest.role != "" {
+			left.kind = model.RecipientKindRole
+		}
+		if dest.forward != nil && dest.forward.skip != "" {
+			left.copied = "not sent: " + dest.forward.skip
+		} else if dest.forward != nil && dest.forward.keptFor != "" {
+			left.copied = "kept for the role's next holder"
+		}
+		copies = append(copies, left)
+	}
+	return copies
+}
+
+// Role rows name roles, not holders; resolveRoleHolders chooses the holder at delivery.
+func (d *destinations) addRecipients(event model.Event, rows []eventRecipient) {
+	comment, _ := commentOf(event)
+	for _, row := range rows {
+		if row.Reason == model.RecipientReasonArchitect {
+			continue
+		}
+		label, id := recipientLabels[row.Reason], row.Addressee
+		if (row.Kind == model.RecipientKindRole && row.Reason != model.RecipientReasonController) || row.Reason == model.RecipientReasonRoute {
+			id = row.Kind + ":" + row.Addressee
+		}
+		added := len(d.list)
+		switch {
+		case row.Kind == model.RecipientKindRole && row.Reason == model.RecipientReasonRoute:
+			d.addRoutineRole(row.Addressee, id)
+		case row.Kind == model.RecipientKindRole:
+			if row.Reason == model.RecipientReasonAnswerParty {
+				d.noteCopyRole(row.Addressee)
+			}
+			d.addRole(row.Addressee, label, id, row.Reason)
+		case row.Reason == model.RecipientReasonAnswerParty:
+			d.addDirectSession(row.Addressee, label, id, row.Reason, false)
+		case d.allowsRoutineSession(row.Addressee):
+			d.addDirectSession(row.Addressee, label, id, row.Reason, true)
+		}
+		if len(d.list) > added {
+			d.list[added].followsThread = row.Follows
+			if row.Undecided && comment.ID != "" {
+				d.list[added].undecided, d.list[added].postIntentComment = true, comment.ID
+			}
+		}
+	}
+}
+
+// Rows record no arm, so credits cannot distinguish primary-document and author-route labels.
+var recipientLabels = map[string]string{
+	model.RecipientReasonRoute:            "publish route",
+	model.RecipientReasonClaimant:         "publish claimant route to",
+	model.RecipientReasonCredit:           "publish author route to",
+	model.RecipientReasonAuthor:           "publish author route to",
+	model.RecipientReasonFollower:         "publish follower route to",
+	model.RecipientReasonAnswerParty:      "publish answer party route to",
+	model.RecipientReasonPreviousClaimant: "publish claim change to",
+	model.RecipientReasonController:       "controller feed",
+	model.RecipientReasonCheckInChange:    "publish check-in change to",
 }
 
 type recipientFilter struct {

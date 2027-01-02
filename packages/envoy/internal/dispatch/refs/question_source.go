@@ -45,7 +45,7 @@ func (s QuestionSources) Of(ctx context.Context, q store.Queryer, viewer model.V
 	}
 	if found.HasPendingCopies() {
 		s.Hooks.RunBeforeCopy()
-		if found, err = QuestionMapCopies(ctx, q, who, found); err != nil {
+		if found, err = QuestionMapCopies(ctx, q, viewer, who, found); err != nil {
 			return ScopeMeta{}, QuestionMapMeta{}, err
 		}
 	}

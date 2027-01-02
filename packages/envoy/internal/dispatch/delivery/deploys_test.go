@@ -127,7 +127,7 @@ func TestAWorkflowRunKeepsItsKnownOrUnknownAttempt(t *testing.T) {
 			completed := time.Date(2026, 11, 20, 1, 0, 0, 0, time.UTC)
 			if err := UpsertRunJobs(ctx, pool, "acme/widgets", 700, test.want, []DeliveryRunJob{{
 				Repo: "acme/widgets", RunID: 700, Name: settings.Production().JobNames[0], CompletedAt: &completed, Conclusion: new(DeliveryJobConclusionSuccess),
-			}}, ListedAfterEnd(run.RunAttempt)); err != nil {
+			}}, listedAfterEndNaming(run.RunAttempt)); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := RecordProductionDeploys(ctx, pool, events.NewBroker(), settings); err != nil {
@@ -194,7 +194,7 @@ func TestEveryDeployWriteAppendsDeployWrittenOnTheProjectsOfItsRepository(t *tes
 	pool, ctx := deliveryTestPool(t)
 	settings := seedDeliverySettings(t, ctx, pool)
 	broker, registry := events.NewBroker(), metrics.New()
-	broker.Count(registry)
+	t.Cleanup(broker.Count(registry, pool))
 	counted := func(want int) {
 		t.Helper()
 		if text := string(registry.Text(events.CommittedMetric)); !strings.Contains(text, fmt.Sprintf("%s{type=\"%s\"} %d\n", events.CommittedMetric, model.DeployWrittenEventType, want)) {

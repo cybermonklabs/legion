@@ -41,6 +41,38 @@ func TestWriteRecipientCaptureIsolatedDeduplicatedAndSealed(t *testing.T) {
 	}
 }
 
+func TestAKeptAnswerLinksTheDocumentOfTheRequestInHand(t *testing.T) {
+	t.Parallel()
+	const next, public, internal = `</api/v2/next>; rel="next"`, "</api/v2/openapi>" + core.ServiceDescRel, "</api/internal/openapi>" + core.ServiceDescRel
+	for _, answer := range []struct {
+		name                 string
+		current, kept, links []string
+	}{
+		{"its own document and the kept links", []string{internal}, []string{public, next}, []string{internal, next}},
+		{"no document of its own", nil, []string{public, next}, []string{next}},
+		{"no kept link", []string{internal}, nil, []string{internal}},
+	} {
+		t.Run(answer.name, func(t *testing.T) {
+			t.Parallel()
+			response := httptest.NewRecorder()
+			if answer.current != nil {
+				response.Header()["Link"] = answer.current
+			}
+			kept := http.Header{"Content-Type": {"application/json"}}
+			if answer.kept != nil {
+				kept["Link"] = answer.kept
+			}
+			request := httptest.NewRequest(http.MethodPost, "/api/internal/made-up", nil)
+			if err := core.DeliverWriteAnswerForTest(response, request, http.StatusOK, kept, []byte("{}\n"), nil); err != nil {
+				t.Fatal(err)
+			}
+			if links := response.Header().Values("Link"); !slices.Equal(links, answer.links) {
+				t.Errorf("the answer carries Link %q, want %q", links, answer.links)
+			}
+		})
+	}
+}
+
 func TestWriteRecipientsCanonicalArrayNegotiation(t *testing.T) {
 	t.Parallel()
 	for _, count := range []int{0, 1, 5000} {

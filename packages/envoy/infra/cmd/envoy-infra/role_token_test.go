@@ -103,7 +103,7 @@ func TestAWSRoleTokenRefreshesFromRegionalSTS(t *testing.T) {
 		}
 	}()
 	go func() {
-		code := run(ctx, []string{"aws-role-token", "--audience", audience, "--file", path, "--owner", owner.Username}, &stdout, &stderr, nil, nil, nil, nil)
+		code := run(ctx, []string{"aws-role-token", "--audience", audience, "--file", path, "--owner", owner.Username}, &stdout, &stderr, openers{})
 		done <- code
 		close(done)
 	}()
@@ -174,7 +174,7 @@ func TestAWSRoleTokenRefreshesFromRegionalSTS(t *testing.T) {
 func checkAWSRoleTokenReadiness(t *testing.T, ctx context.Context, path string, want int) {
 	t.Helper()
 	var stdout, stderr bytes.Buffer
-	code := run(ctx, []string{"aws-role-token", "--check", "--file", path}, &stdout, &stderr, nil, nil, nil, nil)
+	code := run(ctx, []string{"aws-role-token", "--check", "--file", path}, &stdout, &stderr, openers{})
 	if code != want {
 		t.Errorf("role token readiness exited %d, want %d", code, want)
 	}
@@ -235,7 +235,7 @@ func TestAWSRoleTokenRejectsInvalidArgumentsBeforeSTS(t *testing.T) {
 			defer cancel()
 			var stdout, stderr bytes.Buffer
 			args := append([]string{"aws-role-token", "--file", badFile}, tc.badExtra...)
-			code := run(ctx, args, &stdout, &stderr, nil, nil, nil, nil)
+			code := run(ctx, args, &stdout, &stderr, openers{})
 			if code != 2 || stdout.Len() != 0 || calls.Load() != before {
 				t.Fatalf("invalid arguments exited %d with %d STS calls and stdout %q, want a usage refusal before STS", code, calls.Load()-before, stdout.String())
 			}
@@ -252,7 +252,7 @@ func TestAWSRoleTokenRejectsInvalidArgumentsBeforeSTS(t *testing.T) {
 				}
 				stdout.Reset()
 				stderr.Reset()
-				if code := run(ctx, repaired, &stdout, &stderr, nil, nil, nil, nil); code != 0 ||
+				if code := run(ctx, repaired, &stdout, &stderr, openers{}); code != 0 ||
 					stdout.Len() != 0 || stderr.Len() != 0 || calls.Load() != before {
 					t.Fatalf("checking the same current token without mint flags exited %d with %d STS calls", code, calls.Load()-before)
 				}
@@ -285,7 +285,7 @@ func runRoleTokenUntilPublished(t *testing.T, args []string, path, token string)
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	done := make(chan int, 1)
-	go func() { done <- run(ctx, args, io.Discard, io.Discard, nil, nil, nil, nil) }()
+	go func() { done <- run(ctx, args, io.Discard, io.Discard, openers{}) }()
 	waitForRoleTokenFile(t, ctx, done, path, "", token)
 	cancel()
 	select {
@@ -576,7 +576,7 @@ func TestAWSRoleTokenKeepsIssuingWhileTheRoleSessionRotates(t *testing.T) {
 			var stderr bytes.Buffer
 			done := make(chan int, 1)
 			go func() {
-				done <- run(ctx, []string{"aws-role-token", "--audience", "fixture-audience", "--file", path}, io.Discard, &stderr, nil, nil, nil, nil)
+				done <- run(ctx, []string{"aws-role-token", "--audience", "fixture-audience", "--file", path}, io.Discard, &stderr, openers{})
 			}()
 			waitForRoleTokenFile(t, ctx, done, path, "", oldToken)
 			if seconds := oldSeconds.Load(); seconds < 540 || seconds > 605 {
@@ -942,7 +942,7 @@ func TestAWSRoleTokenKeepsAnExistingLongerLivedFile(t *testing.T) {
 	defer cancel()
 	var stderr bytes.Buffer
 	if code := run(ctx, []string{"aws-role-token", "--audience", "fixture-audience", "--file", path},
-		io.Discard, &stderr, nil, nil, nil, nil); code != 0 {
+		io.Discard, &stderr, openers{}); code != 0 {
 		t.Fatalf("the writer exited %d after cancellation", code)
 	}
 	if current, err := os.ReadFile(path); err != nil || string(current) != old ||
@@ -1009,7 +1009,6 @@ func roleTokenErrorCode(code string) func(error) bool {
 	}
 }
 
-// withoutAWSCredentials leaves the AWS SDK no credential source of the process environment.
 func withoutAWSCredentials(t *testing.T) {
 	t.Helper()
 	for _, name := range []string{"AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_WEB_IDENTITY_TOKEN_FILE",

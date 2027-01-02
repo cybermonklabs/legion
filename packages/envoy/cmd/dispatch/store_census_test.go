@@ -10,7 +10,6 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"slices"
 	"strconv"
@@ -26,7 +25,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/refs"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testbaseline"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testtmp"
 	"github.com/sjawhar/envoy/internal/testwait"
@@ -77,7 +75,7 @@ func TestTheStoreCensusReadsZeroDifferences(t *testing.T) {
 	sessions := readSessionInventory(t, ctx, databaseURL)
 	before.Cmd.Process.Signal(os.Interrupt)
 	testwait.Receive(t, "the older build to exit after SIGINT", before.Exited)
-	requireTheSizingBeforeTheMigration(t, databaseURL)
+	requireTheOlderBuildsRoleNodes(t, ctx, censusConnect(t, ctx, databaseURL))
 
 	now := startDispatchProcessWith(t, databaseURL, dispatchOptions{
 		NATSURL: natsURL, SkipProvision: true, SigningKey: censusSigningKey,
@@ -134,45 +132,6 @@ func censusConnect(t *testing.T, ctx context.Context, databaseURL string) *pgx.C
 	}
 	t.Cleanup(func() { _ = conn.Close(context.Background()) })
 	return conn
-}
-
-func baseBuild(t *testing.T) string {
-	t.Helper()
-	return baseBuildOf(t, testbaseline.Commit(t), testbaseline.Variable)
-}
-
-func baseBuildOf(t *testing.T, commit, variable string) string {
-	t.Helper()
-	root := testbaseline.Git(t, ".", "rev-parse", "--show-toplevel")
-	source := testtmp.Dir(t, filepath.Join("packages", "envoy"))
-	archive := exec.Command("git", "-C", root, "archive", commit)
-	extract := exec.Command("tar", "-x", "-C", source)
-	pipe, err := archive.StdoutPipe()
-	if err != nil {
-		t.Fatalf("read the tree of %s: %v", commit, err)
-	}
-	var problems strings.Builder
-	archive.Stderr = &problems
-	extract.Stdin = pipe
-	if err := extract.Start(); err != nil {
-		t.Fatalf("extract the tree of %s: %v", commit, err)
-	}
-	if err := archive.Start(); err != nil {
-		t.Fatalf("read the tree of %s: %v", commit, err)
-	}
-	if err := archive.Wait(); err != nil {
-		t.Fatalf("read the tree of %s: %v\n%s", commit, err, problems.String())
-	}
-	if err := extract.Wait(); err != nil {
-		t.Fatalf("extract the tree of %s: %v", commit, err)
-	}
-	command := cmdtest.StampedCommand("envoy-dispatch-base", commit, serverTag)
-	command.Dir = filepath.Join(source, "packages", "envoy")
-	command.Target = "./cmd/dispatch"
-	command.Env = os.Environ()
-	binary := cmdtest.BuildCommand(t, command)
-	t.Logf("the older build is %s, from %s, the commit %s names, stamped with that commit", binary, commit, variable)
-	return binary
 }
 
 func seedThroughTheOlderBuild(t *testing.T, server *dispatchProcess) {
@@ -810,7 +769,7 @@ func projectionRowsAgainstTheirTuples(t *testing.T, ctx context.Context, databas
 		}
 		compared[want.kind]++
 		if slices.ContainsFunc(current, func(tuple graphstore.Tuple) bool {
-			return tuple.Kind == want.tupleKind && tuple.ToKind == want.toKind && tuple.ToID == want.toID
+			return tuple.Name() == want.tupleKind && tuple.ToKind == want.toKind && tuple.ToID == want.toID
 		}) {
 			continue
 		}
@@ -896,7 +855,7 @@ func censusBlockTuples(t *testing.T, ctx context.Context, conn *pgx.Conn) []proj
 				tupleKind: kind, toKind: toKind, toID: toID,
 			})
 		}
-		states(refs.TupleInDocument, "artifact", document)
+		states(graphstore.TupleInDocument, "artifact", document)
 		if parent == "" {
 			states(graphstore.TuplePartOf, "artifact", document)
 			continue
@@ -1074,53 +1033,6 @@ func requireTheOlderAndThisBuildsRoles(t *testing.T, report []kindCensus) {
 		if rows != 2 || nodes != 2 {
 			t.Errorf("the final census compared %d %s row(s) and %d node(s), want 2 of each: %s from the older build and %s from this build",
 				rows, want.kind, nodes, want.older, want.current)
-		}
-	}
-}
-
-func requireTheSizingBeforeTheMigration(t *testing.T, databaseURL string) {
-	t.Helper()
-	ctx := context.Background()
-	var history bool
-	conn := censusConnect(t, ctx, databaseURL)
-	if err := conn.QueryRow(ctx, `select to_regclass('document_block_history') is not null`).Scan(&history); err != nil {
-		t.Fatalf("read whether the older build holds document_block_history: %v", err)
-	}
-	storePresent := false
-	if history {
-		requireTheOlderBuildsRoleNodes(t, ctx, conn)
-		versions, err := store.CheckVersions(ctx, databaseURL)
-		if err != nil {
-			t.Fatalf("read the older build's applied migrations: %v", err)
-		}
-		storePresent = len(versions.Pending) == 0
-	}
-	code, out := runDispatchCommand(t, cmdtest.Build(t, "envoy-dispatch", serverTag), databaseURL, "census", "--store", "--sizing")
-	t.Logf("census --store --sizing before the handoff (document_block_history held=%t, every migration of this build applied before the census=%t):\n%s", history, storePresent, out)
-	if !history {
-		if want := "census: the database holds no view document_block_history"; code != 2 || !strings.HasPrefix(out, want) {
-			t.Fatalf("census --store --sizing exited %d over a database with no document_block_history and printed %q, want 2 and %q", code, out, want)
-		}
-		return
-	}
-	if code != 0 {
-		t.Fatalf("census --store --sizing exited %d over an older build's database that holds document_block_history, want 0", code)
-	}
-	lines := []string{
-		"census: sizing tuples-a-write kind=block_parent_moved ",
-		"census: sizing table name=graph_nodes altered=",
-	}
-	printed := out + "\n"
-	if storePresent {
-		lines = append(lines, "census: sizing ok\ncensus: store ok\n")
-		requireCensusLine(t, printed, "role", true)
-		requireCensusLine(t, printed, "page", true)
-	} else {
-		lines = append(lines, "census: store absent (", "census: store absent, sizing ok\n")
-	}
-	for _, line := range lines {
-		if !strings.Contains(printed, line) {
-			t.Errorf("census --store --sizing before the handoff printed no line %q", line)
 		}
 	}
 }

@@ -73,6 +73,8 @@ type tasksRig struct {
 	ended           map[claim.Token]bool
 	done            bool
 	tune            func(*overrides)
+
+	holdArchitectPrompt func(shimwire.Prompt) bool
 }
 
 type toldCopy struct {
@@ -597,16 +599,27 @@ func (r *tasksRig) attach() {
 	for _, token := range order {
 		spec := last[token]
 		c, ok := r.claims[token]
+		if ok && c.bootToken == spec.BootToken {
+			continue
+		}
+		// The fake runtime records a call even when its process never becomes attachable.
+		agent := r.newTaskAgent(spec)
+		secret, registered := agent.registerSession(spec.BootToken, agent.session, true)
+		if !registered {
+			continue
+		}
 		switch {
-		case !ok:
-			r.agentOf(spec)
-		case c.bootToken == spec.BootToken:
-		case r.ended[token]:
-			delete(r.ended, token)
-			c.closeConn()
-			r.agentOf(spec)
+		case !ok || r.ended[token]:
+			if !r.joinTaskAgent(spec, agent, &secret) {
+				continue
+			}
+			if ok {
+				delete(r.ended, token)
+				c.closeConn()
+			}
+			r.claims[token] = agent
 		case restartsReviewer(calls, c, spec):
-			r.paneAgain(c)
+			c.attachLaunch(spec, agent.session, &secret)
 		default:
 			r.t.Fatalf("the daemon launched %s again (generation %d) after the rig met its agent", token, spec.Generation)
 		}
@@ -638,28 +651,63 @@ func resumedSession(spec runtime.SpawnSpec) string {
 }
 
 func (r *tasksRig) agentOf(spec runtime.SpawnSpec) *stepClaimant {
-	t := r.t
-	t.Helper()
+	c := r.newTaskAgent(spec)
+	r.joinTaskAgent(spec, c, nil)
+	r.claims[spec.Claim] = c
+	return c
+}
+
+func (r *tasksRig) newTaskAgent(spec runtime.SpawnSpec) *stepClaimant {
+	r.t.Helper()
+	session := resumedSession(spec)
+	if session == "" {
+		_, name, _ := spec.Claim.Cut()
+		session = r.newSession(string(name))
+	}
+	c := &stepClaimant{r: r.stepRecordsRig, token: spec.Claim, issue: spec.Issue, tree: spec.Tree, role: spec.Role,
+		session: session, model: stepRecordsModel, setModel: stepRecordsModel,
+		bootToken: spec.BootToken, prompts: make(chan shimwire.Prompt, 8)}
+	c.holdArchitectPrompt = r.holdArchitectPrompt
+	c.walksSteps.Store(spec.Role == claim.RoleArchitect)
+	c.turnsAtArrival.Store(true)
+	return c
+}
+
+func (r *tasksRig) joinTaskAgent(spec runtime.SpawnSpec, c *stepClaimant, registered *string) bool {
+	r.t.Helper()
 	r.built.mu.Lock()
 	address := r.built.address
 	r.built.mu.Unlock()
-	_, name, _ := spec.Claim.Cut()
-	session := r.newSession(string(name))
-	if resumed := resumedSession(spec); resumed != "" {
-		session = resumed
+	r.keepSessionFile(spec.Issue, c.session)
+	c.sh = dialCountingShim(r.t, address, spec.BootToken)
+	if registered != nil {
+		c.secret = *registered
+	} else {
+		c.secret = c.register(spec.BootToken)
 	}
-	r.keepSessionFile(spec.Issue, session)
-	c := &stepClaimant{r: r.stepRecordsRig, token: spec.Claim, issue: spec.Issue, tree: spec.Tree, role: spec.Role,
-		session: session, model: stepRecordsModel, setModel: stepRecordsModel,
-		bootToken: spec.BootToken, sh: dialCountingShim(t, address, spec.BootToken), prompts: make(chan shimwire.Prompt, 8)}
-	c.walksSteps.Store(spec.Role == claim.RoleArchitect)
-	c.turnsAtArrival.Store(true)
-	c.secret = c.register(spec.BootToken)
 	sh, d := c.sh, r.d
 	sh.serve(func() { c.serve(sh, d) })
-	c.ready(spec.Generation)
-	r.claims[spec.Claim] = c
-	return c
+	status, body := c.requestReady(spec.Generation)
+	if status == http.StatusNoContent {
+		return true
+	}
+	if registered != nil && (status == http.StatusForbidden || status == http.StatusConflict) && r.taskAgentStopped(spec, c.session) {
+		c.closeConn()
+		return false
+	}
+	r.t.Fatalf("ready %s = %d %s, want 204", c.token, status, body)
+	return false
+}
+
+func (r *tasksRig) taskAgentStopped(spec runtime.SpawnSpec, session string) bool {
+	r.t.Helper()
+	held, found, err := r.st.ReadClaim(r.t.Context(), spec.Claim)
+	if err != nil {
+		r.t.Fatalf("read the claim after readiness was refused for %s: %v", spec.Claim, err)
+	}
+	return found && held.State == supervise.StateQueued && held.Generation == spec.Generation && held.Session == session &&
+		bytes.Equal(held.BootTokenHash, supervise.HashBootToken(spec.BootToken)) && !held.ProcessEndedAt().IsZero() &&
+		held.EndCause.Kind == supervise.EndRequested && held.EndCause.Generation == spec.Generation
 }
 
 func (r *tasksRig) keepSessionFile(issue, session string) {
