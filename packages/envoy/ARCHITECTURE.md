@@ -779,7 +779,11 @@ The six share one module, which pins their dependency versions, and one image; t
   The mark goes back only where its words stood exactly once in their block before the operation, and stand exactly once after it in the block with that id and the blocks that the operation made.
   It goes back on all its words or on none, and never on a part of a longer word.
   Where one operation of an edit takes the words out and a later one writes them again, `pmdoc.KeepLostPlaces` puts the mark back after the last operation, by the same rule and only in the block that held it.
-  In every other case the mark stays as the operation left it, so a comment never moves to other words that read the same.
+  Accepting a suggestion changes the words that it stands on, so a suggestion goes back only in the block that held it, and only where its whole sentence there is the same before and after.
+  A sentence ends at a word that ends in `.`, `!` or `?`, or at the end of its textblock.
+  A comment or an ask can come to stand on the same words in another sentence, or in a block that the operation made.
+  In every other case the mark stays as the operation left it.
+  Where a page types inside the commented words at the same moment as an agent's edit moves those words to another block, the comment stands in both: on the words in the new block and on the typed letters in the old one.
   Both read only the top-level blocks that changed, so their cost follows the edit.
   An upload has a rule of its own, above, because it has to find the block first.
 

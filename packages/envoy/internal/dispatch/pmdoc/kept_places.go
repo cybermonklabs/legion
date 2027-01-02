@@ -3,6 +3,8 @@ package pmdoc
 import (
 	"slices"
 	"sort"
+	"strings"
+	"unicode"
 
 	"github.com/sjawhar/envoy/internal/dispatch/text"
 )
@@ -14,7 +16,10 @@ import (
 // A mark that no longer covers all its text goes back on it where that text, in each textblock that held some, stood exactly
 // once there, and stands exactly once in the block of that id and the blocks that the edit made, taken together, in the same
 // order. A text that is a part of longer words does not count, unless it was one before. Every other mark stays as the edit
-// left it, so no mark goes to other text.
+// left it.
+//
+// Whoever accepts a suggestion changes the words that it stands on, so a suggestion also needs the block of that id and the
+// same sentence there. A comment or an ask can come to stand on the same words in another sentence.
 //
 // It reads the top-level blocks that are not the same node in both documents, and after shares all others with its answer.
 func KeepPlaces(before, after *Node) *Node {
@@ -138,10 +143,16 @@ func (was editedText) standingWords(now editedText, markType string, piece Place
 	for _, place := range places {
 		own, err := was.text.SameWords(piece.Range, piece.Marked, now.text, place.Range)
 		if err == nil && len(own) > 0 && !slices.ContainsFunc(own, func(stretch Range) bool { return !withinOne(stretch, marked) }) {
+			if markType == suggestionMarkType && !was.sameSentence(piece.Range, block, now, place) {
+				return nil, false
+			}
 			return own, true
 		}
 	}
-	if len(places) != 1 || sameBlock && places[0].block.ID() != id || !MarkAllowedInTextblock(markType, places[0].block.Type) || len(was.placesOf(piece, was, was.blocks[id])) != 1 {
+	if len(places) != 1 || sameBlock && places[0].block.Node.ID() != id || !MarkAllowedInTextblock(markType, places[0].block.Node.Type) || len(was.placesOf(piece, was, was.blocks[id])) != 1 {
+		return nil, false
+	}
+	if markType == suggestionMarkType && !was.sameSentence(piece.Range, block, now, places[0]) {
 		return nil, false
 	}
 	own, err := was.text.SameWords(piece.Range, piece.Marked, now.text, places[0].Range)
@@ -151,9 +162,43 @@ func (was editedText) standingWords(now editedText, markType string, piece Place
 	return own, false
 }
 
+const suggestionMarkType = "proofSuggestion"
+
+func (was editedText) sameSentence(at Range, block BlockSpan, now editedText, place wordsPlace) bool {
+	if block.Node.ID() == "" || place.block.Node.ID() != block.Node.ID() {
+		return false
+	}
+	before, err := was.sentenceAround(at, block)
+	if err != nil {
+		return false
+	}
+	after, err := now.sentenceAround(place.Range, place.block)
+	return err == nil && after == before
+}
+
+func (e editedText) sentenceAround(at Range, block BlockSpan) (string, error) {
+	held, err := e.text.textIn(block.Content)
+	if err != nil {
+		return "", err
+	}
+	first, _ := slices.BinarySearch(held.positions, at.From)
+	after, _ := slices.BinarySearch(held.positions, at.To)
+	for first > 0 && !held.sentenceEndsAt(first) {
+		first--
+	}
+	for after < len(held.units) && !held.sentenceEndsAt(after) {
+		after++
+	}
+	return strings.Join(strings.Fields(text.Decode16(held.units[first:after])), " "), nil
+}
+
+func (t placeText) sentenceEndsAt(at int) bool {
+	return 0 < at && at < len(t.units) && unicode.IsSpace(rune(t.units[at])) && strings.ContainsRune(".!?", rune(t.units[at-1]))
+}
+
 type wordsPlace struct {
 	Range
-	block *Node
+	block BlockSpan
 }
 
 func (was editedText) placesOf(piece PlacePart, in editedText, among ...[]BlockSpan) []wordsPlace {
@@ -166,7 +211,7 @@ func (was editedText) placesOf(piece PlacePart, in editedText, among ...[]BlockS
 			}
 			for _, place := range each {
 				if in.text.EndsBetweenWordsAs(place, was.text, piece.Range) {
-					places = append(places, wordsPlace{Range: place, block: block.Node})
+					places = append(places, wordsPlace{Range: place, block: block})
 				}
 			}
 		}
