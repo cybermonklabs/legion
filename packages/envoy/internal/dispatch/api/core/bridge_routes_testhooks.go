@@ -110,8 +110,6 @@ var RecoveryHandleBindForTest = RecoveryHandle[RunReportRecovery].Bind
 
 func RecoveryRouteHandlerForTest(v *RecoveryRoute) http.HandlerFunc { return v.Handler }
 
-type RouteIndexV2EntryForTest = RouteIndexV2Entry
-
 func RouteRegistryRowsForTest(v *routeRegistry) *[]func(*Server) RouteRow { return &v.rows }
 
 var ServerCallerReadsRowForTest = (*Server).CallerReadsRow

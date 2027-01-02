@@ -25,7 +25,7 @@ func TagAnswers(handler http.HandlerFunc) http.HandlerFunc {
 		}()
 		handler(answer, r)
 		var ifNoneMatch []string
-		if CallerAllowsNotModified(r) {
+		if CallerAllowsNotModified(r.Context(), r.Header) {
 			ifNoneMatch = r.Header.Values("If-None-Match")
 		}
 		answer.finish(ifNoneMatch)

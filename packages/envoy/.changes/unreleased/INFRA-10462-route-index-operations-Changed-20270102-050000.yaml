@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  `GET /api/v2` and `GET /api/v2/openapi` are served from one declaration each, which the server, its published document and a Go client all read. The answers, the refusals and the headers stay as they were.
+time: 2027-01-02T05:00:00.000000000Z
+custom:
+  Issue: INFRA-10462

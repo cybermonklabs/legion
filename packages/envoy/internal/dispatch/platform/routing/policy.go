@@ -482,6 +482,27 @@ type RouteIndexPosition struct {
 	Type  string `json:"type"`
 }
 
+type RouteIndexV2Entry struct {
+	Method       string              `json:"method"`
+	Path         string              `json:"path"`
+	Auth         string              `json:"auth"`
+	Scopes       []string            `json:"scopes"`
+	Description  string              `json:"description"`
+	Resource     string              `json:"resource"`
+	Kind         string              `json:"kind"`
+	Key          string              `json:"key"`
+	TimeFields   []string            `json:"time_fields"`
+	Position     *RouteIndexPosition `json:"position"`
+	List         *RouteIndexList     `json:"list"`
+	CrossProject bool                `json:"cross_project"`
+}
+
+type RouteIndexList struct {
+	DefaultLimit *int `json:"default_limit"`
+	MaxLimit     *int `json:"max_limit"`
+	MinLimit     int  `json:"min_limit"`
+}
+
 const RecipientPreference = `return=representation; include="dispatch-recipients"`
 
 const WriteRecipientAnswerDescription = "The optional write_recipients member names receiving people, sessions and addressed roles. " +

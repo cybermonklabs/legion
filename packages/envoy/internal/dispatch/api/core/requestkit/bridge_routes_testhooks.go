@@ -2,11 +2,7 @@
 
 package requestkit
 
-import (
-	"io"
-
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-)
+import "io"
 
 // What the tests of routes alone borrow of this package's private parts. Each goes when the code it
 // names has a package of its own.
@@ -49,10 +45,6 @@ var ProvesControllerSessionForTest = ProvesControllerSession
 var ReportMisnamedAbsentForTest = reportMisnamedAbsent
 
 var RouteIndexV2EntriesForTest = RouteIndexV2Entries
-
-type RouteIndexV2ForTest = RouteIndexV2
-
-func RouteIndexV2PageForTest(v *RouteIndexV2) core.Page[core.RouteIndexV2Entry] { return v.Page }
 
 var ServeAtCutForTest = ServeAtCut
 

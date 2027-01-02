@@ -145,7 +145,7 @@ func TestAModulesLoopsRunInItsServersBackground(t *testing.T) {
 // starts and serves it.
 func TestTheServerMountsOnlyWhatTheCompositionHolds(t *testing.T) {
 	t.Parallel()
-	const left = "GET /api/v2"
+	const left = "GET /api/internal/openapi"
 	leaving := app.Modules()
 	whole := leaving[0].Build
 	leaving[0].Build = func(deps core.Deps) app.Built {

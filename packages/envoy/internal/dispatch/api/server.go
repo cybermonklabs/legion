@@ -406,6 +406,7 @@ func (s *server) background() Background {
 		AskAtCommit:               apiusecases.Of(s.Server).AskAtLinkCommit,
 		RunGitHubSnippetEvictions: (&github.Server{Server: s.Server}).RunGitHubSnippetEvictions,
 		PrepareOpenAPI:            s.prepareOpenAPI,
+		OpenAPI:                   &s.openAPI,
 		WrapWriteMount:            s.wrapWriteMount,
 		RunChangePlanner: func(ctx context.Context) {
 			s.Detached.Go(func() { apigoing.Of(s.Server).RunChangePlanner(ctx) })
@@ -516,6 +517,8 @@ type Background struct {
 	// PrepareOpenAPI renders and caches the documents of /api/v2 and /api/internal before serving starts.
 	// A server that does not call it waits to render until the first document request.
 	PrepareOpenAPI func() error
+	// OpenAPI is the document of /api/v2, which GET /api/v2/openapi answers.
+	OpenAPI *ServedOpenAPI
 	// RunChangePlanner starts planning the queued command-bar runs and carrying out the approved
 	// ones, until ctx ends (going.Server.RunChangePlanner). Wait joins it.
 	RunChangePlanner func(ctx context.Context)
@@ -700,7 +703,7 @@ func registerWith(mux RouteMux, lifetime context.Context, deps core.Deps, regist
 		s.DeliveryHub.Listen(deps.Notices)
 	}
 	s.startTestHooks(lifetime)
-	s.OpenAPIV2Handler, s.OpenAPIInternalHandler = s.getOpenAPIV2, s.getOpenAPIInternal
+	s.OpenAPIInternalHandler = s.getOpenAPIInternal
 	routes, brokerRoutes := s.routesWithBrokerReplays()
 	s.BrokerRoutes = brokerRoutes
 	s.declared = mountedRoutes(routes)
