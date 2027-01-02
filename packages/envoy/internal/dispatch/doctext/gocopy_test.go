@@ -38,6 +38,14 @@ func documentOf(blocks []*pmdoc.Node) *pmdoc.Node {
 	return &pmdoc.Node{Type: "doc", Children: blocks}
 }
 
+func typesOf(blocks []*pmdoc.Node) string {
+	types := make([]string, len(blocks))
+	for index, block := range blocks {
+		types[index] = block.Type
+	}
+	return strings.Join(types, " ")
+}
+
 func corpus(t *testing.T, name string) map[string]string {
 	t.Helper()
 	paths, err := filepath.Glob("../pmdoc/testdata/" + name + "/*.md")
@@ -192,7 +200,7 @@ func TestABlockReadsAndWritesAloneAsInItsDocument(t *testing.T) {
 	checked := 0
 	for name, markdown := range corpus(t, "corpus") {
 		whole := readOne(t, codec, doctext.Piece{Markdown: markdown, Source: doctext.Stored, Place: doctext.Whole})
-		if len(whole.Blocks) < 2 || whole.Blocks[0].Type == "hr" {
+		if len(whole.Blocks) < 2 {
 			continue
 		}
 		pmdoc.EnsureBlockIDsWith(documentOf(whole.Blocks), counter())
@@ -226,6 +234,12 @@ func TestABlockReadsAndWritesAloneAsInItsDocument(t *testing.T) {
 			counts.Elements += read.Counts.Elements
 			checked++
 		}
+		if whole.Blocks[0].Type == "hr" {
+			if !strings.HasPrefix(parts[0], "***") {
+				t.Errorf("%s: the rule that opens the document is written alone as %q, want ***", name, parts[0])
+			}
+			parts[0] = written.Markdown[:len("***")] + parts[0][len("***"):]
+		}
 		if joined := strings.Join(parts, "\n"); joined != written.Markdown {
 			t.Errorf("%s: the blocks written alone make %q, want %q", name, joined, written.Markdown)
 		}
@@ -238,6 +252,23 @@ func TestABlockReadsAndWritesAloneAsInItsDocument(t *testing.T) {
 	}
 	if checked < 500 {
 		t.Errorf("%d blocks were checked, want 500 or more", checked)
+	}
+}
+
+func TestARuleThatOpensADocumentStaysARuleWhateverFollows(t *testing.T) {
+	t.Parallel()
+	codec := doctext.Go()
+	blocks := []*pmdoc.Node{{Type: "hr"}, {Type: "paragraph", Children: []*pmdoc.Node{{Type: "text", Text: "a: 1"}}}}
+	opening := writeOne(t, codec, doctext.Run{Blocks: blocks, Place: doctext.Opening})
+	if opening.Markdown != "***\n\na: 1\n" || !opening.Same || opening.Refused != nil {
+		t.Fatalf("written as %q, same %t, refused %v", opening.Markdown, opening.Same, opening.Refused)
+	}
+	joined := readOne(t, codec, doctext.Piece{Markdown: opening.Markdown + "\n---\n\nLast\n", Source: doctext.Stored, Place: doctext.Whole})
+	if types := typesOf(joined.Blocks); types != "hr paragraph hr paragraph" {
+		t.Errorf("before another rule it reads as %s", types)
+	}
+	if whole := writeOne(t, codec, doctext.Run{Blocks: blocks, Place: doctext.Whole}); whole.Markdown != "---\n\na: 1\n" {
+		t.Errorf("the whole document is written as %q", whole.Markdown)
 	}
 }
 
@@ -358,11 +389,8 @@ func TestAPieceReadsInItsPlace(t *testing.T) {
 	} {
 		row.piece.Source = doctext.Sent
 		read := readOne(t, doctext.Go(), row.piece)
-		var types []string
-		for _, block := range read.Blocks {
-			types = append(types, block.Type)
-		}
-		if !errors.Is(read.Refused, row.refuse) || strings.Join(types, " ") != row.types || read.Open != row.open || read.Links != row.links {
+		types := typesOf(read.Blocks)
+		if !errors.Is(read.Refused, row.refuse) || types != row.types || read.Open != row.open || read.Links != row.links {
 			t.Errorf("%s: %q, open %t, links %t, refused %v; want %q, %t, %t, %v", row.name, types, read.Open, read.Links, read.Refused, row.types, row.open, row.links, row.refuse)
 		}
 	}
