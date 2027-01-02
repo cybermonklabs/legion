@@ -455,7 +455,7 @@ func (c *checkStatesSettler) publish(ctx context.Context, issue string, giveWay 
 	if taskWorkflow && !waitingReview && len(marks) != 0 && len(taskHeads) == 0 && !restamp {
 		if err := tx.QueryRow(ctx, `select exists (
 			select 1 from workflow_run_reports
-			where issue_key = $1 and task_decision = 'waiting' and verdict = 'pass' and state in ('accepted', 'applied')
+			where issue_key = $1 and task_decision = 'waiting' and verdict in ('pass', 'fail') and state in ('accepted', 'applied')
 		)`, issue).Scan(&waitingReview); err != nil {
 			return settled, fmt.Errorf("read reviews waiting on the checks of %s: %w", issue, err)
 		}

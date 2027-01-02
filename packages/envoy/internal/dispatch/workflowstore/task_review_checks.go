@@ -309,7 +309,7 @@ func reviewCheckReason(held ReviewCIEvidence) (string, []string) {
 // reviewAwaitsChecks reports whether a review passed and its decision waits only for its checks.
 func (w *TaskWorkflow) reviewAwaitsChecks(a *TaskAttempt) bool {
 	return w.TaskForAttempt(a).ReviewsWork() && w.byAttempt[a.ID].decision == report.TaskWaiting &&
-		a.Report != nil && a.Report.Verdict == "pass"
+		a.Report != nil && (a.Report.Verdict == "pass" || a.Report.Verdict == "fail")
 }
 
 // keptWaitingReview reports whether an open slot keeps a released review that waits for its checks
@@ -330,9 +330,24 @@ func (w *TaskWorkflow) SettleReviewChecks(ctx context.Context, tx pgx.Tx, eviden
 		launch := a.LatestLaunch()
 		kept := w.keptWaitingReview(a)
 		if !a.Current && !kept || !w.TaskForAttempt(a).ReviewsWork() || w.byAttempt[a.ID].decision != report.TaskWaiting || a.Report == nil ||
-			a.Report.Verdict != "pass" || launch == nil || launch.Retired && !kept || launch.Placement == nil ||
+			a.Report.Verdict != "pass" && a.Report.Verdict != "fail" || launch == nil || launch.Retired && !kept || launch.Placement == nil ||
 			a.Report.Commit != launch.Placement.Revision ||
 			!a.Report.ForLaunch(w.Issue, a.ID, uint64(launch.Number), launch.Session) || !w.InputsCurrent(a) {
+			continue
+		}
+		if a.Report.Verdict == "fail" {
+			var approved bool
+			if err := tx.QueryRow(ctx, `select exists (select from pull_request_reviews g join workflow_run_reports r on r.id = $1::uuid
+				where g.commit_sha = r.commit_id and g.state = 'APPROVED' and g.submitted_at > r.received_at)`, a.Report.ID).Scan(&approved); err != nil {
+				return nil, err
+			}
+			if !approved {
+				continue
+			}
+			if err := w.RecordTaskDecision(ctx, tx, a, *a.Report, report.TaskPass, 0, nil, TestingResult{}); err != nil {
+				return nil, err
+			}
+			changed = unionTaskIDs(changed, []string{w.Slot(a.TaskKey).ID})
 			continue
 		}
 		pending, err := w.ReviewChecksPending(ctx, tx, a, launch.Placement, a.Report.Commit, evidence)
