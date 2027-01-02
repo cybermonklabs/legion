@@ -4000,7 +4000,7 @@ func (r *outbox) stateEvents(ctx context.Context, head record.OutboxRow, payload
 		message.Events, message.Seq, size = append(message.Events, event), row.StateSeq, grown
 	}
 	summary := fmt.Sprintf("%s state %d-%d", project, message.FirstSeq, message.Seq)
-	through := fmt.Sprintf("-%d", message.Seq)
+	through := ""
 	if err := r.publishLane(ctx, head, through, notify.LaneMessage{Topic: notify.StateTopic(r.project), Message: summary, Payload: message}); err != nil {
 		return fmt.Errorf("publish the state events %d-%d of %s: %w", message.FirstSeq, message.Seq, project, err)
 	}
