@@ -341,22 +341,26 @@ func TestAnEditAfterAReplacementWithoutAnIDIsPlacedByTheNewSizes(t *testing.T) {
 
 func TestAReplacementLeavesARepeatedIDToTheBlockThatStillHasIt(t *testing.T) {
 	t.Parallel()
-	tree, err := pmdoc.Parse("Zero.\n\nalpha\n")
-	if err != nil {
-		t.Fatal(err)
-	}
-	tree.Children[0].SetID("p")
-	tree.Children[1].SetID("p")
-	batch, err := runBatch(newBatchTree(tree), []model.EditOp{{Op: "replace", Find: "alpha", With: "one\n\ntwo"}}, nil, nil, notInTransaction)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var ids []string
-	for _, block := range batch.tree.Children {
-		ids = append(ids, block.ID())
-	}
-	if len(ids) != 3 || ids[0] != "p" || slices.Contains(ids[1:], "p") {
-		t.Errorf("the paragraphs have the ids %q, want the id %q on the first alone", ids, "p")
+	for _, markdown := range []string{"Zero.\n\nalpha\n", "alpha\n\nZero.\n"} {
+		tree, err := pmdoc.Parse(markdown)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tree.Children[0].SetID("p")
+		tree.Children[1].SetID("p")
+		batch, err := runBatch(newBatchTree(tree), []model.EditOp{{Op: "replace", Find: "alpha", With: "one\n\ntwo"}}, nil, nil, notInTransaction)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var holders []string
+		for _, block := range batch.tree.Children {
+			if block.ID() == "p" {
+				holders = append(holders, block.Children[0].Text)
+			}
+		}
+		if !slices.Equal(holders, []string{"Zero."}) {
+			t.Errorf("after the replacement in %q the id stands on %q, want it on the other paragraph alone", markdown, holders)
+		}
 	}
 }
 
