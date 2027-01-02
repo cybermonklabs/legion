@@ -12,6 +12,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/sjawhar/envoy/internal/testwait"
 )
@@ -28,7 +29,10 @@ func (w *oneSourceWorld) take(step oneSourceStep, mainly *dispatchProcess) error
 		through = w.servers.other(mainly)
 	}
 	w.note("== " + step.name)
-	if err := step.do(w, through); err != nil {
+	began := time.Now()
+	err := step.do(w, through)
+	fmt.Printf("STEPTIME %6d ms | %s | %s | %s\n", time.Since(began).Milliseconds(), step.name, w.servers.builds.buildName(through), w.name)
+	if err != nil {
 		return fmt.Errorf("%s: %s through the %s: %w", w.name, step.name, w.servers.builds.buildName(through), err)
 	}
 	w.seen = nil
