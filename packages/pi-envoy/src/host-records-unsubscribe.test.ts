@@ -1193,15 +1193,14 @@ describe("a person's unsubscribe on the native path", () => {
 
     const keptIn = (host: Host): readonly string[] =>
       FORMS.filter((topic) => followsIn(host.journal().rows)?.topics.includes(topic));
-    const restartedHost = async (
+    const restarted = async (
       label: string,
       first: Host,
       route: (typeof ROUTES)[number],
-      askedAt: number,
-      later = 10 * MINUTE
-    ): Promise<Host> => {
+      askedAt: number
+    ): Promise<readonly string[]> => {
       const kept = await killed(first);
-      setSystemTime(new Date(Date.now() + later));
+      setSystemTime(new Date(Date.now() + 10 * MINUTE));
       const { dispatch, open, reports } = requestingDispatch();
       if (route === "in Dispatch's list")
         open.push({ ...requestNow(), requested_at: new Date(askedAt).toISOString() });
@@ -1220,11 +1219,8 @@ describe("a person's unsubscribe on the native path", () => {
           rowProbe(() => reports.length + library.changes.length > 0)
         );
       await settle();
-      return host;
+      return keptIn(host);
     };
-    const restarted = async (
-      ...restart: Parameters<typeof restartedHost>
-    ): Promise<readonly string[]> => keptIn(await restartedHost(...restart));
 
     test.each(ROUTES)(
       "leaves what the agent followed after it, %s",
@@ -1278,26 +1274,35 @@ describe("a person's unsubscribe on the native path", () => {
       { hours: 73, told: 1 },
       { hours: 1, told: 0 },
     ])(
-      "ends what Dispatch's list asks for after $hours hours, and tells the agent $told times",
+      "ends what Dispatch's list asks for after $hours hours, where the list comes before the follows are back, and tells the agent $told times",
       async ({ hours, told }) =>
         await inRow(async () => {
           const { host } = await followingOnNative("old-request", {});
           const askedAt = Date.now() + MINUTE;
-          const back = await restartedHost(
-            "old-request",
-            host,
-            "in Dispatch's list",
-            askedAt,
-            hours * 60 * MINUTE
+          const kept = await killed(host);
+          setSystemTime(new Date(Date.now() + hours * 60 * MINUTE));
+          const { dispatch, open, reports, lists } = requestingDispatch();
+          open.push({ ...requestNow(), requested_at: new Date(askedAt).toISOString() });
+          const envoy = new StandInEnvoy();
+          let isOut = true;
+          kept.failReads(() => isOut && envoy.libraries.length > 0);
+          const starting = start("old-request-restarted", envoy, { dispatch }, kept);
+          await until(
+            "Dispatch's list and a read that fails",
+            rowProbe(() => lists.length > 0 && kept.refusals() > 0)
           );
-          const words = (): number => back.shown("A person asked to end").length;
-          if (told > 0)
-            await until(
-              "the words about the request",
-              rowProbe(() => words() > 0)
-            );
           await settle();
-          expect({ kept: keptIn(back), told: words() }).toEqual({ kept: [], told });
+          isOut = false;
+          const { host: back } = await starting;
+          await until(
+            "the request to be settled",
+            rowProbe(() => reports.length + envoy.library.changes.length > 0)
+          );
+          await settle();
+          expect({
+            kept: keptIn(back),
+            told: back.shown("A person asked to end").length,
+          }).toEqual({ kept: [], told });
         })()
     );
 
