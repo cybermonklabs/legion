@@ -1607,6 +1607,10 @@ func (c *Consumers) handoffIssue(ctx context.Context, message jetstream.Msg, met
 		run.acknowledgeUnapplied(ctx, message, metadata, decodedMessage{Source: "dispatch", EventID: DispatchEventID(hint.Event)})
 	}
 	if !handoff(ctx, hint, complete) {
+		logMessage(c.spec.Logger, run.warned.level(hint.Issue, c.spec.Clock.Now()),
+			"intake: the reconcile queue took no more work for the issue, so the notification is returned for retry", message,
+			"issue", hint.Issue, "revision", hint.Revision, "event", hint.Event, "delivered", metadata.NumDelivered,
+			"retry_in", issueReturnDelay(metadata.NumDelivered, c.spec).String())
 		c.returnDispatchMessage(message, metadata)
 	}
 	return true
