@@ -75,7 +75,7 @@ func TestOneVersionOfAVectorRowForEachChangeOfText(t *testing.T) {
 			storeOne()
 			assertChanges("settling blank text", 1)
 			var blank bool
-			if err := db.Pool.QueryRow(t.Context(), `select num_nonnulls(embedded_hash, model, embedded_at, embedding) = 0 from embeddings where id=$1`, id).Scan(&blank); err != nil || !blank {
+			if err := db.Pool.QueryRow(t.Context(), `select num_nonnulls(embedded_hash, model, embedded_at) = 0 from embeddings where id=$1`, id).Scan(&blank); err != nil || !blank {
 				t.Fatalf("blank settlement: %t, %v", blank, err)
 			}
 			// A server of the release before the vector functions gives a blank text a hash and a model.

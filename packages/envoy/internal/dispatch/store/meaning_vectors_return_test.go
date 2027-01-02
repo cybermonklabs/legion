@@ -204,7 +204,7 @@ func TestAMoveQueuesARepairForTheOwnersThatChangedMeanwhileAlone(t *testing.T) {
 			p := seedPartitionedProject(t, db, "MVMOVED", 12)
 			comment := p.rows(t, `insert into comments (issue_key, author, body) values ('MVMOVED-1', '{"kind":"user","id":"alice"}', 'A comment') returning id::text`)[0]
 			p.attach(t)
-			execFixture(t, ctx, db, "embed the comment", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+			execFixture(t, ctx, db, "embed the comment", `insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
 				values ('comment_block', 'comment/' || $1::text || '#b1', 'test', 'hash', 'hash', array_fill(0.01::real, array[1536])::vector, 'test', now())`, comment)
 			if back {
 				p.hide(t)
@@ -232,14 +232,15 @@ func TestAMoveQueuesARepairForTheOwnersThatChangedMeanwhileAlone(t *testing.T) {
 			}
 			for _, half := range [][]string{unreachable, reachable} {
 				execFixture(t, ctx, db, "delete a source", `delete from embeddings where kind = 'issue' and id = $1`, half[0])
-				execFixture(t, ctx, db, "clear a vector", `update embeddings set embedded_hash = null, embedding = null where kind = 'issue' and id = $1`, half[1])
-				execFixture(t, ctx, db, "write a vector", `update embeddings set embedded_hash = content_hash, embedding = array_fill(0.02::real, array[1536])::vector where kind = 'issue' and id = $1`, half[2])
+				execFixture(t, ctx, db, "clear a vector", `update embeddings set embedded_hash = null, model = null, embedded_at = null where kind = 'issue' and id = $1`, half[1])
+				execFixture(t, ctx, db, "write a vector", storedVectors("issue", "0.02", "test", half[2]))
 				execFixture(t, ctx, db, "move an issue to another project", `update issues set project_key = 'MVELSE' where key = $1`, half[3])
-				want = append(want, half[2]+" "+home+" new", half[3]+" meaning_vectors_p_mvelse first")
+				want = append(want, half[2]+" "+home+" new")
 				for _, untouched := range half[4:] {
 					want = append(want, untouched+" "+home+" first")
 				}
 			}
+			want = append(want, reachable[3]+" meaning_vectors_p_mvelse first")
 			execFixture(t, ctx, db, "delete the comment", `update comments set deleted_at = now() where id = $1`, comment)
 			p.repair(t)
 
@@ -264,6 +265,9 @@ func TestAMoveQueuesARepairForTheOwnersThatChangedMeanwhileAlone(t *testing.T) {
 			if !slices.Equal(vectors, want) {
 				t.Errorf("after the repairs the vectors are\n%s\nwant\n%s", strings.Join(vectors, "\n"), strings.Join(want, "\n"))
 			}
+			if state := stateOfTheText(t, db, unreachable[3]); state != queuedForANewVector {
+				t.Errorf("the text of %s, which moved while its vector stood in the detached partition, has %s, want %s", unreachable[3], state, queuedForANewVector)
+			}
 			p.holdsKey(t, "after the move", back)
 			if left := repairCount(t, db, `select count(*) from pg_class where relname = $1`, p.partition+meaningVectorUncheckedSuffix); left != 0 {
 				t.Errorf("after the move %s stands", p.partition+meaningVectorUncheckedSuffix)
@@ -285,7 +289,7 @@ func TestTheNewerVectorWinsAfterASwitchBackThatFindsAPassedOverOne(t *testing.T)
 		t.Fatal(err)
 	}
 	defer func() { _ = writer.Rollback(context.WithoutCancel(ctx)) }()
-	readerSQL(t, writer, `update embeddings set embedded_hash = content_hash, embedding = array_fill(0.02::real, array[1536])::vector where kind = 'issue' and id = 'MVNEWER-1'`)
+	readerSQL(t, writer, storedVectors("issue", "0.02", "test", "MVNEWER-1"))
 	p.runPass(t, 5)
 	if err := writer.Commit(ctx); err != nil {
 		t.Fatal(err)
@@ -368,6 +372,7 @@ func TestTheComparisonQueuesTheOwnerOfACopyWithAnotherOwnerOrAuthor(t *testing.T
 	}
 	execFixture(t, ctx, db, "make the document again", makeDocument(p.key, "session"))
 	execFixture(t, ctx, db, "write the same vector again", setSource("first"))
+	execFixture(t, ctx, db, "give the copy of the document another kind of author", `update meaning_vectors set author_kind = 'user' where kind = 'document_block'`)
 	execFixture(t, ctx, db, "give the copy of an issue to another owner", `update meaning_vectors set owner_id = 'MVAGAIN-2' where id = 'MVAGAIN-1'`)
 	owners := func() (queued []string) {
 		return slices.DeleteFunc(p.queued(t), func(owner string) bool {
@@ -480,7 +485,7 @@ func TestTheLastStepBackMovesOnlyWhatIsLeft(t *testing.T) {
 	}
 	write := func(ids ...string) {
 		t.Helper()
-		execFixture(t, ctx, db, "write newer vectors", `update embeddings set embedded_hash = content_hash, embedding = array_fill(0.02::real, array[1536])::vector where kind = 'issue' and id = any($1)`, ids)
+		execFixture(t, ctx, db, "write newer vectors", storedVectors("issue", "0.02", "test", ids...))
 	}
 	back := &meaningVectorReturn{key: p.key, step: fillMeaningVectors}
 	fill := func(tx pgx.Tx) error { return back.fill(ctx, tx, 2) }
@@ -613,7 +618,7 @@ func TestVectorsCommittedWhileTheAttachWaitsMoveInBatches(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := writer.Exec(ctx, `update embeddings set embedded_hash = content_hash, embedding = array_fill(0.02::real, array[1536])::vector where kind = 'issue' and id = any($1)`, written); err != nil {
+		if _, err := writer.Exec(ctx, storedVectors("issue", "0.02", "test", written...)); err != nil {
 			t.Fatal(err)
 		}
 		ended := make(chan error, 1)

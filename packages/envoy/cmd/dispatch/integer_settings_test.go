@@ -105,9 +105,6 @@ func TestEachIntegerSettingRefusesALeadingPlus(t *testing.T) {
 				t.Errorf("redeliver-webhooks with %s=+1: exit %d, stdout %q; want 1 and a refusal holding %s", envoybus.ReplicasEnvVar, code, stdout, refusal(envoybus.ReplicasEnvVar, "+1"))
 			}
 		},
-		"DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND": func(t *testing.T) {
-			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_MEANING_FILL_WAL_BYTES_PER_SECOND", "2097152")
-		},
 		"DISPATCH_TEXT_FILL_WAL_BYTES_PER_SECOND": func(t *testing.T) {
 			startsThenRefusesThePlus(t, signInEnvironment(nil), "DISPATCH_TEXT_FILL_WAL_BYTES_PER_SECOND", "2097152")
 		},

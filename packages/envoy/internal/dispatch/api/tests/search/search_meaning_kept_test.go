@@ -984,10 +984,11 @@ func TestAFilterIsReadFromItsItemsUpToTheWalksBreakEven(t *testing.T) {
 		ids := w.readWhole(t, "message", keptHome, few)
 		w.search(t, w.served, keptReader, "message", keptHome, few).require(t, ids, "message "+core.SearchOutcomeOK, []string{keptHome}, "kept")
 		added := w.mostVectors(t, "message", keptHome)
+		giveEmbeddings(t, w.database)
 		apitest.SeedExec(t, w.database, "more windows of one message", `
-			insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers, project_key)
+			insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, model, embedding, embedded_at, covers, project_key)
 			select e.kind, split_part(e.id, '#', 1) || '#k' || n, 'another window of the message', md5(n::text), md5(n::text), e.model, e.embedding, now(), e.covers, e.project_key
-			  from embeddings e cross join generate_series(1, $2::int) n
+			  from embeddings_with_vectors e cross join generate_series(1, $2::int) n
 			 where e.kind = 'message_block' and split_part(e.id, '#', 1) = 'message/' || $1`, ids[0], added)
 		apitest.SeedExec(t, w.database, "analyze the added windows", `analyze meaning_vectors`)
 		if most := w.mostVectors(t, "message", keptHome); most < len(ids) || most >= len(ids)+added {

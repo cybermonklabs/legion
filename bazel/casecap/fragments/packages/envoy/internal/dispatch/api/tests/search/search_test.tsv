@@ -151,10 +151,6 @@
 ["TestMeaningScanUsesBM25SettingsOnlyForPresentSearch"]	300
 ["TestMeaningSearchFindsAMessageByItsBestBlock"]	300
 ["TestMeaningSearchFindsOtherItemsPastOneLongMessagesWindows"]	300
-["TestMeaningVectorFillStopsWhenAnotherPassFinishes"]	300
-["TestMeaningVectorFillStopsWhenProgressIsMissing"]	300
-["TestMeaningVectorFillWorkerPausesAndResumes"]	300
-["TestMeaningVectorFillYieldsAndRetriesAfterWriterUnlocks"]	300
 ["TestMeaningVectorIndexPassBuildsAfterPartitionListFailure"]	300
 ["TestMissingGINCountsFusedHitsOnce"]	300
 ["TestMissingGINCountsOnlyReachableHits"]	300

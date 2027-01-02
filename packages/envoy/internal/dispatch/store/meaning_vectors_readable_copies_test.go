@@ -90,7 +90,7 @@ func TestAHidingWriteDeletesItsOwnersCopiesInItsOwnTransaction(t *testing.T) {
 				exec("seed the issue", `insert into issues (key, project_key, number, title, created_by, rank)
 					values ('LABL-9', 'LABL', 9, 'An issue', '{"kind":"user","id":"alice"}', '00000009')`)
 				exec("take away the windows the owners' triggers wrote", `delete from embeddings where kind = $1`, tc.kind)
-				exec("embed the owner's windows", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+				exec("embed the owner's windows", `insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
 					select $1, case when g = 1 then $2 else $2 || g end, 'text', 'h', 'h', `+readableCopiesVector+`, 'model', now()
 					  from generate_series(1, $3::int) g`, tc.kind, tc.id, tc.windows)
 				copiesOn := func(q Queryer) int {
@@ -216,19 +216,19 @@ func TestADeletedDirectMessageDeletesFromNoPartition(t *testing.T) {
 	}
 }
 
-// TestAnUndeleteQueuesTheRepairThatCopiesThePostAgain holds the one owner write after a hide that
-// still queues a repair: a comment's undelete hides nothing, and its repair copies the comment's
-// window into its partition again. It is also the control of
+// TestAnUndeleteQueuesTheRepairThatEmbedsThePostAgain holds the one owner write after a hide that
+// still queues a repair: a comment's undelete hides nothing, and since the hide deleted the vector of
+// the comment's window, its repair queues the window's text for a new one. It is also the control of
 // TestAHidingWriteDeletesItsOwnersCopiesInItsOwnTransaction's check that a hide queues none: the
 // same read of the queue finds this write's repair.
-func TestAnUndeleteQueuesTheRepairThatCopiesThePostAgain(t *testing.T) {
+func TestAnUndeleteQueuesTheRepairThatEmbedsThePostAgain(t *testing.T) {
 	t.Parallel()
 	const comment = "55555555-5252-4525-8525-525252525252"
 	db := openLabelTestStore(t)
 	ctx := context.Background()
 	exec := func(what, sql string, arguments ...any) { t.Helper(); execFixture(t, ctx, db, what, sql, arguments...) }
 	exec("seed the comment", `insert into comments (id, issue_key, author, body) values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'Comment')`, comment)
-	exec("embed the comment", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+	exec("embed the comment", `insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
 		values ('comment_block', 'comment/' || $1 || '#b1', 'text', 'h', 'h', `+readableCopiesVector+`, 'model', now())`, comment)
 	copies := func() int {
 		t.Helper()
@@ -243,6 +243,7 @@ func TestAnUndeleteQueuesTheRepairThatCopiesThePostAgain(t *testing.T) {
 		t.Fatalf("after the soft delete LABL holds %d copies of the comment, want none", n)
 	}
 	exec("forget the fixture's repairs", `delete from meaning_vectors_owner_repairs`)
+	exec("leave no text to embed", `delete from embedding_queue`)
 	exec("undelete the comment", `update comments set deleted_at = null where id = $1::uuid`, comment)
 	var queued int
 	if err := db.Pool.QueryRow(ctx, `select count(*) from meaning_vectors_owner_repairs where owner_id = 'comment/' || $1`, comment).Scan(&queued); err != nil {
@@ -254,16 +255,19 @@ func TestAnUndeleteQueuesTheRepairThatCopiesThePostAgain(t *testing.T) {
 	if _, err := RepairMeaningVectorOwners(ctx, db.Pool, 20); err != nil {
 		t.Fatal(err)
 	}
+	if n, state := copies(), stateOfTheText(t, db, "comment/"+comment+"#b1"); n != 0 || state != queuedForANewVector {
+		t.Errorf("after the undelete's repair LABL holds %d copies of the comment and its text has %s, want none and %s", n, state, queuedForANewVector)
+	}
+	exec("embed the comment again", storedVectors("comment_block", "0.01", "model", "comment/"+comment+"#b1"))
 	if n := copies(); n != 1 {
-		t.Errorf("after the undelete's repair LABL holds %d copies of the comment, want 1", n)
+		t.Errorf("after the next store LABL holds %d copies of the comment, want 1", n)
 	}
 }
 
-// TestAClearedMarkCopiesTheDocumentAgain holds a document's deleted mark to deleting its copy at
-// the mark's commit, with no repair, and the mark's clear to queueing the repair that copies its
-// window into its partition again. The control is the document while marked: no repair brings its
-// copy back.
-func TestAClearedMarkCopiesTheDocumentAgain(t *testing.T) {
+// TestAClearedMarkEmbedsTheDocumentAgain holds a document's deleted mark to deleting its copy at
+// the mark's commit, with no repair, and the mark's clear to queueing the repair that queues its
+// window's text for a new vector. The control is the document while marked: no repair queues its text.
+func TestAClearedMarkEmbedsTheDocumentAgain(t *testing.T) {
 	t.Parallel()
 	const document = "55555555-5151-4515-8515-515151515151"
 	db := openLabelTestStore(t)
@@ -271,7 +275,7 @@ func TestAClearedMarkCopiesTheDocumentAgain(t *testing.T) {
 	exec := func(what, sql string, arguments ...any) { t.Helper(); execFixture(t, ctx, db, what, sql, arguments...) }
 	exec("seed the document", `insert into artifacts (id, project_key, slug, name, kind, created_by)
 		values ($1::uuid, 'LABL', 'doc', 'Document', 'doc', '{"kind":"user","id":"alice"}')`, document)
-	exec("embed the document", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+	exec("embed the document", `insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
 		values ('document_block', $1 || '#b1', 'text', 'h', 'h', `+readableCopiesVector+`, 'model', now())`, document)
 	copies := func() int {
 		t.Helper()
@@ -288,18 +292,23 @@ func TestAClearedMarkCopiesTheDocumentAgain(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	exec("leave no text to embed", `delete from embedding_queue`)
 	exec("mark the document deleted", `insert into artifact_deletions (artifact_id, deleted_at, deleted_by) values ($1::uuid, now(), '{"kind":"user","id":"alice"}')`, document)
 	if n := copies(); n != 0 {
 		t.Fatalf("after its mark's commit the marked document holds %d copies, want none", n)
 	}
 	repair()
-	if n := copies(); n != 0 {
-		t.Fatalf("control: after a repair the marked document holds %d copies, want none", n)
+	if n, state := copies(), stateOfTheText(t, db, document+"#b1"); n != 0 || state != "a hash" {
+		t.Fatalf("control: after a repair the marked document holds %d copies and its text has %s, want none and the hash it had", n, state)
 	}
 	exec("clear the mark", `update artifact_deletions set deleted_at = null, deleted_by = null where artifact_id = $1::uuid`, document)
 	repair()
+	if n, state := copies(), stateOfTheText(t, db, document+"#b1"); n != 0 || state != queuedForANewVector {
+		t.Errorf("after the mark's clear and its repair the document holds %d copies and its text has %s, want none and %s", n, state, queuedForANewVector)
+	}
+	exec("embed the document again", storedVectors("document_block", "0.01", "model", document+"#b1"))
 	if n := copies(); n != 1 {
-		t.Errorf("after the mark's clear and its repair the document holds %d copies, want 1", n)
+		t.Errorf("after the next store the document holds %d copies, want 1", n)
 	}
 }
 
@@ -325,7 +334,7 @@ func TestAHideBesideAnInFlightVectorWriteOfItsPostDoesNotDeadlock(t *testing.T) 
 			ctx := context.Background()
 			exec := func(what, sql string, arguments ...any) { t.Helper(); execFixture(t, ctx, db, what, sql, arguments...) }
 			exec("seed the comment", `insert into comments (id, issue_key, author, body) values ($1::uuid, 'LABL-1', '{"kind":"user","id":"alice"}', 'Comment')`, comment)
-			exec("embed the comment", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+			exec("embed the comment", `insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
 				values ('comment_block', 'comment/' || $1 || '#b1', 'text', 'h', 'h', `+readableCopiesVector+`, 'model', now())`, comment)
 			hide, err := db.Pool.Begin(ctx)
 			if err != nil {
@@ -347,8 +356,7 @@ func TestAHideBesideAnInFlightVectorWriteOfItsPostDoesNotDeadlock(t *testing.T) 
 			defer func() { _ = worker.Rollback(ctx) }()
 			wrote := make(chan error, 1)
 			go func() {
-				_, err := worker.Exec(ctx, `update embeddings set embedded_hash = content_hash, embedding = ('[' || array_to_string(array_fill(0.02::real, array[1536]), ',') || ']')::vector
-					where kind = 'comment_block' and id = 'comment/' || $1 || '#b1'`, comment)
+				_, err := worker.Exec(ctx, storedVectors("comment_block", "0.02", "model", "comment/"+comment+"#b1"))
 				if err == nil {
 					err = worker.Commit(ctx)
 				}

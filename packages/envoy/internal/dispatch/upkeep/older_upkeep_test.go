@@ -54,8 +54,8 @@ func TestAnActivationRefusesWorkThatOnlyTheOlderUpkeepRecords(t *testing.T) {
 			exec(t, f.Pool, olderWindow, id)
 			exec(t, f.Pool, queueOldItem, "document_block", id)
 			exec(t, f.Pool, `select embeddings_enqueue_window('document_block', $1, 'A newer text', array['b1'])`, id)
-			exec(t, f.Pool, `update embeddings set embedding = $2::text::vector, embedded_hash = content_hash, model = 'test-model'
-				where kind = 'document_block' and id = $1`, id, vector)
+			exec(t, f.Pool, `update embeddings set embedded_hash = content_hash, model = 'test-model', embedded_at = now()
+				where kind = 'document_block' and id = $1`, id)
 		}},
 		{"a dead issue", "issue", func(t *testing.T, f *fixture, id string) {
 			exec(t, f.Pool, `update embeddings set dead = true, dead_model = 'test-model' where kind = 'issue' and id = $1`, id)

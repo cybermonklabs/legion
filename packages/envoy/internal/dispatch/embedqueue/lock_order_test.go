@@ -41,14 +41,14 @@ const (
 
 	releaseBeforeCommit = `
 		with locked as materialized (
-			select e.kind, e.id, v.embedding
-			from unnest($1::text[], $2::text[], $3::text[], $4::text[]) as v(kind, id, content_hash, embedding)
+			select e.kind, e.id
+			from unnest($1::text[], $2::text[], $3::text[]) as v(kind, id, content_hash)
 			join embeddings e on e.kind = v.kind and e.id = v.id and e.content_hash = v.content_hash
 			order by e.kind, e.id for no key update of e
 		)
 		update embeddings e
-		set embedding = locked.embedding::vector, embedded_hash = e.content_hash, model = $5,
-		    embedded_at = now(), attempt_count = 0, confirmed_failures = 0, next_attempt_at = now()
+		set embedded_hash = e.content_hash, model = $4, embedded_at = now(),
+		    attempt_count = 0, confirmed_failures = 0, next_attempt_at = now()
 		from locked where e.kind = locked.kind and e.id = locked.id`
 
 	releaseBeforeRetry = `
@@ -98,9 +98,7 @@ var (
 		func(Deps, int) []any { return nil })
 
 	releaseBeforeStored = releaseBeforeWrite("the release before's commit of the vectors", releaseBeforeCommit,
-		func(deps Deps, n int) []any {
-			return []any{slices.Repeat([]string{embed.Literal(oneVector())}, n), deps.Embedder.Identity()}
-		})
+		func(deps Deps, _ int) []any { return []any{deps.Embedder.Identity()} })
 
 	releaseBeforeRetried = releaseBeforeWrite("the release before's schedule of a retry", releaseBeforeRetry,
 		func(deps Deps, n int) []any {

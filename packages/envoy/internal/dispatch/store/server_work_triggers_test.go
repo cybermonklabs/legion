@@ -82,9 +82,11 @@ func TestARequestsWriteKeepsTheServerWorkItsTriggersDo(t *testing.T) {
 			seed: []string{
 				`insert into comments (id, issue_key, author, body)
 					values ('a6000000-0000-4000-8000-000000000001', 'KEYCASE-1', '{"kind":"user","id":"carol"}', 'Windowed words')`,
-				`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
-					values ('comment_block', 'comment/a6000000-0000-4000-8000-000000000001#b1', 'text', 'hash', 'hash',
-						('[' || array_to_string(array_fill(0.01::real, array[1536]), ',') || ']')::vector, 'test', now())`,
+				`insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedded_at)
+					values ('comment_block', 'comment/a6000000-0000-4000-8000-000000000001#b1', 'text', 'hash', 'hash', 'test', now())`,
+				`insert into meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
+					select project_key, 'comment_block', 'comment/a6000000-0000-4000-8000-000000000001#b1', 'a6000000-0000-4000-8000-000000000001', 'user', 'test',
+						array_fill(0.01::real, array[1536])::halfvec(1536) from issues where key = 'KEYCASE-1'`,
 			},
 			write: `delete from embeddings where kind = 'comment_block' and id = 'comment/a6000000-0000-4000-8000-000000000001#b1'`,
 			read: `select (select count(*) from embeddings where kind = 'comment_block') || ' windows, ' ||

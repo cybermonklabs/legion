@@ -369,12 +369,12 @@ func corpusQueryEmbedder(t *testing.T, database *store.Store) embed.Embedder {
 	ctx := context.Background()
 	var identity, text string
 	if err := database.Pool.QueryRow(ctx, `
-		select model from embeddings where embedding is not null
+		select model from embeddings where embedded_hash is not null
 		 group by model order by count(*) desc, model limit 1`).Scan(&identity); err != nil {
 		t.Fatalf("read the corpus's embedder identity: %v", err)
 	}
 	if err := database.Pool.QueryRow(ctx, `
-		select embedding::text from embeddings where embedding is not null and model = $1
+		select embedding::text from meaning_vectors where model = $1
 		 order by kind, id limit 1`, identity).Scan(&text); err != nil {
 		t.Fatalf("read a stored vector: %v", err)
 	}

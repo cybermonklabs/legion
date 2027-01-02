@@ -10,7 +10,7 @@ import (
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
-func TestTheReleaseBeforesMeaningVectorRepairCopiesTheWholeOwnerAndRespectsHiddenOwners(t *testing.T) {
+func TestMeaningVectorRepairCopiesTheWholeOwnerAndRespectsHiddenOwners(t *testing.T) {
 	t.Parallel()
 	for _, state := range []string{"visible", "deleted document", "status-rule comment", "deleted comment"} {
 		t.Run(state, func(t *testing.T) {
@@ -19,11 +19,12 @@ func TestTheReleaseBeforesMeaningVectorRepairCopiesTheWholeOwnerAndRespectsHidde
 			ctx := testwait.Context(t)
 			seedOwnerToRepair(t, ctx, db, repairedDocument, 2)
 			if state == "visible" {
-				execFixture(t, ctx, db, "add the other windows", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
-					select 'document_block', $1 || '#extra' || n, 'text', 'h' || n, 'h' || n,
-						array_fill(0.01::real, array[1536])::vector, 'first', now()
-					from generate_series(3, 250) n`, repairedDocument)
-				withoutTriggers(t, ctx, db, `update embeddings set model = 'second' where split_part(id, '#', 1) = '`+repairedDocument+`'`)
+				execFixture(t, ctx, db, "add the other windows, with vectors under the wrong kind of author", `with texts as (
+						insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, model, embedded_at)
+						select 'document_block', $1 || '#extra' || n, 'text', 'h' || n, 'h' || n, 'second', now() from generate_series(3, 250) n
+						returning kind, id)
+					insert into meaning_vectors (project_key, kind, id, owner_id, author_kind, model, embedding)
+					select 'LABL', kind, id, $1, 'session', 'second', array_fill(0.01::real, array[1536])::halfvec(1536) from texts`, repairedDocument)
 			}
 			kind, owner, column := "document_block", repairedDocument, repairedDocument
 			switch state {
@@ -39,28 +40,18 @@ func TestTheReleaseBeforesMeaningVectorRepairCopiesTheWholeOwnerAndRespectsHidde
 					execFixture(t, ctx, db, "hide the comment", `update comments set deleted_at = now() where id = $1::uuid`, comment)
 				}
 			}
-			execFixture(t, ctx, db, "repair once as the previous release does", `select public.meaning_vectors_repair_owner($1, $2)`, kind, owner)
+			execFixture(t, ctx, db, "forget earlier repairs", `delete from meaning_vectors_owner_repairs`)
+			execFixture(t, ctx, db, "queue the owner", `insert into meaning_vectors_owner_repairs (kind, owner_id) values ($1, $2)`, kind, owner)
+			finishRepairs(t, ctx, db)
 			want := 0
 			if state == "visible" {
 				want = 250
 			}
 			if n := repairCount(t, db, `select count(*) from meaning_vectors where kind = $1 and owner_id = $2`, kind, column); n != want {
-				t.Errorf("the previous release's call left %d copies, want %d", n, want)
-			}
-			if state == "visible" {
-				if copiesOf(t, db, repairedDocument, "second") != 250 {
-					t.Error("the previous release's call left windows with the old model")
-				}
-				withoutTriggers(t, ctx, db, `update meaning_vectors set model = 'first' where owner_id = '`+repairedDocument+`'`)
-			}
-			execFixture(t, ctx, db, "forget earlier repairs", `delete from meaning_vectors_owner_repairs`)
-			execFixture(t, ctx, db, "queue the owner for the current repair", `insert into meaning_vectors_owner_repairs (kind, owner_id) values ($1, $2)`, kind, owner)
-			finishRepairs(t, ctx, db)
-			if n := repairCount(t, db, `select count(*) from meaning_vectors where kind = $1 and owner_id = $2`, kind, column); n != want {
-				t.Errorf("the current repair left %d copies, want %d", n, want)
+				t.Errorf("the repair left %d copies, want %d", n, want)
 			}
 			if state == "visible" && copiesOf(t, db, repairedDocument, "second") != 250 {
-				t.Error("the repair left windows with the old model")
+				t.Error("the repair left windows under the wrong kind of author")
 			}
 		})
 	}
@@ -72,12 +63,12 @@ func TestMeaningVectorRepairKeepsRepeatQueueAndDerivedColumns(t *testing.T) {
 	ctx := context.Background()
 	seedOwnerToRepair(t, ctx, db, repairedDocument, 2)
 	comment, _ := commentWithAWindow(t, db, "1")
-	execFixture(t, ctx, db, "add a repeated comment window", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+	execFixture(t, ctx, db, "add a repeated comment window", `insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
 		select kind, 'comment/' || $1 || '#b2', text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at
-		from embeddings where kind = 'comment_block' and id = 'comment/' || $1 || '#b1'`, comment)
-	execFixture(t, ctx, db, "embed the issue", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+		from embeddings_with_vectors where kind = 'comment_block' and id = 'comment/' || $1 || '#b1'`, comment)
+	execFixture(t, ctx, db, "embed the issue", `insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
 		values ('issue', 'LABL-1', 'issue', 'h', 'h', array_fill(0.01::real, array[1536])::vector, 'model', now())`)
-	withoutTriggers(t, ctx, db, `delete from meaning_vectors where kind in ('document_block', 'comment_block', 'issue')`)
+	withoutTriggers(t, ctx, db, `update meaning_vectors set project_key = 'GONE' where kind in ('document_block', 'comment_block', 'issue')`)
 	execFixture(t, ctx, db, "forget earlier repeat work and repair entries", `delete from meaning_vectors_repeat_queue; delete from meaning_vectors_owner_repairs`)
 	execFixture(t, ctx, db, "queue both owners and the issue", `insert into meaning_vectors_owner_repairs (kind, owner_id) values
 		('document_block', $1), ('comment_block', 'comment/' || $2), ('issue', 'LABL-1')`, repairedDocument, comment)
@@ -169,9 +160,7 @@ func TestMeaningVectorRepairOfANewlyAttachedOwnerAndMissingCopies(t *testing.T) 
 	seedOwnerToRepair(t, ctx, db, repairedDocument, 5)
 	execFixture(t, ctx, db, "create a project for the document", `insert into projects (key, name, default_assignee) values ('ATRP', 'Attached', 'alice')`)
 	execFixture(t, ctx, db, "move the document to its project", `update artifacts set project_key = 'ATRP' where id = $1::uuid`, repairedDocument)
-	if _, err := db.Pool.Exec(ctx, `select meaning_vectors_repair_owner('document_block', $1)`, repairedDocument); err != nil {
-		t.Fatal(err)
-	}
+	finishRepairs(t, ctx, db)
 	execFixture(t, ctx, db, "forget repairs before the attach", `delete from meaning_vectors_owner_repairs`)
 	if n := repairCount(t, db, `select count(*) from meaning_vectors_default where owner_id = $1`, repairedDocument); n != 5 {
 		t.Fatalf("the default partition holds %d copies, want 5 before the attach", n)
@@ -193,7 +182,16 @@ func TestMeaningVectorRepairOfANewlyAttachedOwnerAndMissingCopies(t *testing.T) 
 	execFixture(t, ctx, db, "delete a few copies beside the graph", `delete from meaning_vectors where owner_id = $1 and id in ($1 || '#b02', $1 || '#b04')`, repairedDocument)
 	execFixture(t, ctx, db, "queue the missing copies", `insert into meaning_vectors_owner_repairs (kind, owner_id) values ('document_block', $1)`, repairedDocument)
 	finishRepairs(t, ctx, db)
+	if n := repairCount(t, db, `select count(*) from meaning_vectors_p_atrp where owner_id = $1 and model = 'second'`, repairedDocument); n != 3 {
+		t.Errorf("the repair beside the graph left %d copies, want the 3 that stood", n)
+	}
+	for _, id := range []string{repairedDocument + "#b02", repairedDocument + "#b04"} {
+		if state := stateOfTheText(t, db, id); state != queuedForANewVector {
+			t.Errorf("after the repair the text %s, which lost its vector, has %s, want %s", id, state, queuedForANewVector)
+		}
+	}
+	execFixture(t, ctx, db, "embed both texts again", storedVectors("document_block", "0.01", "second", repairedDocument+"#b02", repairedDocument+"#b04"))
 	if n := repairCount(t, db, `select count(*) from meaning_vectors_p_atrp where owner_id = $1 and model = 'second'`, repairedDocument); n != 5 {
-		t.Errorf("the repair beside the graph left %d copies, want 5", n)
+		t.Errorf("after the next store the partition holds %d copies, want 5", n)
 	}
 }

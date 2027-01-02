@@ -11,7 +11,6 @@ import (
 
 	"github.com/jackc/pgx/v5"
 
-	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
@@ -191,8 +190,7 @@ func updateRow(t *testing.T, q querier, kind, id, set string, args ...any) {
 
 func embedRowAs(t *testing.T, q querier, kind, id, identity string) {
 	t.Helper()
-	updateRow(t, q, kind, id, `embedding = $3::vector, model = $4, embedded_hash = content_hash, embedded_at = now()`,
-		embed.Literal(oneVector()), identity)
+	updateRow(t, q, kind, id, `model = $3, embedded_hash = content_hash, embedded_at = now()`, identity)
 }
 
 func seedWindowStates(t *testing.T, q querier) {

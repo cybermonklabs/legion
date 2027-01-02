@@ -4,30 +4,24 @@ package search_test
 
 import (
 	"context"
-	"math"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
-	"time"
 
-	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/search"
 	"github.com/sjawhar/envoy/internal/dispatch/api/search/searchkit"
 	"github.com/sjawhar/envoy/internal/dispatch/api/usecases"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
-	"github.com/sjawhar/envoy/internal/dispatch/duty"
 	"github.com/sjawhar/envoy/internal/dispatch/embed"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
-	"github.com/sjawhar/envoy/internal/testwait"
 )
 
 const meaningVectorsFillByItselfMigration = 20270102020000
@@ -157,9 +151,9 @@ func TestCopiesFollowTheirItemsWhileTheFillIsNotDone(t *testing.T) {
 }
 
 // TestADatabaseWhoseFillWaitedForABackupSearchesByMeaningAfterItsUpdate: a database that held vectors before
-// meaning_vectors stood, and whose fill never began since it waited for a backup, is migrated to the head. Until the
-// worker has copied its vectors, a search answers by words alone. Nobody resumes the fill: the worker runs it to its
-// end, and the same search to the same server then finds the issue by meaning.
+// meaning_vectors stood, and whose fill never began since it waited for a backup, keeps its vectors: the migration that
+// drops their first column refuses until the fill of the release before has run to its end. A server that reads the fill
+// as not done answers by words alone. Once it reads it as done, the same search finds the issue by meaning.
 func TestADatabaseWhoseFillWaitedForABackupSearchesByMeaningAfterItsUpdate(t *testing.T) {
 	t.Parallel()
 	const issue, query = "WAIT-1", "pembrowdle"
@@ -174,12 +168,21 @@ func TestADatabaseWhoseFillWaitedForABackupSearchesByMeaningAfterItsUpdate(t *te
 	apitest.SeedExec(t, database, "take the copies away", `truncate meaning_vectors`)
 	apitest.SeedExec(t, database, "set the fill as a database with vectors began it",
 		`update meaning_vectors_fill set kind = '', id = '', done = false, paused = true, requires_backup = true, pause_before = 'comment_block'`)
+	if err := database.Migrate(ctx); err == nil || !strings.Contains(err.Error(), "the copies of the search vectors are not complete") {
+		t.Fatalf("migrate to the head before the fill ran: %v, want it refused", err)
+	}
+	for done := false; !done; {
+		if err := database.Pool.QueryRow(ctx, `select done from meaning_vectors_fill_batch(200)`).Scan(&done); err != nil {
+			t.Fatalf("fill the copies as the release before does: %v", err)
+		}
+	}
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("migrate to the head: %v", err)
 	}
 	if _, err := database.BuildSearchIndexes(ctx); err != nil {
 		t.Fatalf("build the search indexes: %v", err)
 	}
+	apitest.SeedExec(t, database, "the fill not done", `update meaning_vectors_fill set done = false`)
 	handler, _, _, served := testserver.NewRegisteredTestServer(t, testserver.TestServerOptions{Store: database, Embedder: embedder})
 	apitest.DrainSearchItems(t, ctx, database)
 	searchFor := func(words string) unindexedKindsAnswer {
@@ -192,13 +195,7 @@ func TestADatabaseWhoseFillWaitedForABackupSearchesByMeaningAfterItsUpdate(t *te
 		}
 	}
 
-	filled := make(chan struct{})
-	leases := apitest.SweepLeases(t, database)
-	go func() {
-		defer close(filled)
-		search.RunMeaningVectorsFillOnForTest(ctx, clocktest.New(time.Now()), database, leases, duty.FillPacing{Duty: 1, WALBytesPerSecond: math.MaxInt64}, 0)
-	}()
-	testwait.Receive(t, "the fill to run to its end by itself", filled)
+	apitest.MarkMeaningVectorsFillDone(t, database)
 	core.FillRecordReadRereadAtForTest(&served.MeaningVectorsFill).Store(0)
 	if answer := searchFor(query); !slices.Equal(answer.hits["issue"], []string{issue}) || answer.degraded != "" {
 		t.Errorf("after the fill, the search for %q answered %v marked %q; want %s by meaning, unmarked", query, answer.hits, answer.degraded, issue)

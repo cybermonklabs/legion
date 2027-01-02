@@ -231,6 +231,7 @@ func TestWindowMembershipRepairEndsAfterTheOlderTriggersStop(t *testing.T) {
 	}
 	membershipExec(t, database, `drop table document_version_totals`)
 	membershipExec(t, database, `alter table artifact_version_forms drop column schema_digest`)
+	membershipExec(t, database, `update meaning_vectors_fill set done = true`)
 	if err := database.Migrate(ctx); err != nil {
 		t.Fatalf("run the migrations after the one that stops the triggers: %v", err)
 	}
@@ -284,7 +285,7 @@ func searchableWindows(t *testing.T, database *store.Store) []string {
 	t.Helper()
 	rows, err := database.Pool.Query(t.Context(), `
 		select id || ' ' || coalesce(q.text_snapshot, e.text_snapshot) || ' ' || coalesce(q.covers, e.covers)::text || ' ' ||
-			case when q.id is null and e.embedding is not null and e.embedded_hash = e.content_hash then 'has its vector'
+			case when q.id is null and e.embedded_hash = e.content_hash then 'has its vector'
 			     when q.id is not null and e.embedded_hash is distinct from q.content_hash then 'waits in the queue'
 			     else 'has neither its vector nor a place in the queue' end
 		from (select * from embeddings where kind <> 'issue') e

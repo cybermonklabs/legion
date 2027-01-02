@@ -47,7 +47,7 @@ func TestAWorkerDoesTheSearchUpkeepOfAnAPIProcess(t *testing.T) {
 	api.createProject(t, "SPLIT", "Split roles")
 	key, _ := api.createIssueIn(t, "SPLIT", "An issue the API process writes", "Its specification.")
 	comment := api.mention(t, key, "A comment the API process writes.")
-	const vectors = `(select count(*) from embeddings where embedding is not null and ((kind = 'issue' and id = $1) or (kind = 'comment_block' and split_part(id, '#', 1) = $2)))`
+	const vectors = `(select count(*) from embeddings where embedded_hash is not null and ((kind = 'issue' and id = $1) or (kind = 'comment_block' and split_part(id, '#', 1) = $2)))`
 	marks := `(select count(*) from search_upkeep_marks where source = any($1))`
 	if !upkeepSQLBool(t, database, `select `+marks+` > 0`, upkeep.OwnSources) {
 		t.Error("no mark of the API process's writes waits for a worker")

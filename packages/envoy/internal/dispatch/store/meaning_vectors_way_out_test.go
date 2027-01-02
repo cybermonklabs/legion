@@ -29,13 +29,11 @@ func TestAMoveOutPassesOverTheOwnerWhoseKeyAWriterHolds(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer func() { _ = writer.Rollback(context.WithoutCancel(ctx)) }()
-				statement, want := `update embeddings set embedded_hash = content_hash, embedding = array_fill(0.02::real, array[1536])::vector where kind = 'issue' and id = $1`, []string{held + " new"}
+				statement, want := storedVectors("issue", "0.02", "test", held), []string{held + " new"}
 				if deletes {
-					statement, want = `delete from embeddings where kind = 'issue' and id = $1`, nil
+					statement, want = `delete from embeddings where kind = 'issue' and id = '`+held+`'`, nil
 				}
-				if _, err := writer.Exec(ctx, statement, held); err != nil {
-					t.Fatal(err)
-				}
+				readerSQL(t, writer, statement)
 				for _, issue := range []string{"MVHELD-1", "MVHELD-2", "MVHELD-3", "MVHELD-4", "MVHELD-5", "MVHELD-6", "MVHELD-7", "MVHELD-8", "MVHELD-9"} {
 					if issue != held {
 						want = append(want, issue+" first")
@@ -77,7 +75,7 @@ func TestABatchOutWaitsForNoWriterOfTwoOwners(t *testing.T) {
 	p.attach(t)
 	p.record(t, "private", 1, "committed")
 	p.step(t)
-	execFixture(t, ctx, db, "stop the writer between its two owners", `create function public.stop_the_writer() returns trigger language plpgsql as $$ begin
+	execFixture(t, ctx, db, "stop the writer before it ends", `create function public.stop_the_writer() returns trigger language plpgsql as $$ begin
 			perform pg_advisory_xact_lock(`+gateKey+`);
 			return null;
 		end $$;
@@ -90,15 +88,15 @@ func TestABatchOutWaitsForNoWriterOfTwoOwners(t *testing.T) {
 	readerSQL(t, gate, `select pg_advisory_xact_lock(`+gateKey+`)`)
 	wrote := make(chan error, 1)
 	go func() {
-		_, err := db.Pool.Exec(ctx, `update embeddings set embedded_hash = content_hash, embedding = array_fill(0.02::real, array[1536])::vector where kind = 'issue' and id in ('MVPAIR-1', 'MVPAIR-2')`)
+		_, err := db.Pool.Exec(ctx, storedVectors("issue", "0.02", "test", "MVPAIR-1", "MVPAIR-2"))
 		wrote <- err
 	}()
-	testwait.Until(t, "the writer to have written its first owner", func() (int, bool) {
+	testwait.Until(t, "the writer to have written its vectors", func() (int, bool) {
 		return p.waitingFor(t, int(BackendPID(gate)))
 	})
 	p.stepOf(t, 4)
-	if stays := p.rows(t, `select id from public.`+p.partition+` order by id`); !slices.Equal(stays, []string{"MVPAIR-1"}) {
-		t.Errorf("beside the writer the detached partition keeps %q, want the vector that the writer has written", stays)
+	if stays := p.rows(t, `select id from public.`+p.partition+` order by id`); !slices.Equal(stays, []string{"MVPAIR-1", "MVPAIR-2"}) {
+		t.Errorf("beside the writer the detached partition keeps %q, want the vectors whose owners' keys the writer holds", stays)
 	}
 	if err := gate.Rollback(ctx); err != nil {
 		t.Fatal(err)

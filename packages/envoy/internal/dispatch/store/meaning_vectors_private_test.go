@@ -60,7 +60,7 @@ func seedPartitionedProject(t *testing.T, db *Store, key string, issues int) par
 	execFixture(t, t.Context(), db, "make the project", `insert into projects (key, name, default_assignee) values ($1, $1, 'alice@example.test')`, key)
 	execFixture(t, t.Context(), db, "make its issues", `insert into issues (key, project_key, number, title, created_by, rank)
 		select $1::text || '-' || n, $1::text, n, 'An issue', '{"kind":"user","id":"alice"}', lpad(n::text, 8, '0') from generate_series(1, $2::integer) n`, key, issues)
-	execFixture(t, t.Context(), db, "embed them", `insert into embeddings (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
+	execFixture(t, t.Context(), db, "embed them", `insert into embeddings_given (kind, id, text_snapshot, content_hash, embedded_hash, embedding, model, embedded_at)
 		select 'issue', key, 'test', 'hash', 'hash', array_fill(0.01::real, array[1536])::vector, 'test', now() from issues where project_key = $1
 		on conflict (kind, id) do update set embedded_hash = excluded.embedded_hash, embedding = excluded.embedding, model = excluded.model`, key)
 	execFixture(t, t.Context(), db, "make a table with the key in its name", `create table public.`+p.notes+` (id integer)`)
@@ -156,7 +156,7 @@ func (p partitionedProject) writeMeanwhile(t *testing.T) (embedded, deleted stri
 	if err := p.db.Pool.QueryRow(t.Context(), `select min(id), max(id) from public.`+p.partition).Scan(&embedded, &deleted); err != nil || embedded == deleted {
 		t.Fatalf("the detached partition holds the rows %q to %q (%v), want two", embedded, deleted, err)
 	}
-	execFixture(t, t.Context(), p.db, "write a vector meanwhile", `update embeddings set embedded_hash = content_hash, embedding = array_fill(0.02::real, array[1536])::vector where kind = 'issue' and id = $1`, embedded)
+	execFixture(t, t.Context(), p.db, "write a vector meanwhile", storedVectors("issue", "0.02", "test", embedded))
 	execFixture(t, t.Context(), p.db, "delete a source meanwhile", `delete from embeddings where kind = 'issue' and id = $1`, deleted)
 	p.repair(t)
 	return embedded, deleted
