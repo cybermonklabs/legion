@@ -268,9 +268,9 @@ Nobody deletes a cutoff: without one each late write would count again.
 
 A message that nobody confirmed for 72 hours ends, and its sender is told, also where a listener serves its role: what this service keeps for a role stays here when the group of the role goes back.
 While a group moves, has no record or still has `started_at`, no message of its roles ends by its age, because a copy can lie on the other side too.
+It ends with the first pass after that.
 A pass reads the group's record at the leader before it ends the first message of a role for its age.
 A move that begins right after that read can still meet the end of such a message.
-It ends with the first pass after that.
 A message whose end was written already, by its receipt, its refusal or its age, is still deleted while its group moves, and its sender is told of a refusal or an end by age.
 Where the group has no record, that waits too.
 
