@@ -453,13 +453,23 @@ func TestNoSocketServesASessionThatMoves(t *testing.T) {
 	}
 
 	records.put(t, moves, moveOpen)
-	requireRefused := func(what string) {
+	openUnlessRefused := func(what string) *relaySocketClient {
 		t.Helper()
-		_, response, err := rig.dialAs(t, moves, rig.upgradeHeader(t, moves, "access-token-of-"+moves), relaySubprotocol)
-		if err == nil || response == nil || response.StatusCode != http.StatusServiceUnavailable {
+		client, response, err := rig.dialAs(t, moves, rig.upgradeHeader(t, moves, "access-token-of-"+moves), relaySubprotocol)
+		if err == nil {
+			return client
+		}
+		if response == nil || response.StatusCode != http.StatusServiceUnavailable {
 			t.Fatalf("%s = %v (%s), want 503", what, err, describeUpgrade(response))
 		}
 		requireUpgradeCode(t, what, response, "path_elsewhere")
+		return nil
+	}
+	requireRefused := func(what string) {
+		t.Helper()
+		if openUnlessRefused(what) != nil {
+			t.Fatalf("%s was opened, want 503 path_elsewhere", what)
+		}
 	}
 	requireRefused("a new socket of a session that moves")
 	if code, reason := open[moves].closeCode(listenerWaitBound(t)); code != websocket.CloseTryAgainLater || reason != "path_elsewhere" {
@@ -473,8 +483,11 @@ func TestNoSocketServesASessionThatMoves(t *testing.T) {
 	records.reads.fail.Store(false)
 
 	records.put(t, moves, moveEnded(native.SideLegacy, true))
-	records.awaitReadAsOld(t, moves)
-	rig.openWith(t, moves, "access-token-of-"+moves).stillOpen(10*relaySocketTestCheck, "a session that is back")
+	back := testwait.Until(t, "the listener to open a socket of a session that is back", func() (*relaySocketClient, bool) {
+		client := openUnlessRefused("a new socket of a session that is back")
+		return client, client != nil
+	})
+	back.stillOpen(10*relaySocketTestCheck, "a session that is back")
 }
 
 func TestARepairLeavesASessionThatTheListenerDoesNotServe(t *testing.T) {
