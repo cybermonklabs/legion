@@ -1,0 +1,1 @@
+SOURCE=whole RUNS="hour control" HOUR="600 1830 860" CONTROL="300 915 430" TITLE=both
