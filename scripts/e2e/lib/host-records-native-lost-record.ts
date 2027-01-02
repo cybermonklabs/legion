@@ -1,6 +1,7 @@
 import { strict as assert } from "node:assert";
 import { A_LOSS, ANY_LOSS, arrives, asks, follows, inTheMailbox, judged, lossesIn, MAIL_MS, MAY_BE_A_REPEAT, type NativeSession, owedLines, relayFrames, rowsWith, shows, storesOf, told } from "./host-records-native-checks";
 import { losesTheMailboxes, SESSION_RECORDS } from "./host-records-native-loss";
+import { attemptsOf } from "./host-records-native-moves";
 import { LATE_COPY_MS, marker } from "./host-records-pi-real-native";
 import { type Json, Refusal, until } from "./host-records-runtime";
 
@@ -14,13 +15,17 @@ const OTHER_SIGN = "record of the messages that it handled was lost, or this con
 const A_GAP = /may be missing|mail can be missing|stream recreated/i;
 const timesIn = (lines: readonly string[]): number => lines.reduce((count, line) => count + [...line.matchAll(RECORD_LOST)].length, 0);
 
-/** How many of the sessions' records at Envoy name a last message that their session handled. Each start reads the name from there. */
-async function namedAsHandled({ relay }: NativeSession): Promise<{ records: number; named: number }> {
+/** The last message that Envoy's own record of the session names as handled. Each start reads the name from there. */
+async function namedAsHandled({ relay }: NativeSession, id: string): Promise<{ readonly records: number; readonly ofTheSession: readonly string[]; readonly named: readonly string[] }> {
   const { streams } = await relay.manager();
   const { state } = await streams.info(SESSION_RECORDS, { subjects_filter: ">" });
   const subjects = Object.keys(state.subjects ?? {});
-  const texts = await Promise.all(subjects.map(async (subject) => (await streams.getMessage(SESSION_RECORDS, { last_by_subj: subject }))?.string() ?? ""));
-  return { records: subjects.length, named: texts.filter((text) => /"(?:former_)?handled":/.test(text)).length };
+  const ofTheSession = subjects.filter((subject) => subject.includes(id));
+  const named = await Promise.all(ofTheSession.map(async (subject) => {
+    const stored = (await streams.getMessage(SESSION_RECORDS, { last_by_subj: subject }))?.string() ?? "";
+    return stored === "" ? undefined : ((JSON.parse(stored) as Json).handled as Json | undefined)?.message_id;
+  }));
+  return { records: subjects.length, ofTheSession, named: named.filter((message): message is string => typeof message === "string") };
 }
 
 /**
@@ -53,11 +58,12 @@ export async function losesItsRecord(session: NativeSession, onANewDisk: () => N
   await session.stopInOrder();
   await relay.publish(id, unread);
   await inTheMailbox(stores, unread);
+  let waiting = "";
   if (command !== undefined) {
-    await relay.person(id, command.text(waited!), "steer");
+    waiting = String((await relay.person(id, command.text(waited!), "steer")).id);
     await inTheMailbox(stores, command.text(waited!));
   }
-  const namedBefore = await until("Envoy to store the last message that the session handled", async () => namedAsHandled(session).then((found) => (found.named > 0 ? found : undefined)), MAIL_MS, session.log).catch((error: unknown) => {
+  const namedBefore = await until("Envoy to store the last message that the session handled", async () => namedAsHandled(session, id).then((found) => (found.named.length > 0 ? found : undefined)), MAIL_MS, session.log).catch((error: unknown) => {
     throw new Refusal(`Envoy's records name no handled message before the loss, so their loss proves nothing: ${String(error).slice(0, 900)}`);
   });
   const lost = await losesTheMailboxes(session, async () => undefined, [SESSION_RECORDS]);
@@ -67,12 +73,13 @@ export async function losesItsRecord(session: NativeSession, onANewDisk: () => N
   });
   const listAtTheStart = (await stores.list()) ?? null;
   if (listAtTheStart?.includes(issue) !== true) throw new Refusal(`Envoy knows no list of the session any more, so the gap is no sign of a lost record: ${JSON.stringify(listAtTheStart)}`);
-  for (const words of [handled, unread, onTheTopic])
+  for (const words of [handled, unread, onTheTopic, ...(command === undefined ? [] : [command.text(ranBefore!), command.text(waited!)])])
     await until("the new mailbox to hold a message from before the loss", async () => ((await stores.copies(words)).length > 0 ? true : undefined), OLD_COPIES_MS, session.log).catch(() => undefined);
-  const namedAtTheStart = await namedAsHandled(session);
-  if (namedAtTheStart.named > 0) throw new Refusal(`Envoy still names a message that the session handled, so the gap is not the only sign: ${JSON.stringify(namedAtTheStart)}`);
+  const namedAtTheStart = await namedAsHandled(session, id);
+  if (namedAtTheStart.named.length > 0) throw new Refusal(`Envoy still names a message that the session handled, so the gap is not the only sign: ${JSON.stringify(namedAtTheStart)}`);
   const placesAtTheStart = { handled: (await stores.copies(handled)).length, unread: (await stores.copies(unread)).length, onTheTopic: (await stores.copies(onTheTopic)).length };
 
+  const readBefore = { onlyTheGap: session.requests(ONLY_THE_GAP), otherSign: session.requests(OTHER_SIGN) };
   const next = onANewDisk();
   const startsAt = Date.now();
   await next.begin();
@@ -88,6 +95,14 @@ export async function losesItsRecord(session: NativeSession, onANewDisk: () => N
   await Bun.sleep(LATE_COPY_MS);
   await asks(next);
   await next.capture("final-native");
+  const waitingCommand = command === undefined ? null : { rows: (await next.rows(id)).filter((row) => row.includes(command.text(waited!))).map((row) => row.slice(0, 700)), told: await attemptsOf(next, waiting) };
+  await next.stopInOrder();
+  await next.resume();
+  await asks(next);
+  await Bun.sleep(LATE_COPY_MS);
+  await asks(next);
+  const atALaterStart = { recordLost: timesIn(await told(next, id)), ranBefore: command?.ran(ranBefore!) ?? null, waited: command?.ran(waited!) ?? null };
+  await next.capture("after-a-later-start");
 
   const all = { handled, onTheTopic, unread, fresh, later };
   const cards = (await next.rows(id)).flatMap((row) => row.split(/^envoy:$/m));
@@ -107,27 +122,28 @@ export async function losesItsRecord(session: NativeSession, onANewDisk: () => N
   const found = {
     lost, before, namedBefore, namedAtTheStart, listAtTheStart, placesAtTheStart, comesAgain, shownAfterMs, counts, commands, signs,
     ofTheOldRecord: recordAfter.filter(({ id: row }) => recordBefore.has(String(row))).length,
-    recordLost: timesIn(said), stillOwed: timesIn(owed), isRecordLossRead: next.requests(ONLY_THE_GAP) > 0, isOtherSignRead: next.requests(OTHER_SIGN) > 0,
+    recordLost: timesIn(said), stillOwed: timesIn(owed), isRecordLossRead: next.requests(ONLY_THE_GAP) > readBefore.onlyTheGap, isOtherSignRead: next.requests(OTHER_SIGN) > readBefore.otherSign, waitingCommand, atALaterStart,
     losses: lossesIn(A_LOSS, said, owed), outages: lossesIn(ANY_LOSS, said).filter((line) => !A_LOSS.test(line)), said,
     frames: relayFrames(next, [id], Object.values(all)),
   };
   judged(next, "lost-record.jsonl", "native-lost-record", found);
   if (found.ofTheOldRecord > 0 || recordAfter.length === 0) throw new Refusal(`The record was not lost: ${found.ofTheOldRecord} of its rows are in the ${recordAfter.length} of the new one`);
-  if (found.isOtherSignRead) throw new Refusal("The agent read the line of a start at which Envoy names a handled message, so the gap was not the only sign");
+  if (signs.some(({ recordLostAt, repeats }) => recordLostAt !== undefined && repeats !== undefined)) throw new Refusal("Envoy named a message that the record lacks, so the gap was not the only sign");
   if (found.recordLost + found.stillOwed === 0 && !said.concat(owed).some((line) => A_GAP.test(line))) throw new Refusal("Envoy told of no gap of the mailbox, so nothing could show that the record was lost");
   if (Object.values(comesAgain).some((count) => count === 0)) throw new Refusal(`The new mailbox lacks something from before the loss, so it proves nothing that the agent does not get it: ${JSON.stringify(comesAgain)}`);
   assert.equal(found.frames, 0, "The relay carried a message");
   assert.deepEqual([counts.fresh!.rows, counts.fresh!.read > 0, counts.later!.rows, counts.later!.read > 0, counts.later!.saysRepeat], [1, true, 1, true, 0], "A message that was sent after the loss does not show once, or the agent did not read it, or a new one is called a repeat");
-  assert.deepEqual([found.recordLost, found.stillOwed, found.isRecordLossRead], [1, 0, true], `The agent reads ${found.recordLost} times that its record was lost, and once is right`);
+  assert.deepEqual([found.recordLost, found.stillOwed, found.isRecordLossRead, found.isOtherSignRead], [1, 0, true, false], `The agent reads ${found.recordLost} times that its record was lost, and once is right, without the words for a conversation that was put back`);
+  assert.equal(atALaterStart.recordLost, 1, `After one more start the conversation says ${atALaterStart.recordLost} times that the record was lost`);
   if (commands !== null) {
     assert.equal(commands.ranAfter, 1, "A command that a person sends once the session is back does not run once");
     assert.equal(commands.ranBefore, 1, "A command that ran before the loss runs again");
     assert.equal(commands.waited, 0, "A command from before the loss runs although nothing says whether it ran already");
+    assert(/before it ran|did not run|not run/i.test(JSON.stringify(waitingCommand?.told ?? "")), `The person is not told that the waiting command did not run: ${JSON.stringify(waitingCommand).slice(0, 900)}`);
   }
-  assert.equal(counts.unread!.rows, 1, `The message that nobody had read at the loss shows ${counts.unread!.rows} times`);
   for (const name of ["handled", "onTheTopic", "unread"]) {
     const { rows, saysRepeat } = counts[name]!;
-    assert(rows <= 1, `The message "${name}" from before the loss shows ${rows} times in the new conversation`);
+    assert.equal(rows, 1, `The message "${name}" from before the loss shows ${rows} times in the new conversation`);
     assert.equal(saysRepeat, rows, `The message "${name}" from before the loss comes again and does not say that it may be a repeat`);
   }
 }

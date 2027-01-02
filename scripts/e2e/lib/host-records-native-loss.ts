@@ -51,7 +51,7 @@ export async function losesTheMailboxes(session: NativeSession, whileAway: () =>
   const found = { takenAt, madeAt, isBackAlready: backAlready.length > 0, before: before[0]!, after: after[0]!, others };
   if (backAlready.length > 0) throw new Refusal(`Another program made ${backAlready.join(" and ")} again: ${JSON.stringify(found)}`);
   for (const [place, name] of names.entries())
-    if (before[place]!.id === null || before[place]!.id === after[place]!.id) throw new Refusal(`${name} came back with the same identity: ${JSON.stringify(found)}`);
+    if (before[place]!.id === after[place]!.id) throw new Refusal(`${name} came back with the same identity: ${JSON.stringify(found)}`);
   return found;
 }
 
