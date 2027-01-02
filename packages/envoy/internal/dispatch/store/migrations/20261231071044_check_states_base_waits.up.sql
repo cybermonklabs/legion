@@ -13,9 +13,11 @@
 -- Main's backoff starts again at each settle of the issue. So a settle that passes over a waiting
 -- repository, for an owe or for another mark that comes due, stores one more mark that waits on it
 -- with the same held_until, and its chain starts at that settle with the settle's failures; a wake
--- then makes the issue due at the first time at which any of main's retries would have read. If no
--- row of the issue for that repository is left when the settle stores its mark, its held_until is
--- the settle's time.
+-- then makes the issue due at the first time at which any of main's retries would have read. It
+-- stores none when its due mark with the most failures is a time of the chain of a mark that
+-- already waits on that repository, with the failures counted there: that is a retry or recheck
+-- mark left beside the wait, one chain on main. If no row of the issue for that repository is left
+-- when the settle stores its mark, its held_until is the settle's time.
 --
 -- Each insert or update of a repository's default_branch or base_sha, one that changes nothing
 -- included, wakes the marks that wait on it (check_states_base_moved): the wake drops their rows and
