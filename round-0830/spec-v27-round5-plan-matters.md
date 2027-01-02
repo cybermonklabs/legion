@@ -12,3 +12,9 @@ From INFRA-7303's architect, 08:48Z, for part C's first-ask commit.
 8. The client-leave query-cancel path (pool cancel on a kept connection: request_abort.go:159-186, batch.go:300-303, take_keys.go:645-647) counts as the context's end, with its own test.
 9. A refused lock that goes straight to standing in line still passes through queue.wait (turn.go:414, 423-424) and counts as waited for in memory.
 10. A loading write's arrival point is w.started (turn.go:335); subtract the load as turn_load.go:50-52 does.
+
+From the fifth document review of v27 (architect, 09:01Z; none changes the spec text):
+
+11. A stopped wait is known to be over only at the end of the write or step, since the server can ask for the lock again: keep each lock's stop time, clear it if the lock is asked again, and record the wait only at the grant or at the end; recording at the stop counts time twice when the lock comes back.
+12. After the first try, a write takes the locks it already knows before its opening runs, and that step records no refusal, first ask or grant: a tree lock granted, given back, refused again and then granted shows a wait near zero, and a grant that a later busy lock undoes is never recorded. Cover that path.
+13. An edit that arrives while an earlier edit of the same document is loading is refused at the document, not its owner: count that refusal as the owner lock's first ask, with its own test of two edits of one document.
