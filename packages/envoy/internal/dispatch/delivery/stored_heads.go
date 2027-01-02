@@ -283,7 +283,7 @@ func headLaidRules(complete, hasMerge, hasReadVia, fromEvent, replacedHead, late
 	mergeSHA := "case when " + hasMerge + " then excluded.merge_commit_sha else stored.merge_commit_sha end"
 	mergedAt := "coalesce(excluded.merged_at, stored.merged_at)"
 	if compare.recreated != "" {
-		guard = headWriteApplies + " and (" + compare.recreated + " or " + headWriteKeepsMerge(rowState+" = "+compare.merged, writeMerged) + ")"
+		guard = "(" + compare.recreated + " or " + headWriteApplies + " and " + headWriteKeepsMerge(rowState+" = "+compare.merged, writeMerged) + ")"
 		mergeSHA = "case when " + compare.recreated + " or " + hasMerge + " then excluded.merge_commit_sha else stored.merge_commit_sha end"
 		mergedAt = "case when " + compare.recreated + " then excluded.merged_at else " + mergedAt + " end"
 	}
