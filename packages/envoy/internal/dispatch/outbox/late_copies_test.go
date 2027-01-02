@@ -1,6 +1,7 @@
 package outbox
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/sjawhar/envoy/clock/clocktest"
@@ -37,6 +39,24 @@ func (h *endingHold) Deadline() time.Time {
 		return passedDeadline
 	}
 	return h.unfenced.Deadline()
+}
+
+// batchReads counts the batches whose read has ended. A batch that reads no event asks once more
+// whether its process still has the hold.
+type batchReads struct{ ended atomic.Int64 }
+
+type batchReadKey struct{}
+
+func (*batchReads) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	return context.WithValue(ctx, batchReadKey{}, data.SQL)
+}
+
+func (r *batchReads) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryEndData) {
+	sql, _ := ctx.Value(batchReadKey{}).(string)
+	read := sql == readBatchSQL && (data.Err != nil || data.CommandTag.RowsAffected() != 0)
+	if read || strings.Contains(sql, "select exists (select from duty_holds where name = $1 and holder = $2 and token_write = $3)") {
+		r.ended.Add(1)
+	}
 }
 
 func copiedComment(number int) model.Event {
@@ -197,6 +217,11 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 			return written
 		}},
 		{"fenced: the held answer goes on, then the next process publishes and keeps its hold", func(t *testing.T, scene *laneScene, holds *clocktest.Fake, _ bool) []model.Event {
+			lapseHold(t, scene.database, scene.outbox.instance)
+			reads := &batchReads{}
+			deps := scene.outbox.deps
+			deps.Store = tracedStore(t, deps.Store, reads)
+			scene.outbox = New(deps)
 			scene.outbox.holdClock = holds
 			atRest := restReading(t, scene.outbox)
 			scene.serveAnEmptyLane(t)
@@ -211,13 +236,19 @@ func TestASessionThatLeftStaysNamedAfterATakeOver(t *testing.T) {
 			if err := renewals.Rollback(t.Context()); err != nil {
 				t.Fatalf("let the hold's row go: %v", err)
 			}
+			takeTwoWakes := func() {
+				t.Helper()
+				for range 2 {
+					scene.outbox.signal()
+					waitFor(t, "the first process's pass to take a wake while it waits for the answer", func() bool { return len(scene.outbox.wake) == 0 })
+				}
+			}
+			takeTwoWakes()
 			batches := scene.outbox.claims.Load()
+			waitFor(t, "each batch that the first process started to have read under its hold", func() bool { return reads.ended.Load() == batches })
 			lapseHold(t, scene.database, scene.outbox.instance)
 			next, hold := scene.successorOffTheProxy(t)
-			for range 2 {
-				scene.outbox.signal()
-				waitFor(t, "the first process's pass to take a wake while it waits for the answer", func() bool { return len(scene.outbox.wake) == 0 })
-			}
+			takeTwoWakes()
 			if started := scene.outbox.claims.Load() - batches; started != 0 {
 				t.Fatalf("the first process started %d batches after its hold's own deadline, want none: each ends the one that waits for its answer", started)
 			}

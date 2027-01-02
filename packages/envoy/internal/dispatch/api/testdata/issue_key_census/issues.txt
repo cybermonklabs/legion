@@ -53,6 +53,41 @@ issuekit.CreateIssueInput repo none decoded as null or an owner/name GitHub repo
 issuekit.CreateIssueInput spec none
 issuekit.CreateIssueInput title none
 issuekit.CreateIssueInput unassigned none
+issuekit.CreateIssueV2Input actor.act.agent none
+issuekit.CreateIssueV2Input actor.act.run none
+issuekit.CreateIssueV2Input actor.act.scopes[] none
+issuekit.CreateIssueV2Input actor.act.session none
+issuekit.CreateIssueV2Input actor.act.session_proven none
+issuekit.CreateIssueV2Input actor.act.token_id none
+issuekit.CreateIssueV2Input actor.act.token_name none
+issuekit.CreateIssueV2Input actor.id none
+issuekit.CreateIssueV2Input actor.kind none
+issuekit.CreateIssueV2Input actor.origin.cwd none
+issuekit.CreateIssueV2Input actor.origin.host none
+issuekit.CreateIssueV2Input actor.origin.machine none
+issuekit.CreateIssueV2Input actor.origin.pane none
+issuekit.CreateIssueV2Input actor.origin.session_title none
+issuekit.CreateIssueV2Input actor.origin.tmux none
+issuekit.CreateIssueV2Input actor.owner none
+issuekit.CreateIssueV2Input actor.project none
+issuekit.CreateIssueV2Input actor.proven none
+issuekit.CreateIssueV2Input actor.service none
+issuekit.CreateIssueV2Input advances[] none
+issuekit.CreateIssueV2Input assignee none decoded as null or one email string naming a signed-in person, a project person for restricted viewers; holds no issue key
+issuekit.CreateIssueV2Input blocked_by issue refused unless needs beside it names the same issue keys
+issuekit.CreateIssueV2Input components none decoded as null or {mode, ids, reason}; ids are the project's lowercase component slugs, reason is prose; holds no issue key
+issuekit.CreateIssueV2Input due_date none decoded as null or a YYYY-MM-DD calendar day; holds no issue key
+issuekit.CreateIssueV2Input external none
+issuekit.CreateIssueV2Input force none
+issuekit.CreateIssueV2Input labels[] none
+issuekit.CreateIssueV2Input needs issue decoded as an issue-key array; a missing, self or caller-unseen key is refused
+issuekit.CreateIssueV2Input parent issue
+issuekit.CreateIssueV2Input priority none decoded as null or an integer from 0 to 3; holds no issue key
+issuekit.CreateIssueV2Input project none
+issuekit.CreateIssueV2Input repo none decoded as null or an owner/name GitHub repository; holds no issue key
+issuekit.CreateIssueV2Input spec none
+issuekit.CreateIssueV2Input title none
+issuekit.CreateIssueV2Input unassigned none
 issues.deliveryRankOrderRequest issues[] issue
 issues.DeliveryRankRequest holding[] issue
 issues.DeliveryRankRequest returned[] issue
@@ -175,7 +210,7 @@ issues.PatchIssueV2Input actor.service none
 issues.PatchIssueV2Input advances[] none
 issues.PatchIssueV2Input advances_revision none
 issues.PatchIssueV2Input assignee none decoded as null or one email string naming a signed-in person, a project person for restricted viewers; holds no issue key
-issues.PatchIssueV2Input blocked_by issue decoded as an issue-key array unless a different non-null needs wins; a missing, self or caller-unseen key is refused
+issues.PatchIssueV2Input blocked_by issue refused unless needs beside it names the same issue keys
 issues.PatchIssueV2Input check_admission none
 issues.PatchIssueV2Input check_in none decoded as null or {thread_id, session_id, prompt, interval_hours, state}: a comment of the path's issue, a session ID, prose, a number of hours and active or paused; holds no issue key
 issues.PatchIssueV2Input components none decoded as null or {mode, ids, reason}; ids are the project's lowercase component slugs, reason is prose; holds no issue key
@@ -195,7 +230,7 @@ issues.PatchIssueV2Input include_parent none
 issues.PatchIssueV2Input labels[] none
 issues.PatchIssueV2Input labels_add[] none
 issues.PatchIssueV2Input milestones issue decoded as an object keyed by lowercase milestone slugs. Each value is null to remove a milestone, or an object whose issues and waits_for.issues lists contain issue keys. A missing or caller-unseen issue key is refused.
-issues.PatchIssueV2Input needs issue decoded as an issue-key array when non-null and not equal to blocked_by; a missing, self or caller-unseen key is refused
+issues.PatchIssueV2Input needs issue decoded as an issue-key array; a missing, self or caller-unseen key is refused
 issues.PatchIssueV2Input needs_add[] issue
 issues.PatchIssueV2Input needs_remove[] issue
 issues.PatchIssueV2Input parent issue decoded as one issue key or null; a missing, self, caller-unseen, cyclic or too-deep parent is refused

@@ -226,6 +226,10 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 	} {
 		const head = `{"project":"SPELL","title":"Refused relation write`
 		namedNeeds := strings.HasPrefix(route.path, "/api/v2/")
+		blockedByAlone := []string{
+			"blocked_by before trailing bytes", "an element of blocked_by before trailing bytes",
+			"an element of blocked_by", "blocked_by beside a NUL",
+		}
 		for _, row := range []struct {
 			name, raw, code, text string
 		}{
@@ -243,7 +247,7 @@ func TestIssueDependencySpellingRefusalsAndLegacySemantics(t *testing.T) {
 			{"malformed duplicate before labels", head + `","blocked_by":"bad","labels":42,"blocked_by":[]}`, "INVALID_JSON", "blocked_by takes a list, not a string"},
 			{"labels before malformed duplicate", head + `","blocked_by":[],"labels":42,"blocked_by":"bad"}`, "INVALID_JSON", "labels takes a list, not a number"},
 		} {
-			if namedNeeds && (row.name == "an element of blocked_by" || row.name == "blocked_by beside a NUL") {
+			if namedNeeds && slices.Contains(blockedByAlone, row.name) {
 				row.code, row.text = "NEEDS_INPUT", "blocked_by is named needs here"
 			}
 			before := apitest.ReadIssue(t, handler, keys[0], "alice")

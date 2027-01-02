@@ -754,6 +754,7 @@ func TestAClientOfMainReadsTheTreeAndTheReferencesAsBefore(t *testing.T) {
 			}
 		}
 		fromDelivery := []string{"depends_on out CORE/events runtime", "depends_on out CORE/store build"}
+		needsOfDelivery := []string{"needs out CORE/events runtime", "needs out CORE/store build"}
 		toStore := []string{"depends_on in CORE/api build", "depends_on in CORE/delivery build"}
 		unfiltered := []string{"depends_on in CORE/api build"}
 		for _, key := range affects {
@@ -766,7 +767,7 @@ func TestAClientOfMainReadsTheTreeAndTheReferencesAsBefore(t *testing.T) {
 			want        []string
 		}{
 			{"references-v1-from.shape.json", "edges", false, fromDelivery},
-			{"references-v2-from.shape.json", "items", false, fromDelivery},
+			{"references-v2-from.shape.json", "items", false, needsOfDelivery},
 			{"references-v1-to.shape.json", "edges", false, toStore},
 			{"references-v1-to-dashboard.shape.json", "edges", true, toStore},
 			{"references-v1-to-unfiltered-dashboard.shape.json", "edges", true, unfiltered},
