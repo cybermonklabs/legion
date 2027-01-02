@@ -107,7 +107,8 @@ type pendingNativeProof struct {
 func newPendingNativeProof(t *testing.T, name string) *pendingNativeProof {
 	t.Helper()
 	for _, key := range []string{"LEGION_E2E_STREAM_HOST", "LEGION_E2E_IMAGE", "LEGION_E2E_KUBECONFIG", "LEGION_E2E_KUBE_CONTEXT",
-		"LEGION_E2E_BROKER_URL", "LEGION_E2E_BROKER_TOKEN_FILE", liveOmpPathEnv, "LEGION_E2E_ENVOY_LISTENER", rigGrantsEnv, rigNATSBinEnv} {
+		"LEGION_E2E_BROKER_URL", "LEGION_E2E_BROKER_TOKEN_FILE", "LEGION_E2E_BROKER_DISPATCH_TOKEN_FILE", "LEGION_E2E_BROKER_EXCHANGE_TOKEN_FILE",
+		liveOmpPathEnv, "LEGION_E2E_ENVOY_LISTENER", rigGrantsEnv, rigNATSBinEnv} {
 		if os.Getenv(key) == "" {
 			t.Fatalf("%s is required by %s", key, pendingNativeScript)
 		}
@@ -118,15 +119,26 @@ func newPendingNativeProof(t *testing.T, name string) *pendingNativeProof {
 	}
 	p := &pendingNativeProof{t: t, name: name, kubeconfig: os.Getenv("LEGION_E2E_KUBECONFIG"), kubecontext: os.Getenv("LEGION_E2E_KUBE_CONTEXT"),
 		dropped: make(chan pendingNativeCut, 1), issued: make(chan runtime.Locator, 1), refused: make(chan pendingNativeRefused, 1)}
-	r := startFirstMessageRig(t, pendingNativeScript, "Pending native task start", nil)
+	broker := kindBrokerFromEnv(t)
+	r := startFirstMessageRig(t, pendingNativeScript, "Pending native task start", func(o *rigOptions) {
+		o.project = "KIND"
+		o.dispatchEnv = []string{
+			"DISPATCH_AGENT_SECRETS_URL=" + broker.URL,
+			"DISPATCH_AGENT_SECRETS_ACCOUNT_TOKEN_FILE=" + os.Getenv("LEGION_E2E_BROKER_DISPATCH_TOKEN_FILE"),
+		}
+	})
+	if _, err := personGet(scratchDispatchClient, r.scratch.base, "kind-proof-operator@example.com", "/api/v1/whoami"); err != nil {
+		t.Fatalf("register the Kind test operator in scratch Dispatch: %v", err)
+	}
 	p.r = r
 	p.issue = firstMessageIssue(t, r, "Add a tester while the sibling works", false)
 	p.authority = &pendingNativeDispatch{issue: p.issue}
 	origin := p.authority.proxy(t, r.scratch.base)
-	p.tasks = firstMessageTaskClient(t, r, podURLForward(t, host, origin))
+	identity := issueCreateDaemonIdentity(nil, broker.URL, os.Getenv("LEGION_E2E_BROKER_EXCHANGE_TOKEN_FILE"))
+	p.tasks = firstMessageTaskClient(t, r, podURLForward(t, host, origin), identity...)
 
 	path := writeBurstableLiveConfig(t, t.TempDir(), r.cfg.Project, host, image, p.kubeconfig, p.kubecontext,
-		firstMessagePodBroker(t, kindBrokerFromEnv(t))+issueCreateResources)
+		firstMessagePodBroker(t, broker)+issueCreateResources)
 	cfg, err := config.LoadForValidation(path, nil)
 	if err != nil {
 		t.Fatal(err)
