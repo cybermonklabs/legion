@@ -1,5 +1,5 @@
 kind: Changed
-body: 'The reads of links ("Referenced by", the references of an issue and `dispatch references`) keep their indexes under row policies, with one exception: the indexed versions of a document are searched by the document alone, not by the version too. Their answers stay the same.'
+body: 'The reads of links ("Referenced by", the references of an issue and `dispatch references`) keep their indexes under row policies. Their answers stay the same.'
 time: 2027-01-02T03:00:00Z
 custom:
   Issue: INFRA-7284
