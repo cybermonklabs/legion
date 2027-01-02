@@ -64,3 +64,24 @@ Read this first. `README.md` has the commits and the tools. #20252 is no longer 
 - **The architect needs both vets green on `bc26c472` by 12:48Z**, because the group now closes at 12:55Z. Else the group after, which closes at about 14:00Z. Run `20270102T120940Z-bc26c47231c8-8c7a`, Job `legion-rt-dgtwf` on `theorem-us-central1`, log `j8run.log`.
 - tester-4's list runs on `bc26c472` itself. Its four launches come before my k4b; it writes a line after the last.
 - The deletion builds on `9682c7c6` (`0f777b97`, not compiled, not pushed): `tools/w7b.sh <folder> <repository> <head>` with an empty or missing `w7.merge`. It renumbers the two migrations to `20270102120000` and `…120001`, after the group's newest. Look at main's newest before the last run.
+
+## 12:29Z
+
+- **Both vets are green on `bc26c472`** (run `20270102T120940Z-bc26c47231c8-8c7a`), sent to the architect at 12:28Z. 73 of 78 targets passed. Five `store` targets failed on time limits only: `store_test_shard_7`, `store_test_shard_17`, `store_down_files_5_test`, `store_down_files_8_test`, `store_generated_sql_test`. They run again alone: `tools/run3.sh`, name `five`, under the pod's launch lock.
+- reviewer-4's session is stopped with a wait until 13:15Z. It has read `2e093c67`, not the three test lines in `bc26c472`. The architect knows.
+- Next: result of `five` to the architect and reviewer-4, then k4b (`0372f37f`, `run3.sh … //packages/envoy/internal/dispatch/mergewindow:mergewindow_test`) after tester-4's line.
+
+## 12:59Z
+
+- **Every named target has passed on `bc26c472`:** run `20270102T120940Z-bc26c47231c8-8c7a` (73 of 78, both vets) and run `20270102T124319Z-bc26c47231c8-bb79` (the other five alone, 5 of 5; log only in the store, `notes/five.pod.log`). Sent to the architect and reviewer-4.
+- k4b runs: `20270102T124822Z-0372f37f5137-bd3d`, log `k4b.log`. It has to fail in exactly two tests.
+- The guard kills `gcloud` in the pod. `tools/gs.sh <bucket> <object> <file>` reads an object with curl as the same account.
+- The launch lock is over: `tools/run4.sh`, one launch at a time, 2 GiB free.
+
+## 13:02Z
+
+- **The control k4b failed as it must:** exactly `TestARecoveryKeepsTheReceiptThatItWaitedFor` and `TestARefusedChangeOfARunOfTheReleaseBeforeStoresItsApp` (run `20270102T124822Z-0372f37f5137-bd3d`, log only in the store). Sent to the architect and reviewer-4. No run is owed any more.
+- **The architect, 12:59Z:** no more long suites on the join. #20257's chain is in the train's group g0102-6, which tests until about 14:00Z. At the real head, name the train's run; the architect sends its id.
+- **Push to `legion/INFRA-10507.check-journal` as soon as g0102-5b is on `main`** (not g0102-6): `tools/join_g5b.sh <folder> <repository> 9682c7c6a54d564496f319d2cbeb0c7b3a840ebf <main>`, compare my files with `bc26c472`, push once. I am subscribed to #22478 (it removes `running_holder.go`) and #23430 (the group's last).
+- **Description:** `tools/fill.py notes/body.m8.md <out> <head> "$(cat notes/final.txt)"`, then replace `@@TRAIN@@` with the train's run, or take it out.
+- Then the deletion for `second-wave`: `tools/w7b.sh`, run, post the result under comment 3750fafb.

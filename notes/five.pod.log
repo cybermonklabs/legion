@@ -1,0 +1,324 @@
+legion-remote-test: 12:45:44Z +0s ref bc26c47231c8c09ec8405fdb654600f7467c9cb3, run 20270102T124319Z-bc26c47231c8-bb79, class build-nosandbox-spot, image us-west1-docker.pkg.dev/theorem-agent-infra/legion/remote-test@sha256:1b08b1b3a486c8410ef06bcb86590ab77f12298406bfe34151c257f8432427f2, 60 CPUs visible, kernel 6.18.66+, AppArmor cri-containerd.apparmor.d (enforce)
+legion-remote-test: 12:45:44Z +0s bucket: theorem-build-io-us-central1, this pod's BUILD_IO_BUCKET
+legion-remote-test: 12:45:44Z +0s image holds all required apt packages (dpkg-query): apt-get skipped
+legion-remote-test: 12:45:44Z +0s image holds node 22.23.5 (sha256 cdeb8670a0c8…) at this runner's pin: download skipped
+legion-remote-test: 12:45:45Z +1s asset copy: go1.27.5.linux-amd64.tar.gz from gs://theorem-build-io-us-central1/out/legion/assets/sha256/174b28eaedab…, no fetch from go.dev
+go version go1.27.5 linux/amd64
+legion-remote-test: 12:45:46Z +2s image holds jj 0.46.0-sami.20261125-112159 (sha256 30d788fe0794…), not this runner's pin (.github/ci-tools.yaml, sha256 02edb411aecc…): downloading
+legion-remote-test: 12:45:47Z +3s tool jj: ar-ghcr-remote served 29635304 bytes sha256 02edb411aecc
+legion-remote-test: 12:45:47Z +3s toolchain: go1.27.5, bun 1.4.4, node v22.23.5, npm 10.9.9, git version 2.53.0, tmux 3.5a, jj 0.48.0-sami.20261222-110855-05b1cbef8b0ddf7bbbe64211e4a135ba1769f84e
+legion-remote-test: 12:45:47Z +3s image holds gh 2.98.0 (sha256 3b8ac6b30336…), and this run installs no gh (no --pr-base): removed it, so the pod has no gh
+legion-remote-test: 12:45:47Z +3s tool bazelisk: ar-ghcr-remote served 7823520 bytes sha256 37c6c243a5a0
+legion-remote-test: 12:45:48Z +4s tool bazel: ar-ghcr-remote served 65023876 bytes sha256 bc4b5efbaf8b
+legion-remote-test: 12:45:48Z +4s bazel: bazelisk (sha256 37c6c243a5a0…) as /usr/local/bin/bazel, and bazel-8.9.0-linux-x86_64 (sha256 bc4b5efbaf8b…) in its cache
+legion-remote-test: 12:45:48Z +4s source: the Job names no source bundle, so the source comes from the git cache
+legion-remote-test: 12:45:52Z +8s packs: the fetch of main's history and the release tags: 1 pack(s), 102524795 bytes, in 4.1 s
+legion-remote-test: 12:46:08Z +24s packs: the fetch of bc26c47231c8c09ec8405fdb654600f7467c9cb3 beside main: 1 pack(s), 141200226 bytes, in 16.1 s
+legion-remote-test: 12:46:17Z +33s packs: main's files: 1 pack(s), 176926733 bytes, in 8.5 s
+legion-remote-test: 12:46:30Z +46s packs: the checkout: 1 pack(s), 33199942 bytes, in 12.6 s
+legion-remote-test: 12:46:30Z +46s checked out bc26c47231c8c09ec8405fdb654600f7467c9cb3 Join the merge window's attempts in turn with #22458 on the train's group g0102-5b (INFRA-10507)
+legion-remote-test: 12:46:30Z +46s instruction counter: the checkout has no bazel/qemu/packages.lock.json, so none is installed
+legion-remote-test: 12:46:31Z +47s go cache: restored gs://theorem-build-io-us-central1/out/legion/gocache/v2/go1.27.5/bazel.tar.gz, generation 1798893841368161: 14172532 compressed bytes, 461 entries, in 1 s; expired test results and refreshed trim.txt
+legion-remote-test: 12:46:31Z +47s Bazel downloads: through the package cache, with the rules of /work/src/.github/actions/setup-bazel/downloader.cfg after its own, all in /work/home/bazel-downloader.cfg, which Bazel reads for every command; Go modules through its GOPROXY, but for github.com/cybermonklabs,github.com/sjawhar,github.com/theorem-labs
+legion-remote-test: 12:46:54Z +70s Bazel downloads: restored 501 downloads from gs://theorem-build-io-us-central1/out/legion/bazel-downloads/v1-amd64-de71019ae13abed92da601cf622a4ae6eadec144bcf1a0f8f0b2403ed794f176.tar.gz, generation 1798842669045346 (3221224957 bytes)
+legion-remote-test: 12:46:54Z +70s --shm 8Gi: /dev/shm is tmpfs of 8589934592 bytes
+legion-remote-test: 12:46:54Z +70s setup done: since the pod started its network received 3841368714 bytes and sent 19528312 bytes, every interface but lo
+legion-remote-test: 12:46:54Z +70s running in . as uid 1000: rm -f /work/rt-bazel/npm-registry; RT_NPM_CACHE_REGISTRY_FILE=/work/rt-bazel/npm-registry /work/bin/rt-npm-cache bun install --frozen-lockfile --ignore-scripts || exit; if relay=$(/work/bin/rt-npm-cache --relay /work/rt-bazel/npm-registry); then export BUN_CONFIG_REGISTRY=${relay% *} BUN_CONFIG_NO_VERIFY=0; relay_pid=${relay##* }; trap 'kill "$relay_pid" 2>/dev/null' EXIT; fi; export LEGION_BASE_SHA=0e626e1a1f20887a5859443cfcd6f1ad175c3426 ; if [[ -f bazel/stage-change-base.py ]]; then
+		s=0; why=""; snapshots=$(mktemp -d "$RUNNER_TEMP/change-base.XXXXXX") || { s=$?; why="mktemp -d in $RUNNER_TEMP exited $s"; };
+		if ((s == 0)); then
+			export LEGION_BASE_SNAPSHOTS="$snapshots/snapshots";
+			python3 bazel/stage-change-base.py --fetch-missing-blobs "$LEGION_BASE_SHA" "$LEGION_BASE_SNAPSHOTS" || { s=$?; why="bazel/stage-change-base.py exited $s"; };
+		fi;
+		if ((s != 0)); then
+			why="$why, so the change base $LEGION_BASE_SHA is not staged";
+			echo "legion-remote-test: --bazel: $why"; printf "%s\n" "$why" >/work/rt-bazel/refused; exit "$s";
+		fi;
+	fi; declare -A rt_native=([//bazel/go/testdata/wrapped:docker_service_test]='needs a Docker daemon' [//tools/testservices/sandboxcanary:default_network_canary_test]='needs linux-sandbox'\''s network namespace' [//tools/testservices/sandboxcanary:sandboxcanary_test]='needs linux-sandbox'\''s network namespace' [//bazel/go/testdata/wrapped:docker_test]='needs a Docker daemon' [//bazel/go/testdata/wrapped:docker_part_test]='needs a Docker daemon' [//bazel/go/testdata/wrapped:docker_shared_service_part_test]='needs a Docker daemon' [//tools/testservices/sandboxcanary:sandboxcanary_test_shard_1]='needs linux-sandbox'\''s network namespace' ); : >/work/rt-bazel/expansion || exit; rt_tests=(); rt_dup=(); rt_seen=$'\n' rt_dup_seen=$'\n'; for label in //packages/envoy/internal/dispatch/store:store_test_shard_7 //packages/envoy/internal/dispatch/store:store_test_shard_17 //packages/envoy/internal/dispatch/store:store_down_files_5_test //packages/envoy/internal/dispatch/store:store_down_files_8_test //packages/envoy/internal/dispatch/store:store_generated_sql_test ; do q=0; tests=$(bazel query --output=label "tests(\"$label\")") || q=$?;
+		if ((q != 0)) || [[ -z $tests ]]; then
+			if [[ $(bazel query --output=label_kind "$label" 2>/dev/null) == "test_suite rule $label" ]]; then
+				if ((q != 0)); then
+					printf "%s is a test_suite whose tests bazel query 'tests(\"%s\")' cannot name: it exited %s\n" "$label" "$label" "$q" >/work/rt-bazel/refused;
+				else
+					printf "%s is a test_suite that names no test: bazel query 'tests(\"%s\")' printed nothing\n" "$label" "$label" >/work/rt-bazel/refused;
+				fi;
+				echo "legion-remote-test: --bazel: $(cat /work/rt-bazel/refused)"; exit 2;
+			fi;
+			tests=$label;
+		fi;
+		mapfile -t named <<<"$tests";
+		if [[ $tests != "$label" ]]; then
+			s=s; ((${#named[@]} != 1)) || s="";
+			echo "legion-remote-test: --bazel: $label names ${#named[@]} test$s: ${named[*]}";
+		fi;
+		kept=0;
+		for rule in "${named[@]}"; do
+			[[ -n $rule ]] || continue;
+			[[ -n ${rt_native[$rule]+set} ]] || kept=1;
+			if [[ $rt_seen == *$'\n'"$rule"$'\n'* ]]; then
+				[[ $rt_dup_seen == *$'\n'"$rule"$'\n'* ]] || { rt_dup+=("$rule"); rt_dup_seen+="$rule"$'\n'; };
+				continue;
+			fi;
+			rt_seen+="$rule"$'\n';
+			if [[ -n ${rt_native[$rule]+set} ]]; then
+				echo "legion-remote-test: --bazel: $rule, a test of $label, not tested: it ${rt_native[$rule]}, which no build class's pod gives; CI and --grade-docker run it";
+				printf "test %s %s\n" "$rule" "$label" >>/work/rt-bazel/expansion || exit;
+			else rt_tests+=("$rule"); fi;
+		done;
+		if ((kept)); then
+			printf "ran %s\n" "$label" >>/work/rt-bazel/expansion || exit;
+		else
+			echo "legion-remote-test: --bazel: $label names no test that a build class's pod can run";
+		fi;
+	done;
+	if ((${#rt_dup[@]})); then
+		s=s; ((${#rt_dup[@]} != 1)) || s="";
+		echo "legion-remote-test: --bazel: dropped ${#rt_dup[@]} duplicate test$s, which an earlier label names too: ${rt_dup[*]}";
+	fi;
+	if ((${#rt_tests[@]} == 0)); then
+		printf "each test that the labels name needs what no build class's pod gives (the lines above say why), so no test is left\n" >/work/rt-bazel/refused;
+		echo "legion-remote-test: --bazel: $(cat /work/rt-bazel/refused)"; exit 2;
+	fi;
+	printf "%s\n" "${rt_tests[@]}" >/work/rt-bazel/tests || exit;
+	printf -v rt_set "\"%s\" " "${rt_tests[@]}"; rt_set=${rt_set% };
+	for label in "${rt_tests[@]}"; do
+		q=0; kind=$(bazel query --output=label_kind "$label") || q=$?;
+		suffix=" rule $label"; prefix=${kind%"$suffix"};
+		if ((q != 0)) || [[ $kind != *"$suffix" || ! $prefix =~ ^[^[:space:]]+_test$ ]]; then
+			printf "%s is no test rule: bazel query --output=label_kind exited %s and printed '%s'\n" "$label" "$q" "${kind:0:300}" >/work/rt-bazel/refused;
+			echo "legion-remote-test: --bazel: $(cat /work/rt-bazel/refused)"; exit 2;
+		fi;
+	done; why='the launcher'\''s build Jobs cannot run targets tagged requires-userns, which need unprivileged user namespaces' ; q=0; userns=$(bazel query --output=label 'attr(tags, "[\[ ]requires-userns[,\]]", set('"$rt_set))") || q=$?; if ((q != 0)); then
+			printf "the Bazel query for the tag requires-userns exited %s, so whether a label needs unprivileged user namespaces is unknown\n" "$q" >/work/rt-bazel/refused;
+			echo "legion-remote-test: --bazel: $(cat /work/rt-bazel/refused)"; exit 2;
+		fi;
+		if [[ -n $userns ]]; then
+			while IFS= read -r label; do echo "legion-remote-test: --bazel: $label cannot run here: $why"; done <<<"$userns";
+			printf "%s cannot run here: %s\n" "$(paste -sd " " - <<<"$userns")" "$why" >/work/rt-bazel/refused; exit 78;
+		fi; q=0; bazel query --output=streamed_jsonproto --noproto:rule_inputs_and_outputs --noproto:locations --proto:output_rule_attrs=data,tags 'let p = set('"$rt_set"') in kind("^(go|sh|service|timed_service)_test rule$", $p) + attr(tags, "\bci-inner\b", kind("^go_test(_binary)? rule$", labels(data, $p)))'>/work/rt-bazel/query || q=$?; echo "$q" >/work/rt-bazel/query.rc; same=(); if grep -qs "^build:ci-test-env " .bazelrc; then same=(--config=test-env --config=ci-test-env --test_env=GOMAXPROCS); fi; bazel build --config=ci --nocache_test_results --build_metadata=COMMIT_SHA=bc26c47231c8c09ec8405fdb654600f7467c9cb3 "${rt_tests[@]}" "${same[@]}" || echo 'legion-remote-test: --bazel: the build failed; bazel test builds again and decides the exit'; export TMPDIR="$RT_TEST_DATA/tmp"; TEST_TMPDIR="$RT_TEST_DATA/tests/sweeper" python3 /work/rt-sweep.py "$RT_TEST_DATA/tests" </dev/null >/work/rt-bazel/sweep.log 2>&1 & sweeper=$!; t=0; bazel test --config=ci --nocache_test_results --build_metadata=COMMIT_SHA=bc26c47231c8c09ec8405fdb654600f7467c9cb3 --build_event_json_file=/work/out/ordinary/bep.json --nobuild_event_json_file_path_conversion "${rt_tests[@]}" || t=$?; echo "$t" >/work/rt-bazel/test.rc; kill "$sweeper"; sed "s/^/legion-remote-test: test data: /" /work/rt-bazel/sweep.log; bazel shutdown; exit "$t"
+legion-remote-test: the test command runs on CPUs 0-26,55-59
+legion-remote-test: npm tarballs: gs://theorem-build-io-us-central1/out/legion/npm-tarballs/v1/x86_64/0d22bdca5c05fe1479f1f920bbeb21cf3a629c3b30e621435076052b4bf4677e.tar: hit, 1118 tarballs
+bun install v1.4.4 (38afee6c8)
+Resolving dependencies
+Resolved, downloaded and extracted [18]
+
++ @biomejs/biome@2.5.15
++ @nats-io/jetstream@3.5.0
++ @nats-io/transport-node@3.5.0
++ @types/bun@1.4.2
++ @types/spdx-expression-parse@3.0.0
++ @typescript/native-preview@7.0.0-dev.20260707.2
++ dependency-cruiser@18.9.0
++ knip@6.49.0
++ markdownlint-cli2@0.24.2
++ markdownlint-cli2-formatter-json@0.0.10
++ mdast-util-from-markdown@2.0.3
++ mdast-util-frontmatter@2.0.1
++ mdast-util-gfm@3.1.0
++ micromark-extension-frontmatter@2.0.0
++ micromark-extension-gfm@3.0.0
++ prosemirror-model@1.25.11
++ spdx-expression-parse@3.0.1
++ spdx-license-list@6.12.0
++ tree-sitter-bash@0.25.1
++ typescript@5.9.3
++ web-tree-sitter@0.25.10
+
+1121 packages installed [1.53s]
+
+Blocked 1 postinstall. Run `bun pm untrusted` for details.
+legion-remote-test: bun install --frozen-lockfile --ignore-scripts passed with the npm cache https://us-central1-npm.pkg.dev/theorem-agent-infra/npmjs/ through this pod's tarball server; 1118 tarballs from the bucket's archive, 0 from the npm cache
+legion-remote-test: Bazel's bun installs go through the relay at http://127.0.0.1:4873/, the workspace install's, to https://us-central1-npm.pkg.dev/theorem-agent-infra/npmjs/, and to https://registry.npmjs.org/ for each answer of it that the relay cannot hold whole
+Staged 9 change-base snapshots for 0e626e1a1f20887a5859443cfcd6f1ad175c3426 in /work/runner-temp/change-base.7qvOfa/snapshots
+Extracting Bazel installation...
+Starting local Bazel server (8.9.0) and connecting to it...
+ no actions running
+Loading: 0 packages loaded
+Loading: 0 packages loaded
+    currently loading: packages/envoy/internal/dispatch/store
+Loading: 0 packages loaded
+Loading: 0 packages loaded
+Loading: 0 packages loaded
+Loading: 0 packages loaded
+Loading: 0 packages loaded
+Loading: 0 packages loaded
+Loading: 0 packages loaded
+Loading: 0 packages loaded
+Loading: 0 packages loaded
+Loading: 0 packages loaded
+INFO: Empty results
+Loading: 0 packages loaded
+Loading: 3 packages loaded
+    currently loading: bazel/go
+Loading: 3 packages loaded
+    currently loading: bazel/go
+Loading: 3 packages loaded
+    currently loading: bazel/go
+Loading: 3 packages loaded
+    currently loading: bazel/go
+Loading: 3 packages loaded
+    currently loading: bazel/go
+Loading: 3 packages loaded
+    currently loading: bazel/go
+Loading: 4 packages loaded
+WARNING: option '--jobs' was expanded to from both option '--config=ci' (source command line options) and option '--config=ci' (source command line options)
+Computing main repo mapping: 
+WARNING: option '--jobs' was expanded to from both option '--config=ci' (source command line options) and option '--config=ci' (source command line options)
+Loading: 
+Loading: 2 packages loaded
+Analyzing: 5 targets (2 packages loaded, 0 targets configured)
+Analyzing: 5 targets (2 packages loaded, 0 targets configured)
+
+Analyzing: 5 targets (104 packages loaded, 5621 targets configured)
+
+Analyzing: 5 targets (104 packages loaded, 5621 targets configured)
+
+Analyzing: 5 targets (104 packages loaded, 5621 targets configured)
+
+Analyzing: 5 targets (104 packages loaded, 5621 targets configured)
+
+Analyzing: 5 targets (105 packages loaded, 7532 targets configured)
+
+Analyzing: 5 targets (105 packages loaded, 7532 targets configured)
+
+Analyzing: 5 targets (105 packages loaded, 7532 targets configured)
+
+Analyzing: 5 targets (105 packages loaded, 7532 targets configured)
+
+Analyzing: 5 targets (225 packages loaded, 16704 targets configured)
+
+Analyzing: 5 targets (330 packages loaded, 20300 targets configured)
+
+Analyzing: 5 targets (333 packages loaded, 28217 targets configured)
+
+Analyzing: 5 targets (333 packages loaded, 28217 targets configured)
+
+Analyzing: 5 targets (723 packages loaded, 30634 targets configured)
+
+Analyzing: 5 targets (1040 packages loaded, 33021 targets configured)
+
+Analyzing: 5 targets (1124 packages loaded, 33826 targets configured)
+
+Analyzing: 5 targets (1202 packages loaded, 34358 targets configured)
+[90 / 4,100] Writing file external/gazelle++go_deps+com_github_aws_aws_sdk_go_v2_internal_endpoints_v2/_gazelle_generated/package_metadata.package-metadata.json; 0s local ... (2 actions, 1 running)
+INFO: Analyzed 5 targets (1202 packages loaded, 34358 targets configured).
+[139 / 4,349] GoToolchainBinaryBuild external/rules_go++go_sdk+main___download_0_linux_amd64/builder [for tool]; 1s processwrapper-sandbox ... (2 actions running)
+[140 / 4,349] GoToolchainBinaryBuild external/rules_go++go_sdk+main___download_0_linux_amd64/builder [for tool]; 8s processwrapper-sandbox
+[140 / 4,349] GoToolchainBinaryBuild external/rules_go++go_sdk+main___download_0_linux_amd64/builder [for tool]; 19s processwrapper-sandbox
+[141 / 4,349] [Prepa] Creating symlink external/rules_go++go_sdk+main___download_0_linux_amd64/pack_reset/pack.exe [for tool] ... (6 actions, 0 running)
+[154 / 4,349] GoStdlib external/rules_go+/stdlib_/pkg; 1s processwrapper-sandbox ... (3 actions running)
+[154 / 4,349] GoStdlib external/rules_go+/stdlib_/pkg; 11s processwrapper-sandbox ... (3 actions running)
+[155 / 4,349] GoStdlib external/rules_go+/stdlib_/pkg [for tool]; 13s processwrapper-sandbox ... (3 actions, 2 running)
+[249 / 4,349] GoStdlib external/rules_go+/stdlib_/pkg; 14s processwrapper-sandbox ... (64 actions, 33 running)
+[369 / 4,349] GoStdlib external/rules_go+/stdlib_/pkg; 15s processwrapper-sandbox ... (64 actions, 33 running)
+[464 / 4,349] GoStdlib external/rules_go+/stdlib_/pkg; 16s processwrapper-sandbox ... (64 actions, 32 running)
+[577 / 4,349] GoStdlib external/rules_go+/stdlib_/pkg; 17s processwrapper-sandbox ... (53 actions, 33 running)
+[674 / 4,349] GoStdlib external/rules_go+/stdlib_/pkg; 18s processwrapper-sandbox ... (56 actions, 32 running)
+[782 / 4,349] GoStdlib external/rules_go+/stdlib_/pkg; 19s processwrapper-sandbox ... (33 actions, 32 running)
+[865 / 4,349] GoStdlib external/rules_go+/stdlib_/pkg; 20s processwrapper-sandbox ... (14 actions, 13 running)
+[948 / 4,349] GoStdlib external/rules_go+/stdlib_/pkg; 21s processwrapper-sandbox ... (63 actions, 32 running)
+[1,122 / 4,349] GoStdlib external/rules_go+/stdlib_/pkg; 22s processwrapper-sandbox ... (63 actions, 32 running)
+[1,282 / 4,349] GoStdlib external/rules_go+/stdlib_/pkg; 23s processwrapper-sandbox ... (64 actions, 33 running)
+[1,497 / 4,349] GoCompilePkg packages/envoy/internal/dispatch/model/model.a; 0s processwrapper-sandbox ... (64 actions, 32 running)
+[1,687 / 4,349] GoCompilePkg packages/envoy/internal/cistore/cistore.a; 1s processwrapper-sandbox ... (64 actions, 33 running)
+[1,836 / 4,349] GoCompilePkg external/gazelle++go_deps+org_golang_x_sys/unix/unix.a; 1s processwrapper-sandbox ... (64 actions, 33 running)
+[2,016 / 4,349] GoCompilePkg packages/envoy/internal/session/session.a; 0s processwrapper-sandbox ... (64 actions, 33 running)
+[2,180 / 4,349] GoCompilePkg external/gazelle++go_deps+com_github_tetratelabs_wazero/internal/sysfs/sysfs.a; 0s processwrapper-sandbox ... (64 actions, 33 running)
+[2,328 / 4,349] GoCompilePkg external/gazelle++go_deps+com_github_pb33f_go_yaml/internal/libyaml/libyaml.a; 0s processwrapper-sandbox ... (64 actions, 33 running)
+[2,417 / 4,349] GoCompilePkg external/gazelle++go_deps+com_github_reearth_ygo/crdt/crdt.a; 1s processwrapper-sandbox ... (63 actions, 33 running)
+[2,571 / 4,349] GoCompilePkg external/gazelle++go_deps+com_github_reearth_ygo/crdt/crdt.a; 2s processwrapper-sandbox ... (63 actions, 32 running)
+[2,721 / 4,349] GoCompilePkg external/gazelle++go_deps+com_github_reearth_ygo/crdt/crdt.a; 3s processwrapper-sandbox ... (63 actions, 32 running)
+[2,893 / 4,349] GoCompilePkg external/gazelle++go_deps+com_github_reearth_ygo/crdt/crdt.a; 4s processwrapper-sandbox ... (64 actions, 31 running)
+[3,056 / 4,349] GoCompilePkg external/gazelle++go_deps+com_github_google_go_github_v93/github/github.a; 3s processwrapper-sandbox ... (64 actions, 33 running)
+[3,221 / 4,349] GoCompilePkg external/gazelle++go_deps+com_github_google_go_github_v93/github/github.a; 4s processwrapper-sandbox ... (64 actions, 33 running)
+[3,361 / 4,349] GoCompilePkg external/gazelle++go_deps+com_github_google_go_github_v93/github/github.a; 5s processwrapper-sandbox ... (64 actions, 33 running)
+[3,427 / 4,349] GoCompilePkg external/gazelle++go_deps+com_github_google_go_github_v93/github/github.a; 6s processwrapper-sandbox ... (53 actions, 32 running)
+[3,583 / 4,349] GoCompilePkg external/gazelle++go_deps+com_github_google_go_github_v93/github/github.a; 7s processwrapper-sandbox ... (64 actions, 32 running)
+[3,744 / 4,349] GoCompilePkg packages/envoy/internal/dispatch/pmdoc/pmdoc.a; 2s processwrapper-sandbox ... (36 actions, 33 running)
+[3,866 / 4,349] GoCompilePkg packages/envoy/internal/dispatch/pmdoc/pmdoc.a; 3s processwrapper-sandbox ... (41 actions, 33 running)
+[4,019 / 4,349] GoCompilePkg packages/envoy/internal/dispatch/pmdoc/pmdoc.a; 5s processwrapper-sandbox ... (21 actions, 18 running)
+[4,069 / 4,349] GoCompilePkg packages/envoy/internal/dispatch/pmdoc/pmdoc.a; 6s processwrapper-sandbox ... (23 actions, 22 running)
+[4,114 / 4,349] GoCompilePkg packages/envoy/internal/dispatch/pmdoc/pmdoc.a; 7s processwrapper-sandbox ... (23 actions running)
+[4,143 / 4,349] GoCompilePkg packages/envoy/internal/dispatch/pmdoc/pmdoc.a; 8s processwrapper-sandbox ... (17 actions, 16 running)
+[4,182 / 4,349] GoCompilePkg packages/envoy/internal/dispatch/pmdoc/pmdoc.a; 9s processwrapper-sandbox ... (13 actions running)
+[4,222 / 4,349] GoCompilePkg packages/envoy/internal/dispatch/pmdoc/pmdoc.a; 10s processwrapper-sandbox ... (12 actions, 11 running)
+[4,247 / 4,349] GoCompilePkg external/gazelle++go_deps+com_github_aws_aws_sdk_go_v2_service_s3/s3.a; 7s processwrapper-sandbox ... (7 actions, 6 running)
+[4,255 / 4,349] GoCompilePkg external/gazelle++go_deps+com_github_aws_aws_sdk_go_v2_service_s3/s3.a; 8s processwrapper-sandbox ... (7 actions, 6 running)
+[4,262 / 4,349] GoCompilePkg external/gazelle++go_deps+com_github_aws_aws_sdk_go_v2_service_s3/s3.a; 9s processwrapper-sandbox ... (5 actions, 4 running)
+[4,272 / 4,349] GoCompilePkg packages/envoy/internal/dispatch/store/store_builtin_ranker_test_inner.internal.recompileinternal.a; 7s processwrapper-sandbox ... (4 actions, 3 running)
+[4,276 / 4,349] GoCompilePkg packages/envoy/internal/dispatch/store/store_builtin_ranker_test_inner.internal.recompileinternal.a; 8s processwrapper-sandbox ... (3 actions running)
+[4,279 / 4,349] GoCompilePkg packages/envoy/internal/dispatch/store/store_builtin_ranker_test_inner.internal.recompileinternal.a; 9s processwrapper-sandbox ... (3 actions, 2 running)
+[4,298 / 4,349] GoCompilePkg external/gazelle++go_deps+com_google_cloud_go_storage/storage.a; 3s processwrapper-sandbox ... (4 actions, 3 running)
+[4,306 / 4,349] GoCompilePkg packages/envoy/internal/dispatch/files/files.a; 1s processwrapper-sandbox ... (2 actions, 1 running)
+[4,311 / 4,349] GoCompilePkg packages/envoy/internal/dispatch/store/store_test_inner.internal.recompileinternal.a; 0s processwrapper-sandbox ... (2 actions running)
+[4,312 / 4,349] GoCompilePkg packages/envoy/internal/dispatch/store/store_test_inner.internal.recompileinternal.a; 3s processwrapper-sandbox ... (2 actions, 1 running)
+[4,312 / 4,349] GoCompilePkg packages/envoy/internal/dispatch/store/store_test_inner.internal.recompileinternal.a; 4s processwrapper-sandbox ... (2 actions running)
+[4,314 / 4,349] GoCompilePkg packages/envoy/internal/dispatch/store/store_test_inner.internal.recompileinternal.a; 6s processwrapper-sandbox ... (2 actions, 1 running)
+[4,315 / 4,349] GoCompilePkg packages/envoy/internal/dispatch/store/store_test_inner.internal.recompileinternal.a; 7s processwrapper-sandbox ... (2 actions running)
+[4,316 / 4,349] GoCompilePkg packages/envoy/internal/dispatch/store/store_test_inner.internal.recompileinternal.a; 9s processwrapper-sandbox
+[4,316 / 4,349] GoCompilePkg packages/envoy/internal/dispatch/store/store_test_inner.internal.recompileinternal.a; 21s processwrapper-sandbox
+[4,317 / 4,349] [Prepa] GoCompilePkg packages/envoy/internal/dispatch/store/githubreads.recompile_store_test_inner_882.a ... (8 actions, 0 running)
+[4,329 / 4,349] GoCompilePkg packages/envoy/internal/dispatch/store/graphstore.recompile_store_test_inner_885.a; 1s processwrapper-sandbox ... (4 actions running)
+[4,335 / 4,349] GoCompilePkg packages/envoy/internal/dispatch/store/storetest.recompile_store_test_inner_906.a; 1s processwrapper-sandbox ... (5 actions running)
+[4,339 / 4,349] GoCompilePkg packages/envoy/internal/dispatch/store/refs.recompile_store_test_inner_894.a; 2s processwrapper-sandbox ... (2 actions running)
+[4,340 / 4,349] GoCompilePkg packages/envoy/internal/dispatch/store/refs.recompile_store_test_inner_894.a; 3s processwrapper-sandbox
+[4,342 / 4,349] GoCompilePkg packages/envoy/internal/dispatch/store/cievents.recompile_store_test_inner_895.a; 1s processwrapper-sandbox ... (2 actions running)
+[4,343 / 4,349] GoCompilePkg packages/envoy/internal/dispatch/store/cievents.recompile_store_test_inner_895.a; 2s processwrapper-sandbox ... (2 actions running)
+[4,344 / 4,349] GoCompilePkg packages/envoy/internal/dispatch/store/docs.recompile_store_test_inner_898.a; 2s processwrapper-sandbox
+[4,345 / 4,349] [Prepa] GoCompilePkg packages/envoy/internal/dispatch/store/delivery.recompile_store_test_inner_899.a
+[4,345 / 4,349] GoCompilePkg packages/envoy/internal/dispatch/store/delivery.recompile_store_test_inner_899.a; 1s processwrapper-sandbox
+[4,346 / 4,349] [Prepa] GoCompilePkgExternal packages/envoy/internal/dispatch/store/store_test_inner_test.external.a
+[4,346 / 4,349] GoCompilePkgExternal packages/envoy/internal/dispatch/store/store_test_inner_test.external.a; 1s processwrapper-sandbox
+[4,347 / 4,349] [Prepa] GoCompilePkg packages/envoy/internal/dispatch/store/store_test_inner~testmain.a
+[4,348 / 4,349] GoLink packages/envoy/internal/dispatch/store/store_test_inner_/store_test_inner; 1s processwrapper-sandbox
+INFO: Found 5 targets...
+INFO: Elapsed time: 174.943s, Critical Path: 130.24s
+INFO: 4349 processes: 154 internal, 4195 processwrapper-sandbox.
+INFO: Build completed successfully, 4349 total actions
+WARNING: option '--jobs' was expanded to from both option '--config=ci' (source command line options) and option '--config=ci' (source command line options)
+Computing main repo mapping: 
+WARNING: option '--jobs' was expanded to from both option '--config=ci' (source command line options) and option '--config=ci' (source command line options)
+Loading: 
+Loading: 0 packages loaded
+Analyzing: 5 targets (0 packages loaded, 0 targets configured)
+Analyzing: 5 targets (0 packages loaded, 0 targets configured)
+
+INFO: Analyzed 5 targets (0 packages loaded, 25 targets configured).
+[4,251 / 4,256] Testing //packages/envoy/internal/dispatch/store:store_down_files_5_test; 1s processwrapper-sandbox ... (5 actions running)
+[4,251 / 4,256] Testing //packages/envoy/internal/dispatch/store:store_down_files_5_test; 11s processwrapper-sandbox ... (5 actions running)
+[4,251 / 4,256] 1 / 5 tests; Testing //packages/envoy/internal/dispatch/store:store_down_files_5_test; 17s processwrapper-sandbox ... (5 actions running)
+[4,252 / 4,256] 1 / 5 tests; Testing //packages/envoy/internal/dispatch/store:store_test_shard_7; 19s processwrapper-sandbox ... (4 actions running)
+[4,252 / 4,256] 2 / 5 tests; Testing //packages/envoy/internal/dispatch/store:store_test_shard_7; 22s processwrapper-sandbox ... (4 actions running)
+[4,253 / 4,256] 2 / 5 tests; Testing //packages/envoy/internal/dispatch/store:store_test_shard_7; 24s processwrapper-sandbox ... (3 actions running)
+[4,253 / 4,256] 3 / 5 tests; Testing //packages/envoy/internal/dispatch/store:store_test_shard_7; 32s processwrapper-sandbox ... (3 actions running)
+[4,254 / 4,256] 3 / 5 tests; Testing //packages/envoy/internal/dispatch/store:store_test_shard_7; 34s processwrapper-sandbox ... (2 actions running)
+[4,254 / 4,256] 3 / 5 tests; Testing //packages/envoy/internal/dispatch/store:store_test_shard_7; 44s processwrapper-sandbox ... (2 actions running)
+[4,254 / 4,256] 3 / 5 tests; Testing //packages/envoy/internal/dispatch/store:store_test_shard_7; 74s processwrapper-sandbox ... (2 actions running)
+[4,254 / 4,256] 4 / 5 tests; Testing //packages/envoy/internal/dispatch/store:store_test_shard_7; 78s processwrapper-sandbox ... (2 actions running)
+[4,255 / 4,256] 4 / 5 tests; Testing //packages/envoy/internal/dispatch/store:store_test_shard_7; 80s processwrapper-sandbox
+[4,255 / 4,256] 4 / 5 tests; Testing //packages/envoy/internal/dispatch/store:store_test_shard_7; 90s processwrapper-sandbox
+[4,255 / 4,256] 4 / 5 tests; Testing //packages/envoy/internal/dispatch/store:store_test_shard_7; 120s processwrapper-sandbox
+[4,255 / 4,256] 5 / 5 tests; Testing //packages/envoy/internal/dispatch/store:store_test_shard_7; 122s processwrapper-sandbox
+INFO: Found 5 test targets...
+INFO: Elapsed time: 123.885s, Critical Path: 122.98s
+INFO: 6 processes: 176 action cache hit, 1 internal, 5 processwrapper-sandbox.
+INFO: Build completed successfully, 6 total actions
+INFO: 
+//packages/envoy/internal/dispatch/store:store_down_files_5_test         PASSED in 17.9s
+//packages/envoy/internal/dispatch/store:store_down_files_8_test         PASSED in 22.9s
+//packages/envoy/internal/dispatch/store:store_generated_sql_test        PASSED in 32.9s
+//packages/envoy/internal/dispatch/store:store_test_shard_17             PASSED in 78.7s
+//packages/envoy/internal/dispatch/store:store_test_shard_7              PASSED in 122.9s
+
+Executed 5 out of 5 tests: 5 tests pass.
+There were tests whose specified size is too big. Use the --test_verbose_timeout_warnings command line option to see which ones these are.
+INFO: Build Event Protocol files produced successfully.
+legion-remote-test: 12:52:22Z +398s the test command exited 0
+legion-remote-test: 12:52:22Z +398s source: the command: git fetched older files from the git cache or directly from github.com 2 time(s), on demand
+legion-remote-test: 12:52:23Z +399s --bazel: stored gs://theorem-build-io-us-central1/results/legion/20270102T124319Z-bc26c47231c8-bb79/artifacts.tar.gz, 424621 bytes, sha256 378e7ce1fd4aefbe766d6ac8b129425bb7e63dc755a01c0e18866bb339dfcfc7
+legion-remote-test: usage: 328 s, mean 6.43 cores, busiest minute 18.75 cores, memory peak 11.07 GiB (the test container cgroup), anon 4.10 GiB, file 15.34 GiB at the memory peak, test data on the node's own SSD, sandboxes peak 0.06 GiB of their 8Gi of memory
+legion-remote-test: 12:52:26Z +402s disk: /work/src 3.0G, /work/gopath 12K, /work/gocache 49M, /work/tmp 16K, /work/home 44M, /work/cache 7.6G, 
+legion-remote-test: 12:52:27Z +403s go cache: not stored: gs://theorem-build-io-us-central1/out/legion/gocache/v2/go1.27.5/bazel.tar.gz no longer matches generation 1798893841368161; a prior upload attempt may already have succeeded
+legion-remote-test: 12:52:27Z +403s Bazel downloads: 0 new downloads in the repository cache, which the archive lacked
+legion-remote-test: 12:52:27Z +403s Bazel downloads: no new download; gs://theorem-build-io-us-central1/out/legion/bazel-downloads/v1-amd64-de71019ae13abed92da601cf622a4ae6eadec144bcf1a0f8f0b2403ed794f176.tar.gz unchanged
+legion-remote-test: 12:52:28Z +404s pod legion-rt-jxjcv-cnzlk ends with LEGION_REMOTE_TEST_EXIT=0
+LEGION_REMOTE_TEST_EXIT=0
