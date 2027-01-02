@@ -1036,6 +1036,8 @@ func passingService(t *testing.T, database *store.Store) (*Service, *loadsThen, 
 	return service, loads, statements, logs
 }
 
+const readOfAVersionToAge = "v.number > $2 and v.number < $3"
+
 func readsUnderTheLock(statements *ownerLockTracer) (documents, versions int) {
 	statements.mu.Lock()
 	defer statements.mu.Unlock()
@@ -1044,7 +1046,7 @@ func readsUnderTheLock(statements *ownerLockTracer) (documents, versions int) {
 			if strings.Contains(statement, indexedVersionRead) {
 				documents++
 			}
-			if strings.Contains(statement, "v.number > $2 and v.number < $3") {
+			if strings.Contains(statement, readOfAVersionToAge) {
 				versions++
 			}
 		}
@@ -1214,7 +1216,7 @@ func TestAReadUnderTheLockReadsOnlyTheNewVersions(t *testing.T) {
 	ctx := context.Background()
 	database, writer := batchService(t)
 	d := newBatchedDocument(t, database, writer, "many-versions", "One.\n\nTwo cites dispatch://CORE-2.\n\nThree.\n")
-	const versions, since = 100, 3
+	const versions, since = 100, 20
 	addVersions := func(upTo int) {
 		t.Helper()
 		if _, err := database.Pool.Exec(ctx, `
@@ -1229,15 +1231,16 @@ func TestAReadUnderTheLockReadsOnlyTheNewVersions(t *testing.T) {
 	addVersions(versions - since)
 	passing, _, statements, _ := passingService(t, database)
 	d.watch(passing)
-	pass, found, err := passing.preparePass(ctx, passing.store.Pool, d.id, refs.TextAges{})
-	if err != nil || !found || pass.ages == nil {
-		t.Fatalf("prepare version %d: %t (%v)", versions-since, found, err)
+	read := 0
+	statements.beforeStatement = func(statement string) {
+		if !strings.Contains(statement, readOfAVersionToAge) {
+			return
+		}
+		if read++; read == versions/2 {
+			addVersions(versions)
+		}
 	}
-	addVersions(versions)
-	overtaken := func(state *blockPassState) {
-		state.overtaken = overtakenReadsBeforeLock
-		state.keepAges(pass.ages)
-	}
+	overtaken := func(state *blockPassState) { state.overtaken = overtakenReadsBeforeLock }
 
 	passing.blockPasses.update(d.id, overtaken)
 	limits := passing.store.Pool.TurnLimits()
@@ -1245,20 +1248,45 @@ func TestAReadUnderTheLockReadsOnlyTheNewVersions(t *testing.T) {
 	if _, err := d.run(ctx, time.Minute); !errors.Is(err, errPassUnfinished) || d.batches != 0 {
 		t.Fatalf("a read under the lock past its limit answered %v after %d batches, want the run to end with nothing written", err, d.batches)
 	}
-	if state := passing.blockPasses.of(d.id); state.overtaken != 0 || state.ages.Version != versions-since {
-		t.Fatalf("after the limit the state is %d overtaken reads and ages to version %d, want 0 and %d", state.overtaken, state.ages.Version, versions-since)
+	if state := passing.blockPasses.of(d.id); state.overtaken != 0 || state.ages.Version < versions-1 {
+		t.Errorf("after the limit the state is %d overtaken reads and ages to version %d, want 0 and at least %d", state.overtaken, state.ages.Version, versions-1)
+	}
+	if read < versions-2 || read > versions {
+		t.Errorf("the stopped run read %d of the %d older versions, want each once", read, versions-1)
 	}
 
+	// The loop works on other documents between two runs for one.
+	addVersions(2 * versions)
+	read = 0
+	limits.GiveWay = time.Hour
 	passing.store.Pool.SetTurnLimitsForTest(limits)
 	passing.blockPasses.update(d.id, overtaken)
-	if indexed, err := d.run(ctx, time.Minute); err != nil || !indexed {
-		t.Fatalf("the read under the lock answered indexed=%t (%v)", indexed, err)
+	issue := store.IssueOwner("CORE-1")
+	release := storetest.HoldInTurn(t, passing.store, issue)
+	ended := make(chan error, 1)
+	go func() {
+		indexed, err := d.run(ctx, time.Minute)
+		if err == nil && !indexed {
+			err = errors.New("the document is not indexed")
+		}
+		ended <- err
+	}()
+	testwait.Eventually(t, "the batch to take its place behind a write that does not end, and not to let later ones go first for the usual time", func() bool {
+		_, placed := passing.store.Pool.StepsWaitingForOwnerForTest(issue)
+		return placed == 1
+	})
+	release()
+	if err := testwait.Receive(t, "the pass to end", ended); err != nil {
+		t.Fatalf("the read under the lock: %v", err)
 	}
-	if documents, read := readsUnderTheLock(statements); documents == 0 || read < 1 || read > since {
-		t.Fatalf("the pass read the document %d times and %d older versions under the lock, want the document and between 1 and %d versions", documents, read, since)
+	if documents, older := readsUnderTheLock(statements); documents == 0 || older > 2 {
+		t.Errorf("the pass read the document %d times and %d older versions under the lock, want the document, and the versions before the lock", documents, older)
 	}
-	if version := blockIndexAt(t, database, d.id); version == nil || *version != versions {
-		t.Fatalf("the index stands at %v, want version %d", derefOrNil(version), versions)
+	if read > versions+2 {
+		t.Errorf("the next run read %d older versions for %d new ones, want each once", read, versions)
+	}
+	if version := blockIndexAt(t, database, d.id); version == nil || *version != 2*versions {
+		t.Fatalf("the index stands at %v, want version %d", derefOrNil(version), 2*versions)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"sync"
 	"time"
@@ -35,6 +36,10 @@ const (
 	overtakenReadsBeforeLock = 3
 	// lockedBatchTime is what that read and the batch after it are to take together.
 	lockedBatchTime = 2500 * time.Millisecond
+	// blockBatchGiveWay is the store.BackgroundStep.GiveWay of each batch. A write that goes first makes one more
+	// version for the pass to read, under the lock too. With the usual time the writes would wait longer for
+	// those reads than they gain by going first.
+	blockBatchGiveWay = 500 * time.Millisecond
 	// manyTimesOvertaken is after how many overtaken reads, and after as many again each time, the log names a pass.
 	manyTimesOvertaken = 20
 	// manyListedBlocks is how many blocks of refs.IssueTreeBlockTypes a document may hold before a pass
@@ -241,6 +246,9 @@ func (s *Service) passOverOneRead(ctx context.Context, artifactID string, settle
 }
 
 func (s *Service) batchesOfOneRead(ctx context.Context, artifactID string, settle *refs.Owed, over func() bool) (batchResult, error) {
+	if err := s.ageVersions(ctx, artifactID); err != nil {
+		return batchResult{}, err
+	}
 	state := s.blockPasses.of(artifactID)
 	var pass preparedPass
 	var result batchResult
@@ -278,6 +286,37 @@ func (s *Service) batchesOfOneRead(ctx context.Context, artifactID string, settl
 			return batchResult{}, errPassUnfinished
 		}
 		result, err = s.writeNextBatch(ctx, &pass, settle)
+	}
+}
+
+// ageVersions reads the texts of the versions that came since the last index, and keeps their ages. It parses
+// each whole version, and an agent makes one with each edit. So it comes before the read of the document, which
+// a new version overtakes, and before the owner's lock: a pass can come back to a document after minutes, with
+// a read under the lock. Each round has the versions that came during the one before, and the last is one that
+// had no fewer of them.
+func (s *Service) ageVersions(ctx context.Context, artifactID string) error {
+	for left := math.MaxInt; ; {
+		var newest int
+		if err := s.store.Pool.QueryRow(ctx, `
+			select coalesce(max(v.number), 0) from artifact_versions v where v.artifact_id = $1 and `+versions.IsDocument("v"),
+			artifactID).Scan(&newest); err != nil {
+			return fmt.Errorf("read the number of the newest version of %s: %w", artifactID, err)
+		}
+		before, err := refs.LatestIndexedBelow(ctx, s.store.Pool, artifactID, newest)
+		if err != nil {
+			return err
+		}
+		earlier := s.blockPasses.of(artifactID).ages
+		unread := newest - 1 - earlier.ReadThrough(before, newest)
+		if unread <= 1 || unread >= left {
+			return nil
+		}
+		left = unread
+		ages, err := refs.ReadTextAges(ctx, s.store.Pool, versions.HeadForm, artifactID, before, newest, earlier)
+		if err != nil {
+			return err
+		}
+		s.blockPasses.update(artifactID, func(state *blockPassState) { state.keepAges(&ages) })
 	}
 }
 
@@ -385,7 +424,7 @@ func (s *Service) commitBlockBatch(ctx context.Context, artifactID string, write
 	var owner artifactOwner
 	var gone bool
 	err = s.store.Pool.InBackground(ctx, store.BackgroundStep{
-		Name: "block-index", Subject: artifactID,
+		Name: "block-index", Subject: artifactID, GiveWay: blockBatchGiveWay,
 		Settings: store.StatementTimeoutSetting(wholeVersionStatementTimeout),
 		Opening: func(ctx context.Context, tx pgx.Tx, _ int) (err error) {
 			fenced = FenceTransactionSchema(ctx, tx)

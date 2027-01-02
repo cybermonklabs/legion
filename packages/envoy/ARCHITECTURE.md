@@ -3401,7 +3401,8 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A write that publishes to an open document, or closes the room of one that it removed, keeps its turn until that is over (`store.HoldTurn`).
 
 - A step that the server starts by itself waits in `store.Pool.InBackground`: it lets each write of its process go first for 5 s, or for half of the time that its caller leaves it if that is less, then takes its place behind them, and its opening or its work is stopped when it keeps its locks for as long as it may.
-  One step has no such limit: `meaning-vector-attach`.
+  A batch of a document's block index lets them go first for 0.5 s, because each of them can add a version that the index then reads under the lock.
+  One step has no limit to its locks: `meaning-vector-attach`.
   A stopped step saves nothing and its next try does the same work again, so with a limit the largest project would never get its partition of the meaning vectors: the attach reads the whole table that the vectors leave.
   It holds the project, once, and no issue.
   Its work waits for nothing outside the database, and as for each step, Dispatch logs and counts it when it has kept its locks for more than 5 s.
@@ -3413,7 +3414,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
   A step of many owners works on its first rows whose owners it got (`store.OwnersOfFirst`), and leaves the rest owed.
 
 - A pass that runs one step of `store.Pool.InBackground` after another lets the writes go first for 5 s in all, not at each step (`store.WithBackgroundPass`), so an item behind several busy ones waits for them only once.
-  A step that goes on with the item of the step before it, such as the next batch of a document's index, has those 5 s anew, so the writes that waited for one batch go before the next one.
+  A step that goes on with the item of the step before it, such as the next batch of a document's index, has its time anew, so the writes that waited for one batch go before the next one.
   A step that held its locks for 0.5 s or longer gives its pass as much of those 5 s back, so those writes also go before the next step of another item.
   The attach of a project's partition of the meaning vectors lets them go first for 1 s and waits for its turn for at most 5 s, since the same pass takes away the partition of a project that became private.
   The record of a graph's first try waits for at most 1 s, since its pass keeps the session that leads the builds of graphs, and a later pass builds the graph.
@@ -5836,6 +5837,7 @@ The [Envoy infrastructure architecture](infra/ARCHITECTURE.md) describes the sep
 - The server writes the block index of a document in batches, each a commit of its own under the owner's lock (`runBlockPass` in `internal/dispatch/docs/block_index_pass.go`), so between two of them the rows of the document are of two versions.
   The last batch alone writes the blocks of the types that the issue tree lists (`refs.IssueTreeBlockTypes`) with their links, the position of a block that only moved, the references of the document, and the version at which the index stands (`document_block_versions`).
   A last batch that still has writes of an earlier one stays under the time limit, and once a batch of the document was stopped there, earlier batches take all that they may before the last one comes.
+  A pass parses each version since the last index, to date the texts of its blocks, and it does so before it reads the document (`ageVersions`): the time of that grows with the edits, and under the lock only the versions of the last moments are left.
   Edits that keep overtaking a pass can make as much work between two batches as one batch writes, so a batch after a read under the lock writes twice as much as the one before while that kept the lock for less than 0.6 s.
   A reader that takes only those blocks, as coverage and the lists of the tree do, sees the index of one version and asks nothing first.
   A reader that needs every row, as the Plan list does, asks first whether the index stands at the newest version.
