@@ -33,7 +33,7 @@ const stagingSelectPrefix = `select now(), s.repo, s.id, s.group_id,
  'Cancelled',(select jsonb_agg(c.work order by c.work) from merge_bot_staging_cancels c where c.repo=p.repo and c.staging=p.staging and c.n=p.n),
  'CancelReason',coalesce(p.cancel_reason,(select 'outside_cancel' from merge_bot_staging_cancels c where c.repo=p.repo and c.staging=p.staging and c.n=p.n limit 1)),
  'CancelNamed',p.cancel_named_pull_requests,
- 'CauseVerdict',coalesce((select c.verdict from merge_bot_run_causes c where c.repo=p.repo and c.run=p.run and c.attempt=1 and c.group_sha=s.sha),'')`
+ 'CauseVerdict',coalesce((select c.verdict from merge_bot_run_causes c where c.repo=p.repo and c.run=p.run and c.attempt=2 and c.group_sha=s.sha),'')`
 const stagingSelectSuffix = `) order by p.n)
  from merge_bot_staging_pushes p where p.repo=s.repo and p.staging=s.id),'[]'::jsonb),
  coalesce((select jsonb_object_agg(c.work,c.n) from
