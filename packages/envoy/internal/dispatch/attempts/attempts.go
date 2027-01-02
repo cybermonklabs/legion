@@ -41,16 +41,6 @@ const Columns = `comment_id::text, target, attempt, delivery, session_id, envelo
 	`resolve_error, reply_id::text, created_at, requested_by, accepted_at, accepted_as, withdrawn_at, urgency, ` +
 	`connected_only is not null, command_outcome, queues_unknown_session`
 
-// ColumnsOf is Columns over the attempt that a statement names row, for a statement whose other tables share a column
-// name with it.
-func ColumnsOf(row string) string {
-	return row + `.comment_id::text, ` + row + `.target, ` + row + `.attempt, ` + row + `.delivery, ` + row + `.session_id, ` +
-		row + `.envelope_id, ` + row + `.duplicate, ` + row + `.state, ` + row + `.error, ` + row + `.resolve_error, ` +
-		row + `.reply_id::text, ` + row + `.created_at, ` + row + `.requested_by, ` + row + `.accepted_at, ` +
-		row + `.accepted_as, ` + row + `.withdrawn_at, ` + row + `.urgency, ` + row + `.connected_only is not null, ` +
-		row + `.command_outcome, ` + row + `.queues_unknown_session`
-}
-
 // Scan reads an attempt that a statement selected by Columns, and after it the columns that extra points at.
 func Scan(row pgx.Row, extra ...any) (model.CommentDelivery, error) {
 	var attempt model.CommentDelivery
