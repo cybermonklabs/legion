@@ -113,11 +113,12 @@ export async function keepsItsOrderAtACompaction(session: NativeSession, path: "
     const ended = (await compacts.ended()).slice(before);
     const handed = await compacts.handedOver(pattern(round));
     const inTheHold = handed.filter(({ at }) => at >= beganAt && at < releasedAt);
-    const found = { round, sent, inTheLog: wanted.length, compactionsAhead: before - earlier, compactions: ended.length, heldMs: releasedAt - beganAt, whileHeld, endedAfterMs: ended.map((at) => at - releasedAt), handedInTheHold: inTheHold.length, handedAs: handed.slice(0, DURING + 4).map(({ at, as }) => `${as} ${at - releasedAt}`), ...(await judgedRound(round)) };
+    const storedInTheHold = wanted.filter(({ at }) => at >= beganAt && at < releasedAt).length;
+    const found = { round, sent, inTheLog: wanted.length, compactionsAhead: before - earlier, compactions: ended.length, heldMs: releasedAt - beganAt, whileHeld, endedAfterMs: ended.map((at) => at - releasedAt), storedInTheHold, handedInTheHold: inTheHold.length, handedAs: handed.slice(0, DURING + 4).map(({ at, as }) => `${as} ${at - releasedAt}`), ...(await judgedRound(round)) };
     rounds.push(found);
     record(join(session.dir, "compaction-order-rounds.jsonl"), { at: Date.now(), ...found, entries: wanted, rows: await shownIn(round) });
     console.log(`native-compaction-order-round ${JSON.stringify(found)}`);
-    if (ended.length !== 1 || found.whileHeld.compactions !== 0 || inTheHold.length !== DURING || sent !== wanted.length) throw new Refusal(`The round has not one compaction that was held: ${JSON.stringify(found).slice(0, 900)}`);
+    if (ended.length !== 1 || found.whileHeld.compactions !== 0 || storedInTheHold !== DURING || sent !== wanted.length) throw new Refusal(`The round has not one compaction that was held: ${JSON.stringify(found).slice(0, 900)}`);
   };
   let endedBy: unknown;
   for (let number = 1; number <= ROUNDS && endedBy === undefined; number += 1) await plays(number).catch((error: unknown) => void (endedBy = error ?? "unknown"));
@@ -155,6 +156,7 @@ export async function keepsItsOrderAtACompaction(session: NativeSession, path: "
   assert.equal(found.twice, 0, `${found.twice} messages show more than once`);
   assert.deepEqual([found.late, found.readLate], [0, 0], `${found.late} messages stand behind a later one, and the model read ${found.readLate} after a later one, in ${found.roundsWithALateOne.length} of ${found.rounds} rounds`);
   assert.deepEqual([found.unreadAtFirst, found.readTwice], [0, 0], `${found.unreadAtFirst} messages were not read in their own round, and ${found.readTwice} stand twice in a request`);
+  assert.deepEqual(found.losses, [], "The agent was told of a loss");
   if (endedBy !== undefined) throw endedBy;
-  if (inAll !== ROUNDS) throw new Refusal(`The program compacted ${inAll} times in ${ROUNDS} rounds`);
+  if (inAll !== ROUNDS + found.compactionsAhead) throw new Refusal(`The program compacted ${inAll} times in ${ROUNDS} rounds, with ${found.compactionsAhead} before a long turn`);
 }

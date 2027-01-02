@@ -251,7 +251,7 @@ export const piKeepsItsOrderAtASilentDispatch = (path: "native" | "relay") => as
   const other = piNative(scenarios, join(dir, "another-session"), UNHURRIED);
   await savesItsLog(session, (opened) =>
     keepsItsOrderAtASilentDispatch(opened, other, path, {
-      isSilent: () => gate.become("silent"),
+      isSilent: () => gate.become(process.env.HOST_RECORDS_DISPATCH_OUTAGE === "refused" ? "unavailable" : "silent"),
       speaks: () => gate.become("open"),
       askedFor: (message) => gate.acceptReads.filter((read) => read.message === message).map(({ at }) => at),
       read: (words) => scenarios.door.requests(words).map((request) => JSON.stringify(request.input.messages)),

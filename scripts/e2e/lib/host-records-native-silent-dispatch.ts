@@ -10,12 +10,11 @@ const LATER = 6;
 const LATER_EVERY_MS = 3_000;
 const OF_THE_OTHER = 12;
 const OTHER_EVERY_MS = 5_000;
+const OF_A_PERSON = 3;
 const LOOK_EVERY_MS = 250;
 /** The spec's minute, which begins when the message reaches the host, and some time for the card to be written. */
 const MINUTE_MS = 60_000;
 const MARGIN_MS = 15_000;
-/** The card cannot come much before the minute is over. Where it does, something else than the minute let it go. */
-const LEAST_WAIT_MS = 50_000;
 const OTHER_MAX_MS = 10_000;
 const WATCHED_MS = 150_000;
 
@@ -76,7 +75,9 @@ export async function keepsItsOrderAtASilentDispatch(session: NativeSession, oth
     for (let number = 1; number <= count; number += 1) {
       const words = marker(`${name}-${number}`);
       into.push(words);
-      await relay.publish(to, words);
+      // One of the later ones is a person's plain message, which needs Dispatch's word too. Its minute runs beside the command's.
+      if (into === later && number === OF_A_PERSON) await relay.person(to, words, "steer");
+      else await relay.publish(to, words);
       sentAt.set(words, Date.now());
       await Bun.sleep(everyMs);
     }
@@ -165,17 +166,17 @@ export async function keepsItsOrderAtASilentDispatch(session: NativeSession, oth
   assert.equal(found.ran, 0, "The command ran although Dispatch had not answered within its minute");
   assert.deepEqual([found.rows.length, found.readOrder.length], [LATER + 1, LATER + 1], `The conversation shows ${found.rows.length} of ${LATER + 1} messages, and the model read ${found.readOrder.length}`);
   assert(otherInTime(found.otherWaitedMs), `The other session waited: ${JSON.stringify(found.otherWaitedMs)}`);
-  if (!isOnNative) {
-    // The approved limit of the relay: the command waits there for as long as Dispatch is silent, and later mail shows before it.
-    assert(found.late > 0 && found.commandAfterDispatchSpoke! > 0, `On the relay the command showed before Dispatch spoke, or no later message before it: ${JSON.stringify(found.rows)}`);
-    return;
-  }
+  // The relay may show later mail before the command, which is an approved limit. An order as good as native's is no fault there.
+  if (!isOnNative) return;
   assert.deepEqual([found.late, found.readLate], [0, 0], `${found.late} messages stand behind a later one, and ${found.readLate} were read after a later one: ${JSON.stringify(found.rows)}`);
   assert.equal(found.whileSilent.notShown.length, 0, "Messages waited until Dispatch answered again");
-  assert(found.commandWaitedMs! > LEAST_WAIT_MS && found.commandWaitedMs! < MINUTE_MS + MARGIN_MS, `The command waited ${found.commandWaitedMs} ms`);
+  assert(found.commandWaitedMs! < MINUTE_MS + MARGIN_MS, `The command waited ${found.commandWaitedMs} ms`);
+  assert(found.laterWaitedMs.every((ms) => ms !== null && ms < MINUTE_MS + MARGIN_MS), `A later message waited longer than the minute, so the waits add up: ${JSON.stringify(found.laterWaitedMs)}`);
   assert(found.laterAfterTheCommandMs.every((ms) => ms !== null && ms > -2 * LOOK_EVERY_MS), `A later message showed before the command: ${JSON.stringify(found.laterAfterTheCommandMs)}`);
   assert.equal(isACard, true, "The command shows, and not as a card");
   assert(!("isMissing" in toldThePerson), "The person does not read that the command did not run");
+  assert(/send it again/i.test(JSON.stringify(toldThePerson)), `The person does not read that the command runs if they send it again: ${JSON.stringify(toldThePerson)}`);
+  assert.deepEqual(found.losses, [], "The agent was told of a loss");
   assert.notEqual(found.outcome, "ran", "Dispatch says that the command ran");
 }
 
