@@ -563,6 +563,7 @@ func edgeStatementRows(t *testing.T, q store.Queryer, statement recordedStatemen
 func requireMainsRows(t *testing.T, q store.Queryer, read edgesRead) {
 	t.Helper()
 	want, _ := edgeStatementRows(t, q, recordedStatement{sql: read.main, args: read.mainArgs})
+	want = slices.Compact(want)
 	answered := map[edgeKey]bool{}
 	for _, key := range want {
 		answered[key] = true
@@ -1394,6 +1395,9 @@ func (w *edgesFixtureWriter) cite(subject, whole *edgesSubject) {
 		w.documentBlock(stored, block, "paragraph")
 	}
 	node, at := w.tupleLink(stored, "b1", subject.block(0), graphstore.StateLive, false)
+	own := edgeAt("mentions", "artifact", stored.id, subject.blocks[0], w.refAt("artifact", stored.id, subject.block(0), at))
+	subject.hidden = append(subject.hidden, own)
+	whole.listed = append(whole.listed, own)
 	subject.listed = append(subject.listed, edgeAt("mentions", "block", node, subject.blocks[0], at))
 	whole.hidden = append(whole.hidden, edgeAt("mentions", "block", node, subject.blocks[0], at))
 	node, at = w.tupleLink(stored, "b2", subject.block(0), graphstore.StateGone, false)
@@ -1463,6 +1467,9 @@ func (w *edgesFixtureWriter) subjectDocument() (edgesSubject, edgesSubject) {
 
 	decisions := w.document(new("CORE-2"), "CORE", w.slug("decisions"))
 	ask, at := w.shapedTie(decisions, "q1", subject.block(0))
+	own := edgeAt("mentions", "artifact", decisions.id, subject.blocks[0], w.refAt("artifact", decisions.id, subject.block(0), at))
+	subject.hidden = append(subject.hidden, own)
+	whole.listed = append(whole.listed, own)
 	subject.listed = append(subject.listed, edgeAt(graphstore.TupleShaped, "ask", ask, subject.blocks[0], at))
 	whole.listed = append(whole.listed, edgeAt(graphstore.TupleShaped, "ask", ask, subject.blocks[0], at))
 

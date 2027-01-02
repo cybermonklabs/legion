@@ -39,3 +39,10 @@ create trigger backlink_mark_text_links_delete after delete on public.text_links
   referencing old table as old_rows for each statement execute function public.backlink_mark_text_links();
 create trigger backlink_mark_text_links_truncate before truncate on public.text_links
   for each statement execute function public.backlink_mark_truncate();
+
+-- A count is trusted only while every write marks it, those of a session that replays another database's writes too.
+alter table public.text_links
+  enable always trigger backlink_mark_text_links_insert,
+  enable always trigger backlink_mark_text_links_update,
+  enable always trigger backlink_mark_text_links_delete,
+  enable always trigger backlink_mark_text_links_truncate;

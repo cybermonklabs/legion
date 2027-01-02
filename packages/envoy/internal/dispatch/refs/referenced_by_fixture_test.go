@@ -88,9 +88,7 @@ func newReferencedByFixture(t *testing.T, private bool) referencedByFixture {
 		seed.mention("artifact", document, "ACME-1", at)
 	}
 	mentioning, _ := seed.document("", "mentioning-md", seed.at(50))
-	execFixture(t, seed.tx, "cite ACME-1 in the mentioning document's text", `
-		insert into refs (from_kind, from_id, to_kind, to_id, kind, created_at, excerpt_block_id, excerpt_text, excerpt_version)
-		values ('artifact', $1, 'issue', 'ACME-1', 'mentions', $2, 'b1', 'Its own note[^2] cites dispatch://ACME-1.', 1)`, mentioning, seed.at(50))
+	seed.mention("artifact", mentioning, "ACME-1", seed.at(50))
 
 	fixture := referencedByFixture{database: database, issue: "ACME-1"}
 	seed.reservedForAlice(&fixture)
@@ -178,14 +176,17 @@ func newReferencedByArmsFixture(t *testing.T) referencedByArmsFixture {
 	seed.mention("comment", mentioning, "ACME-1", seed.at(5))
 	oldDocument, oldRefKey := seed.document("", "old-md", seed.at(6))
 	seed.oldBlockLink(oldDocument, oldRefKey, "b1", "An old block.", "ACME-1", seed.at(6))
-	storeDocument, storeRefKey := seed.document("", "store-md", seed.at(7))
-	seed.indexedBlockLinks(storeDocument, 1, seed.at(7), "Cites dispatch://ACME-1.\n")
 	citingComment := seed.comment("ACME-3", nil, seed.at(8))
 	seed.itemBlockLink(ItemComment, citingComment, "b1", 0, "ACME-1", seed.at(8))
 	citingMessage := seed.message("ACME-3", seed.at(9))
 	seed.itemBlockLink(ItemMessage, citingMessage, "b1", 0, "ACME-1", seed.at(9))
 	citingAsk := seed.ask("ACME-3", seed.at(10))
 	seed.itemBlockLink(ItemAsk, citingAsk, "b1", 0, "ACME-1", seed.at(10))
+	wholeDocument, _ := seed.document("", "whole-md", seed.at(13))
+	seed.mention("artifact", wholeDocument, "ACME-1", seed.at(13))
+	wholeAsk, wholeMessage := seed.ask("ACME-3", seed.at(14)), seed.message("ACME-3", seed.at(15))
+	seed.mention("ask", wholeAsk, "ACME-1", seed.at(14))
+	seed.mention("message", wholeMessage, "ACME-1", seed.at(15))
 	seed.storeNode(graphstore.KindLens, referencedByLens, "ACME", seed.at(11))
 	seed.storeTuple(graphstore.KindLens, referencedByLens, graphstore.TuplePartOf, "issue", "ACME-1", seed.at(11))
 	seed.storeNode(graphstore.KindConstraint, referencedByConstraint, "ACME", seed.at(12))
@@ -198,12 +199,14 @@ func newReferencedByArmsFixture(t *testing.T) referencedByArmsFixture {
 		view("issues", "issue", "child_of", "issue"):                                 {"child_of", "issue", "ACME-2"},
 		view("issue_links", "issue", "blocked_by", "issue"):                          {"blocked_by", "issue", "ACME-3"},
 		view("artifacts", "artifact", "attached_to", "issue"):                        {"attached_to", "artifact", attached},
-		view("refs", "", "", ""):                                                     {"mentions", "comment", mentioning},
-		view("block_refs", "block", "", ""):                                          {"mentions", "block", oldRefKey + "#b1"},
-		view("graph_tuples", "", "", ""):                                             {"mentions", "block", storeRefKey + "#b1"},
-		view("comment_block_refs", "comment_block", "", ""):                          {"mentions", "block", "comment/" + citingComment + "#b1"},
-		view("message_block_refs", "message_block", "", ""):                          {"mentions", "block", "message/" + citingMessage + "#b1"},
-		view("ask_block_refs", "ask_block", "", ""):                                  {"mentions", "block", "ask/" + citingAsk + "#b1"},
+		referencedByLinkArmName("artifact"):                                          {"mentions", "artifact", wholeDocument},
+		referencedByLinkArmName("ask"):                                               {"mentions", "ask", wholeAsk},
+		referencedByLinkArmName("comment"):                                           {"mentions", "comment", mentioning},
+		referencedByLinkArmName("message"):                                           {"mentions", "message", wholeMessage},
+		referencedByLinkArmName("block"):                                             {"mentions", "block", oldRefKey + "#b1"},
+		referencedByLinkArmName("ask_block"):                                         {"mentions", "block", "ask/" + citingAsk + "#b1"},
+		referencedByLinkArmName("comment_block"):                                     {"mentions", "block", "comment/" + citingComment + "#b1"},
+		referencedByLinkArmName("message_block"):                                     {"mentions", "block", "message/" + citingMessage + "#b1"},
 		referencedByStoredArmName(graphstore.TuplePartOf, graphstore.KindLens):       {graphstore.TuplePartOf, graphstore.KindLens, referencedByLens},
 		referencedByStoredArmName(graphstore.TuplePartOf, graphstore.KindConstraint): {graphstore.TuplePartOf, graphstore.KindConstraint, referencedByConstraint},
 	}}
@@ -213,30 +216,6 @@ type referencedByCountFixture struct {
 	database *store.Store
 	issue    string
 	dropped  []inEdgeKey
-}
-
-var referencedByMissingSource = map[string]string{
-	"artifact":                 referencedByMissingUUID,
-	"ask":                      referencedByMissingUUID,
-	"comment":                  referencedByMissingUUID,
-	"message":                  referencedByMissingUUID,
-	"ask_block":                "ask/" + referencedByMissingUUID + "#b1",
-	"comment_block":            "comment/" + referencedByMissingUUID + "#b1",
-	"message_block":            "message/" + referencedByMissingUUID + "#b1",
-	"block":                    "missing-md#b1",
-	"component":                "ACME/missing",
-	"issue":                    "ACME-404",
-	graphstore.KindPerson:      "missing",
-	graphstore.KindSession:     "missing",
-	graphstore.KindRole:        "missing",
-	graphstore.KindPage:        "missing",
-	ResultNodeKind:             referencedByMissingUUID,
-	graphstore.KindLensKind:    "missing",
-	graphstore.KindConstraint:  referencedByMissingUUID,
-	graphstore.KindLens:        referencedByMissingUUID,
-	graphstore.KindLensBlock:   "lens/" + referencedByMissingUUID + "#f1",
-	graphstore.KindRisk:        referencedByMissingUUID,
-	graphstore.KindInteraction: referencedByMissingUUID,
 }
 
 const referencedByMissingUUID = "00000000-0000-4000-8000-000000000404"
@@ -261,13 +240,9 @@ func newReferencedByCountFixture(t *testing.T) referencedByCountFixture {
 	}
 	var dropped []inEdgeKey
 
-	for _, kind := range nodeKinds {
-		id, ok := referencedByMissingSource[kind]
-		if !ok {
-			t.Fatalf("nodeRegistry resolves %q and referencedByMissingSource names no source of it: name one that names no node", kind)
-		}
-		seed.mention(kind, id, "ACME-1", next())
-		dropped = append(dropped, inEdgeKey{kind: "mentions", fromKind: kind, fromID: id})
+	for _, kind := range []string{"artifact", "ask", "comment", "message"} {
+		seed.mention(kind, referencedByMissingUUID, "ACME-1", next())
+		dropped = append(dropped, inEdgeKey{kind: "mentions", fromKind: kind, fromID: referencedByMissingUUID})
 	}
 
 	items := map[ItemKind]func(issue string, at time.Time) string{
@@ -277,25 +252,19 @@ func newReferencedByCountFixture(t *testing.T) referencedByCountFixture {
 	}
 	for _, kind := range itemKinds {
 		item := items[kind]("ACME-2", seed.at(3))
-		current := seed.itemBlock(kind, item, "b1", new(0), seed.at(3))
-		removed := seed.itemBlock(kind, item, "b2", nil, seed.at(3))
-		seed.mention(kind.BlockKind(), current, "ACME-1", next())
-		seed.mention(kind.BlockKind(), removed, "ACME-1", next())
-		dropped = append(dropped, inEdgeKey{kind: "mentions", fromKind: kind.BlockKind(), fromID: removed})
+		seed.itemBlockLink(kind, item, "b1", 0, "ACME-1", next())
 	}
 
 	direct := scanFixture(t, seed.tx, "send a direct message", `
 		insert into messages (author, body, target, created_at)
 		values ('{"kind":"user","id":"alice"}', 'A direct message.', 'session:s1', $1) returning id::text`, seed.at(4))
-	directBlock := seed.itemBlock(ItemMessage, direct, "b1", new(0), seed.at(4))
-	seed.mention(ItemMessage.BlockKind(), directBlock, "ACME-1", next())
+	directBlock := seed.itemBlockLink(ItemMessage, direct, "b1", 0, "ACME-1", next())
 	dropped = append(dropped, inEdgeKey{kind: "mentions", fromKind: ItemMessage.BlockKind(), fromID: directBlock})
 
-	post := seed.comment("ACME-2", nil, seed.at(4))
-	postBlock := seed.itemBlock(ItemComment, post, "b1", new(0), seed.at(4))
-	execFixture(t, seed.tx, "take the post's issue away", `update comments set issue_key = null where id = $1::uuid`, post)
+	post, partedPost := seed.comment("ACME-2", nil, seed.at(4)), seed.comment("ACME-2", nil, seed.at(4))
+	execFixture(t, seed.tx, "take the posts' issue away", `update comments set issue_key = null where id = any($1::uuid[])`, []string{post, partedPost})
 	seed.mention("comment", post, "ACME-1", next())
-	seed.mention(ItemComment.BlockKind(), postBlock, "ACME-1", next())
+	postBlock := seed.itemBlockLink(ItemComment, partedPost, "b1", 0, "ACME-1", next())
 	dropped = append(dropped,
 		inEdgeKey{kind: "mentions", fromKind: "comment", fromID: post},
 		inEdgeKey{kind: "mentions", fromKind: ItemComment.BlockKind(), fromID: postBlock})
@@ -320,12 +289,9 @@ func newReferencedByCountFixture(t *testing.T) referencedByCountFixture {
 		update messages set body = '', deleted_at = $2, deleted_by = '{"kind":"user","id":"alice"}' where id = $1::uuid`, unsent, unsentAt)
 
 	deleted, deletedRefKey := seed.document("", "deleted-md", seed.at(8))
-	execFixture(t, seed.tx, "index the deleted document's block", `
-		insert into document_blocks (artifact_id, block_id, node_id, type, text_sha256, excerpt, changed_version, changed_at, created_at)
-		values ($1::uuid, 'b1', $2, 'paragraph', 'sha', 'A deleted block.', 1, $3, $3)`, deleted, deletedRefKey+"#b1", seed.at(8))
+	seed.oldBlockLink(deleted, deletedRefKey, "b1", "A deleted block.", "ACME-1", next())
 	execFixture(t, seed.tx, "delete the document", `
 		insert into artifact_deletions (artifact_id, deleted_at, deleted_by) values ($1::uuid, $2, '{"kind":"user","id":"alice"}')`, deleted, seed.at(8))
-	seed.mention(BlockNodeKind, deletedRefKey+"#b1", "ACME-1", next())
 	dropped = append(dropped, inEdgeKey{kind: "mentions", fromKind: BlockNodeKind, fromID: deletedRefKey + "#b1"})
 
 	ownComment := seed.comment("ACME-1", nil, seed.at(9))

@@ -399,6 +399,7 @@ func TestABlockKeepsItsChangedVersionAcrossAnotherRenderersSpelling(t *testing.T
 	citing := createReferenceComment(t, tx, "WIND-1")
 	insertReference(t, tx, "comment", citing, "block", refKey+"#"+list)
 	insertReference(t, tx, "comment", citing, "block", refKey+"#"+quotedList)
+	stateTheLinks(t, tx)
 
 	pmdoc.Walk(tree, func(node *pmdoc.Node) bool {
 		if node.Type == "text" && node.Text == "Closing paragraph." {

@@ -93,7 +93,8 @@ create view public.graph_ties (from_kind, from_id, kind, to_kind, to_id, created
   union all
   -- The sub-select keeps only the kinds that the arm answers before the `distinct on` sorts the facts. Each
   -- test is of columns of the `distinct on` key, so it keeps or drops whole groups, and a read keyed on one
-  -- end of an edge sorts only that node's facts of those kinds.
+  -- end of an edge sorts only that node's facts of those kinds. The list of all the kinds is there for the
+  -- indexes: with it, a read passes over no fact of another kind, such as a mention.
   select edge.from_kind, edge.from_id, edge.kind, edge.to_kind, edge.to_id, edge.created_at, edge.source_seq, null
   from (
     select distinct on (tuple.to_kind, tuple.to_id, tuple.kind, tuple.from_kind, tuple.from_id)
@@ -117,6 +118,8 @@ create view public.graph_ties (from_kind, from_id, kind, to_kind, to_id, created
            end as projects
     from graph_tuples tuple
     where tuple.to_kind <> 'value'
+      and tuple.kind in ('changed_by_run', 'has_kind', 'triggered_by', 'constrained_by', 'prevented_by', 'part_of',
+                         'authored_by', 'decided_by', 'anchored_to', 'owned_by', 'followed_by')
       and ((not (tuple.from_kind = 'block' and tuple.from_id like 'lens/%')
             and (tuple.kind in ('changed_by_run', 'has_kind', 'triggered_by', 'constrained_by', 'prevented_by')
                  or (tuple.kind in ('part_of', 'authored_by')

@@ -1776,10 +1776,10 @@ A statement still at work at the last look can keep its locks until it ends, and
 | --- | ---: | ---: |
 | `api` or `api,rooms` | 76 | 0 |
 | `rooms` | 70 | 0 |
-| `worker` or `rooms,worker` | 142 | 52 |
-| `api,worker` or `all` | 142 | 52 |
+| `worker` or `rooms,worker` | 141 | 51 |
+| `api,worker` or `all` | 141 | 51 |
 
-All 52 lease callers run in `worker`.
+All 51 lease callers run in `worker`.
 They include the key fill, the anchor artifact spelling fill, the keyword fill and its hold renewal, one for the search word counts' walk and the BM25 counts fill after it, one for the search coverage report, and one for the object pass.
 The merge window reconcile, its GitHub readiness repair, its GitHub readiness sweep and the merge window's evaluator each have a caller.
 The CI intake's three holds and renewals use six callers.

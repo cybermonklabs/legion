@@ -14,7 +14,8 @@ type Statement = {
   arguments: Argument[];
 };
 type Item = Record<string, string | null>;
-type Pair = { name: string; target: Target; before: Statement; after: Statement };
+type Recast = Partial<Record<"before" | "after", Record<number, string>>>;
+type Pair = { name: string; target: Target; before: Statement; after: Statement; recast?: Recast };
 
 const usage = `usage: bun scripts/e2e/dispatch-link-reads.ts --before FILE --after FILE --psql COMMAND --state DIR
          [--most 100] [--others 1000] [--batch 20] [--only TEXT]
@@ -135,7 +136,7 @@ const itemReads: Record<Target, string> = {
       where a.issue_key = chosen.key and d.type = 'decision' and d.node_kind = 'block'
       union all
       select 'ask', k.id::text, k.block_artifact_id, k.block_id from asks k
-      where k.issue_key = chosen.key and k.answered_at is not null) found) node) held on true
+      where k.issue_key = chosen.key and k.state = 'answered') found) node) held on true
   order by 1::text`,
   document: `with chosen as (
     (select from_id as id from text_links where from_kind = 'artifact' group by from_id order by count(*) desc, from_id limit ${most})
@@ -178,47 +179,103 @@ const statementsOf = (file: string): Map<string, Statement> => {
   return numbered;
 };
 
-const edgeColumns = [
-  "kind",
-  "other_kind",
-  "other_id",
-  "created_at",
-  "source_seq",
-  "at_block",
-  "dependency_kind",
-];
-const isEdges = (statement: Statement) =>
-  JSON.stringify(statement.columns) === JSON.stringify(edgeColumns);
+const listed = new Map([
+  [
+    "kind other_kind other_id created_at source_seq at_block dependency_kind",
+    { time: "c4", at: "c6", rows: "select * from" },
+  ],
+  ["kind from_kind from_id ref_key", { time: "null::timestamptz", at: "null::text", rows: "select distinct c1, c2, c3 from" }],
+]);
 
-const names = (statement: Statement) => statement.columns.map((_, index) => `c${index + 1}`);
+const keyLengths = new Map([
+  ["count", 0],
+  ["to_id count", 1],
+  ["id count", 1],
+  ["position count count", 1],
+  ["position kind id", 3],
+  ["node_kind node_id array_agg", 2],
+  ["kind id state", 2],
+  ["n to_id at", 2],
+  ["block_id type count", 1],
+  ["to_kind to_id id", 2],
+  ["kind from_node coalesce", 4],
+]);
+const times = new Set(["created_at", "at", "max"]);
 
-const comparison = (pair: Pair, item: Item) => {
-  const columns = names(pair.before).join(", ");
-  const both = `before (${columns}) as materialized (${bound(pair.before, item)}),
-  after (${columns}) as materialized (${bound(pair.after, item)}),
-  gone as (select * from before except all select * from after),
+const numbered = (length: number) => Array.from({ length }, (_, index) => `c${index + 1}`);
+
+const sides = (pair: Pair, item: Item) =>
+  (["before", "after"] as const)
+    .map((side) => {
+      const { columns } = pair[side];
+      return `sent_${side} (${numbered(columns.length).join(", ")}) as materialized (${bound(pair[side], item)})`;
+    })
+    .join(",\n  ");
+
+const parted = `gone as (select * from before except all select * from after),
   come as (select * from after except all select * from before)`;
-  if (!isEdges(pair.before)) {
-    return `with ${both}
-  select json_build_object('before', (select count(*) from before), 'after', (select count(*) from after),
-    'gone', (select count(*) from gone), 'come', (select count(*) from come));`;
-  }
-  const same = (left: string, right: string) =>
-    `${left}.c1 = ${right}.c1 and ${left}.c2 = ${right}.c2 and ${left}.c3 = ${right}.c3 and ${left}.c6 is not distinct from ${right}.c6`;
-  const part = `come.c1 = gone.c1 and gone.c2 = 'artifact' and come.c2 = 'block' and come.c6 is not distinct from gone.c6
+
+const listComparison = (pair: Pair, item: Item, list: { time: string; at: string; rows: string }) => {
+  const at = (side: string) => list.at.replace(/^c/, `${side}.c`);
+  const time = (side: string) => list.time.replace(/^c/, `${side}.c`);
+  const same = `come.c1 = gone.c1 and come.c2 = gone.c2 and come.c3 = gone.c3 and ${at("come")} is not distinct from ${at("gone")}`;
+  const part = `come.c1 = gone.c1 and gone.c2 = 'artifact' and come.c2 = 'block' and ${at("come")} is not distinct from ${at("gone")}
       and exists (select from artifacts doc where doc.id::text = gone.c3 and doc.ref_key = split_part(come.c3, '#', 1))`;
-  return `with ${both},
-  lost as (select gone.*, exists (select from come where ${same("come", "gone")}) as moved,
+  return `with ${sides(pair, item)},
+  before as materialized (${list.rows} sent_before),
+  after as materialized (${list.rows} sent_after),
+  ${parted},
+  lost as (select gone.*, exists (select from come where ${same}) as moved,
     exists (select from come where ${part}) as in_part from gone),
-  found as (select come.*, exists (select from gone where ${same("gone", "come")} and gone.c4 <= come.c4) as moved,
+  found as (select come.*, exists (select from gone where ${same} and ${time("gone")} <= ${time("come")}) as moved,
     exists (select from gone where ${part}) as in_part from come)
   select json_build_object('before', (select count(*) from before), 'after', (select count(*) from after),
     'moved', (select count(*) from found where moved), 'in_part', (select count(*) from lost where in_part),
     'gone', (select count(*) from lost where not moved and not in_part),
     'come', (select count(*) from found where not moved and not in_part),
     'rows', (select json_agg(named) from (
-      select 'gone' as side, c1 as kind, c2 as other_kind, c3 as other, c6 as at_block from lost where not moved and not in_part
-      union all select 'come', c1, c2, c3, c6 from found where not moved and not in_part limit 6) named));`;
+      select 'gone' as side, c1 as kind, c2 as other_kind, c3 as other, ${list.at} as at_block from lost where not moved and not in_part
+      union all select 'come', c1, c2, c3, ${list.at} from found where not moved and not in_part limit 6) named));`;
+};
+
+const keyedComparison = (pair: Pair, item: Item) => {
+  const { columns } = pair.before;
+  const all = numbered(columns.length);
+  const keys =
+    keyLengths.get(columns.slice(0, 3).join(" ")) ?? keyLengths.get(columns[0] ?? "") ?? all.length;
+  const text = (side: "before" | "after") =>
+    `select ${all
+      .map((name, index) => `(${pair.recast?.[side]?.[index + 1] ?? name})::text as ${name}`)
+      .join(", ")} from sent_${side}`;
+  const key = all.slice(0, keys);
+  const same = ["true", ...key.map((name) => `come.${name} is not distinct from gone.${name}`)].join(" and ");
+  const changed = all.slice(keys).flatMap((name, index) => {
+    const column = columns[keys + index] ?? name;
+    const label = `${column} (${keys + index + 1})`;
+    return times.has(column)
+      ? [
+          `'${label} later', count(*) filter (where come.${name} > gone.${name})`,
+          `'${label} earlier', count(*) filter (where come.${name} < gone.${name} or (come.${name} is null) <> (gone.${name} is null))`,
+        ]
+      : [`'${label}', count(*) filter (where come.${name} is distinct from gone.${name})`];
+  });
+  const named = key.length > 0 ? key.slice(0, 3).join(" || ' ' || ") : "''";
+  return `with ${sides(pair, item)},
+  before as materialized (${text("before")}),
+  after as materialized (${text("after")}),
+  ${parted}
+  select json_build_object('before', (select count(*) from before), 'after', (select count(*) from after),
+    'changed', (select json_build_object(${[...changed, "'rows', count(*)"].join(", ")}) from gone join come on ${same}),
+    'gone', (select count(*) from gone where not exists (select from come where ${same})),
+    'come', (select count(*) from come where not exists (select from gone where ${same})),
+    'rows', (select json_agg(named) from (
+      select 'gone' as side, left(${named}, 200) as key from gone where not exists (select from come where ${same})
+      union all select 'come', left(${named}, 200) from come where not exists (select from gone where ${same}) limit 6) named));`;
+};
+
+const comparison = (pair: Pair, item: Item) => {
+  const list = listed.get(pair.before.columns.join(" "));
+  return list ? listComparison(pair, item, list) : keyedComparison(pair, item);
 };
 
 const planOf = (pair: Pair, side: "before" | "after", item: Item) => {
@@ -239,17 +296,24 @@ const pages = (text: string) => {
 
 const before = statementsOf(options.before);
 const after = statementsOf(options.after);
+const renamed = new Map<string, { name: string; recast: Recast }>(
+  ["the decisions of an issue", "the decisions of a spec's margin"].map((read) => [
+    `${read} (2)`,
+    { name: `${read} (3)`, recast: { before: { 1: "c1 - 1" } } },
+  ]),
+);
 const pairs: Pair[] = [];
 const alone: string[] = [];
+const paired = new Set<string>();
 for (const [name, statement] of before) {
-  const now = after.get(name);
-  if (now && now.columns.length === statement.columns.length)
-    pairs.push({ name, target: statement.target, before: statement, after: now });
-  else alone.push(`the build before alone: ${name}`);
+  const other = renamed.get(name);
+  const now = after.get(other?.name ?? name);
+  if (now) {
+    pairs.push({ name, target: statement.target, before: statement, after: now, recast: other?.recast });
+    paired.add(other?.name ?? name);
+  } else alone.push(`the build before alone: ${name}`);
 }
-for (const [name, statement] of after)
-  if (before.get(name)?.columns.length !== statement.columns.length)
-    alone.push(`this build alone: ${name}`);
+for (const name of after.keys()) if (!paired.has(name)) alone.push(`this build alone: ${name}`);
 
 type Result = {
   read: string;
@@ -260,6 +324,7 @@ type Result = {
   in_part?: number;
   gone?: number;
   come?: number;
+  changed?: Record<string, number>;
   rows?: unknown[];
   pages?: { before: number; after: number };
   ms?: { before: number; after: number };
@@ -337,14 +402,24 @@ for (const line of alone) console.log(line);
 for (const pair of pairs) {
   const read = results.filter((result) => result.read === pair.name);
   if (read.length === 0) continue;
+  const changed = new Map<string, number>();
+  for (const [column, count] of read.flatMap((result) => Object.entries(result.changed ?? {})))
+    if (count > 0) changed.set(column, (changed.get(column) ?? 0) + count);
   const counted = read.filter((result) => result.pages);
   const more = counted.filter((result) => (result.pages?.after ?? 0) > (result.pages?.before ?? 0));
   console.log(
     `${pair.name}: ${read.length} items, ${sum(read, (r) => r.before)} rows before and ${sum(read, (r) => r.after)} now; ` +
       `${sum(read, (r) => r.moved)} with a later time, ${sum(read, (r) => r.in_part)} at a part and no longer at the whole text; ` +
       `${sum(read, (r) => r.gone)} gone and ${sum(read, (r) => r.come)} new with no reason; ` +
+      (changed.size > 0 ? `changed: ${[...changed].map(([column, count]) => `${column} ${count}`).join(", ")}; ` : "") +
       `${read.filter((r) => r.before === undefined).length} not compared; ` +
       `${sum(counted, (r) => r.pages?.before)} pages before and ${sum(counted, (r) => r.pages?.after)} now, more for ${more.length} items`,
   );
 }
-process.exit(results.some((result) => result.gone || result.come || result.before === undefined) ? 1 : 0);
+const unexplained = (result: Result) =>
+  Object.entries(result.changed ?? {}).some(
+    ([column, count]) => count > 0 && column !== "rows" && !column.endsWith(" later"),
+  );
+process.exit(
+  results.some((result) => result.gone || result.come || unexplained(result) || result.before === undefined) ? 1 : 0,
+);

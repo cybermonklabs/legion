@@ -118,11 +118,11 @@ const declaredTargets = `declared_targets (type, name, seq, targets) as material
 			  )
 		)`
 
-func declaredPointerTargets(alias string) string {
+func declaredPointerTargets(alias, address string) string {
 	return `(
 				select declared.targets from document_blocks source
 				join declared_targets declared on declared.type = source.type and declared.name = ` + alias + `.kind
-				where source.artifact_id = ` + alias + `.from_id and source.block_id = ` + alias + `.block_id
+				where source.node_id = ` + address + `
 				order by declared.seq desc
 				limit 1
 			)`
@@ -213,6 +213,8 @@ func linksOut(created, kinds string) string {
 		)` + oneRowPerNode(`not exists (select 1 from own x where x.kind = f.node_kind and x.id = f.node_id)`, movedDocument)
 }
 
+const citingBlock = `holder.ref_key || '#' || r.block_id`
+
 func linksIn(viewer func() string, created, kinds string) string {
 	ownItems := make([]string, 0, len(itemKinds))
 	targets := []string{
@@ -234,7 +236,7 @@ func linksIn(viewer func() string, created, kinds string) string {
 				from text_links r
 				left join artifacts holder on r.from_kind = 'artifact' and r.block_id <> '' and holder.id = r.from_id
 				where ` + linkCounts("r", `case r.from_kind when 'artifact' then holder.ref_key else r.from_kind || '/' || r.from_id end || '#' || r.block_id`,
-		declaredPointerTargets("r")) + kinds
+		declaredPointerTargets("r", citingBlock)) + kinds
 	readable := ""
 	if viewer != nil {
 		readable = ` and (r.node_kind = 'artifact' or ` + sourceReadable("r.node_kind", "r.node_id", true, viewer) + `)`

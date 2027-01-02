@@ -78,8 +78,8 @@ func TestEveryNodeKindAnswersAVisibilityPredicate(t *testing.T) {
 	}
 
 	linked := seedBlockLink(t, ctx, database)
-	listed := seedReferencedByLinks(t, ctx, database)
-	families := graphReads(t, WithResultNodes(ctx), database, linked, listed)
+	listed, document := seedReferencedByLinks(t, ctx, database)
+	families := graphReads(t, WithResultNodes(ctx), database, linked, listed, document)
 	var (
 		recorded = map[string]bool{}
 		finished int
@@ -275,7 +275,7 @@ func (family graphReadFamily) record(t *testing.T, database *store.Store) []grap
 	return reads
 }
 
-func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked, listed string) []graphReadFamily {
+func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked, listed, document string) []graphReadFamily {
 	who := recordedReader(t, database.Pool, model.Actor{Kind: "user", ID: "alice"})
 	var families []graphReadFamily
 	family := func(name string, calls func(recorder *recordingQueryer, record recordCall)) {
@@ -528,11 +528,10 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked
 	})
 	family("ReferencedBy list", func(recorder *recordingQueryer, record recordCall) {
 		viewer := model.Viewer{Person: who.ID, Open: true, Sees: []string{"LIST"}}
-		var document string
 		for surface, rows := range map[ReferencedBySurface]int{ReferencedByHeader: 2, ReferencedByDetails: 1} {
 			query := ReferencedByQuery{
 				Issue: listed, Surface: surface, EdgeKinds: drawnKinds(ReferencedByEdgeKinds, blockwire.GraphEdgeKinds),
-				NodeKinds: drawnKinds(ReferencedByNodeKinds, []string{"artifact", "comment"}), Viewer: viewer,
+				NodeKinds: drawnKinds(ReferencedByNodeKinds, []string{"block", "comment"}), Viewer: viewer,
 			}
 			record("ReferencedByIssue", "ReferencedByIssue of "+listed+" on the "+string(surface), func() error {
 				_, found, err := ReferencedByIssue(ctx, recorder, who, query)
@@ -552,11 +551,6 @@ func graphReads(t *testing.T, ctx context.Context, database *store.Store, linked
 				page, err := ReferencedByRows(ctx, recorder, who, query, 0, 20)
 				if err == nil && len(page.Edges) != rows {
 					err = fmt.Errorf("the page lists %d rows, want the seed's %d", len(page.Edges), rows)
-				}
-				for _, edge := range page.Edges {
-					if edge.Node.Kind == "artifact" {
-						document = edge.Node.ID
-					}
 				}
 				return err
 			})
@@ -666,7 +660,7 @@ func seedBlockLink(t *testing.T, ctx context.Context, database *store.Store) str
 	return artifact
 }
 
-func seedReferencedByLinks(t *testing.T, ctx context.Context, database *store.Store) string {
+func seedReferencedByLinks(t *testing.T, ctx context.Context, database *store.Store) (issue, document string) {
 	t.Helper()
 	tx, err := database.Pool.Begin(ctx)
 	if err != nil {
@@ -676,17 +670,16 @@ func seedReferencedByLinks(t *testing.T, ctx context.Context, database *store.St
 	createReferenceProject(t, tx, "LIST")
 	createReferenceIssue(t, tx, "LIST-1", "LIST")
 	insertReference(t, tx, "comment", createReferenceComment(t, tx, "LIST-1"), "issue", "LIST-1")
-	document, _ := createReferenceArtifact(t, tx, "", "LIST", "listing-md")
-	if _, err := tx.Exec(ctx, `
-		insert into refs (from_kind, from_id, to_kind, to_id, excerpt_block_id, excerpt_text, excerpt_version)
-		values ('artifact', $1, 'issue', 'LIST-1', 'b1', 'A note[^1] of dispatch://LIST-1.', 1)
-	`, document); err != nil {
-		t.Fatalf("cite LIST-1 from the document: %v", err)
+	document, refKey := createReferenceArtifact(t, tx, "", "LIST", "listing-md")
+	insertDocumentBlock(t, tx, document, "b1", refKey+"#b1")
+	if _, err := tx.Exec(ctx, `update document_blocks set excerpt = 'A note[^1] of dispatch://LIST-1.' where artifact_id = $1::uuid`, document); err != nil {
+		t.Fatalf("call a footnote in the block: %v", err)
 	}
+	insertHiddenFixtureBlockLink(t, tx, document, "b1", refKey+"#b1", "issue", "LIST-1")
 	if err := tx.Commit(ctx); err != nil {
 		t.Fatalf("commit the referenced by seed: %v", err)
 	}
-	return "LIST-1"
+	return "LIST-1", document
 }
 
 type recordingQueryer struct {

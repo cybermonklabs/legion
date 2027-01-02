@@ -37,5 +37,9 @@ For each item it plans and runs both statements with `explain (analyze, buffers)
 
 - A statement is planned for its values or for any values, as the server has it planned.
 
-It counts three things for each list of edges: `moved`, a link whose time is later because the block that had it first has it no longer; `in_part`, a link that the list shows at the block that holds it and no longer at the whole document; and the rows that are gone or new for no such reason.
-It exits 1 where a row of the last kind stands, or where an item was not compared.
+For each list of edges it counts three things: `moved`, a link whose time is later because the block that had it first has it no longer; `in_part`, a link that the list shows at the block that holds it and no longer at the whole document; and `gone` and `come`, the rows that are gone or new for no such reason.
+
+Each other answer has key columns, such as the kind and the id of a node.
+For it the script counts the keys that are gone or new, and for each column with a time the rows whose value is later or earlier, and for each other column the rows whose value differs (`changed`).
+
+It exits 1 where a row is gone or new with no reason, where a column changed in another way than to a later time, or where an item was not compared.
