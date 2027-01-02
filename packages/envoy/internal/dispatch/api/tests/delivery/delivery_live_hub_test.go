@@ -56,7 +56,7 @@ func patchHubIssue(t *testing.T, handler http.Handler, key string, patch map[str
 func passAnnouncedQuiet(t *testing.T, rig *testserver.HubRig, project string) {
 	t.Helper()
 	due := rig.Clock.Now().Add(core.ViewQuietForTest)
-	apitest.NotifyChannel(t, rig.Database, legion.StateChannel, project)
+	apitest.AnnounceLegionRead(t, rig.Database, project)
 	rig.Clock.AwaitArmedAt(t, "the hub's timer for the board's recompute, due a quiet after the notification's mark", due)
 	rig.Clock.Advance(core.ViewQuietForTest)
 }

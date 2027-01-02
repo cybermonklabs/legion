@@ -1,0 +1,6 @@
+kind: Changed
+body: |-
+  Old forms that no supported build uses are gone. The tables `merge_bot_tree_checks` and `github_read_claims` are dropped. The reference graph answers an ask's `anchored_to`, `owned_by` and `followed_by` from its tuples alone, so a row of `asks` or `ask_followers` that names no node has no such edge. A notification of a changed Legion project or issue names it by number alone.
+time: 2027-01-02T05:06:00Z
+custom:
+  Issue: INFRA-10507

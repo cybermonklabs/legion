@@ -3,7 +3,6 @@
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -576,31 +575,11 @@ func TestThePreviousBuildsReadOnlyPagesKeepSeeingCursorsWhileItsBusIsDown(t *tes
 		roomProofRequireOpen(t, append(readers, writer)...)
 	}
 	move(0)
-	listener, err := builds.database.Pool.Listener(testwait.Context(t))
-	if err != nil {
-		t.Fatalf("connect a listener for what the cut build sends on Postgres: %v", err)
-	}
-	t.Cleanup(func() { _ = listener.Close(context.Background()) })
-	if _, err := listener.Exec(testwait.Context(t), "listen "+postgresAwarenessChannel); err != nil {
-		t.Fatalf("listen for what the cut build sends on Postgres: %v", err)
-	}
 	proxy.Cut()
 	t.Cleanup(proxy.Restore)
 	previous.waitForHealth(t, 15*time.Second, "only the previous build's NATS connection to be down", func(health healthBody) bool {
 		return health.OK && health.NATS != nil && !*health.NATS
 	})
-	// kept for one release: unsealed-awareness
-	if asked, err := listener.WaitForNotification(testwait.Context(t)); err != nil {
-		t.Fatalf("hear the cut build ask for the open room's awareness on Postgres: %v", err)
-	} else if strings.HasPrefix(asked.Payload, "{") {
-		proxy.Restore()
-		previous.waitForHealth(t, 15*time.Second, "the previous build's NATS connection to be back", func(health healthBody) bool {
-			return health.OK && health.NATS != nil && *health.NATS
-		})
-		move(1)
-		t.Logf("previous=%s seals no awareness, so it shows current=%s's cursors again once its bus is back", builds.build.commit, builds.executable.stamp)
-		return
-	}
 	cut := time.Now()
 	move(1)
 	testwait.Span(t, 2*renewal, "the current build answers a mark for less than two renewals, so the next change arrives only if the previous build marks its outage again and the current build honours that")
@@ -669,14 +648,9 @@ func (f *cursorFence) pass(t *testing.T, follower, receiver *roomProofBrowser, c
 	receiver.awaitAwareness(t, client, state)
 	f.probe(t, "Postgres", receiver, client+100, func(message cursorMessage) error {
 		update := message.Data
-		// kept for one release: unsealed-awareness
-		unsealed, err := json.Marshal(message)
-		if err != nil {
-			return err
-		}
 		message.Data = nil
-		_, err = f.builds.database.Pool.Exec(testwait.Context(t), `select pg_notify($1, body) from unnest($2::text[]) body`,
-			postgresAwarenessChannel, []string{string(unsealed), sealPostgresAwareness(t, message, update)})
+		_, err := f.builds.database.Pool.Exec(testwait.Context(t), `select pg_notify($1, $2)`,
+			postgresAwarenessChannel, sealPostgresAwareness(t, message, update))
 		return err
 	})
 	testwait.Next(t, "the follower's cursor on the room bus", &f.relayed, func(message cursorMessage) bool {

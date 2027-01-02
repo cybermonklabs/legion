@@ -10,7 +10,7 @@ var relationshipRelations = []string{
 	"merge_bot_build_journal", "merge_bot_first_readiness", "merge_bot_groups", "merge_bot_judgements", "merge_bot_marks", "merge_bot_merges", "merge_bot_outcome_claims",
 	"merge_bot_outcomes", "merge_bot_pull_request_claims", "merge_bot_queue_reads", "merge_bot_run_causes",
 	"merge_bot_staging_cancels", "merge_bot_staging_claims", "merge_bot_staging_left", "merge_bot_staging_prefixes",
-	"merge_bot_staging_pushes", "merge_bot_stagings", "merge_bot_target_report_chunks", "merge_bot_tells", "merge_bot_tree_checks", "merge_bot_tree_claims",
+	"merge_bot_staging_pushes", "merge_bot_stagings", "merge_bot_target_report_chunks", "merge_bot_tells", "merge_bot_tree_claims",
 	"merge_window_code_owners", "merge_window_current_file_lists", "merge_window_events", "merge_window_label_writes",
 	"merge_window_merge_groups", "merge_window_passes", "merge_window_queues", "merge_window_repositories",
 	"merge_window_stack_lending", "message_block_refs", "priority_members", "priority_nodes", "priority_tuples",

@@ -217,17 +217,17 @@ func TestClaimLeavesNoTemporaryFileBehind(t *testing.T) {
 
 func TestClaimRefusesALiveLegionOfAnotherTeamOnTheSameStateDirectory(t *testing.T) {
 	path := registryFile(t)
-	widgets := entry("WIDGETS", startProbe(t, filepath.Join(t.TempDir(), "legion")))
-	widgets.StateDir = "/srv/shared/state"
+	shared := t.TempDir()
+	widgets := runningEntry(t, "WIDGETS", shared)
 	mustClaim(t, path, widgets)
 
 	legion := entry("LEGION", 4321)
-	legion.StateDir = "/srv/shared/state"
+	legion.StateDir = shared
 	_, _, err := Claim(path, legion)
 	if err == nil {
 		t.Fatal("Claim let LEGION take the state directory WIDGETS is running on")
 	}
-	for _, name := range []string{"LEGION", "WIDGETS", "/srv/shared/state"} {
+	for _, name := range []string{"LEGION", "WIDGETS", shared} {
 		if !strings.Contains(err.Error(), name) {
 			t.Errorf("the refusal does not name %s: %v", name, err)
 		}
@@ -313,62 +313,54 @@ func TestAliveIsFalseForAReapedPid(t *testing.T) {
 	if err := done.Run(); err != nil {
 		t.Fatalf("run /bin/true: %v", err)
 	}
-	if Alive(Entry{PID: done.Process.Pid}) {
-		t.Fatalf("pid %d is reported alive after it exited and was reaped", done.Process.Pid)
+	gone := Entry{PID: done.Process.Pid}
+	if Alive(gone) || Unidentified(gone) {
+		t.Fatalf("Alive = %v, Unidentified = %v for a pid that exited and was reaped, want false for both", Alive(gone), Unidentified(gone))
+	}
+	gone.ProcessStart = "old-start"
+	if Alive(gone) {
+		t.Fatalf("pid %d is reported alive after it exited and was reaped", gone.PID)
 	}
 }
 
 func TestAliveIsTrueForARunningLegion(t *testing.T) {
-	pid := startProbe(t, filepath.Join(t.TempDir(), "legion"))
-	if !Alive(Entry{PID: pid}) {
-		t.Fatalf("pid %d is reported dead while the legion runs", pid)
+	running := runningEntry(t, "LEGION", t.TempDir())
+	if !Alive(running) || Unidentified(running) {
+		t.Fatalf("Alive = %v, Unidentified = %v for a running legion, want true and false", Alive(running), Unidentified(running))
 	}
 }
 
-func TestAliveIsFalseForAPidAnotherProcessReused(t *testing.T) {
-	pid := startProbe(t, filepath.Join(t.TempDir(), "other-probe"))
-	if Alive(Entry{PID: pid}) {
-		t.Fatalf("pid %d belongs to another process and is reported as a live legion", pid)
+func TestAnEntryWithNoProcessStartIsNotAlive(t *testing.T) {
+	path := registryFile(t)
+	unknown := entry("LEGION", startProbe(t))
+	mustClaim(t, path, unknown)
+	if Alive(unknown) || !Unidentified(unknown) {
+		t.Fatalf("Alive = %v, Unidentified = %v for a live pid with no recorded start, want false and true", Alive(unknown), Unidentified(unknown))
 	}
+
+	mustClaim(t, path, entry("LEGION", 4321))
 }
 
-func TestAliveIsFalseForAProcessWhosePathMerelyContainsLegion(t *testing.T) {
-	pid := startProbe(t, filepath.Join(t.TempDir(), "src", "legion", "other-probe"))
-	if Alive(Entry{PID: pid}) {
-		t.Fatalf("pid %d is reported as a live legion because %q is in its path", pid, "legion")
-	}
-}
-
-func startProbe(t *testing.T, path string) int {
+func runningEntry(t *testing.T, team, stateDir string) Entry {
 	t.Helper()
-	sleep, err := exec.LookPath("sleep")
+	running := entry(team, startProbe(t))
+	start, err := ProcessStart(running.PID)
 	if err != nil {
-		t.Fatalf("find sleep to copy as the probe: %v", err)
+		t.Fatalf("read the probe's start: %v", err)
 	}
-	body, err := os.ReadFile(sleep)
-	if err != nil {
-		t.Fatalf("read %s: %v", sleep, err)
-	}
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatalf("make the probe directory: %v", err)
-	}
-	if err := os.WriteFile(path, body, 0o700); err != nil {
-		t.Fatalf("write the probe: %v", err)
-	}
+	running.StateDir, running.ProcessStart, running.Control = stateDir, start, filepath.Join(stateDir, "legiond.sock")
+	return running
+}
 
-	probe := exec.Command(path, "300")
+func startProbe(t *testing.T) int {
+	t.Helper()
+	probe := exec.Command("sleep", "300")
 	if err := probe.Start(); err != nil {
 		t.Fatalf("start the probe: %v", err)
 	}
 	t.Cleanup(func() {
 		_ = probe.Process.Kill()
 		_, _ = probe.Process.Wait()
-	})
-
-	testwait.Eventually(t, "the probe at "+path+" to exec", func() bool {
-		cmdline, err := os.ReadFile("/proc/" + strconv.Itoa(probe.Process.Pid) + "/cmdline")
-		argv0, _, _ := strings.Cut(string(cmdline), "\x00")
-		return err == nil && argv0 == path
 	})
 	return probe.Process.Pid
 }
@@ -377,9 +369,10 @@ func TestClaimAdmitsOneLegionPerTeamUnderContention(t *testing.T) {
 	const contenders = 8
 	const rounds = 25
 
-	pids := make([]int, contenders)
-	for i := range pids {
-		pids[i] = startProbe(t, filepath.Join(t.TempDir(), "legion"))
+	shared := t.TempDir()
+	running := make([]Entry, contenders)
+	for i := range running {
+		running[i] = runningEntry(t, "LEGION", shared)
 	}
 
 	for round := range rounds {
@@ -395,7 +388,7 @@ func TestClaimAdmitsOneLegionPerTeamUnderContention(t *testing.T) {
 			go func(i int) {
 				defer racing.Done()
 				<-release
-				held[i], won[i], failed[i] = Claim(path, entry("LEGION", pids[i]))
+				held[i], won[i], failed[i] = Claim(path, running[i])
 			}(i)
 		}
 		close(release)
@@ -405,11 +398,11 @@ func TestClaimAdmitsOneLegionPerTeamUnderContention(t *testing.T) {
 		winner := 0
 		for i := range contenders {
 			if failed[i] != nil {
-				t.Fatalf("round %d: Claim by pid %d: %v", round, pids[i], failed[i])
+				t.Fatalf("round %d: Claim by pid %d: %v", round, running[i].PID, failed[i])
 			}
 			if won[i] {
 				winners++
-				winner = pids[i]
+				winner = running[i].PID
 			}
 		}
 		if winners != 1 {
@@ -426,7 +419,7 @@ func TestClaimAdmitsOneLegionPerTeamUnderContention(t *testing.T) {
 		for i := range contenders {
 			if !won[i] && held[i].PID != winner {
 				t.Fatalf("round %d: pid %d was refused naming pid %d, want the winner %d",
-					round, pids[i], held[i].PID, winner)
+					round, running[i].PID, held[i].PID, winner)
 			}
 		}
 	}

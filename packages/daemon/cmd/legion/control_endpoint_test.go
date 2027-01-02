@@ -105,8 +105,7 @@ func TestReusedPIDChild(t *testing.T) {
 	}
 }
 
-// kept for one release: registry-legacy-process-identity
-func TestAnEntryOfThePreviousReleaseIsReportedAndNeverSignalled(t *testing.T) {
+func TestAnEntryWithNoProcessStartIsReportedAndNeverSignalled(t *testing.T) {
 	// Not parallel: the registry home is process-wide.
 	path := legiontest.LegionState(t)
 	pid := runningLegion(t)
@@ -115,16 +114,25 @@ func TestAnEntryOfThePreviousReleaseIsReportedAndNeverSignalled(t *testing.T) {
 		t.Fatal(err)
 	}
 	claim(t, path, registry.Entry{Team: "LEGION", PID: pid})
-	var out, stderr bytes.Buffer
-	code := stopLegion(legiontest.LegionConfig(t, "LEGION", 13370), &out, &stderr)
-	if code != 1 || !strings.Contains(stderr.String(), "previous release") || !strings.Contains(stderr.String(), "supervisor") || !strings.Contains(stderr.String(), "signals no process") {
-		t.Fatalf("stop = %d, %q, %q", code, out.String(), stderr.String())
+	unchecked := fmt.Sprintf("cannot check whether pid %d is this daemon", pid)
+	for name, command := range map[string]func(stdout, stderr io.Writer) int{
+		"stop": func(stdout, stderr io.Writer) int {
+			return stopLegion(legiontest.LegionConfig(t, "LEGION", 13370), stdout, stderr)
+		},
+		"status": func(stdout, stderr io.Writer) int {
+			return runStatus(context.Background(), "LEGION", stdout, stderr)
+		},
+	} {
+		var out, stderr bytes.Buffer
+		code := command(&out, &stderr)
+		if code != 1 || out.Len() != 0 || !strings.Contains(stderr.String(), unchecked) || !strings.Contains(stderr.String(), "supervisor") || !strings.Contains(stderr.String(), "signals no process") {
+			t.Fatalf("%s = %d, %q, %q", name, code, out.String(), stderr.String())
+		}
 	}
-	assertProcessStaysAlive(t, pid, start)
-	assertRestartRefused(t, "LEGION", "previous release")
+	assertRestartRefused(t, "LEGION", unchecked)
 	assertProcessStaysAlive(t, pid, start)
 	if _, found, err := registry.Find(path, "LEGION"); err != nil || !found {
-		t.Fatalf("legacy entry found=%v err=%v", found, err)
+		t.Fatalf("the entry with no process start: found=%v err=%v", found, err)
 	}
 }
 

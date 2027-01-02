@@ -72,11 +72,13 @@ export async function seedLegionState(key: string, legion: LegionStateSeed): Pro
        ON CONFLICT (project, issue_key, field) DO UPDATE
          SET value = excluded.value, observed_at = excluded.observed_at, changed_at = excluded.changed_at
        WHERE excluded.observed_at > kept.observed_at
+     ), recorded AS (
+       INSERT INTO legion_reads (project, read_at, ok, error, bytes)
+       VALUES (${projectLiteral}, now() + ${READ_AHEAD}, ${read.ok}, ${
+         read.ok ? "NULL" : sqlLiteral(read.error)
+       }, ${Buffer.byteLength(JSON.stringify(legion))})
+       RETURNING id
      )
-     INSERT INTO legion_reads (project, read_at, ok, error, bytes)
-     VALUES (${projectLiteral}, now() + ${READ_AHEAD}, ${read.ok}, ${
-       read.ok ? "NULL" : sqlLiteral(read.error)
-     }, ${Buffer.byteLength(JSON.stringify(legion))})`,
-    `SELECT pg_notify('dispatch_legion_state', ${projectLiteral})`
+     SELECT pg_notify('dispatch_legion_state', id::text) FROM recorded`
   );
 }

@@ -157,7 +157,7 @@ func (world *liveVisibilityWorld) recordPhase(t *testing.T, phase string) {
 	mark, now := world.hub.Mark(), world.hub.Clock.Now()
 	apitest.SeedLegionObservation(t, world.Database, "BRAVO", "BRAVO-1", legion.FieldPhase, `"`+phase+`"`, now)
 	apitest.SeedLegionRead(t, world.Database, "BRAVO", now, "")
-	apitest.NotifyChannel(t, world.Database, legion.StateChannel, "BRAVO")
+	apitest.AnnounceLegionRead(t, world.Database, "BRAVO")
 	world.hub.WaitFor(t, mark, "the hub to route the notification of BRAVO's state", func(note core.DeliveryHubNoteForTest) bool {
 		return testserver.NoteIs("notified")(note) && core.DeliveryHubNoteChannelForTest(&note) == legion.StateChannel &&
 			core.DeliveryHubNotePayloadForTest(&note) == "BRAVO"

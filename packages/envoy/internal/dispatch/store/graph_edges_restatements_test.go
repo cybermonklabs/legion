@@ -51,6 +51,11 @@ func TestEveryArmOfGraphEdgesAnswers(t *testing.T) {
 	if slices.ContainsFunc(edges, func(edge graphEdgeAnswer) bool { return edge.identity[1] == restatedGoneBlock }) {
 		t.Errorf("graph_edges answers an edge out of %s, which is gone", restatedGoneBlock)
 	}
+	for _, unnamed := range []string{restatedBlockAsk, restatedOwnedAsk, restatedPartedAsk} {
+		if slices.ContainsFunc(edges, func(edge graphEdgeAnswer) bool { return edge.identity[1] == unnamed }) {
+			t.Errorf("graph_edges answers an edge out of the ask %s, whose row names no node", unnamed)
+		}
+	}
 	if tag, err := tx.Exec(ctx, `delete from graph_tuples where kind = 'in_document'`); err != nil || tag.RowsAffected() == 0 {
 		t.Fatalf("take the in_document tuples away: %d rows, %v", tag.RowsAffected(), err)
 	}
@@ -69,15 +74,11 @@ func requireGraphEdgeRelationships(t *testing.T, edges []graphEdgeAnswer) {
 		{"block", restatedStoredBlock, "depends_on", "issue", "CORE-1"},
 		{"comment", restatedStoredAnchored, "anchored_to", "artifact", "CORE-1/spec"},
 		{"comment", restatedStoredOwned, "owned_by", "artifact", "CORE/notes"},
-		// An ask's relations, from the tuple arm for the ask whose row names its node and from
-		// the asks and ask_followers arms for the asks whose rows name none.
+		// An ask's relations, which its node states.
 		{"ask", restatedStoredAsk, "anchored_to", "artifact", "CORE/notes"},
 		{"ask", restatedStoredAsk, "owned_by", "artifact", "CORE/notes"},
 		{"ask", restatedStoredAsk, "followed_by", "session", restatedStoredFollower},
 		{"ask", restatedStoredAsk, "shaped", "block", restatedNotesFirstBlock},
-		{"ask", restatedBlockAsk, "anchored_to", "artifact", "CORE-1/spec"},
-		{"ask", restatedOwnedAsk, "owned_by", "artifact", "CORE/notes"},
-		{"ask", restatedPartedAsk, "followed_by", "session", restatedSession},
 		// The class `store`.
 		{"lens", restatedLens, "changed_by_run", "interaction", restatedRun},
 		{"lens", restatedLens, "has_kind", "lens_kind", "pre-mortem"},
