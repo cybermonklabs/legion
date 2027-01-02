@@ -3,6 +3,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -16,6 +17,7 @@ import (
 
 	natsgo "github.com/nats-io/nats.go"
 
+	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
@@ -24,6 +26,7 @@ import (
 	"github.com/sjawhar/envoy/internal/roles"
 	"github.com/sjawhar/envoy/internal/rolestore/rolestoretest"
 	"github.com/sjawhar/envoy/internal/session"
+	"github.com/sjawhar/envoy/internal/sessionpath"
 	"github.com/sjawhar/envoy/internal/testnats"
 	"github.com/sjawhar/envoy/internal/testwait"
 	"github.com/sjawhar/envoy/listenerwire"
@@ -369,9 +372,12 @@ func TestAHolderOnTheNewPathIsNamedByItsSessionList(t *testing.T) {
 		at.deps.delivery.recipients = &nativeRecipients{client: at.harness.client, clock: at.deps.clk(), delivery: at.deps.consumers, logger: at.harness.config.logger}
 	}
 	lists := &sessionConsumerRig{harness: rig.harness, deps: rig.deps}
-	const shown, hidden = "ses_new_path_shown", "ses_new_path_hidden"
-	for _, holder := range []struct{ session, project, role string }{{shown, "INFRA", sidesRole}, {hidden, "PRIV", sidesFree}} {
-		lists.putListEntry(t, holder.session, holder.project, nil)
+	const shown, hidden, ended, endedsRole = "ses_new_path_shown", "ses_new_path_hidden", "ses_new_path_ended", "INFRA.ended"
+	for _, holder := range []struct {
+		session, project, role string
+		list                   func(*listentry.List)
+	}{{shown, "INFRA", sidesRole, nil}, {hidden, "PRIV", sidesFree, nil}, {ended, "INFRA", endedsRole, func(list *listentry.List) { list.Ended = "session" }}} {
+		lists.putListEntry(t, holder.session, holder.project, holder.list)
 		rig.deps.presence.registered(testwait.Context(t), session.SessionEntry{SessionID: holder.session, MachineID: "test-machine", ClientInstanceID: "epoch-1"}, time.Now())
 		if answer := rig.claimsItself(t, holder.session, holder.role, namedScope(sidesPerson, "INFRA"), native.RoleClaimModeHard, ""); answer.Result != native.RoleClaimResultHeld {
 			t.Fatalf("the claim of %s by %s itself is answered %+v", holder.role, holder.session, answer)
@@ -392,7 +398,7 @@ func TestAHolderOnTheNewPathIsNamedByItsSessionList(t *testing.T) {
 				t.Errorf("%s, a send to %s is answered %d %s (%v), want its holder %q", where, role, sent.Code, sent.Body, err, holder)
 			}
 			claimed, named := at.claimRole(t, another, "/v1/roles/set", map[string]any{"session_id": sidesOther, "role": role, "soft": true}), ""
-			for _, session := range []string{shown, hidden, "ses_new_path_back"} {
+			for _, session := range []string{shown, hidden, ended} {
 				if strings.Contains(claimed.Body.String(), session) {
 					named += session
 				}
@@ -413,21 +419,10 @@ func TestAHolderOnTheNewPathIsNamedByItsSessionList(t *testing.T) {
 			}
 		}
 	}
-	requireHolders("with no private project", rig, map[string]string{sidesRole: shown, sidesFree: hidden})
-	requireHolders("at an edge listener that serves one of the projects", edge, map[string]string{sidesRole: shown, sidesFree: ""})
+	requireHolders("with no private project", rig, map[string]string{sidesRole: shown, sidesFree: hidden, endedsRole: ended})
+	requireHolders("at an edge listener that serves one of the projects", edge, map[string]string{sidesRole: shown, sidesFree: "", endedsRole: ended})
 	rig.makePrivate(t, "PRIV")
-	requireHolders("with a private project that neither token names", rig, map[string]string{sidesRole: shown, sidesFree: ""})
-
-	const back, backsRole = "ses_new_path_back", "INFRA.back"
-	moves := followMoves(t, lists)
-	moves.put(t, back, moveEnded(native.SideNative, false))
-	moves.look(t)
-	lists.putListEntry(t, back, "INFRA", func(list *listentry.List) { list.Ended, list.LeftBy = "move", new(uint64(9)) })
-	rig.deps.presence.registered(testwait.Context(t), session.SessionEntry{SessionID: back, MachineID: "test-machine", ClientInstanceID: "epoch-1"}, time.Now())
-	if answer := rig.claimsItself(t, back, backsRole, namedScope(sidesPerson, "INFRA"), native.RoleClaimModeHard, ""); answer.Result != native.RoleClaimResultHeld {
-		t.Fatalf("the claim of %s by %s itself is answered %+v", backsRole, back, answer)
-	}
-	requireHolders("at a listener that still remembers the move of a holder whose list has ended", rig, map[string]string{backsRole: ""})
+	requireHolders("with a private project that neither token names", rig, map[string]string{sidesRole: shown, sidesFree: "", endedsRole: ended})
 
 	elsewhere := rig.edgeBeside(t, "PRIV")
 	for _, at := range []*sidesRig{rig, edge} {
@@ -443,6 +438,79 @@ func TestAHolderOnTheNewPathIsNamedByItsSessionList(t *testing.T) {
 	}
 	requireHolders("at an edge listener that has not heard of the holder's registration for another project", edge, map[string]string{sidesRole: ""})
 	requireHolders("at a listener that has not heard of the holder's registration for the private project", rig, map[string]string{sidesRole: ""})
+}
+
+func TestAHolderThatHasComeBackIsNotNamedByItsOldList(t *testing.T) {
+	t.Parallel()
+	rig := onlyService(t)
+	addStreamSubject(t, rig.harness.client.JS(), native.SessionListPrefix+">")
+	another := rig.registerAs(t, sidesOther, sidesAnother, native.TokenMemberFull, "INFRA")
+	rig.makePrivate(t, "PRIV")
+	lists := &sessionConsumerRig{harness: rig.harness, deps: rig.deps}
+	moves, reads := openMoveRecords(t, rig.url), &moveReads{Requester: bus.TransferReads(rig.harness.client).Requests}
+	rows := []struct {
+		name, session string
+		list          func(*listentry.List)
+		later         func(session string)
+		named         bool
+	}{
+		{name: "the new path serves it", session: "ses_back_not", named: true},
+		{name: "the move back has ended its list", session: "ses_back_ended", list: func(list *listentry.List) { list.Ended, list.LeftBy = "move", new(uint64(9)) }},
+		{name: "the move back is over, and the end of its list is owed", session: "ses_back_owed", later: func(session string) { moves.put(t, session, moveEnded(native.SideLegacy, true)) }},
+		{name: "the record of its move cannot be read", session: "ses_back_unread", later: func(string) { reads.fail.Store(true) }},
+	}
+	for _, row := range rows {
+		moves.put(t, row.session, moveEnded(native.SideNative, false))
+		lists.putListEntry(t, row.session, "INFRA", row.list)
+		rig.deps.presence.registered(testwait.Context(t), session.SessionEntry{SessionID: row.session, MachineID: "test-machine", ClientInstanceID: "epoch-1"}, time.Now())
+		if answer := rig.claimsItself(t, row.session, "INFRA."+row.session, namedScope(sidesPerson, "INFRA"), native.RoleClaimModeHard, ""); answer.Result != native.RoleClaimResultHeld {
+			t.Fatalf("the claim of %s itself is answered %+v", row.session, answer)
+		}
+	}
+	remembers := &sessionDelivery{consumers: rig.deps.consumers.consumers, paths: sessionpath.New(sessionpath.Options{
+		API: bus.JetStreamAPI{Requests: reads}, Clock: clocktest.New(time.Now()), Logger: rig.harness.config.logger.Slog(),
+	})}
+	ctx, stop := context.WithCancel(context.Background())
+	looks := make(chan struct{})
+	go func() {
+		defer close(looks)
+		_ = remembers.paths.Run(ctx, func(string) {})
+	}()
+	t.Cleanup(func() {
+		stop()
+		testwait.ReceiveInCleanup(t, "the looks at the records of moves to end", looks)
+	})
+	waitFor(t, "the first look at the records of moves", func() bool { return !remembers.paths.Measure().Complete.IsZero() })
+	rig.deps.delivery.recipients = &nativeRecipients{client: rig.harness.client, clock: rig.deps.clk(), delivery: remembers, logger: rig.harness.config.logger}
+
+	for _, row := range rows {
+		if row.later != nil {
+			row.later(row.session)
+		}
+		for _, act := range []struct {
+			name string
+			do   func(role string) *httptest.ResponseRecorder
+		}{
+			{"the lookup", func(role string) *httptest.ResponseRecorder {
+				return rig.call(t, http.MethodGet, another, "/v1/roles/"+role, "")
+			}},
+			{"a send", func(role string) *httptest.ResponseRecorder {
+				return rig.publish(t, another, sidesOther, role, "to "+role)
+			}},
+			{"a soft claim", func(role string) *httptest.ResponseRecorder {
+				return rig.claimRole(t, another, "/v1/roles/set", map[string]any{"session_id": sidesOther, "role": role, "soft": true})
+			}},
+		} {
+			if side := remembers.lastSide(row.session, nil); act.name == "the lookup" && (!side.Moved || side.Side != sessionpath.NotOld) {
+				t.Fatalf("UNKNOWN: the listener remembers %+v of %s, want its move to the new path", side, row.session)
+			}
+			var held listenerwire.RoleHolder
+			answer := act.do("INFRA." + row.session)
+			if err := json.Unmarshal(answer.Body.Bytes(), &held); err != nil || (held.Holder != "") != row.named {
+				t.Errorf("%s: %s is answered %d %s (%v), want its holder named: %t", row.name, act.name, answer.Code, answer.Body, err, row.named)
+			}
+		}
+	}
 }
 
 func TestACallForASessionThatIsHiddenFromTheCallerAnswersAsTodayAndReachesNobody(t *testing.T) {
