@@ -17,6 +17,7 @@ import (
 
 	"github.com/sjawhar/envoy/clock"
 	"github.com/sjawhar/envoy/going/agentwire"
+	"github.com/sjawhar/envoy/going/question"
 	"github.com/sjawhar/envoy/internal/dispatch/api"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -652,7 +653,7 @@ func TestARowSaysWhatAnUndoLeavesOfItAsItsRouteDeclares(t *testing.T) {
 	}
 	lookups := goingplan.Lookups{Catalogue: &catalogue, Get: func(context.Context, string) (int, json.RawMessage, string, error) {
 		return http.StatusOK, json.RawMessage(`{}`), "", nil
-	}}
+	}, ReadList: question.ReadList[map[string]any], FindListed: question.FindListed[map[string]any]}
 	for _, tc := range []struct {
 		path   string
 		body   map[string]any
@@ -719,7 +720,7 @@ func TestEveryWriteWaitsForThePersonAndHasNoUndoUnlessItsRouteSays(t *testing.T)
 
 	lookups := goingplan.Lookups{Catalogue: &catalogue, Get: func(context.Context, string) (int, json.RawMessage, string, error) {
 		return http.StatusOK, json.RawMessage(`{}`), "", nil
-	}}
+	}, ReadList: question.ReadList[map[string]any], FindListed: question.FindListed[map[string]any]}
 	for path, undoes := range map[string]bool{"/api/v2/issues/FERRY-1/notes": false, "/api/v2/issues/FERRY-1/comments": true} {
 		arguments, _ := json.Marshal(map[string]any{"method": http.MethodPost, "path": path, "body": map[string]any{"body": "Late."}})
 		effect, err := goingplan.CallEffect(lookups, goingplan.Row{Tool: agentwire.ToolDispatch, Arguments: arguments},
