@@ -20,6 +20,7 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/internal/bus"
 	"github.com/sjawhar/envoy/internal/bus/bustest"
+	"github.com/sjawhar/envoy/internal/catchup/listentry"
 	"github.com/sjawhar/envoy/internal/ciphertoken"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/legionagents"
@@ -56,6 +57,7 @@ var hiddenTargets = []string{hiddenRunning, hiddenRunningAgent, hiddenUnresponsi
 
 type hiddenTargetRig struct {
 	*privateRig
+	moves             *moveRecords
 	agents            *legionagents.Store
 	outsider, insider string
 	offset            atomic.Int64
@@ -66,8 +68,9 @@ type hiddenTargetRig struct {
 
 func newHiddenTargetRig(t *testing.T) *hiddenTargetRig {
 	t.Helper()
-	h := &hiddenTargetRig{}
-	rig := newPrivateRigWith(t, privateRigOptions{logs: &h.ruleLogs, now: func() time.Time { return time.Now().Add(time.Duration(h.offset.Load())) }})
+	relay := newRelayRigUnowned(t, relayPauseFirst, relayPauseMax)
+	h := &hiddenTargetRig{moves: followMoves(t, relay.sessionConsumerRig)}
+	rig := newPrivateRigWith(t, privateRigOptions{relay: relay, logs: &h.ruleLogs, now: func() time.Time { return time.Now().Add(time.Duration(h.offset.Load())) }})
 	h.privateRig = rig
 	followMovesOn(t, rig.sessionConsumerRig, clocktest.New(time.Now()))
 	agent := func(sessionID, project, issue string) legionagents.Entry {
@@ -148,17 +151,18 @@ func (h *hiddenTargetRig) readsOf(t *testing.T, sessionID string, do func()) []s
 			if err != nil {
 				t.Fatalf("read a request the tap holds: %v", err)
 			}
-			request := message.Subject + " " + string(message.Data)
-			if log := strings.Contains(message.Subject, ".STREAM.MSG.GET.") && strings.Contains(request, native.SessionListPrefix); (log || strings.Contains(message.Subject, ".KV_")) && strings.Contains(request, sessionID) {
-				reads = append(reads, strings.ReplaceAll(request, sessionID, "<id>"))
+			request := strings.NewReplacer(sessionID, "<id>", nobodysSession, "<id>").Replace(message.Subject + " " + string(message.Data))
+			if log := strings.Contains(message.Subject, ".STREAM.MSG.GET.") && strings.Contains(request, native.SessionListPrefix); (log || strings.Contains(message.Subject, ".KV_")) && strings.Contains(request, "<id>") {
+				reads = append(reads, request)
 			}
 		}
 		slices.Sort(reads)
 		return reads
 	}
 	drain()
+	asked := h.moves.reads.asked.Load()
 	do()
-	return drain()
+	return append(drain(), fmt.Sprintf("%d requests for a record of moves", h.moves.reads.asked.Load()-asked))
 }
 
 func loseSessionBucket(t *testing.T, rig *edgeRig, held ...string) {
@@ -227,6 +231,15 @@ func TestAHiddenTargetIsAnsweredAsAMissingOne(t *testing.T) {
 	}
 	knownNotOpen := func(_ *testing.T, h *hiddenTargetRig) { h.deps.known = new(session.KnownSessions) }
 	noList := func(_ *testing.T, h *hiddenTargetRig) { h.offset.Store(int64(privateProjectsStale + time.Minute)) }
+	movesUnanswered := func(_ *testing.T, h *hiddenTargetRig) { h.moves.reads.fail.Store(true) }
+	damagedMove := func(t *testing.T, h *hiddenTargetRig) { h.moves.damage(t, hiddenOnNewPath) }
+	lookedAtMoves := func(t *testing.T, h *hiddenTargetRig) {
+		h.moves.put(t, hiddenStopped, moveEnded(native.SideLegacy, true))
+		h.putListEntry(t, hiddenStopped, "PRIV", func(list *listentry.List) { list.Ended, list.LeftBy = "move", new(uint64(9)) })
+		h.moves.look(t)
+	}
+	const unreadableMove, movesSeen, movesSeenThenLost = "a record of moves that does not decode", "every record of moves seen", "every record of moves seen, and then no answer"
+	readsApart := map[string][]string{unreadableMove: {hiddenOnNewPath}, movesSeen: {hiddenOnNewPath, hiddenStopped}, movesSeenThenLost: {hiddenOnNewPath, hiddenStopped}}
 	type fault = func(*testing.T, *hiddenTargetRig)
 	for _, state := range []struct {
 		name   string
@@ -266,9 +279,10 @@ func TestAHiddenTargetIsAnsweredAsAMissingOne(t *testing.T) {
 		}}, false, statuses{send: 404, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 404}},
 		{"the log without an answer", []fault{func(t *testing.T, h *hiddenTargetRig) { h.losesTheLog(t) }}, false,
 			statuses{send: 503, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 404}},
-		{"the records of moves without an answer", []fault{func(t *testing.T, h *hiddenTargetRig) {
-			followMoves(t, h.sessionConsumerRig).reads.fail.Store(true)
-		}}, false, statuses{send: 503, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 404}},
+		{"the records of moves without an answer", []fault{movesUnanswered}, false, statuses{send: 503, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 404}},
+		{unreadableMove, []fault{damagedMove}, false, statuses{send: 404, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 404}},
+		{movesSeen, []fault{damagedMove, lookedAtMoves}, false, statuses{send: 404, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 404}},
+		{movesSeenThenLost, []fault{damagedMove, lookedAtMoves, movesUnanswered}, false, statuses{send: 404, lookup: 404, view: 404, agentRead: 404, successors: 200, interests: 404, child: 404}},
 		{"no list of private projects", []fault{noList}, false, statuses{send: 503, lookup: 503, view: 503, agentRead: 503, successors: 503, interests: 503, child: 503}},
 		{"no list and the agent registry not open", []fault{noList, registryNotOpen}, false, statuses{send: 503, lookup: 503, view: 503, agentRead: 503, successors: 503, interests: 503, child: 503}},
 		{"no list and the session bucket without an answer", []fault{noList, sessionsUnanswered}, false, statuses{send: 503, lookup: 503, view: 503, agentRead: 503, successors: 503, interests: 503, child: 503}},
@@ -324,7 +338,7 @@ func TestAHiddenTargetIsAnsweredAsAMissingOne(t *testing.T) {
 					got := cells[i][j+1]
 					switch {
 					case !slices.Contains(shown[target], route.name):
-						if got.answered != missing.answered || got.counted != missing.counted || !slices.Equal(got.reads, missing.reads) {
+						if got.answered != missing.answered || got.counted != missing.counted || !slices.Equal(got.reads, missing.reads) && !slices.Contains(readsApart[state.name], target) {
 							t.Errorf("%s of %s answers %s (counted %t) after %q\nwant the answer of a missing one, %s (counted %t) after %q",
 								route.name, target, got.answered, got.counted, got.reads, missing.answered, missing.counted, missing.reads)
 						}
