@@ -34,7 +34,7 @@ create function check_scope_owe_document_role() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
   -- OLD is null on an insert and NEW on a delete, so each side names no issue there.
-  perform check_scope_owe_issue(owed.issue_key)
+  perform check_states_owe(owed.issue_key)
   from (
     select old.issue_key as issue_key
     where old.role = 'verification' or (old.role is null and old.issue_key is not null and old.slug = 'verification-md')
@@ -52,7 +52,7 @@ create function check_scope_owe_document_retirement() returns trigger
 language plpgsql security definer set search_path = pg_catalog, public, pg_temp as $$
 begin
   perform 1 from artifacts a where a.id = coalesce(new.artifact_id, old.artifact_id) for share;
-  perform check_scope_owe_issue(a.issue_key)
+  perform check_states_owe(a.issue_key)
   from artifacts a
   where a.id = coalesce(new.artifact_id, old.artifact_id)
     and (a.role = 'verification' or (a.role is null and a.issue_key is not null and a.slug = 'verification-md'));
