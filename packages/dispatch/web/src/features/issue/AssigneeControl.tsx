@@ -1,15 +1,14 @@
 import { PersonAvatar } from "@legion/design/forms";
+import { ChipText } from "@legion/design/ui";
 import { type ReactNode, useState } from "react";
 
 import { PeoplePicker, peopleWith } from "../../components/PeoplePicker";
 import { QueryError } from "../../components/QueryError";
-import { usePageWords } from "../../components/tooltips";
-import { badgeLow, badgePrimary, pageLabelChip, pagePaneBg } from "../../theme/classes";
+import { PagePalette, usePageWords } from "../../components/tooltips";
 import { pageInkText, pageQuietText } from "../../theme/shell-classes";
 import {
   badgeReachHandlers,
   badgeSelectHeaderWrapper,
-  badgeSelectPageBadge,
   badgeSelectPageWrapper,
   badgeSelectWrapper,
 } from "./badge-select";
@@ -38,13 +37,6 @@ export function AssigneeControl({
   const write = useIssueAssignee(issueKey, host);
   const assignee = write.shown;
   const value = assignee ?? UNASSIGNED;
-  const tone = assignee === null ? badgeLow : badgePrimary;
-  const badgeTone =
-    page === null
-      ? `${tone.bg} ${tone.text}`
-      : assignee === null
-        ? `${pagePaneBg} ${pageQuietText}`
-        : pageLabelChip;
   const label = assignee ?? page?.CONTROL_LABELS.unassigned ?? "Unassigned";
   const mark = assignee === null ? page?.pageChrome : page?.authorText;
   return (
@@ -87,9 +79,14 @@ export function AssigneeControl({
               <span className="min-w-0 [overflow-wrap:anywhere]">{label}</span>
             </span>
           ) : (
-            <span className={`${badgeSelectPageBadge} ${badgeTone}`} {...mark}>
-              {label}
-            </span>
+            <PagePalette>
+              <ChipText
+                label={label}
+                marks={mark}
+                tone={page === null && assignee !== null ? "info" : "label"}
+                wrap
+              />
+            </PagePalette>
           )}
         </PeoplePicker>
       </span>

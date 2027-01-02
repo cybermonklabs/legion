@@ -169,7 +169,7 @@ function Words({ label, title, value, wrap }: WordsProps) {
 }
 
 export type ChipTextProps = {
-  readonly marks?: Readonly<Record<`data-${string}`, string>>;
+  readonly marks?: Readonly<Record<`data-${string}`, string>> | undefined;
   readonly title?: string | undefined;
   readonly tone?: TextTone;
   readonly wrap?: boolean;

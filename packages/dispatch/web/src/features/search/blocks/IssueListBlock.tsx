@@ -1,7 +1,8 @@
 import type { ReactNode } from "react";
+import { StatusPill } from "../../../components/list/status";
 import { statusText } from "../../../lib/issue-status";
 import { occurrenceKeys } from "../../../lib/occurrence-keys";
-import { badgeLow, textPrimaryOnSurface } from "../../../theme/classes";
+import { textPrimaryOnSurface } from "../../../theme/classes";
 import { borderDefault, textSecondaryOnSurface } from "../../../theme/shell-classes";
 import { type BlockOf, cellText } from "./block-cells";
 
@@ -21,11 +22,7 @@ export function IssueListBlock({ block }: { readonly block: BlockOf<"issue_list"
           <span className={`min-w-0 flex-1 truncate ${textSecondaryOnSurface}`}>
             {cellText(row.title)}
           </span>
-          <span
-            className={`inline-flex min-h-5 shrink-0 items-center rounded-full px-2 ${badgeLow.bg} ${badgeLow.text}`}
-          >
-            {statusText(cellText(row.status))}
-          </span>
+          <StatusPill status={cellText(row.status)}>{statusText(cellText(row.status))}</StatusPill>
         </li>
       ))}
     </ul>

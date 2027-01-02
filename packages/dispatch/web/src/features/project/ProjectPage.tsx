@@ -1,4 +1,11 @@
-import { Button, MD_CLEARANCE_FOR_28, TabPanel, Tabs, ToolbarButton } from "@legion/design/ui";
+import {
+  Button,
+  ChipLink,
+  MD_CLEARANCE_FOR_28,
+  TabPanel,
+  Tabs,
+  ToolbarButton,
+} from "@legion/design/ui";
 import { useQuery } from "@tanstack/react-query";
 import { lazy, type ReactNode, Suspense, useCallback, useEffect, useRef, useState } from "react";
 
@@ -22,12 +29,8 @@ import { useUserPreference } from "../../hooks/userPreference";
 import { pressNow } from "../../lib/first-load";
 import { openIssueStatuses } from "../../lib/issue-status";
 import { AddressRedirect, useAddressParams, usePageAddress } from "../../lib/page-address";
-import {
-  surfaceMutedStrongBg,
-  textMutedOnCanvas,
-  textSecondaryHoverToPrimary,
-} from "../../theme/classes";
-import { dangerText, textPrimaryOnCanvas, textSecondaryOnSurface } from "../../theme/shell-classes";
+import { textMutedOnCanvas } from "../../theme/classes";
+import { dangerText, textPrimaryOnCanvas } from "../../theme/shell-classes";
 import { ArchitecturePage } from "../architecture/ArchitecturePage";
 import { DocumentForm, useNewDocument } from "../artifacts/CreateDocument";
 import { BlockedOnYou } from "../inbox/BlockedOnYouLink";
@@ -143,7 +146,7 @@ function HeadEnd({
       className={`contents md:ml-auto md:flex md:flex-wrap md:items-center md:justify-end md:gap-2 md:empty:hidden ${MD_CLEARANCE_FOR_28}`}
     >
       {children}
-      <BlockedOnYou className="shrink-0 max-md:-order-1" count={blockedOnYou} />
+      <BlockedOnYou count={blockedOnYou} />
     </div>
   );
 }
@@ -357,12 +360,13 @@ function ProjectPageContent(): ReactNode {
           >
             {named ? project.name : route.project}
           </h1>
-          <Link
-            className={`inline-flex min-h-11 shrink-0 items-center rounded-full px-3 text-xs font-semibold md:min-h-9 md:px-2 ${surfaceMutedStrongBg} ${textSecondaryOnSurface} ${textSecondaryHoverToPrimary}`}
-            to={buildProjectPath({ kind: "issues", project: route.project })}
-          >
-            {route.project}
-          </Link>
+          <span className="inline-flex shrink-0">
+            <ChipLink
+              label={route.project}
+              render={<Link to={buildProjectPath({ kind: "issues", project: route.project })} />}
+              room="box"
+            />
+          </span>
         </div>
         <div aria-hidden className="basis-full md:hidden" />
         <div className="flex max-w-full flex-wrap items-center gap-x-3 gap-y-1">

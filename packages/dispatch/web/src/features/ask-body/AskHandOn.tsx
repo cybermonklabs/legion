@@ -1,11 +1,11 @@
 import type { Ask } from "@legion/contracts";
+import { ChipText } from "@legion/design/ui";
 import { type ReactNode, useContext, useState } from "react";
 import { useHeldThroughAnswer } from "../../components/held-press";
 import { Timestamp } from "../../components/list/age";
 import { PeoplePicker } from "../../components/PeoplePicker";
 import { QueryError } from "../../components/QueryError";
-import { usePageWords } from "../../components/tooltips";
-import { badgeLow, badgePrimary, pageLabelChip, pagePaneBg } from "../../theme/classes";
+import { PagePalette, usePageWords } from "../../components/tooltips";
 import { pageQuietText, textMutedOnSurface } from "../../theme/shell-classes";
 import {
   type AskHandOnWrite,
@@ -16,7 +16,6 @@ import {
 } from "../inbox/useAskHandOn";
 import {
   badgeReachHandlers,
-  badgeSelectPageBadge,
   badgeSelectPageWrapper,
   badgeSelectWrapper,
 } from "../issue/badge-select";
@@ -96,13 +95,6 @@ function HandOnControl({
   const waitingOn = people.value;
   const handedOnBy = ask.asked_of_by ?? "";
   const handedOnAt = ask.asked_of_at ?? null;
-  const tone = waitingOn === "" ? badgeLow : badgePrimary;
-  const badgeTone =
-    page === null
-      ? `${tone.bg} ${tone.text}`
-      : waitingOn === ""
-        ? `${pagePaneBg} ${pageQuietText}`
-        : pageLabelChip;
   const askedOf =
     marks === undefined ? (
       `${ASK_HAND_ON_WORDS.asked_of} ${waitingOn}`
@@ -135,13 +127,19 @@ function HandOnControl({
           triggerLook="bare"
           wanted={wanted}
         >
-          <span className={`${badgeSelectPageBadge} ${badgeTone}`} {...marks?.pageChrome}>
-            {write.pending
-              ? ASK_HAND_ON_WORDS.handing_on
-              : waitingOn === ""
-                ? ASK_HAND_ON_WORDS.asked_of_nobody
-                : askedOf}
-          </span>
+          <PagePalette>
+            <ChipText
+              marks={marks?.pageChrome}
+              tone={page === null && waitingOn !== "" ? "info" : "label"}
+              wrap
+            >
+              {write.pending
+                ? ASK_HAND_ON_WORDS.handing_on
+                : waitingOn === ""
+                  ? ASK_HAND_ON_WORDS.asked_of_nobody
+                  : askedOf}
+            </ChipText>
+          </PagePalette>
         </PeoplePicker>
       </span>
       {handedOnBy === "" || handedOnAt === null ? null : (

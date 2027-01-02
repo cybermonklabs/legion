@@ -36,7 +36,7 @@ import { useNavigate } from "react-router-dom";
 import { goingCapabilityQuery, projectsQuery, whoAmIQuery } from "../../api/queries";
 import { signedInLogin } from "../../api/query-client";
 import { ControlRow, type FilterTriggerProps } from "../../components/list/ControlRow";
-import { StatusBadge } from "../../components/list/status";
+import { StatusPill } from "../../components/list/status";
 import { MultiSelect } from "../../components/MultiSelect";
 import { PeoplePicker } from "../../components/PeoplePicker";
 import { QueryError } from "../../components/QueryError";
@@ -829,7 +829,9 @@ function PaletteContents({
                   >
                     {header.name}
                   </span>
-                  {header.status === undefined ? null : <StatusBadge status={header.status} />}
+                  {header.status === undefined ? null : (
+                    <StatusPill status={header.status}>{statusText(header.status)}</StatusPill>
+                  )}
                 </div>
                 <ListboxGroup aria-labelledby={`search-group-${header.id}`}>
                   {hitRows.map((row) => (

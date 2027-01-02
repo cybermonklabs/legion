@@ -3,7 +3,7 @@ import { ChipText } from "@legion/design/ui";
 import type { HTMLAttributes, ReactNode } from "react";
 
 import { type IssueStatus, statusLabel, statusText } from "../../lib/issue-status";
-import { badgeLow, dsStrokePaper, statusPill, textPrimaryOnSurface } from "../../theme/classes";
+import { dsStrokePaper, statusPill, textPrimaryOnSurface } from "../../theme/classes";
 import { borderDefault } from "../../theme/shell-classes";
 import { type PageWords, useTooltips } from "../tooltips";
 import {
@@ -141,18 +141,6 @@ export function StatusRail({
       <span style={{ writingMode: "vertical-rl" }} {...{ elementtiming: elementTiming }}>
         {statusLabel(status)}
       </span>
-    </span>
-  );
-}
-
-export function StatusBadge({ status }: { status: string }): ReactNode {
-  return (
-    <span
-      className={`inline-flex min-h-5 items-center rounded-full px-2 font-medium ${badgeLow.bg} ${badgeLow.text}`}
-      data-list-part="status"
-      data-list-form="badge"
-    >
-      {statusText(status)}
     </span>
   );
 }

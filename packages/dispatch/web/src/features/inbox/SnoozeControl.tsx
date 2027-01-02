@@ -1,4 +1,4 @@
-import { Button, Icon } from "@legion/design/ui";
+import { Button, ChipText, Icon } from "@legion/design/ui";
 import { createContext, type ReactNode, useContext, useState } from "react";
 import { createPortal } from "react-dom";
 import { dsGhostControlOn } from "../../components/design-controls";
@@ -7,8 +7,8 @@ import { Timestamp, timeTitle } from "../../components/list/age";
 import { type ListMarks, MultiSelect } from "../../components/MultiSelect";
 import { RefusalHost } from "../../components/refusal-host";
 import { useTooltips } from "../../components/tooltips";
-import { badgeLow, pageHairBorder, pagePaperBg, textMutedOnCanvas } from "../../theme/classes";
-import { badgeSelectBadge, badgeSelectWrapper } from "../issue/badge-select";
+import { pageHairBorder, pagePaperBg, textMutedOnCanvas } from "../../theme/classes";
+import { badgeSelectWrapper } from "../issue/badge-select";
 import { KeptNoteNotice, KeptWriteNotice } from "../writes/KeptWriteNotice";
 import { RowsLeftContext } from "./rows-left";
 import { isIndefinite, SNOOZE_PRESETS } from "./snooze";
@@ -102,11 +102,8 @@ export function SnoozePick({
             </span>
           </>
         ) : (
-          <span
-            aria-hidden="true"
-            className={`${badgeSelectBadge} ${badgeLow.bg} ${badgeLow.text}`}
-          >
-            {badge}
+          <span aria-hidden="true" className="inline-flex">
+            <ChipText label={badge} tone="label" />
           </span>
         )}
       </MultiSelect>
