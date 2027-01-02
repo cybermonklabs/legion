@@ -150,7 +150,7 @@ test("a paragraph whose trial reading fails is written with its escapes", () => 
 });
 
 test("a root handler of its own keeps the names of the footnotes through preparedRoot", () => {
-  const text = "a \\[^b] **c** [^b]\n\n[^b]: k\n";
+  const text = "a \\[^b] **c** [^b] **(x)**&#x20BB7;**(y)**\n\n[^b]: k\n";
   const writtenBy = (root: Handle) => {
     const handlers = { ...markdownWriterSettings.handlers, root };
     const processor = unified()
@@ -160,6 +160,7 @@ test("a root handler of its own keeps the names of the footnotes through prepare
     return String(processor.processSync(text));
   };
   expect(writtenBy(preparedRoot(defaultHandlers.root))).toBe(text);
+  expect(writtenBy(preparedRoot(preparedRoot(defaultHandlers.root)))).toBe(text);
   expect(() => writtenBy(defaultHandlers.root)).toThrow("preparedRoot");
 });
 

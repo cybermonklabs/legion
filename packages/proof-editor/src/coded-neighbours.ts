@@ -43,7 +43,11 @@ export function settled(written: string): string {
     .replace(UNSETTLED_BACKSLASH, (_, code) => (code === undefined ? "" : `\\${code}`));
 }
 
+const holdingStates = new WeakSet<State>();
+
 export function holdCodedNeighbours(state: State): void {
+  if (holdingStates.has(state)) return;
+  holdingStates.add(state);
   const { handle, containerPhrasing } = state;
   const holding: Handle = (node, parent, inner, info) => {
     const written = handle(node, parent, inner, info);
