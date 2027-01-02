@@ -74,7 +74,7 @@ func TestAMemberTheWindowHoldsLeavesItsStagingAndItsLanding(t *testing.T) {
 				}
 				StagingEvaluationForTest(b, repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: "base", PullRequests: []mergewindow.PullRequest{pr}, GitHubReadinessCompleteAt: &at}, evaluation)
 				s := Staging{Repo: repo, Members: []Member{{Number: 1, Head: "head-1"}}}
-				notReady, ready, judged, _ := b.notReadyAtConclusion(t.Context(), s, 7)
+				notReady, ready, judged, _ := b.notReadyAtConclusion(t.Context(), s, StagingPush{Run: 7, CompletedAt: at.Add(-admissionWait)}, at)
 				if ready || !judged || len(notReady) != 1 || notReady[0].Number != 1 || notReady[0].Reason != LeftNotReady || notReady[0].Run != 7 || notReady[0].Test != tc.fact {
 					t.Fatalf("conclusion = %+v, ready %t, judged %t; want #1 alone, not ready at run 7 for %q", notReady, ready, judged, tc.fact)
 				}
@@ -86,6 +86,47 @@ func TestAMemberTheWindowHoldsLeavesItsStagingAndItsLanding(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// A member at its unchanged head with no admission row waits for the next window pass until
+// admissionWait has passed since its run completed, then leaves; a Not judged verdict whose peer
+// read passed its bound leaves at once, named Not judged, since the window already waited.
+func TestAMemberWithNoAdmissionWaitsForTheWindowWithinItsBound(t *testing.T) {
+	t.Parallel()
+	const repo = "cybermonklabs/legion"
+	at := time.Now()
+	ended := []mergewindow.HeadVerdict{{Head: "head-1", PullRequests: []mergewindow.PullRequestVerdict{{Number: 1, Kind: mergewindow.NotJudged,
+		PeerReadUntil: at.Add(-time.Second), Line: "Not judged: #1 waits for GitHub's conflict result for #3"}}}}
+	for _, tc := range []struct {
+		name      string
+		heads     []mergewindow.HeadVerdict
+		completed time.Time
+		fact      string
+	}{
+		{"absent within the bound", nil, at.Add(-admissionWait + time.Second), ""},
+		{"absent at the bound", nil, at.Add(-admissionWait), "no merge window admission at this head"},
+		{"peer read past its bound", ended, at, string(LeftOutNotJudged)},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			b := &Bot{Modes: Modes{repo: ModeStage}, Stagings: windowInputOnly{}, Now: func() time.Time { return at }}
+			pr := mergewindow.PullRequest{Number: 1, Head: "head-1", BaseRef: "main", Rank: mergewindow.DeliveryRank{Known: true}}
+			mergewindowtest.SetGitHubInputs(&pr, "base")
+			StagingEvaluationForTest(b, repo, mergewindow.Snapshot{Repo: repo, DefaultBranch: "main", BaseSHA: "base", PullRequests: []mergewindow.PullRequest{pr}, GitHubReadinessCompleteAt: &at},
+				mergewindow.Evaluation{Judgement: 1, PassAt: at, InputFingerprint: "input", Heads: tc.heads})
+			s := Staging{Repo: repo, Members: []Member{{Number: 1, Head: "head-1"}}}
+			notReady, ready, judged, pending := b.notReadyAtConclusion(t.Context(), s, StagingPush{Run: 7, CompletedAt: tc.completed}, at)
+			if tc.fact == "" {
+				if ready || judged || !pending || len(notReady) != 0 {
+					t.Fatalf("conclusion = %+v, ready %t, judged %t, pending %t; want a pending judgement and no departure", notReady, ready, judged, pending)
+				}
+				return
+			}
+			if ready || !judged || pending || len(notReady) != 1 || notReady[0].Number != 1 || notReady[0].Run != 7 || notReady[0].Test != tc.fact {
+				t.Fatalf("conclusion = %+v, ready %t, judged %t, pending %t; want #1 alone, not ready at run 7 for %q", notReady, ready, judged, pending, tc.fact)
+			}
+		})
 	}
 }
 

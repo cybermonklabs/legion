@@ -656,8 +656,14 @@ Every other still-current staged head needs an admission and GitHub readiness at
 to land, a read at that base too. Linked issue acceptance and `before_merge` results are reread using the
 member's own base. If only conflict-worker answers are missing, or only another pull request's
 facts are missing within the window's read bound, the bot keeps the same staging and completed
-run for the next judgment. It starts no replacement and merges no member on the pending judgment.
-The peer-read bound does not apply to conflict-worker answers.
+run for the next judgment. A member whose GitHub readiness holds but for which the window's
+evaluation has no admission at that head is kept the same way, for at most the window's read
+bound (15 minutes) after the run's completion, by the database's clock; each window pass in that
+time judges it again, and a member still without an admission then leaves with the fact
+`no merge window admission at this head`, 15 minutes before the stall bound from the same
+completion. It starts no replacement and merges no member on the pending judgment.
+The peer-read bound does not apply to conflict-worker answers. A member whose peer read passed
+its bound leaves with the fact `not_judged`.
 A known hold, base conflict, or other readiness failure ends the entire staging `not_ready`
 regardless of unit count, without splitting it or assigning failure blame.
 Each member read not ready leaves with a `not_ready` departure naming the staging's run and the

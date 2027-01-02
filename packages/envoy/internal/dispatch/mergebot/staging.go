@@ -603,7 +603,7 @@ func (githubGroupTester) step(ctx context.Context, b *Bot, s Staging, push Stagi
 		state = RunRed
 	}
 	if !push.CompletedAt.IsZero() && state != RunIncomplete {
-		notReady, ready, judged, pending := b.notReadyAtConclusion(ctx, s, push.Run)
+		notReady, ready, judged, pending := b.notReadyAtConclusion(ctx, s, push, dbNow)
 		if pending {
 			return false, errPeerReadPending
 		}
