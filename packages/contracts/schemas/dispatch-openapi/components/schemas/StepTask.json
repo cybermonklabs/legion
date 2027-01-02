@@ -1,5 +1,9 @@
 {
   "properties": {
+    "child_issue": {
+      "description": "The issue the newest plan binds the task to, whose own steps and close hold its work. Absent for a task bound to no issue and for a child the caller cannot see.",
+      "type": "string"
+    },
     "document": {
       "anyOf": [
         {
