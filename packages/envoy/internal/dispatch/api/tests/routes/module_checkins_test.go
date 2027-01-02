@@ -9,6 +9,7 @@ import (
 
 	"github.com/sjawhar/envoy/internal/dispatch/api/apicode"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
+	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/locksteps"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
@@ -22,7 +23,7 @@ var _ = apitest.AppendRows(&callerWholeMounts, "callerWholeMounts", apitest.Itse
 var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
 	"POST /api/v2/issues/{key}/check-in/reminders": {
 		postCall: postCall{succeeds: true},
-		sendPrepared: func(t *testing.T, rig *testserver.StoreWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder {
+		sendPrepared: func(t *testing.T, rig *locksteps.StoreWriterRig, fixture everyKindFixture, method, pattern string) *httptest.ResponseRecorder {
 			t.Helper()
 			checkIn := checkInOn(t, rig, fixture.issue)
 			return apitest.BearerRequest(t, rig.Handler, method, fixture.Path(pattern),

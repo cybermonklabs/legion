@@ -214,15 +214,15 @@ const (
 	v1TenfoldCountsName       = "routes-INFRA-7548-v1-tenfold.counts.sql"
 )
 
-func declaredV1ListKeys(t *testing.T) []string {
+func declaredListKeys(t *testing.T, version int, path string) []string {
 	t.Helper()
 	files, err := dispatchapi.RenderOpenAPI()
 	if err != nil {
 		t.Fatal(err)
 	}
-	at := slices.IndexFunc(files, func(file dispatchapi.OpenAPIFile) bool { return file.Version == 1 })
+	at := slices.IndexFunc(files, func(file dispatchapi.OpenAPIFile) bool { return file.Version == version })
 	if at < 0 {
-		t.Fatal("no OpenAPI document of /api/v1")
+		t.Fatalf("no OpenAPI document of /api/v%d", version)
 	}
 	var document struct {
 		Paths map[string]map[string]struct {
@@ -233,13 +233,13 @@ func declaredV1ListKeys(t *testing.T) []string {
 		t.Fatal(err)
 	}
 	var keys []string
-	for _, parameter := range document.Paths["/api/v1/issues"]["get"].Parameters {
+	for _, parameter := range document.Paths[path]["get"].Parameters {
 		if parameter.In == "query" && parameter.Name != "session" {
 			keys = append(keys, parameter.Name)
 		}
 	}
 	if len(keys) == 0 {
-		t.Fatal("GET /api/v1/issues declares no query key")
+		t.Fatalf("GET %s declares no query key", path)
 	}
 	return keys
 }
@@ -273,7 +273,7 @@ func TestARowTakenInTurnGoesRoundItsValues(t *testing.T) {
 func TestTheV1TenfoldMixReadsEveryFilterPagedAndWhole(t *testing.T) {
 	t.Parallel()
 	mix := checkIssueListMix(t, issueListV1TenfoldMixName)
-	declared := declaredV1ListKeys(t)
+	declared := declaredListKeys(t, 1, "/api/v1/issues")
 	missing := func(routes []route) []string {
 		read := map[string]bool{}
 		for _, rt := range routes {

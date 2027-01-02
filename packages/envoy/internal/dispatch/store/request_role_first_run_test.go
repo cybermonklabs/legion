@@ -59,9 +59,9 @@ func (c *roleCalls) watch(config *pgxpool.Config) { config.ConnConfig.Tracer = c
 // TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce: a call in the transaction of each file would read the whole
 // catalog more than a hundred times. The one call at the end must not hold a table against its readers, so each table has
 // its open policy by then. The release before stands on no file from openRoleMigration
-// to lastOfOpenRole, and on no later one that names the role, or a function or a policy that one of them makes, or that drops a
-// table, because one of them can name it, or that changes what they made, as those of the direct posts do, or that names a
-// table that a file it leaves out makes. A baseline makes no table of its own: the files it covers made them.
+// to lastOfOpenRole, and on no later one that names the role, or a function, a policy or a table that a file it lacks makes, or
+// that drops a table, because one of them can name it, or that changes what they made, as those of the direct posts do. A
+// baseline makes no table of its own: the files it covers made them.
 func TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce(t *testing.T) {
 	t.Parallel()
 	emptyDatabase := func(t *testing.T, calls *roleCalls) *Store {
@@ -76,7 +76,7 @@ func TestTheRunThatMakesTheOpenRoleMakesTheRolesEqualOnce(t *testing.T) {
 		var others []int
 		var leftOut []string
 		for _, migration := range shippedMigrations(t) {
-			rests := slices.ContainsFunc([]string{OpenRole, "public.dispatch_session_recorded(", "public.dispatch_search_coverage(", "public.dispatch_search_coverage_facts(", "public.dispatch_project_hidden_private(", "public.dispatch_person_words_form_event_keys(", "alter policy dispatch_search_", "\ndrop table "}, func(made string) bool {
+			rests := slices.ContainsFunc([]string{OpenRole, "public.dispatch_session_recorded(", "public.dispatch_search_coverage(", "public.dispatch_search_coverage_facts(", "public.dispatch_project_hidden_private(", "public.dispatch_person_words_form_event_keys(", "alter policy dispatch_search_", "\ndrop table ", "public.table_copies"}, func(made string) bool {
 				return strings.Contains(migration.SQL, made)
 			}) || slices.ContainsFunc(leftOut, func(table string) bool {
 				return regexp.MustCompile(`"?public"?\."?` + table + `\b`).MatchString(migration.SQL)
