@@ -13,6 +13,7 @@ import {
   setSessionSendStatus,
 } from "./agents";
 import {
+  attemptsOf,
   createComment,
   createIssue,
   createMessage,
@@ -630,9 +631,9 @@ test("a Retry of a delivered mention reaches the session again", async ({ browse
     mentions: [{ target: "session:planner" }],
   });
   const attempts = async () =>
-    (await listComments(issue.key))
-      .find(({ id }) => id === comment.id)
-      ?.deliveries?.map(({ attempt, duplicate, state }) => ({ attempt, duplicate, state }));
+    attemptsOf((await listComments(issue.key)).find(({ id }) => id === comment.id)).map(
+      ({ attempt, duplicate, state }) => ({ attempt, duplicate, state })
+    );
   const first = { attempt: 1, duplicate: false, state: "sent" };
   await expect
     .poll(attempts, { message: "the mention's first attempt was not recorded sent", timeout: 0 })

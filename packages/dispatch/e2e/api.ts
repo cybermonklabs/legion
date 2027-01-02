@@ -881,43 +881,38 @@ export async function listAgentMessages(sessionID: string, options: ApiOptions =
 }
 
 export async function listAgentComments(sessionID: string, options: ApiOptions = {}) {
-  const page = await get(
-    "/api/v2/agents/{session_id}/comments",
-    { params: { session_id: sessionID } },
+  const rows = await everyComment(
+    {
+      agent: sessionID,
+      include: ["replies", "deliveries"],
+      reply_to: "none",
+      sort: "-last_activity_at",
+    },
     options
   );
-  return page.items ?? [];
+  return rows.map((row) => ({ ...row, replies: row.replies?.map(withWords) }));
 }
 
-export function createDirectPost(
-  sessionID: string,
-  input: Body<"/api/v2/agents/{session_id}/comments", "post">,
-  options: ApiOptions = {}
-) {
-  return post(
-    "/api/v2/agents/{session_id}/comments",
-    { body: input, params: { session_id: sessionID } },
-    options
-  );
+export function createDirectPost(sessionID: string, input: NewComment, options: ApiOptions = {}) {
+  return postComment({ agent: sessionID }, input, options);
 }
 
 export function replyToDirectPost(
   commentID: string,
-  input: Body<"/api/v2/comments/{id}/direct-replies", "post">,
+  input: Body<"/api/v2/deliveries/{id}/replies", "post">,
   actor: Actor,
   { followUp = false }: { followUp?: boolean } = {}
 ) {
-  return post(
-    "/api/v2/comments/{id}/direct-replies",
-    { body: input, params: { id: commentID }, query: followUp ? { follow_up: true } : {} },
-    { actor, as: "agent" }
-  );
+  return replyToCommentDelivery(commentID, input, actor, followUp ? { follow_up: true } : {});
 }
 
 export function takeDirectPost(commentID: string, attempt: number, actor: Actor) {
-  return put(
-    "/api/v2/comments/{id}/deliveries/{attempt}/state",
-    { body: { state: "accepted" }, params: { attempt: String(attempt), id: commentID } },
+  return patch(
+    "/api/v2/deliveries/{id}",
+    {
+      body: { attempt, state: "accepted" },
+      params: { id: deliveryTo(commentID, `session:${actor.id}`) },
+    },
     { actor, as: "agent" }
   );
 }
@@ -1098,23 +1093,14 @@ export function createArtifactAsk(
 
 export function createArtifactComment(
   artifactID: string,
-  input: Body<"/api/v2/artifacts/{id}/comments", "post">,
+  input: NewComment,
   options: ApiOptions = {}
 ) {
-  return post(
-    "/api/v2/artifacts/{id}/comments",
-    { body: input, params: { id: artifactID } },
-    options
-  );
+  return postComment({ artifact: artifactID }, input, options);
 }
 
 export function listArtifactComments(artifactID: string, options: ApiOptions = {}) {
-  return everyRow(
-    (page) =>
-      get("/api/v2/artifacts/{id}/comments", { params: { id: artifactID }, query: page }, options),
-    (comment) => comment.id,
-    LIST_KEPT_CHANGING
-  );
+  return everyComment({ artifact: artifactID, include: ["deliveries"] }, options);
 }
 
 export function editAsk(
@@ -1214,36 +1200,51 @@ export async function keepDecision(
   );
 }
 
-export function createComment(
-  issue: string,
-  input: Body<"/api/v2/issues/{key}/comments", "post">,
-  options: ApiOptions = {}
+type CommentInput = Body<"/api/v2/comments", "post">;
+
+type NewComment = Omit<CommentInput, "agent" | "artifact" | "ask" | "issue"> & {
+  ask_id?: CommentInput["ask"];
+};
+
+function postComment(
+  place: Pick<CommentInput, "agent" | "artifact" | "issue">,
+  { ask_id: ask, ...input }: NewComment,
+  options: ApiOptions
 ) {
-  return post("/api/v2/issues/{key}/comments", { body: input, params: { key: issue } }, options);
+  const answers = ask != null || input.reply_to != null;
+  return post("/api/v2/comments", { body: { ...input, ...(answers ? { ask } : place) } }, options);
+}
+
+export type PostedComment = Result<"/api/v2/comments", "post">;
+
+export function createComment(issue: string, input: NewComment, options: ApiOptions = {}) {
+  return postComment({ issue }, input, options);
+}
+
+async function decideSuggestion(
+  id: string,
+  decision: Body<"/api/v2/comments/{id}/decision", "put">["decision"],
+  options: ApiOptions
+) {
+  const { artifact_id } = (await getComment(id, options)).comment;
+  if (artifact_id === null) throw new Error(`comment ${id} stands in no document`);
+  return put(
+    "/api/v2/comments/{id}/decision",
+    { body: { decision, precondition: await documentBase(artifact_id, options) }, params: { id } },
+    options
+  );
 }
 
 export function acceptSuggestion(id: string, options: ApiOptions = {}) {
-  return put(
-    "/api/v2/comments/{id}/state",
-    { body: { state: "accepted" }, params: { id } },
-    options
-  );
+  return decideSuggestion(id, "accepted", options);
 }
 
 export function rejectSuggestion(id: string, options: ApiOptions = {}) {
-  return put(
-    "/api/v2/comments/{id}/state",
-    { body: { state: "rejected" }, params: { id } },
-    options
-  );
+  return decideSuggestion(id, "rejected", options);
 }
 
 export function resolveComment(id: string, options: ApiOptions = {}) {
-  return put(
-    "/api/v2/comments/{id}/state",
-    { body: { state: "resolved" }, params: { id } },
-    options
-  );
+  return patch("/api/v2/comments/{id}", { body: { state: "resolved" }, params: { id } }, options);
 }
 
 export function editComment(
@@ -1263,29 +1264,56 @@ export function deleteArtifact(id: string, options: ApiOptions = {}) {
 }
 
 export async function getCommentHistory(id: string, options: ApiOptions = {}) {
-  const { deleted_at, deleted_by, items } = await get(
-    "/api/v2/comments/{id}/corrections",
-    { params: { id } },
+  const { deleted_at, edits } = await get(
+    "/api/v2/comments/{id}",
+    { params: { id }, query: { include: ["edits"] } },
     options
   );
-  return { deleted_at, deleted_by, entries: items };
+  if (edits === undefined) throw new Error(`the read of comment ${id} lacks its edits`);
+  return { deleted_at, entries: edits.items };
 }
+
+type CommentRow = Result<"/api/v2/comments", "get">["items"][number];
+
+function withWords<Row extends Pick<CommentRow, "body" | "id">>(row: Row): Row & { body: string } {
+  if (row.body === undefined) throw new Error(`comment ${row.id} came without its text`);
+  return { ...row, body: row.body };
+}
+
+const MOST_COMMENTS = 5000;
+
+async function everyComment(query: Query<"/api/v2/comments", "get">, options: ApiOptions) {
+  let page = await get("/api/v2/comments", { query: { ...query, limit: MOST_COMMENTS } }, options);
+  const rows = [...page.items];
+  while (page.next !== null) {
+    page = await request<typeof page>(page.next, "GET", undefined, options);
+    rows.push(...page.items);
+  }
+  return rows.map(withWords);
+}
+
+export type ListedComment = Awaited<ReturnType<typeof listComments>>[number];
 
 export function listComments(
   issue: string,
   artifact: string | undefined = undefined,
   options: ApiOptions = {}
 ) {
-  return everyRow(
-    (page) =>
-      get(
-        "/api/v2/issues/{key}/comments",
-        { params: { key: issue }, query: { artifact, ...page } },
-        options
-      ),
-    (comment) => comment.id,
-    LIST_KEPT_CHANGING
+  return everyComment({ artifact, include: ["deliveries"], issue }, options);
+}
+
+export function attemptsOf(comment: Pick<CommentRow, "deliveries" | "id"> | undefined) {
+  if (comment === undefined) return [];
+  if (comment.deliveries === undefined) {
+    throw new Error(`comment ${comment.id} came without its deliveries`);
+  }
+  return comment.deliveries.flatMap(({ attempts, target }) =>
+    attempts.map((attempt) => ({ ...attempt, target }))
   );
+}
+
+function deliveryTo(comment: string, target: string): string {
+  return `${comment}:${target}`;
 }
 
 export async function getComment(id: string, options: ApiOptions = {}) {
@@ -1307,7 +1335,7 @@ export function replyToCommentBlock(
   issue: string,
   comment: string,
   block: string,
-  input: Omit<Body<"/api/v2/issues/{key}/comments", "post">, "reply_to" | "reply_to_block">,
+  input: Omit<NewComment, "reply_to" | "reply_to_block">,
   options: ApiOptions = {}
 ) {
   return createComment(issue, { ...input, reply_to: comment, reply_to_block: block }, options);
@@ -1630,16 +1658,19 @@ export function acceptAgentDelivery(messageID: string, attempt: number, actor: A
   );
 }
 
-export function replyToCommentDelivery(
+export async function replyToCommentDelivery(
   commentID: string,
-  input: Body<"/api/v2/comments/{id}/replies", "post">,
-  actor: Actor
+  input: Body<"/api/v2/deliveries/{id}/replies", "post">,
+  actor: Actor,
+  query: Query<"/api/v2/deliveries/{id}/replies", "post"> = {}
 ) {
-  return post(
-    "/api/v2/comments/{id}/replies",
-    { body: input, params: { id: commentID } },
+  const answer = await post(
+    "/api/v2/deliveries/{id}/replies",
+    { body: input, params: { id: deliveryTo(commentID, `session:${actor.id}`) }, query },
     { actor, as: "agent" }
   );
+  if (!("id" in answer)) throw new Error(`the answer stored no reply: ${JSON.stringify(answer)}`);
+  return answer;
 }
 
 export function createHandoff(
@@ -1871,12 +1902,12 @@ export function getArchitecture(project: string, options: ApiOptions = {}) {
 
 export function retryCommentDelivery(
   comment: string,
-  input: Body<"/api/v2/comments/{id}/deliveries", "post">,
+  { target, ...input }: Body<"/api/v2/deliveries/{id}/attempts", "post"> & { target: string },
   options: ApiOptions = {}
 ) {
   return post(
-    "/api/v2/comments/{id}/deliveries",
-    { body: input, params: { id: comment } },
+    "/api/v2/deliveries/{id}/attempts",
+    { body: input, params: { id: deliveryTo(comment, target) } },
     options
   );
 }

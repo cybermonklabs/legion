@@ -19,6 +19,7 @@ import {
   spendPageTimeUntil,
 } from "./agents";
 import {
+  attemptsOf,
   createComment,
   createDirectPost,
   createIssue,
@@ -1840,7 +1841,7 @@ async function attemptOf(
   const sent = (await listAgentComments(sessionID))
     .flatMap((row) => [row, ...(row.replies ?? [])])
     .find((post) => post.body === body);
-  const attempt = [...(sent?.deliveries ?? [])]
+  const attempt = attemptsOf(sent)
     .sort((one, other) => one.attempt - other.attempt)
     .at(-1);
   return attempt === undefined ? undefined : { error: attempt.error, state: attempt.state };

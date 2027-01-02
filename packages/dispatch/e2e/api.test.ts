@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import type { Result } from "../web/src/api/paths";
-import { getIssue, getMessage, listIssues } from "./api";
+import { getIssue, getMessage, listComments, listIssues } from "./api";
 
 const at = "2026-12-31T12:00:00Z";
 const author = { id: "alice", kind: "user" } as const;
@@ -152,6 +152,47 @@ test("the issue list helper keeps rows beyond the first v2 page", async () => {
   expect(read).toHaveLength(201);
   expect(read[0]).toMatchObject({ key: "CORE-1", title: "Issue 1" });
   expect(read[200]).toMatchObject({ key: "CORE-201", title: "Issue 201" });
+});
+
+test("the comment list helper keeps the rows of each page that the server names as the next", async () => {
+  const comment = (id: string) =>
+    ({
+      anchor: null,
+      answers: null,
+      artifact_id: null,
+      ask_id: null,
+      author,
+      body: `The words of ${id}`,
+      created_at: at,
+      deleted_at: null,
+      deleted_by: null,
+      deliveries: [],
+      edited_at: null,
+      id,
+      issue_key: "CORE-1",
+      mentions: [],
+      reply_block: null,
+      reply_to: null,
+      resolved_at: null,
+      resolved_by: null,
+      state: "open",
+      suggestion: null,
+      turn: null,
+    }) satisfies Result<"/api/v2/comments", "get">["items"][number];
+  const next = "/api/v2/comments?cursor=second";
+  const read = await served(
+    (url) => {
+      const address = url.pathname + url.search;
+      if (address === next) {
+        return Response.json({ items: [comment("last")], next: null, total: 2 });
+      }
+      return url.pathname === "/api/v2/comments" && url.searchParams.get("issue") === "CORE-1"
+        ? Response.json({ items: [comment("first")], next, total: 2 })
+        : new Response(null, { status: 404 });
+    },
+    (options) => listComments("CORE-1", undefined, options)
+  );
+  expect(read.map(({ id }) => id)).toEqual(["first", "last"]);
 });
 
 test("the message helper keeps the message and replies in their existing separate places", async () => {

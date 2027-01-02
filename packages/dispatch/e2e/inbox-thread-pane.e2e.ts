@@ -3,6 +3,7 @@
 import { compareTimestamps } from "../web/src/lib/timestamps";
 import { setLiveSessions } from "./agents";
 import {
+  attemptsOf,
   createArtifactComment,
   createComment,
   createDirectPost,
@@ -850,7 +851,7 @@ test("a reply sent from the pane reaches the thread, and an Agent reply goes in 
         const sent = (row?.replies ?? []).find(
           (reply) => reply.body === "Hold the mirror for an hour."
         );
-        return (sent?.deliveries ?? []).map(({ delivery, target }) => ({ delivery, target }));
+        return attemptsOf(sent).map(({ delivery, target }) => ({ delivery, target }));
       })
       .toEqual([{ delivery: "aside", target: `session:${THREAD_SESSION.session_id}` }]);
   } finally {

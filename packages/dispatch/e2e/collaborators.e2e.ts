@@ -13,7 +13,7 @@ import {
   setListsState,
   setLiveSessions,
 } from "./agents";
-import { createComment, createIssue, listComments } from "./api";
+import { attemptsOf, createComment, createIssue, listComments } from "./api";
 import { nextFrames } from "./frames";
 import { gotoIssue } from "./issue-page";
 import { DESKTOP, PHONE } from "./issue-page-g";
@@ -459,7 +459,7 @@ test("a stopped role's mention is stored as a link to the role and kept for its 
     const stored = (await listComments(issueKey)).find((comment) =>
       comment.body.endsWith("please take the fix")
     );
-    expect(stored?.deliveries).toMatchObject([
+    expect(attemptsOf(stored)).toMatchObject([
       { state: "queued", target: `role:${tokens.implementer}` },
     ]);
   } finally {
@@ -488,7 +488,7 @@ test("a mention of another issue's stopped role fails at once, with Retry", asyn
     await expect(deliveries).not.toContainText("Kept for");
     await expect(deliveries.getByRole("button", { exact: true, name: "Retry" })).toBeVisible();
     const stored = (await listComments(issueKey)).find((comment) => comment.body === body);
-    expect(stored?.deliveries).toMatchObject([
+    expect(attemptsOf(stored)).toMatchObject([
       { error: `no holder for role ${token}`, state: "failed" },
     ]);
   } finally {

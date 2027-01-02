@@ -505,7 +505,7 @@ test("accepting a suggestion changes the text in both browsers and names a versi
           items.find((item) => item.id === rejected.id)
         )
       )
-      .toMatchObject({ resolved: true, suggestion: { accepted: false } });
+      .toMatchObject({ state: "resolved", suggestion: { accepted: false } });
   } finally {
     await bob.close();
     await alice.close();

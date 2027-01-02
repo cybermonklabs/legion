@@ -3,7 +3,6 @@
  * relay builds from the session's replay; every key and address reads the title the server holds
  * for its issue
  */
-import type { Comment } from "@legion/contracts";
 import { agentRow, getSentMessages } from "./agents";
 import {
   createComment,
@@ -74,11 +73,11 @@ test("agents-row-reply: a row's reply turn draws every form of a stored referenc
 }) => {
   const world = await seedReadingWorld();
   const asked = await messageTheSession(world.host.key, "What should I read next?");
-  const reply = (await replyToCommentDelivery(
+  const reply = await replyToCommentDelivery(
     asked.id,
     { attempt: 1, body: `${readingText(world)}\n\nThe window opens at 2026-03-08T06:30:00Z.` },
     { id: READING_SESSION_ID, kind: "session" }
-  )) as Comment;
+  );
   const row = await openReadingRow(page);
   const body = row.locator(`li[data-reply][data-turn="comment:${reply.id}"] div.dispatch-markdown`);
   await expectReadsReferences(body, world, "link");
@@ -90,11 +89,11 @@ test("reply-quote: the quote above a reply draws every form of its parent's refe
 }) => {
   const world = await seedReadingWorld();
   const asked = await messageTheSession(world.host.key, readingText(world));
-  const reply = (await replyToCommentDelivery(
+  const reply = await replyToCommentDelivery(
     asked.id,
     { attempt: 1, body: "Reading it now." },
     { id: READING_SESSION_ID, kind: "session" }
-  )) as Comment;
+  );
   const row = await openReadingRow(page);
   const quote = row.locator(
     `li[data-reply][data-turn="comment:${reply.id}"] a[href] [data-markdown-preview]`
@@ -128,11 +127,11 @@ test("agents-row-reply/direct-message: a row's reply to a message sent on no iss
 }) => {
   const world = await seedReadingWorld();
   const asked = await messageTheSessionAlone("What should I read next?");
-  const reply = (await replyToDirectPost(
+  const reply = await replyToDirectPost(
     asked.id,
     { attempt: 1, body: readingText(world) },
     { id: READING_SESSION_ID, kind: "session" }
-  )) as Comment;
+  );
   const row = await openReadingRow(page);
   const body = row.locator(`li[data-reply][data-turn="comment:${reply.id}"] div.dispatch-markdown`);
   await expectReadsReferences(body, world, "link");
