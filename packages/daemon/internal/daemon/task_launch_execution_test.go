@@ -232,13 +232,20 @@ func (configuredExecutionSpecs) SpawnSpec(context.Context, supervise.Claim) (run
 
 func readyExecutionWorker(t *testing.T, r *issueRig, epoch uint64, name string) (claim.Token, *supervise.Machine, *fake.Conn) {
 	t.Helper()
+	return readyExecutionWorkerOn(t, r, custodyTestIssue, name)
+}
+
+// readyExecutionWorkerOn starts an implementer named name on issue, an issue of the tree of
+// custodyTestIssue, and brings its session to ready.
+func readyExecutionWorkerOn(t *testing.T, r *issueRig, issue, name string) (claim.Token, *supervise.Machine, *fake.Conn) {
+	t.Helper()
 	ctx := t.Context()
-	worker, err := claim.AgentToken(r.project, custodyTestIssue, claim.Agent(name))
+	worker, err := claim.AgentToken(r.project, issue, claim.Agent(name))
 	if err != nil {
 		t.Fatal(err)
 	}
 	m, _, err := createPinnedForTest(t, r.sup, ctx, supervise.Claim{Token: worker, Project: r.project,
-		Issue: custodyTestIssue, Tree: custodyTestIssue, Role: claim.RoleImplementer, State: supervise.StateQueued})
+		Issue: issue, Tree: custodyTestIssue, Role: claim.RoleImplementer, State: supervise.StateQueued})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -5,5 +5,13 @@ body: |-
   Login level 9 keeps the marker lane to the listeners, Dispatch, the edge listener and the role service's storage login.
   The storage login reads a role's last marker through a consumer named `role-storage-mark-0` to `role-storage-mark-7` whose one filter is that marker's subject, and it reads no other stored message of ENVOY_NOTIFICATIONS.
   While all eight names are in use, a read waits for a free one.
+
+  This is stream generation 12. The start that adds `notifications.envoy.holder.>` to a stream that exists is the one that added generation 11's subject:
+  with `limits` retention, the first shared listener of this release, and with `interest`, the session listener, whose retention durable becomes `keep-to-max-age-g12`.
+  A listener with `ENVOY_STREAMS_OPERATOR_MADE=1` adds nothing: start the session listener of this release once without it, by the steps under "The stores that the Job does not make" in `packages/envoy/infra/docs/nats-hub.md`.
+  Until the stream lists the subject, no marker stores: a listener of this release answers each claim, release and delete with `503` `role_claim_not_written`, and the role service answers each change of a holder with `unavailable`.
+  So add the subject before the other listeners and the role service of this release take role changes.
+  Then raise the hub's `loginLevel` to 9 by "The login level" in the same document, once each auth service that answers the hub offers level 9.
+  Below level 9 a session on a host's shared login can publish a marker. On a hub at stream generation 12, never lower the level from 9 to 8.
 custom:
   Issue: INFRA-3570
