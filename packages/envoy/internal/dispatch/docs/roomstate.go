@@ -88,6 +88,7 @@ type documentUpdateClass struct {
 	observed       time.Time
 	instance       *roomInstance
 	admission      *schemaAdmission
+	moveText       *moveTextAdmission
 	landed         []guardedRange
 	othersMeasured int64
 

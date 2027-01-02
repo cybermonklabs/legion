@@ -77,6 +77,8 @@ const namesTwoProcessWitness = process.env.DISPATCH_E2E_TWO_PROCESS_WITNESS === 
 // (e2e/README.md, "The c-doc-links driver"), so `chromium` leaves it out of a run that names none.
 const docLinksSpecs = /\/doc-links\.e2e\.ts$/;
 const namesDocLinksMode = Boolean(process.env.DOC_LINKS_MODE);
+const legacyMoveSpecs = /\/move-legacy-custody\.e2e\.ts$/;
+const namesLegacyMove = process.env.DISPATCH_E2E_MOVE_LEGACY === "1";
 if (harnessProcessCount === 2 && process.env.PLAYWRIGHT_BASE_URL) {
   throw new Error(
     "DISPATCH_E2E_PROCESSES=2 runs against two Dispatch servers of this run's own behind the " +
@@ -126,7 +128,10 @@ const actionTimeout = 45_000;
 const multiprocessProjects = [
   {
     name: "chromium",
-    testMatch: harnessSignIn === "oidc" ? [signInSpecs, verifiedGithubSpecs] : multiprocessSpecs,
+    testMatch:
+      harnessSignIn === "oidc"
+        ? [signInSpecs, verifiedGithubSpecs]
+        : [multiprocessSpecs, ...(namesLegacyMove ? [legacyMoveSpecs] : [])],
     testIgnore:
       harnessSignIn === "oidc"
         ? undefined
@@ -159,6 +164,7 @@ const parallelProjects = [
       stubSpecs,
       nestingLayoutSpecs,
       ...(namesDocLinksMode ? [] : [docLinksSpecs]),
+      ...(namesLegacyMove ? [] : [legacyMoveSpecs]),
     ],
     grepInvert: phoneOnlyTagged,
     use: { ...devices["Desktop Chrome"] },

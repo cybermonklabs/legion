@@ -1,6 +1,12 @@
 import { uuidV4 } from "@legion/contracts/ids";
 import { DOMSerializer, Fragment, type Node as ProseMirrorNode } from "@milkdown/kit/prose/model";
-import { type EditorState, Plugin, PluginKey, type Transaction } from "@milkdown/kit/prose/state";
+import {
+  type EditorState,
+  Plugin,
+  PluginKey,
+  type Selection,
+  type Transaction,
+} from "@milkdown/kit/prose/state";
 import { CellSelection } from "@milkdown/kit/prose/tables";
 import {
   __draggedNode,
@@ -10,6 +16,7 @@ import {
 } from "@milkdown/kit/prose/view";
 import { $prose } from "@milkdown/kit/utils";
 import { COPY_TOKEN_ATTR, carriesCopyToken } from "./clipboard-html";
+import { captureOutlineMove } from "./move-capture";
 import { isTheDocumentsOwn } from "./progressive-build";
 
 export interface OwnCopy {
@@ -163,6 +170,19 @@ interface Channel {
 
 const channels = new WeakMap<EditorView, Channel>();
 
+const nativeDropHistory = new WeakMap<
+  EditorView,
+  (source: Selection, dispatch: () => void) => void
+>();
+
+export function setNativeDropHistory(
+  view: EditorView,
+  record: ((source: Selection, dispatch: () => void) => void) | undefined
+): void {
+  if (record === undefined) nativeDropHistory.delete(view);
+  else nativeDropHistory.set(view, record);
+}
+
 export function arrivingIn(view: EditorView): Arrival | null {
   return channels.get(view)?.arriving() ?? null;
 }
@@ -238,7 +258,18 @@ export function createTransfersPlugin(): Plugin<OwnCut | null> {
     const record: Open = { arrival: arrival({ spent, last }), event, deferred: false };
     handling = true;
     try {
-      within(record, () => view.dispatchEvent(event));
+      within(record, () => {
+        if (record.arrival.local && record.arrival.move) {
+          const source = __draggedNode(view) ?? view.state.selection;
+          const recordDrop = nativeDropHistory.get(view);
+          const dispatch = () => view.dispatchEvent(event);
+          return captureOutlineMove(view.state, () => {
+            if (recordDrop === undefined) dispatch();
+            else recordDrop(source, dispatch);
+          });
+        }
+        return view.dispatchEvent(event);
+      });
     } finally {
       handling = false;
     }

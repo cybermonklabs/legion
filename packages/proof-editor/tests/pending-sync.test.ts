@@ -2962,6 +2962,40 @@ async function withClosableConnections<T>(
   }
 }
 
+for (const operation of ["write", "replay"] as const) {
+  test(`a pending ${operation} that detects a closed database does not start another count`, async () => {
+    const logged = quietConsoleError();
+    let closed = false;
+    let lateCounts = 0;
+    try {
+      const { opened: page, close } = await withClosableConnections(() =>
+        writerPage(artifactId(), 1, serverWith("Shared text", 100), (edits) => ({
+          ...edits,
+          tally() {
+            if (closed) lateCounts += 1;
+            return edits.tally();
+          },
+        }))
+      );
+      await eventually("the open store has reported its pending count", () =>
+        expect(page.states.at(-1)?.stored).toBe(true)
+      );
+      close();
+      closed = true;
+      if (operation === "write") {
+        typeInto(page.doc, " more words");
+        expect((await page.sync.saved()).unsaved).toHaveLength(1);
+      } else {
+        await admit(page.sync, false);
+      }
+      expect(lateCounts).toBe(0);
+      expect(page.states.at(-1)?.stored).toBe(false);
+    } finally {
+      logged.mockRestore();
+    }
+  });
+}
+
 async function closablePage(artifact: string, clientId: number, server: Y.Doc) {
   const { opened: page, close } = await withClosableConnections(() =>
     writerPage(artifact, clientId, server)

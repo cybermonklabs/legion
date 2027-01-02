@@ -3,6 +3,9 @@ import { IDBObjectStore } from "fake-indexeddb";
 import { Window } from "happy-dom";
 import * as Y from "yjs";
 
+import { bindSharedUndoHistory, createUndoHistoryConnection } from "../src/durable-undo-history";
+import { BLOCK_ID_ATTR } from "../src/editor/schema/block-ids";
+import { moveOutlineRange } from "../src/outliner-structure";
 import {
   discardPendingEdits,
   openPendingEdits,
@@ -10,10 +13,21 @@ import {
   setPageHiding,
 } from "../src/pending-edits";
 import { keepInMemory } from "../src/pending-memory";
-import { newFormKey } from "../src/pending-rows";
+import {
+  bindPendingUndoHistory,
+  putUndoHistory,
+  readPendingUndoHistory,
+  UNDO_HISTORY,
+  withProtectedDatabase,
+  writeProtected,
+} from "../src/pending-move-store";
+import { newFormKey, PROTECTED_FORM } from "../src/pending-rows";
 import { startPendingSync } from "../src/pending-sync";
+import { createProofDoc } from "../src/proof-doc";
+import { dispatchAsOwnUndoStep, separateUndoStep } from "../src/shared-undo";
 import {
   moveUnloadFallback,
+  PROTECTED_UNLOAD_PREFIX,
   UNLOAD_FALLBACK_PREFIX,
   type UnloadRow,
   writeUnloadFallback,
@@ -21,6 +35,8 @@ import {
 import { failEveryTransaction } from "./failing-store";
 import { withFakeIndexedDB } from "./fake-indexeddb";
 import { holdWrite } from "./held-write";
+import { typeText, withMarksEditor } from "./marks-editor";
+import { endOfText, placeCaret } from "./paste";
 import {
   artifactId,
   paragraphText,
@@ -144,6 +160,370 @@ function storageRefusing(storage: Storage, refuses: (write: number) => boolean):
     },
   };
 }
+
+function storageWithQuota(storage: Storage, chars: number): Storage {
+  return {
+    clear: () => storage.clear(),
+    getItem: (key) => storage.getItem(key),
+    key: (index) => storage.key(index),
+    get length() {
+      return storage.length;
+    },
+    removeItem: (key) => storage.removeItem(key),
+    setItem(key, value) {
+      const before = snapshot(storage);
+      before[key] = value;
+      const used = Object.entries(before).reduce(
+        (sum, [name, text]) => sum + name.length + text.length,
+        0
+      );
+      if (used > chars)
+        throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+      storage.setItem(key, value);
+    },
+  };
+}
+
+const filler = "x".repeat(3_072);
+const firstBlock = "981598ba-f434-40f6-a346-209b75058a5e";
+const secondBlock = "1dbd40ab-4ca3-4a25-8786-d76f62ba9e32";
+
+async function pendingMoveAndTyping() {
+  const artifact = artifactId();
+  const scope = { artifactId: artifact, tabId: "reloaded-tab", login: "alice", generation: "1:2" };
+  const connection = createUndoHistoryConnection({ scope });
+  const server = serverWith("Seed", 100);
+  const root = server.getXmlFragment("prosemirror");
+  const first = root.get(0);
+  if (!(first instanceof Y.XmlElement)) throw new Error("Expected a fixture paragraph");
+  first.setAttribute(BLOCK_ID_ATTR, firstBlock);
+  const paragraph = new Y.XmlElement("paragraph");
+  const text = new Y.XmlText();
+  text.insert(0, `${filler}!`);
+  paragraph.setAttribute(BLOCK_ID_ATTR, secondBlock);
+  paragraph.insert(0, [text]);
+  root.push([paragraph]);
+  const seed = Y.encodeStateAsUpdate(server);
+  server.destroy();
+
+  const author = createProofDoc();
+  Y.applyUpdate(author, seed, SERVER);
+  const unbindHistory = bindSharedUndoHistory(author, connection.port);
+  const unbindPending = bindPendingUndoHistory(author, connection.pending);
+  const writer = { document: WRITER, login: "alice" };
+  const sync = startPendingSync({
+    artifactId: artifact,
+    deleteCount: 2,
+    doc: author,
+    onChange: () => {},
+    remoteOrigin: SERVER,
+    send: () => {},
+    store: Promise.resolve(undefined),
+    writer,
+  });
+  const metadata = {
+    artifactId: artifact,
+    clientId: author.clientID,
+    deletes: 2,
+    ...writer,
+  };
+  const rows: UnloadRow[] = [];
+  try {
+    await withMarksEditor(
+      author,
+      async ({ view }) => {
+        await sync.saved();
+        const siblingEnd = endOfText(view.state.doc, `${filler}!`);
+        dispatchAsOwnUndoStep(view, view.state.tr.delete(siblingEnd - 1, siblingEnd));
+        await sync.saved();
+        const { doc, tr } = view.state;
+        expect(moveOutlineRange(tr, 0, doc.child(0).nodeSize, doc.content.size)).toBe(true);
+        dispatchAsOwnUndoStep(view, tr);
+        await sync.saved();
+        separateUndoStep(view);
+        placeCaret(view, endOfText(view.state.doc, "Seed"));
+        typeText(view, " again");
+        await sync.saved();
+        rows.push(...sync.unconfirmed().map((row) => ({ ...metadata, ...row })));
+      },
+      { access: "edit", undo: "shared" }
+    );
+  } finally {
+    sync.destroy();
+    unbindPending();
+    unbindHistory();
+    author.destroy();
+  }
+  const inMemory = await readKeptRows(artifact, "alice");
+  await discardPendingEdits(inMemory.map(({ key }) => key));
+  expect(rows).toHaveLength(3);
+  expect(rows.map(({ move }) => move?.record.destination[0]?.blockId)).toEqual([
+    undefined,
+    firstBlock,
+    undefined,
+  ]);
+  expect(rows.map(({ undo }) => undo?.revision)).toEqual([1, 2, 3]);
+  return { artifact, connection, rows, scope, seed, writer };
+}
+
+test.each([
+  ["one full checkpoint fits", 10_000, true],
+  ["even one checkpoint is too large", 3_000, false],
+] as const)(
+  "quota keeps raw Yjs updates and move provenance when %s",
+  async (_, quota, keepsUndo) => {
+    const { artifact, connection, rows, scope, seed, writer } = await pendingMoveAndTyping();
+    const storage = profileStorage();
+    const logged = spyOn(console, "error").mockImplementation(() => {});
+    cleanups.push(() => logged.mockRestore());
+
+    writeUnloadFallback(rows, storageWithQuota(storage, quota), "tab-a");
+    expect(await moveUnloadFallback(storage)).toEqual({ inMemory: 0, recorded: 3, unrecorded: [] });
+    expect(Object.keys(snapshot(storage))).toEqual([]);
+
+    const store = await openPendingEdits(artifact, 999, 2, writer);
+    if (store === undefined) throw new Error("Expected IndexedDB on reload");
+    const reload = createProofDoc();
+    try {
+      const restored = await store.restoreRows();
+      expect(restored.map(({ update, move }) => ({ update, move }))).toEqual(
+        rows.map(({ update, move }) => ({ update, move }))
+      );
+      Y.applyUpdate(reload, seed);
+      for (const { update } of restored) Y.applyUpdate(reload, update);
+      const saved = await readPendingUndoHistory(connection.pending.scope);
+      expect(saved?.revision).toBe(keepsUndo ? 3 : undefined);
+      const reloadedHistory = createUndoHistoryConnection({
+        scope,
+        ...(saved && { stored: saved }),
+      });
+      bindSharedUndoHistory(reload, reloadedHistory.port);
+      await withMarksEditor(
+        reload,
+        ({ view, press }) => {
+          const textOf = () => view.state.doc.children.map((node) => node.textContent);
+          expect(textOf()).toEqual([filler, "Seed again"]);
+          press("Mod-z");
+          expect(textOf()).toEqual([filler, keepsUndo ? "Seed" : "Seed again"]);
+          if (keepsUndo) {
+            press("Mod-z");
+            expect(textOf()).toEqual(["Seed", filler]);
+            press("Mod-z");
+            expect(textOf()).toEqual(["Seed", `${filler}!`]);
+          }
+        },
+        { access: "edit", undo: "shared" }
+      );
+    } finally {
+      store.close();
+      reload.destroy();
+    }
+  }
+);
+
+test("distinct revisions that hold the same deleted text write the archive to IndexedDB once", async () => {
+  const { artifact, connection, rows, writer } = await pendingMoveAndTyping();
+  const first = rows[0];
+  const state = first?.undo?.history as { deletedContent?: Uint8Array } | undefined;
+  const archive = state?.deletedContent;
+  if (first === undefined || archive === undefined) throw new Error("Expected a real Undo archive");
+  expect(archive.byteLength).toBeGreaterThan(filler.length);
+
+  const sizes: number[] = [];
+  const put = IDBObjectStore.prototype.put;
+  const writes = spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (
+    this: IDBObjectStore,
+    value: unknown,
+    key?: IDBValidKey
+  ) {
+    if (this.name === UNDO_HISTORY) {
+      const content = value as {
+        bytes?: Uint8Array;
+        history?: { deletedContent?: Uint8Array };
+      };
+      const bytes = content.bytes ?? content.history?.deletedContent;
+      if (bytes !== undefined) sizes.push(bytes.byteLength);
+    }
+    return put.call(this, value, key);
+  });
+  cleanups.push(() => writes.mockRestore());
+  const store = await openPendingEdits(artifact, first.clientId, 2, writer);
+  if (store === undefined) throw new Error("Expected a pending store");
+  try {
+    for (const { at, update, move, undo } of rows) {
+      if (undo === undefined) throw new Error("Expected an independent revision");
+      const history = undo.history as { deletedContent?: Uint8Array };
+      expect(history.deletedContent).toBe(archive);
+      await store.record(update, at, {
+        move,
+        undo: { scope: undo.scope, frozen: { revision: undo.revision, history: undo.history } },
+      }).written;
+    }
+    expect(sizes).toEqual([archive.byteLength]);
+    const saved = await readPendingUndoHistory(connection.pending.scope);
+    const restored = saved?.history as { deletedContent?: Uint8Array } | undefined;
+    expect(saved?.revision).toBe(3);
+    expect(restored?.deletedContent).toEqual(archive);
+    expect((await store.restoreRows()).map(({ update }) => update)).toEqual(
+      rows.map(({ update }) => update)
+    );
+    if (saved === undefined) throw new Error("Expected the stored checkpoint");
+    await withProtectedDatabase<void>(undefined, (database) =>
+      writeProtected(database, [UNDO_HISTORY], (transaction) =>
+        putUndoHistory(transaction, {
+          scope: connection.pending.scope,
+          frozen: { history: saved.history, revision: 4 },
+        })
+      )
+    );
+    expect(sizes).toEqual([archive.byteLength]);
+    expect((await readPendingUndoHistory(connection.pending.scope))?.revision).toBe(4);
+  } finally {
+    store.close();
+  }
+});
+
+test("when the newest checkpoint is too large, an earlier fitting checkpoint survives", async () => {
+  const { connection, rows } = await pendingMoveAndTyping();
+  const storage = profileStorage();
+  writeUnloadFallback(rows, storageWithQuota(storage, 7_000), "tab-a");
+  expect(await moveUnloadFallback(storage)).toEqual({ inMemory: 0, recorded: 3, unrecorded: [] });
+  expect((await readPendingUndoHistory(connection.pending.scope))?.revision).toBe(1);
+});
+
+test("a declined raw row leaves the checkpoint of the last row of the saved prefix", async () => {
+  const { artifact, connection, rows } = await pendingMoveAndTyping();
+  const storage = profileStorage();
+  const logged = spyOn(console, "error").mockImplementation(() => {});
+  cleanups.push(() => logged.mockRestore());
+  writeUnloadFallback(
+    rows,
+    storageRefusing(storage, (write) => write === 3),
+    "tab-a"
+  );
+  expect(await moveUnloadFallback(storage)).toEqual({ inMemory: 0, recorded: 2, unrecorded: [] });
+  const restored = await readKeptRows(artifact, "alice");
+  expect(restored.map(({ update }) => update)).toEqual(
+    rows.slice(0, 2).map(({ update }) => update)
+  );
+  expect((await readPendingUndoHistory(connection.pending.scope))?.revision).toBe(2);
+});
+
+test("an IndexedDB checkpoint quota refusal commits the raw updates and leaves the checkpoint to retry", async () => {
+  const { artifact, connection, rows, writer } = await pendingMoveAndTyping();
+  const storage = profileStorage();
+  writeUnloadFallback(rows, storage, "tab-a");
+  const logged = spyOn(console, "error").mockImplementation(() => {});
+  const put = IDBObjectStore.prototype.put;
+  const quota = spyOn(IDBObjectStore.prototype, "put").mockImplementation(function (
+    this: IDBObjectStore,
+    value: unknown,
+    key?: IDBValidKey
+  ) {
+    const request = put.call(this, value, key);
+    if (this.name === UNDO_HISTORY && Array.isArray(key) && key.length === 4) {
+      request.addEventListener("success", () => {
+        Object.defineProperty(this.transaction, "error", {
+          value: new DOMException("The quota has been exceeded.", "QuotaExceededError"),
+        });
+        this.transaction.abort();
+      });
+    }
+    return request;
+  });
+  cleanups.push(
+    () => logged.mockRestore(),
+    () => quota.mockRestore()
+  );
+  const store = await openPendingEdits(artifact, 999, 2, writer);
+  if (store === undefined) throw new Error("Expected IndexedDB on reload");
+  try {
+    expect(await moveUnloadFallback(storage)).toEqual({ inMemory: 0, recorded: 3, unrecorded: [] });
+    expect((await store.restoreRows()).map(({ update, move }) => ({ update, move }))).toEqual(
+      rows.map(({ update, move }) => ({ update, move }))
+    );
+    expect(await readPendingUndoHistory(connection.pending.scope)).toBeUndefined();
+    expect(storage.length).toBe(1);
+
+    quota.mockRestore();
+    expect(await moveUnloadFallback(storage)).toEqual({ inMemory: 0, recorded: 1, unrecorded: [] });
+    expect((await readPendingUndoHistory(connection.pending.scope))?.revision).toBe(3);
+    expect(await store.restoreRows()).toHaveLength(3);
+    expect(storage.length).toBe(0);
+  } finally {
+    store.close();
+  }
+});
+
+test("a tab adopting raw rows leaves a checkpoint that the departing tab adds meanwhile", async () => {
+  const { artifact, connection, rows } = await pendingMoveAndTyping();
+  const storage = profileStorage();
+  let adopting: Promise<unknown> | undefined;
+  writeUnloadFallback(
+    rows,
+    storageRefusing(storage, (write) => {
+      if (write === rows.length + 1) adopting = moveUnloadFallback(storage);
+      return false;
+    }),
+    "tab-a"
+  );
+
+  if (adopting === undefined) throw new Error("Expected checkpoint storage after the raw rows");
+  expect(await adopting).toEqual({ inMemory: 0, recorded: 3, unrecorded: [] });
+  expect(await readPendingUndoHistory(connection.pending.scope)).toBeUndefined();
+  expect(storage.length).toBe(1);
+  expect(await moveUnloadFallback(storage)).toEqual({ inMemory: 0, recorded: 1, unrecorded: [] });
+  expect((await readPendingUndoHistory(connection.pending.scope))?.revision).toBe(3);
+  expect(await readKeptRows(artifact, "alice")).toHaveLength(3);
+  expect(storage.length).toBe(0);
+});
+
+test("an existing newer Undo checkpoint cannot retire the original bytes of a legacy fallback row", async () => {
+  const { artifact, connection, rows, writer } = await pendingMoveAndTyping();
+  const [first, move, last] = rows;
+  if (first?.undo === undefined || move?.undo === undefined || last?.undo === undefined) {
+    throw new Error("Expected a checkpoint for each of the three operations");
+  }
+  const storage = profileStorage();
+  for (const [index, { update, ...row }] of [first, move, last].entries()) {
+    storage.setItem(
+      `${PROTECTED_UNLOAD_PREFIX}old-tab:${artifact}:${index}`,
+      JSON.stringify(
+        {
+          ...row,
+          key: [PROTECTED_FORM + artifact, row.clientId, index + 1],
+          update: Buffer.from(update).toString("base64"),
+        },
+        (_, value) =>
+          value instanceof Uint8Array ? { $bytes: Buffer.from(value).toString("base64") } : value
+      )
+    );
+  }
+
+  const store = await openPendingEdits(artifact, last.clientId, 2, writer);
+  if (store === undefined) throw new Error("Expected IndexedDB on reload");
+  try {
+    await store.record(first.update, first.at, { protect: true }).written;
+    await store.record(move.update, move.at, { protect: true }).written;
+    await store.record(last.update, last.at, {
+      undo: {
+        frozen: { history: last.undo.history, revision: last.undo.revision },
+        scope: last.undo.scope,
+      },
+    }).written;
+    await store.clear(1);
+    await store.clear(2);
+    await moveUnloadFallback(storage);
+    const restored = await store.restoreRows();
+    expect(restored.map(({ update, move }) => ({ update, move }))).toEqual(
+      rows.map(({ update, move }) => ({ update, move }))
+    );
+    expect((await readPendingUndoHistory(connection.pending.scope))?.revision).toBe(3);
+    expect(Object.keys(snapshot(storage))).toEqual([]);
+  } finally {
+    store.close();
+  }
+});
 
 test("a write the storage refuses keeps no later row of its run and every row of the others", async () => {
   const storage = profileStorage();

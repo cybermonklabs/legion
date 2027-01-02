@@ -8,8 +8,11 @@ import {
   newRow,
   type PendingEdits,
   type PendingKey,
+  type PendingMove,
   type PendingRow,
   type PendingRowKind,
+  PROTECTED_FORM,
+  type RecordOptions,
   type RowWriter,
   restorable,
   restored,
@@ -61,14 +64,22 @@ export function keepUnloadRowInMemory(row: UnloadRow, copy: KeptCopy): void {
     if (held.clientId === row.clientId) seq = Math.max(seq, held.seq);
   }
   const writer = { document: row.document, login: row.login };
+  const form = row.protected === true ? PROTECTED_FORM : NEW_FORM;
   rows.push({
     ...newRow(
-      newFormKey(row.artifactId, row.clientId, seq + 1),
+      [form + row.artifactId, row.clientId, seq + 1],
       row.update,
       undefined,
       row.deletes,
       writer,
-      row.at
+      row.at,
+      {
+        move: row.move,
+        undo:
+          row.undo === undefined
+            ? undefined
+            : { revision: row.undo.revision, scope: row.undo.scope },
+      }
     ),
     copy,
   });
@@ -83,20 +94,21 @@ export function keepInMemory(
     update: Uint8Array;
     kind?: PendingRowKind;
     unwritten?: boolean;
+    move?: PendingMove | undefined;
   }[],
   deleteCount: number | undefined,
   writer: RowWriter
 ): Promise<void> {
   const kept = memoryRows.get(artifactId) ?? [];
   const held = new Set(kept.map((row) => editText([row.artifactId, row.clientId, row.seq])));
-  for (const { key, update, kind, unwritten } of rows) {
+  for (const { key, update, kind, unwritten, move } of rows) {
     if (held.has(editText(key))) {
       continue;
     }
     held.add(editText(key));
     copiesOfStored.add(editText(key));
     kept.push({
-      ...newRow(key, update, kind, deleteCount, writer),
+      ...newRow(key, update, kind, deleteCount, writer, undefined, { move }),
       parked: true,
       ...(unwritten === true ? { unwritten } : {}),
     });
@@ -195,15 +207,31 @@ export function memoryPendingEdits(
       seq = Math.max(seq, row.seq);
     }
   }
-  const append = (update: Uint8Array, kind?: PendingRowKind, at?: number): number => {
+  const append = (
+    update: Uint8Array,
+    kind?: PendingRowKind,
+    at?: number,
+    options: RecordOptions = {}
+  ): { seq: number; storedId: string } => {
     seq += 1;
+    const { move, undo } = options;
+    const storedId =
+      (options.protect === true || move !== undefined || undo !== undefined
+        ? PROTECTED_FORM
+        : NEW_FORM) + artifactId;
     rowsOf().push(
-      newRow(newFormKey(artifactId, clientId, seq), update, kind, deleteCount, writer, at)
+      newRow([storedId, clientId, seq], update, kind, deleteCount, writer, at, {
+        move,
+        undo:
+          undo === undefined ? undefined : { revision: undo.frozen.revision, scope: undo.scope },
+      })
     );
-    return seq;
+    return { seq, storedId };
   };
   const own = (row: PendingRow): boolean =>
-    row.artifactId === NEW_FORM + artifactId && row.clientId === clientId;
+    documentOf(row.artifactId) === artifactId &&
+    row.artifactId !== artifactId &&
+    row.clientId === clientId;
   const changedElsewhere = new Set<() => void>();
   const follower: Follower = {
     forget: () => {},
@@ -218,9 +246,13 @@ export function memoryPendingEdits(
     return done;
   };
   return {
-    record(update, at) {
-      const recorded = append(update, undefined, at);
-      return { seq: recorded, written: changed().then(() => recorded) };
+    record(update, at, options) {
+      const recorded = append(update, undefined, at, options);
+      return {
+        seq: recorded.seq,
+        storedId: recorded.storedId,
+        written: changed().then(() => recorded.seq),
+      };
     },
     clear(at) {
       forgetMemoryRows(artifactId, (row) => own(row) && row.seq === at);
@@ -241,8 +273,8 @@ export function memoryPendingEdits(
     },
     replace({ add, park }) {
       parkIn(park);
-      for (const { kind, update } of add) {
-        append(update, kind);
+      for (const { kind, update, protect } of add) {
+        append(update, kind, undefined, { protect });
       }
       return changed();
     },

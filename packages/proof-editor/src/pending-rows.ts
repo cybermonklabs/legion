@@ -1,9 +1,50 @@
+import type { OutlineMoveRecord } from "./move-capture";
+
 export const NEW_FORM = "\u0001";
+
+export const PROTECTED_FORM = "\u0002";
 
 export type PendingKey = [storedId: string, clientId: number, seq: number];
 
 export function newFormKey(artifactId: string, clientId: number, seq: number): PendingKey {
   return [NEW_FORM + artifactId, clientId, seq];
+}
+
+export function isProtectedKey([storedId]: PendingKey): boolean {
+  return storedId.startsWith(PROTECTED_FORM);
+}
+
+export interface MoveItemRef {
+  client: number;
+  clock: number;
+}
+
+export interface PendingMove {
+  item: MoveItemRef;
+  record: OutlineMoveRecord;
+}
+
+export type UndoScopeKey = readonly [
+  artifactId: string,
+  tabId: string,
+  login: string,
+  generation: string,
+];
+
+export interface FrozenUndoHistory {
+  revision: number;
+  history: unknown;
+}
+
+export interface PendingUndo {
+  scope: UndoScopeKey;
+  frozen: FrozenUndoHistory;
+  checkpoint?: false;
+}
+
+export interface PendingUndoStamp {
+  scope: UndoScopeKey;
+  revision: number;
 }
 
 export interface RowDocument {
@@ -30,6 +71,8 @@ export interface PendingRow {
   login?: string;
   document?: RowDocument;
   parked?: true;
+  move?: PendingMove;
+  undo?: PendingUndoStamp;
 }
 
 export interface RestoredEdit {
@@ -37,11 +80,27 @@ export interface RestoredEdit {
   update: Uint8Array;
   at: number;
   kind?: PendingRowKind;
+  move?: PendingMove;
+  undo?: PendingUndoStamp;
 }
 
 export interface NewPendingRow {
   update: Uint8Array;
   kind?: PendingRowKind;
+  protect?: boolean;
+}
+
+export interface RecordOptions {
+  protect?: boolean;
+  move?: PendingMove;
+  undo?: PendingUndo;
+  recover?: PendingKey | true;
+}
+
+export interface RecordedRow {
+  seq: number;
+  storedId?: string;
+  written: Promise<number>;
 }
 
 export interface KeptRow {
@@ -78,7 +137,7 @@ export function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
 }
 
 export interface PendingEdits {
-  record(update: Uint8Array, at?: number): { seq: number; written: Promise<number> };
+  record(update: Uint8Array, at?: number, options?: RecordOptions): RecordedRow;
   clear(seq: number): Promise<void>;
   clearThrough(seq: number): Promise<void>;
   restoreRows(): Promise<readonly RestoredEdit[]>;
@@ -146,7 +205,18 @@ export function restored(row: PendingRow): RestoredEdit {
   if (row.kind !== undefined) {
     edit.kind = row.kind;
   }
+  if (row.move !== undefined) {
+    edit.move = row.move;
+  }
+  if (row.undo !== undefined) {
+    edit.undo = row.undo;
+  }
   return edit;
+}
+
+export interface RowExtras {
+  move?: PendingMove | undefined;
+  undo?: PendingUndoStamp | undefined;
 }
 
 export function newRow(
@@ -155,7 +225,8 @@ export function newRow(
   kind: PendingRowKind | undefined,
   deleteCount: number | undefined,
   writer: RowWriter,
-  at = Date.now()
+  at = Date.now(),
+  { move, undo }: RowExtras = {}
 ): PendingRow {
   return {
     artifactId,
@@ -167,6 +238,8 @@ export function newRow(
     ...(deleteCount === undefined ? {} : { deletes: deleteCount }),
     ...(writer.login === undefined ? {} : { login: writer.login }),
     ...(writer.document === undefined ? {} : { document: writer.document }),
+    ...(move === undefined ? {} : { move }),
+    ...(undo === undefined ? {} : { undo }),
   };
 }
 
@@ -179,7 +252,9 @@ export function sameKey(row: PendingRow, [storedId, clientId, seq]: PendingKey):
 }
 
 export function documentOf(storedId: string): string {
-  return storedId.startsWith(NEW_FORM) ? storedId.slice(NEW_FORM.length) : storedId;
+  return storedId.startsWith(NEW_FORM) || storedId.startsWith(PROTECTED_FORM)
+    ? storedId.slice(1)
+    : storedId;
 }
 
 export function editText([storedId, clientId, seq]: PendingKey): string {

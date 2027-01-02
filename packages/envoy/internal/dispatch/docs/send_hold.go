@@ -20,6 +20,12 @@ var (
 
 var heldForGood = make(chan struct{})
 
+var releasedMoveHistory = func() <-chan struct{} {
+	ready := make(chan struct{})
+	close(ready)
+	return ready
+}()
+
 type roomDelivery struct {
 	deleteCloseSeams
 	committed                  atomic.Uint64
@@ -276,6 +282,12 @@ func (s *Service) onPeerSend(info websocket.PeerSendInfo) <-chan struct{} {
 		return nil
 	}
 	admission := socketAdmissionOf(info.Context)
+	if info.Kind == websocket.PeerSendAuth && admission != nil && admission.moveHistoryReply.Swap(false) {
+		if info.Held != 0 {
+			return releasedMoveHistory
+		}
+		return nil
+	}
 	document := info.Kind == websocket.PeerSendSyncStep2 || info.Kind == websocket.PeerSendUpdate
 	instance.unstoredMu.Lock()
 	defer instance.unstoredMu.Unlock()

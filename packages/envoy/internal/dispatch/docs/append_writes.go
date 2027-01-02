@@ -56,6 +56,7 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room strin
 		}
 		pending = recordPendingRoom(ctx, tx, room, read.historyHead(), read.deletes, recovered)
 	}
+	stored := read.latest
 	read = read.after(pending)
 	cursor, err := resolvedAppendingCursor(ctx, room, flush)
 	if err != nil {
@@ -79,9 +80,28 @@ func (p *PgVersioned) appendUpdatesTx(ctx context.Context, tx pgx.Tx, room strin
 	if err := checkSocketProjectAccess(ctx, tx, room, flush, updates); err != nil {
 		return 0, nil, err
 	}
+	if kind == appendBrowser {
+		if err := read.requireMoveProjection(ctx, tx, room, updates); err != nil {
+			return 0, nil, err
+		}
+	}
+	var moveWrite *writeStatement
+	if capture := moveCaptureFrom(ctx); kind == appendDerived && capture != nil && capture.record != nil && len(updates) == 1 {
+		record := capture.record
+		capture.record = nil
+		if pending != nil && pending.rebuilt {
+			return 0, nil, fmt.Errorf("%w: room %s's history was rebuilt in the transaction that moves its blocks", errMoveArchiveUnavailable, room)
+		}
+		if moveWrite, err = p.planDerivedMove(ctx, tx, room, stored, head, read.generation, read.deletes, updates[0].Update, record); err != nil {
+			return 0, nil, err
+		}
+	}
 	plan, err := p.appendWrites(ctx, tx, tx, room, head, updates, true)
 	if err != nil {
 		return 0, nil, err
+	}
+	if moveWrite != nil {
+		plan.add(*moveWrite)
 	}
 	if err := plan.send(ctx, tx); err != nil {
 		return 0, nil, err

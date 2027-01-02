@@ -3,6 +3,7 @@ import { settled } from "@legion/test-fixtures/wait";
 import { IDBObjectStore } from "fake-indexeddb";
 import * as Y from "yjs";
 
+import { createUndoHistoryConnection } from "../src/durable-undo-history";
 import {
   applyKeptRows,
   discardPendingEdits,
@@ -18,6 +19,14 @@ import {
   memoryPendingEdits,
   setAsideInMemory,
 } from "../src/pending-memory";
+import {
+  freezeUndoLater,
+  readPendingUndoHistory,
+  settlePendingUndo,
+  UNDO_HISTORY,
+  withProtectedDatabase,
+  writeProtected,
+} from "../src/pending-move-store";
 import {
   newFormKey,
   type PendingEdits,
@@ -122,6 +131,88 @@ test("two clients on one document keep their own rows, under the same sequence n
   await first.clear(1);
   expect((await second.tally()).count).toBe(1);
   expect(textOf((await second.restoreRows()).map((row) => row.update))).toBe("b");
+});
+
+test("queued edits share one freeze and commit its history only with the last edit in the batch", async () => {
+  const artifact = artifactId();
+  const doc = new Y.Doc();
+  try {
+    const connection = createUndoHistoryConnection({
+      scope: { artifactId: artifact, tabId: "tab", login: "alice", generation: "1:0" },
+    });
+    let reads = 0;
+    connection.port.setSnapshotReader(() => {
+      reads += 1;
+      return { version: 1, undo: [], redo: [] };
+    });
+    const store = await open(artifact, 1, 0, alice);
+    const [first, second, third] = edits(1, ["first ", "second ", "third"]);
+    if (!first || !second || !third) throw new Error("Expected three edits");
+    const earlier = freezeUndoLater(doc, connection.pending);
+    settlePendingUndo(doc);
+    const prefix = freezeUndoLater(doc, connection.pending);
+    const tail = freezeUndoLater(doc, connection.pending);
+
+    await store.record(first, undefined, { undo: await earlier }).written;
+    await store.record(second, undefined, { undo: await prefix }).written;
+    expect((await readPendingUndoHistory(connection.pending.scope))?.revision).toBe(1);
+    const beforeTail = await store.restoreRows();
+    expect(textOf(beforeTail.map(({ update }) => update))).toBe("first second ");
+    expect(beforeTail.map(({ undo }) => undo?.revision)).toEqual([1, 2]);
+    await store.record(third, undefined, { undo: await tail }).written;
+
+    expect(reads).toBe(2);
+    expect((await readPendingUndoHistory(connection.pending.scope))?.revision).toBe(2);
+    expect((await store.restoreRows()).map(({ undo }) => undo?.revision)).toEqual([1, 2, 2]);
+  } finally {
+    doc.destroy();
+  }
+});
+
+test("an advancing checkpoint replaces only its own archive and a stale writer cannot overwrite it", async () => {
+  const artifact = artifactId();
+  const scope = [artifact, "tab", "alice", "1:0"] as const;
+  const otherScope = [artifact, "another-tab", "alice", "1:0"] as const;
+  const empty = { version: 1, undo: [], redo: [] };
+  const inline = { revision: 1, history: { ...empty, deletedContent: Uint8Array.of(1) } };
+  await withProtectedDatabase<void>(undefined, (database) =>
+    writeProtected(database, [UNDO_HISTORY], (transaction) => {
+      const records = transaction.objectStore(UNDO_HISTORY);
+      records.put(inline, [...scope]);
+      records.put(inline, [...otherScope]);
+    })
+  );
+  expect(await readPendingUndoHistory(scope)).toEqual(inline);
+
+  const earlier = await open(artifact, 91, 0, alice);
+  const current = await open(artifact, 92, 0, alice);
+  const next = { revision: 3, history: { ...empty, deletedContent: Uint8Array.of(3) } };
+  await current.record(edit(92, "current"), undefined, { undo: { scope, frozen: next } }).written;
+  await earlier.record(edit(91, "late"), undefined, {
+    undo: { scope, frozen: { revision: 2, history: inline.history } },
+  }).written;
+  expect(await readPendingUndoHistory(scope)).toEqual(next);
+  expect(await readPendingUndoHistory(otherScope)).toEqual(inline);
+  expect(textOf((await current.restoreRows()).map(({ update }) => update))).toBe("latecurrent");
+
+  const cleared = { revision: 4, history: empty };
+  await current.record(edit(93, "cleared"), undefined, { undo: { scope, frozen: cleared } })
+    .written;
+  expect(await readPendingUndoHistory(scope)).toEqual(cleared);
+  expect(await readPendingUndoHistory(otherScope)).toEqual(inline);
+});
+
+test("closing the pending store lets an invalidated tally reread both databases", async () => {
+  const artifact = artifactId();
+  const store = await open(artifact, 1);
+  await store.record(edit(1, "words kept at close")).written;
+  await store.record(edit(1, "words in protected custody"), undefined, { protect: true }).written;
+
+  const counting = store.tally();
+  store.refresh();
+  store.close();
+
+  expect(await counting).toMatchObject({ count: 2, kept: 0 });
 });
 
 test("clear deletes this client's row at exactly that sequence number", async () => {

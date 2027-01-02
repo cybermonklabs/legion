@@ -22,6 +22,7 @@ import (
 const (
 	maxAwarenessClientsPerSocket = 4
 	maxAwarenessMessageBytes     = 256 << 10
+	maxMoveRecordBytes           = 1 << 20
 	maxDocumentMessageHeader     = 512
 	continuationFrame            = 0x0
 	finalFrame                   = 0x80
@@ -29,7 +30,10 @@ const (
 	maxFrameHeader               = 14
 	hocuspocusSync               = 0
 	hocuspocusAwareness          = 1
+	hocuspocusSyncReply          = 4
+	hocuspocusStateless          = 5
 	syncStep1                    = 0
+	syncStep2                    = 1
 )
 
 type pageAwareness struct {
@@ -88,6 +92,7 @@ const (
 	limitIdle awarenessLimitMode = iota
 	limitDeciding
 	limitAwareness
+	limitMoveRecord
 	limitPassing
 	limitSkipping
 	limitRefusing
@@ -101,6 +106,7 @@ type awarenessLimitWriter struct {
 	sockets  *atomic.Int64
 	received *time.Time
 	page     *pageAwareness
+	moves    *moveRecordQueue
 	hijacked bool
 }
 
@@ -121,6 +127,7 @@ func (w *awarenessLimitWriter) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	}
 	filtered := newAwarenessLimitConn(conn, w.room, pending, w.logger, w.end)
 	filtered.received, filtered.page = w.received, w.page
+	filtered.moves = w.moves
 	buffers.Reader.Reset(filtered)
 	return filtered, buffers, nil
 }
@@ -129,23 +136,25 @@ func (w *awarenessLimitWriter) Unwrap() http.ResponseWriter { return w.ResponseW
 
 type awarenessLimitConn struct {
 	net.Conn
-	room       string
-	end        *socketEnd
-	logger     *slog.Logger
-	live       map[uint64]struct{}
-	src        *bufio.Reader
-	out        bytes.Buffer
-	through    int64
-	message    []byte
-	mode       awarenessLimitMode
-	name       string
-	key        [4]byte
-	completing bool
-	abandoned  bool
-	received   *time.Time
-	page       *pageAwareness
-	greeted    bool
-	own        *awarenessEntry
+	room          string
+	end           *socketEnd
+	logger        *slog.Logger
+	live          map[uint64]struct{}
+	src           *bufio.Reader
+	out           bytes.Buffer
+	through       int64
+	message       []byte
+	mode          awarenessLimitMode
+	name          string
+	key           [4]byte
+	completing    bool
+	abandoned     bool
+	received      *time.Time
+	page          *pageAwareness
+	greeted       bool
+	own           *awarenessEntry
+	moves         *moveRecordQueue
+	stateTransfer bool
 }
 
 func newAwarenessLimitConn(conn net.Conn, room string, pending []byte, logger *slog.Logger, end *socketEnd) *awarenessLimitConn {
@@ -216,6 +225,10 @@ func (c *awarenessLimitConn) completeMessage() error {
 		c.own = nil
 		c.page.announce(*own)
 	}
+	if c.moves != nil {
+		c.moves.lastStateTransfer.Store(c.stateTransfer)
+	}
+	c.stateTransfer = false
 	c.completing = false
 	return nil
 }
@@ -266,6 +279,8 @@ func (c *awarenessLimitConn) readFrame() error {
 		return c.refuse(payload, final)
 	case limitAwareness:
 		return c.collect(payload, final)
+	case limitMoveRecord:
+		return c.collectMoveRecord(payload, final)
 	default:
 		return c.decide(payload, final)
 	}
@@ -276,7 +291,7 @@ func (c *awarenessLimitConn) decide(payload int64, final bool) error {
 	if room := int64(maxDocumentMessageHeader - len(c.message)); want > room {
 		want = room &^ 3
 	}
-	if want <= 0 {
+	if want == 0 && payload != 0 {
 		return fmt.Errorf("dispatch: a document socket's message does not name its document and type within %d bytes", maxDocumentMessageHeader)
 	}
 	start := len(c.message)
@@ -300,11 +315,56 @@ func (c *awarenessLimitConn) decide(payload int64, final bool) error {
 		c.message = append(c.message[:0], c.message[read:]...)
 		c.mode = limitAwareness
 		return c.collect(rest, final)
+	case kind == hocuspocusSync || kind == hocuspocusSyncReply:
+		subtype, err := encoding.NewDecoder(c.message[read:]).ReadVarUint()
+		if err != nil && !final && rest == 0 && len(c.message) < maxDocumentMessageHeader {
+			c.mode = limitDeciding
+			return nil
+		}
+		c.greeted = err == nil && kind == hocuspocusSync && subtype == syncStep1
+		c.stateTransfer = err == nil && name == c.room && subtype == syncStep2
+		c.pass(rest, final)
+		return nil
+	case kind == hocuspocusStateless && name == c.room && c.moves != nil && c.moves.enabled.Load():
+		c.mode = limitMoveRecord
+		return c.collectMoveRecord(rest, final)
 	default:
-		c.greeted = kind == hocuspocusSync && bytes.HasPrefix(c.message[read:], []byte{syncStep1})
+		c.greeted = false
 		c.pass(rest, final)
 		return nil
 	}
+}
+
+func (c *awarenessLimitConn) collectMoveRecord(n int64, final bool) error {
+	if n > int64(maxMoveRecordBytes-len(c.message)) {
+		return fmt.Errorf("%w: more than %d bytes", errMoveRecord, maxMoveRecordBytes)
+	}
+	start := len(c.message)
+	c.message = append(c.message, make([]byte, n)...)
+	if _, err := io.ReadFull(c.src, c.message[start:]); err != nil {
+		return err
+	}
+	c.unmask(start)
+	if !final {
+		return nil
+	}
+	if c.end.refusesMessage() {
+		c.message = nil
+		c.abandoned = true
+		return c.discard()
+	}
+	_, _, read, _ := documentMessageKind(c.message)
+	handled, err := c.moves.collect(c.message[read:])
+	if err != nil {
+		return err
+	}
+	if !handled {
+		c.writeFrame(gws.BinaryMessage, true, c.message)
+	}
+	c.mode, c.greeted = limitIdle, false
+	c.completing = !handled
+	c.message = nil
+	return nil
 }
 
 func (c *awarenessLimitConn) collect(n int64, final bool) error {

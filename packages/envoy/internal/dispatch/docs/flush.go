@@ -242,6 +242,7 @@ func (s *Service) flushRun(flush *RoomFlush, through uint64) ([]BrowserUpdate, [
 			landed:           class.landed,
 			admission:        class.admission,
 			instance:         class.instance,
+			moveText:         class.moveText,
 			othersMeasured:   stored[index].othersMeasured,
 			unmeasuredCredit: class.unmeasuredCredit,
 		}

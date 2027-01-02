@@ -36,6 +36,8 @@ type BrowserUpdate struct {
 	Observed       time.Time
 	admission      *schemaAdmission
 	instance       *roomInstance
+	moveFenced     bool
+	moveText       *moveTextAdmission
 	guarded        []guardedRange
 	landed         []guardedRange
 	refusedCut     *[][2]uint64
@@ -265,6 +267,9 @@ func (p *PgVersioned) appendRoomTx(ctx context.Context, room string, flush *Room
 		updates = countUnmeasured(updates, gating, head)
 	}
 	if err := checkSocketProjectAccess(ctx, tx, room, flush, updates); err != nil {
+		return 0, err
+	}
+	if err := read.requireMoveProjection(ctx, tx, room, updates); err != nil {
 		return 0, err
 	}
 	updates, err = cutRefusedGuards(ctx, tx, room, updates)

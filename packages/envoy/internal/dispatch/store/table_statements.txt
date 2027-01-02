@@ -427,6 +427,7 @@ server_process_excerpts_owed_by_document actor | the processes that take owed ex
 server_process_fence_protocols actor | which form of the daemon's fence a process obeys | until server_processes says it, then INFRA-10507 deletes it | into server_processes
 server_process_keyword_spec_vectors actor | which form of the specification's words a process reads | until server_processes says it, then INFRA-10507 deletes it | into server_processes
 server_process_mergeable_barriers actor | before which time a reading of whether a pull request can merge is too old for a process | until server_processes says it, then INFRA-10507 deletes it | into server_processes
+server_process_move_archive actor | which server processes preserve document move archives | nearest server_processes: a separate table avoids locking the registry during migration
 server_process_rank_lock_order actor | in which order a process locks the ranks of issues | until server_processes says it, then INFRA-10507 deletes it | into server_processes
 server_process_search_upkeep actor | the processes that know the new upkeep of the search | until server_processes says it, then INFRA-10507 deletes it | into server_processes
 server_process_session_recording actor | whether a process records each use of an agent session | until server_processes says it, then INFRA-10507 deletes it | into server_processes

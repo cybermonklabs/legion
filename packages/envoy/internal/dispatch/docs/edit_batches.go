@@ -112,7 +112,11 @@ func (s *Service) applyOps(ctx context.Context, artifactID string, ops []model.E
 		write.prevalidated = prevalidated
 		s.releasePassedFork(ctx, joinedLiveWrite(ctx, artifactID))
 	}
-	err := s.applyLiveOperation(ctx, artifactID, actor, write.options(), func(doc *crdt.Doc, current pmdoc.ValidDocument, previous func() (*pmdoc.RenderedDocument, error), transact func(func(*crdt.Transaction))) error {
+	ctx, writeDocument, err := s.moveWriterFor(ctx, ops)
+	if err != nil {
+		return EditOutcome{}, err
+	}
+	err = s.applyLiveOperation(ctx, artifactID, actor, write.options(), func(doc *crdt.Doc, current pmdoc.ValidDocument, previous func() (*pmdoc.RenderedDocument, error), transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		since := authoredClock(ctx, artifactID, doc)
 		var mutationErr error
@@ -147,7 +151,7 @@ func (s *Service) applyOps(ctx context.Context, artifactID string, ops []model.E
 					return err
 				}
 				var err error
-				if write.edited, err = pmdoc.UpdateEditedDocument(transaction, fragment, current, write.written.runs, write.valid, tree); err != nil {
+				if write.edited, err = writeDocument(transaction, fragment, current, write.written.runs, write.valid, tree); err != nil {
 					return err
 				}
 				return s.registerStampedAskBlocks(ctx, artifactID, stamped)
@@ -338,7 +342,11 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 		return EditOutcome{Token: token}, nil
 	}
 	write := batchWrite{ops: ops, removal: removal, working: working}
-	err := s.applyLiveOperation(ctx, artifactID, actor, write.options(), func(doc *crdt.Doc, current pmdoc.ValidDocument, previous func() (*pmdoc.RenderedDocument, error), transact func(func(*crdt.Transaction))) error {
+	ctx, writeDocument, err := s.moveWriterFor(ctx, ops)
+	if err != nil {
+		return EditOutcome{}, err
+	}
+	err = s.applyLiveOperation(ctx, artifactID, actor, write.options(), func(doc *crdt.Doc, current pmdoc.ValidDocument, previous func() (*pmdoc.RenderedDocument, error), transact func(func(*crdt.Transaction))) error {
 		fragment := doc.GetXmlFragment(fragmentName)
 		since := authoredClock(ctx, artifactID, doc)
 		start, err := editTree(current, func() (*pmdoc.Node, error) { return treeOf(doc) })
@@ -360,7 +368,7 @@ func (s *Service) applyOpsUnconditional(ctx context.Context, artifactID string, 
 			}
 			var updateErr error
 			transact(func(transaction *crdt.Transaction) {
-				if write.edited, updateErr = pmdoc.UpdateEditedDocument(transaction, fragment, current, write.written.runs, write.valid, tree); updateErr != nil {
+				if write.edited, updateErr = writeDocument(transaction, fragment, current, write.written.runs, write.valid, tree); updateErr != nil {
 					return
 				}
 				updateErr = s.registerStampedAskBlocks(ctx, artifactID, stamped)

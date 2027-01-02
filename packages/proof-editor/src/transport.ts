@@ -15,7 +15,16 @@ import type { Awareness } from "y-protocols/awareness";
 import type { Doc } from "yjs";
 
 import { showUnsavedInput } from "./editing-session";
+import { capturingOutlineMove } from "./move-capture";
 import { openPendingEdits } from "./pending-edits";
+import {
+  MOVE_HISTORY_PREFIX,
+  MOVE_HISTORY_REQUEST,
+  MOVE_MESSAGE_PREFIX,
+  MOVE_READY_PREFIX,
+  newMoveChallenge,
+  withMoveChallenge,
+} from "./pending-move-store";
 import type { RowWriter } from "./pending-rows";
 import {
   NOTHING_DROPPED,
@@ -27,6 +36,8 @@ import {
   unsavedEntriesOfRows,
 } from "./pending-sync";
 import { createProofDoc } from "./proof-doc";
+import { createDocumentUndoBinding } from "./undo-history-binding";
+import { type MoveUndoHistory, readMoveUndoHistory } from "./undo-move-mappings";
 import type { UnloadRow } from "./unload-fallback";
 
 export function showKeptInputNotSaved(rows: readonly UnloadRow[], login: string | undefined): void {
@@ -42,11 +53,11 @@ export function showKeptInputNotSaved(rows: readonly UnloadRow[], login: string 
 
 export { type KeptEntry, keptEntries, watchDocument } from "./kept-text";
 export { openPendingEdits } from "./pending-edits";
-export {
-  type PendingEdits,
-  type PendingKey,
-  type RestoredEdit,
-  type RowWriter,
+export type {
+  PendingEdits,
+  PendingKey,
+  RestoredEdit,
+  RowWriter,
 } from "./pending-rows";
 export {
   type PendingState,
@@ -133,6 +144,8 @@ function isUpdateRefusedClose(event: { code: number; reason: string }): boolean 
   );
 }
 
+const AUTH_TOKEN = 0;
+
 const SILENCE_TIMEOUT_MS = 30_000;
 const HIDDEN_SILENCE_TIMEOUT_MS = 180_000;
 const LONGEST_ANSWER_TIMEOUT_MS = 300_000;
@@ -140,6 +153,7 @@ const HANDSHAKE_MS = 10_000;
 const LONGEST_HANDSHAKE_MS = 80_000;
 const FIRST_MESSAGE_MS = 5_000;
 const AWARENESS_ANSWER_MS = 2_000;
+const HISTORY_ANSWER_MS = 10_000;
 
 const pageHidden = () => globalThis.document?.visibilityState === "hidden";
 
@@ -177,6 +191,26 @@ class DocumentWebsocket extends HocuspocusProviderWebsocket {
   }
 }
 
+class DocumentProvider extends HocuspocusProvider {
+  constructor(
+    private readonly holdsBack: () => boolean,
+    configuration: ConstructorParameters<typeof HocuspocusProvider>[0]
+  ) {
+    super(configuration);
+  }
+
+  override documentUpdateHandler(update: Uint8Array, origin: unknown): void {
+    if (origin !== this && this.holdsBack()) {
+      return;
+    }
+    super.documentUpdateHandler(update, origin);
+  }
+
+  sendUpdate(update: Uint8Array): void {
+    super.documentUpdateHandler(update, undefined);
+  }
+}
+
 export function createDocumentConnection({
   artifactId,
   parameters,
@@ -188,13 +222,37 @@ export function createDocumentConnection({
   const doc = createProofDoc({ gcFilter: () => sync?.mayCollect() ?? true });
   let destroyed = false;
   let announced = false;
-  let provider: HocuspocusProvider;
+  let provider: DocumentProvider;
   let admitted: { readOnly: boolean; socket: WebSocket } | undefined;
   let readmitOnAnswer: WebSocket | undefined;
   let answerTimeoutMs = SILENCE_TIMEOUT_MS;
   let handshakeMs = HANDSHAKE_MS;
   let silent: { opened: boolean; until: number } | undefined;
   let focusTimer: ReturnType<typeof setTimeout> | undefined;
+  const challenges = new WeakMap<WebSocket, string>();
+  let moveNegotiated = false;
+  let readySocket: WebSocket | undefined;
+  let undoSocket: WebSocket | undefined;
+  const historyRetired = new WeakSet<WebSocket>();
+  let historyRedialed = false;
+  let historyAsk:
+    | {
+        socket: WebSocket;
+        reply: Promise<MoveUndoHistory | undefined>;
+        answer(history: MoveUndoHistory | undefined): void;
+      }
+    | undefined;
+  const answerHistory = (history: MoveUndoHistory | undefined) => {
+    const ask = historyAsk;
+    historyAsk = undefined;
+    ask?.answer(history);
+  };
+  const undoBinding = createDocumentUndoBinding({
+    artifactId,
+    doc,
+    login: callbacks.writer.login,
+    requestHistory: () => requestMoveHistory(),
+  });
   const clearFocusTimer = () => {
     clearTimeout(focusTimer);
     focusTimer = undefined;
@@ -224,7 +282,10 @@ export function createDocumentConnection({
   };
   const WebSocketPolyfill = class extends globalThis.WebSocket {
     constructor(socketUrl: string, protocols?: string | string[]) {
-      super(socketUrl, protocols);
+      const challenge = newMoveChallenge();
+      super(withMoveChallenge(socketUrl, challenge), protocols);
+      challenges.set(this, challenge);
+      answerHistory(undefined);
       clearFocusTimer();
       silent = { opened: false, until: Date.now() + handshakeMs };
       const isCurrent = () => websocket.webSocket === (this as WebSocket);
@@ -249,10 +310,15 @@ export function createDocumentConnection({
         }
       });
       this.addEventListener("close", (event) => {
+        if (historyAsk?.socket === this) {
+          answerHistory(undefined);
+        }
         if (!isCurrent()) {
           return;
         }
         clearFocusTimer();
+        readySocket = undefined;
+        sync?.socketClosed();
         if (isUpdateRefusedClose(event)) {
           websocket.shouldConnect = false;
         }
@@ -288,6 +354,78 @@ export function createDocumentConnection({
     },
     url,
   });
+  const requestMoveHistory = (): Promise<MoveUndoHistory | undefined> => {
+    const socket = websocket.webSocket;
+    if (destroyed || socket === null || socket !== readySocket || historyRetired.has(socket)) {
+      return Promise.resolve(undefined);
+    }
+    if (historyAsk?.socket === socket) {
+      return historyAsk.reply;
+    }
+    const { promise, resolve } = Promise.withResolvers<MoveUndoHistory | undefined>();
+    const unanswered = setTimeout(() => {
+      if (historyAsk?.socket !== socket) {
+        return;
+      }
+      historyRetired.add(socket);
+      answerHistory(undefined);
+      if (!historyRedialed) {
+        historyRedialed = true;
+        replaceAfter(socket, 0);
+      }
+    }, HISTORY_ANSWER_MS);
+    historyAsk = {
+      answer: (history) => {
+        clearTimeout(unanswered);
+        resolve(history);
+      },
+      reply: promise,
+      socket,
+    };
+    provider.sendStateless(MOVE_HISTORY_REQUEST);
+    const auth = createEncoder();
+    writeVarString(auth, artifactId);
+    writeVarUint(auth, MessageType.Auth);
+    writeVarUint(auth, AUTH_TOKEN);
+    writeVarString(auth, String(callbacks.schemaVersion));
+    websocket.send(toUint8Array(auth));
+    return promise;
+  };
+  const moveStateless = (socket: WebSocket, challenge: string, payload: string): void => {
+    if (payload === MOVE_READY_PREFIX + challenge) {
+      if (historyAsk?.socket === socket) {
+        answerHistory(undefined);
+      }
+      if (provider.isAuthenticated && provider.authorizedScope !== "readonly") {
+        moveNegotiated = true;
+        readySocket = socket;
+        sync?.moveReady();
+      }
+      return;
+    }
+    const prefix = `${MOVE_HISTORY_PREFIX}${challenge}:`;
+    if (!payload.startsWith(prefix) || historyAsk?.socket !== socket) {
+      return;
+    }
+    let history: MoveUndoHistory | undefined;
+    try {
+      history = readMoveUndoHistory(payload.slice(prefix.length));
+      historyRedialed = false;
+    } catch (error) {
+      console.error("The document server sent an unreadable move history", error);
+    }
+    answerHistory(history);
+  };
+  const admitUndo = async (): Promise<void> => {
+    try {
+      const restored = await (sync?.replayed() ?? Promise.resolve(true));
+      if (!destroyed) {
+        await undoBinding.admitted(restored);
+      }
+    } catch (error) {
+      console.error("Could not restore this document's Undo history", error);
+    }
+  };
   const notifyAdmitted = () => {
     if (!provider.isSynced || !provider.isAuthenticated) {
       return;
@@ -295,23 +433,41 @@ export function createDocumentConnection({
     const restoring = sync?.synced().catch((error: unknown) => {
       console.error("Could not restore this document's pending browser edits", error);
     });
-    if (announced) {
+    const socket = websocket.webSocket;
+    if (socket === null || socket === undoSocket) {
       return;
     }
+    undoSocket = socket;
+    const first = !announced;
     announced = true;
-    void restoring?.then(() => {
-      if (!destroyed) {
+    void Promise.resolve(restoring).then(async () => {
+      if (destroyed) {
+        return;
+      }
+      await admitUndo();
+      if (first && !destroyed) {
         callbacks.onSynced();
       }
     });
   };
-  provider = new HocuspocusProvider({
+  const holdsBack = () =>
+    (moveNegotiated && !provider.isAuthenticated) ||
+    capturingOutlineMove(doc) ||
+    (sync?.holdsBack() ?? false);
+  provider = new DocumentProvider(holdsBack, {
     document: doc,
     name: artifactId,
     onAuthenticated: () => {
       handshakeMs = HANDSHAKE_MS;
       const readOnly = provider.authorizedScope === "readonly";
       const socket = websocket.webSocket;
+      if (socket !== null && (historyAsk?.socket === socket || historyRetired.has(socket))) {
+        if (readOnly) {
+          answerHistory(undefined);
+        } else if (admitted?.socket === socket && !admitted.readOnly) {
+          return;
+        }
+      }
       if (socket !== null && socket === readmitOnAnswer) {
         readmitOnAnswer = undefined;
         if (readOnly) {
@@ -357,6 +513,12 @@ export function createDocumentConnection({
       }
     },
     onStateless: ({ payload }) => {
+      const socket = websocket.webSocket;
+      const challenge = socket === null ? undefined : challenges.get(socket);
+      if (socket !== null && challenge !== undefined && payload.startsWith(MOVE_MESSAGE_PREFIX)) {
+        moveStateless(socket, challenge, payload);
+        return;
+      }
       if (!payload.startsWith(DOCUMENT_UPDATE_REFUSED_MESSAGE_PREFIX)) {
         return;
       }
@@ -388,6 +550,7 @@ export function createDocumentConnection({
   });
   const awareness = provider.awareness;
   if (awareness === null) {
+    undoBinding.destroy();
     provider.destroy();
     websocket.destroy();
     doc.destroy();
@@ -402,7 +565,8 @@ export function createDocumentConnection({
       for (const listener of [...unsavedListeners]) listener();
     },
     remoteOrigin: provider,
-    send: (update) => provider.documentUpdateHandler(update, sync),
+    send: (update) => provider.sendUpdate(update),
+    sendStateless: (payload) => provider.sendStateless(payload),
     deleteCount: callbacks.deleteCount,
     writer: callbacks.writer,
     store: openPendingEdits(artifactId, doc.clientID, callbacks.deleteCount, callbacks.writer),
@@ -424,6 +588,8 @@ export function createDocumentConnection({
       destroyed = true;
       globalThis.document?.removeEventListener("visibilitychange", testOnceShown);
       clearFocusTimer();
+      answerHistory(undefined);
+      undoBinding.destroy();
       sync?.destroy();
       provider.destroy();
       websocket.destroy();
@@ -477,14 +643,13 @@ export function createDocumentConnection({
       return sync?.saved() ?? Promise.resolve({ unsaved: [] });
     },
     unsavedRows() {
-      return (sync?.unconfirmed() ?? []).map(({ at, update }) => ({
+      return (sync?.unconfirmed() ?? []).map((edit) => ({
+        ...edit,
         artifactId,
-        at,
         clientId: doc.clientID,
         deletes: callbacks.deleteCount,
         document: callbacks.writer.document,
         login: callbacks.writer.login,
-        update,
       }));
     },
   };

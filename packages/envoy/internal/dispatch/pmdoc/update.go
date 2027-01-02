@@ -21,7 +21,7 @@ func Update(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) error {
 	if err := want.Validate(); err != nil {
 		return err
 	}
-	return writeDocument(txn, frag, want, heldInFragment(frag), nil, nil)
+	return writeDocument(txn, frag, want, heldInFragment(frag), writeBuffers{})
 }
 
 func UpdateHolding(txn *crdt.Transaction, frag *crdt.YXmlFragment, want, held *Node) error {
@@ -31,14 +31,14 @@ func UpdateHolding(txn *crdt.Transaction, frag *crdt.YXmlFragment, want, held *N
 	if err := want.Validate(); err != nil {
 		return err
 	}
-	return writeDocument(txn, frag, want, func() *Node { return held }, nil, nil)
+	return writeDocument(txn, frag, want, func() *Node { return held }, writeBuffers{})
 }
 
 func UpdateDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want ValidDocument, held *Node) error {
 	if err := updateShape(txn, frag, want.doc); err != nil {
 		return err
 	}
-	return writeDocument(txn, frag, want.doc, func() *Node { return held }, nil, nil)
+	return writeDocument(txn, frag, want.doc, func() *Node { return held }, writeBuffers{})
 }
 
 // UpdateEditedDocument writes what UpdateDocument writes, for an edit that made want of before, and
@@ -51,11 +51,27 @@ func UpdateDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want ValidDo
 // is the node of before itself, so nothing may change either document. The answer is empty where
 // before was made another way or under another schema, and where the written document breaks a rule.
 func UpdateEditedDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, before ValidDocument, runs []BlockRun, want ValidDocument, held *Node) (ValidDocument, error) {
+	return updateEditedDocument(txn, frag, before, runs, want, held, false)
+}
+
+// UpdateMovedDocument writes an explicit block move, retaining each XML element only for its own block.
+func UpdateMovedDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, before ValidDocument, runs []BlockRun, want ValidDocument, held *Node) (ValidDocument, error) {
+	return updateEditedDocument(txn, frag, before, runs, want, held, true)
+}
+
+func updateEditedDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, before ValidDocument, runs []BlockRun, want ValidDocument, held *Node, matchBlockIDs bool) (ValidDocument, error) {
 	if err := updateShape(txn, frag, want.doc); err != nil {
 		return ValidDocument{}, err
 	}
 	edited := &editedElements{}
-	if err := writeDocument(txn, frag, want.doc, func() *Node { return held }, unchangedElements(frag, before, runs, want.doc), edited); err != nil {
+	unchanged := unchangedElements(frag, before, runs, want.doc)
+	if matchBlockIDs {
+		maps.DeleteFunc(unchanged, func(node *Node, element *crdt.YXmlElement) bool {
+			return blockIDOf(element) != node.ID()
+		})
+	}
+	buffers := writeBuffers{unchanged: unchanged, edited: edited, matchBlockIDs: matchBlockIDs}
+	if err := writeDocument(txn, frag, want.doc, func() *Node { return held }, buffers); err != nil {
 		return ValidDocument{}, err
 	}
 	return edited.read(txn, frag, before), nil
@@ -71,11 +87,10 @@ func updateShape(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node) err
 	return nil
 }
 
-func writeDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node, held func() *Node, unchanged map[*Node]*crdt.YXmlElement, edited *editedElements) error {
+func writeDocument(txn *crdt.Transaction, frag *crdt.YXmlFragment, want *Node, held func() *Node, buffers writeBuffers) error {
 	if err := refuseUncreatable(want.Children, held); err != nil {
 		return err
 	}
-	buffers := writeBuffers{unchanged: unchanged, edited: edited}
 	return updateChildren(txn, frag, want.Children, &buffers)
 }
 
@@ -155,15 +170,20 @@ func heldInFragment(frag *crdt.YXmlFragment) func() *Node {
 }
 
 type writeBuffers struct {
-	attrs     []attrEntry
-	unchanged map[*Node]*crdt.YXmlElement
-	edited    *editedElements
+	attrs         []attrEntry
+	unchanged     map[*Node]*crdt.YXmlElement
+	edited        *editedElements
+	matchBlockIDs bool
 }
 
 func (b *writeBuffers) attributes(node *Node) []attrEntry {
 	b.attrs = node.Attrs.appendEntries(b.attrs[:0], node.Type, true)
 	slices.SortFunc(b.attrs, compareAttrEntries)
 	return b.attrs
+}
+
+func (b *writeBuffers) reusesBlock(element *crdt.YXmlElement, want normalizedChild) bool {
+	return sameKind(element, want) && (!b.matchBlockIDs || blockIDOf(element) == want.element.ID())
 }
 
 type normalizedChild struct {
@@ -234,9 +254,9 @@ func updateChildren(txn *crdt.Transaction, frag *crdt.YXmlFragment, want []*Node
 		}
 
 		leftElement, leftMatches := leftY.(*crdt.YXmlElement)
-		leftMatches = leftMatches && sameKind(leftY, leftP)
+		leftMatches = leftMatches && buffers.reusesBlock(leftElement, leftP)
 		rightElement, rightMatches := rightY.(*crdt.YXmlElement)
-		rightMatches = rightMatches && sameKind(rightY, rightP)
+		rightMatches = rightMatches && buffers.reusesBlock(rightElement, rightP)
 
 		if leftMatches && rightMatches {
 			if comparedLeft != y {

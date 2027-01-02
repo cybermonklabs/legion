@@ -1079,6 +1079,14 @@ func TestARebuildADeletionAndARemovalClearTheMarkers(t *testing.T) {
 			if guardedMarkerCount(t, db, room) == 0 {
 				t.Fatal("fixture stored no marker")
 			}
+			ctx := t.Context()
+			tag, err := db.Pool.Exec(ctx, `
+				update doc_room_state set move_checkpoint = $2, move_checkpoint_head = 1,
+					move_generation = generation, move_deletes = 0, move_correspondence = '{}'
+				where artifact_id = $1`, room, f.base)
+			if err != nil || tag.RowsAffected() != 1 {
+				t.Fatalf("seed one room with archived history: %v (%d rows)", err, tag.RowsAffected())
+			}
 			switch mode {
 			case "rebuild":
 				tx, err := db.Pool.Begin(context.Background())
@@ -1103,6 +1111,15 @@ func TestARebuildADeletionAndARemovalClearTheMarkers(t *testing.T) {
 			}
 			if guardedMarkerCount(t, db, room) != 0 {
 				t.Fatal("history clear left guarded markers")
+			}
+			var remaining int
+			if err := db.Pool.QueryRow(ctx, `
+				select num_nonnulls(move_checkpoint, move_checkpoint_head, move_generation, move_deletes, move_correspondence)
+				from doc_room_state where artifact_id = $1`, room).Scan(&remaining); err != nil {
+				t.Fatal(err)
+			}
+			if remaining != 0 {
+				t.Fatalf("%s left %d move archive values in PostgreSQL, want none", mode, remaining)
 			}
 		})
 	}

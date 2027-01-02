@@ -1,11 +1,16 @@
 import { MessageType } from "@hocuspocus/provider";
-import { createDecoder, readVarUint } from "lib0/decoding";
+import { createDecoder, readVarString, readVarUint } from "lib0/decoding";
 import { createEncoder, toUint8Array, writeUint8Array, writeVarUint8Array } from "lib0/encoding";
 import { ySyncPluginKey } from "y-prosemirror";
 import { messageYjsSyncStep2, messageYjsUpdate } from "y-protocols/sync";
 import * as Y from "yjs";
 
 import { keptEntries } from "./kept-text";
+import {
+  collectOutlineMoveUpdate,
+  type OutlineMoveRecord,
+  registerOutlineMoveCapture,
+} from "./move-capture";
 import { addsParking, documentClients, ofAnotherHistory, scratchOf } from "./parking";
 import {
   keepInMemory,
@@ -16,16 +21,30 @@ import {
   takeRecoveriesInMemory,
 } from "./pending-memory";
 import {
+  freezeUndoLater,
+  freezeUndoNow,
+  MOVE_MESSAGE_PREFIX,
+  moveRecordPayload,
+  pairedMove,
+  pendingUndoHistoryOf,
+  settlePendingUndo,
+} from "./pending-move-store";
+import {
+  isProtectedKey,
   type KeptRow,
   newFormKey,
   type PendingEdits,
   type PendingKey,
+  type PendingMove,
+  type PendingUndo,
+  type RecordedRow,
   type RestoredEdit,
   type RowWriter,
   sameBytes,
 } from "./pending-rows";
 import { FRAGMENT_NAME } from "./roots";
 import { changesOnlyDerived, readField } from "./sync-wire";
+import type { UnloadRow } from "./unload-fallback";
 
 declare global {
   interface Window {
@@ -65,8 +84,16 @@ export const NOTHING_DROPPED: Readonly<RefusalOutcome> = Object.freeze({
   keptInTab: 0,
 });
 
+export type UnconfirmedEdit = Pick<
+  UnloadRow,
+  "at" | "update" | "key" | "protected" | "move" | "undo"
+>;
+
 export interface PendingSync {
   socketOpened(): void;
+  socketClosed(): void;
+  moveReady(): void;
+  holdsBack(): boolean;
   frameWritten(frame: Uint8Array): void;
   filterOutgoing<Frame extends Uint8Array>(
     frame: Frame
@@ -75,7 +102,8 @@ export interface PendingSync {
   authenticated(readOnly: boolean): void;
   synced(): Promise<void>;
   saved(): Promise<SaveOutcome>;
-  unconfirmed(): { at: number; update: Uint8Array }[];
+  unconfirmed(): UnconfirmedEdit[];
+  replayed(): Promise<boolean>;
   awaitsAnswer(): boolean;
   mayCollect(): boolean;
   refusalSeen(seed: ReadonlyMap<number, number> | undefined): void;
@@ -87,11 +115,17 @@ export interface PendingSync {
 interface RecordedUpdate {
   ordinal: number;
   seq: number | undefined;
+  key: PendingKey | undefined;
   update: Uint8Array;
   at: number;
   stored: boolean | undefined;
   durable: boolean | undefined;
   written: Promise<void>;
+  protect: boolean;
+  move: PendingMove | undefined;
+  undo: PendingUndo | undefined;
+  sentOn: number | undefined;
+  recordOn: number | undefined;
 }
 
 interface RestoredRow {
@@ -100,7 +134,19 @@ interface RestoredRow {
   recovery: boolean;
   stored: Uint8Array;
   sent: Uint8Array;
+  move: PendingMove | undefined;
+  guarded: boolean;
+  sentOn: number | undefined;
+  recordOn: number | undefined;
 }
+
+interface HeldUpdate {
+  ordinal: number;
+  update: Uint8Array;
+  sentOn: number | undefined;
+}
+
+type PendingEntry = RecordedUpdate | RestoredRow | HeldUpdate;
 
 interface KeptRepair {
   through: number;
@@ -109,15 +155,22 @@ interface KeptRepair {
 
 type SentFrame = { kind: "update"; update: Uint8Array } | { kind: "step2"; through: number };
 
+type MoveSocket = "none" | "unknown" | "ready";
+
 export interface PendingSyncOptions {
   artifactId: string;
   doc: Y.Doc;
   onChange(state: PendingState): void;
   remoteOrigin: unknown;
   send(update: Uint8Array): void;
+  sendStateless?(payload: string): void;
   store: Promise<PendingEdits | undefined>;
   deleteCount?: number;
   writer?: RowWriter;
+}
+
+function bytesOf(entry: PendingEntry): Uint8Array {
+  return "sent" in entry ? entry.sent : entry.update;
 }
 
 const RECOVERY = Symbol("recovery row");
@@ -425,10 +478,11 @@ function planRefusal(
   };
 }
 
-function withoutRepairs(
+function foldedWithout(
   doc: Y.Doc,
   update: Uint8Array,
-  repairs: readonly KeptRepair[]
+  removed: Map<number, ClockRange[]>,
+  cuts: ReadonlyMap<number, number>
 ): Uint8Array {
   const starts = new Map<number, number>();
   for (const struct of Y.decodeUpdate(update).structs) {
@@ -439,13 +493,33 @@ function withoutRepairs(
   }
   const whole = Y.decodeStateVector(Y.encodeStateVector(doc));
   const base = new Map<number, number>();
+  const cut = new Map<number, number>();
   for (const [client, clock] of whole) {
     base.set(client, starts.get(client) ?? clock);
+    cut.set(client, Math.min(clock, cuts.get(client) ?? clock));
   }
-  const clean = cutBack(doc, Y.encodeStateAsUpdate(doc), whole, repairDeletions(repairs), false);
+  const clean = cutBack(doc, Y.encodeStateAsUpdate(doc), cut, removed, false);
   const rewritten = Y.encodeStateAsUpdate(clean, Y.encodeStateVector(base));
   clean.destroy();
   return rewritten;
+}
+
+function exclusionOf(
+  entries: readonly PendingEntry[],
+  repairs: readonly KeptRepair[]
+): { cuts: Map<number, number>; removed: Map<number, ClockRange[]> } {
+  const cuts = new Map<number, number>();
+  const removed = repairDeletions(repairs);
+  for (const entry of entries) {
+    const { structs, ds } = Y.decodeUpdate(bytesOf(entry));
+    for (const struct of structs) {
+      if (struct instanceof Y.Skip) continue;
+      const { client, clock } = struct.id;
+      cuts.set(client, Math.min(clock, cuts.get(client) ?? clock));
+    }
+    addDeletions(removed, ds.clients);
+  }
+  return { cuts, removed };
 }
 
 export function startPendingSync({
@@ -454,13 +528,14 @@ export function startPendingSync({
   onChange,
   remoteOrigin,
   send,
+  sendStateless = () => {},
   store,
   deleteCount,
   writer = { document: undefined, login: undefined },
 }: PendingSyncOptions): PendingSync {
   let destroyed = false;
   let readOnly = false;
-  let derived: { ordinal: number; update: Uint8Array }[] = [];
+  let derived: HeldUpdate[] = [];
   let syncedReadOnly: boolean | undefined;
   let lastState: PendingState | undefined;
   let lastUnsaved = "";
@@ -468,6 +543,7 @@ export function startPendingSync({
   let reporting: Promise<void> | undefined;
   let reportAgain = false;
   let durable = false;
+  let storeClosed = false;
   const persistedSeqByOrdinal = new Map<number, number>();
   let writesAsked = 0;
   let writesOut = 0;
@@ -481,6 +557,35 @@ export function startPendingSync({
   let restoring = false;
   let repairs: KeptRepair[] = [];
   let repairing = false;
+  let socket = 0;
+  let moveSocket: MoveSocket = "none";
+  let unclaimed: Uint8Array | undefined;
+  let capturedRecorded = false;
+  let recording: Promise<unknown> = Promise.resolve();
+  let freezing = 0;
+  const replay = {
+    listeners: [] as ((accepted: boolean) => void)[],
+    lost: false,
+    waiting: new Set<RestoredRow>(),
+  };
+  const answerReplay = (accepted: boolean): void => {
+    for (const listener of replay.listeners.splice(0)) listener(accepted);
+  };
+  const loseReplay = (rows: readonly RestoredRow[]): void => {
+    for (const row of rows) {
+      if (replay.waiting.delete(row)) {
+        replay.lost = true;
+      }
+    }
+    if (replay.lost) {
+      answerReplay(false);
+    }
+  };
+  const rememberStoreFailure = (error: unknown): boolean => {
+    if (!(error instanceof DOMException) || error.name !== "InvalidStateError") return false;
+    storeClosed = true;
+    return true;
+  };
 
   const ready: Promise<PendingEdits> = store
     .catch((error: unknown) => {
@@ -509,14 +614,21 @@ export function startPendingSync({
         }
         if (writesOut > 0) continue;
         const askedBefore = writesAsked;
-        const tally = await edits.tally();
+        const tally = storeClosed
+          ? undefined
+          : await edits.tally().catch((error: unknown) => {
+              if (!rememberStoreFailure(error)) throw error;
+              return undefined;
+            });
+        if (destroyed) return;
         if (writesAsked !== askedBefore) continue;
+        const stored = durable && !storeClosed;
         const state: PendingState = {
-          count: tally.count,
-          kept: tally.kept,
+          count: tally?.count ?? lastState?.count ?? 0,
+          kept: tally?.kept ?? lastState?.kept ?? 0,
           readOnly,
-          stored: durable,
-          ...(!durable || tally.oldestAt === undefined ? {} : { oldestAt: tally.oldestAt }),
+          stored,
+          ...(!stored || tally?.oldestAt === undefined ? {} : { oldestAt: tally.oldestAt }),
         };
         const unsaved = recorded
           .filter((entry) => entry.durable === false)
@@ -546,30 +658,76 @@ export function startPendingSync({
     return reporting;
   };
 
-  const record = (update: Uint8Array, ordinal: number): RecordedUpdate => {
+  const protectsNext = (): boolean =>
+    pendingUndoHistoryOf(doc) !== undefined ||
+    recorded.some((entry) => entry.protect) ||
+    restoredRows.some((row) => isProtectedKey(row.key));
+
+  const record = (
+    update: Uint8Array,
+    ordinal: number,
+    options: {
+      frozen?: true;
+      move?: PendingMove | undefined;
+      sentOn?: number | undefined;
+      undo?: PendingUndo | undefined;
+    } = {}
+  ): RecordedUpdate => {
+    const { move, sentOn } = options;
+    const history = options.frozen === true ? undefined : pendingUndoHistoryOf(doc);
+    const protect = move !== undefined || protectsNext();
     const entry: RecordedUpdate = {
       at: Date.now(),
       durable: undefined,
+      key: undefined,
+      move,
       ordinal,
+      protect,
+      recordOn: undefined,
+      sentOn,
       seq: undefined,
       stored: undefined,
+      undo: options.undo,
       update,
       written: Promise.resolve(),
     };
     recorded.push(entry);
     writesAsked += 1;
     writesOut += 1;
-    entry.written = ready
-      .then((edits) => {
-        const row = edits.record(update);
-        entry.seq = row.seq;
-        persistedSeqByOrdinal.set(entry.ordinal, row.seq);
-        return row.written;
-      })
+    const store = (edits: PendingEdits): RecordedRow => {
+      const row = edits.record(update, entry.at, { move, protect, undo: entry.undo });
+      entry.seq = row.seq;
+      const form = row.storedId ?? newFormKey(artifactId, doc.clientID, row.seq)[0];
+      entry.key = [form, doc.clientID, row.seq];
+      persistedSeqByOrdinal.set(entry.ordinal, row.seq);
+      return row;
+    };
+    let call: Promise<RecordedRow>;
+    if (history === undefined && freezing === 0) {
+      call = ready.then(store);
+    } else {
+      freezing += 1;
+      const frozen =
+        history === undefined
+          ? Promise.resolve(entry.undo)
+          : freezeUndoLater(doc, history).catch((error: unknown) => {
+              console.error("Could not read the document's Undo history for a pending edit", error);
+              return undefined;
+            });
+      call = Promise.all([ready, frozen, recording]).then(([edits, held]) => {
+        freezing -= 1;
+        entry.undo = held;
+        return store(edits);
+      });
+      recording = call.catch(() => {});
+    }
+    entry.written = call
+      .then((row) => row.written)
       .then(
         async (seq: number) => {
           writesOut -= 1;
           entry.seq = seq;
+          if (entry.key !== undefined) entry.key = [entry.key[0], entry.key[1], seq];
           persistedSeqByOrdinal.set(entry.ordinal, seq);
           entry.stored = true;
           entry.durable = durable;
@@ -580,11 +738,61 @@ export function startPendingSync({
           entry.stored = false;
           entry.durable = false;
           persistedSeqByOrdinal.delete(entry.ordinal);
+          rememberStoreFailure(error);
           console.error("Could not store a pending document edit", error);
           await report();
         }
       );
     return entry;
+  };
+
+  const pendingInOrder = (): PendingEntry[] =>
+    [...restoredRows, ...recorded, ...derived].sort((left, right) => left.ordinal - right.ordinal);
+
+  const barrier = (): number | undefined => {
+    if (moveSocket === "ready") {
+      return undefined;
+    }
+    let first: number | undefined;
+    for (const entry of [...recorded, ...restoredRows]) {
+      if (entry.move !== undefined || ("guarded" in entry && entry.guarded)) {
+        first = Math.min(first ?? entry.ordinal, entry.ordinal);
+      }
+    }
+    return first;
+  };
+
+  const sendRecord = (entry: PendingEntry): void => {
+    if ("recordOn" in entry && entry.move !== undefined && entry.recordOn !== socket) {
+      entry.recordOn = socket;
+      sendStateless(moveRecordPayload(entry.move));
+    }
+  };
+
+  const deliver = (entry: PendingEntry): void => {
+    const first = barrier();
+    if (first !== undefined && entry.ordinal >= first) {
+      return;
+    }
+    sendRecord(entry);
+    send(bytesOf(entry));
+  };
+
+  const replayUnsent = (): void => {
+    for (const entry of pendingInOrder()) {
+      if (entry.sentOn !== socket) {
+        sendRecord(entry);
+        send(bytesOf(entry));
+      }
+    }
+  };
+
+  const claimWritten = (update: Uint8Array): number | undefined => {
+    if (unclaimed === undefined || !sameBytes(unclaimed, update)) {
+      return undefined;
+    }
+    unclaimed = undefined;
+    return socket;
   };
 
   const foreignRows = (rows: readonly RestoredEdit[]): RestoredEdit[] => {
@@ -639,13 +847,25 @@ export function startPendingSync({
     send(Y.mergeUpdates(released.map((repair) => repair.update)));
   };
 
+  const flushHeld = (): void => {
+    for (const held of derived) {
+      record(held.update, held.ordinal, { sentOn: held.sentOn });
+    }
+    derived = [];
+  };
+
   const onUpdate = (
     update: Uint8Array,
     origin: unknown,
     _doc: Y.Doc,
     transaction: Y.Transaction
   ) => {
-    switch (handlingOf(origin, transaction)) {
+    const handling = handlingOf(origin, transaction);
+    if ((handling === "held" || handling === "recorded") && collectOutlineMoveUpdate(doc, update)) {
+      capturedRecorded ||= handling === "recorded";
+      return;
+    }
+    switch (handling) {
       case "ignored":
         return;
       case "repair":
@@ -653,18 +873,49 @@ export function startPendingSync({
         return;
       case "held":
         nextOrdinal += 1;
-        derived.push({ ordinal: nextOrdinal, update });
+        derived.push({ ordinal: nextOrdinal, sentOn: claimWritten(update), update });
         return;
       case "recorded":
-        for (const held of derived) {
-          record(held.update, held.ordinal);
-        }
-        derived = [];
+        flushHeld();
         nextOrdinal += 1;
-        record(update, nextOrdinal);
+        record(update, nextOrdinal, { sentOn: claimWritten(update) });
     }
   };
   doc.on("update", onUpdate);
+
+  const finishMove = (update: Uint8Array, captured: OutlineMoveRecord | undefined): void => {
+    const recordedAny = capturedRecorded;
+    capturedRecorded = false;
+    if (destroyed) {
+      return;
+    }
+    if (!recordedAny) {
+      nextOrdinal += 1;
+      const held: HeldUpdate = { ordinal: nextOrdinal, sentOn: undefined, update };
+      derived.push(held);
+      deliver(held);
+      return;
+    }
+    flushHeld();
+    const history = pendingUndoHistoryOf(doc);
+    let undo: PendingUndo | undefined;
+    if (history !== undefined) {
+      try {
+        undo = freezeUndoNow(doc, history);
+      } catch (error) {
+        console.error("Could not read the document's Undo history for a pending edit", error);
+      }
+    }
+    nextOrdinal += 1;
+    const move = captured === undefined ? undefined : pairedMove(update, captured);
+    deliver(record(update, nextOrdinal, { frozen: true, move, undo }));
+  };
+  let stopCapture = (): void => {};
+  try {
+    stopCapture = registerOutlineMoveCapture(doc, finishMove);
+  } catch (error) {
+    console.error("Could not capture this document's outline moves", error);
+  }
   const onAfterTransaction = (transaction: Y.Transaction) => {
     const handling = handlingOf(transaction.origin, transaction);
     keeping = handling === "held" || handling === "recorded" || handling === "repair";
@@ -683,6 +934,10 @@ export function startPendingSync({
   const dropRestored = async (edits: PendingEdits, rows: readonly RestoredRow[]): Promise<void> => {
     for (const row of rows) {
       releaseDeleted(doc, row.sent);
+      replay.waiting.delete(row);
+    }
+    if (!replay.lost && replay.waiting.size === 0) {
+      answerReplay(true);
     }
     await edits.drop(rows.map((row) => row.key));
     await report();
@@ -836,6 +1091,13 @@ export function startPendingSync({
       }
       const pause = typeof window === "undefined" ? undefined : window.__dispatchReplayPause;
       const parked: RestoredEdit[] = [];
+      const guardsRecoveries = restored.some((row) => row.move !== undefined);
+      const placed = new Set<RestoredEdit>();
+      const place = (row: RestoredEdit, restoredRow: RestoredRow): void => {
+        restoredRows.push(restoredRow);
+        placed.add(row);
+        if (row.undo !== undefined) replay.waiting.add(restoredRow);
+      };
       restoring = true;
       try {
         for (const row of restored) {
@@ -848,13 +1110,17 @@ export function startPendingSync({
           }
           nextOrdinal += 1;
           const restoredRow: RestoredRow = {
+            guarded: guardsRecoveries || isProtectedKey(row.key),
             key: row.key,
+            move: undefined,
             ordinal: nextOrdinal,
+            recordOn: undefined,
             recovery: true,
-            stored: row.update,
             sent: row.update,
+            sentOn: undefined,
+            stored: row.update,
           };
-          restoredRows.push(restoredRow);
+          place(row, restoredRow);
           let diff: Uint8Array | undefined;
           const capture = (update: Uint8Array, origin: unknown) => {
             if (origin === RECOVERY) {
@@ -869,7 +1135,9 @@ export function startPendingSync({
           }
           restoredRow.sent = diff ?? row.update;
           if (diff === undefined) {
-            send(row.update);
+            deliver(restoredRow);
+          } else {
+            restoredRow.sentOn = claimWritten(diff);
           }
         }
         let deletesALink = false;
@@ -905,19 +1173,28 @@ export function startPendingSync({
             continue;
           }
           nextOrdinal += 1;
-          restoredRows.push({
+          const restoredRow: RestoredRow = {
+            guarded: false,
             key: row.key,
+            move: row.move,
             ordinal: nextOrdinal,
+            recordOn: undefined,
             recovery: false,
-            stored: row.update,
             sent: row.update,
-          });
+            sentOn: undefined,
+            stored: row.update,
+          };
+          place(row, restoredRow);
           Y.applyUpdate(doc, row.update, remoteOrigin);
-          send(row.update);
+          deliver(restoredRow);
           applied += 1;
         }
       } finally {
         restoring = false;
+      }
+      if ([...setAside, ...restored].some((row) => row.undo !== undefined && !placed.has(row))) {
+        replay.lost = true;
+        answerReplay(false);
       }
       if (parked.length > 0 && !destroyed) {
         await parkOrKeepInTab(
@@ -928,6 +1205,7 @@ export function startPendingSync({
       }
       await report();
     } catch (error) {
+      rememberStoreFailure(error);
       console.error("Could not restore the browser's pending document edits", error);
       await report();
     }
@@ -941,6 +1219,7 @@ export function startPendingSync({
     try {
       await edits.park(rows.map((row) => row.key));
     } catch (error) {
+      rememberStoreFailure(error);
       console.error(message, error);
       await keepInMemory(artifactId, rows, deleteCount, writer);
     }
@@ -958,6 +1237,7 @@ export function startPendingSync({
     }
     recorded = recorded.filter((entry) => !dropped(entry));
     derived = derived.filter((entry) => !droppedHeld.has(entry));
+    loseReplay(restoredRows.filter((row) => gone.has(keyText(row.key))));
     restoredRows = restoredRows.filter((row) => !gone.has(keyText(row.key)));
     sent = [];
     lastRefused = undefined;
@@ -982,13 +1262,14 @@ export function startPendingSync({
     );
     const recoveryParks = restoredRows.filter((row) => row.recovery && touches(row.stored));
     const keptEdits = [
-      ...droppedRestored.map((row) => ({ key: row.key, update: row.sent })),
+      ...droppedRestored.map((row) => ({ key: row.key, move: row.move, update: row.sent })),
       ...[...droppedRecorded].flatMap((entry) =>
         entry.seq === undefined
           ? []
           : [
               {
-                key: newFormKey(artifactId, doc.clientID, entry.seq),
+                key: entry.key ?? newFormKey(artifactId, doc.clientID, entry.seq),
+                move: entry.move,
                 unwritten: entry.stored === false,
                 update: entry.update,
               },
@@ -1030,7 +1311,25 @@ export function startPendingSync({
         sent = [];
         seed = undefined;
         lastRefused = undefined;
+        socket += 1;
+        moveSocket = "unknown";
+        unclaimed = undefined;
       }
+    },
+    socketClosed() {
+      socket += 1;
+      moveSocket = "none";
+      unclaimed = undefined;
+      answerReplay(false);
+    },
+    moveReady() {
+      if (!destroyed && moveSocket === "unknown") {
+        moveSocket = "ready";
+        replayUnsent();
+      }
+    },
+    holdsBack() {
+      return repairing || barrier() !== undefined;
     },
     frameWritten(frame) {
       if (destroyed) {
@@ -1043,42 +1342,79 @@ export function startPendingSync({
           return;
         }
         switch (readVarUint(decoder)) {
-          case messageYjsSyncStep2:
+          case messageYjsSyncStep2: {
             readField(decoder);
-            sent.push({ kind: "step2", through: nextOrdinal });
+            const first = barrier();
+            const through =
+              moveSocket === "ready"
+                ? 0
+                : first === undefined
+                  ? nextOrdinal
+                  : Math.min(nextOrdinal, first - 1);
+            sent.push({ kind: "step2", through });
             break;
-          case messageYjsUpdate:
-            sent.push({ kind: "update", update: readField(decoder) });
+          }
+          case messageYjsUpdate: {
+            const update = readField(decoder);
+            sent.push({ kind: "update", update });
+            const entry = pendingInOrder().find(
+              (pending) => pending.sentOn !== socket && sameBytes(bytesOf(pending), update)
+            );
+            if (entry === undefined) {
+              unclaimed = update;
+            } else {
+              entry.sentOn = socket;
+            }
             break;
+          }
         }
       } catch (error) {
         console.error("Could not parse an outgoing document sync frame", error);
       }
     },
     filterOutgoing(frame) {
-      if (!repairing && repairs.length === 0) {
-        return frame;
-      }
       try {
         const decoder = createDecoder(frame);
         readField(decoder);
-        if (readVarUint(decoder) !== MessageType.Sync) {
+        const type = readVarUint(decoder);
+        if (type === MessageType.Stateless) {
+          return moveSocket !== "ready" && readVarString(decoder).startsWith(MOVE_MESSAGE_PREFIX)
+            ? undefined
+            : frame;
+        }
+        if (type !== MessageType.Sync) {
           return frame;
         }
         const kind = readVarUint(decoder);
         const payloadAt = decoder.pos;
         const update = readField(decoder);
+        const first = barrier();
         if (kind === messageYjsUpdate) {
-          return repairing || repairs.some((repair) => sameBytes(repair.update, update))
-            ? undefined
-            : frame;
+          const withheld =
+            repairing ||
+            repairs.some((repair) => sameBytes(repair.update, update)) ||
+            (first !== undefined &&
+              pendingInOrder().some(
+                (entry) => entry.ordinal >= first && sameBytes(bytesOf(entry), update)
+              ));
+          return withheld ? undefined : frame;
         }
-        if (kind !== messageYjsSyncStep2 || repairs.length === 0) {
+        if (kind !== messageYjsSyncStep2) {
           return frame;
         }
+        const excluded =
+          moveSocket === "ready"
+            ? pendingInOrder()
+            : first === undefined
+              ? []
+              : pendingInOrder().filter((entry) => entry.ordinal >= first);
+        if (excluded.length === 0 && repairs.length === 0) {
+          return frame;
+        }
+        const { cuts, removed } = exclusionOf(excluded, repairs);
         const encoder = createEncoder();
         writeUint8Array(encoder, frame.subarray(0, payloadAt));
-        writeVarUint8Array(encoder, withoutRepairs(doc, update, repairs));
+        writeVarUint8Array(encoder, foldedWithout(doc, update, removed, cuts));
         writeUint8Array(encoder, frame.subarray(decoder.pos));
         return toUint8Array(encoder);
       } catch (error) {
@@ -1112,6 +1448,7 @@ export function startPendingSync({
           entry.kind === "update"
             ? restoredRows.find((row) => sameBytes(row.sent, entry.update))
             : undefined;
+        answerReplay(false);
         await Promise.all(recorded.map((record) => record.written));
         return;
       }
@@ -1125,6 +1462,7 @@ export function startPendingSync({
           await clearThrough(entry.through);
         }
       } catch (error) {
+        rememberStoreFailure(error);
         console.error("Could not clear an acknowledged pending document edit", error);
       }
       releaseRepairs();
@@ -1152,10 +1490,48 @@ export function startPendingSync({
     },
     unconfirmed() {
       const first = recorded.findIndex((entry) => entry.durable !== true);
-      return first === -1 ? [] : recorded.slice(first).map(({ at, update }) => ({ at, update }));
+      return first === -1
+        ? []
+        : recorded.slice(first).map(({ at, update, key, protect, move, undo }) => ({
+            at,
+            update,
+            ...(key === undefined ? {} : { key }),
+            ...(protect ? { protected: true as const } : {}),
+            ...(move === undefined ? {} : { move }),
+            ...(undo === undefined
+              ? {}
+              : {
+                  undo: {
+                    history: undo.frozen.history,
+                    revision: undo.frozen.revision,
+                    scope: undo.scope,
+                  },
+                }),
+          }));
+    },
+    replayed() {
+      if (replay.lost) {
+        return Promise.resolve(false);
+      }
+      if (replay.waiting.size === 0) {
+        return Promise.resolve(true);
+      }
+      const first = barrier();
+      if (first !== undefined && [...replay.waiting].some((row) => row.ordinal >= first)) {
+        return Promise.resolve(false);
+      }
+      const { promise, resolve } = Promise.withResolvers<boolean>();
+      replay.listeners.push(resolve);
+      return promise;
     },
     awaitsAnswer() {
-      return !readOnly && holdsUnanswered();
+      if (readOnly) {
+        return false;
+      }
+      const first = barrier();
+      return first === undefined
+        ? holdsUnanswered()
+        : pendingInOrder().some((entry) => entry.ordinal < first);
     },
     mayCollect() {
       return !keeping && !restoring;
@@ -1167,6 +1543,7 @@ export function startPendingSync({
     },
     async refused() {
       refusing = true;
+      answerReplay(false);
       const named = seed;
       if (destroyed || named === undefined) {
         return NOTHING_DROPPED;
@@ -1175,6 +1552,7 @@ export function startPendingSync({
         const edits = await ready;
         await Promise.all(recorded.map((entry) => entry.written));
         const rows = await edits.restoreRows().catch((error: unknown) => {
+          rememberStoreFailure(error);
           console.error("Could not read the browser's stored document edits", error);
           return undefined;
         });
@@ -1210,17 +1588,20 @@ export function startPendingSync({
           entry.stored === false && entry.seq !== undefined
             ? [
                 {
-                  key: newFormKey(artifactId, doc.clientID, entry.seq),
+                  key: entry.key ?? newFormKey(artifactId, doc.clientID, entry.seq),
+                  move: entry.move,
                   unwritten: true,
                   update: entry.update,
                 },
               ]
             : []
         );
+        const protect = protectsNext();
         let replaced = true;
         try {
-          await edits.replace({ add: [{ kind: "recovery", update: recovery }], park });
+          await edits.replace({ add: [{ kind: "recovery", protect, update: recovery }], park });
         } catch (error) {
+          rememberStoreFailure(error);
           replaced = false;
           console.error("Could not keep the browser's refused document edits apart", error);
         }
@@ -1229,7 +1610,7 @@ export function startPendingSync({
         }
         if (!replaced) {
           const keptRows = [
-            ...parkedRows.map((row) => ({ key: row.key, update: row.update })),
+            ...parkedRows.map((row) => ({ key: row.key, move: row.move, update: row.update })),
             ...recoveryParks.map((row) => ({
               key: row.key,
               kind: "recovery" as const,
@@ -1272,9 +1653,11 @@ export function startPendingSync({
     async rebuilt() {
       const row = lastRefused;
       lastRefused = undefined;
+      answerReplay(false);
       if (row === undefined) {
         return;
       }
+      loseReplay([row]);
       restoredRows = restoredRows.filter((restored) => restored !== row);
       repairs = repairs.filter((repair) => repair.through < row.ordinal);
       await parkOrKeepInTab(
@@ -1282,6 +1665,7 @@ export function startPendingSync({
         [
           {
             key: row.key,
+            move: row.move,
             update: row.stored,
             ...(row.recovery ? { kind: "recovery" as const } : {}),
           },
@@ -1295,6 +1679,9 @@ export function startPendingSync({
         return;
       }
       destroyed = true;
+      settlePendingUndo(doc);
+      stopCapture();
+      answerReplay(false);
       derived = [];
       repairs = [];
       repairing = false;
@@ -1302,7 +1689,7 @@ export function startPendingSync({
       doc.off("afterTransaction", onAfterTransaction);
       doc.off("afterTransactionCleanup", onAfterCleanup);
       doc.off("afterAllTransactions", onAfterAll);
-      void ready.then((edits) => edits.close());
+      void Promise.all([ready, recording]).then(([edits]) => edits.close());
     },
   };
 }

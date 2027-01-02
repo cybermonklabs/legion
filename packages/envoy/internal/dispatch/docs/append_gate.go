@@ -42,7 +42,8 @@ const (
 const closeMargin = 2 * time.Second
 
 const appendGateStatement = `
-	select h.latest, h.oldest, h.generation, d.closed_micros, h.ceiling, coalesce(d.deleted, false), coalesce(d.deletes, 0)
+	select h.latest, h.oldest, h.generation, d.closed_micros, h.ceiling, coalesce(d.deleted, false), coalesce(d.deletes, 0),
+		` + hasMoveArchiveSQL + `
 	from (
 		select coalesce(max(version), 0) as latest, coalesce(min(version), 0) as oldest,
 			` + historyGenerationSQL + ` as generation,
@@ -65,6 +66,7 @@ type appendGateRead struct {
 	pruneCeiling *int64
 	deleted      bool
 	deletes      int64
+	moveArchive  bool
 }
 
 func (read appendGateRead) after(pending *pendingRoom) appendGateRead {
@@ -89,12 +91,73 @@ func (read appendGateRead) historyHead() historyHead {
 
 func (read *appendGateRead) scan(row pgx.Row) error {
 	var closedMicros *int64
-	if err := row.Scan(&read.latest, &read.oldest, &read.generation, &closedMicros, &read.pruneCeiling, &read.deleted, &read.deletes); err != nil {
+	if err := row.Scan(&read.latest, &read.oldest, &read.generation, &closedMicros, &read.pruneCeiling, &read.deleted, &read.deletes, &read.moveArchive); err != nil {
 		return fmt.Errorf("read the document's head for the append gate: %w", err)
 	}
 	if closedMicros != nil {
 		closed := time.Duration(*closedMicros) * time.Microsecond
 		read.closedFor = &closed
+	}
+	return nil
+}
+
+func (read appendGateRead) requireMoveProjection(ctx context.Context, q store.Queryer, room string, updates []BrowserUpdate) error {
+	if !read.moveArchive {
+		return nil
+	}
+	replay := func() error {
+		return fmt.Errorf("%w: a queued update to room %s must be replayed through its move archive", ErrRoomBehindHead, room)
+	}
+	if slices.ContainsFunc(updates, func(update BrowserUpdate) bool {
+		if update.moveText != nil {
+			return false
+		}
+		return !update.moveFenced
+	}) {
+		return replay()
+	}
+	through := read.latest
+	var dependencies []*crdt.IDSet
+	for _, update := range updates {
+		proof := update.moveText
+		if proof == nil {
+			continue
+		}
+		if proof.generation != read.generation || proof.deletes != read.deletes || proof.through > read.latest {
+			return replay()
+		}
+		through = min(through, proof.through)
+		dependencies = append(dependencies, proof.depends)
+	}
+	if through == read.latest {
+		return nil
+	}
+	if read.latest-through > roomAppendBatchUpdates {
+		return replay()
+	}
+	rows, err := readMoveRows(ctx, q, room, through, read.latest, nil)
+	if err != nil {
+		return err
+	}
+	if len(rows) == 0 || rows[len(rows)-1].version != read.latest {
+		return replay()
+	}
+	watched := crdt.MergeIDSets(dependencies...)
+	for i, row := range rows {
+		want := through + 1
+		if i > 0 {
+			want = rows[i-1].version + 1
+		}
+		if row.version != want && (i != 0 || row.version != read.oldest) {
+			return replay()
+		}
+		ids, err := crdt.ContentIDsFromUpdateV1(row.update)
+		if err != nil {
+			return fmt.Errorf("recheck the room's text owners after update %d: %w", row.version, err)
+		}
+		if !crdt.IntersectIDSets(watched, ids.Deletes).IsEmpty() {
+			return replay()
+		}
 	}
 	return nil
 }

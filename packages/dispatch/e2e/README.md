@@ -162,6 +162,13 @@ DISPATCH_E2E_MAIN_WEB_DIST=<that web/dist> bun run e2e -- --config=e2e/main-bund
 
 `bun run e2e` passes `--config e2e/playwright.config.ts` before these arguments, and Playwright reads the last `--config` a command names.
 
+### Legacy move custody
+
+These Chromium rows exercise a tab that still runs a bundle built before document move repair.
+Set `DISPATCH_E2E_MOVE_LEGACY=1` and `DISPATCH_E2E_WEB_DIST` to the earlier bundle.
+Use the repaired server binary and select `move-legacy-custody.e2e.ts -g 'old custody:'` to check the server's actual receipts.
+The other rows are experiments for specific earlier-bundle and rollout combinations.
+
 ## Projects
 
 `e2e/playwright.config.ts` declares the projects.

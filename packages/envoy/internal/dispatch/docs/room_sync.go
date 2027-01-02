@@ -236,7 +236,9 @@ const writeRoomStateWhat = "write the document's room state"
 
 const announceDocumentReplacementStatement = `
 	insert into doc_room_state (artifact_id, generation, head) values ($1, 1, $2::bigint)
-	on conflict (artifact_id) do update set generation = doc_room_state.generation + 1, head = excluded.head
+	on conflict (artifact_id) do update set generation = doc_room_state.generation + 1, head = excluded.head,
+		move_checkpoint = null, move_checkpoint_head = null, move_generation = null,
+		move_deletes = null, move_correspondence = null
 	returning generation`
 
 func announceDocumentReplacement(ctx context.Context, tx pgx.Tx, room string, head int64) (generation int64, err error) {
@@ -259,7 +261,9 @@ const announceDocumentRemovedStatement = `
 		where removed and removed_at < now() - interval '1 day' and artifact_id <> $1::uuid
 	)
 	insert into doc_room_state (artifact_id, removed, removed_at) values ($1::uuid, true, now())
-	on conflict (artifact_id) do update set removed = true, removed_at = now()`
+	on conflict (artifact_id) do update set removed = true, removed_at = now(),
+		move_checkpoint = null, move_checkpoint_head = null, move_generation = null,
+		move_deletes = null, move_correspondence = null`
 
 func (l *Ledger) knows(tx pgx.Tx) bool {
 	if l.writes == nil {

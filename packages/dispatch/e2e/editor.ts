@@ -572,6 +572,7 @@ export interface DocumentTransport {
   closes(): readonly DocumentSocketClose[];
   clientFrames(): readonly DocumentFrame[];
   serverFrames(): readonly DocumentFrame[];
+  receipt(frame: DocumentFrame): DocumentFrame | undefined;
   holdClientFrames(select: (frame: DocumentFrame) => boolean): void;
   heldClientFrames(): readonly DocumentFrame[];
   releaseClientFrames(next?: (frame: DocumentFrame) => boolean): Promise<{
@@ -608,6 +609,7 @@ export async function documentTransport(
   const heldClientFrames: { frame: DocumentFrame; socket: Socket }[] = [];
   const clientFrames: DocumentFrame[] = [];
   const serverFrames: DocumentFrame[] = [];
+  const receipts = new Map<number, DocumentFrame>();
   const live: Socket[] = [];
   const closes: DocumentSocketClose[] = [];
   let selectClientFrame: ((frame: DocumentFrame) => boolean) | undefined;
@@ -706,6 +708,7 @@ export async function documentTransport(
           deliver(socket, frame);
           return;
         }
+        receipts.set(answered.index, frame);
         socket.answers.set(answered, frame);
         for (let first = socket.unanswered[0]; first !== undefined; first = socket.unanswered[0]) {
           const answer = socket.answers.get(first);
@@ -724,6 +727,7 @@ export async function documentTransport(
   return {
     clientFrames: () => clientFrames,
     serverFrames: () => serverFrames,
+    receipt: (frame) => receipts.get(frame.index),
     closes: () => closes,
     holdClientFrames: (select) => {
       selectClientFrame = select;

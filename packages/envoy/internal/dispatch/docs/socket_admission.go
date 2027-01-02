@@ -174,6 +174,9 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.schemaAdmissions.admit(admission)
 	defer s.schemaAdmissions.remove(admission)
 	query := r.URL.Query()
+	if challenge, err := uuid.Parse(query.Get(documentMoveQuery)); err == nil && challenge.String() == query.Get(documentMoveQuery) {
+		admission.moveChallenge = challenge.String()
+	}
 	earlier := webcaps.DocumentSocketIsEarlierPage(query)
 	var earlierDeletes int64
 	if earlier {
@@ -273,7 +276,7 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	connection.page = &pageAwareness{relay: s.awarenessRelay, room: room}
 	writer := &awarenessLimitWriter{ResponseWriter: w, room: room, logger: s.logger, end: connection.admission.end,
-		sockets: &s.metered.sockets, received: &connection.received, page: connection.page}
+		sockets: &s.metered.sockets, received: &connection.received, page: connection.page, moves: &connection.moveRecords}
 	defer func() {
 		if writer.hijacked {
 			s.metered.sockets.Add(-1)
@@ -614,17 +617,33 @@ func (s *Service) authorizeSchemaVersion(ctx context.Context, room, token string
 	}
 	defer func() { connection.page.admits(config) }()
 	s.pauseBeforeToken(ctx, room)
-	deletes, err := readLiveDeletes(ctx, s.queryFrom(ctx), room)
+	q := s.queryFrom(ctx)
+	deletes, err := readLiveDeletes(ctx, q, room)
 	s.pauseAfterTokenRead(ctx, room)
 	if cause := admission.countClose(deletes, err); cause != nil && s.safeDeleteHooks.DeleteCountFenceOn() {
 		admission.closeFor(cause)
 		s.schemaAdmissions.answered(admission, false)
 		return websocket.ConnectionConfig{ReadOnly: true}, nil
 	}
-	writable := s.schemaAdmissions.writable(admission, room, token)
-	s.schemaAdmissions.answered(admission, writable)
-	return websocket.ConnectionConfig{
+	var moves *moveRecordQueue
+	var moveReady bool
+	if admission.moveChallenge != "" {
+		moves = &connection.moveRecords
+		if s.schemaAdmissions.writable(admission, room, token) {
+			moveReady = s.moveArchiveReady(ctx, q)
+		}
+	}
+	writable := s.schemaAdmissions.authenticate(admission, schemaAdmissionKey{room: room, token: token}, moves, moveReady)
+	config = websocket.ConnectionConfig{
 		ReadOnly:               !writable,
 		AwarenessWhileReadOnly: sharesPresenceReadOnly(connection),
-	}, nil
+	}
+	if writable && moveReady {
+		config.AuthenticatedStateless = documentMoveCapability + admission.moveChallenge
+		if connection.moveRecords.historyRequested.Swap(false) {
+			config.AuthenticatedStateless = s.moveHistoryStateless(ctx, room, admission.moveChallenge)
+			admission.moveHistoryReply.Store(true)
+		}
+	}
+	return config, nil
 }

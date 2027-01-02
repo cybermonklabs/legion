@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/binary"
+	"errors"
 	"io"
 	"maps"
 	"net"
@@ -441,5 +442,125 @@ func TestAFrameHeaderIsBuiltAndReadBackInEveryLengthForm(t *testing.T) {
 	past := binary.BigEndian.AppendUint64([]byte{finalFrame | gws.BinaryMessage, maskedFrame | 127}, 1<<63)
 	if read := framePayloadLength(past); read != -1 {
 		t.Errorf("a header naming 2^63 payload bytes reads as %d, want -1: no int64 holds it", read)
+	}
+}
+
+func moveWireMessage(record string) []byte {
+	return documentMessage(limitRoom, hocuspocusStateless, encoding.EncodeBytes(func(encoder *encoding.Encoder) {
+		encoder.WriteVarString(documentMovePrefix + record)
+	}))
+}
+
+func TestADocumentSocketPairsFragmentedMoveRecordsByContent(t *testing.T) {
+	t.Parallel()
+	const first = `{"item":{"client":41,"clock":0},"move":{"name":"first"}}`
+	const second = `{"item":{"client":42,"clock":0},"move":{"name":"second"}}`
+	move := moveWireMessage(first)
+	firstDoc, secondDoc := crdt.New(crdt.WithClientID(41)), crdt.New(crdt.WithClientID(42))
+	defer firstDoc.Destroy()
+	defer secondDoc.Destroy()
+	for _, doc := range []*crdt.Doc{firstDoc, secondDoc} {
+		text := doc.GetText("text")
+		doc.Transact(func(tx *crdt.Transaction) { text.Insert(tx, 0, "Oak", nil) }, nil)
+	}
+	firstUpdate, secondUpdate := crdt.EncodeStateAsUpdateV1(firstDoc, nil), crdt.EncodeStateAsUpdateV1(secondDoc, nil)
+	updateFrame := func(update []byte) []byte {
+		return clientFrame(gws.BinaryMessage, true, documentMessage(limitRoom, hocuspocusSync, ygsync.EncodeUpdate(update)))
+	}
+	a, b := &moveRecordQueue{}, &moveRecordQueue{}
+	a.enabled.Store(true)
+	b.enabled.Store(true)
+	socket := socketSending(
+		clientFrame(gws.BinaryMessage, false, move[:12]),
+		clientFrame(continuationFrame, false, move[12:70]),
+		clientFrame(gws.PingMessage, true, []byte("check")),
+		clientFrame(continuationFrame, true, move[70:]),
+		clientFrame(gws.BinaryMessage, true, moveWireMessage(second)),
+		updateFrame(secondUpdate),
+		updateFrame(firstUpdate),
+	)
+	socket.moves = a
+	messages := filtered(t, socket)
+	if len(messages) != 3 || messages[0].opcode != gws.PingMessage {
+		t.Fatalf("the reader forwarded %#v, want an interleaved Ping and two Updates", messages)
+	}
+	withoutMetadata := socketSending(updateFrame(secondUpdate))
+	withoutMetadata.moves = b
+	if messages := filtered(t, withoutMetadata); len(messages) != 1 {
+		t.Fatalf("the second connection forwarded %d messages, want its one Update", len(messages))
+	}
+	if got, err := b.take(secondUpdate); err != nil || len(got) != 0 {
+		t.Fatalf("a second connection took records %s, err %v", got, err)
+	}
+	for _, want := range []struct {
+		update []byte
+		move   string
+	}{{secondUpdate, `{"name":"second"}`}, {firstUpdate, `{"name":"first"}`}} {
+		got, err := a.take(want.update)
+		if err != nil || len(got) != 1 || string(got[0]) != want.move {
+			t.Fatalf("the connection took %s, err %v, want %s", got, err, want.move)
+		}
+	}
+	if got, err := a.take(firstUpdate); err != nil || len(got) != 0 || a.bytes != 0 {
+		t.Fatalf("the connection retained %s, %d bytes, err %v after taking both records", got, a.bytes, err)
+	}
+}
+
+func TestADocumentSocketNegotiatesAndBoundsMoveRecords(t *testing.T) {
+	t.Parallel()
+	move := moveWireMessage(`{"item":{"client":42,"clock":0},"move":{}}`)
+	legacy := socketSending(clientFrame(gws.BinaryMessage, true, move))
+	legacy.moves = &moveRecordQueue{}
+	if messages := filtered(t, legacy); len(messages) != 1 || !bytes.Equal(messages[0].payload, move) {
+		t.Fatalf("the legacy socket forwarded %#v, want the original Stateless frame", messages)
+	}
+
+	oversize := moveWireMessage(strings.Repeat("x", maxMoveRecordBytes))
+	socket := socketSending(
+		clientFrame(gws.BinaryMessage, false, oversize[:512]),
+		clientFrame(continuationFrame, true, oversize[512:]),
+	)
+	socket.moves = &moveRecordQueue{}
+	socket.moves.enabled.Store(true)
+	got, err := io.ReadAll(socket)
+	if !errors.Is(err, errMoveRecord) || len(got) != 0 || len(socket.moves.waiting) != 0 {
+		t.Fatalf("the oversized record forwarded %d bytes and queued %d records, err %v", len(got), len(socket.moves.waiting), err)
+	}
+}
+
+func TestADocumentSocketMarksAStateTransferAtItsLastByte(t *testing.T) {
+	t.Parallel()
+	for _, tag := range []uint64{hocuspocusSync, hocuspocusSyncReply} {
+		body := encoding.EncodeBytes(func(enc *encoding.Encoder) {
+			enc.WriteVarUint(ygsync.MsgSyncStep2)
+			enc.WriteVarBytes([]byte{0, 0})
+		})
+		folded := documentMessage(limitRoom, tag, body)
+		split := len(folded) - len(body)
+		update := documentMessage(limitRoom, hocuspocusSync, ygsync.EncodeUpdate([]byte{0, 0}))
+		socket := socketSending(
+			clientFrame(gws.BinaryMessage, false, folded[:split]),
+			clientFrame(continuationFrame, true, folded[split:]),
+			clientFrame(gws.BinaryMessage, true, update),
+		)
+		socket.moves = &moveRecordQueue{}
+		read := func(n int) {
+			t.Helper()
+			if read, err := io.ReadFull(socket, make([]byte, n)); err != nil {
+				t.Fatalf("tag %d: read %d of %d bytes: %v", tag, read, n, err)
+			}
+		}
+		read(len(clientFrame(gws.BinaryMessage, true, folded)) - 1)
+		if socket.moves.isStateTransfer() {
+			t.Fatalf("tag %d: the filter marked a state transfer before its last byte", tag)
+		}
+		read(1)
+		if !socket.moves.isStateTransfer() {
+			t.Fatalf("tag %d: the filter did not mark a complete state transfer", tag)
+		}
+		read(len(clientFrame(gws.BinaryMessage, true, update)))
+		if socket.moves.isStateTransfer() {
+			t.Fatalf("tag %d: an independent Update inherited the preceding state transfer", tag)
+		}
 	}
 }

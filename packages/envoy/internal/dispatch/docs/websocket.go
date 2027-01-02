@@ -29,6 +29,7 @@ type connectionState struct {
 	held          *roomState
 	previousHolds []*roomState
 	received      time.Time
+	moveRecords   moveRecordQueue
 }
 
 type connectionContextKey struct{}
@@ -614,7 +615,10 @@ func (s *Service) onPeerUpdate(info websocket.PeerUpdateInfo, apply func() error
 	stood := false
 	defer func() { instance.endFrame(info.Doc, info.Origin, stood) }()
 	s.serviceSeams.runBeforePeerApply(info.Room)
-	err := apply()
+	fenced, err := s.fenceMoveFrame(info, instance, admission, apply)
+	if !fenced {
+		err = apply()
+	}
 	stood = err == nil || errors.Is(err, crdt.ErrApplyCheckDrain)
 	applied = stood
 	s.handOffParked(info.Room)
@@ -748,6 +752,9 @@ func (s *Service) classifyDrained(room string, instance *roomInstance, logged cr
 		if class.roomCredit != nil && wroteTextOrBlock(logged.Update) {
 			class.unmeasuredCredit = class.roomCredit
 		}
+	}
+	if !held {
+		class.moveText = s.moveTextAdmissionOf(logged.Origin, logged.Update)
 	}
 	if !published && !remote {
 		class.instance = instance

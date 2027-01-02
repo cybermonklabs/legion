@@ -30,10 +30,11 @@
 // (RankLockOrder, migration 20261217112819), which a board move between equal neighbours reads
 // before it takes any lock (EarlierRankLockOrder); server_process_session_recording records whether
 // it records each use of an agent session (SessionRecording), which the start of the key fill
-// waits for; and server_process_version_forms records the highest version form the process reads
+// waits for; server_process_version_forms records the highest version form the process reads
 // (VersionForms, migration 20261222010750), which the version pass reads before it writes a delta
-// row (LackingVersionForms). admit writes each in the statement that writes the process's
-// server_processes row, and deregister and prune delete each in the statement that deletes it.
+// row (LackingVersionForms); and server_process_move_archive records that the process preserves
+// the document move archive when it writes or folds updates (EarlierMoveArchive). admit writes
+// each with the process's server_processes row, and deregister and prune delete them together.
 package processes
 
 import (
@@ -232,6 +233,24 @@ func EarlierRankLockOrder(ctx context.Context, db store.Queryer) (bool, error) {
 	var earlier bool
 	if err := db.QueryRow(ctx, selectEarlierRankLockOrder, LiveWindow.Seconds()).Scan(&earlier); err != nil {
 		return false, fmt.Errorf("read whether a live Dispatch process records no rank lock order: %w", err)
+	}
+	return earlier, nil
+}
+
+const selectEarlierMoveArchive = `
+	select exists (
+		select from server_processes p
+		where p.heartbeat_at > now() - make_interval(secs => $1)
+			and not exists (select from server_process_move_archive m where m.instance = p.instance))`
+
+// EarlierMoveArchive reports whether a live registered process lacks support for preserving
+// archived document moves. The registry includes API writers, room servers and workers that
+// compact documents. An empty registry has no earlier process. This rollout check cannot see
+// processes that serve after their heartbeat lapses or register after the check's transaction.
+func EarlierMoveArchive(ctx context.Context, q store.Queryer) (bool, error) {
+	var earlier bool
+	if err := q.QueryRow(ctx, selectEarlierMoveArchive, LiveWindow.Seconds()).Scan(&earlier); err != nil {
+		return false, fmt.Errorf("read whether a live Dispatch process lacks document move archives: %w", err)
 	}
 	return earlier, nil
 }
@@ -553,6 +572,10 @@ func admit(ctx context.Context, tx pgx.Tx, id string, instance Instance) (refusa
 			insert into server_process_session_recording (instance, session_recording)
 			select instance, $14::bigint from registered
 			on conflict (instance) do nothing
+		), move_archive as (
+			insert into server_process_move_archive (instance)
+			select instance from registered
+			on conflict (instance) do nothing
 		), keywords as (
 			insert into server_process_keyword_spec_vectors (instance, keyword_spec_vectors)
 			select instance, $10::integer from registered
@@ -775,6 +798,8 @@ const deregisterStatement = `
 		delete from server_process_rank_lock_order r using removed where r.instance = removed.instance
 	), recording as (
 		delete from server_process_session_recording s using removed where s.instance = removed.instance
+	), move_archive as (
+		delete from server_process_move_archive m using removed where m.instance = removed.instance
 	), keywords as (
 		delete from server_process_keyword_spec_vectors k using removed where k.instance = removed.instance
 	), upkeep as (
@@ -819,6 +844,8 @@ const pruneStatement = `
 		delete from server_process_rank_lock_order r using pruned where r.instance = pruned.instance
 	), recording as (
 		delete from server_process_session_recording s using pruned where s.instance = pruned.instance
+	), move_archive as (
+		delete from server_process_move_archive m using pruned where m.instance = pruned.instance
 	), keywords as (
 		delete from server_process_keyword_spec_vectors k using pruned where k.instance = pruned.instance
 	), upkeep as (

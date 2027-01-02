@@ -118,6 +118,11 @@ Part of `src/` is copied, from the `sjawhar/proof-sdk` fork and from micromark; 
   It reads the rows again where it cannot follow a change: its drop or park, a clear it refused, an admission, and a write another store makes, which makes this tab's other stores of the document let go of their counts as it is asked for, and tells them, and other tabs on the `dispatch-pending-edits` broadcast channel, once every write then in flight for the document has settled (`src/pending-notices.ts`).
   A tab of an earlier build (v36.7.0, v37.0.0) tells no tab of its writes: while the last read held a row of its form, every tally reads the rows again, and a row such a tab adds to a document that held none is counted from the next admission.
 
+- A page with move support keeps the original Yjs update and its move record together in an IndexedDB database that older pages do not open.
+  A reconnect offers the original update and clears its row only when that operation receives a positive receipt.
+  A tab's Undo history belongs to its document, login, history generation and delete count.
+  On reload the editor restores pending input first, then reads the server's character correspondence on the same authenticated socket so Undo can find the writer's characters after a move.
+
 - The Yjs document that a page shows comes from `createProofDoc` (`src/proof-doc.ts`), which keeps Yjs from deleting a format mark that covers no text after a change from elsewhere.
   The text of such a mark can be in the next update, and the page would send the deletion as its reader's edit.
   The server leaves those marks alone too: a page that does so beside a server that does not puts a mark back onto one that the server has deleted, and stores nothing.

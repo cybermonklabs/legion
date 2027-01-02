@@ -113,6 +113,22 @@ func (s *Service) installPageUpdateCheck(room string, doc *crdt.Doc) *heldSizes 
 	return holds
 }
 
+type scratchPageOrigin struct{ update []byte }
+
+func (s *Service) checkScratchPageUpdate(doc *crdt.Doc, update []byte) error {
+	origin := &scratchPageOrigin{update: update}
+	fragment := doc.GetXmlFragment(fragmentName)
+	doc.SetJudgedOrigins(func(applying any) bool { return applying == origin })
+	doc.SetAllowedRoots(func(applying any) []string {
+		if applying == origin {
+			return pageRoots
+		}
+		return nil
+	})
+	doc.SetApplyCheck(landedRootsCheck(doc, insertedMembershipCheck(fragment, heldSizesOf(doc, fragment), &s.serviceSeams)))
+	return crdt.ApplyUpdateV1(doc, update, origin)
+}
+
 type heldSizes struct {
 	mu     sync.Mutex
 	counts map[heldBlock]map[string][]float64

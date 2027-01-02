@@ -85,6 +85,7 @@ type compactFold struct {
 	state   []byte
 	misread error
 	landed  []guardedRange
+	move    *moveCheckpointAdvance
 }
 
 func (f compactFold) point() rowVersion {
@@ -224,6 +225,9 @@ func (p *PgVersioned) readCompactionWithin(ctx context.Context, pool store.Separ
 	if err != nil {
 		return compactFold{}, compactNothing, err
 	}
+	if folded.move, err = p.readMoveCheckpointAdvance(ctx, tx, room, *point, cuts); err != nil {
+		return compactFold{}, compactNothing, err
+	}
 	var readBack *crdt.Doc
 	through := persistence.Version(*point)
 	err = p.foldRead(ctx, tx, room, through, len(folded.rows), total, "compaction read", cuts, func(updates updateSource) error {
@@ -243,7 +247,16 @@ func (p *PgVersioned) readCompactionWithin(ctx context.Context, pool store.Separ
 	case err != nil:
 		return compactFold{}, compactNothing, err
 	}
-	if folded.misread != nil || len(cuts.parts) > 0 {
+	if folded.misread != nil {
+		return folded, compactNothing, nil
+	}
+	if folded.move != nil && folded.move.snapshot != nil {
+		if readBack == nil || !crdt.EqualSnapshots(folded.move.snapshot, crdt.CaptureSnapshot(readBack)) {
+			return compactFold{}, compactNothing, fmt.Errorf("%w: room %s's move checkpoint and tail do not read as update %d", errMoveArchiveUnavailable, room, *point)
+		}
+		folded.move.snapshot = nil
+	}
+	if len(cuts.parts) > 0 {
 		return folded, compactNothing, nil
 	}
 	merged, err := p.mergeDeleted(ctx, folded.state, readBack)
@@ -359,6 +372,9 @@ func (p *PgVersioned) writeCompaction(ctx context.Context, pool store.SeparatePo
 			return stands == read.rowVersion
 		}) {
 			return nil
+		}
+		if err := folded.move.write(ctx, tx, room, point.version); err != nil {
+			return err
 		}
 		var cursor int64
 		if err := tx.QueryRow(ctx, `

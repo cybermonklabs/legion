@@ -1612,6 +1612,15 @@ The six share one module, which pins their dependency versions, and one image; t
 - Both builds in a roll must support the room bus, the room state row and its owner fence.
   The rollback floor in `docs/site/src/content/docs/dispatch/server/processes.md` keeps out a release that lacks one of them.
 
+- A recorded move associates the old and new Yjs owners of each moved block by its block ID.
+  The server keeps one checkpoint with retired Yjs items and uses the later stored updates to place concurrent typing on the current owner.
+  The archive belongs to one document history generation and delete count.
+  The transaction saves the peer's update, its repair and the character correspondence before the socket acknowledges the edit.
+  A reconnect that sends collected clocks without the characters needed for repair receives a negative receipt and leaves those clocks available for the original update.
+  Move recording waits while a live registered server lacks archive support, so that server can finish its writes and compactions before a document gets its first archive.
+  An ordinary edit in a room without an archive still reaches the live document while its writer waits for PostgreSQL.
+  If the archive starts while an edit waits to be stored, the writer refuses that queued edit so the page can replay its original update through the archive.
+
 - A settlement keeps its room open from its first change of the room until that change is committed or given up, so the room cannot close and load again without the change.
 
 - No document room writer holds a session advisory lock on a pooled connection, which a transaction pooler cannot keep: a snapshot, a history delete, a compaction and a room's batch of browser updates take a transaction lock in their own transaction (a routine compaction only tries for it, and leaves a busy document to a later pass), and a prune, whose two transactions share one lock, holds its session lock on a connection of its own, one prune at a time in a process.
@@ -1627,6 +1636,7 @@ The six share one module, which pins their dependency versions, and one image; t
   A room's batch sends its writes before it takes its room's state, since a write can wait for a lock for much longer than the commit's bound, up to the role's statement timeout, and a stopping process needs the state to close the room's sockets; the batch holds the state for its commit alone, under a bound of its own, so a dead connection cannot keep it.
 
 - Compaction reads the document in a Snapshot and holds no room lock while it folds.
+  A fold that retires rows the move archive still needs advances the archive in the same transaction.
 
 - A read of a document asks for the document's stored head, or for the stamp of a cached one, on a pool that no load of a whole document uses (`store.DocumentChecksPoolSize`), because a load holds its connection for as long as it folds the history, and a short read behind it would wait as long; a read inside a write's transaction asks for the head on that transaction.
   A holder of one of its connections runs one statement or one read-only batch, waits for no lock and takes no other connection, so the pool cannot deadlock.
