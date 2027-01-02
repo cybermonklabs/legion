@@ -31,6 +31,7 @@ func TestAPauseAndAResumeReachNoControllerLive(t *testing.T) {
 	session := r.registered("controller-registration", controller)
 	marker := "board-quiet-" + randomSuffix(t)
 	r.boardQuietBarrier(controller, session, marker+"-before-pause")
+	r.boardQuietModelBarrier(controller, session, marker+"-before-pause")
 
 	if state := r.d.state(); state.Paused != nil {
 		t.Fatalf("before pause: project already paused: %+v", *state.Paused)
@@ -43,15 +44,22 @@ func TestAPauseAndAResumeReachNoControllerLive(t *testing.T) {
 		t.Fatalf("pause: state = %+v, want the operator's open pause %d for %q", opened, began.Pause.ID, reason)
 	}
 	t.Logf("project %s: state shows open operator pause %d", r.cfg.Project, opened.ID)
-	r.await("the operator's pause to stop the controller", paneReady, func() bool {
-		var stopped bool
-		if err := r.st.Pool().QueryRow(t.Context(), `select exists (
-			select 1 from project_pause_stops where pause_id = $1 and claim = $2 and ended_as = 'stopped'
-		)`, opened.ID, controller).Scan(&stopped); err != nil {
-			t.Fatalf("read the controller's pause stop: %v", err)
-		}
-		return stopped
-	})
+	// An operator pause holds new launches and asks no running role to stop: pause.Service.Pause
+	// passes no StopRow, and outbox.pauseStop cancels a queued stop because "project pause holds new
+	// work while running roles continue". So the controller keeps its session and its claim.
+	var stops int
+	if err := r.st.Pool().QueryRow(t.Context(), `select count(*) from project_pause_stops where pause_id = $1`,
+		opened.ID).Scan(&stops); err != nil {
+		t.Fatalf("read the pause's stops: %v", err)
+	}
+	if stops != 0 || len(opened.WaitsOn) != 0 {
+		t.Fatalf("pause %d: %d stops recorded, state waits on %+v; want the running controller left running", opened.ID, stops, opened.WaitsOn)
+	}
+	if held, ok := r.heldClaim(controller); !ok || held.Session != session || held.ProcessGone {
+		t.Fatalf("pause %d: controller claim %+v, want session %s still running", opened.ID, held, session)
+	}
+	r.boardQuietBarrier(controller, session, marker+"-during-pause")
+	t.Logf("project %s: operator pause %d left controller session %s running", r.cfg.Project, opened.ID, session)
 
 	var resumed api.ProjectResumeResponse
 	r.boardQuietAction("resume", nil, &resumed)
@@ -68,9 +76,12 @@ func TestAPauseAndAResumeReachNoControllerLive(t *testing.T) {
 	r.boardQuietDrain(retiredProjectPausedNotice)
 	r.boardQuietDrain(retiredProjectResumedNotice)
 	r.boardQuietBarrier(controller, session, marker+"-after-resume")
+	r.boardQuietModelBarrier(controller, session, marker+"-after-resume")
 
 	r.boardQuietAssert(controller, session, retiredProjectPausedNotice)
 	r.boardQuietAssert(controller, session, retiredProjectResumedNotice)
+	r.boardQuietModelNotices(session, retiredProjectPausedNotice)
+	r.boardQuietModelNotices(session, retiredProjectResumedNotice)
 	t.Logf("completed both audience checks for controller session %s", session)
 }
 
@@ -164,5 +175,33 @@ func (r *rig) boardQuietAssert(token claim.Token, session string, kind record.No
 	}
 	if len(cards) != 0 {
 		r.t.Errorf("controller transcript holds %d %s cards: session=%s", len(cards), kind, session)
+	}
+}
+
+func (r *rig) boardQuietModelBarrier(token claim.Token, session, marker string) {
+	r.t.Helper()
+	r.await("the controller model to receive "+marker, paneReady, func() bool {
+		return r.standin.turnsHolding(marker) > 0
+	})
+	(&controllerInboundRig{rig: r}).awaitInboundIdle(token)
+	r.t.Logf("controller lifecycle barrier %s reached the model in %s", marker, session)
+}
+
+func (r *rig) boardQuietModelNotices(session string, kind record.NoticeKind) {
+	r.t.Helper()
+	for _, notice := range r.noticesFor(session, string(kind)) {
+		id := rigEventID(notice.data)
+		if id == "" || notice.seq == 0 {
+			r.t.Fatalf("%s inbox receipt lacks an event identity: id=%q seq=%d", kind, id, notice.seq)
+		}
+		r.await("the controller model to receive notice "+id, paneReady, func() bool {
+			return r.standin.turnsHolding(`id: `+id+`\n`) > 0
+		})
+		r.t.Logf("restored lifecycle notice %s event=%s seq=%d reached the model in %s", kind, id, notice.seq, session)
+	}
+	seen := r.standin.turnsHolding(`    kind: ` + string(kind) + `\n`)
+	r.t.Logf("controller lifecycle model %s saw %d requests with kind %s", session, seen, kind)
+	if seen != 0 {
+		r.t.Errorf("controller model was given an automatic %s notice", kind)
 	}
 }
