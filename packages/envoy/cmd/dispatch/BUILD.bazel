@@ -2401,12 +2401,13 @@ dispatch_build_test(
         },
     } | {
         target: {
-            "case_caps": "//bazel/casecap/fragments:packages/envoy/cmd/dispatch/%s.tsv" % target,
+            "deadline": 60,
             "reads": [
                 "DISPATCH_CURRENT_BROKER",
                 "DISPATCH_PLANTED_MIGRATION_BUILDS",
                 "DISPATCH_PREVIOUS_BUILD",
             ] + list(_RELEASE_IMAGE_BUILDS),
+            "size": "small",
             "tags": [
                 "cpu:5",
                 "release-comparison",

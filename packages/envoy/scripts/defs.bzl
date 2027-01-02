@@ -188,9 +188,11 @@ def dispatch_build_test(
       tools: runtime tools that with-tools.sh readies before the runner.
       apart: for a scenario with a tag, each target of its own that runs one of the tag's tests
         under this scenario, by the target's name: a dict of the test, the variables of builds
-        and declare it reads (reads), and the target's case_caps and tags. The target holds only
-        those variables, and takes every other argument from this scenario, less args,
-        shard_count and the variable DISPATCH_TWOBUILD_DEDICATED_TESTS in env. The macro puts
+        and declare it reads (reads), and the target's case_caps and tags, and its own size and
+        deadline where it needs less than this scenario (a size drops this scenario's timeout, so
+        the size's default applies). The target holds only those variables, and takes every other
+        argument from this scenario, less args, shard_count and the variable
+        DISPATCH_TWOBUILD_DEDICATED_TESTS in env. The macro puts
         `-test.skip ^(A|B)$` of the tests apart at the head of this scenario's args, so that only
         their targets run them, and fails where args hold a skip of their own, in any spelling Go
         reads (`-test.skip`, `--test.skip`, either with `=`), or `--`.
@@ -201,9 +203,9 @@ def dispatch_build_test(
     if apart and tag == None:
         fail("%s: only a scenario with a tag runs a test apart" % name)
     for target, given in apart.items():
-        unknown = [key for key in given if key not in ["case_caps", "reads", "tags", "test"]]
+        unknown = [key for key in given if key not in ["case_caps", "deadline", "reads", "size", "tags", "test"]]
         if unknown or "test" not in given or "reads" not in given:
-            fail("%s: apart gives %s a dict of its test, reads, case_caps and tags, not %r" % (name, target, given))
+            fail("%s: apart gives %s a dict of its test, reads, case_caps, tags, size and deadline, not %r" % (name, target, given))
         unread = [variable for variable in given["reads"] if variable not in builds and variable not in declare]
         if unread:
             fail("%s: %s reads %s, which this scenario's builds and declare do not give" % (name, target, ", ".join(unread)))
@@ -247,13 +249,15 @@ def dispatch_build_test(
         )
     for target, given in apart.items():
         own = {key: value for key, value in kwargs.items() if key not in ["env", "shard_count"]}
+        if "size" in given:
+            own = {key: value for key, value in own.items() if key != "timeout"} | {"size": given["size"]}
         _scenario(
             name = target,
             inner = inner,
             builds = {variable: build for variable, build in builds.items() if variable in given["reads"]},
             base = base,
             test = given["test"],
-            deadline = deadline,
+            deadline = given.get("deadline", deadline),
             data = data,
             declare = {variable: file for variable, file in declare.items() if variable in given["reads"]},
             case_caps = given.get("case_caps"),
