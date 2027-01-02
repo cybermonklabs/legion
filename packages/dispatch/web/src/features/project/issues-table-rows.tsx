@@ -1,9 +1,9 @@
 import type { Row } from "@tanstack/react-table";
 import type { ReactNode } from "react";
 import { ListGroupRow } from "../../components/list/ListFrame";
+import { issueStatuses, statusLabel } from "../../lib/issue-status";
 import { issueStatusScale } from "../../theme/classes";
 import { surfaceMutedBg, textMutedOnSurfaceMuted } from "../../theme/shell-classes";
-import { issueStatuses, statusLabel } from "./board-model";
 import { columnFilterSpec, type Item } from "./issues-table-model";
 
 export function GroupRow({

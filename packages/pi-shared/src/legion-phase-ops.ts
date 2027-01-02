@@ -230,6 +230,12 @@ export const PhaseOpArguments = z.discriminatedUnion(
       issue: z
         .string({ error: "read_record's issue is an issue key, as LEGION-208 is" })
         .optional(),
+      plan_in_force: z
+        .boolean({ error: "read_record's plan_in_force is true or false" })
+        .optional()
+        .describe(
+          "For read_record, true answers with the plan Legion runs, as Dispatch selected it, and that plan's task states. Without it, the answer is the daemon's own record, which does not learn a natively registered plan version."
+        ),
     }),
     operation("declare_wait", {
       waiting_on: requiredString("declare_wait", "waiting_on").optional(),
@@ -364,7 +370,9 @@ export function phaseOpParameters(zod: unknown): Record<PhaseOpField, z.ZodType>
   for (const option of PhaseOpArguments.options) {
     for (const [name, declared] of Object.entries(option.shape)) {
       if (name === "op") continue;
-      fields[name] = hostField(api, name, declared).optional();
+      const field = hostField(api, name, declared).optional();
+      const description = declared instanceof z.ZodType ? declared.description : undefined;
+      fields[name] = description === undefined ? field : field.describe(description);
     }
   }
   const byField = fields as Record<PhaseOpField, z.ZodType>;
@@ -659,9 +667,9 @@ async function recordFrom(
   daemon: LegionDaemonClient,
   reader: ClaimCapability,
   issue: string,
-  claim?: string
+  options?: { readonly claim?: string; readonly view?: "goal" }
 ): Promise<LegionIssue> {
-  const record = await daemon.record(issue, claim === undefined ? { reader } : { reader, claim });
+  const record = await daemon.record(issue, { reader, ...options });
   if (record === undefined) throw new Error(`The daemon has no record for ${issue}`);
   return record;
 }
@@ -738,7 +746,8 @@ export async function executePhaseOp(
     case "read_record": {
       const named = args.issue?.trim() ?? "";
       const issue = named !== "" ? named : claim.issue;
-      return { record: await recordFrom(daemon, claim, issue) };
+      const reading = args.plan_in_force === true ? { view: "goal" as const } : {};
+      return { record: await recordFrom(daemon, claim, issue, reading) };
     }
     case "declare_wait": {
       const { ask_id, ask_revision, wait_id } = args;
@@ -1128,7 +1137,7 @@ async function completeHandoff(
       `handoff_complete's wake_at reports a production check. ${LOOK_REPORT_RULE} A step's completion carries no wake.`
     );
   }
-  const record = await recordFrom(daemon, claim, claim.issue, claim.claimToken);
+  const record = await recordFrom(daemon, claim, claim.issue, { claim: claim.claimToken });
   if (
     rootArchitect &&
     record.completionRetroReport !== true &&

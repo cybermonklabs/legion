@@ -11,6 +11,7 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { tmpdir } from "node:os";
 import path from "node:path";
 import { legacyAgentSubject } from "@legion/contracts";
 import { splitDatabaseUrl } from "@legion/dispatch-e2e/pg-url";
@@ -27,6 +28,7 @@ import { dockerDaemonAnswers } from "./docker-daemon";
 import { MODEL_STANDIN_MESSAGE } from "./model-standin";
 import { withNamedLogs } from "./named-logs";
 import { bunBinLine } from "./rig-test-fixtures";
+import { rigWorkRoot } from "./rig-work-root";
 import { runEvidenceDir } from "./scored-runs";
 import {
   ControllerP0Captured,
@@ -63,7 +65,9 @@ if (skip)
     `UNKNOWN: the three controller-p0 process rows need ${missing.join(" and ")}; they do not run here`
   );
 
-const workRoot = temporaryDirectory("rig-controller-p0");
+const workRoot = temporaryDirectory("rig-controller-p0", {
+  root: rigWorkRoot(import.meta.file, [tmpdir(), "/tmp"]),
+});
 
 const bazelPrebuilts = controllerP0Prebuilts(process.env);
 const prebuilt: Record<string, string | undefined> = bazelPrebuilts ?? {};
@@ -85,11 +89,10 @@ let prebuiltTree = bazelPrebuilts ? treeKey() : undefined;
 const COLD_BUILD_ROOM = 12;
 
 interface RigBuild {
-  readonly name: string;
   readonly wait: Wait;
   readonly cwd: string;
   readonly argv: (programs: string) => string[];
-  readonly program: (programs: string) => string;
+  readonly built: (programs: string) => Record<string, string>;
 }
 
 function natsServerStamp(): string[] {
@@ -102,43 +105,47 @@ function natsServerStamp(): string[] {
   return result.stdout.toString().trim().split("\n");
 }
 
-function envoyBuild(name: string, pkg: string, slowestMs: number): RigBuild {
-  const tags = pkg === "./cmd/dispatch" ? ["-tags", "testhooks"] : [];
-  const stamp = pkg === "./internal/testnats/cmd/fixturebuckets" ? natsServerStamp : () => [];
+function envoyBuild(packages: Record<string, string>, slowestMs: number): RigBuild {
+  const names = Object.keys(packages).join(" and ");
+  const pkgs = Object.values(packages);
+  const tags = pkgs.includes("./cmd/dispatch") ? ["-tags", "testhooks"] : [];
+  const stamp = pkgs.includes("./internal/testnats/cmd/fixturebuckets")
+    ? natsServerStamp
+    : () => [];
   return {
-    name,
     wait: {
-      part: `building ${name} before the rows (go build ${[...tags, pkg].join(" ")} in packages/envoy)`,
+      part: `building ${names} before the rows (go build ${[...tags, ...pkgs].join(" ")} in packages/envoy)`,
       boundMs: COLD_BUILD_ROOM * slowestMs,
     },
     cwd: path.join(root, "packages/envoy"),
-    argv: (programs) => [
-      "go",
-      "build",
-      "-o",
-      path.join(programs, path.basename(pkg)),
-      ...tags,
-      ...stamp(),
-      pkg,
-    ],
-    program: (programs) => path.join(programs, path.basename(pkg)),
+    argv: (programs) => ["go", "build", "-o", `${programs}/`, ...tags, ...stamp(), ...pkgs],
+    built: (programs) =>
+      Object.fromEntries(
+        Object.entries(packages).map(([name, pkg]) => [
+          name,
+          path.join(programs, path.basename(pkg)),
+        ])
+      ),
   };
 }
 
 const rigBuilds: readonly RigBuild[] = [
   envoyBuild(
-    "SKILL_SCENARIOS_PREBUILT_CONNECTIONS",
-    "./internal/dispatch/store/cmd/connections",
+    { SKILL_SCENARIOS_PREBUILT_CONNECTIONS: "./internal/dispatch/store/cmd/connections" },
     47_200
   ),
-  envoyBuild("SKILL_SCENARIOS_PREBUILT_LISTENER", "./cmd/listener", 16_100),
   envoyBuild(
-    "SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS",
-    "./internal/testnats/cmd/fixturebuckets",
+    {
+      SKILL_SCENARIOS_PREBUILT_LISTENER: "./cmd/listener",
+      SKILL_SCENARIOS_PREBUILT_CIPHERFAKE: "./cmd/cipher-fake",
+    },
+    16_100
+  ),
+  envoyBuild(
+    { SKILL_SCENARIOS_PREBUILT_FIXTUREBUCKETS: "./internal/testnats/cmd/fixturebuckets" },
     18_300
   ),
   {
-    name: "SKILL_SCENARIOS_PREBUILT_TEXTS",
     wait: {
       part: "building SKILL_SCENARIOS_PREBUILT_TEXTS before the rows (go test -c -tags e2e in packages/daemon)",
       boundMs: COLD_BUILD_ROOM * 235_700,
@@ -157,12 +164,11 @@ const rigBuilds: readonly RigBuild[] = [
       "./internal/daemon",
       "./internal/api",
     ],
-    program: (programs) => programs,
+    built: (programs) => ({ SKILL_SCENARIOS_PREBUILT_TEXTS: programs }),
   },
-  envoyBuild("SKILL_SCENARIOS_PREBUILT_DISPATCH", "./cmd/dispatch", 68_400),
+  envoyBuild({ SKILL_SCENARIOS_PREBUILT_DISPATCH: "./cmd/dispatch" }, 68_400),
   envoyBuild(
-    "SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST",
-    "./internal/testnats/cmd/loopbackhost",
+    { SKILL_SCENARIOS_PREBUILT_LOOPBACKHOST: "./internal/testnats/cmd/loopbackhost" },
     18_300
   ),
 ];
@@ -172,10 +178,10 @@ beforeAll(async () => {
   const key = treeKey();
   const programs = path.join(workRoot, "programs");
   mkdirSync(programs);
-  for (const { name, wait, cwd, argv, program } of rigBuilds) {
+  for (const { wait, cwd, argv, built } of rigBuilds) {
     const { exitCode, stderr } = await spawnWithinAsync(wait, argv(programs), { cwd });
     if (exitCode !== 0) throw new Error(`${wait.part} exited ${exitCode}: ${stderr}`);
-    prebuilt[name] = program(programs);
+    Object.assign(prebuilt, built(programs));
   }
   const plugins = path.join(programs, "plugins");
   mkdirSync(plugins);
@@ -952,7 +958,7 @@ test.skipIf(skip)(
           body: expect.objectContaining({ name: "inline.md", content: captureInline }),
         }),
         expect.objectContaining({
-          path: `/api/v1/artifacts/${inlineId}/edits`,
+          path: `/api/v2/artifacts/${inlineId}/edits`,
           method: "POST",
           status: 200,
           code: null,

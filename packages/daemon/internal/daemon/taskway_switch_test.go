@@ -72,7 +72,7 @@ func TestALivingAgentRunKeepsItsTaskAndTurnAfterTheSettingIsRemoved(t *testing.T
 	}
 	runs := newTaskwayRuns()
 	runs.serve(taskway.NewAgents(), registry, restarted.sup.post, st, time.Now, quietLogger())
-	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatchProject: "LEGION", projectID: r.project, outbox: &outbox{supervisor: restarted.sup}, agentRuns: runs, agentProgramRole: func(claim.Role) bool { return false }}
+	w := &workflowRuntime{pool: st.Pool(), bootStore: st, dispatchProject: "LEGION", projectID: r.project, outbox: &outbox{supervisor: restarted.sup}, agentRuns: runs, agentProgramOf: func(claim.Role) string { return "" }}
 	w.claimDurableState(c, c.State)
 	if _, held := registry.AgentRun(worker); !held {
 		t.Errorf("durable state forgot a living run because its setting changed")
@@ -162,7 +162,7 @@ func newHeldMessageRig(t *testing.T, checkStart func(context.Context, supervise.
 		t.Fatal(err)
 	}
 	client := &commandTaskConfirmation{taskConfirmationTestClient: taskConfirmationTestClient{team: take.TeamRun, acceptedRevision: 6}}
-	w := &workflowRuntime{pool: st.Pool(), bootStore: st, projectID: r.project, outbox: &outbox{supervisor: r.sup}, agentProgramRole: func(claim.Role) bool { return true }}
+	w := &workflowRuntime{pool: st.Pool(), bootStore: st, projectID: r.project, outbox: &outbox{supervisor: r.sup}, agentProgramOf: everyRoleOnClaudeCode}
 	attempt := dispatch.WorkflowAttempt{ID: custodyTestAttempt, TaskKey: "build", TeamRun: take.TeamRun, Current: true, Definition: dispatch.WorkflowTask{ID: "build", Role: "implementer", Repository: "acme/widgets"}}
 	snapshot := dispatch.WorkflowSnapshot{Issue: custodyTestIssue, Project: "LEGION", Open: true, Attempts: []dispatch.WorkflowAttempt{attempt}}
 	slot := dispatch.WorkflowTaskSlot{Key: "build", TeamRun: take.TeamRun, Attempt: custodyTestAttempt, LaunchReady: true, ReadinessRevision: 6}

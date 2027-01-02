@@ -66,37 +66,38 @@ func TestGitHubSnippetEventCompatibility(t *testing.T) {
 		{
 			file:  "installation_repositories.removed.provider-example.json",
 			event: "installation_repositories",
-			want:  GitHubAuthorityEvent{Action: "removed", InstallationID: 2, Kind: "installation_repositories", RepositoryIDs: []int64{1296269}},
+			want:  GitHubAuthorityEvent{Action: "removed", InstallationID: 2, Account: "octocat", Kind: "installation_repositories", RepositoryIDs: []int64{1296269}},
 		},
 		{
 			file:  "installation.deleted.provider-example.json",
 			event: "installation",
-			want:  GitHubAuthorityEvent{Action: "deleted", InstallationID: 2, Kind: "installation", RepositoryIDs: []int64{1296269}},
+			want:  GitHubAuthorityEvent{Action: "deleted", InstallationID: 2, Account: "octocat", Kind: "installation", RepositoryIDs: []int64{1296269}},
 		},
 		{
 			file:  "installation.suspend.provider-example.json",
 			event: "installation",
-			want:  GitHubAuthorityEvent{Action: "suspend", InstallationID: 16598467, Kind: "installation"},
+			want:  GitHubAuthorityEvent{Action: "suspend", InstallationID: 16598467, Account: "Codertocat", Kind: "installation"},
 		},
 		{
 			file:  "installation.created.provider-example.json",
 			event: "installation",
-			want:  GitHubAuthorityEvent{Action: "created", InstallationID: 957387, Kind: "installation", RepositoryIDs: []int64{186853002}},
+			want:  GitHubAuthorityEvent{Action: "created", InstallationID: 957387, Account: "Codertocat", Kind: "installation", RepositoryIDs: []int64{186853002}},
 		},
 		{
 			file:  "installation.new_permissions_accepted.provider-example.json",
 			event: "installation",
-			want:  GitHubAuthorityEvent{Action: "new_permissions_accepted", InstallationID: 957387, Kind: "installation", RepositoryIDs: []int64{186853002}},
+			want:  GitHubAuthorityEvent{Action: "new_permissions_accepted", InstallationID: 957387, Account: "Codertocat", Kind: "installation", RepositoryIDs: []int64{186853002}},
 		},
 		{
 			file:  "installation.unsuspend.provider-example.json",
 			event: "installation",
-			want:  GitHubAuthorityEvent{Action: "unsuspend", InstallationID: 16598467, Kind: "installation"},
+			want:  GitHubAuthorityEvent{Action: "unsuspend", InstallationID: 16598467, Account: "Codertocat", Kind: "installation"},
 		},
 		{
 			file:  "installation_repositories.added.provider-example.json",
 			event: "installation_repositories",
-			want:  GitHubAuthorityEvent{Action: "added", InstallationID: 957387, Kind: "installation_repositories", RepositoryIDs: []int64{186853007}},
+			want: GitHubAuthorityEvent{Action: "added", InstallationID: 957387, Account: "Codertocat", Kind: "installation_repositories",
+				RepositoryIDs: []int64{186853007}, AddedRepositories: []string{"Codertocat/Space"}},
 		},
 		{
 			file:  "github_app_authorization.revoked.provider-example.json",

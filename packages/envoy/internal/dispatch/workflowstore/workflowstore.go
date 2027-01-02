@@ -56,17 +56,18 @@ import (
 
 	"github.com/sjawhar/envoy/dispatchwire/report"
 	"github.com/sjawhar/envoy/internal/contracts"
+	"github.com/sjawhar/envoy/internal/dispatch/graphstore"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 )
 
 // The workflow node kinds and the kinds their relations reach.
 const (
-	KindStep                   = "step"
-	KindPlan                   = "plan"
-	KindMilestone              = "milestone"
-	KindAttestation            = "attestation"
-	KindPullRequestAttestation = "pull_request_attestation"
-	KindAttestationRun         = "attestation_run"
+	KindStep                   = graphstore.KindStep
+	KindPlan                   = graphstore.KindPlan
+	KindMilestone              = graphstore.KindMilestone
+	KindAttestation            = graphstore.KindAttestation
+	KindPullRequestAttestation = graphstore.KindPullRequestAttestation
+	KindAttestationRun         = graphstore.KindAttestationRun
 	KindIssue                  = "issue"
 	KindHandoff                = "handoff"
 )
@@ -251,10 +252,7 @@ type Step struct {
 // JSON names are the ones the node row holds. It has the fields of model.StepAnswer and of the
 // step write's body, which the routes convert between. So a field added to one alone fails the
 // build rather than being dropped.
-type StepAnswer struct {
-	Model string `json:"model"`
-	Calls int64  `json:"calls"`
-}
+type StepAnswer = graphstore.StepAnswer
 
 // StepRating is the rating the agent that did a retro gave the plan its issue ran, 1 to 5, with
 // its reason: one value, so a rating is never held or written without its reason, nor a reason

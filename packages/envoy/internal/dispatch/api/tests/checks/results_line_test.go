@@ -13,8 +13,8 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/core/checkkit"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/results"
 
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/redact/credentials"
 	"github.com/sjawhar/envoy/internal/redact/credentials/credentialstest"
@@ -22,7 +22,7 @@ import (
 
 func TestResultPublicationKeepsCitationsAndMasksCredentials(t *testing.T) {
 	t.Parallel()
-	check := *issues.NewResolvedCheckForTest(issues.ResolvedCheckFieldsForTest{CheckBlockRef: issues.CheckBlockRefForTest{BlockID: "c1"}})
+	check := *results.NewResolvedCheckForTest(results.ResolvedCheckFieldsForTest{CheckBlockRef: results.CheckBlockRefForTest{BlockID: "c1"}})
 	check.Attributes.When = "before_merge"
 	const citation = "dispatch://ACME-12/spec"
 	secret := "ds" + "p_" + strings.Repeat("abCdEf1", 6) + "z"
@@ -32,7 +32,7 @@ func TestResultPublicationKeepsCitationsAndMasksCredentials(t *testing.T) {
 	result := displaymodel.CheckResult{Observed: reading, CommitSHA: apitest.HeadCommit, Verdict: "pass"}
 	ciCheck := displaymodel.CheckBlock{BlockID: "c1", When: "before_merge", Text: reading}
 	for _, rows := range []struct{ name, line string }{
-		{"recorded", issues.CheckResultLineForTest(check, result)},
+		{"recorded", results.CheckResultLineForTest(check, result)},
 		{"ci", checkkit.CiVerdictLineForTest(ciCheck, "test ACME-12", "pass", apitest.HeadCommit)},
 	} {
 		t.Run(rows.name, func(t *testing.T) {
@@ -388,7 +388,7 @@ func TestResultLinesMarkDroppedWordRuns(t *testing.T) {
 			strings.Repeat("z", 200) + " visible", ""},
 	} {
 		t.Run(row.name, func(t *testing.T) {
-			check := *issues.NewResolvedCheckForTest(issues.ResolvedCheckFieldsForTest{CheckBlockRef: issues.CheckBlockRefForTest{BlockID: "k1"}})
+			check := *results.NewResolvedCheckForTest(results.ResolvedCheckFieldsForTest{CheckBlockRef: results.CheckBlockRefForTest{BlockID: "k1"}})
 			check.Attributes.When = "before_merge"
 			result := displaymodel.CheckResult{
 				Role: "implementer", Verdict: "pass", CommitSHA: apitest.HeadCommit, Observed: row.reading,
@@ -399,7 +399,7 @@ func TestResultLinesMarkDroppedWordRuns(t *testing.T) {
 			} else {
 				recordedWant += row.want
 			}
-			recorded := issues.CheckResultLineForTest(check, result)
+			recorded := results.CheckResultLineForTest(check, result)
 			if recorded != recordedWant {
 				t.Errorf("recorded line = %q, want %q", recorded, recordedWant)
 			}
@@ -429,7 +429,7 @@ func TestResultLinesMarkDroppedWordRuns(t *testing.T) {
 // whose user and password stand before its @, which is one word with its credential.
 func TestResultLinesKeepAWordThatHoldsAnAtAsWritten(t *testing.T) {
 	t.Parallel()
-	check := *issues.NewResolvedCheckForTest(issues.ResolvedCheckFieldsForTest{CheckBlockRef: issues.CheckBlockRefForTest{BlockID: "k1"}})
+	check := *results.NewResolvedCheckForTest(results.ResolvedCheckFieldsForTest{CheckBlockRef: results.CheckBlockRefForTest{BlockID: "k1"}})
 	check.Attributes.When = "before_merge"
 	token := credentialstest.SecretOf("a Dispatch agent token")
 	for _, row := range []struct{ reading, want string }{
@@ -439,7 +439,7 @@ func TestResultLinesKeepAWordThatHoldsAnAtAsWritten(t *testing.T) {
 		{"Asked @alice for " + token + " today.", "Asked @alice for … today."},
 		{"Cloned https://me:pw1@example.com as @alice.", "Cloned … as @alice."},
 	} {
-		recorded := issues.CheckResultLineForTest(check, displaymodel.CheckResult{
+		recorded := results.CheckResultLineForTest(check, displaymodel.CheckResult{
 			Role: "implementer", Verdict: "pass", CommitSHA: apitest.HeadCommit, Observed: row.reading,
 		})
 		if want := "- Check k1 (before_merge): pass at " + apitest.HeadCommit + ", recorded by implementer. " + row.want; recorded != want {

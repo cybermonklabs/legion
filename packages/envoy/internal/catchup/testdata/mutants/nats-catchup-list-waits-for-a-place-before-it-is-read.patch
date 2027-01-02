@@ -3,12 +3,13 @@
 # must fail: TestSignInsThatWaitHoldUpNoEndAndNoChange
 --- a/packages/envoy/internal/catchup/list_turns.go
 +++ b/packages/envoy/internal/catchup/list_turns.go
-@@ -83,6 +83,8 @@
+@@ -94,6 +94,9 @@
  func (s *Service) takeList(p *logins, msg *nats.Msg) {
  	ctx, cancel := clock.WithShownTimeout(s.clock, context.Background(), callLimit)
  	s.countDroppedCalls(p, msg.Sub)
-+	s.signIns.places <- struct{}{}
-+	<-s.signIns.places
++	if release, err := s.signIns.take(context.Background()); err == nil {
++		release()
++	}
  	var list readList
  	list.request, list.unread = native.DecodeSessionListRequest(msg.Data)
  	size := msg.Size()

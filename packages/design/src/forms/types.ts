@@ -1,5 +1,5 @@
 import type { MouseEventHandler } from "react";
-import type { KindName } from "./kind-signs";
+import type { KindName } from "../ui/kind-signs";
 
 export type StatusDomain = "issue" | "check" | "ask" | "pull-request" | "agent" | "approval";
 

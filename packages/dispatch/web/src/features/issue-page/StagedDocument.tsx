@@ -81,6 +81,7 @@ export function StagedDocument({
             artifact={artifact}
             highlight={undefined}
             highlightTerm={undefined}
+            insertions="files"
             isClosed={isClosed}
             key={artifact.id}
             onEditorConstructed={onEditorConstructed}
@@ -111,6 +112,7 @@ export function EditorBox({
   const box = useRef<HTMLDivElement>(null);
   useImperativeHandle(ref, () => box.current as HTMLDivElement, []);
   useMarkWhileScrolling(box, !takesTyping);
+  useMarkWritable(box);
   return (
     <div className="min-w-0 [overflow-anchor:none]">
       <div
@@ -178,4 +180,24 @@ function articleReadOnly(box: HTMLElement): boolean | undefined {
 
 function takesTypingIn(box: HTMLElement | null, isClosed: boolean, editorMade: boolean): boolean {
   return !isClosed && editorMade && box !== null && articleReadOnly(box) === false;
+}
+
+export const WRITABLE_DOCUMENT_ATTRIBUTE = "data-writable-document";
+const WRITABLE_DOCUMENT = `.dispatch-doc[${READ_ONLY_ATTRIBUTE}="false"]`;
+
+function markWritable(box: HTMLElement): void {
+  box.toggleAttribute(WRITABLE_DOCUMENT_ATTRIBUTE, box.querySelector(WRITABLE_DOCUMENT) !== null);
+}
+
+function useMarkWritable(box: RefObject<HTMLElement | null>): void {
+  useLayoutEffect(() => {
+    if (box.current !== null) markWritable(box.current);
+  });
+  useLayoutEffect(() => {
+    const element = box.current;
+    if (element === null) return;
+    const observer = new MutationObserver(() => markWritable(element));
+    observer.observe(element, { attributeFilter: [READ_ONLY_ATTRIBUTE], subtree: true });
+    return () => observer.disconnect();
+  }, [box]);
 }

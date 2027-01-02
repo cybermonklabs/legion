@@ -2,7 +2,7 @@ import type { EditorView } from "@milkdown/kit/prose/view";
 import { placeCaret } from "./paste";
 import { endOfParagraph } from "./two-editors";
 
-export const HOST = { receiveFiles() {} };
+export const HOST = { menus: true, receiveFiles() {} };
 
 export const INSERT_ITEMS = [
   "Table",

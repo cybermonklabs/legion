@@ -14,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/clock/clocktest"
 	"github.com/sjawhar/envoy/envoybus/envoybustest"
 	"github.com/sjawhar/envoy/internal/bus"
-	"github.com/sjawhar/envoy/internal/bus/bustest"
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
@@ -122,7 +121,7 @@ func TestAnExpiredCopysReceiptAndCommentShareOneCommitTime(t *testing.T) {
 }
 
 type timedSender struct {
-	bustest.NoBatches
+	envoybustest.NoBatches
 	clock *clocktest.Fake
 	sent  chan string
 
@@ -255,11 +254,16 @@ func TestAnEventIsTimedToTheBusesReadOfItsLastAcknowledgement(t *testing.T) {
 		{"an event of two chains", func(event *batchEvent) []*chain {
 			return []*chain{timedChain("T-1", destination{subject: topic}, event), timedChain("T-1", destination{subject: session}, event)}
 		}, []answer{{session, 3 * time.Second}, {topic, 5 * time.Second}}, 5},
+		{"a copy that Envoy is asked about first", func(event *batchEvent) []*chain {
+			event.asksSessions = true
+			return []*chain{timedChain("T-1", destination{subject: session}, event)}
+		}, []answer{{session, 3 * time.Second}}, 3},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			fake := clocktest.New(begin)
 			rig := newTimedRig(fake)
+			rig.deps.PrivateCopyRefusal = func(context.Context, string, string) (string, error) { return "", nil }
 			registry := metrics.New()
 			delivery := events.NewLiveDelivery(registry, fake)
 			rig.broker.TimeDeliveries(delivery)
