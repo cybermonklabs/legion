@@ -1,4 +1,4 @@
-import type { MessageWithTrees } from "@legion/contracts";
+import type { MessageWithTrees } from "../../api/types";
 
 export function storedMessages<Message extends MessageWithTrees>(
   stored: readonly { message: Message; replies?: readonly Message[] | null }[]

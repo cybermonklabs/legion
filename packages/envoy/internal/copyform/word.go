@@ -47,7 +47,7 @@ func (f Form) word(text []byte, frameSize int64, envelope contracts.Envelope) (C
 	if err != nil {
 		return Copy{}, err
 	}
-	return f.encode(native.SessionMailCopyKindTooLarge, string(notice), envelope.MentionDedupeKeys)
+	return f.encode(native.SessionMailCopyKindTooLarge, string(notice), envelope.MentionDedupeKeys, nil)
 }
 
 func (f Form) heldTexts(text []byte, e contracts.Envelope) wordTexts {

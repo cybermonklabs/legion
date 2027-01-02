@@ -50,7 +50,7 @@ func (u *unrecordedFailures) forget(written iter.Seq[pendingKey]) {
 const goneFailures = `select v.kind, v.id, v.content_hash
 	from unnest($1::text[], $2::text[], $3::text[]) v(kind, id, content_hash)
 	where not exists (select from embedding_queue q
-		where (q.kind, q.id, q.content_hash) = (v.kind, v.id, v.content_hash))`
+		where (q.kind, q.id, q.content_hash) = (v.kind, v.id, v.content_hash) and not q.dead)`
 
 func (u *unrecordedFailures) forgetGone(ctx context.Context, db store.Queryer) error {
 	u.mu.Lock()

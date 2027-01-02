@@ -1,6 +1,6 @@
+import type { NativeBuild } from "@legion/envoy-client/host/native-build";
 import type { PiApi } from "@legion/pi-shared/pi-types";
 import type envoyExtension from "../extensions/envoy";
-import type { NativeBuild } from "../src/session-way";
 
 export type EnvoyModule = {
   readonly default: (hostApi: PiApi, nativePath?: NativeBuild) => Promise<void>;

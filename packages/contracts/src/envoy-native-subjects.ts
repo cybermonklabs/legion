@@ -26,9 +26,7 @@ export const ENVOY_AUTHORITY_RECORD_PREFIX = "notifications.envoy.authority.repo
 export const ENVOY_AUTHORITY_PASS_SUBJECT = "notifications.envoy.authority.pass" as const;
 export const ENVOY_AUTHORITY_INDEX_SUBJECT = "notifications.envoy.authority.index" as const;
 export const ENVOY_CONTEXT_PREFIX = "notifications.envoy.context." as const;
-export const ENVOY_CONTEXT_SYNC_TOKEN = "sync" as const;
-export const ENVOY_CONTEXT_SYNC_SUBJECT =
-  `${ENVOY_CONTEXT_PREFIX}${ENVOY_CONTEXT_SYNC_TOKEN}` as const;
+export const ENVOY_CONTEXT_SYNC_SUBJECT = `${ENVOY_CONTEXT_PREFIX}sync` as const;
 export const ENVOY_RETIRE_PREFIX = "notifications.envoy.retire." as const;
 export const ENVOY_COPY_FENCE_PREFIX = "notifications.envoy.fanout.owner." as const;
 export const ENVOY_DEAD_LETTER_PREFIX = "notifications.envoy.deadletter." as const;

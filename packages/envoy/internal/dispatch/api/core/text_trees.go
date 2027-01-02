@@ -4,7 +4,6 @@ import (
 	"context"
 	"slices"
 	"strconv"
-	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/pmdoc"
@@ -35,8 +34,6 @@ func (s *Server) StoreTreesDetached(ctx context.Context, write func(context.Cont
 		}
 	})
 }
-
-const storeTreesTimeout = 30 * time.Second
 
 func (s *Server) StoreEventDisplayTrees(ctx context.Context, events []model.Event) {
 	texts, first := eventDisplayTexts(events)

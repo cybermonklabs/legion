@@ -1,9 +1,10 @@
 import { signInScopes } from "@legion/contracts/dispatch-api-constants";
-import type { LauncherCredentialResp } from "@legion/contracts/dispatch-api-v2";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import type { ReactNode } from "react";
+
 import { api, revokeMachineLoginRequest } from "../../api/client";
-import { signInScopesText } from "../settings/dispatch-scope-choices";
+import type { LauncherCredentialResp } from "../../api/types";
+import { signInScopesText } from "../../lib/dispatch-scope-choices";
 import { credentialGrantsQuery } from "./logic/grants";
 import { machineLoginsQuery, machineName } from "./logic/machineLogins";
 import { type RevocableColumn, RevocableList } from "./RevocableList";

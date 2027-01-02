@@ -37,16 +37,63 @@ func untouchedCommand() subcommand {
 		}
 		return nil
 	}
-	command.prepare = func(data any, o options, _ *flag.FlagSet) error {
+	command.replayArgs = func(o *options, fs *flag.FlagSet) error {
+		return validateReplayArguments(fs,
+			replayArgument{"run", o.run > 0, "be a positive workflow run ID"},
+			replayArgument{"self", o.self > 0, "be a positive check run ID"},
+			replayArgument{"base", o.base != "", "name a comparison base"},
+			replayArgument{"head", o.head != "", "name the tested commit"},
+		)
+	}
+	command.prepare = func(data any, o options, fs *flag.FlagSet) error {
 		r := data.(*untouchedRecord)
-		var err error
-		r.Actions, err = actionsForReplay(r.Actions, o.actions)
-		if err == nil && r.RunFacts == nil && o.actions != nil {
-			r.HistoricalWorkflow = o.actions.Workflow
+		if o.fromFile != "" {
+			return prepareUntouchedReplay(r, o, fs)
 		}
-		return err
+		return nil
 	}
 	return command
+}
+
+func prepareUntouchedReplay(r *untouchedRecord, o options, fs *flag.FlagSet) error {
+	if r.Repo == "" {
+		r.Repo = o.repo
+	}
+	if err := replayRepo(r.Repo, o); err != nil {
+		return err
+	}
+	if err := replayNumberSelector(&r.Run, o.run, fs, "run"); err != nil {
+		return err
+	}
+	if err := replayNumberSelector(&r.Self, o.self, fs, "self"); err != nil {
+		return err
+	}
+	if err := replayFlagSelector(&r.Change.Base, fs, "base"); err != nil {
+		return err
+	}
+	if err := replayFlagSelector(&r.Change.Head, fs, "head"); err != nil {
+		return err
+	}
+	if suppliedFlag(fs, "staging") {
+		if r.Staging == nil {
+			r.Staging = new(o.staging)
+		} else if _, err := replaySelector(strconv.FormatBool(*r.Staging), strconv.FormatBool(o.staging), "--staging"); err != nil {
+			return err
+		}
+	}
+	var err error
+	historicalWorkflow := r.HistoricalWorkflow
+	if r.RunFacts == nil && suppliedFlag(fs, "actions-config") {
+		historicalWorkflow, err = replaySelector(historicalWorkflow, o.actions.Workflow, "workflow in --actions-config")
+		if err != nil {
+			return err
+		}
+	}
+	r.Actions, err = actionsForReplay(r.Actions, o.actions)
+	if err == nil {
+		r.HistoricalWorkflow = historicalWorkflow
+	}
+	return err
 }
 
 type untouchedRecord struct {
@@ -56,11 +103,15 @@ type untouchedRecord struct {
 	RunFacts           *workflowRun               `json:"run_facts,omitempty"`
 	HistoricalWorkflow string                     `json:"historical_workflow,omitempty"`
 	Self               int64                      `json:"self"`
-	Staging            bool                       `json:"staging"`
+	Staging            *bool                      `json:"staging,omitempty"`
 	Jobs               []runJob                   `json:"jobs"`
 	Artifacts          []string                   `json:"artifacts"`
 	FailedTargets      map[string]json.RawMessage `json:"failed_targets"`
 	Change             groupChange                `json:"change"`
+}
+
+func (r *untouchedRecord) isStaging() bool {
+	return r.Staging != nil && *r.Staging
 }
 
 type runJob struct {
@@ -103,7 +154,8 @@ func (j runJob) fetched() delivery.FetchedJob {
 
 func collectUntouched(ctx context.Context, c *apiClient, o options, r *untouchedRecord) error {
 	r.Actions = o.actions
-	r.Repo, r.Run, r.Self, r.Staging = o.repo, o.run, o.self, o.staging
+	r.Repo, r.Run, r.Self, r.Staging = o.repo, o.run, o.self, new(o.staging)
+	r.Change.Base, r.Change.Head = o.base, o.head
 	if err := actionsEvidence(o.actions); err != nil {
 		return err
 	}
@@ -199,10 +251,11 @@ func untouchedRun(r *untouchedRecord, actions stagingConfig) error {
 		return fmt.Errorf("run %d needs attempt 1 of %s, recorded run %d attempt %d of %q", r.Run, workflowPath(actions.Workflow), run.ID, run.Attempt, run.Path)
 	}
 	event := "merge_group"
-	if r.Staging {
+	staging := r.isStaging()
+	if staging {
 		event = stagingEvent
 	}
-	if run.Event != event || r.Staging && !stagingRef.MatchString(run.HeadBranch) {
+	if run.Event != event || staging && !stagingRef.MatchString(run.HeadBranch) {
 		return fmt.Errorf("run %d event %q and branch %q do not identify its requested %s run", r.Run, run.Event, run.HeadBranch, event)
 	}
 	return nil
@@ -274,7 +327,7 @@ func checkUntouched(r *untouchedRecord, o options) result {
 		out.unread("run %d records no artifact listing", r.Run)
 		return out
 	}
-	failures, err := mergebotgithub.RunFailuresOf(jobs, r.Staging, func() (map[string]bool, error) {
+	failures, err := mergebotgithub.RunFailuresOf(jobs, r.isStaging(), func() (map[string]bool, error) {
 		names := make(map[string]bool, len(r.Artifacts))
 		for _, name := range r.Artifacts {
 			names[name] = true

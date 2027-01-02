@@ -52,7 +52,6 @@ func doubled(d, limit time.Duration, n int) time.Duration {
 type Jitter struct {
 	divisor int64
 	draw    func(n int64) int64
-	random  func() float64
 }
 
 func AddUpToCeilingOver(divisor int64, draw func(n int64) int64) Jitter {
@@ -62,19 +61,10 @@ func AddUpToCeilingOver(divisor int64, draw func(n int64) int64) Jitter {
 	return Jitter{divisor: divisor, draw: draw}
 }
 
-func DrawBelowCeiling(random func() float64) Jitter {
-	if random == nil {
-		panic("retry: DrawBelowCeiling needs a random source")
-	}
-	return Jitter{random: random}
-}
-
 func (j Jitter) apply(ceiling time.Duration) time.Duration {
 	switch {
 	case ceiling <= 0:
 		return ceiling
-	case j.random != nil:
-		return time.Duration(j.random() * float64(ceiling))
 	case j.draw != nil:
 		upTo := min(int64(ceiling)/j.divisor, math.MaxInt64-int64(ceiling))
 		return ceiling + time.Duration(j.draw(upTo+1))

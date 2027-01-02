@@ -93,13 +93,21 @@ func scanArtifactHeads(rows pgx.Rows, heads map[string]ArtifactHead) error {
 	return rows.Err()
 }
 
+func QueueHeads(b *pgx.Batch, ids []string, heads map[string]ArtifactHead) {
+	b.Queue(artifactHeadsStatement, ids).Query(func(rows pgx.Rows) error {
+		return scanArtifactHeads(rows, heads)
+	})
+}
+
+func QueueHeadApprovals(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifact, heads map[string]ArtifactHead) func() {
+	return core.QueueApprovals(ctx, b, artifacts, func(artifact *model.Artifact) int { return heads[artifact.ID].Newest() })
+}
+
 func QueueArtifactHeads(ctx context.Context, b *pgx.Batch, artifacts []*model.Artifact, heads map[string]ArtifactHead) func() {
 	if ids := core.ArtifactIDs(artifacts); len(ids) > 0 {
-		b.Queue(artifactHeadsStatement, ids).Query(func(rows pgx.Rows) error {
-			return scanArtifactHeads(rows, heads)
-		})
+		QueueHeads(b, ids, heads)
 	}
-	return core.QueueApprovals(ctx, b, artifacts, func(artifact *model.Artifact) int { return heads[artifact.ID].Newest() })
+	return QueueHeadApprovals(ctx, b, artifacts, heads)
 }
 
 func ReadArtifactHeads(ctx context.Context, q core.Queryer, ids []string) (map[string]ArtifactHead, error) {

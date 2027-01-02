@@ -1,8 +1,8 @@
 diff --git a/packages/envoy/natslayout/verify/rules.go b/packages/envoy/natslayout/verify/rules.go
 --- a/packages/envoy/natslayout/verify/rules.go
 +++ b/packages/envoy/natslayout/verify/rules.go
-@@ -52,7 +52,6 @@
- 	catchupOperatorPublish,
+@@ -53,7 +53,6 @@
+ 	catchupMoveEndPublish,
  	catchupLiveExport,
  	fanoutCrossing,
 -	fanoutStaticUser,

@@ -33,16 +33,17 @@ const MaxAddressBytes = 1024
 func AddressFits(address string) bool { return len(address) <= MaxAddressBytes }
 
 type Node struct {
-	Kind, ID, Supertag, Visibility, State string
-	Project                               string
-	Parties                               []string
-	Attributes                            Attributes
-	MadeAt                                time.Time
-	MadeBy                                model.Actor
-	SourceEvent                           int64
-	Restates                              bool
-	KeepsCause                            bool
-	Changed                               bool
+	Type                  NodeType
+	ID, Visibility, State string
+	Project               string
+	Parties               []string
+	Attributes            Attributes
+	MadeAt                time.Time
+	MadeBy                model.Actor
+	SourceEvent           int64
+	Restates              bool
+	KeepsCause            bool
+	Changed               bool
 }
 
 // Link is a current tuple without its writer, which a login that holds dispatch_reader alone may
@@ -53,10 +54,13 @@ type Link struct {
 	ToKind, ToID     string
 }
 
+// Tuple is a link from one node to another, which has a Kind, or a value of a node, which has the
+// name of an Attribute in its place and KindValue as its ToKind.
 type Tuple struct {
 	Seq              int64
 	FromKind, FromID string
-	Kind             string
+	Kind             LinkKind
+	Attribute        string
 	ToKind, ToID     string
 	At               time.Time
 	Who              model.Actor

@@ -1,0 +1,8 @@
+kind: Fixed
+body: |-
+  A task starts again when Dispatch confirmed its launch for a worker's session and the worker died
+  before the daemon recorded the process on that launch. The daemon uses the recorded process death
+  to retire the launch and start its replacement.
+time: 2027-01-01T15:37:24Z
+custom:
+  Issue: INFRA-3570

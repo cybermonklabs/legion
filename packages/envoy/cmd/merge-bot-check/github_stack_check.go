@@ -176,6 +176,7 @@ func checkStackProtection(out *result, protection *branchProtection, t githubSta
 		out.unread("the record holds no classic branch protection for %s", t.MainRef)
 		return
 	case protection.HTTPStatus == http.StatusNotFound && protection.Message == "Branch not protected":
+		out.summary = append(out.summary, fmt.Sprintf("%s's classic branch protection: GitHub returned HTTP %d %q", t.MainRef, protection.HTTPStatus, protection.Message))
 		return
 	case protection.HTTPStatus != http.StatusOK:
 		out.unread("%s's classic branch protection is unreadable: HTTP %d %q, and the profile %s requires %s from App %d alone", t.MainRef, protection.HTTPStatus, protection.Message, stackProfileCutover, t.CheckName, t.AppID)

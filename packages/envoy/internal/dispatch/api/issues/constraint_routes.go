@@ -175,7 +175,7 @@ func (s *Server) writeConstraintFrom(w http.ResponseWriter, r *http.Request, inp
 	written, err := issuekit.WriteReasoningNodes(ctx, tx, issuekit.ReasoningWrite{
 		ReasoningCaller: caller, Issue: key, At: at,
 		Nodes: []issuekit.ReasoningNode{{
-			Kind: graphstore.KindConstraint, Id: id, Visibility: input.Visibility,
+			Type: graphstore.TypeConstraint, Id: id, Visibility: input.Visibility,
 			ParentKind: graphstore.KindIssue, ParentID: key, Attributes: input.constraintAttributes(),
 		}},
 	})

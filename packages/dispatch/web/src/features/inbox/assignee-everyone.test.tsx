@@ -6,7 +6,9 @@ import { type ReactNode, useState } from "react";
 
 import { api } from "../../api/client";
 import { FieldChoices } from "../../components/FieldChoices";
+import { PeopleReads } from "../../components/people-read";
 import { inboxFilterFields } from "./inbox-filter-fields";
+import { usePeopleRead } from "./use-people-read";
 
 afterEach(cleanup);
 
@@ -34,10 +36,12 @@ function Assignee({ start }: { readonly start: readonly string[] | undefined }):
   if (field?.kind !== "many") throw new Error("the Inbox drew no Assignee list");
   return (
     <QueryClientProvider client={client}>
-      <output aria-label="Assignees">
-        {assignees === undefined ? "own list" : assignees.length === 0 ? "everyone" : assignees}
-      </output>
-      <FieldChoices close={() => undefined} field={field} listId="assignee" />
+      <PeopleReads.Provider value={usePeopleRead}>
+        <output aria-label="Assignees">
+          {assignees === undefined ? "own list" : assignees.length === 0 ? "everyone" : assignees}
+        </output>
+        <FieldChoices close={() => undefined} field={field} listId="assignee" />
+      </PeopleReads.Provider>
     </QueryClientProvider>
   );
 }

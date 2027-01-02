@@ -1,5 +1,6 @@
-import type { CreateAgentMessageInput, DisplayTree, Message, MessageRead } from "@legion/contracts";
 import { useCallback, useEffect, useRef, useState } from "react";
+
+import type { CreateAgentMessageInput, DisplayTree, Message, MessageRead } from "../../api/types";
 import {
   acceptedAttemptFailure,
   rowAnsweredWithError,

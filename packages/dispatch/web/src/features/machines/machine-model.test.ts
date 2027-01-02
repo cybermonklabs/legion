@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import type { Agent, TmuxPlace } from "@legion/contracts";
+import type { Agent, TmuxPlace } from "../../api/types";
 import {
   chosenWindowId,
   DRAWING_STALE_AFTER_MS,

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 
-import type { Agent } from "@legion/contracts";
+import type { Agent } from "../../../api/types";
 import { orderAgents } from "./agent-order";
 
 const NOW = 1_762_000_000_000;

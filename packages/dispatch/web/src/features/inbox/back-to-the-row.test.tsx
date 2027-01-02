@@ -34,13 +34,21 @@ function Rows({
   ids,
   late = false,
   later,
+  listAfter,
   selected,
 }: {
   readonly ids: readonly string[];
   readonly late?: boolean;
   readonly later?: Later;
+  readonly listAfter?: number;
   readonly selected?: string;
 }) {
+  const [listed, setListed] = useState(listAfter === undefined);
+  useEffect(() => {
+    if (listAfter === undefined) return;
+    const timer = setTimeout(() => setListed(true), listAfter);
+    return () => clearTimeout(timer);
+  }, [listAfter]);
   const [drawn, setDrawn] = useState(ids);
   useEffect(() => {
     if (later === undefined) return;
@@ -51,27 +59,31 @@ function Rows({
   const navigate = useNavigate();
   useBackToTheRow(() => list.current, true);
   return (
-    <>
+    <main tabIndex={-1}>
       <button onClick={() => navigate("/elsewhere")} type="button">
         Leave
       </button>
       <button onClick={() => navigate("/?open=d")} type="button">
         Open
       </button>
-      <ul ref={list}>
-        {late ? <LateRows ids={ids} /> : null}
-        {(late ? [] : drawn).map((id) => (
-          <li
-            data-inbox-row={id}
-            data-inbox-selected={id === selected ? "true" : undefined}
-            key={id}
-            tabIndex={-1}
-          >
-            {id}
-          </li>
-        ))}
-      </ul>
-    </>
+      {listed ? (
+        <ul ref={list}>
+          {late ? <LateRows ids={ids} /> : null}
+          {(late ? [] : drawn).map((id) => (
+            <li
+              data-inbox-row={id}
+              data-inbox-selected={id === selected ? "true" : undefined}
+              key={id}
+              tabIndex={-1}
+            >
+              {id}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <p>Loading</p>
+      )}
+    </main>
   );
 }
 
@@ -87,12 +99,20 @@ function Elsewhere() {
   );
 }
 
-function drawList(ids: readonly string[], selected?: string, late = false, later?: Later) {
+function drawList(
+  ids: readonly string[],
+  selected?: string,
+  late = false,
+  later?: Later,
+  listAfter?: number
+) {
   return render(
     <BrowserRouter>
       <Routes>
         <Route
-          element={<Rows ids={ids} late={late} later={later} selected={selected} />}
+          element={
+            <Rows ids={ids} late={late} later={later} listAfter={listAfter} selected={selected} />
+          }
           path="/"
         />
         <Route element={<Elsewhere />} path="/elsewhere" />
@@ -239,4 +259,31 @@ test("a row taken away after the app moved the focus to a control leaves the foc
   await waitFor(() => expect(screen.queryByText("b")).toBeNull());
   await Bun.sleep(100);
   expect(document.activeElement).toBe(leave);
+});
+
+test("a control the reader moves the focus to while the list is still to be drawn keeps it when the rows come", async () => {
+  const drawn = drawList(["a", "b", "c", "d"]);
+  await leaveFrom("b");
+  drawn.unmount();
+  drawList(["a", "b", "c", "d"], undefined, false, undefined, 100);
+  await screen.findByText("Elsewhere");
+  await back();
+  await screen.findByText("Loading");
+  const open = screen.getByRole("button", { name: "Open" });
+  act(() => open.focus());
+  await screen.findByText("b");
+  await Bun.sleep(50);
+  expect(document.activeElement).toBe(open);
+});
+
+test("a focus that fell to the page's main while the list was still to be drawn leaves the row to take it when the rows come", async () => {
+  const drawn = drawList(["a", "b", "c", "d"]);
+  await leaveFrom("b");
+  drawn.unmount();
+  drawList(["a", "b", "c", "d"], undefined, false, undefined, 100);
+  await screen.findByText("Elsewhere");
+  await back();
+  act(() => screen.getByRole("main").focus());
+  await screen.findByText("b");
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByText("b")));
 });

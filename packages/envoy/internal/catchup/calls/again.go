@@ -80,6 +80,8 @@ func (b *mailbox) shownAgain(at int, run chains.Run) (out []*givenCopy) {
 	switch last = last || n != 0 && out[n-1].seq == to; {
 	case last && n == 0:
 		b.replay = nil
+	case n == 0 && run.Why != "":
+		b.replayHeld = holdup{run.Why, min(run.At, to)}
 	case last:
 		out[n-1].last = true
 	}
@@ -131,6 +133,11 @@ func (m *mailCall) olderRuns(ctx context.Context, older readOlder, boxes []*mail
 }
 
 func (m *mailCall) readAgain(ctx context.Context, now int64, reads againReads, sees func() (copies.Viewer, error), boxes []*mailbox) (read []*givenCopy, err error) {
+	for _, box := range boxes {
+		if box.replay != nil && box.replay.EndedBy(now) {
+			box.replay = nil
+		}
+	}
 	wanted := toGive(boxes, m.olderRuns(ctx, reads.older, boxes), m.hiddenBefore(), now)
 	if len(wanted) == 0 {
 		return nil, nil
@@ -255,7 +262,13 @@ func judgeAgain(v copies.Viewer, again []*givenCopy) {
 		}
 		switch word, judged := each.judged(v); word {
 		case "later":
-			stops[each.box] = stops[each.box] || each.late == nil
+			if each.late != nil {
+				continue
+			}
+			stops[each.box] = true
+			if !begun[each.box] {
+				each.box.replayHeld = holdup{each.waitsFor(), each.seq}
+			}
 		case "copy":
 			judged.Copy.HandledElsewhere = native.SessionHandledElsewhereNo
 			each.out = &native.SessionGivenCopy{GivenAt: each.givenAt(), SessionMailCopy: judged.Copy}
@@ -267,6 +280,13 @@ func judgeAgain(v copies.Viewer, again []*givenCopy) {
 			each.passed(begun[each.box])
 		}
 	}
+}
+
+func (g *givenCopy) waitsFor() chains.Why {
+	if g.Found == chains.Here {
+		return forRight
+	}
+	return g.Why
 }
 
 func (g *givenCopy) passed(begun bool) {

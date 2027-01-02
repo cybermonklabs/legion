@@ -1,10 +1,13 @@
 package main
 
-import "context"
+import (
+	"context"
+	"time"
+)
 
 func (r *durableReceiver) followConnection(ctx context.Context) (stop func()) {
 	ctx, cancel := context.WithCancel(ctx)
-	changed := r.takeConnection()
+	changed := r.takeConnection(false)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
@@ -13,7 +16,7 @@ func (r *durableReceiver) followConnection(ctx context.Context) (stop func()) {
 			case <-ctx.Done():
 				return
 			case <-changed:
-				changed = r.takeConnection()
+				changed = r.takeConnection(true)
 			}
 		}
 	}()
@@ -23,11 +26,14 @@ func (r *durableReceiver) followConnection(ctx context.Context) (stop func()) {
 	}
 }
 
-func (r *durableReceiver) takeConnection() <-chan struct{} {
+func (r *durableReceiver) takeConnection(reconnected bool) <-chan struct{} {
 	changed := r.client.ConnectionChanged()
 	conn := r.client.Connection()
 	r.clientConn.Store(conn)
 	if r.client.ConnectedConn() == conn {
+		if reconnected {
+			r.reconnectedAt.Store(time.Now().UnixNano())
+		}
 		select {
 		case r.reconnects <- struct{}{}:
 		default:

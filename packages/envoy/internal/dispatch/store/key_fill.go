@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -76,6 +77,9 @@ func (l RowSecurityList) keyFills() []keyFill {
 		}
 		if name == "definitions" {
 			fills = append(fills, keyFill{table: name, progress: "definitions_answer_author", statement: projectsOfAnswers})
+		}
+		if name == "events" && l.judgesReplyPreviews() {
+			fills = append(fills, l.replyPreviews())
 		}
 		fill := keyFill{table: name, rowLimit: table.FillRowLimit, unsourced: l.unsourcedRow(name)}
 		if len(table.CustomKeyColumns) != 0 {
@@ -421,6 +425,22 @@ func keyFillSteps() []string {
 	return steps
 }
 
+func keyFillStepsOver(tables []string) []string {
+	var steps []string
+	for _, fill := range rowSecurityKeyFills() {
+		if slices.Contains(tables, fill.table) {
+			steps = append(steps, cmp.Or(fill.progress, fill.table))
+		}
+	}
+	return steps
+}
+
+func endKeyFillStep(step string) string {
+	return `insert into public.key_fills as fill (table_name, started_at, done_at, unsourced) values (` + QuoteLiteral(step) + `, now(), now(), 0)
+		on conflict (table_name) do update set started_at = coalesce(fill.started_at, now()), done_at = coalesce(fill.done_at, now()),
+			next_block = 0, stale = 0, unsourced = 0`
+}
+
 const fromKeyFillStepsLeft = `from unnest($1::text[]) with ordinality as named(step, place)
 	where not exists (select from public.key_fills where table_name = step and done_at is not null)`
 
@@ -462,6 +482,9 @@ func (l RowSecurityList) unsourcedRow(name string) string {
 		return "t.maker_project_key = '" + EveryProjectTarget + "'"
 	}
 	table := l[name]
+	if table.ClosedUnplaced {
+		return "(" + l.unfilledRow(name, "t") + ") or " + table.holdsMarker("t."+table.TargetColumn(), []string{NobodyTarget})
+	}
 	var counted []string
 	if len(table.CustomKeyColumns) == 0 {
 		counted = append(counted, "("+l.unfilledRow(name, "t")+")")
@@ -469,10 +492,10 @@ func (l RowSecurityList) unsourcedRow(name string) string {
 	if len(table.ownMarkers()) != 0 {
 		counted = append(counted, table.keepsOwnMarker())
 	}
-	if missing := l.missingSource(table.Parents, nil); missing != "" && !table.TargetOnly {
+	if missing := l.missingSource(table.Parents, inPlace{}); missing != "" && !table.TargetOnly {
 		counted = append(counted, "(t."+table.KeyColumn()+" = '"+NobodyTarget+"') and ("+missing+")")
 	}
-	if missing := l.missingTarget(name, nil); missing != "" && table.HasTargets() {
+	if missing := l.missingTarget(name, inPlace{}); missing != "" && table.HasTargets() {
 		counted = append(counted, "("+table.holdsMarker("t."+table.TargetColumn(), []string{NobodyTarget})+") and ("+missing+")")
 	}
 	return strings.Join(counted, " or ")

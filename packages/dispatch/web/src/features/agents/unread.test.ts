@@ -1,10 +1,4 @@
 import { expect, spyOn, test } from "bun:test";
-import type {
-  Message,
-  UserAgentState,
-  UserAgentStateInput,
-  UserAgentStates,
-} from "@legion/contracts";
 import { turnsUntil } from "@legion/test-fixtures/fake-clock";
 import { QueryClient, QueryClientProvider, QueryObserver } from "@tanstack/react-query";
 import { act, renderHook, waitFor } from "@testing-library/react";
@@ -14,7 +8,13 @@ import { answerAgentStates } from "../../__tests__/send-answers";
 import { ApiError, api } from "../../api/client";
 import { userAgentStateQuery } from "../../api/queries";
 import { DispatchQueryClient } from "../../api/query-client";
-import { writesOf } from "../writes/write-store";
+import type {
+  Message,
+  UserAgentState,
+  UserAgentStateInput,
+  UserAgentStates,
+} from "../../api/types";
+import { writesOf } from "../writes/useWrites";
 import { storeAgentState, useMarkShownRepliesRead } from "./unread";
 
 test("a read asked before a mark answered does not put back the unread count the mark cleared", async () => {

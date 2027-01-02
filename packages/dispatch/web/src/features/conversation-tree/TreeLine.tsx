@@ -2,6 +2,7 @@ import { dispatchWritingBox } from "@legion/contracts/dispatch-writing-boxes";
 import { Button } from "@legion/design/ui";
 import { type KeyboardEvent, memo, type ReactNode, useLayoutEffect, useRef } from "react";
 
+import { inputMethodKey } from "../../hooks/inputMethodKey";
 import { bgTransparent, lineBoxFlush } from "../../theme/classes";
 import { MentionField, type MentionFieldHandle } from "../conversation/MentionField";
 import type { RefPickerDoor, RefPickerRow } from "../refs/ref-picker";
@@ -77,13 +78,15 @@ function TreeLineView({
   selected,
   tabStop,
   here,
-  live,
+  live: chosen,
   maySettle,
   kinds,
   issueKey,
   hands,
   pickRows,
 }: TreeLineProps): ReactNode {
+  const waits = line.failed === TREE_WORDS.notes.waitsForReopening;
+  const live = chosen && !waits;
   const field = useRef<MentionFieldHandle | null>(null);
   const negative = useRef<HTMLTextAreaElement | null>(null);
   const going = useRef<number | undefined>(undefined);
@@ -206,6 +209,7 @@ function TreeLineView({
             ref={negative}
             onChange={(event) => hands.typeNegative(line.key, event.target.value)}
             onKeyDown={(event) => {
+              if (inputMethodKey(event)) return;
               const box = event.currentTarget;
               const firstLine = !box.value.slice(0, box.selectionStart).includes("\n");
               if (event.key === "ArrowUp" && firstLine) {
@@ -235,7 +239,7 @@ function TreeLineView({
         )}
         {line.failed === undefined ? null : (
           <span
-            className="basis-full pt-1 text-xs text-page-failed"
+            className={`basis-full pt-1 text-xs ${waits ? "text-page-quiet" : "text-page-failed"}`}
             data-tree-unsaved=""
             role="status"
           >

@@ -23,7 +23,9 @@ type goalHistory struct {
 
 const goalBoundarySlack = time.Minute
 
-const goalWalkFloor = goalWeek
+// goalWalkFloor bounds the walk down the first-parent history: a commit committed this long
+// before the window's start ends it, whatever its pull request.
+const goalWalkFloor = 7 * 24 * time.Hour
 
 type goalCommit struct {
 	SHA         string           `json:"sha"`
@@ -82,7 +84,7 @@ func goalMainHistory(ctx context.Context, dir, ref string, end time.Time) *goalH
 
 func goalWalkStops(r *goalRecord, c goalCommit) bool {
 	pull, _ := c.merge()
-	return pull != nil && pull.MergedAt.Before(r.From.Add(-goalWeek-goalBoundarySlack))
+	return pull != nil && pull.MergedAt.Before(r.From.Add(-goalBoundarySlack))
 }
 
 func goalBoundary(r *goalRecord) int {
@@ -102,7 +104,7 @@ func goalHistoryUnusable(r *goalRecord) string {
 	case h.Commits == nil:
 		return fmt.Sprintf("%s's first-parent history at %s was recorded with no commit list", branch, h.Ref)
 	case goalBoundary(r) < 0:
-		return fmt.Sprintf("%s's first-parent history at %s holds no commit whose pull request merged before the week before's start %s: the checkout is shallow, the ref is a range, or GitHub's commits/pulls answers were not read; fetch the whole history", branch, h.Ref, from.Add(-goalWeek).UTC().Format(time.RFC3339))
+		return fmt.Sprintf("%s's first-parent history at %s holds no commit whose pull request merged before the window's start %s: the checkout is shallow, the ref is a range, or GitHub's commits/pulls answers were not read; fetch the whole history", branch, h.Ref, from.UTC().Format(time.RFC3339))
 	}
 	return ""
 }
@@ -147,22 +149,25 @@ func goalMergesUnplaced(branch string) string {
 	return fmt.Sprintf("merges a day: UNKNOWN (%s's first-parent history does not place every merge into %s)", branch, branch)
 }
 
-func goalCheckHistory(r *goalRecord, out *result) (before, window int) {
+// goalCheckHistory counts the merges into the branch of each day of the window on its
+// first-parent history, and prints them when the history places every merge.
+func goalCheckHistory(r *goalRecord, out *result) (days []int, placed bool) {
 	if why := goalHistoryUnusable(r); why != "" {
 		out.unread("%s", why)
 		out.summary = append(out.summary, goalMergesUnplaced(r.Branch))
-		return 0, 0
+		return nil, false
 	}
 	h, branch := r.MainHistory, r.Branch
 	from, end := r.From, r.end()
 	known := map[int]bool{}
-	for _, number := range slices.Concat(r.MergedBefore, r.Merged) {
+	for _, number := range r.Merged {
 		known[number] = true
 	}
 	for _, pr := range r.PullRequests {
 		known[pr.Number] = true
 	}
-	placed := true
+	days = make([]int, r.Days)
+	placed = true
 	for _, c := range h.Commits[:goalBoundary(r)] {
 		if !c.CommittedAt.Before(end.Add(goalBoundarySlack)) {
 			continue
@@ -175,26 +180,26 @@ func goalCheckHistory(r *goalRecord, out *result) (before, window int) {
 			out.unread("%s: %s", commit, why)
 			continue
 		case pull == nil:
-			if !c.CommittedAt.Before(from.Add(-goalWeek)) {
+			if !c.CommittedAt.Before(from) {
 				placed = false
 				out.unread("%s is the merge commit of no pull request: a direct push, which the count of merges into %s cannot place", commit, branch)
 			}
 			continue
-		case pull.MergedAt.Before(from.Add(-goalWeek)) || !pull.MergedAt.Before(end):
+		case pull.MergedAt.Before(from) || !pull.MergedAt.Before(end):
 			continue
 		case !known[pull.Number]:
-			out.unread("#%d merged into %s at %s with its merge commit on %s's first-parent history at %s, and neither GitHub merged search lists it", pull.Number, branch, pull.MergedAt.UTC().Format(time.RFC3339), branch, h.Ref)
+			out.unread("#%d merged into %s at %s with its merge commit on %s's first-parent history at %s, and GitHub's merged search of the window does not list it", pull.Number, branch, pull.MergedAt.UTC().Format(time.RFC3339), branch, h.Ref)
 		}
-		if pull.MergedAt.Before(from) {
-			before++
-		} else {
-			window++
-		}
+		days[int(pull.MergedAt.Sub(from)/(24*time.Hour))]++
 	}
 	if !placed {
 		out.summary = append(out.summary, goalMergesUnplaced(r.Branch))
-		return before, window
+		return days, false
 	}
-	out.summary = append(out.summary, fmt.Sprintf("merges into %s on %s's first-parent history at %s: %d in the week before, %d in the window", branch, branch, h.Ref, before, window))
-	return before, window
+	counts := make([]string, len(days))
+	for i, n := range days {
+		counts[i] = fmt.Sprint(n)
+	}
+	out.summary = append(out.summary, fmt.Sprintf("merges a day into %s on %s's first-parent history at %s, from %s: %s", branch, branch, h.Ref, from.UTC().Format(time.RFC3339), strings.Join(counts, ", ")))
+	return days, true
 }

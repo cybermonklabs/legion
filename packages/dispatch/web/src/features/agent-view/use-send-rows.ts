@@ -1,10 +1,7 @@
-import type {
-  AgentConversationMessage,
-  CreateAgentMessageInput,
-  MessageWithTrees,
-} from "@legion/contracts";
+import type { AgentConversationMessage, MessageWithTrees } from "@legion/contracts";
 import { type RefObject, useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
 
+import type { CreateAgentMessageInput } from "../../api/types";
 import { compareTimestamps } from "../../lib/timestamps";
 import { type HeldSend, stoppable, useSessionSendLandings } from "../conversation/held-sends";
 import { agentMessage, isSessionSend } from "../conversation/send-request";

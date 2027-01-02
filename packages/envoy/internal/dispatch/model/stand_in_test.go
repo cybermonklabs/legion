@@ -145,6 +145,15 @@ func TestStandInFrameLeavesOutOnlyWhatIsLargeAndStaysReadable(t *testing.T) {
 	}
 }
 
+func TestAnEventWithoutThePreviousAnswerKeepsTheRest(t *testing.T) {
+	t.Parallel()
+	const event = `{"id":7,"payload":{"answer":{"text":"Left."},"id":"a1","previous_answer":{"text":"Right."}},"type":"ask.answered"}`
+	const want = `{"id":7,"payload":{"answer":{"text":"Left."},"id":"a1"},"type":"ask.answered"}`
+	if got := WithoutPreviousAnswer(event); got != want {
+		t.Errorf("the event is %s, want %s", got, want)
+	}
+}
+
 // TestAStandInBoundsWhatItKeepsWhole has each field that a stand-in keeps whole and that no limit of
 // Dispatch's holds for every row, at the bound and one byte past it.
 func TestAStandInBoundsWhatItKeepsWhole(t *testing.T) {

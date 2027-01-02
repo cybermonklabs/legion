@@ -1,1 +1,1 @@
-PATCH /api/v2/comments/{id}
+PATCH /api/v2/comments/{id} and PUT /api/v2/comments/{id}/decision

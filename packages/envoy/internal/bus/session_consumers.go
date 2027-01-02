@@ -857,7 +857,7 @@ func (s *SessionConsumers) requeueUnacked(ctx context.Context, name string, conf
 // was delivered since the restart and is still on its way is not missing. The answer holds until a
 // message delivered since then is acknowledged, so a relay asks before it hands on the first one.
 func (s *SessionConsumers) NotReturned(ctx context.Context, start SessionConsumerStart, came int) (int, error) {
-	info, err := s.info(ctx, start.Name)
+	info, err := s.standing(ctx, start.Name)
 	if err != nil {
 		return 0, err
 	}

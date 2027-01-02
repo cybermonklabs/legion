@@ -20,8 +20,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest/testserver"
 	"github.com/sjawhar/envoy/internal/dispatch/api/continuation"
-	"github.com/sjawhar/envoy/internal/dispatch/api/core"
-	"github.com/sjawhar/envoy/internal/dispatch/api/issues"
+	"github.com/sjawhar/envoy/internal/dispatch/api/issues/lists"
 	"github.com/sjawhar/envoy/internal/dispatch/model"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/issuelistseed"
@@ -53,21 +52,21 @@ func TestTheKeyRowsOfAListPastTwentyThousandKeysHoldEachKeyInItsPlace(t *testing
 	for place := range list {
 		list[place] = fmt.Sprintf("KEEP-%06d", place+1)
 	}
-	param := issues.NextParametersForTest(0)
+	param := lists.NextParametersForTest(0)
 	limit := param()
-	text := `with ` + issues.IssueContinuedFilteredForTest(`generate_series(1, `+strconv.Itoa(keptKeysListSize)+`) as n`, "",
+	text := `with ` + lists.IssueContinuedFilteredForTest(`generate_series(1, `+strconv.Itoa(keptKeysListSize)+`) as n`, "",
 		`'KEEP-' || lpad(n::text, 6, '0') as key, 'todo'::text as status, 'U'::text as rank,
 		       timestamptz '2026-12-01 00:00:00+00' as created_at`, "") + `, ` +
-		issues.IssueContinuedKeyWriteForTest(param, limit, issues.V2OrderStatusForTest)
+		lists.IssueContinuedKeyWriteForTest(param, limit, lists.V2OrderStatusForTest)
 	id := uuid.New()
-	row := issues.NewIssueContinuationRowForTest(
+	row := lists.NewIssueContinuationRowForTest(
 		id, issuelistseed.Login(1), "GET /api/v2/issues", "",
 		continuation.FilterDigest(url.Values{}), []string{"KEEP"},
 	)
 	var total int
 	var firstKeys []string
 	var expires *time.Time
-	if err := database.Pool.QueryRow(ctx, text, append([]any{continuation.ChunkSize}, issues.IssueContinuationRowArgumentsForTest(row)...)...).Scan(&total, &firstKeys, &expires); err != nil {
+	if err := database.Pool.QueryRow(ctx, text, append([]any{continuation.ChunkSize}, lists.IssueContinuationRowArgumentsForTest(row)...)...).Scan(&total, &firstKeys, &expires); err != nil {
 		t.Fatalf("run the key write over %d generated keys: %v", keptKeysListSize, err)
 	}
 	if total != keptKeysListSize || !slices.Equal(firstKeys, list[:continuation.ChunkSize]) || expires == nil {
@@ -101,7 +100,7 @@ func TestTheKeyRowsOfAListPastTwentyThousandKeysHoldEachKeyInItsPlace(t *testing
 
 	for _, place := range []int{2375, 19875, 39875, keptKeysListSize - 130} {
 		end := min(place+continuation.ChunkSize, keptKeysListSize)
-		keys, err := issues.ReadKeptKeysForTest(ctx, database.Pool, id, place, continuation.ChunkSize, end)
+		keys, err := lists.ReadKeptKeysForTest(ctx, database.Pool, id, place, continuation.ChunkSize, end)
 		if err != nil {
 			t.Errorf("read the kept keys at place %d: %v", place, err)
 			continue
@@ -271,8 +270,8 @@ func TestALaterPageWhoseKeyRowIsGoneAnswersThatItsListExpired(t *testing.T) {
 			label := fmt.Sprintf("the later page once key row %d is gone", row.gone)
 			resp := send(t, later)
 			requireListRefusal(t, label, resp, http.StatusGone, apicode.PageTokenExpired)
-			if message := apitest.DecodeBody[core.ErrorBodyForTest](t, resp).Error; message != issues.PageTokenExpiredMessageForTest {
-				t.Errorf("%s: answers the message %q, want %q", label, message, issues.PageTokenExpiredMessageForTest)
+			if message := apitest.DecodeBody[apitest.RefusalAnswer](t, resp).Error; message != lists.PageTokenExpiredMessageForTest {
+				t.Errorf("%s: answers the message %q, want %q", label, message, lists.PageTokenExpiredMessageForTest)
 			}
 		})
 	}
@@ -331,7 +330,7 @@ func TestALaterPageWhoseKeptIssueIsGoneAnswersThatItsListLostIt(t *testing.T) {
 	label := "the second page once its issue " + gone + " is gone"
 	resp := send(t, second)
 	requireListRefusal(t, label, resp, http.StatusGone, apicode.PageTokenExpired)
-	if message := apitest.DecodeBody[core.ErrorBodyForTest](t, resp).Error; message != issues.PageTokenLostMessageForTest {
-		t.Errorf("%s: answers the message %q, want %q", label, message, issues.PageTokenLostMessageForTest)
+	if message := apitest.DecodeBody[apitest.RefusalAnswer](t, resp).Error; message != lists.PageTokenLostMessageForTest {
+		t.Errorf("%s: answers the message %q, want %q", label, message, lists.PageTokenLostMessageForTest)
 	}
 }

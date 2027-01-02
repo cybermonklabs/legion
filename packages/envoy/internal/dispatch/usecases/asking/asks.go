@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/sjawhar/envoy/internal/dispatch/asks"
+	"github.com/sjawhar/envoy/internal/dispatch/asks/compare"
 	"github.com/sjawhar/envoy/internal/dispatch/displaymodel"
 	"github.com/sjawhar/envoy/internal/dispatch/docs"
 	"github.com/sjawhar/envoy/internal/dispatch/events"
@@ -49,6 +50,8 @@ type Server interface {
 	// and otherwise what the write is refused for.
 	HoldAsk(ctx context.Context, tx store.Tx, askID string, write AskWrite) (store.OwnerLock, error)
 
+	Comparisons(id string) *compare.Comparisons
+
 	// RefuseDeleted refuses a write to an ask whose document was deleted. document may be nil.
 	RefuseDeleted(document *asks.Document) error
 
@@ -79,10 +82,6 @@ type Server interface {
 	// Advise is what the session who should know before it opens an ask on an issue in a status, or
 	// nil where that could not be read.
 	Advise(ctx context.Context, tx store.Tx, issue string, who model.Actor, askID, status string) *displaymodel.WriteAdvice
-
-	// KeepOpened keeps what the answer to an opened ask holds beside the ask's row, for a repeat of a
-	// request whose answer was lost. It writes in b, after the other writes of the ask.
-	KeepOpened(ctx context.Context, b *store.WriteBatch, opened Written) error
 
 	// QueueReplies adds to a batch the read of the replies to asks, without what CompleteReplies gives
 	// them. They are there once the batch has closed.
@@ -137,8 +136,9 @@ type Written struct {
 	CommittedAt time.Time
 	People      []string
 	// Advice is Server.Advise's, for an ask that a session opened on an issue.
-	Advice *displaymodel.WriteAdvice
-	Under  string
+	Advice     *displaymodel.WriteAdvice
+	Under      string
+	Comparison *compare.Tied
 	// Sent is the actor that the request named, or nil.
 	Sent *model.Actor
 }

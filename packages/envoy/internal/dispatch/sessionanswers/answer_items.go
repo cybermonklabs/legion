@@ -41,7 +41,7 @@ func issueOwnerJoin(post string, atCut bool) string {
 	return join
 }
 
-func postOwnerJoins(post, viewer string, atCut bool) string {
+func postOwnerJoins(post, logins, viewer string, atCut bool) string {
 	id := post + ".artifact_id"
 	join := issueOwnerJoin(post, atCut) + "\n\tleft join artifacts ar on ar.id = " + id
 	if atCut {
@@ -51,14 +51,26 @@ func postOwnerJoins(post, viewer string, atCut bool) string {
 	) current_artifact on true`
 	}
 	project, session := postOwner(atCut)
-	return join + outOfSightJoin(project, session, viewer)
+	return join + outOfSightJoin(project, session, viewer) + loginJoin(logins, project, viewer)
 }
 
+// outOfSightJoin asks whether the viewer sees every row before the function of a hidden agent: that function's declared cost is so
+// small that PostgreSQL would call it first in a plain condition.
 func outOfSightJoin(project, session, viewer string) string {
 	return `
 	left join lateral (
-		select true where ` + project + ` is null and ` + access.HiddenSessionClause(session, viewer) + ` offset 0
+		select true where ` + project + ` is null and case when ` + access.SeesEveryRowClause(viewer) + ` then false
+			else ` + access.HiddenSessionOfRequestClause(session, viewer) + ` end offset 0
 	) out_of_sight (hides) on true`
+}
+
+// loginJoin is a query of its own, as outOfSightJoin is: where access.LoginClause stands in the condition of the statement,
+// the planner reads a whole index of artifacts.
+func loginJoin(logins, project, viewer string) string {
+	return `
+	left join lateral (
+		select true where not ` + access.LoginClause(logins, project, viewer) + ` offset 0
+	) not_for_login (hides) on true`
 }
 
 func postOwner(atCut bool) (project, session string) {
@@ -69,20 +81,43 @@ func postOwner(atCut bool) (project, session string) {
 	return "coalesce(i.project_key, ar.project_key)", "ar.session_id"
 }
 
+func answeredBy(user string) string {
+	return `jsonb_build_object('kind', 'user', 'id', ` + user + `)`
+}
+
+const nobodysLogins = `'{}'::text[]`
+
+// askedBy is the logins of the people behind the question of the ask aliased a, but for what the session of viewer wrote
+// itself: an agent has its own question already, unless another person changed its words.
+func askedBy(viewer string) string {
+	return access.OthersLoginsSQL(askrows.AskersSQL("a", "null"), viewer+`::jsonb->>'session'`)
+}
+
+// readablePost passes a post of postOwnerJoins where viewer may read its project or its session's file, and where an agent's
+// login gets what a limited member wrote (access.LoginClause).
 func readablePost(viewer string, atCut bool) string {
 	project, session := postOwner(atCut)
-	return access.ConversationFilePostClause(project, session, viewer) + ` and out_of_sight.hides is null`
+	return access.ConversationFilePostClause(project, session, viewer) + ` and out_of_sight.hides is null and not_for_login.hides is null`
+}
+
+func messageProject(atCut bool) string {
+	if atCut {
+		return "coalesce(i.project_key, current_issue.project_key)"
+	}
+	return "i.project_key"
+}
+
+func messageLoginJoin(viewer string, atCut bool) string {
+	return loginJoin(access.WriterLoginsSQL("m.author", nobodysLogins), messageProject(atCut), viewer)
 }
 
 // readableMessage judges a direct message by its parties of now, also at a cut: who may see an agent is no question of the
-// past. A case in place of the two conditions makes the planner read a whole index of issues.
+// past. A case in place of the two conditions makes the planner read a whole index of issues. It judges a limited member's
+// message (messageLoginJoin) as readablePost judges a post.
 func readableMessage(viewer string, atCut bool) string {
-	project := "i.project_key"
-	if atCut {
-		project = "coalesce(i.project_key, current_issue.project_key)"
-	}
-	return `((m.issue_key is null or ` + access.ProjectClause(project, viewer) + `)
-	  and (m.issue_key is not null or ` + access.EveryRowSeen(viewer) + ` or ` + access.DirectMessageClause("m.id::text", viewer) + `))`
+	return `((m.issue_key is null or ` + access.ProjectClause(messageProject(atCut), viewer) + `)
+	  and (m.issue_key is not null or ` + access.EveryRowSeen(viewer) + ` or ` + access.DirectMessageClause("m.id::text", viewer) + `)
+	  and not_for_login.hides is null)`
 }
 
 // itemRows reads each item that itemSources lists at its current words, an ask's answer as its
@@ -98,6 +133,7 @@ func itemRows(viewer string, atCut bool, bound string) string {
 	if bound != "" {
 		failedCommand = failedCommandAt("m.id::text", "accepted.attempt::text", "accepted.command_outcome_at", bound)
 	}
+	asked := askedBy(viewer)
 	return `
 	select 'answer' as kind, a.id::text as id, (a.answer->>'at')::timestamptz as at,
 	       null::timestamptz as edited_at, null::timestamptz as deleted_at, null::jsonb as deleted_by,
@@ -112,7 +148,8 @@ func itemRows(viewer string, atCut bool, bound string) string {
 	       ''::text as command_outcome,
 	       false as targeted
 	from answer_ids x
-	join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.Question, askrows.Answer, askrows.RowAnswer) + ` a on a.id::text = x.id` + postOwnerJoins("a", viewer, atCut) + `
+	join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.EditedAt, askrows.Question, askrows.Answer, askrows.RowAnswer) + ` a on a.id::text = x.id` +
+		postOwnerJoins("a", access.WriterLoginsSQL(answeredBy("a.answer->>'user'"), asked), viewer, atCut) + `
 	where a.answer is not null and (a.answer->>'at')::timestamptz >= $2
 	  and ` + readablePost(viewer, atCut) + `
 	union all
@@ -128,7 +165,8 @@ func itemRows(viewer string, atCut bool, bound string) string {
 	       false
 	from comment_ids x
 	join comments c on c.id::text = x.id
-	left join ` + askrows.Judged(askrows.ID, askrows.Author, askrows.Question) + ` a on a.id = c.ask_id` + postOwnerJoins("c", viewer, atCut) + `
+	left join ` + askrows.Judged(askrows.ID, askrows.Author, askrows.EditedAt, askrows.Question) + ` a on a.id = c.ask_id` +
+		postOwnerJoins("c", access.WriterLoginsSQL("c.author", asked), viewer, atCut) + `
 	where c.author->>'kind' = 'user' and c.created_at >= $2
 	  and ` + readablePost(viewer, atCut) + `
 	union all
@@ -208,7 +246,7 @@ func itemRows(viewer string, atCut bool, bound string) string {
 		) classified
 		where classified.outcome is not null
 		order by r.created_at desc, r.id desc limit 1
-	) legacy on true
+	) legacy on true` + messageLoginJoin(viewer, atCut) + `
 	where m.author->>'kind' = 'user' and m.created_at >= $2
 	  and (x.id is not null or (accepted.session_id = $1 and ` + failedCommand + `))
 	  and ` + readableMessage(viewer, atCut) + `
@@ -227,7 +265,8 @@ func itemRows(viewer string, atCut bool, bound string) string {
 	       '',
 	       false
 	from decline_ids x
-	join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.Question) + ` a on a.id::text = x.id` + postOwnerJoins("a", viewer, atCut) + `
+	join ` + askrows.Judged(askrows.ID, askrows.IssueKey, askrows.ArtifactID, askrows.Author, askrows.EditedAt, askrows.Question) + ` a on a.id::text = x.id` +
+		postOwnerJoins("a", access.WriterLoginsSQL("x.resolution->'actor'", asked), viewer, atCut) + `
 	where (x.resolution->>'at')::timestamptz >= $2
 	  and ` + readablePost(viewer, atCut)
 }

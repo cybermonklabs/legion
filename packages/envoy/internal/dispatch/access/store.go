@@ -301,11 +301,9 @@ var errOwnerNotAllowed = fmt.Errorf("%w: the new owner is not one", ErrOwnerNotA
 // project, cancelled or none for a public one. So a write of public cancels a switch that is
 // preparing.
 // Who may switch it is the caller's to decide first: the project's owner or an administrator
-// (api's project_access.go). A switch from public to private records the project as one each
-// session whose stored listener list names it reached, at the transaction's commit, through the
-// projects table's trigger (record_project_made_private), so a switch made by an SQL statement
-// alone records them too; it does not withdraw what sessions read while the project was public. The
-// note of it for the secrets broker comes from writeVisibility, so an SQL statement alone writes none.
+// (api's project_access.go). A switch to private does not withdraw what sessions read while the
+// project was public. The note of it for the secrets broker comes from writeVisibility, so an SQL
+// statement alone writes none.
 func SetVisibility(ctx context.Context, tx pgx.Tx, ev *events.Broker, key, visibility string, by model.Actor) (model.ProjectAccess, model.Event, error) {
 	if !slices.Contains(model.ProjectVisibilities, visibility) {
 		return model.ProjectAccess{}, model.Event{}, fmt.Errorf("%w, not %q", ErrVisibilityInput, visibility)
@@ -595,8 +593,11 @@ func newestSessionOwners(session string) string {
 // SessionOfAnotherPersonSQL is SessionOfAnotherPerson as an SQL condition over two SQL
 // expressions, session and login, for a statement that judges many sessions at once (the event
 // log's reads of a direct conversation's events). A null session names no session and is false.
+// It answers for a session of a hidden project as for any other, also in a request: the row that names
+// the person is hidden there, and a statement that read the table itself would take the session for one
+// that is nobody's.
 func SessionOfAnotherPersonSQL(session, login string) string {
-	return `exists (select 1 from (` + newestSessionOwners(session) + `) newest where newest.login <> ` + login + `)`
+	return `public.dispatch_session_of_another(` + session + `, ` + login + `)`
 }
 
 // SessionOfAnotherPerson reports whether any newest tie names a person other than login.
@@ -613,6 +614,12 @@ func SessionOfAnotherPerson(ctx context.Context, q store.Queryer, session, login
 // SessionOfPersonSQL is SessionOfPerson as an SQL condition over two SQL expressions, session and login.
 func SessionOfPersonSQL(session, login string) string {
 	return `(select coalesce(bool_and(newest.login = ` + login + `), false) from (` + newestSessionOwners(session) + `) newest)`
+}
+
+// SessionOfPersonInRequestSQL is SessionOfPersonSQL for a statement that a request runs too, from which the rows of session_owners
+// are hidden (SessionOfAnotherPersonSQL). A null login passes no session.
+func SessionOfPersonInRequestSQL(session, login string) string {
+	return `(` + SessionOfAnotherPersonSQL(session, "''") + ` and not ` + SessionOfAnotherPersonSQL(session, "coalesce("+login+", '')") + `)`
 }
 
 // SessionOfPerson reports whether the newest ties of session all name login. An untied session
