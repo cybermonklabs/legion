@@ -13,6 +13,8 @@ interface AskedCall {
 
 export class PiModelDoor {
   readonly url: string;
+  /** The tool calls that this door has answered a prompt with. */
+  readonly calls: Json[] = [];
   constructor(
     readonly model: Model,
     readonly evidence: string,
@@ -30,6 +32,7 @@ export class PiModelDoor {
   command(mark: string, then = ""): string {
     return `!${this.model.command(mark)}${then}`;
   }
+  /** Words that make the agent run a command which leaves `mark`, unless they come with the line that they may be a repeat. */
   counted(mark: string): string {
     return `HOST-RECORDS-COUNT:${mark}`;
   }
@@ -50,12 +53,15 @@ export class PiModelDoor {
       const called = await this.toolCall(input);
       if (called) return called;
     }
-    return fetch(`${this.model.url}${pathname}${search}`, {
+    // Bun ends a silent answer after five minutes, and the model can hold a turn for longer.
+    const asks: RequestInit & { readonly timeout: false } = {
       method: "POST",
       headers: { "content-type": "application/json" },
       body,
       signal: request.signal,
-    });
+      timeout: false,
+    };
+    return fetch(`${this.model.url}${pathname}${search}`, asks);
   }
   private asked(messages: readonly Json[]): AskedCall | undefined {
     const last = messages.findLast(({ role }) => role === "user");
@@ -88,6 +94,7 @@ export class PiModelDoor {
       input: asked.json,
     });
     if (!tool) return undefined;
+    this.calls.push({ at: Date.now(), tool: asked.tool, input: asked.json, words: asked.words });
     for (const [marker, held] of this.model.held)
       if (asked.words.includes(marker)) await held.promise;
     const events: Json[] = [
@@ -134,12 +141,15 @@ export class PiModelDoor {
   }
 }
 
+/** An HTTP route of one host to the listener or to Dispatch, which can keep a request back. */
 export class PiHttpGate {
   readonly url: string;
   readonly calls: Json[] = [];
   private held?: {
     path: string | RegExp;
     released: ReturnType<typeof Promise.withResolvers<void>>;
+    keepsAnswer: boolean;
+    isDropped?: boolean;
   };
   constructor(
     readonly target: string,
@@ -155,23 +165,36 @@ export class PiHttpGate {
     this.url = `http://127.0.0.1:${server.port}`;
   }
   hold(path: string | RegExp): void {
-    this.held = { path, released: Promise.withResolvers<void>() };
+    this.held = { path, released: Promise.withResolvers<void>(), keepsAnswer: false };
+  }
+  /** Lets each request to `path` through, and keeps its answer back until `release`. */
+  holdAnswer(path: string | RegExp): void {
+    this.held = { path, released: Promise.withResolvers<void>(), keepsAnswer: true };
   }
   release(): void {
     this.held?.released.resolve();
     this.held = undefined;
+  }
+  /** Ends each request that is held, and gives none of them to the target: the process that sent it is dead. */
+  drop(): void {
+    if (this.held !== undefined) this.held.isDropped = true;
+    this.release();
   }
   private async pass(request: Request): Promise<Response> {
     const { pathname, search } = new URL(request.url);
     const call: Json = { at: Date.now(), method: request.method, path: pathname };
     this.calls.push(call);
     const body = request.method === "GET" ? undefined : await request.text();
-    const { path, released } = this.held ?? {};
-    if (typeof path === "string" ? pathname.startsWith(path) : path?.test(pathname)) {
+    const held = this.held;
+    const { path, released, keepsAnswer } = held ?? {};
+    const isHeld = typeof path === "string" ? pathname.startsWith(path) : path?.test(pathname) === true;
+    if (pathname === "/v1/roles/set" && body !== undefined) call.role = (JSON.parse(body) as Json).role;
+    if (pathname === "/v1/interests/unsubscribe" && body !== undefined) call.topics = (JSON.parse(body) as Json).topics;
+    if (isHeld && keepsAnswer !== true) {
       call.held = true;
       await released?.promise;
     }
-    if (request.signal.aborted) {
+    if (request.signal.aborted || (call.held === true && held?.isDropped === true)) {
       call.abandoned = true;
       record(this.evidence, call);
       return new Response(null, { status: 499 });
@@ -186,6 +209,11 @@ export class PiHttpGate {
     });
     call.status = answer.status;
     call.answeredAt = Date.now();
+    if (isHeld && keepsAnswer === true) {
+      call.answerHeld = true;
+      request.signal.addEventListener("abort", () => (call.abortedAt = Date.now()), { once: true });
+      await released?.promise;
+    }
     record(this.evidence, call);
     const given = new Headers(answer.headers);
     for (const name of ["content-length", "transfer-encoding"]) given.delete(name);
