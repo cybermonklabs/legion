@@ -508,6 +508,7 @@ test("the reads the skills name are answered from the addresses a recording hold
     current: true,
     edited_at: null,
     kind: "answer",
+    labels: [],
     owner: { issue: { key: "DEMO-1", title: "Issue DEMO-1" } },
     question: "Ship it?",
     ref: "dispatch://DEMO-1/ask/ask-1",
@@ -543,6 +544,15 @@ test("the reads the skills name are answered from the addresses a recording hold
       await body(`/api/v2/me/${name}?project=DEMO&to=${cut}&through_token=false&limit=50&offset=0`)
     ).toMatchObject(page([row]));
   }
+  const { labels: _labels, ...unlabelled } = answered;
+  await using lacking = await standIn([
+    capturedAnswer("/api/v1/issues/DEMO-1", issue),
+    capturedAnswer("/api/v1/me/answers?limit=50&offset=0", recorded([unlabelled])),
+  ]);
+  expect(await lacking.get("/api/v2/me/answers")).toMatchObject({
+    status: 404,
+    body: { code: "REBUILD_NOT_CAPTURED" },
+  });
 });
 
 test("a read at the case's cut names the cut at both addresses, where the route takes a time", async () => {
