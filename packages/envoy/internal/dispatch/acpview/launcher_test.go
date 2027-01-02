@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"slices"
 	"strings"
@@ -44,6 +45,7 @@ type launcher struct {
 	dropped   int64
 	refusals  int
 	leaks     bool
+	joined    acp.Meta
 	clients   map[net.Conn]string
 	cancels   []string
 	gone      bool
@@ -102,6 +104,7 @@ func (l *launcher) serve(conn net.Conn) {
 				raw, _ := json.Marshal(value)
 				meta[key] = raw
 			}
+			maps.Copy(meta, l.joined)
 			l.write(conn, asked.ID, legionacp.AttachResult{SessionID: programSession, HistoryPolicy: legionacp.HistoryPendingOnly, Meta: meta})
 			l.clients[conn] = joining.Meta["dev.theorem.legion/access"] + " " + joining.Meta["dev.theorem.legion/actingFor"]
 		case "session/cancel":

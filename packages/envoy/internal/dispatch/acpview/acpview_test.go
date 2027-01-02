@@ -1078,6 +1078,20 @@ func TestALineThatComesWhileAPageJoins(t *testing.T) {
 	newScreen(t).apply(v.replay().Frames).want("user (message d3) (user ana@example.com)\n  text: In the new lines.")
 }
 
+func TestAWrongAnswerToAJoinNamesEachWrongMember(t *testing.T) {
+	t.Parallel()
+	l := startLauncher(t)
+	l.joined = map[string]json.RawMessage{"dev.theorem.legion/logStart": json.RawMessage(`"soon"`), "dev.theorem.legion/turn": json.RawMessage(`7`)}
+	source := newSource(t, l, agentstream.NewMemory())
+	watch(t, source)
+	_, err := source.Replay(t.Context(), dispatchSession)
+	for key := range l.joined {
+		if err == nil || !strings.Contains(err.Error(), "the agent's answer to the join has a wrong "+key) {
+			t.Errorf("a join with a wrong %s answers %v, want it named", key, err)
+		}
+	}
+}
+
 func TestAConnectionThatIsLostMissesNothing(t *testing.T) {
 	t.Parallel()
 	l := startLauncher(t)

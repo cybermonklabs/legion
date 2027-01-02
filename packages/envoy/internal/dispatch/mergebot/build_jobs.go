@@ -361,12 +361,12 @@ func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {
 	if len(template) == 0 {
 		return nil, fmt.Errorf("build-service tester: the deployment gives no %s Job template", runner)
 	}
-	job, test, err := decodeBuildJob(template)
+	_, given, err := decodeJobTemplate(template)
 	if err != nil {
 		return nil, err
 	}
 	old := map[string]string{}
-	for _, entry := range test.Env {
+	for _, entry := range given.Env {
 		old[entry.Name] = ""
 		if entry.Value != nil {
 			old[entry.Name] = *entry.Value
@@ -379,7 +379,8 @@ func (s BuildSettings) renderJob(req buildJobRequest) (json.RawMessage, error) {
 	if err != nil {
 		return nil, err
 	}
-	if job, test, err = decodeBuildJob(named); err != nil {
+	job, test, err := decodeJobTemplate(named)
+	if err != nil {
 		return nil, err
 	}
 	meta, pod, deadline := &job.Metadata, &job.Spec.Template, int64(s.Deadline/time.Second)

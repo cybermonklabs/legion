@@ -242,6 +242,24 @@ func TestBuildJobCarriesEveryOtherMemberOfTheTemplate(t *testing.T) {
 	}
 }
 
+// TestARefusedJobTemplateSaysWhereItsFaultIs: the refusal names the place of the fault in the
+// deployment's template and never the value there.
+func TestARefusedJobTemplateSaysWhereItsFaultIs(t *testing.T) {
+	t.Parallel()
+	for template, want := range map[string]string{
+		`{"metadata":{"labels":{"team":70707}}}`: `has a value of a wrong type or form at "/metadata/labels/team"`,
+		`{"spec":{"template":{"spec":{"containers":[{"name":"side"},{"name":"test","env":[{"name":"RT_RUN"},{"name":"A","value":70707}]}]}}}}`: `has a value of a wrong type or form at "/spec/template/spec/containers/1/env/1/value"`,
+		`{"spec":{"backoffLimit":0,"backoffLimit":70707}}`: `gives the member "/spec/backoffLimit" twice`,
+		`[70707]`:             `is not a JSON object`,
+		`{"spec":{"x":70707,`: `is not valid JSON at byte 19`,
+	} {
+		_, err := BuildSettings{NativeJob: json.RawMessage(template)}.renderJob(buildJobRequest{Name: "mbb-1-plan", Arch: BuildArchNative})
+		if err == nil || !strings.HasSuffix(err.Error(), "the Job template "+want) {
+			t.Errorf("the template %s: %v, want the refusal to end with %q", template, err, want)
+		}
+	}
+}
+
 // TestBuildJobWithoutRemoteExecutionCarriesNone: settings with no remote execution are valid. A
 // native Job built from them carries no MB_REMOTE_* value, in its command or in its test
 // container, also where the template sets one, and a Kata Job's fixed entrypoint gets each empty.

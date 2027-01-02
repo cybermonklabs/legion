@@ -873,17 +873,16 @@ func BuildPlanCheckoutForTest(t *testing.T, tester *BuildTester, name string) (r
 	if recorded == nil {
 		t.Fatalf("no captured manager request for %q", name)
 	}
-	_, container, err := decodeBuildJob(recorded.raw)
+	_, container, err := decodeJobTemplate(recorded.raw)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, entry := range container.Env {
-		switch entry.Name {
-		case "RT_REF":
-			ref = *entry.Value
-		case "RT_CMD":
-			command = *entry.Value
+	for env, into := range map[string]*string{"RT_REF": &ref, "RT_CMD": &command} {
+		i := slices.IndexFunc(container.Env, func(entry buildEnvVar) bool { return entry.Name == env })
+		if i < 0 || container.Env[i].Value == nil {
+			t.Fatalf("the Job of %q gives %s no value: %+v", name, env, container.Env)
 		}
+		*into = *container.Env[i].Value
 	}
 	return ref, command
 }

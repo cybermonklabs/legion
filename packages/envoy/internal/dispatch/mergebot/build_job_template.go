@@ -10,7 +10,7 @@ import (
 	"strings"
 )
 
-type buildJob struct {
+type buildJobTemplate struct {
 	Metadata buildJobMetadata `json:"metadata"`
 	Spec     buildJobSpec     `json:"spec"`
 	Rest     jsontext.Value   `json:",embed"`
@@ -63,10 +63,10 @@ type buildEnvVar struct {
 	Rest      jsontext.Value `json:",embed"`
 }
 
-func decodeBuildJob(raw []byte) (*buildJob, *buildContainer, error) {
-	job := &buildJob{}
+func decodeJobTemplate(raw []byte) (*buildJobTemplate, *buildContainer, error) {
+	job := &buildJobTemplate{}
 	if err := jsonv2.Unmarshal(raw, job); err != nil {
-		return nil, nil, errors.New("build-service tester: the Job template does not decode as a JSON object")
+		return nil, nil, fmt.Errorf("build-service tester: the Job template %s", faultWithoutValue(err))
 	}
 	containers := job.Spec.Template.Spec.Containers
 	for i := range containers {
@@ -75,6 +75,22 @@ func decodeBuildJob(raw []byte) (*buildJob, *buildContainer, error) {
 		}
 	}
 	return nil, nil, fmt.Errorf("build-service tester: the Job template has no container %q", buildTestContainer)
+}
+
+func faultWithoutValue(err error) string {
+	var semantic *jsonv2.SemanticError
+	var syntactic *jsontext.SyntacticError
+	switch {
+	case errors.As(err, &semantic) && semantic.JSONPointer == "":
+		return "is not a JSON object"
+	case errors.As(err, &semantic):
+		return fmt.Sprintf("has a value of a wrong type or form at %q", semantic.JSONPointer)
+	case errors.As(err, &syntactic) && errors.Is(err, jsontext.ErrDuplicateName):
+		return fmt.Sprintf("gives the member %q twice", syntactic.JSONPointer)
+	case errors.As(err, &syntactic):
+		return fmt.Sprintf("is not valid JSON at byte %d", syntactic.ByteOffset)
+	}
+	return "does not decode"
 }
 
 func withLabel(labels map[string]string, key, value string) map[string]string {

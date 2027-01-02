@@ -356,7 +356,7 @@ func TestBuildServicePreflightsParts(t *testing.T) {
 		{name: "missing_arm", reason: "gives no Arm Job", placement: true, keepEvidence: true},
 		{name: "rejected_arm", reason: "has no RT_RUN or RT_REF", placement: true, keepEvidence: true,
 			armTemplate: json.RawMessage(strings.Replace(string(rigNativeJob), `"name":"RT_REF"`, `"name":"OTHER_REF"`, 1))},
-		{name: "undecodable_arm", reason: "the Job template does not decode as a JSON object", placement: true, keepEvidence: true,
+		{name: "undecodable_arm", reason: `the Job template has a value of a wrong type or form at "/spec/activeDeadlineSeconds"`, placement: true, keepEvidence: true,
 			armTemplate: json.RawMessage(`{"spec":{"activeDeadlineSeconds":1e77777777}}`)},
 		{name: "lost_test_container", reason: `the Job template has no container "test"`, placement: true, keepEvidence: true,
 			armTemplate: json.RawMessage(strings.ReplaceAll(string(rigNativeJob), `"name":"RT_RUN","value":"legion-rt-template-run"`, `"name":"RT_RUN","value":"test"`))},
