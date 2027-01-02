@@ -424,8 +424,6 @@ func readerAccount(j *judge) {
 	}
 }
 
-// readerCalls are the reads that a reader account may take from its store account. On the new servers the backup
-// sits there too.
 func (j *judge) readerCalls() []string {
 	if j.onNewServers() {
 		return slices.Concat(natsgrant.JSRead().Publish, natsgrant.Backup().Publish)

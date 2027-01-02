@@ -116,8 +116,6 @@ func answersOf(c reviewed.NativeCrossing) string {
 	return "the answers " + c.Answers
 }
 
-// reachedStores are the subjects by which o may reach a store. The backup holds one grant in every reader account,
-// and each of its logins reads the stores of one.
 func (j *judge) reachedStores(o occupant) []string {
 	var reached []string
 	for _, a := range j.l.Accounts {
