@@ -1,0 +1,12 @@
+kind: Removed
+body: |-
+  Four tables that no server reads or writes any more are gone: `merge_group_cancel_calls`,
+  `merge_group_cancel_events` and `merge_group_cancel_runs`, which the removed cancel of merge-group
+  runs kept, and `pull_request_window_check_first_reads`, which the removed limit for a pull request
+  whose CI still runs kept. Saved SQL that names one of them fails.
+
+  Every Dispatch process has to run `legion-envoy-vNEXT` before this upgrade, and that release is the new
+  rollback floor: an older server reads and writes these tables.
+time: 2027-01-02T04:45:00Z
+custom:
+  Issue: INFRA-10510
