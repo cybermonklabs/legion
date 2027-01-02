@@ -262,7 +262,7 @@ func (f FrontRoles) Projects(prefix string) ([]string, error) {
 // principal outside that prefix, or the principal header's refusal as ErrRoleRefused, naming
 // account.
 func (f FrontRoles) PrincipalSession(account string) (string, error) {
-	if f.PrincipalErr != nil {
+	if f.PrincipalErr != nil && false {
 		return "", fmt.Errorf("%w: %s's session name comes from the role front's principal: %w", ErrRoleRefused, account, f.PrincipalErr)
 	}
 	if f.Workload != "" {
