@@ -206,6 +206,7 @@ const LISTED = "listed" as const;
 let whoamiAnswer: Answer = LISTED;
 let inboxAnswer: Answer = LISTED;
 let pendingAnswer: Refused | readonly Record<string, unknown>[] = PENDING;
+let pendingPages: Readonly<Record<string, readonly Record<string, unknown>[]>> = {};
 let repliesAnswer: Answer = LISTED;
 const requests: string[] = [];
 
@@ -250,10 +251,18 @@ const server = Bun.serve({
       };
       return Response.json(meInboxBody(asks, replies.rows));
     }
-    if (pathname === "/api/v2/credential-requests") {
-      return "status" in pendingAnswer
-        ? Response.json(pendingAnswer.body, { status: pendingAnswer.status })
-        : Response.json(pageOf(pendingAnswer, url));
+    if (pathname === "/api/v2/me/credential-requests") {
+      if ("status" in pendingAnswer)
+        return Response.json(pendingAnswer.body, { status: pendingAnswer.status });
+      const tokens = Object.keys(pendingPages);
+      const token = url.searchParams.get("page_token");
+      const following = tokens[token === null ? 0 : tokens.indexOf(token) + 1];
+      const next = `${url.origin}${pathname}?limit=200&page_token=${following}`;
+      return Response.json({
+        items: token === null ? pendingAnswer : pendingPages[token],
+        total: null,
+        next: following === undefined ? null : next,
+      });
     }
     return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });
   },
@@ -267,6 +276,7 @@ beforeEach(() => {
   whoamiAnswer = LISTED;
   inboxAnswer = LISTED;
   pendingAnswer = PENDING;
+  pendingPages = {};
   repliesAnswer = LISTED;
   stateDir = makeDirectory();
   resetAdviceMemory();
@@ -332,9 +342,25 @@ describe("dispatch inbox", () => {
       EXPIRED_LINE,
     ]);
     expect(requests.sort()).toEqual([
-      "GET /api/v2/credential-requests?limit=200&offset=0",
       "GET /api/v2/me",
+      "GET /api/v2/me/credential-requests?limit=200",
       "GET /api/v2/me/inbox?state=unread",
+    ]);
+  });
+
+  test("every page of the credential requests is read, also after a page without one", async () => {
+    pendingAnswer = PENDING.slice(0, 1);
+    pendingPages = { second: [], third: PENDING.slice(1) };
+
+    const { code, stdout } = await runInbox();
+
+    expect(code).toBe(0);
+    expect(stdout).toContain("Credential requests 3\n- agent_secret · github/token, aws/role");
+    expect(stdout).toContain(EXPIRED_LINE);
+    expect(requests.filter((asked) => asked.includes("credential-requests"))).toEqual([
+      "GET /api/v2/me/credential-requests?limit=200",
+      "GET /api/v2/me/credential-requests?limit=200&page_token=second",
+      "GET /api/v2/me/credential-requests?limit=200&page_token=third",
     ]);
   });
 

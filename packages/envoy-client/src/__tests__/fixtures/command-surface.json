@@ -1931,7 +1931,7 @@
         },
         {
           "method": "GET",
-          "path": "/api/v2/credential-requests?limit=200&offset=0",
+          "path": "/api/v2/me/credential-requests?limit=200",
           "headers": {
             "Accept": "application/json",
             "Authorization": "Bearer secret",

@@ -86,7 +86,7 @@ const NO_HISTORY_ROUTES = [
   "/api/v2/issues/{key}/reference-summary",
   "/api/v1/issues/{key}/coverage",
   "/api/v2/agents/states",
-  "/api/v2/credential-requests",
+  "/api/v2/me/credential-requests",
 ];
 
 const WHOAMI_ROUTE = "/api/v2/me";
@@ -688,8 +688,8 @@ function answerFor(
       return { body: coverageBody() };
     case "GET /api/v2/agents/states":
       return { body: { items: [HOLDER_AGENT], total: 1, limit: 100, offset: 0 } };
-    case "GET /api/v2/credential-requests":
-      return { body: { items: [], total: 0, limit: 200, offset: 0 } };
+    case "GET /api/v2/me/credential-requests":
+      return { body: { items: [], total: null, next: null } };
   }
   return undefined;
 }

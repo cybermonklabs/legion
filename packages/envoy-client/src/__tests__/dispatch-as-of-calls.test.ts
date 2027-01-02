@@ -530,7 +530,7 @@ const TABLE: readonly TableRow[] = [
   { routes: ["GET /api/v1/issues/{key}/coverage"], kind: "no history" },
   { routes: ["GET /api/v2/agents/states"], kind: "no history" },
   {
-    routes: ["GET /api/v2/credential-requests"],
+    routes: ["GET /api/v2/me/credential-requests"],
     kind: "no history",
     calledAtThePresentBy: ["inbox: the person's Inbox"],
   },
@@ -890,8 +890,8 @@ function answerFor(
       return Response.json(coverageBody());
     case "GET /api/v2/agents/states":
       return Response.json({ items: [HOLDER_AGENT], total: 1, limit: 100, offset: 0 });
-    case "GET /api/v2/credential-requests":
-      return Response.json({ items: [], total: 0, limit: 200, offset: 0 });
+    case "GET /api/v2/me/credential-requests":
+      return Response.json({ items: [], total: null, next: null });
   }
   return Response.json({ error: `the stand-in serves no answer on ${route}` }, { status: 500 });
 }

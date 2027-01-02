@@ -229,8 +229,8 @@ const server = Bun.serve({
         total: items.length,
       });
     }
-    if (pathname === "/api/v2/credential-requests")
-      return Response.json({ items: [], total: 0, limit: 200, offset: 0 });
+    if (pathname === "/api/v2/me/credential-requests")
+      return Response.json({ items: [], total: null, next: null });
     return Response.json({ error: `unexpected ${request.method} ${pathname}` }, { status: 500 });
   },
 });

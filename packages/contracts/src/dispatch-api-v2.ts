@@ -38,6 +38,9 @@ export type ProjectRead =
 
 export type ProjectSource = NonNullable<ProjectRead["sources"]>[number];
 
+export type MyCredentialRequests =
+  paths["/api/v2/me/credential-requests"]["get"]["responses"][200]["content"]["application/json"];
+
 export type WorkflowRunReportInput = Omit<Submission, "session"> & { readonly session?: never };
 
 const WriteRecipientAttemptSchema = /* @__PURE__ */ lazySchema("WriteRecipientAttemptSchema", () =>

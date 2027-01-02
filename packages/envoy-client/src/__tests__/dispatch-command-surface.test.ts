@@ -197,8 +197,8 @@ function answerFor(
         counts: { asks_waiting: 0, threads_unread: 0, needs_you: 0, by_type: {} },
         total: 0,
       });
-    case "GET /api/v2/credential-requests":
-      return page();
+    case "GET /api/v2/me/credential-requests":
+      return response({ items: [], total: null, next: null });
     case "GET /api/v1/asks/open":
       return response({
         session_id: SESSION,
