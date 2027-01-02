@@ -124,7 +124,7 @@ func TestArchitectCleanupRetriesPastCachedStopRefusals(t *testing.T) {
 	if r.launchers.NativeScopeEnded(rootToken, "pod", 7, "launcher") {
 		t.Fatal("the successful stop reply was mistaken for a native scope observation")
 	}
-	if err := writer.WriteFrame(shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 7}}); err != nil {
+	if err := writer.WriteFrame(shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 7, ScopeEnded: true}}); err != nil {
 		t.Fatal(err)
 	}
 	testwait.Eventually(t, "the launcher reports generation 7 drained", func() bool {
@@ -326,13 +326,13 @@ func TestALaterGenerationProvesTheEarlierOneDrained(t *testing.T) {
 		state, ok := r.launchers.State(rootToken, "pod")
 		return ok && state.Child != nil
 	})
-	if !r.launchers.NativeScopeEnded(rootToken, "pod", 2, "launcher") {
-		t.Error("generation 3 runs, so generation 2 of the same agent drained before it began, and still counts as running")
+	if r.launchers.NativeScopeEnded(rootToken, "pod", 2, "launcher") {
+		t.Error("generation 3 started without a scope receipt, and generation 2 counts as drained")
 	}
 	if r.launchers.NativeScopeEnded(rootToken, "pod", 3, "launcher") {
 		t.Error("generation 3 runs, and counts as drained")
 	}
-	if err := writer.WriteFrame(shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 3}}); err != nil {
+	if err := writer.WriteFrame(shimwire.LauncherState{LastExit: &shimwire.LauncherExit{Generation: 3, ScopeEnded: true}}); err != nil {
 		t.Fatal(err)
 	}
 	testwait.Eventually(t, "the launcher reports generation 3 drained", func() bool {

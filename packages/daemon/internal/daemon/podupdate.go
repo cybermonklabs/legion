@@ -181,7 +181,7 @@ func (s *supervision) reconcileIssuePodUpdate(ctx context.Context, issue string,
 	requests := sweep.roomRequests[issue]
 	requestedPod, read := s.requestedRoomPod(ctx, issue, requests)
 	ownership, pod := walkOwnsPod(group)
-	if open == "" {
+	if open == "" && ownership != walkOwnsSplitPods {
 		request := requestedPod
 		if request == "" && !read && slices.Contains(requests, pod) {
 			request = pod

@@ -37,13 +37,15 @@ func (r *Runtime) failedStartupPod(ctx context.Context, name, issue, uid string)
 	if status != nil && status.Ready {
 		return nil, nil, runtime.ErrStartupPodRecovered
 	}
+	otherPodConnected := false
 	for _, session := range r.launchers.Sessions() {
 		if session.PodUID == uid {
 			return nil, nil, runtime.ErrStartupPodRecovered
 		}
-		if session.Issue == issue {
-			return nil, nil, nil
-		}
+		otherPodConnected = otherPodConnected || session.Issue == issue
+	}
+	if otherPodConnected {
+		return nil, nil, nil
 	}
 	if status == nil || status.State.Waiting == nil || status.State.Waiting.Reason != "CrashLoopBackOff" {
 		return nil, nil, nil

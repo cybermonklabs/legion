@@ -311,9 +311,8 @@ func (d *Launchers) ProvePreparedTaskScopeEnd(ctx context.Context, session *Sess
 	return err == nil && ok && result.OK && result.ScopeEnded
 }
 
-// NativeScopeEnded reads the launcher's own state. A later generation proves an earlier scope ended
-// only on the launcher that owned its start, which drains a child and its remaining work before
-// accepting the next start. A cached stop reply is not a state report.
+// NativeScopeEnded uses the launcher's own scope receipt. A later receipt proves an earlier scope
+// ended only on the launcher that owned the earlier start and drained it before accepting another.
 func (d *Launchers) NativeScopeEnded(token claim.Token, podUID string, generation uint64, launcherID string) bool {
 	session := d.forPod(token, podUID)
 	if session == nil {
@@ -330,11 +329,9 @@ func (d *Launchers) NativeScopeEnded(token claim.Token, podUID string, generatio
 			return false
 		}
 	}
-	if state.LastExit != nil && state.LastExit.Generation == generation {
-		return true
-	}
-	return launcherID != "" && (state.Child != nil && state.Child.Generation > generation ||
-		state.LastExit != nil && state.LastExit.Generation > generation)
+	exit := state.LastExit
+	return exit != nil && exit.ScopeEnded &&
+		(exit.Generation == generation || launcherID != "" && exit.Generation > generation)
 }
 
 func (d *Launchers) ResumesBySession(token claim.Token, podUID string) bool {

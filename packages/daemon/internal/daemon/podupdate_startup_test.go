@@ -357,7 +357,7 @@ func TestStartupReplacementStaysPendingWhileTheClusterIsFull(t *testing.T) {
 
 	setCapacityWait(t, cluster, pods, capacityPod, false)
 	sweepCapacityRound(rig)
-	if got := m.Claim(); got.UpdateReasons != startupPodUpdateReasons || got.UpdateWireRound() == supervise.PodRound(podUpdatePreviousPod) {
+	if got := m.Claim(); got.UpdateReasons != startupPodUpdateReasons || got.UpdateWireRound() != supervise.PodRoundAfter(podUpdatePreviousPod, 1) {
 		t.Errorf("after capacity returned: round %q, reasons %q; want a new round for the startup replacement",
 			got.UpdateWireRound(), got.UpdateReasons)
 	}
