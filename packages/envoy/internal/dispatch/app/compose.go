@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/sjawhar/envoy/internal/dispatch/api"
@@ -14,6 +15,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/app/humadoc"
 	"github.com/sjawhar/envoy/internal/dispatch/platform/routing"
 	"github.com/sjawhar/envoy/internal/dispatch/roles"
+	"github.com/sjawhar/envoy/internal/dispatch/routes"
 )
 
 // ComposedRoute is one route of the composed list, with the module of the line that composed it.
@@ -107,8 +109,12 @@ func (c Composition) serverDeps() core.Deps {
 		}
 	}
 	deps.Reads = func(name string) routing.Read { return reads[name] }
-	deps.JoinOpenAPI = func(rendered []byte) ([]byte, error) {
-		return docbuild.Join(api.OpenAPIFile{Version: 2, Path: api.OpenAPIV2DocumentPath, Bytes: rendered}, deps.Routes, c.sets)
+	deps.JoinOpenAPI = func(root string, rendered []byte) ([]byte, error) {
+		file := api.OpenAPIFile{Version: 2, Path: api.OpenAPIV2DocumentPath, Bytes: rendered}
+		if root == core.InternalPrefix {
+			file = api.OpenAPIFile{Path: api.OpenAPIInternalDocumentPath, Bytes: rendered}
+		}
+		return docbuild.Join(file, deps.Routes, c.sets)
 	}
 	return deps
 }
@@ -118,8 +124,9 @@ func (c Composition) serverDeps() core.Deps {
 // route a line serves that is another module's, a route with no handler, a route whose policy
 // leaves its read class or its write scope undecided, a /api/v1 declaration whose approve or
 // delegation policy names a /api/v2 route that no module serves, an operation that a set of
-// humadoc.Sets declares and no module binds, an operation that states an internal address alone, and a
-// served address of a line that no operation of it has. Of a route with cases it judges the entries.
+// humadoc.Sets declares and no module binds, an operation whose address under /api/internal it cannot
+// serve, a served address of a line that no operation of it has, and a route that shares the
+// Idempotency-Keys of an address whose keys it cannot hold. Of a route with cases it judges the entries.
 func Build(modules []Module, deps core.Deps) Composition {
 	return BuildSets(modules, humadoc.Sets(), deps)
 }
@@ -163,11 +170,7 @@ func BuildSets(modules []Module, sets []*routing.Set, deps core.Deps) Compositio
 		}
 		for _, binding := range composition.built[index].Operations {
 			facts := binding.Facts()
-			if facts.Policy.Versions == routing.OnlyInternal {
-				faults = append(faults, fmt.Sprintf("%s: %s %s is served under %s alone (OnlyInternal), where no operation has an address",
-					module.Name, facts.Ref.Method, facts.Ref.Path, core.InternalPrefix))
-				continue
-			}
+			faults = append(faults, internalFaults(module.Name, facts)...)
 			if facts.Policy.TestHook && !deps.TestHooks.On() {
 				continue
 			}
@@ -177,12 +180,50 @@ func BuildSets(modules []Module, sets []*routing.Set, deps core.Deps) Compositio
 		}
 	}
 	faults = append(faults, unboundFaults(sets, composition.built)...)
+	faults = append(faults, sharedKeyFaults(composition.Routes)...)
 	stamped := routesOf(composition.Routes)
 	composition.Faults = append(faults, api.StampRoutes(stamped)...)
 	for index, route := range stamped {
 		composition.Routes[index].Route = route
 	}
 	return composition
+}
+
+func internalFaults(module string, facts routing.OperationFacts) []string {
+	named := fmt.Sprintf("%s: %s %s", module, facts.Huma.Method, facts.Huma.Path)
+	address := facts.Policy.Internal
+	switch {
+	case facts.Policy.Versions != routing.OnlyInternal && address.Stated():
+		return []string{named + " states an address under " + core.InternalPrefix + " beside its public one, and no operation has two"}
+	case facts.Policy.Versions == routing.OnlyInternal && len(address.Programs) == 0:
+		return []string{named + " is served under " + core.InternalPrefix + " and names no program that it is for"}
+	case address.Method != "" || address.Pattern != "":
+		return []string{named + " is served under " + core.InternalPrefix + " alone, and states another method or path for it"}
+	}
+	return nil
+}
+
+func sharedKeyFaults(composed []ComposedRoute) []string {
+	keyed := map[string]bool{}
+	for _, route := range composed {
+		if served := route.Route.Route; served.Version == core.ApiV2 && !served.AtInternal() && served.SharedKeysOf == "" {
+			keyed[route.Key()] = true
+		}
+	}
+	var faults []string
+	for _, route := range composed {
+		shared := route.Policy().SharedKeysOf
+		if shared == "" {
+			continue
+		}
+		named := fmt.Sprintf("%s: %s shares the Idempotency-Keys of %s", route.Module, route.Key(), shared)
+		if _, ended := routes.EndedV2Routes[shared]; !ended && !keyed[shared] {
+			faults = append(faults, named+", which is no address of /api/v2 that holds keys of its own or has ended")
+		} else if held, want := routing.PatternWildcards(route.Pattern()), routing.PatternWildcards(shared); !slices.Equal(held, want) {
+			faults = append(faults, fmt.Sprintf("%s, and holds the path values %v where that address holds %v", named, held, want))
+		}
+	}
+	return faults
 }
 
 func policyFaults(route ComposedRoute, what string) []string {
