@@ -68,7 +68,7 @@ func (a *answerer) reportDecisions() {
 		a.logAt(slog.LevelInfo, signinlog.Message, signinlog.Member, line)
 	}
 	if letIn+refused > 0 {
-		a.logAt(slog.LevelWarn, "natscallout: sign-ins without a line", "program", a.deps.Program, "let_in", letIn, "refused", refused)
+		a.logAt(slog.LevelWarn, signinlog.MessageWithoutLine, "program", a.deps.Program, "let_in", letIn, "refused", refused)
 	}
 }
 

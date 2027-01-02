@@ -1,0 +1,6 @@
+kind: Added
+body: |-
+  `envoy-admin hub compare --cipher <file> --judge <file>` reads the logs of two programs that decided the same sign-ins at the NATS hub, and says where they differ. It pairs the lines of each connection, prints a table by name and the first sign-ins of each difference, and ends with 0 for no difference, 1 for a difference, and 3 when too little was compared to say so. It takes the files of `gcloud logging read --format=json` or a pod's own output, and it calls no server.
+time: 2027-01-02T04:10:00Z
+custom:
+    Issue: INFRA-9351
