@@ -38,6 +38,7 @@ var _ = core.DeclareRoute(core.RouteDecl{
 		"results=standing keeps each check's newest result and the evidence its state uses, with result_count for its complete history. " +
 		"check=<block id> returns just that check with its complete history, or no checks when the ID is not in the document. Give at most one of results or check. " +
 		"With results=standing, comparisons=none omits the list of comparison bases and per-subject evidence, without changing the overall result. " +
+		"reread=ci_unread marks a read that a client sends on a timer while a check's ci_unread is true, not one a person asked for. It changes no answer. " +
 		"The check's text keeps bare URLs, autolinks and dispatch:// addresses as written. " +
 		"Other Markdown links keep their text and lose their targets. Dispatch-Trees: 1 also returns text_tree for the check and observed_tree for each result, with links and references kept. " +
 		"Results come newest first by insertion time, or created_at for older rows, then by id descending. Their created_at is the historical timestamp shared with result.recorded. " +

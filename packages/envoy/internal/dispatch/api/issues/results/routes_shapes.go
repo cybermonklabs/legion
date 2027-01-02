@@ -9,4 +9,5 @@ type issueResultsQuery struct {
 	Check       string `query:"check"`
 	Comparisons string `query:"comparisons" enum:"none"`
 	Exclude     string `query:"exclude" enum:"results"`
+	Reread      string `query:"reread" enum:"ci_unread"`
 }

@@ -1,0 +1,17 @@
+kind: Added
+body: |-
+  Dispatch stores, beside each repository's default branch, what GitHub's last repository read
+  named: whether the repository is a fork, its full name, GitHub's id of it, and a time no later than
+  the start of that read on the database's clock. The hourly repository pass and a results read that
+  asks GitHub as a writer store them, and only where the branch row holds the same read. A GitHub
+  authority event, and a change of a repository's default branch, record a clear of each repository
+  they name and clear the stored names; a read that began before a clear that its write sees stores
+  none, and a reader of the names is to check the clears again. The listener
+  publishes a change of a repository's default branch on its own subject kind,
+  `repository_default_branch`, which Dispatch applies with no request to GitHub and which ends no
+  authority. The delivery durable takes the kind in its consumer generation 6. The results route
+  accepts `reread=ci_unread`, which the web sends on a read that the ci_unread timer starts; it
+  changes no answer. Nothing reads the stored names yet.
+time: 2027-01-02T04:26:22Z
+custom:
+    Issue: INFRA-3663

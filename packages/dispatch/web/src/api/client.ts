@@ -183,6 +183,20 @@ interface ErrorPayload {
   limit?: number;
 }
 
+/**
+ * The path a read sends: a results read built while the ci_unread timer's read context held
+ * (reread=ci_unread) keeps its mark only while that context is still a background timer read when
+ * the read starts. A person who joined it while it waited to start made it theirs, so it sends no
+ * mark, as its header then says.
+ */
+function rereadMarkAtSend(path: string, context: ReadContext | undefined): string {
+  if (!path.includes("reread=ci_unread")) return path;
+  if (context?.timer === true && context.purpose === "background") return path;
+  return path.replace(/([?&])reread=ci_unread(&|$)/, (_whole, before: string, after: string) =>
+    after === "&" ? before : ""
+  );
+}
+
 export class ApiError extends Error {
   readonly code: string | undefined;
   readonly status: number;
@@ -1489,7 +1503,8 @@ export class DispatchApiClient {
         deadline?.moved();
       }
       let answer: Response;
-      const observed = beginRead(path);
+      const target = rereadMarkAtSend(path, context);
+      const observed = beginRead(target);
       try {
         const header = timing?.attempt();
         const page = Object.entries(webRequestHeaders(context?.purpose ?? "write"));
@@ -1500,8 +1515,8 @@ export class DispatchApiClient {
         const upload = uploadFor(outgoing, this.upload);
         answer =
           upload === undefined
-            ? await this.fetchImpl(path, outgoing)
-            : await upload(path, outgoing, progress);
+            ? await this.fetchImpl(target, outgoing)
+            : await upload(target, outgoing, progress);
       } catch (error) {
         endRead(observed, 0);
         if (init.signal?.aborted === true) throw error;

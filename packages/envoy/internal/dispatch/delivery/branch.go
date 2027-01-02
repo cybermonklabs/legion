@@ -302,7 +302,9 @@ func (c *Branches) branchOf(
 	if held, fresh := c.get(carry, repoFull, now); fresh && !(askFailed && held.read == RepositoryReadFailed) {
 		return held.branch, held.read
 	}
-	return c.readBranch(ctx, client, write, carry, repoFull, now)
+	branch, read, names := c.readBranch(ctx, client, write, carry, repoFull, now)
+	names.store(ctx)
+	return branch, read
 }
 
 // FreshRepositoryFacts reads repoFull's metadata from GitHub whatever answer the cache holds, and
@@ -313,18 +315,23 @@ func (c *Branches) branchOf(
 func (c *Branches) FreshRepositoryFacts(
 	ctx context.Context, client *githubapp.Client, write *BranchWrite, carry *BranchCarry, repoFull string, now time.Time,
 ) (string, RepositoryRead, RepositoryFacts) {
-	branch, read := c.readBranch(ctx, client, write, carry, repoFull, now)
-	return branch, read, c.RepositoryFacts(carry, repoFull)
+	branch, read, names := c.readBranch(ctx, client, write, carry, repoFull, now)
+	facts := c.RepositoryFacts(carry, repoFull)
+	names.store(ctx)
+	return branch, read, facts
 }
 
-// readBranch is branchOf's read of repoFull from GitHub, which it keeps whatever the cache held.
+// readBranch is branchOf's read of repoFull from GitHub, which it keeps whatever the cache held. It
+// also gives what the read named, which its caller stores (pendingNames.store) once it has taken its
+// answer from the cache, so the process's answer and its reads of the cache land when main's do.
 func (c *Branches) readBranch(
 	ctx context.Context, client *githubapp.Client, write *BranchWrite, carry *BranchCarry, repoFull string, now time.Time,
-) (string, RepositoryRead) {
+) (string, RepositoryRead, pendingNames) {
 	var answer githubapp.RepositoryAnswer
-	read := RepositoryNoReader
+	var readAt time.Time
+	read, storeNames := RepositoryNoReader, false
 	if client != nil {
-		readAt := time.Now()
+		readAt = time.Now()
 		named, err := readRepository(ctx, client, repoFull)
 		switch {
 		case err == nil:
@@ -333,6 +340,8 @@ func (c *Branches) readBranch(
 				if err := recordRepositoryBranch(ctx, write.Pool, write.Broker, repoFull, answer.DefaultBranch, readAt); err != nil {
 					slog.Warn("dispatch: save repository default branch", append([]any{"repo", repoFull}, apirefusal.LogFields(err)...)...)
 					now = now.Add(-BranchCommitStaleAfter)
+				} else {
+					storeNames = true
 				}
 				if err := recordProjectRepositoryIDs(ctx, write.Pool, repoFull, answer.ID); err != nil {
 					slog.Warn("dispatch: save a repository's GitHub id", append([]any{"repo", repoFull}, apirefusal.LogFields(err)...)...)
@@ -347,7 +356,11 @@ func (c *Branches) readBranch(
 			read = RepositoryReadFailed
 		}
 	}
-	return c.put(carry, repoFull, answer, read, now), read
+	var names pendingNames
+	if storeNames {
+		names = pendingNames{pool: write.Pool, repo: repoFull, answer: answer, readAt: readAt}
+	}
+	return c.put(carry, repoFull, answer, read, now), read, names
 }
 
 func (c *Branches) get(carry *BranchCarry, repo string, now time.Time) (cachedBranch, bool) {

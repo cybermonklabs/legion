@@ -23,10 +23,17 @@ export interface ReadContext {
   claimedAt?: number[];
   promoted?: AbortController;
   joined?: Set<ReadContext>;
+  /** The read began in a refetch-interval tick of the app's timer provider. */
+  readonly timer?: true;
 }
 
 export function backgroundRead(): ReadContext {
   return { purpose: "background" };
+}
+
+/** The context of a read that a refetch-interval tick starts. */
+export function timerRead(): ReadContext {
+  return { ...backgroundRead(), timer: true };
 }
 
 export function claimedRead(starts: number): ReadContext {

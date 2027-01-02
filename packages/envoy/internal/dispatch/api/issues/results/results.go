@@ -661,6 +661,12 @@ func (s *Server) listCheckResults(w http.ResponseWriter, r *http.Request) {
 		core.WriteError(w, r, apicode.InvalidQuery, "give exclude=results once without results or check")
 		return
 	}
+	// reread=ci_unread marks a client's timer read while a check's CI is unread. The route checks
+	// the mark and changes no answer for it.
+	if reread := query["reread"]; len(reread) > 1 || len(reread) == 1 && reread[0] != "ci_unread" {
+		core.WriteError(w, r, apicode.InvalidQuery, "give reread=ci_unread at most once")
+		return
+	}
 	view := checkkit.ResultsView{
 		Standing:       len(standing) == 1,
 		NoComparisons:  len(comparisons) == 1,

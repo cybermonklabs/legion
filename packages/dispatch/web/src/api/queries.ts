@@ -329,6 +329,18 @@ interface UnreadCIWait {
 
 const unreadCIWaits = new WeakMap<object, UnreadCIWait>();
 
+/**
+ * The mark of a results read that the ci_unread timer started (reread=ci_unread), not one a person
+ * asked for. The app's timer provider runs each refetch-interval tick under a read context of its
+ * own, and the query keeps the context of the tick that started its fetch; a results query has an
+ * interval only while rereadWhileCIUnread gives one. A mount, a focus, an invalidation or a read
+ * that a person joined runs under another context, and no state outlives the fetch.
+ */
+function rereadOf(): { readonly reread: "ci_unread" } | undefined {
+  const { purpose, timer } = readContext(false);
+  return timer === true && purpose === "background" ? { reread: "ci_unread" } : undefined;
+}
+
 function rereadWhileCIUnread(query: {
   readonly observers: readonly object[];
   readonly state: Pick<
@@ -359,26 +371,30 @@ function rereadWhileCIUnread(query: {
 export const issueResultsQuery = (key: string) =>
   queryOptions({
     queryKey: ["issue", key, "results"],
-    queryFn: () => api.getIssueResults(key),
+    queryFn: () => api.getIssueResults(key, rereadOf()),
     refetchInterval: rereadWhileCIUnread,
   });
 
 export const standingResultsQuery = (key: string, trees: boolean) =>
   queryOptions({
     queryKey: ["issue", key, "results", "standing", trees],
-    queryFn: () =>
-      api.getIssueResults(
+    queryFn: () => {
+      const reread = rereadOf();
+      return api.getIssueResults(
         key,
-        trees ? { results: "standing" } : { results: "standing", comparisons: "none" },
         trees
-      ),
+          ? { results: "standing", ...reread }
+          : { results: "standing", comparisons: "none", ...reread },
+        trees
+      );
+    },
     refetchInterval: rereadWhileCIUnread,
   });
 
 export const checkHistoryQuery = (key: string, check: string) =>
   queryOptions({
     queryKey: ["issue", key, "results", "check", check],
-    queryFn: () => api.getIssueResults(key, { check }),
+    queryFn: () => api.getIssueResults(key, { check, ...rereadOf() }),
     refetchInterval: rereadWhileCIUnread,
   });
 

@@ -54,7 +54,13 @@ func (in *Intake) applyGitHubAuthority(ctx context.Context, envelope *listenerwi
 			change.GitHubUserID = event.GitHubUserID
 		}
 	}
-	applied, ended, err := in.endGitHubAuthority(ctx, change)
+	// The stored repository facts (forgetEndedRepositoryNames) end with the authority. An
+	// installation's suspension or deletion that lists no repository can end the App's sight of any
+	// of them, so it clears them all.
+	forgotten := change
+	forgotten.EveryRepository = forgotten.EveryRepository ||
+		event.Kind == githubauthorityevents.KindInstallation && len(change.RepositoryIDs) == 0
+	applied, ended, err := in.endGitHubAuthority(ctx, change, forgotten)
 	if err != nil {
 		return fmt.Errorf("end the authority that a GitHub event ends (%s %s): %w", event.Kind, event.Action, err)
 	}
@@ -90,7 +96,7 @@ func (in *Intake) markGrant(ctx context.Context, event githubauthorityevents.Eve
 	return tx.Commit(ctx)
 }
 
-func (in *Intake) endGitHubAuthority(ctx context.Context, change github.AuthorityChange) (bool, github.AuthorityEnded, error) {
+func (in *Intake) endGitHubAuthority(ctx context.Context, change, forgotten github.AuthorityChange) (bool, github.AuthorityEnded, error) {
 	var ended github.AuthorityEnded
 	tx, err := duty.BeginFenced(ctx, in.pool, pgx.TxOptions{})
 	if err != nil {
@@ -102,6 +108,9 @@ func (in *Intake) endGitHubAuthority(ctx context.Context, change github.Authorit
 		return false, ended, err
 	}
 	if ended, err = github.EndAuthority(ctx, tx, change); err != nil {
+		return false, ended, err
+	}
+	if err := forgetEndedRepositoryNames(ctx, tx, forgotten); err != nil {
 		return false, ended, err
 	}
 	var invalidated []model.Event

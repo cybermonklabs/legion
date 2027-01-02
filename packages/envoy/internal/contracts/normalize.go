@@ -108,6 +108,38 @@ func GithubRepositoryCacheEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
 	}, true
 }
 
+// githubRepositoryDefaultBranchEnvelope is the envelope of a change of a repository's default branch:
+// GitHub's repository event with action edited and changes.default_branch, the test
+// GithubRepositoryCacheEnvelope makes. It goes to the repository's own subject kind
+// GitHubRepositoryDefaultBranchKind, which no filter of the release before this one names, and its
+// payload names the repository, GitHub's id of it and its installation. It carries no GitHub body.
+func githubRepositoryDefaultBranchEnvelope(input GithubEnvelopeInput) (Envelope, bool) {
+	if input.Event != GitHubAuthorityKindRepository || stringValue(input.Body["action"]) != "edited" ||
+		nested(input.Body, "changes", "default_branch") == nil {
+		return Envelope{}, false
+	}
+	owner, repo := githubRepoNamed(input.Body)
+	id := githubAuthorityID(nested(input.Body, "repository", "id"))
+	if owner == "" || repo == "" || id == "" {
+		return Envelope{}, false
+	}
+	payload, _ := json.Marshal(map[string]string{
+		"kind": GitHubRepositoryDefaultBranchKind, "repo": owner + "/" + repo, "repository_id": id,
+		"installation_id": githubAuthorityID(nested(input.Body, "installation", "id")),
+	})
+	return Envelope{
+		EventID:        input.EventID,
+		Source:         "github",
+		SourceEventID:  input.Delivery,
+		Topic:          GithubSubject(owner, repo, GitHubRepositoryDefaultBranchKind),
+		DedupeKey:      "github." + input.Delivery,
+		IssuedAt:       NowMillis(),
+		PayloadSummary: "GitHub repository " + owner + "/" + repo + " changed its default branch",
+		Payload:        string(payload),
+		TraceID:        input.TraceID,
+	}, true
+}
+
 // GithubReadinessEnvelope normalizes an invalidation from the configured readiness App's
 // webhook. The ordinary GitHub event normalizer never emits this readiness envelope. The listener
 // publishes a ruleset's alone; the envelopes of a check run and a status are those that a listener
@@ -199,6 +231,9 @@ func GithubEnvelopes(input GithubEnvelopeInput, trigger string) []Envelope {
 	}
 	if githubCIEvent(input.Event) {
 		return nil
+	}
+	if item, ok := githubRepositoryDefaultBranchEnvelope(input); ok {
+		return []Envelope{item}
 	}
 	item := GithubEnvelope(input)
 	if item.Topic == "" || item.Payload == "" {
@@ -1078,6 +1113,12 @@ func IsGithubMentionSubject(subject string) bool {
 }
 
 const githubDefaultBranchKind = "default_branch"
+
+// GitHubRepositoryDefaultBranchKind is the subject kind of a change of a repository's default branch
+// (githubRepositoryDefaultBranchEnvelope). Dispatch's intake adds its own filter for it. It is not
+// in GithubTopicKinds, so a session's live filters, which list those kinds, and the subscribe
+// warnings do not name it; a reader of a wildcard such as notifications.github.> still receives it.
+const GitHubRepositoryDefaultBranchKind = "repository_default_branch"
 
 // GithubEventStreamsKind separates cipher's Event Streams from webhook deliveries.
 const GithubEventStreamsKind = "stream"

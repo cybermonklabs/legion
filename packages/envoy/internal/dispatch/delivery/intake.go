@@ -282,6 +282,9 @@ func (in *Intake) routeWithinHold(ctx, handling context.Context, settings *Deliv
 			githubauthorityevents.KindInstallationRepositories, githubauthorityevents.KindAuthorization:
 			failed(partAuthority, in.applyGitHubAuthority(ctx, envelope, payload["repo"]))
 			return false, failures
+		case contracts.GitHubRepositoryDefaultBranchKind:
+			failed(partAuthority, in.applyRepositoryDefaultBranch(ctx, envelope, payload["repo"]))
+			return false, failures
 		default:
 			failed(partMergeWindow, in.applyWindow(ctx, envelope, payload, fields))
 			return false, failures
@@ -339,7 +342,8 @@ func flatPayload(fields map[string]json.RawMessage) map[string]string {
 
 var githubIntakeSubjects = append(contracts.GithubFiltersWithoutNamedOnly(contracts.GithubFilter("*.*")),
 	contracts.GithubFilter("*.*.stream.*.merge_conflict"),
-	contracts.GithubFilter("*.*."+contracts.GithubReadinessKind))
+	contracts.GithubFilter("*.*."+contracts.GithubReadinessKind),
+	contracts.GithubFilter("*.*."+contracts.GitHubRepositoryDefaultBranchKind))
 
 const intakeMessageTimeout = time.Minute
 
@@ -381,7 +385,7 @@ func deliveryFallbackConfig(config natsgo.ConsumerConfig) natsgo.ConsumerConfig 
 	return config
 }
 
-const consumerConfigGeneration = 5
+const consumerConfigGeneration = 6
 
 const consumerGenerationKey = "dispatch.consumer-generation"
 

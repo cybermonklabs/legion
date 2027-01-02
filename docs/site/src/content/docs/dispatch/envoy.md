@@ -265,6 +265,11 @@ For `added`, those are the sources of the repositories that `added_repositories`
 The mark makes a source whose last read GitHub refused for the App's access due for a read once that refusal is 5 minutes old.
 An authorization revocation carries the sender's numeric `github_user_id`.
 
+A repository event with action `edited` whose `changes` name a `default_branch` publishes no authority event.
+The listener publishes it on the repository's own subject kind `repository_default_branch`, with payload `kind`, `repo`, `repository_id` and optional `installation_id`, all as strings.
+Dispatch clears what it stored of GitHub's last read of that repository, by its id and its name, and ends no authority: it moves no generation and invalidates nothing.
+A Dispatch release that does not know the kind drops it.
+
 The listener publishes one envelope per delivery through the existing JetStream path.
 Unknown delivery fields do not change its meaning, and unsupported actions publish nothing.
 For an action that ends authority, Dispatch records delivery deduplication and durable invalidation before it acknowledges the message.

@@ -228,6 +228,7 @@ const tables = [
   "merge_window_repositories",
   "repository_default_branches",
   "repository_default_branch_read_retries",
+  "repository_fact_clears",
   "workflow_task_pending_ci_failures",
   "workflow_task_readiness_base_tips",
   "workflow_task_return_refusals",

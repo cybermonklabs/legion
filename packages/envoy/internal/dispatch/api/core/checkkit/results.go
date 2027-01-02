@@ -106,6 +106,10 @@ func (s *Server) DiscoverIssueChecks(
 	if gate == nil && githubrate.CallerOf(ctx) == core.GitHubCaller {
 		ctx = githubrate.WithCaller(ctx, ResultsCaller)
 	}
+	// What this read's requests to GitHub name a repository is stored once it has made every
+	// decision it asks GitHub for, so the time those writes take moves none of its requests.
+	ctx, storeNames := delivery.DeferRepositoryNames(ctx)
+	defer func() { storeNames(ctx) }()
 	_, atCut := asof.CutFrom(ctx)
 	var artifact model.Artifact
 	var held bool

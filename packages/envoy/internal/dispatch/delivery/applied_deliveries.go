@@ -15,18 +15,19 @@ import (
 )
 
 const (
-	effectPullRequestHead  = "pull_request_head"
-	effectPullRequestEvent = "pull_request_event"
-	effectAttribution      = "attribution_event"
-	effectPullRequest      = "pull_request"
-	effectRun              = "run"
-	effectRunJobs          = "run_jobs"
-	effectDeployedEvent    = "deployed_event"
-	effectDeployRecorded   = "deploy_recorded"
-	effectGitHubAuthority  = "github_authority"
-	effectMergeWindow      = "merge_window"
-	effectPushHandOff      = "push_hand_off"
-	effectPushLostClose    = "push_lost_close"
+	effectPullRequestHead         = "pull_request_head"
+	effectPullRequestEvent        = "pull_request_event"
+	effectAttribution             = "attribution_event"
+	effectPullRequest             = "pull_request"
+	effectRun                     = "run"
+	effectRunJobs                 = "run_jobs"
+	effectDeployedEvent           = "deployed_event"
+	effectDeployRecorded          = "deploy_recorded"
+	effectGitHubAuthority         = "github_authority"
+	effectRepositoryDefaultBranch = "repository_default_branch"
+	effectMergeWindow             = "merge_window"
+	effectPushHandOff             = "push_hand_off"
+	effectPushLostClose           = "push_lost_close"
 )
 
 const AppliedDeliveriesKept = 7 * 24 * time.Hour

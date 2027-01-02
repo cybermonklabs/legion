@@ -406,13 +406,14 @@ func intakeKey(msg *natsgo.Msg, windowRepos []string, cancels []cancel.Entry) (k
 	workflow := tokens[4] == "workflow" && len(tokens) == 7
 	branchPush := tokens[4] == "push" && len(tokens) == 7 && tokens[5] == "branch"
 	authority := len(tokens) == 5 && githubauthorityevents.IsKind(tokens[4])
+	defaultBranch := len(tokens) == 5 && tokens[4] == contracts.GitHubRepositoryDefaultBranchKind
 	mergeConflict := window && tokens[4] == "stream" && len(tokens) == 7 && tokens[6] == "merge_conflict"
 	readiness := len(tokens) == 5 && tokens[4] == contracts.GithubReadinessKind &&
 		(window || tokens[3] == contracts.GithubOrganizationSegment && slices.ContainsFunc(windowRepos, func(repo string) bool {
 			owner, _, err := refs.SplitGitHubRepo(repo)
 			return err == nil && strings.EqualFold(contracts.SanitizeSubjectSegment(owner), tokens[2])
 		}))
-	if !pullRequest && !mergeGroup && !workflow && !branchPush && !authority && !mergeConflict && !readiness {
+	if !pullRequest && !mergeGroup && !workflow && !branchPush && !authority && !defaultBranch && !mergeConflict && !readiness {
 		return "", nil, false
 	}
 	decoded, err := decodeEnvelope(msg.Data)
@@ -453,7 +454,8 @@ func subjectKey(subject string, tokens []string) string {
 	case contracts.GithubReadinessKind:
 		return "readiness " + tokens[2] + "/" + tokens[3]
 	case githubauthorityevents.KindRepository, githubauthorityevents.KindInstallation,
-		githubauthorityevents.KindInstallationRepositories, githubauthorityevents.KindAuthorization:
+		githubauthorityevents.KindInstallationRepositories, githubauthorityevents.KindAuthorization,
+		contracts.GitHubRepositoryDefaultBranchKind:
 		return "github_authority " + tokens[2] + "/" + tokens[3]
 	}
 	return "workflow " + subject

@@ -44,6 +44,7 @@ import {
   readContext,
   readingAs,
   sharedRead,
+  timerRead,
 } from "./read-purpose";
 
 export const QUERY_RETRY_DELAY_MS = 500;
@@ -52,7 +53,7 @@ timeoutManager.setTimeoutProvider<number>({
   clearInterval: (id) => window.clearInterval(id),
   clearTimeout: (id) => window.clearTimeout(id),
   setInterval: (poll, delay) =>
-    window.setInterval(() => readingAs(backgroundRead(), () => poll()), delay),
+    window.setInterval(() => readingAs(timerRead(), () => poll()), delay),
   setTimeout: (run, delay) => window.setTimeout(run, delay),
 });
 
