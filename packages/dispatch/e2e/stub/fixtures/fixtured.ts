@@ -1,7 +1,6 @@
 import { test as base, type Page } from "@playwright/test";
 
 import { type Ask, type Endpoint, NO_ENDPOINT, respond } from "../../fake/endpoint";
-import { asRefused } from "../../fake/refusal";
 import { world as makeWorld, type World, type WorldInput } from "../../fake/world";
 import { requestKey } from "../known-misses";
 import { REPLAYED_ROUTES } from "../recording";
@@ -32,8 +31,7 @@ export async function serveEndpoints(
       unanswered.push(answer.unanswered === NO_ENDPOINT ? key : `${key} (${answer.unanswered})`);
       return route.abort();
     }
-    const sent = asRefused(method, url.pathname, answer);
-    return route.fulfill({ headers: sent.headers, json: sent.body, status: sent.status });
+    return route.fulfill({ headers: answer.headers, json: answer.body, status: answer.status });
   });
   return unanswered;
 }
