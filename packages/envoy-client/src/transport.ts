@@ -110,6 +110,18 @@ const SessionWireSchema = /* @__PURE__ */ lazySchema("SessionWireSchema", () =>
   })
 );
 
+const FoundSessionWireSchema = /* @__PURE__ */ lazySchema("FoundSessionWireSchema", () =>
+  z.object({
+    session_id: z.string(),
+    state: z.enum(["live", "unresponsive", "stopped"]).default("live"),
+    last_seen: z.number().int().optional(),
+  })
+);
+
+const NoSessionWireSchema = /* @__PURE__ */ lazySchema("NoSessionWireSchema", () =>
+  z.object({ error: z.string(), handoff: z.boolean().optional() })
+);
+
 const RoleWireSchema = z.object({
   role: z.string(),
   holder: z.string(),
@@ -379,6 +391,10 @@ export function mergeInterestSources(
 }
 
 export type SessionInfo = z.infer<typeof SessionWireSchema>;
+
+export type FoundSession =
+  | { readonly state: "live" | "unresponsive" | "stopped"; readonly lastSeen?: number }
+  | { readonly state: "unknown"; readonly isHandedOn: boolean };
 
 export type RoleInfo = z.infer<typeof RoleWireSchema>;
 
@@ -721,6 +737,10 @@ export type EnvoyClient = {
   readonly setRole: (input: SetRoleInput) => Promise<SetRoleResult>;
   readonly getRole: (role: string) => Promise<RoleInfo>;
   readonly listSessions: (input?: ListSessionsInput) => Promise<readonly SessionInfo[]>;
+  readonly findSession: (
+    sessionID: string,
+    options: { readonly timeoutMs: number }
+  ) => Promise<FoundSession>;
 };
 
 export type EnvoyCall = keyof EnvoyClient | "handBack";
@@ -736,6 +756,7 @@ const STOP_GATE: { readonly [Call in EnvoyCall]: "refused" | "sent" } = {
   send: "sent",
   publish: "sent",
   listSessions: "sent",
+  findSession: "sent",
 };
 
 export class EnvoyStoppingError extends Error {
@@ -1460,6 +1481,21 @@ export function createEnvoyClient(config: EnvoyClientConfig): EnvoyClient {
           `/v1/sessions${query}`
         )
       );
+    },
+    findSession: async (sessionID, { timeoutMs }) => {
+      const path = `/v1/registry/${encodeURIComponent(sessionID)}?include=unresponsive,stopped`;
+      try {
+        const answer = await request("findSession", path, {}, { retry: false, timeoutMs });
+        const found = FoundSessionWireSchema.parse(answerJson(answer, "GET", path));
+        return { state: found.state, ...lastSeenOf(found.last_seen) };
+      } catch (error) {
+        if (!(error instanceof EnvoyApiError)) throw error;
+        const { status, responseBody } = error.details;
+        if (status === 400 || status === 413) return { state: "unknown", isHandedOn: false };
+        if (status !== 404) throw error;
+        const refusal = NoSessionWireSchema.parse(answerJson(responseBody, "GET", path));
+        return { state: "unknown", isHandedOn: refusal.handoff === true };
+      }
     },
   };
   handBacks.set(client, (input) => removeTopics("handBack", input));

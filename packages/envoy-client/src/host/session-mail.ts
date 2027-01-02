@@ -2,13 +2,21 @@ import type { EnvoyPresence, SessionMessageCopy } from "@legion/contracts/envoy-
 import type { SessionMailOptions } from "../native/follows";
 import type { HostWord, MailHost, MailStatus, RoleGiven } from "../native/host";
 import type { SignIn } from "../native/mail-connection";
-import type { RoleMail, TakeOrder } from "../native/mail-open";
+import type { RoleMail, SessionSends, TakeOrder } from "../native/mail-open";
 import type { SessionNews as LibraryNews, TopicChange } from "../native/session-news";
 import type { SessionItem as LibraryItem, SessionMailNotice } from "../native/session-state";
 import type { ReplacedAnswer } from "./records-native";
 
 export type { SessionMailOptions } from "../native/follows";
-export type { TakeOrder } from "../native/mail-open";
+export type {
+  GivenUpSend,
+  SendAnswer,
+  SendEnd,
+  SendRequest,
+  SendTarget,
+  SessionSends,
+  TakeOrder,
+} from "../native/mail-open";
 
 type GapWord = Parameters<Extract<RoleGiven, { readonly kind: "gap" }>["answer"]>[0];
 
@@ -57,6 +65,7 @@ export interface Ended {
 
 export interface SessionMail extends Pick<RoleMail, "want" | "take" | "release" | "holder"> {
   readonly ready: Promise<void>;
+  readonly sends: SessionSends;
   change(changes: readonly TopicChange[]): void;
   status(): Pick<MailStatus, "listConfirmedAt" | "nothingMissingAt">;
   close(withinMs?: number): Promise<void>;

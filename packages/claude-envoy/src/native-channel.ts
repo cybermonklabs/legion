@@ -11,6 +11,7 @@ import {
   type NativeRegistry,
   type NativeRegistryOptions,
 } from "@legion/envoy-client/host/native-registry"
+import { type OwnSends, SendingSessions } from "@legion/envoy-client/host/own-sends"
 import type { RecordView } from "@legion/envoy-client/host/records"
 import { savedFollows } from "@legion/envoy-client/host/saved-follows"
 import type {
@@ -167,6 +168,8 @@ export interface NativeChannel {
     outcome: { readonly outcome: string },
     newestOf: (withdrawn: readonly DispatchDelivery[]) => Promise<readonly string[]>,
   ): Promise<readonly string[]>
+  sends(): OwnSends | undefined
+  finishSends(withinMs: number): Promise<readonly string[]>
   close(): Promise<void>
 }
 
@@ -177,6 +180,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
   const nativeSessions = new Set<string>()
   const unnamedStops = new Set<string>()
   const closing = new Map<string, Promise<void>>()
+  const sending = new SendingSessions()
   const unsent = new Map<string, FollowChange>()
   const unsaved = new Map<string, FollowChange>()
   const savedHere = new WeakSet<FollowChange>()
@@ -233,6 +237,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
 
   const closeWay = ({ way: ended, left }: Pick<LeftWay, "way" | "left">): Promise<void> => {
     const { sessionId } = ended
+    sending.left(ended.transport)
     const run = ended.transport
       .close()
       .catch(failed(`the way of session ${sessionId} to Envoy was not closed`))
@@ -367,6 +372,7 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
         startRelay: (given) => startRelay(current, given),
       })
       way = current
+      sending.add(current.transport)
       void current.transport.named.then(namingOf(sessionId).resolve)
       current.started.catch(failed(`session ${sessionId} has no path to Envoy`))
       if (before !== undefined) void current.transport.takenOver.then(before.left)
@@ -533,6 +539,8 @@ export function createNativeChannel(host: NativeChannelHost): NativeChannel {
         .catch(failed("the Stop did not end"))
       return named
     },
+    sends: () => standing()?.session.sends,
+    finishSends: (withinMs) => sending.finish(withinMs),
     async close() {
       const ways = [
         ...(replaced === undefined ? [] : [replaced]),
