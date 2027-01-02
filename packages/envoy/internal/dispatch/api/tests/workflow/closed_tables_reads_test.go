@@ -19,6 +19,7 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/api/core"
 	"github.com/sjawhar/envoy/internal/dispatch/delivery"
 	"github.com/sjawhar/envoy/internal/dispatch/store"
+	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/workflowstore"
 )
 
@@ -71,6 +72,7 @@ func launchClosedTablesTask(t *testing.T, rig testserver.TaskWorkflowRig, handle
 func TestAnIssuesRoutesReadTheClosedTablesThroughTheirFunctions(t *testing.T) {
 	t.Parallel()
 	rig := closedTablesRig(t)
+	storetest.OpenToRequests(t, rig.Database, "check_state_pull_scope_owed")
 	rig.ServeTaskPullIdentity(apitest.ProtectedDeliveryRepo, closedTablesPull)
 	rig.SetPlan(t, map[string]any{"id": "work", "role": "implementer", "merges": true})
 	launchClosedTablesTask(t, rig, rig.Handler, closedTablesPull, apitest.DeliveryHeadSHA(closedTablesPull))
