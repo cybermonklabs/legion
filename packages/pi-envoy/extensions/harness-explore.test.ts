@@ -575,7 +575,7 @@ describe("the explorer over Pi hosts in simulated processes", () => {
     const steps = [
       "start",
       "p1:follow:team",
-      "advance:4000",
+      "advance:",
       "p1:mail",
       "start",
       "p1:unfollow:team",
