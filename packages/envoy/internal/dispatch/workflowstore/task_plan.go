@@ -582,10 +582,10 @@ func (w *TaskWorkflow) ValidateRecordedMergeWaits() error {
 
 func (w *TaskWorkflow) holdsRecordedInputs(a *TaskAttempt) bool {
 	if a.Report != nil {
-		return a.PassStands || w.reviewAwaitsChecks(a) && w.InputsCurrent(a)
+		return a.PassStands || w.reviewAwaitsChecks(a)
 	}
 	launch := a.LatestLaunch()
-	return a.Current && (launch != nil && launch.Session != "" && !launch.Retired || w.LaunchAllowed(a))
+	return a.Current && launch != nil
 }
 
 func (w *TaskWorkflow) plannedMergeSource(task PlanTask) *TaskAttempt {
