@@ -36,7 +36,9 @@ import {
   issueResultsQuery,
   whoAmIQuery,
 } from "../../../api/queries";
+import { KeymapProvider } from "../../../components/KeymapProvider";
 import { SCROLLER_LABELS } from "../../../components/scroller-labels";
+import { useKeymapScope } from "../../../hooks/keymap";
 import { pageFocusedRow } from "../../../theme/classes";
 import { KEY } from "../../decision-card/decision-fixture";
 import { issueDecisionsQuery } from "../../doc/spec-marks";
@@ -47,8 +49,6 @@ import {
   ReferenceNamesProvider,
   usePublishReferenceNames,
 } from "../../refs/reference-names";
-import { KeymapProvider } from "../../shell/KeymapProvider";
-import { useKeymapScope } from "../../shell/keymap";
 import { measureNearWords } from "../clamp-fixtures";
 import { artifact, issueTree, node, openAsk, READER } from "../decisions-filter/decisions-fixtures";
 import { conversationPath } from "../decisions-filter/decisions-parts";
@@ -78,7 +78,7 @@ import { drawStage } from "../slots/stage-fixtures";
 import { nodeRowSelectorOf } from "../tree-focus";
 import { decisionBehind } from "../tree-keys";
 import { NO_FAILED_READS } from "../tree-read-state";
-import { issueCommentsQuery, issueMessagesQuery, treeDocumentIds } from "../useIssueTree";
+import { issueCommentsQuery, treeDocumentIds } from "../useIssueTree";
 import type { OnEditing } from "../useNodeEditing";
 import { check, checkNode, result } from "../verification-filter/verification-fixtures";
 import { overflowing, wordsScrollSheet } from "../words-scroll-fixtures";
@@ -952,7 +952,6 @@ function holdTreeReads(client: QueryClient): void {
   });
   client.setQueryData(issueAsksQuery(KEY).queryKey, []);
   client.setQueryData(issueCommentsQuery(KEY).queryKey, [...TWO_THREADS]);
-  client.setQueryData(issueMessagesQuery(KEY).queryKey, []);
 }
 
 test("a failed names read says so in its own line, after the view's own, and its Retry asks the names again", async () => {

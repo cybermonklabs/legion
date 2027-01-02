@@ -1,0 +1,24 @@
+--- a/tests/models/lock-order/lock_order.qnt
++++ b/tests/models/lock-order/lock_order.qnt
+@@ -127,8 +127,8 @@
+     "sweep of i1 and i2" -> SWEEP,
+     "second sweep of i1 and i2" -> SWEEP,
+     "fact of i1 that takes a slot" -> write("P", EXCLUSIVE, Set("i1"), Set(exclusive("admission", "all"))),
+-    "pass of P" -> write("P", EXCLUSIVE, Set("i1", "i2"), Set(exclusive("admission", "all"))),
+-    "pass of Q" -> write("Q", EXCLUSIVE, Set("j1"), Set(exclusive("admission", "all"))),
++    "pass of P" -> write("P", NO_BARRIER, Set("i1", "i2"), Set(exclusive("admission", "all"))),
++    "pass of Q" -> write("Q", NO_BARRIER, Set("j1"), Set(exclusive("admission", "all"))),
+     "move of i2 to P1" -> { ...write("P", EXCLUSIVE, Set("i1", "i2"), Set()), moves: Map("i2" -> "P1") },
+     "move of i2 to Q1" -> { ...write("P", EXCLUSIVE, Set("i2", "j1"), Set()), moves: Map("i2" -> "Q1") },
+     "move of j1 to P1" -> { ...write("Q", EXCLUSIVE, Set("i1", "j1"), Set()), moves: Map("j1" -> "P1") },
+@@ -193,7 +193,9 @@
+   /// A tree of its issues belongs to a project whose barrier the run does not take.
+   pure def outside(t: Txn): bool = t.trees.exists(r => not(t.projects.contains(PROJECT_OF.get(r))))
+ 
+-  pure def mayWrite(t: Txn): bool = t.read and barriers(t).union(treeKeys(t)).subseteq(t.held)
++  pure def mayWrite(t: Txn): bool =
++    if (t.scope == NO_BARRIER) ordered(t).subseteq(t.held)
++    else t.read and barriers(t).union(treeKeys(t)).subseteq(t.held)
+ 
+   /// The locks that the transaction may ask for next.
+   pure def nextLocks(t: Txn): Set[Lock] =

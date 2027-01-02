@@ -40,7 +40,8 @@ type NATSEnds struct {
 type natsEndBody struct {
 	// The uid of the pod that ends, as Kubernetes writes it: a UUID in lower case.
 	PodUID string `json:"pod_uid,omitempty"`
-	// The Google service account whose tokens end, google:<email>.
+	// The account whose tokens end: a Google service account as google:<email>, or an AWS role as its whole
+	// ARN. Every task of the role then stays out until its token is newer than the end.
 	Account string `json:"account,omitempty"`
 	// Why the operator ends it.
 	Reason string `json:"reason"`

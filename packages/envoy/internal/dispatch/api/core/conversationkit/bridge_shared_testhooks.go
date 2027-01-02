@@ -17,19 +17,17 @@ func CommentStoreWriteWrittenForTest(v *CommentStoreWrite) graphstore.Uncaused {
 
 var CommentStoredForTest = CommentStored
 
-var FailedAttemptTimesSQLForTest = failedAttemptTimesSQL
+const FailedAttemptTimesSQLForTest = failedAttemptTimesSQL
 
 var IntervalOfForTest = IntervalOf
 
-const MessageDeliveryColumnsForTest = MessageDeliveryColumns
+var LoadCommentDeliveryForTest = LoadCommentDelivery
 
 const RelayOutcomeBoundForTest = relayOutcomeBound
 
 type ReviewerCallForTest = ReviewerCall
 
 var ScanCommentDeliveryForTest = ScanCommentDelivery
-
-var ScanMessageDeliveryForTest = ScanMessageDelivery
 
 var ScopedCommentSideTablesQueryForTest = scopedCommentSideTablesQuery
 

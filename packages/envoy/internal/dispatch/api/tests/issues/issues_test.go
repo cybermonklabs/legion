@@ -531,11 +531,13 @@ func TestListIssuesIncludesEventUpdatedIssuesSinceWatermark(t *testing.T) {
 			t.Fatalf("set %s updated_at: %v", key, err)
 		}
 	}
-	if response := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+updatedByEvent.Key+"/messages", map[string]string{
+	written := apitest.DispatchRequest(t, handler, http.MethodPost, "/api/v1/issues/"+updatedByEvent.Key+"/messages", map[string]string{
 		"body": "Advance this issue after the watermark.",
-	}, "alice"); response.Code != http.StatusCreated {
-		t.Fatalf("create message: status=%d body=%s", response.Code, response.Body.String())
+	}, "alice")
+	if written.Code != http.StatusCreated {
+		t.Fatalf("create message: status=%d body=%s", written.Code, written.Body.String())
 	}
+	message := apitest.DecodeBody[model.Message](t, written)
 
 	listed := apitest.DispatchRequest(t, handler, http.MethodGet,
 		"/api/v1/issues?project=TEST&updated_since="+url.QueryEscape(watermark.Format(time.RFC3339Nano)), nil, "alice")
@@ -551,21 +553,7 @@ func TestListIssuesIncludesEventUpdatedIssuesSinceWatermark(t *testing.T) {
 		t.Fatalf("issues at or after watermark = %#v, want %s and %s", summaries, updatedByEvent.Key, atWatermark.Key)
 	}
 
-	eventsResponse := apitest.DispatchRequest(t, handler, http.MethodGet, "/api/v1/issues/"+updatedByEvent.Key+"/events", nil, "alice")
-	if eventsResponse.Code != http.StatusOK {
-		t.Fatalf("read issue events: status=%d body=%s", eventsResponse.Code, eventsResponse.Body.String())
-	}
-	events := apitest.DecodeBody[[]model.Event](t, eventsResponse)
-	var messageEvent *model.Event
-	for index := range events {
-		if events[index].Type == "message.created" {
-			messageEvent = &events[index]
-			break
-		}
-	}
-	if messageEvent == nil {
-		t.Fatalf("message event not found in %#v", events)
-	}
+	messageEvent := apitest.CommentCreatedEventOf(t, handler, updatedByEvent.Key, message.ID)
 	if got := byKey[updatedByEvent.Key].UpdatedAt; !got.Equal(messageEvent.CreatedAt) {
 		t.Fatalf("event-updated issue timestamp = %s, want event timestamp %s", got, messageEvent.CreatedAt)
 	}
@@ -1343,20 +1331,23 @@ type linkInsertEnd struct {
 	ended func()
 }
 
-type linkInsertKey struct{}
-
-func (l *linkInsertEnd) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
-	if l.armed.Load() && strings.Contains(data.SQL, "insert into issue_external_links") {
-		return context.WithValue(ctx, linkInsertKey{}, true)
-	}
+func (*linkInsertEnd) TraceQueryStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryStartData) context.Context {
 	return ctx
 }
 
-func (l *linkInsertEnd) TraceQueryEnd(ctx context.Context, _ *pgx.Conn, _ pgx.TraceQueryEndData) {
-	if ended, _ := ctx.Value(linkInsertKey{}).(bool); ended && l.armed.CompareAndSwap(true, false) {
+func (*linkInsertEnd) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
+
+func (*linkInsertEnd) TraceBatchStart(ctx context.Context, _ *pgx.Conn, _ pgx.TraceBatchStartData) context.Context {
+	return ctx
+}
+
+func (l *linkInsertEnd) TraceBatchQuery(_ context.Context, _ *pgx.Conn, data pgx.TraceBatchQueryData) {
+	if strings.Contains(data.SQL, "insert into issue_external_links") && l.armed.CompareAndSwap(true, false) {
 		l.ended()
 	}
 }
+
+func (*linkInsertEnd) TraceBatchEnd(context.Context, *pgx.Conn, pgx.TraceBatchEndData) {}
 
 // A URL another issue takes while a patch waits on it refuses the patch 409 EXTERNAL_LINK_TAKEN
 // naming that URL alone, and the patch writes no link. The refusal names the URL the patch's own

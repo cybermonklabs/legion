@@ -264,8 +264,7 @@ test.each([
   {
     what: "its broker token",
     answer: () => new Response("the broker is away", { status: 503 }),
-    reason:
-      "it waits for this session's broker token, and its stderr says what each trade came to",
+    reason: "it waits for this session's broker token, and its stderr says what each trade came to",
   },
   {
     what: "a path that it can use",

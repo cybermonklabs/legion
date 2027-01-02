@@ -59,7 +59,7 @@ func searchBM25CountLabel(projects searchProjectScope, lists SearchKeywordLists)
 
 func searchBM25CountSQL(projects searchProjectScope, kinds SearchKinds, p searchBM25Params) string {
 	matches := `select 1 from search_items s where ` + searchBM25Counted(searchBM25CountLabel(projects, p.lists), projects, kinds, p)
-	if kinds&(1<<searchCommentKind) == 0 {
+	if kinds&(1<<SearchCommentKind) == 0 {
 		matches += ` and not ` + searchBM25StatusItem(p) + `
   union all
   select 1 ` + searchBM25ProjectedComments(projects, p, "true", searchBM25FiltersOn(projects, 0, p, "")) + `

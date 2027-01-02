@@ -1,0 +1,12 @@
+kind: Fixed
+body: |-
+  A message that a person's stop kept from a Claude Code agent now goes into the next turn. Before, the
+  launcher refused it when its sender sent it again at the start of that turn, in the moment before
+  Claude Code asks the model. Envoy sends it again just then, and after the refusal it waited until the
+  whole turn had ended, in one run for 14 minutes. Now the launcher waits for the request to the model and then
+  puts the message into the turn. When the turn ends without a request to the
+  model, the message is still refused. While the turn of a command has not asked the model, the
+  launcher refuses it at once, so that the messages behind it do not wait for the command.
+time: 2027-01-02T11:28:00Z
+custom:
+  Issue: INFRA-8609

@@ -88,6 +88,7 @@ var sightShownAt = map[string]string{
 	"planted32ownreference":                         "GET /api/v2/artifacts/{id}/references",
 	"planted33documentquestion":                     "GET /api/v2/asks",
 	"planted34documentcomment":                      "GET /api/v2/events",
+	"planted34sessionnote":                          "GET /api/v2/issues/{key}/messages",
 	"planted35agentquestion":                        "GET /api/v2/asks",
 	"planted36decision":                             "GET /api/v2/issues/{key}/artifacts",
 	"planted37cell":                                 "GET /api/v2/artifacts/{id}/blocks/{block_id}",

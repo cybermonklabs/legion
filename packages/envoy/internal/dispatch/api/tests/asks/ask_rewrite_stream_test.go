@@ -485,7 +485,7 @@ func TestARunTheBuildBeforeStartsOnARowThisBuildFinishedReadsByItsAge(t *testing
 		values ($1, $2, 'rewriting', $3, $4)
 		on conflict (ask_id) do update
 		set run = excluded.run, state = 'rewriting', asked_by = excluded.asked_by, original = excluded.original,
-			question_message = null, reason = null, calls = '[]', started_at = now(), finished_at = null,
+			question_comment = null, reason = null, calls = '[]', started_at = now(), finished_at = null,
 			first_text_at = null, refined_at = null
 		where ask_rewrites.state <> 'rewriting' or ask_rewrites.started_at <= now() - $5::interval`,
 		id, uuid.NewString(), person, original, conversationkit.IntervalOfForTest(core.AskRewriteBoundForTest())); err != nil || tag.RowsAffected() != 1 {

@@ -48,6 +48,7 @@ const OLDER_FORMS: ReadonlySet<string> = new Set([
   "POST /api/v1/agents/{session}/artifacts",
   "PATCH /api/v1/artifacts/{id}",
   "POST /api/v1/artifacts/{id}/edits",
+  "POST /api/v1/artifacts/{id}/approval-requests",
   "POST /api/v1/artifacts/{id}/plan-reviews",
   "POST /api/v1/artifacts/{id}/versions/{number}/reviews",
   "POST /api/v1/issues/{key}/artifacts",
@@ -70,6 +71,16 @@ const SUCCEEDED_ON_V2: Readonly<Record<string, string>> = {
   "POST /api/v1/asks/{id}/answer": "PUT /api/v2/asks/{id}/state",
   "PUT /api/v1/asks/{id}/followers/{session}": "PUT /api/v2/asks/{id}/followers/{session}",
   "DELETE /api/v1/asks/{id}/followers/{session}": "DELETE /api/v2/asks/{id}/followers/{session}",
+  "POST /api/v1/issues/{key}/comments": "POST /api/v2/issues/{key}/comments",
+  "POST /api/v1/comments/{id}/resolve": "PUT /api/v2/comments/{id}/state",
+  "POST /api/v1/comments/{id}/reopen": "PUT /api/v2/comments/{id}/state",
+  "POST /api/v1/comments/{id}/accept": "PUT /api/v2/comments/{id}/state",
+  "POST /api/v1/comments/{id}/reject": "PUT /api/v2/comments/{id}/state",
+  "PATCH /api/v1/comments/{id}": "PATCH /api/v2/comments/{id}",
+  "DELETE /api/v1/comments/{id}": "DELETE /api/v2/comments/{id}",
+  "PUT /api/v1/comments/{id}/followers/{session}": "PUT /api/v2/comments/{id}/followers/{session}",
+  "DELETE /api/v1/comments/{id}/followers/{session}":
+    "DELETE /api/v2/comments/{id}/followers/{session}",
   "POST /api/v1/issues/{key}/messages": "POST /api/v2/issues/{key}/messages",
   "POST /api/v1/agents/{session}/messages": "POST /api/v2/agents/{session}/messages",
   "PATCH /api/v1/messages/{id}": "PATCH /api/v2/messages/{id}",
@@ -142,6 +153,11 @@ test("a write of a document names one command under /api/v1 and /api/v2", () => 
     ["POST", "/api/v1/agents/ses-1/artifacts", "/api/v2/agents/ses-1/artifacts"],
     ["PATCH", "/api/v1/artifacts/doc-1", "/api/v2/artifacts/doc-1"],
     ["POST", "/api/v1/artifacts/doc-1/edits", "/api/v2/artifacts/doc-1/edits"],
+    [
+      "POST",
+      "/api/v1/artifacts/doc-1/approval-requests",
+      "/api/v2/artifacts/doc-1/approval-requests",
+    ],
     ["POST", "/api/v1/artifacts/doc-1/plan-reviews", "/api/v2/artifacts/doc-1/plan-reviews"],
     ["POST", "/api/v1/artifacts/doc-1/versions/2/reviews", "/api/v2/artifacts/doc-1/reviews"],
     ["POST", "/api/v1/issues/CORE-1/artifacts", "/api/v2/issues/CORE-1/artifacts"],
@@ -181,9 +197,26 @@ test.each(UNSENT_V1_PROJECT_WRITES)(
   }
 );
 
+test("a comment write at its old address names the command that sends it at /api/v2", () => {
+  for (const [method, path, commands] of [
+    ["POST", "/api/v1/issues/CORE-1/comments", ["comment", "suggest", "issue-update"]],
+    ["PATCH", "/api/v1/comments/c-1", ["edit-comment"]],
+    ["DELETE", "/api/v1/comments/c-1", ["delete-comment"]],
+    ["POST", "/api/v1/comments/c-1/resolve", ["resolve-comment"]],
+    ["POST", "/api/v1/comments/c-1/reopen", ["reopen-comment"]],
+    ["POST", "/api/v1/comments/c-1/accept", ["accept-suggestion"]],
+    ["POST", "/api/v1/comments/c-1/reject", ["reject-suggestion"]],
+    ["PUT", "/api/v1/comments/c-1/followers/ses-1", ["follow"]],
+    ["DELETE", "/api/v1/comments/c-1/followers/ses-1", ["unfollow"]],
+  ] as const) {
+    const named = writeRoute(method, path)?.commands;
+    expect({ method, path, commands: named }).toEqual({ method, path, commands: [...commands] });
+  }
+});
+
 test("a message write at its old address names the command that sends it at /api/v2", () => {
   for (const [method, path, commands] of [
-    ["POST", "/api/v1/issues/CORE-1/messages", ["message", "issue-update"]],
+    ["POST", "/api/v1/issues/CORE-1/messages", ["message"]],
     ["POST", "/api/v1/agents/session-1/messages", ["send-to-agent"]],
     ["PATCH", "/api/v1/messages/m-1", ["edit-message"]],
     ["DELETE", "/api/v1/messages/m-1", ["delete-message"]],

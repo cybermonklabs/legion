@@ -112,6 +112,24 @@ test.each([
   expect(await report(running)).toEqual({ checked: 1, offContract: [], unanswered: [] });
 });
 
+test.each([
+  ["CORE-12", "Lease handover"],
+  ["CORE-40", "Readable sync log"],
+])("the check-in reminders read for %s gives no reminder, and no check-in", async (key, title) => {
+  const running = documentPanelFake();
+  const read = await call(
+    running,
+    "GET",
+    `/api/v2/issues/${key}?include=check_in_reminders&exclude=artifacts`
+  );
+
+  expect(read.status).toBe(200);
+  expect(read.body).toMatchObject({ check_in_reminders: [], key, title });
+  expect(read.body).not.toHaveProperty("artifacts");
+  expect(read.body).not.toHaveProperty("check_in");
+  expect(await report(running)).toEqual({ checked: 1, offContract: [], unanswered: [] });
+});
+
 test("the issue check-in read leaves unsupported forms in the fake report", async () => {
   const { running } = shell();
   const path = `/api/v2/issues/CORE-12${CHECK_IN_QUERY}&unsupported_check_in_probe=1`;
@@ -123,7 +141,7 @@ test("the issue check-in read leaves unsupported forms in the fake report", asyn
 
   const unsupportedPaths = [
     "/api/v2/issues/CORE-12?include=check_in",
-    "/api/v2/issues/CORE-12?include=check_in_reminders&exclude=artifacts",
+    "/api/v2/issues/CORE-12?include=check_in_reminders",
     `/api/v2/issues/CORE-12${CHECK_IN_QUERY}&include=check_in`,
     `/api/v2/issues/CORE-40${CHECK_IN_QUERY}`,
   ];
@@ -988,7 +1006,7 @@ test("Close issue withdraws the open questions in every read of them, and Reopen
   expect((await report(running)).offContract).toEqual([]);
 });
 
-test("the Threads tab's reads answer an issue with no events, messages or handoffs, and refuse as Dispatch refuses", async () => {
+test("the Threads tab's reads answer an issue with no events or handoffs, and refuse as Dispatch refuses", async () => {
   const { running } = shell();
   const ask = "019a2c01-0000-7000-8000-000000000101";
   const get = (path: string) => call(running, "GET", path);
@@ -997,7 +1015,7 @@ test("the Threads tab's reads answer an issue with no events, messages or handof
     status: 400,
   });
   const events = "/api/v1/issues/CORE-12/events";
-  const messages = "/api/v1/issues/CORE-12/messages";
+  const comments = "/api/v1/issues/CORE-12/comments";
 
   for (const query of [
     "?after=0&limit=1",
@@ -1025,35 +1043,40 @@ test("the Threads tab's reads answer an issue with no events, messages or handof
   expect(await get(`${events}?after=1&order=desc`)).toEqual(
     invalid("after cannot be combined with before or order=desc")
   );
-  expect(await get(`${messages}?person=in&limit=20&order=activity`)).toEqual({
+  expect(await get(`${comments}?person=in&limit=20&order=activity`)).toEqual({
     body: { before: null, remaining: 0, threads: [] },
     status: 200,
   });
-  expect(await get(messages)).toEqual({ body: [], status: 200 });
-  expect(await get(`${messages}?limit=20`)).toEqual(
+  expect(await get(`${comments}?limit=20`)).toEqual(
     invalid("limit must be absent without order=activity; with it, one integer from 1 to 100")
   );
-  expect(await get(`${messages}?person=in`)).toEqual(
+  expect(await get(`${comments}?person=in`)).toEqual(
     invalid("person must be absent without order=activity; with it, one value: in or none")
   );
-  expect(await get(`${messages}?order=newest`)).toEqual(invalid("order must be activity"));
-  expect(await get(`${messages}?order=activity&order=activity`)).toEqual(
+  expect(await get(`${comments}?before=x`)).toEqual(
+    invalid(
+      "before must be absent without order=activity; with it, one position: a UTC timestamp with " +
+        "six fractional digits and Z, a comma, and a lower-case UUID"
+    )
+  );
+  expect(await get(`${comments}?order=newest`)).toEqual(invalid("order must be activity"));
+  expect(await get(`${comments}?order=activity&order=activity`)).toEqual(
     invalid("order must be activity")
   );
-  expect(await get(`${messages}?order=activity&limit=101`)).toEqual(
+  expect(await get(`${comments}?order=activity&limit=101`)).toEqual(
     invalid("limit must be one integer from 1 to 100")
   );
-  expect(await get(`${messages}?order=activity&person=out`)).toEqual(
+  expect(await get(`${comments}?order=activity&person=out`)).toEqual(
     invalid("person must be one value: in or none")
   );
-  expect(await get(`${messages}/${ask}`)).toEqual({
+  expect(await get(`/api/v1/comments/${ask}`)).toEqual({
     body: { code: "NOT_FOUND", error: "not found" },
     status: 404,
   });
-  expect(await get(`${messages}/7430fab`)).toEqual(
+  expect(await get("/api/v1/comments/7430fab")).toEqual(
     invalid(
-      "message id must be a whole uuid or a unique prefix of 8 characters or more",
-      "MESSAGE_ID_INPUT"
+      "comment id must be a whole uuid or a unique prefix of 8 characters or more",
+      "COMMENT_ID_INPUT"
     )
   );
   for (const spelled of [
@@ -1075,16 +1098,15 @@ test("the Threads tab's reads answer an issue with no events, messages or handof
   }
   for (const path of [
     `${events}?ids=1`,
-    `${messages}?before=x`,
-    `${messages}/019a2c01`,
+    "/api/v1/comments/019a2c01",
     "/api/v1/issues/CORE-404/events?limit=1&order=desc",
-    "/api/v1/issues/CORE-404/messages",
+    "/api/v1/issues/CORE-404/comments",
   ]) {
     expect((await get(path)).status).toBe(501);
   }
   const seen = await report(running);
   expect(seen.offContract).toEqual([]);
-  expect(seen.unanswered).toHaveLength(5);
+  expect(seen.unanswered).toHaveLength(4);
 });
 
 test("Close issue and Reopen append their events, with each withdrawn or restored question first, and the events read pages them as Dispatch does", async () => {
@@ -1281,6 +1303,78 @@ test("the Dashboard and Spec tab reads answer each issue of the shell that has a
     });
   }
   expect(await report(running)).toEqual({ checked: 24, offContract: [], unanswered: [] });
+});
+
+test("the Decisions tab reads the stock lease question and its saved selection", async () => {
+  const { running, world: held } = shell();
+  const question = "The lease handover passed its checks. Ship it to the merge queue now?";
+  const ref = `dispatch://CORE-12/ask/${LEASE_ASK}`;
+  const path = "/api/v1/issues/CORE-12/decisions";
+  const read = await call(running, "GET", path);
+  expect(read.status).toBe(200);
+  expect(await report(running)).toEqual({ checked: 1, offContract: [], unanswered: [] });
+
+  changeIssueState(held, "CORE-12", { conversationNodes: true });
+  const switched = await call(running, "GET", path);
+  expect(switched.status).toBe(501);
+  expect(switched.body).toMatchObject({ code: "FAKE_UNANSWERED" });
+  expect((await report(running)).unanswered).toHaveLength(1);
+
+  expect(read).toMatchObject({
+    body: {
+      decisions: [{ asks: [LEASE_ASK], kind: "person", ref, text: question }],
+      document: null,
+      entries: [
+        {
+          answer_state: "answered",
+          answered_by: "alice",
+          document: null,
+          node: { id: LEASE_ASK, kind: "ask" },
+          question,
+          ref,
+          selected: ["Ship"],
+          state: "live",
+        },
+      ],
+      open_questions: [],
+    },
+    status: 200,
+  });
+});
+
+test("full Decisions keeps issue questions separate from Spec marks and refuses unsupported reads", async () => {
+  const running = twoQuestions();
+  const path = "/api/v1/issues/CORE-21/decisions";
+  expect(await call(running, "GET", path)).toMatchObject({
+    body: {
+      decisions: [{ asks: ["q-answered"], kind: "person" }],
+      document: null,
+      entries: [
+        { answer_state: "open", node: { id: "q-open", kind: "ask" }, question: "Open?" },
+        {
+          answer_state: "answered",
+          node: { id: "q-answered", kind: "ask" },
+          question: "Answered?",
+          selected: ["Yes"],
+        },
+      ],
+      open_questions: [],
+    },
+    status: 200,
+  });
+  expect(await call(running, "GET", `${path}?view=spec-marks`)).toEqual({
+    body: { decisions: [], document: null, entries: [], open_questions: [] },
+    status: 200,
+  });
+  for (const unsupported of [`${path}?limit=1`, "/api/v1/issues/CORE-404/decisions"]) {
+    expect(await call(running, "GET", unsupported)).toMatchObject({
+      body: { code: "FAKE_UNANSWERED" },
+      status: 501,
+    });
+  }
+  const seen = await report(running);
+  expect(seen.offContract).toEqual([]);
+  expect(seen.unanswered).toHaveLength(2);
 });
 
 test("the Dashboard and Spec tab reads leave unanswered what the world does not hold", async () => {

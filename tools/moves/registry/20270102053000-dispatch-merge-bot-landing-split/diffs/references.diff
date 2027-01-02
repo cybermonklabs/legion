@@ -1,0 +1,13 @@
+diff --git a/packages/envoy/cmd/dispatch/merge_bot_runtime_test.go b/packages/envoy/cmd/dispatch/merge_bot_runtime_test.go
+index 15d434dbce61c19a9e1efeb067bb7f9bd92ab7f6..09ab1bebd776c6373bfa2233b665ee48a26bc079 100644
+--- a/packages/envoy/cmd/dispatch/merge_bot_runtime_test.go
++++ b/packages/envoy/cmd/dispatch/merge_bot_runtime_test.go
+@@ -50,7 +50,7 @@ var runtimeControls = map[string]runtimeControl{
+ 	"stale-metadata":            {"red", "stale", "server", []runtimeMutation{{runtimeBot + "cause.go", "if member.Truncated {", "if false && member.Truncated {"}}},
+ 	"missing-metadata":          {"red", "missing", "server", []runtimeMutation{{runtimeBot + "cause.go", "if c.Unknown != \"\" {", "if false && c.Unknown != \"\" {"}, {runtimeBot + "cause_projection.go", "if cause.Unknown != \"\" {", "if false && cause.Unknown != \"\" {"}}},
+ 	"incomplete-work":           {"red", "incomplete", "server", []runtimeMutation{{runtimeBot + "cause.go", "if several || !c.Complete {", "if several {"}}},
+-	"skip-merge":                {"land", "land", "server", []runtimeMutation{{runtimeBot + "landing.go", "commit, err := l.writes.SquashMerge(", "if len(unit) > 0 {\n\t\treturn false, \"\", nil\n\t}\n\tcommit, err := l.writes.SquashMerge("}}},
++	"skip-merge":                {"land", "land", "server", []runtimeMutation{{runtimeBot + "landing_merge.go", "commit, err := l.writes.SquashMerge(", "if len(unit) > 0 {\n\t\treturn false, \"\", nil\n\t}\n\tcommit, err := l.writes.SquashMerge("}}},
+ 	"gate-admits-closed":        {"land", "gate-block", "server", []runtimeMutation{{runtimeBot + "staging_readiness.go", "return published && openPresent && open != nil && *open", "return published && openPresent && open != nil && *open || true"}}},
+ 	"missing-comment":           {"tell", "", "server", []runtimeMutation{{runtimeBot + "staging.go", "if b.Teller != nil {", "if false && b.Teller != nil {"}}},
+ 	"missing-run":               {"tell", "", "server", []runtimeMutation{{"packages/envoy/internal/dispatch/api/delivery/merge_bot_tell.go", "body += mergeBotTellRunLine(left)\n\t\t}\n\t\tbody += \"Failed test:\\n\"", "body += \"Run unavailable\\n\"\n\t\t}\n\t\tbody += \"Failed test:\\n\""}}},

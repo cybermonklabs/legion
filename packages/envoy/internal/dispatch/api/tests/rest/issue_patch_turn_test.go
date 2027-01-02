@@ -4,13 +4,9 @@ package rest_test
 
 import (
 	"cmp"
-	"context"
 	"fmt"
 	"net/http"
-	"sync"
 	"testing"
-
-	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/envoy/internal/contracts"
 	"github.com/sjawhar/envoy/internal/dispatch/api/apitest"
@@ -18,7 +14,6 @@ import (
 	"github.com/sjawhar/envoy/internal/dispatch/store"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/lockstep"
-	"github.com/sjawhar/envoy/internal/testcleanup"
 	"github.com/sjawhar/envoy/internal/testwait"
 )
 
@@ -89,50 +84,45 @@ func TestWritersOfTwoIssuesFinishWhicheverIssueIsFreedFirst(t *testing.T) {
 func TestAStatusWriteThatWaitedLocksTheParentItsIssueGotMeanwhile(t *testing.T) {
 	t.Parallel()
 	status := map[string]any{"status": "in_progress"}
-	process := newTurnProcess(t, storetest.Open(t), "turn-one", turnPoolSize)
-	turnProject(t, process.handler, "TEST")
-	before, after := turnIssue(t, process.handler, "TEST", "Parent before", "").Key, turnIssue(t, process.handler, "TEST", "Parent after", "").Key
-	child := turnIssue(t, process.handler, "TEST", "Child", "").Key
-	requireTurnsSucceed(t, process.send(t, turnPatch(child, "the first parent", map[string]any{"parent": before})))
+	for _, test := range []struct {
+		name  string
+		write func(issue, name string, status map[string]any) turnRequest
+	}{{"field", turnPatch}, {"status change", turnStatusChange}, {"state", turnState}} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			process := newTurnProcess(t, storetest.Open(t), "turn-one", turnPoolSize)
+			turnProject(t, process.handler, "TEST")
+			before, after := turnIssue(t, process.handler, "TEST", "Parent before", "").Key, turnIssue(t, process.handler, "TEST", "Parent after", "").Key
+			child := turnIssue(t, process.handler, "TEST", "Child", "").Key
+			requireTurnsSucceed(t, process.send(t, turnPatch(child, "the first parent", map[string]any{"parent": before})))
 
-	moves := process.sendHeld(t, turnPatch(child, "the move to another parent", map[string]any{"parent": after}))
-	hold := &commitHold{reached: make(chan struct{}), let: make(chan struct{})}
-	process.holds = append(process.holds, hold)
-	changes := process.start(t, &turnCall{turnRequest: turnPatch(child, "the status write", status), holds: hold})
-	if place := process.awaitPlaces(t, "the status write to wait for the move", changes); place.InMemory != 1 {
-		t.Errorf("while its issue moves to another parent, the status write is not in memory: %s", place)
+			moves := process.sendHeld(t, turnPatch(child, "the move to another parent", map[string]any{"parent": after}))
+			hold := &commitHold{reached: make(chan struct{}), let: make(chan struct{})}
+			process.holds = append(process.holds, hold)
+			changes := process.start(t, &turnCall{turnRequest: test.write(child, "the status write", status), holds: hold})
+			if place := process.awaitPlaces(t, "the status write to wait for the move", changes); place.InMemory != 1 {
+				t.Errorf("while its issue moves to another parent, the status write is not in memory: %s", place)
+			}
+			moves.holds.release()
+			testwait.Receive(t, "the status write to come to its commit", hold.reached)
+			comments := process.send(t, turnComment(after, "a comment on the new parent"))
+			if place := process.awaitPlaces(t, "the comment to answer or to wait", comments); place.InMemory != 1 {
+				t.Errorf("a comment on %s does not wait for the status write of its child %s: %s", after, child, place)
+			}
+			hold.release()
+			requireTurnsSucceed(t, moves, changes, comments)
+			for parent, want := range map[string]int{before: 0, after: 1} {
+				var told int
+				if err := process.seen.Pool.QueryRow(testwait.ReadingContext(t), `select count(*) from events where issue_key = $1 and type = $2`,
+					parent, contracts.DispatchChildStatus).Scan(&told); err != nil {
+					t.Fatalf("read the events of %s: %v", parent, err)
+				}
+				if told != want {
+					t.Errorf("%s has %d events of its child's status, want %d", parent, told, want)
+				}
+			}
+		})
 	}
-	moves.holds.release()
-	testwait.Receive(t, "the status write to come to its commit", hold.reached)
-	comments := process.send(t, turnComment(after, "a comment on the new parent"))
-	if place := process.awaitPlaces(t, "the comment to answer or to wait", comments); place.InMemory != 1 {
-		t.Errorf("a comment on %s does not wait for the status write of its child %s: %s", after, child, place)
-	}
-	hold.release()
-	requireTurnsSucceed(t, moves, changes, comments)
-	for parent, want := range map[string]int{before: 0, after: 1} {
-		var told int
-		if err := process.seen.Pool.QueryRow(testwait.ReadingContext(t), `select count(*) from events where issue_key = $1 and type = $2`,
-			parent, contracts.DispatchChildStatus).Scan(&told); err != nil {
-			t.Fatalf("read the events of %s: %v", parent, err)
-		}
-		if told != want {
-			t.Errorf("%s has %d events of its child's status, want %d", parent, told, want)
-		}
-	}
-}
-
-func (p *turnProcess) holdOwner(t *testing.T, owner store.Owner) (release func()) {
-	t.Helper()
-	held, err := p.store.Pool.BeginInTurn(testwait.Context(t), func(ctx context.Context, tx pgx.Tx) error {
-		return store.LockOwner(ctx, tx, owner)
-	})
-	if err != nil {
-		t.Fatalf("hold %s %s: %v", owner.Kind, owner.Key, err)
-	}
-	release = sync.OnceFunc(func() { _ = held.Rollback(context.Background()) })
-	testcleanup.Add(t, release)
-	return release
 }
 
 type waitedIssue struct {
@@ -240,7 +230,7 @@ func TestAnIssueWriteThatWaitedIsJudgedByWhatItFindsThen(t *testing.T) {
 			turnProject(t, s.process.handler, "TEST")
 			s.issue, s.other = turnIssue(t, s.process.handler, "TEST", "The issue", "").Key, turnIssue(t, s.process.handler, "TEST", "The other", "").Key
 			write := test.write(t, s)
-			release := s.process.holdOwner(t, test.behind(s))
+			release := storetest.HoldInTurn(t, s.process.store, test.behind(s))
 			call := s.process.send(t, write)
 			if place := s.process.awaitPlaces(t, "the write to answer or to wait", call); place.InMemory != 1 {
 				t.Fatalf("the write is not in memory while its owner is busy: %s", place)
@@ -265,39 +255,47 @@ func TestAnIssueWriteThatWaitedIsJudgedByWhatItFindsThen(t *testing.T) {
 
 func TestAStatusWriteFollowsAnIssueThatMovesAtEachWait(t *testing.T) {
 	t.Parallel()
-	process := newTurnProcess(t, storetest.Open(t), "turn-one", turnPoolSize)
-	turnProject(t, process.handler, "TEST")
-	parents := make([]string, 4)
-	for index := range parents {
-		parents[index] = turnIssue(t, process.handler, "TEST", fmt.Sprintf("Parent %d", index), "").Key
-	}
-	child := turnIssue(t, process.handler, "TEST", "Child", "").Key
-	moveUnder := func(parent string) {
-		apitest.SeedExec(t, process.seen, "move the child", `update issues set parent_key = $1 where key = $2`, parent, child)
-	}
-	moveUnder(parents[0])
-	release := process.holdOwner(t, store.IssueOwner(child))
-	write := process.send(t, turnPatch(child, "the status write", map[string]any{"status": "in_progress"}))
-	for _, parent := range parents[1:] {
-		if place := process.awaitPlaces(t, "the status write to answer or to wait", write); place.InMemory != 1 {
-			t.Fatalf("the status write is not in memory before the child's move under %s: %s", parent, place)
-		}
-		next := process.holdOwner(t, store.IssueOwner(parent))
-		moveUnder(parent)
-		process.observer.forgetWait(write)
-		release()
-		release = next
-	}
-	if place := process.awaitPlaces(t, "the status write to wait for the last parent", write); place.InMemory != 1 {
-		t.Errorf("the status write does not wait for %s, under which the child is now: %s", parents[3], place)
-	}
-	release()
-	requireTurnsSucceed(t, write)
-	for index, parent := range parents {
-		var told int
-		if err := process.seen.Pool.QueryRow(testwait.ReadingContext(t), `select count(*) from events where issue_key = $1 and type = $2`,
-			parent, contracts.DispatchChildStatus).Scan(&told); err != nil || told != index/3 {
-			t.Errorf("parent %d has %d events of its child's status, %v: want %d", index, told, err, index/3)
-		}
+	for _, test := range []struct {
+		name  string
+		write func(issue, name string, status map[string]any) turnRequest
+	}{{"field", turnPatch}, {"status change", turnStatusChange}, {"state", turnState}} {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			process := newTurnProcess(t, storetest.Open(t), "turn-one", turnPoolSize)
+			turnProject(t, process.handler, "TEST")
+			parents := make([]string, 4)
+			for index := range parents {
+				parents[index] = turnIssue(t, process.handler, "TEST", fmt.Sprintf("Parent %d", index), "").Key
+			}
+			child := turnIssue(t, process.handler, "TEST", "Child", "").Key
+			moveUnder := func(parent string) {
+				apitest.SeedExec(t, process.seen, "move the child", `update issues set parent_key = $1 where key = $2`, parent, child)
+			}
+			moveUnder(parents[0])
+			release := storetest.HoldInTurn(t, process.store, store.IssueOwner(child))
+			write := process.send(t, test.write(child, "the status write", map[string]any{"status": "in_progress"}))
+			for _, parent := range parents[1:] {
+				if place := process.awaitPlaces(t, "the status write to answer or to wait", write); place.InMemory != 1 {
+					t.Fatalf("the status write is not in memory before the child's move under %s: %s", parent, place)
+				}
+				next := storetest.HoldInTurn(t, process.store, store.IssueOwner(parent))
+				moveUnder(parent)
+				process.observer.forgetWait(write)
+				release()
+				release = next
+			}
+			if place := process.awaitPlaces(t, "the status write to wait for the last parent", write); place.InMemory != 1 {
+				t.Errorf("the status write does not wait for %s, under which the child is now: %s", parents[3], place)
+			}
+			release()
+			requireTurnsSucceed(t, write)
+			for index, parent := range parents {
+				var told int
+				if err := process.seen.Pool.QueryRow(testwait.ReadingContext(t), `select count(*) from events where issue_key = $1 and type = $2`,
+					parent, contracts.DispatchChildStatus).Scan(&told); err != nil || told != index/3 {
+					t.Errorf("parent %d has %d events of its child's status, %v: want %d", index, told, err, index/3)
+				}
+			}
+		})
 	}
 }

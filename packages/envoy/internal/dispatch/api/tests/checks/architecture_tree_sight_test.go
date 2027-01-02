@@ -76,12 +76,12 @@ func TestTheArchitectureTreeNamesAParentAndAPrioritysSourceWhereItsReaderSeesThe
 			if err := json.Unmarshal(body, &answered); err != nil || len(answered.Components) != 1 || len(answered.Components[0].Issues) != len(want) {
 				t.Fatalf("%s, %s as %s: %s (%v), want one component with %d issues", when, path, login, body, err, len(want))
 			}
-			left := maps.Clone(want)
+			got := map[string]placed{}
 			for _, issue := range answered.Components[0].Issues {
-				if issue != left[issue.Key] {
-					t.Errorf("%s, %s as %s answers %+v, want %+v", when, path, login, issue, left[issue.Key])
-				}
-				delete(left, issue.Key)
+				got[issue.Key] = issue
+			}
+			if !maps.Equal(got, want) {
+				t.Errorf("%s, %s as %s answers %+v, want %+v", when, path, login, got, want)
 			}
 		}
 	}
