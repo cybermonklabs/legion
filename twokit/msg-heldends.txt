@@ -1,0 +1,19 @@
+fix(envoy): envoy-follow's wait for its list also ends with the whole list (INFRA-9590)
+
+Since the commit before this one only a saved list ended the wait for the
+list. But the command also knows its list once Envoy asks for the whole
+one, and nothing is saved there. So the old time stood, and a message
+that later had to wait for the end of another copy's topic went on at
+once. Now both places where the list changes end the wait.
+
+Two tests close holes: a right list ends the wait also where no message
+came under it, and after a word on newer copies the command waits for the
+next one again before it goes on without.
+
+The guide states the two limits more exactly. A copy that goes on without
+its change of the list also takes the messages of topics that only the
+other version follows. And while the read service is away, messages can
+stop until it is back.
+
+Legion-Role: implementer
+Omp-Session: 01a2afd6-344d-70c1-98d7-9dd0e9d7af92
