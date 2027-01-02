@@ -175,9 +175,10 @@ func TestAMergeGroupPassesOnlyWithTheMemberHeadsItMerges(t *testing.T) {
 // that merged the member on the protected branch is no decision of the member, and the member's
 // acceptance at either commit, with its check result at its queued head, is no acceptance there.
 // The group does not pass until the member passes at its queued head. A check result at another
-// commit is the merge gate's to refuse: the reader passes a check only on a result at the head
-// (TestTheVerificationRouteCountsAPassAtANewHeadOnlyThroughAResultRecordedThere in
-// api/tests/checks), and the check-states case queue-repository runs that reader end to end.
+// commit is the reader's to refuse, since this test's reader answers a check as given:
+// TestAPassOrAnAcceptanceAtAGroupOrSquashCommitPassesNoHead in api/tests/checks records k1's pass
+// and the acceptance, each alone, at the group commit and at the squash commit, and reads the member
+// through the verification route.
 func TestAResultAtAnotherCommitPassesNoMember(t *testing.T) {
 	r := newWriterRig(t)
 	r.pull(7, head1, issue1)

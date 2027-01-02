@@ -638,6 +638,83 @@ func TestTheVerificationRouteCountsAPassAtANewHeadOnlyThroughAResultRecordedTher
 	}
 }
 
+// The merge group commit that holds #70, the main commit it is built on, and the commit that merged
+// #70 into main, in the test of a substituted commit below.
+const (
+	substituteGroupCommit  = "c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"
+	substituteBaseCommit   = "b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0"
+	substituteSquashCommit = "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a"
+)
+
+// TestAPassOrAnAcceptanceAtAGroupOrSquashCommitPassesNoHead is the merge group control of a
+// substituted commit, read through the verification route's own reader.
+// #70's head is H. GitHub names #70 for the merge group commit, which the merge window records
+// with #70 queued in it, and for the squash commit on main, and the issue's results read learns
+// both. k1's pass at either commit, with the assignee's acceptance at H, counts nothing at H and
+// leaves k1 missing. The assignee's acceptance at either commit, with k1's pass at H, leaves the
+// acceptance missing. k1's pass and the acceptance both at H pass #70. In each case the merge group
+// commit binds #70 at H, the head whose decision the group reads.
+func TestAPassOrAnAcceptanceAtAGroupOrSquashCommitPassesNoHead(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name, passAt, acceptAt string
+		missing                string
+	}{
+		{"k1 at the group commit", substituteGroupCommit, apitest.HeadCommit, "check"},
+		{"k1 at the squash commit", substituteSquashCommit, apitest.HeadCommit, "check"},
+		{"the acceptance at the group commit", apitest.HeadCommit, substituteGroupCommit, "acceptance"},
+		{"the acceptance at the squash commit", apitest.HeadCommit, substituteSquashCommit, "acceptance"},
+		{"both at the head", apitest.HeadCommit, apitest.HeadCommit, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			pulls := &gatePulls{}
+			r := newGateRigServing(t, gateCheck, pulls.routes())
+			api.ServerDepsForTest(r.served).Verification = true
+			pulls.Set(70, "feat: change the widget", "legion/work", apitest.HeadCommit, r.repo, "Dispatch: "+r.issue, time.Now().Add(-time.Hour))
+			pulls.Carry(substituteGroupCommit, 70)
+			pulls.Carry(substituteSquashCommit, 70)
+			pool := api.ServerDepsForTest(r.served).Store.Pool
+			if _, err := pool.Exec(t.Context(), `insert into merge_window_merge_groups (repo, head_sha, head_ref, base_sha) values ($1, $2, '', $3)`,
+				r.repo, substituteGroupCommit, substituteBaseCommit); err != nil {
+				t.Fatalf("record the merge group commit: %v", err)
+			}
+			entries := `[{"number":70,"head":"` + apitest.HeadCommit + `","group":"` + substituteGroupCommit + `","position":1,"state":"QUEUED"}]`
+			if _, err := pool.Exec(t.Context(), `insert into merge_window_queues (repo, read_at, entries) values ($1, clock_timestamp(), $2::jsonb)`,
+				r.repo, entries); err != nil {
+				t.Fatalf("store the queue read that lists #70 in the merge group commit: %v", err)
+			}
+			if response := testserver.RecordResult(t, r.handler, r.issue, apitest.ResultBody("k1", "pass", tc.passAt, nil)); response.Code != http.StatusCreated {
+				t.Fatalf("record a pass of k1 at %s: status=%d body=%s", tc.passAt, response.Code, response.Body.String())
+			}
+			recordAssigneeGateAcceptanceOf(t, r, 70, tc.acceptAt)
+			apitest.ReadResults(t, r.handler, r.issue)
+
+			answer := readVerification(t, r.handler, "alice", r.repo, 70)
+			if answer.Head != apitest.HeadCommit {
+				t.Fatalf("the decision reads #70 at %s, want its head %s", answer.Head, apitest.HeadCommit)
+			}
+			for _, record := range answer.Counted {
+				if record.Commit == substituteGroupCommit || record.Commit == substituteSquashCommit {
+					t.Errorf("the decision counts %s %s at %s, a commit that is not #70's head", record.Kind, record.ID, record.Commit)
+				}
+			}
+			switch {
+			case tc.missing == "" && (!answer.Pass || len(answer.Missing) != 0):
+				t.Errorf("with k1's pass and the acceptance at the head: %+v; want #70 passing", answer)
+			case tc.missing != "" && (answer.Pass || !slices.ContainsFunc(answer.Missing, func(item verificationMissing) bool { return item.Kind == tc.missing })):
+				t.Errorf("with %s: %+v; want #70 failing with its %s missing", tc.name, answer, tc.missing)
+			}
+			var number int
+			var memberHead string
+			if err := pool.QueryRow(t.Context(), `select number, member_head from verification_group_members where repo = $1 and head_sha = $2`,
+				r.repo, substituteGroupCommit).Scan(&number, &memberHead); err != nil || number != 70 || memberHead != apitest.HeadCommit {
+				t.Errorf("the merge group commit binds #%d at %s (%v), want #70 at its head %s, whose decision this is", number, memberHead, err, apitest.HeadCommit)
+			}
+		})
+	}
+}
+
 // TestTheVerificationRouteTakesTheKnownForkFactAsTheResultsRouteDoes decides #70, whose stored head
 // is on the part branch that p1 names, with the checks the merge gate applies to it. From a branch
 // of acme/widgets p1 applies. Where the merge bot's claim reads #70's head from a fork, the head
