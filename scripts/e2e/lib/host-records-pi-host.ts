@@ -28,19 +28,34 @@ import {
   Process,
   present,
   Refusal,
+  record,
   until,
   writeJsonlFile,
 } from "./host-records-runtime";
 
-export type PiRig = Rig & { omp: string; natives: string; ompPin: string };
+export type PiRig = Rig & {
+  omp: string;
+  natives: string;
+  ompPin: string;
+  /** The Oh My Pi that the base's own tree pins. The base's plugin runs on it where it is there. */
+  baseOmp?: string;
+  baseNatives?: string;
+  baseOmpPin?: string;
+};
 export type PiStart = {
   storage?: "file" | "sql";
   environment?: Readonly<Record<string, string>>;
   listener?: string;
+  /** The tools of Oh My Pi itself that the agent has besides the plugin's. */
   tools?: readonly string[];
+  /** The agent finds the skills under its own directory. */
+  skills?: boolean;
 };
+/** A save into a session's journal that PostgreSQL holds. */
 export interface SaveHold {
+  /** Tells whether a save waits. */
   readonly isHeld: () => Promise<boolean>;
+  /** Lets the save go, and holds no later one. */
   readonly release: () => Promise<void>;
 }
 
@@ -49,9 +64,10 @@ export class PiHost extends Host {
   readonly agentFile = "scripts/e2e/lib/host-records-pi-agent.ts";
   readonly podSetup = "";
   readonly storage: "file" | "sql";
-  listener: string;
+  /** Extensions that Oh My Pi loads before the plugin, from the next start on. */
   extensionsBefore: readonly string[] = [];
   private readonly tools: readonly string[];
+  private readonly skills: boolean;
   private locks = 0;
   constructor(
     rig: PiRig,
@@ -64,18 +80,25 @@ export class PiHost extends Host {
     run?: string
   ) {
     super(rig, model, dir, placement, false, id, run);
-    this.storage = placement === "pod" ? "sql" : (start.storage ?? "file");
+    this.storage = placement === "pod" ? "sql" : (start.storage ?? (process.env.HOST_RECORDS_PI_STORAGE === "sql" ? "sql" : "file"));
+    record(join(dir, "actual-storage.jsonl"), { storage: this.storage, placement });
     this.environment = start.environment ?? {};
     this.listener = start.listener ?? rig.listener;
     this.tools = start.tools ?? [];
+    this.skills = start.skills === true;
   }
   podEnvironment(): string[] {
     return [];
   }
   launch(resume: boolean, plugin = this.rig.plugin): Json {
     const pod = this.placement === "pod";
-    const { omp, natives, ompPin } = this.rig;
-    const pin = this.image === undefined ? ompPin : undefined;
+    const { baseOmp, baseNatives, baseOmpPin, basePlugin } = this.rig;
+    const { omp, natives, ompPin } =
+      plugin === basePlugin && baseOmp !== undefined
+        ? { omp: baseOmp, natives: baseNatives!, ompPin: baseOmpPin! }
+        : this.rig;
+    const pin = this.image === undefined ? ompPin.split("-")[0] : undefined;
+    record(join(this.dir, "launched-with.jsonl"), { at: Date.now(), resume, plugin, omp, ompPin });
     return {
       session: this.id,
       run: this.run,
@@ -83,6 +106,7 @@ export class PiHost extends Host {
       plugin,
       extensionsBefore: this.extensionsBefore,
       tools: this.tools,
+      skills: this.skills,
       omp,
       natives,
       pin,
@@ -94,7 +118,8 @@ export class PiHost extends Host {
       resume,
       storage: this.storage,
       dsnFile: pod ? "/driver/dsn" : this.rig.databaseFile,
-      environment: this.environment,
+      environment: { ...this.native().environment, ...this.environment },
+      envoyFile: this.native().file,
       files: this.files,
       bind: "127.0.0.1",
       controlPort: pod ? 8787 : 0,
@@ -208,6 +233,10 @@ export class PiHost extends Host {
     const path = (await this.sqlTranscriptPath()).replaceAll("'", "''");
     return this.lock(`from public.omp_session_files where path='${path}' for update`);
   }
+  /**
+   * Holds each save that brings a piece with all of `parts` into a session's journal.
+   * One that is held at its insert is lost if the program dies, and one that is held at its commit is kept.
+   */
   async holdSave(parts: readonly string[], at: "insert" | "commit" = "insert"): Promise<SaveHold> {
     const key = randomInt(1, 2 ** 31);
     const name = `public.host_records_hold_${key}`;
@@ -261,6 +290,7 @@ export class PiHost extends Host {
       assert.equal(await lock.exited, 0, "The lock did not end cleanly");
     };
   }
+  /** What Oh My Pi and its plugin wrote into the program's own log, over all starts of a local host. */
   programLog(): string {
     const directory = join(this.root, "home", ".omp", "logs");
     if (!existsSync(directory)) return "";
@@ -270,6 +300,7 @@ export class PiHost extends Host {
       .map((name) => readFileSync(join(directory, name), "utf8"))
       .join("");
   }
+  /** How long each wait for a save lasted that the plugin gave up and wrote into the log, in milliseconds. */
   savesGivenUp(): number[] {
     return [...this.programLog().matchAll(/no save within ([\d.]+) seconds/g)].map(
       ([, seconds]) => Number(seconds) * 1_000
@@ -296,6 +327,7 @@ export class PiHost extends Host {
     });
     appendFileSync(file, asJsonl(lines));
   }
+  /** Changes entries of a stopped host's journal. In PostgreSQL a changed line must keep its length. */
   async rewriteStopped(change: (entry: Json) => Json): Promise<void> {
     assert(!this.active, "Only a stopped host's journal can be changed");
     const changed = (raw: string): string =>
