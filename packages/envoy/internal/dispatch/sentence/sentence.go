@@ -246,14 +246,13 @@ func cut(shown, codeMasked string, within span) []span {
 			if start < 0 && !text.Unseen(char) {
 				start = index
 			}
-			letters = letters || unicode.IsLetter(char)
-			if next, _ := utf8.DecodeRuneInString(shown[index:]); closed && (unicode.IsLetter(next) || unicode.IsDigit(next)) {
-				closed = false
-				if unicode.IsLower(next) {
-					start, letters = found[len(found)-1].from, true
-					found = found[:len(found)-1]
-				}
+			written, _ := utf8.DecodeRuneInString(shown[index:])
+			letters = letters || unicode.IsLetter(written)
+			if closed && unicode.IsLower(written) {
+				start = found[len(found)-1].from
+				found = found[:len(found)-1]
 			}
+			closed = closed && !unicode.IsLetter(written) && !unicode.IsDigit(written)
 			continue
 		}
 		if word < 0 {

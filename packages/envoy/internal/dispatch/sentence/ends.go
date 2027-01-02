@@ -14,7 +14,8 @@ const OpeningMarks = "\"'\u201c\u2018(["
 
 var initialism = regexp.MustCompile(`^(?:\pL\.){2,}$`)
 
-// Ends reports whether a sentence ends after word.
+// Ends reports whether a sentence can end after word. It reads word alone: After goes on behind a closing mark where a
+// small letter follows.
 func Ends(word string) bool {
 	last, _ := utf8.DecodeLastRuneInString(strings.TrimRight(word, ClosingMarks))
 	return IsStop(last) && !IsInitialism(word)
