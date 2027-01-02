@@ -33,7 +33,7 @@ func (t *Tables) Read(dir string) (*Said, error) {
 	if h.silent != "" {
 		return nil, errors.New(h.silent)
 	}
-	said := &Said{Told: h.places, Anything: h.anything, Started: h.started}
+	said := &Said{Generic: t.Generic, Told: h.places, Anything: h.anything, Started: h.started}
 	ran := slices.Clone(t.Unmarked)
 	for _, e := range entries {
 		if e.Name() == toldFile {

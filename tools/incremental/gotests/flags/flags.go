@@ -49,10 +49,12 @@ const (
 const DirVariable = "LEGION_RAN_DIR"
 
 // Tables says which declaration is behind each byte, by the name of the package's file in the record. Unmarked are those that have code
-// and no flag: whether they ran is unknown.
+// and no flag: whether they ran is unknown. Generic are those of which the compiler makes the code for the types of each caller: they have no flag
+// either, and what that code is counts for each function that leads to it.
 type Tables struct {
 	IDs      map[string][]string `json:"ids"`
 	Unmarked []string            `json:"unmarked"`
+	Generic  []string            `json:"generic,omitempty"`
 	// Deaf says why nobody hears what the program is told and asks for, where this Go has other packages of its own than the plug-in knows.
 	Deaf string `json:"deaf,omitempty"`
 	// Root is the name by which the go command that builds the program has to know its Go.
@@ -137,7 +139,7 @@ func Write(out string, b *analysis.Binary) (overlay string, tables *Tables, err 
 				tables.IDs[fileOf(g, c.IDs)] = c.IDs
 				tables.symbols[symbolOf(g, b)] = fileOf(g, c.IDs)
 			}
-			tables.Unmarked = append(tables.Unmarked, c.Unmarked...)
+			tables.Unmarked, tables.Generic = append(tables.Unmarked, c.Unmarked...), append(tables.Generic, c.Generic...)
 		})
 	}
 	wg.Wait()
@@ -145,6 +147,7 @@ func Write(out string, b *analysis.Binary) (overlay string, tables *Tables, err 
 		return "", nil, failed
 	}
 	slices.Sort(tables.Unmarked)
+	slices.Sort(tables.Generic)
 	entries, err := os.ReadDir(out)
 	for _, e := range entries {
 		if !used[e.Name()] || e.Name() == goCopies {
@@ -188,8 +191,8 @@ func ReadTables(out string) (*Tables, error) {
 
 // copies are those of one group's files and the file with their bytes: for each place in the tree its copy, and the declarations in them.
 type copies struct {
-	Made          map[string]string
-	IDs, Unmarked []string
+	Made                   map[string]string
+	IDs, Unmarked, Generic []string
 }
 
 // copied gives the copies of a group, which stand in out in a directory with a name made of all that they come from. The file that says
@@ -215,57 +218,61 @@ func copied(out string, maker []byte, g group, paths []string, cgo map[string]bo
 	if err := errors.Join(os.RemoveAll(at), os.MkdirAll(at, 0o755)); err != nil {
 		return "", nil, err
 	}
-	var err error
-	if c.Made, c.IDs, c.Unmarked, err = rewrite(at, g, sources); err != nil {
+	c, err := rewrite(at, g, sources)
+	if err != nil {
 		return "", nil, err
 	}
 	data, err := json.Marshal(c)
 	return name, c, errors.Join(err, os.WriteFile(filepath.Join(at, copiesFile), data, 0o644))
 }
 
-// rewrite makes the copies of one group's files and the file with their bytes, and gives for each place in the tree its copy.
-func rewrite(out string, g group, sources []*source) (made map[string]string, ids, unmarked []string, err error) {
+// rewrite makes the copies of one group's files and the file with their bytes.
+func rewrite(out string, g group, sources []*source) (*copies, error) {
 	fset := token.NewFileSet()
 	for _, s := range sources {
 		file, err := parser.ParseFile(fset, s.path, s.src, parser.ParseComments|parser.SkipObjectResolution)
 		if err != nil {
-			return nil, nil, nil, err
+			return nil, err
 		}
 		s.file, s.at = file, fset.File(file.FileStart)
 	}
 	linknamed := linknames(sources)
-	made = map[string]string{}
+	c := &copies{Made: map[string]string{}}
 	for _, s := range sources {
 		var marks []mark
 		for _, d := range codedDecls(s, g.path, linknamed) {
-			if d.refused != "" || s.cgo {
-				unmarked = append(unmarked, d.id)
+			switch {
+			case d.generic:
+				c.Generic = append(c.Generic, d.id)
+				continue
+			case d.refused != "" || s.cgo:
+				c.Unmarked = append(c.Unmarked, d.id)
 				continue
 			}
 			for _, body := range d.bodies {
-				marks = append(marks, mark{s.at.Offset(body.Lbrace) + 1, fmt.Sprintf("%s[%d] = 1; ", g.variable, len(ids))})
+				marks = append(marks, mark{s.at.Offset(body.Lbrace) + 1, fmt.Sprintf("%s[%d] = 1; ", g.variable, len(c.IDs))})
 			}
-			ids = append(ids, d.id)
+			c.IDs = append(c.IDs, d.id)
 		}
 		if len(marks) == 0 {
 			continue
 		}
 		to := filepath.Join(out, s.base)
 		if err := os.WriteFile(to, insert(s.src, marks), 0o644); err != nil {
-			return nil, nil, nil, err
+			return nil, err
 		}
-		made[s.path] = to
+		c.Made[s.path] = to
 	}
 	// Where the compiler is told of counters it looks for what gives the package's variables their first values, and there has to be something.
 	// The linker leaves this one out.
 	var b bytes.Buffer
 	fmt.Fprintf(&b, "%spackage %s\n\nvar __legionHas%s = true\n", generated, g.pkg, strings.TrimPrefix(g.variable, marksPrefix))
-	if len(ids) > 0 {
-		fmt.Fprintf(&b, "\nvar %s [%d]byte\n", g.variable, len(ids))
+	if len(c.IDs) > 0 {
+		fmt.Fprintf(&b, "\nvar %s [%d]byte\n", g.variable, len(c.IDs))
 	}
 	to := filepath.Join(out, "0-legion_ran.txt")
-	made[filepath.Join(g.dir, g.file)] = to
-	return made, ids, unmarked, os.WriteFile(to, b.Bytes(), 0o644)
+	c.Made[filepath.Join(g.dir, g.file)] = to
+	return c, os.WriteFile(to, b.Bytes(), 0o644)
 }
 
 // mark is text that goes into a source at an offset.

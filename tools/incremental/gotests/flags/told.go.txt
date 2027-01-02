@@ -69,10 +69,11 @@ func legionBegin() {
 // stands on the first and the last of them. From then on a store there is one into the file. Nothing else of the program runs yet.
 func legionLay(dir string) bool {
 	datap := &firstmoduledata
-	if datap.covctrs == datap.ecovctrs {
+	if datap.ecovctrs == 0 {
 		return true
 	}
-	// The linker can name a begin that is up to three bytes late (go.dev/issue/58936).
+	// The linker can name a begin that is up to three bytes late (go.dev/issue/58936). So with up to three counters it can name the end as their begin,
+	// as it does where there is none.
 	begin := datap.covctrs - 3
 	legionUnwatched(begin)
 	from := alignDown(begin, physPageSize)

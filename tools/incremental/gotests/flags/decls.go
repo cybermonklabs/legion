@@ -18,10 +18,13 @@ type source struct {
 }
 
 // coded is one declaration with code that runs. ID names it as the analysis does (testkeys' summary), and bodies are its
-// function and the function literals in it: each of them says that the declaration ran. refused says why it can have no flag.
+// function and the function literals in it: each of them says that the declaration ran. refused says why it can have no flag. generic says that the
+// compiler makes its code anew for the types of each package that uses it. There the compiler does not know our byte for a counter, and the store
+// would have a price.
 type coded struct {
 	id      string
 	refused string
+	generic bool
 	bodies  []*ast.BlockStmt
 }
 
@@ -34,7 +37,7 @@ func codedDecls(s *source, path string, linknamed map[string]bool) []coded {
 	for _, d := range s.file.Decls {
 		switch d := d.(type) {
 		case *ast.FuncDecl:
-			c := coded{bodies: bodiesIn(d), refused: refusal(s, d, above, linknamed)}
+			c := coded{bodies: bodiesIn(d), refused: refusal(s, d, above, linknamed), generic: isGeneric(d)}
 			switch name := d.Name.Name; {
 			case name == "_":
 				c.id = "" // nothing can call it
@@ -107,6 +110,29 @@ func bodiesIn(node ast.Node) []*ast.BlockStmt {
 		return true
 	})
 	return bodies
+}
+
+// isGeneric says whether a function has types as parameters, or is a method of a type that has some.
+func isGeneric(d *ast.FuncDecl) bool {
+	if d.Type.TypeParams != nil {
+		return true
+	}
+	if d.Recv == nil || len(d.Recv.List) != 1 {
+		return false
+	}
+	t := d.Recv.List[0].Type
+	for {
+		switch e := t.(type) {
+		case *ast.ParenExpr:
+			t = e.X
+		case *ast.StarExpr:
+			t = e.X
+		case *ast.IndexExpr, *ast.IndexListExpr:
+			return true
+		default:
+			return false
+		}
+	}
 }
 
 func receiverName(recv *ast.FieldList) string {

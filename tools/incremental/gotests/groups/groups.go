@@ -144,8 +144,12 @@ func Of(b *analysis.Binary, started []string, comes Comes) (*Program, error) {
 }
 
 // home gives the declarations of ours that can hold a function of the compiler: those in which it begins, and after which it is named. Two variables in
-// one line can both hold a function without a name.
+// one line can both hold a function without a name. What the compiler made of a generic function for some types has none, and is part of the functions
+// that lead to it: no process says that it ran (flags.Tables).
 func (p *Program) home(f *compiled.Function) (ids []string) {
+	if strings.Contains(f.Name, "[") {
+		return nil
+	}
 	name := ""
 	for _, file := range slices.Compact(slices.Clone(f.Files)) {
 		for _, s := range p.at[file] {
@@ -280,6 +284,9 @@ func (p *Program) hear(r *Record, said *flags.Said) {
 		for id := range r.Ran {
 			place(id)
 		}
+		for _, id := range said.Generic {
+			place(id)
+		}
 		for _, id := range p.begins {
 			place(id)
 		}
@@ -308,6 +315,12 @@ func (p *Program) Record(tests []string, said *flags.Said, rests ...*Record) (*R
 			return nil, fmt.Errorf("%s ran, and the analysis of the program does not know it", id)
 		}
 		r.Ran[id] = code
+	}
+	for _, id := range said.Generic {
+		// The compiler gives the code of each a name with types in it. Should one have another name, nobody would say that it ran.
+		if code, ok := p.Code[id]; ok && code != uncoded {
+			r.Ran[id] = code
+		}
 	}
 	p.hear(r, said)
 	for _, test := range tests {

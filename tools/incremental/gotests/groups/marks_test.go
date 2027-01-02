@@ -210,7 +210,7 @@ func TestTheRaceDetectorSeesNoStoreOfOurs(t *testing.T) {
 	}
 	b, p := load(t, dir, analysis.Options{Race: true})
 	r := record(t, dir, b, p, true, "TestTogether")
-	for _, id := range []string{"example.com/m.Route", "example.com/m/low.Sum", "example.com/m/low.New"} {
+	for _, id := range []string{"example.com/m.Route", "example.com/m/low.New"} {
 		if _, ran := r.Ran[id]; !ran {
 			t.Errorf("%s ran, and the record does not have it", id)
 		}
@@ -218,19 +218,20 @@ func TestTheRaceDetectorSeesNoStoreOfOurs(t *testing.T) {
 }
 
 // TestTheFlagsForTheCompilerFromGOFLAGSStillCount builds with flags that name our packages in several ways. Each time the compiler has to hear of them
-// and of our counters. With -l it builds nothing into callers, so the program has the functions that it has otherwise built into all of them.
+// and of our counters. With -l it builds nothing into callers, so the program has functions that it has otherwise built into all of them: the same ones
+// as the program that go test builds with these flags.
 func TestTheFlagsForTheCompilerFromGOFLAGSStillCount(t *testing.T) {
 	type alone struct{ low, tested bool }
-	for given, want := range map[string]alone{
-		"":                                  {false, false},
-		"-gcflags=all=-l":                   {true, true},
-		"-gcflags=example.com/m/low=-l":     {true, false},
-		"-gcflags=example.com/...=-l":       {true, true},
-		"-gcflags=./low=-l":                 {true, false},
-		"-gcflags=./...=-l":                 {true, true},
-		"-gcflags=-l":                       {false, true},
-		"-gcflags=all=-l -gcflags=./low=-e": {false, true},
-	} {
+	aloneIn := func(program string) alone {
+		names, err := exec.Command("go", "tool", "nm", program).Output()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return alone{strings.Contains(string(names), " example.com/m/low.inner\n"), strings.Contains(string(names), " example.com/m.Each\n")}
+	}
+	seen := map[alone]bool{}
+	for _, given := range []string{"", "-gcflags=all=-l", "-gcflags=example.com/m/low=-l", "-gcflags=example.com/...=-l", "-gcflags=./low=-l",
+		"-gcflags=./...=-l", "-gcflags=-l", "-gcflags=all=-l -gcflags=./low=-e"} {
 		dir := module(t)
 		for name, text := range choices {
 			write(t, dir, name, text)
@@ -253,13 +254,20 @@ func TestTheFlagsForTheCompilerFromGOFLAGSStillCount(t *testing.T) {
 			t.Errorf("%s: %v", given, err)
 			continue
 		}
-		names, err := exec.Command("go", "tool", "nm", program).Output()
-		if err != nil {
-			t.Fatal(err)
+		plain := filepath.Join(out, "plain.test")
+		cmd = exec.Command("go", "test", "-c", "-vet=off", "-o", plain, ".")
+		cmd.Dir, cmd.Env = dir, append(os.Environ(), "GOFLAGS="+given)
+		if text, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("%s: %v\n%s", given, err, text)
 		}
-		if got := (alone{strings.Contains(string(names), " example.com/m/low.inner\n"), strings.Contains(string(names), " example.com/m.First\n")}); got != want {
-			t.Errorf("%s: the program has functions of low and of the package under test on their own: %v, want %v", given, got, want)
+		got, want := aloneIn(program), aloneIn(plain)
+		if got != want {
+			t.Errorf("%s: the program has functions of low and of the package under test on their own: %v, and that of go test %v", given, got, want)
 		}
+		seen[want] = true
+	}
+	if len(seen) != 4 {
+		t.Errorf("the flags give only %v, so this test does not see what each of them does", seen)
 	}
 }
 

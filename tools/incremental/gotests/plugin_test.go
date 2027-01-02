@@ -144,7 +144,12 @@ var errUnused = errors.New("unused")
 
 func One() error { return ErrOne }
 
+// Spare stays a function of its own. Built into its caller, it would be a part of what that one runs, as Short is.
+//
+//go:noinline
 func Spare() string { return ErrTwo.Error() }
+
+func Short() string { return "short" }
 
 func Never() string { return "never" }
 
@@ -164,7 +169,7 @@ import (
 func One() string { return low.One().Error() }
 func Two() string {
 	if len(os.Args) > 99 {
-		return low.Spare()
+		return low.Spare() + low.Short()
 	}
 	return "two"
 }
@@ -221,6 +226,8 @@ func TestTheEngineRunsWhatUsedAChange(t *testing.T) {
 		{"a function that now fails", "low/low.go", "return ErrOne", "return ErrTwo", []string{made, "failed m TestOne", "m TestStarts"}},
 		{"a first value that a function sets", "low/low.go", `started("low")`, `started("lower")`, all},
 		{"a first value that needs no code, of a variable that no test uses", "low/low.go", `New("two")`, `New("2")`, []string{made, "m TestStarts"}},
+		{"a function that no test uses", "low/low.go", `return ErrTwo.Error()`, `return ErrTwo.Error() + "."`, []string{made, "m TestStarts"}},
+		{"a function that no test uses, and that stands in the code of one that a test ran", "low/low.go", `return "short"`, `return "shorter"`, []string{made, "m TestTwo", "m TestStarts"}},
 		{"a start-up variable that the linker leaves out", "low/low.go", `New("unused")`, `New("not used")`, []string{made}},
 		{"a file", "testdata/words.txt", "one", "two", []string{"m TestReads"}},
 		{"another name for a test", "m_test.go", "func TestTwo", "func TestDeux", []string{made, "m TestDeux", "m TestStarts"}},
@@ -365,6 +372,9 @@ func Made(at string) string {
 	return build(at)
 }
 
+// build stays a function of its own. Built into Made, it would be a part of what TestUses runs, whoever made the thing.
+//
+//go:noinline
 func build(at string) string {
 	_ = os.WriteFile(at, []byte("made"), 0o644)
 	return "made"

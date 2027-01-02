@@ -175,9 +175,9 @@ type At struct {
 
 // Said is what the processes of a program said that wrote into one directory.
 type Said struct {
-	// Ran are the declarations that ran.
-	Ran  []string
-	Told []At
+	// Ran are the declarations that ran, and Generic those of which nobody says it (Tables).
+	Ran, Generic []string
+	Told         []At
 	// Anything says why the process can have been told the place of everything that ran in it, or is empty.
 	Anything string
 	// Started is a program that a process started, or is empty. Nobody here hears what that one used.
