@@ -1,5 +1,5 @@
 import type { IssueDetails, UserState } from "@legion/contracts";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { type ReactNode, useCallback, useContext, useEffect, useRef, useState } from "react";
 import {
   NavigationType,
@@ -32,6 +32,7 @@ import {
   type AddressedTurn,
   HISTORY_HEADING_LANDED_EVENT,
 } from "./history-landing";
+import { holdsReplyLeftOpen } from "./history-reply-box";
 import { IssueHistory } from "./IssueHistory";
 import { addressedItem } from "./issue-address";
 import { LegionBlock, LegionRunsFollower } from "./LegionBlock";
@@ -186,7 +187,10 @@ export function DetailsHistory({ issue, state }: DetailsMoreProps): ReactNode {
     visitMark.current = { issue: issue.key, seq: lastReadSeq };
   }
   const fold = useHandoffFold(issue.key, handoff);
-  const [shownWhole, setShownWhole] = useState<string | undefined>(undefined);
+  const client = useQueryClient();
+  const [shownWhole, setShownWhole] = useState<string | undefined>(() =>
+    holdsReplyLeftOpen(client, issue.key) ? issue.key : undefined
+  );
   if (opensHistory && shownWhole !== issue.key) setShownWhole(issue.key);
   const showAll = opensHistory || shownWhole === issue.key;
   const commandDetails = (kind: "activity" | "collaborators"): void => {

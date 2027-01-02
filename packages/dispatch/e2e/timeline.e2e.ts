@@ -35,7 +35,7 @@ import { gotoIssue, iconRail, marginShell, openDetails } from "./issue-page";
 import { DESKTOP, expectOpeningLanded, focusThePage, PHONE } from "./issue-page-g";
 import { onScreen } from "./issue-page-i";
 import { planView } from "./issue-page-k";
-import { daemonOf, focusedNodeFacts, putPlan } from "./issue-page-m";
+import { daemonOf, focusedNodeFacts, putPlan, showWholeHistory } from "./issue-page-m";
 import { withIssuePage } from "./issue-page-option";
 import { pressChord } from "./keyboard";
 import { planFixture } from "./plan-fixture";
@@ -972,6 +972,7 @@ test("Back from the Inbox keeps the second address's two-line reply draft with t
     await page.keyboard.press("Shift+M");
     const details = phone ? phoneDetails(page) : marginShell(page);
     await expect(details, "Shift+M does not open Details").toBeVisible();
+    await showWholeHistory(page);
     await details.locator(`[data-history-reply="${comment.id}"]`).click();
     const field = details
       .locator(`[data-history-reply-box="${comment.id}"]`)

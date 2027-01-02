@@ -20,7 +20,10 @@ export interface HistoryReplyOpen {
   readonly turn: string;
 }
 
-const leftOpen = new WeakMap<QueryClient, Map<string, HistoryReplyOpen>>();
+const leftOpen = new WeakMap<
+  QueryClient,
+  Map<string, HistoryReplyOpen & { readonly issueKey: string }>
+>();
 
 function replyKey(issueKey: string, root: string): MutationKey {
   return ["history-reply", issueKey, root];
@@ -34,6 +37,13 @@ export function reopenedReply(
   const name = composerNameOf(replyKey(issueKey, root));
   const open = leftOpen.get(client)?.get(name);
   return open === undefined || unsentDraftsOf(client).read(name) === undefined ? null : open;
+}
+
+export function holdsReplyLeftOpen(client: QueryClient, issueKey: string): boolean {
+  const unsent = unsentDraftsOf(client);
+  return [...(leftOpen.get(client) ?? [])].some(
+    ([name, open]) => open.issueKey === issueKey && unsent.read(name) !== undefined
+  );
 }
 
 function threadOf(comments: readonly Comment[], id: string): ReplyTarget["thread"] {
@@ -97,7 +107,13 @@ export function HistoryReplyBox({
         leftOpen.set(client, left);
       }
       if (closing.current) left.delete(name);
-      else left.set(name, { focus: held.current || box.contains(document.activeElement), turn });
+      else {
+        left.set(name, {
+          focus: held.current || box.contains(document.activeElement),
+          issueKey,
+          turn,
+        });
+      }
     };
   }, [client, issueKey, root.id, turn]);
   return (
