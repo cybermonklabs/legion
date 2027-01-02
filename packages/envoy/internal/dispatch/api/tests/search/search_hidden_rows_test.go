@@ -319,13 +319,20 @@ type hiddenRowsAdded struct {
 	tidewaterOnly                                              []string
 }
 
-type hiddenRowsMeaningMode int
+type hiddenRowsMeaningMode struct {
+	arms core.MeaningVectorArms
+	walk bool
+}
 
-const (
-	hiddenRowsArmsOff hiddenRowsMeaningMode = iota
-	hiddenRowsExactSlices
-	hiddenRowsWholeGraphs
+var (
+	hiddenRowsArmsOff     = hiddenRowsMeaningMode{}
+	hiddenRowsExactSlices = hiddenRowsMeaningMode{arms: core.MeaningVectorArmsAll}
+	hiddenRowsWholeGraphs = hiddenRowsMeaningMode{arms: core.MeaningVectorArmsAll, walk: true}
 )
+
+func (m hiddenRowsMeaningMode) finds(graph string) bool {
+	return m.arms == core.MeaningVectorArmsAll || m.arms == core.MeaningVectorArmsOn && (graph == "issue" || graph == "ask")
+}
 
 type hiddenTwinWorld struct {
 	side     string
@@ -360,8 +367,8 @@ func newHiddenTwinWorldOn(t *testing.T, side string, meaning hiddenRowsMeaningMo
 	options := hiddenRowsServerOptions(t, database)
 	options.SearchOneKeywordList, options.SearchOneListRestricted = lists == oneList, lists == oneList
 	if meaning != hiddenRowsArmsOff {
-		options.MeaningVectorArms = core.MeaningVectorArmsAll
-		options.ForceMeaningVectorWalk = meaning == hiddenRowsWholeGraphs
+		options.MeaningVectorArms = meaning.arms
+		options.ForceMeaningVectorWalk = meaning.walk
 	}
 	handler, _, deps, served := testserver.NewRegisteredTestServer(t, options)
 	w := &hiddenTwinWorld{
@@ -485,8 +492,13 @@ func (w *hiddenTwinWorld) requireRead(t *testing.T, what string, want ...string)
 	}
 	read := w.takeRead()
 	for _, slice := range want {
-		if !read[slice] {
+		if graph, _, _ := strings.Cut(slice, " "); w.meaning.finds(graph) && !read[slice] {
 			t.Errorf("%s: %s read by the vector arms the slices %v, want %s among them", w.side, what, slices.Sorted(maps.Keys(read)), slice)
+		}
+	}
+	for slice := range read {
+		if graph, _, _ := strings.Cut(slice, " "); !w.meaning.finds(graph) {
+			t.Errorf("%s: %s read by the vector arms the slice %s, want slices of issues and asks alone", w.side, what, slice)
 		}
 	}
 	return read
@@ -494,14 +506,14 @@ func (w *hiddenTwinWorld) requireRead(t *testing.T, what string, want ...string)
 
 func (w *hiddenTwinWorld) requireWholeGraphsWalked(t *testing.T) {
 	t.Helper()
-	if w.meaning != hiddenRowsWholeGraphs {
+	if !w.meaning.walk {
 		return
 	}
 	w.itemsMu.Lock()
 	defer w.itemsMu.Unlock()
 	for _, kind := range walkTwinSearchedKinds() {
-		if !w.walked[kind.Key] {
-			t.Errorf("%s: no compared reader walked the %s graph", w.side, kind.Key)
+		if walked, want := w.walked[kind.Key], w.meaning.finds(kind.Key); walked != want {
+			t.Errorf("%s: a compared reader walked the %s graph: %t, want %t", w.side, kind.Key, walked, want)
 		}
 	}
 }
@@ -700,6 +712,7 @@ func (routes hiddenRowsRoutes) of(reads []hiddenRowsRead) []hiddenRowsRead {
 func (w *hiddenTwinWorld) searchAnswer(t *testing.T, target, login string, shape hiddenRowsSearchShape, path string) hiddenTwinAnswer {
 	t.Helper()
 	what := w.side + ": GET " + target + " as " + login
+	w.takeRead()
 	response := apitest.WantStatus(t, what, apitest.DispatchRequest(t, w.handler, http.MethodGet, target, nil, login), http.StatusOK)
 	var results []displaymodel.SearchResult
 	var total, reachable int
@@ -729,6 +742,7 @@ func (w *hiddenTwinWorld) searchAnswer(t *testing.T, target, login string, shape
 		}
 		if w.meaning != hiddenRowsArmsOff {
 			requireVectorArms(t, target, oneSearchRecord(t, w.database, "id = $1::uuid", apitest.SearchIDOf(t, what, response)).Shape, true)
+			w.requireRead(t, "GET "+target+" as "+login)
 		}
 	}
 	switch shape {
@@ -898,7 +912,7 @@ func hiddenRowsReads(family hiddenRowsReaderFamily) []hiddenRowsRead {
 			t.Helper()
 			b := w.base
 			want := []string{"issue " + b.issue, "document " + b.document, "comment " + b.commentA, "ask " + b.ask, "comment " + b.message}
-			if shape == hiddenRowsMeaningList && w.meaning == hiddenRowsArmsOff {
+			if shape == hiddenRowsMeaningList && !w.meaning.finds("document") {
 				want = []string{"issue " + b.issue, "ask " + b.ask}
 			}
 			requireHiddenRowsSearchHolds(t, w, target, "before the steps", answer, want)
@@ -1234,12 +1248,13 @@ func (w *hiddenTwinWorld) rewriteDropsDeletes(t *testing.T) {
 }
 
 func runHiddenRowsWalk(t *testing.T, family hiddenRowsReaderFamily, routes hiddenRowsRoutes, stopped bool, lists searchkit.SearchKeywordLists) {
+	runHiddenRowsWalkWith(t, core.MeaningVectorArmsAll, family, routes, stopped, lists)
+}
+
+func runHiddenRowsWalkWith(t *testing.T, arms core.MeaningVectorArms, family hiddenRowsReaderFamily, routes hiddenRowsRoutes, stopped bool, lists searchkit.SearchKeywordLists) {
 	meaning := hiddenRowsArmsOff
 	if family != hiddenRowsKeywordReaders {
-		meaning = hiddenRowsExactSlices
-		if stopped || routes == hiddenRowsResultsRoute {
-			meaning = hiddenRowsWholeGraphs
-		}
+		meaning = hiddenRowsMeaningMode{arms: arms, walk: stopped || routes == hiddenRowsResultsRoute}
 	}
 	walk := &hiddenRowsWalk{beforeSteps: true, fixture: newHiddenTwinWorld(t, "fixture", meaning, lists), twin: newHiddenTwinWorld(t, "twin", meaning, lists),
 		reads: routes.of(hiddenRowsReads(family)), paths: map[string]int{}}
@@ -1450,6 +1465,15 @@ func TestRowsAReaderMayNotReadChangeNoneOfItsFullSearchAnswersWithTheWorkerStopp
 func TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswers(t *testing.T) {
 	t.Parallel()
 	runHiddenRowsWalk(t, hiddenRowsMeaningReaders, hiddenRowsResultsRoute, false, kindLists)
+}
+
+// TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersWithTheSettingOn compares the same
+// items, order, ranks and totals with DISPATCH_MEANING_VECTOR_ARMS=on. Its vector arms find issues
+// and asks alone: they walk the whole small graphs of those two kinds and read no slice of a
+// document or a comment, and they answer the fixture what they answer its twin.
+func TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersWithTheSettingOn(t *testing.T) {
+	t.Parallel()
+	runHiddenRowsWalkWith(t, core.MeaningVectorArmsOn, hiddenRowsMeaningReaders, hiddenRowsResultsRoute, false, kindLists)
 }
 
 // TestRowsAReaderMayNotReadChangeNoneOfItsMeaningSearchAnswersOnTheOneKeywordList compares the same answers with

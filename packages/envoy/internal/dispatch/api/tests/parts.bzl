@@ -239,6 +239,7 @@ _PARTS = {
         "hidden_keyword_answers",
         "hidden_keyword_stopped",
         "hidden_mark_rows",
+        "hidden_meaning_on",
         "hidden_meaning_stopped",
         "hidden_token_answers",
         "index_builds",
