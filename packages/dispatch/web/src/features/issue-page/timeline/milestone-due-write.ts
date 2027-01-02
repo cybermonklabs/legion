@@ -21,38 +21,54 @@ interface MilestoneDueWrite extends MilestoneDue {
   readonly token: string;
 }
 
-interface ShownDay {
+interface WaitingDay {
+  readonly acceptedAt?: number;
+  readonly token: string;
   readonly value: string | null;
 }
 
-interface WaitingDay {
-  readonly landed?: ShownDay;
-  readonly out?: ShownDay & { readonly token: string };
-}
-
-type IssueDays = ReadonlyMap<string, WaitingDay>;
+type IssueDays = ReadonlyMap<string, readonly WaitingDay[]>;
 
 interface DayStore {
   readonly days: Map<string, IssueDays>;
   readonly listeners: Set<() => void>;
+  readonly readsBegun: Map<string, number>;
   readonly subscribe: (listener: () => void) => () => void;
 }
 
 const stores = new WeakMap<QueryClient, DayStore>();
 let written = 0;
+let moment = 0;
 
 function tell(store: DayStore): void {
   for (const listener of [...store.listeners]) listener();
 }
 
+function put(store: DayStore, issueKey: string, held: Map<string, readonly WaitingDay[]>): void {
+  for (const [id, days] of held) if (days.length === 0) held.delete(id);
+  if (held.size === 0) store.days.delete(issueKey);
+  else store.days.set(issueKey, held);
+  tell(store);
+}
+
 function readLanded(store: DayStore, issueKey: string): void {
   const held = store.days.get(issueKey);
-  if (held === undefined || ![...held.values()].some((day) => day.landed !== undefined)) return;
-  const kept = new Map<string, WaitingDay>();
-  for (const [id, day] of held) if (day.out !== undefined) kept.set(id, { out: day.out });
-  if (kept.size === 0) store.days.delete(issueKey);
-  else store.days.set(issueKey, kept);
-  tell(store);
+  const begun = store.readsBegun.get(issueKey);
+  if (held === undefined || begun === undefined) return;
+  const stale = (day: WaitingDay) => day.acceptedAt !== undefined && day.acceptedAt < begun;
+  if (![...held.values()].some((days) => days.some(stale))) return;
+  put(
+    store,
+    issueKey,
+    new Map([...held].map(([id, days]) => [id, days.filter((day) => !stale(day))]))
+  );
+}
+
+function milestonesIssue(queryKey: readonly unknown[]): string | undefined {
+  const [scope, issueKey, part] = queryKey;
+  return scope === "issue" && part === "milestones" && typeof issueKey === "string"
+    ? issueKey
+    : undefined;
 }
 
 function storeOf(client: QueryClient): DayStore {
@@ -62,6 +78,7 @@ function storeOf(client: QueryClient): DayStore {
   const store: DayStore = {
     days: new Map(),
     listeners,
+    readsBegun: new Map(),
     subscribe: (listener) => {
       listeners.add(listener);
       return () => {
@@ -71,11 +88,15 @@ function storeOf(client: QueryClient): DayStore {
   };
   stores.set(client, store);
   client.getQueryCache().subscribe((event) => {
-    if (event.type !== "updated" || event.action.type !== "success") return;
-    if (event.action.manual === true) return;
-    const [scope, issueKey, part] = event.query.queryKey;
-    if (scope !== "issue" || part !== "milestones" || typeof issueKey !== "string") return;
-    readLanded(store, issueKey);
+    if (event.type !== "updated") return;
+    const issueKey = milestonesIssue(event.query.queryKey);
+    if (issueKey === undefined) return;
+    if (event.action.type === "fetch") {
+      moment += 1;
+      store.readsBegun.set(issueKey, moment);
+    } else if (event.action.type === "success" && event.action.manual !== true) {
+      readLanded(store, issueKey);
+    }
   });
   return store;
 }
@@ -83,17 +104,12 @@ function storeOf(client: QueryClient): DayStore {
 function change(
   client: QueryClient,
   detail: MilestoneDue,
-  next: (day: WaitingDay | undefined) => WaitingDay | undefined
+  next: (days: readonly WaitingDay[]) => readonly WaitingDay[]
 ): void {
   const store = storeOf(client);
   const held = new Map(store.days.get(detail.issueKey));
-  const day = next(held.get(detail.milestoneId));
-  if (day === undefined || (day.out === undefined && day.landed === undefined)) {
-    held.delete(detail.milestoneId);
-  } else held.set(detail.milestoneId, day);
-  if (held.size === 0) store.days.delete(detail.issueKey);
-  else store.days.set(detail.issueKey, held);
-  tell(store);
+  held.set(detail.milestoneId, next(held.get(detail.milestoneId) ?? []));
+  put(store, detail.issueKey, held);
 }
 
 function laid(
@@ -102,8 +118,7 @@ function laid(
 ): readonly MilestoneRead[] | undefined {
   if (milestones === undefined || held === undefined) return milestones;
   return milestones.map((one) => {
-    const day = held.get(one.id);
-    const shown = day?.out ?? day?.landed;
+    const shown = held.get(one.id)?.at(-1);
     return shown === undefined ? one : { ...one, due_date: shown.value };
   });
 }
@@ -146,24 +161,16 @@ function settle(client: QueryClient, issueKey: string): void {
 }
 
 function accepted(client: QueryClient, detail: MilestoneDueWrite): void {
-  change(client, detail, (day) => {
-    if (day === undefined) return undefined;
-    const landed = { value: detail.value };
-    return day.out?.token === detail.token || day.out === undefined
-      ? { landed }
-      : { landed, out: day.out };
-  });
+  moment += 1;
+  const at = moment;
+  change(client, detail, (days) =>
+    days.map((day) => (day.token === detail.token ? { ...day, acceptedAt: at } : day))
+  );
   settle(client, detail.issueKey);
 }
 
 function dropped(client: QueryClient, detail: MilestoneDueWrite): void {
-  change(client, detail, (day) =>
-    day?.out?.token === detail.token
-      ? day.landed === undefined
-        ? undefined
-        : { landed: day.landed }
-      : day
-  );
+  change(client, detail, (days) => days.filter((day) => day.token !== detail.token));
   settle(client, detail.issueKey);
 }
 
@@ -185,7 +192,7 @@ export function writeMilestoneDue(client: QueryClient, detail: MilestoneDue, nam
   const queryKey = issueMilestonesQuery(issueKey).queryKey;
   written += 1;
   const token = `${performance.timeOrigin}:${written}`;
-  change(client, detail, (day) => ({ ...day, out: { token, value } }));
+  change(client, detail, (days) => [...days, { token, value }]);
   const release = holdBackReads(client, { keys: [queryKey] });
   writesOf(client)
     .run({

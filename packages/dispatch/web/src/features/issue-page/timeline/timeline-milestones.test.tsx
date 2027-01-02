@@ -14,6 +14,7 @@ import { statusText } from "../../../lib/issue-status";
 import { warmMarkdownRenderer } from "../../refs/markdown-engine";
 import { KeymapProvider } from "../../shell/KeymapProvider";
 import { useKeymapScope } from "../../shell/keymap";
+import { discardWrite } from "../../writes/discard-write";
 import { writesOf } from "../../writes/useWrites";
 import { laidOver, writeMilestoneDue } from "./milestone-due-write";
 import { Timeline } from "./Timeline";
@@ -1109,7 +1110,7 @@ function dueWrites(first: string) {
     send.mockRestore();
     read.mockRestore();
   };
-  return { accept, refuse, shown, statuses, stop, write };
+  return { accept, client, refuse, shown, statuses, stop, write };
 }
 
 test("two due-day writes on one milestone, both refused, with the read after them failed, show the day the server last confirmed, and the newer day stays while it is out", async () => {
@@ -1259,4 +1260,40 @@ test("a refused due-day write over a read that landed while it was out leaves th
     send.mockRestore();
     read.mockRestore();
   }
+});
+
+async function discardedClear(outcome: "accepted" | "refused") {
+  const writes = dueWrites("2026-11-23");
+  try {
+    writes.write("2026-11-26");
+    await waitFor(() => expect(writes.statuses()).toEqual(["sending"]));
+    writeMilestoneDue(
+      writes.client,
+      { issueKey: TIMELINE_KEY, milestoneId: "m1", value: null },
+      "A"
+    );
+    const queued = writesOf(writes.client)
+      .rows()
+      .find((row) => row.status === "queued");
+    if (queued === undefined) throw new Error("the clear is not waiting to send");
+    expect(writes.shown()).toBeNull();
+    expect(discardWrite(writesOf(writes.client), queued)).toBe(true);
+    expect(writes.shown()).toBe("2026-11-26");
+    if (outcome === "accepted") await writes.accept(0, "2026-11-26");
+    else await writes.refuse(0);
+    await waitFor(() =>
+      expect(writes.statuses()).toEqual(outcome === "accepted" ? [] : ["refused"])
+    );
+    return writes.shown();
+  } finally {
+    writes.stop();
+  }
+}
+
+test("a discarded clear behind a due-day write that is still sending shows that write's day, and keeps it once the write is accepted though the read after it fails", async () => {
+  expect(await discardedClear("accepted")).toBe("2026-11-26");
+});
+
+test("a discarded clear behind a due-day write that is then refused shows the list's own day", async () => {
+  expect(await discardedClear("refused")).toBe("2026-11-23");
 });
