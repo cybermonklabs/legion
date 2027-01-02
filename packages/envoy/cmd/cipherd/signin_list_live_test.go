@@ -259,6 +259,7 @@ func TestALossOfAllContactIsLoggedWithinAMinute(t *testing.T) {
 		since time.Time
 	}{{"the-service-answers-nothing", began}, {"the-database-is-away", lost}, {"the-databases-connections-are-silent", lost}} {
 		t.Run(row.loss, func(t *testing.T) {
+			t.Parallel()
 			var told []map[string]any
 			testwait.WithinPolling(t, time.Until(row.since.Add(time.Minute)), 50*time.Millisecond, "the auth process to log that it cannot read the list", func() bool {
 				told = recordsWith(s.brokers[process].Log(), signinlist.UnreadMessage, map[string]any{"severity": "ERROR"})

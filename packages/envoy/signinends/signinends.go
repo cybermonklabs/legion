@@ -75,8 +75,8 @@ type Step string
 // Unknown brings the ends of a reply that also had Reply.Unknown ends of kinds that the caller does not know.
 // Its Ends are stored, and neither a position nor a time. It is no stop and ends none: the list counts until its last
 // confirmation is too old, and a caller that knows the kinds goes on from its position. It brings no ends where the
-// first reply of its Read contradicted what is stored: nobody can read the list behind such a kind, so nothing shows
-// that the ends before it are good.
+// first reply of its Read left a doubt, as one that contradicts what is stored or is malformed does: nobody can read the
+// list behind such a kind, so nothing shows that the ends before it are good.
 const (
 	Seen     Step = "seen"
 	Current  Step = "current"
