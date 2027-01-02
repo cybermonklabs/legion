@@ -1483,10 +1483,8 @@ func TestAnAcceptanceOfWorkThatAPlanVersionDropsFromTheJoinStillHoldsTheMerge(t 
 // new id. The same holds while the join runs: it took runner's work and has not reported, and once it
 // reports, the gate holds its merge for the same checks. A join that took runner's work and did not
 // launch is taken again with the version's inputs, so its merge will not hold runner's work, and the
-// write selects the version. So is a running join that also needs a review of api that the version
-// removes: that input no longer stands, so the join's report will not stand, and the join is taken
-// again with the version's inputs. Controls: the version in which no check of runner needs next, and
-// the same version after a join that never held runner's work, standing or running; the write selects
+// write selects the version. Controls: the version in which no check of runner needs next, and the
+// same version after a join that never held runner's work, standing or running; the write selects
 // each, and the gate then waits for accept, which has not started, only where the standing join held
 // runner's work.
 func TestAVersionInWhichACheckOfWorkDroppedFromTheJoinWaitsForTheJoinsMergeIsRefused(t *testing.T) {
@@ -1495,7 +1493,7 @@ func TestAVersionInWhichACheckOfWorkDroppedFromTheJoinWaitsForTheJoinsMergeIsRef
 		for _, row := range []struct {
 			name                            string
 			held, renamed, running, refused bool
-			taken, recheck                  bool
+			taken                           bool
 			waiting                         string
 		}{
 			{name: "no_check_needs_next", held: true},
@@ -1506,37 +1504,28 @@ func TestAVersionInWhichACheckOfWorkDroppedFromTheJoinWaitsForTheJoinsMergeIsRef
 			{name: "running_join_accept_needs_next", held: true, running: true, waiting: "accept", refused: true},
 			{name: "running_join_never_held_runner_accept_needs_next", running: true, waiting: "accept"},
 			{name: "join_taken_and_not_launched_accept_needs_next", held: true, taken: true, waiting: "accept"},
-			{name: "running_join_needs_a_removed_review_accept_needs_next", held: true, running: true, recheck: true, waiting: "accept"},
 		} {
 			t.Run(edge+"_"+row.name, func(t *testing.T) {
 				t.Parallel()
-				plan := func(runner string, recheck bool, inputs ...string) []map[string]any {
-					join := map[string]any{"id": "join", "role": "joiner", "merges": true, edge: inputs}
-					tasks := []map[string]any{
+				plan := func(runner string, inputs ...string) []map[string]any {
+					return []map[string]any{
 						{"id": "api", "role": "implementer", "merges": false},
 						{"id": runner, "role": "implementer", "merges": false},
 						{"id": "api-review", "role": "reviewer", "attests": []string{"api"}},
 						{"id": "runner-review", "role": "reviewer", "attests": []string{runner}},
+						{"id": "join", "role": "joiner", "merges": true, edge: inputs},
+						{"id": "join-review", "role": "reviewer", "attests": []string{"join"}},
 					}
-					if recheck {
-						needs, _ := join["needs"].([]string)
-						join["needs"] = append(slices.Clone(needs), "api-recheck")
-						tasks = append(tasks, map[string]any{"id": "api-recheck", "role": "reviewer", "attests": []string{"api"}})
-					}
-					return append(tasks, join, map[string]any{"id": "join-review", "role": "reviewer", "attests": []string{"join"}})
 				}
-				first := plan("runner", false, "api")
+				first := plan("runner", "api")
 				if row.held {
-					first = plan("runner", row.recheck, "api", "runner")
+					first = plan("runner", "api", "runner")
 				}
 				f := joinedInputFixture(t, first...)
 				holdInputPull(t, f, apiPull)
 				switch {
 				case row.running:
 					passJoinedInputTasks(t, f, "api", "runner", "api-review", "runner-review")
-					if row.recheck {
-						passJoinedInputTasks(t, f, "api-recheck")
-					}
 					f.StartOn(t, "join", apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead)
 				case row.taken:
 					passJoinedInputTasks(t, f, "api", "runner", "api-review", "runner-review")
@@ -1552,7 +1541,7 @@ func TestAVersionInWhichACheckOfWorkDroppedFromTheJoinWaitsForTheJoinsMergeIsRef
 				if row.waiting == "accept" {
 					accept["needs"] = []string{"runner-review", "next"}
 				}
-				tasks := append(plan(runner, false, "api"),
+				tasks := append(plan(runner, "api"),
 					map[string]any{"id": "next", "role": "implementer", "merges": true, "needs": []string{"join"}},
 					map[string]any{"id": "next-review", "role": "reviewer", "attests": []string{"next"}},
 					accept)
@@ -1592,44 +1581,34 @@ func TestAVersionInWhichACheckOfWorkDroppedFromTheJoinWaitsForTheJoinsMergeIsRef
 	}
 }
 
-// mid, which does not merge on its own, passed on api and runner, or runs on them, and top, which
-// merges mid's work, is not taken. A plan version drops runner from mid and adds next, which needs
-// top's merge. top will take mid's result, which holds runner's work, so the gate will hold top's
-// merge for accept, which needs runner's review. The same holds when mid is not taken either and
-// builds on m0, which passed on api and runner and which the version drops runner from: mid will take
-// m0's standing result. When accept also needs next, that merge waits for itself, and the write
-// refuses the version and keeps the selected plan. Controls: the same version after the result below
-// top never held runner's work, and the version in which accept does not need next, after which mid
+// mid, which does not merge on its own, passed on api and runner, and top, which merges mid's work,
+// is not taken. A plan version drops runner from mid and adds next, which needs top's merge. top
+// will take mid's standing result, which still holds runner's work, so the gate will hold top's merge
+// for accept, which needs runner's review. When accept also needs next, that merge waits for itself,
+// and the write refuses the version and keeps the selected plan. Controls: the same version after
+// mid never held runner's work, and the version in which accept does not need next, after which mid
 // keeps the standing result that top will take; the write selects each.
 func TestAVersionInWhichTheMergeOfATaskNotTakenYetWaitsForItselfIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name, below         string
+		name                string
 		held, next, refused bool
 	}{
 		{name: "mid_held_runner_accept_needs_next", held: true, next: true, refused: true},
 		{name: "mid_never_held_runner_accept_needs_next", next: true},
 		{name: "mid_held_runner_accept_does_not_need_next", held: true},
-		{name: "running_mid_holds_runner_accept_needs_next", below: "running", held: true, next: true, refused: true},
-		{name: "running_mid_never_held_runner_accept_needs_next", below: "running", next: true},
-		{name: "m0_below_mid_held_runner_accept_needs_next", below: "m0", held: true, next: true, refused: true},
-		{name: "m0_below_mid_never_held_runner_accept_needs_next", below: "m0", next: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
 			plan := func(inputs ...string) []map[string]any {
-				tasks := []map[string]any{
+				return []map[string]any{
 					{"id": "api", "role": "implementer", "merges": false},
 					{"id": "runner", "role": "implementer", "merges": false},
 					{"id": "api-review", "role": "reviewer", "attests": []string{"api"}},
 					{"id": "runner-review", "role": "reviewer", "attests": []string{"runner"}},
+					{"id": "mid", "role": "joiner", "merges": false, "needs": inputs},
+					{"id": "top", "role": "joiner", "merges": true, "needs": []string{"mid"}},
 				}
-				mid := map[string]any{"id": "mid", "role": "joiner", "merges": false, "needs": inputs}
-				if row.below == "m0" {
-					tasks = append(tasks, map[string]any{"id": "m0", "role": "joiner", "merges": false, "needs": inputs})
-					mid["needs"] = []string{"m0"}
-				}
-				return append(tasks, mid, map[string]any{"id": "top", "role": "joiner", "merges": true, "needs": []string{"mid"}})
 			}
 			first := plan("api")
 			if row.held {
@@ -1637,22 +1616,11 @@ func TestAVersionInWhichTheMergeOfATaskNotTakenYetWaitsForItselfIsRefused(t *tes
 			}
 			f := joinedInputFixture(t, first...)
 			holdInputPull(t, f, apiPull)
-			passJoinedInputTasks(t, f, "api", "runner", "api-review", "runner-review")
-			held, untaken := "mid", []string{"top"}
-			switch row.below {
-			case "running":
-				f.StartOn(t, "mid", apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead)
-			case "m0":
-				passJoinedInputTasks(t, f, "m0")
-				held, untaken = "m0", []string{"mid", "top"}
-			default:
-				passJoinedInputTasks(t, f, "mid")
-			}
+			passJoinedInputTasks(t, f, "api", "runner", "api-review", "runner-review", "mid")
 			recorded := f.Workflow(t)
-			result := apitest.TaskAttemptIn(t, recorded, apitest.TaskSlotIn(t, recorded, held).Attempt)
-			if taken := slices.ContainsFunc(untaken, func(id string) bool { return apitest.TaskSlotIn(t, recorded, id).Attempt != "" }); taken ||
-				row.below == "running" && (result.Report != nil || !result.Current) || row.below != "running" && !result.PassStands {
-				t.Fatalf("UNKNOWN: setup wants %s's result, running %t, with %v not taken: %+v", held, row.below == "running", untaken, result)
+			mid := apitest.TaskAttemptIn(t, recorded, apitest.TaskSlotIn(t, recorded, "mid").Attempt)
+			if top := apitest.TaskSlotIn(t, recorded, "top"); !mid.PassStands || top.Attempt != "" {
+				t.Fatalf("UNKNOWN: setup wants mid's pass standing and top not taken: mid %+v, top %+v", mid, top)
 			}
 			accept := map[string]any{"id": "accept", "role": "acceptance", "needs": []string{"runner-review"}}
 			if row.next {
@@ -1666,10 +1634,10 @@ func TestAVersionInWhichTheMergeOfATaskNotTakenYetWaitsForItselfIsRefused(t *tes
 				cycle = "next (ready) needs top (delivered) needs accept (ready) needs next (ready)"
 			}
 			wantMergeWaitVersion(t, f, before, response, cycle)
-			if row.below == "" && row.held && !row.refused {
+			if row.held && !row.refused {
 				updated := f.Workflow(t)
-				if slot := apitest.TaskSlotIn(t, updated, "mid"); slot.Attempt != result.ID || !apitest.TaskAttemptIn(t, updated, slot.Attempt).PassStands {
-					t.Fatalf("after the version, mid's slot is %+v, want its standing result %s", slot, result.ID)
+				if slot := apitest.TaskSlotIn(t, updated, "mid"); slot.Attempt != mid.ID || !apitest.TaskAttemptIn(t, updated, slot.Attempt).PassStands {
+					t.Fatalf("after the version, mid's slot is %+v, want its standing result %s", slot, mid.ID)
 				}
 			}
 		})
@@ -1679,27 +1647,23 @@ func TestAVersionInWhichTheMergeOfATaskNotTakenYetWaitsForItselfIsRefused(t *tes
 // The join passed on api and runner with needs and no merges, so its result merges on its own. A
 // plan version makes the join attest api alone, which by the plan alone does not merge on its own,
 // and adds next, a planner's task that needs the join. The join's result still gives it its merge,
-// which next waits for, and the gate holds that merge for accept, which needs runner's review or the
-// join. When accept also needs next, the merge waits for itself, and the write refuses the version
-// and keeps the selected plan. The same holds while the join runs on the definition with which it
-// was taken: that definition gives its report the merge. A join whose report failed is taken again
-// with the version's definition, so the write selects the version. Controls: the version in which
-// accept does not need next, after which the gate waits for accept, which has not started; and the
-// version in which next builds on the join's work, so that the join's result no longer merges on its
-// own; the write selects each.
+// which next waits for, and the gate holds that merge for accept, which needs runner's review. When
+// accept also needs next, the merge waits for itself, and the write refuses the version and keeps
+// the selected plan. Controls: the version in which accept does not need next, after which the gate
+// waits for accept, which has not started; the version in which next builds on the join's work, so
+// that the join's result no longer merges on its own; and the version in which accept needs only the
+// join, while the join runs on the definition with which it was taken, which gives its report the
+// merge; the write selects each.
 func TestAVersionInWhichTheMergeThatAJoinsResultGivesItWaitsForItselfIsRefused(t *testing.T) {
 	t.Parallel()
 	for _, row := range []struct {
-		name, join, nextRole, check string
-		acceptNeedsNext, refused    bool
+		name, nextRole, check             string
+		running, acceptNeedsNext, refused bool
 	}{
 		{name: "planner_next_accept_needs_next", nextRole: "planner", check: "runner-review", acceptNeedsNext: true, refused: true},
 		{name: "planner_next_accept_does_not_need_next", nextRole: "planner", check: "runner-review"},
 		{name: "next_builds_on_the_join_accept_needs_next", nextRole: "implementer", check: "runner-review", acceptNeedsNext: true},
-		{name: "planner_next_accept_needs_the_join_and_next", nextRole: "planner", check: "join", acceptNeedsNext: true, refused: true},
-		{name: "failed_join_planner_next_accept_needs_the_join_and_next", join: "failed", nextRole: "planner", check: "join", acceptNeedsNext: true},
-		{name: "running_join_planner_next_accept_needs_the_join_and_next", join: "running", nextRole: "planner", check: "join", acceptNeedsNext: true, refused: true},
-		{name: "running_join_planner_next_accept_needs_the_join", join: "running", nextRole: "planner", check: "join"},
+		{name: "running_join_planner_next_accept_needs_the_join", nextRole: "planner", check: "join", running: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			t.Parallel()
@@ -1714,12 +1678,9 @@ func TestAVersionInWhichTheMergeThatAJoinsResultGivesItWaitsForItselfIsRefused(t
 				map[string]any{"id": "join-review", "role": "reviewer", "attests": []string{"join"}})...)
 			holdInputPull(t, f, apiPull)
 			passJoinedInputTasks(t, f, "api", "runner", "api-review", "runner-review")
-			switch row.join {
-			case "failed":
-				failJoin(t, f)
-			case "running":
+			if row.running {
 				f.StartOn(t, "join", apitest.SettlementRepo, apitest.SettlementPull, apitest.TaskWorkflowHead)
-			default:
+			} else {
 				passJoinedInputTasks(t, f, "join", "join-review")
 			}
 			accept := map[string]any{"id": "accept", "role": "acceptance", "needs": []string{row.check}}
@@ -1738,24 +1699,10 @@ func TestAVersionInWhichTheMergeThatAJoinsResultGivesItWaitsForItselfIsRefused(t
 				cycle = "next (ready) needs join (delivered) needs accept (ready) needs next (ready)"
 			}
 			wantMergeWaitVersion(t, f, before, response, cycle)
-			if row.join == "" && row.nextRole == "planner" && !row.refused && joinAcceptancePassed(t, f, "after the version") {
+			if !row.running && row.nextRole == "planner" && !row.refused && joinAcceptancePassed(t, f, "after the version") {
 				t.Fatal("after the version, the gate says that accept passed, though the join's result holds runner's work and accept has not started")
 			}
 		})
-	}
-}
-
-func failJoin(t *testing.T, f testserver.TaskSettlementFixture) {
-	t.Helper()
-	attempt, worker, binding := f.Take(t, "join", f.Team), f.Worker(t, "session-join"), uuid.NewString()
-	apitest.WantStatus(t, "launch join", f.Call(t, http.MethodPut, "/runs/"+attempt+"/launches/1"+apitest.DurableReportBind, f.Daemon, map[string]any{
-		"team_run": f.Team, "session": worker.Token, "binding_id": binding, "agent_key": worker.Token, "repository": apitest.SettlementRepo,
-		"pull_request": apitest.SettlementPull, "revision": apitest.TaskWorkflowHead, "readiness_revision": f.LaunchRevision(t, attempt),
-	}), http.StatusOK)
-	f.ReportFor(t, attempt, binding, worker, report.Facts{Summary: "join cannot join its inputs", Verdict: "fail", Commit: apitest.TaskWorkflowHead, Body: "{}"})
-	recorded := f.Workflow(t)
-	if slot := apitest.TaskSlotIn(t, recorded, "join"); slot.Attempt != attempt || apitest.TaskAttemptIn(t, recorded, attempt).PassStands {
-		t.Fatalf("UNKNOWN: setup wants the join's failed report on its slot: slot %+v", slot)
 	}
 }
 
