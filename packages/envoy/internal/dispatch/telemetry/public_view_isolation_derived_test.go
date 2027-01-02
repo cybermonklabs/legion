@@ -92,6 +92,13 @@ func comparePublicRows(t *testing.T, store *telemetrytest.Store, view, shown, co
 	want := store.Query(t, telemetrytest.Admin, fmt.Sprintf("SELECT %s FROM events.%s%s WHERE %s ORDER BY ALL", columns, view, shown, rule))
 	if got != want || want == "" {
 		t.Errorf("events.%s_public shows %d rows, want the %d public rows of events.%s, equal in each column", view, strings.Count(got, "\n")+1, strings.Count(want, "\n")+1, view)
+		gotRows, wantRows := strings.Split(got, "\n"), strings.Split(want, "\n")
+		for row := range min(len(gotRows), len(wantRows)) {
+			if gotRows[row] != wantRows[row] {
+				t.Logf("first differing row %d:\n got %q\nwant %q", row+1, gotRows[row], wantRows[row])
+				break
+			}
+		}
 	}
 }
 
@@ -261,12 +268,12 @@ var issueEventsSeed = []string{
 				'{"kind":"step","result":"done"}'][1 + number % 4] FROM numbers(3000)`,
 	"INSERT INTO events.dispatch_records SELECT * REPLACE ('step.ended' AS type) FROM events.dispatch_records WHERE event_id % 100 = 1",
 	`INSERT INTO events.legion_state_events (deployment, project, project_key, state_id, run, seq, at, kind, issue_key, event)
-		SELECT concat(p, 'deployment'), if(number % 10 = 0, 'PRIV', 'PUB') AS p, p, concat('state', toString(number % 7)), concat('run', toString(number % 5)), number, toDateTime64('2026-12-27 12:00:00', 3, 'UTC'),
+		SELECT lower(p), if(number % 10 = 0, 'PRIV', 'PUB') AS p, p, concat('state', toString(number % 7)), concat('run', toString(number % 5)), number, toDateTime64('2026-12-27 12:00:00', 3, 'UTC'),
 			if(number % 3 = 0, 'snapshot', 'change'), if(number % 10 = 7, '', concat(p, '-', toString(number))),
 			'{"changes":[{"field":"status","role":"plan","new":"done"},{"field":"wait","new":2}]}' FROM numbers(3000)`,
 	"INSERT INTO events.legion_state_events SELECT * REPLACE ('gate' AS kind) FROM events.legion_state_events WHERE seq % 100 = 1",
 	`INSERT INTO events.legion_worker_events (deployment, project, project_key, run, outbox_key, event_index, kind, issue_key, role, session, at, event)
-		SELECT concat(p, 'deployment'), if(number % 10 = 0, 'PRIV', 'PUB') AS p, p, concat('run', toString(number % 7)), toString(number), number % 3,
+		SELECT lower(p), if(number % 10 = 0, 'PRIV', 'PUB') AS p, p, concat('run', toString(number % 7)), toString(number), number % 3,
 			['launch', 'prompt', 'prompt_refused', 'prompt_result', 'ended'][1 + number % 5], if(number % 10 = 7, '', concat(p, '-', toString(number))), if(number % 2 = 0, 'implement', 'review'),
 			concat(p, 'session'), toDateTime64('2026-12-27 12:00:00', 3, 'UTC'), if(number % 4 < 2, '{"model":"m","reason":"why","outcome":"sent"}', '{"start":"fresh","model":"m","reason":"why","outcome":"sent"}') FROM numbers(3000)`,
 	"INSERT INTO events.legion_worker_events SELECT * REPLACE ('ended' AS kind) FROM events.legion_worker_events WHERE toUInt64(outbox_key) % 100 = 1",
@@ -274,7 +281,13 @@ var issueEventsSeed = []string{
 
 func TestThePublicViewOfIssueEventsReturnsItsPublicRowsAlone(t *testing.T) {
 	checkDerivedPublicViews(t, pubAndPrivStore(t, issueEventsSeed...), []derivedView{
-		{"issue_events", "", "*", "project = 'PUB' AND repository != 'priv/repo' AND NOT (startsWith(kind, 'result.') AND endsWith(ref, '5'))",
+		{"issue_events", "", `* REPLACE (
+			if(source IN ('dispatch', 'record') AND issue_events.actor_kind = 'session', 'system', issue_events.actor_kind) AS actor_kind,
+			if(source IN ('dispatch', 'record') AND issue_events.actor_kind = 'session', 'dispatch', actor_id) AS actor_id,
+			if(source = 'worker' OR (source IN ('dispatch', 'record') AND issue_events.actor_kind = 'session'), '', session) AS session,
+			if(source = 'worker', '', ref) AS ref,
+			if(source = 'worker' AND kind = 'launch', replaceRegexpOne(detail, ' ?m$', ''), detail) AS detail)`,
+			"project = 'PUB' AND repository != 'priv/repo' AND NOT (startsWith(kind, 'result.') AND endsWith(ref, '5'))",
 			slices.Concat(throws("", "project = 'PRIV'", "startsWith(issue_key, 'PRIV')", "repository = 'priv/repo'"),
 				[]derivedViewRead{{fails: "project = 'PRIV'", and: " AND source != ''"}, {fails: "repository = 'priv/repo'", and: " AND source != ''"}}),
 			[]string{"PREWHERE ", "WHERE "}},

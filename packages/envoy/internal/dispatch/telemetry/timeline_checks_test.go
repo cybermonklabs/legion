@@ -441,8 +441,13 @@ func checkResultIsItsRecordingIssuesOwn(t *testing.T, store *telemetrytest.Store
 	truncateChanges()
 	refillCheckResults(t, store)
 	refreshCheckTimeline(t, store)
-	if got, want := store.Query(t, telemetrytest.Reader, public), publicProject+"\t"+privateIssue+"\ttester\t['cross-private']"; got != want {
-		t.Errorf("control: with results keyed by their check's project, legion_reader reads public visits %q, want %q", got, want)
+	const misplaced = "SELECT project, issue_key, v.stage, arrayMap(c -> c.check, v.checks) FROM events.issue_timeline_rows FINAL " +
+		"ARRAY JOIN visits AS v WHERE project = '" + publicProject + "' AND issue_key = '" + privateIssue + "'"
+	if got, want := timelineRows(t, store, misplaced), publicProject+"\t"+privateIssue+"\ttester\t['cross-private']"; got != want {
+		t.Errorf("control: the stored visit keyed by its check's project is %q, want %q", got, want)
+	}
+	if got := store.Query(t, telemetrytest.Reader, public); got != "" {
+		t.Errorf("the public view returned a visit with a private issue key: %q", got)
 	}
 	if got := timelineRows(t, store, private); got != "" {
 		t.Errorf("control: with results keyed by their check's project, %s's visits are %q, want none", privateIssue, got)
@@ -482,18 +487,19 @@ func privateAndPublicResults(t *testing.T, store *telemetrytest.Store) *timeline
 		f.dispatchIn(strings.Split(key, "-")[0], key, "issue.created", when, person, map[string]any{"key": key, "title": key, "status": "todo",
 			"labels": []string{"type:spec-change"}, "blocked_by": []string{}, "assignee": "", "created_at": when})
 	}
-	result := func(issue, worker, at, commit string) string {
+	result := func(issue string, worker model.Actor, at, commit string) string {
 		t.Helper()
 		id := uuid.NewString()
-		f.dispatchIn("PUB", "PUB-1", "result.recorded", at, session(worker), f.payload(model.CheckResultEventPayload{
+		f.dispatchIn("PUB", "PUB-1", "result.recorded", at, worker, f.payload(model.CheckResultEventPayload{
 			ResultID: id, Issue: issue, CheckIssue: "PUB-1", CheckArtifactID: uuid.NewString(), CheckBlockID: "unit",
 			CheckVersion: 1, When: "before_merge", Verdict: "pass", Role: "tester", CommitSHA: commit}))
 		return id
 	}
-	private := result("PRIV-3", "ses_priv3", "2026-12-20T10:30:00Z", "privatesha3")
+	private := result("PRIV-3", session("ses_priv3"), "2026-12-20T10:30:00Z", "privatesha3")
 	f.dispatchIn("PUB", "PUB-1", "result.retracted", "2026-12-20T10:40:00Z", session("ses_priv3"), f.payload(model.CheckResultRetractedEventPayload{
 		ResultID: private, Issue: "PRIV-3", CheckIssue: "PUB-1", CheckBlockID: "unit", CommitSHA: "privatesha3", Reason: "The run read the wrong commit."}))
-	result("PUB-2", "ses_pub2", "2026-12-20T11:00:00Z", "publicsha2")
+	public := model.Actor{Kind: "session", ID: "ses_pub2", Project: new("PUB"), Proven: true}
+	result("PUB-2", public, "2026-12-20T11:00:00Z", "publicsha2")
 	return f
 }
 
@@ -592,7 +598,7 @@ func privateChecksResultReachesNoPublicVisit(t *testing.T, store *telemetrytest.
 		t.Errorf("PUB-3's visits as legion_reader reads them:\n got %s\nwant %s", got, wantPublic)
 	}
 	restore := changedView(t, store, "stage_visits_public",
-		"arrayFilter(c -> has(public_keys, splitByChar('-', c.check_issue)[1]), v.checks) AS checks", "v.checks AS checks",
+		"arrayFilter(c -> has(public_keys, splitByChar('-', c.check_issue)[1]), v.checks)) AS checks", "v.checks) AS checks",
 		"\nWHERE NOT startsWith(v.vid, 'check/') OR has(public_keys, splitByChar('-', v.checks[1].check_issue)[1])", "")
 	if got := store.Query(t, telemetrytest.Reader, public); !strings.Contains(got, "('PRIV-1','private-check-id','bbbbbbbb','pass')") {
 		t.Errorf("control: the public view of every column of a public project's rows gives PUB-3's visits with nothing of PRIV-1:\n%s", got)
@@ -679,7 +685,7 @@ func checkAttemptFixture(t *testing.T) (*timelineFixture, string) {
 	d := func(hm string) string { return "2026-12-20T" + hm + ":00Z" }
 	f.issue("TL-61", "issue.created", d("09:00"), d("09:00"), "todo", []string{"type:spec-change"}, []string{}, "ann@example.com")
 	f.record("TL-61", d("10:30"), map[string]any{"id": "step-61t", "kind": "step", "role": "tester", "started_at": d("10:00"),
-		"ended_at": d("10:30"), "result": "passed", "session": "ses_t61", "attempt": 1})
+		"ended_at": d("10:30"), "result": "passed", "session": "ses_t61", "agent_project": timelineProject, "attempt": 1})
 	result := func(when, worker, role, verdict string, fields map[string]any) string {
 		t.Helper()
 		id := uuid.NewString()
@@ -742,7 +748,7 @@ func nextComparableCheckFixture(t *testing.T, store *telemetrytest.Store) (*time
 	f.issue("TL-51", "issue.created", d("09:00"), d("09:00"), "todo", []string{"type:spec-change"}, []string{}, "ann@example.com")
 	step := func(id, role, start, end, worker string) {
 		t.Helper()
-		payload := map[string]any{"id": id, "kind": "step", "role": role, "started_at": d(start), "session": worker, "attempt": 1}
+		payload := map[string]any{"id": id, "kind": "step", "role": role, "started_at": d(start), "session": worker, "agent_project": timelineProject, "attempt": 1}
 		if end != "" {
 			payload["ended_at"], payload["result"] = d(end), "passed"
 		}
@@ -860,12 +866,14 @@ func TestAPrivateCheckProjectLeavesNoNextCheckInAPublicVisit(t *testing.T) {
 		`INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at) VALUES
 (1, 'issue.created', 'PUB', 'PUB-1', 'user', 'ann@example.com', '2026-12-20 09:00:00', '{"key":"PUB-1","status":"in_progress","labels":["type:proof"],"created_at":"2026-12-20T09:00:00Z"}', now64(3)),
 (2, 'issue.created', 'PUB', 'PUB-3', 'user', 'ann@example.com', '2026-12-20 09:00:00', '{"key":"PUB-3","status":"in_progress","labels":["type:proof"],"created_at":"2026-12-20T09:00:00Z"}', now64(3))`,
-		`INSERT INTO events.dispatch_records (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at) VALUES
-(3, 'step.recorded', 'PUB', 'PUB-1', 'session', 'legion-daemon:PUB', '2026-12-20 10:30:00', '{"id":"a","kind":"step","role":"tester","started_at":"2026-12-20T10:00:00Z","ended_at":"2026-12-20T10:30:00Z","session":"ses_a","attempt":1,"result":"passed"}', now64(3)),
-(4, 'step.recorded', 'PUB', 'PUB-3', 'session', 'legion-daemon:PUB', '2026-12-20 10:30:00', '{"id":"c","kind":"step","role":"tester","started_at":"2026-12-20T10:00:00Z","ended_at":"2026-12-20T10:30:00Z","session":"ses_c","attempt":1,"result":"passed"}', now64(3))`,
+		`INSERT INTO events.dispatch_records (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at, run_session, run_project) VALUES
+(3, 'step.recorded', 'PUB', 'PUB-1', 'session', 'legion-daemon:PUB', '2026-12-20 10:30:00', '{"id":"a","kind":"step","role":"tester","started_at":"2026-12-20T10:00:00Z","ended_at":"2026-12-20T10:30:00Z","session":"ses_a","attempt":1,"result":"passed"}', now64(3), 'ses_a', 'PUB'),
+(4, 'step.recorded', 'PUB', 'PUB-3', 'session', 'legion-daemon:PUB', '2026-12-20 10:30:00', '{"id":"c","kind":"step","role":"tester","started_at":"2026-12-20T10:00:00Z","ended_at":"2026-12-20T10:30:00Z","session":"ses_c","attempt":1,"result":"passed"}', now64(3), 'ses_c', 'PUB')`,
+		`INSERT INTO events.issue_facts (event_id, type, project, issue_key, actor_kind, actor_id, issued_at,
+			result_id, result_issue, result_check, result_commit, result_verdict, result_role, written_at) VALUES
+(6, 'result.recorded', 'PUB', 'PUB-2', 'session', 'ses_a', '2026-12-20 10:12:00', 'result-a-pub', 'PUB-1', 'unit', 'head1', 'pass', 'tester', now64(3))`,
 		`INSERT INTO events.check_results (project, issue_key, event_id, type, actor_kind, actor_id, issued_at, result_id, check_project, check_issue, check_id, commit_sha, verdict, role, written_at) VALUES
 ('PUB', 'PUB-1', 5, 'result.recorded', 'session', 'ses_a', '2026-12-20 10:10:00', 'result-a-other', 'OTHER', 'OTHER-1', 'unit', 'head1', 'pass', 'tester', now64(3)),
-('PUB', 'PUB-1', 6, 'result.recorded', 'session', 'ses_a', '2026-12-20 10:12:00', 'result-a-pub', 'PUB', 'PUB-2', 'unit', 'head1', 'pass', 'tester', now64(3)),
 ('PUB', 'PUB-1', 7, 'result.recorded', 'session', 'ses_b', '2026-12-20 11:10:00', 'result-b-other', 'OTHER', 'OTHER-1', 'unit', 'head1', 'pass', 'tester', now64(3)),
 ('PUB', 'PUB-1', 8, 'result.recorded', 'session', 'ses_d', '2026-12-20 11:20:00', 'result-d-pub', 'PUB', 'PUB-2', 'unit', 'head1', 'pass', 'tester', now64(3)),
 ('PUB', 'PUB-3', 9, 'result.recorded', 'session', 'ses_c', '2026-12-20 10:10:00', 'result-c-other', 'OTHER', 'OTHER-1', 'unit', 'head3', 'pass', 'tester', now64(3)),
@@ -896,5 +904,16 @@ func TestAPrivateCheckProjectLeavesNoNextCheckInAPublicVisit(t *testing.T) {
 	}
 	if got := store.Query(t, telemetrytest.Reader, public); got != after {
 		t.Errorf("PUB's next checks after OTHER turned private, before any refresh:\n got %s\nwant %s", got, after)
+	}
+	insertDispatchEnvelopes(t, store, dispatchEventBy(t, 11, "PUB", "PUB-1", "handoff.recorded",
+		map[string]any{"phase": "test"}, model.Actor{Kind: "session", ID: "ses_a", Project: new("OTHER"), Proven: true}))
+	const runLinks = `SELECT next_check.state, next_check.id, arrayMap(c -> c.commit, checks)
+		FROM events.stage_visits_public WHERE project = 'PUB' AND issue_key = 'PUB-1' AND vid = 'step/a'`
+	if got, want := store.Query(t, telemetrytest.Reader, runLinks), "no_head\t\t['']"; got != want {
+		t.Errorf("the stored visit links are %q, want %q", got, want)
+	}
+	const checkCommit = `SELECT commit_sha, recorded_by FROM events.issue_check_results_public WHERE result_id = 'result-a-pub'`
+	if got, want := store.Query(t, telemetrytest.Reader, checkCommit), "head1\tsystem:dispatch"; got != want {
+		t.Errorf("the public check's commit and attribution are %q, want %q", got, want)
 	}
 }

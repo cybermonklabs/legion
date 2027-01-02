@@ -16,7 +16,7 @@ var SchemaFiles = schemaFiles
 // Apply sends one migration's file and records its version, as the runner does for a version that
 // the store has not recorded (later_migrations_test.go).
 func Apply(ctx context.Context, client *eventstoreaccess.Client, migration pgmigrate.Migration) error {
-	return apply(ctx, client.Exec, migration)
+	return apply(ctx, migrationExecutor(client), migration)
 }
 
 // SnapshotOf is the Snapshot that Run answers once client's store holds the boot's rows

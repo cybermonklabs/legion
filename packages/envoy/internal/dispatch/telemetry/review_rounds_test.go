@@ -220,6 +220,52 @@ func TestLegionReaderReadsTheReviewRoundsOfAPublicProjectAlone(t *testing.T) {
 	if got := store.Query(t, telemetrytest.Reader, rounds); got != "3" {
 		t.Errorf("control: legion_reader reads %s review rounds of TL-1 once a snapshot names its repository public, want 3", got)
 	}
+	footers := newTimelineFixture(t)
+	footers.dispatch("TL-1", "handoff.recorded", "2026-12-10T14:00:00Z",
+		model.Actor{Kind: "session", ID: "legion-daemon:TL", Project: new("TL"), Proven: true},
+		map[string]any{"handoff_id": "fixture-review-handoff", "phase": "review"})
+	footers.reviewOf("fixture-review-a", "2026-12-10T14:01:00Z", 7, 701, "submitted", "commented", "fixture-reviewer",
+		"Fixture review.\n\n"+legionFooter("ses_fixture_unproved", headA, 1), headA, "2026-12-10T14:01:00Z")
+	footers.reviewOf("fixture-review-b", "2026-12-10T14:02:00Z", 7, 702, "submitted", "commented", "fixture-reviewer",
+		"Fixture review.\n\n"+legionFooter("legion-daemon:TL", headA, 2), headA, "2026-12-10T14:02:00Z")
+	commentFooters := map[string]string{}
+	for i, event := range []string{"issue_comment", "pull_request_review_comment"} {
+		for j, session := range []string{"ses_fixture_unproved", "legion-daemon:TL"} {
+			delivery := fmt.Sprintf("fixture-comment-%d-%d", i, j)
+			footer := legionFooter(session, headA, 3)
+			footers.githubAs(event, delivery, "2026-12-10T14:03:00Z", map[string]any{
+				"action":       "created",
+				"issue":        map[string]any{"number": 7, "title": "Fixture issue"},
+				"pull_request": map[string]any{"number": 7, "title": "Fixture change"},
+				"comment":      map[string]any{"id": 9200 + 2*i + j, "body": "Fixture comment.\n\n" + footer, "user": map[string]any{"login": "fixture-reviewer"}},
+				"repository":   map[string]any{"full_name": "acme/widgets"},
+			})
+			commentFooters[delivery] = "Fixture comment.\\n\\n"
+			if j == 1 {
+				commentFooters[delivery] += footer
+			}
+		}
+	}
+	footers.send(store)
+	const attribution = `SELECT review_id, reviewer, session, entry, body FROM events.review_rounds_public
+		WHERE project = 'TL' AND issue_key = 'TL-1' AND review_id IN (701, 702) ORDER BY review_id`
+	if got, want := store.Query(t, telemetrytest.Reader, attribution),
+		"701\tfixture-reviewer\t\t0\tFixture review.\\n\\n\n702\tfixture-reviewer\tlegion-daemon:TL\t2\tFixture review.\\n\\n"; got != want {
+		t.Errorf("the public review attribution is %q, want %q", got, want)
+	}
+	const deliveries = `SELECT delivery_id, JSONExtractString(payload, 'body')
+		FROM events.github_deliveries_public WHERE delivery_id IN ('fixture-review-a', 'fixture-review-b')
+		ORDER BY delivery_id`
+	if got, want := store.Query(t, telemetrytest.Reader, deliveries),
+		"fixture-review-a\tFixture review.\\n\\n\nfixture-review-b\tFixture review.\\n\\n"+legionFooter("legion-daemon:TL", headA, 2); got != want {
+		t.Errorf("the public review deliveries give %q, want %q", got, want)
+	}
+	for delivery, want := range commentFooters {
+		query := "SELECT JSONExtractString(payload, 'body') FROM events.github_deliveries_public WHERE delivery_id = '" + delivery + "'"
+		if got := store.Query(t, telemetrytest.Reader, query); got != want {
+			t.Errorf("comment delivery %s gives %q, want %q", delivery, got, want)
+		}
+	}
 	snapshot(telemetry.Visibility{Project: "TL", EventID: 90002, Visibility: model.ProjectPublic, Repositories: []string{"acme/widgets"}},
 		telemetry.Visibility{Project: "PV", EventID: 90002, Visibility: "private", Repositories: []string{"acme/widgets"}})
 	if got := store.Query(t, telemetrytest.Reader, rounds); got != "0" {

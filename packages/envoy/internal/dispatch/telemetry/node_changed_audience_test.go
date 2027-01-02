@@ -252,7 +252,8 @@ func TestTheConversationTreesEventsOfAPrivateProjectReachNoViewLegionReaderReads
 	}
 	refreshes := refreshableViews(t, store)
 	holdRefreshes(t, store, refreshes...)
-	public := conversationTreeEvents("NAPUB", "0a0a0a0a", 97100, model.Actor{Kind: "user", ID: "alice"}, model.Actor{Kind: "session", ID: "ses_napub02"})
+	public := conversationTreeEvents("NAPUB", "0a0a0a0a", 97100, model.Actor{Kind: "user", ID: "alice"},
+		model.Actor{Kind: "session", ID: "ses_napub02", Project: new("NAPUB"), Proven: true})
 	private := conversationTreeEvents("NAPRIV", "0b0b0b0b", 97200, model.Actor{Kind: "session", ID: "ses_napriv01"}, model.Actor{Kind: "user", ID: "bob"})
 	sent, begun := map[string][]string{}, time.Now().UTC()
 	for _, event := range slices.Concat(public, private) {

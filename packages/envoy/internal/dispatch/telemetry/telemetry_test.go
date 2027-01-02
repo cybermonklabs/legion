@@ -120,6 +120,8 @@ func (f *fakeClickHouse) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.WriteString(w, f.recorded)
 	case statement == heldVisibilitiesStatement:
 		_, _ = io.WriteString(w, f.projects)
+	case strings.HasPrefix(statement, "CREATE OR REPLACE VIEW events.public_session_keys\n"):
+		_, _ = io.WriteString(w, "fixture\t1\tOK\t0\t0\n")
 	}
 }
 
@@ -169,6 +171,9 @@ func TestMigrateSendsEveryStatementWhileTheLockIsHeld(t *testing.T) {
 		statements, err := Statements(migration.SQL)
 		if err != nil {
 			t.Fatal(err)
+		}
+		for index, statement := range statements {
+			statements[index] = strings.ReplaceAll(statement, "{event_store_replica_count:UInt32}", "1")
 		}
 		if at+len(statements)+1 > len(fake.statements) {
 			t.Fatalf("the run sent %d statements, too few for %s's %d and its record", len(fake.statements), migration.Name, len(statements))

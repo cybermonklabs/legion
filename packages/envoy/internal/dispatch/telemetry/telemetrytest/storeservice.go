@@ -144,6 +144,9 @@ func (s *Store) replicatedDDL(t testing.TB) *eventstoreaccess.Client {
 // in any case, holds no ON CLUSTER clause, so it is awaited in the database without a parse.
 // Otherwise ClickHouse's own parser, through formatQuerySingleLine, decides whether it holds one.
 func routeOf(ctx context.Context, schema *eventstoreaccess.Client, statement string) route {
+	if strings.HasPrefix(statement, "CREATE OR REPLACE VIEW events.public_session_keys\n") {
+		return sentUnchanged
+	}
 	if !strings.Contains(strings.ToLower(statement), "cluster") {
 		return awaitedInDatabase
 	}

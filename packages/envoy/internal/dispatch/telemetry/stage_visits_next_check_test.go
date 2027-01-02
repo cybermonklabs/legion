@@ -29,7 +29,7 @@ var (
 )
 
 func TestStageVisitsHoldTheFormerViewsChecks(t *testing.T) {
-	store := checkStepsStore(t)
+	store := checkStepsStore(t, false)
 	viewMatchesFormer(t, store, "stage_visits", checkStepsFormer, checkStepsColumns, "NXT", checkJoinControls)
 	const query = "SELECT countIf(started_at IS NULL AND notEmpty(checks)) > 0, countIf(started_at IS NOT NULL AND notEmpty(checks)) > 0, uniqExact(stage), sum(length(checks)) " +
 		"FROM events.stage_visits_former WHERE project = 'NXT'"
@@ -39,7 +39,7 @@ func TestStageVisitsHoldTheFormerViewsChecks(t *testing.T) {
 }
 
 func TestStageVisitsGiveTheFormerViewsNextChecks(t *testing.T) {
-	store := checkStepsStore(t)
+	store := checkStepsStore(t, false)
 	viewMatchesFormer(t, store, "stage_visits", checkStepsFormer, checkStepsColumns, "NXT", nextCheckControls)
 	nextCheckStates(t, store, "stage_visits_former", "next_check")
 	nextCheckStates(t, store, "stage_visits_former", "public_next_check")
@@ -49,7 +49,7 @@ func TestStageVisitsGiveTheFormerViewsNextChecks(t *testing.T) {
 }
 
 func TestPublicStageVisitsGiveTheFormerViewsNextChecks(t *testing.T) {
-	store := checkStepsStore(t)
+	store := checkStepsStore(t, true)
 	refreshTimeline(t, store)
 	viewMatchesFormer(t, store, "stage_visits_public", checkStepsFormer, checkStepsColumns, "NXT", nextCheckControls)
 	nextCheckStates(t, store, "stage_visits_public_former", "next_check")
@@ -121,7 +121,7 @@ func nextCheckStates(t *testing.T, store *telemetrytest.Store, view, column stri
 	}
 }
 
-func checkStepsStore(t *testing.T) *telemetrytest.Store {
+func checkStepsStore(t *testing.T, allRunsPublic bool) *telemetrytest.Store {
 	t.Helper()
 	store := migratedStoreNoReader(t)
 	holdTimelineRefreshes(t, store)
@@ -129,7 +129,7 @@ func checkStepsStore(t *testing.T) *telemetrytest.Store {
 		{Project: "NXT", EventID: 1, Visibility: model.ProjectPublic}, {Project: "HID", EventID: 1, Visibility: model.ProjectPrivate}}); err != nil {
 		t.Fatal(err)
 	}
-	for _, statement := range checkStepsFill {
+	for _, statement := range checkStepsFill(allRunsPublic) {
 		if err := store.Client(telemetrytest.Admin).Exec(t.Context(), statement); err != nil {
 			t.Fatalf("fill NXT: %v", err)
 		}
@@ -137,16 +137,22 @@ func checkStepsStore(t *testing.T) *telemetrytest.Store {
 	return store
 }
 
-var checkStepsFill = []string{
-	issuesCreated("NXT", 9400000, strings.Fields("NXT-1 NXT-2 NXT-3 NXT-4 NXT-5 NXT-6 NXT-7 NXT-8")),
-	`INSERT INTO events.dispatch_records (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at)
+func checkStepsFill(allRunsPublic bool) []string {
+	runSession := "if(s = 3, '', concat('ses_', toString(s)))"
+	if allRunsPublic {
+		runSession = "concat('ses_', toString(s))"
+	}
+	return []string{
+		issuesCreated("NXT", 9400000, strings.Fields("NXT-1 NXT-2 NXT-3 NXT-4 NXT-5 NXT-6 NXT-7 NXT-8")),
+		strings.ReplaceAll(`INSERT INTO events.dispatch_records (event_id, type, project, issue_key, actor_kind, actor_id, issued_at, payload, written_at, project_key, run_session, run_project)
 SELECT 9400100 + number, 'step.recorded', 'NXT', key, 'session', 'legion-daemon:NXT', started,
     concat('{"id":"', key, '-', toString(s), '","kind":"step","role":"', ['tester', 'reviewer', 'implementer'][s % 3 + 1],
-        '","session":"', if(s = 3, '', concat('ses_', toString(s))), '","attempt":1,"started_at":"', formatDateTime(started, '%FT%TZ'), '"',
-        if(s = 7, '', concat(',"result":"passed","ended_at":"', formatDateTime(started + toIntervalMinute(if(s % 4 = 0, 210, 30)), '%FT%TZ'), '"')), '}'), now64(3)
+        '","session":"', RUN_SESSION, '","attempt":1,"started_at":"', formatDateTime(started, '%FT%TZ'), '"',
+        if(s = 7, '', concat(',"result":"passed","ended_at":"', formatDateTime(started + toIntervalMinute(if(s % 4 = 0, 210, 30)), '%FT%TZ'), '"')), '}'),
+    now64(3), 'NXT', RUN_SESSION, 'NXT'
 FROM (SELECT number, number % 8 AS s, concat('NXT-', toString(intDiv(number, 8) + 1)) AS key,
-    toDateTime64('2026-12-01 01:00:00', 3, 'UTC') + toIntervalHour(s) AS started FROM numbers(64))`,
-	`INSERT INTO events.dispatch_events (event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at)
+    toDateTime64('2026-12-01 01:00:00', 3, 'UTC') + toIntervalHour(s) AS started FROM numbers(64))`, "RUN_SESSION", runSession),
+		`INSERT INTO events.dispatch_events (event_id, type, project, issue_key, artifact_id, actor_kind, actor_id, issued_at, payload, subject, project_key, owner, parties, written_at, actor_projects)
 SELECT 9400200 + number, 'result.recorded', check_project, concat(check_project, '-1'), '', if(recorder = 7, 'user', 'session'),
     multiIf(recorder = 7, 'ann@example.com', recorder = 6, 'ses_other', concat('ses_', toString(if(recorder = 4, intDiv(s, 4) * 4, s)))),
     toDateTime64('2026-12-01 01:00:00', 3, 'UTC') + toIntervalMinute(slot * 10),
@@ -154,7 +160,8 @@ SELECT 9400200 + number, 'result.recorded', check_project, concat(check_project,
         '","check_version":1,"when":"before_merge","verdict":"pass","role":"', if(recorder >= 5, '', ['tester', 'reviewer', 'implementer'][s % 3 + 1]),
         '","commit_sha":"', ['h1', 'h2', 'h1', ''][intDiv(h, 2) % 4 + 1], '"',
         if(intDiv(h, 8) % 2 = 0, '', concat(',"request_id":"step/', toString(s), '","attempt_id":"step/', toString(s), '/', toString(number), '","ran":true')), '}'),
-    '', check_project, '', [], now64(3)
+    '', check_project, '', [], now64(3), ['NXT']
 FROM (SELECT number, cityHash64(number) AS h, toInt32(intDiv(h, 16) % 51) - 3 AS slot, intDiv(greatest(slot, 0), 6) AS s, intDiv(h, 816) % 8 AS recorder,
     if(intDiv(h, 6528) % 4 = 0, 'HID', 'NXT') AS check_project FROM numbers(8 * 48))`,
+	}
 }
