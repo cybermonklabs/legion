@@ -42,6 +42,7 @@ type repositories struct {
 	mu      sync.RWMutex
 	entries map[string]*repositoryEntry
 	live    map[string]ghrepo.Repository
+	streaks map[string]*readStreak
 }
 
 type repositoryEntry struct {
@@ -234,6 +235,8 @@ func (r *repositories) badLive() (reread, recheck []ghrepo.Repository, reasons [
 		served, held := r.servedEntryLocked(repo)
 		var why string
 		switch {
+		case r.parkedLocked(served):
+			continue
 		case held == nil || !held.answered():
 			why = "GitHub has not answered both role Apps' installation reads of " + served.String()
 		case held.readError != "":
@@ -260,7 +263,7 @@ func (r *repositories) unansweredPairs() ([]ghrepo.Repository, []string) {
 	var reasons []string
 	for _, pair := range r.renames.Pairs() {
 		for _, name := range []ghrepo.Repository{pair.From, pair.To} {
-			if held := r.entries[strings.ToLower(name.String())]; held != nil && held.answered() {
+			if held := r.entries[strings.ToLower(name.String())]; held != nil && held.answered() || r.parkedLocked(name) {
 				continue
 			}
 			names = append(names, name)
@@ -358,16 +361,24 @@ func (w *workflowRuntime) checkWebhookAppOn(ctx context.Context, repo ghrepo.Rep
 }
 
 type repositoryReadBounds struct {
-	attempt   time.Duration
-	retry     bootprobe.Retry
-	holdBound time.Duration
+	attempt        time.Duration
+	retry          bootprobe.Retry
+	holdBound      time.Duration
+	rereads        int
+	parkedRetry    time.Duration
+	parkedTries    int
+	parkedBackstop time.Duration
 }
 
 func productionRepositoryReads() repositoryReadBounds {
 	return repositoryReadBounds{
-		attempt:   productionAppCalls().attempt,
-		retry:     bootprobe.Retry{Initial: 30 * time.Second, Max: 10 * time.Minute},
-		holdBound: defaultHoldWarnEvery,
+		attempt:        productionAppCalls().attempt,
+		retry:          bootprobe.Retry{Initial: 30 * time.Second, Max: 10 * time.Minute},
+		holdBound:      defaultHoldWarnEvery,
+		rereads:        6,
+		parkedRetry:    time.Hour,
+		parkedTries:    24,
+		parkedBackstop: 24 * time.Hour,
 	}
 }
 
@@ -439,6 +450,12 @@ const (
 )
 
 func (w *workflowRuntime) prepareName(ctx context.Context, under, named ghrepo.Repository, branches recordBranches, mode readMode) (nameAnswer, error) {
+	if err := ctx.Err(); err != nil {
+		return nameAnswer{}, err
+	}
+	if parked, ok := w.parkedAnswer(ctx, under); ok {
+		return parked, nil
+	}
 	apps, fresh, unread := w.readInstallations(ctx, under, mode == readStored)
 	answer := nameAnswer{under: under, readError: unread}
 	if unread == "" {
@@ -476,9 +493,13 @@ func (w *workflowRuntime) prepareName(ctx context.Context, under, named ghrepo.R
 		}
 	}
 	if err := ctx.Err(); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			w.readEnded(fresh, answer)
+		}
 		return nameAnswer{}, err
 	}
 	answer.changed = w.repositories.keepRead(under, fresh, answer.readError)
+	w.readEnded(fresh, answer)
 	return answer, nil
 }
 
@@ -646,10 +667,7 @@ func isDue(at, now time.Time) bool { return !at.IsZero() && !at.After(now) }
 func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 	ctx = githubrate.WithCaller(ctx, callerRepositoryRefresh)
 	clock := w.refresherClock()
-	clockNow := clock.Now
-	if w.refreshClock == nil && w.defaultBranches != nil {
-		clockNow = w.defaultBranches.now
-	}
+	clockNow := w.refresherNow
 	w.prepareAtStart(ctx)
 	issuesDone := make(chan struct{})
 	go func() {
@@ -663,7 +681,12 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 	for {
 		now := clockNow()
 		bad := w.badAnswers()
-		reread.stand(len(bad) != 0, now, retry)
+		if len(bad) != 0 || !w.repositories.rereadsParked() {
+			reread.stand(len(bad) != 0, now, retry)
+		} else {
+			reread.due = time.Time{}
+		}
+		parkedAt := w.repositories.nextParkedTry(w.reads())
 		unread := append(w.recoveringReasons(), w.unreadReasons()...)
 		recovery.stand(len(unread) != 0, now, retry)
 		live.stand(liveFailed, now, retry)
@@ -677,7 +700,7 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 		}
 		heldAt := w.heldDue()
 		var next time.Time
-		for _, at := range []time.Time{reread.due, recoverAt, live.due, heldAt, follow.due, listedWrites.due, reclaim.due} {
+		for _, at := range []time.Time{reread.due, parkedAt, recoverAt, live.due, heldAt, follow.due, listedWrites.due, reclaim.due} {
 			if !at.IsZero() && (next.IsZero() || at.Before(next)) {
 				next = at
 			}
@@ -710,6 +733,9 @@ func (w *workflowRuntime) refreshRepositories(ctx context.Context) {
 					"waiting", bad, "waited", reread.wait.String())
 				w.rereadBadAnswers(ctx)
 				reread.ran(retry)
+			}
+			if isDue(parkedAt, now) {
+				w.tryParked(ctx, now)
 			}
 			if isDue(recoverAt, now) {
 				w.log.Info("workflow: recovering again the issues of the repositories GitHub did not answer for",
@@ -1480,6 +1506,7 @@ func (w *workflowRuntime) issueRepository(ctx context.Context, key string) (ghre
 }
 
 func (w *workflowRuntime) repositoryOf(ctx context.Context, key string, launch bool) (launchRepository, error) {
+	ctx = forNewWork(ctx)
 	issue, left, err := w.recordWithLeftPullRequests(ctx, key, launch)
 	if err != nil {
 		return launchRepository{}, err
@@ -1629,7 +1656,7 @@ func (w *workflowRuntime) withOwnParkHistory(ctx context.Context, issue intake.D
 }
 
 func (w *workflowRuntime) prepareIssue(ctx context.Context, issue intake.DispatchIssue, observe bool) (intake.DispatchIssue, error) {
-	ctx = githubrate.WithCaller(ctx, callerIntakePrepare)
+	ctx = forNewWork(githubrate.WithCaller(ctx, callerIntakePrepare))
 	if err := w.catchUpPendingOwnWrite(ctx, issue); err != nil {
 		return issue, err
 	}
@@ -1775,11 +1802,14 @@ func (w *workflowRuntime) prepareArtifact(ctx context.Context, fact intake.Dispa
 }
 
 func (w *workflowRuntime) prepareListed(ctx context.Context, records map[string]*record.Issue, walk ancestry, issue intake.DispatchIssue, boot bool) (intake.DispatchIssue, error) {
+	if w.takeIssueReconcileFresh(issue.Key) {
+		ctx = forNewWork(ctx)
+	}
 	recorded := records[issue.Key]
 	if recorded != nil {
 		var owesFollow bool
 		if issue, owesFollow = w.prepareRecorded(ctx, issue, recorded, boot, nil); owesFollow {
-			w.requestFollowOf(issue.Key)
+			w.requestFollowFor(issue.Key, isNewWork(ctx))
 		}
 	} else {
 		prepared, err := w.prepareUnrecorded(ctx, issue, boot)
@@ -1913,6 +1943,7 @@ func (w *workflowRuntime) prepareHandover(ctx context.Context, handover intake.H
 func (w *workflowRuntime) requestFollow() {
 	w.followMu.Lock()
 	w.followEvery = true
+	w.followFresh.all = true
 	w.followRequested.Add(1)
 	w.flowReasonVersion.Add(1)
 	w.followMu.Unlock()
@@ -1920,12 +1951,19 @@ func (w *workflowRuntime) requestFollow() {
 }
 
 func (w *workflowRuntime) requestFollowOf(key string) {
+	w.requestFollowFor(key, true)
+}
+
+func (w *workflowRuntime) requestFollowFor(key string, fresh bool) {
 	w.followMu.Lock()
 	owed := w.followEvery || w.followOwed[key]
 	if w.followOwed == nil {
 		w.followOwed = map[string]bool{}
 	}
 	w.followOwed[key] = true
+	if fresh {
+		w.followFresh.add(key)
+	}
 	w.followRequested.Add(1)
 	w.flowReasonVersion.Add(1)
 	w.followMu.Unlock()
@@ -1947,6 +1985,7 @@ func (w *workflowRuntime) followRecorded(ctx context.Context) {
 	defer func() {
 		w.followMu.Lock()
 		w.followReadingEvery, w.followReading = false, nil
+		w.followFresh.keep(w.followOwed, w.followEvery)
 		w.flowReasonVersion.Add(1)
 		w.followMu.Unlock()
 	}()
@@ -2021,6 +2060,7 @@ func (w *workflowRuntime) followListing(ctx context.Context, only map[string]boo
 		size = len(only)
 	}
 	follow := make([]intake.DispatchIssue, 0, size)
+	needed := w.freshFollowRepositories(listed, func(key string) bool { return records[key] != nil && (only == nil || only[key]) }, only == nil)
 	cut := false
 	for _, summary := range listed {
 		recorded := records[summary.Key]
@@ -2028,7 +2068,19 @@ func (w *workflowRuntime) followListing(ctx context.Context, only map[string]boo
 			continue
 		}
 		if !cut {
-			prepared, owesFollow := w.prepareRecorded(reading, intake.ListedIssue(summary), recorded, false, reads)
+			read, repo := reading, strings.ToLower(summary.ResolvedRepo)
+			fresh, needs := needed[repo]
+			if slices.Contains(fresh, summary.Key) {
+				w.takeFollowFresh(summary.Key)
+			}
+			if needs {
+				read = forNewWork(reading)
+			}
+			prepared, owesFollow := w.prepareRecorded(read, intake.ListedIssue(summary), recorded, false, reads)
+			if _, tried := reads[repo]; needs && tried {
+				w.takeFollowFresh(fresh...)
+				delete(needed, repo)
+			}
 			cut = reading.Err() != nil
 			if !cut && !owesFollow {
 				follow = append(follow, prepared)

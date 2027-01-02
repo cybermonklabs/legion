@@ -48,11 +48,14 @@ func TestABoardReopenViaBacklogGivesTheRootArchitectItsTurnBeforeAnotherClose(t 
 	exerciseBoardReopen(t, true, true, false, "")
 }
 
-func TestAPersonCanStopAReopenedRootDuringItsArchitectsTurn(t *testing.T) {
+func TestAPersonCanCloseAReopenedRootDuringItsArchitectsTurn(t *testing.T) {
 	t.Parallel()
-	for _, status := range []string{record.DoneStatus, "icebox"} {
-		t.Run(status, func(t *testing.T) { exerciseBoardReopen(t, true, false, false, status) })
-	}
+	exerciseBoardReopen(t, true, false, false, record.DoneStatus)
+}
+
+func TestAPersonCanIceboxAReopenedRootDuringItsArchitectsTurn(t *testing.T) {
+	t.Parallel()
+	exerciseBoardReopen(t, true, false, false, "icebox")
 }
 
 func TestAReopenedRootStillRetriesWhenItsArchitectCannotReturn(t *testing.T) {

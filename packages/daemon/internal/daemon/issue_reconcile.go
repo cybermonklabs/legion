@@ -37,11 +37,18 @@ type issueReconcileOwed struct {
 }
 
 func (w *workflowRuntime) wakeIssueReconcile(issue string) {
+	w.wakeIssueReconcileFor(issue, true)
+}
+
+func (w *workflowRuntime) wakeIssueReconcileFor(issue string, fresh bool) {
 	w.issueReconcileMu.Lock()
 	if w.issueReconcileOwed.issues == nil {
 		w.issueReconcileOwed.issues = map[string]bool{}
 	}
 	w.issueReconcileOwed.issues[issue] = true
+	if fresh {
+		w.issueReconcileFresh.add(issue)
+	}
 	w.flowReasonVersion.Add(1)
 	w.issueReconcileMu.Unlock()
 	wake(w.issueReconcileWake)
@@ -50,6 +57,7 @@ func (w *workflowRuntime) wakeIssueReconcile(issue string) {
 func (w *workflowRuntime) wakeIssueRelist() {
 	w.issueReconcileMu.Lock()
 	w.issueReconcileOwed.all = true
+	w.issueReconcileFresh.all = true
 	w.flowReasonVersion.Add(1)
 	w.issueReconcileMu.Unlock()
 	wake(w.issueReconcileWake)
@@ -59,6 +67,7 @@ func (w *workflowRuntime) relistCovered() {
 	w.issueReconcileMu.Lock()
 	defer w.issueReconcileMu.Unlock()
 	w.issueReconcileOwed.all = false
+	w.issueReconcileFresh.all = false
 	w.flowReasonVersion.Add(1)
 }
 
@@ -107,6 +116,7 @@ func (w *workflowRuntime) runIssueReconciliation(ctx context.Context, clock legi
 				w.reconcileOwed(ctx)
 			}
 		}
+		w.keepIssueReconcileFresh()
 		if armed != nil {
 			armed.Stop()
 		}
@@ -225,6 +235,7 @@ func (w *workflowRuntime) reconcileIssues(ctx context.Context, cause string, key
 			return failed()
 		}
 		issues = listed
+		w.spreadIssueReconcileFresh(listed)
 	}
 	reads := map[string]dispatch.Issue{}
 	listedAt := make(map[string]int)
