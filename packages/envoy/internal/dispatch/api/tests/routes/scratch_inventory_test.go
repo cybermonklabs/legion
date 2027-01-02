@@ -34,7 +34,9 @@ func scratchDocument(t *testing.T) []byte {
 
 // TestAScratchModuleRouteNeedsNoCentralList runs the inventory walks over every composed route with the scratch
 // module's rows beside the table's. Each fails on a composed route that no row covers, and sends its requests to
-// the scratch module's routes.
+// the scratch module's routes. The database layer puts each table as of the cut in front of a past read's
+// statement, so a module's read that leaves its own cut out still answers right: a fault for the walk of past reads
+// has to read a table as public.comments, which that layer leaves alone.
 func TestAScratchModuleRouteNeedsNoCentralList(t *testing.T) {
 	t.Parallel()
 	routes := composed(t, apptest.WithModule(scratchInventory), apptest.WithSet(inventoryops.Operations))
