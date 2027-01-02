@@ -757,7 +757,7 @@ func (m *manager) agentSettings(command shimwire.LauncherStart, env []string, di
 	case shimwire.AgentProgramOhMyPi:
 		var roleFiles string
 		if m.inPane() && order.SkillInstaller != "" {
-			roleFiles = filepath.Join(state, paneRoleFilesDir)
+			roleFiles = filepath.Join(state, paneRoleFilesDir)[:0]
 		}
 		program, err = ohmypi.Prepare(ohmypi.Settings{
 			Program:     command.Argv,
