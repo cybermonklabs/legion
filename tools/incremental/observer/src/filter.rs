@@ -89,6 +89,7 @@ const JGE: u16 = 0x35;
 const JGT: u16 = 0x25;
 const JSET: u16 = 0x45;
 const RET: u16 = 0x06;
+const AND: u16 = 0x54;
 
 /// Calls that ask about a process, by the place of its number among the arguments. There 0 is the caller itself. A call for
 /// a priority is not here: it stops also for the caller's own (`World::priority`).
@@ -152,15 +153,18 @@ pub fn build(stop: u32, blind: &[c_long], ends_stop: bool) -> Filter {
     for (call, at) in FROM_A_DESCRIPTOR {
         block(&mut p, *call, &[i(LD, 0, 0, 16 + 8 * at), i(JEQ, 1, 0, 1), i(JEQ, 0, 1, 2), no, go]);
     }
-    // A socket of the Unix, IPv4 or IPv6 family: its peers are seen at connect or sendto.
+    // A socket of the Unix, IPv4 or IPv6 family: its peers are seen at connect or sendto. A raw one of IPv4 or IPv6 needs none.
     block(
         &mut p,
         SYS_socket,
         &[
             i(LD, 0, 0, 16),
-            i(JEQ, 2, 0, AF_UNIX as u32),
+            i(JEQ, 5, 0, AF_UNIX as u32),
             i(JEQ, 1, 0, AF_INET as u32),
-            i(JEQ, 0, 1, AF_INET6 as u32),
+            i(JEQ, 0, 4, AF_INET6 as u32),
+            i(LD, 0, 0, 24),
+            i(AND, 0, 0, 0xf), // without the bits that say how the descriptor is
+            i(JEQ, 1, 0, SOCK_RAW as u32),
             go,
             no,
         ],
@@ -212,9 +216,11 @@ pub fn build(stop: u32, blind: &[c_long], ends_stop: bool) -> Filter {
     #[allow(clippy::unnecessary_cast)] // musl gives these another type than glibc
     let (own, attach, seize) = (PTRACE_TRACEME as u32, PTRACE_ATTACH as u32, PTRACE_SEIZE as u32);
     block(&mut p, SYS_ptrace, &[i(LD, 0, 0, 16), i(JEQ, 3, 0, own), i(JEQ, 2, 0, attach), i(JEQ, 1, 0, seize), go, no]);
-    // setsockopt stops where it says whether a socket for every address of IPv6 is one for IPv4 too.
-    let (level, what) = (IPPROTO_IPV6 as u32, IPV6_V6ONLY as u32);
-    block(&mut p, SYS_setsockopt, &[i(LD, 0, 0, 24), i(JEQ, 0, 2, level), i(LD, 0, 0, 32), i(JEQ, 1, 0, what), go, no]);
+    // setsockopt stops where it says whether a socket for every address of IPv6 is one for IPv4 too, and for a netlink socket.
+    let (level, what, netlink) = (IPPROTO_IPV6 as u32, IPV6_V6ONLY as u32, SOL_NETLINK as u32);
+    let body =
+        [i(LD, 0, 0, 24), i(JEQ, 4, 0, netlink), i(JEQ, 0, 2, level), i(LD, 0, 0, 32), i(JEQ, 1, 0, what), go, no];
+    block(&mut p, SYS_setsockopt, &body);
     // Runs of neighbouring numbers. Linux 5.11 and later caches the answer for each number that
     // these decide alone, so a harmless call does not run the program at all.
     let mut nrs: Vec<u32> = HARMLESS.iter().map(|n| *n as u32).collect();
@@ -252,6 +258,10 @@ impl Filter {
                     continue;
                 }
                 RET => return i.k,
+                AND => {
+                    a &= i.k;
+                    continue;
+                }
                 JEQ => a == i.k,
                 JGE => a >= i.k,
                 JGT => a > i.k,
@@ -293,10 +303,25 @@ mod tests {
                 "fcntl {what}"
             );
         }
+        for (family, kind, wants) in [
+            (AF_UNIX, SOCK_RAW, RET_ALLOW),
+            (AF_INET, SOCK_STREAM, RET_ALLOW),
+            (AF_INET6, SOCK_DGRAM | SOCK_CLOEXEC, RET_ALLOW),
+            (AF_INET, SOCK_RAW | SOCK_CLOEXEC, RET_USER_NOTIF),
+            (AF_INET6, SOCK_RAW, RET_USER_NOTIF),
+            (AF_NETLINK, SOCK_RAW, RET_USER_NOTIF),
+            (AF_PACKET, SOCK_DGRAM, RET_USER_NOTIF),
+            (AF_VSOCK, SOCK_STREAM, RET_USER_NOTIF),
+        ] {
+            let args = [family as u64, kind as u64, 0, 0, 0, 0];
+            assert_eq!(filter.answer(SYS_socket as u32, ARCH_X86_64, args), wants, "socket {family} {kind}");
+        }
         for (level, what, wants) in [
             (IPPROTO_IPV6, IPV6_V6ONLY, RET_USER_NOTIF),
             (IPPROTO_IPV6, IPV6_UNICAST_HOPS, RET_ALLOW),
             (IPPROTO_TCP, IPV6_V6ONLY, RET_ALLOW),
+            (SOL_NETLINK, NETLINK_EXT_ACK, RET_USER_NOTIF),
+            (SOL_SOCKET, SO_RCVBUF, RET_ALLOW),
         ] {
             let args = [3, level as u64, what as u64, 0, 4, 0];
             assert_eq!(filter.answer(SYS_setsockopt as u32, ARCH_X86_64, args), wants, "option {what} of {level}");

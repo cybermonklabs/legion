@@ -536,12 +536,33 @@ fn cases() -> Vec<Case> {
         has(odd("the working directory", &["cwd"], Want::Same), r#"{"file":"."}"#),
         has(odd("the network interfaces, by ioctl", &["interfaces"], Want::Same), r#"{"host":"interfaces"}"#),
         has(odd("the network interfaces, by netlink", &["getifaddrs"], Want::Same), r#"{"host":"interfaces"}"#),
-        has(
-            odd("the network interfaces, by a call that never stops", &["netlink-send"], Want::Same),
-            r#"{"host":"interfaces"}"#,
-        ),
+        odd("the same with no address", &["netlink-send", "links"], gap("host: what it asks over netlink: nobody saw")),
         odd("the routes of the network", &["netlink"], gap("host: a question about the network")),
         odd("the same in a list of messages", &["netlink-list"], gap("host: a question about the network")),
+        odd("the routes with no address", &["netlink-send"], gap("host: what it asks over netlink: nobody saw")),
+        odd(
+            "the routes over another socket",
+            &["netlink-other-one"],
+            gap("host: what it asks over netlink: nobody saw"),
+        ),
+        odd(
+            "the routes, with an option",
+            &["netlink-option"],
+            gap("host: what it asks over netlink: it asks in a way"),
+        ),
+        odd("the routes, connected", &["netlink-connected"], gap("host: what it asks over netlink: it asks in a way")),
+        odd(
+            "the routes by another program",
+            &["netlink-exec"],
+            gap("host: what it asks over netlink: it has a socket"),
+        ),
+        odd(
+            "the routes behind another question",
+            &["netlink-two"],
+            gap("host: the work sets how the machine is: several"),
+        ),
+        odd("a question to no kernel", &["netlink-elsewhere"], gap("host: a question about the network")),
+        odd("a raw socket", &["raw-socket"], gap("network: a raw socket")),
         odd(
             "the machine gets a name",
             &["machine", "sethostname"],
@@ -711,8 +732,11 @@ fn cases() -> Vec<Case> {
     all.extend(tables.into_iter().flatten().map(Case::from));
     all.extend(small::cases());
     all.extend(outside::cases());
-    let mut own_net =
-        odd("a server of its own, in a network of its own", &["netns-own"], gap("a question about the network"));
+    let mut own_net = odd(
+        "a server of its own, in a network of its own",
+        &["netns-own"],
+        gap("host: unshare: it went into a network"),
+    );
     own_net.lacks = Some("network: ");
     let mut pipe = odd("a pipe on standard input", &["fd", "0"], gap("descriptor 0"));
     pipe.input = Input::Pipe;
@@ -1241,6 +1265,7 @@ fn who_took_the_place_of_the_units_own_server_is_a_stranger() {
 fn what_was_made_before_a_change_of_world_is_no_answer_after_it() {
     const MOVED: &str = "it went into a network of its own, with the sockets that it had";
     const CHANGED: &str = "namespace: the work changed its network, its mounts, its root or the machine's name";
+    const BEFORE: &str = "host: what it asks over netlink: it has a socket that was made before";
     const STRANGER: &str = "got stranger";
     // How, whether it is root of a user namespace, the unit whose record counts, what that has to say (nothing: it is whole),
     // and what the work prints where it did it.
@@ -1275,6 +1300,10 @@ fn what_was_made_before_a_change_of_world_is_no_answer_after_it() {
         ("beside-ioctl-asks", false, Some("two"), None, "two"),
         ("beside-netlink-asks", false, Some("two"), None, "two"),
         ("units-plain", false, Some("two"), None, "two"),
+        ("units-netlink", false, Some("two"), Some(BEFORE), "two asks: 20"),
+        ("units-netlink-forked", false, Some("two"), Some(BEFORE), "two asks: 20"),
+        ("units-netlink-sent", false, Some("two"), Some(BEFORE), "two asks: 20"),
+        ("units-netlink-closed", false, Some("two"), None, "two: up true"),
     ];
     let runs: Vec<_> = ways().into_iter().flat_map(|way| all.iter().map(move |one| (way, one))).collect();
     let (wrong, not_checked) = (Mutex::new(Vec::new()), Mutex::new(Vec::new()));

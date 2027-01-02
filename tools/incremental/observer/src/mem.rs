@@ -478,29 +478,36 @@ pub fn held(of: &Holders) -> Option<Files> {
     }
 }
 
-/// The regular files whose descriptors a message carries: until somebody takes it, only the message holds them. `at` is where
-/// the parts are that say so. `None` where nobody can tell.
-pub fn sent(tid: i32, at: u64, len: u64) -> Option<Files> {
+/// The regular files whose descriptors a message carries: until somebody takes it, only the message holds them. `None` where nobody
+/// can tell.
+pub fn files_sent(tid: i32, sent: Option<&[i32]>) -> Option<Files> {
+    let mut held = Files::new();
+    for fd in sent? {
+        add_open(Path::new(&format!("/proc/{tid}/fd/{fd}")), &mut held)?;
+    }
+    Some(held)
+}
+
+/// The descriptors that a message carries. `at` is where the parts are that say so. `None` where nobody can tell.
+pub fn sent(tid: i32, at: u64, len: u64) -> Option<Vec<i32>> {
     let mut all = vec![0; usize::try_from(len).ok().filter(|len| *len <= 2 * PAGE)?];
     if read(tid, at, &mut all).ok()? < all.len() {
         return None;
     }
     let mut rest = &all[..];
-    let mut held = Files::new();
+    let mut sent = Vec::new();
     // Each has its length, its level and its kind, and then the descriptors.
     while let Some((head, _)) = rest.split_at_checked(16) {
         let word = |at: usize| c_int::from_ne_bytes(head[at..at + 4].try_into().unwrap());
         let size = u64::from_ne_bytes(head[..8].try_into().unwrap()) as usize;
         if (word(8), word(12)) == (SOL_SOCKET, SCM_RIGHTS) {
-            for fd in rest.get(16..size.min(rest.len())).unwrap_or_default().as_chunks().0 {
-                let fd = c_int::from_ne_bytes(*fd);
-                add_open(Path::new(&format!("/proc/{tid}/fd/{fd}")), &mut held)?;
-            }
+            let fds = rest.get(16..size.min(rest.len())).unwrap_or_default().as_chunks().0;
+            sent.extend(fds.iter().map(|fd| c_int::from_ne_bytes(*fd)));
         }
         let Some(next) = rest.get(size.max(16).next_multiple_of(8)..) else { break };
         rest = next;
     }
-    Some(held)
+    Some(sent)
 }
 
 /// A link of a process in /proc: `cwd`, `root`, `exe`, `fd/N`.
@@ -629,6 +636,27 @@ pub fn socket_name(tid: i32, fd: i32) -> Result<Vec<u8>, i32> {
         return Err(errno());
     }
     Ok(name[..size as usize].split(|byte| *byte == 0).next().unwrap_or(b"").to_vec())
+}
+
+/// Whether a process holds a netlink socket, or with `that_stays` one that the program gets too that it starts next. Where nobody can
+/// tell, it does.
+pub fn has_netlink(tid: i32, that_stays: bool) -> bool {
+    let Ok(open) = entries(&format!("/proc/{tid}/fd")) else { return true };
+    let closes = |fd: i32| {
+        let says = text_of(format!("/proc/{tid}/fdinfo/{fd}")).unwrap_or_default();
+        let flags = says.lines().find_map(|line| line.strip_prefix("flags:"));
+        flags.and_then(|flags| i32::from_str_radix(flags.trim(), 8).ok()).is_some_and(|flags| flags & O_CLOEXEC != 0)
+    };
+    let mut open = open.iter().filter_map(|name| name.to_str()?.parse().ok());
+    open.any(|fd| socket_inode(tid, fd).is_some() && is_netlink(tid, fd) && !(that_stays && closes(fd)))
+}
+
+/// Whether this socket is one of netlink. Where the kernel does not say, as gVisor, it is.
+pub fn is_netlink(tid: i32, fd: i32) -> bool {
+    match socket_name(tid, fd) {
+        Ok(name) => name == b"NETLINK",
+        Err(error) => error != ENOENT,
+    }
 }
 
 /// TCP or UDP.
