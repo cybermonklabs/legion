@@ -44,16 +44,19 @@ func (q *meaningQueue) recordRounds(trace *SearchTrace, joined time.Time, outcom
 	defer q.mu.Unlock()
 	left := q.clock.Now()
 	merged, first := left, outcome
-	if q.merged {
+	if !q.mergedAt.IsZero() {
 		merged, first = q.mergedAt, core.SearchOutcomeOK
 		if merged.Before(joined) {
 			merged = joined
 		}
 	}
 	trace.recordPart(searchStepRound1, merged.Sub(joined), first)
+	if trace != nil && q.shortWalks.Count > 0 {
+		trace.steps[len(trace.steps)-1].Short = &searchShortWalks{Count: q.shortWalks.Count, Sample: slices.Clone(q.shortWalks.Sample)}
+	}
 	trace.recordPart(searchStepSlowestWalk, q.slowestWalk, first)
 	trace.recordPart(searchStepSlowestExact, q.slowestExact, first)
-	if q.merged {
+	if !q.mergedAt.IsZero() {
 		trace.recordPart(searchStepRound2, left.Sub(merged), outcome)
 	}
 }

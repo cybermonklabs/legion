@@ -444,7 +444,7 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 	}
 
 	apitest.SeedExec(t, database, "the graphs that alice's search left out", `update search_records set steps = steps ||
-		'[{"name": "cold_dropped", "us": 0, "outcome": "timed_out", "dropped": {"count": 2, "sample": [["issue", "HIDDEN"], ["issue", "SEEN"]]}}]'
+		'[{"name": "cold_dropped", "us": 0, "outcome": "timed_out", "dropped": {"count": 2, "sample": [["issue", "HIDDEN"], ["issue", "SEEN"]]}, "short_walks": {"count": 2, "sample": [["issue", "HIDDEN"], ["issue", "SEEN"]]}}]'
 		where id = $1::uuid`, search)
 
 	shown := []string{"id", "kind", "owner", "rank", "ref", "title"}
@@ -474,6 +474,8 @@ func TestAReaderSeesAListedRecordsWordsAndOnlyTheItemsTheyMaySee(t *testing.T) {
 			}
 			if step := record.Steps[len(record.Steps)-1]; step.Dropped == nil || step.Dropped.Count != 2 || !slices.Equal(step.Dropped.Sample, reader.leftOut) {
 				t.Errorf("%s reads the graphs left out as %+v, want a count of 2 and the sample %v", reader.name, step.Dropped, reader.leftOut)
+			} else if step.Short == nil || step.Short.Count != 2 || !slices.Equal(step.Short.Sample, reader.leftOut) {
+				t.Errorf("%s reads the short walks %+v, want a count of 2 and the sample %v", reader.name, step.Short, reader.leftOut)
 			}
 			byRank := map[int]string{}
 			for hit, at := range rank {
