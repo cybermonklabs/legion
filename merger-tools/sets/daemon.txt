@@ -1,0 +1,4 @@
+//packages/daemon/internal/daemon:daemon_test
+//packages/daemon/internal/daemon:daemon_kept_property_test
+//packages/daemon/internal/daemon:daemon_project_move_test
+//packages/daemon/internal/intake:intake_test
