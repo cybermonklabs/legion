@@ -3,14 +3,49 @@ package daemon
 import (
 	"context"
 	"maps"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/jackc/pgx/v5"
 
 	"github.com/sjawhar/legion/daemon/internal/claim"
 	"github.com/sjawhar/legion/daemon/internal/record"
 	"github.com/sjawhar/legion/daemon/internal/supervise"
 	"github.com/sjawhar/legion/daemon/internal/testwait"
 )
+
+// hourInSlotRelease passes the hour of the failed launches on the daemon's clock inside the admission pass that
+// releases the root's slot, once armed: the pass reads the clock as it begins and again as it ends, so the hour
+// falls inside it. It forces the interleaving in which the park's release and the test's hour meet.
+type hourInSlotRelease struct {
+	clock  *hourClock
+	armed  atomic.Pointer[slotReleaseArm]
+	passed atomic.Bool
+}
+
+type slotReleaseArm struct {
+	key   string
+	until time.Time
+}
+
+func (h *hourInSlotRelease) arm(key string, until time.Time) {
+	h.armed.Store(&slotReleaseArm{key: key, until: until})
+}
+
+func (h *hourInSlotRelease) TraceQueryStart(ctx context.Context, _ *pgx.Conn, data pgx.TraceQueryStartData) context.Context {
+	arm := h.armed.Load()
+	if arm == nil || !strings.HasPrefix(data.SQL, "delete from slots where issue = $1") || len(data.Args) == 0 || data.Args[0] != arm.key {
+		return ctx
+	}
+	if h.armed.CompareAndSwap(arm, nil) && h.clock.passTo(arm.until) {
+		h.passed.Store(true)
+	}
+	return ctx
+}
+
+func (*hourInSlotRelease) TraceQueryEnd(context.Context, *pgx.Conn, pgx.TraceQueryEndData) {}
 
 // move drives Dispatch's issue.updated of a person moving the root to status at the root's next sequence, as
 // handOver drives the person's hand-over. The board keeps the root's history from the hand-over at sequence 2 on,
@@ -104,15 +139,19 @@ func TestAStartThatCarriesAReadmissionTheRanOutClaimTookLaunchesNothing(t *testi
 // The question names a move of the root back to todo after a park as a way the architect starts again. The person
 // parks the ran-out root in backlog, which starts nothing, and moves it back to todo: admission queues the root again
 // and starts its architect with the re-admission (admission's LineQueuedRoot, then StartPromotedArchitect), which
-// launches it on a new budget.
+// launches it on a new budget. The hour of the failed launches passes inside the admission pass that releases the
+// root's slot at the park.
 func TestARanOutRootMovedToBacklogAndBackToTodoLaunchesItsArchitect(t *testing.T) {
 	t.Parallel()
 	o := newRanOutRoot(t)
+	o.hourInRelease.arm(o.key, o.firstRefusal.Add(launchFailureHour))
 	o.move(t, "backlog")
 	testwait.Eventually(t, o.key+" to be parked", func() bool {
 		issue := readIssue(t, o.r.d.storePool(), o.key)
 		return issue != nil && issue.DispatchStatus == "backlog"
 	})
+	testwait.Eventually(t, "the hour of the failed launches to pass inside the admission pass that releases "+o.key+"'s slot",
+		o.hourInRelease.passed.Load)
 	o.passTheHour(t, 3*time.Second)
 	if got := o.launches.Load(); got != 3 {
 		t.Fatalf("the park of %s in backlog launched its ran-out architect %d times in all, want the 3 that ended its claim", o.key, got)

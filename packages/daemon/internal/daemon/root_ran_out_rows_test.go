@@ -25,14 +25,15 @@ import (
 // failed with its launch budget spent and the daemon asked the root's assignee one question. Every launch of the
 // architect stays refused, so each launch after that end counts in launches.
 type ranOutRoot struct {
-	r            *p0StartLive
-	clock        *hourClock
-	launches     *atomic.Int64
-	key          string
-	architect    claim.Token
-	ended        supervise.Claim
-	firstRefusal time.Time
-	questions    string
+	r             *p0StartLive
+	clock         *hourClock
+	launches      *atomic.Int64
+	key           string
+	architect     claim.Token
+	ended         supervise.Claim
+	firstRefusal  time.Time
+	questions     string
+	hourInRelease *hourInSlotRelease
 }
 
 func newRanOutRoot(t *testing.T) *ranOutRoot {
@@ -40,6 +41,7 @@ func newRanOutRoot(t *testing.T) *ranOutRoot {
 	r := &p0StartLive{liveProof: newLiveProofOn(t, workflowNATS(t)), logs: &syncBuffer{}}
 	r.cfg.AdmissionCap = 1
 	o := &ranOutRoot{r: r, clock: &hourClock{}, launches: &atomic.Int64{}}
+	o.hourInRelease = &hourInSlotRelease{clock: o.clock}
 	var refusals sync.Mutex
 	rt := fake.NewRuntime()
 	rt.InPod = true
@@ -57,6 +59,7 @@ func newRanOutRoot(t *testing.T) *ranOutRoot {
 	opts.outboxSweep = 100 * time.Millisecond
 	opts.workflowTokens = &workflowTokenRecorder{}
 	opts.githubAPI = admissionIssuesGitHub(t)
+	opts.storeTracer = o.hourInRelease
 	r.d = startDaemonLogging(t, r.cfg, opts, r.log())
 
 	o.key = r.handOver(1, "", p0StartOwnP2)
