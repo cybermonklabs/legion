@@ -7,6 +7,9 @@ const (
 	PersonMarksNamespace   int32 = 0x4D41524B
 	TestHookNamespace      int32 = 0x484F4F4B
 	ProjectCopiesNamespace int32 = 0x434F5059
+	// DocumentWordsNamespace, "WORD" in ASCII, is the first key of the lock of a document's rows in
+	// document_words (DocumentWords). The trigger document_words_remove takes it as a number.
+	DocumentWordsNamespace int32 = 0x574F5244
 	// LeaseNamespace, "LOOP" in ASCII, is the first key of a duty lease (DutyLease).
 	LeaseNamespace                 int32 = 0x4C4F4F50
 	MergeWindowPostBudgetNamespace int32 = 0x4d575254
@@ -97,6 +100,7 @@ const (
 	deliverySessionGroupsSQL = `select pg_advisory_xact_lock(hashtext('delivery-session-groups'))`
 	projectCopiesSQL         = `select pg_advisory_xact_lock($1, hashtext($2))`
 	projectCopiesTry         = `select pg_try_advisory_xact_lock($1, hashtext($2))`
+	documentWordsTry         = `select pg_try_advisory_xact_lock($1, hashtext($2))`
 	projectArtifactsSQL      = `select pg_advisory_xact_lock(hashtext('project-artifacts:' || $1))`
 	projectArtifactsTry      = `select pg_try_advisory_xact_lock(hashtext('project-artifacts:' || $1))`
 	documentRoomTransaction  = `select pg_advisory_xact_lock(hashtext($1))`
@@ -191,7 +195,6 @@ const (
 	mergeBotStagingStartSQL       = `select pg_advisory_xact_lock(hashtextextended($1,0))`
 	sessionMovesSQL               = `select pg_advisory_xact_lock(hashtextextended('session-moves:' || $1, 0))`
 	ciLaneControlsSQL             = `select pg_advisory_xact_lock(hashtext('ci_lane_controls'))`
-	ciLossSQL                     = `select pg_advisory_xact_lock(hashtextextended('ci-loss:' || $1, 0))`
 	mergeWindowBaseSQL            = `select pg_advisory_xact_lock(hashtextextended('merge_window_base:' || $1, 0))`
 	readinessCheckSQL             = `select pg_advisory_xact_lock(hashtextextended('merge-window-readiness-check:' || $1 || ':' || $2, 0))`
 	pushWaitsSQL                  = `select pg_advisory_xact_lock(hashtextextended('dispatch:push-waits', 0))`

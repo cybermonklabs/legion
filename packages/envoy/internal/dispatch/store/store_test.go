@@ -26,6 +26,7 @@ import (
 	pgparser "github.com/wasilibs/go-pgquery/parser"
 
 	"github.com/sjawhar/envoy/clock"
+	"github.com/sjawhar/envoy/internal/dispatch/statements/kindstest"
 	"github.com/sjawhar/envoy/internal/dispatch/store/advisorystore"
 	"github.com/sjawhar/envoy/internal/dispatch/store/storetest/facts"
 	"github.com/sjawhar/envoy/internal/pgmigrate"
@@ -57,7 +58,7 @@ func openEmptyTestStore(t *testing.T) *Store {
 	t.Helper()
 	ctx := context.Background()
 	adminURL := adminDatabaseURL(t)
-	store, err := Open(ctx, testdb.DatabaseOn(t, adminURL.String(), "", "dispatch_test"))
+	store, err := Open(ctx, isolatedDatabase(t, adminURL, ""))
 	if err != nil {
 		t.Fatalf("open isolated database: %v", err)
 	}
@@ -937,7 +938,7 @@ func TestMigrateRecordsTheVersionUnderTheValuesResetGives(t *testing.T) {
 func openIsolatedStoreWithPool(t *testing.T, configure func(*pgxpool.Config)) *Store {
 	t.Helper()
 	admin := adminDatabaseURL(t)
-	return storeWithPool(t, testdb.DatabaseOn(t, admin.String(), "", "dispatch_test"), configure)
+	return storeWithPool(t, isolatedDatabase(t, admin, ""), configure)
 }
 
 // openTestStoreWithPool is openTestStore on a pool built as openIsolatedStoreWithPool builds its
@@ -948,7 +949,7 @@ func openTestStoreWithPool(t *testing.T, configure func(*pgxpool.Config)) *Store
 	t.Helper()
 	admin := adminDatabaseURL(t)
 	template := migratedTemplates.template(t, admin, latestVersion)
-	databaseURL := copyOfTemplate(t, admin, template)
+	databaseURL := isolatedDatabase(t, admin, template)
 	if withoutOwableIndexes {
 		checked, err := Open(context.Background(), databaseURL)
 		if err != nil {
@@ -1584,8 +1585,8 @@ func execScript(t *testing.T, ctx context.Context, database *Store, what, script
 // deadline less testwait's margin (testdb.WithConnectDeadline): so each admin connect of the
 // template ladder (execOnAdmin), and each pool a template opens on a URL built from it
 // (databaseOn), ends at the shared give-up rather than after pgx's own two minutes or never.
-// testdb.DatabaseOn, which makes each copy (copyOfTemplate), bounds the copy's connects the same
-// way.
+// testdb.DatabaseOn, which makes each test's database (isolatedDatabase), bounds the connects to
+// that database the same way.
 func adminDatabaseURL(t *testing.T) url.URL {
 	t.Helper()
 	admin, err := url.Parse(testdb.WithConnectDeadline(t, testDatabaseURL(t)))
@@ -1743,10 +1744,10 @@ func (l *templateLadder) dropAll(admin url.URL, deadline time.Time) error {
 }
 
 // openTemplateCopy is a store on a copy of template under a name of the test's own,
-// dispatch_test_<random> (copyOfTemplate).
+// dispatch_test_<random> (isolatedDatabase).
 func openTemplateCopy(t *testing.T, admin url.URL, template string) *Store {
 	t.Helper()
-	store, err := Open(context.Background(), copyOfTemplate(t, admin, template))
+	store, err := Open(context.Background(), isolatedDatabase(t, admin, template))
 	if err != nil {
 		t.Fatalf("open the copy of %s: %v", template, err)
 	}
@@ -1757,11 +1758,21 @@ func openTemplateCopy(t *testing.T, admin url.URL, template string) *Store {
 	return withTestDeadline(t, letSitIdle(t, store))
 }
 
-// copyOfTemplate creates a copy of template's files with JIT off, drops it when the test ends,
-// and returns its URL. testdb.DatabaseOn bounds its connections and cleanup as every test's are.
-func copyOfTemplate(t *testing.T, admin url.URL, template string) string {
+func copyOfTestStore(t *testing.T, database *Store) *Store {
 	t.Helper()
-	return testdb.DatabaseOn(t, admin.String(), template, "dispatch_test")
+	database.Pool.Close()
+	return openTemplateCopy(t, adminDatabaseURL(t), database.Pool.Config().ConnConfig.Database)
+}
+
+// isolatedDatabase creates a database with JIT off, a copy of template's files or an empty one where
+// template is "", and returns its URL. When the test ends, it reads the kinds that the test left
+// (kindstest.Check) and drops the database.
+// testdb.DatabaseOn bounds its connections and cleanup as every test's are.
+func isolatedDatabase(t testing.TB, admin url.URL, template string) string {
+	t.Helper()
+	databaseURL := testdb.DatabaseOn(t, admin.String(), template, "dispatch_test")
+	kindstest.Check(t, databaseURL)
+	return databaseURL
 }
 
 // databaseOn is the server admin names with its path set to database.
