@@ -278,9 +278,6 @@ func (o *Outbox) Run(ctx context.Context) {
 	defer wg.Wait()
 	// None of these carries the publisher's marker below: a connection one of them holds must
 	// never count as one the publisher holds.
-	if o.deps.RunRankOrders != nil {
-		wg.Go(func() { o.deps.RunRankOrders(ctx, o.rankWake) })
-	}
 	wg.Go(func() { o.listen(ctx) })
 	if o.deps.Events != nil {
 		wg.Go(func() { o.wakeOnLog(ctx) })
@@ -590,6 +587,7 @@ func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 	o.hold.Store(hold)
 	slog.Info("dispatch outbox: took the publisher hold", "instance", o.instance,
 		"started", started.Format(time.RFC3339Nano))
+	stopRankOrders := o.startRankOrders(ctx, hold)
 	o.endReplacedSessions(ctx, hold)
 	var end holdEnd
 	if o.deps.Publisher != nil {
@@ -612,6 +610,7 @@ func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 			o.unended = duty.ReplacedHold{}
 		}
 	}
+	stopRankOrders()
 	returned := o.holdTime().Now()
 	o.hold.Store(nil)
 	cleared := o.holdTime().Now()
@@ -639,6 +638,27 @@ func (o *Outbox) publish(ctx context.Context, hold *duty.Hold) holdEnd {
 		slog.Error("dispatch outbox: release the publisher hold", "instance", o.instance, "error", err)
 	}
 	return end
+}
+
+func (o *Outbox) startRankOrders(ctx context.Context, hold *duty.Hold) (stop func()) {
+	if o.deps.RunRankOrders == nil {
+		return func() {}
+	}
+	turn, end := context.WithCancel(ctx)
+	var work sync.WaitGroup
+	work.Go(func() { o.deps.RunRankOrders(turn, o.rankWake) })
+	work.Go(func() {
+		select {
+		case <-turn.Done():
+		case <-hold.Lost():
+			end()
+		}
+	})
+	o.signalRankOrders()
+	return func() {
+		end()
+		work.Wait()
+	}
 }
 
 // serve scans while this process holds hold: once at once, then on each wake, while the NATS

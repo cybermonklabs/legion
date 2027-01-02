@@ -70,6 +70,7 @@ var _ = apitest.AddRows(tourRefusals, "tourRefusals", map[string][]testserver.To
 const callerNoBoxSession = "a session move is reserved by a session's own box sign-in token alone, the reservation a consumption needs, and no caller of these worlds presents one"
 
 var _ = apitest.AddRows(v2CreateCalls, "v2CreateCalls", map[string]createCall{
+	"POST /api/internal/access/logins":   {postCall: noObject},
 	"POST /api/v2/machine-login-lookups": {postCall: noObject},
 	"POST /api/v2/me/agent-tokens":       {postCall: noObject},
 	"POST /api/v2/session-moves":         {postCall: noObject},

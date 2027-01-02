@@ -57,14 +57,14 @@ func TestStatedRightsMustFitTheSubject(t *testing.T) {
 	} {
 		require.NotNil(t, got, verb)
 		require.Equal(t, native.SessionCallRefusal{Code: native.SessionCallRefusalUnavailable, RetryAfterMs: 60_000}, *got, verb)
-		require.EqualValues(t, 1, r.metric(t, calledWith(verb, native.SessionCallRefusalUnavailable)), verb)
+		r.awaitMetric(t, calledWith(verb, native.SessionCallRefusalUnavailable), 1)
 	}
 	require.Equal(t, last, h.lastNumber(), "no notice and no record of a refusal")
 	require.Len(t, h.entries(listed), 1)
 	require.Equal(t, copied, h.value("list."+listed))
 	require.Equal(t, record, h.value("session."+listed))
-	require.EqualValues(t, 5, r.metric(t, calledWith(native.SessionCallVerbList, "unavailable")))
-	require.EqualValues(t, 1, r.metric(t, calledWith(native.SessionCallVerbList, "end_unavailable")))
+	r.awaitMetric(t, calledWith(native.SessionCallVerbList, "unavailable"), 5)
+	r.awaitMetric(t, calledWith(native.SessionCallVerbList, "end_unavailable"), 1)
 	require.NotContains(t, r.logs.String(), "BETA", "no log line quotes the rights")
 
 	require.Equal(t, []uint64{place.Seq}, numbersOf(b.mail(nil)))
